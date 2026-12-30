@@ -3,6 +3,7 @@
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
+import { unsatisfiableHiddenInputFindings } from "../../../extensions/check/src/agent-flow-inputs.mjs";
 import { scanOasForRuntimeInvariantFindings } from "../validate-oas-runtime-invariants";
 
 type Json = Record<string, unknown>;
@@ -168,5 +169,24 @@ describe("the runtime rules OAS-RUNTIME-001 to 005", () => {
       ];
       expect(findings, name).toStrictEqual(expected);
     }
+  });
+});
+
+describe("the hidden inputs of a flow (OAS-RUNTIME-014), read in the check package", () => {
+  const read = (more: Json, inputs: Json[]) => ({ flowId: "made-up-flow", flowInputTitles: inputs.map((i) => i.title as string), flowInputDefaults: new Set<string>(), startHidden: inputs.map((i) => i.title as string), ...more });
+  const titles = (more: Json, exempt: (title: string) => boolean = () => false) =>
+    unsatisfiableHiddenInputFindings(read(more, [text("secret"), text("cinatra_run_id"), text("agent_run_id")]), "made-up-agent", exempt).map((f) => [f.code, f.location]);
+  const SECRET = [["OAS-RUNTIME-014", 'inputs[] "secret" (Flow "made-up-flow")']];
+
+  // red-first-expect: is not a function
+  it("finds a hidden input that nothing can supply", () => {
+    expect(titles({})).toEqual(SECRET);
+  });
+
+  // red-first-expect: is not a function
+  it("is fine with a default, with an input the platform fills and with one the caller exempts", () => {
+    expect(titles({ flowInputDefaults: new Set(["secret"]) })).toEqual([]);
+    expect(titles({}, (title) => title === "secret")).toEqual([]);
+    expect(titles({ startHidden: ["cinatra_run_id", "agent_run_id"] })).toEqual([]);
   });
 });

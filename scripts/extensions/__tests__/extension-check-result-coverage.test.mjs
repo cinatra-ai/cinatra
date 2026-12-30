@@ -18,6 +18,7 @@ const outside = new Set([
   "staleKnownFinding", "partitionAgainstBaseline",
   "scanApiNodePlaceholderInputsParity", "scanForJsTernaryPlaceholders", "scanForFloatPropertyIntegerDefault",
   "scanAgentRunIdPropagation", "scanEndNodeOutputSources",
+  "unsatisfiableHiddenInputFindings",
   "scanForCinatraLlmInSource", "scanForToolboxIdsInSource", "scanForStepToolDeclarations",
 ]);
 
