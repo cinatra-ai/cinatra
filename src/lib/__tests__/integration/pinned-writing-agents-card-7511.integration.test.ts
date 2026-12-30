@@ -314,10 +314,14 @@ function arriving(args: Values, values: Values, config: unknown, words: string):
   const item = subject && subject !== "malformed" ? args[subject.artifactId] : undefined;
   const filled: Values = {};
   for (const [name, source] of Object.entries(declaration?.bind?.fromRow ?? {})) {
-    filled[name] = source.key
+    const raw = source.key
       ? (values[source.input] as Values[]).find(record => record[source.key!] === item)?.[source.field!]
       : values[source.input];
+    // A row is filled as the card draws it: a number or a true-or-false value arrives as its text.
+    filled[name] = typeof raw === "number" || typeof raw === "boolean" ? String(raw) : raw;
   }
+  const parent = declaration?.bind?.belongsTo && values[declaration.bind.belongsTo.input];
+  if (typeof parent === "string" && parent.trim()) filled.belongsTo = parent;
   const text = declaration?.bind?.revisionText;
   if (text) filled[text] = words;
   return { ...args, ...filled };
@@ -587,6 +591,16 @@ it("expects a model's call to arrive with the row and the text of its own item",
   const values = { who: [{ artifactId: "a", email: "a@example.test" }, { artifactId: "b", email: "b@example.test" }], sender: "s" };
   expect(arriving(args, values, config, "words of b"))
     .toEqual({ ...args, to: "b@example.test", from: "s", body: "words of b" });
+  // A number and a true-or-false row arrive as text, and a filled belongsTo input arrives too.
+  const bound = { outward: {
+    subject: config.outward.subject,
+    bind: { fromRow: { count: { input: "count" }, flag: { input: "flag" } }, belongsTo: { input: "parent" } },
+  } };
+  const given = arriving(args, { count: 7, flag: false, parent: "thread-1" }, bound, "unused");
+  expect(given).toEqual({ ...args, count: "7", flag: "false", belongsTo: "thread-1" });
+  expect(given).not.toEqual({ ...args, count: 7, flag: false, belongsTo: "thread-1" });
+  expect(given).not.toEqual({ ...args, count: "7", flag: "false" });
+  expect(arriving(args, { count: 7, flag: true, parent: " " }, bound, "unused")).toEqual({ ...args, count: "7", flag: "true" });
 });
 
 /** What is wrong with the tools a publishing step lists: none of them acts outward, or one states nothing. */
@@ -611,6 +625,8 @@ const REPO = resolve(__dirname, "../../../..");
 const THIS_REL = "src/lib/__tests__/integration/pinned-writing-agents-card-7511.integration.test.ts";
 const GAPS_REL = "scripts/audit/pinned-writing-agents-card.known-gaps.json";
 
+const gapKey = (gap: KnownGap) => `${gap.pack} :: ${gap.fails}`;
+
 /** The recorded list of the writing agents that do not pass yet; throws when the text is not one. */
 function readGaps(text: string): KnownGap[] {
   const { gaps } = JSON.parse(text) as { gaps?: KnownGap[] };
@@ -618,11 +634,12 @@ function readGaps(text: string): KnownGap[] {
     value => typeof value === "string" && value.length > 0))) {
     throw new Error("the list has no array \"gaps\" of entries with pack, fails, reason and issue");
   }
+  // The growth check counts each key once, so a second copy of a gap is refused here.
+  if (new Set(gaps.map(gapKey)).size !== gaps.length) throw new Error("the list has the same gap twice");
   return gaps;
 }
 
 const KNOWN_GAPS = readGaps(readFileSync(join(REPO, GAPS_REL), "utf8"));
-const gapKey = (gap: KnownGap) => `${gap.pack} :: ${gap.fails}`;
 
 it("keeps the recorded known gaps from growing against the base branch", async () => {
   const { compareFloorWithBase, introducesList, newKeys } = await import("../../../../scripts/audit/lib/floor-base-guard.mjs");
@@ -637,10 +654,10 @@ it("keeps the recorded known gaps from growing against the base branch", async (
   expect(guard.ok, guard.lines.join("\n")).toBe(true);
 }, 120_000);
 
-/** The failures that count, over the known gaps. Each failure starts with its pack's name. A gap takes only the failure
- * it names, so another failure of the same agent counts. A pack that is not checked out here is not judged. */
+/** The failures that count, over the known gaps. A failure is its pack's name, then the step where it has one, then
+ * what is wrong. A gap takes only the failure that reads so in full, so another step or failure of the agent counts. A pack that is not checked out here is not judged. */
 function judgeGaps(failures: string[], gaps: KnownGap[], pinned: string[], notRead: string[]) {
-  const of = (gap: KnownGap) => (failure: string) => failure.startsWith(`${gap.pack} `) && failure.includes(gap.fails);
+  const of = (gap: KnownGap) => (failure: string) => failure === `${gap.pack} ${gap.fails}`;
   const judged = failures.filter(failure => !gaps.some(gap => of(gap)(failure)));
   for (const gap of gaps) {
     if (notRead.includes(gap.pack)) continue;
@@ -652,7 +669,7 @@ function judgeGaps(failures: string[], gaps: KnownGap[], pinned: string[], notRe
 
 const MADE_UP_GAP: KnownGap =
   { pack: "@made-up/note-agent", fails: "needs a publishing step", reason: "a made-up gap", issue: "cinatra#1" };
-const MADE_UP_FAILURE = "@made-up/note-agent — AssertionError: @made-up/note-agent needs a publishing step";
+const MADE_UP_FAILURE = "@made-up/note-agent needs a publishing step";
 
 it("fails a known gap once its agent passes both answers", () => {
   expect(judgeGaps([MADE_UP_FAILURE], [MADE_UP_GAP], ["@made-up/note-agent"], [])).toEqual([]);
@@ -667,9 +684,23 @@ it("fails a known gap whose agent is no longer pinned", () => {
 });
 
 it("keeps the failure of an agent that is not on the known gaps, and another failure of one that is", () => {
-  const other = "@made-up/note-agent-two — AssertionError: @made-up/note-agent-two needs a publishing step";
+  const other = "@made-up/note-agent-two needs a publishing step";
   const second = "@made-up/note-agent send send note_send Allow — AssertionError: nothing delivered";
   expect(judgeGaps([MADE_UP_FAILURE, other, second], [MADE_UP_GAP], ["@made-up/note-agent"], [])).toEqual([other, second]);
+});
+
+it("takes for a gap one step's failure, read in full, and no other with its words", () => {
+  const gap = { ...MADE_UP_GAP, fails: "send lists note_send, which states nothing about acting outward" };
+  const known = `${gap.pack} ${gap.fails}`;
+  const second = `${gap.pack} send_again lists note_send, which states nothing about acting outward`;
+  const longer = `${known} — and more`;
+  expect(judgeGaps([known, second, longer], [gap], [gap.pack], [])).toEqual([second, longer]);
+});
+
+it("refuses a list of known gaps that writes one gap twice", () => {
+  expect(readGaps(JSON.stringify({ gaps: [MADE_UP_GAP, { ...MADE_UP_GAP, fails: "another" }] }))).toHaveLength(2);
+  expect(() => readGaps(JSON.stringify({ gaps: [MADE_UP_GAP, { ...MADE_UP_GAP, reason: "again" }] })))
+    .toThrow("the same gap twice");
 });
 
 it.skipIf(!enabled)("each pinned writer stops without delivery on Do not allow and delivers once on Allow", async () => {
@@ -717,7 +748,10 @@ it.skipIf(!enabled)("each pinned writer stops without delivery on Do not allow a
     try {
       const publishing = collectPublishingSteps(flow);
       if (!publishing.ok) throw new Error(publishing.error);
-      expect(publishing.steps, `${name} needs a publishing step`).not.toHaveLength(0);
+      if (!publishing.steps.length) {
+        failures.push(`${name} needs a publishing step`);
+        continue;
+      }
       const compiled = collectPublishRows(flow, publishing.steps);
       if (!compiled.ok) throw new Error(compiled.error);
       // The lifecycle boot can already have seeded the package's unique template.
