@@ -41,8 +41,8 @@ function addConstraintIfAbsentSql(schemaName: string, table: string, constraintN
         END IF;`;
 }
 
-/** How much longer the lease of an answer whose page went away is (cinatra#7964). It is
- *  renewed as often as the others, so without this time it says the same as theirs. */
+/** How much longer the lease of an answer is that goes on without its page (cinatra#7964).
+ *  It is renewed as often as the others, so without this time it says the same as theirs. */
 export const LONGER_WHEN_LEFT_MS = 580_000;
 export const LONGER_WHEN_LEFT = `CASE WHEN end_reason = 'left' THEN ${LONGER_WHEN_LEFT_MS} ELSE 0 END * interval '1 millisecond'`;
 /** No server renews this answer any more. Null for a turn that never had a lease. */

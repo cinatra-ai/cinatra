@@ -3,8 +3,8 @@
  * starts, also when the provider calls it.
  *
  * The real transport of the tool server with the verifiers of the application, the real
- * tokens and a real Postgres. The tools are stand-ins, and so are the membership and the
- * sign-in of the person, whose tables belong to other parts of the application.
+ * tokens and a real Postgres. The tools are stand-ins, and so is the membership of the
+ * person, whose table belongs to another part of the application.
  *
  *   SUPABASE_DB_URL=<scratch DSN> REDIS_URL=<scratch Redis> pnpm test:server-owned-answer
  */
@@ -24,10 +24,6 @@ vi.mock("../../../packages/mcp-server/src/actor-identity", async (original) => (
   ...(await original<object>()),
   resolveOrgRoleFromMembership: async () => "org_member",
 }));
-vi.mock("@/lib/widget-session-binding", async (original) => ({
-  ...(await original<object>()),
-  readWidgetTokenParentLiveness: () => "live",
-}));
 
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 const RUN = process.env.CINATRA_SERVER_OWNED_ANSWER_REALDB === "1";
@@ -36,17 +32,14 @@ const THREADS = `"${SCHEMA}"."assistant_threads"`;
 const TURNS = `"${SCHEMA}"."assistant_turns"`;
 const MCP_URL = "http://localhost:3000/api/mcp";
 const PERSON = { delegation: "chat", userId: "u-1", orgId: "org-1", platformRole: "member", assistant: "assistant-1" } as const;
-const VISITOR = { userId: "u-1", orgId: "org-1", instanceId: "site-1", kind: "wordpress", jti: "j-1", parentJti: "p-1", assistant: "assistant-1" } as const;
 /** The flow of the agent that an answer starts, and the step that calls a tool. */
 const FLOW = path.resolve(__dirname, "../../../packages/agents/src/__tests__/fixtures/synthetic-gemini-agent.json");
 const STEP = "call_llm_bridge";
-/** The tool that the window may call. */
-const WINDOW_TOOL = "agent_named_start";
 
 describe.skipIf(!RUN)("a tool that the provider calls for an answer", () => {
   let db: Client;
   let store: typeof import("@/lib/assistant-answer-store");
-  let tokens: typeof import("@/lib/chat-mcp-actor-token") & typeof import("@/lib/widget-mcp-actor-token");
+  let tokens: typeof import("@/lib/chat-mcp-actor-token");
   let post: (request: Request) => Promise<Response>;
   /** The tool: it says that it began, and ends when `finish` settles. */
   let began: () => void;
@@ -65,7 +58,7 @@ describe.skipIf(!RUN)("a tool that the provider calls for an answer", () => {
     (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized = true;
 
     store = await import("@/lib/assistant-answer-store");
-    tokens = { ...(await import("@/lib/chat-mcp-actor-token")), ...(await import("@/lib/widget-mcp-actor-token")) };
+    tokens = await import("@/lib/chat-mcp-actor-token");
     const { createMcpServerMount, mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
     const { coreDelegatedChatAdmissionSnapshot } = await import("@cinatra-ai/mcp-server/core-delegated-chat-surface");
     const { isRunExecutedSourceCurrent } = await import("@cinatra-ai/agents/store");
@@ -76,16 +69,13 @@ describe.skipIf(!RUN)("a tool that the provider calls for an answer", () => {
       verifyDelegatedActorToken: await verifierOfTheApplication(),
       isRunExecutedSourceCurrent,
       registerCapabilities: (srv) => {
-        // Both start an agent: the first one for the chat, the second one for the window on a public site.
-        for (const name of ["agent_run", "agent_named_start"]) {
-          srv.registerTool(name, { description: "A stand-in", inputSchema: z.object({}) }, async () => {
-            began();
-            await finish;
-            const { userId, orgId } = mcpRequestContextStorage.getStore()!;
-            agent = { runId: `agent-${randomUUID()}`, userId: userId!, orgId: orgId! };
-            return { content: [{ type: "text", text: "the tool ran" }] };
-          });
-        }
+        srv.registerTool("agent_run", { description: "A stand-in", inputSchema: z.object({}) }, async () => {
+          began();
+          await finish;
+          const { userId, orgId } = mcpRequestContextStorage.getStore()!;
+          agent = { runId: `agent-${randomUUID()}`, userId: userId!, orgId: orgId! };
+          return { content: [{ type: "text", text: "the tool ran" }] };
+        });
       },
     });
     post = mount.TransportHandlers.POST;
@@ -108,18 +98,15 @@ describe.skipIf(!RUN)("a tool that the provider calls for an answer", () => {
       threadId: id, checked: { ownerUserId: "u-1", teamId: null }, askedBy: "u-1", assistantUserId: null, messageId: randomUUID(), promptMessageId: null, slot: store.CONVERSATION_SLOT,
     });
     if (claim.kind !== "started") throw new Error(`expected a new answer, got ${claim.kind}`);
-    const token = tokens.issueChatMcpActorToken(PERSON, { audience: MCP_URL, turnRunId: claim.runId });
-    // The same answer, asked for in the window on a public site.
-    const windowToken = tokens.issueWidgetMcpActorToken({ ...VISITOR, turnRunId: claim.runId }, { audience: MCP_URL });
-    return { threadId: id, runId: claim.runId, token, windowToken };
+    return { threadId: id, runId: claim.runId, token: tokens.issueChatMcpActorToken(PERSON, { audience: MCP_URL, turnRunId: claim.runId }) };
   }
   const ask = (token: string, method: string, params: object) => post(new Request(MCP_URL, {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
   }));
-  async function callTool(token: string, name = "agent_run"): Promise<string> {
-    const response = await ask(token, "tools/call", { name, arguments: {} });
+  async function callTool(token: string): Promise<string> {
+    const response = await ask(token, "tools/call", { name: "agent_run", arguments: {} });
     if (response.status !== 200) return String(response.status);
     return (await response.json()).result.content[0].text;
   }
@@ -212,7 +199,7 @@ describe.skipIf(!RUN)("a tool that the provider calls for an answer", () => {
     expect(await callTool(agentToken)).toBe("the tool ran");
   });
 
-  it("runs until the end of an answer whose page went away, as before", async () => {
+  it("runs until the end of an answer that goes on without its page", async () => {
     const { runId, token } = await answer();
     await store.checkAnswer(runId, { renew: true, left: true });
     expect(await callTool(token)).toBe("the tool ran");
@@ -221,23 +208,22 @@ describe.skipIf(!RUN)("a tool that the provider calls for an answer", () => {
   });
 
   it.each([
-    ["its page is there", false, "20 seconds"],
-    ["its page went away", true, "20 seconds"],
-    ["its page went away, and its long lease is nearly over", true, "590 seconds"],
-  ])("does not start for an answer that no server renews any more, also without a stored end: %s", async (_name, left, since) => {
-    const { runId, token, windowToken } = await answer();
-    const both = async () => [await callTool(token), await callTool(windowToken, WINDOW_TOOL)];
+    ["with its page", false, "20 seconds"],
+    ["without its page", true, "20 seconds"],
+    ["without its page, and its long lease is nearly over", true, "590 seconds"],
+  ])("does not start for an answer that no server renews any more: %s", async (_name, left, since) => {
+    const { runId, token } = await answer();
     await store.checkAnswer(runId, { renew: true, left });
-    expect(await both()).toEqual(["the tool ran", "the tool ran"]);
+    expect(await callTool(token)).toBe("the tool ran");
     // The last renewal was so long ago.
     await db.query(`UPDATE ${TURNS} SET lease_expires_at = lease_expires_at - $2::interval WHERE run_id = $1`, [runId, since]);
-    expect(await both()).toEqual(["401", "401"]);
+    expect(await callTool(token)).toBe("401");
     // Its server only stood still, and nobody closed the answer meanwhile.
     await store.checkAnswer(runId, { renew: true, left });
-    expect(await both()).toEqual(["the tool ran", "the tool ran"]);
+    expect(await callTool(token)).toBe("the tool ran");
   });
 
-  it("runs for an answer whose page went away, also when a renewal from before comes after that", async () => {
+  it("runs for an answer that goes on without its page, also when a renewal from before comes after that", async () => {
     const { runId, token } = await answer();
     await store.checkAnswer(runId, { renew: true, left: true });
     await store.checkAnswer(runId, { renew: true });
@@ -260,21 +246,5 @@ describe.skipIf(!RUN)("a tool that the provider calls for an answer", () => {
       clearInterval(heart);
       await db.query("ROLLBACK");
     }
-  });
-
-  it("runs for the window on a public site while its answer runs, and not after a request to stop it", async () => {
-    const { threadId, runId, windowToken } = await answer();
-    expect(await callTool(windowToken, WINDOW_TOOL)).toBe("the tool ran");
-    await store.requestAnswerStop({ threadId, answer: runId });
-    expect(await callTool(windowToken, WINDOW_TOOL)).toBe("401");
-  });
-
-  it("does not start for the window on a public site after the end of its answer, also while the next one runs", async () => {
-    const first = await answer();
-    expect(await callTool(first.windowToken, WINDOW_TOOL)).toBe("the tool ran");
-    await store.endAnswer({ runId: first.runId, reason: "done", content: null });
-    expect(await callTool(first.windowToken, WINDOW_TOOL)).toBe("401");
-    const second = await answer(first.threadId);
-    expect([await callTool(first.windowToken, WINDOW_TOOL), await callTool(second.windowToken, WINDOW_TOOL)]).toEqual(["401", "the tool ran"]);
   });
 });

@@ -7,14 +7,13 @@ import { answerRuns } from "@/lib/assistant-answer-store";
  * The actor that the MCP transport gets from the token of the signed-in chat
  * (cinatra#7964).
  *
- * The provider calls most tools of a chat answer by itself, with this token. It
- * goes on for a moment after the answer was stopped or closed, and nobody waits for
- * those calls. So the token names the run of its answer, and it is refused as soon
- * as that answer has ended or was asked to stop, and also when no server renews it any
- * more, because the end of an answer can fail to be stored (`answerRuns`). The token of
- * the public window has the same rule (`widget-mcp-actor-authorization.ts`).
+ * The provider calls most tools of a chat answer by itself, with this token. It names
+ * the run of its answer, and it works only while this answer runs (`answerRuns`): until
+ * its end, a request to stop it, or 20 seconds after its server renewed it for the last
+ * time. The token of the public window names its run too, and has a check of its own
+ * (`widget-mcp-actor-authorization.ts`).
  *
- * An answer whose page went away has not ended. Its token works until its end.
+ * An answer that goes on without its page has not ended. Its token works until its end.
  *
  * - A call that was let in before is carried out to its end.
  * - An agent that the answer started has a token of its own and goes on.
