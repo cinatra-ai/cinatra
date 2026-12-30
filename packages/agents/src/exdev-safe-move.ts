@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { existsSync, type Stats } from "node:fs";
 import {
   access,
@@ -263,6 +263,18 @@ async function makeFolder(folder: string, made: string[]): Promise<void> {
   await mkdir(folder, { recursive: true });
 }
 
+/**
+ * The place that a link names, as the file system finds it: every folder on the way must
+ * be there and is followed first, so a `..` leaves the folder that a link leads to.
+ */
+async function goalOf(link: string): Promise<string> {
+  const goal = await readlink(link);
+  const cut = goal.lastIndexOf("/") + 1;
+  // Joined as text: path.join would take a `..` away before the links are followed.
+  const start = path.isAbsolute(goal) ? "" : `${await realpath(path.dirname(link))}/`;
+  return path.join(await realpath(`${start}${goal.slice(0, cut)}`), goal.slice(cut));
+}
+
 /** The file that a write to `file` changes. A link stays: the file it leads to gets the text, also when that one is not there yet. */
 async function fileBehind(file: string): Promise<{ target: string; earlier: Stats | null }> {
   let target = file;
@@ -272,7 +284,7 @@ async function fileBehind(file: string): Promise<{ target: string; earlier: Stat
       throw err;
     });
     if (earlier?.isSymbolicLink()) {
-      target = path.resolve(await realpath(path.dirname(target)), await readlink(target));
+      target = await goalOf(target);
       continue;
     }
     if (earlier && !earlier.isFile()) throw new Error(`not a file: ${file}`);
@@ -285,9 +297,9 @@ async function fileBehind(file: string): Promise<{ target: string; earlier: Stat
 
 /** Writes the new text beside its file, with the mode and, where the system allows it, the owner of the earlier file. */
 async function writeFresh(fresh: string, text: string, earlier: Stats | null): Promise<void> {
-  if (!earlier) return writeFile(fresh, text, "utf8");
+  if (!earlier) return writeFile(fresh, text, { encoding: "utf8", flag: "wx" });
   const mode = earlier.mode & 0o777;
-  await writeFile(fresh, text, { encoding: "utf8", mode });
+  await writeFile(fresh, text, { encoding: "utf8", flag: "wx", mode });
   await chmod(fresh, mode);
   const { uid, gid } = await stat(fresh);
   if (uid !== earlier.uid || gid !== earlier.gid) await chown(fresh, earlier.uid, earlier.gid).catch(() => undefined);
@@ -312,7 +324,8 @@ export async function writePackageFiles(root: string, files: PackageFile[], fold
       const at = path.join(root, file.path);
       await makeFolder(path.dirname(at), made);
       const { target, earlier } = await fileBehind(at);
-      const beside = path.join(path.dirname(target), `.${path.basename(target)}.${randomUUID()}`);
+      // A short name of its own: the name of the file can already be as long as the system allows.
+      const beside = path.join(path.dirname(target), `.${randomBytes(6).toString("hex")}`);
       const entry = { target, fresh: `${beside}.new`, aside: `${beside}.before`, isAside: false, isPlaced: false };
       staged.push(entry);
       await writeFresh(entry.fresh, file.text, earlier);

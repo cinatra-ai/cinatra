@@ -173,10 +173,10 @@ async function everything(folder: string) {
   return found;
 }
 
-/** Puts a link in the place of the skill file. */
-async function linkedSkillFile(goal: string) {
-  await fs.rm(path.join(root, SKILL_FILE));
-  await fs.symlink(goal, path.join(root, SKILL_FILE));
+/** Puts a link in the place of the skill file, or of another file of the package. */
+async function linkedSkillFile(goal: string, file = SKILL_FILE) {
+  await fs.rm(path.join(root, file));
+  await fs.symlink(goal, path.join(root, file));
 }
 
 beforeEach(async () => {
@@ -312,7 +312,7 @@ describe("a source tool that fails while it writes", () => {
   });
 
   // Catches: a package file that is replaced before the link of the skill file is followed.
-  it.each(WITH_A_SKILL_FILE.flatMap((name) => ["SKILL.md", "../../no-folder/SKILL.md"].map((goal) => [name, goal])))(
+  it.each(WITH_A_SKILL_FILE.flatMap((name) => ["SKILL.md", "../../no-folder/SKILL.md", "no-folder/../../../README.md", "../../README.md/", ".."].map((goal) => [name, goal])))(
     "%s changes nothing when the skill file is a link to %s",
     async (name, goal) => {
       await existingPackage(root);
@@ -326,7 +326,8 @@ describe("a source tool that fails while it writes", () => {
   // Catches: a file that the way back leaves behind a link, and a link that it replaces.
   it.each(WITH_A_SKILL_FILE)("%s takes the new file behind a link away again", async (name) => {
     await existingPackage(root);
-    await linkedSkillFile("../../not-there-yet.md");
+    // The package file is in its place when the skill file fails.
+    await linkedSkillFile("not-there-yet.json", "package.json");
     const before = await everything(root);
     expect(await call(name, { renames: [4] })).toEqual(BROKEN);
     expect(await everything(root)).toEqual(before);
@@ -415,6 +416,33 @@ describe("a source tool that writes an existing package", () => {
       expect(await fs.readFile(path.join(root, file), "utf-8")).toBe(VALID_SKILL_MD);
     },
   );
+
+  // Catches: a `..` that is taken away before the link to a folder is followed, so that another file is written.
+  // red-first-pin: skill_source_write finds the file of a link as the file system does
+  // red-first-pin: artifact_source_write finds the file of a link as the file system does
+  // red-first-pin: agent_source_write_files (skill) finds the file of a link as the file system does
+  // red-first-pin: agent_source_write_files (artifact) finds the file of a link as the file system does
+  it.each(WITH_A_SKILL_FILE)("%s finds the file of a link as the file system does", async (name) => {
+    const near = `skills/${SLUG}/notes.md`;
+    await existingPackage(root, { ...EARLIER, [near]: "Not this one.", "shared/notes.md": "This one.", "shared/deep/a.md": "" });
+    await fs.symlink("../../shared/deep", path.join(root, "skills", SLUG, "linked"));
+    await linkedSkillFile("linked/../notes.md");
+    expect(await call(name)).toMatchObject({ written: true });
+    expect(await everything(root)).toMatchObject({ [near]: "Not this one.", "shared/notes.md": VALID_SKILL_MD });
+  });
+
+  // Catches: a name beside the file that is longer than the system allows.
+  // red-first-pin: skill_source_write writes a file with a very long name
+  // red-first-pin: artifact_source_write writes a file with a very long name
+  // red-first-pin: agent_source_write_files (skill) writes a file with a very long name
+  // red-first-pin: agent_source_write_files (artifact) writes a file with a very long name
+  it.each(WITH_A_SKILL_FILE)("%s writes a file with a very long name", async (name) => {
+    const long = `${"n".repeat(250)}.md`;
+    await existingPackage(root, { ...EARLIER, [long]: "Notes." });
+    await linkedSkillFile(`../../${long}`);
+    expect(await call(name)).toMatchObject({ written: true });
+    expect((await everything(root))[long]).toBe(VALID_SKILL_MD);
+  });
 
   // Catches: a folder that is made in the place of a link to a folder.
   // red-first-pin: skill_source_write writes into a skill folder that is a link
