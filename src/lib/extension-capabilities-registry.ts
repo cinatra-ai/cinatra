@@ -392,8 +392,7 @@ const nested = (name: string, what: string) => `${name} in ${what[0].toLowerCase
 function isPlainObject(value: unknown): value is object {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const prototype: object | null = Object.getPrototypeOf(value);
-  // The basic prototype, also of another realm: only that one has this name of its own.
-  if (prototype !== null && !Object.hasOwn(prototype, "isPrototypeOf")) return false;
+  if (prototype !== null && prototype !== Object.prototype) return false;
   return Reflect.ownKeys(value).every((name) => {
     const field = Object.getOwnPropertyDescriptor(value, name);
     return typeof name === "string" && field?.enumerable === true && "value" in field;
@@ -530,15 +529,22 @@ const GATEWAY_MEMBER_RULES = {
     await decide({ connectorKey: text(args[0]), connectionIds: [text(args[1])] });
     return proceed();
   },
-  // Only the records that the decision was asked about are removed: one saved meanwhile stays.
+  // Only the connections that the decision was asked about are removed. One that was saved meanwhile stays, also under
+  // the id of another person's connection that it replaced.
   clearNangoConnectionRecords: async ({ gateway, args, decide, proceed }) => {
     const [connectorKey, options] = args as Parameters<NangoSystemSurface["clearNangoConnectionRecords"]>;
-    const savedIds = () => gateway.listSavedNangoConnections(connectorKey, options).map((c) => c.connectionId);
-    const connectionIds = savedIds();
-    await decide({ connectorKey, connectionIds });
-    const askedAbout = new Set(connectionIds);
-    if (savedIds().every((id) => askedAbout.has(id))) return proceed();
-    for (const id of connectionIds) await gateway.removeNangoConnectionRecord(connectorKey, id, options);
+    const saved = () => gateway.listSavedNangoConnections(connectorKey, options).map(({ connectionId, scope, userId }) =>
+      ({ connectionId, owner: scope === "user" ? { scope, userId } : { scope: "app" as const, userId: undefined } }));
+    type Saved = ReturnType<typeof saved>[number];
+    const isIn = (list: Saved[], one: Saved) => list.some(({ connectionId, owner }) =>
+      connectionId === one.connectionId && owner.scope === one.owner.scope && owner.userId === one.owner.userId);
+    const askedAbout = saved();
+    await decide({ connectorKey, connectionIds: askedAbout.map(({ connectionId }) => connectionId) });
+    if (saved().every((one) => isIn(askedAbout, one))) return proceed();
+    // Read again before each: a removal waits too.
+    for (const one of askedAbout) {
+      if (isIn(saved(), one)) await gateway.removeNangoConnectionRecord(connectorKey, one.connectionId, one.owner);
+    }
   },
   deleteNangoConnection: deletesOne,
   deleteNangoConnectionStrict: deletesOne,

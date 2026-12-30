@@ -2,6 +2,7 @@
 // connection's key, and waits for the answer. What is then called is what was asked about,
 // whatever the caller does with its own objects meanwhile. The gateway is a double that notes
 // what it is called with; the owner is read from a stand-in for the install records.
+import { runInNewContext } from "node:vm";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { NangoSystemSurface } from "@cinatra-ai/sdk-extensions";
 import { NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
@@ -17,6 +18,8 @@ type Saved = { key?: string; connectionId: string; providerConfigKey: string; sc
 let saved: Saved[];
 /** What the caller does while the owner is read. */
 let meanwhile: () => void;
+/** What happens once a record is removed. */
+let afterRemoval: () => void;
 /** The questions and the calls, in their order: whose connection was asked for, and what the gateway was called with. */
 let log: unknown[][];
 /** How often the owner of a key, or the saved connections, were looked up. */
@@ -48,6 +51,7 @@ beforeEach(() => {
   log = [];
   lookUps = 0;
   meanwhile = () => {};
+  afterRemoval = () => {};
   setConnectionOwnershipReaders({
     listConnectorRecords: async () => {
       lookUps++;
@@ -71,6 +75,11 @@ beforeEach(() => {
         return saved.filter((c) => (c.key ?? "chat") === key && (!options?.scope || (c.scope === options.scope && c.userId === options.userId)));
       },
       ...Object.fromEntries(CHANGING.map((member) => [member, notes(member)])),
+      removeNangoConnectionRecord: (...args: unknown[]) => {
+        const noted = notes("removeNangoConnectionRecord")(...args);
+        afterRemoval();
+        return noted;
+      },
       ...Object.fromEntries(OTHERS.map((member) => [member, (...args: unknown[]) => { log.push([member, ...args]); }])),
     },
   });
@@ -236,7 +245,8 @@ function wrongAt(name: string, value: unknown): [wrong: unknown[], mustBe: strin
   if (typeof value === "string") return [[7, 0, true, false, list, object, call], "a text"];
   if (typeof value === "boolean") return [[7, 0, text, "", list, object, call], "true or false"];
   if (value instanceof Request) return [[7, true, text, list, object, call], "a request"];
-  const others = [new Map([["id", "c-1"]]), Object.create(object), Object.create(Object.assign(Object.create(null), object)), new (class { id = "c-1"; })(), class { static id = "c-1"; },
+  const others = [new Map([["id", "c-1"]]), Object.create(object), Object.create(Object.assign(Object.create(null), object)), new (class { id = "c-1"; })(),
+    Object.create({ ...object, isPrototypeOf: call }), runInNewContext("({ id: 'c-1' })"), class { static id = "c-1"; },
     // A field that is hidden, computed, or named by no text.
     Object.defineProperty({}, "id", { value: "c-1" }), { get id() { return "c-1"; } }, { ...object, [Symbol("id")]: "c-1" }];
   return [[7, 0, true, false, text, "", list, call, ...others], "a plain object"];
@@ -373,7 +383,7 @@ describe("a clearing", () => {
     saved = [{ ...mine, connectionId: "c-1" }, { ...mine, connectionId: "c-2" }];
     meanwhile = () => { saved = [{ ...mine, connectionId: "c-2" }, { ...mine, connectionId: "c-3" }]; };
     await call("clearNangoConnectionRecords", ["chat", OWN]);
-    expect(log).toStrictEqual([...asked("chat", "c-1", "c-2"), ...["c-1", "c-2"].map((id) => ["removeNangoConnectionRecord", "chat", id, OWN])]);
+    expect(log).toStrictEqual([...asked("chat", "c-1", "c-2"), ["removeNangoConnectionRecord", "chat", "c-2", OWN]]);
   });
 
   // red-first-pin: clears once where nothing was saved meanwhile, also where there is nothing to clear
@@ -392,8 +402,26 @@ describe("a clearing", () => {
     await call("clearNangoConnectionRecords", ["chat"]);
     expect(log).toStrictEqual([
       ...asked("chat", "c-1", "c-9"),
-      ["removeNangoConnectionRecord", "chat", "c-1", undefined],
-      ["removeNangoConnectionRecord", "chat", "c-9", undefined],
+      ["removeNangoConnectionRecord", "chat", "c-1", OWN],
+      ["removeNangoConnectionRecord", "chat", "c-9", { scope: "user", userId: "other" }],
     ]);
+  });
+
+  it("leaves a connection that was replaced under the same id: for another person, for everybody, or during the removals", async () => {
+    const forAll = { providerConfigKey: "made-up-chat", connectionId: "c-1", scope: "app" as const };
+    const own = { ...mine, connectionId: "c-1" };
+    for (const [before, after] of [[own, { ...theirs, connectionId: "c-1" }], [own, forAll], [forAll, own], [{ ...own, userId: undefined }, forAll]]) {
+      saved = [before, { ...mine, connectionId: "c-2" }];
+      meanwhile = () => { saved = [after, { ...mine, connectionId: "c-2" }]; };
+      log = [];
+      await call("clearNangoConnectionRecords", ["chat"]);
+      expect(log).toStrictEqual([...asked("chat", "c-1", "c-2"), ["removeNangoConnectionRecord", "chat", "c-2", OWN]]);
+    }
+    saved = [own, { ...mine, connectionId: "c-2" }];
+    meanwhile = () => { saved = [own, { ...mine, connectionId: "c-2" }, theirs]; };
+    afterRemoval = () => { saved = [{ ...theirs, connectionId: "c-2" }]; };
+    log = [];
+    await call("clearNangoConnectionRecords", ["chat"]);
+    expect(log).toStrictEqual([...asked("chat", "c-1", "c-2"), ["removeNangoConnectionRecord", "chat", "c-1", OWN]]);
   });
 });
