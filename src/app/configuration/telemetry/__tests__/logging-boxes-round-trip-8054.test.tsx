@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 // The logging boxes of Configuration > Telemetry: the real page draws them, the fields it drew are posted to the real
 // save action, and the page is drawn a second time from what is stored then. The session, the connectors, the store,
 // the notices and the functions of Next are stand-ins. No browser runs here.
@@ -87,27 +88,26 @@ const ALL = ["apollo", "gemini", "linkedin", "mcpServer", "mcpClient", "openai",
 const SAVABLE = ALL.filter((id) => id !== "linkedin");
 const field = (id: string) => `${id}LoggingEnabled`;
 
-/** The hidden fields of the page as it was drawn last: a browser sends them with every save. */
-let drawnHidden: [string, string][] = [];
+/** The form of the page as it was drawn last. */
+let form: HTMLFormElement;
 
-const attribute = (tag: string, name: string) => new RegExp(`\\s${name}="([^"]*)"`).exec(tag)![1];
+const drawnBoxes = () => [...form.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
 
 /** Draws the page and returns its boxes: field name, and whether it is ticked. */
 async function draw(): Promise<Map<string, boolean>> {
-  const html = renderToStaticMarkup((await SettingsTelemetryPage({})) as React.ReactElement);
-  drawnHidden = (html.match(/<input[^>]*type="hidden"[^>]*>/g) ?? []).map((tag): [string, string] => [attribute(tag, "name"), attribute(tag, "value")]);
-  const boxes = html.match(/<input[^>]*type="checkbox"[^>]*>/g) ?? [];
-  return new Map(boxes.map((tag): [string, boolean] => [attribute(tag, "name"), /\schecked=/.test(tag)]));
+  const page = document.createElement("div");
+  page.innerHTML = renderToStaticMarkup((await SettingsTelemetryPage({})) as React.ReactElement);
+  form = page.querySelector("form")!;
+  return new Map(drawnBoxes().map((box): [string, boolean] => [box.name, box.checked]));
 }
 
 const ticked = async () => [...(await draw())].filter(([, on]) => on).map(([name]) => name);
 
-/** Posts the form that was drawn last as a browser does: a ticked box sends its name with "on", an empty box sends nothing. */
+/** Ticks these boxes of the form that was drawn last, empties all others, and posts what the form itself then holds. */
 async function post(ids: string[]) {
-  const form = new FormData();
-  for (const [name, value] of drawnHidden) form.append(name, value);
-  for (const id of ids) form.set(field(id), "on");
-  await saveDevelopmentLoggingAction(form);
+  for (const id of ids) expect(drawnBoxes().map((box) => box.name)).toContain(field(id));
+  for (const box of drawnBoxes()) box.checked = ids.map(field).includes(box.name);
+  await saveDevelopmentLoggingAction(new FormData(form));
 }
 
 /** Stores these logs on and all others off. */
@@ -217,8 +217,10 @@ describe("the logging boxes of Configuration > Telemetry (#8054)", () => {
   });
 
   it.each(["made-up", "constructor"])("refuses the id '%s' that is not in the list, and passes it to no connector", async (id) => {
-    drawnHidden = [["logsShownEmpty", id]];
-    await expect(post([id])).rejects.toThrow(`No active connector saves the log "${id}".`);
+    const made = new FormData();
+    made.append("logsShownEmpty", id);
+    made.append(field(id), "on");
+    await expect(saveDevelopmentLoggingAction(made)).rejects.toThrow(`No active connector saves the log "${id}".`);
     expect(h.saves).toEqual([]);
     expect(h.mcpWrites).toEqual([]);
   });
