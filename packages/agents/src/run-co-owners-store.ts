@@ -16,7 +16,7 @@ import "server-only";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { getTableConfig } from "drizzle-orm/pg-core";
 
-import { isHumanUserType, parseStoredAccessPolicy, templateAdmitsRunCoOwners } from "./auth-policy-types";
+import { parseStoredAccessPolicy, templateAdmitsRunCoOwners } from "./auth-policy-types";
 import { db } from "./db";
 import { holdsMembershipRoleSql } from "./membership-role-sql";
 import { agentRuns, agentTemplates, runCoOwners } from "./schema";
@@ -96,13 +96,14 @@ export async function clearRunRunBy(runId: string): Promise<void> {
  * Carry grants held in both lists by current members of the run's organization. Each list
  * keeps its own grantor.
  *
- * WHAT THE RUN'S PAGE ASKS before it adds a co-owner is asked here: the person is human
- * (isHumanUserType) and the policy row of the new run's agent, read as the page reads it,
+ * WHAT THE RUN'S PAGE ASKS before it adds a co-owner is asked here: the person is human and
+ * the policy row of the new run's agent, read as the page reads it,
  * admits co-owners (templateAdmitsRunCoOwners). The agent itself must still exist: a policy row
  * can outlive it. Both rows are held until the copy commits, the agent first, as its writer
  * takes them. With no row there is nothing to hold, and nobody is carried.
  *
- * ONE STATEMENT reads the lists as they stood when it began and writes both copies. It holds
+ * ONE STATEMENT reads both lists as they stood when it began, decides who is a person and
+ * writes both copies: a change of the lists is in it whole or not at all. It holds
  * the membership rows until it commits and passes over one whose removal is under way, as the
  * notice does (./run-wait-notifier). No lock outlives the transaction. It locks no row of the
  * schedule's lists: a removal there never waits.
@@ -131,23 +132,20 @@ export async function carryCoOwnersToScheduledRun({
         WHERE resource_kind = 'agent_template' AND resource_id = ${agent.rows[0].id}
         FOR SHARE`);
       if (!templateAdmitsRunCoOwners(parseStoredAccessPolicy(parent.rows[0]?.policy))) return;
-      const listed = await tx.execute<{ id: string; user_type: string | null }>(sql`
-        SELECT person.id, person."userType" AS user_type FROM ${runCoOwners} own
-        JOIN public."user" person ON person.id = own.user_id
-        WHERE own.run_id = ${scheduleRunId}`);
-      const humans = listed.rows.filter((row) => isHumanUserType(row.user_type)).map((row) => row.id);
-      if (humans.length === 0) return;
       await tx.execute(sql`
         WITH carried AS MATERIALIZED (
           SELECT own.user_id, own.granted_by AS own_by, shared.granted_by AS shared_by
           FROM ${runCoOwners} own
+          -- A person only, as on the run's page: an assistant or bot account is none.
+          JOIN public."user" person ON person.id = own.user_id
+            AND (person."userType" IS NULL OR person."userType" = 'human')
           JOIN ${shared} shared
             ON shared.resource_kind = 'agent_run'
             AND shared.resource_id = own.run_id AND shared.user_id = own.user_id
           JOIN public."member" org_member
             ON org_member."organizationId" = ${orgId} AND org_member."userId" = own.user_id
             AND ${sql.raw(holdsMembershipRoleSql("org_member.role"))}
-          WHERE own.run_id = ${scheduleRunId} AND own.user_id IN ${humans}
+          WHERE own.run_id = ${scheduleRunId}
           FOR KEY SHARE OF org_member SKIP LOCKED
         ), own_copy AS (
           INSERT INTO ${runCoOwners} (run_id, user_id, granted_by)

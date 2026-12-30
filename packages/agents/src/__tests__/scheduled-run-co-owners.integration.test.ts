@@ -324,6 +324,36 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
     warn.mockRestore();
   });
 
+  // The schedule is never without a co-owner: the second one is added before the first goes.
+  it("carries the co-owner who replaced another while the copy was under way", async () => {
+    const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
+    const scheduleRunId = await seedRun();
+    const runId = await seedRun();
+    await grant(scheduleRunId, member, owner);
+    const watcher = new Client({ connectionString: url });
+    await watcher.connect();
+    const { rows } = await c.query(`SELECT pg_backend_pid() AS pid`);
+    await c.query("BEGIN");
+    // The second list is closed to readers, so the copy has to wait before it reads the lists.
+    await c.query(`LOCK TABLE ${shared} IN ACCESS EXCLUSIVE MODE`);
+    const warn = vi.spyOn(console, "warn");
+    const copy = carryCoOwnersToScheduledRun({ scheduleRunId, runId, orgId });
+    try {
+      await vi.waitFor(async () => expect((await waitsFor(watcher, rows[0].pid)).length).toBeGreaterThan(0), 10_000);
+      await grant(scheduleRunId, retained, owner);
+      await c.query(`DELETE FROM ${own} WHERE run_id = $1 AND user_id = $2`, [scheduleRunId, member]);
+      await c.query(`DELETE FROM ${shared} WHERE resource_id = $1 AND user_id = $2`, [scheduleRunId, member]);
+    } finally {
+      await c.query("COMMIT");
+      await copy;
+      await watcher.end();
+    }
+    const expected = [{ user_id: retained, granted_by: owner }];
+    expect(await lists(runId)).toEqual([expected, expected]);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   // Two connections: `c` stands for the other writer.
   it("waits for a narrowing that is under way, and then carries nobody", async () => {
     const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");

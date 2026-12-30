@@ -193,11 +193,6 @@ export function parseStoredAccessPolicy(stored: unknown): (AgentAuthPolicy & { s
     : parsed.data;
 }
 
-/** A co-owner is a person: an assistant or bot account is none. */
-export function isHumanUserType(userType: string | null | undefined): boolean {
-  return userType == null || userType === "human";
-}
-
 /**
  * May a run of this agent have co-owners? `parent` is the agent's stored row in
  * extension_access_policy, or nothing when it has none. The one rule of the run's

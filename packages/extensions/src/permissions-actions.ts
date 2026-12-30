@@ -34,7 +34,7 @@ import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
 // "org" case, so malformed input could otherwise widen access rather
 // than fail closed.
 import { AgentAuthPolicySchema, isExactlyOwner } from "@cinatra-ai/agents/auth-policy";
-import { isHumanUserType, templateAdmitsRunCoOwners } from "@cinatra-ai/agents/auth-policy-types";
+import { templateAdmitsRunCoOwners } from "@cinatra-ai/agents/auth-policy-types";
 
 import {
   type ExtensionKind,
@@ -708,11 +708,19 @@ export async function addExtensionCoOwner(
 
   // Same humans-only direct-add guard as installer assignment.
   const [targetUser] = await betterAuthDb
-    .select({ id: betterAuthUsers.id, userType: betterAuthUsers.userType })
+    .select({ id: betterAuthUsers.id })
     .from(betterAuthUsers)
-    .where(eq(betterAuthUsers.id, targetUserId))
+    .where(
+      and(
+        eq(betterAuthUsers.id, targetUserId),
+        or(
+          isNull(betterAuthUsers.userType),
+          eq(betterAuthUsers.userType, "human"),
+        ),
+      ),
+    )
     .limit(1);
-  if (!targetUser || !isHumanUserType(targetUser.userType)) return { ok: false, error: "user_not_found" };
+  if (!targetUser) return { ok: false, error: "user_not_found" };
 
   // Co-owner containment for agent_run: reject a co-owner add when the
   // parent template's runListVisibility is "owner" — by definition every
