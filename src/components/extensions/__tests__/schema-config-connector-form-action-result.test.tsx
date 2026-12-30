@@ -224,7 +224,6 @@ describe("schema-config action results — the error-banner verdict (#2752)", ()
     ["no error text", NO_BANNER_SURFACE, "Add schedule"],
     ["its own error text", DECLARED_BANNER_SURFACE, "Save"],
   ] as const;
-  // red-first-pin: the time limit, for a connector that declares no error text
   describe.each(SURFACES)("a connector that declares %s", (_which, surface, label) => {
     it.each(UNCERTAIN)("%s: the message says to reload before the next try", async (_what, answer, message) => {
       vi.stubGlobal("fetch", vi.fn(async () => answer()) as unknown as typeof fetch);
@@ -239,7 +238,6 @@ describe("schema-config action results — the error-banner verdict (#2752)", ()
   });
 
   // Catches: the reload advice for an action that the server refused.
-  // red-first-pin: keeps the error text the connector declares
   it.each([
     ["the handler's error", () => Response.json({ error: "Upstream said no." }, { status: 500 })],
     ["a refusal", () => Response.json({ error: "Authentication required." }, { status: 401 })],
