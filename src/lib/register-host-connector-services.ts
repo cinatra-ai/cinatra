@@ -1361,7 +1361,7 @@ export function registerHostConnectorServices(): void {
       const saved = await requireWordPressInstanceAdmin().saveWordPressInstance(
         withDevInstallOwnerBinding("wordpress-mcp", input),
       );
-      return { id: saved.id, connectionId: saved.connectionId };
+      return { id: saved.id, connectionId: saved.connectionId, providerConfigKey: saved.providerConfigKey };
     },
     devPersistLocalInstanceUnvalidated: async (input) => {
       assertDevSetupHostOnly("wordpress-mcp.devPersistLocalInstanceUnvalidated");
@@ -1369,7 +1369,7 @@ export function registerHostConnectorServices(): void {
         await requireWordPressInstanceAdmin().persistLocalDevWordPressInstanceUnvalidated(
           withDevInstallOwnerBinding("wordpress-mcp", input),
         );
-      return { id: persisted.id, connectionId: persisted.connectionId };
+      return { id: persisted.id, connectionId: persisted.connectionId, providerConfigKey: persisted.providerConfigKey };
     },
     // The connector's save handler calls this after every shared save, as does
     // the development reconcile. Despite its legacy "dev" name, it evicts site

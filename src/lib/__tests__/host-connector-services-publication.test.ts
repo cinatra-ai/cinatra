@@ -170,6 +170,8 @@ const WP_ROW = {
   createdAt: "2026-01-01T00:00:00Z",
   updatedAt: "2026-01-02T00:00:00Z",
 };
+/** Every other field that a stored site can have: a save answers the whole site. */
+const WP_ROW_REST = { orgId: "org-1", runBy: "user-1", blogConnectorId: "blog-1", lastValidatedAt: "2026-01-02T00:00:00Z" };
 const WP_SUB = {
   id: "sub-1",
   event_type: "post_published",
@@ -212,11 +214,11 @@ const wordpressConnectorClient = {
   validateWordPressInstanceConnection: async () => ({}),
   saveWordPressInstance: async (...args: unknown[]) => {
     wordpressApiCalls.save.push(args);
-    return { id: WP_ROW.id, connectionId: "nango-wp-1" };
+    return { ...WP_ROW, ...WP_ROW_REST, connectionId: "nango-wp-1", providerConfigKey: "provider-of-the-save" };
   },
   persistLocalDevWordPressInstanceUnvalidated: async (...args: unknown[]) => {
     wordpressApiCalls.devPersist.push(args);
-    return { id: WP_ROW.id, connectionId: "nango-wp-1" };
+    return { ...WP_ROW, ...WP_ROW_REST, connectionId: "nango-wp-2", providerConfigKey: "provider-of-the-persist" };
   },
   setWordPressInstanceBlogConnector: () => {},
   saveWordPressLoggingSettings: async () => {},
@@ -1755,16 +1757,18 @@ describe("wordpress-mcp dev writers bind the dev owner host-side (cinatra#4720)"
     vi.restoreAllMocks();
   });
 
-  it("dev boot with an owner: devSaveInstance and the unvalidated persist hand the connector the owner's orgId and runBy", async () => {
+  it("dev boot with an owner: devSaveInstance and the unvalidated persist hand the connector the owner's orgId and runBy, and answer the id, the connection and the provider of the site", async () => {
     devBoot(DEV_OWNER);
     await expect(wordpress().devSaveInstance!({ ...HOOK_INPUT })).resolves.toEqual({
       id: "wp-1",
       connectionId: "nango-wp-1",
+      providerConfigKey: "provider-of-the-save",
     });
     expect(wordpressApiCalls.save.at(-1)).toEqual([BOUND]);
     await expect(wordpress().devPersistLocalInstanceUnvalidated!({ ...HOOK_INPUT })).resolves.toEqual({
       id: "wp-1",
-      connectionId: "nango-wp-1",
+      connectionId: "nango-wp-2",
+      providerConfigKey: "provider-of-the-persist",
     });
     expect(wordpressApiCalls.devPersist.at(-1)).toEqual([BOUND]);
   });
