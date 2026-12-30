@@ -324,6 +324,7 @@ describe("the retired field for migrations", () => {
 describe("the folder for migrations", () => {
   const DIR = "cinatra/migrations";
   const FIRST = "ext_example-org_sample__0001_first.mjs";
+  const BACKSLASH = "has a backslash; write the path with forward slashes";
   const withFolder = (names, migrationsDir = DIR, more = {}) => packageOf({ ...more, cinatra: { migrationsDir }, files: Object.fromEntries(names.map((name) => [`${DIR}/${name}`, "export const up = () => {};\n"])) });
   const installed = (files) => preflightExtensionMigrationsFromStore({ storeDir: onDisk(files) });
 
@@ -335,10 +336,14 @@ describe("the folder for migrations", () => {
     ["white space", [FIRST], " ", "non-empty package-relative path"],
     ["a path from the root", [FIRST], `/${DIR}`, "unsafe"],
     ["a path from the root, after ./", [FIRST], `.//${DIR}`, "unsafe"],
-    ["a path from a Windows drive", [FIRST], "C:\\cinatra\\migrations", "unsafe"],
-    ["a path from a Windows drive, with slashes", [FIRST], `C:/${DIR}`, "unsafe"],
-    ["a path from the root of a Windows drive", [FIRST], "\\cinatra\\migrations", "unsafe"],
-    ["a path from a Windows share", [FIRST], "\\\\plum\\pear\\migrations", "unsafe"],
+    ["a backslash", [FIRST], "cinatra\\migrations", BACKSLASH],
+    ["a backslash after ./", [FIRST], "./cinatra\\migrations", BACKSLASH],
+    ["a backslash at the end", [FIRST], `${DIR}\\`, BACKSLASH],
+    ["a path out of the package with a backslash", [FIRST], "..\\migrations", BACKSLASH],
+    ["a path from a Windows drive", [FIRST], "C:\\cinatra\\migrations", BACKSLASH],
+    ["a path from the root of a Windows drive", [FIRST], "\\cinatra\\migrations", BACKSLASH],
+    ["a path from a Windows share", [FIRST], "\\\\plum\\pear\\migrations", BACKSLASH],
+    ["a path from a Windows drive, with slashes", [FIRST], `C:/${DIR}`, "no file of the package lies in", "resolves outside"],
     ["a path out of the package", [FIRST], "../migrations", "unsafe"],
     ["a path that goes up and comes back", [FIRST], `src/../${DIR}`, "unsafe"],
     ["a folder that is not there", [], DIR, "no file of the package lies in", "resolves outside"],
