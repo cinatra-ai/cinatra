@@ -1739,9 +1739,9 @@ export async function clearAgentRunFailureMetadata(id: string): Promise<void> {
 }
 
 export async function readAgentRunLaunchScopeAnchor(id: string, orgId: string): Promise<unknown> {
-  const [row] = await db.select({ launchScopeAnchor: agentRuns.launchScopeAnchor }).from(agentRuns)
+  const [row] = await db.select({ anchor: agentRuns.launchScopeAnchor }).from(agentRuns)
     .where(and(eq(agentRuns.id, id), eq(agentRuns.orgId, orgId))).limit(1);
-  return row?.launchScopeAnchor ?? null;
+  return row?.anchor ?? null;
 }
 
 /** The run a start key already created in this org, or null (see ./run-start-creation-preflight). */

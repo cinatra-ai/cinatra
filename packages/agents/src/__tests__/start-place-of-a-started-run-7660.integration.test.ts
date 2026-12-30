@@ -145,7 +145,7 @@ describe.skipIf(!hasDb)("launch scope inheritance", () => {
     const queue = vi.mocked(enqueueAgentRun);
     queue.mockClear();
     await expect(SetupScreen({
-      agentId: PACKAGE.slice(1), instanceId: "new", scopeBase: base, launchScope: scope,
+      agentId: PACKAGE.slice(1), instanceId: "new", scopeBase: base || null, launchScope: scope,
     })).rejects.toThrow("NEXT_REDIRECT");
     expect(queue).toHaveBeenCalledOnce();
     let runId = queue.mock.calls[0][0].runId;

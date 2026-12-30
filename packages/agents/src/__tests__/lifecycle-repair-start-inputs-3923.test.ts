@@ -62,8 +62,8 @@ vi.mock("../db", () => ({
   db: {
     async transaction(this: unknown, fn: (tx: unknown) => Promise<unknown>) { return fn(this); },
     select: (fields?: Record<string, unknown>) => {
-      if (fields?.launchScopeAnchor) {
-        expect(fields).toEqual({ launchScopeAnchor: agentRuns.launchScopeAnchor });
+      if (fields?.anchor) {
+        expect(fields).toEqual({ anchor: agentRuns.launchScopeAnchor });
         return { from: (table: unknown) => {
           expect(table).toBe(agentRuns);
           return { where: (condition: Parameters<PgDialect["sqlToQuery"]>[0]) => {
@@ -71,8 +71,8 @@ vi.mock("../db", () => ({
             const id = params[0];
             if (id !== "producer-original") throw new Error("Unexpected run read-back");
             expect(params).toEqual([id, "repair-org"]);
-            const launchScopeAnchor = { v: 1, kind: "team", id: "repair-team" };
-            return { limit: async () => [{ launchScopeAnchor }] };
+            const anchor = { v: 1, kind: "team", id: "repair-team" };
+            return { limit: async () => [{ anchor }] };
           } };
         } };
       }
