@@ -1,0 +1,209 @@
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+// cinatra#6324 — how the end of a confirmed tool call is told: "not executed" until the line that starts the tool's
+// handler, "outcome unknown" from there on. Real here: the executor, the in-process primitive call, the pinned
+// dispatch and the extension registry. Stood in: the host's primitive map, the boundary's and the chat admission's
+// answers, the role store and the pending row. An extension's tool has two functions: the one the map captured and the
+// one its registration carries, so that a case sees which one ran.
+
+const hoisted = vi.hoisted(() => ({
+  ran: [] as string[],
+  refused: false,
+  end: (async () => ({ structuredContent: { ok: true } })) as () => Promise<unknown>,
+  tools: new Map<string, unknown>(),
+}));
+
+vi.mock("@/lib/mcp-server", () => ({ buildHostSelfPrimitiveHandlers: async () => new Map(hoisted.tools) }));
+vi.mock("@cinatra-ai/mcp-server", async () => ({
+  mcpRequestContextStorage: (await import("@cinatra-ai/mcp-server/request-context")).mcpRequestContextStorage,
+}));
+vi.mock("@/lib/authz/mcp-boundary", () => ({
+  enforceMcpBoundary: async () =>
+    hoisted.refused ? { allowed: false, shouldBlock: true, reason: "not_admitted" } : { allowed: true },
+}));
+vi.mock("@cinatra-ai/mcp-server/delegated-chat-admission", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  evaluateDelegatedChatAdmission: () => ({ allowed: true }),
+}));
+vi.mock("@/lib/delegated-chat-admission-store", () => ({ loadDelegatedChatAdmissionSnapshot: async () => ({}) }));
+vi.mock("@/lib/auth-session", () => ({ resolveOrgRoleForUser: async () => "member" }));
+
+import { callHostPrimitive, readCallerBoundToolPlan, __resetHostSelfPrimitiveHandlers } from "@/lib/extension-self-mcp";
+import { _resetExtensionMcpForTests, listExtensionMcpTools, registerExtensionMcpTool } from "@/lib/extension-mcp-registry";
+import {
+  computeOutwardTargetFingerprint,
+  computeOutwardToolFingerprint,
+  type ConnectorInstancePendingCallRecord,
+} from "@/lib/connector-instance-pending-call-store";
+import { decidePendingCall, type PendingCallExecutorDeps } from "@/lib/connector-instance-pending-call-executor";
+
+const OWN = "records_publish";
+const HOST = "host_publish";
+
+function register(name: string, target: Record<string, unknown>, captured: () => Promise<unknown>) {
+  hoisted.tools.set(name, {
+    handler: captured,
+    inputSchema: {},
+    planned: {
+      name, registeredName: name, order: 0, declaredClass: undefined, declarationMalformed: false,
+      declaredOutward: { subject: null }, outwardStatement: "acts-outward", ownerPackage: target.packageName,
+      resolvedVersion: "1.0.0", capabilityKey: null, dispatchTarget: { version: "1.0.0", name, ...target },
+      identityFailure: null, reserved: false,
+    },
+  });
+}
+
+async function confirm(
+  name: string,
+  surface: "session" | "chat" = "session",
+  over: Partial<PendingCallExecutorDeps> = {},
+) {
+  const owner = (hoisted.tools.get(name) as { planned: { dispatchTarget: Record<string, string> } }).planned.dispatchTarget;
+  const { kind, packageName, version } = owner as { kind: "host"; packageName: string; version: string };
+  const row = {
+    id: "cipc_o1", callKind: "tool", connectorKey: packageName, instanceId: `tool:${version}`, serverId: `tool:${kind}`,
+    toolName: name, args: { id: "r1" }, argsPreview: "{…}",
+    toolFingerprint: computeOutwardToolFingerprint({ name, declaredOutward: { subject: null } }),
+    targetFingerprint: computeOutwardTargetFingerprint({ kind, packageName, version, name }), surface, userId: "u1",
+    orgId: "org1", context: null, status: "pending", failureCode: null,
+  } as unknown as ConnectorInstancePendingCallRecord;
+  return decidePendingCall(
+    {
+      pendingCallId: row.id, action: "confirm", token: "t",
+      session: { userId: "u1", orgId: "org1", sessionId: "s1" },
+      actor: { principalType: "HumanUser", principalId: "u1", platformRole: "member" } as never,
+    },
+    {
+      verifyToken: (() => ({ pendingCallId: row.id, userId: "u1", orgId: "org1", sessionId: "s1", act: "confirm", jti: "j" })) as never,
+      readPendingCall: async () => row,
+      consumePendingCall: async () => row,
+      recordOutcome: async (_id, end) => ({ record: { ...row, ...end } as never, lateUpgrade: false }),
+      audit: async () => {},
+      hostPrimitives: { callHostPrimitive, readCallerBoundToolPlan },
+      ...over,
+    },
+  );
+}
+
+const marked = (words: string[]) => async () => ({ isError: true, content: words.map((text) => ({ type: "text", text })) });
+const throws = async () => {
+  throw new Error("the site is down");
+};
+
+beforeEach(() => {
+  hoisted.ran.length = 0;
+  hoisted.refused = false;
+  hoisted.end = async () => ({ structuredContent: { ok: true } });
+  hoisted.tools.clear();
+  _resetExtensionMcpForTests();
+  __resetHostSelfPrimitiveHandlers();
+  registerExtensionMcpTool(
+    "@acme/records",
+    {
+      name: OWN, outward: {},
+      handler: async () => {
+        hoisted.ran.push("registration");
+        return hoisted.end();
+      },
+    } as never,
+    { resolvedVersion: "1.0.0" },
+  );
+  register(
+    OWN,
+    { kind: "extension-default", packageName: "@acme/records", registration: listExtensionMcpTools()[0] },
+    async () => {
+      hoisted.ran.push("captured");
+      return { structuredContent: { ok: true } };
+    },
+  );
+  register(HOST, { kind: "host", packageName: "@cinatra-ai/host" }, async () => {
+    hoisted.ran.push("host");
+    return hoisted.end();
+  });
+});
+afterAll(() => {
+  __resetHostSelfPrimitiveHandlers();
+  _resetExtensionMcpForTests();
+});
+
+describe.each(["session", "chat"] as const)("a confirmed %s call of an extension's tool (cinatra#6324)", (surface) => {
+  it("runs the registration's handler, not the captured one", async () => {
+    expect(await confirm(OWN, surface)).toMatchObject({ status: "executed" });
+    expect(hoisted.ran).toEqual(["registration"]);
+  });
+
+  it.each([
+    ["throws", throws],
+    ["marks its answer with words", marked(["the site refused"])],
+    ["marks its answer without words", marked([])],
+  ])("is told as outcome unknown when the handler %s", async (_label, end) => {
+    hoisted.end = end;
+    expect(await confirm(OWN, surface)).toMatchObject({ status: "failed", failureCode: "outcome_unknown" });
+    expect(hoisted.ran).toEqual(["registration"]);
+  });
+
+  it("is told as not executed, with neither function run, when the registration is gone at the dispatch", async () => {
+    const goneAfterTheRead = (async (name: string) => {
+      const plan = await readCallerBoundToolPlan(name);
+      _resetExtensionMcpForTests();
+      return plan;
+    }) as typeof readCallerBoundToolPlan;
+    const end = await confirm(OWN, surface, {
+      hostPrimitives: { callHostPrimitive, readCallerBoundToolPlan: goneAfterTheRead },
+    });
+    expect(end).toMatchObject({ status: "failed", failureCode: "error" });
+    expect(hoisted.ran).toEqual([]);
+  });
+});
+
+it("leaves a call that nobody confirmed on the captured function (cinatra#6324)", async () => {
+  await expect(callHostPrimitive(OWN, {})).resolves.toEqual({ ok: true });
+  expect(hoisted.ran).toEqual(["captured"]);
+});
+
+describe("a confirmed call of a tool of the host (cinatra#6324)", () => {
+  it("is told as not executed when the boundary refuses it", async () => {
+    hoisted.refused = true;
+    expect(await confirm(HOST)).toMatchObject({ status: "failed", failureCode: "error" });
+    expect(hoisted.ran).toEqual([]);
+  });
+
+  it("is told as outcome unknown when the tool throws", async () => {
+    hoisted.end = throws;
+    expect(await confirm(HOST)).toMatchObject({ status: "failed", failureCode: "outcome_unknown" });
+    expect(hoisted.ran).toEqual(["host"]);
+  });
+
+  it("is told as outcome unknown when its answer with data is marked; a direct call still gets the data", async () => {
+    hoisted.end = async () => ({ structuredContent: { state: "half done" }, isError: true });
+    expect(await confirm(HOST)).toMatchObject({ status: "failed", failureCode: "outcome_unknown" });
+    await expect(callHostPrimitive(HOST, {})).resolves.toEqual({ state: "half done" });
+  });
+
+  it("is told as outcome unknown when its end cannot be written", async () => {
+    const written: unknown[] = [];
+    const recordOutcome = vi.fn<NonNullable<PendingCallExecutorDeps["recordOutcome"]>>(async (_id, end) => {
+      written.push(end);
+      return { record: { status: end.status, failureCode: end.failureCode ?? null } as never, lateUpgrade: false };
+    });
+    recordOutcome.mockRejectedValueOnce(new Error("database down"));
+    expect(await confirm(HOST, "session", { recordOutcome })).toMatchObject({ failureCode: "outcome_unknown" });
+    expect(written).toEqual([expect.objectContaining({ status: "failed", failureCode: "outcome_unknown" })]);
+  });
+
+  it("is told as outcome unknown when the tool throws after the time limit", async () => {
+    let fail: (error: Error) => void = () => {};
+    hoisted.end = () => new Promise((_resolve, reject) => { fail = reject; });
+    const written: unknown[] = [];
+    const recordOutcome: PendingCallExecutorDeps["recordOutcome"] = async (_id, end) => {
+      written.push(end.failureCode);
+      return { record: { status: end.status, failureCode: end.failureCode ?? null } as never, lateUpgrade: false };
+    };
+    expect(await confirm(HOST, "session", { recordOutcome, executeTimeoutMs: 200 })).toMatchObject({
+      failureCode: "execution_interrupted",
+    });
+    expect(hoisted.ran).toEqual(["host"]);
+    fail(new Error("the site is down"));
+    await vi.waitFor(() => expect(written).toEqual(["execution_interrupted", "outcome_unknown"]));
+  });
+});

@@ -63,6 +63,7 @@ import {
   type PendingCallStatus,
   type PendingCallStoreDeps,
   runWithOutwardHoldRelease,
+  wasOutwardHoldReleaseStarted,
   type PendingToolCallOwner,
 } from "@/lib/connector-instance-pending-call-store";
 import type { McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
@@ -426,7 +427,7 @@ async function recordAndAuditOutcome(
   return recorded.record;
 }
 
-/** cinatra#6324: how a confirmed connector call is told once it may have run: what it did is unknown. */
+/** cinatra#6324: how a confirmed call is told once it may have run: what it did is unknown. */
 const OUTCOME_UNKNOWN = "outcome_unknown";
 
 async function executeConfirmedCall(
@@ -692,6 +693,11 @@ async function executeConfirmedToolCall(
   const invokeTool = d.invokeTool;
   if (!readToolIdentity || !invokeTool) return failTerminal("tool_executor_unavailable", true);
   const frame = { toolName: row.toolName, surface: row.surface, session, actor: ctx.actor };
+  // cinatra#6324: the call may have run once the line that starts its tool's handler was reached; before it, nothing
+  // ran. From there on, a call that does not end with a stored success is told as outcome unknown.
+  const release = { pendingCallId: row.id, toolName: row.toolName, args };
+  let timedOut = false;
+  const failureCode = () => (wasOutwardHoldReleaseStarted(release) ? OUTCOME_UNKNOWN : "error");
 
   try {
     const current = await readToolIdentity(frame);
@@ -708,9 +714,7 @@ async function executeConfirmedToolCall(
       return failTerminal("tool_changed", true);
     }
 
-    const settled = runWithOutwardHoldRelease({ pendingCallId: row.id, toolName: row.toolName, args }, () =>
-      invokeTool({ ...frame, args }),
-    ).then(
+    const settled = runWithOutwardHoldRelease(release, () => invokeTool({ ...frame, args })).then(
       (result) => ({ ok: true as const, result }),
       (err: unknown) => ({ ok: false as const, err }),
     );
@@ -725,25 +729,27 @@ async function executeConfirmedToolCall(
     if (timer) clearTimeout(timer);
 
     if (raced === TIMED_OUT) {
+      timedOut = true;
       const interrupted = await failTerminal("execution_interrupted", false);
       void settled.then(async (outcome) => {
         try {
           await (outcome.ok
             ? record("executed", { resultSummary: buildResultSummary(outcome.result) })
-            : record("failed", { failureCode: "error" }));
+            : record("failed", { failureCode: failureCode() }));
         } catch (lateErr) {
           console.error("[pending-call-executor] late tool outcome record failed", lateErr);
         }
       });
       return interrupted;
     }
-    if (!raced.ok) return failTerminal("error", false);
+    if (!raced.ok) return failTerminal(failureCode(), false);
     const recorded = await record("executed", { resultSummary: buildResultSummary(raced.result) });
     if (recorded) return decidedFromRow(recorded, false);
     const now = await d.readRow(row.id, d.storeDeps);
     return now ? decidedFromRow(now, true) : { outcome: "refused" };
   } catch {
-    return failTerminal("error", false);
+    // A write that fails past the time limit can leave a call that still goes on and may still start.
+    return failTerminal(timedOut ? OUTCOME_UNKNOWN : failureCode(), false);
   }
 }
 

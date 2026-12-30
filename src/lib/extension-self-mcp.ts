@@ -267,6 +267,13 @@ export async function callHostPrimitive(
     let chatTarget: PlannedPrimitive["dispatchTarget"] =
       captured.planned.identityFailure === null ? captured.planned.dispatchTarget : null;
     let chatSnapshot: DelegatedChatAdmissionSnapshot | undefined;
+    // cinatra#6324: a confirmed call may have run from the one line that starts its handler, the serving version
+    // already chosen. Whatever ends it before that line refuses a call that did not run.
+    const { outwardHoldReleaseAwaits, markOutwardHoldReleaseStarted } = await import(
+      "@/lib/connector-instance-pending-call-store"
+    );
+    const confirmed = outwardHoldReleaseAwaits(primitiveName);
+    const starts = () => markOutwardHoldReleaseStarted(primitiveName);
     // (a) THE SHARED EVALUATOR — parity with the live transport's registration
     // choke point and call-time guard: the same pure function, the same planned
     // primitive identity, the same immutable request snapshot.
@@ -335,8 +342,19 @@ export async function callHostPrimitive(
           "@/lib/extension-authorized-dispatch"
         );
         handler = (pinnedInput: unknown) =>
-          dispatchAuthorizedExtensionPrimitive(pinned, pinnedInput);
+          dispatchAuthorizedExtensionPrimitive(pinned, pinnedInput, starts);
       }
+    } else if (confirmed && captured.planned.dispatchTarget && captured.planned.dispatchTarget.kind !== "host") {
+      // cinatra#6324: a confirmed call of an extension's tool takes the pinned dispatch on the person's own session
+      // too. The captured wrapper chooses the serving version inside itself and can still refuse there.
+      const pinned = (await resolveCallerBoundIdentity(captured.planned))?.dispatchTarget;
+      if (!pinned) {
+        throw new Error(
+          `[extension-self-mcp] "${primitiveName}": identity_unresolved (the caller's serving version could not be resolved).`,
+        );
+      }
+      const { dispatchAuthorizedExtensionPrimitive } = await import("@/lib/extension-authorized-dispatch");
+      handler = (pinnedInput: unknown) => dispatchAuthorizedExtensionPrimitive(pinned, pinnedInput, starts);
     }
     // (b) Deny-by-default MCP boundary — identical gate to the live transport.
     // Fail CLOSED on a deny OR any boundary error.
@@ -377,7 +395,7 @@ export async function callHostPrimitive(
           const pinned = outwardOwner;
           if (pinned && pinned.kind !== "host") {
             const { dispatchAuthorizedExtensionPrimitive } = await import("@/lib/extension-authorized-dispatch");
-            handler = (pinnedInput: unknown) => dispatchAuthorizedExtensionPrimitive(pinned, pinnedInput);
+            handler = (pinnedInput: unknown) => dispatchAuthorizedExtensionPrimitive(pinned, pinnedInput, starts);
           }
         }
         outward = { outwardOwner, outwardSubject: captured.planned.declaredOutward?.subject ?? null,
@@ -416,13 +434,21 @@ export async function callHostPrimitive(
     // import + enforcement) can drop the mcpRequestContextStorage frame on some
     // runtimes, so re-run under `ctx` exactly as policedRegisterTool does, or the
     // handler would see a missing request context.
-    const runHandler = () => handler(input, makeMinimalExtra());
+    const runHandler = () => {
+      // A tool of the host starts on this line; a pinned dispatch says itself when its handler starts.
+      if (handler === captured.handler) starts();
+      return handler(input, makeMinimalExtra());
+    };
     const result = (await (ctx ? mcpRequestContextStorage.run(ctx, runHandler) : runHandler())) as
       | { isError?: boolean; structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> }
       | undefined;
     // A failure told in words only is no value: its words are the error, as when the tool throws them. A tool
-    // of the host may answer with an error and data; its callers read the data.
-    if (result?.isError === true && result.structuredContent === undefined) {
+    // of the host may answer with an error and data; its callers read the data. A confirmed call has no reader of
+    // the data, only a record of how it went (cinatra#6324): its error mark stands, also the mark that an
+    // extension's error without a readable text carries inside its data.
+    const marked = confirmed && (result?.isError === true ||
+      (handler !== captured.handler && (result?.structuredContent as { isError?: unknown } | null | undefined)?.isError === true));
+    if (marked || (result?.isError === true && result.structuredContent === undefined)) {
       const { readableTexts } = await import("@/lib/extension-edge-bound-serving");
       throw new Error(readableTexts(result).join("\n") || "the tool answered with an error");
     }

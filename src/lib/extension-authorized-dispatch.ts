@@ -30,7 +30,9 @@ import { dispatchPlannedExtensionMcpTool, wrapExtensionToolResult } from "@/lib/
 //
 // UNRESTRICTED callers keep the captured wrapper untouched: their reach is not
 // version-bound in the first place, so re-pointing them at a stricter dispatch
-// would refuse calls that are legitimately served across an edge change.
+// would refuse calls that are legitimately served across an edge change. A call
+// that a person confirmed takes this dispatch too: it says when the handler
+// starts, after every check of the serving version (cinatra#6324).
 // ---------------------------------------------------------------------------
 
 /**

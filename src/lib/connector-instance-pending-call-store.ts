@@ -1445,7 +1445,11 @@ type ReleaseState = {
   /** The run whose held call this is (cinatra#6470); absent for a call of a chat. */
   readonly runId: string | null;
   used: boolean;
+  /** The caller's release object, marked when the handler of its tool was started. */
+  readonly source: object;
 };
+
+const startedReleases = new WeakSet<object>();
 
 const releaseStorage = new AsyncLocalStorage<ReleaseState>();
 
@@ -1460,8 +1464,26 @@ export function runWithOutwardHoldRelease<T>(
     argsHash: computeArgsDigest(release.args).hash,
     runId: release.runId ?? null,
     used: false,
+    source: release,
   };
   return releaseStorage.run(state, fn);
+}
+
+/** True while the released call of `toolName` in this scope has not started its handler (cinatra#6324). */
+export function outwardHoldReleaseAwaits(toolName: string): boolean {
+  const state = releaseStorage.getStore();
+  return state !== undefined && state.toolName === toolName && !startedReleases.has(state.source);
+}
+
+/** Says that the handler of the released call of `toolName` starts now; nothing for any other call. */
+export function markOutwardHoldReleaseStarted(toolName: string): void {
+  const state = releaseStorage.getStore();
+  if (state && state.toolName === toolName) startedReleases.add(state.source);
+}
+
+/** True once the handler of the released call's tool was started. */
+export function wasOutwardHoldReleaseStarted(release: object): boolean {
+  return startedReleases.has(release);
 }
 
 /**
