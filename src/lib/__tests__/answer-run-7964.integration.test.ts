@@ -647,7 +647,8 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
         false, [], [["one", "running", null, false]]],
       "nobody has asked": [async () => {}, false, [], []],
     };
-    const seen = await Promise.all(Object.entries(states).map(async ([state, [before]]) => {
+    const seen: Record<string, unknown> = {};
+    for (const [state, [before]] of Object.entries(states)) {
       const names = new Map<string, string>();
       const ended: string[] = [];
       const runs: Array<{ stop: () => void }> = [];
@@ -675,9 +676,9 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
       const after = await rows();
       // The time of the first request stays.
       for (const [i, { told: time }] of already.entries()) if (time) expect(after[i].told, state).toEqual(time);
-      return [state, [told, endedAtOnce, after.map((row) => [names.get(row.run_id), row.status, row.end_reason, row.told !== null])]];
-    }));
-    expect(Object.fromEntries(seen)).toEqual(Object.fromEntries(Object.entries(states).map(([state, [, ...then]]) => [state, then])));
+      seen[state] = [told, endedAtOnce, after.map((row) => [names.get(row.run_id), row.status, row.end_reason, row.told !== null])];
+    }
+    expect(seen).toEqual(Object.fromEntries(Object.entries(states).map(([state, [, ...then]]) => [state, then])));
   });
 
   it("lets a running tool end after Stop, and starts no further one", async () => {

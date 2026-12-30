@@ -31,7 +31,8 @@
 // ---------------------------------------------------------------------------
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { cinatraToast } from "@cinatra-ai/sdk-ui/toast";
 
 // ---------------------------------------------------------------------------
 // The mounted list reaches four modules that belong to the SERVER or to the
@@ -275,6 +276,34 @@ describe.each(SURFACES)("conversation column on %s (#2683)", (surface) => {
       },
       body: JSON.stringify({ answer: question?.answer?.messageId }),
     }]]);
+  });
+
+  it("6c: a Stop that does not reach the server is one notice, and the half answer stays as it is drawn", async () => {
+    if (surface === "chat") return;
+    const { container, stream } = await mountRunningSurface(surface);
+    await act(async () => {
+      stream!.emit({ type: "RUN_STARTED", threadId: FIXTURE_THREAD_ID, runId: "r-1" });
+      stream!.emit({ type: "TEXT_MESSAGE_START", messageId: "a-1", role: "assistant" });
+      stream!.emit({ type: "TEXT_MESSAGE_CONTENT", messageId: "a-1", delta: "Half an answer" });
+    });
+    await waitFor(() => expect(container.textContent).toContain("Half an answer"));
+    const notice = vi.spyOn(cinatraToast, "error").mockReturnValue("");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 401 }));
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(container.querySelector('button[aria-label="Stop generating"]')!);
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      const stopped = container.innerHTML;
+      expect([stopped.includes("Half an answer"), notice.mock.calls]).toEqual([true, []]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(container.innerHTML).toBe(stopped);
+      expect(notice.mock.calls).toEqual([["The answer could not be stopped."]]);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
   });
 
   it("7 — the composer is the multi-line editor, not a single-line input", async () => {
