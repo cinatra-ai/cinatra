@@ -83,19 +83,23 @@ export function getLlmProviderSurfacePackageName(providerId: string): string | n
 
 /**
  * The provider id each declared connection key stands for (cinatra#5066): the one
- * that the connector declaring the key in `cinatra.connectionKeys` serves. A key
- * that more than one installed connector declares, or whose connector serves no
- * provider, is not in the answer.
+ * that the connector declaring the key in `cinatra.connectionKeys` registered its
+ * adapter for. Calls are resolved through that registration too
+ * (`getLlmProviderAdapterSurface`), so usage is counted under the same id. A key
+ * is not in the answer when no connector that declares it has an adapter
+ * registered, or when the ones that have serve different providers.
  */
 export async function readLlmProvidersByConnectionKey(): Promise<Map<string, string>> {
   const servedBy = new Map(
-    listLlmProviderSurfaces().map(({ providerId }) => [getLlmProviderSurfacePackageName(providerId), providerId]),
+    resolveCapabilityProviders(LLM_PROVIDER_ADAPTER_CAPABILITY).map(({ packageName, impl }) => [
+      packageName,
+      (impl as { providerId?: unknown } | null | undefined)?.providerId,
+    ]),
   );
   const providers = new Map<string, string>();
   for (const [key, declarers] of await readDeclaredConnectionKeys()) {
-    const [owner, ...others] = declarers;
-    const provider = others.length === 0 ? servedBy.get(owner!) : undefined;
-    if (provider !== undefined) providers.set(key, provider);
+    const served = new Set([...declarers].map((name) => servedBy.get(name)).filter((id) => typeof id === "string" && id !== ""));
+    if (served.size === 1) providers.set(key, [...served][0] as string);
   }
   return providers;
 }

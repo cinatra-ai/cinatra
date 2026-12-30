@@ -48,7 +48,7 @@ export async function MetricsCostOverviewScreen({
   const nangoConnections = getPrimarySavedNangoConnections();
 
   // The value is the provider name used in usage_events / legacy_costs: the one the
-  // connector of the connection declares, or the connection key when it declares none.
+  // connector of the connection serves, or the connection key when it serves none.
   const providerByKey = await readLlmProvidersByConnectionKey();
 
   const connectedProviders = Object.entries(nangoConnections)

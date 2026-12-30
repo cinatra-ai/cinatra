@@ -60,7 +60,7 @@ The `cost_type` column stores `"legacy"` or `"subscription"` in the database. Th
 
 The Provider `<select>` in `legacy-cost-list.tsx` is populated from `connectedProviders` built in `screens.tsx`: one option for each saved connection that `getPrimarySavedNangoConnections()` returns.
 
-- **Value:** the model provider that the connector of the connection declares (`readLlmProvidersByConnectionKey`: the connector names the connection key in `cinatra.connectionKeys` and its provider in `cinatra.llmProvider`). A connector without a model provider gives the connection key itself.
+- **Value:** the model provider that the connector of the connection serves (`readLlmProvidersByConnectionKey`: the connector declares the connection key in `cinatra.connectionKeys` and registers its `llm-provider-adapter` for the provider, the registration that calls and their usage records go through). A connector without an adapter gives the connection key itself.
 - **Label:** `NANGO_CONNECTOR_DEFINITIONS[key].title`.
 
 The edit form of an entry also offers the provider the entry already has, under its stored value, when the list does not hold it.
