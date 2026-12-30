@@ -366,6 +366,7 @@ export const RULE_DAYS = Object.freeze({
     "manifest.kind-retired",
   ],
   "2026-12-30": [
+    "files.path-too-long",
     "manifest.agent-llm-requirements-differs",
     "manifest.agent-llm-requirements-missing",
     "flow.model-step-data-as-text",
@@ -381,9 +382,11 @@ export const RULE_DAYS = Object.freeze({
     "manifest.connector-start-file-missing",
     "manifest.connector-visibility",
     "manifest.dependency-git-reference",
+    "manifest.library-not-in-package",
     "manifest.migrations-folder-invalid",
     "manifest.migrations-retired",
     "manifest.package-identity",
+    "manifest.start-file-not-built",
     "secrets.key-in-package",
   ],
 });
@@ -1230,6 +1233,13 @@ export const MANIFEST_VALUE_RULES = Object.freeze({
   migrationsFolder: "manifest.migrations-folder-invalid",
   startFile: "manifest.connector-start-file-missing",
   visibility: "manifest.connector-visibility",
+});
+
+/** The rules of ./finished-package.mjs. */
+export const FINISHED_PACKAGE_RULES = Object.freeze({
+  libraryMissing: "manifest.library-not-in-package",
+  startFileNotBuilt: "manifest.start-file-not-built",
+  pathTooLong: "files.path-too-long",
 });
 
 /** Does one of `entries` (`{ rel }`) lie at, or below, the path `p`? */
@@ -3108,7 +3118,7 @@ function loaderExportsTarget(exportsMap, key) {
   return typeof target === "string" && target.startsWith("./") ? target : null;
 }
 
-/** `cinatra.serverEntry` as the loader resolves it: `{ rel }` (a path of the package), `{ problem }`, or null without one. */
+/** `cinatra.serverEntry` as the loader resolves it: `{ rel, written }` (a path of the package, and as the manifest writes it), `{ problem }`, or null without one. */
 export function declaredServerEntry(pkg) {
   const entry = pkg.cinatra?.serverEntry;
   if (absent(entry)) return null;
@@ -3118,7 +3128,7 @@ export function declaredServerEntry(pkg) {
   if (target === null) return { problem: 'its exports key has no target the loader takes (a "./" path, or one under import, default or require)' };
   const rel = target.replace(/^\.\//, "");
   if (rel.startsWith("/") || rel.split(/[\\/]/).includes("..")) return { problem: `${JSON.stringify(target)} leaves the package` };
-  return { rel: normalizePackagePath(rel) };
+  return { rel: normalizePackagePath(rel), written: target };
 }
 
 /** A relative path without `.` and empty parts, `..` applied; null when it leaves the package. */
