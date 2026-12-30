@@ -13,9 +13,9 @@ type DevelopmentLog = Pick<DevelopmentLoggingRow, "id" | "label" | "description"
   mcp?: "server" | "client";
   /** How to read the log of a connector; null when the connector is not active. Default: the logging surface of its connector. */
   read?: () => Pick<DevelopmentLoggingRow, "enabled" | "directory"> | null;
-  /** How to save the log of a connector; returns undefined when the connector is not active. It has to go to the same
-   *  package as `read`. Default: the logging surface of its connector. False: the page does not save this log. */
-  save?: ((enabled: boolean) => Promise<void> | undefined) | false;
+  /** How to save the log of a connector; returns undefined when the connector is not active or offers no save.
+   *  It has to go to the same package as `read`. Default: the logging surface of its connector. */
+  save?: (enabled: boolean) => Promise<void> | undefined;
 };
 
 /** The logs of Configuration > Telemetry, in the order of the page. The page and its save action both work from this list. */
@@ -35,7 +35,6 @@ const DEVELOPMENT_LOGS: readonly DevelopmentLog[] = [
     label: "LinkedIn API",
     description: "Persist LinkedIn OAuth and API request and response payloads for account connection, profile lookup, and organization authorization checks.",
     read: () => resolveLinkedInConnectionClient()?.getLoggingSettings() ?? null,
-    save: false,
   },
   {
     id: "mcpServer",
@@ -75,16 +74,16 @@ export function readDevelopmentLogs(): DevelopmentLoggingRow[] {
     server: { enabled: mcp.serverEnabled, directory: mcp.serverDirectory },
     client: { enabled: mcp.clientEnabled, directory: mcp.clientDirectory },
   };
-  return DEVELOPMENT_LOGS.flatMap(({ id, label, description, mcp: side, read, save }) => {
+  return DEVELOPMENT_LOGS.flatMap(({ id, label, description, mcp: side, read }) => {
     const setting = side ? mcpLogs[side] : read ? read() : resolveConnectorLoggingSurface(id)?.getLoggingSettings();
-    return setting ? [{ id, label, description, enabled: setting.enabled, directory: setting.directory, savable: save !== false }] : [];
+    return setting ? [{ id, label, description, enabled: setting.enabled, directory: setting.directory }] : [];
   });
 }
 
 async function saveConnectorLog(id: string, enabled: boolean): Promise<void> {
   const log = DEVELOPMENT_LOGS.find((entry) => entry.id === id);
   const save = log?.save ?? ((on: boolean) => resolveConnectorLoggingSurface(id)?.saveLoggingSettings?.(on));
-  const saving = log && save && save(enabled);
+  const saving = log && save(enabled);
   if (!saving) throw new Error(`No active connector saves the log "${id}".`);
   await saving;
 }
