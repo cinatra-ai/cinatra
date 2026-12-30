@@ -70,12 +70,12 @@ export async function templateLicense(name: string | null | undefined): Promise<
   }
   const license = await readManifestLicense(path.join(dir, "package.json"), name);
   if (license === undefined || license === null || license === "") return undefined;
-  if (typeof license !== "string" || !/^[A-Za-z0-9.+() -]{1,255}$/.test(license)) {
+  if (typeof license !== "string" || !/^[A-Za-z0-9.+ \t-\r()-]{1,255}$/.test(license)) {
     throw new Error(TEMPLATE_LICENSE_REFUSAL);
   }
   const verdict = judgeLicenseEntry(license);
   if (!verdict.ok || verdict.class !== "open-source") throw new Error(TEMPLATE_LICENSE_REFUSAL);
-  for (const token of license.match(/[^ ()]+/g) ?? []) {
+  for (const token of license.match(/[^ \t-\r()]+/g) ?? []) {
     if (token !== "AND" && token !== "OR" && !TEMPLATE_LICENSE_IDS.has(token.toLowerCase())) {
       throw new Error(TEMPLATE_LICENSE_REFUSAL);
     }

@@ -1,4 +1,4 @@
-import { promises as fs } from "node:fs";
+import { promises as fs, type ReadStream } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -34,6 +34,17 @@ function afterInspection(entry: string, change: () => Promise<void>) {
     return info;
   });
 }
+
+it.each(["\t", "   ", "\n", "\v", "\f", "\r"])("preserves license separators %j", async (space) => {
+  const license = "MIT" + space + "OR" + space + "Apache-2.0";
+  await fs.writeFile(file, JSON.stringify({ name, license }));
+  await expect(templateLicense(name)).resolves.toBe(license);
+});
+
+it("refuses a nonbreaking space between license tokens", async () => {
+  await fs.writeFile(file, JSON.stringify({ name, license: "MIT\u00a0OR\u00a0Apache-2.0" }));
+  await expect(templateLicense(name)).rejects.toThrow(/cannot be published/);
+});
 
 it("reads the checked manifest when a link replaces it before reading", async () => {
   const target = path.join(work, "other.json");
@@ -71,6 +82,19 @@ it("refuses a different file at the same path after open", async () => {
 });
 
 it("limits the read when the manifest grows after inspection", async () => {
-  afterInspection(file, () => fs.appendFile(file, " ".repeat(1_048_576)));
+  const limit = 1_048_576;
+  const { open } = fs;
+  let stream: ReadStream | undefined;
+  vi.spyOn(fs, "open").mockImplementationOnce(async (...args) => {
+    const handle = await open(...args);
+    const createStream = handle.createReadStream.bind(handle);
+    vi.spyOn(handle, "createReadStream").mockImplementation((options) => {
+      stream = createStream(options);
+      return stream;
+    });
+    return handle;
+  });
+  afterInspection(file, () => fs.appendFile(file, " ".repeat(8 * limit)));
   await expect(templateLicense(name)).rejects.toThrow(/larger than 1 MiB/);
+  expect(stream?.bytesRead).toBe(limit + 1);
 });
