@@ -2293,6 +2293,9 @@ export function connectorSkillFindings(pkg, files) {
 //     `peerDependencies`;
 //   - a static `import` or `export ... from` of a library or a subpath of it,
 //     unless the declaration or every name in it is marked `type`;
+//   - the same loaded by a call or by `import x = require()`, the name written as
+//     one plain string: `import()`, `require()` (also where the file made its
+//     `require` with `createRequire`) and `module.require()`;
 //   - an address with one of the hosts: a string that is an address as a whole,
 //     or a template that begins with one (http, https, ws, wss);
 //   - a string that is as a whole one of MODEL_SERVICES.
@@ -2302,15 +2305,18 @@ export function connectorSkillFindings(pkg, files) {
 // method or constructor without a body (an overload). So do the name of a class
 // field without a value, in quotes or in brackets, and the plain quoted value of
 // an attribute of a page element (a link).
-// NEXT STAGE: a library or host that no pinned provider names, so also a
-// provider whose host stands only inside its library; libraries and hosts in an
-// extension's own repository and at the installation; `import()`, `require()`,
-// `import x = require()`, `createRequire`, an alias in the dependencies; a host written without its
-// scheme, with a blank in it, or put together from parts; an address in JSON or
-// another field of the manifest; code of a bundled package, of an unpublished file
-// outside `src/` that other code loads, or of a file that `main`, `bin`, `browser`
-// or `serverEntry` names and `files` leaves out; a service id taken from a constant of the SDK.
-// LIMITS: in one package alone, a service spelled with an escape in its string;
+// NEXT STAGE: the host of a provider that stands only inside its library; a host
+// written without its scheme; a service id taken from a constant of the SDK.
+// LIMITS: a library or host that no pinned provider names; libraries and hosts in an
+// extension's own repository and at the installation, where the providers are not at
+// hand (core's tests read them once the extension is pinned); a library under an
+// alias in the dependencies, or loaded under a name that is no plain string, by
+// `createRequire()` called at once or by a loader of another name; a host with a
+// blank in it or put together from parts; an address in JSON or another field of
+// the manifest; code of a bundled package, of an unpublished file outside `src/`
+// that other code loads, or of a file that `main`, `bin`, `browser` or
+// `serverEntry` names and `files` leaves out;
+// in one package alone, a service spelled with an escape in its string;
 // every address in a provider's code counts as its host, also one that
 // is no model's; an address that is a setting; the model of a connected MCP
 // client; instruction text in code, which the review judges; a connector that
@@ -2337,7 +2343,7 @@ function addressHostOf(text) {
   return /^(?:https?|wss?):\/\/\S+$/i.test(text) && URL.canParse(text) ? new URL(text).hostname : undefined;
 }
 
-/** What the code file `rel` uses: `modules` it imports as a value, `hosts` of its addresses, `services` of the host that reach a model. */
+/** What the code file `rel` uses: `modules` it imports as a value or loads, `hosts` of its addresses, `services` of the host that reach a model. */
 function modelUses(rel, text) {
   const ts = loadTypeScriptParser();
   const uses = { modules: new Set(), hosts: new Set(), services: new Set() };
@@ -2377,6 +2383,8 @@ function modelUses(rel, text) {
     if (node.parent && isEmptyFieldName(node)) continue;
     if (ts.isJsxAttribute(node) && node.initializer && ts.isStringLiteral(node.initializer)) continue;
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) uses.modules.add(node.moduleSpecifier.text);
+    const loaded = loadedModuleOf(ts, node);
+    if (loaded && ts.isStringLiteralLike(loaded)) uses.modules.add(loaded.text);
     if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node)) {
       const host = addressHostOf(node.text);
       if (host) uses.hosts.add(host);
@@ -2748,13 +2756,10 @@ export function moduleSpecifiers(rel, text, label = rel) {
   const take = (node) => {
     if (node && ts.isStringLiteralLike(node)) found.add(node.text);
   };
-  const isRequire = (callee) =>
-    (ts.isIdentifier(callee) && callee.text === "require") ||
-    (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "module" && callee.name.text === "require");
   const visit = (node) => {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) take(node.moduleSpecifier);
     else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) take(node.moduleReference.expression);
-    else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || isRequire(node.expression))) take(node.arguments[0]);
+    else if (ts.isCallExpression(node)) take(loadedModuleOf(ts, node));
     else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) take(node.argument.literal);
   };
   walkTree(ts, sf, visit);
@@ -3101,6 +3106,17 @@ export function sdkCopyFindings(pkg, shipped) {
   ];
 }
 
+/** What names the module that `node` loads as `import()`, `require()`, `module.require()` or `import x = require()`, or undefined for any other node. */
+function loadedModuleOf(ts, node) {
+  if (ts.isImportEqualsDeclaration(node)) return !node.isTypeOnly && ts.isExternalModuleReference(node.moduleReference) ? node.moduleReference.expression : undefined;
+  if (!ts.isCallExpression(node)) return undefined;
+  const callee = node.expression;
+  const isRequire =
+    (ts.isIdentifier(callee) && callee.text === "require") ||
+    (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "module" && callee.name.text === "require");
+  return callee.kind === ts.SyntaxKind.ImportKeyword || isRequire ? node.arguments[0] : undefined;
+}
+
 /**
  * The specifiers `text` (the code file `rel`) loads at run time: an import or
  * re-export that is not type-only as a whole (`import { type X }` still loads
@@ -3112,17 +3128,12 @@ export function runtimeModuleSpecifiers(rel, text) {
   const take = (node) => {
     if (node && ts.isStringLiteralLike(node)) found.add(node.text);
   };
-  const isRequire = (callee) =>
-    (ts.isIdentifier(callee) && callee.text === "require") ||
-    (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "module" && callee.name.text === "require");
   const visit = (node) => {
     if (ts.isImportDeclaration(node)) {
       if (!node.importClause?.isTypeOnly) take(node.moduleSpecifier);
     } else if (ts.isExportDeclaration(node)) {
       if (!node.isTypeOnly) take(node.moduleSpecifier);
-    } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
-      if (!node.isTypeOnly) take(node.moduleReference.expression);
-    } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || isRequire(node.expression))) take(node.arguments[0]);
+    } else take(loadedModuleOf(ts, node));
   };
   walkTree(ts, parseCodeFile(ts, rel, text, rel), visit);
   return [...found].sort();

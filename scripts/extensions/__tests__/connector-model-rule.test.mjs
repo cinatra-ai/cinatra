@@ -128,6 +128,28 @@ describe("a connector that uses what a declared model provider names", () => {
     expect(beside(connector(code))).toEqual([finding]);
   });
 
+  // The library is a development dependency, which a build packs into the code, so the manifest alone is fine.
+  it.each([
+    ["import()", 'export const ask = async () => new (await import("@spark/sdk")).Spark();\n'],
+    ["import() of a subpath", "export const ask = () => import(`@spark/sdk/files`);\n"],
+    ["require()", 'const { Spark } = require("@spark/sdk");\nexport const ask = () => new Spark();\n'],
+    ["a require() that the file makes", 'import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\nexport const sdk = require("@spark/sdk");\n'],
+    ["module.require()", 'export const sdk = module.require("@spark/sdk");\n'],
+    ["import x = require()", 'import sdk = require("@spark/sdk");\nexport const ask = () => new sdk.Spark();\n'],
+  ])("is refused with a library that the code loads with %s", (_how, code) => {
+    expect(beside(connector(code, { manifest: { devDependencies: { "@spark/sdk": "^1.0.0" } } }))).toEqual([LIBRARY]);
+  });
+
+  // red-first-pin: passes with a load of another module, or one that is only a type
+  it("passes with a load of another module, or one that is only a type", () => {
+    const code = `import type sdk = require("@spark/sdk");
+export type Sdk = typeof import("@spark/sdk");
+export type Client = sdk.Spark;
+export const others = [import("@spark/sdk-colors"), require("zod"), import("./lib"), load("@spark/sdk"), files.require("@spark/sdk")];
+`;
+    expect(beside(connector(code))).toEqual([]);
+  });
+
   it("is refused with a host whose letters an address writes in another form", () => {
     const provider = Object.fromEntries(Object.entries(PROVIDER).map(([path, text]) => [path, text.replaceAll("api.spark.example", "api.fünke.example")]));
     expect(beside(connector('export const ask = () => fetch("https://api.fünke.example/v1/ask");\n'), provider)).toEqual([["src/index.ts", "host api.xn--fnke-0ra.example"]]);
