@@ -1263,7 +1263,7 @@ function makeObjects(
   // extension's dependency edges (highest-precedence identity source), never the
   // outer run's. Used by `resolveType` below.
   const ctxIdentity = { packageName, ...effectiveIdentity(identity) };
-  const requireClient = async () => {
+  const requireClient = async (oboCeiling?: import("@/lib/authz/actor-context").ActorContext["oboCeiling"]) => {
     const actor = await resolveExtensionActorContext();
     if (!actor) {
       throw new Error(
@@ -1272,7 +1272,7 @@ function makeObjects(
       );
     }
     const { createSessionObjectsClient } = await import("@cinatra-ai/objects");
-    return createSessionObjectsClient(actor);
+    return createSessionObjectsClient(oboCeiling ? { ...actor, oboCeiling } : actor);
   };
   return {
     registerType: (descriptor) => {
@@ -1339,7 +1339,11 @@ function makeObjects(
       return obj as T;
     },
     write: async <T = unknown>(typeId: string, value: T) => {
-      const client = await requireClient();
+      // Inside an agent run the save carries the run's scope ceiling, which the
+      // actor built from the request frame does not.
+      const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
+      const ceiling = mcpRequestContextStorage.getStore()?.oboCeiling;
+      const client = await requireClient(ceiling);
       const saved = await client.save({ rawData: value as Record<string, unknown>, typeHint: typeId });
       return { id: saved.objectId };
     },
