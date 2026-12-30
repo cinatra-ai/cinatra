@@ -128,7 +128,7 @@ export function resolveCapabilityProviders(capability: string): CapabilityProvid
 export class ConnectionIdentityConflictError extends Error {}
 
 /**
- * The two install-record readings the ownership decision takes, installed by
+ * The readings the ownership decision takes (two of the install records, one of the person), installed by
  * src/lib/register-connection-ownership-readers.ts (at boot, and by every module
  * that changes a connection). They are not imported here: this registry is on
  * every route, the sign-in page included, and the stores are not (cinatra#5317).
@@ -140,6 +140,8 @@ export type ConnectionOwnershipReaders = {
   >;
   /** The live identity row of a connection, or null. */
   readConnectionIdentity(connectorKey: string, connectionId: string): Promise<{ connectorPackageId: string } | null>;
+  /** Whether the person of this request manages the connector. No person, no request: false. */
+  mayManageConnector(packageName: string): Promise<boolean>;
 };
 const OWNERSHIP_READERS = Symbol.for("cinatra.connection-ownership-readers");
 type ReadersHolder = { [OWNERSHIP_READERS]?: ConnectionOwnershipReaders };
@@ -176,6 +178,8 @@ export async function readConnectionKeyDeclarers(connectorKey: string): Promise<
 
 /** A change of a connection was refused before anything was sent, stored or changed. */
 export class ConnectionKeyOwnershipError extends ConnectionIdentityConflictError {}
+/** Refused because the person does not manage the connector. */
+export class ConnectionManagerError extends ConnectionKeyOwnershipError {}
 
 /** A change some road is about to make to a connection. */
 export type ConnectionChange = {
@@ -187,11 +191,16 @@ export type ConnectionChange = {
   connectionIds?: readonly (string | undefined)[];
   /** Set when the road stores a connection: it says which saved ones of the key the new one replaces. */
   stores?: { multiple: boolean; scope: "app" | "user"; userId?: string };
+  /** Set for the provider's callback: no person makes it, and the gateway reads its signature. */
+  fromProvider?: true;
 };
 
 /** What the decision reads of the connection gateway. */
 type GatewayReadings = {
   providerConfigKeys?: Readonly<Record<string, string>>;
+  /** `oneForInstallation: true` states that the key holds one connection, which everybody uses. */
+  connectorDefinitions?: Readonly<Record<string, object>>;
+  getPrimarySavedNangoConnection?(connectorKey: string): { scope?: "app" | "user" } | null;
   listSavedNangoConnections?(
     connectorKey: string,
   ): readonly { connectionId: string; scope?: "app" | "user"; userId?: string }[];
@@ -204,6 +213,8 @@ type GatewayReadings = {
  * gateway, stored or changed. It returns, or throws `ConnectionKeyOwnershipError`:
  *   - the key has exactly one owner now, read from the install records, and a
  *     connector that calls is that owner;
+ *   - the one connection of an installation is changed by a manager of that connector only, whatever
+ *     scope the road names;
  *   - every connection the road touches is recorded for that owner. That includes
  *     the saved ones a new connection would replace: the connection of an
  *     archived connector stays as it is until that connector is back.
@@ -225,7 +236,7 @@ export async function requireConnectionKeyOwner(
   // The host's own key keeps its rule.
   keys.delete("externalMcp");
   if (keys.size === 0) return;
-  const { readConnectionIdentity } = ownershipReaders();
+  const { readConnectionIdentity, mayManageConnector } = ownershipReaders();
   for (const key of keys) {
     const [owner, ...others] = await readConnectionKeyDeclarers(key);
     if (owner === undefined) {
@@ -241,6 +252,14 @@ export async function requireConnectionKeyOwner(
     }
     if (callerPackage !== undefined && callerPackage !== owner) {
       throw new ConnectionKeyOwnershipError(`The connector ${callerPackage} does not own the connection key "${key}".`);
+    }
+    const definition = gateway?.connectorDefinitions?.[key] as { oneForInstallation?: unknown } | undefined;
+    // The gateway states it, or shows it: a read that names no person gets a person's connection only where everybody uses it.
+    const oneForAll = definition?.oneForInstallation === true || gateway?.getPrimarySavedNangoConnection?.(key)?.scope === "user";
+    if (oneForAll && !change.fromProvider && !(await mayManageConnector(owner))) {
+      throw new ConnectionManagerError(
+        `The "${key}" connection serves the whole installation, so only an admin can change it.`,
+      );
     }
     const touched = new Set((change.connectionIds ?? []).filter((id): id is string => !!id));
     const { stores } = change;
@@ -305,12 +324,14 @@ const storedUnder = (gateway: NangoSystemSurface, connectorKey: string, scope: S
   userId: scope?.userId,
 });
 
-/** A route member answers a refusal as the page's own error (409 with the reason); any other fault stays a fault. */
+/** A route member answers a refusal as the page's own error (403 or 409 with the reason); any other fault stays a fault. */
 async function refusedAsConflict(run: () => Promise<unknown>): Promise<unknown> {
   try {
     return await run();
   } catch (err) {
-    if (err instanceof ConnectionKeyOwnershipError) return { status: 409, body: { error: err.message } };
+    if (err instanceof ConnectionKeyOwnershipError) {
+      return { status: err instanceof ConnectionManagerError ? 403 : 409, body: { error: err.message } };
+    }
     throw err;
   }
 }
@@ -449,7 +470,7 @@ const GATEWAY_MEMBER_RULES: Record<GatewayMember | StructuralGatewayMember, Gate
       : undefined;
     if (connectorKey && saved) {
       try {
-        await decide({ connectorKey, connectionIds: [connectionId], stores: storedUnder(gateway, connectorKey, saved) });
+        await decide({ connectorKey, connectionIds: [connectionId], stores: storedUnder(gateway, connectorKey, saved), fromProvider: true });
       } catch (err) {
         if (!(err instanceof ConnectionKeyOwnershipError)) throw err;
         console.warn("[connection-gateway] a provider callback was refused:", err.message);

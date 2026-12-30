@@ -135,6 +135,8 @@ const savedToday: Record<string, { providerConfigKey: string; kind: Kind; accoun
 const account = () => Object.values(savedToday).find((saved) => saved.providerConfigKey === provider)?.account;
 
 const noKey = "no-such-key";
+/** Whether the person who saves manages the connectors. */
+let isManager = true;
 /** The id of the connection that the connection service has now. */
 let connectionId = "saved-connection";
 const secretKey = "probe-secret";
@@ -264,7 +266,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
       .map(({ pack, cinatra }) => ({ kind: "connector", status: "active", packageName: pack.name, connectorConnectionDeclaration: cinatra }));
     // One more connector owns the key that does not exist, so that the save request itself answers for it.
     records.push({ kind: "connector", status: "active", packageName: "no-such-connector", connectorConnectionDeclaration: { connectionKeys: [noKey] } });
-    setConnectionOwnershipReaders({ listConnectorRecords: async () => records, readConnectionIdentity: async () => null });
+    setConnectionOwnershipReaders({ listConnectorRecords: async () => records, readConnectionIdentity: async () => null, mayManageConnector: async () => isManager });
 
     const { requireNangoSystem } = await import("@/lib/nango-system");
     system = requireNangoSystem();
@@ -386,6 +388,24 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
       }
     }
   }, 120_000);
+
+  it("the one connection of the installation is replaced by a manager only", async () => {
+    const key = "github";
+    // With only the required extensions on disk, its connector may not be there.
+    if (requiredOnly && !due.includes(key)) return;
+    const { providerConfigKey } = savedToday[key]!;
+    kind = savedToday[key]!.kind;
+    const ids = async () => ((await readStoredConnectionRecords())?.[key] as { connectionId: string }[]).map((saved) => saved.connectionId);
+    try {
+      for (const [manager, id, status, after] of [[true, "first", 200, "first"], [false, "second", 403, "first"], [true, "third", 200, "third"]] as const) {
+        isManager = manager;
+        connectionId = id;
+        expect([(await save("button", key, providerConfigKey)).status ?? 200, await ids()]).toEqual([status, [after]]);
+      }
+    } finally {
+      isManager = true;
+    }
+  });
 
   const refusals = (["card", "button"] as const).flatMap((screen) => kinds.map((given) => [screen, given] as const));
   it.each(refusals)("is refused for a key that does not exist, and stores nothing (%s, %s)", async (screen, given) => {
