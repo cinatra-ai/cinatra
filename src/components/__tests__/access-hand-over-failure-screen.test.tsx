@@ -17,7 +17,7 @@ vi.mock("next/navigation", () => ({
 
 const { toast, run } = vi.hoisted(() => ({
   toast: { success: vi.fn(), error: vi.fn() },
-  run: { canBeWritten: true, failRead: false, writeAttempted: false, hasFriend: true, refresh: vi.fn() },
+  run: { canBeWritten: true, failRead: false, writeAttempted: false, readAfterWrite: false, hasFriend: true, refresh: vi.fn() },
 }));
 vi.mock("sonner", () => ({ toast }));
 
@@ -40,6 +40,7 @@ vi.mock("@/lib/postgres-sync", () => ({
     return queries.map(({ text }) => {
       if (!text.includes('"extension_co_owners"')) return { rows: [] };
       if (text.startsWith("SELECT")) {
+        run.readAfterWrite ||= run.writeAttempted;
         if (run.failRead && run.writeAttempted) throw new Error("internal detail");
         const found = text.includes("NOT EXISTS") ? !run.hasFriend : run.hasFriend;
         return { rows: found ? [{ user_id: FRIEND }] : [] };
@@ -125,7 +126,7 @@ beforeEach(() => {
   run.canBeWritten = true;
   run.hasFriend = true;
   run.failRead = false;
-  run.writeAttempted = false;
+  run.writeAttempted = run.readAfterWrite = false;
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
@@ -144,6 +145,8 @@ describe("the access card of a run that cannot be written", () => {
     await press("Remove Fred");
     await waitFor(() => expect(messages(toast.error)).toEqual(["Could not remove owner. Try again."]));
     expect(run.refresh).toHaveBeenCalled();
+    expect(run.writeAttempted).toBe(true);
+    expect(run.readAfterWrite).toBe(true);
     expect(toast.success).not.toHaveBeenCalled();
   });
 
@@ -156,6 +159,8 @@ describe("the access card of a run that cannot be written", () => {
     await waitFor(() =>
       expect(messages(toast.error)).toEqual(["Could not remove owner. Try again."]),
     );
+    expect(run.writeAttempted).toBe(true);
+    expect(run.readAfterWrite).toBe(true);
     expect(toast.success).not.toHaveBeenCalled();
   });
 

@@ -23,11 +23,13 @@ const policy: AgentAuthPolicy = {
   allowRunSharing: true,
 };
 
+/** Who is signed in. */
+const session = vi.hoisted(() => ({ user: "" }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/auth-session", async (original) => ({
   ...(await original<typeof import("@/lib/auth-session")>()),
-  getActorContext: async () => ({ principalType: "HumanUser", principalId: owner, platformRole: "member" }),
-  requireAuthSession: async () => ({ user: { id: owner } }),
+  getActorContext: async () => ({ principalType: "HumanUser", principalId: session.user, platformRole: "member" }),
+  requireAuthSession: async () => ({ user: { id: session.user } }),
 }));
 
 vi.mock("@/lib/database", async (original) => ({
@@ -113,6 +115,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("one list of run co-owners", ()
   });
 
   beforeEach(async () => {
+    session.user = owner;
     id = randomUUID();
     templateId = randomUUID();
     await insertRun(id, templateId);
@@ -129,8 +132,9 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("one list of run co-owners", ()
       VALUES ($1, $2, $3, 'pending_approval', '{}', $4, $5)`, [runId, template, org, owner, randomUUID()]);
   }
 
-  const add = (user = first) => permissions.addExtensionCoOwner("agent_run", id, user, owner);
-  const remove = (user = first) => permissions.removeExtensionCoOwner("agent_run", id, user);
+  const admin = { userId: owner, isAdmin: true };
+  const add = (user = first) => permissions.addExtensionCoOwner("agent_run", id, user, admin);
+  const remove = (user = first) => permissions.removeExtensionCoOwner("agent_run", id, user, admin);
 
   const removeStarter = async () => {
     const { removeRunOwner } = await import("../run-sharing-actions");
@@ -192,9 +196,9 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("one list of run co-owners", ()
         await waitForActivity("hold_for_grants", "PgSleep");
         await whileHeld();
       } finally {
-        // One result per statement; the third is the answer of the function.
+        // One result per statement; the last but one is the answer of the function.
         const results = (await held) as unknown as Array<{ rows: Array<{ waiting: number[] }> }>;
-        waiting = results[2]!.rows[0]!.waiting;
+        waiting = results.at(-2)!.rows[0]!.waiting;
       }
     });
     return waiting;
@@ -233,7 +237,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("one list of run co-owners", ()
       await permissions.writeExtensionAccessPolicy("agent_run", id, policy);
       const kept = randomUUID();
       await insertRun(kept, randomUUID());
-      await permissions.addExtensionCoOwner("agent_run", kept, second, owner);
+      await permissions.addExtensionCoOwner("agent_run", kept, second, admin);
 
       await withConnection(async (other) => {
         await other.query("BEGIN");
@@ -361,10 +365,10 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("one list of run co-owners", ()
 
   describe("a run keeps an owner", () => {
     const withoutStarter = () => client.query(`UPDATE "${schema}".agent_runs SET run_by = NULL WHERE id = $1`, [id]);
-    const removal = (user: string) => `WITH run AS (
-      SELECT id FROM "${schema}".agent_runs WHERE id = '${id}' FOR NO KEY UPDATE
-    ) DELETE FROM "${schema}".extension_co_owners USING run
-      WHERE resource_kind = 'agent_run' AND resource_id = run.id AND user_id = '${user}'`;
+    // Two statements, so that the run is locked also when there is nobody to remove.
+    const removal = (user: string) => `SELECT id FROM "${schema}".agent_runs WHERE id = '${id}' FOR NO KEY UPDATE;
+      DELETE FROM "${schema}".extension_co_owners
+      WHERE resource_kind = 'agent_run' AND resource_id = '${id}' AND user_id = '${user}'`;
 
     it("an addition waits for a removal that found nothing to remove", async () => {
       const waiting = await holdRun(removal(first), 0, async () => {
@@ -415,6 +419,57 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("one list of run co-owners", ()
       expect(await owners()).toEqual([first]);
     }, 20_000);
 
+    describe("who may change the owners is asked when the change is made", () => {
+      type Actions = typeof import("@cinatra-ai/extensions/permissions-actions");
+      const changes: [string, (actions: Actions) => Promise<unknown>][] = [
+        ["adding a person", (actions) => actions.addExtensionCoOwner("agent_run", id, owner)],
+        ["removing a co-owner", (actions) => actions.removeExtensionCoOwner("agent_run", id, second)],
+        ["removing the starter", removeStarter],
+      ];
+
+      beforeEach(async () => {
+        await permissions.writeExtensionAccessPolicy("agent_template", templateId, { ...policy, runListVisibility: ["workspace"] });
+        await add(first);
+        await add(second);
+        session.user = first;
+      });
+
+      it.each(changes)("%s is refused when the person who asks is removed at once", async (_what, change) => {
+        const actions = await import("@cinatra-ai/extensions/permissions-actions");
+        const waiting = await holdRun(removal(first), 0, async () => {
+          expect(await change(actions)).toEqual({ ok: false, error: "forbidden" });
+        });
+        expect(waiting).toHaveLength(1);
+        expect(await owners()).toEqual([second]);
+        expect(await starter()).toBe(owner);
+      }, 20_000);
+
+      it.each(changes)("%s is saved when another person is removed at once", async (_what, change) => {
+        const actions = await import("@cinatra-ai/extensions/permissions-actions");
+        const waiting = await holdRun(removal(randomUUID()), 0, async () => {
+          expect(await change(actions)).toEqual({ ok: true });
+        });
+        expect(waiting).toHaveLength(1);
+      }, 20_000);
+
+      it("a starter who is removed at once changes nothing more", async () => {
+        session.user = owner;
+        const actions = await import("@cinatra-ai/extensions/permissions-actions");
+        const leaves = `UPDATE "${schema}".agent_runs SET run_by = NULL WHERE id = '${id}'`;
+        const waiting = await holdRun(leaves, 0, async () => {
+          expect(await actions.removeExtensionCoOwner("agent_run", id, first)).toEqual({ ok: false, error: "forbidden" });
+        });
+        expect(waiting).toHaveLength(1);
+        expect(await owners()).toEqual([first, second]);
+      }, 20_000);
+
+      it("a co-owner may remove themselves", async () => {
+        const actions = await import("@cinatra-ai/extensions/permissions-actions");
+        expect(await actions.removeExtensionCoOwner("agent_run", id, first)).toEqual({ ok: true });
+        expect(await owners()).toEqual([second]);
+      });
+    });
+
     it("the last co-owner stays when the starter goes at once", async () => {
       await add();
       const leaves = `UPDATE "${schema}".agent_runs SET run_by = NULL WHERE id = '${id}'`;
@@ -445,7 +500,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("one list of run co-owners", ()
 
   it("removal immediately ends read access, listing and notifications", async () => {
     await store.updateAgentRunAuthPolicy(id, policy);
-    await permissions.addExtensionCoOwner("skill", id, first, owner);
+    await permissions.addExtensionCoOwner("skill", id, first, admin);
     await add();
     await expectAccess(true);
     await remove();
@@ -469,7 +524,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("one list of run co-owners", ()
       Record<"up" | "down", (pgm: { sql: (text: string) => void }) => void>;
     const goneRun = randomUUID();
     await add();
-    await permissions.addExtensionCoOwner("skill", id, second, owner);
+    await permissions.addExtensionCoOwner("skill", id, second, admin);
     await client.query(`INSERT INTO "${schema}".extension_co_owners (resource_kind, resource_id, user_id, granted_by)
       VALUES ('agent_run', $1, $2, $3)`, [goneRun, first, owner]);
     const [grant] = await permissions.readExtensionCoOwners("agent_run", id);

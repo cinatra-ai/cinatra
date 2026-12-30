@@ -183,5 +183,5 @@ export async function removeRunOwner(
   }
 
   const { removeRunStarter } = await import("@cinatra-ai/extensions/permissions-store");
-  return removeRunStarter(runId);
+  return removeRunStarter(runId, { userId, isAdmin });
 }

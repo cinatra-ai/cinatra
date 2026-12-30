@@ -82,6 +82,8 @@ vi.mock("@/lib/postgres-sync", () => ({
       const id = String(resource);
       const key = `${id}:${friend}`;
       if (/ FOR (NO )?KEY /.test(text)) return { rows: runGone ? [] : [{ id: kind }] };
+      // Whether the caller may still change the owners.
+      if (text.startsWith("SELECT 1 WHERE (")) return { rows: runGone ? [] : [{}] };
       if (text.startsWith("SELECT 1 WHERE NOT EXISTS")) return { rows: stored.has(key) ? [] : [{}] };
       if (text.startsWith("SELECT") && text.includes("run_by IS NULL")) return { rows: starterStays ? [] : [{ id: kind }] };
       if (text.startsWith("UPDATE")) {
@@ -115,7 +117,7 @@ vi.mock("@/lib/postgres-sync", () => ({
 
 const add = () => addExtensionCoOwner("agent_run", "run", friend);
 const remove = () => removeExtensionCoOwner("agent_run", "run", friend);
-const removeStarter = () => removeRunStarter("run");
+const removeStarter = () => removeRunStarter("run", { userId: owner, isAdmin: false });
 
 beforeEach(() => {
   actor = owner;

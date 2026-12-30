@@ -43,6 +43,7 @@ import {
 import {
   addExtensionCoOwner as addExtensionCoOwnerStore,
   coOwnerWriteFailed,
+  type OwnersChangedBy,
   readExtensionAccessPolicy,
   readExtensionCoOwners,
   readExtensionInstalledBy,
@@ -120,6 +121,11 @@ async function canEditExtension(
     if (extras.includes(uid)) return true;
   }
   return false;
+}
+
+/** A change of a run's owners asks this again when it is made. */
+function changedBy(actor: ActorContext, userId: string): OwnersChangedBy {
+  return { userId, isAdmin: actor.platformRole === "platform_admin" };
 }
 
 function assertKind(kind: string): kind is ExtensionKind {
@@ -740,7 +746,7 @@ export async function addExtensionCoOwner(
   }
 
   try {
-    const added = await addExtensionCoOwnerStore(kind, resourceId, targetUserId, userId);
+    const added = await addExtensionCoOwnerStore(kind, resourceId, targetUserId, changedBy(actor, userId));
     if (!added.ok) return added;
   } catch (err) {
     if (kind !== "agent_template") throw err;
@@ -786,7 +792,7 @@ export async function removeExtensionCoOwner(
   }
 
   try {
-    const removed = await removeExtensionCoOwnerStore(kind, resourceId, targetUserId);
+    const removed = await removeExtensionCoOwnerStore(kind, resourceId, targetUserId, changedBy(actor, userId));
     if (!removed.ok) return removed;
   } catch (err) {
     if (kind !== "agent_template") throw err;
