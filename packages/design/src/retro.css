@@ -2515,7 +2515,10 @@
   box-shadow: var(--shadow-md);
 }
 
-/* The same letter on the connector tiles: 26/56 of the 40px and of the 32px tile. */
+/* The same letter on the other tiles: 26/56 of the 64px, the 40px and the 32px tile. */
+:where([data-theme="retro"]) [data-slot="extension-card-letter"][data-tile="detail"] {
+  font-size: 30px;
+}
 :where([data-theme="retro"]) [data-slot="extension-card-letter"][data-tile="card"] {
   font-size: 19px;
 }
@@ -2812,4 +2815,12 @@
   border-color: var(--foreground);
   background-color: var(--foreground);
   color: var(--background);
+}
+
+/* The price line of the extension details window. The default theme draws it
+   at 16px and weight 500; the retro theme keeps 14px bold. cinatra#7026. */
+[data-theme="retro"] [data-slot="marketplace-modal-price"] {
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  font-weight: var(--font-weight-bold);
 }
