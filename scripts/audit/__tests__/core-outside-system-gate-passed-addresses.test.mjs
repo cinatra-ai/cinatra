@@ -108,6 +108,7 @@ describe("addresses passed on in a file", () => {
     ["the host name of an address taken out later", 'let hostname, id; ({ hostname } = new URL(siteUrl)); hostname + "/kites/view"; ({ host: id } = new URL(siteUrl)); id + "/kites/view";'],
     ["another name for another property", 'const { siteUrl, root: base } = row; base + "/kites/view";'],
     ["values in a circle", 'let a = b; let b = a; a + "/kites/view";'],
+    ["a named default in the short form (next stage)", 'function open(at = siteUrl) { let root; ({ root = at } = row); return root + "/kites/view"; }'],
   ])("accepts %s", (_, source) => accepts(source, PASSED_ON));
 });
 

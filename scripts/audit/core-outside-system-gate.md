@@ -439,6 +439,7 @@ parameter, a declaration, an assignment or the head of a loop, such as
 `function open({ path = "/kites/view" })`, `const [path] = [VIEW]` or `({ path } = row)`. None of its
 values counts, also not one that the file gives it later with `=`. Counted on main at 6139cb47b7c4 and
 in the 120 extensions pinned there: no join on the address of a connected system holds such a name.
+Also a named default in the short form for an address, `({ root = at } = row)`, where `at` holds it.
 
 No other stage of this rule is planned. These forms were counted before that was decided:
 
