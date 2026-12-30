@@ -16,7 +16,7 @@ The check runs in the root suite through `scripts/audit/__tests__/core-outward-w
 ## What it judges
 
 Files, by the module they import, by two written-out ids, by four table names, by the columns of a
-table for tasks and the operations on them, and by two members of a client. It reads the tracked `.ts`, `.tsx` and `.d.ts` files under
+table for tasks, the fields of a type for them and the operations on them, and by two members of a client. It reads the tracked `.ts`, `.tsx` and `.d.ts` files under
 `src/` and `packages/`, without tests, and without `packages/sdk-extensions`, which declares the
 contracts. TypeScript resolves each import with the paths of `tsconfig.json` and the installed
 workspace packages.
@@ -70,7 +70,15 @@ workspace packages.
 
 Both stand only under `recorded`, and a further place of the same name in a file is `#2`.
 
-A table with a title or a name and one of these planning fields can have nothing to do with a project tool. Core has none today.
+- **A type for tasks**: an `interface`, a `type` or a `class` with a name of its own, at any place in a
+  `.ts`, `.tsx` or `.d.ts` file, that has one of `TASK_NAMES` together with one of `TASK_FIELDS`, spelled
+  as for a table. TypeScript says which members it has, those it takes from another type or from another file of
+  core among them. Of a type that is one of several (`A | B`), each is read by itself. A member counts when it
+  can hold a value: a method, a member that is only ever a function, a `static` member and one that is never
+  there (`dueDate?: never`) do not. The failure names it as `type <name>`. It cannot be put on the list, so
+  nothing is compared with the base branch.
+
+A table or a type with a title or a name and one of these planning fields can have nothing to do with a project tool. Core has none today.
 If one is needed, name it to the maintainers: `TASK_FIELDS` is then made narrower. It is not recorded.
 
 A file must be on the list when it takes one of them in one of these ways:
@@ -139,7 +147,7 @@ Each row is one test with the same number.
 | 20 | a contract no longer declares a watched member | fails |
 | 21 | core declares a table for the tasks of a project tool | fails |
 | 22 | each written form of such a table | fails |
-| 23 | a table with a name and no planning field; a table with a planning field and no title or name; a type or a value with such fields | passes |
+| 23 | a table with a name and no planning field; a table with a planning field and no title or name; a value with such fields | passes |
 | 24 | core declares an operation on tasks, each of the nine and in each written form | fails |
 | 25 | core takes such an operation out of an object / another name, a comment, a text, a binding of any other kind | fails / passes |
 | 26 | such places under `recorded` / without an issue, under `allowed`, a record whose place is gone | passes / fails |
@@ -151,6 +159,9 @@ Each row is one test with the same number.
 | 32 | each written form of such a text | fails |
 | 33 | other tables made by SQL text, other statements on those tables, a comment, a message | passes |
 | 34 | such a table under `recorded` / under `allowed`, beside the same table through drizzle in one file; against the base branch as many places as its source holds, or fewer / one more | passes / fails; passes / fails |
+| 35 | core declares a type for the tasks of a project tool, also when a list names it | fails |
+| 36 | each written form of such a type | fails |
+| 37 | other types; a type whose title, name or planning field is only a method, a function, `static` or never there; a test, the SDK | passes |
 
 ## Next stage
 
@@ -164,9 +175,10 @@ Each row is one test with the same number.
   not seen; a table for tasks is. The `.mjs` files, the migrations among them, are no source the check reads.
 - In SQL text a literal between dollar signs is read like the body of a `DO` block, so a statement in such a
   literal counts. A template whose words `CREATE TABLE` come from a constant is not read.
-- A type, an interface or a class for tasks is not read. Whether a member is a field is a question of its
-  type, which can stand in another file, so the base branch and the change have to be read with the same
-  program.
+- A type without a name of its own is not read as one for tasks: one written at a parameter, a variable or a
+  member (`tasks: { title: string; dueDate: string }[]`), and a class expression. Neither is one that an
+  outside package makes from a value, such as a schema of `zod` or a table of `drizzle`, nor the members a type
+  takes from an outside package. A member whose own type comes from an outside package counts as one that holds a value.
 - A table for tasks with none of the planning fields, for example only an id, a title and a status, is not
   seen. Neither is a function for tasks under a name of its own, such as `createProjectTask`, when it uses
   no contract of the SDK.

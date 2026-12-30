@@ -609,14 +609,13 @@ it("22 each written form of such a table is read", () => {
   expect(files.map((_, i) => all.filter((k) => k.startsWith(`src/lib/form-${i}.ts `)).map((k) => k.slice(k.indexOf(" ") + 1)))).toEqual(wanted);
 }, 120_000);
 
-it("23 a table without a planning field passes, one without a title or a name, and a type or a value", () => {
+it("23 a table without a planning field passes, one without a title or a name, and a value", () => {
   const right = `import { pgSchema, text } from "drizzle-orm/pg-core";
 const s = pgSchema("c");
 export const teams = s.table("teams", { id: text("id"), name: text("name"), title: text("title"), status: text("status") });
 export const windows = s.table("windows", { startDate: text("start_date"), dueDate: text("due_date") });
 export const labels = s.table("labels", { nameOfTask: text("name_of_task"), dueDates: text("due_dates"), assigneeName: text("assignee_name") });
 export const window = { title: "Review", dueDate: "2027-01-01" };
-export type Row = { title: string; dueDate: string };
 `;
   expect(found({ [FILE]: right, "src/lib/wrong.ts": TASK_TABLE })).toEqual(["src/lib/wrong.ts task table project_tasks"]);
   // The name of a column is a text; a variable that is given to the column is no name.
@@ -891,4 +890,69 @@ it("34 a table made by SQL text can only be recorded, and against the base branc
     expect(text(added)).toContain("GREW");
     expect(text(added)).toContain(`${FILE} ${grown}`);
   }
+}, 120_000);
+
+// A type for the tasks of a project tool, as code is normally written here (cinatra#8001).
+const TASK_TYPE = `export interface ProjectTask { id: string; title: string; dueDate: string | null }\n`;
+/** The types for tasks the check finds in these files. */
+const typesIn = (files) => gate.scan(tree(files)).taskTypes?.sort();
+
+it("35 a type for the tasks of a project tool fails, and no list lets it pass", () => {
+  const entry = { file: FILE, imports: ["type ProjectTask"] };
+  for (const list of [{}, { recorded: [{ ...entry, issue: "cinatra#1" }] }, { allowed: [{ ...ALLOWED, ...entry }] }]) {
+    const r = check({ [FILE]: TASK_TYPE }, list);
+    expect(r.ok, text(r)).toBe(false);
+    expect(text(r)).toContain("core declares a type for tasks");
+    expect(text(r)).toContain(`+ ${FILE} type ProjectTask`);
+    expect(text(r)).toContain("name it to the maintainers");
+  }
+}, 120_000);
+
+it("36 each written form of such a type is read", () => {
+  const forms = [
+    "export type T = { name: string; due_date?: string };",
+    "type T = { readonly title: string; readonly 'dueDate': Date };",
+    "export class T { title = ''; dueDate?: Date; }",
+    "export class T { constructor(readonly title: string, private dueDate: Date) {} }",
+    "export class T { get title() { return ''; } dueDate = 1; }",
+    "export function f() { interface T { title: string; dueDate: string } return {} as T; }",
+    // The members can come from another type, also from one of another file.
+    "import type { Due } from './parts'; export interface T extends Due { title: string }",
+    "import type { Due } from './parts'; export type T = Due & { title: string };",
+    "import type { Both } from '@/lib/parts'; export type T = Pick<Both, 'title' | 'dueDate'>;",
+    "import type { Due } from './parts'; export type T = { kind: 'note'; text: string } | (Due & { kind: 'task'; title: string });",
+    // A text or a function: the member can hold a value.
+    "export type T = { title: string | (() => string); dueDate: string };",
+    ...["dueDate", "dueAt", "dueOn", "deadline", "startDate", "assignee", "assignees", "assigneeId", "assigneeIds", "dependsOn"].map((f) => `export interface T { title: string; ${f}: string }`),
+  ];
+  const files = Object.fromEntries(forms.map((source, i) => [`src/lib/form-${i}.ts`, `${source}\nexport {};\n`]));
+  // One type with the date alone, and one that is for tasks itself.
+  files["src/lib/parts.ts"] = "export type Due = { dueDate: string };\nexport type Both = { id: string; title: string; dueDate: string };\n";
+  const wanted = forms.map((_, i) => `src/lib/form-${i}.ts type T`);
+  expect(typesIn(files)).toEqual([...wanted, "src/lib/parts.ts type Both"].sort());
+}, 120_000);
+
+it("37 other types pass, and so does one whose field is never there or only a function", () => {
+  const right = `import type { Change, Never } from "./parts";
+import type { Task } from "./wrong";
+export type Team = { id: string; name: string; title: string; status: string };
+export interface Window { startDate: string; dueDate: string }
+export type Label = { nameOfTask: string; dueDates: string[]; assigneeName: string };
+export type Methods = { title: string; dueDate(): string };
+export type Functions = { title: string; assignee: (id: string) => void; dueDate?: Change };
+export interface Reads { name: () => string; deadline: number }
+export type Neither = { title: string; dueDate?: never; dueAt?: undefined; deadline: Never };
+export class Clock { static deadline = 1; name = "clock"; startDate() { return 1; } }
+export type Either = { title: string } | { dueDate: string };
+export type Names = "title" | "dueDate";
+export type List = Task[];
+export const value = { title: "Review", dueDate: "2027-01-01" };
+`;
+  expect(typesIn({
+    [FILE]: right,
+    "src/lib/parts.ts": "export type Change = (at: Date) => void;\nexport type Never = never;\n",
+    "src/lib/wrong.ts": "export type Task = { title: string; dueDate: string };\n",
+    "src/lib/__tests__/example.test.ts": TASK_TYPE,
+    "packages/sdk-extensions/src/task.ts": TASK_TYPE,
+  })).toEqual(["src/lib/wrong.ts type Task"]);
 }, 120_000);

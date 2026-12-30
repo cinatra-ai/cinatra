@@ -19,7 +19,7 @@
  * (cinatra#8001). So does a table for tasks (TASK_NAMES with one of
  * TASK_FIELDS), as `task table <name>`. Both are read from drizzle and from the `CREATE TABLE` texts of a
  * file. So does each place that declares an operation of TASK_OPERATIONS or takes
- * one out of an object, as `operation <name>`.
+ * one out of an object, as `operation <name>`. A type for tasks fails too, as `type <name>`; it cannot be listed.
  *
  * THE LIST (core-outward-write-gate.recorded.json). `allowed`: files that may hold the import, each
  * with a kind and a reason. `recorded`: files on main where core writes itself, each with the issue
@@ -109,7 +109,7 @@ export const PROJECT_NAMES = Object.freeze({
 export const PROJECT_IDS = Object.freeze(["pm-provider", "pm-work-store"]);
 /** The tables core keeps for a connected project tool (cinatra#8001), by their name in the database. */
 export const PROJECT_TABLES = Object.freeze(["agent_run_pm_links", "project_instances", "project_leases", "project_dispatch_attempts"]);
-/** A table is one for tasks when it has one of TASK_NAMES and one of TASK_FIELDS; `due_date` is read as `dueDate`. */
+/** A table or a type is one for tasks when it has one of TASK_NAMES and one of TASK_FIELDS; `due_date` is read as `dueDate`. */
 export const TASK_NAMES = Object.freeze(["title", "name"]);
 export const TASK_FIELDS = Object.freeze(["dueDate", "dueAt", "dueOn", "deadline", "startDate", "assignee", "assignees", "assigneeId", "assigneeIds", "dependsOn"]);
 /** The operations on tasks of the SDK's contracts for project tools. */
@@ -252,6 +252,7 @@ function textTablesOf({ file, text }) {
   });
   return tables;
 }
+const TASK_WORDS = new Set([...TASK_NAMES, ...TASK_FIELDS].map(plain));
 const forTasks = (columns) => [TASK_NAMES, TASK_FIELDS].every((names) => names.some((n) => columns.some((c) => plain(c) === plain(n))));
 /** The columns of a drizzle table: each key, and the database name its column is given (`text("due_date")`). */
 function columnNames(columns) {
@@ -370,7 +371,7 @@ function readCore(repoRoot) {
   return { files, program, checker: program.getTypeChecker(), resolve: (text, from) => lead(text, from)?.resolvedFileName ?? "", source: (rel) => program.getSourceFile(join(repoRoot, rel)) };
 }
 
-/** Every watched import and every use of a watched member in core: `<file> <name>`. */
+/** Every watched import and every use of a watched member in core, `<file> <name>`, and every type for tasks. */
 export function scan(repoRoot = REPO_ROOT) {
   const { files, checker, program, source, resolve } = readCore(repoRoot);
   const declared = (s) => (s && s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s);
@@ -430,7 +431,19 @@ export function scan(repoRoot = REPO_ROOT) {
   /** The watched names a module declares itself. What it passes on from another file is not followed. */
   const holds = (module) => moduleExports(module).filter((s) => declared(s).declarations?.some((d) => d.getSourceFile() === module.declarations[0].getSourceFile())).map(nameOf).filter(Boolean);
 
+  const partsOf = (type) => (type.isUnion() ? type.types : [type]);
+  const EMPTY = ts.TypeFlags.Never | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void;
+  /** False for a member that is only ever a function, or never there. */
+  const holdsValue = (member) => partsOf(checker.getTypeOfSymbol(member)).some((t) => !(t.flags & EMPTY) && !t.getCallSignatures().length);
+  /** The name of a type for tasks that is declared here: an interface, a type or a class, with the members it takes from other types. */
+  const taskTypeAt = (n) => {
+    if (!(ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n) || ts.isClassDeclaration(n)) || !n.name) return undefined;
+    const fieldsOf = (type) => checker.getPropertiesOfType(type).filter((m) => TASK_WORDS.has(plain(m.name)) && holdsValue(m)).map((m) => m.name);
+    return partsOf(checker.getDeclaredTypeOfSymbol(checker.getSymbolAtLocation(n.name))).some((t) => forTasks(fieldsOf(t))) ? n.name.text : undefined;
+  };
+
   const imports = [];
+  const taskTypes = [];
   const read = files.filter((f) => !f.startsWith(`${dirname(SDK)}/`));
   for (const rel of read) {
     const sf = source(rel);
@@ -452,6 +465,8 @@ export function scan(repoRoot = REPO_ROOT) {
     walk(sf, (n) => {
       const member = propertyTaken(n)?.declarations?.map((d) => memberAt.get(d)).find(Boolean);
       if (member) members.push(member);
+      const taskType = taskTypeAt(n);
+      if (taskType) taskTypes.push(`${rel} type ${taskType}`);
       if (ts.isImportSpecifier(n) || ts.isExportSpecifier(n)) take(checker.getSymbolAtLocation(n.name), false);
       else if (ts.isImportClause(n) && n.name) take(checker.getSymbolAtLocation(n.name), false);
       else if (ts.isNamespaceImport(n)) takeWhole(n.parent.parent.moduleSpecifier, n.parent.isTypeOnly);
@@ -480,7 +495,7 @@ export function scan(repoRoot = REPO_ROOT) {
       imports.push(`${file} ${name}`);
     }
   }
-  return { filesRead: read.length, imports, project };
+  return { filesRead: read.length, imports, project, taskTypes };
 }
 
 const isText = (v) => typeof v === "string" && v.trim() !== "";
@@ -549,6 +564,7 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   const isTable = (k) => isOwnPlace(nameOf(k)) && !isTaskPlace(nameOf(k));
   fail("core declares a table of a project tool that is not on the list. A project tool keeps its own projects and tasks, and an agent works with them (cinatra#8001)", unlisted.filter(isTable).map((k) => `+ ${k}`));
   fail(`core declares a table or an operation for tasks that is not on the list (a table with ${TASK_NAMES.join(" or ")}, together with a planning field: ${TASK_FIELDS.join(", ")}; or an operation of a project tool). A project tool keeps its own projects and tasks, and an agent works with them. If the table has nothing to do with a project tool, name it to the maintainers: the list of fields is then made narrower (cinatra#8001)`, unlisted.filter((k) => isTaskPlace(nameOf(k))).map((k) => `+ ${k}`));
+  fail(`core declares a type for tasks: ${TASK_NAMES.join(" or ")}, together with a planning field (${TASK_FIELDS.join(", ")}). A project tool keeps its own projects and tasks, and an agent works with them. Such a type is not put on the list. If it has nothing to do with a project tool, name it to the maintainers: the list of fields is then made narrower (cinatra#8001)`, found.taskTypes.map((k) => `+ ${k}`));
   fail("a file of core takes what writes to an outside system and is not on the list. An agent does this: a step of its flow calls the tool of the connector, and core carries that call", unlisted.filter((k) => !isOwnPlace(nameOf(k))).map((k) => `+ ${k}`));
   fail(`a listed import is gone (correct its entry in ${LIST_REL})`, [...listed].filter((k) => !held.has(k)).map((k) => `- ${k}`));
   const ok = guardOk && !lines.some((l) => l.startsWith(`${TAG} FAIL`));
