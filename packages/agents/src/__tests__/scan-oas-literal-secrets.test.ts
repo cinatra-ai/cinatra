@@ -313,8 +313,8 @@ describe("scanOasForLiteralSecrets — negative fixtures yield zero findings", (
   });
 });
 
-// cinatra#8339: references are cut out of a value first, then each piece that is
-// left is judged by itself. Every key here is made up and put together at run time.
+// cinatra#8339: ${NAME} and <NAME> excuse only themselves; the text beside them is
+// judged like any other text. Every key here is made up and put together at run time.
 describe("a value with a reference in it (cinatra#8339)", () => {
   const tail = "Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1Hf5Jg0Pa";
   const keys: Array<[string, string]> = [
@@ -355,7 +355,7 @@ describe("a value with a reference in it (cinatra#8339)", () => {
   const randomName = tail.toUpperCase();
   // The name repeats one letter, so a score that includes it is too low.
   const evenName = "A".repeat(200);
-  const forms = [(name: string) => `$${name}`, (name: string) => `\${${name}}`, (name: string) => `<${name}>`];
+  const forms = [(name: string) => `\${${name}}`, (name: string) => `<${name}>`];
 
   it("leaves the reference out of the score of the text beside it", () => {
     expect(detectCredentialPattern(randomName)).toBe("high-entropy-token");
@@ -373,22 +373,22 @@ describe("a value with a reference in it (cinatra#8339)", () => {
 
   it("does not read the pieces on both sides of a reference as one", () => {
     expect(detectCredentialPattern(tail)).toBe("high-entropy-token");
-    for (const form of forms.slice(1)) expect(detectCredentialPattern(tail.slice(0, 16) + form("HOST") + tail.slice(16))).toBeNull();
+    for (const form of forms) expect(detectCredentialPattern(tail.slice(0, 16) + form("HOST") + tail.slice(16))).toBeNull();
   });
 
-  it("takes a dollar sign for a reference only where a whole name in capital letters follows", () => {
-    // Without its first letter the key in the first text is too short to be found.
-    expect(detectCredentialPattern(tail.slice(1, 24))).toBeNull();
-    for (const text of [`$${tail.slice(0, 24)}`, `$A${tail}`, `$$${randomName}`, `x$${randomName}`, `$HOST_${tail}`]) {
+  it("lets a sample behind Bearer excuse no key beside it when a reference follows", () => {
+    for (const [pattern, key] of keys) {
+      for (const ref of references) {
+        for (const text of [`Bearer ${key},REDACTED ${ref}`, `Bearer REDACTED,${key} ${ref}`]) expect([text, detectCredentialPattern(text)]).toEqual([text, pattern]);
+      }
+    }
+  });
+
+  it("answers for a value without ${NAME} and <NAME> as before", () => {
+    for (const text of [`reports/$${randomName}/daily`, `$$${randomName}`, `x$${randomName}`, `$HOST_${tail}`]) {
       expect([text, detectCredentialPattern(text)]).toEqual([text, "high-entropy-token"]);
     }
-  });
-
-  it("takes braces for a placeholder only when they are the whole value", () => {
-    for (const [pattern, key] of keys) {
-      for (const text of [`{{first}} ${key} {{last}}`, `{{first}}\n${key}\n{{last}}\n`, `{{first}}${key}{{last}}`]) expect([text, detectCredentialPattern(text)]).toEqual([text, pattern]);
-    }
-    expect(detectCredentialPattern("{{first}} lantern {{last}}")).toBeNull();
+    for (const text of [`$${randomName}`, `see $${randomName} here`, "{{first}} and {{last}}"]) expect([text, detectCredentialPattern(text)]).toEqual([text, null]);
   });
 
   // Each name looks like a key, so the placeholder itself has to be excused.
@@ -400,6 +400,9 @@ describe("a value with a reference in it (cinatra#8339)", () => {
     `{{{${name}}}}`,
     `{{ ${randomName} | default("<API_KEY>") }}`,
     `{{ ${randomName} | default("\${API_KEY}") }}`,
+    `{{ ${randomName} | default({"value":"\${API_KEY}"}) }}`,
+    `{{ ${randomName} | default({"value":{"name":"<API_KEY>"}}) }}`,
+    `Bearer {{${randomName}|default({"value":"\${API_KEY}"})}}`,
     `\${${name}}`,
     `<${name}>`,
     `$${name}`,

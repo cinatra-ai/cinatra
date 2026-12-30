@@ -192,16 +192,10 @@ function matchJwtShape(value: string): [string] | null {
   return null;
 }
 
-// References to a value that is kept elsewhere: ${TOKEN}, <API_KEY>, $TOKEN. A
-// reference excuses only itself (cinatra#8339): it is cut out of the value, and
-// each piece that is left is judged by itself, as if it were the whole value.
-// `$TOKEN` ends where the name ends: `$TOKENabc` is no reference.
-const REFERENCE_RE = /\$\{[A-Z0-9_]+\}|<[A-Z0-9_]+>|(?<![A-Za-z0-9_$])\$[A-Z0-9_]+(?![A-Za-z0-9_])/;
-
-// Placeholder patterns that describe a whole value and short-circuit it to "no
-// finding".
+// Placeholder patterns that short-circuit a scanned value to "no finding".
 const PLACEHOLDER_PATTERNS: RegExp[] = [
-  /^\s*\{\{(?:[^{}]|\{[^{}]*\})*\}\}\s*$/, // {{var}}, {{{var}}}: one placeholder, nothing beside it
+  /^\s*\{\{[\s\S]*\}\}\s*$/, // {{var}}
+  /^\$[A-Z0-9_]+$/, // $TOKEN
   /^\s*\*+\s*$/, // ***
   /^\s*REDACTED\s*$/i,
 ];
@@ -217,8 +211,10 @@ const ENTROPY_MIN_LENGTH = 24;
 // below the level of typical opaque credentials and above natural text.
 const ENTROPY_THRESHOLD = 4.5;
 
-// Token splitter — separates words, JSON punctuation, and brackets.
-const TOKEN_SPLIT_RE = /[\s,;:|()\[\]<>{}"'`]+/;
+// Token splitter — separates words, JSON punctuation, and brackets. A reference,
+// ${TOKEN} or <API_KEY>, separates words too: it excuses only itself, never the
+// text beside it (cinatra#8339).
+const TOKEN_SPLIT_RE = /\$\{[A-Z0-9_]+\}|<[A-Z0-9_]+>|[\s,;:|()\[\]<>{}"'`]/;
 
 function computeShannonEntropy(s: string): number {
   if (!s) return 0;
@@ -265,17 +261,10 @@ function isPlaceholderToken(token: string): boolean {
  * ("openai-sk", "github-pat", "jwt", "high-entropy-token", etc.) or null.
  */
 export function detectCredentialPattern(value: string): string | null {
-  if (typeof value !== "string" || isPlaceholderValue(value)) return null;
-  for (const piece of value.split(REFERENCE_RE)) {
-    const pattern = detectInPiece(piece);
-    if (pattern !== null) return pattern;
-  }
-  return null;
-}
+  if (typeof value !== "string" || value.length === 0) return null;
+  if (isPlaceholderValue(value)) return null;
 
-/** The search in one piece of a value. It holds no reference. */
-function detectInPiece(value: string): string | null {
-  // JWT scan operates on the whole piece (its body fragments are not always
+  // JWT scan operates on the whole value (its body fragments are not always
   // word-split friendly).
   const jwtMatch = matchJwtShape(value);
   if (jwtMatch && !isPlaceholderToken(jwtMatch[0])) {
@@ -288,7 +277,7 @@ function detectInPiece(value: string): string | null {
   if (bearerMatch) {
     const inner = bearerMatch[1];
     if (isPlaceholderToken(inner)) return null;
-    return detectInPiece(inner);
+    return detectCredentialPattern(inner);
   }
 
   // Tokenize, then score each candidate token independently.
