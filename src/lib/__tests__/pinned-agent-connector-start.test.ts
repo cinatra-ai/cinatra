@@ -161,7 +161,10 @@ describe("a required connector that the build adds to the catalog", () => {
     for (const rows of [[], [row({ status: "archived" })], [row({ ownerLevel: "organization", organizationId: "other", ownerId: "other" })]]) {
       store.rows.set(PKG, rows);
       expect(await refusalOf(required)).toMatchObject({ packageId: PKG, reason: "not_installed" });
+      // Nor does the platform-wide standing count an install of another organization.
+      expect(await refusalOf(required, person({ platformRole: "platform_admin" }))).toMatchObject({ packageId: PKG, reason: "not_installed" });
     }
+    store.rows.set(PKG, [row()]);
     store.down = true;
     expect(await refusalOf(required)).toMatchObject({ packageId: PKG, reason: "not_installed" });
   });
@@ -176,10 +179,11 @@ describe("a required connector that the build adds to the catalog", () => {
 
   it("needs a connection when it declares a connection key, installed or not", async () => {
     await publish(["ledger"]);
+    expect(await refusalOf(required)).toMatchObject({ packageId: PKG, reason: "no_usable_connection" });
     store.rows.set(PKG, [row()]);
     expect(await refusalOf(required)).toMatchObject({ packageId: PKG, reason: "no_usable_connection" });
     connected.mockResolvedValue(true);
     expect(await refusalOf(required)).toBeNull();
-    expect(connected.mock.calls.map(([input]) => input.packageId)).toEqual([PKG, PKG]);
+    expect(connected.mock.calls.map(([input]) => input.packageId)).toEqual([PKG, PKG, PKG]);
   });
 });
