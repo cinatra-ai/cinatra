@@ -14,7 +14,8 @@ import { fileURLToPath } from "node:url";
 
 import ts from "typescript";
 
-import { DECLARATION_FILE_RE, FIXTURE_OR_TEST_HELPER_MODULE_RE, PRODUCT_ROOTS, walkProductFiles } from "../ci/core-extension-border-gate.mjs";
+import { PRODUCT_ROOTS, walkProductFiles } from "../ci/core-extension-border-gate.mjs";
+import { coreProduct } from "./capability-lookup-gate.mjs";
 import { compareFloorWithBase, introducesList, isPermitReason } from "./lib/floor-base-guard.mjs";
 
 const GATE = "marketplace-service-names";
@@ -113,11 +114,11 @@ function readNames(repoRoot) {
   return { members, services, fields, refused: [...refused] };
 }
 
-/** The product files of core, by their path in the repository: without the client package, and without the fixtures, test helpers and declarations that stand in product folders. */
+/** The product files of core, by their path in the repository: without the client package, and without the tests, test helpers, fixtures and declarations that capability-lookup-gate.mjs leaves out too. */
 const coreFiles = (repoRoot) =>
   PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(repoRoot, dir), [], repoRoot))
     .map((abs) => relative(repoRoot, abs).split(sep).join("/"))
-    .filter((file) => !file.startsWith(CLIENT_DIR) && !FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file) && !DECLARATION_FILE_RE.test(file));
+    .filter((file) => !file.startsWith(CLIENT_DIR) && coreProduct(file));
 
 /** Where core uses one of these functions: its name as a name in the code or as a whole text in quotes. By `<function> in <file>`, the lines. */
 function readUses(repoRoot, files, functions) {

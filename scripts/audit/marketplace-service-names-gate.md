@@ -47,7 +47,10 @@ It also reads where core uses a function in `leaving`:
 
 4. Every `.ts`, `.tsx`, `.mts`, `.cts`, `.mjs`, `.cjs`, `.js` and `.jsx` file under
    `src/` and `packages/` that the core border check takes as product code: no tests,
-   test helpers, fixtures, stories, declarations or generated files. The client package itself is left out. A use is the name of
+   test helpers, fixtures, stories, declarations or generated files. The folders `test`,
+   `testing`, `test-support`, `fixtures`, `mocks` and `e2e` are left out as
+   `capability-lookup-gate.mjs` leaves them out; a page or route that core serves is read in
+   every folder of `src/app`. The client package itself is left out. A use is the name of
    the function anywhere in the code, as a name or as a whole text in quotes:
    `client.x(…)`, `client["x"](…)`, `const { x } = client`, `Pick<Client, "x">`, a
    declaration of that name. A comment, a longer name and a longer text are none.
@@ -143,6 +146,8 @@ for themselves.
   file can use more of the same file.
 - A page that reaches a use over more than one file: one that draws a recorded button, or
   imports from a file that gives the function on, such as the index file of a package.
+- Whether an import is written with `import` or with `require`: a package that gives a
+  different file for each counts for the one of `import`.
 - An import whose path is put together, or that goes through another function than
   `import` and `require`.
 - A function in `leaving` whose name is put together at run time.

@@ -617,11 +617,23 @@ describe("which files import from a file with such a use", () => {
   });
 
   it.each([["cannot be parsed", "{ no"], ["is not there", null]])("a tsconfig.json that %s is never a pass", async (_, text) => {
-    expect((await over("", { more: { "tsconfig.json": text } })).text).toContain("a file cannot be read");
+    const r = await over("", { more: { "tsconfig.json": text } });
+    expect(r.ok).toBe(false);
+    expect(r.text).toContain("a file cannot be read");
   });
 
   it.each(["fixtures.ts", "conformance-fixtures.ts", "testing.ts", "test-host-context.mjs", "actions.d.mts"])("a fixture, a test helper and a declaration are not judged: %s", async (name) => {
     expect(await over('import { approveAction } from "../actions";\nexport const use = (c) => c.approve({ id: "1" });\n', { file: `src/app/market/view/${name}` })).toMatchObject({ ok: true, findings: [] });
+  });
+
+  it.each(["test-support", "testing", "test", "fixtures", "mocks", "e2e"])("a file in a folder %s is not judged", async (folder) => {
+    const file = `src/lib/${folder}/seed.ts`;
+    expect(await over('import { approveAction } from "@/app/market/actions";\nexport const use = (c) => c.approve({ id: "1" });\n', { file })).toMatchObject({ ok: true, findings: [] });
+  });
+
+  it("a page that core serves is judged, also in a folder with such a name", async () => {
+    const file = "src/app/market/test/route.ts";
+    expect(await over('import { approveAction } from "../actions";\nexport const GET = () => approveAction("1");\n', { file })).toMatchObject({ ok: false, findings: [`+ ${file} imports from ${ACTIONS}`] });
   });
 
   it("a path without an ending names the .ts file before the .tsx file", async () => {
