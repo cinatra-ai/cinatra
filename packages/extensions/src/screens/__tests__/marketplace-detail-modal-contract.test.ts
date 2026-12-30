@@ -51,19 +51,32 @@ describe("marketplace-detail-modal source contract (cinatra#948)", () => {
     // The hero row centres its name/byline block vertically against the square
     // logo (items-center, not the former items-start)…
     const hero = SOURCE.match(
-      /data-slot="marketplace-modal-hero" className="flex items-\w+ gap-4\.5"/,
+      /data-slot="marketplace-modal-hero" className="flex [^"]*items-\w+ gap-4\.5[^"]*"/,
     )?.[0];
     expect(hero).toContain("items-center");
-    expect(SOURCE).not.toMatch(/marketplace-modal-hero" className="flex items-start/);
+    expect(SOURCE).not.toMatch(/marketplace-modal-hero" className="[^"]*items-start/);
     // …while the price stays pinned to the TOP of the centred header (self-start).
     const price = SOURCE.match(/\{detail\.cost && \([\s\S]{0,300}?\)\}/)?.[0];
     expect(price).toContain("self-start");
   });
 
+  it("gives the price its own line below sm and keeps it beside the name from sm up", () => {
+    const hero = SOURCE.match(/data-slot="marketplace-modal-hero" className="([^"]*)"/)?.[1].split(" ");
+    const price = SOURCE.match(
+      /data-slot="marketplace-modal-price"\s+className="([^"]*)"/,
+    )?.[1].split(" ");
+    // Narrow: the header wraps and the price takes the whole width of a line.
+    expect(hero).toContain("flex-wrap");
+    expect(price).toContain("w-full");
+    // From sm up: one row again, the price only as wide as its text.
+    expect(hero).toContain("sm:flex-nowrap");
+    expect(price).toContain("sm:w-auto");
+  });
+
   it("draws the price line at 16px and weight 500, and the retro pack keeps 14px bold", () => {
     const price = SOURCE.match(/\{detail\.cost && \([\s\S]{0,300}?\)\}/)?.[0];
     expect(price).toContain('data-slot="marketplace-modal-price"');
-    expect(price).toMatch(/className="shrink-0 self-start pt-1 text-base font-medium text-foreground"/);
+    expect(price).toMatch(/className="w-full shrink-0 self-start pt-1 text-base font-medium text-foreground sm:w-auto"/);
     const retro = readFileSync(
       path.resolve(__dirname, "../../../../design/src/retro.css"),
       "utf8",
