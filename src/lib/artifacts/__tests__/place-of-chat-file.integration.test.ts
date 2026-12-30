@@ -640,6 +640,16 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
     expect(await chatOfFile()).toEqual(saidIn(prefix));
   });
 
+  it.each(["superadmin", "administrator", "user,admin-reader", "Admin"])(
+    "the role %j is not that of a platform administrator, so the file is refused in a team she is not in",
+    async (role) => {
+      const { isPlatformAdmin } = await import("@/lib/auth-session");
+      expect(isPlatformAdmin({ user: { role } } as unknown as Parameters<typeof isPlatformAdmin>[0])).toBe(false);
+      await db.query(`UPDATE public."user" SET role = $1 WHERE id = 'ada'`, [role]);
+      await expectRefusal("team she is not in");
+    },
+  );
+
   describe("a platform administrator", () => {
     beforeEach(async () => {
       sessionRole = "admin";
