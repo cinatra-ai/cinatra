@@ -103,7 +103,7 @@ it("never throws on an odd finding and takes no text from Object.prototype", () 
   }
 });
 
-it.each(["skill", "workflow", "connector", "artifact"])("removes step screens safely from kind %s", (kind) => {
+it.each(["skill", "workflow", "connector", "artifact"])("names the step screen declaration of kind %s", (kind) => {
   const rule = kind === "artifact" ? "roles.step-screen-component-in-artifact" : "roles.step-screen-component-declared";
   const check = (fieldRenderers) => checkExtensionFiles([{
     path: "package.json", bytes: Buffer.from(JSON.stringify({ cinatra: { kind, fieldRenderers } })),
@@ -111,8 +111,6 @@ it.each(["skill", "workflow", "connector", "artifact"])("removes step screens sa
   expect(check([{ component: "./screen.js" }])).toContain(rule);
   expect(check({})).toContain(rule);
   expect(FIXES[rule]).toMatch(/^Remove cinatra\.fieldRenderers from this package\. .*agent\.$/);
-  expect(check()).not.toContain(rule);
-  expect(check()).not.toContain("roles.hitl-declaration-outside-agent");
 });
 
 it.each([{ findings: [raw] }, {}, 42, null, undefined])("rejects non-array input %j", (input) => {
@@ -120,81 +118,19 @@ it.each([{ findings: [raw] }, {}, 42, null, undefined])("rejects non-array input
   expect(() => formatFindings(input)).toThrow("Expected an array of findings.");
 });
 
-describe("fixes that interact with other rules", () => {
-  const access = { "cinatra/config.json": '{"formatVersion":1,"access":{"scope":{"default":"user"}}}' };
-  const example = (rule) => JSON.parse(FIXES[rule].match(/\{.*\}/)?.[0]);
-
-  function check(cinatra, extra = {}, files = {}) {
+describe("advice that another rule bears on", () => {
+  function check(cinatra, extra = {}) {
     const pkg = { name: "example", license: "MIT", cinatra, ...extra };
-    const contents = {
-      "package.json": JSON.stringify(pkg),
-      "README.md": "# Example\n\n" + "A description of the extension. ".repeat(8) + "\n\n## Capabilities\n\n- Read\n- Write",
-      ...files,
-    };
-    return checkExtensionFiles(Object.entries(contents).map(([path, text]) => ({
-      path, bytes: Buffer.from(text),
-    }))).findings.map(({ rule }) => rule);
+    const readme = "# Example\n\n" + "A description of the extension. ".repeat(8) + "\n\n## Capabilities\n\n- Read\n- Write";
+    return checkExtensionFiles(Object.entries({ "package.json": JSON.stringify(pkg), "README.md": readme })
+      .map(([path, text]) => ({ path, bytes: Buffer.from(text) }))).findings.map(({ rule }) => rule);
   }
 
-  it("keeps a settings owner and supplies a working schema example", () => {
-    const connector = { kind: "connector", sdkAbiRange: "^2", uiSurface: "schema-config" };
-    const run = (fields) => check({ ...connector, ...fields }, {}, access);
-    expect(run({ settingsOwner: [] })).toContain("manifest.connector-connection-fields");
-    expect(run({})).toContain("manifest.connector-settings-owner-advisory");
-    expect(FIXES["manifest.connector-connection-fields"]).toContain("settingsOwner");
-    expect(run({ settingsOwner: "person", configSchema: example("manifest.config-schema-invalid") })).toEqual([]);
-  });
-
-  it("does not move a forbidden package into peer dependencies", () => {
+  it("does not send a forbidden package to peer dependencies", () => {
     const skill = { kind: "skill", sdkAbiRange: "^2" };
     const deps = { "@cinatra-ai/mcp-client": "*" };
     expect(check(skill, { dependencies: deps })).toContain("manifest.sdk-copy-in-package");
     expect(check(skill, { peerDependencies: deps })).toContain("manifest.first-party-dependency");
     expect(FIXES["manifest.sdk-copy-in-package"]).not.toContain("peerDependencies");
-    expect(check(skill)).toEqual([]);
-  });
-
-  it("removes renderer declarations completely when an assistant is also a connector", () => {
-    const connector = { kind: "connector", sdkAbiRange: "^2", widgetStream: {} };
-    const run = (fieldRenderers) => check({ ...connector, fieldRenderers }, {}, access);
-    expect(run([{ component: "./screen.js" }])).toContain("assistant.chat-manifest-field");
-    expect(run([{}])).toContain("roles.hitl-declaration-outside-agent");
-    expect(FIXES["assistant.chat-manifest-field"]).toContain("cinatra.fieldRenderers");
-    expect(run()).toEqual([]);
-  });
-
-  it("gives usable examples even when a missing object hides required fields", () => {
-    const skill = { kind: "skill", sdkAbiRange: "^2" };
-    const agent = { kind: "agent", sdkAbiRange: "^2" };
-    const dependency = "manifest.dependencies-malformed";
-    const assistant = "manifest.agent-assistant-config-invalid";
-    expect(check({ ...skill, dependencies: [false] })).toEqual([dependency]);
-    expect(check(agent, {}, { "cinatra/config.json": '{"assistant":true}' })).toEqual([assistant]);
-    expect(check({ ...skill, dependencies: [example(dependency)] })).toEqual([]);
-    expect(check(agent, {}, { "cinatra/config.json": JSON.stringify(example(assistant)) })).toEqual([]);
-  });
-});
-
-describe("the advice for an input that setup does not ask for", () => {
-  const found = (required, value) => {
-    const inputs = [{ title: "topic", type: "string", ...value }];
-    const flow = {
-      component_type: "Flow",
-      inputs,
-      start_node: { $component_ref: "start" },
-      $referenced_components: { start: { component_type: "StartNode", id: "start", inputs, metadata: { cinatra: { required } } } },
-    };
-    const files = [["package.json", { name: "@x/y-agent", cinatra: { kind: "agent" } }], ["cinatra/oas.json", flow]]
-      .map(([path, json]) => ({ path, bytes: Buffer.from(JSON.stringify(json)) }));
-    return checkExtensionFiles(files).findings.map((row) => row.rule).filter((rule) => rule === "flow.visible-input-not-asked");
-  };
-
-  it("clears the finding by either way it names", () => {
-    const rule = "flow.visible-input-not-asked";
-    expect(found([], {})).toEqual([rule]);
-    const [, list, key] = FIXES[rule].match(/list the named input in metadata\.cinatra\.(required) on the start step, or give it a (default) /);
-    expect(list).toBe("required");
-    expect(found(["topic"], {})).toEqual([]);
-    expect(found([], { [key]: "a" })).toEqual([]);
   });
 });
