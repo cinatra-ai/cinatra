@@ -86,6 +86,14 @@ describe("buildPendingConfirmationContext (§6.3)", () => {
     expect(out).not.toContain("→ failed (");
   });
 
+  it("renders a failed call whose outcome is unknown as such (cinatra#6324)", async () => {
+    const out = await build([record({ status: "failed", failureCode: "outcome_unknown" })]);
+    expect(out).toContain(
+      "[confirmed, outcome unknown] core/delete-post on wps_1 → the action may have run; verify the result before retrying",
+    );
+    expect(out).not.toContain("→ failed (");
+  });
+
   it("filters transitions older than the window", async () => {
     const stale = new Date(NOW - PENDING_CONFIRMATION_CONTEXT_WINDOW_MS - 60_000).toISOString();
     await expect(

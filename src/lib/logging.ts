@@ -17,10 +17,6 @@ import {
   resolveLinkedInConnectionClient,
   resolveWordPressInstanceAdmin,
 } from "@/lib/connector-client-providers";
-import {
-  writeConnectorConfigToDatabase,
-  ANTHROPIC_LOGGING_CONFIG_KEY,
-} from "@/lib/database";
 import { listLlmProviderSurfaces } from "@/lib/llm-provider-surfaces";
 
 // Host-owned log directories (static). Connector-owned directories (including
@@ -41,15 +37,6 @@ function allProviderLogDirectories(): string[] {
     resolveLinkedInConnectionClient()?.getLoggingSettings().directory,
   ].filter((dir): dir is string => typeof dir === "string" && dir.length > 0);
   return [...connectorDirs, ...vendorClientDirs, ...HOST_LOG_DIRECTORIES];
-}
-
-export async function saveAnthropicLoggingSettings(enabled: boolean) {
-  // Authority write (#1715 D2): persist into the connector-config store. This
-  // is the single value the Anthropic log writer gates on — now cross-realm, in
-  // the anthropic connector. The admin write stays host-side; the connector
-  // only READS. There is no in-process module-state cache to warm anymore (the
-  // `anthropic-logging-state` leaf relocated out of packages/llm).
-  writeConnectorConfigToDatabase(ANTHROPIC_LOGGING_CONFIG_KEY, { enabled });
 }
 
 export async function clearAllProviderLogEntries() {

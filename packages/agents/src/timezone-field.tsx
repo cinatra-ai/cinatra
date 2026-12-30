@@ -32,7 +32,7 @@ import {
   ComboboxItem,
   ComboboxList,
 } from "@/components/ui/combobox";
-import { type FocusEvent, useState } from "react";
+import { type ComponentProps, type FocusEvent, useState } from "react";
 
 import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
@@ -95,6 +95,17 @@ export function TimezoneField({
     if (!event.relatedTarget?.closest('[data-slot="combobox-content"]')) settleText();
   };
 
+  const onKeyDown: ComponentProps<typeof ComboboxInput>["onKeyDown"] = (event) => {
+    if (event.key !== "Enter" && event.keyCode !== 229) return;
+    // An Enter that ends the input of a character belongs to the input method. Browsers mark
+    // it in one of two ways, and the list knows only the second.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return event.preventBaseUIHandler();
+    // Enter would send the form around the field. The list still picks a marked entry after this.
+    if (text === field.value) return;
+    event.preventDefault();
+    settleText();
+  };
+
   return (
     <>
       {field.control === "combobox" ? (
@@ -116,6 +127,7 @@ export function TimezoneField({
             aria-label={label}
             disabled={disabled}
             onBlur={onBlur}
+            onKeyDown={onKeyDown}
             placeholder={TIMEZONE_PLACEHOLDER}
             className={className}
           />
