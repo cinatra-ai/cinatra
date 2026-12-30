@@ -64,6 +64,20 @@ it("reports whole names in order and accepts longer names", async () => {
   ]);
 });
 
+it("reports an address of each private range, and none right outside it (cinatra#8725)", async () => {
+  const { checkHygiene } = await rules();
+  const refuses = (...parts) => checkHygiene(() => `see http://${parts.join(".")}:8080/`, ["README.md"]).map((f) => f.rule);
+  /** The second parts from 0 to 255 for which an address that starts with `first` is refused. */
+  const range = (first) => Array.from({ length: 256 }, (_, n) => n).filter((n) => refuses(first, n, 0, 1).length > 0);
+  const between = (from, to) => Array.from({ length: to - from + 1 }, (_, n) => from + n);
+  expect(range(172)).toEqual(between(16, 31));
+  expect(range(100)).toEqual(between(64, 127));
+  expect(range(10)).toEqual(between(0, 255));
+  expect(range(192)).toEqual([168]);
+  expect(refuses(172, 31, 255, 255)).toEqual(["hygiene.internal-hostname-reference"]);
+  expect([...range(1172), ...range(1100)]).toEqual([]);
+});
+
 it("holds only the recorded connector finding and marks an unused entry stale", async () => {
   const { applyConnectorKnownFindingsFloor, staleKnownFinding } = await rules();
   const pkg = { name: "plum", cinatra: { kind: "connector" } };
