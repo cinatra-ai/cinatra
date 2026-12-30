@@ -18,6 +18,20 @@ describe("actual readonly configuration owner",()=>{
  it("lets any connector that supplies its secret from process settings read past a failed decode",async()=>{
   // red-first-expect: instead of resolving
   m.query.mockResolvedValue([{rows:[{value:JSON.stringify({endpoint:"https://example-org.invalid"})}]}]);m.unseal.mockReturnValue({value:{endpoint:"https://example-org.invalid"},decryptFailed:true});await expect(readConnectorConfigurationForPreflight("example-org-connector")).rejects.toThrow("unavailable");await expect(readConnectorConfigurationForPreflight("example-org-connector",{secretKeySuppliedByEnv:true})).resolves.toEqual({endpoint:"https://example-org.invalid"});});
+ // red-first-pin: nango: a stored secret that is no text makes the read unavailable
+ // red-first-pin: google_oauth: a stored secret that is no text makes the read unavailable
+ it.each([["nango","secretKey"],["google_oauth","clientSecret"]])("%s: a stored secret that is no text makes the read unavailable",async(id,field)=>{
+  const {unsealSecretFields}=await vi.importActual<typeof import("@/lib/connector-config-secret-fields")>("@/lib/connector-config-secret-fields");
+  m.unseal.mockImplementation(unsealSecretFields);const warn=vi.spyOn(console,"warn").mockImplementation(()=>{});
+  for(const secret of [7,true,{},["x"]]){
+   m.query.mockResolvedValue([{rows:[{value:JSON.stringify({[field]:secret,clientId:"id-1"})}]}]);
+   await expect(readConnectorConfigurationForPreflight(id)).rejects.toThrow("unavailable");
+   expect(await readConnectorConfigurationForPreflight(id,{secretKeySuppliedByEnv:true})).toEqual({clientId:"id-1"});
+  }
+  m.query.mockResolvedValue([{rows:[{value:JSON.stringify({[field]:null,clientId:"id-1"})}]}]);
+  expect(await readConnectorConfigurationForPreflight(id)).toEqual({[field]:null,clientId:"id-1"});
+  warn.mockRestore();
+ });
  it("needs authoritative replacement when secret decode fails",async()=>{m.query.mockResolvedValue([{rows:[{value:JSON.stringify({serverUrl:"https://custom.invalid"})}]}]);m.unseal.mockReturnValue({value:{serverUrl:"https://custom.invalid"},decryptFailed:true});await expect(readStoredNangoPlatformSettingsForPreflight()).rejects.toThrow("unavailable");expect(await readStoredNangoPlatformSettingsForPreflight({secretKeySuppliedByEnv:true})).toEqual({secretKey:undefined,serverUrl:"https://custom.invalid"});});
 });
 describe("actual call-time host facade",()=>{

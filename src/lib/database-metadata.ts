@@ -64,9 +64,7 @@ export function writeMetadataValueInternal(key: string, value: unknown) {
   });
 }
 
-// Read the RAW stored `value` string for a metadata key (no parse/normalize),
-// or null when the row is absent. Used to capture a byte-accurate snapshot for
-// the connector-config seal-on-read compare-and-swap.
+// Read the exact stored string for compare-and-swap, or null for a missing row.
 export function readRawMetadataStringInternal(key: string): string | null {
   ensurePostgresSchema();
   const [result] = runPostgresQueriesSync({
@@ -399,7 +397,7 @@ export function upgradeLegacyOpenAIConnectionRow(): void {
 }
 
 // Read-only run-start configuration owner. Never use the sync getter, ensure,
-// defaults/CAS/seal-on-read or a configuration cache on this path.
+// defaults/CAS or a configuration cache on this path.
 // A stored secret that cannot be decrypted makes the read unavailable, unless
 // the calling connector states that it supplies the secret from its process
 // settings (`secretKeySuppliedByEnv`); core decides this for no connector by name.

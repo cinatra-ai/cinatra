@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { runConformanceGate, CONFORMANCE_GATE_VERSION } from "../conformance-gate.mjs";
 import { loadLiveRules } from "../lib/conformance-rules.mjs";
 import * as conformanceRules from "../lib/conformance-rules.mjs";
+import { KNOWN_KINDS } from "../../../packages/extensions/check/src/conformance-rules.mjs";
 import * as clientBundle from "@cinatra-ai/sdk-extensions/artifact-client-bundle";
 
 // A README that meets the README contract (rule readme.section-contract, cinatra#3828).
@@ -1563,6 +1564,42 @@ describe("conformance-gate — who owns a connector's settings (cinatra#7175)", 
 });
 
 describe("conformance-gate — the declared connection fields of a connector (cinatra#5317)", () => {
+  it("accepts sound secret settings fields and refuses unknown or malformed ones", () => {
+    const run = (secretSettingsFields) => {
+      const pkgDir = writeFixture(connectorDeclaring({ secretSettingsFields }));
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      rmSync(pkgDir, { recursive: true, force: true });
+      return { conform: result.conform, details: connectionFieldDetails(result) };
+    };
+    expect(run({ quill: ["ink", "nibs[].tip"] })).toEqual({ conform: true, details: [] });
+    const unsound = [null, "ink", ["ink"], { "Quill Box": ["ink"] }, { quill: [] }, { quill: "ink" }, { quill: ["ink", "ink"] }, { quill: ["a.b"] }, { quill: ["__proto__"] }, { quill: [7] }, { quill: ["nibs", "nibs[].tip"] }, { quill: ["nibs[].id"] }];
+    for (const value of unsound) {
+      const { conform, details } = run(value);
+      expect(conform, JSON.stringify(value)).toBe(false);
+      expect(details, JSON.stringify(value)).toHaveLength(1);
+      expect(details[0]).toContain("cinatra.secretSettingsFields");
+    }
+  });
+
+  it.each(KNOWN_KINDS)("takes sound secret settings fields from a package of the kind %s and refuses malformed ones", (kind) => {
+    const check = (extraCinatra) => {
+      const pkgDir = writeFixture(kindLogoFixture(kind, { extraCinatra }));
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      rmSync(pkgDir, { recursive: true, force: true });
+      expect(result.infra).toBe(false);
+      return { blocking: result.blocking, all: allFindings(result) };
+    };
+    // The bare package of some kinds has findings of its own.
+    const without = check({});
+    expect(check({ secretSettingsFields: { quill: ["ink", "nibs[].tip"] } })).toEqual(without);
+    const refused = check({ secretSettingsFields: { quill: ["a.b"] } });
+    expect(refused.blocking).toHaveLength(without.blocking.length + 1);
+    expect(refused.blocking).toEqual(expect.arrayContaining([...without.blocking, expect.objectContaining({
+      rule: "manifest.connector-connection-fields", detail: expect.stringContaining("cinatra.secretSettingsFields.quill"),
+    })]));
+    expect(refused.all).toHaveLength(without.all.length + 1);
+  });
+
   it("a connector that declares its connection fields and keys conforms", () => {
     const pkgDir = writeFixture(
       connectorDeclaring({ mcpPrimitivePrefixes: ["probe_"], connectionConfigurationOnly: false, connectionKeys: ["probeMail", "probeMailOauth"] }),

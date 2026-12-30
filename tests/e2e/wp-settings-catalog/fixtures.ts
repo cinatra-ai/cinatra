@@ -19,9 +19,9 @@
  *
  *   cinatra.metadata                       key `connector_config:wordpress`
  *                                          → the connector's instance list
- *                                            (a PLAIN json blob: only the
- *                                            `nango` connector-config has
- *                                            sealed secret fields, see
+ *                                            (a json blob, stored plain here;
+ *                                            a save of the application encrypts
+ *                                            the application password, see
  *                                            src/lib/connector-config-secret-fields.ts)
  *   cinatra.connector_instance_server      → the discovered-server health matrix
  *   cinatra.connector_instance_tool_policy → the per-instance allow/deny record

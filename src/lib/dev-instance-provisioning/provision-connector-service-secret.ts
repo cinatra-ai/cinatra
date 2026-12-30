@@ -10,8 +10,8 @@
 // shape, and the preserve-on-blank merge below are the screen's own — reached
 // in-process, with no redirect and no bound extension required.
 //
-// SEALING IS NOT REPEATED HERE. `secretKey` is a designated secret field, so
-// `writeConnectorConfigToDatabase` seals it through `sealSecretFields`
+// SEALING IS NOT REPEATED HERE. The save names `secretKey` as a secret field, so
+// `writeConnectorConfigToDatabase` seals it through `prepareSealedWrite`
 // (AES-256-GCM under a field-scoped AAD) before anything is persisted. This
 // module never encrypts, never decrypts, and never logs the value.
 // -----------------------------------------------------------------------------
@@ -54,16 +54,18 @@ export function provisionConnectorServiceSecret(
   );
   const current: ConnectorServiceSettings = stored ?? {};
 
-  // The connector's own merge, verbatim: a blank field KEEPS the stored value.
+  // A blank field KEEPS the stored value. A blank secret stays blank up to the save, which keeps the
+  // one that is stored then, not the one that was read here.
+  const secretKey = input.secretKey?.trim() || undefined;
   const next: ConnectorServiceSettings = {
     ...current,
-    secretKey: input.secretKey?.trim() || current.secretKey,
+    secretKey,
     serverUrl: input.serverUrl?.trim() || current.serverUrl,
   };
 
   const unchanged =
     stored !== null &&
-    next.secretKey === current.secretKey &&
+    (secretKey === undefined || secretKey === current.secretKey) &&
     next.serverUrl === current.serverUrl;
   if (unchanged) {
     return {
@@ -73,10 +75,11 @@ export function provisionConnectorServiceSecret(
     };
   }
 
-  writeConnectorConfigToDatabase(CONNECTOR_SERVICE_CONFIG_ID, next);
+  writeConnectorConfigToDatabase(CONNECTOR_SERVICE_CONFIG_ID, next, { secretFields: ["secretKey"] });
+  const saved = readConnectorConfigFromDatabase<ConnectorServiceSettings>(CONNECTOR_SERVICE_CONFIG_ID, {});
   return {
     written: true,
-    secretKeyOnFile: Boolean(next.secretKey),
+    secretKeyOnFile: Boolean(saved.secretKey),
     serverUrl: next.serverUrl,
   };
 }
