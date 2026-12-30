@@ -148,10 +148,7 @@ export type SkillManifestNpmPlan = {
    *  as extension-or-not, so NEVER auto-deleted/renamed; left untouched + reported
    *  for owner review. (In practice empty after the prefer-`@` resolution.) */
   needsReview: Array<{ id: string; packageName: string }>;
-  /** EXTERNAL third-party rows the owner has chosen to LEAVE untouched (vendored
-   *  `@anthropics/skills`, github-sourced third-party skills). Not an extension,
-   *  but explicitly NOT deleted: do not mint cinatra extensions for external
-   *  repos, and do not purge them. */
+  /** External third-party rows the owner has chosen to leave untouched. */
   external: Array<{ id: string; packageName: string }>;
 };
 
@@ -201,9 +198,8 @@ export function planSkillManifestNpmMigration(
   externalLeaveAlone?: Iterable<string>,
 ): SkillManifestNpmPlan {
   const extSet = extensionPackageNames ? new Set(extensionPackageNames) : null;
-  // External rows (vendored @anthropics/skills + github third-party) are left
-  // untouched — never deleted, never renamed. Matched on the row's raw
-  // package_name (the script supplies both npm + slug forms).
+  // Leave external rows untouched. Match on the raw package_name
+  // (the script supplies both npm and slug forms).
   const externalSet = externalLeaveAlone ? new Set(externalLeaveAlone) : null;
   // Resolution source includes the extension names so an extension slug resolves
   // even when the catalog lacks the npm row (prevents a valid extension skill

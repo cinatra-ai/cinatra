@@ -1,7 +1,7 @@
 /**
  * Core's own tools declare the five markings with these values (cinatra#6471, fifth
  * stage: lifecycle cards and gates, assistant threads, chat mentions, triggers, the
- * connector inventory, appointment schedules and the blog post update).
+ * connector inventory and appointment schedules).
  *
  * scripts/audit/tool-markings-gate.mjs checks that a tool declares the markings, not that
  * they are true. This file pins the value each tool was reviewed with, as the
@@ -97,20 +97,20 @@ describe("the markings of core's lifecycle, assistant, mention, trigger and sing
     });
   });
 
-  it("the trigger tools, the connector reads and the blog post update", () => {
+  // The blog post update tool is gone (cinatra#4862): the blog registry registers no tool.
+  it("the trigger tools and the connector reads", () => {
     expect(markingsOf(...OTHER)).toStrictEqual({
       trigger_config_get: reads("Read a run's trigger"),
       trigger_config_set: writes("Set a run's trigger", "destructiveHint", "openWorldHint"),
       trigger_config_delete: writes("Delete a run's trigger", "destructiveHint", "idempotentHint", "openWorldHint"),
       connector_inventory_list: reads("List connectors"),
       appointment_schedules_list: writes("List booking pages", "destructiveHint", "idempotentHint"),
-      blog_post_update: writes("Update a blog post", "destructiveHint"),
     });
   });
 
   it("a core tool's plan, and so its chat class, is the same with and without the markings", () => {
     const all = registrationsOf(...LIFECYCLE, ...CONVERSATION, ...OTHER);
-    expect(Object.keys(all)).toHaveLength(18);
+    expect(Object.keys(all)).toHaveLength(17);
     const host = { packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION };
     for (const [name, config] of Object.entries(all)) {
       const { annotations: _markings, ...unmarked } = config;

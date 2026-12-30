@@ -1,0 +1,108 @@
+{
+  "accepted": [
+    ["@example/voice-artifact"],
+    ["@example/voice-artifact", "@example/idea-artifact"],
+    ["@example/voice"],
+    ["@1st-example/2-voices"],
+    ["@example-/voice-"]
+  ],
+  "refused": [
+    [],
+    [""],
+    [" "],
+    ["voice"],
+    ["@example/voice-artifact", "voice"],
+    ["Voice of the brand"],
+    ["voice-artifact"],
+    ["@example"],
+    ["@example/"],
+    ["@/voice-artifact"],
+    ["@example/voice-artifact\n"],
+    [" @example/voice-artifact"],
+    ["@Example/voice-artifact"],
+    ["@example/voice.artifact"],
+    ["@example/voice-artifact/more"],
+    ["@example/voice-artifact:voice"],
+    ["@example/voice-artifact@1.0.0"],
+    ["@example/-voice"],
+    ["@-example/voice"],
+    [null],
+    [7],
+    [true],
+    [["@example/voice-artifact"]],
+    [{}],
+    [{"artifact": "@example/voice-artifact"}],
+    [{"mimeTypes": ["application/pdf"]}],
+    ["@example/voice-artifact", 7],
+    ["@example/voice-artifact", {"mimeTypes": ["application/pdf"]}]
+  ],
+  "refusedSlotIds": [7, true, null, ["voice"], {}],
+  "acceptedSpellings": ["voice", "brandVoice", "V", "voice2", "brand-voice", "brand_voice", "a-b_c-1", "SLOT", "a_SLOT_b"],
+  "refusedSpellings": [
+    "", " ", "Voice of the brand", " voice", "voice ", "voice\n", "brand.voice", "brand,voice", "brand/voice", "brand:voice",
+    "{voice}", "brand'voice", "2voices", "-voice", "voice-", "_voice", "voice_", "brand__voice", "brand--voice", "brand-_voice",
+    "__SLOT__", "_SLOT__", "voice__SLOT__", "stimme\u00e4", "\u0661voice"
+  ],
+  "acceptedIdLists": [["voice", "ideas"], ["voice", "Voice"]],
+  "refusedIdLists": [["voice", "voice"], ["voice", "ideas", "voice"]],
+  "acceptedBounds": [
+    {"resolutionMode": "override", "minItems": 0},
+    {"resolutionMode": "override", "maxItems": 5},
+    {"resolutionMode": "override", "minItems": 1, "maxItems": 5},
+    {"resolutionMode": "accumulate", "minItems": 2, "maxItems": 2}
+  ],
+  "refusedBounds": [
+    {"resolutionMode": "override", "minItems": 2},
+    {"resolutionMode": "override", "minItems": 2, "maxItems": 5},
+    {"resolutionMode": "accumulate", "minItems": 3, "maxItems": 2}
+  ],
+  "acceptedValues": [
+    ["selectionMode", "autonomous"],
+    ["resolutionMode", "accumulate"],
+    ["maxItems", 1],
+    ["readableOnly", true],
+    ["readableOnly", false]
+  ],
+  "requiredFields": ["slotId", "acceptedArtifactExtensions", "selectionMode", "resolutionMode"],
+  "refusedValues": [
+    ["minItems", 1.5],
+    ["minItems", -1],
+    ["minItems", "1"],
+    ["minItems", true],
+    ["minItems", null],
+    ["maxItems", 1.5],
+    ["maxItems", 0],
+    ["maxItems", "1"],
+    ["maxItems", true],
+    ["maxItems", null],
+    ["readableOnly", null],
+    ["readableOnly", "true"],
+    ["readableOnly", 1],
+    ["selectionMode", null],
+    ["selectionMode", "manual"],
+    ["selectionMode", ["interactive"]],
+    ["selectionMode", {}],
+    ["resolutionMode", null],
+    ["resolutionMode", "manual"],
+    ["resolutionMode", ["override"]],
+    ["resolutionMode", {}]
+  ],
+  "flows": [
+    {"id": "a", "nodes": []},
+    {"id": "a", "start_node": "start"},
+    {"id": "a", "start_node": {"$component_ref": "start"}},
+    {"id": "a", "$referenced_components": {}}
+  ],
+  "noFlows": [
+    {},
+    {"nodes": []},
+    {"$referenced_components": {}},
+    {"id": 7, "nodes": []},
+    {"id": "a"},
+    {"id": "a", "nodes": {}},
+    {"id": "a", "start_node": null},
+    {"id": "a", "start_node": []},
+    {"id": "a", "$referenced_components": null},
+    {"id": "a", "$referenced_components": []}
+  ]
+}

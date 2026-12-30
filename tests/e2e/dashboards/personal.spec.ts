@@ -149,7 +149,7 @@ test.describe("/personal Dashboards tab live-verify (cinatra#2807, cinatra#1119)
       // "a leading dashboard glyph, the dashboard name, the updated time, and
       // an Open affordance" — the drawn row anatomy, read in that order.
       await expect(row.locator("span[aria-hidden] svg").first()).toBeVisible();
-      const name = row.locator("span.font-semibold").first();
+      const name = row.locator('[data-slot="scope-name"]');
       await expect(name).toBeVisible();
       names.push((await name.innerText()).trim());
       await expect(row).toContainText(/updated /);

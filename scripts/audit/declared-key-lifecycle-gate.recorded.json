@@ -20,6 +20,7 @@
       "crossesNone": "Says how a step or an input is drawn or named; no setting of a person is read with it."
     },
     "a2uiSurfaceIdOverride": {
+      "remark": "not read by stage 1",
       "crossesNone": "Says how a step or an input is drawn or named; no setting of a person is read with it."
     },
     "approvalPolicy": {
@@ -27,6 +28,7 @@
       "crossesNone": "Read only when a package is published, and only when the compiler gives no policy; a run reads the compiled one."
     },
     "artifactReview": {
+      "remark": "not read by stage 1",
       "crosses": [
         {
           "function": "review-policy",
@@ -128,6 +130,7 @@
       ]
     },
     "hitlOwnedBy": {
+      "remark": "not read by stage 1",
       "crossesNone": "Says whether a step or its child agent draws the question; who may answer is not read from it."
     },
     "hitlScreens": {
@@ -436,6 +439,7 @@
       ]
     },
     "tools": {
+      "remark": "not read by stage 1",
       "crosses": [
         {
           "function": "assigned-skills",

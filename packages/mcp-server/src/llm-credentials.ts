@@ -13,11 +13,12 @@
 
 import "server-only";
 
-import { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
+import { updateConnectorConfigInDatabase } from "@/lib/connector-config-update";
+import { readConnectorConfigFromDatabase } from "@/lib/database";
 // Pure URL-shape rules live in a dependency-free .mjs
 // module the CLI can also import (the CLI has no Next path aliases and no
 // `server-only` runtime, so it cannot import this TS file directly).
-import { buildMcpPublicBaseUrlRow } from "./mcp-public-base-url-shape.mjs";
+import { buildMcpPublicBaseUrlRow, normaliseMcpPublicBaseUrl } from "./mcp-public-base-url-shape.mjs";
 import { buildMcpAuthPlugins, type McpAuthPlugins } from "./auth-plugins";
 import { buildMcpHandshakeUrls, normalizeMcpBasePath } from "./handshake-urls";
 
@@ -165,13 +166,13 @@ export function getMcpPublicBaseUrl(): { publicBaseUrl: string | null; publicBas
  * Throws when the URL is non-empty but not a valid http(s):// URL.
  */
 export function setMcpPublicBaseUrl(url: string | null | undefined): void {
-  const current = readConnectorConfigFromDatabase<McpServerSettings>(MCP_SERVER_SETTINGS_KEY, {}) as Record<string, unknown>;
   // Validation + URL-shape lives in `mcp-public-base-url-shape.mjs`
   // so the Cinatra CLI can run the same rules when writing into a clone DB.
-  // `buildMcpPublicBaseUrlRow` throws on invalid input (preserving the
-  // pre-refactor error wording for the path / scheme / query / fragment cases).
-  const next = buildMcpPublicBaseUrlRow(current, url);
-  writeConnectorConfigToDatabase(MCP_SERVER_SETTINGS_KEY, next);
+  // `normaliseMcpPublicBaseUrl` throws on invalid input, with a message that
+  // names what is wrong. It runs before the save, so a refused address stores
+  // nothing.
+  const { url: address } = normaliseMcpPublicBaseUrl(url);
+  updateConnectorConfigInDatabase(MCP_SERVER_SETTINGS_KEY, (stored) => buildMcpPublicBaseUrlRow(stored, address));
 }
 
 
@@ -277,25 +278,26 @@ export function getLlmMcpAccessStatus(): {
 
 /**
  * Write or clear LLM MCP credentials for a single provider.
- * Pass null to remove the provider entry.
+ * Pass null to remove the provider entry. The entries of the other providers stay as they are stored.
  */
 export function writeLlmMcpCredentials(
   provider: string,
   creds: LlmMcpProviderCredentials | null,
 ) {
-  const existing = readConnectorConfigFromDatabase<LlmMcpAccessSettings>(LLM_MCP_SETTINGS_KEY, {});
-  const providers = { ...(existing?.providers ?? {}) };
-  if (creds === null) {
-    delete providers[provider];
-  } else {
-    providers[provider] = {
-      clientId: creds.clientId,
-      clientSecret: creds.clientSecret,
-      clientName: creds.clientName,
-      scope: creds.scope,
-    };
-  }
-  writeConnectorConfigToDatabase(LLM_MCP_SETTINGS_KEY, { providers, updatedAt: new Date().toISOString() });
+  updateConnectorConfigInDatabase(LLM_MCP_SETTINGS_KEY, (stored: LlmMcpAccessSettings) => {
+    const providers = { ...(stored.providers ?? {}) };
+    if (creds === null) {
+      delete providers[provider];
+    } else {
+      providers[provider] = {
+        clientId: creds.clientId,
+        clientSecret: creds.clientSecret,
+        clientName: creds.clientName,
+        scope: creds.scope,
+      };
+    }
+    return { providers, updatedAt: new Date().toISOString() };
+  });
 }
 
 

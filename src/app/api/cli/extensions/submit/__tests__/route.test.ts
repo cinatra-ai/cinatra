@@ -15,6 +15,8 @@ vi.mock("@/lib/instance-identity-store", async (importActual) => ({
   readInstanceIdentity: () => h.identity,
 }));
 
+import { MAX_SUBMIT_BODY_BYTES, MAX_SUBMIT_PACKAGE_BYTES } from "@/lib/cli-api/extension-submit";
+
 let POST: typeof import("../route").POST;
 import {
   FAKE_ENCRYPTION_KEY,
@@ -124,6 +126,50 @@ describe("POST /api/cli/extensions/submit", () => {
     expect(stub.calls).toEqual([]);
   });
 
+  describe("the size limit", () => {
+    // A stated Content-Length over the limit is refused before the body is read.
+    // The body sent here is the small SUBMISSION, whatever length is stated.
+    const declaring = (length: number) =>
+      new Request("https://inst.example.test/api/cli/extensions/submit", {
+        method: "POST",
+        headers: { "content-type": "application/json", "content-length": String(length) },
+        body: JSON.stringify(SUBMISSION),
+      });
+
+    afterEach(() => {
+      vi.doUnmock("@/lib/cli-api/extension-submit");
+      vi.resetModules();
+    });
+
+    it("names the package limit for a stated length one byte above the body limit", async () => {
+      const res = await POST(declaring(MAX_SUBMIT_BODY_BYTES + 1));
+      expect(res.status).toBe(413);
+      expect(await res.json()).toEqual({ error: "The package is larger than the 16 MB limit." });
+      expect(stub.calls).toEqual([]);
+    });
+
+    it("does not refuse a stated length of exactly the body limit for its size", async () => {
+      const res = await POST(declaring(MAX_SUBMIT_BODY_BYTES));
+      expect(res.status).toBe(200);
+    });
+
+    it("takes the number from the constant", async () => {
+      vi.resetModules();
+      vi.doMock("@/lib/cli-api/extension-submit", async (importActual) => ({
+        ...(await importActual<typeof import("@/lib/cli-api/extension-submit")>()),
+        MAX_SUBMIT_PACKAGE_BYTES: 7 * 1024 * 1024,
+      }));
+      const { POST: changed } = await import("../route");
+      const res = await changed(declaring(MAX_SUBMIT_BODY_BYTES + 1));
+      expect(await res.json()).toEqual({ error: "The package is larger than the 7 MB limit." });
+    });
+
+    it("leaves more than 1 MB of room in the body limit for a package at its limit in base64", () => {
+      const packageAsBase64 = 4 * Math.ceil(MAX_SUBMIT_PACKAGE_BYTES / 3);
+      expect(MAX_SUBMIT_BODY_BYTES).toBeGreaterThan(packageAsBase64 + 1024 * 1024);
+    });
+  });
+
   it("never puts the stored login into a response", async () => {
     const ok = await (await POST(post(SUBMISSION))).text();
     h.identity = null;
@@ -174,7 +220,6 @@ describe("POST /api/cli/extensions/submit", () => {
   });
 
   const fallback = "The marketplace refused the submission (HTTP 502).";
-  // red-first-expect: local refusal sentence
   it.each([
     ["cinatra.license_missing", "The package.json of this extension names no license. Add one and submit again."],
     ["cinatra.target_already_promoted", "This version exists already. Raise the version and submit again."],

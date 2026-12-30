@@ -12,6 +12,7 @@ import {
 } from "./mcp-access";
 import { isScriptedTestProviderEnabled } from "./scripted-test-provider";
 import type { LlmProvider, LlmProviderAdapter, LlmMcpServerTool } from "./types";
+import type { ConnectionCall } from "@/lib/connection-use-gate";
 // llm-providers S4 switch-over (cinatra#1715): every provider adapter now lives
 // in its connector and registers the `llm-provider-adapter` capability surface.
 // packages/llm carries NO in-tree adapter and NO connector value-imports; a
@@ -82,8 +83,9 @@ function dedupeMcpToolsByServerLabel(tools: LlmMcpServerTool[]): LlmMcpServerToo
  *
  * When declaredToolboxIds is defined → filtered set: "cinatra-mcp" resolves
  * to the Cinatra self-MCP; any other id resolves via buildSingleExternalMcpTool
- * (id → label fallback, isPrivateUrl guard, Nango credentials). Unmatched ids
- * are silently dropped.
+ * (id → label fallback, isPrivateUrl guard), which decides its use for the
+ * person and the organization of the call. An id that gives no tool is left out
+ * with a warning.
  */
 export async function resolveMcpToolsForDeclaredIds(params: {
   provider: "openai" | "anthropic";
@@ -121,6 +123,8 @@ export async function resolveMcpToolsForDeclaredIds(params: {
    * performs per-instance site injection.
    */
   context?: ExtensionToolboxBuildContext;
+  /** See `DeterministicLlmExecutionInput.connectionCall`. */
+  connectionCall?: ConnectionCall;
 }): Promise<LlmMcpServerTool[]> {
   const {
     provider,
@@ -128,6 +132,7 @@ export async function resolveMcpToolsForDeclaredIds(params: {
     skipExternalMcpRegistry,
     cinatraMcpToolOverride,
     context,
+    connectionCall,
   } = params;
   const resolveCinatraMcpTool = async (): Promise<LlmMcpServerTool | null> => {
     if (cinatraMcpToolOverride) {
@@ -224,7 +229,7 @@ export async function resolveMcpToolsForDeclaredIds(params: {
       );
       continue;
     }
-    const externalTool = await buildSingleExternalMcpTool(declaredId);
+    const externalTool = await buildSingleExternalMcpTool(declaredId, connectionCall);
     if (externalTool) {
       tools.push(
         ...withoutReservedFirstPartyLabelTools(
@@ -234,7 +239,7 @@ export async function resolveMcpToolsForDeclaredIds(params: {
       );
     } else {
       console.warn(
-        `[resolveMcpToolsForDeclaredIds] declared toolbox id "${declaredId}" not found in external MCP registry — agent will run without this tool`,
+        `[resolveMcpToolsForDeclaredIds] declared toolbox id "${declaredId}" gives no server of the external MCP registry — agent will run without this tool`,
       );
     }
   }

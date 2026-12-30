@@ -18,7 +18,9 @@
 //   On `pull_request` it does not wait (cinatra#6863): it reads once, and when
 //   an expected context has not finished or is not registered yet, it ends at
 //   once as PENDING, with the sentence that asks for a re-run, and judges
-//   nothing. The wait described below is the queue's (`merge_group`).
+//   nothing. The same holds when its list of check runs does not have the
+//   number that GitHub reports for the head (cinatra#8336).
+//   The wait described below is the queue's (`merge_group`).
 //
 //   The queue's wait ends early when an expected check has failed
 //   (cinatra#8321): its check run, from the latest run of its workflow,
@@ -1304,16 +1306,15 @@ async function main() {
   let checks = [];
   let runs = [];
   let endedOn = [];
+  let incomplete = null;
   for (;;) {
     const { listed, held, total } = await listChecks(token, repo, lookupSha);
     const expired = readOnce || Date.now() >= deadline;
-    // In the queue only a complete listing ends the wait; one that is still
-    // incomplete at the deadline is a refusal.
-    const complete = readOnce || held === total;
-    if (!complete && expired) {
-      throw new Error(
-        `merge-readiness: the listing of the check runs of ${lookupSha} holds ${held} of ${total} — refusing to judge an incomplete listing (failing closed)`,
-      );
+    // Only a complete listing is judged. An incomplete one is read again in the
+    // queue, and is a refusal at the deadline; on a pull request it is pending.
+    incomplete = held === total ? null : `the listing of the check runs of ${lookupSha} holds ${held} of ${total}`;
+    if (incomplete && expired && !readOnce) {
+      throw new Error(`merge-readiness: ${incomplete} — refusing to judge an incomplete listing (failing closed)`);
     }
     // The wait can end only once every applicable context has a completed
     // check run somewhere at the head; from then on each poll also reads the
@@ -1323,7 +1324,7 @@ async function main() {
     // follows the latest run of each workflow (cinatra#3673).
     const completed = listed.filter((c) => c.status === "completed");
     const canEnd = expired || isSettled({ inventory, checks: completed, changedPaths, baseRef });
-    if (complete && (canEnd || failedIn({ checks: listed }).length > 0)) {
+    if ((readOnce || !incomplete) && (canEnd || failedIn({ checks: listed }).length > 0)) {
       const reading = listWorkflowRuns(token, repo, lookupSha);
       // Before the deadline a listing that cannot be read is no refusal: only
       // it can tell whether a newer run is still going, so the wait goes on.
@@ -1343,7 +1344,8 @@ async function main() {
 
   const waitedMinutes = Math.max(1, Math.round((Date.now() - startedAt) / 60_000));
   const evaluated = evaluateReadiness({ inventory, checks, changedPaths, previousPaths, runs, eventName, queue, waitedMinutes, baseRef });
-  const unfinished = readOnce && !isSettled({ inventory, checks, changedPaths, previousPaths, runs, baseRef });
+  if (incomplete) evaluated.pending.unshift(`not judged: ${incomplete}`);
+  const unfinished = readOnce && (incomplete || !isSettled({ inventory, checks, changedPaths, previousPaths, runs, baseRef }));
   const result = unfinished ? withoutVerdict(evaluated) : endedOn.length > 0 ? judgedOnlyOn(evaluated, endedOn) : evaluated;
   const summary = renderSummary({ candidateSha: recordedSha, lookupSha, eventName, result });
   console.log(summary);

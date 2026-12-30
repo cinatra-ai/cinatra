@@ -803,7 +803,7 @@ export function SchemaFieldRenderer(props: Props) {
       <div className="flex flex-col gap-2">
         <Label htmlFor={`field-${fieldName}`} className="text-foreground">{label}{declaredRequired ? " *" : <span className="ml-1 font-normal text-muted-foreground">(optional)</span>}</Label>
         <Select value={stringValue} onValueChange={(next) => choose(next)} disabled={disabled}>
-          <SelectTrigger id={`field-${fieldName}`} className="border-line">
+          <SelectTrigger id={`field-${fieldName}`}>
             <SelectValue placeholder={placeholder ?? label} />
           </SelectTrigger>
           <BoundedSelectContent>
@@ -863,7 +863,7 @@ export function SchemaFieldRenderer(props: Props) {
         {boxRow}
         {submitError ? <p className="text-xs text-destructive">{submitError}</p> : null}
         <GateControlFloor>
-          <Button className="gap-1.5" size="sm" disabled={disabled || submitting} onClick={() => void submitBoolean()}>
+          <Button className="gap-1.5" disabled={disabled || submitting} onClick={() => void submitBoolean()}>
             {submitting ? "Submitting…" : "Continue"}
             <ArrowRight className="h-3.5 w-3.5" />
           </Button>
@@ -930,7 +930,6 @@ export function SchemaFieldRenderer(props: Props) {
           onChange={(e) => setLocalValue(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !displayError && !submitting && !blankBarsSubmit) void submitNum(); }}
           disabled={disabled || submitting}
-          className="border-line"
           aria-invalid={displayError ? true : undefined}
         />
         {displayError ? <p className="text-xs text-destructive">{displayError}</p> : null}
@@ -938,7 +937,7 @@ export function SchemaFieldRenderer(props: Props) {
         {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}
         {!hideSubmit && (
           <GateControlFloor>
-            <Button className="gap-1.5" size="sm" disabled={disabled || submitting || !!displayError || blankBarsSubmit} onClick={() => void submitNum()}>
+            <Button className="gap-1.5" disabled={disabled || submitting || !!displayError || blankBarsSubmit} onClick={() => void submitNum()}>
               {submitting ? "Submitting…" : "Continue"}
               <ArrowRight className="h-3.5 w-3.5" />
             </Button>
@@ -961,7 +960,6 @@ export function SchemaFieldRenderer(props: Props) {
           onChange={(e) => setLocalValue(e.target.value)}
           disabled={disabled || submitting}
           rows={4}
-          className="border-line"
         />
         {reading ? (
           description ? <p className="text-xs text-muted-foreground">{description}</p> : null
@@ -972,7 +970,7 @@ export function SchemaFieldRenderer(props: Props) {
         {submitError ? <p className="text-xs text-destructive">{submitError}</p> : null}
         {!hideSubmit && (
           <GateControlFloor>
-            <Button className="gap-1.5" size="sm" disabled={disabled || submitting || blankBarsSubmit} onClick={() => void handleSubmit(localValue.split("\n").map((s) => s.trim()).filter(Boolean))}>
+            <Button className="gap-1.5" disabled={disabled || submitting || blankBarsSubmit} onClick={() => void handleSubmit(localValue.split("\n").map((s) => s.trim()).filter(Boolean))}>
               {submitting ? "Submitting…" : "Continue"}
               <ArrowRight className="h-3.5 w-3.5" />
             </Button>
@@ -1010,7 +1008,7 @@ export function SchemaFieldRenderer(props: Props) {
         {description ? <FieldDescription>{description}</FieldDescription> : null}
         {!hideSubmit && (
           <GateControlFloor>
-            <Button className="gap-1.5" size="sm" disabled={disabled || submitting || !!displayError || blankBarsSubmit} onClick={() => void handleSubmit(localValue)}>
+            <Button className="gap-1.5" disabled={disabled || submitting || !!displayError || blankBarsSubmit} onClick={() => void handleSubmit(localValue)}>
               {submitting ? "Submitting…" : "Continue"}
               <ArrowRight className="h-3.5 w-3.5" />
             </Button>
@@ -1048,7 +1046,7 @@ export function SchemaFieldRenderer(props: Props) {
         {description ? <FieldDescription>{description}</FieldDescription> : null}
         {!hideSubmit && (
           <GateControlFloor>
-            <Button className="gap-1.5" size="sm" disabled={disabled || submitting || !!displayError || blankBarsSubmit} onClick={() => void handleSubmit(localValue)}>
+            <Button className="gap-1.5" disabled={disabled || submitting || !!displayError || blankBarsSubmit} onClick={() => void handleSubmit(localValue)}>
               {submitting ? "Submitting…" : "Continue"}
               <ArrowRight className="h-3.5 w-3.5" />
             </Button>
@@ -1072,7 +1070,6 @@ export function SchemaFieldRenderer(props: Props) {
           onChange={(e) => setLocalValue(e.target.value)}
           disabled={disabled || submitting}
           rows={5}
-          className="border-line"
           placeholder={placeholder}
         />
         {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}
@@ -1080,7 +1077,7 @@ export function SchemaFieldRenderer(props: Props) {
         {submitError ? <p className="text-xs text-destructive">{submitError}</p> : null}
         {!hideSubmit && (
           <GateControlFloor>
-            <Button className="gap-1.5" size="sm" disabled={disabled || submitting || blankBarsSubmit || !!minLengthError} onClick={() => void handleSubmit(localValue)}>
+            <Button className="gap-1.5" disabled={disabled || submitting || blankBarsSubmit || !!minLengthError} onClick={() => void handleSubmit(localValue)}>
               {submitting ? "Submitting…" : "Continue"}
               <ArrowRight className="h-3.5 w-3.5" />
             </Button>
@@ -1099,7 +1096,6 @@ export function SchemaFieldRenderer(props: Props) {
         onChange={(e) => setLocalValue(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter" && !submitting && !blankBarsSubmit && !minLengthError) void handleSubmit(localValue); }}
         disabled={disabled || submitting}
-        className="border-line"
         placeholder={placeholder}
       />
       {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}
@@ -1107,7 +1103,7 @@ export function SchemaFieldRenderer(props: Props) {
       {submitError ? <p className="text-xs text-destructive">{submitError}</p> : null}
       {!hideSubmit && (
         <GateControlFloor>
-          <Button className="gap-1.5" size="sm" disabled={disabled || submitting || blankBarsSubmit || !!minLengthError} onClick={() => void handleSubmit(localValue)}>
+          <Button className="gap-1.5" disabled={disabled || submitting || blankBarsSubmit || !!minLengthError} onClick={() => void handleSubmit(localValue)}>
             {submitting ? "Submitting…" : "Continue"}
             <ArrowRight className="h-3.5 w-3.5" />
           </Button>
@@ -1318,7 +1314,6 @@ function SingleTextObjectField(props: ObjectFieldProps & { textProperty: string 
     },
     disabled: disabled || submitting,
     placeholder,
-    className: "border-line",
     "aria-invalid": displayError ? true : undefined,
   };
 
@@ -1338,7 +1333,7 @@ function SingleTextObjectField(props: ObjectFieldProps & { textProperty: string 
       {submitError ? <p className="text-xs text-destructive">{submitError}</p> : null}
       {!hideSubmit && (
         <GateControlFloor>
-          <Button className="gap-1.5" size="sm" disabled={disabled || submitting} onClick={() => void handleContinue()}>
+          <Button className="gap-1.5" disabled={disabled || submitting} onClick={() => void handleContinue()}>
             {submitting ? "Submitting…" : "Continue"}
             <ArrowRight className="h-3.5 w-3.5" />
           </Button>
@@ -1394,12 +1389,13 @@ function StructuredObjectField(props: ObjectFieldProps) {
           (n): n is string => typeof n === "string",
         ))
       : [];
-    return declared.filter((n) => visible.includes(n));
+    // In the order the schema declares its fields, not in that of the `required` list.
+    return visible.filter((n) => declared.includes(n));
   }, [schema, visible]);
 
   const ordered = useMemo(
     () => [
-      ...subRequired.filter((n) => visible.includes(n)),
+      ...subRequired,
       ...visible.filter((n) => !subRequired.includes(n)),
     ],
     [visible, subRequired],
@@ -1846,7 +1842,7 @@ function StructuredObjectField(props: ObjectFieldProps) {
       {submitError ? <p className="text-xs text-destructive">{submitError}</p> : null}
       {!hideSubmit && (
         <GateControlFloor>
-          <Button className="gap-1.5" size="sm" disabled={disabled || submitting || held} onClick={() => void handleContinue()}>
+          <Button className="gap-1.5" disabled={disabled || submitting || held} onClick={() => void handleContinue()}>
             {submitting ? "Submitting…" : "Continue"}
             <ArrowRight className="h-3.5 w-3.5" />
           </Button>
@@ -2022,7 +2018,7 @@ function JsonObjectField(props: ObjectFieldProps) {
         onChange={(e) => setText(e.target.value)}
         disabled={disabled || submitting}
         rows={5}
-        className="border-line font-mono text-xs"
+        className="font-mono text-xs"
         placeholder={reading ? "" : '{\n  "title": "…"\n}'}
         aria-invalid={displayError ? true : undefined}
       />
@@ -2036,7 +2032,6 @@ function JsonObjectField(props: ObjectFieldProps) {
       {!hideSubmit && (
         <GateControlFloor>
           <Button className="gap-1.5"
-            size="sm"
             disabled={disabled || submitting || !!shapeError}
             onClick={() => void handleContinue()}
           >

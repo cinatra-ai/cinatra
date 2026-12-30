@@ -1722,8 +1722,7 @@ test("unverifiedSchemaScopes refuses a schema the gate cannot TRACE to the escap
       assert.deepEqual([...unverifiedSchemaScopes(withForm)], ["gadgetSchemaQueries"], stmt);
     }
 
-    // Binding the qualified name in a way the gate CAN read keeps it traceable —
-    // the shipped buildEmailCorrelationIndexQueries shape.
+    // Binding the qualified name in a way the gate CAN read keeps it traceable.
     const bound = [
       "export function gadgetSchemaQueries(schemaName: string): { text: string }[] {",
       "  const t = `\"${schemaName.replaceAll('\"', '\"\"')}\".\"gadgets\"`;",
@@ -2025,14 +2024,36 @@ test("stripComments respects escapes, mixed quotes and block comments", () => {
   assert.ok(stripComments("const t = `line1\n// still text`;\nreal();").includes("// still text"));
 });
 
-test("findLocalDdlHelpers scopes the LOCAL helpers the DDL region spreads in (the real file has one)", () => {
-  const content = readFileSync(join(REPO_ROOT, IN_SCOPE_FILE), "utf8");
+test("findLocalDdlHelpers scopes the LOCAL helpers the DDL region spreads in", () => {
+  // Made-up text in the form of the schema file: one local and one imported
+  // function are spread into the DDL region, one local function outside it.
+  // The real file may have a local helper or none.
+  const content = [
+    'import { leafQueries } from "@/lib/leaf-schema";',
+    "export function buildEmailCorrelationIndexQueries(schemaName: string) {",
+    "  return [];",
+    "}",
+    "function outsideQueries(schemaName: string) {",
+    "  return [];",
+    "}",
+    "export function buildOtherQueries(schemaName: string) {",
+    "  return [...outsideQueries(schemaName)];",
+    "}",
+    "export function buildCreateStoreSchemaQueries(schemaName: string): QueryInput[] {",
+    "  return [",
+    "    ...buildEmailCorrelationIndexQueries(schemaName),",
+    "    ...leafQueries(schemaName),",
+    "  ];",
+    "}",
+  ].join("\n");
   const helpers = findLocalDdlHelpers(content);
-  assert.ok(
-    helpers.some((h) => h.name === "buildEmailCorrelationIndexQueries"),
-    `expected the live local helper; got ${helpers.map((h) => h.name).join(", ") || "none"}`,
-  );
+  assert.deepEqual(helpers.map((h) => h.name), ["buildEmailCorrelationIndexQueries"]);
   for (const h of helpers) assert.ok(h.end > h.start, `${h.name}: region must span lines`);
+
+  // The text of the real file is read too, not what the gate finds in it: the
+  // helper this name comes from has left it, declaration and spread.
+  const real = readFileSync(join(REPO_ROOT, IN_SCOPE_FILE), "utf8");
+  assert.ok(!real.includes("buildEmailCorrelationIndexQueries"), "the retired helper is back in the real schema file");
 });
 
 test("leaf: a destructive edit inside a LOCAL spread-in helper reds (its body is outside both named regions)", () => {

@@ -45,7 +45,6 @@ import {
   PUBLISH_DECISION_CARD_NONE,
   PUBLISH_DECISION_MAX_NOTE_LENGTH,
   publishRowKind,
-  parsePublishDecisionCardState,
   parsePublishDecisionDecideOutcome,
   type PublishDecisionCardAnswer,
   type PublishDecisionCardArtifactsRow,
@@ -55,6 +54,7 @@ import {
   type PublishDecisionCardState,
   type PublishDecisionDecideOutcome,
 } from "./publish-decision-card";
+import { parsePublishDecisionCardState } from "./publish-decision-card-transport";
 import { decidePublishDecisionCardAction, getPublishDecisionCardStateAction } from "./publish-decision-card-actions";
 import { ReviewTargetFrame, reviewTargetIslandSrc } from "./review-gate-card";
 import { runStatusIsTerminal } from "./run-surface-status";
@@ -542,7 +542,8 @@ function ArtifactsRow({
       <dt className={KICK}>{row.label}</dt>
       <dd className="mt-1 min-w-0 max-w-full" data-publish-row-kind="artifacts">
         <ReviewTargetFrame
-          headers={null}
+          headers={row.headers}
+          onePanel
           islandSrc={src}
           islandCredentialed={reviewIslandAddressCredential(held.islandSrc, row.ref) !== null}
           onRetryResolve={retry}

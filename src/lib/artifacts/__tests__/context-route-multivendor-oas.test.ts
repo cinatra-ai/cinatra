@@ -46,10 +46,6 @@ vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: async () => [],
   readProjectGrantsForUser: async () => [],
 }));
-vi.mock("@cinatra-ai/mcp-server/obo-ceiling", () => ({
-  deriveOboCeilingChain: () => null,
-  oboCeilingContains: () => false,
-}));
 vi.mock("@/lib/authz/build-actor-context", () => ({
   buildActorContextFromPrimitive: () => ({ sub: "user-1", organizationId: "org-1" }),
 }));
@@ -175,7 +171,7 @@ const RUN = {
   runBy: "user-1",
   templateId: "tmpl-1",
   projectId: null,
-  oboCeiling: null,
+  oboCeiling: [{ tier: "organization", id: "org-1" }],
 };
 
 function call(

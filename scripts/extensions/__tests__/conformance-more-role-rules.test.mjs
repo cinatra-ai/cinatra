@@ -162,9 +162,11 @@ describe("a manifest names an extension kind the product knows", () => {
     expect(found).not.toContain(RULE);
   }, TIMEOUT);
 
-  it("the known kinds are the product's", () => {
-    const list = /export const EXTENSION_KINDS = (\[[^\]]*\]) as const;/.exec(readFileSync(join(REPO_ROOT, "packages/extensions/src/canonical-types.ts"), "utf8"));
-    expect([...rules.KNOWN_KINDS]).toEqual(JSON.parse(list[1]));
+  it("the known kinds are the SDK's; with the retired ones they are those of the stored rows", () => {
+    const declared = /\n  kind: ("agent"[^;]*);/.exec(readFileSync(join(REPO_ROOT, "packages/sdk-extensions/src/manifest.ts"), "utf8"));
+    expect([...rules.KNOWN_KINDS]).toEqual(declared[1].split(" | ").map((kind) => JSON.parse(kind)));
+    const stored = /export const EXTENSION_KINDS = (\[[^\]]*\]) as const;/.exec(readFileSync(join(REPO_ROOT, "packages/extensions/src/canonical-types.ts"), "utf8"));
+    expect([...rules.KNOWN_KINDS, ...rules.RETIRED_KINDS]).toEqual(JSON.parse(stored[1]));
   });
 });
 
@@ -196,8 +198,13 @@ describe("the rules follow what the product reads", () => {
   });
 
   it("a test file is one by its base name; no folder name decides", () => {
-    for (const rel of ["src/a.test.ts", "a.spec.mjs", "cinatra/tools/test/z.spec.sh"]) expect(rules.isTestFile(rel), rel).toBe(true);
-    for (const rel of ["test/helper.mjs", "src/__tests__/a.ts", "cinatra/tools/test/send.mjs", "src/contest.ts", "a.test", "test.mjs"]) expect(rules.isTestFile(rel), rel).toBe(false);
+    for (const rel of ["src/a.test.ts", "src/a.test.browser.ts", "a.spec.mjs", "a.spec.node.mjs", "cinatra/tools/test/z.spec.sh"]) expect(rules.isTestFile(rel), rel).toBe(true);
+    for (const rel of ["test/helper.mjs", "src/__tests__/a.ts", "cinatra/tools/test/send.mjs", "src/contest.ts", "src/latest.report.ts", "src/test.browser.ts", "a.test/run.browser.ts", "a.test", "a.test.", "test.mjs"]) expect(rules.isTestFile(rel), rel).toBe(false);
+  });
+
+  it("the published files may hold no test file, by the same name rule", () => {
+    const files = ["src/a.test.ts", "src/a.test.browser.ts", "src/a.spec.node.mjs", "src/a.test.mts", "src/a.spec.cts", "src/a.test.browser.mts", "src/a.spec.node.cts", "src/__tests__/a.ts", "src/latest.browser.mts", "src/test.cts"];
+    expect(rules.checkPacklist({ files: ["src"] }, { files, error: null }, () => false).map((f) => f.file)).toEqual(files.slice(0, 8));
   });
 
   it("the UI packages are the ones the host serves, and the dependency fields are the ones the inventory reads", () => {

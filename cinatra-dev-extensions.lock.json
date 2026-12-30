@@ -20,7 +20,7 @@
     {
       "packageName": "@cinatra-ai/apollo-prospecting-agent",
       "repo": "cinatra-ai/apollo-prospecting-agent",
-      "resolvedSha": "781699f96b6255dcd864e0bb30a435e4dbc0bb0a"
+      "resolvedSha": "8b0c659936dfc99fceb438120f7dad57db900ad0"
     },
     {
       "packageName": "@cinatra-ai/blog-connector",
@@ -30,7 +30,7 @@
     {
       "packageName": "@cinatra-ai/blog-draft-writer-agent",
       "repo": "cinatra-ai/blog-draft-writer-agent",
-      "resolvedSha": "e5c07a2efecf7e2639ef20b95898457ff3f93d80"
+      "resolvedSha": "78a4121c6c9243a5600ef233b0a2fbea61c498c3"
     },
     {
       "packageName": "@cinatra-ai/blog-idea-artifact",
@@ -45,7 +45,7 @@
     {
       "packageName": "@cinatra-ai/blog-idea-generator-agent",
       "repo": "cinatra-ai/blog-idea-generator-agent",
-      "resolvedSha": "8c11b2a494e35b988ba023edc0eb9520948c3b94"
+      "resolvedSha": "39fff00877dd08f5091245ddf8c22c662cd661b3"
     },
     {
       "packageName": "@cinatra-ai/blog-idea-matcher-skill",
@@ -60,7 +60,7 @@
     {
       "packageName": "@cinatra-ai/blog-image-generator-agent",
       "repo": "cinatra-ai/blog-image-generator-agent",
-      "resolvedSha": "ffde1b0daf9652ca752d5d4a372eef80d7a6bb7a"
+      "resolvedSha": "a80ecbee2eca254819a07b8992597613f774d59f"
     },
     {
       "packageName": "@cinatra-ai/blog-image-matcher-skill",
@@ -70,7 +70,7 @@
     {
       "packageName": "@cinatra-ai/blog-image-prompt-agent",
       "repo": "cinatra-ai/blog-image-prompt-agent",
-      "resolvedSha": "8d5a104b15758b327aee7ee2fb5b2e130e5218ef"
+      "resolvedSha": "2eeb230a778176fce90711aa90902790064ca3b8"
     },
     {
       "packageName": "@cinatra-ai/blog-linkedin-publish-agent",
@@ -80,12 +80,12 @@
     {
       "packageName": "@cinatra-ai/blog-linkedin-writer-agent",
       "repo": "cinatra-ai/blog-linkedin-writer-agent",
-      "resolvedSha": "2b4e2bb04c2d1e88b2cb0151dbd33be347318ee3"
+      "resolvedSha": "56d36125bf3eba3b20726527b450637e25bcb2cf"
     },
     {
       "packageName": "@cinatra-ai/blog-pipeline-agent",
       "repo": "cinatra-ai/blog-pipeline-agent",
-      "resolvedSha": "fc783a92afaf5453a3665646abc6c62532cbdeff"
+      "resolvedSha": "c79015631e30ceacd6260b23719256a2bc633fdc"
     },
     {
       "packageName": "@cinatra-ai/blog-post-artifact",
@@ -95,7 +95,7 @@
     {
       "packageName": "@cinatra-ai/blog-post-html-skill",
       "repo": "cinatra-ai/blog-post-html-skill",
-      "resolvedSha": "bd9f8341ae7a42c9acebe06f69ad56e0e7bd2fc8"
+      "resolvedSha": "6ea8a066da2a0c55b82dc180577a457ba5fd8849"
     },
     {
       "packageName": "@cinatra-ai/blog-post-matcher-skill",
@@ -105,7 +105,7 @@
     {
       "packageName": "@cinatra-ai/blog-wordpress-publish-agent",
       "repo": "cinatra-ai/blog-wordpress-publish-agent",
-      "resolvedSha": "6abe48f9562a9b1a4f44959c0f536833043c3b18"
+      "resolvedSha": "0c375c68608bb584a28939e3b0043d4866940ab7"
     },
     {
       "packageName": "@cinatra-ai/blog-writing-skill",
@@ -130,7 +130,7 @@
     {
       "packageName": "@cinatra-ai/company-discovery-agent",
       "repo": "cinatra-ai/company-discovery-agent",
-      "resolvedSha": "dc72f5e1fea8b0bec6b5ec2b816bc8062a3bb2f3"
+      "resolvedSha": "0ec9b359566904235709e3982708320b02dab206"
     },
     {
       "packageName": "@cinatra-ai/competitive-analysis-artifact",
@@ -145,7 +145,7 @@
     {
       "packageName": "@cinatra-ai/contact-discovery-agent",
       "repo": "cinatra-ai/contact-discovery-agent",
-      "resolvedSha": "c58b46c6a09d1d6108b0722c5eef38e829f1409d"
+      "resolvedSha": "16ea9fe957141f14edcb26d24c22521645def080"
     },
     {
       "packageName": "@cinatra-ai/context-selection-agent",
@@ -175,7 +175,7 @@
     {
       "packageName": "@cinatra-ai/drupal-agent",
       "repo": "cinatra-ai/drupal-agent",
-      "resolvedSha": "3d04c9bdf5974338501a01e0c4302ac2d008cb87"
+      "resolvedSha": "4fb66722e36ecd7f1023152e700f3e2232040ed0"
     },
     {
       "packageName": "@cinatra-ai/drupal-artifacts",
@@ -190,7 +190,7 @@
     {
       "packageName": "@cinatra-ai/drupal-mcp-connector",
       "repo": "cinatra-ai/drupal-mcp-connector",
-      "resolvedSha": "7be8c0b9b02afba2ab77d24b86796aaf8a2f705a"
+      "resolvedSha": "7c53fb1c3d6b5df48b9151d6062a2a946474fb50"
     },
     {
       "packageName": "@cinatra-ai/drupal-widget-chat-skill",
@@ -230,7 +230,7 @@
     {
       "packageName": "@cinatra-ai/email-recipient-selection-agent",
       "repo": "cinatra-ai/email-recipient-selection-agent",
-      "resolvedSha": "aa4918cc9841ef2342ec445b6330980a784a1c48"
+      "resolvedSha": "d58ecf750ab12fcf50db7f3cab766f0e7835b7d8"
     },
     {
       "packageName": "@cinatra-ai/email-test-delivery-agent",
@@ -290,7 +290,7 @@
     {
       "packageName": "@cinatra-ai/list-curator-agent",
       "repo": "cinatra-ai/list-curator-agent",
-      "resolvedSha": "df38493d17df0fe237ff565d54d6bb5ddaec2d01"
+      "resolvedSha": "f25df819d534f164455ffcfcd3eeea4112d11500"
     },
     {
       "packageName": "@cinatra-ai/marketing-icp-artifact",
@@ -320,17 +320,17 @@
     {
       "packageName": "@cinatra-ai/mcp-client-connector",
       "repo": "cinatra-ai/mcp-client-registry-connector",
-      "resolvedSha": "b5b61a57e06fc134cf2ed77069842ce26b15af39"
+      "resolvedSha": "03df238e24cc38e8a9605af8b23773462b12be45"
     },
     {
       "packageName": "@cinatra-ai/mcp-server-connector",
       "repo": "cinatra-ai/mcp-server-connector",
-      "resolvedSha": "a00acfc7023dca0b471755a02e2cd1ccb230573f"
+      "resolvedSha": "fa89d80101bfab6c7b9b20789311d55de7a1b763"
     },
     {
       "packageName": "@cinatra-ai/media-feed-lister-agent",
       "repo": "cinatra-ai/media-feed-lister-agent",
-      "resolvedSha": "7b1214fb60c8677a9ea77bde5da14142b4ad7d45"
+      "resolvedSha": "a653dfbba9df2c6257025a300db7e874b10f9940"
     },
     {
       "packageName": "@cinatra-ai/media-feeds-connector",
@@ -340,12 +340,12 @@
     {
       "packageName": "@cinatra-ai/media-transcript-agent",
       "repo": "cinatra-ai/media-transcript-agent",
-      "resolvedSha": "4e38144b47223fc6dd41e97a3f1a42d90bf542b3"
+      "resolvedSha": "15026cc88632bc0a34dcd5ee07497f8b2357001f"
     },
     {
       "packageName": "@cinatra-ai/plane-connector",
       "repo": "cinatra-ai/plane-connector",
-      "resolvedSha": "7f83ca69e24657070d7e548055b9ef0d5cc76105"
+      "resolvedSha": "c4cebb21267fe2c1244704fc4f7665ca62c45ca4"
     },
     {
       "packageName": "@cinatra-ai/podcast-artifacts",
@@ -410,12 +410,12 @@
     {
       "packageName": "@cinatra-ai/twenty-connector",
       "repo": "cinatra-ai/twenty-connector",
-      "resolvedSha": "cfa3986c769aedd7557e573b5222783b85e595fc"
+      "resolvedSha": "01f0b596bf9beb560f06d3e88f7d38026ed41ad9"
     },
     {
       "packageName": "@cinatra-ai/web-research-agent",
       "repo": "cinatra-ai/web-research-agent",
-      "resolvedSha": "6a496d6425edd65002b346b9ecd8319490a89f2e"
+      "resolvedSha": "838c3e650e87ca3ede4eb96e191d638ce3a17382"
     },
     {
       "packageName": "@cinatra-ai/web-research-skill",
@@ -425,7 +425,7 @@
     {
       "packageName": "@cinatra-ai/web-scrape-agent",
       "repo": "cinatra-ai/web-scrape-agent",
-      "resolvedSha": "bf4652187946f7fad9900982e51a9d83d167a745"
+      "resolvedSha": "dac385acf3bc6138be617a086ef8e10ec10f2d60"
     },
     {
       "packageName": "@cinatra-ai/website-artifacts",
@@ -435,12 +435,12 @@
     {
       "packageName": "@cinatra-ai/wordpress-agent",
       "repo": "cinatra-ai/wordpress-agent",
-      "resolvedSha": "3dbed2010ddc2e693429563fda8c095ec5270f0e"
+      "resolvedSha": "990ab16ec7dfc7a1a6b8bf8a8ca88c11a4612098"
     },
     {
       "packageName": "@cinatra-ai/wordpress-assistant-connector",
       "repo": "cinatra-ai/wordpress-assistant-connector",
-      "resolvedSha": "7fbc36d630a0fefad41095e680133eb2949c03bb"
+      "resolvedSha": "10aef35a6b3c88dc135224683765410dfb22a618"
     },
     {
       "packageName": "@cinatra-ai/wordpress-mcp-connector",

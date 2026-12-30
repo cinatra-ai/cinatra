@@ -1,4 +1,6 @@
 import "server-only";
+
+import { types } from "node:util";
 // cinatra#5317: the readings of the ownership decision of every road that changes a connection.
 import "@/lib/register-connection-ownership-readers";
 
@@ -90,10 +92,7 @@ import {
 } from "@/lib/instance-connection-actor";
 import { registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
 import {
-  type NangoConnectionMaterializer,
-  type NangoConnectionMaterializerInput,
   type HostMcpPaginationService,
-  type HostContentEditorDispatchService,
   type HostDrupalMcpService,
   type HostWordPressMcpService,
   type HostInstanceWriteAuthorityService,
@@ -113,7 +112,6 @@ import {
 } from "@cinatra-ai/sdk-extensions";
 import {
   HOST_CONNECTOR_SERVICE_CAPABILITIES,
-  NANGO_CONNECTION_MATERIALIZER_CAPABILITY,
 } from "@cinatra-ai/sdk-extensions/internal";
 // The generated extension registry — the host's runtime source of truth for
 // each extension's manifest, including the raw `cinatra.envOverrides`
@@ -121,6 +119,7 @@ import {
 // classification. Read here so the env-override env-var NAMES come SOLELY from
 // a connector's own manifest, never hardcoded in core.
 import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
+import { updateConnectorConfigInDatabase } from "@/lib/connector-config-update";
 import { computeConnectorConfigEnvOverrides } from "@/lib/connector-config-env-overrides";
 import {
   getGoogleOAuthStatus,
@@ -134,16 +133,6 @@ import {
   clearOpenAIConnection,
   updateOpenAILoggingEnabled,
 } from "@/lib/openai-connection-store";
-// Shared host-side A2A content-editor dispatch helper (drupal + wordpress
-// content-editor connectors). Carries the @cinatra-ai/llm + @cinatra-ai/a2a
-// runtime edges host-side so neither connector imports them.
-import { dispatchContentEditorViaA2A } from "./host-content-editor-dispatch";
-// S5-W1 §5 — the trusted `public_site_widget` actor reader for the active MCP
-// request frame. Published on the content-editor-dispatch service so the
-// wordpress/drupal connectors bind their `resolveWidgetActor` deps seam to a
-// SERVER-VERIFIED source (the delegated actor stamped at the transport
-// boundary), never connector tool input.
-import { resolveWidgetActorFromFrame } from "./widget-actor-frame";
 // Per-user / per-connector-instance WRITE authority for the CMS content path
 // (cinatra#409): the host-owned authority the wordpress/drupal content-editor
 // connectors call before EVERY write primitive. It resolves the TRUSTED user
@@ -278,7 +267,6 @@ import { types as nodeUtilTypes } from "node:util";
 // linkedin-connection).
 import {
   requireDrupalInstanceAdmin,
-  requireLinkedInConnectionClient,
   requireWordPressInstanceAdmin,
   resolveDrupalInstanceAdmin,
   resolveWordPressInstanceAdmin,
@@ -991,6 +979,46 @@ function writeConnectorConfigForConnector(connectorId: string, value: unknown): 
   writeConnectorConfigToDatabase(connectorId, value);
 }
 
+/**
+ * The answer of a change as JSON gives it. It becomes JSON once, and only this copy is looked at, stored and returned:
+ * what JSON changes or leaves out is stored that way. Refused is an answer that JSON cannot write or that gives no
+ * object, and a promise: JSON would make empty settings of it.
+ */
+function settingsAnswer(answer: unknown): Record<string, unknown> {
+  let copy: unknown;
+  try {
+    // The handler: a refused promise that fails later does not end the server.
+    if (types.isPromise(answer)) Promise.prototype.then.call(answer, undefined, () => undefined);
+    else copy = JSON.parse(JSON.stringify(answer));
+  } catch {
+    // Refused below, like an answer that is no object.
+  }
+  if (typeof copy !== "object" || copy === null || Array.isArray(copy)) {
+    throw new Error("The change of the connector settings has to answer the new settings as one plain object. Nothing was saved.");
+  }
+  return copy as Record<string, unknown>;
+}
+
+/**
+ * Applies `change` to the settings of a row as they are stored now. `change` may run more than once, so it only computes
+ * the new settings. It answers the whole settings: what it leaves out is removed. The instance's own MCP client is not
+ * shown to it and stays as it is stored.
+ */
+function updateConnectorConfigForConnector(
+  connectorId: string,
+  change: (stored: Record<string, unknown>) => Record<string, unknown>,
+): void {
+  assertConnectorConfigId(connectorId);
+  updateConnectorConfigInDatabase(connectorId, (stored) => {
+    const { selfClient, ...shown } = stored;
+    const isMcpServer = connectorId === MCP_SERVER_SETTINGS_KEY;
+    const next = settingsAnswer(change(isMcpServer ? shown : stored));
+    if (!isMcpServer) return next;
+    delete next.selfClient;
+    return selfClient === undefined ? next : { ...next, selfClient };
+  });
+}
+
 function deleteConnectorConfigForConnector(connectorId: string): void {
   assertConnectorConfigId(connectorId);
   deleteConnectorConfig(connectorId);
@@ -1016,6 +1044,8 @@ export function registerHostConnectorServices(): void {
   register(svc.connectorConfig, {
     read: readConnectorConfigForConnector,
     write: writeConnectorConfigForConnector,
+    // ADDITIVE member: a connector finds it structurally, as `resolveEnvOverrides` below.
+    update: updateConnectorConfigForConnector,
     // PHYSICAL row delete — the nango legacy-key purge (security-reviewed:
     // the dead, untrusted key must be REMOVED, never blanked) binds this
     // member through its injected config store.
@@ -1063,48 +1093,6 @@ export function registerHostConnectorServices(): void {
         m.writeAnthropicSkillConfig(enabled),
       ),
   });
-
-  // BLOCKING nango connection-save materializers (linkedin account row +
-  // wordpress instance row). One host provider; dispatches by connectorKey and
-  // reports `handled` so the nango save path can fail loud on a key that
-  // requires materialization but finds no handler. Failures propagate — the
-  // save FAILS, exactly the inline semantics the save body carried when it
-  // imported these host modules directly. Since the Wave-3 core eviction the
-  // row writers are the CONNECTOR-owned relocated clients, resolved fail-loud
-  // per dispatch (a save for a key whose owning connector is absent FAILS
-  // LOUD — never a silent half-saved connection). The host keeps owning the
-  // materializer DISPATCH itself: the nango save path runs EVERY registered
-  // provider, so a second connector-registered linkedin/wordpress handler
-  // would double-materialize each save (linkedin-connector#42).
-  const hostNangoMaterializer: NangoConnectionMaterializer = {
-    materialize: async (input: NangoConnectionMaterializerInput) => {
-      if (input.connectorKey === "wordpress") {
-        const siteUrl = input.siteUrl?.trim();
-        if (!siteUrl) {
-          throw new Error("Enter the WordPress site domain before connecting with Nango.");
-        }
-        await requireWordPressInstanceAdmin().saveWordPressInstanceFromNangoConnection({
-          siteUrl,
-          providerConfigKey: input.providerConfigKey,
-          connectionId: input.connectionId,
-        });
-        // Credential (re)materialization (cinatra#2018 S3 §6 event 4): evict
-        // the site's probe verdicts + catalog snapshots so the next acquire
-        // re-resolves against the fresh credential binding.
-        invalidateWordPressCatalogBySiteUrl(siteUrl);
-        return { handled: true };
-      }
-      if (input.connectorKey === "linkedin") {
-        await requireLinkedInConnectionClient().saveAccountFromNangoConnection({
-          providerConfigKey: input.providerConfigKey,
-          connectionId: input.connectionId,
-        });
-        return { handled: true };
-      }
-      return { handled: false };
-    },
-  };
-  register(NANGO_CONNECTION_MATERIALIZER_CAPABILITY, hostNangoMaterializer);
 
   // The legacy `@cinatra-ai/host:nango-connection-storage` id is FULLY
   // RETIRED (cinatra#151 Stage 7 — the epic's governance end-state). It was
@@ -1234,18 +1222,6 @@ export function registerHostConnectorServices(): void {
     decodeCursor,
     buildListPage,
   } satisfies HostMcpPaginationService);
-
-  register(svc.contentEditorDispatch, {
-    // A2A blocking dispatch to the content-editor agents (host-side bearer
-    // mint + external A2A client + history-walk -> reply text). Forwards the S5
-    // delegated-widget `actorOverride` + `preCreateAuthorize` VERBATIM (the
-    // input shape is a superset of the SDK contract's).
-    dispatch: dispatchContentEditorViaA2A,
-    // S5-W1 §5 — trusted `public_site_widget` actor for the active MCP frame
-    // (null on non-widget turns). Read from the verified delegated actor stamped
-    // at the transport boundary, NEVER connector tool input.
-    resolveWidgetActor: resolveWidgetActorFromFrame,
-  } satisfies HostContentEditorDispatchService);
 
   // Actor-scoped instance LIST filters — the read-boundary twin of the
   // instance-write-authority `requireWrite` gate, reusing the IDENTICAL
@@ -1395,10 +1371,9 @@ export function registerHostConnectorServices(): void {
         );
       return { id: persisted.id, connectionId: persisted.connectionId };
     },
-    // Credential-rotate eviction (cinatra#2018 S3 §6 event 4): the dev
-    // reconcile already evicted the probe cache here; the per-instance catalog
-    // snapshots now go with it so a rotated application password never serves
-    // a snapshot resolved under the dead credential.
+    // The connector's save handler calls this after every shared save, as does
+    // the development reconcile. Despite its legacy "dev" name, it evicts site
+    // probes and matching instance catalogs in every mode.
     devInvalidateProbeCache: invalidateWordPressCatalogBySiteUrl,
     // --- cinatra#2018 S3 — multi-server enrollment surface (S7 consumes) -----
     // Org-admin gated INSIDE each member; implementation lives in the sibling
@@ -1571,9 +1546,7 @@ export function registerHostConnectorServices(): void {
   // the wordpress-mcp-connector registers the full content service from its
   // own `register(ctx)` (cinatra#975 Wave 3 — the relocated client), and its
   // deps slot's non-self preference falls back to its own registration on
-  // this post-eviction host. Core's blog publish/status/delete flows resolve
-  // the connector-owned provider through `@/lib/connector-client-providers`
-  // (fail-loud degradation).
+  // this post-eviction host. Core itself asks for that provider no longer.
 
   // Per-user / per-connector-instance WRITE authority (cinatra#409). The
   // wordpress/drupal content-editor MCP connectors resolve this service and
@@ -1751,8 +1724,7 @@ export function registerHostConnectorServices(): void {
   // connector's own deps slot resolves `[0]` and now finds the
   // connector-owned provider, and the linkedin connector binds its deps
   // directly to its own client. Core resolves the connector-owned providers
-  // through `@/lib/connector-client-providers` (owner-pinned, fail-loud
-  // degradation).
+  // through `@/lib/connector-client-providers` with catalog owner checks.
 
   // `youtube-connection` KEEPS a host-published provider — a thin DELEGATION
   // to the connector-owned relocated client — because its consumer is a

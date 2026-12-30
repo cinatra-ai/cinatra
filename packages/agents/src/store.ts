@@ -1,4 +1,5 @@
 import { eq, ne, desc, max, asc, and, or, ilike, sql, inArray, isNull, isNotNull, type SQL } from "drizzle-orm";
+import { restoreGateSchema, storeGateSchema } from "./gate-keys-not-from-run-inputs";
 import type { PublishRowsMap } from "./publish-decision-card";
 import type { AgentIOSpec } from "@cinatra-ai/objects";
 import { listSavedNangoConnections } from "@/lib/nango-system";
@@ -1737,6 +1738,12 @@ export async function clearAgentRunFailureMetadata(id: string): Promise<void> {
     .where(eq(agentRuns.id, id));
 }
 
+export async function readAgentRunLaunchScopeAnchor(id: string, orgId: string): Promise<unknown> {
+  const [row] = await db.select({ anchor: agentRuns.launchScopeAnchor }).from(agentRuns)
+    .where(and(eq(agentRuns.id, id), eq(agentRuns.orgId, orgId))).limit(1);
+  return row?.anchor ?? null;
+}
+
 /** The run a start key already created in this org, or null (see ./run-start-creation-preflight). */
 export async function readAgentRunByIdempotencyKey(idempotencyKey: string, orgId: string): Promise<AgentRunRecord | null> {
   const [row] = await db.select().from(agentRuns)
@@ -2481,7 +2488,7 @@ export async function writeDurableHitlGateArtifact(
       artifact.runId,
       artifact.reviewTaskId,
       artifact.xRenderer,
-      JSON.stringify(artifact.inputSchema ?? {}),
+      JSON.stringify(storeGateSchema(artifact.inputSchema ?? {})),
       JSON.stringify(artifact.values ?? {}),
       artifact.fieldName ?? null,
       materializedAt,
@@ -2521,7 +2528,7 @@ export async function readLatestDurableHitlGateArtifact(
     runId: row.run_id,
     reviewTaskId: row.review_task_id,
     xRenderer: row.x_renderer,
-    inputSchema: row.input_schema ?? {},
+    inputSchema: restoreGateSchema(row.input_schema ?? {}),
     values: row.gate_values ?? {},
     ...(row.field_name ? { fieldName: row.field_name } : {}),
   };

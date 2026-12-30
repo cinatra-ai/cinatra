@@ -7,8 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
+const writeRecord = vi.hoisted(() => vi.fn());
 const config = vi.hoisted(() => new Map<string, unknown>());
 vi.mock("@/lib/database", () => ({
+  writeMetadataValueToDatabase: writeRecord,
   readConnectorConfigFromDatabase: (key: string, fallback: unknown) => config.get(key) ?? fallback,
   writeConnectorConfigToDatabase: (key: string, value: unknown) => void config.set(key, value),
   deleteConnectorConfig: (key: string) => void config.delete(key),
@@ -29,6 +31,7 @@ vi.mock("../../../packages/metric-cost-api/src/store", () => ({
 
 import { __resetCapabilityRegistry, registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
 import { setCapabilityProviderChoice } from "@/lib/pm-work-store-selection";
+import { triggerLiteLlmSyncAction } from "../../../packages/metric-cost-api/src/actions";
 import { runLiteLlmPricingSyncJob, runLiteLlmSync } from "../../../packages/metric-cost-api/src/litellm-sync";
 
 const CAPABILITY = "model-price-list";
@@ -47,11 +50,8 @@ beforeEach(() => {
   __resetCapabilityRegistry();
   config.clear();
   store.upsert.mockReset().mockImplementation(async (rows: Row[]) => ({ inserted: rows.length, updated: 0 }));
-  download.mockReset().mockImplementation(async () =>
-    Response.json({
-      "acme/acme-small": { litellm_provider: "acme", input_cost_per_token: 1e-6, output_cost_per_token: 2e-6 },
-    }),
-  );
+  writeRecord.mockClear();
+  download.mockReset();
   vi.stubGlobal("fetch", download);
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -64,7 +64,7 @@ afterEach(() => {
 });
 
 describe("an installed price list provider answers", () => {
-  it("stores its rows and does not run core's own download", async () => {
+  it("stores its rows and does not run a direct fetch", async () => {
     install(PROVIDER_A, () => [GOOD]);
     const result = await runLiteLlmSync();
     expect(download).not.toHaveBeenCalled();
@@ -148,7 +148,7 @@ describe("a failed or empty answer changes no stored price", () => {
     ["a read that throws", () => { throw new Error("list unreachable"); }, "list unreachable"],
     ["an answer that is not a list", () => ({ rows: [GOOD] }), "did not answer with a list"],
     ["no answer value", () => undefined, "did not answer with a list"],
-  ])("%s is reported and never replaced by core's own download", async (_name, answer, message) => {
+  ])("%s is reported and never replaced by a direct fetch", async (_name, answer, message) => {
     install(PROVIDER_A, answer);
     const failure = await runLiteLlmSync().catch((err: Error) => err.message);
     expect(download).not.toHaveBeenCalled();
@@ -215,14 +215,20 @@ describe("which provider is asked", () => {
   });
 });
 
-// Also true before the capability existed: main is never without prices.
 describe("no provider is installed", () => {
-  it("core's own download still fills the price list", async () => {
-    const result = await runLiteLlmSync();
-    expect(download).toHaveBeenCalledTimes(1);
-    expect(written()).toEqual([
-      expect.objectContaining({ provider: "acme", modelName: "acme-small", inputCostPerMillion: "1.00000000", outputCostPerMillion: "2.00000000" }),
-    ]);
-    expect(result.inserted).toBe(1);
+  const message = "No price list provider is installed. Install the missing extension from the marketplace first.";
+
+  it("throws without fetching or writing", async () => {
+    await expect(runLiteLlmSync()).rejects.toThrow(new Error(message));
+    expect(download).not.toHaveBeenCalled();
+    expect(store.upsert).not.toHaveBeenCalled();
+    expect(writeRecord).not.toHaveBeenCalled();
+  });
+
+  it("returns the installation message to the refresh button", async () => {
+    expect(await triggerLiteLlmSyncAction()).toMatchObject({ errors: 1, errorMessage: message });
+    expect(download).not.toHaveBeenCalled();
+    expect(store.upsert).not.toHaveBeenCalled();
+    expect(writeRecord).not.toHaveBeenCalled();
   });
 });
