@@ -205,10 +205,22 @@ describe("a path that a name has by default", () => {
     refuses('function open(id) { let base = other; if (id) base = siteUrl; return `${base}` + "/kites/view"; }');
   });
 
-  it("reads every text of every name in a join", () => {
-    const source = 'function open(place = "/kites", path = "/view") { if (id) { place = "/boats"; path = "/list"; } return siteUrl + place + path; }';
-    expectFound(check({ "src/read.ts": source }),
-      ["/kites", "/kites/view", "/kites/list", "/boats", "/boats/view", "/boats/list"].map((path) => `src/read.ts:1 open ${path}`));
+  it.each([
+    ["given in the same place", 'function open(place = "/kites", path = "/view") { if (id) { place = "/boats"; path = "/list"; } return siteUrl + place + path; }', ["/kites/view", "/boats/list"]],
+    ["when one name has several", 'function open(path = "/view") { let place = "/kites"; if (id) path = "/list"; return siteUrl + place + path; }', ["/kites/view", "/kites/list"]],
+    ["when both have one", 'function open() { let place = "/kites"; let path = "/view"; return siteUrl + place + path; }', ["/kites/view"]],
+    ["set in the cases of a switch", 'function open() { let place, path; switch (id) { case 1: place = "/kites"; path = "/view"; break; default: place = "/boats"; path = "/list"; } return siteUrl + place + path; }', ["/kites/view", "/boats/list"]],
+  ])("reads the texts of two names in a join: %s", (_, source, paths) => {
+    expectFound(check({ "src/read.ts": source }), paths.map((path) => `src/read.ts:1 open ${path}`));
+  });
+
+  it("reads a join of many names with many texts in a short time", () => {
+    const names = Array.from({ length: 12 }, (_, i) => `p${i}`);
+    const source = `function open() { let ${names.map((name) => `${name} = "/a"`).join(", ")}; ` +
+      `${names.map((name) => `if (id) ${name} = "/b"; if (id) ${name} = "/c"; if (id) ${name} = "/d";`).join(" ")} return siteUrl + ${names.join(" + ")}; }`;
+    const begun = performance.now();
+    expect(check({ "src/read.ts": source }).counts.pathFindings).toBe(1);
+    expect(performance.now() - begun).toBeLessThan(5000);
   });
 
   it("keeps the path in front of the name as a finding of its own", () => {
@@ -227,6 +239,10 @@ describe("a path that a name has by default", () => {
     ["another address", 'function open(path = "/kites/view") { return other + path; }'],
     ["another name with the same text", 'function open(path = "/kites/view") { { const path = other; return siteUrl + path; } }'],
     ["another name with the same text set later", 'function open() { let path; { let path; path = "/kites/view"; } return siteUrl + path; }'],
+    ["a route of core in two names", 'function open() { let place = "/api"; let path = "/flight"; return siteUrl + place + path; }'],
+    ["a route of core in two names, one of them with a value that is not known", 'function open(path = "/flight") { let place = "/api"; if (id) path = other; return siteUrl + place + path; }'],
+    ["routes of core in two names set together", 'function open() { let place = "/api", path = "/flight"; if (id) { place = "/api/data"; path = "/v1/list"; } return siteUrl + place + path; }'],
+    ["two names set in different places (limit)", 'function open() { let place = other, path = "/view"; if (id) place = "/kites"; if (row) { path = "/list"; } return siteUrl + place + path; }'],
     ["a route of core set later", 'function open() { let path = ""; if (id) path = "/api/flight"; return siteUrl + path; }'],
     ["a text in a field of a class (limit)", 'class Kite { path = "/kites/view"; open() { return siteUrl + this.path; } }'],
     ["a text added to a name (limit)", 'function open() { let path = ""; path += "/kites/view"; return siteUrl + path; }'],

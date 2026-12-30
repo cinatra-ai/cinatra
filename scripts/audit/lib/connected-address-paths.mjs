@@ -68,6 +68,13 @@ function fileChecker(sf) {
   return ts.createProgram([sf.fileName], options, host).getTypeChecker();
 }
 
+/** The list of statements that a node stands in: a block, a case or the file. */
+function blockOf(n) {
+  let at = n.parent;
+  while (!ts.isBlock(at) && !ts.isCaseOrDefaultClause(at) && !ts.isSourceFile(at)) at = at.parent;
+  return at;
+}
+
 /** The name that a value stands under: itself, or `base` in `this.base`. */
 function idOf(e) {
   if (ts.isIdentifier(e)) return e;
@@ -616,23 +623,30 @@ function addressReader(sf, unwrap, keeping = joined) {
   }
 
   /**
-   * The texts that this file gives to a name: by the default of a parameter, from the start or by an assignment. A
-   * name that comes out of a list or an object taken apart has none here, whatever else it gets (next stage).
+   * The values that this file gives to a name, each as `{ text, at }`: by the default of a parameter, from the start
+   * or by an assignment. A value that is no written text has no `text`. `at` is the block of the assignment, or
+   * "start". A name that comes out of a list or an object taken apart has no text here, whatever else it gets (next
+   * stage).
    */
-  function givenTexts(expr, names = new Set()) {
+  function givenValues(expr, at = "start", names = new Set()) {
     const e = valueBehind(expr, unwrap, constantValue);
     if (!e) return [];
-    if (literal(e) !== undefined) return [literal(e)];
-    if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.EqualsToken) return givenTexts(e.right, names); // a = b = "/kites"
+    if (literal(e) !== undefined) return [{ text: literal(e), at }];
+    if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.EqualsToken) return givenValues(e.right, at, names); // a = b = "/kites"
     const decl = declarationOf(e);
-    if (!decl || names.has(decl) || ts.isBindingElement(decl) || given.taken.has(symbolOf(e))) return []; // Stop circles.
+    if (names.has(decl)) return []; // Stop circles.
+    if (!decl || ts.isBindingElement(decl) || given.taken.has(symbolOf(e))) return [{ at }];
     names.add(decl);
-    return [decl.initializer, ...(given.assigned.get(symbolOf(e)) ?? [])].flatMap((value) => givenTexts(value, names));
+    const values = [
+      ...givenValues(decl.initializer, "start", names),
+      ...(given.assigned.get(symbolOf(e)) ?? []).flatMap((value) => givenValues(value, blockOf(value), names)),
+    ];
+    return values.length === 0 || (ts.isParameter(decl) && !decl.initializer) ? [...values, { at: "start" }] : values;
   }
 
   return {
     members,
-    givenTexts,
+    givenValues,
     listed: (expr) => members(expr).filter(ts.isArrayLiteralExpression).flatMap((list) => elementsOf(list)),
     savedAddress(expr) {
       seen = new Set();
@@ -791,22 +805,45 @@ function tablePaths(n, unwrap, constantValue) {
 }
 
 export function readPaths(sf, serves, unwrap, enclosingName) {
-  const { savedAddress, constantText, givenTexts, constantValue, listed, members, written, parts: partsOf } = addressReader(sf, unwrap);
+  const { savedAddress, constantText, givenValues, constantValue, listed, members, written, parts: partsOf } = addressReader(sf, unwrap);
   const { savedAddress: comparedAddress, isOrigin } = addressReader(sf, unwrap, compared);
   /**
-   * The paths of a join: as it stands, and with each text that the file gives to a name in it. What the join gives
-   * as it stands stays a finding: another call can pass a parameter another text.
+   * The paths of a join: as it stands, and with the texts that the file gives to the names in it, all of them filled
+   * in at once. What the join gives as it stands stays a finding: another call can pass a parameter another text.
+   * When more than one name has several values, only values given in the same place belong together: from the start,
+   * or in one block. Any other pair of their values is not read, nor are two names with several texts each in one
+   * place (stated limits). So the readings of a join are never more than the texts that the file writes for its names.
    */
   function joinedPaths(parts, joined) {
-    let reads = [[]];
+    const names = new Map();
     for (const part of parts) {
-      const choices = [part, ...new Set(nameTexts(part))];
-      reads = reads.flatMap((read) => choices.map((choice) => [...read, choice]));
+      const values = nameValues(part);
+      if (values.some(({ text }) => text !== undefined)) names.set(unwrap(part).text, values);
     }
+    const reads = [parts];
+    /** Fills in the texts of each name, given in one place or in any. */
+    function fill(at) {
+      const texts = new Map();
+      for (const [name, values] of names) {
+        const here = at && several.includes(name) ? values.filter((value) => value.at === at) : values;
+        texts.set(name, [...new Set(here.map(({ text }) => text).filter((text) => text !== undefined))]);
+      }
+      const counts = [...texts.values()].map((list) => list.length);
+      if (counts.includes(0) || counts.filter((count) => count > 1).length > 1) return;
+      for (let turn = 0; turn < Math.max(0, ...counts); turn++) {
+        reads.push(parts.map((part) => {
+          const list = typeof part !== "string" && ts.isIdentifier(unwrap(part)) ? texts.get(unwrap(part).text) : undefined;
+          return list ? list[turn % list.length] : part;
+        }));
+      }
+    }
+    const several = [...names.keys()].filter((name) => new Set(names.get(name).map(({ text }) => text)).size > 1);
+    if (several.length <= 1) fill();
+    else for (const at of new Set(names.get(several[0]).map((value) => value.at))) fill(at);
     return new Set(reads.map((read) => readPath(read, joined)));
   }
   const empty = (part) => part === "" || (typeof part !== "string" && written(part) === "");
-  const nameTexts = (part) => (typeof part !== "string" && ts.isIdentifier(unwrap(part)) ? givenTexts(part) : []);
+  const nameValues = (part) => (typeof part !== "string" && ts.isIdentifier(unwrap(part)) ? givenValues(part) : []);
   /**
    * What can follow the address of a join. The address can stand in parts: `${url.origin}${url.pathname}/kites/view`.
    * Behind its first part, a name that holds a part of an address and also a text ends the address with that text.
@@ -821,7 +858,7 @@ export function readPaths(sf, serves, unwrap, enclosingName) {
     for (const [i, part] of parts.entries()) {
       if (empty(part)) continue;
       if (typeof part === "string" || !savedAddress(part)) return [...rests, parts.slice(i)];
-      if (begun) rests.push(...nameTexts(part).filter(Boolean).map((text) => [text, ...parts.slice(i + 1)]));
+      if (begun) rests.push(...nameValues(part).map(({ text }) => text).filter(Boolean).map((text) => [text, ...parts.slice(i + 1)]));
       begun = true;
     }
     return rests;

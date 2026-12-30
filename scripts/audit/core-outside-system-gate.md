@@ -370,10 +370,18 @@ In A–C, a plain name also counts as each text that this file gives to it (stag
 - by an assignment with `=`, also to two names at once
 
 The text is written there or stands under another name of the file that has one. A name that comes
-out of a list or an object taken apart is not read so (see the limits). The join is read
-once for each text, and with two names once for each pair. What it gives without these texts stays
-a finding; for a parameter, a call can pass another text. Each value counts for itself: after
-`let path = url.pathname; if (id) path = "/kites/view"`, the join `url.origin + path` is refused.
+out of a list or an object taken apart is not read so (see the limits). The texts of all names in a
+join are filled in at once, one reading for each text: after `let prefix = "/api"; let path = "/mcp";`
+the join `siteUrl + prefix + path` gives `/api/mcp`, and no part of it. What the join gives without
+these texts stays a finding; for a parameter, a call can pass another text. Each value counts for
+itself: after `let path = url.pathname; if (id) path = "/kites/view"`, the join `url.origin + path`
+is refused.
+
+When more than one name in a join has several values, those given in one place belong together:
+from the start, or in one block. After `let place = "/kites", path = "/view";
+if (id) { place = "/boats"; path = "/list"; }` the join gives `/kites/view` and `/boats/list`. Any other
+pair of their values is not read, nor are two names with several texts each in one place (stated
+limits). So a join has no more readings than the file writes texts for its names.
 
 A and B require the added text to start with `/`. C resolves the first argument
 against `http://core.invalid/` and keeps only same-origin results. The URL class
