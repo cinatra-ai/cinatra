@@ -268,7 +268,9 @@ export async function requireConnectionKeyOwner(
 // registry, so no caller (a route, a server action, a connector, a dev setup
 // hook, a background job) ever holds an unguarded one. Before a member changes
 // anything, ONE decision (`requireConnectionKeyOwner`, below)
-// reads who owns the connection key and whose connection is touched.
+// reads who owns the connection key and whose connection is touched. The decision
+// waits, so the member's arguments are copied before it (`copyArguments`): what is
+// called is what was asked about, whatever the caller does with its objects meanwhile.
 //
 // `GATEWAY_MEMBER_RULES` names every member of the surface. A member the contract
 // gains without a rule here does not compile; a member the contract does not name
@@ -325,6 +327,82 @@ const text = (value: unknown): string | undefined => (typeof value === "string" 
 export const savedConnectionId = (record: unknown): string | undefined =>
   text((record as { connectionId?: unknown } | null | undefined)?.connectionId);
 
+/** The object at place N of a call of the gateway's member M, as the contract declares it. */
+type Argument<M extends GatewayMember, N extends number> =
+  NonNullable<NangoSystemSurface[M]> extends (...args: infer A) => unknown ? NonNullable<A[N]> : never;
+type Fields<M extends GatewayMember, N extends number> = Record<keyof Argument<M, N>, true>;
+
+const SCOPE = { scope: true, userId: true } as const;
+
+/**
+ * The objects among the arguments of a member that changes a connection, by place: the fields the contract
+ * declares, or a request. Every other place holds a text, and anything else there is refused. A field that the contract gains does not compile
+ * until it stands here.
+ */
+const OBJECT_ARGUMENTS = {
+  saveNangoConnectionRecord: [undefined, {
+    connectionId: true, providerConfigKey: true, connectedAt: true, scope: true, userId: true,
+    displayName: true, email: true, authMode: true, metadata: true,
+  } satisfies Fields<"saveNangoConnectionRecord", 1>, { ...SCOPE, multiple: true } satisfies Fields<"saveNangoConnectionRecord", 2>],
+  removeNangoConnectionRecord: [undefined, undefined, SCOPE satisfies Fields<"removeNangoConnectionRecord", 2>],
+  clearNangoConnectionRecords: [undefined, SCOPE satisfies Fields<"clearNangoConnectionRecords", 1>],
+  importNangoConnection: [{
+    connectorKey: true, providerConfigKey: true, connectionId: true, credentials: true,
+    metadata: true, connectionConfig: true, endUser: true, tags: true,
+  } satisfies Fields<"importNangoConnection", 0>],
+  createNangoConnectSession: [{
+    connectorKey: true, reconnectConnectionId: true, scope: true, userId: true, userEmail: true, userDisplayName: true,
+  } satisfies Fields<"createNangoConnectSession", 0>],
+  handleNangoConnectSessionRequest: ["request", { userId: true, userEmail: true, userDisplayName: true } satisfies Fields<"handleNangoConnectSessionRequest", 1>],
+  handleNangoConnectionSaveRequest: ["request", { userId: true } satisfies Fields<"handleNangoConnectionSaveRequest", 1>],
+  // Not copied yet: the next step of cinatra#7378.
+  handleNangoWebhookRequest: ["as given"],
+} satisfies { [M in GatewayMember]?: (Record<string, true> | "request" | "as given" | undefined)[] };
+
+/** A value as the gateway sends and stores it: as JSON. */
+const plain = (value: unknown): unknown =>
+  (typeof value === "object" && value !== null) || typeof value === "function" ? JSON.parse(JSON.stringify(value) ?? "null") : value;
+
+/**
+ * The declared fields of `given`, each read once by its name, so that one a class inherits or computes is
+ * read too; a class with static fields is an object as well. A field that the caller leaves out stays out:
+ * the gateway tells the two apart. The caller's order stays.
+ */
+function copyFields(given: object, fields: Record<string, true>): Record<string, unknown> {
+  const names = [...new Set([...Object.keys(given), ...Object.keys(fields)])].filter((name) => Object.hasOwn(fields, name) && name in given);
+  return Object.fromEntries(names.map((name) => [name, plain((given as Record<string, unknown>)[name])]));
+}
+
+/** A POST request with the headers that `given` has now and its body, whose reading starts now: the caller's own is read once. */
+function copyRequest(given: Request): Request {
+  const read = given.arrayBuffer();
+  const body = new ReadableStream({
+    async start(controller) {
+      controller.enqueue(new Uint8Array(await read));
+      controller.close();
+    },
+  });
+  return new Request(given.url, { method: "POST", headers: given.headers, body, duplex: "half" } as RequestInit);
+}
+
+/**
+ * The arguments of a member that changes a connection, copied before anything waits. Whoever saves a
+ * connection and then registers who may use it takes this copy for both.
+ */
+export function copyArguments(member: string, given: readonly unknown[]): unknown[] {
+  const places = Object.hasOwn(OBJECT_ARGUMENTS, member) ? OBJECT_ARGUMENTS[member as keyof typeof OBJECT_ARGUMENTS] : [];
+  return given.map((argument, at) => {
+    const place = places[at];
+    if (place === "as given") return argument;
+    if (place === "request") return copyRequest(argument as Request);
+    const isObject = (typeof argument === "object" && argument !== null) || typeof argument === "function";
+    if (place && isObject) return copyFields(argument, place);
+    // The decision could not read it as the key or the connection that the gateway takes it for.
+    if (isObject) throw new TypeError(`Argument ${at + 1} of ${member} must be a text.`);
+    return argument;
+  });
+}
+
 const deletesOne: GatewayMemberRule = async ({ args, decide, proceed }) => {
   await decide({ providerConfigKey: text(args[0]), connectionIds: [text(args[1])] });
   return proceed();
@@ -372,11 +450,15 @@ const GATEWAY_MEMBER_RULES: Record<GatewayMember | StructuralGatewayMember, Gate
     await decide({ connectorKey: text(args[0]), connectionIds: [text(args[1])] });
     return proceed();
   },
+  // Only the records that the decision was asked about are removed: one saved meanwhile stays.
   clearNangoConnectionRecords: async ({ gateway, args, decide, proceed }) => {
     const [connectorKey, options] = args as Parameters<NangoSystemSurface["clearNangoConnectionRecords"]>;
-    const cleared = gateway.listSavedNangoConnections(connectorKey, options);
-    await decide({ connectorKey, connectionIds: cleared.map((c) => c.connectionId) });
-    return proceed();
+    const savedIds = () => gateway.listSavedNangoConnections(connectorKey, options).map((c) => c.connectionId);
+    const connectionIds = savedIds();
+    await decide({ connectorKey, connectionIds });
+    const askedAbout = new Set(connectionIds);
+    if (savedIds().every((id) => askedAbout.has(id))) return proceed();
+    for (const id of connectionIds) await gateway.removeNangoConnectionRecord(connectorKey, id, options);
   },
   deleteNangoConnection: deletesOne,
   deleteNangoConnectionStrict: deletesOne,
@@ -479,8 +561,9 @@ function ownershipGuardedGateway(impl: unknown, callerPackage?: string): unknown
     }
     const rule = GATEWAY_MEMBER_RULES[name as keyof typeof GATEWAY_MEMBER_RULES];
     if (rule === "no-connection-change") return value.bind(target);
-    return async (...args: unknown[]) =>
-      rule({
+    return async (...given: unknown[]) => {
+      const args = copyArguments(name, given);
+      return rule({
         gateway,
         args,
         decide: async (change) => {
@@ -488,6 +571,7 @@ function ownershipGuardedGateway(impl: unknown, callerPackage?: string): unknown
         },
         proceed: async () => value.apply(target, args),
       });
+    };
   };
   const guarded = new Proxy(target, {
     get: (raw, prop) => {
