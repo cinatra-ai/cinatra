@@ -15,7 +15,7 @@ import * as path from "node:path";
 // stubbed store would agree with whatever the code said.
 //
 // The root config deliberately EXCLUDES `**/*.integration.test.ts`; this one
-// includes exactly one file. Point it at a scratch Postgres:
+// includes the two files listed below. Point it at a scratch Postgres:
 //   SUPABASE_DB_URL='<your scratch-database DSN>' pnpm test:lifecycle-c-w4
 // The suite self-skips without one, so any OTHER config that picks it up keeps
 // the ordinary skip. Mirrors the #3027 tier's shape and reasoning.
@@ -42,6 +42,9 @@ export default defineConfig({
     fileParallelism: false,
     include: [
       "src/lib/artifacts/__tests__/lifecycle-c-w4-object-backed-and-promotion.integration.test.ts",
+      // cinatra#7341: the key of a list member in the materialization ledger. It builds
+      // and drops a schema of its own.
+      "src/lib/__tests__/integration/artifact-member-key-7341.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {
