@@ -372,6 +372,8 @@ export const RULE_DAYS = Object.freeze({
     "flow.review-targets-not-supplied",
     "manifest.agent-dependencies-invalid",
     "manifest.connector-access-config-invalid",
+    "manifest.connector-start-file-missing",
+    "manifest.connector-visibility",
     "manifest.dependency-git-reference",
     "manifest.migrations-folder-invalid",
     "manifest.migrations-retired",
@@ -1215,6 +1217,8 @@ export const MANIFEST_VALUE_RULES = Object.freeze({
   accessConfig: "manifest.connector-access-config-invalid",
   migrationsRetired: "manifest.migrations-retired",
   migrationsFolder: "manifest.migrations-folder-invalid",
+  startFile: "manifest.connector-start-file-missing",
+  visibility: "manifest.connector-visibility",
 });
 
 /** Does one of `entries` (`{ rel }`) lie at, or below, the path `p`? */

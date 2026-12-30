@@ -94,6 +94,7 @@
       "project": [
         "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
         "!**/__tests__/**!",
+        "!test-packages/**",
         "!**/*.{test,spec}.*!",
         "!**/tests/**!",
         "!**/test-support/**!",

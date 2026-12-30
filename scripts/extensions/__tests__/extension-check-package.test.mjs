@@ -37,7 +37,7 @@ const connector = {
     version: "0.1.0",
     license: "MIT",
     files: ["src", "cinatra", "logo.svg"],
-    cinatra: { apiVersion: "cinatra.ai/v1", kind: "connector", sdkAbiRange: "^2", logo: "./logo.svg" },
+    cinatra: { apiVersion: "cinatra.ai/v1", kind: "connector", sdkAbiRange: "^2", serverEntry: "./src/index.ts", logo: "./logo.svg" },
   }),
   "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }),
   "src/index.ts": "export const made = 1;\n",
@@ -340,15 +340,15 @@ describe("the entry checks a package that has no folder", () => {
   // red-first-pin: checks cinatra when it is missing with and without an accepted kind
   const missing = ["manifest.missing"];
   const unknown = ["manifest.kind-missing-or-unknown"];
-  const noConfig = ["manifest.connector-missing-access-config"];
+  const bare = ["manifest.connector-missing-access-config", "manifest.connector-start-file-missing"];
   it.each([
     ["missing", undefined, missing, missing],
     ["null", null, missing, missing],
     ["a list", [], [...unknown, ...missing], missing],
     ["text", "connector", missing, missing],
     ["a number", 7, missing, missing],
-    ["an object without a kind", { sdkAbiRange: "^2" }, unknown, noConfig],
-    ["an object with the wrong kind", { sdkAbiRange: "^2", kind: "skill" }, [], noConfig],
+    ["an object without a kind", { sdkAbiRange: "^2" }, unknown, bare],
+    ["an object with the wrong kind", { sdkAbiRange: "^2", kind: "skill" }, [], bare],
   ])("checks cinatra when it is %s with and without an accepted kind", (_, cinatra, original, accepted) => {
     const files = fileList({ "package.json": JSON.stringify({ name: "@example-org/x", version: "0.1.0", license: "MIT", cinatra }), "README.md": readme });
     expect(rulesOf(checkExtensionFiles(files))).toEqual(original);

@@ -3,7 +3,8 @@
 // own, named at each rule; its kind rules do not call these.
 //
 // Read: `name`, `version`, `cinatra.agentDependencies`, `cinatra.dependencies`,
-// `cinatra.migrations` and `cinatra.migrationsDir` of `package.json`, of a connector the
+// `cinatra.migrations` and `cinatra.migrationsDir` of `package.json`, of a connector also
+// `cinatra.serverEntry`, `cinatra.uiSurface`, `cinatra.visibility` and the
 // members of `cinatra/config.json`, and the paths of the shipped files. `agentDependencies`,
 // `migrations` and `migrationsDir` of an artifact are not judged here: it may have no such key
 // at all (manifest.artifact-extraneous-keys). `migrationsDir` of an agent is refused with any
@@ -91,6 +92,23 @@ function accessConfigFindings(pkg, readText, scopes) {
   return problems.map((problem) => found(RULES.accessConfig, `${problem}.`, CONFIG));
 }
 
+/**
+ * A connector names its start file. One without it runs only from the image of the application, and
+ * says so with the setup surface "bundled-react" (`resolveSuppliedPackageTree`,
+ * packages/extension-types/src/index.ts; "no-server-entry", packages/sdk-extensions/src/activate.ts).
+ * Whether a named file is there has a rule of its own (manifest.server-entry-unresolved).
+ */
+const startFileFindings = ({ cinatra: { kind, serverEntry, uiSurface } }) =>
+  kind !== "connector" || (serverEntry !== undefined && serverEntry !== null) || uiSurface === "bundled-react"
+    ? []
+    : [found(RULES.startFile, 'the connector names no start file, so an installation has nothing to run. Name it in cinatra.serverEntry. Only a connector that comes with the image of the application goes without one; it declares cinatra.uiSurface "bundled-react".')];
+
+/** The scope of a connector stands in `cinatra/config.json` alone (`validate`, packages/extensions/src/connector-handler.ts). */
+const visibilityFindings = ({ cinatra }) =>
+  cinatra.kind === "connector" && Object.hasOwn(cinatra, "visibility")
+    ? [found(RULES.visibility, `cinatra.visibility is ${JSON.stringify(cinatra.visibility)}, and nothing reads it. The scope of a connector stands in ${CONFIG} alone. Take the field out.`)]
+    : [];
+
 /** The retired field for migrations (`src/lib/extension-migration-host.ts`). */
 const retiredFindings = ({ cinatra: { kind, migrations } }) =>
   migrations === undefined || kind === "artifact" ? [] : [found(RULES.migrationsRetired, "cinatra.migrations is a retired field, and an installation refuses it with any value. Take it out.")];
@@ -127,6 +145,8 @@ export function manifestValueFindings(pkg, readText, { connectorAccessScopes }, 
     ...agentDependenciesFindings(pkg),
     ...gitReferenceFindings(pkg),
     ...accessConfigFindings(pkg, readText, connectorAccessScopes),
+    ...startFileFindings(pkg),
+    ...visibilityFindings(pkg),
     ...retiredFindings(pkg),
     ...migrationsFolderFindings(pkg, shipped),
   ];
