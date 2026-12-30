@@ -465,10 +465,6 @@ const LIST = ["/kites", "/api/flight"] as const; const RULES = [{ path: "/kites"
     ["a constant as the key, read by its text", `const VIEW = "view"; const TABLE = { [VIEW]: "/kites" }; return ${at} === TABLE.view;`, ["/kites"]],
     ["a member of a table as the key", `const KIND = { view: "v" }; const TABLE = { [KIND.view]: "/kites", b: "/boats" }; return ${at} === TABLE[KIND.view];`, ["/kites"]],
     ["a key of another file", `const TABLE = { [Kind.View]: "/kites" }; return ${at} === TABLE[Kind.View];`, ["/kites"]],
-    ["a table in a table with three dots", `const TABLE = { ...PAGES.old, view: "/kites" }; return ${at} === TABLE.list;`, ["/boats"]],
-    ["the last of two properties of one name", `const TABLE = { ...PAGES, view: "/boats" }; return ${at} === TABLE.view;`, ["/boats"]],
-    ["a list in a list with three dots", `const ALL = ["/boats", ...LIST]; return ALL.some((path) => path === ${at}) || ${at} === ALL[1];`, ["/kites", "/boats", "/kites"]],
-    ["a list with three dots in includes", `return ["/boats", ...LIST].includes(${at});`, ["/boats", "/kites"]],
     ["a function given by its name", `function matches(path) { return ${at} === path; } return LIST.some(matches);`, ["/kites"], "matches"],
     ["a function in a const given by its name", `const matches = (path) => ${at} === path; return LIST.find(matches as Test) ?? ["/boats"].find(matches);`, ["/kites", "/boats"], "matches"],
     ["a loop", `for (const path of LIST) if (${at}.endsWith(path)) return path;`, ["/kites"]],
@@ -484,7 +480,6 @@ const LIST = ["/kites", "/api/flight"] as const; const RULES = [{ path: "/kites"
     ["another value", "return LIST.some((path) => other.pathname.startsWith(path)) || other.pathname === PAGES.view;"],
     ["a member that is not there", `return ${at} === PAGES.none || ${at} === LIST[9] || ${at} === LIST["length"];`],
     ["another key", `const VIEW = "view"; const TABLE = { [VIEW]: "/kites", 1: "/kites", list: "/api/flight" }; return ${at} === TABLE.list || ${at} === TABLE[0];`],
-    ["a place behind three dots of another value", `const ALL = [...other, "/kites"]; return ${at} === ALL[0] || ${at} === ALL[1];`],
     ["a function given to something that is no list method", `const matches = (path) => ${at} === path; LIST.concat(matches); return LIST.map(other);`],
     ["the second parameter of a function given by its name", `function matches(path, index) { return ${at} === index; } return LIST.some(matches);`],
     ["a table that holds itself with three dots", `const RING = { ...RING, a: other }; const ROW = [...ROW]; return ${at} === RING[other] || ROW.includes(${at});`],
@@ -498,5 +493,59 @@ const LIST = ["/kites", "/api/flight"] as const; const RULES = [{ path: "/kites"
     expect(paths(body, held)).toEqual([]);
     // The same body with a member that fails: the case is read.
     expect(paths(`if (${at} === LIST[0]) return 0; ${body}`, held)).toEqual(["/kites"]);
+  });
+});
+
+// A plain key and a place in front of the first `...` are sure. Every other value can stand under every key and at
+// every place, except where a sure key stands behind it.
+describe("which members of a table or a list a comparison reads", () => {
+  const held = `const OLD = { view: "/kites", list: "/boats" }; const GROUPS = { a: ["/api/flight", "/kites"], b: ["/boats"] };
+const TABLES = { a: { view: "/kites" }, b: { view: "/boats" } };`;
+  const at = "new URL(siteUrl).pathname";
+  const K = "/kites", B = "/boats", C = "/cars";
+  const tables = [
+    // [form, table, read as .view, as [other]]
+    ["plain", '{ view: "/kites", list: "/boats" }', [K], [K, B]],
+    ["plain, one key twice", '{ view: "/kites", view: "/boats" }', [B], [B]],
+    ["dots", "{ ...OLD }", [K, B], [K, B]],
+    ["dots, the key last in the other table", '{ ...{ list: "/boats", view: "/kites" } }', [K, B], [K, B]],
+    ["dots, then a plain key", '{ ...OLD, view: "/api/flight" }', [], [B]],
+    ["dots, then another plain key", '{ ...OLD, more: "/cars" }', [K, B], [K, B, C]],
+    ["a plain key, then dots", '{ view: "/cars", ...OLD }', [C, K, B], [C, K, B]],
+    ["dots of one of several tables", "{ ...TABLES[other] }", [K, B], [K, B]],
+    ["dots of another value", '{ ...other, view: "/kites", list: "/boats" }', [K], [K, B]],
+    ["dots, then a method", "{ ...OLD, view() {} }", [], [B]],
+    ["a key that is not shown", '{ [Kind.View]: "/kites", list: "/boats" }', [K], [K, B]],
+    ["a key that is not shown, then a plain key", '{ [Kind.View]: "/kites", view: "/api/flight" }', [], [K]],
+    ["a plain key, then a key that is not shown", '{ view: "/api/flight", [Kind.View]: "/kites" }', [K], [K]],
+  ];
+  const lists = [
+    // [form, list, read at 0, at 1, at [other], and by a method]
+    ["plain", '["/kites", "/boats"]', [K], [B], [K, B]],
+    ["dots", "[...GROUPS.a]", [K], [K], [K]],
+    ["an element, then dots", '["/cars", ...GROUPS.a]', [C], [K], [C, K]],
+    ["dots, then an element", '[...GROUPS.a, "/cars"]', [K, C], [K, C], [K, C]],
+    ["dots of one of several lists", "[...GROUPS[other]]", [K, B], [K, B], [K, B]],
+    ["dots of another value", '[...other, "/kites"]', [K], [K], [K]],
+  ];
+  const read = (value, use) => paths(`const HELD = ${value}; return ${use};`, held).sort();
+
+  it.each(tables)("a table: %s", (_, table, known, changing) => {
+    expect(read(table, `${at} === HELD.view`)).toEqual([...known].sort());
+    expect(read(table, `${at} === HELD["view"]`)).toEqual([...known].sort());
+    expect(read(table, `${at} === HELD[other]`)).toEqual([...changing].sort());
+  });
+
+  it("a name that is no place reads no element of a list", () => {
+    expect(read("[...GROUPS.a]", `${at} === HELD.first`)).toEqual([]);
+  });
+
+  it.each(lists)("a list: %s", (_, list, first, second, every) => {
+    expect(read(list, `${at} === HELD[0]`)).toEqual([...first].sort());
+    expect(read(list, `${at} === HELD[1]`)).toEqual([...second].sort());
+    expect(read(list, `${at} === HELD[other]`)).toEqual([...every].sort());
+    expect(read(list, `HELD.includes(${at})`)).toEqual([...every].sort());
+    expect(paths(`const HELD = ${list}; for (const path of HELD) if (${at} === path) return 1;`, held).sort()).toEqual([...every].sort());
+    expect(read(list, `HELD.some((path) => ${at}.startsWith(path))`)).toEqual([...every].sort());
   });
 });

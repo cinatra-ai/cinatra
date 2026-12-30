@@ -177,7 +177,8 @@ The rule also follows these values in the same file.
 - A name taken out in a parameter counts (stage 7): a property with the name of an
   address, such as `function open({ siteUrl: base })`; a name that a call gives an
   address, such as `open({ base: siteUrl })` for `function open({ base })`, also with
-  the object in a `const`; a part of an address, such as
+  the object in a `const`, but only under a key that the object itself shows, not
+  through `...`; a part of an address, such as
   `function open({ origin })` with `open(new URL(siteUrl))`; and the defaults.
 - A name taken out of an address counts, such as `const { origin } = new URL(siteUrl)`
   or `const { root } = parseRoot(siteUrl)`, also later with
@@ -244,16 +245,29 @@ literal, written there or kept in a `const` of the file, also inside one another
 | A property of each member | `RULES.some((rule) => url.pathname === rule.path)` | the same, if core serves each path |
 
 Forms of a table that these reads know: `key: value` with a name, a text or a number as
-the key, or `[key]`; the short form `{ view }`; and the properties of another table of the
-file behind `...`. Of two properties with one key the last counts. A key in brackets is
-read in the table and in the use alike: a text, a number, the name of a `const` that holds
-one, or a member of a table of the file. A key that the file does not show, such as
-`[Kind.View]` with an imported `Kind`, stands for each member.
-Forms of a list: its elements, and those of another list of the file behind `...`. Behind
-`...` of any other value no element is read by its place.
+the key, or `[key]`; the short form `{ view }`; and the values of another table of the
+file behind `...`. A key in brackets is read in the table and in the use alike: a text, a
+number, the name of a `const` that holds one, or a member of a table of the file. In the
+use, a key that the file does not show stands for each member.
+Forms of a list: its elements, and those of another list of the file behind `...`.
+One rule says which value a read gets:
+
+- A value under a key that the file shows stands under that key only. An element in front
+  of the first `...` of its list stands at its place only.
+- Each other value can stand under every key, and in a list at every place from the first
+  `...` on: a value under a key that
+  the file does not show, such as `[Kind.View]` with an imported `Kind`; a value that comes
+  through `...`; and an element behind a `...`. So `{ ...OLD }` read as `.view` gives each
+  value of `OLD`.
+- A key that the file shows takes the place of the same key before it. In
+  `{ ...OLD, view: "/boats" }` the `view` of `OLD` no longer counts, and `.view` gives
+  `/boats` alone.
+
+What another value behind `...` holds is not read.
 Forms of a function for a list method: written in the call, or given by its name, as in
 `LIST.some(matches)`. The name is that of a function declaration of the file or of the
-variable that holds the function.
+variable that holds the function. Of a function that calls itself for the members of a
+member, the first level inside is read.
 
 A path table that D finds and whose member is compared gives two findings: the table
 and the comparison.
@@ -299,7 +313,7 @@ Not read: what a regular expression can match. An expression with
 a group, a choice, an optional or repeated part, a class or a wildcard, or made
 from a part that is not written, reports nothing, such as `/\/kites\/[^/]+$/`.
 A value that changes inside one segment of a compared text ends the
-path there, so `` `/kites/v${version}/view` `` is read as `/kites/v`. Nor is an
+path there, so `` `/kites/v${version}/view` `` is read as `/kites/v`. Not read: an
 origin that is looked up in a list or a set instead of compared, such as
 `allowed.includes(pasted.origin)`. Not read either: a compared URL that is not
 under a name, such as `new URL(req.url)` written twice, an origin that another
@@ -396,8 +410,11 @@ Stated limits of the comparisons, no stages:
 - A choice between two values before the path, such as `url.pathname === "/" ? "" : url.pathname`.
 - Of an address handed on: a method that an interface or an imported type declares, a
   method called in brackets, `super(address)`, a class that takes its constructor from
-  another class, a field read other than with `this`, and an object inside an object that
-  is taken out in a parameter.
+  another class, a field read other than with `this`, a key in brackets in the parameter
+  itself, and an object inside an object that is taken out in a parameter. Also a method
+  of an object behind `satisfies` with an imported type, behind `Object.freeze` or from a
+  promise, a method with overloads, and a function given by its name under a key, such as
+  `{ open }`.
 - Uses of a constant made by appending a path, query, fragment or suffix to
   an address with `+` or a template. This includes uses through a helper.
 - Tagged templates.

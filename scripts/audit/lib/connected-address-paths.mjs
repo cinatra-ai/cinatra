@@ -342,7 +342,7 @@ function addressReader(sf, unwrap, keeping = joined) {
   function argumentPart(key, argument) {
     const object = argument && valueBehind(argument, unwrap, constantValue);
     if (!object || !ts.isObjectLiteralExpression(object) || fields.has(keyText(key))) return partOf(key, argument);
-    return keyText(key) === undefined ? undefined : entriesOf(object).filter((entry) => entry.key === keyText(key)).at(-1)?.value;
+    return entriesOf(object).find((entry) => entry.sure && entry.key === keyText(key))?.value;
   }
 
   /** Every value that this file gives to a name. */
@@ -470,31 +470,50 @@ function addressReader(sf, unwrap, keeping = joined) {
   }
 
   /**
-   * The properties of an object literal, each with its key and its value: `key: value` with a name, a text, a
-   * number or `[key]`, the short form `{ view }`, and the properties of a table of this file behind `...`.
-   * A key that this file does not show is `undefined`. A method and a getter hold no text to read.
+   * The values of an object literal, each with its key. A value is `sure` of its key when it stands under a name,
+   * a text, a number, a `[key]` that this file shows, or in the short form `{ view }`. A value under another key,
+   * or in a table of this file behind `...`, is not. A sure key takes the place of the same key before it.
    */
   function entriesOf(object, held = new Set()) {
     const inside = new Set(held).add(object);
-    return object.properties.flatMap((p) => {
-      if (ts.isShorthandPropertyAssignment(p)) return [{ key: p.name.text, value: p.name }];
+    let entries = [];
+    for (const p of object.properties) {
       if (ts.isSpreadAssignment(p)) {
-        return members(p.expression, inside).filter(ts.isObjectLiteralExpression).flatMap((value) => entriesOf(value, inside));
+        const tables = members(p.expression, inside).filter(ts.isObjectLiteralExpression);
+        entries.push(...tables.flatMap((table) => entriesOf(table, inside)).map((entry) => ({ ...entry, sure: false })));
+        continue;
       }
-      if (!ts.isPropertyAssignment(p)) return [];
       const key = ts.isComputedPropertyName(p.name) ? keyOf(p.name.expression, inside)
         : ts.isNumericLiteral(p.name) ? p.name.text : keyText(p.name);
-      return [{ key, value: p.initializer }];
-    });
+      if (key !== undefined) entries = entries.filter((entry) => entry.key !== key);
+      entries.push({ key, value: ts.isShorthandPropertyAssignment(p) ? p.name : p.initializer, sure: key !== undefined });
+    }
+    return entries;
   }
 
-  /** The elements of an array literal, with those of a list of this file behind `...`. Any other spread stays one element. */
+  /** The values that can stand under a key: the one that is sure of it, and those behind it that are sure of none. */
+  function valuesUnder(object, key, held) {
+    const entries = entriesOf(object, held);
+    if (key === undefined) return entries.map((entry) => entry.value);
+    const at = entries.findIndex((entry) => entry.sure && entry.key === key);
+    return entries.filter((entry, i) => i === at || (i > at && !entry.sure)).map((entry) => entry.value);
+  }
+
+  /** The elements of an array literal, with those of each list of this file that `...` can stand for. */
   function elementsOf(array, held = new Set()) {
     const inside = new Set(held).add(array);
-    return array.elements.flatMap((element) => {
-      const lists = ts.isSpreadElement(element) ? members(element.expression, inside).filter(ts.isArrayLiteralExpression) : [];
-      return lists.length > 0 ? lists.flatMap((list) => elementsOf(list, inside)) : [element];
-    });
+    return array.elements.flatMap((element) => ts.isSpreadElement(element)
+      ? members(element.expression, inside).filter(ts.isArrayLiteralExpression).flatMap((list) => elementsOf(list, inside))
+      : [element]);
+  }
+
+  /** The elements that can stand at a place: in front of the first `...` the one there, from it on each of the rest. */
+  function elementsAt(array, key, held) {
+    const elements = elementsOf(array, held);
+    if (key === undefined) return elements;
+    if (!/^\d+$/.test(key)) return [];
+    const first = array.elements.findIndex(ts.isSpreadElement);
+    return first < 0 || Number(key) < first ? [array.elements[Number(key)]] : elements.slice(first);
   }
 
   /**
@@ -535,16 +554,9 @@ function addressReader(sf, unwrap, keeping = joined) {
     } else if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
       const key = ts.isElementAccessExpression(e) ? keyOf(e.argumentExpression, inside) : nameOf(e, unwrap);
       found = read(e.expression).flatMap((value) => {
-        if (ts.isObjectLiteralExpression(value)) {
-          const entries = entriesOf(value, inside);
-          return (key === undefined ? entries : entries.filter((entry) => entry.key === key).slice(-1)).flatMap((entry) => read(entry.value));
-        }
-        if (!ts.isArrayLiteralExpression(value)) return [];
-        const elements = elementsOf(value, inside);
-        if (key === undefined) return elements.flatMap(read);
-        // Behind a spread of another value the place of an element is not known.
-        return /^\d+$/.test(key) && !elements.slice(0, Number(key)).some(ts.isSpreadElement) ? read(elements[Number(key)]) : [];
-      });
+        if (ts.isObjectLiteralExpression(value)) return valuesUnder(value, key, inside);
+        return ts.isArrayLiteralExpression(value) ? elementsAt(value, key, inside) : [];
+      }).flatMap(read);
     }
     return found.length > 0 ? found : [e];
   }
