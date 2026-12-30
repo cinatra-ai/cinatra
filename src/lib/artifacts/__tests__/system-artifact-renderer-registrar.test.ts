@@ -27,6 +27,7 @@ import { invalidateArtifactRenderersForPackage } from "@/lib/extension-artifact-
 import {
   resolveArtifactDispatchInputs,
   classifyLoadablePath,
+  isInlineTransportEligible,
   _resetFirstPartySeedForTests,
 } from "@/app/artifacts/[id]/renderer-resolution";
 import { pickArtifactRenderer } from "@/app/artifacts/[id]/renderer-dispatch";
@@ -67,10 +68,9 @@ describe("system base set + specs are projected from the generated build map", (
     expect(isSystemArtifactRendererPackage("@vendor/marketplace-artifact")).toBe(false);
   });
 
-  it("projects EXACT allowlisted-MIME specs (wildcards expanded, gated by the preview allowlist)", () => {
+  it("projects EXACT inline forms (wildcards expanded to the forms the package names on its preview)", () => {
     const specs = systemRepresentationProviderSpecs();
-    // image/pdf ship detail+preview; audio/video ship detail only — bound at the
-    // EXACT allowlisted MIME, never the raw wildcard.
+    // Bound at the EXACT inline form, never the raw wildcard.
     expect(specs).toEqual(
       expect.arrayContaining([
         { packageName: IMAGE, pattern: "image/png", slot: "detail" },
@@ -83,19 +83,18 @@ describe("system base set + specs are projected from the generated build map", (
     );
     // NEVER the raw wildcard — a wildcard would claim MIMEs the preview route 415s.
     expect(specs).not.toContainEqual({ packageName: IMAGE, pattern: "image/*", slot: "detail" });
-    // NEVER a non-allowlisted MIME (image/bmp / audio/midi / video/quicktime).
+    // NEVER a form the package does not name on its preview (image/bmp / audio/midi / video/quicktime).
     expect(specs.some((s) => s.pattern === "image/bmp")).toBe(false);
     expect(specs.some((s) => s.pattern === "audio/midi")).toBe(false);
     expect(specs.some((s) => s.pattern === "video/quicktime")).toBe(false);
-    // audio/video are detail-ONLY — never a preview provider.
-    expect(specs.some((s) => s.packageName === AUDIO && s.slot === "preview")).toBe(false);
-    expect(specs.some((s) => s.packageName === VIDEO && s.slot === "preview")).toBe(false);
   });
 });
 
-describe("the served-class rule changes no binding (cinatra#4847)", () => {
-  // The 30 bindings made before the rule, written out and never computed: one
-  // group per package, without its name (a core test names no further package).
+describe("the packages name their media forms, and every form is bound as before (cinatra#4847)", () => {
+  // Written out and never computed: the 30 bindings made while the host still listed
+  // the media forms, and the 12 `preview` ones that came with the declarations of the
+  // audio and the video package. One group per package, without its name (a core test
+  // names no further package).
   const BINDINGS = [
     [
       "application/json detail",
@@ -107,14 +106,23 @@ describe("the served-class rule changes no binding (cinatra#4847)", () => {
     ],
     [
       "audio/aac detail",
+      "audio/aac preview",
       "audio/flac detail",
+      "audio/flac preview",
       "audio/mp4 detail",
+      "audio/mp4 preview",
       "audio/mpeg detail",
+      "audio/mpeg preview",
       "audio/ogg detail",
+      "audio/ogg preview",
       "audio/wav detail",
+      "audio/wav preview",
       "audio/webm detail",
+      "audio/webm preview",
       "audio/x-m4a detail",
+      "audio/x-m4a preview",
       "audio/x-wav detail",
+      "audio/x-wav preview",
     ],
     [
       "image/gif detail",
@@ -138,13 +146,16 @@ describe("the served-class rule changes no binding (cinatra#4847)", () => {
     ],
     [
       "video/mp4 detail",
+      "video/mp4 preview",
       "video/ogg detail",
+      "video/ogg preview",
       "video/webm detail",
+      "video/webm preview",
     ],
   ];
 
-  // red-first-pin: binds exactly the 30 bindings made before
-  it("binds exactly the 30 bindings made before", () => {
+  it("binds exactly the 30 bindings made before and the 12 new preview ones", () => {
+    // red-first-expect: to deeply equal
     const byPackage = new Map<string, string[]>();
     for (const { packageName, pattern, slot } of systemRepresentationProviderSpecs()) {
       byPackage.set(packageName, [...(byPackage.get(packageName) ?? []), `${pattern} ${slot}`].sort());
@@ -201,6 +212,24 @@ describe("the four MIME families dispatch to the build-map fast path after recon
     const snap = representationProviderRegistry._snapshotOrgProviders("org_other");
     const detailPkgs = snap.filter((d) => d.slot === "detail").map((d) => d.packageName);
     expect(detailPkgs).toEqual(expect.arrayContaining([IMAGE, PDF, AUDIO, VIDEO]));
+  });
+});
+
+// red-first-pin: of @cinatra-ai/pdf-artifact is drawn by the detail view
+// red-first-pin: of @cinatra-ai/image-artifact is drawn by the detail view
+// red-first-pin: of @cinatra-ai/video-artifact is drawn by the detail view
+// red-first-pin: of @cinatra-ai/audio-artifact is drawn by the detail view
+describe("every media form", () => {
+  it.each([
+    [PDF, ["application/pdf"]],
+    [IMAGE, ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"]],
+    [VIDEO, ["video/mp4", "video/webm", "video/ogg"]],
+    [AUDIO, ["audio/mpeg", "audio/mp4", "audio/x-m4a", "audio/ogg", "audio/wav", "audio/x-wav", "audio/webm", "audio/flac", "audio/aac"]],
+  ])("of %s is drawn by the detail view of the same package as before", (pkg, forms) => {
+    for (const mime of forms) {
+      expect(dispatchFor(mime)).toEqual({ kind: "representation", packageName: pkg, generatedKey: `${pkg}::detail`, pattern: mime });
+      expect(isInlineTransportEligible(ORG, mime)).toBe(true);
+    }
   });
 });
 

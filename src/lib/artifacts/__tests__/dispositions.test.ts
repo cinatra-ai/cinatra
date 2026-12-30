@@ -8,7 +8,7 @@
  * refactor can never make the download route serve `inline`. `previewDispositionFor`
  * no longer re-derives a concrete-MIME allowlist — its disposition follows ONLY the
  * resolved eligibility boolean. A separate test pins the host safe-transport format
- * set (the registrar's system-base wildcard bound).
+ * set (the forms a system base need not name itself).
  */
 import { describe, expect, it } from "vitest";
 
@@ -77,9 +77,15 @@ describe("previewDispositionFor — inline follows the resolved eligibility bool
 });
 
 describe("guardrail — helpers do not share a code path", () => {
-  it("downloadDispositionFor returns attachment for every host safe-transport MIME", () => {
-    for (const mime of PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS) {
-      expect(downloadDispositionFor(mime, "x.bin")).toMatch(/^attachment;/);
+  it("downloadDispositionFor returns attachment for every form of the host list and every form its packages name", () => {
+    const media = [
+      "application/pdf",
+      "image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml",
+      "video/mp4", "video/webm", "video/ogg",
+      "audio/mpeg", "audio/mp4", "audio/x-m4a", "audio/ogg", "audio/wav", "audio/x-wav", "audio/webm", "audio/flac", "audio/aac",
+    ];
+    for (const mime of [...PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS, ...media]) {
+      expect(downloadDispositionFor(mime, "x.bin"), mime).toMatch(/^attachment;/);
     }
   });
 
@@ -92,8 +98,9 @@ describe("guardrail — helpers do not share a code path", () => {
   });
 });
 
-describe("host safe-transport format set (the registrar's system-base wildcard bound)", () => {
-  it("pins the exact concrete MIME set the system bases' wildcards expand to", () => {
+describe("host safe-transport format set (the forms a system base need not name itself)", () => {
+  it("names the text and JSON forms only; every media form comes from its package (cinatra#4847)", () => {
+    // red-first-expect: to deeply equal
     const expected = new Set([
       "text/markdown",
       "text/x-markdown",
@@ -102,37 +109,15 @@ describe("host safe-transport format set (the registrar's system-base wildcard b
       // the host safe-transport bound alongside the existing text floor.
       "text/csv",
       "application/json",
-      "application/pdf",
-      "image/png",
-      "image/jpeg",
-      "image/gif",
-      "image/webp",
-      "image/svg+xml",
-      "video/mp4",
-      "video/webm",
-      "video/ogg",
-      "audio/mpeg",
-      "audio/mp4",
-      "audio/x-m4a",
-      "audio/ogg",
-      "audio/wav",
-      "audio/x-wav",
-      "audio/webm",
-      "audio/flac",
-      "audio/aac",
     ]);
-    // Drift detector for the host safe-transport set: this bounds which concrete
-    // formats the system bases' `image/*`/`audio/*`/`video/*` providers claim (so a
-    // wildcard never claims e.g. `image/bmp`). It is NO LONGER the preview route's
-    // eligibility gate (that resolves through the capability), but the bound itself
-    // is still host safe-transport policy and is pinned here.
+    // Drift detector: this list only shrinks. It is NO LONGER the preview route's
+    // eligibility gate (that resolves through the capability).
     expect(new Set(PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS)).toEqual(expected);
     // Every listed form is of a class the preview route has a cap for.
     expect([...expected].filter((mime) => previewByteCapFor(mime) === undefined)).toEqual([]);
   });
 });
 
-// red-first-expect: previewByteCapFor) is not a function
 describe("previewByteCapFor — the served transport classes and their caps", () => {
   const MB = 1024 * 1024;
   it.each([

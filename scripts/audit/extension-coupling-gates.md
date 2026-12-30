@@ -1375,16 +1375,19 @@ fail-closed reader; the build map, never a manifest's `ui` block, is the
 authority. Or by a content-type display (cinatra#3092): the extension's
 `cinatra.artifact.accepts` declares at least one form, names no key the SDK's
 contract does not name (`file`, `connectorRef`, `dashboard`), and every
-declared form is served — the form is in the application's preview-inline MIME
-allowlist (`src/lib/artifacts/artifact-read.ts`), in a transport class with a
-byte cap (`preview-transport-class-caps-mb.json` beside it) and not able to run script, and a build-map entry of
-`resolution: "required"` in the `detail` slot declares a representation that
-matches it exactly or by type wildcard, which is what the runtime binds as a
+declared form is served — a build-map entry of `resolution: "required"` in the
+`detail` slot declares a representation that matches it exactly or by type
+wildcard, and that entry's package may serve the form inline: the form is in the
+application's preview-inline MIME allowlist (`src/lib/artifacts/artifact-read.ts`)
+or the package's own `preview` display names it exactly, it is in a transport
+class with a byte cap (`preview-transport-class-caps-mb.json` beside the
+allowlist), and it is not able to run script. That is what the runtime binds as a
 system representation provider for every organization. The report prints each
 such extension on a `drawn by a content-type display` line with every form and
 the display that serves it. The gate reads the allowlist, the dashboard MIME
 and the build map through the floor gate's own readers, and names no
-extension and no type in code.
+extension and no type in code. Both audits read the allowlist where it is
+declared; a later `add`, `delete` or `clear` is not read.
 
 **Outside the gate by construction.** An artifact extension that declares no
 writable claim (no `objectTypes`, or only malformed claims or claims of

@@ -70,7 +70,7 @@
 // SYSTEM PROVIDERS ONLY. A representation provider counts only when the host
 // binds it for EVERY org: `systemRepresentationProviderSpecs` projects the
 // generated build map filtered to `resolution: "required"`, and expands each
-// declared pattern to the EXACT safe-transport MIMEs it matches — never the raw
+// declared pattern to the EXACT inline forms it matches — never the raw
 // wildcard, because a system base renders by pointing at the preview route, which
 // 415s everything outside that set. A bundled `guardedOptional` provider is bound
 // per ORG from its install rows, so it is not assumed here.
@@ -82,7 +82,7 @@
 //
 // NOTHING IS RE-LISTED HERE. Every rule the classifier needs is read from the
 // CURRENT text of its single canonical source (the conformance-gate design
-// principle, scripts/extensions/lib/conformance-rules.mjs), comments stripped and
+// principle, scripts/extensions/lib/conformance-rules.mjs), without its comments and
 // parsed FAIL-CLOSED — a source whose shape this gate cannot fully account for is
 // exit 2, never a partial parse that passes.
 //
@@ -113,6 +113,8 @@ import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import ts from "typescript";
+
 import { floorComparisonBase, readBaseFloor } from "./lib/floor-base-guard.mjs";
 import { stripComments } from "./lib/strip-comments.mjs";
 
@@ -135,8 +137,8 @@ function readSource(repoRoot, relPath) {
 }
 
 // ---------------------------------------------------------------------------
-// Rule derivation. Each reader strips comments first (so a quoted example in
-// prose can never enter a rule set) and then ACCOUNTS FOR THE WHOLE construct:
+// Rule derivation. Each reader strips comments first, or reads with the parser (so
+// a quoted example in prose can never enter a rule set), and then ACCOUNTS FOR THE WHOLE construct:
 // a literal the reader cannot attribute to a parsed rule is an InfraError, not
 // a silently narrower rule set.
 // ---------------------------------------------------------------------------
@@ -165,23 +167,64 @@ export function isScriptCapableForm(mime) {
   return SCRIPT_CAPABLE_FORMS.has(essence);
 }
 
-/** Every form the host list names, served or not. */
-export function readListedForms(text) {
-  const m = stripComments(text).match(
-    /const PREVIEW_INLINE_MIME_ALLOWLIST: ReadonlySet<string> = new Set\(\[([\s\S]*?)\n\]\);/,
-  );
-  if (!m) throw new InfraError("could not read PREVIEW_INLINE_MIME_ALLOWLIST");
-  const body = m[1];
-  const mimes = [...body.matchAll(/"([^"]+)"/g)].map((x) => x[1]);
-  if (mimes.length === 0) throw new InfraError("PREVIEW_INLINE_MIME_ALLOWLIST parsed empty");
-  // Nothing but comma-separated string literals may live in the set literal.
-  const residue = body.replace(/"[^"]*"/g, "").replace(/[\s,]/g, "");
-  if (residue.length > 0) {
-    throw new InfraError(
-      `PREVIEW_INLINE_MIME_ALLOWLIST carries unparsed syntax (${residue.slice(0, 40)}) — this gate cannot derive it`,
-    );
+/** `node` as it runs: without the parentheses, `!`, `as`, `satisfies`, `<T>` and the type arguments (`Set<string>`) around it. */
+function asItRuns(node) {
+  while (node && (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isTypeAssertionExpression(node) || ts.isExpressionWithTypeArguments(node))) {
+    node = node.expression;
   }
-  return mimes;
+  return node;
+}
+
+/** Whether `node` is the name `name` when it runs. */
+function isNamed(node, name) {
+  const found = asItRuns(node);
+  return found !== undefined && ts.isIdentifier(found) && found.text === name;
+}
+
+/** The value `node` gives, also when `Object.freeze()` stands around it. */
+function valueOf(node) {
+  const value = asItRuns(node);
+  if (!value || !ts.isCallExpression(value) || value.arguments.length !== 1) return value;
+  const called = asItRuns(value.expression);
+  return ts.isPropertyAccessExpression(called) && isNamed(called.expression, "Object") && called.name.text === "freeze" ? valueOf(value.arguments[0]) : value;
+}
+
+/** The value that `text` declares as `name` at its top level, or undefined. A text that does not parse is refused: the parser reads it only in part. */
+function declaredValue(text, name) {
+  const file = ts.createSourceFile("source.ts", text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
+  if (file.parseDiagnostics.length > 0) throw new InfraError(`the source of ${name} does not parse (${ts.flattenDiagnosticMessageText(file.parseDiagnostics[0].messageText, " ")})`);
+  const found = file.statements
+    .filter(ts.isVariableStatement)
+    .flatMap((statement) => [...statement.declarationList.declarations])
+    .find((declaration) => ts.isIdentifier(declaration.name) && declaration.name.text === name);
+  return found && valueOf(found.initializer);
+}
+
+/** The strings of a written-out array, or undefined when `node` is anything else. */
+function writtenStrings(node) {
+  const array = valueOf(node);
+  if (!array || !ts.isArrayLiteralExpression(array)) return undefined;
+  const strings = array.elements.map(asItRuns);
+  return strings.every(ts.isStringLiteralLike) ? strings.map(({ text }) => text) : undefined;
+}
+
+/**
+ * Every form the host list names, served or not. The declaration is read with the
+ * TypeScript parser, so its layout does not count: `new Set(...)`, with or without a
+ * type argument, over an array of written-out strings, which may be empty. Anything
+ * else in it is refused. The list is read where it is declared: a later `add`,
+ * `delete` or `clear` is not read.
+ */
+export function readListedForms(text) {
+  const set = declaredValue(text, "PREVIEW_INLINE_MIME_ALLOWLIST");
+  if (!set) throw new InfraError("could not read PREVIEW_INLINE_MIME_ALLOWLIST");
+  const unparsed = (what) => new InfraError(`PREVIEW_INLINE_MIME_ALLOWLIST carries unparsed syntax (${what}) — this gate cannot derive it`);
+  if (!ts.isNewExpression(set) || !isNamed(set.expression, "Set")) throw unparsed("no new Set");
+  const [first, ...more] = set.arguments ?? [];
+  if (first === undefined) return [];
+  const forms = writtenStrings(first);
+  if (more.length > 0 || forms === undefined) throw unparsed("no array of written-out strings");
+  return forms;
 }
 
 /**
@@ -206,49 +249,35 @@ export function readDashboardMime(text) {
 
 /** Every entry of the generated build map, with the fields the host's own
  * provider projection reads (`resolution`, `packageName`, `slot`,
- * `representations`). FAIL CLOSED when an entry does not parse. */
+ * `representations`), read with the TypeScript parser. FAIL CLOSED when an
+ * entry does not parse. */
 export function readGeneratedRendererEntries(text) {
-  const table = stripComments(text).match(
-    /export const GENERATED_ARTIFACT_RENDERERS: Record<string, GeneratedArtifactRendererEntry> = \{([\s\S]*?)\n\};/,
-  );
-  if (!table) throw new InfraError("could not read GENERATED_ARTIFACT_RENDERERS");
-  const body = table[1];
-  // FAIL CLOSED on table residue: every non-blank line of the map literal must
-  // BE an entry. A spread, a computed key or a conditional would otherwise be
-  // skipped silently, and the derived provider set would be narrower than the
-  // build map the host actually resolves through.
-  const lines = body.split("\n").map((l) => l.trim()).filter((l) => l.length > 0);
-  for (const line of lines) {
-    if (!/^"[^"]+":\s*\{.*\},?$/.test(line)) {
-      throw new InfraError(
-        `GENERATED_ARTIFACT_RENDERERS carries a line this gate cannot parse (${line.slice(0, 60)}) — it cannot derive its providers`,
-      );
+  const table = declaredValue(text, "GENERATED_ARTIFACT_RENDERERS");
+  if (!table || !ts.isObjectLiteralExpression(table)) throw new InfraError("could not read GENERATED_ARTIFACT_RENDERERS");
+  // FAIL CLOSED on table residue: every member of the map literal must BE an
+  // entry. A spread, a computed key or a conditional would otherwise be skipped
+  // silently, and the derived provider set would be narrower than the build map
+  // the host actually resolves through.
+  const entries = table.properties.map((member) => {
+    const value = ts.isPropertyAssignment(member) && ts.isStringLiteral(member.name) ? valueOf(member.initializer) : undefined;
+    if (!value || !ts.isObjectLiteralExpression(value)) {
+      throw new InfraError("GENERATED_ARTIFACT_RENDERERS carries a member this gate cannot parse — it cannot derive its providers");
     }
-  }
-  const entries = [];
-  for (const line of lines) {
-    const key = line.match(/^"([^"]+)":/)[1];
-    const resolution = line.match(/resolution:\s*"([a-zA-Z]+)"/);
-    const packageName = line.match(/"packageName":"([^"]+)"/);
-    // The v1 slot enum is CAMEL-CASED (`listRow`, since S7/M2) — this reader
-    // must admit every slot the generator can emit. A lowercase-only class
-    // made the gate fail closed the moment ANY extension adopted the list-row
-    // slot (Lifecycle D W7, cinatra#3095): the slot is a per-extension OPTION
-    // and is never part of this gate's rule set, so it must PARSE here and
-    // then be ignored by the classifier, which reads the `detail` slot alone.
-    const slot = line.match(/"slot":"([A-Za-z]+)"/);
-    const reps = line.match(/"representations":\[([^\]]*)\]/);
-    if (!resolution || !packageName || !slot || !reps) {
+    const key = member.name.text;
+    const field = (name) => value.properties.find((property) => ts.isPropertyAssignment(property) && property.name.text === name)?.initializer;
+    const string = (name) => {
+      const written = asItRuns(field(name));
+      return written && ts.isStringLiteralLike(written) ? written.text : undefined;
+    };
+    // A slot is a per-extension OPTION, so every slot the generator can emit
+    // PARSES here. The classifier then reads `detail`, and `preview` for the
+    // forms it names; it ignores `listRow` (cinatra#3095).
+    const entry = { key, resolution: string("resolution"), packageName: string("packageName"), slot: string("slot"), representations: writtenStrings(field("representations")) };
+    if (!entry.resolution || !entry.packageName || !entry.slot || !entry.representations || value.properties.some(ts.isSpreadAssignment)) {
       throw new InfraError(`generated renderer entry "${key}" does not parse — this gate cannot derive its providers`);
     }
-    entries.push({
-      key,
-      resolution: resolution[1],
-      packageName: packageName[1],
-      slot: slot[1],
-      representations: [...reps[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]),
-    });
-  }
+    return entry;
+  });
   if (entries.length === 0) throw new InfraError("GENERATED_ARTIFACT_RENDERERS parsed empty");
   return entries;
 }
@@ -272,22 +301,49 @@ export function representationMatchSpecificity(pattern, mime) {
   return -1;
 }
 
+/** True iff `pattern` is an exact MIME (`type/subtype`), never a wildcard. */
+function isExactMimePattern(pattern) {
+  if (pattern.includes("*")) return false;
+  const slash = pattern.indexOf("/");
+  return slash > 0 && slash < pattern.length - 1;
+}
+
+/**
+ * The forms the system base `packageName` may be bound to: the host-listed forms
+ * plus the exact forms its own `preview` renderer declares, in a transport class
+ * the preview route serves and never one that can run script (cinatra#4847). The
+ * mirror of `inlineFormsOf` in the registrar.
+ */
+export function inlineFormsOf(entries, mimeAllowlist, transportClasses, packageName) {
+  if (!(transportClasses instanceof Set)) throw new InfraError("the served transport classes are required");
+  const declared = entries
+    .filter((e) => e.resolution === "required" && e.slot === "preview" && e.packageName === packageName)
+    .flatMap((e) => e.representations)
+    .filter(isExactMimePattern);
+  return new Set(
+    [...mimeAllowlist, ...declared].filter(
+      (form) => transportClasses.has(form.slice(0, form.indexOf("/"))) && !isScriptCapableForm(form),
+    ),
+  );
+}
+
 /**
  * The representation providers bound for EVERY org at the review path's slot —
  * the mirror of `systemRepresentationProviderSpecs()` in
  * src/lib/artifacts/system-artifact-renderer-registrar.ts: the generated map
  * filtered to `resolution: "required"`, each declared pattern expanded to the
- * EXACT safe-transport MIMEs it matches, never the raw wildcard. A bundled
+ * EXACT inline forms it matches (`inlineFormsOf`), never the raw wildcard. A bundled
  * `guardedOptional` provider binds per ORG from its install rows and is not
  * assumed here.
  */
-export function boundRepresentationProviders(entries, mimeAllowlist, slot = "detail") {
+export function boundRepresentationProviders(entries, mimeAllowlist, transportClasses, slot = "detail") {
   const byMime = new Map();
   for (const entry of entries) {
     if (entry.resolution !== "required") continue;
     if (entry.slot !== slot) continue;
+    const inlineForms = inlineFormsOf(entries, mimeAllowlist, transportClasses, entry.packageName);
     for (const pattern of entry.representations) {
-      for (const mime of mimeAllowlist) {
+      for (const mime of inlineForms) {
         if (representationMatchSpecificity(pattern, mime) < 0) continue;
         if (!byMime.has(mime)) byMime.set(mime, entry.packageName);
       }
@@ -444,11 +500,11 @@ export function reachableWinners(type, packs) {
 }
 
 export function classifyDeclaredTypes(input) {
-  const { packs, mimeAllowlist, generatedEntries, dashboardMime } = input;
+  const { packs, mimeAllowlist, transportClasses, generatedEntries, dashboardMime } = input;
 
   const packsByName = new Map(packs.map((p) => [p.packageName, p]));
   const loadable = new Set(generatedEntries.map((e) => e.key));
-  const providers = boundRepresentationProviders(generatedEntries, mimeAllowlist, "detail");
+  const providers = boundRepresentationProviders(generatedEntries, mimeAllowlist, transportClasses, "detail");
 
   /** The semantic rung for ONE (type, winner): the registry is keyed
    * (objectTypeId, packageName, slot), so the winner must CLAIM this exact type
@@ -681,6 +737,7 @@ export function main(argv = process.argv.slice(2)) {
       readSource(repoRoot, CANONICAL_SOURCES.mimeAllowlist),
       readSource(repoRoot, CANONICAL_SOURCES.previewCaps),
     );
+    const transportClasses = readTransportClasses(readSource(repoRoot, CANONICAL_SOURCES.previewCaps));
     const dashboardMime = readDashboardMime(readSource(repoRoot, CANONICAL_SOURCES.dashboardMime));
     const generatedEntries = readGeneratedRendererEntries(
       readSource(repoRoot, CANONICAL_SOURCES.generatedRenderers),
@@ -709,6 +766,7 @@ export function main(argv = process.argv.slice(2)) {
     result = classifyDeclaredTypes({
       packs,
       mimeAllowlist,
+      transportClasses,
       generatedEntries,
       dashboardMime,
     });

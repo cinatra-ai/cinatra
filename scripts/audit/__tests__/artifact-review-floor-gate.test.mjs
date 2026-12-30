@@ -1,5 +1,5 @@
 // THE FLOOR GATE (cinatra#2931 W4, plan `PLAN: Agents Lifecycle (B)` §5) — unit tests.
-// Zero-dep (node:test) to match the gate (a .mjs gate can't import .ts deps).
+// With node:test, to match the gate (a .mjs gate cannot import .ts files).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+
+import ts from "typescript";
 
 import {
   InfraError,
@@ -34,6 +36,8 @@ import {
 import * as floorGate from "../artifact-review-floor-gate.mjs";
 
 const GATE = fileURLToPath(new URL("../artifact-review-floor-gate.mjs", import.meta.url));
+/** The transport classes the preview route serves, for the made-up trees below. */
+const CLASSES = new Set(["text", "image", "application", "audio", "video"]);
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const CAPS_FILE = "src/lib/artifacts/preview-transport-class-caps-mb.json";
 const BASELINE_REL = "scripts/audit/artifact-review-floor.baseline.json";
@@ -70,8 +74,9 @@ function fixtureTree(packs) {
 test("the MIME allowlist is read from the host's live safe-transport set", () => {
   const allow = readMimeAllowlist(src(CANONICAL_SOURCES.mimeAllowlist), src(CAPS_FILE));
   assert.ok(allow.has("text/markdown"));
-  assert.ok(allow.has("application/pdf"));
-  assert.ok(allow.has("image/png"));
+  // Named by their own packages, so no longer on the host list (cinatra#4847).
+  assert.ok(!allow.has("application/pdf"));
+  assert.ok(!allow.has("image/png"));
   // The two forms the floor gate's own baseline turns on, and the wildcard
   // over-reach a raw pattern would allow: neither is a safe-transport form.
   assert.ok(!allow.has("text/html"));
@@ -85,36 +90,100 @@ test("the allowlist reader REFUSES a set literal it cannot fully account for", (
   assert.throws(() => readMimeAllowlist(doctored, src(CAPS_FILE)), InfraError);
 });
 
-const LIVE_LIST = [
-  "application/json", "application/pdf",
-  "audio/aac", "audio/flac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/x-m4a", "audio/x-wav",
-  "image/gif", "image/jpeg", "image/png", "image/svg+xml", "image/webp",
-  "text/csv", "text/markdown", "text/plain", "text/x-markdown",
-  "video/mp4", "video/ogg", "video/webm",
-];
+const LIVE_LIST = ["application/json", "text/csv", "text/markdown", "text/plain", "text/x-markdown"];
 
-test("the live host list names these 23 forms, and the filter drops none of them", () => {
+test("the live host list names these 5 forms, and the filter drops none of them", () => {
   const live = src(CANONICAL_SOURCES.mimeAllowlist);
   // The list as written first: a listed form that is not served must show here.
   assert.deepEqual([...floorGate.readListedForms(live)].sort(), LIVE_LIST);
   assert.deepEqual([...readMimeAllowlist(live, src(CAPS_FILE))].sort(), LIVE_LIST);
 });
 
+const NAMED = "const PREVIEW_INLINE_MIME_ALLOWLIST";
+/** A made-up source with the host list declared as `declaration` between other statements. */
+const withList = (declaration) =>
+  `export type Preview = { mime: string };\n\n${declaration}\n\nexport const isListed = (mime: string) => PREVIEW_INLINE_MIME_ALLOWLIST.has(mime);\n`;
+const TYPED = `${NAMED}: ReadonlySet<string>`;
+const FORMS = LIVE_LIST.map((form) => JSON.stringify(form)).join(", ");
+
+for (const [layout, declaration] of [
+  ["on one line", `${TYPED} = new Set([${FORMS}]);`],
+  ["with one form a line and a trailing comma", `${TYPED} = new Set([\n  ${FORMS.replaceAll(", ", ",\n  ")},\n]);`],
+  ["with a type argument", `${TYPED} = new Set<string>([${FORMS}]);`],
+  ["with a type argument and no type of its own", `${NAMED} = new Set<string>([${FORMS}]);`],
+  ["with a line break after the equals sign", `${TYPED} =\n  new Set([${FORMS}]);`],
+  ["with a line break before the equals sign", `${TYPED}\n  = new Set([${FORMS}]);`],
+  ["with white space around Set", `${TYPED} = new  Set  ([${FORMS}]);`],
+  ["with a line break between the bracket pairs", `${TYPED} = new Set(\n  [\n    ${FORMS}\n  ]\n);`],
+  ["frozen", `${TYPED} = Object.freeze(new Set([${FORMS}]));`],
+  ["with single quotes", `${TYPED} = new Set([${FORMS.replaceAll('"', "'")}]);`],
+  ["with comments in it", `${TYPED} = new Set(/* forms */ [ // "text/html"\n  ${FORMS} /* "image/png" */]);`],
+]) {
+  test(`the host list reads the same ${layout}`, () => {
+    assert.deepEqual(floorGate.readListedForms(withList(declaration)), LIVE_LIST);
+    assert.deepEqual([...readMimeAllowlist(withList(declaration), src(CAPS_FILE))], LIVE_LIST);
+  });
+}
+
+for (const empty of ["new Set([])", "new Set<string>([\n])", "new Set<string>()"]) {
+  test(`an empty host list names no form: ${JSON.stringify(empty)}`, () => {
+    assert.deepEqual(floorGate.readListedForms(withList(`${TYPED} = ${empty};`)), []);
+    assert.equal(readMimeAllowlist(withList(`${TYPED} = ${empty};`), src(CAPS_FILE)).size, 0);
+  });
+}
+
+test("a host list that is not written out, or is not there, is REFUSED", () => {
+  for (const value of ["new Set(FORMS)", "new Set([...FORMS])", 'new Set(["text/plain", OTHER])', 'new Set(["text/plain"].concat(FORMS))', 'new Map(["text/plain"])', '["text/plain"]']) {
+    assert.throws(() => floorGate.readListedForms(withList(`${TYPED} = ${value};`)), InfraError, value);
+  }
+  assert.throws(() => floorGate.readListedForms(withList("")), InfraError);
+});
+
+test("the host list reads the same with what does not run inside its value", () => {
+  for (const value of [
+    `new Set([${FORMS}] as const)`,
+    `new Set(<string[]>[${FORMS}])`,
+    `new Set([${FORMS}]!)`,
+    `new Set([${FORMS.replace('"text/plain"', '("text/plain" as string)')}])`,
+    `new (Set)([${FORMS}])`,
+    `new (Set<string>)([${FORMS}])`,
+    `new Set(Object.freeze([${FORMS}]))`,
+  ]) {
+    assert.deepEqual(floorGate.readListedForms(withList(`${TYPED} = ${value};`)), LIVE_LIST, value);
+  }
+});
+
+/** What TypeScript lets stand around a value and leaves out when the code runs. */
+const WRAPPED = {
+  "parentheses": (value) => `(${value})`,
+  "an exclamation mark": (value) => `${value}!`,
+  "as": (value) => `(${value} as Set<string>)`,
+  "satisfies": (value) => `(${value} satisfies Set<string>)`,
+  "a type in angle brackets": (value) => `(<Set<string>>${value})`,
+  "two of them": (value) => `(${value}! as Set<string>)`,
+};
+for (const [around, wrap] of Object.entries(WRAPPED)) {
+  test(`the host list reads the same with ${around} around its value`, () => {
+    assert.deepEqual(floorGate.readListedForms(withList(`${TYPED} = ${wrap(`new Set([${FORMS}])`)};`)), LIVE_LIST);
+  });
+}
+
 test("a listed form without a byte cap, or able to run script, is not counted as served (cinatra#4847)", () => {
-  const live = src(CANONICAL_SOURCES.mimeAllowlist);
-  const doctored = live.replace('  "text/plain",\n', '  "text/plain",\n  "font/woff2",\n  "text/html",\n');
-  assert.equal(floorGate.readListedForms(doctored).length, LIVE_LIST.length + 2);
-  assert.deepEqual([...readMimeAllowlist(doctored, src(CAPS_FILE))].sort(), LIVE_LIST);
-  // Without the image cap no image form is served any more.
-  const { image, ...noImage } = JSON.parse(src(CAPS_FILE));
-  assert.equal(image, 25);
-  const served = readMimeAllowlist(live, JSON.stringify(noImage));
-  assert.deepEqual([...served].sort(), LIVE_LIST.filter((form) => !form.startsWith("image/")));
+  const wider = withList(`${TYPED} = new Set(["font/woff2", "text/html", ${FORMS}]);`);
+  assert.deepEqual(floorGate.readListedForms(wider), ["font/woff2", "text/html", ...LIVE_LIST]);
+  assert.deepEqual([...readMimeAllowlist(wider, src(CAPS_FILE))], LIVE_LIST);
+  // Without the text cap no text form is served any more.
+  const { text, ...noText } = JSON.parse(src(CAPS_FILE));
+  assert.equal(text, 10);
+  const served = readMimeAllowlist(wider, JSON.stringify(noText));
+  assert.deepEqual([...served], LIVE_LIST.filter((form) => !form.startsWith("text/")));
 });
 
 test("the audits load the byte caps the app loads: any spelling of a positive number, else FAIL CLOSED", () => {
   assert.equal(CANONICAL_SOURCES.previewCaps, CAPS_FILE);
-  assert.ok(src(CANONICAL_SOURCES.mimeAllowlist).includes('from "./preview-transport-class-caps-mb.json"'));
+  const { importedFiles } = ts.preProcessFile(src(CANONICAL_SOURCES.mimeAllowlist));
+  const pathOf = (name) => (name.startsWith("@/") ? `src/${name.slice(2)}` : join(dirname(CANONICAL_SOURCES.mimeAllowlist), name));
+  assert.ok(importedFiles.some(({ fileName }) => pathOf(fileName) === CAPS_FILE));
   assert.deepEqual([...floorGate.readTransportClasses('{"text":1e1,"image":2.5}')], ["text", "image"]);
   for (const caps of ['{"text":0}', '{"text":-1}', '{"text":"10"}', '{"text":null}', "{}", "[10]", "null", "", undefined]) {
     assert.throws(() => floorGate.readTransportClasses(caps), InfraError, String(caps));
@@ -122,17 +191,28 @@ test("the audits load the byte caps the app loads: any spelling of a positive nu
 });
 
 test("isScriptCapableForm mirrors its canonical TS implementation", () => {
-  const ts = src("packages/objects/src/artifact-renderer-registry.ts");
-  const forms = ts.match(/const SCRIPT_CAPABLE_FORMS: ReadonlySet<string> = new Set\(\[([^\]]*)\]\)/);
-  const fn = ts.match(/export function isScriptCapableForm\([\s\S]*?\n\}/);
-  assert.ok(forms && fn, "canonical isScriptCapableForm not found");
-  for (const [, form] of forms[1].matchAll(/"([^"]+)"/g)) assert.ok(floorGate.isScriptCapableForm(form), form);
-  for (const form of ["text/html", "application/xhtml+xml"]) assert.equal(floorGate.isScriptCapableForm(form), true, form);
+  // The set by the values it holds, and the rule by its tokens without types: layout, comments and quotes do not count.
+  const read = (rel) => {
+    const file = ts.createSourceFile(rel, src(rel), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const part = (name) => {
+      const statement = file.statements.find((node) => (node.name ?? node.declarationList?.declarations[0].name)?.text === name);
+      assert.ok(statement, `${name} not found in ${rel}`);
+      return ts.transpileModule(statement.getText(file).replace(/^export\s+/, ""), { compilerOptions: { target: ts.ScriptTarget.ESNext, alwaysStrict: false, removeComments: true } }).outputText;
+    };
+    const rule = part("isScriptCapableForm");
+    const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, rule);
+    const tokens = [];
+    for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
+      tokens.push(kind === ts.SyntaxKind.StringLiteral ? JSON.stringify(scanner.getTokenValue()) : scanner.getTokenText());
+    }
+    // A name in the set that stands elsewhere is not known here, so it throws.
+    return { forms: new Function(`${part("SCRIPT_CAPABLE_FORMS")}\nreturn [...SCRIPT_CAPABLE_FORMS].sort();`)(), tokens };
+  };
+  const canonical = read("packages/objects/src/artifact-renderer-registry.ts");
+  assert.deepEqual(canonical, read("scripts/audit/artifact-review-floor-gate.mjs"));
+  assert.deepEqual(canonical.forms, ["application/xhtml+xml", "text/html"]);
+  for (const form of canonical.forms) assert.equal(floorGate.isScriptCapableForm(form), true, form);
   for (const form of ["image/svg+xml", "application/pdf"]) assert.equal(floorGate.isScriptCapableForm(form), false, form);
-  const gate = src("scripts/audit/artifact-review-floor-gate.mjs");
-  assert.ok(gate.includes(`const SCRIPT_CAPABLE_FORMS = new Set([${forms[1]}])`));
-  const normalize = (s) => s.replace(/:\s*(string|boolean)\b/g, "").replace(/\s+/g, " ").trim();
-  assert.equal(normalize(floorGate.isScriptCapableForm.toString()), normalize(fn[0]).replace(/^export function /, "function "));
 });
 
 test("the dashboard form's MIME is read from the host twin writer", () => {
@@ -177,10 +257,40 @@ test("the generated-map reader PARSES a declared list-row entry (the slot is cam
 
 test("a declared list-row entry binds NO representation provider (it is not a display)", () => {
   const entries = readGeneratedRendererEntries(LIST_ROW_MAP);
-  const atListRow = boundRepresentationProviders(entries, ["text/markdown"], "listRow");
+  const atListRow = boundRepresentationProviders(entries, ["text/markdown"], CLASSES, "listRow");
   assert.equal(atListRow.size, 0, "the gate resolves at `detail`; a list-row entry binds nothing");
-  const atDetail = boundRepresentationProviders(entries, ["text/markdown"], "detail");
+  const atDetail = boundRepresentationProviders(entries, ["text/markdown"], CLASSES, "detail");
   assert.deepEqual([...atDetail.keys()], ["text/markdown"]);
+});
+
+/** The generated map with these entries, each written as the generator writes it. */
+const mapOf = (entries) =>
+  `export const GENERATED_ARTIFACT_RENDERERS: Record<string, GeneratedArtifactRendererEntry> = {\n${entries
+    .map(({ packageName, slot, representations }) => `  ${JSON.stringify(`${packageName}::${slot}`)}: { resolution: "required", ${JSON.stringify({ packageName, slot, representations, propsApiVersion: 2 }).slice(1, -1)}, load: () => import("x") },`)
+    .join("\n")}\n};\n`;
+
+test("a form with a quoted parameter is read whole, and its type is no floor type", () => {
+  for (const form of ['audio/ogg; codecs="vorbis"', 'video/mp4; codecs="avc1.4d002a, mp4a.40.2"', 'application/x-report; profile="a]b}"', 'application/x-report; note="a\\\\b // c"']) {
+    const written = ["detail", "preview"].map((slot) => ({ packageName: "@acme/report-artifact", slot, representations: ["text/plain", form, "text/csv"] }));
+    const entries = readGeneratedRendererEntries(mapOf(written));
+    assert.deepEqual(entries.map(({ slot, representations }) => ({ slot, representations })), written.map(({ slot, representations }) => ({ slot, representations })));
+    const packs = [{ packageName: "@acme/thing-artifact", types: ["@acme/thing-artifact:thing"], accepts: { file: { mimeTypes: [form] } } }];
+    assert.equal(classify(packs, entries).floorTypes.length, 0, form);
+    assert.equal(classify(packs, entries.slice(0, 1)).floorTypes.length, 1, form);
+  }
+});
+
+test("a source that does not parse is REFUSED, not read in part", () => {
+  const entry = (packageName) => mapOf([{ packageName, slot: "detail", representations: ["text/plain", "text/csv"] }]).split("\n")[1];
+  const [open, close] = [mapOf([]).split("\n")[0], "};\n"];
+  const whole = [open, entry("@acme/a-artifact"), entry("@acme/b-artifact"), close].join("\n");
+  assert.equal(readGeneratedRendererEntries(whole).length, 2);
+  const conflict = [open, "<<<<<<< HEAD", entry("@acme/a-artifact"), "=======", entry("@acme/b-artifact"), ">>>>>>> main", close].join("\n");
+  for (const broken of [conflict, whole.slice(0, whole.indexOf(close)), whole.slice(0, whole.lastIndexOf("/csv"))]) {
+    assert.throws(() => readGeneratedRendererEntries(broken), InfraError, broken);
+  }
+  const list = withList(`${TYPED} = new Set([${FORMS}]);`);
+  assert.throws(() => floorGate.readListedForms(list.slice(0, list.indexOf("text/plain"))), InfraError);
 });
 
 test("the generated-map reader REFUSES an entry it cannot parse", () => {
@@ -215,6 +325,8 @@ test("the matcher ranks exact over type-wildcard over */*", () => {
 // ---------------------------------------------------------------------------
 
 const ENTRIES = [
+  // Names its form on the preview alone.
+  { key: "@acme/note-artifact::preview", resolution: "required", packageName: "@acme/note-artifact", slot: "preview", representations: ["text/plain"] },
   { key: "@acme/image-artifact::detail", resolution: "required", packageName: "@acme/image-artifact", slot: "detail", representations: ["image/*"] },
   { key: "@acme/snap-artifact::detail", resolution: "guardedOptional", packageName: "@acme/snap-artifact", slot: "detail", representations: ["application/x-snap"] },
   { key: "@acme/image-artifact::preview", resolution: "required", packageName: "@acme/image-artifact", slot: "preview", representations: ["image/*"] },
@@ -222,7 +334,7 @@ const ENTRIES = [
 const ALLOW = new Set(["text/markdown", "text/x-markdown", "text/plain", "image/png", "image/webp", "application/pdf"]);
 
 test("a wildcard binds ONLY the safe-transport MIMEs it matches, never the raw pattern", () => {
-  const bound = boundRepresentationProviders(ENTRIES, ALLOW, "detail");
+  const bound = boundRepresentationProviders(ENTRIES, ALLOW, CLASSES, "detail");
   assert.deepEqual([...bound.keys()].sort(), ["image/png", "image/webp"]);
   // A raw pattern would over-reach: a system base points at the preview route,
   // which 415s an unallowlisted MIME, so `image/*` must NOT claim image/bmp.
@@ -230,13 +342,41 @@ test("a wildcard binds ONLY the safe-transport MIMEs it matches, never the raw p
 });
 
 test("a guardedOptional provider is NOT assumed bound (it binds per org, from install rows)", () => {
-  const bound = boundRepresentationProviders(ENTRIES, new Set([...ALLOW, "application/x-snap"]), "detail");
+  const bound = boundRepresentationProviders(ENTRIES, new Set([...ALLOW, "application/x-snap"]), CLASSES, "detail");
   assert.equal(bound.get("application/x-snap"), undefined);
 });
 
+test("a form a base names exactly on its own preview is bound without the allowlist (cinatra#4847)", () => {
+  const base = { resolution: "required", packageName: "@acme/report-artifact" };
+  const other = { resolution: "required", packageName: "@acme/other-artifact" };
+  const entries = [
+    { ...base, slot: "detail", representations: ["application/*", "font/*", "text/*"] },
+    { ...base, slot: "preview", representations: ["application/x-report", "application/*", "font/woff2", "text/html"] },
+    { ...base, resolution: "guardedOptional", slot: "preview", representations: ["application/x-optional"] },
+    { ...other, slot: "detail", representations: ["application/x-shell"] },
+  ];
+  // Neither the wildcard, the unserved class, the script-capable form, the optional
+  // preview nor the form of a detail view alone binds anything.
+  assert.deepEqual([...boundRepresentationProviders(entries, new Set(), CLASSES, "detail")], [["application/x-report", base.packageName]]);
+  assert.deepEqual([...floorGate.inlineFormsOf(entries, new Set(), CLASSES, other.packageName)], []);
+  assert.throws(() => boundRepresentationProviders(entries, new Set(), undefined, "detail"), InfraError);
+});
+
+test("a type whose form is bound only by its base's own declaration is no floor type", () => {
+  const form = "application/x-report";
+  const base = { packageName: "@acme/report-artifact", resolution: "required", representations: [form] };
+  const entries = ["preview", "detail"].map((slot) => ({ ...base, slot, key: `${base.packageName}::${slot}` }));
+  const packs = [{ packageName: "@acme/thing-artifact", types: ["@acme/thing-artifact:thing"], accepts: { file: { mimeTypes: [form] } } }];
+  assert.equal(classify(packs, entries.slice(1)).floorTypes.length, 1);
+  assert.equal(classify(packs, entries).floorTypes.length, 0);
+});
+
 test("only the slot the review path resolves at is projected", () => {
-  const bound = boundRepresentationProviders(ENTRIES, ALLOW, "detail");
+  const bound = boundRepresentationProviders(ENTRIES, ALLOW, CLASSES, "detail");
   for (const pkg of bound.values()) assert.equal(pkg, "@acme/image-artifact");
+  // The form that only a preview names is bound there, and not at `detail`.
+  assert.equal(bound.has("text/plain"), false);
+  assert.equal(boundRepresentationProviders(ENTRIES, ALLOW, CLASSES, "preview").get("text/plain"), "@acme/note-artifact");
 });
 
 // ---------------------------------------------------------------------------
@@ -273,6 +413,7 @@ test("a cross-namespace claim is still a live type; a malformed id is skipped as
 
 const RULES = {
   mimeAllowlist: ALLOW,
+  transportClasses: CLASSES,
   dashboardMime: "application/vnd.cinatra.dashboard+json",
 };
 const classify = (packs, generatedEntries = []) => classifyDeclaredTypes({ ...RULES, packs, generatedEntries });
