@@ -382,7 +382,8 @@ function buildReadme(
     "",
     description,
     "",
-    `Published package: \`${packageName}@${input.semver}\``,
+    // Two words: joined to its version a harmless name can look random (cinatra#8339).
+    `Published package: \`${packageName}\`, version \`${input.semver}\``,
     "",
     "## Package Metadata",
     "",

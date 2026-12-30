@@ -448,7 +448,7 @@ class PackageKeyRefusal extends Error {
 
 /** Searches the packed `files` of an agent folder for literal keys and throws the refusal when one is found or a file was not searched. */
 async function refuseKeysInAgentPackage(packageDir: string, files: string[]): Promise<void> {
-  const { scanOasForLiteralSecrets } = await import("../validate-agent-json");
+  const { scanOasForLiteralSecrets, shownFilePlace } = await import("../validate-agent-json");
   const { scanPackageSiblingFilesForLiteralSecrets } = await import("../scan-package-siblings");
   const flowFile = "cinatra/oas.json";
   const searched = new Set<string>();
@@ -463,7 +463,7 @@ async function refuseKeysInAgentPackage(packageDir: string, files: string[]): Pr
   const found = await scanPackageSiblingFilesForLiteralSecrets(packageDir, searched);
   places.push(...found.map((f) => (f.severity === "blocker" ? `${f.location}` : `${f.location} is too large to be searched`)));
   const named = new Set(found.map((f) => f.location));
-  places.push(...files.filter((file) => !searched.has(file) && !named.has(file)).map((file) => `${file} could not be searched`));
+  places.push(...files.filter((file) => !searched.has(file)).map(shownFilePlace).filter((place) => !named.has(place)).map((place) => `${place} could not be searched`));
   if (places.length === 0) return;
   throw new PackageKeyRefusal(
     `publishAgentPackage refusing to publish package with ${places.length} credential/forbidden-file blocker${places.length === 1 ? "" : "s"} (${places.slice(0, 3).join(", ")}${places.length > 3 ? ", …" : ""}).`,
@@ -475,7 +475,7 @@ export async function publishAgentPackage(
   input: PublishAgentPackageInput,
   config?: VerdaccioConfig,
   options: {
-    /** cinatra#6400 — run over the exact package folder that is packed, before the registry write; a throw counts as a refusal. Its answer does not stop the publish; only a literal key does (cinatra#8339). */
+    /** cinatra#6400 — run over the exact package folder that is packed, before the registry write; a throw counts as a refusal. Its answer does not stop the publish; a key that the search finds does, before it (cinatra#8339). */
     checkPackageDir?: (packageDir: string) => Promise<{ code: string; error: string } | null>;
   } = {},
 ): Promise<PublishAgentPackageResult> {

@@ -682,6 +682,25 @@ describe("cinatra#8339: agent_registry_publish publishes no agent with a key in 
     expect(state.metadata.size).toBe(0);
   });
 
+  it("agent_registry_publish: a version that the registry holds already is asked for and not sent again", async () => {
+    askRegistry.mockImplementationOnce((async () => ({ versions: { "1.2.0": {} } })) as never);
+
+    const { out, asked, sent } = await publishReal({});
+
+    expect(out).toMatchObject({ published: false, alreadyPublished: true, packageName: COURIER });
+    expect([asked, sent]).toEqual([1, 0]);
+  });
+
+  it("agent_registry_publish: a file that was not searched and has a key as its name is named masked", async () => {
+    state.packedFiles = { [`dist/prod_${KEY}.md`]: "lantern" };
+
+    const answer = await publishReal({});
+
+    expect(JSON.stringify(answer.out)).not.toContain(KEY);
+    expect(answer.out.error).toContain("(dist/[masked] could not be searched).");
+    expectNothingPublished(answer);
+  });
+
   it("agent_registry_publish: a failure of the registry is thrown on, not answered as a refusal", async () => {
     await expect(publishReal({}, {}, 500)).rejects.toThrow("the registry is down");
     expect(updateAgentTemplateOrigin).not.toHaveBeenCalled();

@@ -298,17 +298,52 @@ export function detectCredentialPattern(value: string): string | null {
   return null;
 }
 
-// The known patterns as whole words inside a longer name, with their own signs.
-const KNOWN_PATTERNS_IN_NAME = KNOWN_PREFIX_PATTERNS.map(({ re }) => new RegExp(`(?<![\\w-])${re.source.slice(1, -1)}(?![\\w-])`));
+// The known patterns anywhere in a name, whatever stands around them. The first one
+// begins like the end of plain words such as "task-", so behind a letter or digit it
+// needs a long word with a digit (`holdsCredential`).
+const PATTERNS_IN_NAME = KNOWN_PREFIX_PATTERNS.map(({ name, re }) => {
+  const anywhere = re.source.slice(1, -1);
+  return new RegExp(name === "openai-sk" ? `(?<![A-Za-z0-9])${anywhere}` : anywhere);
+});
+
+/** Whether a credential stands anywhere in this name. A word like "example" beside it
+ *  excuses nothing. A name of more than 200 characters is not searched and counts as
+ *  one, so a hostile package cannot make this slow. */
+function holdsCredential(name: string): boolean {
+  if (name.length > 200) return true;
+  if (detectCredentialPattern(name) !== null || matchJwtShape(name) !== null) return true;
+  if (PATTERNS_IN_NAME.some((re) => re.test(name))) return true;
+  const [, ...behind] = name.split("sk-");
+  if (behind.join("-").split(/[^A-Za-z0-9]+/).some((word) => word.length >= 16 && /[0-9]/.test(word))) return true;
+
+  // Every run of neighbouring words, so that nothing beside a random one lowers the
+  // measure. A run ends behind 60 characters; words stand at even places. Only a run
+  // of so many different characters can reach the threshold.
+  const kindsNeeded = 2 ** ENTROPY_THRESHOLD;
+  const words = name.split(/([^A-Za-z0-9]+)/);
+  for (let first = 0; first < words.length; first += 2) {
+    let run = words[first];
+    const kinds = new Set(run);
+    for (let next = first + 1; ; next += 2) {
+      if (run.length >= ENTROPY_MIN_LENGTH && kinds.size >= kindsNeeded && computeShannonEntropy(run) >= ENTROPY_THRESHOLD) return true;
+      if (run.length > 60 || next >= words.length) break;
+      const more = words[next] + words[next + 1];
+      for (const sign of more) kinds.add(sign);
+      run += more;
+    }
+  }
+  return false;
+}
 
 /** A property or file name as the place of a finding shows it (cinatra#8339): one
- *  that itself looks like a credential is masked, also when a sign such as "." or "="
- *  joins it to another word. */
+ *  that holds a credential is masked as a whole. */
 export function shownPlacePart(name: string): string {
-  const masked =
-    KNOWN_PATTERNS_IN_NAME.some((re) => re.test(name)) ||
-    [name, name.replace(/[^\w-]+/g, " ")].some((text) => detectCredentialPattern(text) !== null);
-  return masked ? "[masked]" : name;
+  return holdsCredential(name) ? "[masked]" : name;
+}
+
+/** The path of a file as the place of a finding shows it, each part for itself. */
+export function shownFilePlace(relPath: string): string {
+  return relPath.split("/").map(shownPlacePart).join("/");
 }
 
 // Walk the OAS tree, invoking `visit` for every (key, string-value, path)

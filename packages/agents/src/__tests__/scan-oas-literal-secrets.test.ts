@@ -346,22 +346,45 @@ describe("a value with a placeholder in it (cinatra#8339)", () => {
     }
   });
 
-  it("the place of a finding masks a name that is a key or has one joined to a word, and shows every other name", () => {
-    const low = ["s", "k-"].join("") + "1234567890abcdef".repeat(2);
-    // Too few different characters for the measure of randomness: only the pattern finds them.
-    const plain = keys.slice(0, 5).map(([pattern, text]) => [pattern, text.slice(0, pattern === "google-oauth" || pattern === "slack-token" ? 5 : 4) + "QQ77".repeat(6)]);
+  // Too few different characters for the measure of randomness: only the pattern finds them.
+  const plain: Array<[string, string]> = [
+    ["openai-sk", ["s", "k-"].join("") + "1234567890abcdef".repeat(2)],
+    ["github-pat", ["gh", "p_"].join("") + "QQ77".repeat(6)],
+    ["google-oauth", ["ya", "29."].join("") + "QQ77".repeat(6)],
+    ["slack-token", ["xo", "xb-"].join("") + "QQ77".repeat(6)],
+    ["aws-access-key", ["AK", "IA"].join("") + "QQ77".repeat(4)],
+  ];
+
+  it("the plain keys of the next test are found by their pattern alone", () => {
     for (const [pattern, key] of plain) {
       expect([pattern, detectCredentialPattern(key)]).toEqual([pattern, pattern]);
-      expect([pattern, detectCredentialPattern(`${key}.md`)]).not.toEqual([pattern, "high-entropy-token"]);
+      expect([pattern, detectCredentialPattern(`x${key}`)]).toEqual([pattern, null]);
     }
-    for (const key of [low, ...keys.map(([, text]) => text), ...plain.map(([, text]) => text)]) {
-      for (const name of [key, `auth=${key}`, `auth.${key}`, `${key}.md`, `example/${key}`, `auth.${key}.old.md`]) {
-        const findings = scanOasForLiteralSecrets({ body: { [name]: { inner: key } } });
-        expect(findings.map((f: { location?: string }) => f.location)).toEqual(["body.[masked].inner"]);
-        expect(JSON.stringify(findings)).not.toContain(key);
+  });
+
+  it.each(["", "_", "-", ".", "/", "=", ":", " ", "@", "__"])("the place of a finding masks a name with a key joined by %j, on both sides", (sign) => {
+    const inner = plain[0][1];
+    const long = "notes-for-the-whole-team-about-the-lantern-and-the-tea-that-the-team-has-at-noon";
+    const token = ["eyJ" + "QQ77".repeat(3), "eyJ" + "QQ77".repeat(3), "QQ77".repeat(3)].join(".");
+    const withSigns: Array<[string, string]> = [["jwt", token], ["high-entropy-token", `${tail.slice(0, 11)}-${tail.slice(11, 22)}_${tail.slice(22)}`]];
+    for (const [pattern, key] of [...keys, ...plain, ...withSigns]) {
+      for (const word of ["prod", "example", "Notes", "TEAM", "2026", long, `b2b-${long}-b2b`]) {
+        for (const name of [`${word}${sign}${key}`, `${key}${sign}${word}`, `${word}${sign}${key}${sign}${word}`, `${word}${sign}${key}.old.md`]) {
+          const findings = scanOasForLiteralSecrets({ body: { [name]: { inner } } });
+          expect([pattern, name, findings.map((f: { location?: string }) => f.location)]).toEqual([pattern, name, ["body.[masked].inner"]]);
+        }
       }
     }
-    for (const name of ["Authorization", "$referenced_components", "contentMarketingStrategyDocumentId", "sk-EXAMPLE", "notes.md", "über uns", "task-management-overview-notes.md", "ya29.md"]) {
+  });
+
+  it("the place of a finding shows every other name", () => {
+    const low = plain[0][1];
+    const longest = "a-".repeat(100);
+    expect(scanOasForLiteralSecrets({ body: { [longest]: low, [`${longest}a`]: low } }).map((f: { location?: string }) => f.location)).toEqual([`body.${longest}`, "body.[masked]"]);
+    for (const name of [
+      "Authorization", "$referenced_components", "contentMarketingStrategyDocumentId", "sk-EXAMPLE", "notes.md", "über uns", "ya29.md",
+      "task-management-overview-notes.md", "risk-assessment-2026-q3-report.md", "help-desk-0.1.24.md", "agent-source-publish-claim-preflight.integration.test.ts",
+    ]) {
       expect(scanOasForLiteralSecrets({ body: { [name]: low } }).map((f: { location?: string }) => f.location)).toEqual([`body.${name}`]);
     }
   });

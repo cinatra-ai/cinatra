@@ -33,7 +33,7 @@
  */
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
-import { detectCredentialPattern, shownPlacePart, type ReviewFinding } from "./validate-agent-json";
+import { detectCredentialPattern, shownFilePlace, type ReviewFinding } from "./validate-agent-json";
 
 // ---------------------------------------------------------------------------
 // Policy constants
@@ -269,7 +269,7 @@ export async function scanPackageSiblingFilesForLiteralSecrets(
   const files = await walkPackageFiles(packageRootAbs);
 
   for (const file of files) {
-    const place = file.relPath.split("/").map(shownPlacePart).join("/");
+    const place = shownFilePlace(file.relPath);
     if (file.isEnvBlocked) {
       findings.push({
         code: "package_env_file_forbidden",
