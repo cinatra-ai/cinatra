@@ -881,6 +881,14 @@ export async function bindDispatchAnswer(input: {
   return bindAnswerTask(input, [eq(agentRuns.resetGeneration, input.attemptGeneration)]);
 }
 
+/** Whether no retry has set the run back since the answer's dispatch: the condition of bindDispatchAnswer, for an answer
+ *  whose task is written later (cinatra#6469, the stop for held calls). */
+export async function runIsAtGeneration(input: { runId: string; orgId: string; attemptGeneration: number }): Promise<boolean> {
+  const rows = await db.select({ id: agentRuns.id }).from(agentRuns)
+    .where(and(eq(agentRuns.id, input.runId), eq(agentRuns.orgId, input.orgId), eq(agentRuns.resetGeneration, input.attemptGeneration)));
+  return rows.length === 1;
+}
+
 /** The one write of an answer's task and context on the run's row, only while every condition holds. */
 async function bindAnswerTask(
   input: { runId: string; orgId: string; taskId: string; contextId?: string | null },

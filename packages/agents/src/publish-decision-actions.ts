@@ -37,6 +37,7 @@ import {
   readAgentTemplateById,
   readRunCoOwners,
   transitionRunStatus,
+  updateAgentRunA2AContextId,
   type AgentRunRecord,
   type AgentRunStatus,
 } from "./store";
@@ -302,6 +303,12 @@ export async function holdRunAtPublishGate(args: {
   /** cinatra#5983: the gate was reached in a sender's reply: the decision row and every move of the run here land only
    *  while the run still holds that sender's token. */
   sendFence?: SendFence;
+  /** cinatra#6469, for the stop for held calls only. The caller has not written the Redis keys that name the
+   *  task of this pause: `rememberGate` writes them, in the transaction of the move. */
+  rememberGate?: () => Promise<void>;
+  /** cinatra#6469: called when this report of a stop for held calls changed nothing, because the run left that stop
+   *  already or waits at it. */
+  onStopToldAgain?: () => void;
 }): Promise<boolean> {
   const { run, fromStatus, task, claim, authority, sendFence } = args;
   // cinatra#4762: the attempt that reached this gate, as the run record its caller read for the attempt names it.
@@ -325,11 +332,13 @@ export async function holdRunAtPublishGate(args: {
     // Not found or unreadable: only a pause that claims a publish gate fails; any other keeps today's road, as on main.
     publishes ??= typeof claim?.node === "string" && claim.node.startsWith(PUBLISH_GATE_NODE_PREFIX);
     if (!publishes) return false;
-    await moveRun(run.id, fromStatus, "failed", { error: `${PUBLISH_GATE_UNVERIFIED}: the pause carries no verified step claim`, completedAt: new Date(), ...attempt, ...(heldCalls ? { endParkedDecisions: true as const } : {}) }, authority);
+    const failed = await moveRun(run.id, fromStatus, "failed", { error: `${PUBLISH_GATE_UNVERIFIED}: the pause carries no verified step claim`, completedAt: new Date(), ...attempt, ...(heldCalls ? { endParkedDecisions: true as const } : {}) }, authority);
+    if (heldCalls && !failed && claim && (await readDecisionOfStop(run.id, claim.node, task.id))) args.onStopToldAgain?.();
     return true;
   }
   if (verified.startsWith(HELD_CALLS_GATE_NODE_PREFIX)) {
-    await stopForHeldCalls({ run, fromStatus, node: verified, taskId: task.id, contextId: contextId ?? null, attempt, authority });
+    await stopForHeldCalls({ run, fromStatus, node: verified, taskId: task.id, contextId: contextId ?? null, attempt, authority,
+      rememberGate: args.rememberGate, onStopToldAgain: args.onStopToldAgain });
     return true;
   }
   if (!verified.startsWith(PUBLISH_GATE_NODE_PREFIX)) return false;
@@ -453,8 +462,10 @@ class HeldCallsStopRefused extends Error {
  * pending_approval, reads the calls that wait and records the decision that names exactly those calls. The move locks the
  * run row, and a call is only left under a share lock on a `running` run: a call of the step that still waits is in the
  * decision, and one that comes later is refused. A report that loses the move, or that tells a stop whose decision is
- * recorded already, records nothing here. What each call would write stands in its own record only, so the decision has no card rows. It keeps the gate's whole id: it is never
- * read as the decision of a publishing step.
+ * recorded already, records nothing here. The same transaction names the task of the stop, on the row and in Redis: the
+ * run leaves this stop only after its commit, so what a later stop writes there comes after it, and a report that loses
+ * writes neither. What each call would write stands in its own record only, so the decision has no card rows. It keeps
+ * the gate's whole id: it is never read as the decision of a publishing step.
  */
 async function stopForHeldCalls(args: {
   run: AgentRunRecord;
@@ -464,6 +475,8 @@ async function stopForHeldCalls(args: {
   contextId: string | null;
   attempt: { attemptGeneration: number; sendFence?: SendFence };
   authority: OrgWriteAuthority;
+  rememberGate?: () => Promise<void>;
+  onStopToldAgain?: () => void;
 }): Promise<void> {
   const { run, fromStatus, node, taskId, contextId, attempt, authority } = args;
   let error = PUBLISH_DECISION_UNRECORDED_TEXT;
@@ -479,15 +492,33 @@ async function stopForHeldCalls(args: {
           orgId: run.orgId, runId: run.id, nodeId: node, gateTaskId: taskId, a2aContextId: contextId,
           surfacedValues: { heldCallIds }, declaredRows: null, attemptGeneration: attempt.attemptGeneration,
         }, tx);
+        if (contextId && contextId !== run.a2aContextId) await updateAgentRunA2AContextId(run.id, contextId, tx);
+        await args.rememberGate?.();
       },
     }, authority);
     return;
   } catch (err) {
-    if (isStale(err) || (err instanceof HeldCallsStopRefused && err.code === "already_recorded")) return;
+    if (err instanceof HeldCallsStopRefused && err.code === "already_recorded") return args.onStopToldAgain?.();
+    if (isStale(err)) {
+      // Another report of this stop won the move, or the run ended before its first one. Only the first is a repetition.
+      if (await readDecisionOfStop(run.id, node, taskId)) args.onStopToldAgain?.();
+      return;
+    }
     if (err instanceof HeldCallsStopRefused) error = `${HELD_CALLS_MISSING}: the calls this step left for a person could not be found`;
     else console.warn(`[publish-decision] a stop for held calls could not be recorded: ${nameOf(err)}`);
   }
-  await moveRun(run.id, fromStatus, "failed", { error, completedAt: new Date(), ...attempt, endParkedDecisions: true }, authority);
+  try {
+    await moveRun(run.id, fromStatus, "failed", {
+      error, completedAt: new Date(), ...attempt, endParkedDecisions: true,
+      // A fault of this report says nothing about a run that another report of the same stop has moved already.
+      inTransaction: async (tx) => {
+        if (await readDecisionOfStop(run.id, node, taskId, tx)) throw new HeldCallsStopRefused("already_recorded");
+      },
+    }, authority);
+  } catch (err) {
+    if (!(err instanceof HeldCallsStopRefused)) throw err;
+    args.onStopToldAgain?.();
+  }
 }
 
 /** cinatra#6469: does this pause tell a stop for held calls again whose decision is recorded, answered or not? Then the

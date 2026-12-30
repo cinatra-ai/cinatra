@@ -2106,6 +2106,8 @@ export type HandleWayflowTaskStateArgs = {
   onAnswerNotApplied?: () => void;
   /** cinatra#6469: called when the answer to a first dispatch was not applied: a retry has set the run back since it sent. */
   onAnswerFromBeforeRetry?: () => void;
+  /** cinatra#6469: called when the answer told a stop for held calls again and changed nothing. */
+  onStopToldAgain?: () => void;
   /**
    * cinatra#1939 wave 2 (§2d) — the org-write authority grounding this handler's
    * internal transitions (→pending_approval / →failed / →completed). Each of the
@@ -2420,13 +2422,16 @@ export function runAnswerText(
 export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateArgs & { leg?: number; mayRecordEnd?: () => boolean }): Promise<void> {
   let receiptNotStored = false;
   let fromBeforeRetry = false;
+  let toldAgain = false;
   await handleWayflowTaskState({
     ...args,
     onSegmentReceiptNotStored: () => { receiptNotStored = true; },
     onAnswerFromBeforeRetry: () => { fromBeforeRetry = true; },
+    onStopToldAgain: () => { toldAgain = true; },
   });
-  // cinatra#6469: an answer from before a retry records nothing, the end of its leg included.
-  if (fromBeforeRetry) return;
+  // cinatra#6469: an answer from before a retry records nothing, the end of its leg included. A stop that is told again
+  // records nothing either: the end of the leg is for the first report of it to record.
+  if (fromBeforeRetry || toldAgain) return;
   // cinatra#5961: work whose valid receipt could not be written cannot be claimed by its repair, so this leg did not
   // end with nothing: no end is recorded, and the repair stays open. A receipt that is not valid proves no work and
   // never will, so it does not keep the leg open.
@@ -2481,14 +2486,19 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
   const { runId, run, fromStatus, task, authority, pauseClaimToken, claimedGate, attemptGeneration } = args;
   const taskState = task.status?.state;
 
-  // cinatra#6469: a stop for held calls told again, after its decision was recorded, is old as a whole. It is recognised
-  // before any write below: the run may wait at a later stop by now, and its row and the latest-task key name that one.
-  if (taskState === "input-required" && (await heldCallsStopIsRecorded(run, task, extractCinatraGateNodeClaim(
-    (task as { history?: ReadonlyArray<GateNodeHistoryMessage> }).history)))) {
-    console.log(`[wayflow] run=${runId} task=${task.id}: this stop is recorded already; nothing is written`);
+  // cinatra#6469: the runtime reports its stop for held calls. The run may have gone on from this stop to a later one,
+  // also while this report is handled. So its task is named, on the run's row and in the latest-task key, by
+  // stopForHeldCalls alone, in the transaction of the move that only the first report wins. A sender with a claim names
+  // it on the row before that, as for every pause, but only while the run still holds the claim: no later stop is there.
+  const gateNodeClaim = taskState === "input-required"
+    ? extractCinatraGateNodeClaim((task as { history?: ReadonlyArray<GateNodeHistoryMessage> }).history) : null;
+  const heldCallsStop = gateNodeClaim?.node.startsWith(HELD_CALLS_GATE_NODE_PREFIX) === true;
+  const stopToldAgain = () => {
+    console.log(`[wayflow] run=${runId} task=${task.id}: this stop is recorded already, or the run left it; nothing is written`);
     args.onAnswerNotApplied?.();
-    return;
-  }
+    args.onStopToldAgain?.();
+  };
+  if (heldCallsStop && (await heldCallsStopIsRecorded(run, task, gateNodeClaim))) return stopToldAgain();
 
   // cinatra#3745: the run's a2a_task_id is the gate identity a resume claim binds
   // to, so the answer's task id is written BEFORE anything below can park the
@@ -2533,8 +2543,9 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
   } else if (attemptGeneration !== undefined) {
     // cinatra#6469: the answer to a first dispatch. The send can block for hours; meanwhile the run can fail and a retry
     // can set it back and start it again. The answer of the time before that retry writes nothing at all.
-    const { bindDispatchAnswer } = await import("./run-transition");
-    if (!(await bindDispatchAnswer({ runId, orgId: run.orgId, attemptGeneration, taskId: task.id, contextId: task.contextId ?? null }))) {
+    const { bindDispatchAnswer, runIsAtGeneration } = await import("./run-transition");
+    if (!(await (heldCallsStop ? runIsAtGeneration({ runId, orgId: run.orgId, attemptGeneration })
+      : bindDispatchAnswer({ runId, orgId: run.orgId, attemptGeneration, taskId: task.id, contextId: task.contextId ?? null })))) {
       console.warn(`[wayflow] run=${runId} task=${task.id} state=${taskState} is not applied: a retry has set the run back since`);
       args.onAnswerFromBeforeRetry?.();
       return;
@@ -2623,7 +2634,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       await (sendFence ? writeFencedContextId(runId, task.contextId, sendFence) : updateAgentRunA2AContextId(runId, task.contextId))
         .catch(() => undefined);
     }
-  } else if (!claimedGate && attemptGeneration === undefined) {
+  } else if (!claimedGate && attemptGeneration === undefined && !heldCallsStop) {
     // Without a claim or a bound dispatch (both have written the task above),
     // updateAgentRunA2ATaskId is an unconditional overwrite and
     // retries the transient collision itself. From `running` (the worker's own
@@ -2659,38 +2670,40 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
   );
 
   if (taskState === "input-required") {
-    // #1625 (F1) — record THIS gate visit's a2a task id to the
-    // authoritative Redis latest-task map BEFORE the interrupt is published.
-    // This is the fresh-guaranteed submission identity the run-scoped
-    // test-delivery send resolves at the passthrough seam. AWAITED and
-    // correctness-critical (NOT best-effort, NOT inside the xRenderer catch
-    // below): a Redis failure THROWS here and prevents the interrupt from being
-    // published, so a send can never resolve a stale identity from the racy
-    // `agent_runs.a2a_task_id` column (the resync above writes that column before
-    // the park, but on the resume delivery that write is best effort, and a later
-    // write can still race this read: the column is not this send's identity).
-    // Redis is already load-bearing for gate resume (the reverse-map fallback),
-    // so this is no new hard dependency.
-    await rememberLatestWayflowGateTask(runId, task.id);
-    // cinatra#3745 — record which step of the flow paused the run, as the flow
-    // runtime signed it. Best-effort: a store fault is logged and the
-    // interrupt proceeds exactly as it does without a claim.
-    const gateNodeClaim = extractCinatraGateNodeClaim(
-      (task as { history?: ReadonlyArray<GateNodeHistoryMessage> }).history,
-    );
-    if (gateNodeClaim?.attestation) {
-      try {
-        await rememberWayflowGateNodeClaim(runId, task.id, gateNodeClaim);
-      } catch (err) {
-        console.warn(
-          `[wayflow-gate-node] run=${runId} task=${task.id} record failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
+    // Which gate the run waits at, for the readers of the two Redis keys. For the stop for held calls (cinatra#6469)
+    // stopForHeldCalls calls it.
+    const rememberGate = async () => {
+      // #1625 (F1) — record THIS gate visit's a2a task id to the
+      // authoritative Redis latest-task map BEFORE the interrupt is published.
+      // This is the fresh-guaranteed submission identity the run-scoped
+      // test-delivery send resolves at the passthrough seam. AWAITED and
+      // correctness-critical (NOT best-effort, NOT inside the xRenderer catch
+      // below): a Redis failure THROWS here and prevents the interrupt from being
+      // published, so a send can never resolve a stale identity from the racy
+      // `agent_runs.a2a_task_id` column (the resync above writes that column before
+      // the park, but on the resume delivery that write is best effort, and a later
+      // write can still race this read: the column is not this send's identity).
+      // Redis is already load-bearing for gate resume (the reverse-map fallback),
+      // so this is no new hard dependency.
+      await rememberLatestWayflowGateTask(runId, task.id);
+      // cinatra#3745 — record which step of the flow paused the run, as the flow
+      // runtime signed it. Best-effort: a store fault is logged and the
+      // interrupt proceeds exactly as it does without a claim.
+      if (gateNodeClaim?.attestation) {
+        try {
+          await rememberWayflowGateNodeClaim(runId, task.id, gateNodeClaim);
+        } catch (err) {
+          console.warn(
+            `[wayflow-gate-node] run=${runId} task=${task.id} record failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
       }
-    }
+    };
+    if (!heldCallsStop) await rememberGate();
     // cinatra#4150: a publish gate is classified first. It parks on its decision record
     // only: no renderer, no generic review task. A missing or unverified claim on a
     // publishing template ends the run failed.
-    if (await holdRunAtPublishGate({ run, fromStatus, task, claim: gateNodeClaim, authority, ...sendFenceArg })) return;
+    if (await holdRunAtPublishGate({ run, fromStatus, task, claim: gateNodeClaim, authority, ...sendFenceArg, rememberGate, onStopToldAgain: stopToldAgain })) return;
     // cinatra#3089: ONE read of the steps for this pause (readPausePolicyTemplate:
     // those bound from the source that runs), used for every decision below (the
     // renderer's too). A step that names its gate's node is the step of a pause
