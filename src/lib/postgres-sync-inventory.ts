@@ -194,7 +194,7 @@ export const SYNC_CALLER_CLASSIFICATIONS: Record<string, SyncCallerClassificatio
   "src/lib/chat-thread-store.ts": {
     class: "migratable-request-path",
     justification:
-      "Tenant-scoped by-id reads of the legacy chat_threads JSON sync table (thread payload + team-org membership) that gate the authenticated chat read/write routes. Follows the same synchronous sync-table access pattern as the other chat_threads readers in database.ts; migrates to async typed reads when the legacy JSON sync tables are converted.",
+      "Tenant-scoped by-id reads of the legacy chat_threads JSON sync table (thread payload + team-org membership) that gate the authenticated chat read/write routes, and the ONE statement that gives the place of a file added in a chat, the right in it and its last messages (`readChatForFile`): one state of the database, so not split into cached reads. Follows the same synchronous sync-table access pattern as the other chat_threads readers in database.ts; migrates to async typed reads when the legacy JSON sync tables are converted.",
   },
   "src/lib/assistant-thread-dormant-content-purge.ts": {
     class: "migratable-request-path",

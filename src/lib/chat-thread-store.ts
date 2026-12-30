@@ -10,9 +10,10 @@
 // postgres-schema-init) and inlines a local JSON parse, so it never reaches an
 // async-root module.
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
-import { getPostgresConnectionString } from "@/lib/postgres-config";
+import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
 import { getAssistantThread, reconstructThreadPayload } from "@/lib/assistant-thread-store";
+import { lastChatMessagesSql } from "@/lib/last-chat-messages-sql";
 
 /**
  * May `actorUserId` access team `teamId`'s chat thread? A team chat is visible
@@ -86,6 +87,87 @@ export function loadChatThreadForActorAccess(input: {
   }
 
   return { ownerUserId, teamId, isActorTeamMember };
+}
+
+export type ChatForFile = ChatThreadAccessInputs & {
+  orgId: string | null;
+  projectId: string | null;
+  /** May the actor write for the team of the chat in the active organization? */
+  mayWriteForTeam: boolean;
+  /** The last messages, or none if they may not go with a file of this actor. */
+  messages: Array<Record<string, unknown>>;
+};
+
+/**
+ * The chat that a file is added in: its place, the rights of the actor in it and the
+ * messages that may go with the file, or `null` if no such chat is stored.
+ *
+ * ONE statement, so all of it is one state of the database. It reads the messages
+ * only for the actor's own chat in the active organization and for the chat of a
+ * team that the actor sees and may write for. The file of a project carries none,
+ * because a project is open to more people than the chat. As in the loader above,
+ * the caller decides with `evaluateChatThreadAccess` whether the actor sees the chat.
+ */
+export function readChatForFile(input: {
+  threadId: string;
+  actorUserId: string;
+  activeOrgId: string;
+  isPlatformAdmin: boolean;
+}): ChatForFile | null {
+  ensurePostgresSchema();
+  const schema = postgresSchema.replaceAll('"', '""');
+  const [res] = runPostgresQueriesSync({
+    connectionString: getPostgresConnectionString(),
+    queries: [
+      {
+        text: `SELECT chat.owner_user_id, chat.team_id, chat.org_id, chat.project_id,
+                      team.sees, team.writes,
+                      CASE WHEN chat.project_id IS NULL AND (
+                        (chat.owner_user_id = $2 AND chat.org_id = $3)
+                        OR (chat.owner_user_id IS NULL AND (team.sees OR $4::boolean) AND team.writes)
+                      ) THEN ${lastChatMessagesSql({ schema, threadId: "chat.id" })} END AS messages
+               FROM "${schema}"."assistant_threads" chat
+               CROSS JOIN LATERAL (
+                 SELECT
+                   EXISTS (
+                     SELECT 1 FROM public."team" t
+                     JOIN public."member" m ON m."organizationId" = t."organizationId"
+                     WHERE t.id = chat.team_id AND m."userId" = $2
+                   ) AS sees,
+                   EXISTS (
+                     SELECT 1 FROM public."team" t
+                     WHERE t.id = chat.team_id AND t."organizationId" = $3
+                       AND ($4::boolean OR EXISTS (
+                         SELECT 1 FROM public."teamMember" tm WHERE tm."teamId" = t.id AND tm."userId" = $2
+                       ))
+                   ) AS writes
+               ) team
+               WHERE chat.id = $1`,
+        values: [input.threadId, input.actorUserId, input.activeOrgId, input.isPlatformAdmin],
+      },
+    ],
+  });
+  const row = res?.rows?.[0] as
+    | {
+        owner_user_id: string | null;
+        team_id: string | null;
+        org_id: string | null;
+        project_id: string | null;
+        sees: boolean;
+        writes: boolean;
+        messages: Array<Record<string, unknown>> | null;
+      }
+    | undefined;
+  if (!row) return null;
+  return {
+    ownerUserId: row.owner_user_id,
+    teamId: row.team_id,
+    orgId: row.org_id,
+    projectId: row.project_id,
+    isActorTeamMember: row.sees,
+    mayWriteForTeam: row.writes,
+    messages: row.messages ?? [],
+  };
 }
 
 /**

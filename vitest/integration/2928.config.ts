@@ -56,6 +56,8 @@ export default defineConfig({
       // coordinator states now carries its card reference, and the host writer
       // this config already boots puts the card in the run’s own turn.
       "src/lib/__tests__/schedule-card-reaches-the-conversation.integration.test.ts",
+      // cinatra#7751: the place of a file added in a stored chat.
+      "src/lib/artifacts/__tests__/place-of-chat-file.integration.test.ts",
       // cinatra#8241 — the project skills of a call.
       "src/lib/__tests__/project-skills-of-the-organization-8241.integration.test.ts",
       // cinatra#7455 — the auditor names only skills delivered to the run.
