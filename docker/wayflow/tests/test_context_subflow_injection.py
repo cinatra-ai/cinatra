@@ -37,6 +37,7 @@ from context_subflow_injection import (
     _refuse_stray_markers,
     _refuse_unresolved_names,
     _validate_declared_slots,
+    _find_declaration_carriers,
 )
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -1236,6 +1237,18 @@ def test_the_wiring_decisions_of_the_loader(row):
         return
     _, report = inject_context_subflows(row["doc"], "t")
     assert [entry["slot"] for entry in report if "filled" not in entry] == row["injects"]
+
+
+def test_a_slot_with_a_file_form_is_read_as_written_also_in_an_embedded_flow():
+    """The repository test of the install gate and the package check reads the same document."""
+    row = json.loads((Path(__file__).parent / "fixtures" / "context_slot_entries.json").read_text())["fileFormDocument"]
+    read = {
+        flow["metadata"]["cinatra"]["packageName"]: {
+            slot["slotId"]: slot["acceptedArtifactExtensions"] for slot in _validate_declared_slots(raw, "t")
+        }
+        for flow, raw in _find_declaration_carriers(_FlowIndex(row["document"]))
+    }
+    assert read == row["slots"]
 
 
 def _orders(value):

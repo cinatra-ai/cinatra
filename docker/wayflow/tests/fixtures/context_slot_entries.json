@@ -131,5 +131,96 @@
     {"id": "a", "start_node": []},
     {"id": "a", "$referenced_components": null},
     {"id": "a", "$referenced_components": []}
-  ]
+  ],
+  "fileFormDocument": {
+    "document": {
+      "component_type": "Flow",
+      "id": "root",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@made-up/root-agent",
+          "contextSlots": [
+            {
+              "slotId": "brief",
+              "acceptedArtifactExtensions": [
+                {
+                  "mimeTypes": [
+                    "application/pdf"
+                  ]
+                },
+                "@example/voice-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "nodes": [
+        {
+          "$component_ref": "call"
+        }
+      ],
+      "$referenced_components": {
+        "call": {
+          "component_type": "FlowNode",
+          "id": "call",
+          "subflow": {
+            "$component_ref": "child"
+          }
+        },
+        "child": {
+          "component_type": "Flow",
+          "id": "child",
+          "metadata": {
+            "madeUpFlow": true,
+            "cinatra": {
+              "packageName": "@made-up/child-agent",
+              "contextSlots": [
+                {
+                  "slotId": "picture",
+                  "acceptedArtifactExtensions": [
+                    {
+                      "artifact": "@example/idea-artifact",
+                      "mimeTypes": [
+                        "image/*",
+                        "text/plain"
+                      ]
+                    }
+                  ],
+                  "selectionMode": "interactive",
+                  "resolutionMode": "override"
+                }
+              ]
+            }
+          },
+          "nodes": []
+        }
+      }
+    },
+    "slots": {
+      "@made-up/root-agent": {
+        "brief": [
+          {
+            "mimeTypes": [
+              "application/pdf"
+            ]
+          },
+          "@example/voice-artifact"
+        ]
+      },
+      "@made-up/child-agent": {
+        "picture": [
+          {
+            "artifact": "@example/idea-artifact",
+            "mimeTypes": [
+              "image/*",
+              "text/plain"
+            ]
+          }
+        ]
+      }
+    }
+  }
 }

@@ -479,3 +479,20 @@ describe("the slot lists the loader reads are the ones the gate and the check re
     expect(contextSlotProblemsInFlow(declaring(row.flow, "none"))).toHaveLength(row.flows.length);
   });
 });
+
+it("reads a slot with a file form as the loader does, also in an embedded flow (one table with the loader's test)", () => {
+  const { fileFormDocument: row } = JSON.parse(
+    readFileSync(new URL("../../../docker/wayflow/tests/fixtures/context_slot_entries.json", import.meta.url), "utf8"),
+  ) as { fileFormDocument: { document: Node; slots: Record<string, Record<string, unknown>> } };
+  const gate = readContextSlotComposition(row.document);
+  expect(gate.malformed).toEqual([]);
+  expect(Object.fromEntries((gate.carriers ?? []).map((c) =>
+    [c.packageName, Object.fromEntries(c.slots.map((s) => [s.slotId, s.acceptedArtifactExtensions]))]))).toEqual(row.slots);
+  expect(contextSlotProblemsInFlow(row.document)).toEqual([]);
+  // The check judges the same two lists: a wrong form in either is its problem.
+  for (const form of ["application/pdf", "image/*"]) {
+    const wrong = JSON.parse(JSON.stringify(row.document).replace(`"${form}"`, '"*/*"')) as Node;
+    expect(contextSlotProblemsInFlow(wrong)).toEqual([expect.stringMatching(/mimeTypes\[0\] must be a file form/)]);
+    expect(readContextSlotComposition(wrong).malformed).toEqual([expect.stringMatching(/mimeTypes\[0\] must be a file form/)]);
+  }
+});
