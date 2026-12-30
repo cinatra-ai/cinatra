@@ -260,7 +260,7 @@ async function send(actor: ActorContext, refs: LlmAttachmentRef | LlmAttachmentR
 }
 const TEAM = `team-${randomUUID()}`;
 const joinTeam = (team: string, userId: string) =>
-  admin.query(`INSERT INTO public."teamMember" (id, "teamId", "userId") VALUES ($1,$2,$3)`, [randomUUID(), team, userId]);
+  admin.query(`INSERT INTO public."teamMember" (id, "teamId", "userId", "createdAt") VALUES ($1,$2,$3,now())`, [randomUUID(), team, userId]);
 const leave = (team: string, userId: string) =>
   admin.query(`DELETE FROM public."teamMember" WHERE "teamId" = $1 AND "userId" = $2`, [team, userId]);
 const joinOrganization = (userId: string) =>
@@ -284,8 +284,8 @@ describeDb("the files of a message, opened with the rights of the person of the 
     for (const [name, columns] of [
       ["user", `id text PRIMARY KEY, username text, name text NOT NULL, email text NOT NULL, "emailVerified" boolean NOT NULL`],
       ["organization", `id text PRIMARY KEY, slug text NOT NULL, name text NOT NULL, "createdAt" timestamptz NOT NULL, "archivedAt" timestamptz, "archiveEpoch" int`],
-      ["team", `id text PRIMARY KEY, "organizationId" text, name text`],
-      ["teamMember", `id text PRIMARY KEY, "teamId" text, "userId" text`],
+      ["team", `id text PRIMARY KEY, "organizationId" text NOT NULL, name text NOT NULL, slug text NOT NULL, "createdAt" timestamptz NOT NULL`],
+      ["teamMember", `id text PRIMARY KEY, "teamId" text NOT NULL, "userId" text NOT NULL, "createdAt" timestamptz NOT NULL`],
       ["member", `id text PRIMARY KEY, "organizationId" text, "userId" text, "createdAt" timestamptz, role text`],
       ["oauthClient", `id text PRIMARY KEY, "clientId" text`],
     ]) {
@@ -301,7 +301,7 @@ describeDb("the files of a message, opened with the rights of the person of the 
       await admin.query(`INSERT INTO public."user" (id, name, email, "emailVerified") VALUES ($1,'A person',$2,true)`, [id, `${id}@example.com`]);
       await joinOrganization(id);
     }
-    await admin.query(`INSERT INTO public."team" (id, "organizationId", name) VALUES ($1,$2,'Files')`, [TEAM, ORG]);
+    await admin.query(`INSERT INTO public."team" (id, "organizationId", name, slug, "createdAt") VALUES ($1,$2,'Files','files',now())`, [TEAM, ORG]);
     const { objectTypeRegistry } = await import("@cinatra-ai/objects/registry");
     objectTypeRegistry.register(
       {
