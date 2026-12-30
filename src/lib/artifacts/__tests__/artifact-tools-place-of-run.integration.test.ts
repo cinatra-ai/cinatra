@@ -3,8 +3,9 @@
  * database: a run lists, reads and changes only rows of the place it carries, the
  * same rows as the object tools. A call outside a run is not narrowed.
  *
- * The tools are the registered ones, called inside a request frame with the limit
- * the transport sets for a run. Two seams: the transport package is replaced by its
+ * The artifact and memory tools are the registered ones, called inside a request
+ * frame with the limit the transport sets for a run; the object tools are asked at
+ * their handlers. Two seams: the transport package is replaced by its
  * AsyncLocalStorage alone, and the registry of extension types is not filled,
  * because the rows here carry the generic artifact type.
  */
@@ -44,6 +45,7 @@ const STARTER = "user-starter";
 const TEAM_A = "team-a";
 const TEAM_B = "team-b";
 const PROJECT = "project-p";
+const WORKSPACE = "workspace-1";
 const ARTIFACT_TYPE = "@cinatra-ai/artifact:object";
 
 /** Every row but the last is one its starter can open outside a run (the last belongs to somebody else). */
@@ -51,7 +53,7 @@ const ROWS = {
   "team A": { ownerLevel: "team", ownerId: TEAM_A, visibility: "organization", projectId: null },
   "team B": { ownerLevel: "team", ownerId: TEAM_B, visibility: "organization", projectId: null },
   organization: { ownerLevel: "organization", ownerId: ORG, visibility: "organization", projectId: null },
-  public: { ownerLevel: "workspace", ownerId: ORG, visibility: "public", projectId: null },
+  workspace: { ownerLevel: "workspace", ownerId: WORKSPACE, visibility: "public", projectId: null },
   project: { ownerLevel: "organization", ownerId: ORG, visibility: "organization", projectId: PROJECT },
   "starter's own": { ownerLevel: "user", ownerId: STARTER, visibility: "private", projectId: null },
   "another person's": { ownerLevel: "user", ownerId: "user-other", visibility: "private", projectId: null },
@@ -75,6 +77,7 @@ const PLACES: Array<[string, Record<string, unknown>, RowName[]]> = [
   ["a run of the organization", runOf(), OPEN_TO_THE_STARTER],
   ["a run of team A", TEAM_RUN, ["team A"]],
   ["a run of the project", runOf({ tier: "project", id: PROJECT }), ["project"]],
+  ["a run of the workspace", runOf({ tier: "workspace", id: WORKSPACE }), ["workspace"]],
   ["a personal run", PERSONAL_RUN, ["starter's own"]],
 ];
 

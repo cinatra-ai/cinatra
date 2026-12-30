@@ -18,9 +18,9 @@ import rootConfig from "../../vitest.config";
 // code said.
 //
 // The root config deliberately EXCLUDES `**/*.integration.test.ts`; this one
-// includes exactly one file. Point it at a scratch Postgres:
+// includes only the files listed below. Point it at a scratch Postgres:
 //   SUPABASE_DB_URL='<your scratch-database DSN>' pnpm test:run-folder
-// The suite self-skips without one, so any OTHER config that picks it up keeps
+// The suites self-skip without one, so any OTHER config that picks it up keeps
 // the ordinary skip. Mirrors the #3028 tier's shape and reasoning.
 const root = path.resolve(__dirname, "..", "..");
 
