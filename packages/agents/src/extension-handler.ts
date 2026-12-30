@@ -548,8 +548,9 @@ export function createAgentExtensionHandler(): ExtensionTypeHandler {
         // Context attached to the agent's inputs reapplies in the same way. It goes
         // last, so a refused uninstall leaves it in place; when its deletion fails,
         // it is all that is left, and the next uninstall finds no template and
-        // deletes it. A force delete leaves it: it has deleted the runs by now, and
-        // a failure here would lose their ids before the jobs are cancelled.
+        // deletes it. A force delete does neither this nor `withRecords` below: it
+        // has deleted the runs by now, and a failure would lose their ids before
+        // the jobs are cancelled.
         const deleteAttachedContext = async () => {
           if (options?.force) return;
           const { deleteAssignedContextForAgentPackage } = await import("@/lib/agent-assigned-context-store");
@@ -565,7 +566,7 @@ export function createAgentExtensionHandler(): ExtensionTypeHandler {
         // Skills first — if template delete failed mid-flight, skills would
         // otherwise become orphans pointing at a missing agent.
         await deleteAgentSkillsForSlugs([slugify(ref.packageName)]);
-        await deleteAgentTemplate(existing.id, { withRecords: true });
+        await deleteAgentTemplate(existing.id, { withRecords: !options?.force });
 
         // Purge skill_matches rows by agent
         // packageId. Failures MUST NOT raise (uninstall is best-effort here).
