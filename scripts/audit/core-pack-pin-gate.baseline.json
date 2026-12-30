@@ -8,6 +8,7 @@
       "packages/agents/src/__tests__/field-renderer-bindings-server.test.ts",
       "packages/agents/src/__tests__/orchestrator-stepper-isMidRunHitl.test.ts",
       "packages/agents/src/__tests__/reserved-workspace-slugs.test.ts",
+      "packages/extensions/src/__tests__/p5-row-scoped-lifecycle.test.ts",
       "packages/extensions/src/__tests__/required-in-prod.test.ts",
       "packages/extensions/src/__tests__/system-extension-inventory.test.ts",
       "packages/skills/src/graded-skill-packages-declare-their-vendor.test.ts",
@@ -54,6 +55,7 @@
       "packages/extensions/src/__tests__/email-outreach-agent-explicit-context-selection-agent.test.ts",
       "packages/extensions/src/__tests__/podcast-artifacts-episode-registration.test.ts",
       "packages/extensions/src/__tests__/w3-media-display-registration.test.ts",
+      "packages/objects/src/__tests__/artifact-bridge.test.ts",
       "packages/objects/src/__tests__/blog-image-artifact-manifest.test.ts",
       "packages/objects/src/__tests__/seed-pack-content-manifest.test.ts",
       "packages/objects/src/__tests__/seed-pack-email-legal-manifest.test.ts",
@@ -89,17 +91,30 @@
       "src/lib/dev-instance-provisioning/__tests__/dev-instance-provisioning.integration.test.ts"
     ],
     "The name or the pin of the pack is what the test checks.": [
+      "docker/wayflow/tests/fixtures/hand_authored_context_subflow.json",
       "packages/agents/src/__tests__/blog-idea-selection-binding.test.tsx",
+      "packages/agents/src/__tests__/build-agent-template-seed.test.ts",
       "packages/agents/src/__tests__/context-selector-renderer-id-resolution.test.tsx",
       "packages/agents/src/__tests__/context-selector-renderer.test.tsx",
+      "packages/agents/src/__tests__/creation-flow-packages.test.ts",
+      "packages/agents/src/__tests__/oas-runtime-invariants.test.ts",
+      "packages/agents/src/__tests__/platform-supplied-flow-inputs.test.ts",
       "packages/agents/src/__tests__/removal-gate.test.ts",
       "packages/extensions/src/__tests__/actions-system-protection.test.ts",
       "packages/extensions/src/__tests__/connector-pins-3924.test.ts",
       "packages/extensions/src/__tests__/connector-pins-4226.test.ts",
       "packages/extensions/src/__tests__/connector-pins-4248.test.ts",
+      "packages/extensions/src/__tests__/contextslots-require-explicit-context-selection-agent.test.ts",
       "packages/extensions/src/__tests__/dev-extensions-lock.test.ts",
       "packages/extensions/src/__tests__/naming-conformance.test.ts",
       "packages/extensions/src/__tests__/registry.test.ts",
+      "packages/sdk-extensions/src/__tests__/access-config.test.ts",
+      "packages/skills/src/agent-assigned-skills-teardown.test.ts",
+      "packages/skills/src/agent-skill-assignability.test.ts",
+      "packages/skills/src/assignable-skill-search.test.ts",
+      "packages/skills/src/extension-skill-resolver.test.ts",
+      "packages/skills/src/skill-id-vendor-names.test.ts",
+      "packages/skills/src/skills-store-uninstall-assignment-teardown.test.ts",
       "src/lib/__tests__/dev-screenshot-fixture.test.ts",
       "src/lib/__tests__/dev-screenshot-producer.test.ts",
       "src/lib/__tests__/integration/demote-optional-extension-anchors.test.ts",
@@ -227,14 +242,8 @@
     "packages/agents/src/__tests__/skills-step-freeze-follows-the-run.integration.test.ts": {
       "@cinatra-ai/blog-draft-writer-agent": 1
     },
-    "packages/chat/src/__tests__/classify-mentions.test.ts": {
-      "@cinatra-ai/contact-discovery-agent": 2
-    },
     "packages/chat/src/__tests__/live-turn-keeps-the-fired-card-3053.test.tsx": {
       "@cinatra-ai/blog-draft-writer-agent": 2
-    },
-    "packages/chat/src/__tests__/scoped-agent-dispatch-streams.test.ts": {
-      "@cinatra-ai/contact-discovery-agent": 5
     },
     "packages/extensions/src/__tests__/actions-system-protection.test.ts": {
       "@cinatra-ai/nango-connector": 1
@@ -316,9 +325,6 @@
     "packages/extensions/src/__tests__/registry.test.ts": {
       "@cinatra-ai/nango-connector": 1
     },
-    "packages/extensions/src/__tests__/removal-failure.test.ts": {
-      "@cinatra-ai/nango-connector": 3
-    },
     "packages/extensions/src/__tests__/required-in-prod.test.ts": {
       "@cinatra-ai/automation-authoring-skill": 1,
       "@cinatra-ai/blog-content-skill": 1,
@@ -377,7 +383,6 @@
     "packages/sdk-extensions/src/__tests__/access-config.test.ts": {
       "@cinatra-ai/anthropic-connector": 2,
       "@cinatra-ai/gemini-connector": 1,
-      "@cinatra-ai/github-connector": 1,
       "@cinatra-ai/gmail-connector": 1,
       "@cinatra-ai/openai-connector": 3
     },
@@ -391,11 +396,6 @@
     "packages/skills/src/assignable-skill-search.test.ts": {
       "@cinatra-ai/blog-content-skill": 4
     },
-    "packages/skills/src/bundled-skill-registration.test.ts": {
-      "@cinatra-ai/media-transcript-agent": 3,
-      "@cinatra-ai/web-research-skill": 10,
-      "@cinatra-ai/wordpress-mcp-connector": 1
-    },
     "packages/skills/src/extension-skill-resolver.test.ts": {
       "@cinatra-ai/blog-content-skill": 3,
       "@cinatra-ai/chat-assistant-core-skill": 5,
@@ -406,9 +406,6 @@
       "@cinatra-ai/blog-writing-skill": 1,
       "@cinatra-ai/brand-voice-matcher-skill": 1,
       "@cinatra-ai/web-research-skill": 1
-    },
-    "packages/skills/src/llm-matching/__tests__/visibility-vendored-workspace.test.ts": {
-      "@cinatra-ai/author-agent": 2
     },
     "packages/skills/src/recommendation/recommend.server.test.ts": {
       "@cinatra-ai/blog-post-matcher-skill": 3
