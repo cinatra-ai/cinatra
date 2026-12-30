@@ -317,7 +317,7 @@ async function refusedAsConflict(run: () => Promise<unknown>): Promise<unknown> 
 /** Reads the body of the request, and hands on a request with exactly this body: the caller's own is read once. */
 async function jsonBody(args: unknown[]): Promise<Record<string, unknown>> {
   const given = args[0] as Request;
-  const sent = await given.text().catch(() => "");
+  const sent = String(await given.text().catch(() => ""));
   args[0] = new Request("http://localhost/", { method: "POST", headers: given.headers, body: sent });
   const body: unknown = await new Response(sent).json().catch(() => null);
   return typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
@@ -403,6 +403,7 @@ const GATEWAY_MEMBER_RULES: Record<GatewayMember | StructuralGatewayMember, Gate
     return proceed();
   },
   removeNangoConnectionRecord: async ({ args, decide, proceed }) => {
+    copyFields<Argument<"removeNangoConnectionRecord", 2>>(args, 2, { scope: true, userId: true });
     await decide({ connectorKey: text(args[0]), connectionIds: [text(args[1])] });
     return proceed();
   },
