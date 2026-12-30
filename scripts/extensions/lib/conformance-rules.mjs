@@ -10,7 +10,6 @@ import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { join, relative, resolve, sep } from "node:path";
 import {
-  candidateFile as candidateFileOfTree,
   checkConnectorManifestBorder as checkConnectorManifestBorderOfTree,
   checkDeclaredLogo as checkDeclaredLogoOfTree,
   checkManifest as checkManifestOfTree,
@@ -605,13 +604,4 @@ export function checkDeclaredLogo(pkgDir, pkg, { packed, ...options } = {}) {
 
 export function checkConnectorManifestBorder(pkgDir, pkg, rules) {
   return checkConnectorManifestBorderOfTree(folderTree(pkgDir), pkg, rules);
-}
-
-export function candidateFile(pkgDir, relNoExt) {
-  return candidateFileOfTree(folderTree(pkgDir), relNoExt);
-}
-
-/** True for a file; a folder of that name is none (reading it would end the whole check). */
-export function isFileAt(pkgDir, rel) {
-  return folderTree(pkgDir).isFile(rel);
 }
