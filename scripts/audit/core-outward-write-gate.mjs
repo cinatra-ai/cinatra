@@ -435,33 +435,60 @@ export function scan(repoRoot = REPO_ROOT) {
   const holds = (module) => moduleExports(module).filter((s) => declared(s).declarations?.some((d) => d.getSourceFile() === module.declarations[0].getSourceFile())).map(nameOf).filter(Boolean);
 
   const partsOf = (type) => (type.isUnion() ? type.types : [type]);
+  const isUnknown = (type) => Boolean(type.flags & ts.TypeFlags.Any);
   const EMPTY = ts.TypeFlags.Never | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void;
+  /** False for a member that core does not write: one of TypeScript's own types (`name` of an `Error`), or one made out of an unknown type. */
+  const isWritten = (member) => (member.declarations?.length ? member.declarations.some((d) => !program.isSourceFileDefaultLibrary(d.getSourceFile())) : !isUnknown(checker.getTypeOfSymbol(member)));
   /** False for a member that is only ever a function, or never there. */
   const holdsValue = (member) => partsOf(checker.getTypeOfSymbol(member)).some((t) => !(t.flags & EMPTY) && !t.getCallSignatures().length);
-  const fieldsOf = (type) => checker.getPropertiesOfType(type).filter((m) => TASK_WORDS.has(plain(m.name)) && holdsValue(m)).map((m) => m.name);
-  const isUnknown = (type) => Boolean(type.flags & ts.TypeFlags.Any);
+  const fieldsOf = (members) => members.filter((m) => m.flags & ts.SymbolFlags.PropertyOrAccessor && TASK_WORDS.has(plain(m.name)) && isWritten(m) && holdsValue(m)).map((m) => m.name);
+  /** The fields of a type as TypeScript knows it, once for each way it can be. */
+  const knownWays = (type) => partsOf(type).map((t) => fieldsOf(checker.getPropertiesOfType(t)));
   /** Each part's fields put together, for every way the parts can be. */
   const together = (parts) => parts.reduce((all, part) => all.flatMap((a) => part.map((b) => [...a, ...b])), [[]]);
+  /** What the name in a written type stands for: `A`, `a.A`, `import("...").A`, or a base behind `extends`. */
+  const typeNamed = (node) => {
+    const name = ts.isTypeReferenceNode(node) ? node.typeName : ts.isExpressionWithTypeArguments(node) ? node.expression : ts.isImportTypeNode(node) ? node.qualifier : undefined;
+    return name && { symbol: declared(checker.getSymbolAtLocation(name)) };
+  };
+  const aliasOf = (symbol) => symbol.declarations.find(ts.isTypeAliasDeclaration);
+  const basesOf = (symbol) => symbol.declarations.filter(ts.isInterfaceDeclaration).flatMap((d) => d.heritageClauses ?? []).flatMap((h) => h.types);
+  /** The types a declared type is put together from. */
+  const partsWritten = (symbol) => (aliasOf(symbol) ? [aliasOf(symbol).type] : basesOf(symbol));
+  /** True when a part of a written type comes from an outside package, which the check does not read, through as many names as there are. */
+  const hasOutsidePart = (node, seen = new Set()) => {
+    if (isUnknown(checker.getTypeFromTypeNode(node))) return true;
+    if (ts.isParenthesizedTypeNode(node)) return hasOutsidePart(node.type, seen);
+    if (ts.isUnionTypeNode(node) || ts.isIntersectionTypeNode(node)) return node.types.some((t) => hasOutsidePart(t, seen));
+    const named = typeNamed(node);
+    if (!named) return false;
+    if (!named.symbol?.declarations?.length || (node.typeArguments ?? []).some((t) => hasOutsidePart(t, seen))) return true;
+    if (seen.has(named.symbol)) return false;
+    seen.add(named.symbol);
+    return partsWritten(named.symbol).some((t) => hasOutsidePart(t, seen));
+  };
   /**
-   * The fields of a written type, once for each way it can be. An outside package is not read, and a part from one
-   * makes the whole type unknown to TypeScript: then the parts are read one by one, also behind the name of a type.
+   * The fields of a written type, once for each way it can be. TypeScript knows a type without an outside part. Of one
+   * with such a part only the members count that are written in core, in the parts it is put together from.
    */
   const waysOf = (node, seen = new Set()) => {
-    const type = checker.getTypeFromTypeNode(node);
-    if (!isUnknown(type)) return partsOf(type).map(fieldsOf);
+    if (!hasOutsidePart(node)) return knownWays(checker.getTypeFromTypeNode(node));
     if (ts.isParenthesizedTypeNode(node)) return waysOf(node.type, seen);
     if (ts.isUnionTypeNode(node)) return node.types.flatMap((t) => waysOf(t, seen));
     if (ts.isIntersectionTypeNode(node)) return together(node.types.map((t) => waysOf(t, seen)));
-    const name = ts.isTypeReferenceNode(node) ? node.typeName : ts.isExpressionWithTypeArguments(node) ? node.expression : undefined;
-    const alias = name && declared(checker.getSymbolAtLocation(name))?.declarations?.find(ts.isTypeAliasDeclaration);
-    return alias && !seen.has(alias) ? waysOf(alias.type, new Set([...seen, alias])) : [[]];
+    const symbol = typeNamed(node)?.symbol;
+    return symbol?.declarations?.length && !seen.has(symbol) ? waysOfDeclared(symbol, new Set([...seen, symbol])) : [[]];
   };
-  /** The name of a type for tasks that is declared here: an interface, a type or a class, with the members it takes from other types. */
+  const waysOfDeclared = (symbol, seen) => {
+    if (aliasOf(symbol)) return waysOf(aliasOf(symbol).type, seen);
+    if (!basesOf(symbol).some((t) => hasOutsidePart(t))) return knownWays(checker.getDeclaredTypeOfSymbol(symbol));
+    return together([[fieldsOf([...symbol.members.values()])], ...basesOf(symbol).map((t) => waysOf(t, seen))]);
+  };
+  /** The name of a type for tasks that is declared here: an interface, a type or a class. */
   const taskTypeAt = (n) => {
     if (!(ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n) || ts.isClassDeclaration(n)) || !n.name) return undefined;
-    const unknown = ts.isInterfaceDeclaration(n) ? (n.heritageClauses ?? []).flatMap((h) => h.types).filter((t) => isUnknown(checker.getTypeFromTypeNode(t))) : [];
-    const ways = ts.isTypeAliasDeclaration(n) ? waysOf(n.type) : together([[fieldsOf(checker.getDeclaredTypeOfSymbol(checker.getSymbolAtLocation(n.name)))], ...unknown.map((t) => waysOf(t))]);
-    return ways.some(forTasks) ? n.name.text : undefined;
+    const symbol = checker.getSymbolAtLocation(n.name);
+    return waysOfDeclared(symbol, new Set([symbol])).some(forTasks) ? n.name.text : undefined;
   };
 
   const imports = [];

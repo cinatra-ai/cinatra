@@ -939,6 +939,19 @@ it("36 each written form of such a type is read", () => {
     "import * as React from 'react'; export interface T extends React.HTMLAttributes<HTMLElement> { title: string; dueDate: string }",
     "import * as React from 'react'; import type { Both } from './parts'; export interface T extends React.HTMLAttributes<HTMLElement>, Omit<Both, 'id'> { id: string }",
     "import type { DueProps } from './parts'; export interface T extends DueProps { title: string }",
+    // A known type that takes a field from one with an outside part, through as many names as there are.
+    "import type { Base } from './parts'; export interface T extends Base { title: string }",
+    "import type { Base } from './parts'; interface Next extends Base { id: string } export interface T extends Next { title: string }",
+    "import type { Base } from './parts'; export type T = Base & { title: string };",
+    "import type { Base } from './parts'; export type T = (Base | { kind: 'note' }) & { title: string };",
+    "export type T = Record<'title' | 'dueDate', string>;",
+    "export class T extends Error { name = 'late'; constructor(readonly deadline: Date) { super('late'); } }",
+    "import type * as parts from './parts'; export type T = parts.Base & { title: string };",
+    "import type * as parts from './parts'; export interface T extends parts.Base { title: string }",
+    "export type T = import('./parts').DueProps & { title: string };",
+    "import * as React from 'react'; const attributes = () => ({} as React.HTMLAttributes<HTMLElement>); export type T = ReturnType<typeof attributes> & { title: string; dueDate: string };",
+    "import * as React from 'react'; type Page<X> = { title: string; body: X }; export type T = Page<React.ReactNode> & { dueDate: string };",
+    "import * as React from 'react'; export class T extends React.Component { title = ''; dueDate = ''; }",
     "import { makeTask } from './parts'; export type T = ReturnType<typeof makeTask>;",
     // A text or a function: the member can hold a value.
     "export type T = { title: string | (() => string); dueDate: string };",
@@ -946,7 +959,7 @@ it("36 each written form of such a type is read", () => {
   ];
   const files = Object.fromEntries(forms.map((source, i) => [`src/lib/form-${i}.ts`, `${source}\nexport {};\n`]));
   // One type with the date alone, and one that is for tasks itself.
-  files["src/lib/parts.ts"] = "import * as React from 'react';\nexport type DueProps = React.HTMLAttributes<HTMLElement> & Due;\nexport const makeTask = () => ({ title: '', dueDate: '' });\nexport type Due = { dueDate: string };\nexport type Both = { id: string; title: string; dueDate: string };\n";
+  files["src/lib/parts.ts"] = "import * as React from 'react';\nexport type DueProps = React.HTMLAttributes<HTMLElement> & Due;\nexport interface Base extends DueProps {}\nexport const makeTask = () => ({ title: '', dueDate: '' });\nexport type Due = { dueDate: string };\nexport type Both = { id: string; title: string; dueDate: string };\n";
   const wanted = forms.map((_, i) => `src/lib/form-${i}.ts type T`);
   expect(typesIn(files)).toEqual([...wanted, "src/lib/parts.ts type Both"].sort());
 }, 120_000);
@@ -970,6 +983,18 @@ export type Made = ReturnType<typeof make>;
 export type Props = React.HTMLAttributes<HTMLElement> & { title: string; dueDate?: Change };
 export interface Row extends React.HTMLAttributes<HTMLElement> { title: string }
 export type Circle = Circle & { title: string };
+export interface Ring extends Ring, React.HTMLAttributes<HTMLElement> { title: string }
+// The title is a member of the outside package.
+export type Link = Pick<React.HTMLAttributes<HTMLElement>, "title"> & { dueDate: string };
+export interface Anchor extends Pick<React.HTMLAttributes<HTMLElement>, "title"> { dueDate: string }
+const link = () => ({}) as Link;
+export type Linked = ReturnType<typeof link>;
+// The name is a member of TypeScript's own type, or of no member at all.
+export class Late extends Error { constructor(readonly deadline: Date) { super("late"); } }
+export type Due = Error & { dueDate: string };
+export type Upload = Pick<File, "name"> & { dueDate: string };
+export interface Cell<Name> extends React.HTMLAttributes<HTMLElement> { dueDate: string; of: Name }
+export type Parted = (React.HTMLAttributes<HTMLElement> & { title: string }) | { dueDate: string };
 export type List = Task[];
 export const value = { title: "Review", dueDate: "2027-01-01" };
 `;
@@ -986,13 +1011,16 @@ export const value = { title: "Review", dueDate: "2027-01-01" };
   expect([typesIn({ [FILE]: made }), typesIn({ [FILE]: made, "tsconfig.json": loose })]).toEqual([[], [`${FILE} type Made`]]);
 }, 120_000);
 
-it("38 a type that is made from an unknown one is not read (a stated limit)", () => {
+it("38 what another type makes out of one with an outside part is not read (a stated limit)", () => {
   const forms = {
     [`import * as React from "react";\ntype Mixed = React.HTMLAttributes<HTMLElement> & { id: string; title: string; dueDate: string };`]: ["Mixed"],
     "export type A = Omit<Mixed, 'id'>;": [],
     "export type B = Partial<Mixed>;": [],
     "const mix = (): Mixed => ({} as Mixed);\nexport type C = ReturnType<typeof mix>;": [],
-    "export type D = Pick<Mixed, 'title' | 'dueDate'>;": ["D"],
+    "export type D = Pick<Mixed, 'title' | 'dueDate'>;": [],
+    "interface Dated extends React.HTMLAttributes<HTMLElement> { dueDate: string }\nexport type G = Partial<Dated> & { title: string };": [],
+    "export type E = React.PropsWithChildren<{ title: string; dueDate: string }>;": [],
+    "type With<X> = React.HTMLAttributes<HTMLElement> & X;\nexport type F = With<{ title: string; dueDate: string }>;": [],
   };
   expect(typesIn({ [FILE]: Object.keys(forms).join("\n") })).toEqual(Object.values(forms).flat().map((name) => `${FILE} type ${name}`).sort());
 }, 120_000);

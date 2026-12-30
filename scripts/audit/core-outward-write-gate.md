@@ -74,8 +74,10 @@ Both stand only under `recorded`, and a further place of the same name in a file
   `.ts`, `.tsx` or `.d.ts` file, that has one of `TASK_NAMES` together with one of `TASK_FIELDS`, spelled
   as for a table. TypeScript says which members it has, those it takes from another type or from another file of
   core among them, with the options of the product's `tsconfig.json`. Of a type that is one of several (`A | B`), each
-  is read by itself. A part from an outside package is not read. In `A & B` and `extends A, B` the other parts still
-  are, also behind the name of a type; the forms where they are not stand under "Next stage". A member counts when it
+  is read by itself. A member of TypeScript's own types does not count (`name` of an `Error`). An outside package is not read. Of a type with a part from one, only the
+  members count that are written in core: those of its object types and interfaces, through `&`, `|`, `extends` and
+  the names of types, through as many steps as there are. What another type makes out of such a part does not count
+  (`Pick`, `Omit`, `Partial`, a generic of core or of a package). A member counts when it
   can hold a value: a method, a member that is only ever a function, a `static` member and one that is never
   there (`dueDate?: never`) do not. The failure names it as `type <name>`. It cannot be put on the list, so
   nothing is compared with the base branch.
@@ -182,11 +184,13 @@ Each row is one test with the same number.
   member (`tasks: { title: string; dueDate: string }[]`), and a class expression. Neither is one that an
   outside package makes from a value, such as a schema of `zod` or a table of `drizzle`, nor the members a type
   takes from an outside package. A member whose own type comes from an outside package counts as one that holds a value.
-- A type that is made from one with a part from an outside package is not read as one for tasks: `Omit<P, "id">`,
-  `Partial<P>`, `ReturnType<typeof f>`, a branch of a conditional type and `import("./parts").P & { ... }`, where `P`, or
-  what `f` returns, is `React.HTMLAttributes<HTMLElement> & { ... }`. `P` itself is read. Neither are the fields given to a
-  generic type that has such a part or comes from an outside package (`React.PropsWithChildren<{ ... }>`). Beside such a part, a field that
-  another part takes away again (`& { dueDate?: never }`) still counts.
+- Of a type with a part from an outside package, what another type makes out of it is not read: `Partial<P>`,
+  `Omit<P, "id">`, `ReturnType<typeof f>`, `Holder["props"]` or a branch of a conditional type, where `P`, what `f` returns, or that
+  member is `React.HTMLAttributes<HTMLElement> & { ... }`. `P` itself is read. The same holds when the outside type is only an
+  argument (`Readonly<Row<React.ReactNode>>`, `Record<"title" | "dueDate", React.ReactNode>`), and for the fields given
+  to a generic type that has such a part or comes from a package (`React.PropsWithChildren<{ ... }>`). In a type with such a part, a
+  field that another part takes away again (`& { dueDate?: never }`) still counts.
+- A member with a `#` before its name (`#title`) is not read as a field of a type for tasks.
 - A table for tasks with none of the planning fields, for example only an id, a title and a status, is not
   seen. Neither is a function for tasks under a name of its own, such as `createProjectTask`, when it uses
   no contract of the SDK.
