@@ -19,6 +19,7 @@
     "test:run-folder": {},
     "test:run-window": {},
     "test:screen-fill": {},
+    "test:settings-save-keeps-others": {},
     "test:typed-promotion-real-writer": {},
     "test:typed-schedule-adjust": {},
     "test:unknown-cost": {},

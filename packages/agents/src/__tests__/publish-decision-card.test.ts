@@ -11,12 +11,13 @@ import {
   PUBLISH_ROW_COLUMNS_MAX,
   PUBLISH_ROWS_MAX,
   declaredPublishRowsFor,
-  parsePublishDecisionCardState,
   publishDecisionCardRows,
   publishRowKind,
   type PublishRowDeclaration,
   type PublishDecisionCardState,
 } from "../publish-decision-card";
+// red-first-expect: publish-decision-card-transport
+import { parsePublishDecisionCardState } from "../publish-decision-card-transport";
 
 const COMMON = { runId: "run-1", agentName: "Launch writer", rows: [{ label: "Title", value: "Autumn launch" }] };
 
@@ -69,10 +70,28 @@ describe("parsePublishDecisionCardState", () => {
   });
 });
 
+// red-first-expect: keeps the renderer's name and every fact
+it("keeps the renderer's name and every fact of an item's header, and refuses a header that is not one", () => {
+  const facts = Array.from({ length: 10 }, (_, i) => `Fact ${i}`);
+  const header = { title: "Draft", typeLabel: "Page", objectType: "page", revisionId: "rev-1", facts, drawnBy: "page-view" };
+  const plain = { title: "First", typeLabel: "Page", objectType: "page", revisionId: "rev-0", facts: [] };
+  // The second header carries the further facts and the name, so each is seen to stay with its own header.
+  const row = { kind: "artifacts", label: "Pages", ref: "Abc_123-xyz", islandSrc: null, headers: [plain, header] };
+  const state = { state: "pending", ...COMMON, rows: [row], decisionId: "d1", mayDecide: true };
+  expect(parsePublishDecisionCardState(JSON.parse(JSON.stringify(state)))).toEqual(state);
+  // red-first-expect: a header as it came
+  for (const bad of [null, "Draft", { ...header, facts: "none" }, { ...header, extra: "x" },
+    { ...header, drawnBy: 7 }, { ...header, drawnBy: null }, { ...header, facts: Array.from({ length: 200 }, () => "f") },
+    { ...header, facts: [...facts.slice(0, 9), 7] }]) {
+    expect(parsePublishDecisionCardState({ ...state, rows: [{ ...row, headers: [plain, bad] }] }), "a header as it came").toBeNull();
+  }
+});
+
 describe("the split between the shape and the read", () => {
   const src = (name: string) => readFileSync(join(__dirname, "..", name), "utf8");
   it("the shape module a card imports reaches no store, database or server-only module", () => {
-    const imports = [...src("publish-decision-card.ts").matchAll(/from\s+"([^"]+)"|import\s+"([^"]+)"/g)].map((m) => m[1] ?? m[2]);
+    const code = src("publish-decision-card.ts").replace(/^import type .*$/gm, "");
+    const imports = [...code.matchAll(/from\s+"([^"]+)"|import\s+"([^"]+)"/g)].map((m) => m[1] ?? m[2]);
     expect(imports).toEqual([]);
   });
   it("the read is server-only and the session entry is a server action", () => {
@@ -205,7 +224,7 @@ describe("the row cap on the transport and the own-kind reading (pre-2)", () => 
 // the server-minted island address. Every case is red at C1's head 2ea9dbd1, where the kind is unreadable.
 describe("the artifacts row (C1b)", () => {
   const REF = "Abc_123-xyz";
-  const ARTIFACTS_ROW = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null };
+  const ARTIFACTS_ROW = { kind: "artifacts" as const, label: "Proposed page", ref: REF, islandSrc: null, headers: null };
   const DECL = { kind: "artifacts", label: "Proposed page", input: "reviewTargets" } as const;
 
   it.each([
@@ -218,8 +237,8 @@ describe("the artifacts row (C1b)", () => {
   });
 
   it.each([
-    ["no ref field", { kind: "artifacts", label: "Proposed page", islandSrc: null }],
-    ["no islandSrc field", { kind: "artifacts", label: "Proposed page", ref: REF }],
+    ["no ref field", { kind: "artifacts", label: "Proposed page", islandSrc: null, headers: null }],
+    ["no islandSrc field", { kind: "artifacts", label: "Proposed page", ref: REF, headers: null }],
     ["a ref that is not one base64url word", { ...ARTIFACTS_ROW, ref: "a b" }],
     ["a ref over 512 characters", { ...ARTIFACTS_ROW, ref: "a".repeat(513) }],
     ["an empty ref", { ...ARTIFACTS_ROW, ref: "" }],
@@ -231,16 +250,16 @@ describe("the artifacts row (C1b)", () => {
     // pre-1 MUST-FIX 1: exactly the four own keys, as the compiler and the stored reader hold their shapes.
     ["an extra targets field", { ...ARTIFACTS_ROW, targets: [{ artifactId: "a", representationRevisionId: "r" }] }],
     ["an extra value field", { ...ARTIFACTS_ROW, value: "x" }],
-    ["an inherited ref and islandSrc", Object.assign(Object.create({ ref: REF, islandSrc: null }), { kind: "artifacts", label: "Proposed page" })],
-    ["an inherited label", Object.assign(Object.create({ label: "Proposed page" }), { kind: "artifacts", ref: REF, islandSrc: null })],
+    ["an inherited ref and islandSrc", Object.assign(Object.create({ ref: REF, islandSrc: null }), { kind: "artifacts", label: "Proposed page", headers: null })],
+    ["an inherited label", Object.assign(Object.create({ label: "Proposed page" }), { kind: "artifacts", ref: REF, islandSrc: null, headers: null })],
     // pre-2 MUST-FIX 1: a key with a comma joins to the same text as two keys, so a key-text comparison is not exact.
     [
       "an own \"label,ref\" key over an inherited label and ref",
-      Object.assign(Object.create({ label: "Proposed page", ref: REF }), { kind: "artifacts", islandSrc: null, "label,ref": 1 }),
+      Object.assign(Object.create({ label: "Proposed page", ref: REF }), { kind: "artifacts", islandSrc: null, headers: null, "label,ref": 1 }),
     ],
     [
       "a hidden own label beside an extra field",
-      Object.defineProperty({ kind: "artifacts", ref: REF, islandSrc: null, targets: [] }, "label", { value: "Proposed page", enumerable: false }),
+      Object.defineProperty({ kind: "artifacts", ref: REF, islandSrc: null, headers: null, targets: [] }, "label", { value: "Proposed page", enumerable: false }),
     ],
     ["an extra symbol key", { ...ARTIFACTS_ROW, [Symbol("targets")]: [] }],
   ])("refuses an artifacts row with %s", (_name, row) => {
@@ -256,7 +275,7 @@ describe("the artifacts row (C1b)", () => {
     const seen: unknown[] = [];
     const rows = publishDecisionCardRows(decls, surfaced, (row, raw) => {
       seen.push([row, raw]);
-      return { kind: "artifacts", label: row.label, ref: REF, islandSrc: null };
+      return { kind: "artifacts", label: row.label, ref: REF, islandSrc: null, headers: null };
     });
     expect(rows).toEqual([{ label: "Title", value: "About us" }, ARTIFACTS_ROW]);
     expect(seen).toEqual([[DECL, surfaced.reviewTargets]]);

@@ -406,11 +406,37 @@ describe("createServerHandler API key persistence (cinatra#1407 defect 1)", () =
       serverUrl: "https://k",
       nangoConnectionId: "external-mcp-old",
     });
-    const r = await createServerHandler({ id: "k1", label: "K-renamed", serverUrl: "https://k2", scope: "user" });
+    const r = await createServerHandler({ id: "k1", label: "K-renamed", serverUrl: "https://k", scope: "user" });
     expect(r.banner).toBe("saved");
     expect(servers.get("k1")?.nangoConnectionId).toBe("external-mcp-old");
     expect(importedApiKeys).toHaveLength(0);
     expect(revokedConnections).toHaveLength(0);
+  });
+
+  it("a changed address asks for the key again (cinatra#8258)", async () => {
+    const stored = { id: "k1", scope: "user", userId: "u1", label: "Stored name", serverUrl: "https://k", nangoConnectionId: "external-mcp-old" };
+    servers.set("k1", stored);
+    const moved = { id: "k1", label: "New name", serverUrl: "https://k2", scope: "user" };
+    for (const apiKey of [undefined, "", "  "]) {
+      const answer = await createServerHandler({ ...moved, apiKey }).catch((err: Error) => err.message);
+      expect(answer).toBe(
+        "The URL of Stored name changed, and the saved API key belongs to the old one. Enter the key again, or delete this server and add it with the new URL.",
+      );
+    }
+    expect(servers.get("k1")).toBe(stored);
+    expect([importedApiKeys, revokedConnections]).toEqual([[], []]);
+    // With the key, the server moves and its connection is a new one.
+    await createServerHandler({ ...moved, apiKey: "sk-new" });
+    const saved = servers.get("k1")!;
+    expect(saved.serverUrl).toBe("https://k2");
+    expect(importedApiKeys.map((one) => one.connectionId)).toEqual([saved.nangoConnectionId]);
+    expect(revokedConnections).toEqual(["external-mcp-old"]);
+  });
+
+  it("a server without a key changes its address without being asked for one (cinatra#8258)", async () => {
+    servers.set("k1", { id: "k1", scope: "user", userId: "u1", label: "K", serverUrl: "https://k", nangoConnectionId: null });
+    await createServerHandler({ id: "k1", label: "K", serverUrl: "https://k2", scope: "user" });
+    expect(servers.get("k1")).toMatchObject({ serverUrl: "https://k2", nangoConnectionId: null });
   });
 
   it("RE-KEYING imports a NEW connection and revokes the PRIOR one", async () => {

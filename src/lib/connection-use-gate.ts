@@ -554,7 +554,7 @@ async function settleConnectionUse(input: {
   // can fetch after a deny that wasn't audited first.
   await logDeniedAuditEventStrictWithCooldown({
     ...auditBase,
-    ...(forCall ? { deniedCooldown: refusalCooldown(identity.id, decision.reason, forCall.organizationId) } : {}),
+    ...(forCall ? { deniedCooldown: refusalCooldown(runId, identity.id, decision.reason, forCall.organizationId) } : {}),
   });
 
   if (decision.reason === "no_actor") {
@@ -610,11 +610,11 @@ export type ConnectionCall = {
 };
 
 /**
- * One process records the same refusal again only after a minute. Refusals at
- * the same moment can each leave a record.
+ * One process records the same refusal again only after a minute, and the refusal
+ * of another run always. Refusals at the same moment can each leave a record.
  */
-function refusalCooldown(...parts: Array<string | null>) {
-  return { discriminator: JSON.stringify(parts) };
+function refusalCooldown(runId: string | undefined, ...parts: Array<string | null>) {
+  return { discriminator: JSON.stringify([runId ?? null, ...parts]) };
 }
 
 /**
@@ -698,7 +698,7 @@ export async function refuseConnectionForCall(input: {
     operation: "use",
     runId: call.runId,
     metadata: { connectorKey, source, registrationId, connectionId, reason },
-    deniedCooldown: refusalCooldown(connectorKey, registrationId, connectionId, reason, call.organizationId),
+    deniedCooldown: refusalCooldown(call.runId, connectorKey, registrationId, connectionId, reason, call.organizationId),
   });
   if (!call.userId || !call.organizationId) throw connectionCallMissing();
   throw new ConnectionUseDeniedError({ statusCode: 403, reason: "forbidden", message });
@@ -797,6 +797,45 @@ export class ConnectionAvailabilityUnknownError extends Error {
   constructor() { super("Connection availability could not be confirmed. Try again later."); }
 }
 
+/**
+ * The saved records of every connection, by connection key, straight from the
+ * database: no cache, no default. Undefined when none are stored. A fault or a
+ * value that is no object by connection key throws.
+ */
+export async function readStoredConnectionRecords(): Promise<Record<string, unknown> | undefined> {
+  const { readConnectorConfigurationForPreflight } = await import("@/lib/database-metadata");
+  const records = (await readConnectorConfigurationForPreflight("nango_connections"))?.connections;
+  if (records !== undefined && (!records || typeof records !== "object" || Array.isArray(records))) throw new ConnectionAvailabilityUnknownError();
+  return records as Record<string, unknown> | undefined;
+}
+
+/**
+ * Whether a connection left its registration behind: the list of the connector's records was read and does not hold it.
+ * An external MCP server never has a saved record, so its registration is never one.
+ */
+export function isLeftRegistration(
+  records: Record<string, unknown> | undefined,
+  connectorKey: string,
+  connectionId: string,
+): boolean {
+  const saved = records && Object.hasOwn(records, connectorKey) ? records[connectorKey] : undefined;
+  if (connectorKey === "externalMcp" || !Array.isArray(saved)) return false;
+  return saved.every((record: { connectionId?: unknown } | null) => {
+    const id = record?.connectionId;
+    return typeof id === "string" && id !== "" && id !== connectionId;
+  });
+}
+
+/**
+ * The rows without the registrations that were left behind, so that such a row does not stand beside a usable one.
+ * When the records cannot be read, every row stays.
+ */
+export async function rowsNotLeftBehind(rows: readonly NangoConnectionIdentity[]): Promise<NangoConnectionIdentity[]> {
+  if (rows.length < 2) return [...rows];
+  const records = await readStoredConnectionRecords().catch(() => undefined);
+  return rows.filter((row) => !isLeftRegistration(records, row.connectorKey, row.connectionId));
+}
+
 /** Required start predicate, separate from token fetching. Caller has already
  * authorized the connector PACKAGE. Discovery uses trusted human/runAs and the
  * existing grant/ceiling predicate, before any provider metadata query. */
@@ -858,7 +897,7 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
     const discovered = await listNangoConnectionsForScopeFilter(actor.organizationId ?? null,subjectUserId ?? "");
     // Only the package's OWN rows: a connection saved for another package never
     // counts, also when both declare its key (the decision below then refuses it).
-    const candidates = [...new Map(discovered.filter(row => !row.deletedAt && row.connectorPackageId === packageId).map(row => [row.id,row])).values()];
+    const candidates = await rowsNotLeftBehind([...new Map(discovered.filter(row => !row.deletedAt && row.connectorPackageId === packageId).map(row => [row.id,row])).values()]);
     const authorized: NangoConnectionIdentity[] = [];
     for (const row of candidates) {
       // Row grants, org and only:user ceilings remain load-bearing for admins.
@@ -890,13 +929,10 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
     }
     const accountRows = authorized.filter(row => row.connectorKey !== "externalMcp");
     if (accountRows.length) {
-      const { readConnectorConfigurationForPreflight } = await import("@/lib/database-metadata");
       const { getNangoSystem,listNangoConnectionAddressesForPreflight } = await import("@/lib/nango-system");
-      const store = await readConnectorConfigurationForPreflight("nango_connections");
-      const records = store?.connections;
-      if (records !== undefined && (!records || typeof records !== "object" || Array.isArray(records))) throw new ConnectionAvailabilityUnknownError();
+      const records = await readStoredConnectionRecords();
       if (ownPrimary && authorizedOwn.length > 1) {
-        const primaryOrder = (records as Record<string,unknown> | undefined)?.[ownPrimary.connectorKey];
+        const primaryOrder = records?.[ownPrimary.connectorKey];
         if (Array.isArray(primaryOrder)) {
           const first = (primaryOrder as SavedNangoConnection[]).find(record => authorizedOwn.some(row => row.connectorKey === ownPrimary.connectorKey && row.connectionId === record.connectionId));
           if (first) ownPrimary = authorizedOwn.find(row => row.connectorKey === ownPrimary.connectorKey && row.connectionId === first.connectionId) ?? ownPrimary;
@@ -905,7 +941,7 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
       const surface = getNangoSystem();
       if (!surface) throw new ConnectionAvailabilityUnknownError();
       const addresses = accountRows.flatMap(identity => {
-        const entries = (records as Record<string,unknown> | undefined)?.[identity.connectorKey];
+        const entries = records?.[identity.connectorKey];
         if (entries !== undefined && !Array.isArray(entries)) throw new ConnectionAvailabilityUnknownError();
         const record = (entries as SavedNangoConnection[] | undefined)?.find(r => r.connectionId === identity.connectionId);
         const providerConfigKey = record?.providerConfigKey || surface.providerConfigKeys[identity.connectorKey];

@@ -1,4 +1,5 @@
 import { eq, ne, desc, max, asc, and, or, ilike, sql, inArray, isNull, isNotNull, type SQL } from "drizzle-orm";
+import { restoreGateSchema, storeGateSchema } from "./gate-keys-not-from-run-inputs";
 import type { PublishRowsMap } from "./publish-decision-card";
 import type { AgentIOSpec } from "@cinatra-ai/objects";
 import { listSavedNangoConnections } from "@/lib/nango-system";
@@ -2481,7 +2482,7 @@ export async function writeDurableHitlGateArtifact(
       artifact.runId,
       artifact.reviewTaskId,
       artifact.xRenderer,
-      JSON.stringify(artifact.inputSchema ?? {}),
+      JSON.stringify(storeGateSchema(artifact.inputSchema ?? {})),
       JSON.stringify(artifact.values ?? {}),
       artifact.fieldName ?? null,
       materializedAt,
@@ -2521,7 +2522,7 @@ export async function readLatestDurableHitlGateArtifact(
     runId: row.run_id,
     reviewTaskId: row.review_task_id,
     xRenderer: row.x_renderer,
-    inputSchema: row.input_schema ?? {},
+    inputSchema: restoreGateSchema(row.input_schema ?? {}),
     values: row.gate_values ?? {},
     ...(row.field_name ? { fieldName: row.field_name } : {}),
   };

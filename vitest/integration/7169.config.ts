@@ -7,7 +7,7 @@ import * as path from "node:path";
 // with whatever the code says about them.
 //
 // The root config excludes `**/*.integration.test.ts`; this one includes the
-// suite, with a database created for this run on the given server.
+// suites, with a database created for this run on the given server.
 //   SUPABASE_DB_URL='<your scratch-database DSN>' pnpm test:connection-use-for-call
 // The REPOSITORY ROOT. This config lives in `vitest/integration/`, so `__dirname`
 // is that directory and every path below has to climb back out of it — the paths
@@ -32,10 +32,13 @@ export default defineConfig({
     globalSetup: [path.join(__dirname, "7169.global-setup.ts")],
     testTimeout: 120_000,
     hookTimeout: 120_000,
-    // Serial: the suite owns ONE shared schema.
+    // Serial: the suites own ONE shared schema.
     fileParallelism: false,
     include: [
       "src/lib/__tests__/external-mcp-server-use.integration.test.ts",
+      // cinatra#5114: who gets a registration that was left behind, when two
+      // people connect at once or the write fails.
+      "src/lib/__tests__/connection-left-registration.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {

@@ -2,12 +2,15 @@ import { randomUUID } from "node:crypto";
 import { NextRequest } from "next/server";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { withActorContext } from "@cinatra-ai/llm";
 import * as identities from "@cinatra-ai/extensions/connection-identity-store";
 import { defaultAccessPolicyForKind } from "@cinatra-ai/extensions/install-access-contract";
 import { writeExtensionAccessPolicy } from "@cinatra-ai/extensions/permissions-store";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 import {
+  buildRegisteredExternalMcpServerTools,
+  buildSingleExternalMcpTool,
   deleteExternalMcpServer,
   externalMcpKeylessConnectionId,
   importExternalMcpApiKeyConnection,
@@ -16,12 +19,13 @@ import {
   upsertExternalMcpServer,
 } from "@/lib/external-mcp-registry";
 import { decideExternalMcpServerUse } from "@/lib/external-mcp-server-use";
+import { fetchExternalMcpToolNames } from "../../../packages/agents/src/external-mcp-caller";
 import { replayStoreSchema } from "@/lib/test-support/store-schema-replay";
 import { POST } from "@/app/api/external-mcp/proxy/[serverId]/route";
 
 /**
  * cinatra#7169: who may use a registered outside server through the proxy
- * route. Registrations, records of connections, memberships, sharing settings
+ * route, and as the server that an agent names. Registrations, records of connections, memberships, sharing settings
  * and audit records are real rows; the session, the key store and the outside
  * server are supplied. The database is the suite's own (7169.global-setup.ts).
  */
@@ -44,6 +48,10 @@ vi.mock("@/lib/connector-client-providers", async (original) => ({
   ...(await original<object>()),
   listManagedExternalMcpEndpointUrls: () => h.sites,
 }));
+vi.mock("@cinatra-ai/mcp-server/credentials", async (original) => ({
+  ...(await original<object>()),
+  getMcpPublicBaseUrl: () => ({ publicBaseUrl: "https://app.example.test" }),
+}));
 vi.mock("@/lib/nango-system", async (original) => ({
   ...(await original<object>()),
   isNangoConfigured: () => true,
@@ -63,6 +71,15 @@ vi.mock("@/lib/fetch-with-timeout", async (original) => ({
   fetchWithTimeout: async (url: string, init: RequestInit) => {
     h.contacts.push({ url, authorization: new Headers(init.headers).get("authorization") });
     return Response.json({ jsonrpc: "2.0", id: 1, result: {} });
+  },
+}));
+
+// What an agent is compiled with is read from the server itself. This one never lists a tool.
+vi.mock("undici", async (original) => ({
+  ...(await original<object>()),
+  fetch: async (url: string | URL, init: RequestInit) => {
+    h.contacts.push({ url: String(url), authorization: new Headers(init.headers).get("authorization") });
+    return new Response(null, { status: 404 });
   },
 }));
 
@@ -159,6 +176,30 @@ async function callThroughProxy(serverId: string) {
   return { status: response.status, body: await response.json(), contacts: [...h.contacts] };
 }
 
+/** The tool that an agent gets for a server it names, for the actor frame of `signIn` when no call is given. */
+async function nameServer(idOrLabel: string, call?: Parameters<typeof buildSingleExternalMcpTool>[1]) {
+  const frame = h.session!;
+  // The signed-in session itself does not count here, only the frame.
+  h.session = undefined;
+  try {
+    return await withActorContext(frame, () => buildSingleExternalMcpTool(idOrLabel, call));
+  } finally {
+    h.session = frame;
+  }
+}
+
+/** The addresses and keys that were used to read the tool names an agent is compiled with. */
+async function compileFor(userId: string, organizationId: string | null) {
+  h.contacts.length = 0;
+  expect(await fetchExternalMcpToolNames({ userId, organizationId })).toEqual([]);
+  return [...new Set(h.contacts.map(({ url, authorization }) => `${url} ${authorization}`))];
+}
+
+/** The tool for a server that is contacted directly, with its key. */
+const directly = (server: Registration, key: string | null) => ({
+  type: "mcp", serverLabel: `external-${server.id}`, serverUrl: server.serverUrl, headers: { Authorization: `Bearer ${key}` },
+});
+
 /** Every record of the use of this server: by its registration, or by the record of its connection. */
 async function records(serverId: string, recordId?: string) {
   const { rows } = await db.query(
@@ -168,6 +209,14 @@ async function records(serverId: string, recordId?: string) {
     [serverId, recordId ?? ""],
   );
   return rows as Array<{ decision: string; reason: string | null }>;
+}
+
+/** Every record of a use of a connection by one person, allowed or refused. */
+async function usesBy(person: string) {
+  const { rows } = await db.query(
+    `SELECT decision, run_id FROM "${SCHEMA}".audit_events
+      WHERE operation = 'use' AND resource_type = 'connection' AND actor_principal_id = $1 ORDER BY created_at`, [person]);
+  return rows.map((row) => [row.decision, row.run_id]);
 }
 
 /** The refusals of one person: the reason and the registration of each. */
@@ -316,6 +365,34 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
         ? { status: 200, contacts: [{ url: moved.serverUrl, authorization: `Bearer ${key}` }] }
         : { status: 403, contacts: [] });
     });
+
+  it.each([
+    ["contacted directly", null], ["reached through the proxy route", ["find"]],
+  ])("the tool names of an agent are read from a server only for the one who may use it: a server %s", async (_how, allowedCatalogTools) => {
+    const { server, connectionId, key } = await register(true, "organization", { allowedCatalogTools });
+    onTestFinished(() => deleteExternalMcpServer(server.id));
+    const contact = [`${server.serverUrl} Bearer ${key}`];
+    for (const [who, organizationId, open] of [
+      [MEMBER, OWN, true], [OUTSIDER, OTHER, false], [FORMER, OWN, false], [MEMBER, null, false], [OWNER, OTHER, false],
+    ] as const) {
+      expect(await compileFor(who, organizationId), `${who} in ${organizationId}`).toEqual(open ? contact : []);
+    }
+    h.keys.delete(connectionId);
+    expect(await compileFor(MEMBER, OWN), "without its saved key").toEqual([]);
+    h.keys.set(connectionId, key!);
+    expect(await compileFor(OWNER, OWN)).toEqual(contact);
+    await inAnotherProcess(() => upsertExternalMcpServer({ ...server, scope: "user", userId: OWNER }));
+    expect(await compileFor(OWNER, OWN), "registered for one person by now").toEqual([]);
+  });
+
+  it("the registrations are listed once for all servers of an agent, also when the kept list runs out meanwhile", async () => {
+    const servers = [await register(true, "organization"), await register(true, "organization")];
+    onTestFinished(() => servers.forEach(({ server }) => deleteExternalMcpServer(server.id)));
+    const slots = globalThis as unknown as Record<string, unknown>;
+    h.beforeKey = async () => { slots.__cinatraExternalMcpServerCache = null; };
+    expect(await compileFor(MEMBER, OWN)).toEqual(servers.map(({ server, key }) => `${server.serverUrl} Bearer ${key}`));
+    expect(slots.__cinatraExternalMcpServerCache, "listed again").toBeNull();
+  });
 
   it("binds the key to the registration that was decided", async () => {
     const { server, key } = await register(true, "organization");
@@ -511,6 +588,185 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
     ]);
   });
 
+  // -------------------------------------------------------------------------
+  // The server that an agent names.
+  // -------------------------------------------------------------------------
+
+  const DIRECT = { allowedCatalogTools: null };
+
+  it.each(cases)("a server that an agent names: %s", async (_name, keyed, sharing, who, refused, over, session) => {
+    const { server, recordId, key } = await register(keyed, sharing, { ...DIRECT, ...over });
+    onTestFinished(() => deleteExternalMcpServer(server.id));
+    const read = vi.spyOn(h.keys, "get");
+    onTestFinished(() => read.mockRestore());
+    signIn(who, session);
+    const tool = await nameServer(server.id);
+    if (refused === null) {
+      expect(tool).toMatchObject(directly(server, key));
+      expect(await records(server.id, recordId)).toEqual([{ decision: "allowed", reason: null }]);
+      return;
+    }
+    expect(tool).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    expect(await records(server.id, recordId)).toEqual([{ decision: "denied", reason: refused }]);
+  });
+
+  const BRIDGE = { principalType: "ExternalA2AAgent", principalId: "bridge", organizationId: undefined, orgRole: undefined, authSource: "a2a" } as const;
+  const RUN = randomUUID();
+  type Caller = [name: string, frame: Partial<ActorContext>, call: Parameters<typeof buildSingleExternalMcpTool>[1], refused: string | null];
+  it.each<Caller>([
+    ["a run, for the person and the organization of the run", BRIDGE, { userId: MEMBER, organizationId: OWN, runId: RUN }, null],
+    ["a run of a person of another organization", BRIDGE, { userId: OUTSIDER, organizationId: OTHER, runId: RUN }, "cross_org"],
+    ["a run of a person who left", BRIDGE, { userId: FORMER, organizationId: OWN, runId: RUN }, "not_a_member"],
+    ["a run without a person", BRIDGE, { userId: null, organizationId: OWN, runId: RUN }, "no_person_or_organization"],
+    ["a run without an organization", BRIDGE, { userId: MEMBER, organizationId: null, runId: RUN }, "no_person_or_organization"],
+    ["a run without a person in the frame of a member", {}, { userId: null, organizationId: OWN, runId: RUN }, "no_person_or_organization"],
+    ["a frame that names nobody", BRIDGE, undefined, "no_person_or_organization"],
+    ["a job that works for a member", { principalType: "InternalWorker", principalId: "job", runAsUserId: MEMBER, authSource: "worker" }, undefined, null],
+    ["a job that works for nobody", { principalType: "InternalWorker", principalId: "job", authSource: "worker" }, undefined, "no_person_or_organization"],
+  ])("decides the server that an agent names for the one who asks: %s", async (_name, frame, call, refused) => {
+    const { server, recordId, key } = await register(true, "organization", DIRECT);
+    onTestFinished(() => deleteExternalMcpServer(server.id));
+    signIn(MEMBER, frame);
+    const tool = await nameServer(server.id, call);
+    if (refused === null) expect(tool).toMatchObject(directly(server, key));
+    else expect(tool).toBeNull();
+    expect(await records(server.id, recordId)).toEqual([{ decision: refused ? "denied" : "allowed", reason: refused }]);
+    const { rows } = await db.query(
+      `SELECT run_id FROM "${SCHEMA}".audit_events WHERE metadata->>'registrationId' = $1 OR resource_id = $2`, [server.id, recordId]);
+    expect(rows).toEqual([{ run_id: call?.runId ?? null }]);
+  });
+
+  it("does not use the server that an agent names without an actor frame, also when a member is signed in", async () => {
+    const { server, recordId } = await register(true, "organization", DIRECT);
+    onTestFinished(() => deleteExternalMcpServer(server.id));
+    signIn(MEMBER);
+    expect(await buildSingleExternalMcpTool(server.id)).toBeNull();
+    expect(await records(server.id, recordId)).toEqual([{ decision: "denied", reason: "no_person_or_organization" }]);
+  });
+
+  it("finds the server that an agent names by its label, and records nothing for a name that no server has", async () => {
+    const label = `Server ${randomUUID()}`;
+    const { server, key } = await register(true, "organization", { ...DIRECT, label });
+    onTestFinished(() => deleteExternalMcpServer(server.id));
+    signIn(MEMBER);
+    expect(await nameServer(label)).toMatchObject(directly(server, key));
+    const person = randomUUID();
+    signIn(person);
+    expect(await nameServer(`${label} 2`)).toBeNull();
+    expect(await usesBy(person)).toEqual([]);
+  });
+
+  it.each(["deleted", "switched off", "moved", "replaced by a private one", "given a list of catalog tools"])(
+    "offers the server that an agent names as it is stored, not as it is held: %s", async (event) => {
+      const { server, key } = await register(true, "organization", DIRECT);
+      onTestFinished(() => deleteExternalMcpServer(server.id));
+      listExternalMcpServers();
+      const moved = { ...server, serverUrl: `${server.serverUrl}/moved`, allowedTools: ["find"] };
+      await inAnotherProcess(async () => {
+        if (event === "deleted") deleteExternalMcpServer(server.id);
+        if (event === "switched off") upsertExternalMcpServer({ ...server, enabled: false });
+        if (event === "moved") upsertExternalMcpServer(moved);
+        if (event === "replaced by a private one") await register(true, "owner", { ...DIRECT, id: server.id });
+        if (event === "given a list of catalog tools") upsertExternalMcpServer({ ...server, allowedCatalogTools: ["find"] });
+      });
+      signIn(MEMBER);
+      const tool = await nameServer(server.id);
+      if (event === "moved") expect(tool).toMatchObject({ ...directly(moved, key), allowedTools: ["find"] });
+      else if (event === "given a list of catalog tools") {
+        expect(tool).toMatchObject({ serverUrl: `https://app.example.test/api/external-mcp/proxy/${server.id}`, headers: undefined });
+      } else expect(tool).toBeNull();
+    });
+
+  it.each(["refused by its connection", "refused before its connection is read"])("records the refusal of each run: %s", async (kind) => {
+    const { server } = await register(true, "owner", { ...DIRECT, enabled: kind === "refused by its connection" });
+    onTestFinished(() => deleteExternalMcpServer(server.id));
+    const person = randomUUID();
+    await db.query('INSERT INTO public."user"(id, name, email, "emailVerified") VALUES ($1, $1, $2, false)', [person, `${person}@example.test`]);
+    await db.query(
+      `INSERT INTO public."member"(id, "organizationId", "userId", "createdAt", role) VALUES ($1, $2, $3, now(), 'member')`,
+      [randomUUID(), OWN, person],
+    );
+    signIn(person);
+    const [first, second] = [randomUUID(), randomUUID()];
+    for (const runId of [first, first, second, undefined]) {
+      expect(await nameServer(server.id, { userId: person, organizationId: OWN, runId })).toBeNull();
+    }
+    // The same refusal of one run is recorded once within a minute.
+    expect(await usesBy(person)).toEqual([["denied", first], ["denied", second], ["denied", null]]);
+  });
+
+  it("does not offer a renamed registration, with another address and connection, for its old label", async () => {
+    const [label, renamed] = [`Old ${randomUUID()}`, `New ${randomUUID()}`];
+    const { server: old } = await register(true, "organization", { ...DIRECT, label });
+    onTestFinished(() => deleteExternalMcpServer(old.id));
+    listExternalMcpServers();
+    let other!: Awaited<ReturnType<typeof register>>;
+    await inAnotherProcess(async () => {
+      other = await register(true, "organization", { ...DIRECT, id: old.id, label: renamed });
+    });
+    signIn(MEMBER);
+    expect(await nameServer(label)).toBeNull();
+    // Its id still names it, and so does its new label once the list was read again.
+    expect(await nameServer(old.id)).toMatchObject(directly(other.server, other.key));
+    upsertExternalMcpServer(other.server); // this process reads the list again
+    expect(await nameServer(renamed)).toMatchObject(directly(other.server, other.key));
+    expect(await nameServer(label)).toBeNull();
+  });
+
+  it("gives a server with a list of catalog tools the address of the proxy route, without its key", async () => {
+    const { server, recordId } = await register(true, "organization");
+    onTestFinished(() => deleteExternalMcpServer(server.id));
+    const read = vi.spyOn(h.keys, "get");
+    onTestFinished(() => read.mockRestore());
+    signIn(MEMBER);
+    expect(await nameServer(server.id)).toMatchObject({
+      serverLabel: `external-${server.id}`, serverUrl: `https://app.example.test/api/external-mcp/proxy/${server.id}`, headers: undefined,
+    });
+    expect(read).not.toHaveBeenCalled();
+    expect(await records(server.id, recordId)).toEqual([{ decision: "allowed", reason: null }]);
+    signIn(OUTSIDER);
+    expect(await nameServer(server.id)).toBeNull();
+  });
+
+  it.each(["named by an agent", "in the list for a model"])("the saved key stays with the proxy route: %s", async (kind) => {
+    const id = randomUUID();
+    const serverUrl = `https://app.example.test/api/external-mcp/proxy/${id}`;
+    await register(true, "organization", { id, serverUrl });
+    onTestFinished(() => deleteExternalMcpServer(id));
+    const read = vi.spyOn(h.keys, "get");
+    onTestFinished(() => read.mockRestore());
+    signIn(MEMBER);
+    const tool = kind === "named by an agent"
+      ? await nameServer(id)
+      : (await buildRegisteredExternalMcpServerTools()).find((offered) => offered.serverLabel === `external-${id}`);
+    expect(tool).toMatchObject({ serverUrl, headers: undefined });
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("does not offer the server that an agent names when its connection was disconnected before its key arrived", async () => {
+    const { server, recordId } = await register(true, "organization", DIRECT);
+    onTestFinished(() => deleteExternalMcpServer(server.id));
+    h.beforeKey = () => identities.softDeleteNangoConnection(recordId!).then(() => undefined);
+    signIn(MEMBER);
+    expect(await nameServer(server.id)).toBeNull();
+    expect(h.beforeKey).toBeUndefined();
+    expect(await records(server.id, recordId)).toEqual([
+      { decision: "allowed", reason: null }, { decision: "denied", reason: "connection_changed" },
+    ]);
+  });
+
+  it("says in the log which server is left out and who can give access", async () => {
+    const { server } = await register(true, "owner", DIRECT);
+    onTestFinished(() => deleteExternalMcpServer(server.id));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    signIn(MEMBER);
+    expect(await nameServer(server.id)).toBeNull();
+    expect(warn.mock.calls).toEqual([[expect.stringContaining(server.id), expect.stringContaining("can give access")]]);
+  });
+
+  // The last one: it reads the modules anew.
   it("keeps the rule about connected sites: the first call of a process switches such a registration off", async () => {
     const { server } = await register(true, "organization");
     onTestFinished(() => {

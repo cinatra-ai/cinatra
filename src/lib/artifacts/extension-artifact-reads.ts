@@ -60,7 +60,6 @@ import {
 export {
   ArtifactContentRefusal,
   EXTENSION_ARTIFACT_CONTENT_MAX_BYTES,
-  EXTENSION_ARTIFACT_TEXT_MIME_RE,
   readArtifactRepresentationText,
   type ExtensionArtifactContent,
 } from "./artifact-representation-text";

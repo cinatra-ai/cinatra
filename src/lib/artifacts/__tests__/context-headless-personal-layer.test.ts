@@ -39,10 +39,6 @@ vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: async () => [{ id: "team-1" }],
   readProjectGrantsForUser: async () => [{ projectId: "proj-1" }],
 }));
-vi.mock("@cinatra-ai/mcp-server/obo-ceiling", () => ({
-  deriveOboCeilingChain: () => null,
-  oboCeilingContains: () => false,
-}));
 vi.mock("@/lib/authz/build-actor-context", () => ({
   // The real builder's shape, as this seam consumes it.
   buildActorContextFromPrimitive: (
@@ -84,7 +80,7 @@ function run(over: Record<string, unknown> = {}) {
     runBy: "owner-1",
     templateId: "tmpl-1",
     projectId: null,
-    oboCeiling: null,
+    oboCeiling: [{ tier: "organization", id: "org-1" }],
     ...over,
   };
 }

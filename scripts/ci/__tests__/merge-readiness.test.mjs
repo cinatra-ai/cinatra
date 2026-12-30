@@ -1372,8 +1372,11 @@ globalThis.fetch = async (url) => {
     } };
   }
   if (pathname.endsWith("/check-runs")) {
-    if (searchParams.get("page") === "1") poll += 1;
-    return reply(200, { total_count: current().checkRuns.length + (current().unlisted ?? 0), check_runs: current().checkRuns });
+    const page = Number(searchParams.get("page"));
+    if (page === 1) poll += 1;
+    // 100 to a page, as the API serves them.
+    const { checkRuns, unlisted = 0 } = current();
+    return reply(200, { total_count: checkRuns.length + unlisted, check_runs: checkRuns.slice((page - 1) * 100, page * 100) });
   }
   if (pathname.endsWith("/actions/runs")) return current().runsStatus ? reply(current().runsStatus, { message: "refused" }) : reply(200, current().runs);
   if (pathname.endsWith("/files")) {
@@ -1491,6 +1494,54 @@ esac
     expect(stderr).not.toContain("re-run this job");
     expect(sleeps).toEqual([]);
     expect(status).toBe(1);
+  });
+
+  describe("on a pull request with more than 100 check runs (cinatra#8336)", () => {
+    const FILL = ".github/workflows/fill.yml";
+    // The expected check runs stand on the second page, behind 110 others.
+    const long = (build, unlisted = 0) => {
+      const others = Array.from({ length: 110 }, (_, i) => checkRun(5001 + i, 9000, 900, `other ${i}`));
+      const p = poll([...others, build, release(), ...otherChecks()]);
+      return { ...p, unlisted, runs: listing([...p.runs.workflow_runs, workflowRun(900, 9000, FILL)]) };
+    };
+    const passed = () => checkRun(1001, 1000, 100, "build");
+    const failed = () => checkRun(1001, 1000, 100, "build", "completed", "failure");
+
+    it("judges a complete list over two pages: passes when every expected check is green", () => {
+      const { status, stdout, stderr, sleeps, gets } = runEvaluator([long(passed())]);
+      expect(gets.filter((g) => g.endsWith("/check-runs"))).toHaveLength(2);
+      expect(stdout).toContain("merge-readiness: PASS");
+      expect(stderr).not.toContain("::error::");
+      expect(sleeps).toEqual([]);
+      expect(status).toBe(0);
+    });
+
+    it("judges a complete list over two pages: fails, naming the check, when one failed", () => {
+      const { status, stderr } = runEvaluator([long(failed())]);
+      expect(stderr).toContain("::error::merge-readiness: failed: 'build'");
+      expect(status).toBe(1);
+    });
+
+    const expectPending = ({ status, stdout, stderr, sleeps }, held, total) => {
+      expect(stdout).toContain("merge-readiness: PENDING");
+      expect(stderr).toContain(`::warning::merge-readiness: not judged: the listing of the check runs of ${HEAD} holds ${held} of ${total}`);
+      expect(stderr.match(/^::error::.*$/gm), "an error besides the sentence").toHaveLength(1);
+      expect(lastLine(stderr)).toMatch(PENDING_SENTENCE);
+      expect(sleeps).toEqual([]);
+      expect(status).toBe(EXIT_PENDING);
+    };
+
+    it.each([["is green", passed()], ["failed", failed()]])(
+      "is pending, with both numbers, when the list holds fewer than GitHub reports and every listed check has finished and one %s", (_name, build) => {
+        const p = long(build, 1);
+        expectPending(runEvaluator([p]), p.checkRuns.length, p.checkRuns.length + 1);
+      });
+
+    it("counts a check run that two pages name once", () => {
+      const p = long(passed());
+      p.checkRuns[100] = p.checkRuns[99];
+      expectPending(runEvaluator([p]), p.checkRuns.length - 1, p.checkRuns.length);
+    });
   });
 
   it("on a pull request: ends at once as pending while one check still runs", () => {

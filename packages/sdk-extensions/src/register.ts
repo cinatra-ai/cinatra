@@ -102,8 +102,15 @@ import type { ExtensionHostContext } from "./host-context";
  *   (cinatra#4526).
  * 2.23.0: added the optional `toolAnswerInput` on LLM adapters, its check, and
  *   two functions for core: one gives the text of a plain tool answer, one sorts
- *   the text, image and file parts of an answer for a model (cinatra#7742). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.23.0" as const;
+ *   the text, image and file parts of an answer for a model (cinatra#7742).
+ * 2.24.0: added the optional `coreRecord` on an `objectTypes` claim of an
+ *   artifact manifest: the kind of core record the rows of the type stand for
+ *   (cinatra#8061). Older hosts refuse the field.
+ * 2.25.0: added optional `settings` and `secrets` ports to
+ *   `ExtensionDevSetupContext`. They end with the hook (cinatra#5574).
+ * 2.26.0: removed the host service `@cinatra-ai/host:content-editor-dispatch` and
+ *   its three types. A connector starts no content edit (cinatra#7789). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.26.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.
