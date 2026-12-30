@@ -328,7 +328,7 @@ function providerFaults(text) {
 
 /** What these file texts give the container under the generated names when compose
  *  holds `variables`, worked out here: no compose runs. `:?` refuses a variable that is not set. Another
- *  provider setting may stand in a file; `providerFaults` refuses it a variable. */
+ *  provider setting is left out here; one test of its own refuses it. */
 function containerSettings(texts, variables = {}) {
   const fill = (text) =>
     text.replace(/\$\{([A-Za-z0-9_]+)(?::([-?])([^}]*))?\}/g, (_, variable, operator, rest) => {
@@ -1037,9 +1037,9 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
       ]),
     );
 
-  it("writes every generated name with its keyless value", () => {
+  it("writes every generated name with its keyless value, and no other provider setting", () => {
     expect(Object.keys(KEYLESS).sort()).toEqual([...GRAPHITI_GENERATED_NAMES].sort());
-    expect(graphiti(composeText("docker-compose.yml")).settings).toMatchObject(KEYLESS);
+    expect(graphiti(composeText("docker-compose.yml")).settings).toEqual(KEYLESS);
   });
 
   it.each(Object.entries(BUILT))("takes no generated setting from a shell or a `.env` file on an ordinary start (`%s`)", (_, [start]) => {
@@ -1286,7 +1286,7 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     const texts = files.map((file) => (file === GENERATOR_FILE ? composeOverrideText() : composeText(file)));
     const { command, mounts, environment } = graphiti(...texts);
     const words = commandWords(command);
-    // The server takes the last `--config`; words after its path are its own.
+    // The server takes the last `--config`; its other options go after the path.
     const at = words.lastIndexOf("--config");
     expect(at).toBeGreaterThan(-1);
     // Neither the image nor the service has an entrypoint, so this command replaces

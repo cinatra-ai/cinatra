@@ -3404,7 +3404,7 @@ describe("whole-stack entry points — the guard the Makefile and package.json a
   // That the whole-stack `up` starts the indexer keyless is the compose file's
   // doing alone: it reads no provider's usual name. The setup script needs no list
   // of its own for that.
-  it("strips no provider variable by name in the setup script", () => {
+  it("does not repeat the list of provider variables with `env -u` in the setup script", () => {
     const setup = readFileSync(path.join(REPO_ROOT, "scripts", "setup.sh"), "utf8");
     for (const name of GRAPHITI_GENERATED_NAMES) expect(setup).not.toContain(`-u ${name}`);
   });
