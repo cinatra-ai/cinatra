@@ -12,7 +12,7 @@ vi.mock("@/lib/database", () => ({
   deleteConnectorConfig: () => {},
 }));
 vi.mock("../../../packages/metric-cost-api/src/db", () => ({
-  db: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }) },
+  db: { select: () => ({ from: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }) }) },
 }));
 
 type Declaration = { provider: string; models: { allowed: readonly string[] } };

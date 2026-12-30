@@ -17,25 +17,35 @@ vi.mock("@/lib/llm-provider-surfaces", () => ({
   getLlmProviderSurface: (id: string) => state.surfaces[id] ?? null,
 }));
 vi.mock("../src/store", () => ({ insertUsageEvent }));
-// The where clause is rendered to SQL parameters, so the stand-in answers the
-// rows the real query would: by model name, across providers, up to the limit.
+// The query that the code builds is run as it is, on a real SQL engine that
+// holds `state.rows`: which row wins is decided by its filter, order and limit.
 vi.mock("../src/db", async () => {
-  const { PgDialect } = await import("drizzle-orm/pg-core");
-  const dialect = new PgDialect();
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+  const { drizzle } = await import("drizzle-orm/pg-proxy");
+  const { getTableConfig } = await import("drizzle-orm/pg-core");
+  const { modelPricing } = await import("../src/schema");
+  const { schema, name } = getTableConfig(modelPricing);
+  const table = `"${schema ?? "main"}"."${name}"`;
   return {
-    db: {
-      select: () => ({
-        from: () => ({
-          where: (clause: never) => ({
-            limit: async (count: number) => {
-              if (state.dbFails) throw new Error("database is down");
-              const [model] = dialect.sqlToQuery(clause).params;
-              return state.rows.filter((row) => row.modelName === model).slice(0, count);
-            },
-          }),
-        }),
-      }),
-    },
+    db: drizzle(async (text, params) => {
+      if (state.dbFails) throw new Error("database is down");
+      const engine = new DatabaseSync(":memory:");
+      try {
+        if (schema) engine.exec(`ATTACH ':memory:' AS "${schema}"`);
+        engine.exec(`CREATE TABLE ${table} (id TEXT, provider TEXT, model_name TEXT,
+          input_cost_per_million TEXT, output_cost_per_million TEXT, cache_read_per_million TEXT,
+          source TEXT, updated_at TEXT, UNIQUE (provider, model_name))`);
+        const insert = engine.prepare(`INSERT INTO ${table} VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+        state.rows.forEach((row, i) => insert.run(
+          String(i), row.provider, row.modelName, row.inputCostPerMillion, row.outputCostPerMillion,
+          row.cacheReadPerMillion, row.source, "2026-12-30T00:00:00Z",
+        ));
+        const named = Object.fromEntries(params.map((value, i) => [`$${i + 1}`, value as string | number]));
+        return { rows: engine.prepare(text).all(named).map((row) => Object.values(row)) };
+      } finally {
+        engine.close();
+      }
+    }),
   };
 });
 
@@ -166,16 +176,25 @@ describe("a model that two providers price differently, with no connector statem
     expect(await computeLlmCostUsd(CALL)).toBe(4);
   });
 
-  it("goes by name alone when the call's provider has no row, an entered price first", async () => {
-    state.rows = [stored("litellm", "9", "other-spelling")];
-    expect(await computeLlmCostUsd(CALL)).toBe(9);
-    state.rows.push(stored("manual", "7", "other-provider"));
-    expect(await computeLlmCostUsd(CALL)).toBe(7);
+  it("takes the provider's list price before a price entered for another provider", async () => {
+    state.rows = [stored("manual", "9", "other-provider"), stored("litellm", "4")];
+    expect(await computeLlmCostUsd(CALL)).toBe(4);
   });
 
-  it("still goes by name alone for a caller that names no provider", async () => {
-    state.rows = [stored("litellm", "9", "other-provider"), stored("litellm", "4")];
-    expect(await computeLlmCostUsd({ ...CALL, provider: undefined })).toBe(9);
+  it("finds the provider's row behind any number of other rows of the name", async () => {
+    state.rows = Array.from({ length: 1_500 }, (_, i) => stored("manual", "9", `a-provider-${i}`));
+    state.rows.push(stored("litellm", "4"));
+    expect(await computeLlmCostUsd(CALL)).toBe(4);
+    states(() => [{ model: MODEL, batchMultiplier: 0.5, asOf: "2026-12-23" }]);
+    expect(await computeLlmCostUsd({ ...CALL, batch: true })).toBe(2);
+  });
+
+  it.each([PROVIDER, undefined])("goes by name alone in a fixed order without a row of the provider (%s)", async (provider) => {
+    const call = { ...CALL, provider };
+    const rows = [stored("litellm", "9", "z-spelling"), stored("litellm", "8", "a-spelling")];
+    for (state.rows of [rows, rows.toReversed()]) expect(await computeLlmCostUsd(call)).toBe(8);
+    state.rows = [...rows, stored("manual", "7", "other-provider")];
+    expect(await computeLlmCostUsd(call)).toBe(7);
   });
 });
 

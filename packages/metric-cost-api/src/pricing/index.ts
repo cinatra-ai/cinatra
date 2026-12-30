@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, asc, desc, eq, not, or, type SQL } from "drizzle-orm";
 import { getLlmProviderSurface } from "@/lib/llm-provider-surfaces";
 import { db } from "../db";
 import { modelPricing } from "../schema";
@@ -254,9 +254,9 @@ export function computeImageCostUsd(params: {
  * The stored price of a model.
  *
  * Model names repeat across providers, so the row of the call's `provider` comes
- * first (there is at most one). When it has none, the row is found by name alone,
- * because the list spells some providers differently from core; a price a person
- * entered comes before a price list row. Without `provider`, any row of the name.
+ * first (there is at most one). When it has none, or without `provider`, the row
+ * is found by name alone, because the list spells some providers differently from
+ * core: a price a person entered first, then the rest by provider name.
  *
  * With `stated` (the provider's connector states something about this model), a
  * price a person entered counts only for that provider, so a stated price or
@@ -273,24 +273,16 @@ async function lookupModelPricingFromDb(
   cacheReadPerMillion: number | undefined;
 } | null> {
   try {
-    const rows = await db
+    const own = provider ? eq(modelPricing.provider, provider) : undefined;
+    const entered = eq(modelPricing.source, "manual");
+    let usable: SQL | undefined;
+    if (stated) usable = stated.hasTextPrice ? and(own, entered) : or(own, not(entered));
+    const [row] = await db
       .select()
       .from(modelPricing)
-      .where(eq(modelPricing.modelName, model))
-      .limit(provider ? 1000 : 1);
-    let row: (typeof rows)[number] | undefined = rows[0];
-    if (stated) {
-      const listed = stated.hasTextPrice ? [] : rows.filter((r) => r.source !== "manual");
-      row =
-        rows.find((r) => r.source === "manual" && r.provider === provider) ??
-        listed.find((r) => r.provider === provider) ??
-        listed[0];
-    } else if (provider) {
-      row =
-        rows.find((r) => r.provider === provider) ??
-        rows.find((r) => r.source === "manual") ??
-        rows[0];
-    }
+      .where(and(eq(modelPricing.modelName, model), usable))
+      .orderBy(...(own ? [desc(own)] : []), desc(entered), asc(modelPricing.provider))
+      .limit(1);
     if (!row) return null;
     return {
       inputPerMillion:     parseFloat(row.inputCostPerMillion as string),

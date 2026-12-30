@@ -14,7 +14,7 @@ vi.mock("@/lib/database", () => ({
 }));
 const store = vi.hoisted(() => ({ rows: [] as Array<Record<string, string | null>> }));
 vi.mock("../../../packages/metric-cost-api/src/db", () => ({
-  db: { select: () => ({ from: () => ({ where: () => ({ limit: async () => store.rows }) }) }) },
+  db: { select: () => ({ from: () => ({ where: () => ({ orderBy: () => ({ limit: async () => store.rows }) }) }) }) },
 }));
 
 vi.mock("../../../packages/metric-cost-api/src/store", () => ({
