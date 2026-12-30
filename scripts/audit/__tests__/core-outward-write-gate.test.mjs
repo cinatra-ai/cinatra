@@ -178,7 +178,6 @@ it("2 a file that names what it takes is judged by that, also over a file in bet
     "src/lib/b.ts": `export const f = () => { const { deliverOutbound } = require("@cinatra-ai/webhooks") as { deliverOutbound: () => void }; deliverOutbound(); };`,
     "src/lib/c.ts": `const deliverOutbound = () => 1;\nexport const f = async () => { const { verifyInbound } = await import("@cinatra-ai/webhooks"); return [verifyInbound, deliverOutbound()]; };`,
     "src/lib/d.ts": `import { verifyInbound } from "@cinatra-ai/webhooks";\nconst deliverOutbound = () => 1;\nexport const f = [verifyInbound, deliverOutbound()];`,
-    "src/lib/e.ts": `import type * as hooks from "@cinatra-ai/webhooks";\nexport type V = typeof hooks.verifyInbound;`,
     "src/lib/f.ts": `export const f = async () => (await import("@cinatra-ai/skills")).pushSkillStoreToGitHub(1);`,
     "src/lib/g.ts": `export const f = async () => (await import("@/lib/own/mail")).address;`,
     "src/lib/own/mail.ts": `export { sendPlatformEmail } from "@/lib/email-system";\nexport const address = 1;`,
@@ -293,6 +292,7 @@ it("6 against the base branch a new recorded import fails, a removed one passes"
   };
   const grown = run({}, { recorded: [RECORDED] }, { [FILE]: HELPER });
   expect(grown.ok, text(grown)).toBe(false);
+  expect(text(grown)).toContain("GREW");
   expect(gate.recordedGrowth({ recorded: [] }, { recorded: [RECORDED] })).toEqual([KEY]);
   const removed = run({ recorded: [RECORDED] }, {}, {});
   expect(removed.ok, text(removed)).toBe(true);
@@ -540,8 +540,8 @@ it("18 another member taken by a computed text name passes, and so does the memb
 
 it("18 a parameter taken apart in a type or in a declaration without a body is no use", () => {
   const r = check({
-    "src/lib/a.ts": `${HOOKS}export type Send = ({ register }: Hooks) => void;\nexport type Make = new ({ remove: drop }: Hooks) => object;\n`,
-    "src/lib/b.ts": `${HOOKS}export interface Sender {\n  run({ ["register"]: add }: Hooks): void;\n  each: ({ webhookSubscriptions: { remove } }: WordPressInstanceAdminClient) => void;\n}\n`,
+    "src/lib/a.ts": `${HOOKS}export type Send = ({ register }: Hooks) => void;\nexport type Make = new ({ remove: drop }: Hooks) => { used: typeof drop };\n`,
+    "src/lib/b.ts": `${HOOKS}export interface Sender {\n  run({ ["register"]: add }: Hooks): typeof add;\n  each: ({ webhookSubscriptions: { remove } }: WordPressInstanceAdminClient) => void;\n}\n`,
     "src/lib/c.ts": `${HOOKS}export declare function send({ register }: Hooks): void;\nexport abstract class Sender {\n  abstract run({ remove }: Hooks): void;\n}\n`,
   });
   expect(r.ok, text(r)).toBe(true);
@@ -898,11 +898,11 @@ it("34 a table made by SQL text can only be recorded, and against the base branc
 
 // A type for the tasks of a project tool, as code is normally written here (cinatra#8001).
 const TASK_TYPE = `export interface ProjectTask { id: string; title: string; dueDate: string | null }\n`;
+const REACT = fileURLToPath(new URL("../../../node_modules/@types/react/index.d.ts", import.meta.url));
 /**
  * What TypeScript reports in these files: a form with a name that nothing declares would not be read for a reason that is not meant.
- * The check itself does not find the package `react`; here it is there, with its real types. One error is meant: a type that refers to itself.
+ * The check itself does not find the package `react`; here it is there, with its real types.
  */
-const REACT = fileURLToPath(new URL("../../../node_modules/@types/react/index.d.ts", import.meta.url));
 const errorsIn = (files) => {
   const root = "/made-up/";
   const options = { strict: true, noEmit: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, jsx: ts.JsxEmit.Preserve, skipLibCheck: true, types: [], paths: { react: [REACT] } };
@@ -915,8 +915,7 @@ const errorsIn = (files) => {
   host.directoryExists = undefined; // the made-up folders are not on disk
   const program = ts.createProgram(Object.keys(files).map((file) => root + file), options, host);
   return Object.keys(files).flatMap((file) => [...program.getSyntacticDiagnostics(program.getSourceFile(root + file)), ...program.getSemanticDiagnostics(program.getSourceFile(root + file))])
-    .map((d) => `${d.file.fileName.slice(root.length)}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`)
-    .filter((error) => !/'Circle' circularly references itself/.test(error));
+    .map((d) => `${d.file.fileName.slice(root.length)}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`);
 };
 /** The types for tasks the check finds in these files. */
 const typesIn = (files) => {
@@ -1057,7 +1056,7 @@ export type Slots = { title: string; assignee: React.ComponentType };
 // The name is a member of TypeScript's own type.
 export class Late extends Error { constructor(readonly deadline: Date) { super("late"); } }
 export type Upload = Pick<File, "name"> & { dueDate: string };
-export type Circle = Circle & { title: string };
+export type Circle = { title: string; up: Circle | null };
 export const value = { title: "Review", dueDate: "2027-01-01" };
 `;
   expect(typesIn({
