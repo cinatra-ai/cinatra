@@ -2681,6 +2681,20 @@ export function createObjectsPrimitiveHandlers() {
             details: { objectId },
           });
         }
+        // A person's own record is written by that person only through this writer, also
+        // where the save names no owner and the caller's role could update the row.
+        if (
+          !isTrustedDevModelCall &&
+          existingRow.ownerLevel === "user" &&
+          existingRow.ownerId !== (getActorExt(request.actor).userId ?? null)
+        ) {
+          throw new PrimitiveInvocationError({
+            code: OBJECTS_COLLISION_SCOPE_CHANGE_REJECTED,
+            message: "this save resolves to another person's own record; objects_save does not write onto it",
+            retryable: false,
+            details: { objectId },
+          });
+        }
       }
 
       // An `ifAbsent` save that found no record inserts: its write authority now.

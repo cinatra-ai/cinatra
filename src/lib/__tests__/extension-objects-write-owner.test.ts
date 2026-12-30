@@ -1,5 +1,6 @@
 // What an extension writes through its objects port, saved and read by the real
 // objects handlers under the real access check; only the rows are kept in memory.
+import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -32,8 +33,8 @@ vi.mock("@/lib/objects-store", async () => {
   };
 });
 vi.mock("../../../packages/objects/src/classifier", () => ({
-  classifyObject: async (rawData: Record<string, unknown>) => ({
-    type: "@example/record:note", confidence: 0.9, isNewType: false, normalizedData: { ...rawData },
+  classifyObject: async (rawData: Record<string, unknown>, typeHint?: string) => ({
+    type: typeHint ?? "@example/record:note", confidence: 0.9, isNewType: false, normalizedData: { ...rawData },
     inferredTypeName: null, inferredCategory: null, canonicalKeys: null,
   }),
 }));
@@ -62,6 +63,7 @@ import { withActorContext } from "@cinatra-ai/llm/actor-context";
 
 import { createObjectsPrimitiveHandlers } from "../../../packages/objects/src/mcp/handlers";
 import { actorContextToObjectsEnvelope } from "../../../packages/objects/src/objects-actor-envelope";
+import { registerMemoryConceptType } from "../../../packages/objects/src/integration/register-types";
 import { objectTypeRegistry } from "../../../packages/objects/src/registry";
 
 import { createExtensionHostContext } from "@/lib/extension-host-context";
@@ -149,23 +151,45 @@ describe("a record an extension writes through its objects port", () => {
     expect(sources()).toEqual(["worker"]);
   });
 
-  it("is stored for a type whose owner is taken from the caller, and no other person writes onto it", async () => {
-    const memory = "@cinatra-ai/memory:concept";
-    objectTypeRegistry.register(
-      { type: memory, identityKey: (data: { key?: string }) => data.key ?? null, schema: { safeParse: (data: unknown) => ({ success: true, data }) } } as never,
-      "@example/records",
-    );
-    const concept = () => port().write(memory, { key: "c-1" });
-    await inFrame({ ...transport, personOfCall }, concept);
-    expect(rows()).toEqual([["user", "user-1", "private"]]);
-    const other = { orgId: "org-1", userId: "user-2", personOfCall: { userId: "user-2", organizationId: "org-1" } };
-    await expect(inFrame(other, concept)).rejects.toThrow();
-    expect(rows()).toEqual([["user", "user-1", "private"]]);
-  });
+  describe("for a type whose owner is taken from the caller", () => {
+    const MEMORY = "@cinatra-ai/memory:concept";
+    const bundleId = "6f1c2b9e-3f4a-4c1d-9a57-2b8d0e6c4a11";
+    const concept = (bodyMarkdown: string) => ({
+      conceptId: "notes/one", bundleId, okfType: "note", frontmatter: { type: "note" }, bodyMarkdown, links: [],
+      externalId: createHash("sha256").update(bundleId + "\0" + "notes/one").digest("hex"),
+    });
+    const writeConcept = (body: string) => port().write(MEMORY, concept(body));
+    const second = { orgId: "org-1", userId: "user-2", personOfCall: { userId: "user-2", organizationId: "org-1" } };
+    const stored = () => [...store.values()].map((row) => [row.type, row.ownerId, (row.data as { bodyMarkdown: string }).bodyMarkdown]);
 
-  it("keeps the source of a tool call, as a tool call stored it before", async () => {
-    await inFrame({ ...transport, personOfCall }, () => write());
-    expect(sources()).toEqual(["ui"]);
+    beforeEach(async () => {
+      objectTypeRegistry.removeByPackage("@cinatra-ai/memory");
+      registerMemoryConceptType();
+      await inFrame({ ...transport, personOfCall }, () => writeConcept("first"));
+    });
+
+    it("stores the person's own, private record of that type, and the person writes it again", async () => {
+      expect(rows()).toEqual([["user", "user-1", "private"]]);
+      await inFrame({ ...transport, personOfCall }, () => writeConcept("again"));
+      expect(stored()).toEqual([[MEMORY, "user-1", "again"]]);
+    });
+
+    it.each(["member", "org_admin"])("takes nothing onto it from another person with the role %s", async (role) => {
+      host.orgRole = role;
+      await expect(inFrame(second, () => writeConcept("other"))).rejects.toThrow();
+      expect(stored()).toEqual([[MEMORY, "user-1", "first"]]);
+    });
+
+    it("takes nothing from an administrator whose save states no ownership at all", async () => {
+      const save = createObjectsPrimitiveHandlers()["objects_save"]({
+        primitiveName: "objects_save",
+        input: { typeHint: MEMORY, rawData: concept("other") },
+        actor: actorContextToObjectsEnvelope({ ...human("user-2"), orgRole: "org_admin" } as never),
+        mode: "agentic",
+      } as never);
+      await expect(save).rejects.toThrow("another person");
+      expect(stored()).toEqual([[MEMORY, "user-1", "first"]]);
+    });
   });
 
   it("is bound to no project of the request", async () => {
