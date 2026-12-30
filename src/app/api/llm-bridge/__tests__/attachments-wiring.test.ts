@@ -7,8 +7,8 @@
  * body.agent_run_id CANNOT select the resolver namespace. If both context
  * and body resolve, they MUST match.
  *
- * Envelope parsing invariant: envelope parsing is OPT-IN via body.user_envelope.
- * Without it, body.user is verbatim. With it, strict-parse failure = 400.
+ * Text invariant: body.user is passed on verbatim. The files of a call are its
+ * own `attachments`, never read out of the text.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
@@ -286,47 +286,27 @@ describe("Bridge attachment wiring (request-bound ports)", () => {
     );
   });
 
-  it("user_envelope=true: body.user JSON {text,attachments} parsed; merged with body.attachments", async () => {
-    readAgentRunByTokenHashMock.mockResolvedValue({
-      id: "r1",
-      orgId: "org-X",
-      runBy: null,
-    });
+  it("body.user is passed on VERBATIM, JSON or not, whatever else the call sends (cinatra#7570)", async () => {
+    readAgentRunByTokenHashMock.mockResolvedValue({ id: "r1", orgId: "org-X", runBy: null });
     readAgentRunByIdMock.mockResolvedValue({ id: "r1", orgId: "org-X", runBy: null });
-    const res = await POST(
-      makeReq(
-        {
-          user: JSON.stringify({ text: "see resume", attachments: [ATT1] }),
-          user_envelope: true,
-          attachments: [ATT2],
-        },
-        { "x-cinatra-run-token": RUN_TOKEN },
-      ),
-    );
-    expect(res.status).toBe(200);
-    const arg = dispatchArg();
-    expect(arg.user).toBe("see resume");
-    expect(arg.attachments).toEqual([ATT1, ATT2]);
-    expect(arg.attachmentResolverPorts).toBeDefined();
+    const envelope = JSON.stringify({ text: "see resume", attachments: [ATT1] });
+    for (const user of [envelope, "{not json"]) {
+      for (const former of [{}, { user_envelope: true }]) {
+        runResolvedSkillAwareDeterministicLlmTaskMock.mockClear();
+        const res = await POST(
+          makeReq({ user, ...former, attachments: [ATT2] }, { "x-cinatra-run-token": RUN_TOKEN }),
+        );
+        expect(res.status).toBe(200);
+        expect(dispatchArg().user).toBe(user);
+        expect(dispatchArg().attachments).toEqual([ATT2]);
+      }
+    }
   });
 
-  it("user_envelope flag ABSENT: a JSON-shaped user is preserved VERBATIM", async () => {
-    const raw = JSON.stringify({ text: "hi" });
-    const res = await POST(makeReq({ user: raw }));
+  it("a call without files: a JSON-shaped user brings none", async () => {
+    const res = await POST(makeReq({ user: JSON.stringify({ text: "hi", attachments: [ATT1] }) }));
     expect(res.status).toBe(200);
-    const arg = dispatchArg();
-    expect(arg.user).toBe(raw);
-    expect("attachments" in arg).toBe(false);
-  });
-
-  it("user_envelope=true + invalid JSON → 400 INVALID_USER_ENVELOPE (no silent fallback)", async () => {
-    const res = await POST(
-      makeReq({ user: "{not json", user_envelope: true }),
-    );
-    expect(res.status).toBe(400);
-    const body = await res.json();
-    expect(body.code).toBe("INVALID_USER_ENVELOPE");
-    expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
+    expect("attachments" in dispatchArg()).toBe(false);
   });
 
   it("an unresolvable run token → ports OMITTED (no cross-tenant default)", async () => {

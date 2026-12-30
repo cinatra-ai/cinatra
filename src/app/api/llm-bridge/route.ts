@@ -90,12 +90,11 @@ import { resolveAgentRunCinatraMcpAllowedTools } from "@cinatra-ai/mcp-server/in
 import {
   contentEditorToolOffer,
 } from "@/lib/widget-stream-agents.server";
-// Bridge resolver ports support the WayFlow text-only user envelope.
+// Bridge resolver ports for the files of a call (`attachments`).
 // resolveEntryAttachments() in the orchestration layer consumes the
 // ports; without the run.orgId we cannot scope cache/blob reads so
 // attachments degrade to the Decision-A manifest (turn proceeds).
 import { buildBridgeAttachmentResolverPorts } from "./attachment-resolver-ports";
-import { parseUserEnvelope, UserEnvelopeParseError } from "./user-envelope";
 import { isPlainSchema, readMediaAnswer, readOpenOutputs, requiredOutputMismatch, requiresOutputs, STEP_OUTPUT_MISMATCH, systemWithOpenOutputs } from "./_open-outputs";
 import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
 import { verifyLangGraphBridgeToken } from "@/lib/a2a-auth";
@@ -188,14 +187,8 @@ const MODEL_ID_ALLOWLIST = new Set<string>([
 ]);
 
 const RequestSchema = z.object({
+  // Passed VERBATIM to orchestration, also when the text is JSON.
   user: z.string(),
-  // Explicit opt-in for the WayFlow text-only `{text, attachments}` JSON
-  // envelope embedded in `user`. With this flag undefined or false,
-  // body.user is passed VERBATIM to orchestration (byte-identical for
-  // callers that do not opt in, even when the user literally sends
-  // `{"text":"hi"}` as their question). With true, a strict-parse failure
-  // is a 400 (no silent fallback to plain text).
-  user_envelope: z.boolean().optional(),
   system: z.string().optional(),
   max_steps: z.number().int().positive().optional(),
   agent_run_id: z.string().optional(),
@@ -254,9 +247,7 @@ const RequestSchema = z.object({
     .strict()
     .optional(),
   // Optional artifact attachments for the prompt turn. `media` (the
-  // external-URL media road) is left untouched. The text-only WayFlow resume path can
-  // instead embed `{ text, attachments }` as a JSON string in `user`
-  // (parsed downstream).
+  // external-URL media road) is left untouched.
   attachments: z
     .array(
       z
@@ -2361,30 +2352,8 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         }
         // No-op for unknown built-ins — defensive guard for future additions.
       }
-      // Parse the WayFlow text-only user envelope (`{text, attachments}`)
-      // and merge with top-level body.attachments; build the resolver ports
-      // scoped to run.orgId (NEVER the bridge-token actor's org, because
-      // bridge tokens have no org). Without an orgId the ports stay undefined
-      // and attachments degrade to the not-readable manifest (Decision A):
-      // never silently dropped, never cross-tenant.
-      let envelope: { text: string; attachments?: typeof body.attachments };
-      try {
-        envelope = parseUserEnvelope(
-          body.user,
-          body.user_envelope === true,
-          body.attachments,
-        );
-      } catch (e) {
-        // user_envelope=true + strict-parse failure is a 400, NEVER a
-        // silent plain-text fallback.
-        if (e instanceof UserEnvelopeParseError) {
-          return NextResponse.json(
-            { error: "invalid_user_envelope", code: "INVALID_USER_ENVELOPE", reason: e.message },
-            { status: 400 },
-          );
-        }
-        throw e;
-      }
+      // The resolver ports are scoped to run.orgId, NEVER to the bridge-token
+      // actor's org: bridge tokens have no org.
       // Ports are built ONLY from the request-bound runForPorts
       // (auth-injected x-cinatra-a2a-context-id); body.agent_run_id alone is
       // caller-controlled and cannot select the resolver namespace. When
@@ -2393,8 +2362,8 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       // never silently dropped, never cross-tenant ingested.
       let attachmentResolverPorts;
       if (
-        envelope.attachments &&
-        envelope.attachments.length > 0 &&
+        body.attachments &&
+        body.attachments.length > 0 &&
         runForPorts?.orgId
       ) {
         attachmentResolverPorts = buildBridgeAttachmentResolverPorts({
@@ -2725,7 +2694,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         // no silent function-tool degrade). Absent ⇒ no capability gate.
         capabilityRequired: body.cinatra_llm?.capabilityRequired,
         system: body.system ?? "",
-        user: envelope.text,
+        user: body.user,
         maxSteps,
         outputSchema: body.output_schema,
         extraTools: extraTools.length > 0 ? extraTools : undefined,
@@ -2759,8 +2728,8 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         telemetryRequestedProvider: dispatch.requestedProvider,
         telemetryEffectiveProvider,
         ...(cinatraMcpToolOverride ? { cinatraMcpToolOverride } : {}),
-        ...(envelope.attachments
-          ? { attachments: envelope.attachments }
+        ...(body.attachments && body.attachments.length > 0
+          ? { attachments: body.attachments }
           : {}),
         ...(attachmentResolverPorts ? { attachmentResolverPorts } : {}),
         // exec-plane S1b (cinatra#2138): the run-bound execution session + the

@@ -232,9 +232,14 @@ describe("the model of a run (cinatra#6978)", () => {
   it("is not decided by a request that is refused before the model is called", async () => {
     const file = { ...media(), media: { url: "http://127.0.0.1/a.mp3", kind: "url" } };
     expect((await call(file)).status).toBe(400);
-    expect((await call({ user: "no envelope", user_envelope: true })).status).toBe(400);
     expect(store.readRunModel).not.toHaveBeenCalled();
     expect(store.keepRunModel).not.toHaveBeenCalled();
+  });
+
+  it("a call that still sends the former envelope option reaches the model: its text is an ordinary text (cinatra#7570)", async () => {
+    const calls = llm.runTask.mock.calls.length;
+    expect((await call({ user: "no envelope", user_envelope: true })).status).toBe(200);
+    expect(llm.runTask.mock.calls.length).toBe(calls + 1);
   });
 
   it("stays the one of the run when the provider refuses it, and the caller gets that failure as before", async () => {
