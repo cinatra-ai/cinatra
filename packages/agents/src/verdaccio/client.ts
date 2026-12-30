@@ -26,6 +26,7 @@ import * as pacoteImpl from "pacote";
 import { c as tarCreate } from "tar";
 import { requireVerdaccioToken, type VerdaccioConfig } from "./config";
 import { licenseEntryText } from "@cinatra-ai/extensions/license-detection";
+import { templateLicense } from "./template-license";
 import { placeInFolder } from "../../../extensions/check/src/package-files.mjs";
 import { createRedactingPacote, ensureConfig, registryScopedAuthOptions } from "@cinatra-ai/registries";
 
@@ -448,7 +449,7 @@ export async function publishAgentPackage(
   } = {},
 ): Promise<PublishAgentPackageResult> {
   const resolvedConfig = ensureConfig(config, "publishAgentPackage");
-  const packageFiles = buildAgentPackageFiles(input, resolvedConfig);
+  let packageFiles = buildAgentPackageFiles(input, resolvedConfig);
 
   if (await isVersionPublished(resolvedConfig, packageFiles.packageName, packageFiles.packageVersion)) {
     return {
@@ -459,6 +460,9 @@ export async function publishAgentPackage(
       alreadyPublished: true,
     };
   }
+
+  const license = await templateLicense(input.template.packageName);
+  if (license !== undefined) packageFiles = buildAgentPackageFiles(input, resolvedConfig, license);
 
   const tempDir = await mkdtemp(path.join(tmpdir(), "cinatra-agent-publish-"));
 

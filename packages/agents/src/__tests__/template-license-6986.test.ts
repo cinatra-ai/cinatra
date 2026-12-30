@@ -1,0 +1,226 @@
+// red-first-pin: with no source folder
+// red-first-pin: with no package name
+// red-first-pin: with no license entry
+// red-first-pin: with a license file alone
+// red-first-pin: beside an old folder of the same short name
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { x as extractTar } from "tar";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+const state = vi.hoisted(() => ({ sourceRoot: "" }));
+vi.mock("../agent-runtime-mount", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agent-runtime-mount")>()),
+  resolveDevExtensionSourceRoot: () => state.sourceRoot,
+}));
+vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: vi.fn(() => ({ instanceNamespace: "lantern-ns" })) }));
+vi.mock("@/lib/dev-extensions", () => ({ readEffectivePublishScopeOverride: vi.fn(() => null) }));
+
+import { publishAgentPackage } from "../verdaccio/client";
+
+const PKG = "@lantern-ns/lantern-courier-agent";
+const REFUSAL =
+  "This license cannot be published from a stored template yet. State an open-source SPDX identifier without copyleft terms, such as MIT.";
+
+type Sent = { versions: Record<string, { license?: unknown }>; _attachments: Record<string, { data: string }> };
+let server: Server;
+let registryUrl = "";
+let sent: Sent[] = [];
+let work = "";
+
+beforeAll(async () => {
+  server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    res.setHeader("content-type", "application/json");
+    if (req.method === "PUT") sent.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    res.statusCode = req.method === "PUT" ? 201 : 404;
+    return res.end("{}");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "localhost", resolve));
+  registryUrl = `http://localhost:${(server.address() as AddressInfo).port}`;
+});
+afterAll(() => {
+  server.closeAllConnections();
+  server.close();
+});
+beforeEach(async () => {
+  sent = [];
+  work = await realpath(await mkdtemp(path.join(tmpdir(), "lantern-template-license-")));
+  state.sourceRoot = path.join(work, "extensions");
+});
+afterEach(async () => {
+  await rm(work, { recursive: true, force: true });
+});
+
+async function writeSource(manifest: Record<string, unknown>, files: Record<string, string> = {}, name = PKG) {
+  const dir = path.join(state.sourceRoot, ...name.slice(1).split("/"));
+  await mkdir(path.join(dir, "cinatra"), { recursive: true });
+  await writeFile(path.join(dir, "cinatra", "oas.json"), "{}");
+  await writeFile(path.join(dir, "package.json"), JSON.stringify({ name, version: "0.9.0", ...manifest }));
+  for (const [file, text] of Object.entries(files)) await writeFile(path.join(dir, file), text);
+  return dir;
+}
+
+function publish(packageName: string | null = PKG, extra: { license?: string } = {}) {
+  const template = {
+    id: "tpl-lantern", orgId: "org-lantern", name: "Lantern courier agent", description: "Carries lantern notes.",
+    sourceNl: "n/a", taskSpec: "n/a", type: "leaf", status: "draft", packageName, packageVersion: null,
+    inputSchema: {}, outputSchema: null, approvalPolicy: { steps: [] }, hitlScreens: [], compiledPlan: [],
+    executionProvider: "wayflow", triggerMode: "manual", gatedSteps: [], ownerLevel: "organization",
+    ownerId: "org-lantern", agentDependencies: null, origin: null, createdAt: new Date(), updatedAt: new Date(),
+  };
+  const version = { id: "v1", templateId: "tpl-lantern", versionNumber: 1, contentHash: "abcdef0123456789", snapshot: {}, createdAt: new Date() };
+  return publishAgentPackage(
+    {
+      ...extra, template: template as never, version: version as never, semver: "1.2.0", title: "Lantern courier", changelog: null,
+      riskLevel: "low", toolAccess: [], hasApprovalGates: false,
+    },
+    { registryUrl, uiUrl: registryUrl, token: "fixture-token", packageScope: "@lantern-ns" } as never,
+  );
+}
+
+/** Unpacks the one package the registry received. */
+async function received() {
+  expect(sent).toHaveLength(1);
+  const file = path.join(work, "received.tgz");
+  await writeFile(file, Buffer.from(Object.values(sent[0]._attachments)[0].data, "base64"));
+  await extractTar({ file, cwd: work });
+  const dir = path.join(work, "package");
+  const manifest = JSON.parse(await readFile(path.join(dir, "package.json"), "utf8")) as { license?: unknown };
+  return { dir, files: (await readdir(dir)).sort(), license: manifest.license, listed: sent[0].versions["1.2.0"].license };
+}
+
+async function refused(reason: RegExp) {
+  const error = await publish().then(() => null, (cause: Error) => cause);
+  expect(sent).toEqual([]);
+  expect(error?.message).toMatch(reason);
+  return error?.message;
+}
+
+const PLAIN = ["README.md", "cinatra", "package.json"];
+
+describe("cinatra#6986: the license name of a package published from a stored template", () => {
+  it.each(["MIT", "Apache-2.0", "apache-2.0", "mIt AND (IsC OR bSd-3-cLaUsE)", "MIT OR Apache-2.0", "(MIT AND ISC) OR BSD-3-Clause"])("sends %s and no license file", async (license) => {
+    await writeSource({ license }, { LICENSE: "Lantern terms." });
+    await publish();
+    const got = await received();
+    expect([got.license, got.listed]).toEqual([license, license]);
+    expect(got.files).toEqual(PLAIN);
+  });
+
+  it.each([
+    ["with no source folder", async () => {}, PKG],
+    ["with no package name", async () => {}, null],
+    ["with no license entry", async () => void (await writeSource({})), PKG],
+    ["with a license file alone", async () => void (await writeSource({}, { LICENSE: "Lantern terms." })), PKG],
+  ])("publishes as before %s", async (_what, prepare, name) => {
+    await prepare();
+    await publish(name);
+    const got = await received();
+    expect([got.license, got.listed]).toEqual([undefined, undefined]);
+    expect(got.files).toEqual(PLAIN);
+  });
+
+  it("ignores a license supplied by the caller", async () => {
+    await writeSource({});
+    await publish(PKG, { license: "MIT" });
+    const got = await received();
+    expect([got.license, got.listed]).toEqual([undefined, undefined]);
+  });
+
+  it("publishes as before beside an old folder of the same short name", async () => {
+    const old = path.join(state.sourceRoot, "lantern-courier-agent");
+    await mkdir(old, { recursive: true });
+    await writeFile(path.join(old, "agent.json"), "{}");
+    await publish();
+    const got = await received();
+    expect([got.license, got.listed]).toEqual([undefined, undefined]);
+    expect(got.files).toEqual(PLAIN);
+  });
+
+  it("takes the folder of the package's own vendor, not one of the same short name", async () => {
+    const other = "@cinatra-ai/lantern-courier-agent";
+    await writeSource({ license: "Apache-2.0" });
+    await writeSource({ license: "MIT" }, {}, other);
+    await publish(other);
+    expect((await received()).license).toBe("MIT");
+  });
+
+  it("takes the license of a source folder that has no agent definition yet", async () => {
+    const dir = await writeSource({ license: "MIT" });
+    await rm(path.join(dir, "cinatra"), { recursive: true });
+    await publish();
+    expect((await received()).license).toBe("MIT");
+  });
+
+  it.each<[unknown]>([
+    ["BUSL-1.1"],
+    ["Acme Commercial License"],
+    ["SEE LICENSE IN LICENSE"],
+    ["UNLICENSED"],
+    ["GPL-3.0-only"],
+    ["MPL-2.0"],
+    ["MIT AND GPL-3.0-only"],
+    ["MIT OR GPL-3.0-only"],
+    ["MIT OR (ISC AND MPL-2.0)"],
+    ["EPL-2.0"],
+    ["CDDL-1.0"],
+    ["MPL-1.1"],
+    ["MIT OR EPL-2.0"],
+    ["MIT OR Acme"],
+    ["MIT WITH Classpath-exception-2.0"],
+    [" ".repeat(300) + "MIT"],
+    [{ type: "MIT" }],
+    [{ toString: null }],
+    [["MIT"]],
+    [42],
+  ])("refuses the license %j", async (license) => {
+    await writeSource({ license }, { LICENSE: "Lantern terms." });
+    await refused(new RegExp("^" + REFUSAL.replaceAll(".", "\\.") + "$"));
+  });
+
+  it.each(["lantern-ns", path.join("lantern-ns", "lantern-courier-agent")])("refuses a source folder with a link at %s", async (part) => {
+    await writeSource({ license: "MIT" });
+    const at = path.join(state.sourceRoot, part);
+    const elsewhere = path.join(work, "elsewhere");
+    await rename(at, elsewhere);
+    await symlink(elsewhere, at);
+    await refused(/is a link/);
+  });
+
+  it("takes a source root that is reached through a link", async () => {
+    await writeSource({ license: "MIT" });
+    await rename(state.sourceRoot, path.join(work, "kept"));
+    await symlink(path.join(work, "kept"), state.sourceRoot);
+    await publish();
+    expect((await received()).license).toBe("MIT");
+  });
+
+  it.each([
+    ["no package.json", (file: string) => unlink(file)],
+    ["another package name", (file: string) => writeFile(file, JSON.stringify({ name: "@lantern-ns/other-agent", license: "MIT" }))],
+    ["a link as package.json", async (file: string) => {
+      await writeFile(path.join(work, "outside.json"), JSON.stringify({ name: PKG, license: "MIT" }));
+      await unlink(file);
+      await symlink(path.join(work, "outside.json"), file);
+    }],
+    ["a pipe as package.json", async (file: string) => {
+      await unlink(file);
+      execFileSync("mkfifo", [file]);
+    }],
+  ])("refuses a source folder with %s", async (_what, change) => {
+    const dir = await writeSource({ license: "MIT" });
+    await change(path.join(dir, "package.json"));
+    await refused(/no package\.json with this package name/);
+  });
+
+  it("refuses a package.json larger than 1 MiB", async () => {
+    await writeSource({ license: "MIT", description: "x".repeat(1_048_576) });
+    await refused(/is larger than 1 MiB/);
+  });
+});
