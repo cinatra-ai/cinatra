@@ -108,10 +108,10 @@ const OF_KIND = {
   skill: { files: { "skills/made-up/SKILL.md": "---\nname: made-up\ndescription: Writes a short report about the latest changes.\n---\n\n# Made up\n\nWrite a short report.\n" } },
 };
 /** A package of `kind` in which no road finds anything, with `logo` as the file of its logo. */
-const packageOf = (logo, { kind = "connector", declared = `./${FILE}` } = {}) => ({
+const packageOf = (logo, { kind = "connector", declared = `./${FILE}`, published = true } = {}) => ({
   "README.md": README,
   "package.json": JSON.stringify({
-    name: `@example-org/made-up-${kind}`, version: "0.1.0", license: "MIT", files: ["src", "cinatra", "assets", "skills"],
+    name: `@example-org/made-up-${kind}`, version: "0.1.0", license: "MIT", files: ["src", "cinatra", "skills", ...(published ? ["assets"] : [])],
     cinatra: { apiVersion: "cinatra.ai/v1", kind, ...(kind === "artifact" ? {} : { sdkAbiRange: "^2" }), ...OF_KIND[kind].cinatra, ...(declared ? { logo: declared } : {}) },
   }),
   ...OF_KIND[kind].files,
@@ -151,11 +151,11 @@ function isShown(files) {
   expect({ dataUri, error }).toEqual({ dataUri: `data:image/svg+xml;base64,${Buffer.from(files[FILE].trim()).toString("base64")}`, error: null });
   return true;
 }
-/** Whether `run` opens the file of the logo in the folder `root`. */
-async function opensLogo(root, run) {
+/** How often `run` opens the file of the logo in the folder `root`. */
+async function timesOpened(root, run) {
   const from = opened.length;
   await run(root);
-  return opened.slice(from).some((path) => path.endsWith(`${root.split("/").at(-1)}/${FILE}`));
+  return opened.slice(from).filter((path) => path.endsWith(`${root.split("/").at(-1)}/${FILE}`)).length;
 }
 
 describe("the package of these tests", () => {
@@ -224,10 +224,10 @@ describe("the content of a logo", () => {
   }, TIMEOUT);
 });
 
-/** Each road, over a package with `options` and a logo of `bytes` bytes: whether the file is opened, and what is found. */
+/** Each road, over a package with `options` and a logo: whether the file is opened, and what is found. The third value: how often that road opens each published file for the name rules. */
 const ROADS = [
   ["the manifest rules over a folder", (root) => checkManifest(folderTree(root), manifestOf(root), builtInRules())],
-  ["the repository check", (root) => Object.values(repository(root)).flat().filter((f) => f?.rule)],
+  ["the repository check", (root) => Object.values(repository(root)).flat().filter((f) => f?.rule), 1],
   ["the installation", installation],
 ];
 const manifestOf = (root) => JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -235,21 +235,32 @@ const manifestOf = (root) => JSON.parse(readFileSync(join(root, "package.json"),
 async function overRoad(run, logo, options) {
   const root = onDisk(packageOf(logo, options));
   let found;
-  const opens = await opensLogo(root, async () => (found = brief(await run(root))));
+  const opens = await timesOpened(root, async () => (found = brief(await run(root))));
   return { found, opens };
 }
 
-describe.each(ROADS)("%s", (_, run) => {
-  it("opens a declared logo within the size", async () => expect(await overRoad(run, ofSize(LIMIT))).toEqual({ found: [], opens: true }), TIMEOUT);
+describe.each(ROADS)("%s", (_, run, forNames = 0) => {
+  it("opens a declared logo within the size", async () => {
+    const { found, opens } = await overRoad(run, ofSize(LIMIT));
+    expect(found).toEqual([]);
+    expect(opens).toBeGreaterThan(forNames);
+  }, TIMEOUT);
 
-  it("refuses a logo beyond the size and never opens it", async () => {
-    expect(await overRoad(run, ofSize(LIMIT + 1))).toEqual({ found: REFUSED, opens: false });
+  it("refuses a published logo beyond the size, and opens it only as often as each published file", async () => {
+    expect(await overRoad(run, ofSize(LIMIT + 1))).toEqual({ found: REFUSED, opens: forNames });
   }, TIMEOUT);
 });
 
-// red-first-pin: no road opens a picture that no manifest names
-it("no road opens a picture that no manifest names", async () => {
-  for (const [name, run] of ROADS) expect(await overRoad(run, "PNG", { declared: null }), name).toEqual({ found: [], opens: false });
+it("a published picture that no manifest names is opened only as often as each published file", async () => {
+  for (const [name, run, forNames = 0] of ROADS) expect(await overRoad(run, "PNG", { declared: null }), name).toEqual({ found: [], opens: forNames });
+}, TIMEOUT);
+
+// red-first-pin: never opens an unpublished picture
+it("the repository check never opens an unpublished picture that is beyond the size or that no manifest names", async () => {
+  const [, run] = ROADS[1];
+  const refused = [...REFUSED, ["manifest.logo-out-of-scope", "package.json", undefined]];
+  expect(await overRoad(run, ofSize(LIMIT + 1), { published: false })).toEqual({ found: refused, opens: 0 });
+  expect(await overRoad(run, "PNG", { published: false, declared: null })).toEqual({ found: [], opens: 0 });
 }, TIMEOUT);
 
 describe("the rules over a list of files", () => {

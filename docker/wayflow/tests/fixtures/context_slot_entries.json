@@ -2,15 +2,30 @@
   "accepted": [
     ["@example/voice-artifact"],
     ["@example/voice-artifact", "@example/idea-artifact"],
-    ["voice"],
-    ["@example/voice-artifact", "voice"],
-    ["Voice of the brand"],
-    [" "]
+    ["@example/voice"],
+    ["@1st-example/2-voices"],
+    ["@example-/voice-"]
   ],
   "refused": [
     [],
     [""],
-    ["voice", ""],
+    [" "],
+    ["voice"],
+    ["@example/voice-artifact", "voice"],
+    ["Voice of the brand"],
+    ["voice-artifact"],
+    ["@example"],
+    ["@example/"],
+    ["@/voice-artifact"],
+    ["@example/voice-artifact\n"],
+    [" @example/voice-artifact"],
+    ["@Example/voice-artifact"],
+    ["@example/voice.artifact"],
+    ["@example/voice-artifact/more"],
+    ["@example/voice-artifact:voice"],
+    ["@example/voice-artifact@1.0.0"],
+    ["@example/-voice"],
+    ["@-example/voice"],
     [null],
     [7],
     [true],
@@ -22,6 +37,14 @@
     ["@example/voice-artifact", {"mimeTypes": ["application/pdf"]}]
   ],
   "refusedSlotIds": [7, true, null, ["voice"], {}],
+  "acceptedSpellings": ["voice", "brandVoice", "V", "voice2", "brand-voice", "brand_voice", "a-b_c-1", "SLOT", "a_SLOT_b"],
+  "refusedSpellings": [
+    "", " ", "Voice of the brand", " voice", "voice ", "voice\n", "brand.voice", "brand,voice", "brand/voice", "brand:voice",
+    "{voice}", "brand'voice", "2voices", "-voice", "voice-", "_voice", "voice_", "brand__voice", "brand--voice", "brand-_voice",
+    "__SLOT__", "_SLOT__", "voice__SLOT__", "stimme\u00e4", "\u0661voice"
+  ],
+  "acceptedIdLists": [["voice", "ideas"], ["voice", "Voice"]],
+  "refusedIdLists": [["voice", "voice"], ["voice", "ideas", "voice"]],
   "acceptedBounds": [
     {"resolutionMode": "override", "minItems": 0},
     {"resolutionMode": "override", "maxItems": 5},

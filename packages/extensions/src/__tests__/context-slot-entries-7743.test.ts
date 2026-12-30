@@ -1,17 +1,10 @@
 // What a context slot may say (cinatra#7743): core's reader and the package check, over the same
 // table of entries as the flow loader
 // (docker/wayflow/tests/test_context_subflow_injection.py).
-// red-first-expect: the package check has no rule for context slots
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { contextSlotProblemsInFlow } from "../../check/src/context-slots.mjs";
 import { readAgentContextSlotsFromOas } from "../agent-context-slots-reader";
-
-/** The rule of the package check. A tree without it fails each case below by an assertion. */
-const rule = await import("../../check/src/context-slots.mjs").catch(() => null);
-function contextSlotProblemsInFlow(flow: unknown): string[] {
-  if (!rule) expect.fail("the package check has no rule for context slots");
-  return rule.contextSlotProblemsInFlow(flow);
-}
 
 const table = JSON.parse(
   readFileSync(new URL("../../../../docker/wayflow/tests/fixtures/context_slot_entries.json", import.meta.url), "utf8"),
@@ -19,6 +12,10 @@ const table = JSON.parse(
   accepted: unknown[][];
   refused: unknown[][];
   refusedSlotIds: unknown[];
+  acceptedSpellings: string[];
+  refusedSpellings: string[];
+  acceptedIdLists: string[][];
+  refusedIdLists: string[][];
   acceptedBounds: Record<string, unknown>[];
   refusedBounds: Record<string, unknown>[];
   acceptedValues: [string, unknown][];
@@ -54,7 +51,7 @@ describe("the entries of a slot", () => {
 
   it("names the slot and the entry that is wrong", () => {
     expect(() => read([VOICE, {}])).toThrow(
-      new Error('context slot "voice": acceptedArtifactExtensions[1] must be a text that is not empty'),
+      new Error('context slot "voice": acceptedArtifactExtensions[1] must be a package name such as @vendor/name'),
     );
   });
 });
@@ -113,14 +110,33 @@ describe("the slots of a flow file, as the package check reads them", () => {
     expect(contextSlotProblemsInFlow(file([slot(id)]))).toEqual(["context slot number 1: slotId must be a text"]);
   });
 
-  // Not in the shared table: how an id is spelled is judged by the loader alone, an empty one included.
-  it.each(["", " ", "Voice of the brand", "__SLOT__"])("takes the slot id %j, which is a text", (id) => {
+  it.each(table.acceptedSpellings)("takes the slot id %j", (id) => {
     expect(contextSlotProblemsInFlow(file([slot(id)]))).toEqual([]);
   });
 
+  it.each(table.refusedSpellings)("refuses the slot id %j", (id) => {
+    expect(contextSlotProblemsInFlow(file([slot(id)]))).toEqual([
+      `context slot ${id ? `"${id}"` : "number 1"}: slotId must be letters and digits, start with a letter and have single - or _ only between letters or digits`,
+    ]);
+  });
+
+  it.each(table.acceptedIdLists.map((ids) => [ids.join(", "), ids] as const))("takes the slots %s", (_text, ids) => {
+    expect(contextSlotProblemsInFlow(file(ids.map(slot)))).toEqual([]);
+  });
+
+  it.each(table.refusedIdLists.map((ids) => [ids.join(", "), ids] as const))("refuses the slots %s", (_text, ids) => {
+    expect(contextSlotProblemsInFlow(file(ids.map(slot)))).toEqual(['context slot "voice": slotId is declared twice']);
+    expect(() => readAgentContextSlotsFromOas(file(ids.map(slot)))).toThrow(new Error('context slot "voice": slotId is declared twice'));
+  });
+
+  it("takes one id in two flows of a file", () => {
+    const inner = { id: "inner", nodes: [], metadata: { cinatra: { contextSlots: [slot("voice")] } } };
+    expect(contextSlotProblemsInFlow(file([slot("voice")], inner))).toEqual([]);
+  });
+
   it("names a slot with an empty id by its number", () => {
-    expect(contextSlotProblemsInFlow(file([slot("voice"), { ...slot(""), readableOnly: 1 }]))).toEqual([
-      "context slot number 2: readableOnly must be true or false",
+    expect(contextSlotProblemsInFlow(file([slot("voice"), slot("")]))).toEqual([
+      expect.stringMatching(/^context slot number 2: slotId must be /),
     ]);
   });
 
