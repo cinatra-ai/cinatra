@@ -2,7 +2,7 @@
 // check has to tell apart (cinatra#7011).
 
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { Gunzip, gzipSync } from "node:zlib";
+import { Gunzip, gunzipSync, gzipSync } from "node:zlib";
 import { Parser, ReadEntry, Header } from "tar";
 import { applyConnectorKnownFindingsFloor, checkExtensionFiles, isInScope, modelFactsOf, NODE_IMPORT_CONDITIONS, nodePackageExportsResolve, partitionAgainstBaseline } from "../../../packages/extensions/check/src/index.mjs";
 import { checkSubmissionFiles } from "../../../packages/extensions/check/src/submission-rules.mjs";
@@ -91,6 +91,53 @@ describe("what the tarball reader calls a damaged archive", () => {
       return fail.call(this, failure, ...args);
     });
     expect(await rejectionOf(readPackageTarball(input))).toBe(failure);
+  });
+
+  it.each([
+    ["a plain Error", () => new Error("made-up fault")],
+    ["a plain Error with its own code", () => Object.assign(new Error("made-up fault"), { code: "ERR_MADE_UP" })],
+    ["a TypeError", () => new TypeError("made-up fault")],
+    ["a RangeError", () => new RangeError("Array buffer allocation failed")],
+  ])("is not %s that reaches the parser's complaints, which goes on unchanged", async (_label, make) => {
+    const input = packed();
+    const failure = make();
+    const fields = { ...failure };
+    vi.spyOn(Parser.prototype, "write").mockImplementation(function () {
+      this.warn("TAR_ENTRY_INVALID", failure);
+    });
+    expect(await rejectionOf(readPackageTarball(input))).toBe(failure);
+    expect({ ...failure }).toEqual(fields);
+  });
+
+  // Two files; `spoil` changes the header block of the second one.
+  function spoiled(spoil) {
+    const blocks = ["package/a.txt", "package/b.txt"].flatMap((path) => {
+      const header = new Header({ path, type: "File", size: 1, mtime: new Date(0) });
+      header.encode();
+      return [header.block, Buffer.from("a".padEnd(512, "\0"))];
+    });
+    spoil(blocks[2]);
+    return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]));
+  }
+  // The modification time, written as a number in base 256.
+  const timeOf = (first) => (block) => block.fill(0xff, 136, 148).writeUInt8(first, 136);
+  const damaged = "The gzip tar archive is damaged or incomplete.";
+
+  it.each([
+    ["a number out of range", timeOf(0x80), "package/a.txt"],
+    ["a number in no known encoding", timeOf(0x81), "package/a.txt"],
+    ["a checksum that does not fit", (block) => block.write("c", 8), "package/c.txt"],
+  ])("is an archive with %s", async (_label, spoil, path) => {
+    const error = await rejectionOf(readPackageTarball(spoiled(spoil)));
+    expect(error).toBeInstanceOf(TarballError);
+    expect([error.code, error.message]).toEqual(["invalid-archive", `${damaged} (${JSON.stringify(path)})`]);
+  });
+
+  it("is an archive that ends inside a file", async () => {
+    const whole = gunzipSync(spoiled(() => {}));
+    const error = await rejectionOf(readPackageTarball(gzipSync(whole.subarray(0, 1536))));
+    expect(error).toBeInstanceOf(TarballError);
+    expect([error.code, error.message]).toEqual(["invalid-archive", `${damaged} ("package/b.txt")`]);
   });
 
   it("is what the parser itself says of what it reads", async () => {

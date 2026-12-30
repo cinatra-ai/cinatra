@@ -21,15 +21,8 @@ const METADATA_TYPES = ["x", "g", "X", "L", "N", "K"];
 const SIZE_FIELD = /^([0-7]{10,11})[ \0]+$/;
 // What zlib says of compressed data it cannot read.
 const DATA_ERRORS = ["Z_DATA_ERROR", "Z_BUF_ERROR", "Z_NEED_DICT"];
-
-/**
- * Whether an error says that the archive is damaged: zlib about its data, or the
- * parser about what it reads, which is a plain Error with its code as `tarCode`.
- * The parser also hands on errors that are not its own, such as a RangeError of
- * an allocation: every other error is a fault of the check and goes on as it is.
- */
-const isDamage = (error) => DATA_ERRORS.includes(error?.code) ||
-  (error?.constructor === Error && typeof error.tarCode === "string" && error.code === error.tarCode);
+// The two errors that tar's header reader throws about a number in base 256.
+const HEADER_ERRORS = ["invalid base256 encoding", "parsed number outside of javascript safe integer range"];
 
 function broken(path) {
   return new TarballError("invalid-archive", "The gzip tar archive is damaged or incomplete.", path);
@@ -92,9 +85,13 @@ async function scan(input, collect) {
   let body = 0;
 
   const parser = new Parser({ strict: true, zstd: false, brotli: false });
-  // Under `strict` every complaint of the parser is an error. It is thrown as it
-  // is and judged in the one place below.
   parser.on("error", (error) => { throw error; });
+  // Judged here because tar puts its own code on any Error that it hands on: a text
+  // is its own finding about the bytes, an Error is damage only as named above.
+  parser.warn = (_code, complaint, data) => {
+    if (typeof complaint !== "string" && !HEADER_ERRORS.includes(complaint?.message)) throw complaint;
+    throw broken(data?.header?.path ?? data?.entry?.path ?? current);
+  };
   parser.on("nullBlock", () => { closing = true; });
   parser.on("eof", () => { eof = true; });
   // Every header is counted first, then judged by its type and its size.
@@ -189,8 +186,9 @@ async function scan(input, collect) {
     if (input.subarray(gzip.bytesWritten).some((byte) => byte !== 0)) throw broken();
   } catch (error) {
     if (error instanceof TarballError) throw error;
-    if (!isDamage(error)) throw error;
-    throw broken(error.header?.path ?? error.entry?.path ?? current);
+    // Only the data of the archive makes it damaged; all else is a fault of the check.
+    if (!DATA_ERRORS.includes(error?.code)) throw error;
+    throw broken(current);
   }
   if (!fileCount) throw noFiles();
   return files;
