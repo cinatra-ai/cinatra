@@ -42,6 +42,7 @@
 import type { ActorContext } from "@/lib/authz/actor-context";
 import {
   actorMaySeeRow,
+  rowWithinRunPlace,
   scopeMaySeeRow,
   type CollectionScope,
   type OwnershipEvalRow,
@@ -187,7 +188,8 @@ export function authorizeCollectionAdd(
   const { actor, scope, row, actorMayWriteScope } = input;
 
   // 1. actor-may-see — never act on (or reveal) a row the actor cannot open.
-  if (!actorMaySeeRow(actor, row)) {
+  //    A run adds only rows inside its own place, not everything it may read.
+  if (!actorMaySeeRow(actor, row) || !rowWithinRunPlace(actor, row)) {
     return { ok: false, reason: "actor_cannot_see_row", promotion: null };
   }
 

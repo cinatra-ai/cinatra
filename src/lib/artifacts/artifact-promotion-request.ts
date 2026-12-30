@@ -34,6 +34,8 @@ import {
   type CreateArtifactPromotionResult,
 } from "@/lib/objects/artifact-row-promotion";
 
+import { rowWithinRunPlace } from "@/lib/derived-store-ownership";
+
 import { getArtifact } from "./artifact-service";
 
 export type { ArtifactPromotionVisibility, CreateArtifactPromotionResult };
@@ -88,7 +90,9 @@ export async function requestArtifactPromotion(
     orgId: input.orgId,
     actor: input.actor,
   });
-  if (!visible) {
+  // Asking to widen a row is a step towards changing it, so a run asks only for
+  // rows inside its own place, not for everything it may read.
+  if (!visible || !rowWithinRunPlace(input.actor, { ...visible, orgId: input.orgId })) {
     return {
       ok: false,
       code: "not_found",

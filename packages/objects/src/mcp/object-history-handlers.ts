@@ -84,7 +84,7 @@ function buildObjectResourceCheck(row: ObjectScopeSnapshot): ResourceForAccessCh
     ownerLevel: normalizeOwnerLevel(row.ownerLevel ?? "organization"),
     ownerId: row.ownerId ?? "",
     visibility:
-      (row.visibility as ResourceForAccessCheck["visibility"]) ?? "organization",
+      (row.visibility as ResourceForAccessCheck["visibility"]) ?? null,
     // Project-axis identity for the OBO scope-ceiling gate (W2/#1051).
     projectId: row.projectId,
   };
@@ -146,9 +146,8 @@ async function partitionEventsForReadAccess(
       organizationId: event.orgId,
       ownerLevel: normalizeOwnerLevel(event.ownerLevel ?? "organization"),
       ownerId: event.ownerId ?? "",
-      visibility:
-        (event.visibility as ResourceForAccessCheck["visibility"]) ??
-        "organization",
+      // An event that stored no share value is not open to anybody by it.
+      visibility: (event.visibility as ResourceForAccessCheck["visibility"]) ?? null,
       // Project-axis identity for the OBO scope-ceiling gate (W2/#1051).
       projectId: event.projectId,
     };

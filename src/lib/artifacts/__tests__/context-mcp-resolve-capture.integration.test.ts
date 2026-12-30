@@ -344,40 +344,35 @@ describe.skipIf(!HAS_REAL_DB)("cinatra#1430 follow-up: MCP context_resolve captu
     expect(snapshotRowCount(objectId)).toBe(0); // capture respected visibility.
   });
 
-  it("denial: a delegated actor's OBO ceiling excludes out-of-ceiling rows and mints NO snapshot", async () => {
+  it("a run picks what the reading rule gives its place, and mints NO snapshot outside it", async () => {
     const TYPE = "@cinatra-ai/campaigns:email-mcp-obo";
     const EXT = "@cinatra-ai/campaigns-mcp-obo-artifact";
     const objectId = nextId("obj-obo");
     seedInstalledExtension(EXT);
     seedDedicatedClaim({ id: nextId("claim-obo"), type: TYPE, ext: EXT });
-    // Org-visible row (owner_level 'organization') — visible to any org
-    // member WITHOUT a ceiling; a user-anchored ceiling must exclude it.
-    seedObject(objectId, TYPE, { subject: "outside-the-ceiling" });
+    // A row that is open to the organization.
+    seedObject(objectId, TYPE, { subject: "open to the organization" });
     bindingMod.reconcileArtifactBinding({ orgId: ORG, artifactId: objectId });
 
     const input = {
       parentAgentOas: oasWithSlots([slotFor("slot-obo", EXT)]),
       slotId: "slot-obo",
     };
-    // The transport-verified agent-run OBO ceiling rides the MCP request
-    // frame; the handler must carry it onto the actor so BOTH the capture
-    // composition and the resolver stay inside it (satisfy-ALL, narrow-only).
-    const ceilinged = await callResolve(input, {
-      orgId: ORG,
-      userId: USER,
-      oboCeiling: [
-        { tier: "organization", id: ORG },
-        { tier: "user", id: "some-other-user" },
-      ],
-    });
-    expect(ceilinged.refs).toEqual([]);
-    expect(snapshotRowCount(objectId)).toBe(0); // capture stayed inside the ceiling.
-
-    // Same actor WITHOUT a ceiling: the row resolves (proves the ceiling —
-    // not visibility — excluded it above, i.e. the test is not vacuous).
-    const unceilinged = await callResolve(input);
-    expect(unceilinged.refs.length).toBe(1);
-    expect(unceilinged.refs[0].artifactId).toBe(objectId);
+    const pickedBy = async (tier: "project" | "team" | "user") =>
+      (
+        await callResolve(input, {
+          orgId: ORG,
+          userId: USER,
+          oboCeiling: [{ tier: "organization", id: ORG }, { tier, id: `some-${tier}` }],
+        })
+      ).refs.map((ref) => ref.artifactId);
+    // The limit of the run rides the MCP request frame, and both the capture and
+    // the resolver keep to it: a run of a project does not reach the row.
+    expect(await pickedBy("project")).toEqual([]);
+    expect(snapshotRowCount(objectId)).toBe(0);
+    // A run of a team or of a person picks what is open to the organization.
+    expect(await pickedBy("team")).toEqual([objectId]);
+    expect(await pickedBy("user")).toEqual([objectId]);
     expect(snapshotRowCount(objectId)).toBe(1);
   });
 

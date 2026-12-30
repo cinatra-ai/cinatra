@@ -157,6 +157,19 @@ describe("cinatra#5278 — list_bind on the passthrough", () => {
     expect(call.run).toMatchObject({ id: RUN.id, orgId: RUN.orgId, runBy: RUN.runBy, verifiedStepId: NODE });
   });
 
+  it("hands on the place of the run with its person, and none for a run without a stored place", async () => {
+    const place = [{ tier: "team", id: "team-a" }, { tier: "organization", id: RUN.orgId }];
+    for (const oboCeiling of [place, null]) {
+      h.readAgentRunById.mockResolvedValue({ ...RUN, oboCeiling });
+      await POST(makeReq(sourceHeaders()));
+    }
+    const actors = h.scoped.mock.calls.map(([call]) => (call as { actor: Record<string, unknown> }).actor);
+    expect(actors).toEqual([
+      expect.objectContaining({ principalId: "user-1", oboCeiling: place }),
+      expect.not.objectContaining({ oboCeiling: expect.anything() }),
+    ]);
+  });
+
   it("is refused for a caller without the bridge token, before any dispatch", async () => {
     h.authorized = false;
     const res = await POST(makeReq(sourceHeaders()));

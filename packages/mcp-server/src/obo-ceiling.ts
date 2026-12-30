@@ -553,6 +553,57 @@ export function resourceWithinCeiling(
   return chain.every((c) => satisfiesCeiling(resource, c));
 }
 
+/** What the READING rule needs beyond the ownership facets. */
+export type ReadableResource = CeilingResource & {
+  /** The row's share axis. */
+  visibility?: string | null;
+};
+
+/** The person a run acts for, with the teams of this person. */
+export type CeilingReader = { userId?: string | null; teamIds?: readonly string[] | null };
+
+/** The share values that open a row to everybody of its own organization. */
+export const ORGANIZATION_OPEN_VISIBILITIES = ["organization", "public"] as const;
+
+/**
+ * May a run with this chain READ the resource? The one rule for choosing and
+ * for reading an item:
+ *
+ *   - inside the chain (`resourceWithinCeiling`): yes;
+ *   - a team or a person as the owner element is also satisfied by a resource
+ *     that is open to the whole organization of the chain;
+ *   - a person as the owner element is also satisfied by a resource of a team
+ *     of this same person;
+ *   - a workspace, a project and the organization element stay strict, so a
+ *     run of a project reads what carries this project, and a run of the
+ *     workspace what the workspace owns.
+ *
+ * This never answers whether the run may CHANGE the resource: every write asks
+ * `resourceWithinCeiling`. `src/lib/derived-store-ownership.ts` holds the SQL
+ * form of this rule; the lockstep suite there compares the two.
+ */
+export function resourceReadableInCeiling(
+  resource: ReadableResource,
+  chain: OboCeilingChain | null | undefined,
+  reader: CeilingReader,
+): boolean {
+  if (!chain || chain.length === 0) return false;
+  const openToOrganization =
+    (ORGANIZATION_OPEN_VISIBILITIES as readonly (string | null | undefined)[]).includes(resource.visibility) &&
+    chain.some((c) => c.tier === "organization" && satisfiesCeiling(resource, c));
+  return chain.every((c) => {
+    if (satisfiesCeiling(resource, c)) return true;
+    if (c.tier === "team") return openToOrganization;
+    if (c.tier !== "user") return false;
+    return (
+      openToOrganization ||
+      (reader.userId === c.id &&
+        resource.owner?.tier === "team" &&
+        (reader.teamIds ?? []).includes(resource.owner.id))
+    );
+  });
+}
+
 function satisfiesCeiling(r: CeilingResource, c: OboCeiling): boolean {
   if (c.tier === "project") return r.projectId != null && r.projectId === c.id;
   if (c.tier === "organization") return r.orgId != null && r.orgId === c.id;

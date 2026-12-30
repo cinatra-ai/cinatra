@@ -77,10 +77,10 @@ const flowWith = (entries: unknown[]) => ({
   ] } },
 });
 
-async function search(slot: Slot, applyMaxItems?: boolean) {
+async function search(slot: Slot, applyMaxItems?: boolean, as = actor) {
   const installedExtensions = [{ extension: SECRET, satisfies: ["@example/family-artifact"] }];
-  const { pins } = await snapshotMod.captureSnapshotsForContextSlot({ actor, slot, installedExtensions });
-  return resolverMod.resolveContextSlot({ actor, slot, installedExtensions, snapshotPins: pins, applyMaxItems });
+  const { pins } = await snapshotMod.captureSnapshotsForContextSlot({ actor: as, slot, installedExtensions });
+  return resolverMod.resolveContextSlot({ actor: as, slot, installedExtensions, snapshotPins: pins, applyMaxItems });
 }
 
 /** The names of the items a slot with these entries offers, each as often as it is offered. */
@@ -207,6 +207,31 @@ describe.skipIf(!HAS_REAL_DB)("what a context slot offers -7743", () => {
     const voices = ["loose pdf that is a secret", "loose pdf with two meanings", "voice as pdf", "voice as pdf that is a secret", "voice as text"];
     expect(await offers(VOICE)).toEqual(voices);
     expect(await offers({ artifact: VOICE })).toEqual(voices);
+  });
+
+  it("a run is offered what its place may read (cinatra#7659)", async () => {
+    const [slot] = readAgentContextSlotsFromOas(flowWith([IDEA]));
+    const names = new Map(Object.entries(items).map(([name, id]) => [id, name]));
+    const offeredTo = async (tier: string, id: string) => {
+      const as = { ...(actor as object), teamIds: ["team-a", "team-b"], oboCeiling: [{ tier, id }, { tier: "organization", id: ORG }] };
+      return (await search(slot!, undefined, as as never)).map((ref) => names.get(ref.artifactId)).sort();
+    };
+    const own = (level: string, owner: string, visibility: string) =>
+      sql(`UPDATE "${SCHEMA}"."objects" SET owner_level = $2, owner_id = $3, visibility = $4 WHERE id = $1`, [
+        items["idea as text"], level, owner, visibility,
+      ]);
+    // One item is open to the organization, the other belongs to a team.
+    own("team", "team-b", "team");
+    try {
+      const [open, both] = [["loose pdf with two meanings"], ["idea as text", "loose pdf with two meanings"]];
+      expect(await offeredTo("team", "team-a")).toEqual(open);
+      expect(await offeredTo("team", "team-b")).toEqual(both);
+      expect(await offeredTo("user", "user-7743")).toEqual(both);
+      expect(await offeredTo("project", "project-a")).toEqual([]);
+      expect(await offeredTo("workspace", "workspace-a")).toEqual([]);
+    } finally {
+      own("organization", ORG, "organization");
+    }
   });
 
   it("a slot for PDF offers the PDFs of every package, each once, and no secret -7743", async () => {

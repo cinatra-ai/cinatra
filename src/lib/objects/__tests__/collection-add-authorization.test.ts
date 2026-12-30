@@ -98,6 +98,18 @@ describe("authorizeCollectionAdd — the triple condition", () => {
     });
   });
 
+  it("a run adds only a row inside its own place, not one it may merely read (cinatra#7659)", () => {
+    const add = (row: CollectionAddRow) =>
+      authorizeCollectionAdd({
+        actor: actor({ oboCeiling: [{ tier: "team", id: "team-a" }, { tier: "organization", id: ORG }] }),
+        scope: { kind: "team", teamId: "team-a", orgId: ORG },
+        row,
+        actorMayWriteScope: true,
+      });
+    expect(add(orgVisibleRow)).toEqual({ ok: false, reason: "actor_cannot_see_row", promotion: null });
+    expect(add(rowOf({ ownerLevel: "team", ownerId: "team-a", visibility: "team" }))).toEqual({ ok: true });
+  });
+
   it("denies actor_cannot_write_scope BEFORE revealing the scope-see failure", () => {
     const scope: CollectionScope = { kind: "organization", orgId: ORG };
     const decision = authorizeCollectionAdd({
