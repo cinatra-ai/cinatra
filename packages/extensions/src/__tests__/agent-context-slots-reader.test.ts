@@ -128,7 +128,7 @@ describe("readAgentContextSlotsFromOas — nothing declared is [], a wrong list 
     ["readableOnly is a text", [{ ...VALID_SLOT, readableOnly: "yes" }],
       'context slot "offeringContext": readableOnly must be true or false'],
     ["an entry is empty", [{ ...VALID_SLOT, acceptedArtifactExtensions: ["@example/buyer-profile-artifact", ""] }],
-      'context slot "offeringContext": acceptedArtifactExtensions[1] must be a package name such as @vendor/name'],
+      'context slot "offeringContext": acceptedArtifactExtensions[1] must be a package name such as @vendor/name, or an object with artifact, mimeTypes or both'],
   ])("refuses the list and names the slot when %s", (_label, slots, message) => {
     expect(() => readAgentContextSlotsFromOas(oasWithSlots(slots as never))).toThrow(new Error(message));
   });
