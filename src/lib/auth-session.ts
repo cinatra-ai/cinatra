@@ -459,6 +459,8 @@ export async function resolveActorGrantsForUserInOrg(
  *
  * A failed reading is an error here and never the answer "no": on a transaction
  * every lookup asks the database itself and throws.
+ * All lookups see one state of the database, so no right is put together from two
+ * moments: a team before the person left it and what that team was given later.
  */
 export async function actorAsOfNow(actor: ActorContext): Promise<ActorContext | undefined> {
   const { platformRole, orgRole, teamRoles, projectGrants, projectIds: _derived, ...person } = actor;
@@ -468,7 +470,7 @@ export async function actorAsOfNow(actor: ActorContext): Promise<ActorContext | 
   const { now, platformAdmin } = await betterAuthDb.transaction(async (tx) => ({
     now: await resolveActorGrantsForUserInOrg(principalId, organizationId, tx),
     platformAdmin: platformRole === "platform_admin" && (await readUserIsPlatformAdminStrict(principalId, tx)),
-  }));
+  }), { isolationLevel: "repeatable read", accessMode: "read only" });
   // Without a role of the organization to begin with, a membership found now is a new one.
   if (!(orgRole && now.orgRole) && !platformAdmin) return undefined;
   const teamIds = now.teamIds.filter((id) => actor.teamIds?.includes(id));

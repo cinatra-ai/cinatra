@@ -394,21 +394,33 @@ async function send(
   return { files: became, uploaded: [...sent] };
 }
 /** Every statement that the product sends to the database on the connections of this process, one after another. `fail`
- *  says of each whether it fails. The own connection of the test is left out. */
-async function watchStatements<T>(run: () => Promise<T>, fail: (text: string, at: number) => boolean = () => false) {
+ *  says of each whether it fails, and `before` happens right before one is sent. The own connection of the test is left
+ *  out. `begins` are the starts of transactions, `connections` the connections that the statements ran on. */
+async function watchStatements<T>(
+  run: () => Promise<T>,
+  fail: (text: string, at: number) => boolean = () => false,
+  before?: (text: string) => Promise<unknown> | undefined,
+) {
   const texts: string[] = [];
+  const begins: string[] = [];
+  const connections = new Set<Client>();
   const real = Client.prototype.query as (this: Client, ...args: unknown[]) => unknown;
   const spy = vi.spyOn(Client.prototype, "query").mockImplementation(function (this: Client, ...args: unknown[]) {
     const text = typeof args[0] === "string" ? args[0] : (args[0] as { text: string }).text;
-    if (this === admin || /^\s*(begin|commit|rollback|set)\b/i.test(text)) return real.apply(this, args);
+    if (this === admin) return real.apply(this, args);
+    if (/^\s*begin\b/i.test(text)) begins.push(text);
+    if (/^\s*(begin|commit|rollback|set)\b/i.test(text)) return real.apply(this, args);
     texts.push(text);
+    connections.add(this);
+    const first = before?.(text);
+    if (first) return first.then(() => real.apply(this, args));
     if (!fail(text, texts.length - 1)) return real.apply(this, args);
     const error = new Error(STATEMENT_FAILED);
     const callback = args.at(-1);
     return typeof callback === "function" ? void callback(error) : Promise.reject(error);
   } as never);
   try {
-    return { result: await run(), texts };
+    return { result: await run(), texts, begins, connections };
   } finally {
     spy.mockRestore();
   }
@@ -545,6 +557,47 @@ describeDb("the files of a message, opened with the rights of the person of the 
     expect(await send(member, [first, fourth], () => leave(TEAM, COLLEAGUE))).toEqual({ files: ["stored", NOT_READABLE], uploaded: [] });
   });
 
+  it("gives nothing by a team the person has left and a project that the team got only afterwards", async () => {
+    const project = `project-${randomUUID()}`;
+    const grant = (level: "user" | "team", id: string) =>
+      admin.query(`INSERT INTO ${S}."project_access" (project_id, principal_level, principal_id, role, granted_by) VALUES ($1,$2,$3,'read',$4)`, [
+        project, level, id, PERSON,
+      ]);
+    await admin.query(`INSERT INTO ${S}."projects" (id, name, slug, owner_level, owner_id, organization_id) VALUES ($1,'A project',$1,'user',$2,$3)`, [
+      project, PERSON, ORG,
+    ]);
+    const [open, inProject] = [await file("open to all", { level: "organization", id: ORG }), await file("of the project")];
+    await admin.query(`UPDATE ${S}."objects" SET project_id = $2 WHERE id = $1`, [inProject.artifactId, project]);
+    await joinTeam(TEAM, COLLEAGUE);
+    await grant("user", COLLEAGUE);
+    const member = {
+      ...inTheChat(COLLEAGUE, [TEAM]),
+      projectGrants: [{ projectId: project, effectiveRole: "read", accessSource: "user" }],
+      projectIds: [project],
+    } as ActorContext;
+    let isNext = false;
+    try {
+      expect((await send(member, inProject)).files).toEqual(["new"]);
+      expect((await send(member, inProject)).files).toEqual(["stored"]);
+      // The project is taken from the person after the first file. While the rights for the second one are read, between
+      // the teams and the projects, the person leaves the team, and only then the team gets the project.
+      const turn = () =>
+        send(member, [open, inProject], async () => {
+          await admin.query(`DELETE FROM ${S}."project_access" WHERE project_id = $1`, [project]);
+          isNext = true;
+        });
+      const { result } = await watchStatements(turn, undefined, (text) => {
+        if (!isNext || !text.includes('"project_access"')) return undefined;
+        isNext = false;
+        return leave(TEAM, COLLEAGUE).then(() => grant("team", TEAM));
+      });
+      expect(isNext, "the change came between two readings").toBe(false);
+      expect(result).toEqual({ files: ["new", NOT_READABLE], uploaded: ["open to all"] });
+    } finally {
+      await leave(TEAM, COLLEAGUE);
+    }
+  });
+
   it.each([["the chat", inTheChat], ["the chat window on a website", onAWebsite]])(
     "gives nothing any more to a person who leaves the organization during a turn: %s",
     async (_where, as) => {
@@ -582,7 +635,10 @@ describeDb("the files of a message, opened with the rights of the person of the 
     await setPlatformRole("admin");
     try {
       const actor = { ...administrator(), orgRole: "member", teamIds: [TEAM], teamRoles: { [TEAM]: "member" } } as ActorContext;
-      const { result, texts } = await watchStatements(() => actorAsOfNow(actor));
+      const { result, texts, begins, connections } = await watchStatements(() => actorAsOfNow(actor));
+      // One transaction on one connection, which sees one state of the database.
+      expect(connections.size).toBe(1);
+      expect(begins).toEqual([expect.stringMatching(/^begin isolation level repeatable read/)]);
       expect(result).toMatchObject({ platformRole: "platform_admin", orgRole: "member", teamIds: [TEAM] });
       // The membership, the team role column, the teams, the projects and who may use them, the platform role.
       for (const table of ["member", "information_schema", "teamMember", "projects", "project_access", "project_co_owners", "user"]) {
