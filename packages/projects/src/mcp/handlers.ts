@@ -25,7 +25,7 @@ import {
 } from "@/lib/authz/enforce-resource-access";
 import { AuthzError } from "@/lib/authz/errors";
 import { actorHoldsProjectGrant } from "@/lib/authz/project-read-gate";
-import { hasBorrowedUserId, ownRolesCountIn } from "@cinatra-ai/agents/frame-role-hints";
+import { callerRightsReadFailed, hasBorrowedUserId, ownRolesCountIn } from "@cinatra-ai/agents/frame-role-hints";
 import { readProjectGrantsForUserInOrg, readTeamsForUser } from "@/lib/better-auth-db";
 import { normalizeOwnerLevel } from "@/lib/authz/resource-ref";
 import type { ProjectGrant, ProjectRole, ProjectAccessSource } from "@/lib/authz/actor-context";
@@ -281,6 +281,7 @@ async function grantsOfCall(
   userId: string,
   orgId: string,
 ): Promise<ProjectGrant[] | undefined> {
+  if (callerRightsReadFailed in actor) return undefined;
   const { projectGrants } = actor as { projectGrants?: ProjectGrant[] };
   if (projectGrants || ownRolesCountIn(orgId, actor)) return projectGrants;
   try {

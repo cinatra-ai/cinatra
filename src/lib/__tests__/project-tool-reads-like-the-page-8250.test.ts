@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { McpRequestContext, McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
 
@@ -94,6 +95,20 @@ describe.each(calls)("%s whose grants cannot be read", (_call, frame) => {
     expect(await answer()).toEqual(unknown);
     expect(await answer(), "the next call").toBe("project");
   });
+});
+
+it("a job queued by a run cannot read the caller's own project after one failed grant read", async () => {
+  const worker = new AsyncLocalStorage<{ jobName: string; agentRun: { runId: string } }>();
+  vi.stubGlobal(Symbol.for("@cinatra-ai/host:package-job-worker-frame") as never, worker);
+  try {
+    world.grants.mockRejectedValueOnce(new Error("the database is away"))
+      .mockResolvedValue([{ projectId: "project", effectiveRole: "owner", accessSource: "owner" }]);
+    const result = worker.run({ jobName: "sample", agentRun: { runId: "run-1" } }, () => read("cy"));
+    await expect(result).rejects.toMatchObject({ ...hidden, message: "Not found." });
+    expect(world.grants).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("a run reads the project that its limit names, and no other", async () => {

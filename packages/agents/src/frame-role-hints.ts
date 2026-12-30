@@ -192,7 +192,12 @@ export async function resolveCallerPlatformRole(
   }
 }
 
-type CallerRights = Pick<ActorRoleHints, "platformRole" | "orgRole" | "teamIds" | "teamRoles" | "projectGrants"> & { roleNames?: string[] };
+export const callerRightsReadFailed = Symbol("callerRightsReadFailed");
+
+type CallerRights = Pick<ActorRoleHints, "platformRole" | "orgRole" | "teamIds" | "teamRoles" | "projectGrants"> & {
+  roleNames?: string[];
+  [callerRightsReadFailed]?: true;
+};
 
 /**
  * THE CALLER'S OWN RIGHTS, OR NONE. The platform role as above, and the
@@ -228,7 +233,7 @@ export async function resolveCallerRights(
     const roleNames = await resolveEffectiveRoleNamesForUser(userId, orgId);
     return { ...rights, ...roles, teamIds, projectGrants, roleNames };
   } catch {
-    return rights;
+    return { ...rights, [callerRightsReadFailed]: true };
   }
 }
 

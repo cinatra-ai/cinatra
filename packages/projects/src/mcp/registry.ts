@@ -1,12 +1,13 @@
 import { z } from "zod";
 import type { McpRequestContext, McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
-import { resolveCallerRights } from "@cinatra-ai/agents/frame-role-hints";
+import { callerRightsReadFailed, resolveCallerRights } from "@cinatra-ai/agents/frame-role-hints";
 import { createProjectsPrimitiveHandlers } from "./handlers";
 import * as schemas from "./schemas";
 
-async function resolveActorRoleExtension(frame?: McpRequestContext) {
-  const { platformRole, orgRole, roleNames, teamIds, teamRoles, projectGrants } = await resolveCallerRights(frame ?? {});
+async function resolveActorRoleExtension(name: string, frame?: McpRequestContext) {
+  const rights = await resolveCallerRights(frame ?? {});
+  const { platformRole, orgRole, roleNames, teamIds, teamRoles, projectGrants } = rights;
   const orgId = frame?.orgId;
   const roles = new Set<string>();
   if (platformRole === "platform_admin") roles.add(platformRole);
@@ -20,6 +21,7 @@ async function resolveActorRoleExtension(frame?: McpRequestContext) {
     ...(teamRoles && { teamRoles }),
     ...(projectGrants?.length && { projectIds: projectGrants.map((grant) => grant.projectId) }),
     ...(projectGrants && { projectGrants }),
+    ...(name === "projects_get" && rights[callerRightsReadFailed] && { [callerRightsReadFailed]: true }),
   };
 }
 
@@ -135,7 +137,7 @@ export function registerProjectsPrimitives(server: McpRuntimeToolServer) {
         const userId = requestCtx?.userId ?? null;
 
         const actorBase: Record<string, unknown> = {
-          ...(await resolveActorRoleExtension(requestCtx)),
+          ...(await resolveActorRoleExtension(name, requestCtx)),
           actorType: requestCtx?.platformRole ? "human" : "model",
           source: "agent",
         };
