@@ -1327,9 +1327,8 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
     await stopAnswer({ threadId: "t-1", answer: "r-1" });
   };
   const endedAs = (reason: string, text: string) =>
-    expect(answers.endAnswer).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ reason, content: expect.objectContaining({ content: text }) }),
-    );
+    // The parts beside the text differ: one provider reports its tools earlier than the other.
+    expect(answers.endAnswer.mock.calls.map(([end]) => [end.runId, end.reason, end.content?.content])).toEqual([["r-1", reason, text]]);
 
   // red-first-pin: starts the tool and the next paid step of openai when nobody ends it
   // red-first-pin: starts the tool and the next paid step of anthropic when nobody ends it

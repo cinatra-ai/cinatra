@@ -177,8 +177,8 @@ describe("an answer of the real runtime whose page goes away", () => {
     release();
     await over.catch(() => {});
     expect(steps).toEqual([1]);
-    expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ runId: "r-1", reason: "stopped", content: expect.objectContaining({ content: "Half an answer." }) }),
-    );
+    expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith({
+      runId: "r-1", reason: "stopped", content: { format: "assistant-turn-v1", role: "assistant", content: "Half an answer.", parts: [{ type: "text", text: "Half an answer." }] },
+    });
   });
 });

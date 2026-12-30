@@ -318,7 +318,7 @@ describe("the run of an answer", () => {
     await answer.ended;
     expect(types()).toEqual(["RUN_STARTED", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END", "RUN_FINISHED"]);
     expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith({
-      runId: "r-1", reason: "stopped", content: expect.objectContaining({ content: "Half an answer" }),
+      runId: "r-1", reason: "stopped", content: { format: "assistant-turn-v1", role: "assistant", content: "Half an answer", parts: [{ type: "text", text: "Half an answer" }] },
     });
     expect(console.error).not.toHaveBeenCalled();
   });

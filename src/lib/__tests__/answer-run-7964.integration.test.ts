@@ -470,7 +470,7 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     const seen = await one.text();
     expect(Date.now() - from).toBeLessThan(900);
     expect(typesOf(seen)).toEqual(WHOLE);
-    expect(seen).not.toContain("and more");
+    expect([...seen.matchAll(/"delta":"([^"]*)"/g)].map(([, delta]) => delta)).toEqual(["Half an answer"]);
     const second = held("The second answer");
     second.release();
     expect(typesOf(await (await ask(threadId, second.producer, "m-2")).text())).toEqual(WHOLE);
