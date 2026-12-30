@@ -275,7 +275,7 @@ describe("the file that an import below the server entry names", () => {
     expect(named(inList(loading(entry, { [exact]: code, [spelled]: code }, manifest)))).toEqual([]);
   });
 
-  const FORMS = { import: (spec) => `import ${JSON.stringify(spec)};`, "import()": (spec) => `export const a = () => import(${JSON.stringify(spec)});`, require: (spec) => `const a = require(${JSON.stringify(spec)});` };
+  const FORMS = { import: (spec) => `import "${spec}";`, "import()": (spec) => `export const a = () => import("${spec}");`, require: (spec) => `const a = require("${spec}");` };
 
   // [name, the folder it names, seen from src/sub/loads.ts]
   it.each([

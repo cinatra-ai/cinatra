@@ -3193,7 +3193,8 @@ export function runtimeLoads(rel, text) {
     if (node && ts.isStringLiteralLike(node)) found.set(JSON.stringify([node.text, form]), { spec: node.text, form });
   };
   // The reader of declarations takes a file by its ending, in small letters.
-  const sf = parseCodeFile(ts, rel.replace(/[^.]+$/, (ending) => ending.toLowerCase()), text, rel);
+  const ending = rel.lastIndexOf(".") + 1;
+  const sf = parseCodeFile(ts, rel.slice(0, ending) + rel.slice(ending).toLowerCase(), text, rel);
   let declarationOf = null;
   const isNodes = (name) => {
     try {
