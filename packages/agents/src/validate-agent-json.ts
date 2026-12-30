@@ -298,11 +298,17 @@ export function detectCredentialPattern(value: string): string | null {
   return null;
 }
 
+// The known patterns as whole words inside a longer name, with their own signs.
+const KNOWN_PATTERNS_IN_NAME = KNOWN_PREFIX_PATTERNS.map(({ re }) => new RegExp(`(?<![\\w-])${re.source.slice(1, -1)}(?![\\w-])`));
+
 /** A property or file name as the place of a finding shows it (cinatra#8339): one
  *  that itself looks like a credential is masked, also when a sign such as "." or "="
  *  joins it to another word. */
 export function shownPlacePart(name: string): string {
-  return [name, name.replace(/[^\w-]+/g, " ")].some((text) => detectCredentialPattern(text) !== null) ? "[masked]" : name;
+  const masked =
+    KNOWN_PATTERNS_IN_NAME.some((re) => re.test(name)) ||
+    [name, name.replace(/[^\w-]+/g, " ")].some((text) => detectCredentialPattern(text) !== null);
+  return masked ? "[masked]" : name;
 }
 
 // Walk the OAS tree, invoking `visit` for every (key, string-value, path)

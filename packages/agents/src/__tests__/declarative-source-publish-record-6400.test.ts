@@ -30,6 +30,8 @@ const state = vi.hoisted(() => ({
   agentPackage: { license: "MIT" as string | null, oas: {} as Record<string, unknown> },
   // The flow the real template publisher packs instead of the one it builds (null: the one it builds).
   packedFlow: null as Record<string, unknown> | null,
+  // Files the real template publisher packs beside or instead of the ones it builds.
+  packedFiles: {} as Record<string, string>,
   marketplaceUrl: "https://marketplace.lantern.test",
   recordWriteFails: false,
 }));
@@ -135,7 +137,8 @@ vi.mock("../verdaccio/package-files", async (importOriginal) => {
     ...real,
     buildAgentPackageFiles: (...args: Parameters<typeof real.buildAgentPackageFiles>) => {
       const built = real.buildAgentPackageFiles(...args);
-      return state.packedFlow ? { ...built, files: { ...built.files, "cinatra/oas.json": JSON.stringify(state.packedFlow) } } : built;
+      const flow = state.packedFlow ? { "cinatra/oas.json": JSON.stringify(state.packedFlow) } : {};
+      return { ...built, files: { ...built.files, ...flow, ...state.packedFiles } };
     },
   };
 });
@@ -249,6 +252,7 @@ beforeEach(async () => {
   agentPublisher.publishAgentPackage.mockClear();
   state.agentPackage = { license: "MIT", oas: courierFlow() };
   state.packedFlow = null;
+  state.packedFiles = {};
   state.marketplaceUrl = "https://marketplace.lantern.test";
   state.recordWriteFails = false;
   publisher.publishExtensionPackageFromDir.mockClear();
@@ -618,6 +622,40 @@ describe("cinatra#8339: agent_registry_publish publishes no agent with a key in 
     const answer = await publishReal({ description: "lantern ".repeat(140_000) });
 
     expect(answer.out.error).toContain("2 credential/forbidden-file blockers (package.json is too large to be searched, README.md is too large to be searched).");
+    expectNothingPublished(answer);
+  });
+
+  // Breaks if the search passes over a file and the package is published all the same.
+  it.each([
+    ["readFile", "package.json", ["package.json"]],
+    ["readFile", "README.md", ["README.md"]],
+    ["stat", "README.md", ["README.md"]],
+    ["readdir", "", ["package.json", "README.md"]],
+  ] as const)("agent_registry_publish: a package is not published when %s fails for '%s' in the search", async (call, name, places) => {
+    const { promises } = await import("node:fs");
+    const real = promises[call] as (...args: unknown[]) => Promise<unknown>;
+    const failing = vi.spyOn(promises, call).mockImplementation((async (target: unknown, ...rest: unknown[]) => {
+      if (new RegExp(`cinatra-agent-publish-[^/]+${name && `/${name}`}$`).test(String(target))) throw new Error(`EACCES ${KEY}`);
+      return real(target, ...rest);
+    }) as never);
+    const answer = await publishReal({}).finally(() => failing.mockRestore());
+
+    expect(answer.out.error).toBe(
+      `Publish failed: publishAgentPackage refusing to publish package with ${places.length} credential/forbidden-file blocker${places.length === 1 ? "" : "s"} (${places.map((place) => `${place} could not be searched`).join(", ")}).`,
+    );
+    expectNothingPublished(answer);
+  });
+
+  it.each([
+    ["a flow that cannot be read as one", { "cinatra/oas.json": `{ ${KEY}` }, "cinatra/oas.json"],
+    ["a file in a folder that the search leaves out", { "dist/notes.md": "lantern" }, "dist/notes.md"],
+    ["a file of a kind that the search leaves out", { "notes.bin": "lantern" }, "notes.bin"],
+  ])("agent_registry_publish: a package with %s is not published", async (_what, files, place) => {
+    state.packedFiles = files;
+
+    const answer = await publishReal({});
+
+    expect(answer.out.error).toBe(`Publish failed: publishAgentPackage refusing to publish package with 1 credential/forbidden-file blocker (${place} could not be searched).`);
     expectNothingPublished(answer);
   });
 

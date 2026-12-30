@@ -446,22 +446,31 @@ class PackageKeyRefusal extends Error {
   override name = "PackageKeyRefusal";
 }
 
-/** Searches every file of a packed agent folder for literal keys and throws the refusal when one is found or a file is too large to be searched. */
-async function refuseKeysInAgentPackage(packageDir: string): Promise<void> {
+/** Searches the packed `files` of an agent folder for literal keys and throws the refusal when one is found or a file was not searched. */
+async function refuseKeysInAgentPackage(packageDir: string, files: string[]): Promise<void> {
   const { scanOasForLiteralSecrets } = await import("../validate-agent-json");
   const { scanPackageSiblingFilesForLiteralSecrets } = await import("../scan-package-siblings");
-  const oas = JSON.parse(await readFile(path.join(packageDir, "cinatra", "oas.json"), "utf8")) as Record<string, unknown>;
-  const places = [
-    ...scanOasForLiteralSecrets(oas).map((f) => `cinatra/oas.json at ${f.location}`),
-    ...(await scanPackageSiblingFilesForLiteralSecrets(packageDir)).map((f) => (f.severity === "blocker" ? `${f.location}` : `${f.location} is too large to be searched`)),
-  ];
+  const flowFile = "cinatra/oas.json";
+  const searched = new Set<string>();
+  const places: string[] = [];
+  try {
+    const oas = JSON.parse(await readFile(path.join(packageDir, flowFile), "utf8")) as Record<string, unknown>;
+    places.push(...scanOasForLiteralSecrets(oas).map((f) => `${flowFile} at ${f.location}`));
+    searched.add(flowFile);
+  } catch {
+    // Not in `searched`, so it is refused below.
+  }
+  const found = await scanPackageSiblingFilesForLiteralSecrets(packageDir, searched);
+  places.push(...found.map((f) => (f.severity === "blocker" ? `${f.location}` : `${f.location} is too large to be searched`)));
+  const named = new Set(found.map((f) => f.location));
+  places.push(...files.filter((file) => !searched.has(file) && !named.has(file)).map((file) => `${file} could not be searched`));
   if (places.length === 0) return;
   throw new PackageKeyRefusal(
     `publishAgentPackage refusing to publish package with ${places.length} credential/forbidden-file blocker${places.length === 1 ? "" : "s"} (${places.slice(0, 3).join(", ")}${places.length > 3 ? ", …" : ""}).`,
   );
 }
 
-/** Throws a `PackageKeyRefusal`, before the registry is asked or written, when a file of the package holds a literal key or is too large to be searched. */
+/** Throws a `PackageKeyRefusal`, before the registry is asked or written, when a file of the package holds a literal key or was not searched. */
 export async function publishAgentPackage(
   input: PublishAgentPackageInput,
   config?: VerdaccioConfig,
@@ -488,7 +497,7 @@ export async function publishAgentPackage(
       }),
     );
 
-    await refuseKeysInAgentPackage(tempDir);
+    await refuseKeysInAgentPackage(tempDir, Object.keys(packageFiles.files));
 
     if (await isVersionPublished(resolvedConfig, packageFiles.packageName, packageFiles.packageVersion)) {
       return {

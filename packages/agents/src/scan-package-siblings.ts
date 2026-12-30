@@ -258,9 +258,12 @@ const LOCKFILE_NOISE_LINE_PATTERNS: RegExp[] = [
  *
  * Findings NEVER echo the matched secret string — only the pattern label
  * and `<relPath>:<lineNum>` location.
+ *
+ * `searched`, when given, receives the relative path of every file that was read.
  */
 export async function scanPackageSiblingFilesForLiteralSecrets(
   packageRootAbs: string,
+  searched?: Set<string>,
 ): Promise<ReviewFinding[]> {
   const findings: ReviewFinding[] = [];
   const files = await walkPackageFiles(packageRootAbs);
@@ -296,6 +299,7 @@ export async function scanPackageSiblingFilesForLiteralSecrets(
     } catch {
       continue;
     }
+    searched?.add(file.relPath);
 
     const lines = content.split("\n");
     for (let i = 0; i < lines.length; i++) {
