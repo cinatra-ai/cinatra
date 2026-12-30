@@ -1326,13 +1326,15 @@ as `@cinatra-ai/host:objects-integration`.
 - *What passes.* `registerObjectType` and `registerSyncAdapter`; a `saveObject`
   on `this` or `super`; and a call whose request is an object literal, in place
   or a `const` of the same file that gets none later, without `typeHint` (the connector's own client
-  has a method of that name).
+  has a method of that name). A `const` gets one later by an assignment to `typeHint` of that same
+  declaration, by its name or in brackets as a written-out text, or by `Object.assign` on it. A read
+  of the property does not count, and neither does a write to another value of the same name.
 - *What is recorded.* `CONNECTOR_OBJECT_WRITE_FLOOR` holds the number of writes
   per file and only shrinks. Its one entry is the CRM connector's pointer write:
   the type, external id and name of an outside system's record, not authored
   content.
-- *What it does not read.* A method name put together at run time; a write in
-  another package the connector depends on; and an application MCP tool a
+- *What it does not read.* A method name put together at run time; a `typeHint`
+  written through a second name of the request or by `Object.defineProperty`; a write in another package the connector depends on; and an application MCP tool a
   connector calls.
   A connector that names the provider and also calls its own client's
   `saveObject` with a request the file does not show is refused: rename that
