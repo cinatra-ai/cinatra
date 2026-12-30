@@ -23,6 +23,11 @@ import { CheckIcon, CopyIcon, ListIcon, PlusIcon, SaveIcon, Trash2Icon, Unplug }
 import { PlugConnected } from "@cinatra-ai/sdk-ui/icons";
 import { toast } from "@/lib/cinatra-toast";
 import {
+  ConnectorConnectionContext,
+  useConnectorConnectionState,
+  type ConnectorReadinessReading,
+} from "@/components/extensions/connector-connection-state";
+import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
@@ -121,14 +126,14 @@ export type SchemaConfigConnectorFormProps = {
    */
   omitFieldKinds?: SchemaConfigField["kind"][];
   /**
-   * The connector's initial connected state (host readiness — the resolved
-   * status-probe signal, the SAME `resolveConnectorBadgeState` seed the
-   * right-column status card reads). Seeds the buttons of the
-   * connection: Connect while not connected, then Disconnect and Save. A
-   * successful `role:"connect"` action flips it true; `role:"disconnect"` flips
-   * it false. Absent → treated as not connected.
+   * The host's reading of the connection (`resolveConnectorBadgeState`) at the
+   * last load or refresh. It decides the buttons — Connect while not connected,
+   * then Disconnect and Save — together with the status card in `aside`; a
+   * connect, a disconnect or a check that succeeds changes both. Pass a new
+   * object only for a new reading. Absent → the host has none, and the page
+   * starts as not connected.
    */
-  initialConnected?: boolean;
+  reading?: ConnectorReadinessReading;
   /**
    * The right-column Connection status card (design §II — the narrower 236px
    * column of `ConnectorSetupColumns`). HOST-OWNED and input-free (it must not
@@ -212,7 +217,7 @@ function unknownOutcome(what: string): ActionResult {
   };
 }
 
-async function invokeAction(installId: string, actionId: string, input: unknown): Promise<ActionResult> {
+export async function invokeAction(installId: string, actionId: string, input: unknown): Promise<ActionResult> {
   try {
     const res = await fetch(`/api/extensions/${encodeURIComponent(installId)}/actions/${encodeURIComponent(actionId)}`, {
       method: "POST",
@@ -312,7 +317,7 @@ export function SchemaConfigConnectorForm({
   initialValues = {},
   onConnect,
   omitFieldKinds,
-  initialConnected = false,
+  reading,
   aside,
   sharingTab,
   conformanceId = "connector-setup",
@@ -339,9 +344,9 @@ export function SchemaConfigConnectorForm({
   // reloads the page by hand (converge round 2, finding 1). `listEpoch` only
   // re-fetches the client-side record lists, so it cannot carry this.
   const router = useRouter();
-  // Live connected state driving the canonical Connect / Disconnect pair.
-  // Seeded from the host readiness signal; a successful role action mutates it.
-  const [connected, setConnected] = useState<boolean>(initialConnected);
+  // The one connection state of the page: the buttons and the status card read it.
+  const connection = useConnectorConnectionState(reading);
+  const { connected, setConnected } = connection;
   const bannerVariants = useMemo(() => collectBannerVariants(surface), [surface]);
 
   /** Shows the outcome of an action; false when the action failed or its answer names an error. */
@@ -534,7 +539,7 @@ export function SchemaConfigConnectorForm({
             no longer sets `hidden`, so we hide the inactive ones ourselves via
             Radix's own `data-state` (display:none keeps inputs collectable). */}
         <TabsContent value={SETUP_TAB_VALUE} forceMount className="data-[state=inactive]:hidden">
-          {setupBody}
+          <ConnectorConnectionContext value={connection}>{setupBody}</ConnectorConnectionContext>
         </TabsContent>
         {/* Sharing (§II): the connection-sharing panels the HOST composes and
             passes in. It is the only place the sharing question is answered, so

@@ -195,7 +195,6 @@ describe("dispatch route: one setup shape for every schema-config connector (#32
     expect(mount).not.toBeNull();
     // Scoped to THAT component's own JSX site: a `recheck` threaded into some
     // other card mount elsewhere in the route must not satisfy this pin.
-    expect(mount![0]).toMatch(/connected=\{badgeState\.connected\}/);
-    expect(mount![0]).toMatch(/recheck:? ?\{?recheckConnectorReadiness/);
+    expect(mount![0]).toMatch(/hasConnectorReadinessProbe\(packageId\)\s*\? \{ reading: badgeState, recheck: recheckConnectorReadiness/);
   });
 });

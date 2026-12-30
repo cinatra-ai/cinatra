@@ -235,8 +235,8 @@ export default async function ConnectorDispatchPage(props: DispatchPageProps) {
     //     signal the connector's /connectors card badge reads, so a
     //     probe-less connector's card states what the product truthfully
     //     knows (e.g. the appointment-schedules connector's registered road
-    //     counts its saved schedules) and fail-softs to "not connected" for a
-    //     connector with no registered road at all;
+    //     counts its saved schedules). A connector with no registered road gets
+    //     no reading, and the card asks the connector's own check instead;
     //   - Check runs the connector's own declared probe where it declares
     //     one, and otherwise re-runs that same host readiness road when the
     //     host actually registers one for this connector; a connector with
@@ -294,10 +294,8 @@ export default async function ConnectorDispatchPage(props: DispatchPageProps) {
         isAdmin={isAdmin}
         initialValues={initialValues}
         {...(statusProbeActionId ? { statusProbeActionId } : {})}
-        connected={badgeState.connected}
-        connectedLabel={badgeState.connectedLabel}
         {...(hasConnectorReadinessProbe(packageId)
-          ? { recheck: recheckConnectorReadiness.bind(null, packageId) }
+          ? { reading: badgeState, recheck: recheckConnectorReadiness.bind(null, packageId) }
           : {})}
         sharing={sharingTab}
         sharingStandalone={sharingSection}

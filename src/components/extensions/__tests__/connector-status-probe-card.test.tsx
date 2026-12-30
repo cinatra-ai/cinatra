@@ -14,6 +14,11 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectorStatusProbeCard } from "@/components/extensions/connector-status-probe-card";
+import {
+  ConnectorConnectionContext,
+  useConnectorConnectionState,
+  type ConnectorReadinessReading,
+} from "@/components/extensions/connector-connection-state";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -38,9 +43,20 @@ function checkButton() {
   );
 }
 
-async function render(props: React.ComponentProps<typeof ConnectorStatusProbeCard>) {
+type CardProps = React.ComponentProps<typeof ConnectorStatusProbeCard> & { reading: ConnectorReadinessReading };
+
+/** The card reads the connection of the form around it; this stands in for the form. */
+function CardInForm({ reading, ...card }: CardProps) {
+  return (
+    <ConnectorConnectionContext value={useConnectorConnectionState(reading)}>
+      <ConnectorStatusProbeCard {...card} />
+    </ConnectorConnectionContext>
+  );
+}
+
+async function render(props: CardProps) {
   await act(async () => {
-    root.render(<ConnectorStatusProbeCard {...props} />);
+    root.render(<CardInForm {...props} />);
   });
 }
 
@@ -49,8 +65,7 @@ describe("ConnectorStatusProbeCard — Model-A status card (#1101)", () => {
     await render({
       installId: "inst-1",
       actionId: "connectionStatus",
-      initialConnected: true,
-      connectedLabel: "Connected",
+      reading: { connected: true, connectedLabel: "Connected" },
     });
     expect(badge()?.getAttribute("data-status")).toBe("connected");
     expect(container.textContent).toContain("Connected");
@@ -64,7 +79,7 @@ describe("ConnectorStatusProbeCard — Model-A status card (#1101)", () => {
     await render({
       installId: "inst-1",
       actionId: "connectionStatus",
-      initialConnected: false,
+      reading: { connected: false },
     });
     expect(badge()?.getAttribute("data-status")).toBe("disconnected");
   });
@@ -79,7 +94,7 @@ describe("ConnectorStatusProbeCard — Model-A status card (#1101)", () => {
     await render({
       installId: "inst-42",
       actionId: "connectionStatus",
-      initialConnected: false,
+      reading: { connected: false },
     });
 
     // Press Check — badge swaps to the transient "checking" state immediately.
@@ -109,7 +124,7 @@ describe("ConnectorStatusProbeCard — Model-A status card (#1101)", () => {
     await render({
       installId: "inst-9",
       actionId: "connectionStatus",
-      initialConnected: true,
+      reading: { connected: true },
     });
     await act(async () => {
       checkButton()!.click();
@@ -132,7 +147,7 @@ describe("ConnectorStatusProbeCard — Model-A status card (#1101)", () => {
     await render({
       installId: "inst-1",
       actionId: undefined,
-      initialConnected: false,
+      reading: { connected: false },
       recheck,
     });
     const check = checkButton();
@@ -158,7 +173,7 @@ describe("ConnectorStatusProbeCard — Model-A status card (#1101)", () => {
     await render({
       installId: "inst-1",
       actionId: undefined,
-      initialConnected: false,
+      reading: { connected: false },
     });
     const check = checkButton();
     expect(check).toBeTruthy();
@@ -173,13 +188,12 @@ describe("ConnectorStatusProbeCard — Model-A status card (#1101)", () => {
     expect(badge()?.getAttribute("data-status")).toBe("disconnected");
   });
 
-  it("degrades to Disconnected when the host readiness road throws", async () => {
+  it("keeps the state when the host readiness road throws", async () => {
     const recheck = vi.fn().mockRejectedValue(new Error("readiness read blew up"));
     await render({
       installId: "inst-1",
       actionId: undefined,
-      initialConnected: true,
-      connectedLabel: "2",
+      reading: { connected: true, connectedLabel: "2" },
       recheck,
     });
     await act(async () => {
@@ -187,6 +201,6 @@ describe("ConnectorStatusProbeCard — Model-A status card (#1101)", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(badge()?.getAttribute("data-status")).toBe("disconnected");
+    expect(badge()?.getAttribute("data-status")).toBe("connected");
   });
 });

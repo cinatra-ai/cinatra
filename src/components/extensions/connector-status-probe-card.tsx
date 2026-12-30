@@ -4,17 +4,18 @@
 // column). The presentational `ConnectionStatusCard` from `@cinatra-ai/sdk-ui`
 // renders the chrome (surface panel, hairline, the "Connection status" heading
 // over a divider, the status badge, and a full-width Check beneath it); this
-// thin client wrapper owns the ONE piece of state the card cannot: the live
-// probe transition.
+// thin client wrapper runs the check.
 //
-// Seeding: the initial badge state comes from the host's
-// `resolveConnectorBadgeState` — the SAME readiness signal the /connectors card
-// grid reads — so the card opens on the connector's real connected/disconnected
-// state, never a blank "unknown".
+// The card has no state of its own: it reads the page's one connection state
+// (`connector-connection-state.tsx`), as the buttons of the form do. That state
+// starts from the host's `resolveConnectorBadgeState` — the SAME readiness
+// signal the /connectors card grid reads. For a connector that the host has no
+// reading for, the card runs the connector's own check once when it is drawn.
 //
 // Check flow (spec §II "connection status · Check flow"): pressing Check swaps
 // the badge to the transient indigo "Checking…" (its icon spinning) while the
-// check runs, then resolves to Connected or Disconnected. There are two roads,
+// check runs, then resolves to Connected or Disconnected; a check without an
+// answer that can be read leaves the state as it was. There are two roads,
 // and the card NEVER invents one:
 //   1. the connector's OWN declared `status-probe.actionId` ("connectionStatus"
 //      for the key-based connectors), POSTed to the host action endpoint
@@ -35,17 +36,12 @@
 // actions; this right-column card owns the connected/disconnected badge + Check
 // only.
 
-import { useCallback, useState } from "react";
+import { useEffect, useEffectEvent } from "react";
 import { RefreshCwIcon } from "lucide-react";
 import { ConnectionStatusCard } from "@cinatra-ai/sdk-ui/connection-status-card";
-import type { ConnectionStatus } from "@cinatra-ai/sdk-ui/connection-status-badge";
 import { Button } from "@/components/ui/button";
-
-/** The host readiness answer — the shape `resolveConnectorBadgeState` returns. */
-export type ConnectorReadinessReading = {
-  connected: boolean;
-  connectedLabel?: string;
-};
+import { useConnectorConnection, type ConnectorReadinessReading } from "@/components/extensions/connector-connection-state";
+import { invokeAction } from "@/components/extensions/schema-config-connector-form";
 
 export type ConnectorStatusProbeCardProps = {
   /** Addressable install id for the host action endpoint. */
@@ -56,10 +52,6 @@ export type ConnectorStatusProbeCardProps = {
    * to the host `recheck` road below.
    */
   actionId?: string;
-  /** Seeded connected state from `resolveConnectorBadgeState` (host readiness). */
-  initialConnected: boolean;
-  /** Optional richer label for the connected badge (e.g. a count) from the seed. */
-  connectedLabel?: string;
   /**
    * The HOST's shipped readiness road, bound to this connector by the page (a
    * server action over `resolveConnectorBadgeState`). Used by Check only when
@@ -69,36 +61,12 @@ export type ConnectorStatusProbeCardProps = {
   recheck?: () => Promise<ConnectorReadinessReading>;
 };
 
-async function invokeProbe(installId: string, actionId: string): Promise<boolean> {
-  try {
-    const res = await fetch(
-      `/api/extensions/${encodeURIComponent(installId)}/actions/${encodeURIComponent(actionId)}`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: "{}",
-      },
-    );
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
 export function ConnectorStatusProbeCard({
   installId,
   actionId,
-  initialConnected,
-  connectedLabel,
   recheck,
 }: ConnectorStatusProbeCardProps) {
-  const [status, setStatus] = useState<ConnectionStatus>(
-    initialConnected ? "connected" : "disconnected",
-  );
-  // The connected badge's richer label (e.g. a count) follows the reading: a
-  // host re-check that returns a new count must not leave the seeded one behind.
-  const [label, setLabel] = useState<string | undefined>(connectedLabel);
-  const [pending, setPending] = useState(false);
+  const { connected, connectedLabel, checking, hasReading, runCheck } = useConnectorConnection();
 
   // No road at all -> the control renders in the drawing's disabled treatment.
   // This state IS reachable from the product: the setup page threads `recheck`
@@ -108,43 +76,35 @@ export function ConnectorStatusProbeCard({
   // than one that could only ever repeat the registry's generic default.
   const checkable = Boolean(actionId) || Boolean(recheck);
 
-  const check = useCallback(async () => {
-    if (!checkable) return;
-    setPending(true);
-    setStatus("checking");
-    if (actionId) {
-      const ok = await invokeProbe(installId, actionId);
-      setPending(false);
-      setStatus(ok ? "connected" : "disconnected");
-      return;
-    }
-    // Host readiness road. Fail-soft, exactly like the seed:
-    // a throwing/absent readiness read resolves "not connected", never an error.
-    try {
-      const reading = await recheck!();
-      setStatus(reading.connected ? "connected" : "disconnected");
-      setLabel(reading.connectedLabel);
-    } catch {
-      setStatus("disconnected");
-    } finally {
-      setPending(false);
-    }
-  }, [checkable, installId, actionId, recheck]);
+  const check = () =>
+    runCheck(async () => {
+      if (!actionId) return recheck!();
+      const answer = await invokeAction(installId, actionId, {});
+      // A check of the connector's own says only yes or no, so a count that is shown stays.
+      return answer.outcomeUnknown ? { connected: false, unknown: true } : { connected: answer.ok, connectedLabel };
+    });
+
+  // The host has no reading for this connector, so after a load only the
+  // connector's own check can say whether it is connected.
+  const askOnLoad = useEffectEvent(() => {
+    if (!hasReading && actionId) void check();
+  });
+  useEffect(() => askOnLoad(), []);
 
   return (
     <ConnectionStatusCard
       data-testid="connector-status-probe-card"
-      status={status}
-      // Only the connected badge carries the seed's richer label; the transient
+      status={checking ? "checking" : connected ? "connected" : "disconnected"}
+      // Only the connected badge carries the richer label (e.g. a count); the transient
       // and disconnected states use the badge's own canonical labels.
-      label={status === "connected" ? label : undefined}
+      label={connected && !checking ? connectedLabel : undefined}
       action={
         <Button
           type="button"
           variant="outline"
           onClick={() => void check()}
-          disabled={pending || !checkable}
-          aria-disabled={pending || !checkable}
+          disabled={checking || !checkable}
+          aria-disabled={checking || !checkable}
         >
           <RefreshCwIcon />
           Check
