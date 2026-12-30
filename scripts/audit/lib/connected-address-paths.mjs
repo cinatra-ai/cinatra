@@ -166,11 +166,9 @@ function addressReader(sf, unwrap, keeping = joined) {
   function* taken(pattern, value) {
     for (const p of pattern.properties) {
       if (ts.isShorthandPropertyAssignment(p)) {
-        const symbol = checker.getShorthandAssignmentValueSymbol(p);
-        yield [symbol, partOf(p.name, value)];
-        yield [symbol, p.objectAssignmentInitializer];
+        // The walk visits the default in `d = e`, as the one in `b: c = e`, on its own.
+        yield [checker.getShorthandAssignmentValueSymbol(p), partOf(p.name, value)];
       } else if (ts.isPropertyAssignment(p)) {
-        // The walk visits the default in `b: c = e` as an assignment of its own.
         const target = unwrap(p.initializer);
         const name = ts.isBinaryExpression(target) ? unwrap(target.left) : target;
         if (ts.isIdentifier(name)) yield [symbolOf(name), partOf(p.name, value)];
@@ -181,7 +179,7 @@ function addressReader(sf, unwrap, keeping = joined) {
   /** For each name of the file: the values assigned to it, and the calls of it. */
   function collect() {
     checker = fileChecker(sf);
-    given = { assigned: new Map(), calls: new Map(), methodCalls: new Map(), listCalls: new Map(), sameOrigin: new Map() };
+    given = { assigned: new Map(), taken: new Set(), calls: new Map(), methodCalls: new Map(), listCalls: new Map(), sameOrigin: new Map() };
     const add = (map, symbol, value) => {
       if (symbol) map.set(symbol, [...(map.get(symbol) ?? []), value]);
     };
@@ -190,7 +188,12 @@ function addressReader(sf, unwrap, keeping = joined) {
       if (ts.isBinaryExpression(n) && n.operatorToken.kind === K.EqualsToken) {
         const left = unwrap(n.left);
         if (idOf(left)) add(given.assigned, symbolOf(idOf(left)), n.right);
-        if (ts.isObjectLiteralExpression(left)) for (const [symbol, value] of taken(left, n.right)) add(given.assigned, symbol, value);
+        if (ts.isObjectLiteralExpression(left)) {
+          given.taken.add(n.right);
+          for (const [symbol, value] of taken(left, n.right)) add(given.assigned, symbol, value);
+        }
+      } else if (ts.isShorthandPropertyAssignment(n) && n.objectAssignmentInitializer) {
+        add(given.assigned, symbolOf(n.name), n.objectAssignmentInitializer);
       } else if (ts.isCallExpression(n) && ts.isIdentifier(unwrap(n.expression))) {
         add(given.calls, symbolOf(unwrap(n.expression)), n);
       } else if (ts.isNewExpression(n) && ts.isIdentifier(unwrap(n.expression))) {
@@ -602,17 +605,23 @@ function addressReader(sf, unwrap, keeping = joined) {
     return found.length > 0 ? found : [e];
   }
 
-  /** The text that a parameter or a name taken out of an object has by default: `(path = VIEW) => ...`. */
-  function defaultText(expr) {
+  /** The texts that this file gives to a name: by default, from the start or by an assignment. */
+  function givenTexts(expr, names = new Set()) {
     const e = valueBehind(expr, unwrap, constantValue);
-    const decl = e && declarationOf(e);
-    if (!decl || !ts.isIdentifier(decl.name) || !(ts.isParameter(decl) || ts.isBindingElement(decl))) return;
-    return literal(valueBehind(decl.initializer, unwrap, constantValue));
+    if (!e) return [];
+    if (literal(e) !== undefined) return [literal(e)];
+    if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.EqualsToken) return givenTexts(e.right, names); // a = b = "/kites"
+    const decl = declarationOf(e);
+    if (!decl || names.has(decl)) return []; // Stop circles.
+    names.add(decl);
+    // What `({ path } = row)` takes out of `row` is a part of it, not its text.
+    const assigned = (given.assigned.get(symbolOf(e)) ?? []).filter((value) => value?.kind && !given.taken.has(value));
+    return [decl.initializer, ...assigned].flatMap((value) => givenTexts(value, names));
   }
 
   return {
     members,
-    defaultText,
+    givenTexts,
     listed: (expr) => members(expr).filter(ts.isArrayLiteralExpression).flatMap((list) => elementsOf(list)),
     savedAddress(expr) {
       seen = new Set();
@@ -771,12 +780,21 @@ function tablePaths(n, unwrap, constantValue) {
 }
 
 export function readPaths(sf, serves, unwrap, enclosingName) {
-  const { savedAddress, constantText, defaultText, constantValue, listed, members, written, parts: partsOf } = addressReader(sf, unwrap);
+  const { savedAddress, constantText, givenTexts, constantValue, listed, members, written, parts: partsOf } = addressReader(sf, unwrap);
   const { savedAddress: comparedAddress, isOrigin } = addressReader(sf, unwrap, compared);
-  // A join is read twice: as it stands, and with the text that a name has by default. Another call can pass
-  // another text, so what the first read finds stays a finding.
-  const texts = [constantText, (e) => constantText(e) ?? defaultText(e)];
-  const joinedPaths = (pathOf) => new Set(texts.map(pathOf));
+  /**
+   * The paths of a join: as it stands, and with each text that the file gives to a name in it. Another call can
+   * pass another text, so what the join gives as it stands stays a finding.
+   */
+  function joinedPaths(parts, joined) {
+    let reads = [[]];
+    for (const part of parts) {
+      const isName = typeof part !== "string" && ts.isIdentifier(unwrap(part));
+      const choices = isName ? [part, ...new Set(givenTexts(part))] : [part];
+      reads = reads.flatMap((read) => choices.map((choice) => [...read, choice]));
+    }
+    return new Set(reads.map((read) => readPath(read, joined)));
+  }
   const empty = (part) => part === "" || (typeof part !== "string" && written(part) === "");
   /** What follows the address of a join. The address can stand in parts: `${url.origin}${url.pathname}/kites/view`. */
   function afterAddress(parts) {
@@ -820,17 +838,15 @@ export function readPaths(sf, serves, unwrap, enclosingName) {
     // Find the end of the address first: the name of an address can be a constant with a text.
     const template = ts.isTemplateExpression(n) && n.parent.template !== n ? pieces(n, () => undefined) : undefined;
     if (template && beginsWithAddress(template)) {
-      const parts = afterAddress(template);
-      const paths = joinedPaths((textOf) => readPath(parts.map((part) => (typeof part === "string" ? part : textOf(part) ?? part)), true));
-      for (const path of paths) report(n, path);
+      for (const path of joinedPaths(afterAddress(template).map((part) => (typeof part === "string" ? part : constantText(part) ?? part)), true)) report(n, path);
     } else if (addition(n) && !leftSpine.has(n)) {
       const parts = operands(n, unwrap, leftSpine);
       if (!beginsWithAddress(parts)) return;
-      for (const path of joinedPaths((textOf) => readPath(afterAddress(parts).flatMap((e) => pieces(e, textOf)), true))) report(n, path);
+      for (const path of joinedPaths(afterAddress(parts).flatMap((e) => pieces(e, constantText)), true)) report(n, path);
     } else if (ts.isNewExpression(n) && ts.isIdentifier(unwrap(n.expression)) && unwrap(n.expression).text === "URL" &&
         savedAddress(n.arguments?.[1])) {
       const parts = operands(unwrap(n.arguments[0]), unwrap, leftSpine);
-      for (const path of joinedPaths((textOf) => readPath(parts.flatMap((e) => pieces(e, textOf)), false))) report(n, path);
+      for (const path of joinedPaths(parts.flatMap((e) => pieces(e, constantText)), false)) report(n, path);
     }
   });
   return findings;

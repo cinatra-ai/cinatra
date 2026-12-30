@@ -362,12 +362,19 @@ B checks each left spine once. In A–C, an expression after a slash contributes
 one marker (shown as `${}`). Elsewhere it ends the read and leaves the prefix.
 In A–C, the plain name of a `const` counts as its text if this file declares the
 `const` with a written text, or with the name of such a `const` (stage 5): `const VIEW = "/kites/view"`, then
-`siteUrl + VIEW`. A `let`, a value that is put together and an import do not count so.
-In A–C, a parameter and a name taken out of an object also count as the text they have by
-default (stage 8): `function open(path = "/kites/view")`, then `siteUrl + path`, or
-`const { path = VIEW } = options`. The default is a written text or the name of a `const` of
-the file with one. The join is read a second time with that text. What it gives without the
-text stays a finding, because a call can pass another text.
+`siteUrl + VIEW`. A value that is put together and an import do not count so.
+In A–C, a plain name also counts as each text that this file gives to it (stage 8):
+
+- by default, such as `function open(path = "/kites/view")`, then `siteUrl + path`. This holds for
+  a parameter and for a name taken out of an object or a list, in a declaration, in an
+  assignment or in the head of a loop: `const { path = VIEW } = row`, `({ path = VIEW } = row)`,
+  `({ shown: path = VIEW } = row)`, `[path = VIEW] = row`
+- as its start value, such as `let path = "/kites/view"`
+- by an assignment with `=`, also to two names at once
+
+The text is written there or stands under another name of the file that has one. The join is read
+once for each text, and with two names once for each pair. What it gives without these texts stays
+a finding, because a call can pass another text.
 
 A and B require the added text to start with `/`. C resolves the first argument
 against `http://core.invalid/` and keeps only same-origin results. The URL class
@@ -454,9 +461,12 @@ The other limits:
   address: the stored path comes back from the table, and the rule does not follow a value
   through a table. Paths of core's own services stand in the same form, so the form alone
   does not tell them apart.
-- In a join, a path that a call passes to a parameter, a path behind `??`, and a default that is
-  put together. One call on main passes such a path (`probeWordPressInstanceMcpAdapter`); it is the path
-  that the rule finds as a default.
+- In a join, these texts of a name, although an address of the same form is read: one that a call
+  passes, also inside an object; one beside `??` or `||`; one in a field of a class. Also one
+  that is given by `?:` or put together, and one added with `+=`. A trial that read those a call
+  passes and those beside `??`, `||` and `?:`, and in a field, found no further path on main at
+  22ec9d201407. The one call there that passes such a path (`probeWordPressInstanceMcpAdapter`)
+  passes the one that the rule finds as a default.
 - In a join, `href`, `toString()` and other URL parts such as `hostname`, also an address that is
   put together from `protocol` and `host`.
 - A choice between two values before the path, such as `url.pathname === "/" ? "" : url.pathname`.

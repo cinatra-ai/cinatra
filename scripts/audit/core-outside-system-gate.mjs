@@ -11,7 +11,7 @@
 // a parameter, also of a method or a constructor. It also reads origin and pathname on any
 // such address, with dots or brackets containing text, a path held in a const, the paths in
 // the object of a const, a member of a table or a list that is compared (stage 7), and in a
-// join the text that a parameter has by default (stage 8).
+// join each text that the file gives to a name by default, from the start or later (stage 8).
 // See “Connected system addresses” in core-outside-system-gate.md.
 //
 // THE DEPENDENCY RULE. Talking to an outside system is connector work. Core may depend

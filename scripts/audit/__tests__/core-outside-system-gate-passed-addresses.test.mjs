@@ -167,13 +167,13 @@ describe("a path held in a constant", () => {
     ["in a template", 'const VIEW = `/kites/view`; const open = () => `${siteUrl}${(VIEW)}`;'],
     ["in new URL", 'const VIEW = "/kites/view" as const; const open = () => new URL(VIEW, siteUrl);'],
     ["in parts, declared below", 'const open = () => siteUrl + KITES + "/view"; const KITES = "/kites";'],
+    ["in a let (stage 8)", 'let VIEW = "/kites/view"; const open = () => siteUrl + VIEW;'],
     ["of the inner scope", 'const VIEW = "/api/flight"; function open() { const VIEW = "/kites/view"; return siteUrl + VIEW; }'],
   ])("refuses a path %s", (_, source) => refuses(source));
 
   it.each([
     ["a served path", 'const VIEW = "/api/flight"; siteUrl + VIEW;'],
     ["another base", 'const VIEW = "/kites/view"; other + VIEW;'],
-    ["a value that can change", 'let VIEW = "/kites/view"; siteUrl + VIEW;'],
     ["an imported name", 'import { VIEW } from "./view"; siteUrl + VIEW;'],
     ["a parameter of the same name", 'const VIEW = "/kites/view"; const open = (VIEW) => siteUrl + VIEW;'],
   ])("accepts %s", (_, source) => accepts(source, IN_A_CONST));
@@ -188,8 +188,32 @@ describe("a path that a name has by default", () => {
     ["a name taken out later", 'function open(row) { const { shown: path = "/kites/view" } = row; return siteUrl + path; }'],
     ["another name of the parameter", 'function open(path = "/kites/view") { const at = path; return siteUrl + at; }'],
     ["a parameter of a method", 'class Kite { open(path = "/kites/view") { return siteUrl + path; } }'],
+    ["a part taken out by an assignment", 'function open(row) { let path; ({ path = "/kites/view" } = row); return siteUrl + path; }'],
+    ["a renamed part taken out by an assignment", 'const VIEW = "/kites/view"; function open(row) { let path; ({ shown: path = VIEW } = row); return siteUrl + path; }'],
+    ["a part taken out in the head of a loop", 'function open(rows) { let path; for ({ path = "/kites/view" } of rows) send(siteUrl + path); }'],
+    ["a part inside a part", 'function open(row) { let path; ({ view: { path = "/kites/view" } } = row); return siteUrl + path; }'],
+    ["an element of a list", 'function open(row) { const [path = "/kites/view"] = row; return siteUrl + path; }'],
+    ["an element of a list taken out by an assignment", 'function open(row) { let path; [path = "/kites/view"] = row; return siteUrl + path; }'],
     ["a call that passes another text", 'function open(path = "/kites/view") { return siteUrl + path; } open("/api/flight");'],
   ])("refuses %s", (_, source) => refuses(source));
+
+  it.each([
+    ["from the start", 'function open() { let path = "/kites/view"; if (id) path = other; return siteUrl + path; }'],
+    ["later", 'function open() { let path; if (id) path = "/kites/view"; return `${siteUrl}${path}`; }'],
+    ["together with another name", 'function open() { let path, shown; path = shown = "/kites/view"; return new URL(path, siteUrl); }'],
+    ["to a parameter", 'function open(path) { path = "/kites/view"; return siteUrl + path; }'],
+    ["in a circle", 'function open() { let path = shown; var shown = path; shown = "/kites/view"; return siteUrl + path; }'],
+  ])("refuses a text that the file gives a name %s", (_, source) => refuses(source));
+
+  it("reads every text of every name in a join", () => {
+    const source = 'function open(place = "/kites", path = "/view") { if (id) { place = "/boats"; path = "/list"; } return siteUrl + place + path; }';
+    expectFound(check({ "src/read.ts": source }),
+      ["/kites", "/kites/view", "/kites/list", "/boats", "/boats/view", "/boats/list"].map((path) => `src/read.ts:1 open ${path}`));
+  });
+
+  it("follows an address that a part has by default in the head of a loop", () => {
+    refuses('function open(rows) { let base; for ({ base = siteUrl } of rows) send(base + "/kites/view"); }');
+  });
 
   it("keeps the path in front of the name as a finding of its own", () => {
     expectFound(check({ "src/read.ts": 'function open(path = "/view") { return `${siteUrl}/kites${path}`; }' }),
@@ -206,6 +230,15 @@ describe("a path that a name has by default", () => {
     ["an empty text", 'function open(path = "") { return siteUrl + path; }'],
     ["another address", 'function open(path = "/kites/view") { return other + path; }'],
     ["another name with the same text", 'function open(path = "/kites/view") { { const path = other; return siteUrl + path; } }'],
+    ["a part of a text", 'function open() { let text = "/kites/view", length; ({ length } = text); return siteUrl + length; }'],
+    ["a renamed part of a text", 'function open() { let text = "/kites/view", size; ({ length: size } = text); return siteUrl + size; }'],
+    ["another part of the same object", 'function open(row) { let path, id; ({ path = "/kites/view", id } = row); return siteUrl + id; }'],
+    ["another element of the same list", 'function open(row) { let path, id; [path = "/kites/view", id] = row; return siteUrl + id; }'],
+    ["another name with the same text set later", 'function open() { let path; { let path; path = "/kites/view"; } return siteUrl + path; }'],
+    ["a route of core set later", 'function open() { let path = ""; if (id) path = "/api/flight"; return siteUrl + path; }'],
+    ["a text in a field of a class (limit)", 'class Kite { path = "/kites/view"; open() { return siteUrl + this.path; } }'],
+    ["a text added to a name (limit)", 'function open() { let path = ""; path += "/kites/view"; return siteUrl + path; }'],
+    ["a text in an object that a call passes (limit)", 'function open({ path }) { return siteUrl + path; } open({ path: "/kites/view" });'],
     ["a text that is put together (limit)", 'function open(path = "/kites" + id) { return siteUrl + path; }'],
     ["a text behind ?? (limit)", 'function open(row) { const path = row.path ?? "/kites/view"; return siteUrl + path; }'],
     ["a text that a call passes (limit)", 'function open(path) { return siteUrl + path; } open("/kites/view");'],

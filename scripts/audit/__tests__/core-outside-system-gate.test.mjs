@@ -859,7 +859,7 @@ describe("connected-address-path", () => {
   });
 
   it.each([
-    "let p = '/kites/view'",
+    "let p = '/kites' + '/view'",
     "const p = '/kites' + '/view'",
     "function get() { return '/kites/view' } const p = get()",
   ])("does not follow a path binding in %s", (setup) => {
