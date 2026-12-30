@@ -10,6 +10,7 @@
 // at all (manifest.artifact-extraneous-keys). `migrationsDir` of an agent is refused with any
 // value (roles.migrations-dir-declared-in-agent).
 
+import { agentManifestFindings } from "./agent-manifest.mjs";
 import { MANIFEST_VALUE_RULES as RULES, dependenciesFindings } from "./conformance-rules.mjs";
 import { SCOPED_PACKAGE_NAME_RE } from "./context-slots.mjs";
 import { extensionMigrationNamespace, migrationFilesOf, migrationsFolderOf } from "./migration-files.mjs";
@@ -165,6 +166,7 @@ export function manifestValueFindings(pkg, readText, { connectorAccessScopes, pr
   if (!isObject(pkg?.cinatra)) return [];
   return [
     ...identityFindings(pkg),
+    ...agentManifestFindings(pkg),
     ...agentDependenciesFindings(pkg),
     ...gitReferenceFindings(pkg),
     ...accessConfigFindings(pkg, readText, connectorAccessScopes),
