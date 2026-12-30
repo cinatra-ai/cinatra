@@ -171,6 +171,34 @@ export function isExactlyOwner(
 }
 
 /**
+ * The one reading of a row of extension_access_policy: the value may be a JSON string, and a
+ * value the schema refuses counts as no policy.
+ */
+export function parseStoredAccessPolicy(stored: unknown): (AgentAuthPolicy & { seededDefault?: true }) | null {
+  let raw = stored;
+  if (typeof stored === "string") {
+    try {
+      raw = JSON.parse(stored);
+    } catch {
+      return null;
+    }
+  }
+  if (raw == null) return null;
+  const parsed = AgentAuthPolicySchema.safeParse(raw);
+  if (!parsed.success) return null;
+  // The connect-time seed marker (cinatra#3408): the schema strips it, so it is put back,
+  // and only the literal `true` the stored row carried.
+  return (raw as { seededDefault?: unknown }).seededDefault === true
+    ? { ...parsed.data, seededDefault: true }
+    : parsed.data;
+}
+
+/** A co-owner is a person: an assistant or bot account is none. */
+export function isHumanUserType(userType: string | null | undefined): boolean {
+  return userType == null || userType === "human";
+}
+
+/**
  * May a run of this agent have co-owners? `parent` is the agent's stored row in
  * extension_access_policy, or nothing when it has none. The one rule of the run's
  * page and of the copy to a scheduled run.

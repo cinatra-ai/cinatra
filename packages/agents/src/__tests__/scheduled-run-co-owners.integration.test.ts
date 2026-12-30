@@ -17,7 +17,8 @@ const spacedMember = `${tag}-spaced-member`;
 const retained = `${tag}-retained`;
 const unknownRole = `${tag}-unknown-role`;
 const outsider = `${tag}-outsider`;
-const people = [owner, grantor, member, billingOwner, billingAdmin, spacedMember, retained, unknownRole, outsider];
+const assistant = `${tag}-assistant`;
+const people = [owner, grantor, member, billingOwner, billingAdmin, spacedMember, retained, unknownRole, outsider, assistant];
 const ROLES: Record<string, string> = {
   [member]: "billing, member",
   [billingOwner]: "billing, owner",
@@ -66,6 +67,10 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
          VALUES ($1, $2, $3, $4, now())`, [`m-${id}`, id === outsider ? otherOrgId : orgId, id, ROLES[id] ?? "member"],
       );
     }
+    // A person is stored with no type or as 'human'; any other type is an account that is none.
+    await c.query(`UPDATE public."user" SET "userType" = 'bot' WHERE id = $1`, [assistant]);
+    await c.query(`UPDATE public."user" SET "userType" = NULL WHERE id = $1`, [retained]);
+    await c.query(`UPDATE public."user" SET "userType" = 'human' WHERE id = $1`, [member]);
     await seedTemplate(`${tag}-template`, OPEN);
   }, 90_000);
 
@@ -191,8 +196,11 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
     const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
     const scheduleRunId = await seedRun();
     const runId = await seedRun();
+    const warn = vi.spyOn(console, "warn");
     await carryCoOwnersToScheduledRun({ scheduleRunId, runId, orgId });
     expect(await lists(runId)).toEqual([[], []]);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   const GRANT = [{ user_id: member, granted_by: owner }];
@@ -235,6 +243,9 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
     ["nobody: there is no row and the column is open", null, OPEN, false],
     ["the co-owner: the row is open and the column is for the owner only", OPEN, OWNER_ONLY, true],
     ["the co-owner: the row is open and there is no column", OPEN, null, true],
+    ["the co-owner: the row is a JSON string of an open policy", JSON.stringify(OPEN), OWNER_ONLY, true],
+    ["nobody: the row is a JSON string of a closed policy", JSON.stringify(OWNER_ONLY), OPEN, false],
+    ["nobody: the row is a string that is no JSON", JSON.stringify("workspace"), OPEN, false],
   ])("asks the row the run's page reads, so it carries %s", async (_name, row, column, carried) => {
     const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
     const run = await scheduleAndRun(await seedTemplate(randomUUID(), row, column));
@@ -248,9 +259,13 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
     }
   });
 
-  it("carries nobody when the agent of the new run is gone", async () => {
+  it("carries nobody when the agent of the new run is gone and its open policy is left", async () => {
     const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
-    const run = await scheduleAndRun(randomUUID());
+    const gone = randomUUID();
+    await c.query(
+      `INSERT INTO ${policies} (resource_kind, resource_id, policy) VALUES ('agent_template', $1, $2::jsonb)`, [gone, OPEN],
+    );
+    const run = await scheduleAndRun(gone);
     const warn = vi.spyOn(console, "warn");
     try {
       await carryCoOwnersToScheduledRun(run);
@@ -272,6 +287,43 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
     expect(await lists(opened.runId)).toEqual([GRANT, GRANT]);
   });
 
+  it("carries a person only, not a bot account on both lists", async () => {
+    const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
+    const scheduleRunId = await seedRun();
+    const runId = await seedRun();
+    await grant(scheduleRunId, assistant, owner);
+    await grant(scheduleRunId, retained, owner);
+    await grant(scheduleRunId, member, owner);
+    await carryCoOwnersToScheduledRun({ scheduleRunId, runId, orgId });
+    const expected = [{ user_id: member, granted_by: owner }, { user_id: retained, granted_by: owner }];
+    expect(await lists(runId)).toEqual([expected, expected]);
+  });
+
+  // The writer of a policy takes the agent's row first and the policy row second.
+  it("waits behind a writer that holds the agent, and then carries nobody", async () => {
+    const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
+    const templateId = await seedTemplate(randomUUID(), OPEN);
+    const run = await scheduleAndRun(templateId);
+    const watcher = new Client({ connectionString: url });
+    await watcher.connect();
+    const { rows } = await c.query(`SELECT pg_backend_pid() AS pid`);
+    await c.query("BEGIN");
+    await c.query(`SELECT id FROM ${templates} WHERE id = $1 FOR UPDATE`, [templateId]);
+    const warn = vi.spyOn(console, "warn");
+    const copy = carryCoOwnersToScheduledRun(run);
+    try {
+      await vi.waitFor(async () => expect((await waitsFor(watcher, rows[0].pid)).length).toBeGreaterThan(0), 10_000);
+      await c.query(...narrow(templateId));
+    } finally {
+      await c.query("COMMIT");
+      await copy;
+      await watcher.end();
+    }
+    expect(await lists(run.runId)).toEqual([[], []]);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   // Two connections: `c` stands for the other writer.
   it("waits for a narrowing that is under way, and then carries nobody", async () => {
     const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
@@ -282,6 +334,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
     const { rows } = await c.query(`SELECT pg_backend_pid() AS pid`);
     await c.query("BEGIN");
     await c.query(...narrow(templateId));
+    const warn = vi.spyOn(console, "warn");
     const copy = carryCoOwnersToScheduledRun(run);
     try {
       await vi.waitFor(async () => expect((await waitsFor(watcher, rows[0].pid)).length).toBeGreaterThan(0), 10_000);
@@ -291,6 +344,8 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
       await watcher.end();
     }
     expect(await lists(run.runId)).toEqual([[], []]);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it("holds a narrowing back until the copy is committed", async () => {
