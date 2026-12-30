@@ -51,6 +51,7 @@ import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 import type { Actor } from "@cinatra-ai/extension-types";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+import { sampleDeclaration, samplePackage } from "./sample-assistant-fixture";
 
 const TEST_SCHEMA = "cinatra_test_install_semantics_2698";
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
@@ -60,7 +61,7 @@ const q = (s: string) => s.replaceAll('"', '""');
 const ORG = "org-2698-a";
 const PKG = "@cinatra-ai/ws-artifact-2698";
 const PKG_BUNDLED = "@cinatra-ai/bundled-artifact-2698";
-const ALL_PKGS = [PKG, PKG_BUNDLED];
+const ALL_PKGS = [PKG, PKG_BUNDLED, samplePackage];
 
 let canonicalStore: typeof import("@cinatra-ai/extensions/canonical-store");
 let lifecycle: typeof import("@cinatra-ai/extensions/lifecycle-primitive");
@@ -145,7 +146,7 @@ function source(packageName: string, version: string) {
  *  call `syncCanonicalManifestInstall` makes. */
 async function installAtAnchor(
   anchor: { ownerLevel: string; ownerId: string | null; organizationId: string | null },
-  over: { packageName?: string; version?: string } = {},
+  over: { packageName?: string; version?: string; kind?: string } = {},
 ): Promise<string> {
   const packageName = over.packageName ?? PKG;
   const id = `iext_${randomUUID().slice(0, 12)}`;
@@ -156,7 +157,7 @@ async function installAtAnchor(
       ownerLevel: anchor.ownerLevel as never,
       ownerId: anchor.ownerId,
       organizationId: anchor.organizationId,
-      kind: "artifact" as never,
+      kind: (over.kind ?? "artifact") as never,
       source: source(packageName, over.version ?? "1.0.0") as never,
       requiredInProd: false,
       dependencies: [],
@@ -631,5 +632,61 @@ describe.skipIf(!HAS_DB)("cinatra#2698 — removing the workspace install revive
     expect((await rawRowById(orgRowId))?.status).toBe("active");
     // And the workspace row stayed archived — the restore touched one row.
     expect((await rawRowById(wsId))?.status).toBe("archived");
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe.skipIf(!HAS_DB)("cinatra#1927 — the assistant declaration is written to a live row only", () => {
+  const opts = { actor: { source: "dispatcher", userId: "u-1927" }, reason: "cinatra#1927 fixture" };
+
+  /** Wait until `count` statements on this suite's schema wait for a lock. `watcher` is outside
+   *  the transaction that holds the row: inside one, the activity view does not change. */
+  async function waitForBlocked(watcher: Client, count: number): Promise<void> {
+    await expect
+      .poll(
+        async () => {
+          const res = await watcher.query(
+            `SELECT count(*)::int AS n FROM pg_stat_activity
+              WHERE wait_event_type = 'Lock' AND query LIKE $1`,
+            [`%${TEST_SCHEMA}%`],
+          );
+          return (res.rows[0] as { n: number }).n;
+        },
+        { timeout: 20_000, interval: 50 },
+      )
+      .toBe(count);
+  }
+
+  it("a row archived between the writer's read and its write keeps its declaration", async () => {
+    const id = await installAtAnchor(PLATFORM_ANCHOR, { packageName: samplePackage, kind: "agent" });
+    await lifecycle.recordExtensionAssistantDeclaration(id, sampleDeclaration, opts);
+    expect((await rawRowById(id))?.assistant_declaration).toEqual(sampleDeclaration);
+
+    // Hold the row: the archive waits first, then the writer, which has read the row as live.
+    const watcher = new Client({ connectionString: DB_URL });
+    await watcher.connect();
+    await client.query("BEGIN");
+    let archive: Promise<unknown>;
+    let write: Promise<unknown>;
+    try {
+      await client.query(`SELECT id FROM "${q(TEST_SCHEMA)}"."installed_extension" WHERE id = $1 FOR UPDATE`, [id]);
+      archive = lifecycle.transitionExtensionLifecycle(id, "archive", opts);
+      await waitForBlocked(watcher, 1);
+      write = lifecycle.recordExtensionAssistantDeclaration(id, null, opts).then(
+        () => "written",
+        (err: Error) => err.message,
+      );
+      await waitForBlocked(watcher, 2);
+    } finally {
+      await client.query("COMMIT");
+      await watcher.end();
+    }
+    await archive;
+    const outcome = await write;
+
+    const after = await rawRowById(id);
+    expect(after?.status).toBe("archived");
+    expect(after?.assistant_declaration).toEqual(sampleDeclaration);
+    expect(outcome).toMatch(/not live/);
   });
 });

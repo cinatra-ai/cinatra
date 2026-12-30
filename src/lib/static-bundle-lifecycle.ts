@@ -57,7 +57,9 @@ import "@/lib/register-connection-ownership-readers";
 //   - `required` — the road EVERY real deployment takes — seeds exactly the set
 //     above and nothing else: bundled serverEntry + bundled required-in-prod +
 //     every bundled connector (cinatra#5317: core learns of a connector only
-//     from its install record), plus their transitive required closure.
+//     from its install record) + every bundled agent that declares an assistant
+//     (cinatra#1927: the declaration is kept on the install record), plus their
+//     transitive required closure.
 //   - `dev` — a preview / proof instance, built with the development fleet —
 //     ALSO anchors every other record of the image's own manifest, of every
 //     kind, so the instance's catalogue knows the packs the instance ships; and
@@ -346,15 +348,37 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
     }
   };
 
+  // The agents that need a record for the assistant they declare (cinatra#1927),
+  // whatever else they ship. An agent whose live anchor still holds a declaration
+  // is taken too: when a later image drops the block, the record is cleared.
+  const assistantAgents = new Set<string>();
+  try {
+    const { GENERATED_ASSISTANT_DECLARATIONS: generated } = await import("@/lib/generated/extensions.server");
+    for (const packageName of Object.keys(generated)) assistantAgents.add(packageName);
+    const { listInstalledExtensions } = await import("@cinatra-ai/extensions/canonical-store");
+    for (const row of await listInstalledExtensions({ kind: "agent" })) {
+      const live = row.status === "active" || row.status === "locked";
+      if (live && row.assistantDeclaration && isStaticBundleAnchorSource(row.source)) assistantAgents.add(row.packageName);
+    }
+  } catch (err) {
+    console.error(
+      "[static-bundle-lifecycle] could not read which install records hold an assistant declaration — " +
+        "a declaration the image dropped is cleared at a later boot:",
+      err instanceof Error ? err.message : err,
+    );
+  }
+
   // Base seed set: bundled serverEntry packages + bundled required-in-prod
   // packages (unchanged from PR #204) + EVERY bundled connector (cinatra#5317,
   // step 1: core learns of a connector only from its install record, so each
-  // built-in connector gets its record at boot, on the production set too).
+  // built-in connector gets its record at boot, on the production set too) +
+  // the agents above.
   const baseSeed = STATIC_EXTENSION_RECORDS.filter(
     (r) =>
       (typeof r.serverEntry === "string" && r.serverEntry.length > 0) ||
       isPackageRequiredInProd(r.packageName) ||
-      r.kind === "connector",
+      r.kind === "connector" ||
+      (r.kind === "agent" && assistantAgents.has(r.packageName)),
   );
   // Transitive REQUIRED-closure seeding: a record is ALSO anchored when it is a
   // required (non-peer, non-optional) dependency — transitively — of any
@@ -373,7 +397,8 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
   // A DEV-FLEET image anchors its WHOLE manifest — every record of every kind
   // the image actually carries — so a preview instance's catalogue knows the
   // packs it ships. A required-fleet image anchors the base seed (every bundled
-  // connector included, cinatra#5317) plus its transitive required closure.
+  // connector and every agent that declares an assistant included) plus its
+  // transitive required closure.
   const anchorNames =
     fleet === BUNDLED_FLEET_DEV
       ? new Set(STATIC_EXTENSION_RECORDS.map((r) => r.packageName))

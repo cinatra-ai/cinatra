@@ -3,6 +3,7 @@ import { staticBundleAnchorSource } from "@cinatra-ai/extensions/static-bundle-a
 import { sampleConfig, sampleDeclaration, samplePackage } from "./sample-assistant-fixture";
 
 const read = vi.fn();
+const list = vi.fn();
 const install = vi.fn();
 const adopt = vi.fn();
 const stamp = vi.fn();
@@ -10,6 +11,7 @@ const insert = vi.fn();
 const seedTemplate = vi.fn();
 const declarations: Record<string, unknown> = {};
 const packages = [samplePackage];
+const skill = "@example-vendor/sample-skill";
 const anchor = {
   id: "row",
   packageName: samplePackage,
@@ -19,16 +21,34 @@ const anchor = {
   source: staticBundleAnchorSource(samplePackage, "1.0.0"),
 };
 
+const skillAnchor = { ...anchor, id: "skill-row", packageName: skill, kind: "skill", source: staticBundleAnchorSource(skill, "1.0.0") };
+let skillRows = [skillAnchor];
+
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/generated/extensions.server", () => ({
   get STATIC_EXTENSION_RECORDS() {
-    return packages.map((packageName) => ({
-      packageName, kind: "agent", version: "1.0.0", serverEntry: "./register", dependencies: [],
-    }));
+    // No server entry and not required: only the declared assistant gives these a record.
+    const plain = { version: "1.0.0", serverEntry: null, dependencies: [] };
+    return [
+      ...packages.map((packageName) => ({
+        ...plain, packageName, kind: "agent",
+        dependencies: packageName === samplePackage
+          ? [{
+              packageName: skill, kind: "skill", edgeType: "runtime", requirement: "required",
+              versionConstraint: { kind: "semver-range", range: "*" },
+            }]
+          : [],
+      })),
+      { ...plain, packageName: skill, kind: "skill" },
+      { ...plain, packageName: "@example-vendor/plain-agent", kind: "agent" },
+    ];
   },
   GENERATED_ASSISTANT_DECLARATIONS: declarations,
 }));
-vi.mock("@cinatra-ai/extensions/canonical-store", () => ({ readInstalledExtensionsByPackageName: read }));
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionsByPackageName: async (packageName: string) => (packageName === skill ? skillRows : read(packageName)),
+  listInstalledExtensions: list,
+}));
 vi.mock("@cinatra-ai/extensions/lifecycle-primitive", () => ({
   installExtensionManifest: install,
   sourceSwitchExtension: adopt,
@@ -54,6 +74,35 @@ describe("built-in assistant declaration", () => {
     packages.length = 1;
     declarations[samplePackage] = sampleConfig;
     read.mockResolvedValue([anchor]);
+    list.mockResolvedValue([]);
+    skillRows = [skillAnchor];
+  });
+
+  it("gives a declared assistant and its required skill a record, and no other agent", async () => {
+    read.mockResolvedValue([]);
+    skillRows = [];
+    const result = await boot();
+    expect(result.seededLive).toEqual([samplePackage, skill]);
+    expect(install.mock.calls.map(([row]) => row.packageName)).toEqual([samplePackage, skill]);
+    expect(stamp).toHaveBeenCalledTimes(1);
+    expect(stamp).toHaveBeenCalledWith(install.mock.calls[0][0].id, sampleDeclaration, expect.anything());
+  });
+
+  it("stamps a declared assistant when the install records cannot be listed", async () => {
+    list.mockRejectedValue(new Error("list failed"));
+    await boot();
+    expect(stamp).toHaveBeenCalledWith(anchor.id, sampleDeclaration, expect.anything());
+  });
+
+  it.each([
+    ["archived", { status: "archived" }],
+    ["registry", { source: { type: "verdaccio" } }],
+  ])("does not take an agent the image declares nothing for because of its %s row", async (_name, over) => {
+    delete declarations[samplePackage];
+    list.mockResolvedValue([{ ...anchor, assistantDeclaration: sampleDeclaration, ...over }]);
+    await boot();
+    expect(read).not.toHaveBeenCalled();
+    expect(stamp).not.toHaveBeenCalled();
   });
 
   it.each(["existing", "adopted", "fresh", "concurrent"])("stamps the %s live anchor only", async (road) => {
@@ -67,8 +116,8 @@ describe("built-in assistant declaration", () => {
     expect(result.failed).toEqual([]);
     expect(result.assistantDeclarationFailed).toEqual([]);
     expect(adopt).toHaveBeenCalledTimes(road === "adopted" ? 1 : 0);
-    const id = road === "fresh" ? install.mock.calls[0][0].id : anchor.id;
     expect(stamp).toHaveBeenCalledTimes(1);
+    const id = road === "fresh" ? install.mock.calls[0][0].id : anchor.id;
     expect(stamp).toHaveBeenCalledWith(id, sampleDeclaration, expect.anything());
     expect(insert).not.toHaveBeenCalled();
     expect(seedTemplate).not.toHaveBeenCalled();
@@ -85,6 +134,7 @@ describe("built-in assistant declaration", () => {
   it("clears a removed declaration", async () => {
     delete declarations[samplePackage];
     read.mockResolvedValue([{ ...anchor, assistantDeclaration: sampleDeclaration }]);
+    list.mockResolvedValue([{ ...anchor, assistantDeclaration: sampleDeclaration }]);
     await boot();
     expect(stamp).toHaveBeenCalledWith(anchor.id, null, expect.anything());
   });

@@ -694,6 +694,9 @@ export async function _internalUpdateInstalledExtensionMetadata(
     connectorConnectionDeclaration?: Record<string, unknown> | null;
     assistantDeclaration?: InstalledExtension["assistantDeclaration"];
   },
+  // `liveOnly`: the row must be live in the statement that writes it, so a row
+  // archived after the caller read it stays as it is and the write is refused.
+  { liveOnly = false }: { liveOnly?: boolean } = {},
 ): Promise<InstalledExtension> {
   const db = await getDb();
   const setClause: Record<string, unknown> = { updatedAt: new Date() };
@@ -709,9 +712,16 @@ export async function _internalUpdateInstalledExtensionMetadata(
     const result = await tx
       .update(installedExtensionTable)
       .set(setClause)
-      .where(eq(installedExtensionTable.id, id))
+      .where(
+        and(
+          eq(installedExtensionTable.id, id),
+          liveOnly ? inArray(installedExtensionTable.status, ["active", "locked"]) : undefined,
+        ),
+      )
       .returning();
-    if (!result[0]) throw new Error(`installed_extension ${id} not found for metadata update`);
+    if (!result[0]) {
+      throw new Error(`installed_extension ${id} not found${liveOnly ? " or not live" : ""} for metadata update`);
+    }
     // A dependencies patch REPLACES the persisted edge rows (declared order,
     // write-time resolution) — cinatra#1040 S2.
     if (patch.dependencies !== undefined) {

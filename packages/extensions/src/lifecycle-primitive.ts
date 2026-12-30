@@ -1142,6 +1142,7 @@ export async function recordExtensionConnectorConnectionDeclaration(
  * Record what an agent package declares about the assistant it is (cinatra#1927).
  * Called at install finalize and at boot for a package built into the image. A
  * metadata write: it creates no user, handle or audience, so it shows nobody.
+ * Only a live row is written: an archived one keeps what it holds.
  */
 export async function recordExtensionAssistantDeclaration(
   id: string,
@@ -1169,7 +1170,7 @@ export async function recordExtensionAssistantDeclaration(
     }
     assistantDeclaration = parsed.declaration;
   }
-  return _internalUpdateInstalledExtensionMetadata(id, { assistantDeclaration });
+  return _internalUpdateInstalledExtensionMetadata(id, { assistantDeclaration }, { liveOnly: true });
 }
 
 /**

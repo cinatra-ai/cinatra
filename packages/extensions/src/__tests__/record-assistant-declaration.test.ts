@@ -45,12 +45,12 @@ describe("recordExtensionAssistantDeclaration", () => {
       ...sampleDeclaration,
       assistantConfig: { ...sampleDeclaration.assistantConfig, persona: "Different" },
     }, opts);
-    expect(write).toHaveBeenCalledWith(row.id, { assistantDeclaration: sampleDeclaration });
+    expect(write).toHaveBeenCalledWith(row.id, { assistantDeclaration: sampleDeclaration }, { liveOnly: true });
   });
 
   it("clears the declaration", async () => {
     await record(row.id, null, opts);
-    expect(write).toHaveBeenCalledWith(row.id, { assistantDeclaration: null });
+    expect(write).toHaveBeenCalledWith(row.id, { assistantDeclaration: null }, { liveOnly: true });
   });
 
   it("refuses a different kind", async () => {

@@ -159,45 +159,62 @@ describe("assistant declaration at finalize", () => {
     assistant: { ...sampleDeclaration.block, persona: "Prior persona" },
   }, { packageName: samplePackage })!;
 
-  function setup(update: boolean, declaration: typeof sampleDeclaration | null = sampleDeclaration) {
-    const persist = vi.fn<NonNullable<InstallPipelineDeps["persistAssistantDeclaration"]>>().mockResolvedValue(undefined);
+  // `held` is what the record holds before the install: a fresh record holds nothing.
+  function setup(
+    update: boolean,
+    declaration: typeof sampleDeclaration | null = sampleDeclaration,
+    held: typeof sampleDeclaration | null = prior,
+  ) {
+    const record = { declaration: held };
+    const persist = vi.fn<NonNullable<InstallPipelineDeps["persistAssistantDeclaration"]>>(async (input) => {
+      record.declaration = input.declaration;
+    });
     const report = vi.fn();
     const read = vi.fn(async () => ({ declaration, hasConnectorExecutor: false }));
     const { deps } = harness({
       readAssistantInstallSignals: read,
       readInstallOp: async () => update ? { installOpId: "old", phase: "finalized", digest: "old" } : null,
-      readCurrentAssistantDeclaration: async () => prior,
+      readCurrentAssistantDeclaration: async () => record.declaration,
       persistAssistantDeclaration: persist,
       emitOperationalEvent: report,
     });
     const run = () => installExtensionFromRegistry({ packageName: samplePackage, version: VER, orgId: null }, deps);
-    return { deps, run, persist, report, read };
+    return { deps, run, persist, report, read, record };
   }
 
   // Neither has a finalized journal: a retry after a crash, and a built-in package's first update.
   it.each([null, { installOpId: "old", phase: "granted", digest: "old" }])(
     "clears and restores a row that already holds a declaration (journal %#)", async (op) => {
-      const { deps, run, persist } = setup(false, null);
+      const { deps, run, persist, record } = setup(false, null);
       deps.readInstallOp = async () => op as never;
       await run();
       expect(persist.mock.calls.map(([p]) => p.declaration)).toEqual([null]);
+      record.declaration = prior;
       persist.mockClear();
       deps.finalizeInstallOp = async () => { throw new Error("finalize failed"); };
       await expect(run()).rejects.toThrow("finalize failed");
       expect(persist.mock.calls.map(([p]) => p.declaration)).toEqual([null, prior]);
     });
 
-  it("writes the gate result once on a fresh install", async () => {
-    const { run, read, persist } = setup(false);
+  it("stores the gate result once on a fresh record that holds no declaration", async () => {
+    const { run, read, persist, record } = setup(false, sampleDeclaration, null);
     await run();
+    expect(record.declaration).toEqual(sampleDeclaration);
     expect(read).toHaveBeenCalledTimes(1);
     expect(persist).toHaveBeenCalledTimes(1);
     expect(persist).toHaveBeenCalledWith({ packageName: samplePackage, orgId: null, declaration: sampleDeclaration });
   });
 
+  it("leaves a fresh record without a declaration when the install fails", async () => {
+    const { deps, run, persist, record } = setup(false, sampleDeclaration, null);
+    deps.finalizeInstallOp = async () => { throw new Error("finalize failed"); };
+    await expect(run()).rejects.toThrow("finalize failed");
+    expect(persist.mock.calls.map(([p]) => p.declaration)).toEqual([sampleDeclaration, null]);
+    expect(record.declaration).toBeNull();
+  });
+
   it.each([false, true])("skips a plain agent (update %s)", async (update) => {
-    const { deps, run, persist } = setup(update, null);
-    deps.readCurrentAssistantDeclaration = async () => null;
+    const { run, persist } = setup(update, null, null);
     await run();
     expect(persist).not.toHaveBeenCalled();
   });
