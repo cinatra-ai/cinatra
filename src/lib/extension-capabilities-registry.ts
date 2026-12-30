@@ -118,6 +118,15 @@ export function resolveCapabilityProviders(capability: string): CapabilityProvid
   return [...byPackage.values()];
 }
 
+/**
+ * What one package registered for a capability, by the package it was registered
+ * under. The `packageName` field of the provider is not read: it can change after
+ * the registration.
+ */
+export function resolveCapabilityProviderOf(capability: string, packageName: string): { impl: unknown } | undefined {
+  return registry.get(capability)?.get(packageName);
+}
+
 
 /**
  * The error of a connection whose identity would conflict (cinatra#952). It
@@ -506,6 +515,7 @@ function ownershipGuardedGateway(impl: unknown, callerPackage?: string): unknown
 /**
  * The providers as the package that resolved them may use them: through the
  * connection gateway a connector changes only connections of a key it owns.
+ * A connector's readiness answer is asked by core only, so no package gets one.
  * Every other capability passes unchanged.
  */
 export function providersForCaller<P extends { impl: unknown }>(
@@ -513,6 +523,7 @@ export function providersForCaller<P extends { impl: unknown }>(
   providers: readonly P[],
   callerPackage: string,
 ): P[] {
+  if (capability === "connector-readiness") return [];
   if (capability !== NANGO_SYSTEM_CAPABILITY) return [...providers];
   return providers.map((p) => ({ ...p, impl: ownershipGuardedGateway(p.impl, callerPackage) }));
 }

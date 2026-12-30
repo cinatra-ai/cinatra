@@ -29,16 +29,12 @@ import type {
 } from "@/lib/connectors-registry.server";
 import {
   imageCopyIsInService,
-  resolveCapabilityProviders,
+  resolveCapabilityProviderOf,
 } from "@/lib/extension-capabilities-registry";
 
 const FAILED: ConnectorReadiness = { connected: false, unknown: true };
 
-function registeredAnswer(packageId: string): { impl: unknown } | undefined {
-  return resolveCapabilityProviders("connector-readiness").find(
-    (provider) => provider.packageName === packageId,
-  );
-}
+const registeredAnswer = (packageId: string) => resolveCapabilityProviderOf("connector-readiness", packageId);
 
 function warn(packageId: string, what: string, detail: string): void {
   console.warn('[connector-readiness] "%s": %s (%s)', packageId, what, detail);

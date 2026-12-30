@@ -91,6 +91,7 @@ import {
   mintLoadedExtensionIdentity,
   promoteBundledExtensionIdentity,
   registerCapabilityProvider,
+  resolveCapabilityProviders,
 } from "@/lib/extension-capabilities-registry";
 import { readInstalledExtensionsByPackageName } from "@cinatra-ai/extensions/canonical-store";
 import { registerConnectorReadinessProbe } from "@/lib/connectors-registry.server";
@@ -212,6 +213,23 @@ describe("the card asks the connector's own answer where the image's copy is its
         expect(await card(name)).toMatchObject({ connected: !builtIn });
         expect(own.read.mock.calls).toEqual([[{ userId: "user-1" }]]);
       }
+    }
+  });
+
+  it("asks the answer that was registered for the package, also after the name on a provider changed", async () => {
+    for (const builtIn of [true, false]) {
+      const other = `@example-vendor/other-${++count}-connector`;
+      const others = answers(builtIn);
+      registerAnswer(other, others);
+      const { name, own } = connector(builtIn, [IMAGE_ROW]);
+      const providers = resolveCapabilityProviders("connector-readiness");
+      const providerOf = (impl: unknown) => providers.find((p) => p.impl === impl)!;
+      providerOf(others).packageName = name;
+      expect(await card(name)).toMatchObject({ connected: !builtIn });
+      providerOf(own).packageName = "@example-vendor/renamed-connector";
+      expect(await card(name)).toMatchObject({ connected: !builtIn });
+      expect(own.read).toHaveBeenCalledTimes(2);
+      expect(others.read).not.toHaveBeenCalled();
     }
   });
 

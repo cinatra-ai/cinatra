@@ -129,6 +129,20 @@ describe("createExtensionHostContext — grant-aware ports", () => {
     expect(providers[0]?.packageName).toBe("@cinatra-ai/x");
   });
 
+  it("gives no extension a connector's readiness answer, not even its own", () => {
+    const ctx = createExtensionHostContext("@example/first-connector", ["capabilities"]);
+    const other = createExtensionHostContext("@example/second-connector", ["capabilities"]);
+    const impl = { read: async () => ({ connected: true }) };
+    for (const capability of ["connector-readiness", "my-cap"]) {
+      ctx.capabilities.registerProvider(capability, { packageName: "@example/first-connector", impl });
+    }
+    for (const reader of [ctx, other]) {
+      expect(reader.capabilities.resolveProviders("connector-readiness")).toEqual([]);
+      expect(reader.capabilities.resolveProviders("my-cap")).toHaveLength(1);
+    }
+    expect(resolveCapabilityProviders("connector-readiness")).toHaveLength(1);
+  });
+
   it("only the declared ports are exposed — granting db does NOT expose capabilities", () => {
     const ctx = createExtensionHostContext("@cinatra-ai/x", ["db"]);
     expect(() => ctx.capabilities.resolveProviders("email-send")).toThrow(/NOT GRANTED/);
