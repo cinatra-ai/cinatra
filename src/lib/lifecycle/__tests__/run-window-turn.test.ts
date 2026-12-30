@@ -69,7 +69,7 @@ const artifactsById: Record<string, { artifactId: string; title: string; objectT
     objectType: "@cinatra-ai/email:draft",
   },
 };
-const appended: Array<{ role: string; text: string; surface: string; replyToSequence: number | null; attachments?: readonly Record<string, unknown>[] | null }> = [];
+const appended: Array<{ role: string; text: string; surface: string; replyToSequence: number | null; keys: string[] }> = [];
 const stored: Array<{ role: "user" | "assistant"; text: string; surface: string; id: string; runId: string; sequence: number; replyToSequence: number | null; createdAt: Date }> = [];
 let session: unknown = { user: { id: "u-owner", role: "user" }, session: { activeOrganizationId: "org-1" } };
 let turnBehaviour: (send: (e: string, d: unknown) => void) => void | Promise<void> = (send) => {
@@ -93,14 +93,13 @@ vi.mock("@cinatra-ai/agents/run-window-conversation-store", () => ({
     surface: string;
     text: string;
     replyToSequence?: number | null;
-    attachments?: readonly Record<string, unknown>[] | null;
   }) => {
     appended.push({
       role: input.role,
       text: input.text,
       surface: input.surface,
       replyToSequence: input.replyToSequence ?? null,
-      attachments: input.attachments ?? null,
+      keys: Object.keys(input),
     });
     const row = {
       id: `m${stored.length + 1}`,
@@ -773,9 +772,6 @@ describe("the window hands the assistant the run it sits under", () => {
 // ---------------------------------------------------------------------------
 // W5C ADDITIONS (cinatra#2934) — what the window is BOUND to, what travels with
 // the message, and what the screen learns from the turn.
-//
-// AMENDED, and named: the append mock above now records `attachments`, because
-// the row the turn writes carries them. Nothing W5b asserted changed.
 // ---------------------------------------------------------------------------
 describe("the window is bound to the run's own waiting screen", () => {
   // AMENDED TWICE (cinatra#2934). The SCHEDULE screen left this set after the
@@ -845,17 +841,16 @@ describe("the window is bound to the run's own waiting screen", () => {
   });
 });
 
-describe("the files travel with the message, and the screen learns what the turn did", () => {
-  it("records the attached files on the person's own row and on no other", async () => {
+describe("the message is stored as words alone, and the screen learns what the turn did", () => {
+  it("stores no file beside a message", async () => {
     await mod.runWindowTurn({
       runId: "run-1",
       surface: "run-page",
       prompt: "use the brief I attached",
-      attachments: [{ artifactId: "a1" }],
+      ...({ attachments: [{ artifactId: "a1" }] } as object),
     });
     expect(appended[0]?.role).toBe("user");
-    expect(appended[0]?.attachments).toEqual([{ artifactId: "a1" }]);
-    expect(appended[1]?.attachments).toBeNull();
+    expect(appended[0]?.keys).not.toContain("attachments");
   });
 
   it("reports a PRESS the turn actually made, read off the platform's own result", async () => {

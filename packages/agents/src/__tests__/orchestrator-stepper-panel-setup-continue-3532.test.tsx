@@ -117,10 +117,8 @@ const hitlActions = vi.hoisted(() => ({
 vi.mock("../hitl-actions", () => hitlActions);
 
 /**
- * THE CONVERSATION PANEL, PASSED THROUGH. The stepper draws it without its
- * paperclip, so no case here can attach a file from the screen; the one case
- * that needs the card's attachment road calls the `onSubmit` the panel is
- * handed, which is the road the paperclip takes. Since cinatra#3487 the run
+ * THE CONVERSATION PANEL, PASSED THROUGH. It takes no files; the one case that
+ * hands a file over calls the `onSubmit` the panel is handed. Since cinatra#3487 the run
  * page's chrome draws the panel and hands it the submit the card lent the
  * chrome. The panel itself is the real one, drawn with the same props.
  */
@@ -1211,7 +1209,7 @@ describe("OrchestratorStepperPanel — a renderer that reports its value unsenda
     expect(nextTaskId).toBe("review-run-3562-b");
   });
 
-  it("the card's pending attachments go with their review task: the next task's Continue sends none", async () => {
+  it("a file handed over beside a message goes with no Continue (cinatra#7570)", async () => {
     const ATTACHMENT = {
       artifactId: "art-3562-attached",
       representationRevisionId: "rep-3562",
@@ -1223,52 +1221,29 @@ describe("OrchestratorStepperPanel — a renderer that reports its value unsenda
       size: 3,
     };
     conversation.onSubmit = null;
-    hitlActions.approveReviewTask.mockResolvedValueOnce({
-      ok: false,
-      blocked: "no-longer-pending",
-    } as never);
     // THE PAGE OWNS THE WINDOW (cinatra#3487): the card hands its submit to
     // the run page's chrome, which draws the one window, so the case mounts the
     // panel in that chrome.
-    const view = await mountGate({
+    await mountGate({
       xRenderer: MID_RUN_RENDERER_ID,
       fieldName: "callToAction",
-      reviewTaskId: "review-run-3562-attach-a",
+      reviewTaskId: "review-run-7570",
       chrome: true,
     });
 
     await waitFor(() => expect(outerContinue()).not.toBeNull());
     await waitFor(() => expect(conversation.onSubmit).not.toBeNull());
-    // An empty message: the card keeps the file, and the run window sends
-    // nothing for an empty message, so no turn leaves this file.
     await act(async () => {
       await conversation.onSubmit!("", [ATTACHMENT]);
     });
 
-    // The road is live: the press on the task the file was attached on carries it.
     fireEvent.click(outerContinue()!);
     await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
     const [, firstPayload] = hitlActions.approveReviewTask.mock.calls[0] as unknown as [
       string,
       Record<string, unknown>,
     ];
-    expect(JSON.stringify(firstPayload)).toContain("art-3562-attached");
-    await waitFor(() => expect(document.querySelector(BLOCKED)).not.toBeNull());
-
-    view.advanceTo({
-      xRenderer: MID_RUN_RENDERER_ID,
-      fieldName: "callToAction",
-      reviewTaskId: "review-run-3562-attach-b",
-    });
-    await waitFor(() => expect(outerContinue()).not.toBeNull());
-    fireEvent.click(outerContinue()!);
-    await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(2));
-    const [taskId, payload] = hitlActions.approveReviewTask.mock.calls[1] as unknown as [
-      string,
-      Record<string, unknown>,
-    ];
-    expect(taskId).toBe("review-run-3562-attach-b");
-    expect(JSON.stringify(payload)).not.toContain("art-3562-attached");
+    expect(JSON.stringify(firstPayload)).not.toContain("art-3562-attached");
   });
 });
 

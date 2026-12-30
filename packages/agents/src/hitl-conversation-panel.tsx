@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { PromptField, type PromptFieldHandle } from "@cinatra-ai/sdk-ui";
-import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 
 import type { RunWindowSurface } from "./run-window-conversation-store";
 import { renderRunWindowMarkdown } from "./run-window-markdown";
@@ -125,23 +124,8 @@ export type HitlConversationPanelProps = {
    * from one reading to the next.
    */
   surface: RunWindowSurface;
-  /** Async submit callback — parent drives the fetch + conversation
-   *  update. The optional second argument carries pending paperclip
-   *  attachments uploaded inside the panel; back-compat-by-default
-   *  (existing callers that omit the parameter keep their byte-identical
-   *  behavior, and pendingAttachments is only populated when
-   *  `enableAttachments` is true). */
-  onSubmit: (
-    prompt: string,
-    attachments?: LlmAttachmentRef[],
-  ) => Promise<void>;
-  /** Opt-in: show the paperclip in this panel and run the
-   *  chat-page-equivalent upload pipeline
-   *  (POST /api/artifacts/upload + enriched filename/title/size). When
-   *  undefined / false the paperclip is hidden and onSubmit is called
-   *  with a single arg — byte-identical legacy behavior for callers
-   *  that have not yet opted into HITL attachments. */
-  enableAttachments?: boolean;
+  /** Async submit callback — parent drives the fetch + conversation update. */
+  onSubmit: (prompt: string) => Promise<void>;
   /**
    * When this signal value changes (parent passes `currentXRenderer`), the panel
    * resets `convOpen` to false (closes the conversation overlay). Pass undefined
@@ -164,7 +148,6 @@ export function HitlConversationPanel({
   surface,
   onSubmit,
   resetSignal,
-  enableAttachments,
 }: HitlConversationPanelProps) {
   // §X's one difference between the five readings, resolved here rather than at
   // any mount: the sentence in the empty field.
@@ -232,75 +215,13 @@ export function HitlConversationPanel({
     if (conversation.length > 0) setConvOpen(true);
   }, [conversation.length]);
 
-  // Paperclip-uploaded attachments pending inclusion on the NEXT submit;
-  // cleared after the parent accepts them (mirrors chat-page behavior).
-  const [pendingAttachments, setPendingAttachments] = useState<
-    LlmAttachmentRef[]
-  >([]);
-  const handleAttachmentsSelected = useCallback(async (files: File[]) => {
-    const refs: LlmAttachmentRef[] = [];
-    for (const file of files) {
-      try {
-        const r = await fetch("/api/artifacts/upload", {
-          method: "POST",
-          credentials: "include",
-          headers: {
-            "Content-Type": file.type || "application/octet-stream",
-            "X-Artifact-Filename": file.name,
-            "X-Artifact-Title": file.name,
-          },
-          body: file,
-        });
-        const j = (await r.json().catch(() => null)) as
-          | { ok?: boolean; ref?: LlmAttachmentRef }
-          | null;
-        if (r.ok && j?.ok && j.ref) {
-          // Enrich the bare ArtifactRef ({artifactId,
-          // representationRevisionId, digest, mime, originKind}) with
-          // the original File metadata so the downstream provider
-          // upload can pass a real filename to OpenAI/Anthropic/Gemini
-          // Files-API (otherwise it falls back to artifactId UUID and
-          // loses the file extension). Same enrichment chat-page does
-          // at packages/chat/src/chat-page.tsx:1789-1794.
-          refs.push({
-            ...j.ref,
-            filename: file.name,
-            title: file.name,
-            size: file.size,
-          });
-        }
-      } catch {
-        // Network/parse failures are swallowed; the user can retry the
-        // file (the chat-page pattern is identical here).
-      }
-    }
-    if (refs.length > 0) {
-      setPendingAttachments((prev) => [...prev, ...refs]);
-    }
-  }, []);
-
   const handleSubmit = useCallback(
     async (prompt: string) => {
       promptFieldRef.current?.clear();
       setConvOpen(true);
-      // Consume + clear pending attachments atomically around the parent call
-      // so a re-render between consume and clear cannot double-submit or lose
-      // the refs (the same "snapshot then clear" sequencing chat-page uses).
-      const attachmentsForThisSubmit = pendingAttachments;
-      if (attachmentsForThisSubmit.length > 0) {
-        setPendingAttachments([]);
-      }
-      // True byte-identical legacy when there are no pending
-       // attachments: invoke onSubmit with EXACTLY one argument
-      // (matters for callers/tests that use `arguments.length` /
-      // strict toHaveBeenCalledWith(prompt)).
-      if (attachmentsForThisSubmit.length > 0) {
-        await onSubmit(prompt, attachmentsForThisSubmit);
-      } else {
-        await onSubmit(prompt);
-      }
+      await onSubmit(prompt);
     },
-    [onSubmit, pendingAttachments],
+    [onSubmit],
   );
 
   if (!visible || !portalTarget) return null;
@@ -404,13 +325,6 @@ export function HitlConversationPanel({
             canSubmitEmpty={false}
             pending={promptPending}
             fieldClassName="border-line shadow-lg"
-            // Paperclip surfaces only when the caller opts in via
-            // `enableAttachments`. PromptField shows the paperclip iff
-            // `onAttachmentsSelected` is defined; an undefined prop =
-            // no paperclip = byte-identical legacy.
-            onAttachmentsSelected={
-              enableAttachments ? handleAttachmentsSelected : undefined
-            }
           />
         </div>
       </div>

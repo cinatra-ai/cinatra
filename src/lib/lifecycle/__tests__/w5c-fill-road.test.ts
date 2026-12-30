@@ -40,14 +40,6 @@ vi.mock("@cinatra-ai/agents/run-window-conversation-store", () => ({
       .filter((r) => r.messageId === messageId)
       .map((r) => r.fill as { ref: string; values: Record<string, unknown> } | undefined)
       .filter((f): f is { ref: string; values: Record<string, unknown> } => !!f && f.ref === ref),
-  readRunWindowAttachmentsForMessage: async (_runId: string, messageId: string) => {
-    for (let i = windowRows.length - 1; i >= 0; i -= 1) {
-      const row = windowRows[i]!;
-      if (row.role !== "user" || row.messageId !== messageId) continue;
-      return (row.attachments as readonly Record<string, unknown>[] | undefined) ?? null;
-    }
-    return null;
-  },
 }));
 
 /** The ledger, as the fill road READS it: is this grant still unspent? */
@@ -410,31 +402,30 @@ describe("the submit sends what the screen was shown holding", () => {
     expect(JSON.stringify(values)).not.toContain("please send it");
   });
 
-  it("a screen nobody filled and nobody attached to submits exactly what it did before", async () => {
+  it("a screen nobody filled submits exactly what it did before", async () => {
     expect(
       await buildScreenSubmitValues({
         reviewTaskId: SCREEN,
         fieldName: undefined,
         current: {},
         fills: [],
-        attachments: [],
       }),
     ).toBeUndefined();
   });
 
-  it("the files attached beside the message are NOT left behind by the press", async () => {
+  it("the press hands no file to the answer (cinatra#7570)", async () => {
     const built = await buildScreenSubmitValues({
       reviewTaskId: SCREEN,
       fieldName: undefined,
       current: {},
       fills: [{ subject: "Hello" }],
-      attachments: [{ artifactId: "a1" }],
+      ...({ attachments: [{ artifactId: "a1" }] } as object),
       buildPayload: ((args: { pendingAttachments: readonly unknown[]; value: unknown }) => ({
         payload: { ...(args.value as object), attachmentCount: args.pendingAttachments.length },
         payloadFieldName: undefined,
       })) as never,
     });
-    expect(built).toEqual({ subject: "Hello", attachmentCount: 1 });
+    expect(built).toEqual({ subject: "Hello", attachmentCount: 0 });
   });
 });
 
@@ -652,7 +643,7 @@ describe("what the convergence round found, and what now refuses it", () => {
     expect(values).toEqual({ subject: "Newer subject", body: "Keep this body" });
   });
 
-  it("finding 5: another turn's fill and another turn's file never travel under this press", async () => {
+  it("finding 5: another turn's fill never travels under this press", async () => {
     const resolveIt = vi.fn(async () => screenResolution as never);
     await recordBoundScreenFill({
       ref: REF,
@@ -671,11 +662,6 @@ describe("what the convergence round found, and what now refuses it", () => {
       claimGrant: async () => grantIsSpendable,
       deps: { resolve: resolveIt as never, surface: "run-page" },
     });
-    windowRows.push({
-      role: "user",
-      messageId: "msg_2",
-      attachments: [{ artifactId: "theirs" }],
-    });
     frame.store = {
       userId: PERSON.userId,
       orgId: PERSON.orgId,
@@ -687,11 +673,8 @@ describe("what the convergence round found, and what now refuses it", () => {
         resolve: resolveIt as never,
         resolveActor: resolveActor as never,
         consume: (async () => ({ outcome: "consumed", messageText: "send it" })) as never,
-        buildPayload: ((args: {
-          value: Record<string, unknown>;
-          pendingAttachments: readonly unknown[];
-        }) => ({
-          payload: { ...args.value, files: args.pendingAttachments.length },
+        buildPayload: ((args: { value: Record<string, unknown> }) => ({
+          payload: { ...args.value },
           payloadFieldName: undefined,
         })) as never,
       },
@@ -701,7 +684,6 @@ describe("what the convergence round found, and what now refuses it", () => {
       unknown
     >;
     expect(values.subject).toBe("MINE");
-    expect(values.files).toBe(0);
   });
 });
 

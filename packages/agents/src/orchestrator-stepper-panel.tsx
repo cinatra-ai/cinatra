@@ -980,19 +980,7 @@ function HitlApprovalCard({
   // buffer (handleApply), and exposes the suggestion payload to the renderer via
   // aiSuggestions so it can sync local state without using `value` (which
   // re-references on every poll).
-  const handlePromptSubmit = async (
-    prompt: string,
-    attachments?: LlmAttachmentRef[],
-  ) => {
-    // Capture paperclip attachments into the panel ref so the gate Continue
-    // (`handleContinue` below) can wrap the legacy `userResponse` text with the
-    // WayFlow envelope.
-    if (attachments && attachments.length > 0) {
-      pendingAttachmentsRef.current = [
-        ...pendingAttachmentsRef.current,
-        ...attachments,
-      ];
-    }
+  const handlePromptSubmit = async (prompt: string) => {
     if (!templateId || !interruptContext.xRenderer) return;
     // THE FILL ROAD (cinatra#2934, lifecycle-b W5c). The plan: "the assistant
     // returns the filled values, the screen writes them into its own fields, and
@@ -1003,10 +991,7 @@ function HitlApprovalCard({
     // model now.
     setPromptPending(true);
     try {
-      const effect = await runWindow.send(
-        prompt,
-        attachments as readonly Record<string, unknown>[] | undefined,
-      );
+      const effect = await runWindow.send(prompt);
       // A TURN THAT PRESSED WRITES NO FIELDS (cinatra#2934, convergence round 3).
       // The fill and the press are two calls, and a fill can land after a press
       // has already sent the form. Nothing is submitted by it — the press reads

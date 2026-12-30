@@ -39,7 +39,6 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 
 import type { RunWindowSurface } from "./run-window-conversation-store";
 
@@ -98,9 +97,7 @@ export type RunWindowScreenRegistration = {
    * road stays the run and step operations the screens already use; the page
    * calls this and the screen re-reads its state and redraws.
    */
-  onSubmit: (prompt: string, attachments?: LlmAttachmentRef[]) => Promise<void>;
-  /** Opt-in paperclip, exactly as the screen already opted in. */
-  enableAttachments?: boolean;
+  onSubmit: (prompt: string) => Promise<void>;
   /** Closes the overlay when the screen moves to another gate. */
   resetSignal?: unknown;
 };
@@ -146,7 +143,6 @@ function drawnSignature(r: RunWindowScreenRegistration): string {
     r.readOnlyNotice ?? null,
     r.storageKey,
     r.promptPending,
-    r.enableAttachments ?? false,
     String(r.resetSignal ?? ""),
     r.conversation,
   ]);

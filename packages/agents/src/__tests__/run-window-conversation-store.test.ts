@@ -269,40 +269,25 @@ describe("the fill and the attached files are kept with the run too", () => {
     expect(await store.readRunWindowFillsForMessage("run-1", "ref-a", "")).toEqual([]);
   });
 
-  it("keeps the files on the person's own row, and reads back THIS message's", async () => {
+  it("keeps no file beside a message, and reads none back (cinatra#7570)", async () => {
     await store.appendRunWindowMessage({
-      runId: "run-1", role: "user", surface: "run-page", text: "here is the brief",
-      attachments: [{ artifactId: "a1" }], messageId: "turn-1",
+      runId: "run-1", role: "user", surface: "run-page", text: "here is the brief", messageId: "turn-1",
+      ...({ attachments: [{ artifactId: "a1" }] } as object),
     });
-    await store.appendRunWindowMessage({
-      runId: "run-1", role: "assistant", surface: "run-page", text: "Got it.",
-      messageId: "turn-1",
-    });
-    // A LATER turn's file must not travel under this message's press.
-    await store.appendRunWindowMessage({
-      runId: "run-1", role: "user", surface: "run-page", text: "and this one",
-      attachments: [{ artifactId: "b1" }], messageId: "turn-2",
-    });
-    expect(await store.readRunWindowAttachmentsForMessage("run-1", "turn-1")).toEqual([
-      { artifactId: "a1" },
-    ]);
-    expect(await store.readRunWindowAttachmentsForMessage("run-1", "turn-3")).toBeNull();
-    const rowsBack = await store.readRunWindowMessages("run-1");
-    expect(rowsBack[0]?.attachments).toEqual([{ artifactId: "a1" }]);
-    // The ANSWER carries none of its own — the files are the person's.
-    expect(rowsBack[1]?.attachments).toBeNull();
+    expect(JSON.parse(String(rows[0].contentJson))).not.toHaveProperty("attachments");
+    expect((await store.readRunWindowMessages("run-1"))[0]).not.toHaveProperty("attachments");
   });
 
-  it("reads a malformed body as no fill and no files, rather than half-reading it", async () => {
+  // red-first-pin: reads a malformed body as no fill, rather than half-reading it
+  it("reads a malformed body as no fill, rather than half-reading it", async () => {
     await store.appendRunWindowMessage({
       runId: "run-1", role: "assistant", surface: "run-page", text: "plain",
     });
     rows[0].contentJson = JSON.stringify({
       messageType: "window", role: "assistant", surface: "run-page", text: "plain",
-      fill: { ref: "" }, attachments: "not an array",
+      fill: { ref: "" },
     });
     const rowsBack = await store.readRunWindowMessages("run-1");
     expect(rowsBack[0]?.fill).toBeNull();
-    expect(rowsBack[0]?.attachments).toBeNull();
   });
 });

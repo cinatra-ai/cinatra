@@ -169,23 +169,6 @@ maybe("the fill and the attached files, on a real database", () => {
     }
   });
 
-  it("the files stay on the person's own row and read back whole", async () => {
-    const run = "w5c-attachments";
-    const attachments = [
-      { artifactId: "art_1", representationRevisionId: "rev_1", filename: "brief.pdf", size: 4096 },
-    ];
-    await append(run, "user", "step-by-step", "use the brief I attached", {
-      attachments,
-      messageId: "turn-1",
-    });
-    await append(run, "assistant", "step-by-step", "Got it.", { messageId: "turn-1" });
-    const rows = await readWindow(pool, run);
-    expect(rows[0]!.body.attachments).toEqual(attachments);
-    expect(rows[0]!.body.messageId).toBe("turn-1");
-    // The ANSWER carries none of its own — the files are the person's.
-    expect(rows[1]!.body.attachments).toBeUndefined();
-  });
-
   it("the run's own replay thread still sees none of it", async () => {
     const run = "w5c-replay-exclusion";
     await append(run, "user", "run-page", "fill it in");

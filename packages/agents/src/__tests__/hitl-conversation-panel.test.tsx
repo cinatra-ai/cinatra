@@ -11,7 +11,7 @@
  */
 import React from "react";
 import { describe, it, expect, afterEach, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 
 const onSubmitMock = vi.fn(async (_p: string, _a?: unknown) => {});
 
@@ -192,20 +192,21 @@ describe("HitlConversationPanel", () => {
 });
 
 // ---------------------------------------------------------------------------
-// HITL paperclip wiring. Mirrors the proven chat-page handler at
-// packages/chat/src/chat-page.tsx:1762.
+// The window takes words and no files (cinatra#7570).
 // ---------------------------------------------------------------------------
 
-describe("HitlConversationPanel paperclip + attachments", () => {
+describe("HitlConversationPanel takes no files", () => {
   afterEach(() => {
     cleanup();
     onSubmitMock.mockReset();
     onSubmitMock.mockImplementation(async () => {});
     lastPromptFieldProps = null;
-    vi.unstubAllGlobals();
   });
 
-  it("`enableAttachments` undefined → paperclip HIDDEN (onAttachmentsSelected NOT passed to PromptField; legacy byte-identical)", () => {
+  /** The switch that once drew the paperclip, as an old caller would still hand it over. */
+  const oldSwitch = { enableAttachments: true } as object;
+
+  it("the field gets no paperclip, whatever the caller hands over", () => {
     render(
       <HitlConversationPanel
         surface="run-page"
@@ -215,6 +216,7 @@ describe("HitlConversationPanel paperclip + attachments", () => {
         promptPending={false}
         storageKey="k"
         onSubmit={onSubmitMock}
+        {...oldSwitch}
       />,
     );
     expect(lastPromptFieldProps).not.toBeNull();
@@ -247,7 +249,8 @@ describe("HitlConversationPanel paperclip + attachments", () => {
     expect(lastPromptFieldProps?.fieldClassName).toBe("border-line shadow-lg");
   });
 
-  it("`enableAttachments: true` → onAttachmentsSelected IS passed", () => {
+  // red-first-pin: a submit hands over the words and nothing else
+  it("a submit hands over the words and nothing else", async () => {
     render(
       <HitlConversationPanel
         surface="run-page"
@@ -257,146 +260,14 @@ describe("HitlConversationPanel paperclip + attachments", () => {
         promptPending={false}
         storageKey="k"
         onSubmit={onSubmitMock}
-        enableAttachments={true}
-      />,
-    );
-    expect(typeof lastPromptFieldProps?.onAttachmentsSelected).toBe("function");
-  });
-
-  it("file selection POSTs /api/artifacts/upload with enriched headers; on success captures the ref + enriches filename/title/size; submit flushes them as the 2nd onSubmit arg", async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        ok: true,
-        ref: {
-          artifactId: "art-1",
-          representationRevisionId: "rep-1",
-          digest: "sha256:abc",
-          mime: "application/pdf",
-          originKind: "upload",
-        },
-      }),
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    render(
-      <HitlConversationPanel
-        surface="run-page"
-        portalTarget={document.body}
-        visible={true}
-        conversation={[]}
-        promptPending={false}
-        storageKey="k"
-        onSubmit={onSubmitMock}
-        enableAttachments={true}
-      />,
-    );
-    const file = new File([new Uint8Array([1, 2, 3])], "deck.pdf", {
-      type: "application/pdf",
-    });
-    // `act` flushes the React state update from `setPendingAttachments`
-    // BEFORE the next click — without it the re-render is still
-    // pending when the click fires and the click sees the stale
-    // closure (empty pendingAttachments).
-    await act(async () => {
-      await lastPromptFieldProps!.onAttachmentsSelected!([file]);
-    });
-
-    // Upload call was made with the chat-page-equivalent headers.
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchMock.mock.calls[0] as [
-      string,
-      { method: string; headers: Record<string, string>; body: unknown },
-    ];
-    expect(url).toBe("/api/artifacts/upload");
-    expect(init.method).toBe("POST");
-    expect(init.headers["Content-Type"]).toBe("application/pdf");
-    expect(init.headers["X-Artifact-Filename"]).toBe("deck.pdf");
-    expect(init.headers["X-Artifact-Title"]).toBe("deck.pdf");
-
-    // The bare ref MUST be enriched with filename/title/size; otherwise
-    // providerUpload falls back to artifactId UUID and the file-extension
-    // is lost.
-    const promptField = screen.getByTestId("prompt-field");
-    promptField.click();
-    await waitFor(() => {
-      expect(onSubmitMock).toHaveBeenCalledTimes(1);
-    });
-    const [prompt, attachments] = onSubmitMock.mock.calls[0] as [
-      string,
-      unknown,
-    ];
-    expect(prompt).toBe("test prompt");
-    expect(attachments).toEqual([
-      {
-        artifactId: "art-1",
-        representationRevisionId: "rep-1",
-        digest: "sha256:abc",
-        mime: "application/pdf",
-        originKind: "upload",
-        filename: "deck.pdf",
-        title: "deck.pdf",
-        size: 3,
-      },
-    ]);
-  });
-
-  it("submit with NO pending attachments → onSubmit called with EXACTLY ONE arg (back-compat single-arg invariant)", async () => {
-    render(
-      <HitlConversationPanel
-        surface="run-page"
-        portalTarget={document.body}
-        visible={true}
-        conversation={[]}
-        promptPending={false}
-        storageKey="k"
-        onSubmit={onSubmitMock}
-        enableAttachments={true}
+        {...oldSwitch}
       />,
     );
     screen.getByTestId("prompt-field").click();
     await waitFor(() => {
       expect(onSubmitMock).toHaveBeenCalledTimes(1);
     });
-    // True byte-identical legacy: SINGLE-arg invocation when no
-    // attachments. Asserting `arguments.length === 1` (not
-    // `args[1] === undefined`) — a 2-arg call with `undefined` would
-    // break existing callers/tests using `toHaveBeenCalledWith(prompt)`.
     expect(onSubmitMock.mock.calls[0]).toEqual(["test prompt"]);
-    expect(onSubmitMock.mock.calls[0].length).toBe(1);
-  });
-
-  it("network error during upload is SWALLOWED (no throw; submit still works)", async () => {
-    const fetchMock = vi.fn().mockRejectedValue(new Error("boom"));
-    vi.stubGlobal("fetch", fetchMock);
-    render(
-      <HitlConversationPanel
-        surface="run-page"
-        portalTarget={document.body}
-        visible={true}
-        conversation={[]}
-        promptPending={false}
-        storageKey="k"
-        onSubmit={onSubmitMock}
-        enableAttachments={true}
-      />,
-    );
-    const file = new File([new Uint8Array([1])], "x.pdf", {
-      type: "application/pdf",
-    });
-    await act(async () => {
-      await expect(
-        lastPromptFieldProps!.onAttachmentsSelected!([file]),
-      ).resolves.toBeUndefined();
-    });
-    screen.getByTestId("prompt-field").click();
-    await waitFor(() => {
-      expect(onSubmitMock).toHaveBeenCalledTimes(1);
-    });
-    // Failed upload ⇒ no ref captured ⇒ submit is the single-arg
-    // legacy invocation, not a 2-arg with undefined.
-    expect(onSubmitMock.mock.calls[0]).toEqual(["test prompt"]);
-    expect(onSubmitMock.mock.calls[0].length).toBe(1);
   });
 });
 

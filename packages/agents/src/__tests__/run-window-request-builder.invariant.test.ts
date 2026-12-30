@@ -204,7 +204,7 @@ describe("E2 — one request builder, carrying no narrowing parameter", () => {
     // without this literal moving, which is a high-risk path. `turnKey` is no
     // context: it is the page's name for the message, so that a person can stop
     // its answer (cinatra#7836). The model never sees it.
-    expect(fields.sort()).toEqual(["attachments", "boundCard", "prompt", "runId", "surface", "turnKey"]);
+    expect(fields.sort()).toEqual(["boundCard", "prompt", "runId", "surface", "turnKey"]);
   });
 
   it("there is exactly one client bridge that sends a window turn", () => {

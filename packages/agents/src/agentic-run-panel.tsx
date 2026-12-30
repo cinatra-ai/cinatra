@@ -2185,19 +2185,7 @@ export function AgenticRunPanel({
   // the buffer (handleApply), and exposes the suggestion payload to the renderer
   // via aiSuggestions so it can sync local state without using `value` (which
   // re-references on every poll).
-  const handlePromptSubmit = async (
-    prompt: string,
-    // HitlConversationPanel passes paperclip-uploaded refs as the 2nd arg.
-    // Persist them in the panel-level ref so the gate Continue
-    // (`submitActiveGate`) can wrap its `userResponse` with the WayFlow envelope.
-    attachments?: LlmAttachmentRef[],
-  ) => {
-    if (attachments && attachments.length > 0) {
-      pendingAttachmentsRef.current = [
-        ...pendingAttachmentsRef.current,
-        ...attachments,
-      ];
-    }
+  const handlePromptSubmit = async (prompt: string) => {
     const xRenderer = effectiveHitlContext?.xRenderer;
     if (!templateId || !xRenderer) return;
     // Defence in depth for the same rule (cinatra#2566): even if some future
@@ -2212,16 +2200,9 @@ export function AgenticRunPanel({
     // is what THIS screen writes into ITS fields. The field-assist route and its
     // second, hidden model are gone with this block — a message reaches one
     // model now.
-    //
-    // THE FILES GO WITH IT. They are kept in `pendingAttachmentsRef` for the
-    // screen's own Continue exactly as before, AND travel with the message so a
-    // submit the person ASKS for does not leave them behind.
     setPromptPending(true);
     try {
-      const effect = await runWindow.send(
-        prompt,
-        attachments as readonly Record<string, unknown>[] | undefined,
-      );
+      const effect = await runWindow.send(prompt);
       // A TURN THAT PRESSED WRITES NO FIELDS (cinatra#2934, convergence round 3).
       // The fill and the press are two calls, and a fill can land after a press
       // has already sent the form. Nothing is submitted by it — the press reads

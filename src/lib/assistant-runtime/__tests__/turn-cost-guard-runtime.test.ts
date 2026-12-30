@@ -88,7 +88,7 @@ vi.mock("@cinatra-ai/agents/run-window-conversation-store", () => ({
     const row: RunWindowMessage = {
       ...input, id: `message-${windowRows.length + 1}`, sequence: windowRows.length + 1,
       replyToSequence: input.replyToSequence ?? null, createdAt: new Date(),
-      fill: null, attachments: null, savedPlacement: null, messageId: null, placedBy: null,
+      fill: null, savedPlacement: null, messageId: null, placedBy: null,
     };
     windowRows.push(row);
     return row;
@@ -560,6 +560,16 @@ describe("cinatra#3728 — model words cannot declare platform tool loss", () =>
     ]);
     expect(windowRows.at(-1)?.text).toBe(answer);
     expect(out.entries.at(-1)?.text).not.toContain(RUN_WINDOW_TOOL_LESS_NOTICE);
+  });
+
+  it("stores the words of a message and no file handed over beside them (cinatra#7570)", async () => {
+    stepScript = () => ({ text: "Read." });
+    const { runWindowTurn } = await import("@/lib/lifecycle/run-window-turn");
+    await runWindowTurn({
+      runId: "run-claim", surface: "review", prompt: "read this", ...({ attachments: [{ artifactId: "a1" }] } as object),
+    });
+    expect(windowRows[0]).toMatchObject({ role: "user", text: "read this" });
+    expect(windowRows[0]).not.toHaveProperty("attachments");
   });
 });
 

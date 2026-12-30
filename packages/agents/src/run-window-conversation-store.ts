@@ -107,21 +107,11 @@ export type RunWindowMessage = {
    *
    * Correlating by the RUN alone is not enough: two people, or two tabs, can be
    * typing in the same run's windows at once, and a submit that read "the run's
-   * newest fill" could send another turn's values or another turn's file
+   * newest fill" could send another turn's values
    * (convergence round 1, finding 5). `null` on a row written before this was
    * recorded, which the readers treat as "not this message".
    */
   messageId: string | null;
-  /**
-   * The files attached beside the person's message, when this row is theirs.
-   *
-   * The plan: "A file attached beside your message travels with your answer to
-   * the waiting agent exactly as it does today. The new road must not swallow it
-   * into an ordinary chat message, and must not leave it behind when the answer
-   * is finally sent." Recorded HERE so the answer can carry them whether the
-   * person presses Continue in the browser or asks the assistant to submit.
-   */
-  attachments: readonly RunWindowAttachment[] | null;
   /**
    * WHO PLACED THE FILL on this row, when this row is one (cinatra#2934, the
    * armed-schedule change road).
@@ -183,12 +173,6 @@ export type RunWindowFill = {
   values: Record<string, unknown>;
 };
 
-/**
- * One attachment reference, exactly as the upload route minted it. Stored
- * opaquely: this module never reads inside it and never mints one.
- */
-export type RunWindowAttachment = Record<string, unknown>;
-
 /** The JSON body persisted in `content_json` for a window row. */
 type RunWindowMessageBody = {
   messageType: typeof RUN_WINDOW_MESSAGE_TYPE;
@@ -197,7 +181,6 @@ type RunWindowMessageBody = {
   text: string;
   replyToSequence?: number | null;
   fill?: RunWindowFill | null;
-  attachments?: readonly RunWindowAttachment[] | null;
   messageId?: string | null;
   placedBy?: string | null;
   savedPlacement?: RunWindowSavedPlacement | null;
@@ -233,8 +216,6 @@ export async function appendRunWindowMessage(input: {
   replyToSequence?: number | null;
   /** The values placed in a screen's fields, when this row is a fill. */
   fill?: RunWindowFill | null;
-  /** The files attached beside a person's message. */
-  attachments?: readonly RunWindowAttachment[] | null;
   /** The turn this row belongs to (cinatra#2934). */
   messageId?: string | null;
   /** Who placed the fill, when this row is one (cinatra#2934). */
@@ -258,9 +239,6 @@ export async function appendRunWindowMessage(input: {
       ? { replyToSequence: input.replyToSequence }
       : {}),
     ...(input.fill ? { fill: input.fill } : {}),
-    ...(input.attachments && input.attachments.length > 0
-      ? { attachments: input.attachments }
-      : {}),
     ...(input.messageId ? { messageId: input.messageId } : {}),
     ...(input.placedBy ? { placedBy: input.placedBy } : {}),
     ...(input.savedPlacement ? { savedPlacement: input.savedPlacement } : {}),
@@ -303,7 +281,6 @@ export async function appendRunWindowMessage(input: {
       text: input.text,
       replyToSequence: body.replyToSequence ?? null,
       fill: body.fill ?? null,
-      attachments: body.attachments ?? null,
       messageId: body.messageId ?? null,
       placedBy: body.placedBy ?? null,
       savedPlacement: body.savedPlacement ?? null,
@@ -359,7 +336,6 @@ export async function readRunWindowMessages(
       replyToSequence:
         typeof body.replyToSequence === "number" ? body.replyToSequence : null,
       fill: readFillBody(body.fill),
-      attachments: readAttachmentsBody(body.attachments),
       messageId: typeof body.messageId === "string" && body.messageId.length > 0
         ? body.messageId
         : null,
@@ -394,16 +370,6 @@ function readSavedPlacementBody(value: unknown): RunWindowSavedPlacement | null 
   if (!Array.isArray(sequences)) return null;
   const clean = sequences.filter((n): n is number => typeof n === "number");
   return clean.length > 0 ? { ref, sequences: clean } : null;
-}
-
-/** Stored attachment refs, read back defensively for the same reason. */
-function readAttachmentsBody(value: unknown): readonly RunWindowAttachment[] | null {
-  if (!Array.isArray(value)) return null;
-  const out = value.filter(
-    (v): v is RunWindowAttachment =>
-      !!v && typeof v === "object" && !Array.isArray(v),
-  );
-  return out.length > 0 ? out : null;
 }
 
 /**
@@ -645,28 +611,6 @@ export async function recordRunWindowPlacementsSaved(input: {
     placedBy: input.savedBy ?? null,
     savedPlacement: { ref: input.ref, sequences },
   });
-}
-
-/**
- * The attachments the person put on THIS message, or `null`.
- *
- * Keyed by the message for the same reason as the fills above: a file attached
- * beside one turn must not travel under another turn's press, and the file
- * attached beside the message that ASKED for the press must not be left behind
- * by it.
- */
-export async function readRunWindowAttachmentsForMessage(
-  runId: string,
-  messageId: string,
-): Promise<readonly RunWindowAttachment[] | null> {
-  if (!messageId) return null;
-  const rows = await readRunWindowMessages(runId);
-  for (let i = rows.length - 1; i >= 0; i -= 1) {
-    const row = rows[i]!;
-    if (row.role !== "user" || row.messageId !== messageId) continue;
-    return row.attachments;
-  }
-  return null;
 }
 
 /**

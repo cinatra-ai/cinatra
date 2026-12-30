@@ -68,13 +68,10 @@ export function RunPageChrome({ children }: { children: ReactNode }) {
   // message does; it hands the message to whatever the current screen lent, read
   // at call time so a screen that rebuilt its handler is still the one answering.
   const submit = useCallback(
-    async (prompt: string, attachments?: Parameters<
-      NonNullable<ReturnType<typeof store.read>>["onSubmit"]
-    >[1]) => {
+    async (prompt: string) => {
       const current = store.read();
       if (!current || !current.canManipulate || current.readOnlyNotice) return;
-      if (attachments && attachments.length > 0) await current.onSubmit(prompt, attachments);
-      else await current.onSubmit(prompt);
+      await current.onSubmit(prompt);
     },
     [store],
   );
@@ -133,7 +130,6 @@ export function RunPageChrome({ children }: { children: ReactNode }) {
               promptPending={screen.promptPending}
               storageKey={screen.storageKey}
               onSubmit={submit}
-              {...(screen.enableAttachments ? { enableAttachments: true } : {})}
               {...(screen.resetSignal === undefined ? {} : { resetSignal: screen.resetSignal })}
             />
           )}

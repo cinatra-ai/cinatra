@@ -41,6 +41,7 @@ import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 const promptField = vi.hoisted(() => ({
   submit: null as null | ((value: string) => unknown),
   count: 0,
+  takesFiles: false,
 }));
 
 /** Every payload the one client bridge was handed, in order. */
@@ -55,11 +56,14 @@ vi.mock("@cinatra-ai/sdk-ui", () => ({
   PromptField: ({
     placeholder,
     onSubmit,
+    onAttachmentsSelected,
   }: {
     placeholder?: string;
     onSubmit?: (value: string) => unknown;
+    onAttachmentsSelected?: unknown;
   }) => {
     promptField.submit = onSubmit ?? null;
+    promptField.takesFiles = onAttachmentsSelected !== undefined;
     promptField.count += 1;
     return <div data-testid="run-window-prompt">{placeholder}</div>;
   },
@@ -561,9 +565,10 @@ describe("E4 (client half) — the request carries screen context and nothing na
         storageKey: "k",
         conversation: run.entries,
         promptPending: run.pending,
-        onSubmit: async (prompt, attachments) => {
-          await run.send(prompt, attachments as readonly Record<string, unknown>[] | undefined);
+        onSubmit: async (prompt) => {
+          await run.send(prompt);
         },
+        ...({ enableAttachments: true } as object),
       });
       return null;
     }
@@ -596,6 +601,7 @@ describe("E4 (client half) — the request carries screen context and nothing na
         /allow|filter|mode|tool|capabilit|deny|restrict|only|subset/i.test(k),
       );
       expect(narrowing).toEqual([]);
+      expect(promptField.takesFiles, "the window takes no files").toBe(false);
     });
   }
 

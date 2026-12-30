@@ -156,45 +156,29 @@ describe("drafts survive a reload in every window", () => {
 });
 
 // ---------------------------------------------------------------------------
-// ATTACHMENTS REACH THE WAITING RUN — by both roads.
+// A WINDOW TAKES WORDS AND NO FILES (cinatra#7570).
 // ---------------------------------------------------------------------------
-describe("a file attached beside a message still reaches the run", () => {
-  // FORWARD RESOLUTION (main merged): the paperclip's opt-in left both run
-  // windows with the one-window slice on main. The ratified drawing's §IX/§X —
-  // "the same panel above the field, the same field, the same send control" and
-  // no leading control on any reading — leaves the field with no left-hand
-  // control, and the field draws one exactly when `onAttachmentsSelected` is
-  // handed to it. So neither host opts in any more, and the road below is the
-  // one that carries a person's files to the waiting run.
-  it("neither window hands the field a leading control of its own", () => {
-    expect(read("packages/agents/src/agentic-run-panel.tsx")).not.toContain(
-      "enableAttachments=",
-    );
-    expect(read("packages/agents/src/orchestrator-stepper-panel.tsx")).not.toContain(
-      "enableAttachments=",
-    );
+describe("no window takes or keeps a file", () => {
+  it.each([
+    "packages/agents/src/hitl-conversation-panel.tsx",
+    "packages/agents/src/run-page-chrome.tsx",
+    "packages/agents/src/run-window-screen-context.tsx",
+    "packages/agents/src/use-run-window-conversation.ts",
+    "packages/agents/src/run-window-actions.ts",
+    "packages/agents/src/run-window-conversation-store.ts",
+    "src/lib/lifecycle/run-window-turn.ts",
+  ])("%s names none", (file) => {
+    expect(read(file)).not.toMatch(/attachments|artifacts\/upload/i);
   });
 
-  it("they keep them for their own Continue AND send them with the message", () => {
+  it("neither panel takes files from the window", () => {
     for (const file of [
       "packages/agents/src/agentic-run-panel.tsx",
       "packages/agents/src/orchestrator-stepper-panel.tsx",
     ]) {
-      const src = read(file);
-      // The browser's own press keeps working exactly as before.
-      expect(src, file).toContain("pendingAttachmentsRef.current = [");
-      // And the new road carries them too, so a submit the person ASKS for does
-      // not leave them behind.
-      expect(src, file).toMatch(/runWindow\.send\(\s*\n?\s*prompt,/);
+      expect(read(file), file).toContain("handlePromptSubmit = async (prompt: string) =>");
+      expect(read(file), file).toContain("runWindow.send(prompt)");
     }
-  });
-
-  it("the turn records them on the person's own row, and the submit reads them back", () => {
-    expect(read("src/lib/lifecycle/run-window-turn.ts")).toContain("attachments: input.attachments");
-    // And the press reads back THIS MESSAGEs files, never the runs newest.
-    expect(read("src/lib/lifecycle/lent-action-mcp.ts")).toContain(
-      "readRunWindowAttachmentsForMessage",
-    );
   });
 });
 

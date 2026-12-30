@@ -130,16 +130,6 @@ export type RunWindowTurnInput = {
    * concludes nothing from it.
    */
   boundCard?: { candidateRefs: string[]; focusedRef: string | null };
-  /**
-   * The files attached beside this message (cinatra#2934, lifecycle-b W5c).
-   *
-   * Opaque refs the upload route minted. They are recorded with the person's own
-   * row so they reach the waiting agent whether the person presses the screen's
-   * button themselves or asks the assistant to press it — the plan's "the new
-   * road must not swallow it into an ordinary chat message, and must not leave
-   * it behind when the answer is finally sent".
-   */
-  attachments?: readonly Record<string, unknown>[];
   /** The page's own name for this message, so that it can stop the answer (cinatra#7836). */
   turnKey?: string;
 };
@@ -170,9 +160,9 @@ export async function stopRunWindowTurn(input: {
  * (cinatra#2934, convergence round 1, finding 1).
  *
  * PURE, and the whole of the rule. Every row a turn writes carries its
- * `messageId` — the person's message, the fills the assistant placed, the files
- * that travelled with it — so which fills are THIS turn's is a fact about the
- * rows, not an arithmetic about how many the run held before.
+ * `messageId` — the person's message, the fills the assistant placed — so which
+ * fills are THIS turn's is a fact about the rows, not an arithmetic about how
+ * many the run held before.
  *
  * WHY IT IS NOT A COUNT. The window applies "only a fill this turn placed", and
  * that used to be decided by comparing counts across a turn. A count is only as
@@ -519,11 +509,8 @@ async function answerInWindow(
     role: "user",
     surface: input.surface,
     text: prompt,
-    ...(input.attachments && input.attachments.length > 0
-      ? { attachments: input.attachments }
-      : {}),
     // THE TURN'S OWN IDENTITY, and it is the same string the grant is minted
-    // against below — so the submit can read back THIS message's files rather
+    // against below — so the submit can read back THIS message's fills rather
     // than whatever the run's newest ones happen to be (convergence round 1,
     // finding 5).
     messageId,
@@ -695,7 +682,6 @@ async function answerInWindow(
           text: answer,
           replyToSequence: userRow.sequence,
           fill: null,
-          attachments: null,
           savedPlacement: null,
           messageId,
           placedBy: null,

@@ -37,13 +37,10 @@ export type UseRunWindowConversation = {
   /** True while a turn is out. */
   pending: boolean;
   /**
-   * Send one message, with any files attached beside it. Resolves when the
-   * exchange has been re-read, with what the turn DID to the screen.
+   * Send one message. Resolves when the exchange has been re-read, with what
+   * the turn DID to the screen.
    */
-  send: (
-    prompt: string,
-    attachments?: readonly Record<string, unknown>[],
-  ) => Promise<RunWindowTurnEffect>;
+  send: (prompt: string) => Promise<RunWindowTurnEffect>;
   /** True once the run's stored exchange has been read on mount. */
   loaded: boolean;
 };
@@ -150,10 +147,7 @@ export function useRunWindowConversation(args: {
   }, [runId]);
 
   const send = useCallback(
-    async (
-      prompt: string,
-      attachments?: readonly Record<string, unknown>[],
-    ): Promise<RunWindowTurnEffect> => {
+    async (prompt: string): Promise<RunWindowTurnEffect> => {
       const text = prompt.trim();
       if (!text) return NOTHING_HAPPENED;
       if (!runId) {
@@ -186,7 +180,6 @@ export function useRunWindowConversation(args: {
           surface,
           prompt: text,
           ...(boundCardRef.current ? { boundCard: boundCardRef.current } : {}),
-          ...(attachments && attachments.length > 0 ? { attachments } : {}),
         });
         if (!outcome.ok) {
           setEntries((prev) => [
