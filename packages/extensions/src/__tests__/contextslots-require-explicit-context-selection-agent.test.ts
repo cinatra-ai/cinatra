@@ -1413,11 +1413,12 @@ describe("a context-resolution marker counts only on a context FlowNode (cinatra
     }
   });
 
-  it("accepts the marker on a context FlowNode, and no repeat of it on an ordinary node", () => {
+  it("accepts the marker on a context FlowNode, also when an ordinary node repeats it", () => {
     expect(wiringProblems(agent(["a"], { a: "contextSlotBindings" }), CTX_PKG)).toEqual([]);
     const repeated = agent(["a"], { a: "contextSlotBindings" });
-    components(repeated).work.metadata = marker("a");
-    expect(wiringProblems(repeated, CTX_PKG)).toEqual([stray("work", "a")]);
+    // An ordinary FlowNode is a placed step to the loader; a work node is not.
+    components(repeated).extra = { component_type: "FlowNode", id: "extra", metadata: marker("a"), subflow: ref("other-flow") };
+    expect(wiringProblems(repeated, CTX_PKG)).toEqual([]);
     const injected = agent(["a"], { a: "contextSlotBindings" });
     components(injected).context_a.metadata = { cinatra: { purpose: "loader-injected-context-resolution-for-a" } };
     expect(wiringProblems(injected, CTX_PKG)).toEqual([]);
