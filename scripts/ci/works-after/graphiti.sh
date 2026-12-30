@@ -340,7 +340,7 @@ start_graphiti() {
     if [ "$emb_url" != "http://kg-embedder:8080/v1" ] || [ "$emb_dim" != "384" ]; then
       fail "generated keyed env points the embedder at '${emb_url}' with ${emb_dim} dims; it must be the local embedder at 384, as without a key."
     fi
-    # The extraction settings as well.
+    # The extraction provider and its address as well.
     local llm_provider_seen llm_url
     llm_provider_seen="$(docker exec "$GR" printenv LLM__PROVIDER || echo "")"
     llm_url="$(docker exec "$GR" printenv LLM__PROVIDERS__OPENAI__API_URL || echo "")"

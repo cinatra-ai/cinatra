@@ -3372,7 +3372,7 @@ describe("whole-stack entry points — the guard the Makefile and package.json a
   // What `kg:up` itself says in package.json is not checked here.
   // red-first-expect: indexerStartCommand) is not a function
   it("names `kg:up` in `kg:refresh`, and the generator's command starts graphiti", () => {
-    expect(PKG.scripts["kg:refresh"]).toContain("npm run kg:up");
+    expect(PKG.scripts["kg:refresh"]).toMatch(/&& npm run kg:up$/);
     expect(indexerStartCommand("development").slice(-3)).toEqual(["up", "-d", "graphiti"]);
   });
 
