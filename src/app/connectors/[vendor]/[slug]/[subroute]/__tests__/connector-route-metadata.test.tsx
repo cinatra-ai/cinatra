@@ -6,7 +6,7 @@ import type { ActorContext } from "@/lib/authz/actor-context";
 
 const ports = vi.hoisted(() => ({
   catalog: vi.fn(), policy: vi.fn(), card: vi.fn(), redirect: vi.fn(), actor: vi.fn(),
-  render: vi.fn(), activeInstall: vi.fn(),
+  render: vi.fn(), activeInstall: vi.fn(), uiRecord: vi.fn(),
 }));
 vi.mock("@/lib/auth-session", () => ({ getActorContext: ports.actor }));
 vi.mock("@/lib/connectors-registry.server", () => ({
@@ -17,7 +17,7 @@ vi.mock("@/lib/connectors-registry.server", () => ({
 vi.mock("@/lib/connector-policy", () => ({ enforceConnectorPolicy: ports.policy }));
 vi.mock("@/lib/extension-install-resolution", () => ({
   resolveRuntimeConnectorCardRecord: ports.card,
-  resolveRuntimeConnectorUiRecord: async () => null,
+  resolveRuntimeConnectorUiRecord: ports.uiRecord,
   resolveActiveInstallForActor: ports.activeInstall,
   resolveActiveInstallIdForActor: async (packageName: string, actor: unknown) =>
     (await ports.activeInstall(packageName, actor))?.id ?? null,
@@ -32,7 +32,10 @@ vi.mock("@/lib/extension-host-context", () => ({ createExtensionHostContext: vi.
 vi.mock("@/lib/generated/extensions.server", () => ({ STATIC_EXTENSION_MANIFEST: {} }));
 vi.mock("@/lib/extension-load-guard", () => ({ isDegradedExtensionLoad: () => false }));
 vi.mock("@/lib/extension-version-keyed-serving", () => ({ resolveVersionKeyedUiAction: vi.fn() }));
-vi.mock("@/lib/extension-schema-config", () => ({ requiresRebuildState: () => ({ message: "Rebuild" }) }));
+vi.mock("@/lib/extension-schema-config", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/extension-schema-config")>()),
+  requiresRebuildState: () => ({ message: "Rebuild" }),
+}));
 // Keep page identity, policy decisions, metadata and crumb publication real;
 // use its existing error surface so rendering unrelated setup forms is unnecessary.
 vi.mock("@/lib/connector-ui-render", () => ({ chooseConnectorUiRender: ports.render }));
@@ -52,6 +55,7 @@ vi.mock("next/navigation", () => ({
 import Page, { generateMetadata } from "../page";
 import { CrumbContributions } from "@/components/crumb-contributions";
 import { ConnectionSharingSection } from "@/components/extensions/connection-sharing-section";
+import { SchemaConfigConnectorSetup } from "@/components/extensions/schema-config-connector-setup";
 import { CONNECTOR_DESCRIPTORS } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 
 const actor: ActorContext = { principalType: "HumanUser", principalId: "reader", authSource: "ui", policyVersion: "v2" };
@@ -80,6 +84,7 @@ beforeEach(() => {
   ports.redirect.mockResolvedValue({ kind: "not-found" });
   ports.render.mockReturnValue({ kind: "invalid-schema-config" });
   ports.activeInstall.mockResolvedValue(null);
+  ports.uiRecord.mockResolvedValue(null);
 });
 
 describe("connector metadata and page share an authorized identity", () => {
@@ -103,13 +108,27 @@ describe("connector metadata and page share an authorized identity", () => {
     expect(publishedEntries(page)).toContainEqual({ prefix: "/connectors/cinatra-ai/openai-connector", label: "OpenAI" });
     expect(publishedEntries(page)).toContainEqual({ prefix: "/connectors/cinatra-ai/openai-connector/setup", label: "OpenAI" });
   });
-  it("opens the installed connector of another vendor that has the short name of a catalog connector", async () => {
+  it("opens the setup form of the installed connector of another vendor that has the short name of a catalog connector", async () => {
     const other = { packageName: "@one/openai-connector", vendor: "one", slug: "openai-connector", displayName: "One" };
-    ports.card.mockResolvedValue(other);
+    // Both connectors are installed and each has a form of its own; every answer goes by the package that is asked for.
+    const form = (key: string) => ({ uiSurface: "schema-config", configSchema: { fields: [{ kind: "secret", key, label: key }] } });
+    const answers = (own: unknown, ofCatalog: unknown) => async (packageName: string) =>
+      packageName === other.packageName ? own : packageName === catalog.packageId ? ofCatalog : null;
+    ports.card.mockImplementation(answers(other, { ...runtime, packageName: catalog.packageId, slug: catalog.slug }));
+    ports.uiRecord.mockImplementation(answers(form("keyOfOne"), form("keyOfCatalog")));
+    ports.activeInstall.mockImplementation(answers({ id: "install-one", version: "1.0.0", isDefault: true }, { id: "install-catalog", version: "2.0.0", isDefault: true }));
+    const { chooseConnectorUiRender } = await vi.importActual<typeof import("@/lib/connector-ui-render")>("@/lib/connector-ui-render");
+    ports.render.mockImplementation(chooseConnectorUiRender);
     const params = paramsFor(catalog, { vendor: "one" });
     expect(await titleFor(params)).toBe("One | Cinatra");
-    expect(publishedEntries(await Page({ params: Promise.resolve(params) }))).toContainEqual({ prefix: "/connectors/one/openai-connector/setup", label: "One" });
-    expect(ports.card).toHaveBeenCalledWith(other.packageName, actor);
+    const page = await Page({ params: Promise.resolve(params) });
+    expect(page.type).toBe(SchemaConfigConnectorSetup);
+    expect(page.props).toMatchObject({
+      packageName: other.packageName, installId: "install-one", displayName: "One",
+      surface: { fields: [{ key: "keyOfOne" }] },
+      sharing: { props: { packageId: other.packageName } },
+    });
+    expect(publishedEntries((page.props as { crumbTrail: ReactNode }).crumbTrail)).toContainEqual({ prefix: "/connectors/one/openai-connector/setup", label: "One" });
     expect(ports.policy).not.toHaveBeenCalled();
   });
   it("never loads the setup page of the catalog connector for the connector of another vendor", async () => {
