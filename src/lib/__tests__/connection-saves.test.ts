@@ -104,6 +104,8 @@ const kinds = Object.keys(credentials) as Kind[];
 let kind: Kind = "BASIC";
 /** The provider key under which it has that connection. */
 let provider = "";
+/** The provider keys whose accounts are of each service that answers with a profile. */
+const accounts = { google: ["cinatra-gmail", "cinatra-google-calendar", "cinatra-google-oauth", "cinatra-youtube"], linkedIn: ["cinatra-linkedin"] };
 
 const noKey = "no-such-key";
 const connectionId = "saved-connection";
@@ -137,6 +139,7 @@ const service = createServer((request, response) => {
   if (request.headers.authorization !== `Bearer ${secretKey}`) {
     return answer(401, { error: { code: "unknown_account", message: "Unauthorized" } });
   }
+  if (request.method !== "GET") return answer(404, { error: { code: "not_found", message: "Not found" } });
   if (pathname === `/connections/${connectionId}` && searchParams.get("provider_config_key") === provider) {
     const at = "2026-01-01T00:00:00.000Z";
     return answer(200, {
@@ -146,23 +149,23 @@ const service = createServer((request, response) => {
       credentials: credentials[kind],
     });
   }
-  const { "connection-id": connection, "provider-config-key": providerKey } = request.headers;
-  if (pathname === "/proxy/oauth2/v3/userinfo" && connection === connectionId && providerKey === provider) {
-    if (kind !== "OAUTH2") return answer(401, { error: "invalid_request", error_description: "Invalid Credentials" });
+  const { "connection-id": connection, "provider-config-key": providerKey, "base-url-override": base } = request.headers;
+  if (pathname === "/proxy/oauth2/v3/userinfo" && base === "https://www.googleapis.com" && connection === connectionId && providerKey === provider) {
+    if (kind !== "OAUTH2" || !accounts.google.includes(provider)) return answer(401, { error: "invalid_request", error_description: "Invalid Credentials" });
     return answer(200, { sub: "1", name: "Probe", given_name: "Probe", email: "account@example.org", email_verified: true });
   }
   return answer(404, { error: { code: "not_found", message: "Not found" } });
 });
 
-/** The services that a save asks directly, by address without the query. Each takes only the credentials of its own kind. */
+/** The services that a save asks directly, by address without the query. Each takes only a GET with the credentials of its own accounts. */
 const bearer = `Bearer ${token}`;
 const basic = `Basic ${Buffer.from("probe:probe-password").toString("base64")}`;
 const outside = new Map<string, [authorization: string, body: unknown, status?: number]>([
   ["https://api.linkedin.com/v2/userinfo", [bearer, { sub: "member", name: "Probe", given_name: "Probe", family_name: "Member" }]],
   // The connect flow does not ask for the right to read organizations.
   ["https://api.linkedin.com/v2/organizationAcls", [bearer, { status: 403, code: "ACCESS_DENIED", message: "Not enough permissions" }, 403]],
-  [`${siteUrl}/wp/v2/users/me`, [basic, { id: 1, name: "Probe", slug: "probe" }]],
-  [`${siteUrl}/wp/v2/settings`, [basic, { title: "Site" }]],
+  [`${siteUrl}/wp-json/wp/v2/users/me`, [basic, { id: 1, name: "Probe", slug: "probe" }]],
+  [`${siteUrl}/wp-json/wp/v2/settings`, [basic, { title: "Site" }]],
 ]);
 
 type Manifest = { kind?: string; connectionKeys?: string[] };
@@ -195,11 +198,17 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
       const request = new Request(...asked);
       if (request.url.startsWith(`${serverUrl}/`)) return send(request);
       const { origin, pathname, searchParams } = new URL(request.url);
-      // A site takes the road also as the query `rest_route`, and below /wp-json.
-      const road = searchParams.get("rest_route") ?? pathname.replace(/^\/wp-json/, "");
-      const [authorization, body, status = 200] = outside.get(origin + road) ?? [];
+      let address = origin + pathname;
+      if (origin === siteUrl) {
+        // The WordPress site, and only it, takes a road of its own below /wp-json or as the query `rest_route`.
+        const road = /^\/(index\.php)?$/.test(pathname) ? searchParams.get("rest_route") : /^\/wp-json(\/.*)$/.exec(pathname)?.[1];
+        address = `${origin}/wp-json${road ?? ""}`;
+      }
+      const [authorization, body, status = 200] = (request.method === "GET" && outside.get(address)) || [];
       if (!authorization) return Response.json({ message: "Not found" }, { status: 404 });
-      return request.headers.get("authorization") === authorization
+      // LinkedIn does not know the token of another service's account.
+      const own = origin === siteUrl || accounts.linkedIn.includes(provider);
+      return own && request.headers.get("authorization") === authorization
         ? Response.json(body, { status })
         : Response.json({ message: "Unauthorized" }, { status: 401 });
     });
