@@ -53,10 +53,20 @@ vi.mock("@cinatra-ai/objects", () => ({
   },
 }));
 
-const warmCalls: number[] = [];
+// What the reading of the artifact packs waits for, and whether a pack then
+// registers the sent-mail type.
+let packsRead: Promise<void> = Promise.resolve();
+let typeRegistered = true;
+const registryAsks: string[] = [];
 vi.mock("@/lib/artifacts/ensure-artifact-registry", () => ({
-  ensureArtifactTypesRegisteredWithStore: async () => {
-    warmCalls.push(saveCalls.length);
+  ensureArtifactTypesRegisteredWithStore: () => packsRead,
+}));
+vi.mock("@cinatra-ai/objects/registry", () => ({
+  objectTypeRegistry: {
+    resolve: (type: string) => {
+      registryAsks.push(type);
+      return typeRegistered ? { type } : null;
+    },
   },
 }));
 
@@ -248,16 +258,48 @@ describe("saveSentEmailObject — correlation population", () => {
   // standing), NOT the roleless, org-less singleton. An org-stamped-but-roleless
   // actor is explicitly NOT sufficient — the `member` org-role floor is what
   // confers `object.create`.
-  it("reads the artifact packs before it saves the sent-mail record", async () => {
-    warmCalls.length = 0;
+  it("saves nothing before the artifact packs are read", async () => {
+    let done!: () => void;
+    packsRead = new Promise<void>((resolve) => {
+      done = resolve;
+    });
     const before = saveCalls.length;
-    await routing().saveSentEmailObject!({
+    const writing = routing().saveSentEmailObject!({
       msg: MSG,
       receipt: RECEIPT,
       routing: { connectorId: "gmailish", orgId: ORG, userId: OWNER },
     });
-    expect(warmCalls).toEqual([before]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(saveCalls).toHaveLength(before);
+    done();
+    await writing;
     expect(saveCalls).toHaveLength(before + 1);
+    packsRead = Promise.resolve();
+  });
+
+  it("saves nothing when no pack registers the type, and logs one line without address or subject", async () => {
+    typeRegistered = false;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const before = saveCalls.length;
+    try {
+      await expect(
+        routing().saveSentEmailObject!({
+          msg: MSG,
+          receipt: RECEIPT,
+          routing: { connectorId: "gmailish", orgId: ORG, userId: OWNER },
+        }),
+      ).resolves.toBeUndefined();
+      // The save is the one road to the model that sorts unknown objects.
+      expect(saveCalls).toHaveLength(before);
+      expect(registryAsks).toContain("@cinatra-ai/email:sent-email");
+      expect(warn).toHaveBeenCalledTimes(1);
+      const line = warn.mock.calls[0]!.join(" ");
+      expect(line).not.toContain(MSG.to[0]);
+      expect(line).not.toContain(MSG.subject);
+    } finally {
+      warn.mockRestore();
+      typeRegistered = true;
+    }
   });
 
   it("AC1: writes via an org-scoped, create-capable actor (member floor), not the roleless singleton", async () => {

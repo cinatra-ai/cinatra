@@ -460,6 +460,14 @@ async function saveSentEmailObject(input: {
       "@/lib/artifacts/ensure-artifact-registry"
     );
     await ensureArtifactTypesRegisteredWithStore();
+    // Without the pack nobody has registered the type. A save would then hand
+    // the address and the subject to the model that sorts unknown objects, so
+    // nothing is saved.
+    const { objectTypeRegistry } = await import("@cinatra-ai/objects/registry");
+    if (!objectTypeRegistry.resolve("@cinatra-ai/email:sent-email")) {
+      console.warn("[email-routing] no sent-email record kept: no installed artifact pack registers the type");
+      return;
+    }
     await client.save({
       typeHint: "@cinatra-ai/email:sent-email",
       rawData: {

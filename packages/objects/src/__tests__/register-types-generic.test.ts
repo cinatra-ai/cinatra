@@ -6,6 +6,8 @@
 //   - returns null when cinatraAgentRunId is absent (preserving random-UUID behavior)
 //   - returns null when cinatraAgentRunId is an empty string
 
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, it, expect, vi, beforeAll } from "vitest";
 
 // Mock server-only (node test runner cannot resolve Next.js server-only)
@@ -27,6 +29,8 @@ vi.mock("./generic-renderers", () => ({
 // The registry itself is not mocked — we want to inspect its real state.
 import { objectTypeRegistry } from "../registry";
 import { registerAllObjectTypes } from "../integration/register-types";
+import { registerParsedArtifactManifest } from "../integration/register-artifact-extensions";
+import { parseSemanticArtifactManifest } from "../semantic-manifest";
 
 describe("@cinatra-ai/objects:object generic type registration", () => {
   beforeAll(() => {
@@ -84,10 +88,25 @@ describe("@cinatra-ai/email:sent-email — the package of the provider that sent
     providerMessageId: "m-1",
     sentAt: "2026-12-24T10:00:00.000Z",
   };
-  const schema = () => objectTypeRegistry.resolve("@cinatra-ai/email:sent-email")!.schema;
+  const SENT_TYPE = "@cinatra-ai/email:sent-email";
+  const schema = () => objectTypeRegistry.resolve(SENT_TYPE)!.schema;
 
   beforeAll(() => {
     registerAllObjectTypes();
+    // The type comes from the claim of the materialized pack that brings it.
+    // No such pack fails these cases, never skips them.
+    const root = fileURLToPath(new URL("../../../../extensions/cinatra-ai/", import.meta.url));
+    for (const dir of readdirSync(root)) {
+      const file = `${root}${dir}/package.json`;
+      if (!existsSync(file)) continue;
+      const pkg = JSON.parse(readFileSync(file, "utf8")) as {
+        name: string;
+        cinatra?: { artifact?: { objectTypes?: Array<{ type: string }> } };
+      };
+      if (!pkg.cinatra?.artifact?.objectTypes?.some((claim) => claim.type === SENT_TYPE)) continue;
+      const parsed = parseSemanticArtifactManifest(pkg.cinatra.artifact);
+      if (parsed.ok) registerParsedArtifactManifest(parsed.manifest, pkg.name);
+    }
   });
 
   it("keeps the package name unchanged", () => {
