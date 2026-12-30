@@ -10,6 +10,9 @@ const inChain = (expression) => [[expression, ...calls], [...calls, expression]]
 /** The chain with a statement before it and behind it. */
 const besideChain = (statement) => inChain("f()").flatMap((chain) => [`${statement}\n${chain}`, `${chain}${statement}\n`]);
 const [FIRST, LAST] = [1, calls.length + 1];
+/** A request that is built before the chain and handed over behind it, on the line WRITE. The chain holds `expression`. */
+const requestAround = (expression) => inChain(expression).map((chain) => `const req = {};\n${chain}ctx.saveObject(req);\n`);
+const WRITE = calls.length + 3;
 
 /** The findings of a reader of one package over one code file. */
 const over = (read, cinatra, name = "src/a.ts") => (code) => {
@@ -26,6 +29,8 @@ const shipped = (code) => {
 describe("reads a code file that is one long chain", () => {
   it.each([
     ["a write with a type", (code) => rules.objectWriteLines("a.ts", code), inChain("ctx.saveObject({ typeHint: 1 })"), [[FIRST], [LAST]]],
+    ["a write whose request gets its type", (code) => rules.objectWriteLines("a.ts", code), requestAround("req.typeHint = 1"), [[WRITE], [WRITE]]],
+    ["no write whose request gets no type", (code) => rules.objectWriteLines("a.ts", code), requestAround("req.label = 1"), [[], []]],
     ["a text for the knowledge graph", (code) => rules.episodeWriteLines("a.ts", code), inChain("ctx.addGraphitiEpisodeForObject(x)"), [[FIRST], [LAST]]],
     ["an import of the UI package", (code) => rules.uiImportSpecifiers("a.ts", code), besideChain('import { Button } from "@cinatra-ai/sdk-ui";'), Array(4).fill(["@cinatra-ai/sdk-ui"])],
     ["an import", (code) => rules.moduleSpecifiers("a.ts", code), inChain('import("made-up")'), Array(2).fill(["made-up"])],
