@@ -163,6 +163,7 @@
     "pacote": "^22.0.0",
     "semver": "7.8.0",
     "tar": "^7.5.16",
+    "typescript": "^6.0.3",
     "undici": "^8.5.0"
   },
   "devDependencies": {

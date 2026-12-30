@@ -44,6 +44,7 @@ const state = vi.hoisted(() => ({
   createCalls: [] as Array<Record<string, unknown>>,
   updateCalls: [] as Array<{ id: string; patch: Record<string, unknown> }>,
   versionCalls: [] as Array<Record<string, unknown>>,
+  installedRows: [] as Array<Record<string, unknown>>,
 }));
 
 // ---------------------------------------------------------------------------
@@ -120,6 +121,12 @@ vi.mock("@/lib/auth-session", () => ({
   isPlatformAdmin: vi.fn(() => false),
   requireAuthSession: vi.fn(),
   requireAdminSession: vi.fn(async () => ({ user: { id: "admin-1" } })),
+}));
+
+// The install records the import check looks dependencies up in (cinatra#7018).
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionsByPackageNames: vi.fn(async (names: string[]) =>
+    new Map(names.map((name) => [name, state.installedRows.filter((row) => row.packageName === name)]))),
 }));
 
 // Post-import permission seeding (dynamically imported, best-effort).
@@ -242,6 +249,11 @@ import { AGENT_BUILDER_TOOL_META } from "../mcp/schemas";
 import { createZipBuffer, readZipFiles } from "../zip-helpers";
 import { publishAgentPackageFromGitDir } from "../verdaccio/client";
 import { __resetRegistryCacheForTests } from "../oas-compiler";
+import type { ImportCheck } from "../import-check";
+import { checkExtensionFiles } from "../../../extensions/check/src/index.mjs";
+import { requireAdminSession } from "@/lib/auth-session";
+import { readInstalledExtensionsByPackageNames } from "@cinatra-ai/extensions/canonical-store";
+import { SDK_EXTENSIONS_ABI_VERSION } from "@cinatra-ai/sdk-extensions";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -386,6 +398,7 @@ beforeEach(() => {
   state.createCalls.length = 0;
   state.updateCalls.length = 0;
   state.versionCalls.length = 0;
+  state.installedRows.length = 0;
 });
 
 afterEach(() => {
@@ -877,5 +890,146 @@ describe("agent_import refuses an archive with a compressed member", () => {
   it("imports the same archive without compression as before", async () => {
     expect(await outcomeOf(archive())).toBe("accepted");
     expect(existsSync(staging)).toBe(true);
+  });
+});
+
+// cinatra#7018: the answer says what the common check finds; nothing is refused for it.
+describe("agent_import reports what the common check finds", () => {
+  type Manifest = Record<string, unknown> | string | null;
+  const manifest = (cinatra: Record<string, unknown> = {}) => ({
+    name: PACKAGE_NAME,
+    version: "1.2.3",
+    license: "MIT",
+    cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", sdkAbiRange: `^${SDK_EXTENSIONS_ABI_VERSION}`, dependencies: [], ...cinatra },
+  });
+  const importArchive = (pkg: Manifest, files: Array<{ name: string; content: string }> = []) =>
+    runImport(
+      createZipBuffer([
+        { name: "cinatra/oas.json", content: JSON.stringify(buildOasFlow()) },
+        ...(pkg === null ? [] : [{ name: "package.json", content: typeof pkg === "string" ? pkg : JSON.stringify(pkg) }]),
+        { name: "LICENSE", content: "MIT License\n" },
+        ...files,
+      ]).toString("base64"),
+    );
+  const checkOf = async (...archive: Parameters<typeof importArchive>) => {
+    const answer = await importArchive(...archive);
+    expect(answer.error).toBeUndefined();
+    expect(state.createCalls).toHaveLength(1);
+    return answer.check as ImportCheck;
+  };
+  const dependency = (packageName: string, more: Record<string, unknown> = {}) => ({
+    packageName,
+    kind: "connector",
+    edgeType: "runtime",
+    requirement: "required",
+    versionConstraint: { kind: "semver-range", range: "^1.0.0" },
+    ...more,
+  });
+  const installed = (packageName: string, more: Record<string, unknown> = {}) =>
+    state.installedRows.push({ id: packageName, packageName, status: "active", organizationId: null, ...more });
+
+  it("lists every finding of the check, and the draft is there all the same", async () => {
+    const files = [
+      { name: "tools/run.py", content: "print(1)\n" },
+      { name: "skills/", content: "" },
+    ];
+    const pkg = manifest({ agentDependencies: ["not a map"] });
+    const check = await checkOf(pkg, files);
+    const expected = checkExtensionFiles(
+      [
+        { path: "cinatra/oas.json", bytes: Buffer.from(JSON.stringify(buildOasFlow())) },
+        { path: "package.json", bytes: Buffer.from(JSON.stringify(pkg)) },
+        { path: "LICENSE", bytes: Buffer.from("MIT License\n") },
+        { path: "tools/run.py", bytes: Buffer.from("print(1)\n") },
+      ],
+    ).findings as Array<{ rule: string; file: string; detail: string }>;
+    expect(expected.some((finding) => finding.file === "tools/run.py")).toBe(true);
+    expect(check).toMatchObject({ state: "checked", checkedAs: "agent" });
+    expect(check.findings?.map(({ rule, file, message }) => ({ rule, file, detail: message }))).toEqual(
+      expected.map(({ rule, file, detail }) => ({ rule, file, detail })),
+    );
+    expect(new Set(check.findings?.map((finding) => finding.severity))).toEqual(new Set(["error", "warning"]));
+    expect(state.createCalls[0]!.status ?? "draft").toBe("draft");
+  });
+
+  it.each([
+    ["connector", "connector", "manifest.connector-missing-access-config"],
+    ["no-such-kind", "no-such-kind", "manifest.kind-missing-or-unknown"],
+    [undefined, "agent", "readme.section-contract"],
+  ])("judges a package of the kind %j as %s", async (kind, checkedAs, rule) => {
+    const check = await checkOf(manifest({ kind }));
+    expect(check.checkedAs).toBe(checkedAs);
+    expect(check.findings?.map((finding) => finding.rule)).toContain(rule);
+  });
+
+  it("lists each required dependency that is not installed", async () => {
+    installed("@acme/here-connector");
+    installed("@acme/own-connector", { organizationId: "org-a" });
+    installed("@acme/other-connector", { organizationId: "org-b" });
+    installed("@acme/archived-connector", { status: "archived" });
+    vi.mocked(requireAdminSession).mockResolvedValueOnce({ user: { id: "admin-1" }, session: { activeOrganizationId: "org-a" } } as never);
+    const check = await checkOf(
+      manifest({
+        dependencies: [
+          ...["here", "own", "other", "archived", "absent"].map((name) => dependency(`@acme/${name}-connector`)),
+          dependency("@acme/peer-connector", { edgeType: "peer", versionConstraint: { kind: "exact", version: "2.0.0" } }),
+          dependency("@acme/wish-connector", { requirement: "optional" }),
+        ],
+      }),
+    );
+    expect(check.missingDependencies).toEqual([
+      { packageName: "@acme/other-connector", kind: "connector", version: "^1.0.0" },
+      { packageName: "@acme/archived-connector", kind: "connector", version: "^1.0.0" },
+      { packageName: "@acme/absent-connector", kind: "connector", version: "^1.0.0" },
+      { packageName: "@acme/peer-connector", kind: "connector", version: "2.0.0" },
+    ]);
+  });
+
+  it("says that the dependencies could not be read, never that none is missing", async () => {
+    const broken = await checkOf(manifest({ dependencies: [dependency("@acme/a-connector", { edgeType: "sometimes" })] }));
+    expect(broken).not.toHaveProperty("missingDependencies");
+    expect(broken.dependenciesNotRead).toContain("@acme/a-connector");
+
+    state.createCalls.length = 0;
+    state.templatesByPackageName.clear();
+    vi.mocked(readInstalledExtensionsByPackageNames).mockRejectedValueOnce(new Error("no database"));
+    const unread = await checkOf(manifest({ dependencies: [dependency("@acme/a-connector")] }));
+    expect(unread).not.toHaveProperty("missingDependencies");
+    expect(unread.dependenciesNotRead).toBe("no database");
+  });
+
+  it.each([
+    [`^${SDK_EXTENSIONS_ABI_VERSION}`, true],
+    ["^1.0.0", false],
+    ["whatever", false],
+    [undefined, true],
+  ])("says whether the SDK version statement %j admits this host", async (sdkAbiRange, admitsHost) => {
+    const check = await checkOf(manifest({ sdkAbiRange }));
+    expect(check.sdkVersion).toEqual({ declared: sdkAbiRange ?? null, host: SDK_EXTENSIONS_ABI_VERSION, admitsHost });
+  });
+
+  it.each<[string, Manifest]>([
+    ["has no package.json", null],
+    ["has a package.json that is no JSON", "{"],
+  ])("says that an archive was not checked when it %s", async (_what, pkg) => {
+    // The import refuses such an archive, because it names no license.
+    const answer = await importArchive(pkg);
+    expect(answer.error).toContain("package.json");
+    expect(answer.check).toEqual({ state: "could-not-run", reason: expect.stringContaining("package.json") });
+  });
+
+  it("says so when a code file cannot be read, and still answers the rest", async () => {
+    const check = await checkOf(manifest({ dependencies: [dependency("@acme/absent-connector")], sdkAbiRange: "^1.0.0" }), [
+      { name: "src/page.tsx", content: "const = ;" },
+    ]);
+    expect(check).toMatchObject({ state: "could-not-run", reason: expect.stringContaining("src/page.tsx"), sdkVersion: { admitsHost: false } });
+    expect(check).not.toHaveProperty("findings");
+    expect(check.missingDependencies).toHaveLength(1);
+  });
+
+  it("answers the check beside the reason when the import itself is refused", async () => {
+    const answer = await importArchive({ ...manifest({ sdkAbiRange: "^1.0.0" }), license: "GPL-3.0" });
+    expect(answer.error).toMatch(/requires explicit acknowledgement/);
+    expect(answer.check).toMatchObject({ state: "checked", sdkVersion: { admitsHost: false } });
   });
 });
