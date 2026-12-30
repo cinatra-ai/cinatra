@@ -3,7 +3,7 @@
 
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { gzipSync } from "node:zlib";
-import { applyConnectorKnownFindingsFloor, checkExtensionFiles, isInScope, modelFactsOf, partitionAgainstBaseline } from "../../../packages/extensions/check/src/index.mjs";
+import { applyConnectorKnownFindingsFloor, checkExtensionFiles, isInScope, modelFactsOf, NODE_IMPORT_CONDITIONS, nodePackageExportsResolve, partitionAgainstBaseline } from "../../../packages/extensions/check/src/index.mjs";
 import { checkSubmissionFiles, copyOfBytes, entryFault, submissionFindings } from "../../../packages/extensions/check/src/submission-rules.mjs";
 import { readPackageTarball } from "../../../packages/extensions/check/src/read-tarball.mjs";
 import { TarballError } from "../../../packages/extensions/check/src/tarball-error.mjs";
@@ -14,7 +14,7 @@ describe("an export nested too deeply to be resolved", () => {
   it("is never dropped in silence", { timeout: 120_000 }, () => {
     const nested = (depth) => `{"name":"@example-org/sample","version":"0.1.0","cinatra":{"kind":"skill"},"exports":{"./setup-page":${'{"default":'.repeat(depth)}"./x.mjs"${"}".repeat(depth)}}}`;
     const outcomes = new Set();
-    // The depth at which the resolution runs out of stack differs from host to host: all are tried.
+    // The depth at which the resolution runs out of stack differs from host to host: many are tried.
     for (let depth = 250; depth <= 20_000; depth += 250) {
       try {
         const rules = checkExtensionFiles(fileList({ "package.json": nested(depth) })).findings.map((f) => f.rule);
@@ -24,6 +24,12 @@ describe("an export nested too deeply to be resolved", () => {
       }
     }
     expect([...outcomes].sort()).toEqual(["a range error", "the finding"]);
+  });
+
+  it("goes on to the caller as a range error", () => {
+    let target = "./x.mjs";
+    for (let depth = 0; depth < 100_000; depth += 1) target = { default: target };
+    expect(() => nodePackageExportsResolve({ "./setup-page": target }, "./setup-page", NODE_IMPORT_CONDITIONS)).toThrow(RangeError);
   });
 });
 
@@ -73,6 +79,10 @@ describe("the form of an entry of the file list", () => {
   ])("refuses %s as content", (_label, make) => {
     expect(entryFault("made-up.bin", make())).toBe("the content of made-up.bin is no Uint8Array");
     expect(() => submissionFindings([{ path: "made-up.bin", bytes: make() }])).toThrow("the content of made-up.bin is no Uint8Array; the check fails closed.");
+  });
+
+  it("is asked before the path", () => {
+    expect(() => submissionFindings([{ path: "../x", bytes: "made-up" }])).toThrow("the content of ../x is no Uint8Array; the check fails closed.");
   });
 
   it("refuses a path that is no text", () => {
@@ -131,6 +141,17 @@ describe("a value of a package file that is no text is read as empty", () => {
     const out = partitionAgainstBaseline(NO_TEXT(), hard("made-up"), { "": { "made-up::package.json": "made-up" } }, false, "b");
     expect(out.known).toHaveLength(1);
     expect(out.blocking).toEqual([]);
+  });
+
+  it.each([
+    ["an object", { name: {} }],
+    ["nothing", {}],
+  ])("a package whose name is %s has the key without a name", (_label, pkg) => {
+    const rule = "env-ban.direct-process-env-access";
+    const floor = applyConnectorKnownFindingsFloor({ ...pkg, cinatra: { kind: "connector" } }, hard(rule), { [`:package.json:${rule}`]: "made-up" });
+    expect(floor.floored.map((f) => f.floorKey)).toEqual([`:package.json:${rule}`]);
+    const out = partitionAgainstBaseline(pkg.name, hard("made-up"), { "": { "made-up::package.json": "made-up" } }, false, "b");
+    expect([out.known.length, out.blocking.length]).toEqual([1, 0]);
   });
 
   it("a declared library of a model", () => {
