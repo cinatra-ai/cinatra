@@ -406,7 +406,10 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    setupFiles: [path.join(root, "vitest/setup-focus-scope-timer.ts")],
+    setupFiles: [
+      path.join(root, "vitest/setup-focus-scope-timer.ts"),
+      path.join(root, "tests/mock-extension-database-lock.ts"),
+    ],
     // Several suites do an in-body `await import("../mcp/handlers")` (deferred so
     // `vi.mock(...)` is set up first). That dynamic import pulls the heavy agents
     // MCP module graph; on a loaded CI runner the FIRST such import can exceed the

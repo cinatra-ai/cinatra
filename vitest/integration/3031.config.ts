@@ -54,6 +54,7 @@ export default defineConfig({
       "src/lib/artifacts/__tests__/context-item-read.integration.test.ts",
       // cinatra#7659: the object tools find the rows that only the team of a run may see; own schema.
       "src/lib/__tests__/object-tools-team-of-run.integration.test.ts",
+      "src/lib/__tests__/extension-lifecycle-lock.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {

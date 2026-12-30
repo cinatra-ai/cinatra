@@ -47,6 +47,7 @@ import {
   type PackageStoreRecord,
 } from "@cinatra-ai/sdk-extensions";
 import type { ExtensionActivateAnchor, ExtensionActivateResult } from "@cinatra-ai/extensions";
+import type { ResolvedAssistantDeclaration } from "@cinatra-ai/sdk-extensions/assistant-declaration";
 import type { InstallPipelineDeps } from "@/lib/extension-install-pipeline";
 import { bumpActivationGeneration } from "@/lib/extension-activation-generation";
 import { isContainedRealpath } from "@/lib/fs-safety";
@@ -1028,6 +1029,16 @@ async function cleanupEmptyQuarantineRoots(entries: QuarantineEntry[]): Promise<
 // the use site, next to `isExtensionStoreKind`'s — so the module graph here is
 // unchanged.
 
+/** What an agent's installed files declare about its assistant, for the dispatcher to
+ *  record as its last step. A rolled-back update installed nothing. */
+function installedAssistant(
+  kind: string,
+  result: { rolledBack?: boolean; digest: string; assistantDeclaration: ResolvedAssistantDeclaration | null },
+): Pick<ExtensionActivateResult, "assistant"> {
+  if (kind !== "agent" || result.rolledBack) return {};
+  return { assistant: { activeDigest: result.digest, declaration: result.assistantDeclaration } };
+}
+
 /**
  * THE ARTIFACT KIND'S POST-INSTALL PROJECTION — shared by BOTH install roads
  * (cinatra#3204).
@@ -1348,6 +1359,7 @@ async function runSuppliedInstallAndActivate(
     return {
       finalized: result.installed === true,
       activated: result.activated,
+      ...installedAssistant(row.kind, result),
       ...(result.rolledBack ? { rolledBack: true, rollbackComplete: result.rollbackComplete === true } : {}),
       ...(result.reason ? { reason: result.reason } : {}),
     };
@@ -1492,6 +1504,7 @@ export async function runHostExtensionInstallAndActivate(
     return {
       finalized: result.installed === true,
       activated: result.activated,
+      ...installedAssistant(row.kind, result),
       // Surface the durable-rollback verdict so the extensions_update
       // handler reports the update did NOT take (previous version retained).
       // ALSO surface rollbackComplete so the dispatcher distinguishes a

@@ -35,12 +35,12 @@ import {
  * fallback/default instead of the hydrated config value REDS.
  *
  * SEEDING NOTE: the connector is seeded NOT connected — both the form's
- * `initialConnected` (host readiness, which gates Disconnect per §II item 8)
+ * `initialConnected` (host readiness, which decides the buttons per §II)
  * and the status card's badge seed. Every action therefore witnesses a REAL
  * transition out of the seeded state rather than re-asserting the state it
- * started in: `connect -> connected` flips the form connected (and releases
- * the gated Disconnect), `disconnect -> confirming` opens its confirmation
- * only after that gate has genuinely been released, and
+ * started in: `connect -> connected` flips the form connected (Disconnect and
+ * Save take the place of Connect), `disconnect -> confirming` opens its
+ * confirmation only after Disconnect has genuinely been drawn, and
  * `check-connection -> checked` moves the badge off "Disconnected".
  *
  * Deterministic: the only mount-time fetches are the Help advisories' probes,
