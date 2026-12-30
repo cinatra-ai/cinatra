@@ -396,7 +396,15 @@ async function replaceDependencyEdgesInTx(
   dependencies: readonly ExtensionDependency[],
   organizationId: string | null,
 ): Promise<void> {
-  const resolved = await resolveDeclaredEdges(tx, dependencies, organizationId);
+  await writeDependencyEdgesInTx(tx, dependentId, await resolveDeclaredEdges(tx, dependencies, organizationId));
+}
+
+/** The writing half of the replacement: these edges, bound as they are. Same caller duty. */
+async function writeDependencyEdgesInTx(
+  tx: CanonicalDbLike,
+  dependentId: string,
+  resolved: readonly ResolvedDependencyEdge[],
+): Promise<void> {
   await tx
     .delete(extensionDependencyEdgeTable)
     .where(eq(extensionDependencyEdgeTable.dependentInstallId, dependentId));
@@ -646,6 +654,12 @@ export async function _internalInsertInstalledExtension(
   });
 }
 
+/** The change stamp of a write: the time, but always later than the record's last one, by a
+ *  millisecond at least. So two writes on one record never share a stamp, whatever the clocks say. */
+function nextStamp() {
+  return sql<Date>`GREATEST(${new Date().toISOString()}::timestamptz, ${installedExtensionTable.updatedAt} + interval '1 millisecond')`;
+}
+
 /** The record still carries the write with this change stamp. A stamp the database set
  *  itself is finer than a `Date`, so both are compared in milliseconds. */
 function unchangedSinceClause(stamp: Date) {
@@ -672,7 +686,7 @@ export async function _internalUpdateInstalledExtensionStatus(
   return db.transaction(async (tx) => {
     const result = await tx
       .update(installedExtensionTable)
-      .set({ status, updatedAt: new Date() })
+      .set({ status, updatedAt: nextStamp() })
       .where(and(eq(installedExtensionTable.id, id), unchangedSince && unchangedSinceClause(unchangedSince)))
       .returning();
     if (!result[0]) throw notWritten(id, "status", unchangedSince);
@@ -690,7 +704,7 @@ export async function _internalUpdateInstalledExtensionSource(
   return db.transaction(async (tx) => {
     const result = await tx
       .update(installedExtensionTable)
-      .set({ source: source as unknown, ...(version ? { version } : {}), updatedAt: new Date() })
+      .set({ source: source as unknown, ...(version ? { version } : {}), updatedAt: nextStamp() })
       .where(and(eq(installedExtensionTable.id, id), unchangedSince && unchangedSinceClause(unchangedSince)))
       .returning();
     if (!result[0]) throw notWritten(id, "source", unchangedSince);
@@ -701,7 +715,9 @@ export async function _internalUpdateInstalledExtensionSource(
 /**
  * Write what an install writes on a record (status, source, version, declarations and
  * dependencies) together, in one transaction, and only while the record still carries
- * exactly this earlier write. Returns null, with nothing written, when it does not.
+ * exactly this earlier write. Returns null, with nothing written, when it does not. The
+ * dependencies are bound as `row` has them, not resolved again; one whose installation is
+ * gone by now is bound to nothing, as its removal does.
  */
 export async function _internalUpdateInstalledExtensionStatusAndContent(
   row: InstalledExtension,
@@ -718,7 +734,7 @@ export async function _internalUpdateInstalledExtensionStatusAndContent(
         accessDeclaration: row.accessDeclaration,
         widgetAuthTokenKeys: row.widgetAuthTokenKeys,
         connectorConnectionDeclaration: row.connectorConnectionDeclaration,
-        updatedAt: new Date(),
+        updatedAt: nextStamp(),
       })
       .where(
         and(
@@ -731,7 +747,18 @@ export async function _internalUpdateInstalledExtensionStatusAndContent(
       )
       .returning();
     if (!result[0]) return null;
-    await replaceDependencyEdgesInTx(tx, row.id, row.dependencies, result[0].organizationId);
+    const edges = row.dependencyEdges ?? [];
+    const bound = edges.flatMap((edge) => edge.resolvedInstallId ?? []);
+    const there = bound.length === 0 ? [] : await tx
+      .select({ id: installedExtensionTable.id })
+      .from(installedExtensionTable)
+      .where(inArray(installedExtensionTable.id, bound))
+      .orderBy(asc(installedExtensionTable.id))
+      .for("key share");
+    const isThere = new Set<string | null>(there.map((target) => target.id));
+    await writeDependencyEdgesInTx(tx, row.id, edges.map((edge) =>
+      isThere.has(edge.resolvedInstallId) ? edge : { ...edge, resolvedInstallId: null },
+    ));
     return hydrateSingleRow(tx, result[0]);
   });
 }
@@ -750,7 +777,7 @@ export async function _internalUpdateInstalledExtensionMetadata(
   },
 ): Promise<InstalledExtension> {
   const db = await getDb();
-  const setClause: Record<string, unknown> = { updatedAt: new Date() };
+  const setClause: Record<string, unknown> = { updatedAt: nextStamp() };
   if (patch.requiredInProd !== undefined) setClause.requiredInProd = patch.requiredInProd;
   if (patch.manifestHash !== undefined) setClause.manifestHash = patch.manifestHash;
   if (patch.accessDeclaration !== undefined) setClause.accessDeclaration = patch.accessDeclaration;
@@ -764,7 +791,7 @@ export async function _internalUpdateInstalledExtensionMetadata(
         .select({ id: installedExtensionTable.id })
         .from(installedExtensionTable)
         .where(and(eq(installedExtensionTable.id, id), unchangedSinceClause(patch.unchangedSince)))
-        .for("update");
+        .for("no key update"); // the update's own lock, see replaceDependencyEdgesInTx
       if (!locked[0]) throw notWritten(id, "metadata", patch.unchangedSince);
     }
     const result = await tx
@@ -999,7 +1026,7 @@ export async function _internalReanchorInstallRowAtomic(args: {
           ownerLevel: destination.ownerLevel,
           ownerId: destOwnerId,
           organizationId: destOrg,
-          updatedAt: new Date(),
+          updatedAt: nextStamp(),
         })
         .where(eq(installedExtensionTable.id, rowId))
         .returning();
@@ -1010,7 +1037,7 @@ export async function _internalReanchorInstallRowAtomic(args: {
       if (supersedeOrganizationRows) {
         const archived = await tx
           .update(installedExtensionTable)
-          .set({ status: "archived", updatedAt: new Date() })
+          .set({ status: "archived", updatedAt: nextStamp() })
           .where(
             and(
               eq(installedExtensionTable.packageName, packageName),
@@ -1031,6 +1058,13 @@ export async function _internalReanchorInstallRowAtomic(args: {
         declaredEdgesOf(moved.dependencyEdges ?? []),
         destOrg,
       );
+      if (dependentIds.length > 0) {
+        // Their dependencies are written: an install that holds one of them must see it.
+        await tx
+          .update(installedExtensionTable)
+          .set({ updatedAt: nextStamp() })
+          .where(inArray(installedExtensionTable.id, dependentIds));
+      }
       for (const dependent of dependentsBefore) {
         await replaceDependencyEdgesInTx(
           tx,
