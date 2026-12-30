@@ -1789,6 +1789,21 @@ fixed: the check of a repository reads the list from the SDK, and a caller with 
 hands it over in `rules`. Without it, that rule does not run. The form of a version and of a range is not judged, and neither is the
 form of the name of an agent or a skill.
 
+**What an installation asks of the manifest of an agent** (cinatra#7704,
+`packages/extensions/check/src/agent-manifest.mjs`). An installation refuses these with
+functions of its own; the check says it before.
+
+| What is refused | Rule |
+|---|---|
+| in `cinatra`, one of the required fields that is missing or has another form: `packageType`, `manifestVersion`, `sourceTemplateId`, `sourceVersionId`, `sourceVersionNumber`, `riskLevel`, `hasApprovalGates`, `toolAccess`, `ownerOrgId`; or one of the optional fields with another form: `type`, `uiAdapter`, `apiVersion`, `connectorDependencies` | `manifest.agent-field-invalid` |
+| `dependencies` in `package.json`, an empty map too | `manifest.agent-top-level-dependencies` |
+| a `cinatra.entrypoint` that names another file than `cinatra/oas.json` | `manifest.agent-entrypoint` |
+| the `cinatra.executionProvider` "langgraph", whose graph the package cannot bring | `manifest.agent-graph-not-in-package` |
+
+Only the first of these rules says something about a field that is not there. Another
+`cinatra.executionProvider` is not judged: which ones an installation runs is a matter of the
+instance. The members of `produces`, `consumes` and `lifecycle` are not read.
+
 **Stated limits.**
 
 - The list records a program file by its path, not by its content: a recorded
