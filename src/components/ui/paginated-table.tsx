@@ -128,9 +128,9 @@ function PaginatedTable({
       {shouldPaginate ? (
         <div
           data-slot="table-pagination"
-          className="flex items-center justify-center gap-6 border-t px-3 py-4 whitespace-nowrap sm:justify-end lg:gap-8"
+          className="flex items-center justify-center gap-6 border-t px-3 py-4 text-xs whitespace-nowrap sm:justify-end lg:gap-8"
         >
-          <span aria-live="polite" aria-atomic="true" className="text-xs/none text-muted-foreground">
+          <span aria-live="polite" aria-atomic="true" className="leading-none text-muted-foreground">
             {`${firstRow}–${lastRow} of ${rowCount}`}
           </span>
           <Pagination className="mx-0 w-auto justify-end">

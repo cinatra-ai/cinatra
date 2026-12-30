@@ -134,7 +134,12 @@ describe('clause: "Always pair with a \'X of N\' caption in mono slate"', () => 
     // The caption holds stock classes only (cinatra#5902): the retro
     // stylesheet gives the mono face.
     expect(retroAdditive("table-pagination")).toContain("font-family: var(--font-mono);");
-    expect(footer!.className).toContain("text-muted-foreground");
+    // The drawing mutes the caption alone; Previous and Next keep the colour
+    // of the text.
+    const caption = footer!.querySelector('[aria-live="polite"]');
+    expect(caption!.textContent).toBe("1–1 of 2");
+    expect(caption!.className.split(/\s+/)).toContain("text-muted-foreground");
+    expect(footer!.className).not.toContain("text-muted-foreground");
   });
 
   it("sets the caption at the 11px step the drawing gives mono metadata", () => {
