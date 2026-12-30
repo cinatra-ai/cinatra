@@ -280,8 +280,8 @@ function describeThrown(value: unknown): string {
  * The HOST-side connection state + count for a single connector, resolved
  * through the SAME readiness-probe pipeline that feeds the `/connectors` card
  * grid (`packages/connectors/src/pages.tsx`). This is the source of
- * truth for the host-injected setup-page badge: the badge and the card stay in
- * lock-step because both read this probe.
+ * truth for the host-injected setup-page badge. The card reads this probe too,
+ * except for an installed version that answers itself (`readConnectorReadiness`).
  *
  * FAIL-SOFT (mirrors `resolveReadinessFailSoft` for the card grid): a connector
  * with no registered probe falls back to `DEFAULT_PROBE` ({connected:false}). A

@@ -8,8 +8,8 @@
 // probe transition.
 //
 // Seeding: the initial badge state comes from the host's
-// `resolveConnectorBadgeState` — the SAME readiness signal the /connectors card
-// grid reads — so the card opens on the connector's real connected/disconnected
+// `resolveConnectorBadgeState` — the built-in readiness signal, which the
+// /connectors card grid reads too unless a version answers itself — so the card opens on the connector's real connected/disconnected
 // state, never a blank "unknown".
 //
 // Check flow (spec §II "connection status · Check flow"): pressing Check swaps
@@ -21,8 +21,7 @@
 //      (`/api/extensions/{installId}/actions/{actionId}`);
 //   2. for a connector that declares no probe (cinatra#3214), the HOST's own
 //      shipped readiness road — the `recheck` callback the page binds to the
-//      same `resolveConnectorBadgeState` signal that seeded this card and that
-//      paints the connector's /connectors card badge.
+//      same `resolveConnectorBadgeState` signal that seeded this card.
 // With neither road the Check control still renders — the drawing carries it on
 // every setup page — but in the drawing's disabled treatment (greyed,
 // non-interactive, `aria-disabled`), the same vocabulary §II uses for a

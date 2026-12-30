@@ -89,6 +89,8 @@ type VersionKeyedEntry = {
   // capability -> packageName -> provider), so a single version registers 0-or-1
   // provider per capability — a POINT lookup, not a growable list.
   capabilityProviders: Map<string, RetainedVersionKeyedCapabilityProvider>;
+  /** What this version registered to say whether it is ready, unchecked. Kept apart: only core reads it. */
+  readiness?: { impl: unknown };
   objectTypes: Map<string, RetainedVersionKeyedObjectType>;
   uiSetupSurfaces: unknown[];
   uiSettingsSurfaces: unknown[];
@@ -237,6 +239,10 @@ export function beginVersionKeyedRegistration(
             `with no capability id`,
         );
       }
+      if (capability === "connector-readiness") {
+        entry.readiness = { impl: provider.impl };
+        return;
+      }
       entry.capabilityProviders.set(capability, provider);
     },
     retainObjectType: (descriptor) => {
@@ -311,7 +317,7 @@ export type VersionKeyedRefuseCode =
   | "UNKNOWN_VERSION"
   /** The version is retained but not yet / no longer servable (pre-commit / aborted). */
   | "NOT_SERVABLE"
-  /** The version is servable but registered no handler under the requested name/id/capability. */
+  /** The version is servable but serves no handler under the requested name/id/capability. */
   | "NO_SUCH_HANDLER";
 
 /**
@@ -443,11 +449,24 @@ export function resolveVersionKeyedCapabilityProviders(
   if (!provider) {
     return refuse(
       "NO_SUCH_HANDLER",
-      `version-keyed serving refused — ${packageName}@${version} registered no provider for ` +
+      `version-keyed serving refused — ${packageName}@${version} serves no provider for ` +
         `capability "${capability}"`,
     );
   }
   return { kind: "serve", value: [provider] };
+}
+
+/**
+ * What a package's servable non-default versions registered to say whether they
+ * are ready, by version. `resolveVersionKeyedCapabilityProviders` does not serve
+ * it, so no extension gets hold of the one of another.
+ */
+export function readVersionKeyedReadiness(packageName: string): Map<string, { impl: unknown }> {
+  const answers = new Map<string, { impl: unknown }>();
+  for (const { servable, readiness, ...entry } of registry.values()) {
+    if (servable && readiness && entry.packageName === packageName) answers.set(entry.version, readiness);
+  }
+  return answers;
 }
 
 /** Serve a non-default version's object type by id, fail-closed (refuses an unregistered id). */
