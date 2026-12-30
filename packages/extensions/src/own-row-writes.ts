@@ -9,23 +9,47 @@ import type { InstalledExtension } from "./canonical-types";
 // lifecycle primitive keeps that write here, for every caller inside the attempt: the
 // dispatcher, the installer and the kind's handler.
 
-export type OwnRowWrite = Pick<InstalledExtension, "packageName" | "status" | "version" | "source" | "updatedAt">;
+/** What an install writes over, as the database holds it: the driver reads a stored JSON
+ *  `null` and an empty column as the same value. */
+export type StoredContent = Record<
+  "source" | "accessDeclaration" | "widgetAuthTokenKeys" | "connectorConnectionDeclaration",
+  string | null
+>;
+
+export type OwnRowWrite = Pick<InstalledExtension, "status" | "version" | "source" | "updatedAt"> & {
+  /** The content before the attempt took the record over. */
+  before: StoredContent;
+};
 
 const KEY = Symbol.for("cinatra.installed-extension-own-writes");
-type OwnWrites = AsyncLocalStorage<Map<string, OwnRowWrite>>;
+type OwnWrites = AsyncLocalStorage<{
+  rows: Map<string, OwnRowWrite>;
+  /** By package: the ids of its records when the attempt began to take them over. */
+  records: Map<string, Set<string>>;
+}>;
 const shared = globalThis as typeof globalThis & { [KEY]?: OwnWrites };
 // Separate copies of this module (one per bundle) share it.
 const ownWrites = (): OwnWrites => (shared[KEY] ??= new AsyncLocalStorage());
 
 /** Run one attempt; the record writes made inside it are its own. */
 export function withOwnRowWrites<T>(attempt: () => Promise<T>): Promise<T> {
-  return ownWrites().getStore() ? attempt() : ownWrites().run(new Map(), attempt);
+  return ownWrites().getStore() ? attempt() : ownWrites().run({ rows: new Map(), records: new Map() }, attempt);
+}
+
+/** The attempt takes archived records of the package over; these are all it may write. */
+export function noteRecordsOfAttempt(packageName: string, ids: string[]): void {
+  ownWrites().getStore()?.records.set(packageName, new Set(ids));
+}
+
+/** Another operation made this record of the package after the attempt took one over. */
+export function isInstalledAnew(row: Pick<InstalledExtension, "id" | "packageName">): boolean {
+  return ownWrites().getStore()?.records.get(row.packageName)?.has(row.id) === false;
 }
 
 /** The attempt took this record over with this write. */
-export function noteRowTakenOver(row: InstalledExtension): void {
-  const { packageName, status, version, source, updatedAt } = row;
-  ownWrites().getStore()?.set(row.id, { packageName, status, version, source, updatedAt });
+export function noteRowTakenOver(row: InstalledExtension, before: StoredContent): void {
+  const { status, version, source, updatedAt } = row;
+  ownWrites().getStore()?.rows.set(row.id, { status, version, source, updatedAt, before });
 }
 
 /**
@@ -35,15 +59,10 @@ export function noteRowTakenOver(row: InstalledExtension): void {
  */
 export function noteOwnRowWrite(row: InstalledExtension, wrote: Partial<OwnRowWrite>): void {
   const known = lastOwnRowWrite(row.id);
-  if (known) ownWrites().getStore()?.set(row.id, { ...known, ...wrote, updatedAt: row.updatedAt });
-}
-
-/** The records of the package that this attempt took over. */
-export function rowsTakenOver(packageName: string): string[] {
-  return [...(ownWrites().getStore() ?? [])].flatMap(([id, own]) => (own.packageName === packageName ? [id] : []));
+  if (known) ownWrites().getStore()?.rows.set(row.id, { ...known, ...wrote, updatedAt: row.updatedAt });
 }
 
 /** This attempt's last write on a record it took over; undefined for any other record. */
 export function lastOwnRowWrite(id: string): OwnRowWrite | undefined {
-  return ownWrites().getStore()?.get(id);
+  return ownWrites().getStore()?.rows.get(id);
 }

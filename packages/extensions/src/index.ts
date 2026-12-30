@@ -1034,6 +1034,10 @@ async function syncCanonicalManifestInstall(
       // installed the old upload again, and a corrected package could never be
       // installed under the same name.
       const suppliedSource = op === "install" ? suppliedRowSource(ref) : null;
+      if (existing.some((r) => r.status === "archived")) {
+        const { noteRecordsOfAttempt } = await import("./own-row-writes");
+        noteRecordsOfAttempt(packageName, existing.map((r) => r.id));
+      }
       for (const row of existing) {
         if (row.status === "archived") {
           // Each write only while the row is as it was read: another process may have

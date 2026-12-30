@@ -27,6 +27,7 @@ import type {
   VersionConstraint,
 } from "./canonical-types";
 import { PLATFORM_OWNER_SENTINEL, findReanchorConflict } from "./canonical-types";
+import type { OwnRowWrite, StoredContent } from "./own-row-writes";
 
 const schemaName = process.env.SUPABASE_SCHEMA?.trim() || "cinatra";
 const canonicalSchema = pgSchema(schemaName);
@@ -457,6 +458,22 @@ export async function readInstalledExtensionsByPackageName(
     .from(installedExtensionTable)
     .where(eq(installedExtensionTable.packageName, packageName));
   return hydrateInstalledRows(db, rows);
+}
+
+/** The content columns of a record as the database holds them (see `own-row-writes.ts`). */
+export async function readStoredContent(id: string): Promise<StoredContent | null> {
+  const db = await getDb();
+  const text = (column: unknown) => sql<string | null>`${column}::text`;
+  const rows = await db
+    .select({
+      source: text(installedExtensionTable.source),
+      accessDeclaration: text(installedExtensionTable.accessDeclaration),
+      widgetAuthTokenKeys: text(installedExtensionTable.widgetAuthTokenKeys),
+      connectorConnectionDeclaration: text(installedExtensionTable.connectorConnectionDeclaration),
+    })
+    .from(installedExtensionTable)
+    .where(eq(installedExtensionTable.id, id));
+  return rows[0] ?? null;
 }
 
 /** What the connection-declaration column of one installation holds. */
@@ -1080,37 +1097,20 @@ function platformizeOwnerIdForAnchor(anchor: InstallRowOwnership): string {
  * Write what an install writes on a record (status, source, version, declarations and
  * dependencies) together, in one transaction, and only while the record still carries
  * exactly this earlier write. Returns null, with nothing written, when it does not. The
- * dependencies are bound as `row` has them, not resolved again; one whose installation is
- * gone by now is bound to nothing, as its removal does.
+ * content is put back as the database held it. The dependencies are bound as `row` has
+ * them, not resolved again; one whose installation is gone by now, or belongs to another
+ * organization, is bound to nothing.
+ *
+ * The targets are locked first and the record second, as a move to another owner locks
+ * them. `FOR SHARE` makes this wait for a move of a target, and a move wait for this.
  */
 export async function _internalUpdateInstalledExtensionStatusAndContent(
   row: InstalledExtension,
-  carries: Pick<InstalledExtension, "status" | "source" | "version" | "updatedAt">,
+  carries: OwnRowWrite,
 ): Promise<InstalledExtension | null> {
   const db = await getDb();
+  const stored = (text: string | null) => (text === null ? null : sql`${text}::jsonb`);
   return db.transaction(async (tx) => {
-    const result = await tx
-      .update(installedExtensionTable)
-      .set({
-        status: row.status,
-        source: row.source as unknown,
-        version: row.version,
-        accessDeclaration: row.accessDeclaration,
-        widgetAuthTokenKeys: row.widgetAuthTokenKeys,
-        connectorConnectionDeclaration: row.connectorConnectionDeclaration,
-        updatedAt: nextStamp(),
-      })
-      .where(
-        and(
-          eq(installedExtensionTable.id, row.id),
-          unchangedSinceClause(carries.updatedAt),
-          eq(installedExtensionTable.status, carries.status),
-          sql`${installedExtensionTable.version} IS NOT DISTINCT FROM ${carries.version ?? null}`,
-          sql`${installedExtensionTable.source} = ${JSON.stringify(carries.source)}::jsonb`,
-        ),
-      )
-      .returning();
-    if (!result[0]) return null;
     const edges = row.dependencyEdges ?? [];
     const bound = edges.flatMap((edge) => edge.resolvedInstallId ?? []);
     const there = bound.length === 0 ? [] : await tx
@@ -1125,7 +1125,29 @@ export async function _internalUpdateInstalledExtensionStatusAndContent(
         ),
       ))
       .orderBy(asc(installedExtensionTable.id))
-      .for("key share");
+      .for("share");
+    const result = await tx
+      .update(installedExtensionTable)
+      .set({
+        status: row.status,
+        source: stored(carries.before.source),
+        version: row.version,
+        accessDeclaration: stored(carries.before.accessDeclaration),
+        widgetAuthTokenKeys: stored(carries.before.widgetAuthTokenKeys),
+        connectorConnectionDeclaration: stored(carries.before.connectorConnectionDeclaration),
+        updatedAt: nextStamp(),
+      })
+      .where(
+        and(
+          eq(installedExtensionTable.id, row.id),
+          unchangedSinceClause(carries.updatedAt),
+          eq(installedExtensionTable.status, carries.status),
+          sql`${installedExtensionTable.version} IS NOT DISTINCT FROM ${carries.version ?? null}`,
+          sql`${installedExtensionTable.source} = ${JSON.stringify(carries.source)}::jsonb`,
+        ),
+      )
+      .returning();
+    if (!result[0]) return null;
     const isThere = new Set<string | null>(there.map((target) => target.id));
     await writeDependencyEdgesInTx(tx, row.id, edges.map((edge) =>
       isThere.has(edge.resolvedInstallId) ? edge : { ...edge, resolvedInstallId: null },

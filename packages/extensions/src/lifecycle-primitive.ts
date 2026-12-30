@@ -24,10 +24,11 @@ import {
   _internalUpdateInstalledExtensionStatusAndContent as updateRowStatusAndContent,
   readInstalledExtensionById,
   readInstalledExtensionsByPackageName,
+  readStoredContent,
 } from "./canonical-store";
 import { deleteExtensionPermissions } from "./permissions-store";
 import { isNonFinalizedLiveRowAware } from "./non-finalized-row";
-import { lastOwnRowWrite, noteOwnRowWrite, noteRowTakenOver, rowsTakenOver, type OwnRowWrite } from "./own-row-writes";
+import { isInstalledAnew, lastOwnRowWrite, noteOwnRowWrite, noteRowTakenOver, type OwnRowWrite } from "./own-row-writes";
 import { isStaticBundleAnchorSource } from "./static-bundle-anchor";
 import {
   isWorkspaceAnchoredRow,
@@ -122,7 +123,7 @@ const _internalUpdateInstalledExtensionMetadata = async (
   ext: InstalledExtension,
   patch: Parameters<typeof updateRowMetadata>[1],
 ): Promise<InstalledExtension> => {
-  await assertNotInstalledAnew(ext);
+  assertNotInstalledAnew(ext);
   const unchangedSince = lastOwnRowWrite(ext.id)?.updatedAt;
   return signalAfter(updateRowMetadata(ext.id, unchangedSince ? { ...patch, unchangedSince } : patch), ownRowPackage({}));
 };
@@ -186,19 +187,25 @@ function assertUnchanged(ext: InstalledExtension, since = lastOwnRowWrite(ext.id
 }
 
 /**
- * Refuse a row that is not the one this install attempt took over. The installer looks
- * the live row of the package up for each write. When another operation removed the row
- * of the attempt and installed the package anew, it finds that new row.
+ * Refuse a row that was not there when this install attempt took an archived row of the
+ * package over. The installer looks the live row up for each write. When another
+ * operation removed or moved the row of the attempt and installed the package anew, it
+ * finds that new row.
  */
-async function assertNotInstalledAnew(ext: InstalledExtension): Promise<void> {
-  if (lastOwnRowWrite(ext.id)) return;
-  for (const id of rowsTakenOver(ext.packageName)) {
-    if (await readInstalledExtensionById(id)) continue;
-    throw new LifecycleTransitionError(
-      "ROW_CHANGED",
-      `install record '${id}' of ${ext.packageName} was removed by another operation in the meantime; try again`,
-    );
-  }
+function assertNotInstalledAnew(ext: InstalledExtension): void {
+  if (!isInstalledAnew(ext)) return;
+  throw new LifecycleTransitionError(
+    "ROW_CHANGED",
+    `another operation installed ${ext.packageName} anew in the meantime (install record '${ext.id}'); try again`,
+  );
+}
+
+/** Take an archived row over with this write, which happens only while the row is as it was read. */
+async function takingOver(id: string, write: () => Promise<InstalledExtension>): Promise<InstalledExtension> {
+  const before = lastOwnRowWrite(id)?.before ?? (await readStoredContent(id));
+  const taken = await write();
+  if (before) noteRowTakenOver(taken, before);
+  return taken;
 }
 
 /**
@@ -468,9 +475,7 @@ export async function transitionExtensionLifecycle(
 
   if (newStatus === ext.status && op !== "update") return ext;
   if (!opts.unchangedSince) return _internalUpdateInstalledExtensionStatus(id, newStatus);
-  const taken = await _internalUpdateInstalledExtensionStatus(id, newStatus, opts.unchangedSince);
-  noteRowTakenOver(taken);
-  return taken;
+  return takingOver(id, () => _internalUpdateInstalledExtensionStatus(id, newStatus, opts.unchangedSince));
 }
 
 // ---------------------------------------------------------------------------
@@ -960,7 +965,7 @@ export async function sourceSwitchExtension(
     );
   }
   assertUnchanged(ext, opts.unchangedSince);
-  await assertNotInstalledAnew(ext);
+  assertNotInstalledAnew(ext);
   // Re-verify provenance on the NEW source before switching.
   const sourceErrors = validateExtensionSource(newSource);
   if (sourceErrors.length > 0) {
@@ -1073,9 +1078,8 @@ export async function sourceSwitchExtension(
   }
   // status preserved (locked stays locked, archived stays archived).
   const since = opts.unchangedSince ?? lastOwnRowWrite(id)?.updatedAt;
-  const updated = await _internalUpdateInstalledExtensionSource(id, newSource, opts.version, ...(since ? [since] : []));
-  if (opts.unchangedSince) noteRowTakenOver(updated);
-  return updated;
+  const write = () => _internalUpdateInstalledExtensionSource(id, newSource, opts.version, ...(since ? [since] : []));
+  return opts.unchangedSince ? takingOver(id, write) : write();
 }
 
 /**
