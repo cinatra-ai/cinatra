@@ -1,7 +1,7 @@
 import { isValidElement, type ReactNode } from "react";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActorContext } from "@/lib/authz/actor-context";
 
 const ports = vi.hoisted(() => ({
@@ -30,7 +30,10 @@ vi.mock("@/lib/extension-ui-registry", () => ({ resolveExtensionUiAction: vi.fn(
 vi.mock("@/lib/extension-config-hydration", () => ({ resolveSchemaConfigInitialValues: vi.fn() }));
 vi.mock("@/lib/extension-host-context", () => ({ createExtensionHostContext: vi.fn() }));
 vi.mock("@/lib/generated/extensions.server", () => ({ STATIC_EXTENSION_MANIFEST: {} }));
-vi.mock("@/lib/extension-load-guard", () => ({ isDegradedExtensionLoad: () => false }));
+vi.mock("@/lib/extension-load-guard", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/extension-load-guard")>()),
+  isDegradedExtensionLoad: () => false,
+}));
 vi.mock("@/lib/extension-version-keyed-serving", () => ({ resolveVersionKeyedUiAction: vi.fn() }));
 vi.mock("@/lib/extension-schema-config", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/extension-schema-config")>()),
@@ -56,7 +59,8 @@ import Page, { generateMetadata } from "../page";
 import { CrumbContributions } from "@/components/crumb-contributions";
 import { ConnectionSharingSection } from "@/components/extensions/connection-sharing-section";
 import { SchemaConfigConnectorSetup } from "@/components/extensions/schema-config-connector-setup";
-import { CONNECTOR_DESCRIPTORS } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
+import { CONNECTOR_DESCRIPTORS, listConnectorDescriptors } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
+import { GENERATED_CONNECTOR_SETUP_PAGES } from "@/lib/generated/connector-setup-pages";
 
 const actor: ActorContext = { principalType: "HumanUser", principalId: "reader", authSource: "ui", policyVersion: "v2" };
 const catalog = { packageId: "@cinatra-ai/openai-connector", vendor: "cinatra-ai", slug: "openai-connector", displayName: "OpenAI", setupSubroute: "setup" };
@@ -192,20 +196,39 @@ describe("connector metadata and page share an authorized identity", () => {
 });
 
 describe("a connector draws its own setup page", () => {
+  // A connector with a page that the build adds to the catalog, beside the hand entries.
+  const GENERATED = { packageId: "@example/drawn-connector", slug: "drawn-connector", displayName: "Drawn", setupSubroute: "setup", mcpPrimitivePrefixes: [] };
+  const host = globalThis as Record<symbol, unknown>;
+  const key = Symbol.for("cinatra.built-in-connector-descriptors");
+  const published = host[key] as unknown[] | undefined;
+  beforeEach(() => {
+    host[key] = [...(published ?? []), GENERATED];
+  });
+  afterEach(() => {
+    delete GENERATED_CONNECTOR_SETUP_PAGES[GENERATED.slug];
+    if (published === undefined) delete host[key];
+    else host[key] = published;
+  });
+
   it("adds only the crumbs and Sharing around a connector's own setup page, whichever connector of the catalog it is", async () => {
     // Each name of the real catalog in turn, with one identity throughout: the slug,
     // the package id and the only active install belong to it. The connector brings
     // its own page, here a stand-in; a page made from a config schema is not read.
+    // The entry that the build adds comes from the real registry, with its page loader.
     const SetupPage = () => null;
     const names = new Map<unknown, string>([
       [CrumbContributions, "crumbs"], [SetupPage, "the connector's page"], [ConnectionSharingSection, "Sharing"],
     ]);
     ports.render.mockReturnValue({ kind: "bundled-react" });
     const drawn: Record<string, string[]> = {};
-    for (const { packageId, slug, displayName } of CONNECTOR_DESCRIPTORS) {
+    GENERATED_CONNECTOR_SETUP_PAGES[GENERATED.slug] = { resolution: "required", load: async () => ({ default: SetupPage }) };
+    const registry = await vi.importActual<typeof import("@/lib/connectors-registry.server")>("@/lib/connectors-registry.server");
+    for (const { packageId, slug, displayName } of listConnectorDescriptors()) {
       const installed = { ...catalog, vendor: packageId.slice(1).split("/")[0], packageId, slug, displayName };
       ports.catalog.mockImplementation((asked: string) =>
-        asked === slug ? { ...installed, loadSetupPage: async () => ({ default: SetupPage }) } : undefined,
+        asked !== slug ? undefined
+          : slug === GENERATED.slug ? registry.getConnectorRegistryEntryBySlug(asked)
+            : { ...installed, loadSetupPage: async () => ({ default: SetupPage }) },
       );
       ports.activeInstall.mockImplementation(async (packageName: string) =>
         packageName === packageId ? { id: "install-1", version: "1.0.0", isDefault: true } : null,
@@ -217,8 +240,10 @@ describe("a connector draws its own setup page", () => {
       if (setupPage) expect(setupPage).toMatchObject({ props: { packageId, slug } });
     }
     expect(CONNECTOR_DESCRIPTORS.length).toBeGreaterThan(1);
+    const slugs = [...CONNECTOR_DESCRIPTORS, GENERATED].map(({ slug }) => slug);
+    expect(Object.keys(drawn)).toEqual(expect.arrayContaining(slugs));
     expect(drawn, "the application draws nothing inside a connector's setup page").toEqual(
-      Object.fromEntries(CONNECTOR_DESCRIPTORS.map(({ slug }) => [slug, ["crumbs", "the connector's page", "Sharing"]])),
+      Object.fromEntries(Object.keys(drawn).map((slug) => [slug, ["crumbs", "the connector's page", "Sharing"]])),
     );
   });
 });

@@ -144,6 +144,7 @@ async function resolveConfigurationNeedsBatch(
       // By the full package name: another package may have the same short name.
       const descriptor = getConnectorDescriptorByPackageId(dep.packageName);
       if (!descriptor) continue; // not a catalog connector — no setup surface
+      if (descriptor.holdsNoConnection) continue; // no connection to set up: its setup would never count as done
       const slug = connectorKeyFromPackageName(dep.packageName);
       if (seen.has(descriptor.packageId)) continue;
       seen.add(descriptor.packageId);

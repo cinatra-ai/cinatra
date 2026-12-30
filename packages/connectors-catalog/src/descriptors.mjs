@@ -29,6 +29,8 @@
  * @property {string[]} mcpPrimitivePrefixes - prefix list used by the connectorDependencies backfill (e.g. `["apollo_"]`)
  * @property {string} setupSubroute - dispatch sub-route segment (always `"setup"`; reserved for future use)
  * @property {boolean} [connectionConfigurationOnly] - The owning setup is an OAuth-client configuration, not an account connection.
+ * @property {boolean} [holdsNoConnection] - The connector declares no connection key, so it never has a saved
+ *   connection. A start asks that it is installed, and no agent waits for its setup. The build sets it.
  * @property {string} [consumesConnectionFrom] - the SLUG of the connector whose
  *   connection gates this one, for a connector that holds NO connection of its
  *   own (cinatra#3108). Omitted — the normal case — means the connector is

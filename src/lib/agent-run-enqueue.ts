@@ -169,15 +169,12 @@ export type ConnectorPreflightResult = {
 };
 
 /**
- * Whether a connector the catalog does not list is installed and active for the
- * run's organization, read from its live install row by the reader the setup and
- * action surfaces use (`resolveActiveInstallIdForActor`). An archived row, no row
- * and an unreadable store all answer `false`: the authority below then refuses
- * by name, as for any connector that is not there.
+ * Whether a connector is installed and active for the run's organization, read
+ * from its live install row by the reader the setup and action surfaces use
+ * (`resolveActiveInstallIdForActor`). An archived row, no row and an unreadable
+ * store all answer `false`: the start is then refused by name.
  */
-async function isInstalledUnlistedConnector(packageId: string, actor: ActorContext): Promise<boolean> {
-  const { getConnectorRegistryEntryByPackageId } = await import("@/lib/connectors-registry.server");
-  if (getConnectorRegistryEntryByPackageId(packageId)) return false;
+async function isInstalledForRun(packageId: string, actor: ActorContext): Promise<boolean> {
   try {
     const { resolveActiveInstallIdForActor } = await import("@/lib/extension-install-resolution");
     // Without the platform-wide standing, which would also find an install that
@@ -191,6 +188,11 @@ async function isInstalledUnlistedConnector(packageId: string, actor: ActorConte
     );
     return false;
   }
+}
+
+async function catalogEntryOf(packageId: string) {
+  const { getConnectorRegistryEntryByPackageId } = await import("@/lib/connectors-registry.server");
+  return getConnectorRegistryEntryByPackageId(packageId);
 }
 
 async function auditInstalledUnlistedConnector(packageId: string, actor: ActorContext): Promise<void> {
@@ -229,7 +231,7 @@ export async function runConnectorPreflight(
     if (actor) {
       // cinatra#4107: a connector outside the catalog has no connection of its
       // own to ask for, so being installed is what the start can require of it.
-      if (requirement === "required" && mode === "use" && (await isInstalledUnlistedConnector(packageId, actor))) {
+      if (requirement === "required" && mode === "use" && !(await catalogEntryOf(packageId)) && (await isInstalledForRun(packageId, actor))) {
         await auditInstalledUnlistedConnector(packageId, actor);
         continue;
       }
@@ -246,6 +248,11 @@ export async function runConnectorPreflight(
         }
       }
       if (decision.allowed && requirement === "required" && mode === "use") {
+        // The same holds for a catalog connector that never has a connection.
+        if ((await catalogEntryOf(packageId))?.holdsNoConnection) {
+          if (!(await isInstalledForRun(packageId, actor))) throw new ConnectorNotConfiguredError(packageId, "not_installed");
+          continue;
+        }
         const { hasRequiredConnectorConnectionForUse } = await import("@/lib/connection-use-gate");
         if (!await hasRequiredConnectorConnectionForUse({packageId,actor})) throw new ConnectorNotConfiguredError(packageId,"no_usable_connection");
       }

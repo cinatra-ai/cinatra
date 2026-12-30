@@ -27,9 +27,24 @@ describe("connector setup-page loader map parity", () => {
   });
 
   it("every catalog descriptor that needs a React page has a loader entry", () => {
-    for (const d of CONNECTOR_DESCRIPTORS) {
-      if (!slugRequiresSetupPageLoader(d.slug)) continue; // schema-config: no loader
-      expect(hasConnectorSetupPage(d.slug), `loader for ${d.slug}`).toBe(true);
+    const withoutLoader = () =>
+      listConnectorDescriptors()
+        .filter((d) => slugRequiresSetupPageLoader(d.slug) && !hasConnectorSetupPage(d.slug)) // schema-config: no loader
+        .map((d) => d.slug);
+    expect(withoutLoader()).toEqual([]);
+    // One that the build adds is read too: missed without its loader, fine with it.
+    const key = Symbol.for("cinatra.built-in-connector-descriptors");
+    const host = globalThis as Record<symbol, unknown>;
+    const published = host[key] as unknown[] | undefined;
+    host[key] = [...(published ?? []), { packageId: "@example/example-connector", slug: "example-connector", mcpPrimitivePrefixes: [] }];
+    try {
+      expect(withoutLoader()).toEqual(["example-connector"]);
+      GENERATED_CONNECTOR_SETUP_PAGES["example-connector"] = Object.values(GENERATED_CONNECTOR_SETUP_PAGES)[0];
+      expect(withoutLoader()).toEqual([]);
+    } finally {
+      delete GENERATED_CONNECTOR_SETUP_PAGES["example-connector"];
+      if (published === undefined) delete host[key];
+      else host[key] = published;
     }
   });
 

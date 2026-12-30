@@ -60,11 +60,12 @@ export function builtInConnectorDescriptors(records) {
  * tools of a prefix only to a person with a saved connection of its connector. A
  * connector that declares no connection key never has one, so its prefixes stay
  * out and do not tie its tools to a connection. A shorter prefix of another
- * connector still can.
+ * connector still can. `holdsNoConnection` says the same to a start of an agent:
+ * it asks such a connector to be installed, not to be connected.
  */
 export function servedConnectorDescriptors(records) {
   const keyed = new Set(
     records.filter((r) => r.connectorConnectionDeclaration?.connectionKeys?.length > 0).map((r) => r.packageName),
   );
-  return builtInConnectorDescriptors(records).map((d) => (keyed.has(d.packageId) ? d : { ...d, mcpPrimitivePrefixes: [] }));
+  return builtInConnectorDescriptors(records).map((d) => (keyed.has(d.packageId) ? d : { ...d, mcpPrimitivePrefixes: [], holdsNoConnection: true }));
 }

@@ -17,7 +17,7 @@
 // aliased to a stub by vitest.config, so importing the `.server` module works.
 import { describe, expect, it, vi } from "vitest";
 
-const DESCRIPTORS: Record<string, { packageId: string; slug: string; displayName: string }> = {
+const DESCRIPTORS: Record<string, { holdsNoConnection?: true; packageId: string; slug: string; displayName: string }> = {
   "linkedin-connector": {
     packageId: "@cinatra-ai/linkedin-connector",
     slug: "linkedin-connector",
@@ -32,6 +32,12 @@ const DESCRIPTORS: Record<string, { packageId: string; slug: string; displayName
     packageId: "@cinatra-ai/apollo-connector",
     slug: "apollo-connector",
     displayName: "Apollo",
+  },
+  "form-only-connector": {
+    packageId: "@cinatra-ai/form-only-connector",
+    slug: "form-only-connector",
+    displayName: "Form only",
+    holdsNoConnection: true,
   },
   // a (hypothetical) descriptor with an EMPTY displayName — exercises the slug
   // fallback so a name is ALWAYS rendered, never a blank primary label.
@@ -160,6 +166,18 @@ describe("resolveAgentConfigurationNeeds — scope narrowing", () => {
     expect(summary.needs.map((n) => n.packageName)).toEqual([
       "@cinatra-ai/linkedin-oauth-connector",
     ]);
+  });
+});
+
+describe("resolveAgentConfigurationNeeds — a connector that never has a connection", () => {
+  it("asks for no setup of it, and still for the one beside it", async () => {
+    connectedPackageIds.clear();
+    resolveConnectorBadgeState.mockClear();
+    const own = dep({ packageName: "@cinatra-ai/form-only-connector" });
+    expect(await resolveAgentConfigurationNeeds(agent("@one/agent", [own]), { userId: null })).toMatchObject({ hasConnectors: false, needs: [] });
+    expect(resolveConnectorBadgeState).not.toHaveBeenCalled();
+    const both = await resolveAgentConfigurationNeeds(agent("@one/agent", [own, dep({ packageName: "@cinatra-ai/mystery-connector" })]), { userId: null });
+    expect(both.needs.map((n) => n.packageName)).toEqual(["@cinatra-ai/mystery-connector"]);
   });
 });
 

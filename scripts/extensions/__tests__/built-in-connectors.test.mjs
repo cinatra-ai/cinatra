@@ -93,11 +93,11 @@ describe("built-in connector descriptors", () => {
     ]);
   });
 
-  it.each([["no connection key", undefined], ["an empty list of keys", []]])("keeps the prefix of a connector with %s out of the running product, and still checks it", (_, connectionKeys) => {
+  it.each([["no connection key", undefined], ["an empty list of keys", []]])("keeps the prefix of a connector with %s out of the running product, says that it holds no connection, and still checks the prefix", (_, connectionKeys) => {
     const page = connector("@one/page", "example_mail_");
     page.connectorConnectionDeclaration.connectionKeys = connectionKeys;
     const keyed = connector("@two/keyed", "example_keyed_");
-    expect(published(page, keyed).map((d) => [d.slug, d.mcpPrimitivePrefixes])).toEqual([["page", []], ["keyed", ["example_keyed_"]]]);
+    expect(published(page, keyed).map((d) => [d.slug, d.mcpPrimitivePrefixes, d.holdsNoConnection])).toEqual([["page", [], true], ["keyed", ["example_keyed_"], undefined]]);
     expect(() => emit(page, connector("@two/second", "example_mail_"))).toThrow('Tool prefix "example_mail_" is claimed by @one/page and @two/second');
   });
 
