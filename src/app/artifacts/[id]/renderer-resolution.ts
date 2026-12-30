@@ -65,11 +65,11 @@ function isLoadableKey(generatedKey: string): boolean {
 // REPRESENTATION-viewer slot (Slice B, cinatra#1630 §5.1): the DETAIL PAGE
 // resolves a row's representation at slot `detail` — the four system bases
 // (image/pdf/audio/video-artifact) each ship a `detail` renderer that is the
-// faithful migration of the host handler, and audio/video ship ONLY a `detail`
-// renderer (no `preview` build entry), so `detail` is the single slot that
-// resolves every base to a built module. The neutral `preview` capability
+// faithful migration of the host handler, and not every base ships a `preview`
+// renderer (the text base ships only a `detail` one), so `detail` is the single
+// slot that resolves every base to a built module. The neutral `preview` capability
 // (`resolveArtifactPreviewDispatch`, AC-6) stays at slot `preview` for in-core
-// reuse sites (image/pdf ship a `preview` renderer too). The SEMANTIC detail
+// reuse sites. The SEMANTIC detail
 // view resolves at slot `detail`.
 // ---------------------------------------------------------------------------
 
@@ -212,7 +212,7 @@ export function resolveArtifactDispatchInputs(args: {
     identity: args.identity,
     semantic: resolveSemanticDispatch(args.baseType, args.identity),
     // The detail page resolves the representation at slot `detail` (Slice B) so
-    // every system base — including the detail-only audio/video bases — resolves
+    // every system base — including a detail-only one — resolves
     // to its built renderer.
     representation: resolveRepresentationDispatch(args.orgId, args.mime, "detail"),
   };
@@ -245,12 +245,12 @@ export function resolveArtifactPreviewDispatch(args: {
  * through the effective representation-provider CAPABILITY, never a concrete MIME
  * allowlist. A representation is inline-serveable iff:
  *   - an effective `preview`-slot provider covers its MIME (the neutral inline
- *     capability — image/pdf system bases ship it; the markdown/text first-party
+ *     capability — the media system bases ship it; the markdown/text first-party
  *     floor is seeded here; an admitted marketplace preview provider adds its own
  *     type WITHOUT a host edit), OR
  *   - an effective `detail`-slot provider covers it AND that provider is a
- *     host-release SYSTEM base. Detail-only system bases (audio/video) legitimately
- *     range-serve their bytes, so they must be admitted; but a THIRD-PARTY
+ *     host-release SYSTEM base. A detail-only system base (text) legitimately
+ *     serves its bytes, so they must be admitted; but a THIRD-PARTY
  *     detail-only renderer must NOT silently gain byte-serving authority just by
  *     shipping a detail view (Codex convergence) — only `preview` providers or the
  *     host's own system bases open the byte route.
@@ -269,7 +269,7 @@ export function isInlineTransportEligible(orgId: string, mime: string): boolean 
   // `preview`-slot capability (extension provider OR the first-party markdown/text
   // floor) opens the byte route for any admitted type.
   if (representationProviderRegistry.resolve(orgId, mime, "preview") !== null) return true;
-  // `detail`-slot: ONLY a host-release system base (audio/video ship detail-only)
+  // `detail`-slot: ONLY a host-release system base (the text base ships detail-only)
   // opens the byte route — a third-party detail renderer does not.
   const detail = representationProviderRegistry.resolve(orgId, mime, "detail");
   return detail?.tier === "extension" && isSystemArtifactRendererPackage(detail.packageName);

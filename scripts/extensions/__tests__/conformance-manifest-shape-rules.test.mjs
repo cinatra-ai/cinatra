@@ -151,7 +151,9 @@ const accepts = { file: { mimeTypes: ["text/plain"] } };
 const DESCRIPTORS = [
   ["a file form", { accepts }, true],
   ["a dashboard", { accepts: { dashboard: true } }, true],
-  ["every key", { accepts: { connectorRef: { resolvedMimeTypes: ["a/b"] } }, satisfies: ["x"], templates: [{ id: "t", form: "file", mimeType: "a/b", path: "p", default: true }], skills: { matchers: ["@example-org/skills:one"] }, agentDependencies: [], matcherConfidenceThreshold: 0.7 }, true],
+  ["every key", { accepts: { connectorRef: { resolvedMimeTypes: ["a/b"] } }, satisfies: ["@example-org/voice-artifact"], templates: [{ id: "t", form: "file", mimeType: "a/b", path: "p", default: true }], skills: { matchers: ["@example-org/skills:one"] }, agentDependencies: [], matcherConfidenceThreshold: 0.7 }, true],
+  ["no names in satisfies", { accepts, satisfies: [] }, true],
+  ...[["voice"], [""], [7], ["@example-org/voice-artifact", "voice"], ["@Example/voice"], ["@example-org/voice-artifact\n"]].map((names) => [`satisfies with ${JSON.stringify(names)}`, { accepts, satisfies: names }, false]),
   ["no accepts", {}, false],
   ["an empty accepts", { accepts: {} }, false],
   ["an empty list of types", { accepts: { file: { mimeTypes: [] } } }, false],
@@ -205,6 +207,8 @@ describe("a host peer at run time", () => {
       'export { x } from "@cinatra-ai/sdk-extensions/artifact-contract";',
       'const x = require("@cinatra-ai/mcp-client");',
       'const x = import("@cinatra-ai/sdk-ui");',
+      'const x = import(("@cinatra-ai/sdk-ui"));',
+      'const x = import("@cinatra-ai/sdk-ui" as const);',
     ]) {
       expect(entry(`${text}\n`), text).toHaveLength(1);
     }

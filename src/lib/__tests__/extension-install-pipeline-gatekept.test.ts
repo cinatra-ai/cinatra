@@ -114,6 +114,12 @@ vi.mock("@/lib/skill-packaging-install-gate", async (importOriginal) => ({
     waived: [],
   })),
 }));
+// The assistant declaration's reader refuses a package whose files it cannot read; the
+// SYNTHETIC storeDir has none, so only this reader is stubbed too.
+vi.mock("@/lib/assistant-declaration-host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/assistant-declaration-host")>()),
+  readAssistantInstallSignalsFromStore: vi.fn(async () => ({ declaration: null, hasConnectorExecutor: false })),
+}));
 vi.mock("@/lib/extension-install-anchor", () => ({
   pickSingleActiveRow: h.pickSingleActiveRow,
 }));
@@ -406,5 +412,27 @@ describe("makeDefaultInstallPipelineDeps — flag ON (broker grant/proxy)", () =
     );
 
     expect(result.grantStatus).toBe("pending");
+  });
+
+  it("end-to-end: refuses a package whose manifest cannot be read, before its provenance is recorded", async () => {
+    h.resolveGatekeptInstallConfig.mockResolvedValue({
+      config: { registryUrl: BROKER_URL, packageScope: "@third-party", token: "opaque.grant", uiUrl: null },
+    });
+    const { readAssistantInstallSignalsFromStore } = await vi.importActual<
+      typeof import("@/lib/assistant-declaration-host")
+    >("@/lib/assistant-declaration-host");
+    const deps = {
+      ...(await makeDefaultInstallPipelineDeps()),
+      readAssistantInstallSignals: readAssistantInstallSignalsFromStore,
+      verifyActivatableBeforeFinalize: async () => ({ supersedes: false, ok: true }),
+      allowMarketplaceBootstrapTrust: () => true,
+    } as const;
+    const outcome = await installExtensionFromRegistry(
+      { packageName: "@third-party/foo", version: "1.0.0", orgId: null },
+      deps,
+    ).catch((err: Error) => err);
+
+    expect(String(outcome)).toContain("package.json in /store/foo/digest could not be read");
+    expect(h.sourceSwitchExtension).not.toHaveBeenCalled();
   });
 });

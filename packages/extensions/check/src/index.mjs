@@ -5,6 +5,8 @@ import { fileNameCaseFindings } from "./file-name-case.mjs";
 import { licenseDeclarationFindings } from "./license-declaration.mjs";
 import { licenseTextFindings } from "./license-text.mjs";
 import { fileListFindings } from "./list-limits.mjs";
+import { manifestValueFindings } from "./manifest-values.mjs";
+import { finishedPackageFindings } from "./finished-package.mjs";
 import { packageTree } from "./package-files.mjs";
 import {
   SETUP_PAGE_FILES,
@@ -30,6 +32,8 @@ export { builtInRules } from "./constants.mjs";
 export { FILE_LIST_LIMITS, fileListFindings, isPlainPath } from "./list-limits.mjs";
 export { fileNameCaseFindings } from "./file-name-case.mjs";
 export { licenseDeclarationFindings };
+export { manifestValueFindings } from "./manifest-values.mjs";
+export { finishedPackageFindings } from "./finished-package.mjs";
 export { packageTree } from "./package-files.mjs";
 export * from "./conformance-rules.mjs";
 
@@ -44,7 +48,10 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  *
  * - `expectedKind`: the kind the caller accepted the package as.
  * - `rules`: the values the rules compare with; the written ones by
- *   default.
+ *   default. `protectedConnectorSlugs`, the connectors whose scope the SDK
+ *   fixes, is not written in: a caller that has the SDK adds it.
+ * - `finished`: the files are the finished package, as it is submitted, and not
+ *   the files of a repository; only then the rules of ./finished-package.mjs run.
  *
  * A list beyond the limits of a package is reported (`files.*`). One with a
  * path that is no plain path is answered with those findings alone, and no
@@ -53,19 +60,21 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  * A list whose package.json is spelled with other capitals is answered with
  * that finding alone (and those about the list).
  *
+ * Both of these answers carry `endedEarly: true`: no rule about the package ran.
+ *
  * A list the rules cannot read (no package.json, a code file that does not
  * parse) is a thrown ScannerError, never an empty result.
  */
-export function checkExtensionFiles(files, { expectedKind, rules = builtInRules() } = {}) {
+export function checkExtensionFiles(files, { expectedKind, rules = builtInRules(), finished = false } = {}) {
   // Only this copy reaches a rule, so no rule meets a value that fails when it is read.
   // The inner `Buffer.from` of an ArrayBuffer shares its memory; the outer one copies.
   const data = files.map((file) => ({ path: file.path, bytes: Buffer.from(Buffer.from(file.bytes)) }));
   const listed = fileListFindings(data.map(({ path, bytes }) => ({ path, size: bytes.length })));
-  if (listed.some((finding) => finding.rule === "files.unsafe-path")) return { findings: listed };
+  if (listed.some((finding) => finding.rule === "files.unsafe-path")) return { findings: listed, endedEarly: true };
   const tree = packageTree(data);
   if (!tree.isFile("package.json")) {
     const misnamed = fileNameCaseFindings({}, tree.paths).filter((finding) => finding.item === "package.json");
-    if (misnamed.length > 0) return { findings: [...listed, ...misnamed] };
+    if (misnamed.length > 0) return { findings: [...listed, ...misnamed], endedEarly: true };
     throw new ScannerError("the file list holds no package.json");
   }
   let pkg;
@@ -88,7 +97,7 @@ export function checkExtensionFiles(files, { expectedKind, rules = builtInRules(
   return {
     findings: [
       ...listed,
-      ...fileNameCaseFindings(pkg, tree.paths, { readme: true, license: true }),
+      ...fileNameCaseFindings(pkg, tree.paths, { readme: true, license: true, readText }),
       ...checkKindRoles(pkg, [...tree.paths, ...setupFolders].sort()),
       ...checkManifest(tree, hasManifest ? pkg : written, rules),
       ...licenseDeclarationFindings(pkg, tree.paths, readText),
@@ -99,12 +108,14 @@ export function checkExtensionFiles(files, { expectedKind, rules = builtInRules(
       ...uiImportFindings(pkg, regular, readText),
       ...connectorWorkFindings(pkg, regular, readText),
       ...checkManifestShape(pkg, regular, rules),
+      ...manifestValueFindings(hasManifest ? pkg : written, readText, rules, tree.paths),
       ...hostPeerValueImportFindings(pkg, regular, readText),
       ...sdkCopyFindings(pkg, tree.paths),
       ...sharingPanelsImportFindings(pkg, regular, readText, SHARING_PANELS_SPECIFIERS),
       ...checkMoreRoleRules(pkg, regular, readText),
       ...programFileInAgentFindings(pkg, tree.paths.map((rel) => ({ rel, link: false }))),
-      ...agentFlowFindings(pkg, regular, readText),
+      ...agentFlowFindings(pkg, regular, readText, rules),
+      ...(finished ? finishedPackageFindings(pkg, tree.paths) : []),
     ],
   };
 }

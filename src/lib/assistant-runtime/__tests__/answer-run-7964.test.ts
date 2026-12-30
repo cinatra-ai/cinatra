@@ -133,7 +133,7 @@ describe("the run of an answer", () => {
   });
 
   it("asks for its place once more, and only then its model", async () => {
-    let says = (_order: string): void => {};
+    let says: (order: string) => void = () => {};
     store.checkAnswer.mockReturnValueOnce(new Promise((resolve) => { says = resolve; }));
     const model = vi.fn(all);
     const answer = await run(asking(model));

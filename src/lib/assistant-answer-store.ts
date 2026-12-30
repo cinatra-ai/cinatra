@@ -209,8 +209,8 @@ export function buildAnswerClaim(request: AnswerRequest): {
         ],
       },
       {
-        // An answer that was lost does not stand for its message any more. One whose page
-        // went away does: its page can ask again, and two answers would do everything twice.
+        // An answer that was lost does not stand for its message any more. One that its page
+        // cannot read does: the page can ask again, and two answers would do everything twice.
         // No row: the conversation is gone. A row without a run: nothing is in the way.
         text: `SELECT held.*
                  FROM ${THREADS} conversation LEFT JOIN LATERAL (
