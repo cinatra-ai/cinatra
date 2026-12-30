@@ -14,7 +14,8 @@
  * save is the real one; where two servers are meant, the statements it sent are
  * sent again on a session of their own.
  *
- * What stands in: the organization of the person who saves, the flow runtime's reload call, the query thread and the
+ * What stands in: the organization of the person who saves, the flow runtime's reload call, the query thread,
+ * the queue of background jobs and the
  * connector handler (the real one only logs). The agent, skill and artifact
  * handlers, the stores and the locks are the real ones.
  *
@@ -109,6 +110,11 @@ vi.mock("@/lib/postgres-sync", async (original) => {
 vi.mock("@/lib/extension-host-actor", async (original) => ({
   ...(await original<object>()),
   requireExtensionOrganizationId: async () => "org-removal",
+}));
+// Its server is not part of this tier; without one a call waits for ever.
+vi.mock("@/lib/background-jobs", async (original) => ({
+  ...(await original<object>()),
+  enqueueBackgroundJob: async () => ({ id: "job" }),
 }));
 vi.mock("../../../../packages/agents/src/wayflow-reload-client", async (original) => ({
   ...(await original<object>()),

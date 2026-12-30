@@ -37,6 +37,7 @@ const DIGEST = "a".repeat(64);
 const PROVENANCE = { type: "local", path: "x.tgz", contentDigest: DIGEST };
 
 const db = vi.hoisted(() => ({
+  lastSteps: [] as object[],
   rows: [] as Row[],
   template: null as { id: string; packageName: string } | null,
   mountRoot: "",
@@ -91,6 +92,12 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   _internalDeleteInstalledExtension: vi.fn(async (id: string) => {
     db.rows = db.rows.filter((r) => r.id !== id);
   }),
+  _internalDeleteInstalledExtensionsOfPackage: vi.fn(
+    async (name: string, change: { deleteIds: string[]; archiveIds: string[]; settings: boolean }) => {
+      db.lastSteps.push({ name, ...change });
+      db.rows = db.rows.filter((r) => !change.deleteIds.includes(r.id));
+    },
+  ),
   _internalDeleteSideBySideRowIfUnbound: vi.fn(async (id: string) => {
     db.rows = db.rows.filter((r) => r.id !== id);
     return { deleted: true, boundDependents: [] };
@@ -223,6 +230,7 @@ beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   db.rows = [];
+  db.lastSteps = [];
   db.template = null;
   db.deleteTemplateFails = false;
   db.removeFilesFails = false;
@@ -460,6 +468,7 @@ describe("the undo module: each way an undo can end, and what it says is left", 
 
   it("undone: nothing is left, so there is nothing to tell", async () => {
     expect(await installAndUndo("org-1")).toBe("undone");
+    expect(db.lastSteps).toEqual([{ name: PACK, deleteIds: ["iext-new"], archiveIds: [], settings: true }]);
     expect(db.rows).toEqual([]);
     expect(db.template).toBeNull();
     expect(existsSync(agentDir())).toBe(false);
