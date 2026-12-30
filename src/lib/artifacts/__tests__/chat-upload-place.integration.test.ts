@@ -150,6 +150,8 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
 
   beforeEach(async () => {
     beforeRows = beforeGrants = async () => {};
+    // A test that failed half way leaves its change open.
+    await other.query("ROLLBACK");
     await db.query(rows);
   });
 
