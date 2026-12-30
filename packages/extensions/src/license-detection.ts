@@ -24,7 +24,7 @@ import {
   readPackageManifest,
 } from "./license-files";
 
-export { judgeLicenseEntry, licenseEntryText };
+export { judgeLicenseEntry, licenseEntryText } from "./license-entry";
 
 // ---------------------------------------------------------------------------
 // LicenseDetectionResult — discriminated union for the tiers.

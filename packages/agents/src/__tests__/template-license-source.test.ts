@@ -3,7 +3,9 @@ import { promises as fs, type ReadStream } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { templateLicense } from "../verdaccio/template-license";
+
+// Loaded inside the tests, so that each test fails by itself while the module does not exist.
+const templateLicense = async (name: string) => (await import("../verdaccio/template-license")).templateLicense(name);
 
 let work: string;
 let dir: string;
