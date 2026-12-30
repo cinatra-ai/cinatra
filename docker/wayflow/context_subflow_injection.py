@@ -26,6 +26,8 @@ An EMBEDDED agent that declares slots leaves its context steps to the loader
 (cinatra#5944): one among its own nodes or components is refused at mount.
 A run stores one answer per slot id, so a step added for such an agent shares
 its slot id with no other context step of the flow.
+One reading says what a placed context step is (``_placed_steps``); where a
+slot is declared, a context marker on anything else is refused at mount.
 
 Fail posture (converged with Codex, 2026-07-10):
   - absent / null / empty ``contextSlots`` → no-op;
@@ -408,42 +410,88 @@ def _collect_all_ids(doc: Any) -> set:
     return ids
 
 
-def _definition_local_marker_slots(definition: Dict[str, Any]) -> set:
-    """Slot ids carrying a context-resolution marker DIRECTLY owned by this
-    definition.
+def _purpose_slot(node: Dict[str, Any]) -> Optional[str]:
+    """The slot id a node's context marker names, whatever kind of node it is."""
+    cin = _metadata_cinatra(node)
+    purpose = cin.get("purpose") if cin else None
+    if not isinstance(purpose, str):
+        return None
+    for prefix in (AUTHOR_PLACED_PURPOSE_PREFIX, LOADER_INJECTED_PURPOSE_PREFIX):
+        if purpose.startswith(prefix) and purpose[len(prefix):]:
+            return purpose[len(prefix):]
+    return None
 
-    Definition-LOCAL: the scan does NOT descend into nested Flow definitions,
-    so a composed child's own marker for slot S can never suppress the
-    parent definition's injection of its own S (Codex round-0, decision 3).
-    Both marker families (author-placed + loader-injected) count.
+
+def _marker_slot(node: Dict[str, Any]) -> Optional[str]:
+    return _purpose_slot(node) if node.get("component_type") == "FlowNode" else None
+
+
+def _placed_steps(doc: Dict[str, Any]) -> Dict[int, Dict[int, str]]:
+    """What a placed context step is, for every decision of this module: a marked
+    FlowNode that a Flow definition holds among its own components, or lists in
+    its ``nodes``, written there or named by a reference.
+    Returns ``id(definition) -> {id(step): slot id}``.
+
+    Definition-LOCAL: a nested agent's step is its own and never counts for the
+    definition above it.
     """
-    slots: set = set()
+    placed: Dict[int, Dict[int, str]] = {}
 
-    def scan(node: Any, is_definition_root: bool) -> None:
+    def walk(node: Any, refs: Dict[str, Any]) -> None:
         if isinstance(node, list):
             for item in node:
-                scan(item, False)
+                walk(item, refs)
             return
         if not isinstance(node, dict):
             return
-        if not is_definition_root and _is_flow_definition(node):
-            return  # nested definition boundary — its markers are its own
-        cin = _metadata_cinatra(node)
-        purpose = cin.get("purpose") if cin else None
-        if isinstance(purpose, str):
-            for prefix in (
-                AUTHOR_PLACED_PURPOSE_PREFIX,
-                LOADER_INJECTED_PURPOSE_PREFIX,
-            ):
-                if purpose.startswith(prefix):
-                    slot = purpose[len(prefix):]
-                    if slot:
-                        slots.add(slot)
+        own = node.get("$referenced_components")
+        if isinstance(own, dict):
+            refs = {**refs, **own}
+        if node is doc or _is_flow_definition(node):
+            listed = []
+            for entry in node.get("nodes") or []:
+                name = _component_ref(entry)
+                listed.append(refs.get(name) if name is not None else entry)
+            for step in [*(own if isinstance(own, dict) else {}).values(), *listed]:
+                slot = _marker_slot(step) if isinstance(step, dict) else None
+                if slot is not None:
+                    placed.setdefault(id(node), {})[id(step)] = slot
         for value in node.values():
-            scan(value, False)
+            walk(value, refs)
 
-    scan(definition, True)
-    return slots
+    walk(doc, {})
+    return placed
+
+
+def _definition_slots(doc: Dict[str, Any], definition: Dict[str, Any]) -> set:
+    """Slot ids of the context steps placed in this definition."""
+    return set(_placed_steps(doc).get(id(definition), {}).values())
+
+
+def _refuse_stray_markers(doc: Dict[str, Any], label: str) -> None:
+    """A context marker stands on a placed context step and nowhere else. On any
+    other node one reader could take it for a step and another not.
+    """
+    steps = {step for listed in _placed_steps(doc).values() for step in listed}
+
+    def walk(node: Any) -> None:
+        if isinstance(node, list):
+            for item in node:
+                walk(item)
+            return
+        if not isinstance(node, dict):
+            return
+        slot_id = _purpose_slot(node)
+        if slot_id is not None and id(node) not in steps:
+            raise ContextInjectionError(
+                f"{label}: node {node.get('id')!r} carries the context marker of slot "
+                f"{slot_id!r} and is no context step. The marker stands only on a "
+                "FlowNode that a flow holds or lists in its nodes."
+            )
+        for value in node.values():
+            walk(value)
+
+    walk(doc)
 
 
 def _find_declaration_carriers(
@@ -958,7 +1006,7 @@ def _inject_into_definition(
     def_label = f"definition '{def_id}'" if isinstance(def_id, str) else "root flow"
 
     satisfied = satisfied_slots or set()
-    marker_slots = _definition_local_marker_slots(definition)
+    marker_slots = _definition_slots(doc, definition)
     single_slot = len(slots) == 1
     # THE CHILD'S PAUSE NEVER FIRES: a slot a parent satisfies is received, not
     # resolved, so nothing pausing is put in front of it.
@@ -1182,22 +1230,12 @@ def _template_token_plumbing() -> Dict[str, Any]:
     }
 
 
-def _marker_slot(node: Dict[str, Any]) -> Optional[str]:
-    cin = _metadata_cinatra(node)
-    purpose = cin.get("purpose") if cin else None
-    if node.get("component_type") != "FlowNode" or not isinstance(purpose, str):
-        return None
-    for prefix in (AUTHOR_PLACED_PURPOSE_PREFIX, LOADER_INJECTED_PURPOSE_PREFIX):
-        if purpose.startswith(prefix) and purpose[len(prefix):]:
-            return purpose[len(prefix):]
-    return None
-
-
 def _markers_with_definitions(
     doc: Dict[str, Any],
 ) -> List[Tuple[Dict[str, Any], str, str]]:
     """(marker FlowNode, slot id, enclosing definition label), document order."""
     found: List[Tuple[Dict[str, Any], str, str]] = []
+    steps = {step for listed in _placed_steps(doc).values() for step in listed}
 
     def walk(node: Any, owner: str) -> None:
         if isinstance(node, list):
@@ -1208,9 +1246,8 @@ def _markers_with_definitions(
             return
         if node is not doc and _is_flow_definition(node):
             owner = node["id"]
-        slot = _marker_slot(node)
-        if slot is not None:
-            found.append((node, slot, owner))
+        if id(node) in steps:
+            found.append((node, _marker_slot(node), owner))
         for value in node.values():
             walk(value, owner)
 
@@ -1242,53 +1279,36 @@ def _referenced_flow_definitions(doc: Dict[str, Any], key: str) -> List[Any]:
     return hits
 
 
-def _refuse_placed_steps(definition: Dict[str, Any]) -> None:
+def _refuse_placed_steps(definition: Dict[str, Any], placed: Dict[int, Dict[int, str]]) -> None:
     """An embedded agent that declares slots places no context step itself: the
-    loader signs no slot record for such a step. Read are the agent's own nodes
-    and components.
+    loader signs no slot record for such a step.
     """
-    own = [
-        *(definition.get("$referenced_components") or {}).values(),
-        *(definition.get("nodes") or []),
-    ]
-    for node in own:
-        slot_id = _marker_slot(node) if isinstance(node, dict) else None
-        if slot_id is not None:
-            raise ContextInjectionError(
-                f"definition {definition.get('id')!r} declares context slots and places a "
-                f"context step for slot {slot_id!r}. An embedded agent that declares slots "
-                "places no context step: the loader adds one for each slot."
-            )
-
-
-def _context_step_slots(node: Any) -> set:
-    """Slot ids of the context steps anywhere in ``node``."""
-    if isinstance(node, list):
-        return set().union(*(_context_step_slots(item) for item in node))
-    if not isinstance(node, dict):
-        return set()
-    slot_id = _marker_slot(node)
-    own = {slot_id} if slot_id is not None else set()
-    return own.union(*(_context_step_slots(value) for value in node.values()))
+    for slot_id in placed.get(id(definition), {}).values():
+        raise ContextInjectionError(
+            f"definition {definition.get('id')!r} declares context slots and places a "
+            f"context step for slot {slot_id!r}. An embedded agent that declares slots "
+            "places no context step: the loader adds one for each slot."
+        )
 
 
 def _refuse_shared_slots(
     doc: Dict[str, Any],
     validated: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]],
     satisfied: Dict[int, set],
+    placed: Dict[int, Dict[int, str]],
     label: str,
 ) -> None:
     """A run stores one answer per slot id, whichever agent asked. So a step the
     loader adds to an embedded agent shares its slot id with no other context
     step. Two added steps of one slot id already collide by their component ids.
     """
-    placed = _context_step_slots(doc)
+    asked = {slot_id for listed in placed.values() for slot_id in listed.values()}
     for definition, slots in validated:
         if definition is doc:
             continue
         for slot in slots:
             slot_id = slot["slotId"]
-            if slot_id in placed and slot_id not in satisfied.get(id(definition), set()):
+            if slot_id in asked and slot_id not in satisfied.get(id(definition), set()):
                 raise ContextInjectionError(
                     f"{label}: definition {definition.get('id')!r} declares context slot "
                     f"{slot_id!r}, and another context step of this flow asks for that slot "
@@ -1499,10 +1519,12 @@ def inject_context_subflows(
     # validated there, so a malformed or unkeepable declaration fails the mount
     # before anything is copied.
     satisfied_by_definition = _satisfied_child_slots(doc, label)
+    _refuse_stray_markers(doc, label)
+    placed = _placed_steps(doc)
     for definition, _ in validated:
         if definition is not doc:
-            _refuse_placed_steps(definition)
-    _refuse_shared_slots(doc, validated, satisfied_by_definition, label)
+            _refuse_placed_steps(definition, placed)
+    _refuse_shared_slots(doc, validated, satisfied_by_definition, placed, label)
     declares_hand_down = any(
         _read_parent_satisfied_lines(definition, label) for definition, _ in carriers
     )
@@ -1511,7 +1533,7 @@ def inject_context_subflows(
     # ORIGINAL doc so a fully-legacy spec never pays the deepcopy.)
     needs_injection = any(
         any(
-            s["slotId"] not in _definition_local_marker_slots(definition)
+            s["slotId"] not in _definition_slots(doc, definition)
             for s in slots
         )
         for definition, slots in validated

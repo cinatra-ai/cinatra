@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Tuple
 import pytest
 
 from context_subflow_injection import (
+    _markers_with_definitions,
     CONTEXT_SUBFLOW_TEMPLATE_VERSION,
     ContextInjectionError,
     build_context_flow_node,
@@ -1058,13 +1059,9 @@ def _names_a_context_step_in_its_data(root, leaf):
     _add_step(leaf, {"component_type": "ApiNode", "id": "send", "url": "https://example.org/x", "data": data})
 
 
-def _runs_the_step_of_the_flow_above(root, leaf):
-    leaf["nodes"].append({"$component_ref": "context_b"})
-
-
 @pytest.mark.parametrize(
     "arrange",
-    [_shares_a_step_with_a_similar_path, _names_a_context_step_in_its_data, _runs_the_step_of_the_flow_above],
+    [_shares_a_step_with_a_similar_path, _names_a_context_step_in_its_data],
 )
 def test_only_the_added_steps_have_a_record(arrange):
     """The run's own agent places a step for slot b. The embedded agent declares c."""
@@ -1075,7 +1072,62 @@ def test_only_the_added_steps_have_a_record(arrange):
     records = {}
     inject_context_subflows(doc, "t", records=records)
     assert {r["slotId"] for r in records.values()} == {"c"}
-    assert len(records) == 3
+    assert set(records) == {
+        "ctx-c-resolve_context", "ctx-c-finalize_interactive", "ctx-c-finalize_autonomous",
+    }
+
+
+def _marker(slot_id):
+    return {"cinatra": {"purpose": f"author-placed-context-resolution-for-{slot_id}"}}
+
+
+def _on_a_work_node(doc, agent):
+    agent["$referenced_components"]["work"]["metadata"] = _marker("c")
+    return "work"
+
+
+def _in_the_data_of_a_step(doc, agent):
+    step = {"component_type": "FlowNode", "id": "buried", "metadata": _marker("c")}
+    _add_step(agent, {"component_type": "ApiNode", "id": "send", "url": "https://example.org/x", "data": step})
+    return "buried"
+
+
+def _on_the_agent_itself(doc, agent):
+    agent["metadata"]["cinatra"]["purpose"] = "loader-injected-context-resolution-for-c"
+    return agent["id"]
+
+
+@pytest.mark.parametrize("holder", ["the run's own agent", "an embedded agent"])
+@pytest.mark.parametrize("spell", [_on_a_work_node, _in_the_data_of_a_step, _on_the_agent_itself])
+def test_a_context_marker_on_no_context_step_is_refused(spell, holder):
+    doc = _agent("root", ["c"] if holder == "the run's own agent" else [])
+    agent = doc
+    if holder == "an embedded agent":
+        agent = _agent("leaf", ["c"])
+        _embed(doc, agent, "call-leaf")
+    named = spell(doc, agent)
+    records = {}
+    with pytest.raises(ContextInjectionError, match=f"node '{named}' carries the context marker of slot 'c'"):
+        inject_context_subflows(doc, "t", records=records)
+    assert records == {}
+
+
+def test_the_token_fill_reads_the_same_context_steps():
+    doc = _agent("root")
+    _in_the_data_of_a_step(doc, doc)
+    assert _markers_with_definitions(doc) == []
+    _place(doc, "b", _RESOLVE_URL)
+    assert [slot for _, slot, _ in _markers_with_definitions(doc)] == ["b"]
+
+
+@pytest.mark.parametrize("by", [{"$component_ref": "context_b"}, "context_b"], ids=["reference", "bare id"])
+def test_an_embedded_agent_that_runs_a_placed_step_of_the_flow_above_is_refused(by):
+    doc, leaf = _agent("root"), _agent("leaf", ["c"])
+    _place(doc, "b", _RESOLVE_URL)
+    leaf["nodes"].append(by)
+    _embed(doc, leaf, "call-leaf")
+    with pytest.raises(ContextInjectionError, match="'leaf' declares context slots and places a context step for slot 'b'"):
+        inject_context_subflows(doc, "t")
 
 
 @pytest.mark.parametrize("row", _RECORDS["rows"], ids=lambda row: row["name"])
