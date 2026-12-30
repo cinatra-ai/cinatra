@@ -21,11 +21,27 @@ import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { buildActorContextFromPrimitive } from "@/lib/authz/build-actor-context";
 import type { ActorContext } from "@/lib/authz/actor-context";
 
-export function resolveScope(): {
+/**
+ * The teams and projects of the person behind a run. The request of a run names
+ * none, so without them the run could not find a row that only its own team or
+ * project may see. They never stand without the place of the run, which limits
+ * them. If they cannot be read, the run gets none.
+ */
+async function readGrantsForRun(userId: string, orgId: string) {
+  try {
+    const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
+    const { teamIds, projectGrants } = await resolveActorGrantsForUserInOrg(userId, orgId);
+    return { teamIds, projectGrants };
+  } catch {
+    return {};
+  }
+}
+
+export async function resolveScope(): Promise<{
   orgId: string;
   userId: string | null;
   actor: ActorContext;
-} {
+}> {
   const ctx = mcpRequestContextStorage.getStore();
   // a2a precedence (mirrors packages/agents/src/mcp/registry.ts).
   const a2a = ctx?.a2aActorContext;
@@ -64,6 +80,7 @@ export function resolveScope(): {
     // the kernel ActorContext. projectIds is kept for back-compat
     // (binary shortcuts).
     projectGrants: a2a?.projectGrants,
+    ...(ctx?.oboCeiling && userId && !a2a ? await readGrantsForRun(userId, orgId) : {}),
   }) as unknown as ActorContext;
   // An agent run keeps to its place, as in the object tools. The transport sets
   // this limit for a run only; it narrows what the person who started it may do.

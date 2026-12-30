@@ -18,71 +18,97 @@ vi.mock("@/lib/authz/build-actor-context", () => ({
   }),
 }));
 
+const readGrants = vi.fn();
+vi.mock("@/lib/auth-session", () => ({
+  resolveActorGrantsForUserInOrg: (...args: unknown[]) => readGrants(...args),
+}));
+
 import { resolveScope } from "../mcp-tool-scope";
 
 beforeEach(() => {
   getStore.mockReset();
+  readGrants.mockReset();
+  readGrants.mockResolvedValue({ teamIds: ["team-1"], projectGrants: [{ projectId: "p-1" }] });
 });
 
 describe("fail-closed scoping", () => {
-  it("THROWS when there is no active organization — never reads unscoped", () => {
+  it("THROWS when there is no active organization — never reads unscoped", async () => {
     getStore.mockReturnValue({ userId: "u-1" });
-    expect(() => resolveScope()).toThrow(/no active organization/);
+    await expect(resolveScope()).rejects.toThrow(/no active organization/);
     getStore.mockReturnValue(undefined);
-    expect(() => resolveScope()).toThrow(/no active organization/);
+    await expect(resolveScope()).rejects.toThrow(/no active organization/);
   });
 
-  it("THROWS rather than lending the transport's org to an A2A identity", () => {
+  it("THROWS rather than lending the transport's org to an A2A identity", async () => {
     getStore.mockReturnValue({
       userId: "u-transport",
       orgId: "org-transport",
       a2aActorContext: { userId: "u-a2a" },
     });
-    expect(() => resolveScope()).toThrow(/A2A context carries no orgId/);
+    await expect(resolveScope()).rejects.toThrow(/A2A context carries no orgId/);
   });
 });
 
 describe("A2A precedence", () => {
-  it("an A2A identity and ITS organization win over the transport's", () => {
+  it("an A2A identity and ITS organization win over the transport's", async () => {
     getStore.mockReturnValue({
       userId: "u-transport",
       orgId: "org-transport",
       orgRole: "org_admin",
       a2aActorContext: { userId: "u-a2a", orgId: "org-a2a", teamIds: ["team-a2a"] },
     });
-    const scope = resolveScope();
+    const scope = await resolveScope();
     expect(scope.orgId).toBe("org-a2a");
     expect(scope.userId).toBe("u-a2a");
   });
 
-  it("does NOT carry the transport-resolved org role onto an A2A call", () => {
+  it("does NOT carry the transport-resolved org role onto an A2A call", async () => {
     getStore.mockReturnValue({
       userId: "u-transport",
       orgId: "org-transport",
       orgRole: "org_admin",
       a2aActorContext: { userId: "u-a2a", orgId: "org-a2a" },
     });
-    const actor = resolveScope().actor as unknown as { extra: { orgRole?: string } };
+    const actor = (await resolveScope()).actor as unknown as { extra: { orgRole?: string } };
     expect(actor.extra.orgRole).toBeUndefined();
   });
 
-  it("a non-A2A call DOES carry the transport-resolved org role", () => {
+  it("a non-A2A call DOES carry the transport-resolved org role", async () => {
     getStore.mockReturnValue({ userId: "u-1", orgId: "org-1", orgRole: "org_admin" });
-    const actor = resolveScope().actor as unknown as { extra: { orgRole?: string } };
+    const actor = (await resolveScope()).actor as unknown as { extra: { orgRole?: string } };
     expect(actor.extra.orgRole).toBe("org_admin");
   });
 });
 
 describe("the place of a run", () => {
-  it("hands the place of an agent run on to the actor", () => {
-    const place = [{ tier: "team", id: "team-1" }, { tier: "organization", id: "org-1" }];
-    getStore.mockReturnValue({ userId: "u-1", orgId: "org-1", runId: "run-1", oboCeiling: place });
-    expect(resolveScope().actor.oboCeiling).toEqual(place);
+  const PLACE = [{ tier: "team", id: "team-1" }, { tier: "organization", id: "org-1" }];
+
+  it("hands the place of an agent run on to the actor", async () => {
+    getStore.mockReturnValue({ userId: "u-1", orgId: "org-1", runId: "run-1", oboCeiling: PLACE });
+    expect((await resolveScope()).actor.oboCeiling).toEqual(PLACE);
   });
 
-  it("gives a call outside a run no such limit", () => {
+  it("gives a call outside a run no such limit, and reads no teams or projects for it", async () => {
     getStore.mockReturnValue({ userId: "u-1", orgId: "org-1" });
-    expect(resolveScope().actor).not.toHaveProperty("oboCeiling");
+    const { actor } = await resolveScope();
+    expect(actor).not.toHaveProperty("oboCeiling");
+    expect(actor).toMatchObject({ extra: { teamIds: undefined, projectGrants: undefined } });
+    expect(readGrants).not.toHaveBeenCalled();
+  });
+
+  it("hands the teams and projects of the person on together with the place of a run", async () => {
+    getStore.mockReturnValue({ userId: "u-1", orgId: "org-1", runId: "run-1", oboCeiling: PLACE });
+    expect((await resolveScope()).actor).toMatchObject({
+      oboCeiling: PLACE,
+      extra: { teamIds: ["team-1"], projectGrants: [{ projectId: "p-1" }] },
+    });
+    expect(readGrants).toHaveBeenCalledWith("u-1", "org-1");
+  });
+
+  it("keeps the place of a run when the teams and projects cannot be read", async () => {
+    readGrants.mockRejectedValue(new Error("no database"));
+    getStore.mockReturnValue({ userId: "u-1", orgId: "org-1", runId: "run-1", oboCeiling: PLACE });
+    expect((await resolveScope()).actor).toMatchObject({ oboCeiling: PLACE, extra: { teamIds: undefined } });
   });
 });
 

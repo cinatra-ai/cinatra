@@ -1,13 +1,14 @@
 /**
- * The artifact tools and the memory tool keep to the place of the run, on a real
- * database: a run lists, reads and changes only rows of the place it carries, the
- * same rows as the object tools. A call outside a run is not narrowed.
+ * The artifact tools and the memory promotion tool keep to the place of the run, on
+ * a real database: a run lists, reads and changes only rows of the place it carries,
+ * the rows that only its own team or project may see included. A call outside a run
+ * is as it was.
  *
- * The artifact and memory tools are the registered ones, called inside a request
- * frame with the limit the transport sets for a run; the object tools are asked at
- * their handlers. Two seams: the transport package is replaced by its
- * AsyncLocalStorage alone, and the registry of extension types is not filled,
- * because the rows here carry the generic artifact type.
+ * The tools are the registered ones, called inside a request frame with the limit the
+ * transport sets for a run. Three seams: the transport package is replaced by its
+ * AsyncLocalStorage alone, the teams and projects of the starter are given here
+ * instead of read from the login tables, and the registry of extension types is not
+ * filled, because the rows carry the generic artifact type.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Client } from "pg";
@@ -30,6 +31,12 @@ vi.mock("@cinatra-ai/mcp-server", async () => {
   const { AsyncLocalStorage } = await import("node:async_hooks");
   return { mcpRequestContextStorage: new AsyncLocalStorage() };
 });
+vi.mock("@/lib/auth-session", () => ({
+  resolveActorGrantsForUserInOrg: async () => ({
+    teamIds: ["team-a", "team-b"],
+    projectGrants: [{ projectId: "project-p", effectiveRole: "read", accessSource: "user" }],
+  }),
+}));
 vi.mock("@/lib/register-all-object-types", () => ({ registerAllObjectTypes: () => {} }));
 
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
@@ -48,19 +55,22 @@ const PROJECT = "project-p";
 const WORKSPACE = "workspace-1";
 const ARTIFACT_TYPE = "@cinatra-ai/artifact:object";
 
-/** Every row but the last is one its starter can open outside a run (the last belongs to somebody else). */
+/** The "only" rows are open to nobody but the members of that team or project. The starter is one of both teams and of the project. */
 const ROWS = {
   "team A": { ownerLevel: "team", ownerId: TEAM_A, visibility: "organization", projectId: null },
   "team B": { ownerLevel: "team", ownerId: TEAM_B, visibility: "organization", projectId: null },
   organization: { ownerLevel: "organization", ownerId: ORG, visibility: "organization", projectId: null },
   workspace: { ownerLevel: "workspace", ownerId: WORKSPACE, visibility: "public", projectId: null },
   project: { ownerLevel: "organization", ownerId: ORG, visibility: "organization", projectId: PROJECT },
+  "only team A": { ownerLevel: "team", ownerId: TEAM_A, visibility: "team", projectId: null },
+  "only team B": { ownerLevel: "team", ownerId: TEAM_B, visibility: "team", projectId: null },
+  "only project": { ownerLevel: "organization", ownerId: ORG, visibility: "private", projectId: PROJECT },
   "starter's own": { ownerLevel: "user", ownerId: STARTER, visibility: "private", projectId: null },
   "another person's": { ownerLevel: "user", ownerId: "user-other", visibility: "private", projectId: null },
 } as const;
 type RowName = keyof typeof ROWS;
 const NAMES = Object.keys(ROWS) as RowName[];
-const OPEN_TO_THE_STARTER = NAMES.filter((name) => name !== "another person's");
+const WITHOUT_TEAMS_AND_PROJECTS = NAMES.filter((name) => name !== "another person's" && !name.startsWith("only "));
 
 const person = { orgId: ORG, userId: STARTER, orgRole: "member", platformRole: "member" };
 const floor = { tier: "organization", id: ORG };
@@ -73,10 +83,10 @@ const TEAM_RUN = runOf({ tier: "team", id: TEAM_A });
 const PERSONAL_RUN = runOf({ tier: "user", id: STARTER });
 
 const PLACES: Array<[string, Record<string, unknown>, RowName[]]> = [
-  ["a call outside a run", person, OPEN_TO_THE_STARTER],
-  ["a run of the organization", runOf(), OPEN_TO_THE_STARTER],
-  ["a run of team A", TEAM_RUN, ["team A"]],
-  ["a run of the project", runOf({ tier: "project", id: PROJECT }), ["project"]],
+  ["a call outside a run", person, WITHOUT_TEAMS_AND_PROJECTS],
+  ["a run of the organization", runOf(), NAMES.filter((name) => name !== "another person's")],
+  ["a run of team A", TEAM_RUN, ["team A", "only team A"]],
+  ["a run of the project", runOf({ tier: "project", id: PROJECT }), ["project", "only project"]],
   ["a run of the workspace", runOf({ tier: "workspace", id: WORKSPACE }), ["workspace"]],
   ["a personal run", PERSONAL_RUN, ["starter's own"]],
 ];
@@ -87,7 +97,6 @@ type Handler = (input: unknown) => Promise<{ structuredContent: Result }>;
 describe.skipIf(!HAS_REAL_DB)("the artifact tools keep to the place of the run (real DB)", () => {
   let client: Client;
   let frames: { run<T>(store: unknown, call: () => T): T };
-  let objects: Record<string, (request: unknown) => Promise<Result>>;
   const tools = new Map<string, Handler>();
 
   const artifact = (name: RowName) => `artifact ${name}`;
@@ -127,8 +136,6 @@ describe.skipIf(!HAS_REAL_DB)("the artifact tools keep to the place of the run (
     const server = { registerTool: (name: string, _meta: unknown, handler: Handler) => void tools.set(name, handler) };
     (await import("@/lib/artifacts/mcp")).registerArtifactPrimitives(server as never);
     (await import("@/lib/memory/mcp")).registerMemoryPromotionPrimitives(server as never);
-    const { createObjectsPrimitiveHandlers } = await import("@cinatra-ai/objects/mcp-handlers");
-    objects = createObjectsPrimitiveHandlers() as unknown as typeof objects;
     ({ mcpRequestContextStorage: frames } = (await import("@cinatra-ai/mcp-server")) as unknown as {
       mcpRequestContextStorage: typeof frames;
     });
@@ -154,16 +161,10 @@ describe.skipIf(!HAS_REAL_DB)("the artifact tools keep to the place of the run (
     await client?.end().catch(() => {});
   });
 
-  it.each(PLACES)("%s lists and reads the rows of its place, as the object tools do", async (_place, frame, expected) => {
+  it.each(PLACES)("%s lists and reads the rows of its place", async (_place, frame, expected) => {
     const ids = expected.map(artifact).sort();
     const listed = (await call(frame, "artifacts_list", { limit: 100 })) as { artifacts: Array<{ artifactId: string }> };
     expect(listed.artifacts.map((row) => row.artifactId).sort()).toEqual(ids);
-
-    const actor = { actorType: "human", source: "agent", ...frame };
-    const objectList = (await objects["objects_list"]({ input: { type: ARTIFACT_TYPE, limit: 100 }, actor })) as {
-      items: Array<{ id: string }>;
-    };
-    expect(objectList.items.map((row) => row.id).sort()).toEqual(ids);
 
     for (const tool of ["artifacts_get", "artifact_assertion_list", "artifact_representation_list"]) {
       expect(await answered((name) => call(frame, tool, { artifactId: artifact(name) })), tool).toEqual(expected);
@@ -173,8 +174,8 @@ describe.skipIf(!HAS_REAL_DB)("the artifact tools keep to the place of the run (
   it("a run of team A that an administrator started deletes only a row of team A", async () => {
     const admin = { orgRole: "org_admin", userId: "user-admin" };
     expect(await answered((name) => call({ ...TEAM_RUN, ...admin }, "artifacts_tombstone", { artifactId: artifact(name) })))
-      .toEqual(["team A"]);
-    expect((await liveArtifacts()).sort()).toEqual(NAMES.filter((name) => name !== "team A").map(artifact).sort());
+      .toEqual(["team A", "only team A"]);
+    expect((await liveArtifacts()).sort()).toEqual(NAMES.filter((name) => !name.endsWith("team A")).map(artifact).sort());
 
     // The same administrator outside a run still deletes the organization's row.
     await call({ ...person, ...admin }, "artifacts_tombstone", { artifactId: artifact("organization") });
@@ -189,11 +190,13 @@ describe.skipIf(!HAS_REAL_DB)("the artifact tools keep to the place of the run (
       const answer = await call(frame, tool, { ...target(name), toVisibility: "organization" });
       return answer.ok ? "requested" : answer.code;
     };
-    const inTeamRun = Object.fromEntries(await Promise.all(NAMES.map(async (name) => [name, await ask(TEAM_RUN, name)])));
+    const inTeamRun: Record<string, unknown> = {};
+    for (const name of NAMES) inTeamRun[name] = await ask(TEAM_RUN, name);
     expect(inTeamRun).toEqual({
       ...Object.fromEntries(NAMES.map((name) => [name, "not_found"])),
       // Found, and refused only because the organization sees it already.
       "team A": "narrowing",
+      "only team A": "requested",
     });
     expect(await ask(PERSONAL_RUN, "starter's own")).toBe("requested");
   });

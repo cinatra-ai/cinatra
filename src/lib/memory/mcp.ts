@@ -68,7 +68,7 @@ export function registerMemoryPromotionPrimitives(server: McpRuntimeToolServer):
         });
       }
       const parsed = parsedInput.data;
-      const { orgId, userId, actor } = resolveScope();
+      const { orgId, userId, actor } = await resolveScope();
       // A promotion request must be attributable to a USER principal: it keys
       // the requester's "Your requests" listing, the reviewer inbox excludes
       // the requester's own rows, and a team target is validated against the

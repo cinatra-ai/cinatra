@@ -233,7 +233,7 @@ export function registerArtifactPrimitives(server: McpRuntimeToolServer): void {
     { title: "artifacts_list", ...TOOL_META.artifacts_list },
     (async (input: unknown) => {
       const parsed = listSchema.parse(input ?? {});
-      const { orgId, actor } = resolveScope();
+      const { orgId, actor } = await resolveScope();
       // Sealed-room gate. The ActorContext built by resolveScope()
       // already carries projectGrants through buildActorContextFromPrimitive
       // on the A2A path; assertProjectReadAccess 404-hides if missing.
@@ -262,7 +262,7 @@ export function registerArtifactPrimitives(server: McpRuntimeToolServer): void {
     { title: "artifacts_get", ...TOOL_META.artifacts_get },
     (async (input: unknown) => {
       const { artifactId } = idSchema.parse(input);
-      const { orgId, actor } = resolveScope();
+      const { orgId, actor } = await resolveScope();
       const artifact = getArtifact({ artifactId, orgId, actor });
       if (!artifact) throw new Error(`artifact ${artifactId} not found`);
       return envelope({ artifact });
@@ -274,7 +274,7 @@ export function registerArtifactPrimitives(server: McpRuntimeToolServer): void {
     { title: "artifacts_tombstone", ...TOOL_META.artifacts_tombstone },
     (async (input: unknown) => {
       const { artifactId } = idSchema.parse(input);
-      const { orgId, userId, actor } = resolveScope();
+      const { orgId, userId, actor } = await resolveScope();
       // Pass the ActorContext so the service authorizes the delete through
       // the ownership/visibility filter; userId is only the audit-trail
       // string.
@@ -301,7 +301,7 @@ export function registerArtifactPrimitives(server: McpRuntimeToolServer): void {
     { title: "artifact_assertion_list", ...TOOL_META.artifact_assertion_list },
     (async (input: unknown) => {
       const { artifactId, includeDrafts } = assertionListSchema.parse(input);
-      const { orgId, actor } = resolveScope();
+      const { orgId, actor } = await resolveScope();
       const visible = getArtifact({ artifactId, orgId, actor });
       if (!visible) throw new Error(`artifact ${artifactId} not found`);
       const assertions = includeDrafts
@@ -316,7 +316,7 @@ export function registerArtifactPrimitives(server: McpRuntimeToolServer): void {
     { title: "artifact_assertion_get", ...TOOL_META.artifact_assertion_get },
     (async (input: unknown) => {
       const { assertionId } = assertionByIdSchema.parse(input);
-      const { orgId, actor } = resolveScope();
+      const { orgId, actor } = await resolveScope();
       const assertion = getAssertionByIdForReplay(orgId, assertionId);
       if (!assertion) {
         throw new Error(`assertion ${assertionId} not found`);
@@ -342,7 +342,7 @@ export function registerArtifactPrimitives(server: McpRuntimeToolServer): void {
     },
     (async (input: unknown) => {
       const { artifactId } = idSchema.parse(input);
-      const { orgId, actor } = resolveScope();
+      const { orgId, actor } = await resolveScope();
       const visible = getArtifact({ artifactId, orgId, actor });
       if (!visible) throw new Error(`artifact ${artifactId} not found`);
       return envelope({
@@ -361,7 +361,7 @@ export function registerArtifactPrimitives(server: McpRuntimeToolServer): void {
     (async (input: unknown) => {
       const { representationRevisionId } =
         representationByIdSchema.parse(input);
-      const { orgId, actor } = resolveScope();
+      const { orgId, actor } = await resolveScope();
       const rep = getRepresentationByIdForReplay(orgId, representationRevisionId);
       if (!rep) {
         throw new Error(
@@ -390,7 +390,7 @@ export function registerArtifactPrimitives(server: McpRuntimeToolServer): void {
     },
     (async (input: unknown) => {
       const { artifactId } = idSchema.parse(input);
-      const { orgId, actor } = resolveScope();
+      const { orgId, actor } = await resolveScope();
       const visible = getArtifact({ artifactId, orgId, actor });
       if (!visible) throw new Error(`artifact ${artifactId} not found`);
       const latest = getLatestRepresentation(orgId, artifactId);
@@ -418,7 +418,7 @@ export function registerArtifactPrimitives(server: McpRuntimeToolServer): void {
       // Resolve scope to enforce auth (must have an active org) and to pass the
       // actor into the uniform access filter (install-governed artifact
       // extensions the actor can't list are dropped).
-      const { actor } = resolveScope();
+      const { actor } = await resolveScope();
       const results = await searchArtifactExtensions({ query, limit, actor });
       return envelope({ results });
     }) as never,
@@ -432,7 +432,7 @@ export function registerArtifactPrimitives(server: McpRuntimeToolServer): void {
     },
     (async (input: unknown) => {
       const { extension } = artifactExtensionGetSchema.parse(input);
-      const { actor } = resolveScope();
+      const { actor } = await resolveScope();
       const manifest = await getArtifactExtension(extension, actor);
       if (!manifest) {
         throw new Error(
@@ -451,7 +451,7 @@ export function registerArtifactPrimitives(server: McpRuntimeToolServer): void {
     },
     (async (input: unknown) => {
       const parsed = artifactAuthoringEmitSchema.parse(input);
-      const { orgId, actor } = resolveScope();
+      const { orgId, actor } = await resolveScope();
       // Propagate agent_run provenance. The request context populates
       // `runId` when the emit runs inside an agent_run (an authoring
       // agent calling this primitive); the chat-skill direct path leaves
@@ -501,7 +501,7 @@ export function registerArtifactPrimitives(server: McpRuntimeToolServer): void {
       const parsed = z
         .object({ authoringStepId: z.string().min(1) })
         .parse(input);
-      const { orgId } = resolveScope();
+      const { orgId } = await resolveScope();
       const chain = getAuthoringChain(orgId, parsed.authoringStepId);
       return envelope({ chain });
     }) as never,
@@ -520,7 +520,7 @@ export function registerArtifactPrimitives(server: McpRuntimeToolServer): void {
     { title: "artifact_promote_request", ...TOOL_META.artifact_promote_request },
     (async (input: unknown) => {
       const parsed = promoteRequestSchema.parse(input);
-      const { orgId, userId, actor } = resolveScope();
+      const { orgId, userId, actor } = await resolveScope();
       // A promotion request must be attributable to a USER principal: it keys
       // the requester's "Your requests" listing, and the reviewer inbox
       // excludes the requester's own rows. A userless caller is refused.
