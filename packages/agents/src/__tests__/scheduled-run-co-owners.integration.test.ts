@@ -171,6 +171,31 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
     }
   });
 
+  it("leaves the transaction that creates the run usable when the copy fails", async () => {
+    const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
+    const { db } = await import("../db");
+    const { sql } = await import("drizzle-orm");
+    const run = await scheduleAndRun(`${tag}-template`);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await c.query("BEGIN");
+    await c.query(`LOCK TABLE ${shared} IN ACCESS EXCLUSIVE MODE`);
+    try {
+      await db.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL lock_timeout = '100ms'`);
+        await carryCoOwnersToScheduledRun(run, tx);
+        // What the creating transaction wrote or writes still commits.
+        await tx.execute(sql`UPDATE ${sql.raw(`"${schema}".agent_runs`)} SET input_params = '{"kept":true}' WHERE id = ${run.runId}`);
+      });
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      await c.query("ROLLBACK");
+      warn.mockRestore();
+    }
+    const { rows } = await c.query(`SELECT input_params::text AS kept FROM "${schema}".agent_runs WHERE id = $1`, [run.runId]);
+    expect(rows[0].kept).toContain("kept");
+    expect(await lists(run.runId)).toEqual([[], []]);
+  });
+
   it("carries a member after a no-break space in the role list", async () => {
     const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
     const scheduleRunId = await seedRun();

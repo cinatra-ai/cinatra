@@ -47,29 +47,21 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-it("carries the co-owners before the gate of the new run opens and before it starts", async () => {
+// red-first-expect: is not a function
+it("copies the co-owners in the transaction that creates the new run", async () => {
   const { runAgentRunTriggerReleaseJob } = await import("../trigger-release-job");
-  let carried = false;
-  tick.carry.mockImplementationOnce(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    carried = true;
-  });
-  const carriedAt: Record<string, boolean> = {};
-  tick.openGate.mockImplementationOnce(async () => {
-    carriedAt.gateOpens = carried;
-  });
-  tick.advance.mockImplementationOnce(async () => {
-    carriedAt.runStarts = carried;
-  });
   await runAgentRunTriggerReleaseJob({ runId: "schedule" }, "job-1");
-  // red-first-expect: to be called once with arguments
-  expect(tick.carry).toHaveBeenCalledExactlyOnceWith({
-    scheduleRunId: "schedule", runId: "copy", orgId: "org",
-  });
+  const [[asked]] = tick.launch.mock.calls as unknown as [[{ create: { input: {
+    withinCreateTx: (tx: unknown, run: { id: string; orgId: string }) => Promise<void>;
+  } } }]];
+  expect(tick.carry).not.toHaveBeenCalled();
+  const tx = {};
+  await asked.create.input.withinCreateTx(tx, { id: "copy", orgId: "org" });
+  expect(tick.carry).toHaveBeenCalledExactlyOnceWith(
+    { scheduleRunId: "schedule", runId: "copy", orgId: "org" }, tx,
+  );
   // The rule is asked in the transaction that copies, not here.
   expect(tick.template).not.toHaveBeenCalled();
-  expect(tick.launch).toHaveBeenCalledBefore(tick.carry);
-  expect(carriedAt).toEqual({ gateOpens: true, runStarts: true });
 });
 
 const read = vi.hoisted(() => vi.fn());

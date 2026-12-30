@@ -99,28 +99,33 @@ export async function clearRunRunBy(runId: string): Promise<void> {
  * WHAT THE RUN'S PAGE ASKS before it adds a co-owner is asked here: the person is human and
  * the policy row of the new run's agent, read as the page reads it,
  * admits co-owners (templateAdmitsRunCoOwners). The agent itself must still exist: a policy row
- * can outlive it. Both rows are held until the copy commits, the agent first, as its writer
+ * can outlive it. Both rows are held until the run and its copy commit, the agent first, as its writer
  * takes them. With no row there is nothing to hold, and nobody is carried.
  *
  * ONE STATEMENT reads both lists as they stood when it began, decides who is a person and
  * writes both copies: a change of the lists is in it whole or not at all. It holds
  * the membership rows until it commits and passes over one whose removal is under way, as the
- * notice does (./run-wait-notifier). No lock outlives the transaction. It locks no row of the
+ * notice does (./run-wait-notifier). No lock outlives that transaction. It locks no row of the
  * schedule's lists: a removal there never waits.
  */
-export async function carryCoOwnersToScheduledRun({
-  scheduleRunId,
-  runId,
-  orgId,
-}: {
-  scheduleRunId: string;
-  runId: string;
-  orgId: string;
-}): Promise<void> {
+export async function carryCoOwnersToScheduledRun(
+  {
+    scheduleRunId,
+    runId,
+    orgId,
+  }: {
+    scheduleRunId: string;
+    runId: string;
+    orgId: string;
+  },
+  // The transaction that creates the run: the copy is then a savepoint of it, so a copy
+  // that fails still leaves the run.
+  on: Pick<typeof db, "transaction"> = db,
+): Promise<void> {
   try {
     const namespace = sql.identifier(getTableConfig(runCoOwners).schema ?? "cinatra");
     const shared = sql`${namespace}.extension_co_owners`;
-    await db.transaction(async (tx) => {
+    await on.transaction(async (tx) => {
       const agent = await tx.execute<{ id: string }>(sql`
         SELECT agent.id FROM ${agentRuns} new_run
         JOIN ${agentTemplates} agent ON agent.id = new_run.template_id

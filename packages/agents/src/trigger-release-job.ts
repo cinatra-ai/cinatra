@@ -319,6 +319,12 @@ export async function runAgentRunTriggerReleaseJob(
               orgId: sourceRun.orgId,
               inputParams: source.inputParams ?? {},
               projectId: sourceRun.projectId,
+              // The co-owners arrive with the run: nobody can start it before it has them.
+              withinCreateTx: (tx, { id }) =>
+                carryCoOwnersToScheduledRun(
+                  { scheduleRunId: sourceRun.id, runId: id, orgId: sourceRun.orgId },
+                  tx as unknown as Parameters<typeof carryCoOwnersToScheduledRun>[1],
+                ),
             },
           },
           dispatch: {
@@ -330,11 +336,6 @@ export async function runAgentRunTriggerReleaseJob(
           throw new Error("the recurring tick's launch answered with a carrier that is not a run");
         }
         const newRun = launched.carrier.run;
-        await carryCoOwnersToScheduledRun({
-          scheduleRunId: sourceRun.id,
-          runId: newRun.id,
-          orgId: sourceRun.orgId,
-        });
         // Arm the new run as immediate so the gate opens at run-start.
         // We call createOrUpdateRunTrigger directly here (we are inside the worker
         // — no actor context). The setRunTriggerForActor service is for
