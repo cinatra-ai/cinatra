@@ -41,7 +41,7 @@ type Caller = {
 async function registeringInstall(caller: Caller) {
   if (caller.installId) {
     const row = await readInstalledExtensionById(caller.installId);
-    return row?.packageName === caller.packageName && isLive(row) && row.version === caller.packageVersion
+    return row?.packageName === caller.packageName && isLive(row) && liveVersion(row) === caller.packageVersion
       ? row
       : null;
   }
@@ -59,6 +59,15 @@ async function registeringInstall(caller: Caller) {
   // The code that runs is the image's, so its declaration says what it depends on:
   // the record keeps the dependencies it was first written with.
   return anchor ? { ...anchor, dependencies: image?.dependencies ?? [] } : null;
+}
+
+/**
+ * The version the row runs now, in the loader's order: an update in place rewrites
+ * `source.version` and the `version` column can stay behind.
+ */
+function liveVersion(row: { source?: unknown; version?: string | null }): string | null {
+  const ofSource = (row.source as { version?: unknown } | null | undefined)?.version;
+  return typeof ofSource === "string" ? ofSource : (row.version ?? null);
 }
 
 const isLive = (row: { status: string }) => row.status === "active" || row.status === "locked";
@@ -112,37 +121,38 @@ export async function storeToolResultRecords(
     const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
     const { betterAuthDb } = await import("@/lib/better-auth-db");
     for (const record of records) {
-      // Installation and membership as they are now, asked again for every record.
-      const install = await registeringInstall(caller);
-      if (!install) {
-        report("the registration has no live install record of its version");
-        return;
-      }
-      const admission = resolveArtifactDependencyAdmission({
-        packageName: caller.packageName,
-        packageVersion: caller.packageVersion,
-        cinatra: { dependencies: install.dependencies },
-        orgId,
-      });
-      if (!admitsArtifactType(admission, declaration.typeId)) {
-        report(`${caller.packageName} declares no artifact dependency that owns this type`);
-        return;
-      }
-      // Read on the database itself, so that nothing comes from the cache of the request.
-      const { orgRole } = await resolveActorGrantsForUserInOrg(userId, orgId, betterAuthDb);
-      if (!orgRole) {
-        report("the caller is no member of the organisation");
-        return;
-      }
-      const client = createSessionObjectsClient({
-        principalType: "HumanUser",
-        principalId: userId,
-        organizationId: orgId,
-        orgRole,
-        authSource: "worker",
-        policyVersion: POLICY_VERSION,
-      });
+      // What belongs to one record is in its own try: a lookup that fails drops that record only.
       try {
+        // Installation and membership as they are now, asked again for every record.
+        const install = await registeringInstall(caller);
+        if (!install) {
+          report("the registration has no live install record of its version");
+          return;
+        }
+        const admission = resolveArtifactDependencyAdmission({
+          packageName: caller.packageName,
+          packageVersion: caller.packageVersion,
+          cinatra: { dependencies: install.dependencies },
+          orgId,
+        });
+        if (!admitsArtifactType(admission, declaration.typeId)) {
+          report(`${caller.packageName} declares no artifact dependency that owns this type`);
+          return;
+        }
+        // Read on the database itself, so that nothing comes from the cache of the request.
+        const { orgRole } = await resolveActorGrantsForUserInOrg(userId, orgId, betterAuthDb);
+        if (!orgRole) {
+          report("the caller is no member of the organisation");
+          return;
+        }
+        const client = createSessionObjectsClient({
+          principalType: "HumanUser",
+          principalId: userId,
+          organizationId: orgId,
+          orgRole,
+          authSource: "worker",
+          policyVersion: POLICY_VERSION,
+        });
         await client.save({
           // The claim says who owns the type, the registry who defines it here: both.
           typeHint: declaration.typeId,

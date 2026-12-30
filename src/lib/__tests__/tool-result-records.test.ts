@@ -39,9 +39,19 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
 }));
 /** The membership roles the host reads where the call carries none. */
 let membership: string | undefined = "member";
-vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: {} }));
+/** The database itself, as the membership read has to be given it. */
+const database = vi.hoisted(() => ({ name: "the database itself" }));
+vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: database }));
+/** What each membership read was given; a queued error is thrown by the next one. */
+const membershipReads: unknown[][] = [];
+const membershipFailures: Error[] = [];
 vi.mock("@/lib/auth-session", () => ({
-  resolveActorGrantsForUserInOrg: async () => ({ orgRole: membership, projectGrants: [], teamIds: [] }),
+  resolveActorGrantsForUserInOrg: async (...args: unknown[]) => {
+    membershipReads.push(args);
+    const failure = membershipFailures.shift();
+    if (failure) throw failure;
+    return { orgRole: membership, projectGrants: [], teamIds: [] };
+  },
   getActorContext: async () => undefined,
 }));
 /** What the image declares the connector depends on. */
@@ -125,6 +135,8 @@ const CHAT = { orgId: "org-1", userId: "user-1", delegatedActor: { delegation: "
 beforeEach(() => {
   image.dependencies = DEPENDENCIES;
   afterSave = null;
+  membershipReads.length = 0;
+  membershipFailures.length = 0;
   saved.length = 0;
   actors.length = 0;
   asked.length = 0;
@@ -285,6 +297,31 @@ describe("the records a tool's result states", () => {
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(said));
     // The call itself stays a success.
     expect(answer).toEqual({ record: [RECORD, { key: "k-2" }] });
+  });
+
+  it("reads the membership on the database itself, once for every record", async () => {
+    await inFrame(FRAME, () => register(RECORDS, { record: [RECORD, { key: "k-2" }] })({}));
+    expect(membershipReads).toEqual([
+      ["user-1", "org-1", database],
+      ["user-1", "org-1", database],
+    ]);
+  });
+
+  it("a lookup that fails for one record does not drop the ones after it", async () => {
+    membershipFailures.push(new Error("the database is busy"));
+    await inFrame(FRAME, () => register(RECORDS, { record: [RECORD, { key: "k-2" }] })({}));
+    expect(saved.map((s) => s.rawData)).toEqual([{ key: "k-2" }]);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("the database is busy"));
+  });
+
+  it.each([
+    ["stores for the version the source names, though the column is behind", "2.0.0", 1],
+    ["stores nothing for the earlier version that the column still names", "1.0.0", 0],
+  ])("after an update in place, %s", async (_name, registered, stored) => {
+    installed = [row({ version: "1.0.0", source: { type: "verdaccio", version: "2.0.0" } })];
+    const options = { resolvedVersion: registered, installId: "iext-1" };
+    await inFrame(FRAME, () => register(RECORDS, { record: RECORD }, options)({}));
+    expect(saved).toHaveLength(stored);
   });
 
   it("a refused record does not drop the ones after it", async () => {
