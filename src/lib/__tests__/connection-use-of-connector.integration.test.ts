@@ -341,14 +341,14 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
     else expect(got).toEqual(refused.startsWith("run_") ? RUN_REFUSED : REFUSED);
   });
 
-  it.each(["scheduled", "recurring"] as const)("a run stays without a connection after its %s schedule is removed", async (triggerType) => {
+  it.each(["scheduled", "recurring"] as const)("a run whose %s schedule its person switches to immediate uses a connection", async (triggerType) => {
     const connection = await connect("owner");
     const call = await runCall(OWNER);
-    const { createOrUpdateRunTrigger, deleteRunTriggerByRunId } = await import("@cinatra-ai/agents/trigger-store");
+    const { createOrUpdateRunTrigger } = await import("@cinatra-ai/agents/trigger-store");
     await createOrUpdateRunTrigger({ runId: call.runId!, triggerType });
-    await deleteRunTriggerByRunId(call.runId!);
     expect(await ask(connection.connectionId, call)).toEqual(RUN_REFUSED);
-    expect(await records(connection)).toMatchObject([{ reason: "run_not_started_by_person", run: call.runId }]);
+    await createOrUpdateRunTrigger({ runId: call.runId!, triggerType: "immediate" });
+    expect(await ask(connection.connectionId, call)).toEqual({ answer: undefined });
   });
 
   it("records the refusal of each run, also for the same connection and reason", async () => {

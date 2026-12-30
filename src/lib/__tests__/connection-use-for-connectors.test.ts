@@ -21,6 +21,11 @@ vi.mock("@/lib/extension-capabilities-registry", async (original) => ({
   readConnectionKeyDeclarers: declarers,
 }));
 const audit = vi.hoisted(() => vi.fn());
+vi.mock("@cinatra-ai/agents", () => ({
+  readAgentRunById: async () => {
+    throw new Error("made-up run store failure");
+  },
+}));
 vi.mock("@/lib/authz/audit", () => ({ logDeniedAuditEventStrictWithCooldown: audit }));
 
 const OWN = "@example/mail-connector";
@@ -92,4 +97,15 @@ it("names the asking connector itself, whatever the connector passes", async () 
   const bound = provider!.impl as { withConnectionForCurrentCall: (...args: unknown[]) => Promise<unknown> };
   await bound.withConnectionForCurrentCall(question, read, "@example/other-connector");
   expect(member).toHaveBeenCalledWith(question, read, OWN);
+});
+
+it("names the run on the record where a lookup about it fails", async () => {
+  Object.assign(frame, { delegatedActor: { delegation: "agent_run", runId: "run-made-up", userId: "owner", orgId: "home" } });
+  try {
+    await expect(withConnectionForCurrentCall(question, read, OWN)).rejects.toMatchObject({ connectionUseDenied: true });
+  } finally {
+    delete (frame as { delegatedActor?: unknown }).delegatedActor;
+  }
+  expect(reasons()).toEqual(["decision_failed"]);
+  expect(JSON.stringify(audit.mock.calls)).toContain("run-made-up");
 });
