@@ -101,7 +101,8 @@ vi.mock("@/lib/generated/artifact-renderers", () => ({
       resolution: "guardedOptional",
       packageName: "@vendor/marketplace-artifact",
       slot: "detail",
-      representations: ["image/*"],
+      // The second form is on the host list, so only the `resolution` keeps it out.
+      representations: ["image/*", "text/csv"],
       propsApiVersion: 1,
       load: async () => ({}),
     },
@@ -166,7 +167,7 @@ describe("registrar projects ONLY resolution:required entries as system bases", 
     // The required base is bound to the one form it names on its preview, on both
     // slots: `image/*` on its detail view adds no other form.
     expect(specs.filter((s) => s.packageName === SYSTEM).map((s) => `${s.pattern} ${s.slot}`).sort()).toEqual(["image/png detail", "image/png preview"]);
-    // The guardedOptional artifact — same `image/*` representation — is never
+    // The guardedOptional artifact — it draws a form of the host list — is never
     // auto-bound as a system provider (would be activate-without-install).
     expect(specs.some((s) => s.packageName === NON_SYSTEM)).toBe(false);
   });

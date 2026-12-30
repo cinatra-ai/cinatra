@@ -212,6 +212,8 @@ test("the matcher ranks exact over type-wildcard over */*", () => {
 // ---------------------------------------------------------------------------
 
 const ENTRIES = [
+  // Names its form on the preview alone.
+  { key: "@acme/note-artifact::preview", resolution: "required", packageName: "@acme/note-artifact", slot: "preview", representations: ["text/plain"] },
   { key: "@acme/image-artifact::detail", resolution: "required", packageName: "@acme/image-artifact", slot: "detail", representations: ["image/*"] },
   { key: "@acme/snap-artifact::detail", resolution: "guardedOptional", packageName: "@acme/snap-artifact", slot: "detail", representations: ["application/x-snap"] },
   { key: "@acme/image-artifact::preview", resolution: "required", packageName: "@acme/image-artifact", slot: "preview", representations: ["image/*"] },
@@ -259,6 +261,9 @@ test("a type whose form is bound only by its base's own declaration is no floor 
 test("only the slot the review path resolves at is projected", () => {
   const bound = boundRepresentationProviders(ENTRIES, ALLOW, CLASSES, "detail");
   for (const pkg of bound.values()) assert.equal(pkg, "@acme/image-artifact");
+  // The form that only a preview names is bound there, and not at `detail`.
+  assert.equal(bound.has("text/plain"), false);
+  assert.equal(boundRepresentationProviders(ENTRIES, ALLOW, CLASSES, "preview").get("text/plain"), "@acme/note-artifact");
 });
 
 // ---------------------------------------------------------------------------
