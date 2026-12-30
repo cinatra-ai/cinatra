@@ -123,6 +123,7 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
     ["a call without a person does not", "workspace", frame("", { userId: null }), "no_person_or_organization"],
     ["a call outside any frame does not", "workspace", null, "no_person_or_organization"],
     ["a caller that only carries the id of the owner does not", "owner", frame(OWNER, { userIsCaller: false }), "person_is_not_the_caller"],
+    ["a model call does not when the transport does not say the person calls", "owner", frame(OWNER, { userIsCaller: undefined }), "service_account"],
     ["the owner uses one without an organization", "owner", frame(OWNER), null, null],
     ["nobody else does, also when it is shared", "workspace", frame(MEMBER), "not_visible", null],
   ];
@@ -223,6 +224,28 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
     expect(await records(connection)).toMatchObject([{ decision: "denied", reason: "service_account", person: OWNER }]);
   });
 
+  it("refuses a model actor frame that carries a delegating person", async () => {
+    const actor: ActorContext = {
+      principalType: "ServiceAccount", principalId: "made-up-model", delegatedBy: OWNER, organizationId: OWN,
+      authSource: "mcp", policyVersion: "test",
+    };
+    const connection = await connect("owner");
+    expect(await withActorContext(actor, () => ask(connection.connectionId, null))).toEqual(REFUSED);
+    expect(await withActorContext(actor, () => ask(connection.connectionId, frame(OWNER)))).toEqual(REFUSED);
+    const made = await records(connection);
+    expect(made.map((record) => [record.decision, record.reason])).toEqual([["denied", "service_account"]]);
+  });
+
+  it.each([["a NUL character", "a\u0000b"], ["a lone surrogate", "a\ud800b"]])(
+    "records an id with %s by its length only",
+    async (_name, connectionId) => {
+      expect(await ask(connectionId, frame(OWNER))).toEqual(REFUSED);
+      expect(await records({ id: "", connectionId: "invalid (length 3)" })).toContainEqual(
+        expect.objectContaining({ decision: "denied", reason: "invalid_input", person: OWNER }),
+      );
+    },
+  );
+
   it("records a refusal of its own when the question to the store fails", async () => {
     const connection = await connect("owner");
     await db.query('ALTER TABLE public."member" RENAME TO member_away');
@@ -248,8 +271,8 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
 
   it("takes nothing about the caller from the connector", async () => {
     const connection = await connect("owner");
-    const claimed = { userId: OWNER, organizationId: OWN, runId: "made-up" };
+    const claimed = { userId: OWNER, organizationId: OTHER, runId: "made-up" };
     expect(await ask(connection.connectionId, frame(MEMBER), claimed)).toEqual(REFUSED);
-    expect(await records(connection)).toMatchObject([{ decision: "denied", person: MEMBER, run: null }]);
+    expect(await records(connection)).toMatchObject([{ decision: "denied", reason: "not_visible", person: MEMBER, run: null }]);
   });
 });

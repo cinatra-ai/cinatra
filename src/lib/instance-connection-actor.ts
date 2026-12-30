@@ -308,6 +308,13 @@ export async function authorizeWorkerConnectionUse(input: {
 const CONNECTION_NOT_OPEN =
   "This connection is not open to this call. Its owner or an administrator of the organization can give access.";
 
+/** Control characters and lone surrogates: the database refuses a record that holds some of them. */
+const UNRECORDABLE = /[\p{Cc}\p{Cs}]/u;
+const isRecordable = (text: unknown): boolean => typeof text === "string" && text.length <= 256 && !UNRECORDABLE.test(text);
+/** A record holds the text of the one who asks, or of an invalid one only its length. */
+const recorded = (text: unknown): string =>
+  isRecordable(text) ? (text as string) : `invalid (length ${typeof text === "string" ? text.length : 0})`;
+
 /**
  * May the CURRENT CALL use the saved connection with this id (cinatra#7169)?
  * For a connector that is given an account by its id. It returns when the call
@@ -320,7 +327,8 @@ const CONNECTION_NOT_OPEN =
  * read now, and the sharing setting decides as in `enforceConnectionUseForCall`.
  * NO seeding: a connection without a recorded owner is used by nobody here. A
  * service account is not a person, and a caller that only carries the id of a
- * person is not that person.
+ * person is not that person. The model call of the MCP transport counts for the
+ * person only where the transport says that this person is calling.
  *
  * A question that cannot be answered is a refusal too, with a record of its own.
  * No connector can ask yet: the host does not publish this to them.
@@ -332,12 +340,16 @@ export async function enforceConnectionUseForCurrentCall(input: {
   source: string;
 }): Promise<void> {
   const call: ConnectionCall = { userId: null, organizationId: null };
+  const valid = [input.connectorKey, input.connectionId, input.source].every(isRecordable);
+  const asked = {
+    connectorKey: recorded(input.connectorKey), connectionId: recorded(input.connectionId), source: recorded(input.source),
+  };
   try {
-    await decideForCurrentCall(input, call);
+    await decideForCurrentCall(asked, valid, call);
   } catch (error) {
     // A refusal of the decision has its record. Anything else is recorded here, and
     // the error itself stays inside the host.
-    if (!isConnectionUseDeniedError(error)) await recordUnansweredQuestion(input, call).catch(() => {});
+    if (!isConnectionUseDeniedError(error)) await recordUnansweredQuestion(asked, call).catch(() => {});
     const { ConnectionUseDeniedError } = await import("@/lib/connection-use-gate");
     throw new ConnectionUseDeniedError({ statusCode: 403, reason: "forbidden", message: CONNECTION_NOT_OPEN });
   }
@@ -358,6 +370,7 @@ async function recordUnansweredQuestion(
 /** `call` is filled as soon as the caller is known, so that every record names it. */
 async function decideForCurrentCall(
   input: { connectorKey: string; connectionId: string; source: string },
+  valid: boolean,
   call: ConnectionCall,
 ): Promise<void> {
   const { connectorKey, connectionId, source } = input;
@@ -376,11 +389,18 @@ async function decideForCurrentCall(
       connectorKey, registrationId: null, connectionId, reason, call, source, message: CONNECTION_NOT_OPEN,
     });
 
-  // By what it is, also when it acts with a delegating person. The model actor of
-  // the MCP transport has the same type and stands for the person of its frame.
-  if (actor?.principalType === "ServiceAccount" && actor.authSource !== "mcp") return refuse("service_account");
+  if (!valid) return refuse("invalid_input");
   if (!userId || !organizationId) return refuse("no_person_or_organization");
   if (frame?.userIsCaller === false && frame.userId === userId) return refuse("person_is_not_the_caller");
+  // By what it is, also when it acts with a delegating person. The model actor of
+  // the MCP transport has the same type: it counts only when no actor frame
+  // stands before the transport frame and the transport says this person calls.
+  if (actor?.principalType === "ServiceAccount") {
+    const { getActorContext } = await import("@cinatra-ai/llm");
+    const personCalls =
+      !getActorContext() && actor.authSource === "mcp" && frame?.userIsCaller === true && frame.userId === userId;
+    if (!personCalls) return refuse("service_account");
+  }
 
   const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
   const { betterAuthDb } = await import("@/lib/better-auth-db");
