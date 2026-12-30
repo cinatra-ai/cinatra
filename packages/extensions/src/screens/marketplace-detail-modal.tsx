@@ -745,7 +745,10 @@ function ReviewsTab({ detail }: { detail: MarketplaceDetailView }) {
         <div className="flex items-center gap-4">
           {/* §V average numeral: Archivo italic 800 40px ink at line-height 1
               — the named `text-rating-average` token (globals.css @theme). */}
-          <span className="font-display text-rating-average font-extrabold italic text-foreground">
+          <span
+            data-slot="marketplace-rating-average"
+            className="font-display text-rating-average font-extrabold italic text-muted-foreground"
+          >
             {ratingSummary.average.toFixed(1)}
           </span>
           <span>
