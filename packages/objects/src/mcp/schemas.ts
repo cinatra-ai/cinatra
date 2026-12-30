@@ -97,6 +97,9 @@ export const objectsSaveSchema = z.object({
   // SAVE AS THE NAMED TYPE OR NOT AT ALL. With `exactType: true` a `typeHint` that
   // is not registered is refused: no model is asked to find a type for the data.
   exactType: z.boolean().optional(),
+  // With `exactType`: the definition an in-process caller admitted, held by identity. The save
+  // is refused when the type is defined otherwise by the time of the write.
+  admittedDefinition: z.unknown().optional(),
 }).strict();
 
 export const objectsListSchema = z.object({

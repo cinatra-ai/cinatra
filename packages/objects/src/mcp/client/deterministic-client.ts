@@ -47,6 +47,7 @@ export function createDeterministicObjectsClient(input: {
       projectId?: string | null;
       // Save as `typeHint` or not at all.
       exactType?: boolean;
+      admittedDefinition?: unknown;
     }) =>
       // changeSetId surfaced so create actions can offer Undo.
       invoke<{ objectId: string; type: string; isNew: boolean; wasMerged: boolean; confidence: number; changeSetId?: string }>(

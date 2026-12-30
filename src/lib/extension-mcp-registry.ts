@@ -345,6 +345,8 @@ async function storeToolResultRecords(
           report(`${caller.packageName} declares no artifact dependency that both owns and defines this type`);
           return;
         }
+        // The definition the save is bound to: the one admitted and checked here.
+        const admittedDefinition = objectTypeRegistry.resolve(declaration.typeId);
         // One plain copy is both checked and saved: what a copy drops cannot name the row.
         const record = JSON.parse(JSON.stringify(stated)) as Record<string, unknown>;
         // The type has to give it: an external id alone is not enough. The save names the row by one first.
@@ -370,6 +372,7 @@ async function storeToolResultRecords(
           typeHint: declaration.typeId,
           // The type can be unloaded while the lookups above run.
           exactType: true,
+          admittedDefinition,
           rawData: record,
           // Stated on every save: a record that now has a wider scope is not written again.
           ownerLevel: "user",

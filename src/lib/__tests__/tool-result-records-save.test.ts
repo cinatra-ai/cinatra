@@ -49,10 +49,16 @@ vi.mock("@/lib/objects/claim-activation-gate", () => ({
 }));
 vi.mock("@/lib/objects/draftable-lock-gate", () => ({ assertDraftableWriteAllowed: async () => {} }));
 let orgRole = "member";
+/** Runs once, during the membership lookup. */
+let duringLookup: null | (() => void) = null;
 vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: {} }));
 vi.mock("@/lib/auth-session", () => ({
   resolveOrgRoleForUser: async () => "member",
-  resolveActorGrantsForUserInOrg: async () => ({ orgRole, projectGrants: [], teamIds: [] }),
+  resolveActorGrantsForUserInOrg: async () => {
+    duringLookup?.();
+    duringLookup = null;
+    return { orgRole, projectGrants: [], teamIds: [] };
+  },
   getActorContext: async () => undefined,
 }));
 
@@ -125,6 +131,7 @@ beforeEach(() => {
   store.clear();
   note = "first";
   orgRole = "member";
+  duringLookup = null;
   installed = [{
     id: "iext-1", packageName: "@example/connector", organizationId: null, version: "1.0.0", status: "active",
     dependencies: [{ packageName: "@example/records", kind: "artifact" }], source: { type: "verdaccio", version: "1.0.0" },
@@ -167,6 +174,20 @@ describe("the records of a tool's result, saved", () => {
     await call("user-2");
     expect(rows()).toEqual([["user", "user-1", "private", "first"]]);
     expect(console.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["without an identity", undefined],
+    ["with another identity", (data: { key?: string }) => "other:" + data.key],
+  ])("stores nothing when the type is defined anew %s during the lookups", async (_name, identityKey) => {
+    duringLookup = () =>
+      objectTypeRegistry.register(
+        { type: TYPE, identityKey, schema: { safeParse: (data: unknown) => ({ success: true, data }) } } as never,
+        "@example/records",
+      );
+    await call("user-1");
+    expect(rows()).toEqual([]);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("no longer stands"));
   });
 
   it("does not write a record again after its scope was widened, and says so", async () => {

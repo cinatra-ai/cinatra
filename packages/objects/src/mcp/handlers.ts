@@ -2069,6 +2069,7 @@ const OBJECTS_COLLISION_ROW_DELETED = "OBJECTS_COLLISION_ROW_DELETED" as const;
  *  gives no identity (cinatra#6285; documented in packages/objects/AGENTS.md):
  *  without an identity there is no record it could be absent by. */
 const OBJECTS_IF_ABSENT_NO_IDENTITY = "OBJECTS_IF_ABSENT_NO_IDENTITY" as const;
+const OBJECTS_EXACT_TYPE_NOT_HELD = "OBJECTS_EXACT_TYPE_NOT_HELD" as const;
 
 /**
  * THE ANSWER OF AN `ifAbsent` SAVE THAT FOUND ITS RECORD (cinatra#6285): the
@@ -2499,6 +2500,18 @@ export function createObjectsPrimitiveHandlers() {
       // knowledge-graph-mcp 1.0.x rejects custom UUIDs for new episodes;
       // Graphiti assigns its own and we locate episodes by _cinatra.objectId.
       const identityHash = resolveIdentity(persistedType, persistedData);
+      // An exact save writes only with an identity, and only while the definition its caller
+      // admitted still stands: a type can be reloaded while a save is on its way. Nothing is
+      // awaited between this check and the identity above.
+      const admitted = input.admittedDefinition;
+      if (input.exactType && (!identityHash || (admitted !== undefined && objectTypeRegistry.resolve(persistedType) !== admitted))) {
+        throw new PrimitiveInvocationError({
+          code: OBJECTS_EXACT_TYPE_NOT_HELD,
+          message: `"${persistedType}" no longer stands as it was named, or gives this record no identity`,
+          retryable: false,
+          details: { attemptedType: persistedType },
+        });
+      }
       if (ifAbsent && !identityHash) {
         throw new PrimitiveInvocationError({
           code: OBJECTS_IF_ABSENT_NO_IDENTITY,
