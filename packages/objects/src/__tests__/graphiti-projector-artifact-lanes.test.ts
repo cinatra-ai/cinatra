@@ -33,6 +33,15 @@ vi.mock("../graphiti-client", () => ({
   })),
   addEpisode: vi.fn(),
   deleteEpisode: vi.fn(),
+  // The graph's list of entries: one per row, under an id that the graph gave it.
+  getEpisodes: vi.fn(async ({ group_ids }: { group_ids: string[] }) => ({
+    episodes: ["obj-art-1", "obj-clm-1"].map((objectId) => ({
+      uuid: `graph-id-of-${objectId}-in-${group_ids[0]}`,
+      name: "",
+      group_id: group_ids[0],
+      content: JSON.stringify({ _cinatra: { objectId, version: 1 } }),
+    })),
+  })),
   identityHashToUuid: (h: string, g: string) => `${h}@${g}`,
 }));
 vi.mock("@/lib/objects/artifact-claim-store", () => ({
@@ -201,9 +210,9 @@ describe("generic artifact row — AC2 lane-move", () => {
     runPg.mockReturnValue([{ rows: [], rowCount: 1 }]);
     const result = await projectObjectToGraphiti({ objectId: "obj-art-1", objectVersion: 2, orgId: ORG });
     expect(result.skipped).toBeUndefined();
-    // Prior-lane episode deleted, located via projected_group_id (not re-derived).
+    // Prior-lane episode deleted, found in the lane of projected_group_id (not re-derived).
     expect(delEp).toHaveBeenCalledOnce();
-    expect(delEp.mock.calls[0][0]).toEqual({ uuid: `obj-art-1@${priorLane}` });
+    expect(delEp.mock.calls[0][0]).toEqual({ uuid: `graph-id-of-obj-art-1-in-${priorLane}` });
     // Re-projected into the ambient lane with the NEW lane's UUID.
     expect(addEp.mock.calls[0][0].group_id).toBe(BASE);
     const markCall = runPg.mock.calls.find((c) => /projected_group_id\s*=\s*\$4/.test(c[0]?.queries?.[0]?.text ?? ""));
@@ -229,7 +238,7 @@ describe("generic artifact row — AC2 lane-move", () => {
     const result = await projectObjectToGraphiti({ objectId: "obj-art-1", objectVersion: 2, orgId: ORG });
     expect(result.skipped).toBe(true);
     expect(addEp).not.toHaveBeenCalled();
-    expect(delEp.mock.calls[0][0]).toEqual({ uuid: `obj-art-1@${priorLane}` });
+    expect(delEp.mock.calls[0][0]).toEqual({ uuid: `graph-id-of-obj-art-1-in-${priorLane}` });
     const retractCall = runPg.mock.calls.find((c) => {
       const t = c[0]?.queries?.[0]?.text ?? "";
       return /projected_group_id\s*=\s*NULL/.test(t) && /graphiti_episode_uuid\s*=\s*NULL/.test(t);
@@ -298,7 +307,7 @@ describe("claimed faceted row — AC1 scope-derived lane; 'raw' opt-in stays amb
     await projectObjectToGraphiti({ objectId: "obj-clm-1", objectVersion: 2, orgId: ORG });
     // Prior nested-lane episode purged.
     expect(delEp).toHaveBeenCalledOnce();
-    expect(delEp.mock.calls[0][0]).toEqual({ uuid: `obj-clm-1@${priorLane}` });
+    expect(delEp.mock.calls[0][0]).toEqual({ uuid: `graph-id-of-obj-clm-1-in-${priorLane}` });
     // Re-projected raw into the ambient org lane.
     expect(addEp.mock.calls[0][0].group_id).toBe(BASE);
     const body = JSON.parse(addEp.mock.calls[0][0].episode_body);
@@ -331,7 +340,7 @@ describe("claimed faceted row — AC1 scope-derived lane; 'raw' opt-in stays amb
     expect(addEp).not.toHaveBeenCalled();
     // Prior nested-lane episode purged.
     expect(delEp).toHaveBeenCalledOnce();
-    expect(delEp.mock.calls[0][0]).toEqual({ uuid: `obj-clm-1@${priorLane}` });
+    expect(delEp.mock.calls[0][0]).toEqual({ uuid: `graph-id-of-obj-clm-1-in-${priorLane}` });
     // Bookkeeping retracted (projected_group_id + episode uuid cleared).
     const retractCall = runPg.mock.calls.find((c) => {
       const t = c[0]?.queries?.[0]?.text ?? "";

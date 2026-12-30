@@ -22,6 +22,15 @@ vi.mock("../graphiti-client", () => ({
   })),
   addEpisode: vi.fn(),
   deleteEpisode: vi.fn(),
+  // The graph's list of entries: one per row, under an id that the graph gave it.
+  getEpisodes: vi.fn(async ({ group_ids }: { group_ids: string[] }) => ({
+    episodes: ["obj-1"].map((objectId) => ({
+      uuid: `graph-id-of-${objectId}`,
+      name: "",
+      group_id: group_ids[0],
+      content: JSON.stringify({ _cinatra: { objectId, version: 1 } }),
+    })),
+  })),
   identityHashToUuid: (h: string) => h,
 }));
 vi.mock("@/lib/objects/effective-identity", () => ({

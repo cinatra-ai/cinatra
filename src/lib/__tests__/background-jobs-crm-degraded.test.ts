@@ -13,6 +13,7 @@ const { processGraphitiProjectionCycleMock } = vi.hoisted(() => ({
   processGraphitiProjectionCycleMock: vi.fn(async () => ({
     processed: 0,
     failed: 0,
+    waiting: 0,
     epochBumps: 0,
     journalsAdvanced: 0,
     journalsOpen: 0,
@@ -86,7 +87,7 @@ describe("GRAPHITI_PROJECTION_REPAIR runs no CRM sync bootstrap (cinatra#6463)",
     registerAllObjectTypesMock.mockImplementationOnce(() => calls.push("types"));
     processGraphitiProjectionCycleMock.mockImplementationOnce(async () => {
       calls.push("outbox");
-      return { processed: 0, failed: 0, epochBumps: 0, journalsAdvanced: 0, journalsOpen: 0 };
+      return { processed: 0, failed: 0, waiting: 0, epochBumps: 0, journalsAdvanced: 0, journalsOpen: 0 };
     });
     await dispatchBackgroundJob(
       makeJob(BACKGROUND_JOB_NAMES.GRAPHITI_PROJECTION_REPAIR, {}, "anonymous-duplicate"),
@@ -102,7 +103,7 @@ describe("GRAPHITI_PROJECTION_REPAIR runs no CRM sync bootstrap (cinatra#6463)",
     });
     processGraphitiProjectionCycleMock.mockImplementationOnce(async () => {
       calls.push("outbox");
-      return { processed: 0, failed: 0, epochBumps: 0, journalsAdvanced: 0, journalsOpen: 0 };
+      return { processed: 0, failed: 0, waiting: 0, epochBumps: 0, journalsAdvanced: 0, journalsOpen: 0 };
     });
     await dispatchBackgroundJob(
       makeJob(BACKGROUND_JOB_NAMES.GRAPHITI_PROJECTION_REPAIR, {}, "anonymous-duplicate"),
@@ -114,7 +115,7 @@ describe("GRAPHITI_PROJECTION_REPAIR runs no CRM sync bootstrap (cinatra#6463)",
     const order: string[] = [];
     processGraphitiProjectionCycleMock.mockImplementationOnce(async () => {
       order.push("projection-cycle");
-      return { processed: 0, failed: 0, epochBumps: 0, journalsAdvanced: 0, journalsOpen: 0 };
+      return { processed: 0, failed: 0, waiting: 0, epochBumps: 0, journalsAdvanced: 0, journalsOpen: 0 };
     });
     processBindingReconcileQueueMock.mockImplementationOnce(() => {
       order.push("binding-drain");

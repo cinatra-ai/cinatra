@@ -463,7 +463,7 @@ export interface DriveRebuildOptions {
   replayBatchSize?: number;
   /** Replay batch statements per journal per call (bounds one cycle's work). */
   maxReplayBatches?: number;
-  /** Episode fetch cap for verification (Graphiti get_episodes ceiling: 2000). */
+  /** Episode fetch cap for verification (at most 2000). */
   episodeFetchCap?: number;
 }
 
@@ -577,7 +577,8 @@ async function runClearingPhase(journal: RebuildJournalRow): Promise<boolean> {
   // rebuild does not own), so superseding a pending nested write-path item here
   // would drop it with no re-enqueue — the row would never project. Those items
   // are left to the write-path projector (NULL-epoch) / the stale-epoch fence
-  // (any old epoch-stamped leftover). Ambient-scoped lane-eligible items ARE
+  // (any old epoch-stamped leftover). A 'delete' is left too: the replay does not
+  // deliver deleted rows, and the entry can be in a nested lane. Ambient-scoped lane-eligible items ARE
   // re-delivered by the replay, so they supersede like any ambient row.
   run([
     {
@@ -588,6 +589,7 @@ async function runClearingPhase(journal: RebuildJournalRow): Promise<boolean> {
              WHERE ((j.org_id IS NULL AND o.org_id IS NULL) OR o.org_id = j.org_id)
                AND o.status IN ('pending', 'failed')
                AND (o.projection_epoch IS NULL OR o.projection_epoch < $3)
+               AND o.operation <> 'delete'
                AND NOT EXISTS (
                  SELECT 1 FROM "${q}"."objects" om
                  WHERE om.id = o.object_id AND ${nonAmbientLaneReplaySql("om", "$4::text[]")}
@@ -609,13 +611,14 @@ async function runClearingPhase(journal: RebuildJournalRow): Promise<boolean> {
   // would strand a live nested-lane episode as "unprojected" forever.
   // Ambient-scoped lane-eligible rows ARE reset (their ambient episode was just
   // cleared; the replay re-drives them) exactly like any ambient row.
+  // graphiti_projected_at stays: a lane move among them must still know whether an
+  // entry can be in the graph's queue.
   run([
     {
       text: `UPDATE "${q}"."objects" o
              SET graphiti_projected_version = NULL,
                  graphiti_episode_uuid = NULL,
                  graphiti_sync_status = 'pending',
-                 graphiti_projected_at = NULL,
                  graphiti_projection_error = NULL
              FROM (SELECT $1::text AS org_id) j
              WHERE ((j.org_id IS NULL AND o.org_id IS NULL) OR o.org_id = j.org_id)
@@ -913,6 +916,8 @@ export interface ProjectionCycleResult {
   journalsOpen: number;
   processed: number;
   failed: number;
+  /** Jobs that wait for the graph to write an entry. */
+  waiting: number;
 }
 
 /**
@@ -939,6 +944,7 @@ export async function processGraphitiProjectionCycle(options?: {
     journalsOpen: drive.open,
     processed: outbox.processed,
     failed: outbox.failed,
+    waiting: outbox.waiting,
   };
 }
 

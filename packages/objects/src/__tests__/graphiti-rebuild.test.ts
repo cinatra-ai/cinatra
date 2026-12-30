@@ -13,7 +13,7 @@ vi.mock("@/lib/database", () => ({
   getPostgresConnectionString: () => "postgres://test",
   postgresSchema: "cinatra",
 }));
-vi.mock("./graphiti-client", () => ({
+vi.mock("../graphiti-client", () => ({
   addEpisode: vi.fn(),
   deleteEpisode: vi.fn(),
   getEpisodes: vi.fn(async () => ({ episodes: [] })),
@@ -313,6 +313,32 @@ describe("driveGraphitiRebuild", () => {
   });
 });
 
+describe("the clearing phase and rows that leave the graph (cinatra#5114)", () => {
+  const journal = { id: "j-1", group_id: "cinatra-org-org-1", org_id: "org-1", from_epoch: 1, to_epoch: 2, phase: "clearing", checkpoint: null, stats: null, reason: null, attempts: 0, last_error: null };
+  /** Every statement of the phase, up to its end. */
+  async function clearing() {
+    runPg.mockImplementation(
+      pgRouter([
+        [/count\(\*\)::int\s+AS\s+n/i, [{ rows: [{ n: 0 }] }]],
+        [/SELECT[\s\S]*FROM\s+"cinatra"\."graphiti_rebuild_journal"/i, [{ rows: [journal] }]],
+      ]),
+    );
+    await driveGraphitiRebuild();
+    return runPg.mock.calls.map((c) => String(c[0].queries[0].text));
+  }
+
+  it("does not settle a job that removes a deleted row", async () => {
+    const settle = (await clearing()).find((text) => text.includes("superseded by"));
+    expect(settle).toMatch(/AND o\.operation <> 'delete'/);
+  });
+
+  it("keeps the time of the last hand-over, which a lane move waits by", async () => {
+    const reset = (await clearing()).find((text) => /SET graphiti_projected_version = NULL/.test(text));
+    expect(reset).toBeDefined();
+    expect(reset).not.toContain("graphiti_projected_at");
+  });
+});
+
 describe("processGraphitiProjectionCycle", () => {
   it("runs all three stages and returns a well-formed cycle result even when idle", async () => {
     runPg.mockReturnValue([{ rows: [], rowCount: 0 }]);
@@ -324,6 +350,7 @@ describe("processGraphitiProjectionCycle", () => {
       journalsOpen: 0,
       processed: 0,
       failed: 0,
+      waiting: 0,
     });
   });
 });

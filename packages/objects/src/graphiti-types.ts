@@ -37,7 +37,7 @@ export const searchNodesInputSchema = z.object({
 // Tool name: "get_episodes" — takes group_ids (array) + max_episodes
 export const getEpisodesInputSchema = z.object({
   group_ids: z.array(z.string()),
-  max_episodes: z.number().int().min(1).max(2000).optional(),
+  max_episodes: z.number().int().min(1).optional(),
 });
 
 export const deleteEpisodeInputSchema = z.object({

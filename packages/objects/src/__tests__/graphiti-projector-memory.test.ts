@@ -31,6 +31,15 @@ vi.mock("../graphiti-client", () => ({
   })),
   addEpisode: vi.fn(),
   deleteEpisode: vi.fn(),
+  // The graph's list of entries: one per row, under an id that the graph gave it.
+  getEpisodes: vi.fn(async ({ group_ids }: { group_ids: string[] }) => ({
+    episodes: ["obj-mem-1"].map((objectId) => ({
+      uuid: `graph-id-of-${objectId}-in-${group_ids[0]}`,
+      name: "",
+      group_id: group_ids[0],
+      content: JSON.stringify({ _cinatra: { objectId, version: 1 } }),
+    })),
+  })),
   identityHashToUuid: (h: string, g: string) => `${h}@${g}`,
 }));
 
@@ -233,9 +242,9 @@ describe("memory-concept lane-move — AC2", () => {
     const result = await projectObjectToGraphiti({ objectId: "obj-mem-1", objectVersion: 2, orgId: ORG });
     expect(result.skipped).toBeUndefined();
 
-    // (b) deletes the prior-lane episode, located via projected_group_id.
+    // (b) deletes the prior-lane episode, found in the lane of projected_group_id.
     expect(delEp).toHaveBeenCalledOnce();
-    expect(delEp.mock.calls[0][0]).toEqual({ uuid: `obj-mem-1@${priorLane}` });
+    expect(delEp.mock.calls[0][0]).toEqual({ uuid: `graph-id-of-obj-mem-1-in-${priorLane}` });
 
     // (c) re-projects into the NEW (ambient) lane with the lane-scoped UUID.
     expect(addEp).toHaveBeenCalledOnce();
@@ -260,34 +269,22 @@ describe("memory-concept lane-move — AC2", () => {
     expect(addEp).toHaveBeenCalledOnce();
   });
 
-  it("a delete failure on the old lane is BEST-EFFORT — the new lane still projects (the purge is relevance hygiene, not the authz gate)", async () => {
-    // The prior-lane purge is best-effort (no episode-uuid control; recall
-    // authz is enforced Postgres-side on the current scope). A delete failure
-    // must NOT strand the concept out of its new lane, so it is swallowed and
-    // the new-lane projection proceeds — mirroring deleteCurrentEpisodeFromGraphiti.
-    const priorLane = `${BASE}-user-user-42`;
+  it("a removal that failed throws, keeps the row out of its new lane and keeps its bookkeeping", async () => {
     delEp.mockRejectedValueOnce(new Error("graphiti delete flaked"));
     runPg.mockReturnValueOnce([{
       rows: [memoryRow({
         version: 2,
         graphiti_projected_version: 1,
-        projected_group_id: priorLane,
+        projected_group_id: `${BASE}-user-user-42`,
         owner_level: "organization",
         owner_id: ORG,
         visibility: "organization",
       })],
     }]);
     runPg.mockReturnValue([{ rows: [], rowCount: 1 }]);
-    const result = await projectObjectToGraphiti({ objectId: "obj-mem-1", objectVersion: 2, orgId: ORG });
-    expect(result.skipped).toBeUndefined();
-    expect(addEp).toHaveBeenCalledOnce();
-    expect(addEp.mock.calls[0][0].group_id).toBe(BASE);
-    // markProjected still records the new lane.
-    const markCall = runPg.mock.calls.find((c) => {
-      const t = c[0]?.queries?.[0]?.text ?? "";
-      return /UPDATE\s+"cinatra"\."objects"\s+SET\s+graphiti_sync_status\s*=\s*'synced'/i.test(t) && /projected_group_id\s*=\s*\$4/.test(t);
-    });
-    expect(markCall![0].queries[0].values).toContain(BASE);
+    await expect(projectObjectToGraphiti({ objectId: "obj-mem-1", objectVersion: 2, orgId: ORG })).rejects.toThrow("graphiti delete flaked");
+    expect(addEp).not.toHaveBeenCalled();
+    expect(runPg.mock.calls.filter((c) => /UPDATE/.test(c[0].queries[0].text))).toEqual([]);
   });
 });
 
@@ -308,7 +305,7 @@ describe("memory-concept retract on transition to a NON-projected scope — AC2/
     expect(addEp).not.toHaveBeenCalled();
     // The prior private-lane episode is deleted (no residual searchable copy).
     expect(delEp).toHaveBeenCalledOnce();
-    expect(delEp.mock.calls[0][0]).toEqual({ uuid: `obj-mem-1@${priorLane}` });
+    expect(delEp.mock.calls[0][0]).toEqual({ uuid: `graph-id-of-obj-mem-1-in-${priorLane}` });
     // Bookkeeping is retracted: projected_group_id + episode uuid cleared.
     const retractCall = runPg.mock.calls.find((c) => {
       const t = c[0]?.queries?.[0]?.text ?? "";
@@ -326,19 +323,15 @@ describe("memory-concept retract on transition to a NON-projected scope — AC2/
     expect(retractCall).toBeUndefined();
   });
 
-  it("a retract delete failure is BEST-EFFORT — still clears bookkeeping and skips (recall authz is Postgres-side)", async () => {
-    const priorLane = `${BASE}-user-user-42`;
+  it("a removal that failed throws and keeps the bookkeeping", async () => {
     delEp.mockRejectedValueOnce(new Error("delete flaked on retract"));
     runPg.mockReturnValueOnce([{
-      rows: [memoryRow({ version: 2, graphiti_projected_version: 1, projected_group_id: priorLane, visibility: "public" })],
+      rows: [memoryRow({ version: 2, graphiti_projected_version: 1, projected_group_id: `${BASE}-user-user-42`, visibility: "public" })],
     }]);
     runPg.mockReturnValue([{ rows: [], rowCount: 1 }]);
-    const result = await projectObjectToGraphiti({ objectId: "obj-mem-1", objectVersion: 2, orgId: ORG });
-    expect(result.skipped).toBe(true);
+    await expect(projectObjectToGraphiti({ objectId: "obj-mem-1", objectVersion: 2, orgId: ORG })).rejects.toThrow("delete flaked on retract");
     expect(addEp).not.toHaveBeenCalled();
-    // Bookkeeping is still retracted so a re-enqueue does not loop on the purge.
-    const retractCall = runPg.mock.calls.find((c) => /projected_group_id\s*=\s*NULL/.test(c[0]?.queries?.[0]?.text ?? ""));
-    expect(retractCall).toBeDefined();
+    expect(runPg.mock.calls.filter((c) => /UPDATE/.test(c[0].queries[0].text))).toEqual([]);
   });
 });
 
