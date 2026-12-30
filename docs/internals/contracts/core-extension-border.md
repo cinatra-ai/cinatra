@@ -2468,7 +2468,7 @@ change nothing. `${…}` stands for a substitution.
 | A new table with `AS` and a query, `PARTITION OF` or `ON COMMIT` | `CREATE TABLE quill_notes AS SELECT 1` | finding |
 | A new table with a substitution as its definition | `CREATE TABLE quill_notes ${columns}` | finding |
 | A new name for a table | `ALTER TABLE notes RENAME TO quill_notes` | finding |
-| A name from a plain string or a constant with one at the top of the same file, alone or as the only argument of a call | `CREATE TABLE ${quoteIdent(TABLE)} (id int)` | finding |
+| A name from a plain string or a constant with one in the same file, alone or as the only argument of a call | `CREATE TABLE ${quoteIdent(TABLE)} (id int)` | finding |
 | A name from any other substitution | `CREATE TABLE ${names.notes} (id int)` | not read |
 | A statement in a comment, a body or a string of the SQL | `DO $$ BEGIN CREATE TABLE quill_notes (id int); END $$` | finding |
 | The vendor's name as a whole word beside a substitution | `CREATE TABLE quill_${kind} (id int)` | finding |
@@ -2479,6 +2479,12 @@ change nothing. `${…}` stands for a substitution.
 | A sentence about a table | `Create table quill first` | none |
 | A definition behind a comment, or `OF`, `USING` or `WITH` behind the name | `CREATE TABLE quill_notes USING heap AS SELECT 1` | not read |
 | A statement put together from separate texts | `"CREATE TABLE " + "quill_notes (id int)"` | not read |
+
+A constant or a plain string counts with its text in any part of a name. The nearest declaration of a
+name decides: a parameter, a `let` and an import are unknown parts, also beside a constant of the
+same name. A schema in such a text is left out as well; a dot inside quotes belongs to the table.
+Two known parts with an unknown one between them are compared apart from each other, and a word
+that touches an unknown part does not count.
 
 A place is `<file>::table <name>`, with the complete table name. A name counts once for each file, also
 when it carries several vendors; the message names them all.

@@ -6521,11 +6521,12 @@ const keyPart = (name) => (/[."]/.test(name) ? JSON.stringify(name) : name);
 
 /** `value`: `name` is the whole value of a string, the one form an ordinary word is read in. `own`: the
  *  word parts of the file that uses the name; what they carry goes before the name a place stays with
- *  is chosen, so no name the caller drops can hide another one. */
+ *  is chosen, so no name the caller drops can hide another one. A name with unknown parts is given as the
+ *  list of its known pieces; no vendor name is joined over two of them. */
 function positionMatches(name, combined, { value = false, own = [] } = {}) {
-  const parts = nameWordParts(name);
+  const pieces = [name].flat().map(nameWordParts);
   const matches = [...combined.keys()].filter((short) => !carriesShortName(own, short) &&
-    (combined.get(short).ordinaryWord ? value && name === short : carriesShortName(parts, short)));
+    (combined.get(short).ordinaryWord ? value && name === short : pieces.some((parts) => carriesShortName(parts, short))));
   // A place that also carries another vendor name stays with that name.
   const others = matches.filter((short) => !combined.get(short).outsideSystem);
   return others.length ? others : matches;
@@ -6587,15 +6588,19 @@ function moduleConstantFindings(file, sf, combined, baselineKeys) {
 function rawSqlTableFindings(file, text, combined) {
   const sf = /\btable\b/i.test(text) ? parseLiteralRuleFile(file, text) : null;
   if (!sf) return [];
-  const constants = new Map(moduleLevelConsts(sf).map(({ decl }) => [decl.name.text, plainStringValue(decl.initializer)]));
-  // A constant of the file or a plain string, alone or as the only argument of a call such as `quoteIdent(TABLE)`.
+  // The text of a name's own declaration in the file: a constant with a plain string. Any other one is unknown.
+  const constantValue = (name) => {
+    const decl = declarationsOfName(name, nameCheckerOf(sf)).find(ts.isVariableDeclaration);
+    return decl && (ts.getCombinedNodeFlags(decl) & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const ? plainStringValue(decl.initializer) : null;
+  };
+  // A constant or a plain string, alone or as the only argument of a call such as `quoteIdent(TABLE)`.
   const valueOf = (expression) => {
     const outer = unwrap(expression);
     const e = ts.isCallExpression(outer) && outer.arguments.length === 1 ? unwrap(outer.arguments[0]) : outer;
-    return ts.isIdentifier(e) ? constants.get(e.text) : plainStringValue(e);
+    return ts.isIdentifier(e) ? constantValue(e) : plainStringValue(e);
   };
-  return rawSqlTables(sf, valueOf).flatMap(({ name, plain, line }) => {
-    const names = positionMatches(plain, combined).sort();
+  return rawSqlTables(sf, valueOf).flatMap(({ name, known, line }) => {
+    const names = positionMatches(known, combined).sort();
     if (!names.length) return [];
     const message = `core declares a table after an outside vendor (${names.join(", ")})`;
     return [filedByName(finding(VENDOR_RAW_SQL_TABLE_RULE, file, line, `table ${name}`, message), names[0], combined.get(names[0]))];

@@ -97,7 +97,7 @@ describe("tables that raw SQL in core declares", () => {
       ["ALTER TABLE notes RENAME TO quill_notes", 'ALTER TABLE IF EXISTS ONLY "${schema}".notes RENAME TO "quill_notes";'],
       TABLE,
     ],
-    "A name from a plain string or a constant with one at the top of the same file, alone or as the only argument of a call": [
+    "A name from a plain string or a constant with one in the same file, alone or as the only argument of a call": [
       [
         "CREATE TABLE ${TABLE} (id int)",
         "CREATE TABLE ${quoteIdent(TABLE)} (id int)",
@@ -152,6 +152,53 @@ describe("tables that raw SQL in core declares", () => {
 
   it.each(Object.entries(ROWS))("%s", (_row, [statements, detail]) => {
     for (const statement of statements) expect(details(sql(statement)), statement).toEqual(detail === null ? [] : [detail]);
+  });
+
+  // Which text a name stands for. The module's constant always carries the vendor, so a reading that
+  // skips the name's own declaration shows.
+  const OWN: Record<string, [code: (query: string) => string, known: boolean]> = {
+    "a constant of the module": [(query) => `run(\`${query}\`);`, true],
+    "a constant that shares its name with a type": [(query) => `type TABLE = typeof TABLE; run(\`${query}\`);`, true],
+    "a parameter": [(query) => `function make(TABLE: string) { run(\`${query}\`); }`, false],
+    "a destructured parameter": [(query) => `const make = ({ TABLE }: Names) => run(\`${query}\`);`, false],
+    "an inner constant": [(query) => `function make() { const TABLE = "note_pages"; run(\`${query}\`); }`, false],
+    "a let that is assigned again": [(query) => `function make() { let TABLE = "quill_notes"; TABLE = next(); run(\`${query}\`); }`, false],
+  };
+  // The written name and the name the place carries when TABLE is the module's constant.
+  const PLACES: [place: string, written: string, name: string][] = [
+    ["alone", "${TABLE}", "quill_notes"],
+    ["alone, in a call", "${t(TABLE)}", "quill_notes"],
+    ["alone, in quotes", '"${TABLE}"', "quill_notes"],
+    ["behind an unknown part", "${kind}_${TABLE}", "${…}_quill_notes"],
+    ["around an unknown part", "${TABLE}_${kind}_${TABLE}", "quill_notes_${…}_quill_notes"],
+    ["before an unknown part", "${TABLE}_${kind}", "quill_notes_${…}"],
+  ];
+  const GRID = Object.entries(OWN).flatMap(([own, [code, known]]) =>
+    PLACES.flatMap(([place, written, name]) =>
+      ["", "app.", "${schema}.", "quill."].map((schema) => ({ own, place, schema, code, written, expected: known ? [`table ${name}`] : [] }))));
+
+  it.each(GRID)("reads $own $place behind the schema '$schema'", ({ code, schema, written, expected }) => {
+    expect(details(`const TABLE = "quill_notes"; ${code(`CREATE TABLE ${schema}${written} (id int)`)}`)).toEqual(expected);
+  });
+
+  it("reads an inner constant that carries the vendor", () => {
+    expect(details('const TABLE = "notes"; function make() { const TABLE = "quill_notes"; run(`CREATE TABLE ${TABLE} (id int)`); }')).toEqual([TABLE]);
+  });
+
+  it.each([
+    ['${"quill.notes"}', []],
+    ['${t("quill.notes")}', []],
+    ['${"app.quill_notes"}', [TABLE]],
+    ['${"app."}quill_notes', [TABLE]],
+    ['"${"quill.notes"}"', ["table quill.notes"]],
+    ['"quill.notes"', ["table quill.notes"]],
+  ])("splits the schema from the name %s, not inside quotes", (written, expected) => {
+    expect(details(`run(\`CREATE TABLE ${written} (id int)\`);`)).toEqual(expected);
+  });
+
+  it("does not join the parts on both sides of an unknown part to one vendor name", () => {
+    for (const name of ["qu_${kind}_ill", "${kind}_qu_${kind}_ill", "qu${kind}ill", 'qu_${t(kind)}_ill']) expect(details(sql(`CREATE TABLE ${name} (id int)`)), name).toEqual([]);
+    expect(details(sql("CREATE TABLE qu_ill (id int); CREATE TABLE ${kind}_qu_ill (id int)"))).toEqual(["table qu_ill", "table ${…}_qu_ill"]);
   });
 
   it.each([
