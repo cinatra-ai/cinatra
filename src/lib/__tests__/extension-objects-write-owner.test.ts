@@ -41,11 +41,14 @@ vi.mock("@/lib/objects/claim-activation-gate", () => ({
   typeHasActiveDedicatedClaim: async () => false,
 }));
 vi.mock("@/lib/objects/draftable-lock-gate", () => ({ assertDraftableWriteAllowed: async () => {} }));
-const host = vi.hoisted(() => ({ orgRole: "member" as string | undefined, session: undefined as unknown }));
+const host = vi.hoisted(() => ({ orgRole: "member" as string | undefined, session: undefined as unknown, asked: [] as string[][] }));
 vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: {} }));
 vi.mock("@/lib/auth-session", () => ({
   resolveOrgRoleForUser: async () => "member",
-  resolveActorGrantsForUserInOrg: async () => ({ orgRole: host.orgRole, projectGrants: [], teamIds: [] }),
+  resolveActorGrantsForUserInOrg: async (userId: string, orgId: string) => {
+    host.asked.push([userId, orgId]);
+    return { orgRole: host.orgRole, projectGrants: [], teamIds: [] };
+  },
   getActorContext: async () => host.session,
 }));
 
@@ -66,7 +69,7 @@ const human = (userId: string) => ({
 const personOfCall = { userId: "user-1", organizationId: "org-1" };
 const transport = { orgId: "org-1", userId: "user-1" };
 
-const write = (key = "k-1") =>
+const write = async (key = "k-1") =>
   createExtensionHostContext("@example/connector", ["objects"]).objects.write(TYPE, { key });
 const inFrame = <T>(frame: object, run: () => Promise<T>) => mcpRequestContextStorage.run(frame as never, run);
 const rows = () => [...store.values()].map((row) => [row.ownerLevel, row.ownerId, row.visibility]);
@@ -82,6 +85,7 @@ beforeEach(() => {
   store.clear();
   host.orgRole = "member";
   host.session = undefined;
+  host.asked.length = 0;
   objectTypeRegistry.removeByPackage("@example/records");
   objectTypeRegistry.register(
     { type: TYPE, identityKey: (data: { key?: string }) => data.key ?? null, schema: { safeParse: (data: unknown) => ({ success: true, data }) } } as never,
@@ -98,6 +102,7 @@ describe("a record an extension writes through its objects port", () => {
   ])("is the own, private record of %s", async (_name, act) => {
     const { id } = await act();
     expect(rows()).toEqual([["user", "user-1", "private"]]);
+    expect(host.asked).toEqual([["user-1", "org-1"]]);
     expect((await read("user-1", id)).object).toBeTruthy();
     expect((await read("user-2", id)).object).toBeNull();
   });
@@ -109,7 +114,10 @@ describe("a record an extension writes through its objects port", () => {
 
   it.each([
     ["a service account, whose call carries its creator's id", () => inFrame({ ...transport, userIsCaller: false }, () => write())],
-    ["a call between agents", () => inFrame({ ...transport, a2aActorContext: { userId: "user-1", orgId: "org-1" } }, () => write())],
+    ["a call between agents", () =>
+      inFrame({ ...transport, personOfCall, a2aActorContext: { userId: "user-1", orgId: "org-1" } }, () => write())],
+    ["a request that states no person, whatever context runs inside it", () =>
+      inFrame(transport, async () => withActorContext(human("user-1") as never, () => write()))],
     ["a background job of the system", () =>
       withActorContext({ ...human("system"), principalType: "InternalWorker" } as never, () => write())],
   ])("is not written for %s", async (_name, act) => {
@@ -130,9 +138,25 @@ describe("a record an extension writes through its objects port", () => {
     expect(rows()).toEqual([["user", "user-1", "private"]]);
   });
 
-  it("keeps the run's rule inside an agent run", async () => {
+  it.each(["member", "org_admin"])("does not write onto a record of another scope with the same key, for a %s", async (role) => {
+    host.orgRole = role;
+    await inFrame({ ...transport, personOfCall }, () => write());
+    Object.assign([...store.values()][0]!, { ownerLevel: "organization", ownerId: "org-1", visibility: "organization", version: 1 });
+    await expect(inFrame({ ...transport, orgRole: role, personOfCall }, () => write())).rejects.toThrow();
+    expect([...store.values()].map((row) => [row.ownerLevel, row.version])).toEqual([["organization", 1]]);
+  });
+
+  it.each([
+    ["a run id", { runId: "run-1" }],
+    ["a run attempt", { runAttempt: "attempt-1" }],
+    ["a run's ceiling", { oboCeiling: [{ level: "organization", id: "org-1" }] }],
+    ["a run's token", { delegatedActor: { delegation: "agent_run", userId: "user-1", orgId: "org-1", runId: "run-1" } }],
+  ])("keeps the run's rule for a call with %s", async (_name, mark) => {
+    // The person rule would ask about the membership and refuse here.
     host.orgRole = undefined;
-    await inFrame({ ...transport, orgRole: "member", runId: "run-1" }, () => write());
-    expect(rows()).toHaveLength(1);
+    // The run's own gates may still refuse for a run that no store holds.
+    const said = await inFrame({ ...transport, orgRole: "member", ...mark }, () => write()).then(() => "", String);
+    expect(said).not.toContain("stores nothing");
+    expect(host.asked).toEqual([]);
   });
 });

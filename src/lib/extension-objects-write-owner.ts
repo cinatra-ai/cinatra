@@ -41,18 +41,20 @@ export async function resolveOwnWriter(packageName: string): Promise<ActorContex
 }
 
 /**
- * A signed-in person's own context, or the person the transport states for this
- * call: of a chat turn, or of their own session or token. A service account, a
- * call between agents and a background job name none.
+ * Inside a request of the transport, the person it states for this call: of a
+ * chat turn, or of their own session or token. A service account and a call
+ * between agents name none. Outside a request, a signed-in person's own context.
  */
 async function personOfWrite(
   frame: ReturnType<typeof mcpRequestContextStorage.getStore>,
 ): Promise<{ userId: string; orgId: string } | null> {
-  const actor = await resolveExtensionActorContext();
-  if (actor?.principalType === "HumanUser" && actor.organizationId) {
-    return { userId: actor.principalId, orgId: actor.organizationId };
+  if (!frame) {
+    const actor = await resolveExtensionActorContext();
+    return actor?.principalType === "HumanUser" && actor.organizationId
+      ? { userId: actor.principalId, orgId: actor.organizationId }
+      : null;
   }
-  if (!frame || frame.a2aActorContext) return null;
+  if (frame.a2aActorContext) return null;
   const chat = frame.delegatedActor?.delegation === "chat" ? frame.delegatedActor : null;
   const userId = chat ? chat.userId : frame.personOfCall?.userId;
   const orgId = chat ? chat.orgId : frame.personOfCall?.organizationId;

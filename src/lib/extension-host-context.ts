@@ -1348,7 +1348,10 @@ function makeObjects(
       const saved = await client.save({
         rawData: value as Record<string, unknown>,
         typeHint: typeId,
-        ...(writer ? { projectId: null } : {}),
+        // Stated, so that a record of the same key with another scope is refused, not written onto.
+        ...(writer
+          ? { ownerLevel: "user" as const, ownerId: writer.principalId, visibility: "private" as const, projectId: null }
+          : {}),
       });
       return { id: saved.objectId };
     },
