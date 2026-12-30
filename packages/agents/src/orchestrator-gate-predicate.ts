@@ -341,18 +341,24 @@ function readAnswerJson(parsed: unknown): TextPicks {
   return Object.keys(parsed as Record<string, unknown>).length === 1 ? { kind: "picks", picks } : { kind: "other-form" };
 }
 
-/** The picks of the text the flow receives, in the surface's one form; an envelope is read only where no files are handed over beside the text. */
+/**
+ * The picks of the text the flow receives, in the surface's one form. The
+ * picks of an envelope are taken only on a road that makes it itself. With the
+ * files handed over beside the text, picks inside an envelope are another form,
+ * and refused: the flow would open it and read picks nobody checked.
+ */
 function picksInResumeText(resumeText: string, attachments?: AnswerAttachments): TextPicks {
   const parsed = parsedJson(resumeText);
   if (!isPlainObject(parsed)) return { kind: "none" };
   const direct = readAnswerJson(parsed);
-  if (direct.kind !== "none" || attachments !== undefined) return direct;
+  if (direct.kind !== "none") return direct;
   // The attachment envelope: its `text` is the answer, beside the attachments only.
   if (typeof parsed.text !== "string" || !Object.keys(parsed).every((k) => k === "text" || k === "attachments")) {
     return { kind: "none" };
   }
   const inner = parsedJson(parsed.text);
-  return isPlainObject(inner) ? readAnswerJson(inner) : { kind: "none" };
+  const wrapped: TextPicks = isPlainObject(inner) ? readAnswerJson(inner) : { kind: "none" };
+  return attachments !== undefined && wrapped.kind !== "none" ? { kind: "other-form" } : wrapped;
 }
 
 /** The rows a step published, by id, when they are a list of rows with distinct ids; else null (not known). */
@@ -383,7 +389,8 @@ function samePicks(a: unknown, b: unknown): boolean {
  * `values` are the submitted values (none on a road that sends its text alone).
  * Refused: a text with no picks below a minimum of one or more (except the
  * step's declared retry), picks on the values the text does not carry or
- * carries otherwise, a text whose JSON holds picks beside other keys, picks that
+ * carries otherwise, a text whose JSON holds picks beside other keys or inside
+ * another object, a retry with files, picks that
  * are not a list of `{ id, title }` rows, the same row twice, fewer picks than
  * the declared minimum, more than one pick for a single choice, and, when the
  * step's rows are known, a pick that is not one of them or that names a row
@@ -396,10 +403,9 @@ export function choiceAnswerRefusal(
 ): string | null {
   const text = picksInResumeText(answer.resumeText, answer.attachments);
   const valuePicks = picksIn(answer.values);
-  if (text.kind === "other-form") return "the text the step receives holds its picks beside other keys";
+  if (text.kind === "other-form") return "the text the step receives holds its picks beside other keys or inside another object";
   if (text.kind === "none") {
     if (valuePicks !== undefined) return "the picks are not in the text the step receives";
-    if (declaration.minSelected < 1) return null;
     const retryValue = declaration.retryValue;
     if (
       typeof retryValue === "string" &&
@@ -408,8 +414,10 @@ export function choiceAnswerRefusal(
       isPlainObject(answer.values) &&
       answer.values[CHOICE_RETRY_ANSWER_KEY] === retryValue
     ) {
-      return null;
+      // A Try again is no answer, so no files go with it (cinatra#7570).
+      return answer.attachments?.length ? "asking for the list again takes no files" : null;
     }
+    if (declaration.minSelected < 1) return null;
     return `0 picked, the step asks for at least ${declaration.minSelected}`;
   }
   const picks = text.picks;

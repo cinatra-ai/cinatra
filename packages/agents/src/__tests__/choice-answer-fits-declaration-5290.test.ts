@@ -22,6 +22,8 @@ import { RunTransitionError } from "../run-status";
 const row = vi.hoisted(() => ({ status: "pending_approval" as string }));
 const gate = vi.hoisted(() => ({ values: {} as Record<string, unknown>, node: null as string | null, absent: false }));
 
+const recordAnswer = vi.hoisted(() => vi.fn<(answer: { submittedValues: unknown }) => Promise<string>>(async () => "captured-prompt"));
+
 const storeMock = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
   readAgentRunByTaskId: vi.fn(),
@@ -45,7 +47,7 @@ vi.mock("../agent-run-hitl-prompts", () => ({
     values: gate.values,
     materializedAt: new Date(0).toISOString(),
   }),
-  captureHitlPromptForContinue: async () => "captured-prompt",
+  captureHitlPromptForContinue: recordAnswer,
   recordSuccessfulContinue: async () => {},
   continueBindingDigest: () => "",
   continueGateDigest: () => "",
@@ -104,7 +106,7 @@ import { resumeWayflowUnderPauseClaim } from "../run-resume-under-claim";
 import { submitAgentHitlScreenForActor } from "../agent-hitl-screen-submit";
 import * as predicate from "../orchestrator-gate-predicate";
 
-type Choice = { selection: "one" | "several"; minSelected: number };
+type Choice = { selection: "one" | "several"; minSelected: number; retryValue?: string };
 
 function useStep(choice: Choice) {
   storeMock.readAgentTemplateById.mockResolvedValue({
@@ -121,6 +123,7 @@ function useStep(choice: Choice) {
             rowsFrom: "quills",
             selection: choice.selection,
             minSelected: choice.minSelected,
+            ...(choice.retryValue === undefined ? {} : { retryValue: choice.retryValue }),
             question: "Which quills?",
             submitLabel: "Continue",
             emptyText: "Nothing to pick yet.",
@@ -350,10 +353,84 @@ describe("a pick with its files beside it (cinatra#7570)", () => {
   it.each([["one file", [FILE]], ["no file", []]] as const)("%s: a pick inside another object is no pick, the pick itself is sent", async (_name, files) => {
     useStep({ selection: "one", minSelected: 1 });
     const outcome = await send(JSON.stringify({ text: pick, attachments: files }), files).then(() => "sent", (error: Error) => error.message);
-    expect(outcome).toMatch(/not in the text the step receives/);
+    expect(outcome).toMatch(/inside another object/);
     expect(sendTask).not.toHaveBeenCalled();
     await send(pick, files);
     expect(sendTask.mock.calls[0]![0].message.parts[0].text).toBe(files.length === 0 ? pick : JSON.stringify({ text: pick, attachments: files }));
+  });
+});
+
+// Text, files and picks come as three fields, and a caller can combine them in ways
+// no screen does. Each combination goes down both roads: the three fields as they
+// are now, and the one text a screen used to make of them. The new road refuses,
+// or it sends and records exactly what the old one did.
+describe("every combination of text, files and picks (cinatra#7570)", () => {
+  const FILE = { artifactId: "a", representationRevisionId: "r", digest: "sha256:x", mime: "text/plain", originKind: "upload" } as const;
+  const one = [{ id: "q1", title: "Quill one" }];
+  const two = [...one, { id: "q2", title: "Quill two" }];
+  const pick = (picks: unknown) => JSON.stringify({ selected: picks });
+  const TEXTS: Record<string, string | undefined> = {
+    "no text": undefined,
+    "a note": "go on",
+    "an object with a note": JSON.stringify({ text: "go on" }),
+    "an empty envelope": JSON.stringify({ text: "", attachments: [] }),
+    "no pick": pick([]),
+    "one pick": pick(one),
+    "two picks": pick(two),
+    "one pick in an envelope": JSON.stringify({ text: pick(one), attachments: [] }),
+    "two picks in an envelope": JSON.stringify({ text: pick(two), attachments: [] }),
+    "two picks in an envelope with a file": JSON.stringify({ text: pick(two), attachments: [FILE] }),
+    "picks beside another key in an envelope": JSON.stringify({ text: JSON.stringify({ selected: one, skip: true }) }),
+    retry: "read again",
+  };
+  const PICKS = { "no picks": {}, "the one pick": { selected: one }, "the two picks": { selected: two } };
+  const FILES = { "no file": [], "a file": [FILE] };
+
+  async function outcome(values: Record<string, unknown>, files?: ReadonlyArray<typeof FILE>) {
+    row.status = "pending_approval";
+    sendTask.mockClear();
+    recordAnswer.mockClear();
+    const refused = await approveReviewTaskInternal("wayflow-task-5290", "reader-a", values, undefined, undefined, undefined, undefined, files)
+      .then(() => null, (error: Error) => error.message);
+    if (refused !== null) {
+      expect(sendTask).not.toHaveBeenCalled();
+      return { refused };
+    }
+    const recorded = recordAnswer.mock.calls[0]![0].submittedValues;
+    return { sent: sendTask.mock.calls[0]![0].message.parts[0].text as string, recorded };
+  }
+
+  /** The one text the screens made of an answer and its files; without files the text as it is. */
+  const oldText = (text: string | undefined, files: ReadonlyArray<typeof FILE>) =>
+    files.length === 0 ? text : JSON.stringify({ text: text ?? "[Approved by operator]", attachments: files });
+
+  it.each([0, 1])("a single choice with a minimum of %i refuses, or sends and records what the old road did", async (minSelected) => {
+    useStep({ selection: "one", minSelected, retryValue: TEXTS.retry });
+    const differs: string[] = [];
+    const taken: string[] = [];
+    for (const [textName, text] of Object.entries(TEXTS)) {
+      for (const [picksName, picks] of Object.entries(PICKS)) {
+        for (const [filesName, files] of Object.entries(FILES)) {
+          const name = `${textName}, ${picksName}, ${filesName}`;
+          const values = (words: string | undefined) => ({
+            approved: true,
+            ...picks,
+            ...(words === undefined ? {} : { userResponse: words }),
+            ...(textName === "retry" ? { choiceRetry: text, choiceRetryRecord: text, userResponseFieldName: "choiceRetryRecord" } : {}),
+          });
+          const now = await outcome(values(text), files);
+          const before = await outcome(values(oldText(text, files)));
+          if ("sent" in now) {
+            taken.push(name);
+            if (JSON.stringify(now) !== JSON.stringify(before)) differs.push(name);
+          }
+        }
+      }
+    }
+    expect(differs).toEqual([]);
+    const always = ["one pick, no picks, no file", "one pick, no picks, a file", "one pick, the one pick, no file", "one pick, the one pick, a file"];
+    const withoutPick = ["no text", "a note", "an object with a note", "an empty envelope", "no pick"].flatMap((text) => [`${text}, no picks, no file`, `${text}, no picks, a file`]);
+    expect([...taken].sort()).toEqual([...always, "retry, no picks, no file", ...(minSelected === 0 ? withoutPick : [])].sort());
   });
 });
 

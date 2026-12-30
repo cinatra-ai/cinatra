@@ -452,6 +452,44 @@ describe("requireGivenAnswer with the files beside the answer (cinatra#7570)", (
     expect(outcome(typed, [])).toBe(typed);
   });
 
+  // The same words and files on both roads: beside each other, and in the one text
+  // a screen used to make of them.
+  it("every combination of words and files: only words that read as an empty envelope are judged otherwise, as typed", () => {
+    const decision = {
+      type: "object",
+      properties: { decision: { type: "string", oneOf: [{ const: "approve", title: "Approve" }, { const: "stop", title: "Stop" }] } },
+      required: ["decision"],
+    };
+    const WORDS: Record<string, string | undefined> = {
+      none: undefined,
+      blank: " ",
+      marker: "[Approved by operator]",
+      note: "go on",
+      "a typed object": JSON.stringify({ topic: "Tea" }),
+      "an envelope with words": JSON.stringify({ text: "Tea" }),
+      "an empty envelope": JSON.stringify({ text: "" }),
+      "an empty envelope with a file": JSON.stringify({ text: "", attachments: [ATTACHMENT] }),
+      "a decision": JSON.stringify({ decision: "approve" }),
+      "a decision not declared": JSON.stringify({ decision: "maybe" }),
+      "a decision in an envelope": JSON.stringify({ text: JSON.stringify({ decision: "approve" }) }),
+    };
+    const answerDiffers: string[] = [];
+    const decisionTaken: string[] = [];
+    for (const [name, words] of Object.entries(WORDS)) {
+      for (const files of [[], [ATTACHMENT]]) {
+        const values = (userResponse: string | undefined) => ({ approved: true, ...(userResponse === undefined ? {} : { userResponse }) });
+        const given = words?.trim() ? words : "[Approved by operator]";
+        const oneText = files.length === 0 ? words : JSON.stringify({ text: given, attachments: files });
+        const now = outcome(values(words), files) === "GateAnswerMissingError";
+        if (now !== (outcome(values(oneText)) === "GateAnswerMissingError")) answerDiffers.push(`${name}, ${files.length}`);
+        const refused = gateSubmit.declaredDecisionRefusal(decision, given, undefined, files);
+        if (refused === null) decisionTaken.push(`${name}, ${files.length}`);
+      }
+    }
+    expect(answerDiffers).toEqual(["an empty envelope, 0", "an empty envelope with a file, 0"]);
+    expect(decisionTaken).toEqual(["a decision, 0", "a decision, 1"]);
+  });
+
   it("still refuses no words, and reads the envelope of a road that hands no files over", () => {
     const refused = outcome({ approved: true });
     expect(outcome({ approved: true }, [ATTACHMENT])).toBe(refused);

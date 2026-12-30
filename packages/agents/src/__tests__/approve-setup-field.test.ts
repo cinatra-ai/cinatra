@@ -266,6 +266,17 @@ describe("approveReviewTaskInternal — setup-* synthetic path", () => {
   // resume job, (c) the CAS WHERE shape, and (d) that a lost CAS race throws
   // and never enqueues.
   // ---------------------------------------------------------------------------
+  it("refuses files beside a setup answer and writes nothing; without a file the answer is taken (cinatra#7570)", async () => {
+    storeMock.readAgentRunById.mockResolvedValue({ id: "run-f1", templateId: "tpl-f1", status: "pending_approval", inputParams: {} });
+    const file = { artifactId: "a", representationRevisionId: "r", digest: "sha256:x", mime: "text/plain", originKind: "upload" } as const;
+    const send = (files: Array<typeof file>) =>
+      approveReviewTaskInternal("setup-run-f1", "actor-1", { name: "Alice" }, "name", undefined, undefined, undefined, files)
+        .then(() => "taken", (error: Error) => error.message);
+    expect(await send([file])).toMatch(/takes no files/);
+    expect(dbWrites).toEqual([]);
+    expect(await send([])).toBe("taken");
+  });
+
   it("REGRESSION (#76): single-field approval issues exactly ONE UPDATE carrying both inputParams merge and status flip", async () => {
     storeMock.readAgentRunById.mockResolvedValue({
       id: "run-a1",

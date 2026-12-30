@@ -380,6 +380,8 @@ export async function approveReviewTaskInternal(
         message: `Setup approval rejected: run ${runId} is not pending_approval (current status: ${run.status})`,
       });
     }
+    // This road sends no message, so files would be lost here (cinatra#7570).
+    if (attachments?.length) throw new Error("Setup approval rejected: a setup answer takes no files");
 
     // cinatra#2485 C — the install-scope run gate, asserted HERE because this
     // branch is a genuine dispatch that reaches NEITHER layer-2 chokepoint:
