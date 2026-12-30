@@ -2449,6 +2449,9 @@ export function connectorSkillFindings(pkg, files) {
 //     with brackets or a type around it (`import("x" as const)`);
 //   - an address with one of the hosts: a string that is an address as a whole,
 //     or a template that begins with one (http, https, ws, wss);
+//   - one of the hosts as the whole text of a string (`hostname: "api.example.com"`),
+//     but for a word without a dot (`localhost`) and a host of digits and dots only. A
+//     provider's hosts are still learned from its addresses only;
 //   - a string that is as a whole one of MODEL_SERVICES.
 // What is gone when the code runs is no use and passes: a comment, a type, an
 // import or an export of types only, a name marked `type` in a mixed list, and
@@ -2457,15 +2460,15 @@ export function connectorSkillFindings(pkg, files) {
 // field without a value, in quotes or in brackets, and the plain quoted value of
 // an attribute of a page element (a link).
 // `require(...)` is not read by this rule; extension packages are ES modules.
-// NEXT STAGE: a library or host that no pinned provider names, so also a
-// provider whose host stands only inside its library; libraries and hosts in an
+// NEXT STAGE: a library or host that no pinned provider names; libraries and hosts in an
 // extension's own repository and at the installation; an alias in the
-// dependencies; a host written without its
-// scheme, with a blank in it, or put together from parts; an address in JSON or
+// dependencies; a host with a blank in it, or put together from parts, or
+// without its scheme in other letters or with more text beside it; an address in JSON or
 // another field of the manifest; code of a bundled package, of an unpublished file
 // outside `src/` that other code loads, or of a file that `main`, `bin`, `browser`
 // or `serverEntry` names and `files` leaves out; a service id taken from a constant of the SDK.
-// LIMITS: `import()` of a name that stands in a constant or is put together from
+// LIMITS: an address that no provider writes in its own code cannot be learned (one
+// pinned provider has its address only inside its library); `import()` of a name that stands in a constant or is put together from
 // parts; in one package alone, a service spelled with an escape in its string;
 // every address in a provider's code counts as its host, also one that
 // is no model's; an address that is a setting; the model of a connected MCP
@@ -2493,10 +2496,10 @@ function addressHostOf(text) {
   return /^(?:https?|wss?):\/\/\S+$/i.test(text) && URL.canParse(text) ? new URL(text).hostname : undefined;
 }
 
-/** What the code file `rel` uses: `modules` it imports as a value or loads with `import()`, `hosts` of its addresses, `services` of the host that reach a model. */
+/** What the code file `rel` uses: `modules` it imports as a value or loads with `import()`, `hosts` of its addresses, `texts` it writes as a string of their own, `services` of the host that reach a model. */
 function modelUses(rel, text) {
   const ts = loadTypeScriptParser();
-  const uses = { modules: new Set(), hosts: new Set(), services: new Set() };
+  const uses = { modules: new Set(), hosts: new Set(), texts: new Set(), services: new Set() };
   const typesOnly = (node) => {
     const clause = ts.isImportDeclaration(node) ? node.importClause : node;
     if (!clause) return false;
@@ -2540,6 +2543,7 @@ function modelUses(rel, text) {
     if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node)) {
       const host = addressHostOf(node.text);
       if (host) uses.hosts.add(host);
+      if (ts.isStringLiteralLike(node)) uses.texts.add(node.text);
       if (ts.isStringLiteralLike(node) && MODEL_SERVICES.includes(node.text)) uses.services.add(node.text);
     }
     ts.forEachChild(node, add);
@@ -2578,7 +2582,7 @@ export function connectorModelFindings(pkg, files, readText, facts) {
     const uses = modelUses(rel, text);
     const items = [
       ...libraries.filter((name) => [...uses.modules].some((spec) => spec === name || spec.startsWith(`${name}/`))).map((name) => `library ${name}`),
-      ...hosts.filter((host) => uses.hosts.has(host)).map((host) => `host ${host}`),
+      ...hosts.filter((host) => uses.hosts.has(host) || (host.includes(".") && !/^[\d.]+$/.test(host) && uses.texts.has(host))).map((host) => `host ${host}`),
       ...[...uses.services].map((id) => `service ${id}`),
     ];
     for (const item of items.sort()) found.push(refused(rel, `uses the ${item}`, item));
