@@ -106,7 +106,7 @@ function hasKeyBody(behind) {
 }
 
 /** How texts write the form of an address with a login: `user:pass@`. */
-const DOCUMENTED_LOGIN = /^[a-z]+:\/\/[^:/\s@]+:pass@/;
+const DOCUMENTED_LOGIN = /^[a-z][a-z0-9+.-]*:\/\/[^:/\s@]+:pass@/;
 
 /** What one text holds: `{ line, example }` for each match. No text of a match is given out. */
 async function search(path, text) {

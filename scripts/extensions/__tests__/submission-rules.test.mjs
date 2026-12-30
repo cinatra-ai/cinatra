@@ -11,8 +11,8 @@ async function checkSubmissionFiles(files, options) {
 }
 const file = (path, content) => ({ path, bytes: Buffer.from(content) });
 const scan = async (path, content) => (await checkSubmissionFiles([file(path, content)])).findings;
-const script = (path, name) => ({ rule: "install.lifecycle-script", file: path, severity: "error", detail: expect.stringContaining(`scripts.${name}:`) });
-const machine = (path) => ({ rule: "install.machine-code", file: path, severity: "error", detail: expect.stringContaining("compiled programs") });
+const script = (path, name) => ({ rule: "install.lifecycle-script", file: path, severity: "error", detail: `Remove scripts.${name}: a package runs nothing when it is installed.` });
+const machine = (path) => ({ rule: "install.machine-code", file: path, severity: "error", detail: "Remove native build files and compiled programs from the package." });
 const failure = async (files) => {
   const error = await checkSubmissionFiles(files).then(() => null, (reason) => reason);
   expect(error).toBeInstanceOf(ScannerError);
@@ -186,6 +186,7 @@ describe("passwords and keys", () => {
     ["the address of a database, with marks in it", address("mysql", "reader", "Wq%2D.z!4x")],
     ["a web address whose password begins as the written one", address("ftps", "user", "passWq7z", "sub.made-up.net")],
     ["the address of a database, with four characters", address("mongodb", "reader", "Wq7z")],
+    ["the address of a database that is found through its name", address("mongodb+srv", "reader", PASSWORD)],
   ])("reports the password in %s", async (_what, text) => {
     expect(await scan("src/a.ts", text)).toEqual([secret("src/a.ts", 1)]);
   });
@@ -195,7 +196,7 @@ describe("passwords and keys", () => {
     ["an address without a password", "https://sub.made-up.net/a?b=c@d"],
     ["an address whose password is a placeholder", address("postgres", "reader", "${DB_PASSWORD}")],
     ["a token that is cut short", token().slice(0, 20)],
-    ["the way texts write an address with a login", address("https", "user", "pass", "sub.made-up.net/a")],
+    ...["https", "mongodb", "mongodb+srv", "mysql", "postgres", "postgresql"].map((scheme) => [`the way texts write an address with a login, for ${scheme}`, address(scheme, "user", "pass", "sub.made-up.net/a")]),
     // Stated limits of the detector.
     ["a web address whose user name holds a dot", address("https", "first.last", PASSWORD, "sub.made-up.net")],
     ["a web address whose host has no dot", address("https", "reader", PASSWORD, "made-up/a")],
@@ -383,22 +384,22 @@ describe.each([
   ["a password in an address", address("https", "reader", PASSWORD, "sub.made-up.net"), address("https", "mallory", "Zk5vRt2x", "other.made-up.net")],
   ["a private key", keyBlock().join("\n"), keyBlock().map((line) => (line.startsWith("-") ? line : otherCase(line))).join("\n")],
 ])("no output holds text of a file with %s", (_what, one, other) => {
-  const outcome = (list) => checkSubmissionFiles(list).then((result) => JSON.stringify(result), (reason) => {
+  const outcome = (list) => checkSubmissionFiles(list).catch((reason) => {
     expect(reason).toBeInstanceOf(ScannerError);
     expect(reason.cause).toBeUndefined();
-    return `${reason.name}: ${reason.message}`;
+    return reason.message;
   });
+  // The whole output is compared, so text that both packages hold would show as well.
   it.each([
-    ["a password or key", (value) => [file("src/a.txt", `made-up\n${value}`)], "secrets.key-in-package"],
-    ["machine code", (value) => [file("src/binding.gyp", value)], "install.machine-code"],
-    ["an install script", (value) => [file("package.json", JSON.stringify({ scripts: { install: value }, note: value }))], "install.lifecycle-script"],
+    ["a password or key", (value) => [file("src/a.txt", `made-up\n${value}`)], { findings: [secret("src/a.txt", 2)] }],
+    ["machine code", (value) => [file("src/binding.gyp", value)], { findings: [machine("src/binding.gyp"), secret("src/binding.gyp", 1)] }],
+    ["an install script", (value) => [file("package.json", JSON.stringify({ scripts: { install: value }, note: value }))], { findings: [script("package.json", "install"), secret("package.json", 1), secret("package.json", 1)] }],
     ["a package.json that is no JSON", (value) => [file("package.json", `made-up ${value}`)], "package.json is no valid JSON; the check fails closed."],
     ["an entry of another form", (value) => [{ path: "a.txt", bytes: value }], "the content of entry 1 of the file list is no Uint8Array; the check fails closed."],
-  ])("%s", async (_form, listOf, sign) => {
+  ])("%s", async (_form, listOf, output) => {
     expect(one).not.toBe(other);
-    const said = await outcome(listOf(one));
-    expect(said).toContain(sign);
-    expect(await outcome(listOf(other))).toBe(said);
+    expect(await outcome(listOf(one))).toEqual(output);
+    expect(await outcome(listOf(other))).toEqual(output);
   });
 });
 
