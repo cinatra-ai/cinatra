@@ -8,7 +8,7 @@
  * (scripts/audit/__tests__/marketplace-service-names-gate.test.mjs) and on its
  * own: `node scripts/audit/marketplace-service-names-gate.mjs`.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -114,15 +114,17 @@ function readNames(repoRoot) {
   return { members, services, fields, refused: [...refused] };
 }
 
+/** A helper of the unit tests that stands beside product files, by its name: `…-stub` or `test-…-hook`. */
+const UNIT_TEST_HELPER = /\/(?:[^/]*-stub|test-[^/]*-hook)\.[cm]?[jt]sx?$/;
 /** The product files of core by their path in the repository, without the client package: as capability-lookup-gate.mjs takes them, with the pages and routes that core serves whatever their folder is called. */
 const coreFiles = (repoRoot) =>
   [...new Set([...PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(repoRoot, dir), [], repoRoot)).map((abs) => relative(repoRoot, abs).split(sep).join("/")), ...routeEntryFiles(repoRoot)])]
-    .filter((file) => !file.startsWith(CLIENT_DIR) && coreProduct(file));
+    .filter((file) => !file.startsWith(CLIENT_DIR) && coreProduct(file) && !UNIT_TEST_HELPER.test(file));
 
 /** Where core uses one of these functions: its name as a name in the code or as a whole text in quotes. By `<function> in <file>`, the lines. */
-function readUses(repoRoot, functions) {
+function readUses(repoRoot, files, functions) {
   const uses = new Map();
-  for (const file of coreFiles(repoRoot)) {
+  for (const file of files) {
     const text = readFileSync(join(repoRoot, file), "utf8");
     if (![...functions].some((name) => text.includes(name))) continue;
     const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
@@ -138,6 +140,58 @@ function readUses(repoRoot, functions) {
   return uses;
 }
 const placeOf = (name, file) => `${name} in ${file}`;
+const fileOf = (place) => place.slice(place.indexOf(" in ") + 4);
+
+/** Whether an import or an export from a file gives on types only: it reads nothing at run time. */
+const isTypesOnly = (n) => {
+  const clause = ts.isImportDeclaration(n) ? n.importClause : n;
+  if (!clause || clause.isTypeOnly) return Boolean(clause);
+  const named = ts.isImportDeclaration(n) ? !clause.name && clause.namedBindings : clause.exportClause;
+  return Boolean(named && "elements" in named && named.elements.length && named.elements.every((e) => e.isTypeOnly));
+};
+/** What a node imports at run time, as it is written. */
+const importedBy = (n) => {
+  if (ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) return isTypesOnly(n) ? undefined : n.moduleSpecifier;
+  if (ts.isExternalModuleReference(n)) return n.parent.isTypeOnly ? undefined : n.expression;
+  if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === "require"))) return n.arguments[0];
+  return undefined;
+};
+/**
+ * The files that a name in an import stands for: what TypeScript answers with the options of
+ * tsconfig.json, once with its `paths` and once without them. Where a package gives one file
+ * for types and one for the run, the answer is the one for the run.
+ */
+function resolverOf(repoRoot) {
+  const root = realpathSync(repoRoot);
+  const { config, error } = ts.readConfigFile(join(root, "tsconfig.json"), (path) => readFileSync(path, "utf8"));
+  if (error) throw new Error(`tsconfig.json: ${ts.flattenDiagnosticMessageText(error.messageText, " ")}`);
+  // Only its options are asked for, not its files.
+  const { options } = ts.parseJsonConfigFileContent(config, { ...ts.sys, readDirectory: () => [] }, root);
+  const ways = [options, { ...options, paths: undefined }].map((o) => ({ ...o, noDtsResolution: true })).map((o) => ({ options: o, cache: ts.createModuleResolutionCache(root, (path) => path, o) }));
+  return (file, name) =>
+    ways.flatMap(({ options: o, cache }) => {
+      const found = ts.resolveModuleName(name, join(root, file), o, ts.sys, cache).resolvedModule?.resolvedFileName;
+      return found ? [relative(root, found).split(sep).join("/")] : [];
+    });
+}
+
+/** Which files import, at run time, from one of these files. Lines of the form `<file> imports from <file>`. */
+function readImporters(repoRoot, files, targets) {
+  const resolve = resolverOf(repoRoot);
+  const found = new Set();
+  for (const file of targets.size ? files : []) {
+    const sf = ts.createSourceFile(file, readFileSync(join(repoRoot, file), "utf8"), ts.ScriptTarget.Latest, true);
+    const visit = (node) => {
+      const spec = importedBy(node);
+      for (const from of spec && ts.isStringLiteralLike(spec) ? resolve(file, spec.text) : []) if (from !== file && targets.has(from)) found.add(importLine(file, from));
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  return found;
+}
+const importLine = (file, from) => `${file} imports from ${from}`;
+const recordedImports = (list) => new Set(list.flatMap((e) => e.imports.map((from) => importLine(e.file, from))));
 /** The recorded uses, by the same line, each with its number. */
 const recordedUses = (list) => new Map(list.flatMap((e) => Object.entries(e.functions).map(([name, n]) => [placeOf(name, e.file), n])));
 
@@ -175,9 +229,16 @@ function recordProblems(recorded) {
     const counts = Object.values(e?.functions ?? {});
     if (!isText(e?.file) || !/^cinatra#\d+$/.test(e?.issue ?? "") || !counts.length || !counts.every((n) => Number.isInteger(n) && n > 0)) out.push(`uses: ${JSON.stringify(e)} needs a file, the issue that removes it (cinatra#123), and in "functions" how often it uses each function`);
   }
+  if (!Array.isArray(recorded.importers)) return [...out, 'it needs the list "importers" (empty when no file imports from a file under "uses")'];
+  for (const e of recorded.importers) {
+    const { imports } = e ?? {};
+    if (!isText(e?.file) || !/^cinatra#\d+$/.test(e?.issue ?? "") || !Array.isArray(imports) || !imports.length || !imports.every(isText) || new Set(imports).size < imports.length) out.push(`importers: ${JSON.stringify(e)} needs a file, the issue that removes it (cinatra#123), and in "imports" each file it imports from, once`);
+  }
   if (out.length) return out;
-  const files = recorded.uses.map((e) => e.file);
-  const twice = files.filter((f, i) => files.indexOf(f) !== i).map((f) => `uses: ${f} is recorded twice`);
+  const twice = ["uses", "importers"].flatMap((list) => {
+    const files = recorded[list].map((e) => e.file);
+    return files.filter((f, i) => files.indexOf(f) !== i).map((f) => `${list}: ${f} is recorded twice`);
+  });
   if (twice.length) return twice;
   const all = keys([...recorded.stays, ...recorded.leaving]);
   return all.filter((k, i) => all.indexOf(k) !== i).map((k) => `${k} is recorded twice`);
@@ -193,7 +254,11 @@ function recordedGrowth(base, head) {
   // Only the change that brings the uses has a base without that list.
   const usedBefore = base.uses && recordedUses(base.uses);
   const used = usedBefore ? [...recordedUses(head.uses)].filter(([use, n]) => n > (usedBefore.get(use) ?? 0)) : [];
+  // The same for the importers.
+  const importedBefore = base.importers && recordedImports(base.importers);
+  const imported = importedBefore ? [...recordedImports(head.importers)].filter((line) => !importedBefore.has(line)) : [];
   return [
+    ...imported.map((line) => `${line} (new)`),
     ...used.map(([use, n]) => `use of ${use} (${usedBefore.get(use) ?? 0} before, ${n} now)`),
     ...keys(head.leaving).filter((k) => !leaving.has(k)).map((k) => `leaving ${k} (new)`),
     ...grown.map((e) => `leaving fields of ${e.name} (${before.get(e.name)} before, ${e.fields} now)`),
@@ -226,8 +291,11 @@ export function runCheck({ repoRoot, env }) {
 
   const leaving = new Set(recorded.leaving.map((e) => e.name).filter(isText));
   let usesNow;
+  let importsNow;
   try {
-    usesNow = readUses(repoRoot, leaving);
+    const files = coreFiles(repoRoot);
+    usesNow = readUses(repoRoot, files, leaving);
+    importsNow = readImporters(repoRoot, files, new Set([...usesNow.keys()].map(fileOf)));
   } catch (e) {
     return { ok: false, lines: [`${TAG} FAIL — a file cannot be read (never a pass): ${e?.message ?? e}`] };
   }
@@ -281,8 +349,18 @@ export function runCheck({ repoRoot, env }) {
     [...usesRecorded].filter(([use, n]) => n > (usesNow.get(use)?.length ?? 0)).map(([use, n]) => `- ${use} (${n} recorded, ${usesNow.get(use)?.length ?? 0} written)`).sort(),
   );
 
+  const importsRecorded = recordedImports(recorded.importers);
+  fail(
+    `a file imports from a file that uses a function that has to leave, and this is not recorded (take the import out, or move what it needs into a file without such a use; for types only write \`import type\`; this list only shrinks). ${WHAT_TO_DO}`,
+    [...importsNow].filter((line) => !importsRecorded.has(line)).map((line) => `+ ${line}`).sort(),
+  );
+  fail(
+    `a recorded import from a file that uses a function that has to leave is gone (remove it under "importers" in ${RECORDED_REL})`,
+    [...importsRecorded].filter((line) => !importsNow.has(line)).map((line) => `- ${line}`).sort(),
+  );
+
   const ok = (guard.ok || introduces) && !failed;
-  lines.push(`${TAG} ${ok ? "OK" : "FAILED"} — functions ${found.members.size}, services ${found.services.size}, input fields ${[...found.fields.values()].reduce((n, names) => n + names.size, 0)}, names that have to leave ${keys(recorded.leaving).length}, uses of them in core ${[...usesNow.values()].flat().length}.`);
+  lines.push(`${TAG} ${ok ? "OK" : "FAILED"} — functions ${found.members.size}, services ${found.services.size}, input fields ${[...found.fields.values()].reduce((n, names) => n + names.size, 0)}, names that have to leave ${keys(recorded.leaving).length}, uses of them in core ${[...usesNow.values()].flat().length}, imports from the files with a use ${importsNow.size}.`);
   return { ok, lines };
 }
 
