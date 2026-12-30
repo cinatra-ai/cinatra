@@ -361,6 +361,7 @@ export const RULE_DAYS = Object.freeze({
     "manifest.agent-dependencies-invalid",
     "manifest.connector-access-config-invalid",
     "manifest.dependency-git-reference",
+    "manifest.migrations-folder-invalid",
     "manifest.migrations-retired",
     "manifest.package-identity",
   ],
@@ -1199,6 +1200,7 @@ export const MANIFEST_VALUE_RULES = Object.freeze({
   gitReference: "manifest.dependency-git-reference",
   accessConfig: "manifest.connector-access-config-invalid",
   migrationsRetired: "manifest.migrations-retired",
+  migrationsFolder: "manifest.migrations-folder-invalid",
 });
 
 /** Does one of `entries` (`{ rel }`) lie at, or below, the path `p`? */

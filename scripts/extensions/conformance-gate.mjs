@@ -985,8 +985,9 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // dependencies, ports, server entry, setup form, artifact descriptor; a host peer at run time).
     findings.push(...checkManifestShape(pkg, regularFiles, rules), ...hostPeerValueImportFindings(pkg, regularFiles, readText));
     findings.push(...sdkCopyFindings(pkg, published));
-    // cinatra#7704: what package.json and cinatra/config.json say alone.
-    findings.push(...manifestValueFindings(pkg, readText, rules));
+    // cinatra#7704: what package.json and cinatra/config.json say alone, and the names in the
+    // published folder for migrations.
+    findings.push(...manifestValueFindings(pkg, readText, rules, published));
     findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
     // cinatra#3828: five more role rules (extension tool steps, UI dependencies, HITL
     // declarations outside an agent, design primitive copies, screen files of a skill or workflow).

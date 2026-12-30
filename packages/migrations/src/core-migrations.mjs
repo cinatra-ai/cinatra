@@ -45,23 +45,28 @@
 import path from "node:path";
 import { readdir } from "node:fs/promises";
 
+import {
+  CORE_MIGRATION_NAMESPACE,
+  assertValidNamespace,
+  migrationFilesOf,
+  namespaceLabel,
+} from "./migration-files.mjs";
+
+export {
+  CORE_MIGRATION_NAMESPACE,
+  EXT_MIGRATION_NAMESPACE_PREFIX,
+  MIGRATION_NAME_MAX_LENGTH,
+  assertValidNamespace,
+  extensionMigrationNamespace,
+  migrationFileReForNamespace,
+  migrationsFolderOf,
+} from "./migration-files.mjs";
+
 /** Directory (relative to the repo/app root) holding core migration modules. */
 export const CORE_MIGRATIONS_DIR = "migrations/core";
 
 /** The shared migrations ledger table (lives in the app schema). */
 export const CORE_MIGRATIONS_TABLE = "pgmigrations";
-
-/** Per-source ledger namespace for core migrations (#115). */
-export const CORE_MIGRATION_NAMESPACE = "core__";
-
-/** Fixed prefix every EXTENSION migration namespace carries (#115/#118). */
-export const EXT_MIGRATION_NAMESPACE_PREFIX = "ext_";
-
-/**
- * Hard cap for a ledger name (the migration filename without `.mjs`):
- * node-pg-migrate's `pgmigrations.name` column is varchar(255).
- */
-export const MIGRATION_NAME_MAX_LENGTH = 255;
 
 /**
  * Filename contract for core migration modules:
@@ -79,71 +84,6 @@ export const CORE_MIGRATION_LOCK_KEY = "cinatra-schema-init";
  * may legitimately queue for tens of seconds.
  */
 export const CORE_MIGRATION_LOCK_TIMEOUT_MS = 120_000;
-
-/** Package-name segment contract (npm scope / name, kebab-case). */
-const NAME_SEGMENT_RE = /^[a-z0-9][a-z0-9-]*$/;
-
-function escapeRegExp(s) {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/** Human label for a namespace in error messages (`core`, `ext_<scope>_<pkg>`). */
-function namespaceLabel(namespace) {
-  return namespace === CORE_MIGRATION_NAMESPACE ? "core" : namespace.replace(/__$/, "");
-}
-
-/**
- * Full ledger-partition shape: `core__` or `ext_<scope>_<pkg>__`.
- * Fencing is `startsWith`-based, so a TRUNCATED namespace (e.g.
- * `ext_cinatra-ai_note`) would silently match a DIFFERENT package's rows —
- * every public entry point must reject a namespace that is not a complete
- * partition key before any preflight or fence runs.
- */
-const NAMESPACE_SHAPE_RE = /^(?:core__|ext_[a-z0-9][a-z0-9-]*_[a-z0-9][a-z0-9-]*__)$/;
-
-/**
- * Assert `namespace` is a complete per-source ledger partition key.
- * @param {string} namespace
- */
-export function assertValidNamespace(namespace) {
-  if (typeof namespace !== "string" || !NAMESPACE_SHAPE_RE.test(namespace)) {
-    throw new Error(
-      `[migrations] invalid namespace "${namespace}" — expected the full partition key ` +
-        `"core__" or "ext_<scope>_<pkg>__" (lowercase kebab-case segments, trailing double underscore included). ` +
-        `A partial namespace must never reach prefix-based fencing.`,
-    );
-  }
-}
-
-/**
- * Derive the per-source ledger namespace for an extension package (#115/#118):
- * `@<scope>/<name>` -> `ext_<scope>_<name>__`. Fail closed on anything else:
- * the namespace must be unambiguous under `startsWith` fencing, so both
- * segments are restricted to `[a-z0-9-]` (no `_`, no `.`/`~`) and a scope is
- * REQUIRED (every first-party extension is `@cinatra-ai/...`-scoped).
- *
- * @param {string} packageName
- * @returns {string} the namespace, including the trailing `__`
- */
-export function extensionMigrationNamespace(packageName) {
-  const m = /^@([^/]+)\/([^/]+)$/.exec(String(packageName ?? ""));
-  if (!m || !NAME_SEGMENT_RE.test(m[1]) || !NAME_SEGMENT_RE.test(m[2])) {
-    throw new Error(
-      `[migrations] cannot derive a migration namespace for package "${packageName}" — ` +
-        `extension migrations require a scoped package name (@scope/name) whose scope and name ` +
-        `are lowercase kebab-case ([a-z0-9-], no underscores or dots)`,
-    );
-  }
-  return `${EXT_MIGRATION_NAMESPACE_PREFIX}${m[1]}_${m[2]}__`;
-}
-
-/**
- * Filename contract for one namespace: `<namespace>NNNN_short-description.mjs`.
- * @param {string} namespace
- */
-export function migrationFileReForNamespace(namespace) {
-  return new RegExp(`^${escapeRegExp(namespace)}(\\d{4})_([a-z0-9][a-z0-9-]*)\\.mjs$`);
-}
 
 /**
  * Preflight a migrations directory for ONE namespace: every visible file must
@@ -176,37 +116,10 @@ export async function validateNamespacedMigrationsDir(
       { cause },
     );
   }
-  const fileRe = migrationFileReForNamespace(namespace);
-  const visible = entries
-    .filter((e) => !e.name.startsWith("."))
-    .sort((a, b) => (a.name < b.name ? -1 : 1));
-  const files = [];
-  const seqs = new Set();
-  for (const e of visible) {
-    if (e.isSymbolicLink() && !allowSymlinks) {
-      throw new Error(
-        `[${label}-migrations] ${e.name} is a symlink — migration modules must be regular files inside the migrations directory`,
-      );
-    }
-    const name = e.name;
-    const m = name.match(fileRe);
-    if (!m || (!e.isFile() && !e.isSymbolicLink())) {
-      throw new Error(
-        `[${label}-migrations] ${name} does not match the ${label} migration filename contract ${namespace}NNNN_short-description.mjs (see migrations/README.md)`,
-      );
-    }
-    if (name.length - ".mjs".length > MIGRATION_NAME_MAX_LENGTH) {
-      throw new Error(
-        `[${label}-migrations] ${name} exceeds the ledger name limit (${MIGRATION_NAME_MAX_LENGTH} chars without extension)`,
-      );
-    }
-    if (seqs.has(m[1])) {
-      throw new Error(`[${label}-migrations] duplicate ${label} migration sequence number ${m[1]} (${name})`);
-    }
-    seqs.add(m[1]);
-    files.push(name);
-  }
-  return files;
+  return migrationFilesOf(
+    entries.map((e) => ({ name: e.name, isFile: e.isFile(), isLink: e.isSymbolicLink() })),
+    { namespace, allowSymlinks },
+  );
 }
 
 /**

@@ -2,7 +2,7 @@
 // (cinatra#7704). Every package is made up. A case that says how the installation reads a
 // value asks the installation's own function about it, too.
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,7 +30,8 @@ const AGENTS = "manifest.agent-dependencies-invalid";
 const GIT = "manifest.dependency-git-reference";
 const ACCESS = "manifest.connector-access-config-invalid";
 const RETIRED = "manifest.migrations-retired";
-const NEW = [IDENTITY, AGENTS, GIT, ACCESS, RETIRED];
+const FOLDER = "manifest.migrations-folder-invalid";
+const NEW = [IDENTITY, AGENTS, GIT, ACCESS, RETIRED, FOLDER];
 const TIMEOUT = 60_000;
 const sdkRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const NAME = "@example-org/sample";
@@ -77,6 +78,7 @@ describe.each([["file list", listed], ["repository check", gate]])("%s: each rul
     ["a Git reference", { cinatra: { dependencies: [edge({ versionConstraint: { kind: "git-ref", ref: "main" } })] } }, one(GIT), "Name a version or a range"],
     ["an unknown scope", { config: { formatVersion: 1, access: { scope: { only: "planet" } } } }, one(ACCESS, "cinatra/config.json"), 'access.scope.only is "planet"'],
     ["the retired field for migrations", { cinatra: { migrations: [] } }, one(RETIRED), "Take it out"],
+    ["a folder for migrations that is not there", { cinatra: { migrationsDir: "cinatra/migrations" } }, one(FOLDER), "no file of the package lies in"],
     ["nothing wrong", {}, []],
   ])("%s", (_name, parts, expected, says = "") => {
     const found = check(packageOf(parts));
@@ -316,6 +318,89 @@ describe("the retired field for migrations", () => {
     const artifact = listed(packageOf({ kind: "artifact", cinatra: { migrations: [], agentDependencies: null } }));
     expect(ofNew(artifact)).toEqual([]);
     expect(artifact.filter((f) => f.rule === "manifest.artifact-extraneous-keys").map((f) => f.detail)).toEqual([expect.stringContaining("unexpected key(s): migrations, agentDependencies.")]);
+  });
+});
+
+describe("the folder for migrations", () => {
+  const DIR = "cinatra/migrations";
+  const FIRST = "ext_example-org_sample__0001_first.mjs";
+  const withFolder = (names, migrationsDir = DIR, more = {}) => packageOf({ ...more, cinatra: { migrationsDir }, files: Object.fromEntries(names.map((name) => [`${DIR}/${name}`, "export const up = () => {};\n"])) });
+  const installed = (files) => preflightExtensionMigrationsFromStore({ storeDir: onDisk(files) });
+
+  it.each([
+    ["null", [FIRST], null, "non-empty package-relative path"],
+    ["a number", [FIRST], 1, "non-empty package-relative path"],
+    ["a list", [FIRST], [DIR], "non-empty package-relative path"],
+    ["an empty text", [FIRST], "", "non-empty package-relative path"],
+    ["white space", [FIRST], " ", "non-empty package-relative path"],
+    ["a path from the root", [FIRST], `/${DIR}`, "unsafe"],
+    ["a path out of the package", [FIRST], "../migrations", "unsafe"],
+    ["a path that goes up and comes back", [FIRST], `src/../${DIR}`, "unsafe"],
+    ["a folder that is not there", [], DIR, "no file of the package lies in", "resolves outside"],
+    ["a folder with other capitals", [FIRST], "cinatra/Migrations", "no file of the package lies in", "resolves outside"],
+    ["a file", [FIRST], "src/index.ts", "is not a directory"],
+    ["the package itself", [FIRST], ".", "filename contract"],
+    ["the package itself, with a slash", [FIRST], "./", "filename contract"],
+    ["a README.md beside a migration", [FIRST, "README.md"], DIR, "README.md does not match"],
+    ["a folder in it", [FIRST, "lib/helper.mjs"], DIR, "lib does not match"],
+    ["a folder with the name of a migration", [`${FIRST}/a.mjs`], DIR, "does not match"],
+    ["the name of another package", ["ext_example-org_other__0001_first.mjs"], DIR, "does not match"],
+    ["the prefix of core", ["core__0001_first.mjs"], DIR, "does not match"],
+    ["no prefix", ["0001_first.mjs"], DIR, "does not match"],
+    ["a number of three digits", ["ext_example-org_sample__001_first.mjs"], DIR, "does not match"],
+    ["a capital in the description", ["ext_example-org_sample__0001_First.mjs"], DIR, "does not match"],
+    ["an underscore in the description", ["ext_example-org_sample__0001_first_one.mjs"], DIR, "does not match"],
+    ["the ending .js", ["ext_example-org_sample__0001_first.js"], DIR, "does not match"],
+    ["the ending .ts", ["ext_example-org_sample__0001_first.ts"], DIR, "does not match"],
+    ["a number twice", [FIRST, "ext_example-org_sample__0001_second.mjs"], DIR, "sequence number 0001"],
+  ])("is refused with %s, as the installation does", async (_, names, migrationsDir, says, installedSays = says) => {
+    const files = withFolder(names, migrationsDir);
+    await expect(installed(files)).rejects.toThrow(installedSays);
+    const found = listed(files);
+    expect(ofNew(found)).toEqual(one(FOLDER));
+    expect(found.find((f) => f.rule === FOLDER).detail).toContain(says);
+  });
+
+  it("passes in every form that the installation takes", async () => {
+    const SECOND = "ext_example-org_sample__0007_second-step.mjs";
+    for (const [names, dir] of [[[FIRST], DIR], [[FIRST], `./${DIR}`], [[FIRST], `${DIR}/`], [[FIRST], "cinatra//migrations"], [[FIRST], "cinatra/./migrations"], [[FIRST, SECOND, ".keep"], DIR], [[".keep"], DIR]]) {
+      const files = withFolder(names, dir);
+      expect(ofNew(listed(files)), dir).toEqual([]);
+      expect((await installed(files)).files, dir).toEqual(names.filter((name) => name !== ".keep"));
+    }
+    // The same list is judged: one more file of another name fails.
+    expect(ofNew(listed(withFolder([FIRST, SECOND, "notes.txt"])))).toEqual(one(FOLDER));
+  });
+
+  it("needs a package name with a scope, also for a kind whose name has no rule", async () => {
+    const files = withFolder([FIRST], DIR, { kind: "skill", pkg: { name: "sample" } });
+    await expect(installed(files)).rejects.toThrow("cannot derive a migration namespace");
+    const found = listed(files);
+    expect(ofNew(found)).toEqual(one(FOLDER));
+    expect(found.find((f) => f.rule === FOLDER).detail).toContain("cannot derive a migration namespace");
+  });
+
+  it("is judged for a connector and a skill; an agent and an artifact have a rule that refuses the field", () => {
+    const broken = (kind) => listed(withFolder(["notes.txt"], DIR, { kind }));
+    for (const kind of ["connector", "skill"]) expect(ofNew(broken(kind)), kind).toEqual(one(FOLDER));
+    for (const [kind, rule] of [["agent", "roles.migrations-dir-declared-in-agent"], ["artifact", "manifest.artifact-extraneous-keys"]]) {
+      expect(ofNew(broken(kind)), kind).toEqual([]);
+      expect(countOf(broken(kind), rule), kind).toBe(1);
+    }
+  });
+
+  it("the repository check reads the files that the package ships", () => {
+    const files = withFolder([FIRST]);
+    expect(ofNew(gate(files))).toEqual([]);
+    const shipped = JSON.parse(files["package.json"]);
+    const left = { ...files, "package.json": JSON.stringify({ ...shipped, files: ["src", "cinatra/config.json"] }) };
+    expect(ofNew(gate(left))).toEqual(one(FOLDER));
+  }, TIMEOUT);
+
+  it("the check and the runner have the same reading, byte for byte", () => {
+    const [ofRunner, ofCheck] = ["packages/migrations/src", "packages/extensions/check/src"].map((dir) => join(sdkRoot, dir, "migration-files.mjs"));
+    expect(existsSync(ofRunner)).toBe(true);
+    expect(readFileSync(ofCheck, "utf8")).toBe(readFileSync(ofRunner, "utf8"));
   });
 });
 

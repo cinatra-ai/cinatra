@@ -2,13 +2,17 @@
 // refuses (cinatra#7704). The installation judges the same with functions of its
 // own, named at each rule; its kind rules do not call these.
 //
-// Read: `name`, `version`, `cinatra.agentDependencies`, `cinatra.dependencies` and
-// `cinatra.migrations` of `package.json`, and of a connector the members of
-// `cinatra/config.json`. `agentDependencies` and `migrations` of an artifact are not
-// judged here: it may have no such key at all (manifest.artifact-extraneous-keys).
+// Read: `name`, `version`, `cinatra.agentDependencies`, `cinatra.dependencies`,
+// `cinatra.migrations` and `cinatra.migrationsDir` of `package.json`, of a connector the
+// members of `cinatra/config.json`, and the paths of the shipped files. `agentDependencies`,
+// `migrations` and `migrationsDir` of an artifact are not judged here: it may have no such key
+// at all (manifest.artifact-extraneous-keys). `migrationsDir` of an agent is refused with any
+// value (roles.migrations-dir-declared-in-agent).
 
 import { MANIFEST_VALUE_RULES as RULES, dependenciesFindings } from "./conformance-rules.mjs";
 import { SCOPED_PACKAGE_NAME_RE } from "./context-slots.mjs";
+import { extensionMigrationNamespace, migrationFilesOf, migrationsFolderOf } from "./migration-files.mjs";
+import { plainPath } from "./package-files.mjs";
 
 const CONFIG = "cinatra/config.json";
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -91,12 +95,32 @@ function accessConfigFindings(pkg, readText, scopes) {
 const retiredFindings = ({ cinatra: { kind, migrations } }) =>
   migrations === undefined || kind === "artifact" ? [] : [found(RULES.migrationsRetired, "cinatra.migrations is a retired field, and an installation refuses it with any value. Take it out.")];
 
+/** The folder for migrations, by the paths of the shipped files: the reading of the installation (`preflightExtensionMigrationsFromStore`, src/lib/extension-migration-host.ts) and of the runner, which are in migration-files.mjs. */
+function migrationsFolderFindings({ name, cinatra: { kind, migrationsDir } }, shipped) {
+  // Without a name the names of the files have no prefix, and `manifest.package-identity` stands.
+  if (migrationsDir === undefined || ["agent", "artifact"].includes(kind) || !isFilledText(name)) return [];
+  const refuse = (problem) => [found(RULES.migrationsFolder, `${problem}. An installation refuses this. Name a folder of the package that holds migrations only, or leave cinatra.migrationsDir out.`)];
+  const { folder, problem } = migrationsFolderOf(migrationsDir);
+  if (folder === undefined) return refuse(problem);
+  const at = plainPath(folder);
+  if (shipped.includes(at)) return refuse(`cinatra.migrationsDir ${JSON.stringify(migrationsDir)} is not a directory`);
+  const below = at === "" ? shipped : shipped.filter((path) => path.startsWith(`${at}/`)).map((path) => path.slice(at.length + 1));
+  if (!below.length) return refuse(`no file of the package lies in cinatra.migrationsDir ${JSON.stringify(migrationsDir)}`);
+  const entries = new Map(below.map((path) => [path.split("/")[0], !path.includes("/")]));
+  try {
+    migrationFilesOf([...entries].map(([entry, isFile]) => ({ name: entry, isFile, isLink: false })), { namespace: extensionMigrationNamespace(name) });
+  } catch (err) {
+    return refuse(err.message.replace(/^\[[^\]]*\] /, ""));
+  }
+  return [];
+}
+
 /**
- * The findings of these rules for one package. `readText` reads a file of it,
- * `connectorAccessScopes` are the scopes of the SDK. Without a `cinatra` block
+ * The findings of these rules for one package. `readText` reads a file of it, `shipped` are
+ * the paths of the files it ships, `connectorAccessScopes` are the scopes of the SDK. Without a `cinatra` block
  * `manifest.missing` stands alone.
  */
-export function manifestValueFindings(pkg, readText, { connectorAccessScopes }) {
+export function manifestValueFindings(pkg, readText, { connectorAccessScopes }, shipped) {
   if (!isObject(pkg?.cinatra)) return [];
   return [
     ...identityFindings(pkg),
@@ -104,5 +128,6 @@ export function manifestValueFindings(pkg, readText, { connectorAccessScopes }) 
     ...gitReferenceFindings(pkg),
     ...accessConfigFindings(pkg, readText, connectorAccessScopes),
     ...retiredFindings(pkg),
+    ...migrationsFolderFindings(pkg, shipped),
   ];
 }

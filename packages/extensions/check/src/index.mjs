@@ -103,7 +103,7 @@ export function checkExtensionFiles(files, { expectedKind, rules = builtInRules(
       ...uiImportFindings(pkg, regular, readText),
       ...connectorWorkFindings(pkg, regular, readText),
       ...checkManifestShape(pkg, regular, rules),
-      ...manifestValueFindings(hasManifest ? pkg : written, readText, rules),
+      ...manifestValueFindings(hasManifest ? pkg : written, readText, rules, tree.paths),
       ...hostPeerValueImportFindings(pkg, regular, readText),
       ...sdkCopyFindings(pkg, tree.paths),
       ...sharingPanelsImportFindings(pkg, regular, readText, SHARING_PANELS_SPECIFIERS),

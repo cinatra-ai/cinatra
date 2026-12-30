@@ -1738,8 +1738,15 @@ refuses another one for a connector.
 | a needed package in `cinatra.dependencies`, no peer, at a Git reference | `manifest.dependency-git-reference` |
 | in `cinatra/config.json` of a connector: an unknown key at the top, in `access` or in `access.scope`; an unknown scope; a `protected` that is not true or false | `manifest.connector-access-config-invalid` |
 | the retired field `cinatra.migrations` | `manifest.migrations-retired` |
+| in a connector or a skill, a `cinatra.migrationsDir` that is no path below the package, that names no folder with a shipped file, or whose folder holds a visible entry that is no migration of this package (`ext_<scope>_<name>__NNNN_<description>.mjs`, each number once) | `manifest.migrations-folder-invalid` |
 
-Not read yet: the folder that `cinatra.migrationsDir` names, a connector without a start
+The folder for migrations is read by the paths of the files that the package ships, not by
+their content, and only the first problem is named. The names are read with one file that the
+installation and the runner use too: `migration-files.mjs`, once in `packages/migrations/src/`
+and once in `packages/extensions/check/src/`, compared by a test. A link in the folder is not
+seen: the list of the shipped files holds none.
+
+Not read yet: a connector without a start
 file, a connector with `cinatra.visibility`, and that a connector with a fixed scope
 declares that one. The form of a version and of a range is not judged, and neither is the
 form of the name of an agent or a skill.
