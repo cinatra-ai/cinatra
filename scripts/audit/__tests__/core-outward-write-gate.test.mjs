@@ -897,8 +897,30 @@ it("34 a table made by SQL text can only be recorded, and against the base branc
 
 // A type for the tasks of a project tool, as code is normally written here (cinatra#8001).
 const TASK_TYPE = `export interface ProjectTask { id: string; title: string; dueDate: string | null }\n`;
+/**
+ * What TypeScript reports in these files: a form with a name that nothing declares would not be read for a reason that is not meant.
+ * Two things are meant: the package `react` is not there, and one type refers to itself.
+ */
+const errorsIn = (files) => {
+  const root = "/made-up/";
+  const options = { strict: true, noEmit: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, types: [] };
+  const host = ts.createCompilerHost(options);
+  const { getSourceFile, fileExists, readFile } = host;
+  const own = (file) => (file.startsWith(root) ? files[file.slice(root.length)] : undefined);
+  host.getSourceFile = (file, version) => (own(file) === undefined ? getSourceFile(file, version) : ts.createSourceFile(file, own(file), version, true));
+  host.fileExists = (file) => own(file) !== undefined || (!file.startsWith(root) && fileExists(file));
+  host.readFile = (file) => own(file) ?? readFile(file);
+  host.directoryExists = undefined; // the made-up folders are not on disk
+  const program = ts.createProgram(Object.keys(files).map((file) => root + file), options, host);
+  return Object.keys(files).flatMap((file) => [...program.getSyntacticDiagnostics(program.getSourceFile(root + file)), ...program.getSemanticDiagnostics(program.getSourceFile(root + file))])
+    .map((d) => `${d.file.fileName.slice(root.length)}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`)
+    .filter((error) => !/Cannot find module 'react'|'Circle' circularly references itself/.test(error));
+};
 /** The types for tasks the check finds in these files. */
-const typesIn = (files) => gate.scan(tree(files)).taskTypes?.sort();
+const typesIn = (files) => {
+  expect(errorsIn(files)).toEqual([]);
+  return gate.scan(tree(files)).taskTypes?.sort();
+};
 /** Each source in a file of its own, `src/lib/form-<n>.ts`, beside a file with types and values to take from. */
 const PARTS = `import * as React from "react";
 export type Due = { dueDate: string };
@@ -914,7 +936,7 @@ export interface Page<X> { title: string; body: X }
 export interface Card extends React.AriaAttributes { task: Due & { title: string }; of: Due; icon: React.ReactNode }
 export type Kinds = { kind: "a"; title: string } | { kind: "b" };
 `;
-const TAKES = 'import * as React from "react"; import type { Both, Dated, Due, DueProps, Kinds, Later } from "./parts"; import { dated, get, makeTask } from "./parts";';
+const TAKES = 'import * as React from "react"; import type { Both, Dated, Due, DueProps, Kinds, Later, Page } from "./parts"; import { dated, get, makeTask } from "./parts";';
 const inFiles = (forms) => ({ ...Object.fromEntries(forms.map((source, i) => [`src/lib/form-${i}.ts`, `${TAKES}\n${source}\nexport {};\n`])), "src/lib/parts.ts": PARTS });
 
 it("35 a type for the tasks of a project tool fails, and no list lets it pass", () => {
@@ -1152,7 +1174,7 @@ it("40 a type with type parameters, and one that takes in such a type of core, i
     ["export interface T extends Page<string> { dueDate: string }", "export interface T extends Both { body: string }"],
     ["class Base<X> { title = ''; more?: X; } export class T extends Base<string> { dueDate = ''; }", "class Base { title = ''; more?: string; } export class T extends Base { dueDate = ''; }"],
     ["export type T = Partial<Page<string>> & Due;", "export type T = Partial<Both> & Due;"],
-    ["type With<X> = X & { title: string }; export type T = With<Dated>;", "type With = Due & { id: string }; export type T = With & { title: string };"],
+    ["type With<X> = X & { title: string }; export type T = With<Due>;", "type With = Due & { id: string }; export type T = With & { title: string };"],
     ["type Of<X> = X extends { of: infer Y } ? Y : never; export type T = Of<{ of: Both }>;", "export type T = { of: Both }['of'];"],
     ["type Held = { of: Both }; export type T = Held extends { of: infer X } ? X : never;", "type Held = { of: Both }; export type T = Held extends { of: object } ? Held['of'] : never;"],
     ["interface Props<X> { row: Both; more: X } export type T = Props<string>['row'];", "interface Props { row: Both; more: string } export type T = Props['row'];"],
