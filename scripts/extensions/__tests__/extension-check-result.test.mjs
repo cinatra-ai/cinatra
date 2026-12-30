@@ -174,3 +174,27 @@ describe("fixes that interact with other rules", () => {
     expect(check(agent, {}, { "cinatra/config.json": JSON.stringify(example(assistant)) })).toEqual([]);
   });
 });
+
+describe("the advice for an input that setup does not ask for", () => {
+  const found = (required, value) => {
+    const inputs = [{ title: "topic", type: "string", ...value }];
+    const flow = {
+      component_type: "Flow",
+      inputs,
+      start_node: { $component_ref: "start" },
+      $referenced_components: { start: { component_type: "StartNode", id: "start", inputs, metadata: { cinatra: { required } } } },
+    };
+    const files = [["package.json", { name: "@x/y-agent", cinatra: { kind: "agent" } }], ["cinatra/oas.json", flow]]
+      .map(([path, json]) => ({ path, bytes: Buffer.from(JSON.stringify(json)) }));
+    return checkExtensionFiles(files).findings.map((row) => row.rule).filter((rule) => rule === "flow.visible-input-not-asked");
+  };
+
+  it("clears the finding by either way it names", () => {
+    const rule = "flow.visible-input-not-asked";
+    expect(found([], {})).toEqual([rule]);
+    const [, list, key] = FIXES[rule].match(/list the named input in metadata\.cinatra\.(required) on the start step, or give it a (default) /);
+    expect(list).toBe("required");
+    expect(found(["topic"], {})).toEqual([]);
+    expect(found([], { [key]: "a" })).toEqual([]);
+  });
+});
