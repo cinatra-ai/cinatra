@@ -2592,10 +2592,16 @@ may only shrink.
     and no template is parsed. An agent that changes one of them is named (see
     below); its new step is added to that file when it gives the address of the
     approved item.
-- **What is a finding.** Such a row. The agent removes it.
-- **Named and not judged.** A text or list row that takes `text` or `contents`
-  straight from a content read in another form is listed on the run as "not read
-  in this stage" and does not fail: an address from an extract step with another
+- **What is a finding.** Such a row. The agent removes it. Only an edge from the
+  read to the row proves it.
+- **Named and not judged.** Two kinds of a text or list row are listed on the run as
+  "not read in this stage" and do not fail. First, a row that `text` or `contents`
+  of any content read can reach through steps in between, one or more, of any kind:
+  a template, an extract step, a model, a tool, a sub-flow, also one that takes
+  something else beside the text. What such a step makes of the text is not read. A
+  publishing step, a question to a person and another content read end the way: they
+  give what was done, the person's answer and the item they read. Second, a row that
+  takes `text` or `contents` straight from a content read in another form: an address from an extract step with another
   query or another template, also one that differs in a space, or from another step
   or a start value; an answer that takes another way into the extract step; an
   `artifactId` that is more than one placeholder or is written
@@ -2608,9 +2614,9 @@ may only shrink.
   part, or whose `data` is a text that is no JSON object with these marks in it, for
   example one with `{% if %}`, one with a `}}` inside an expression, or one that is
   a single placeholder: it is no content read here, its row is not named, and
-  a recorded item of it counts as gone. A text that passes another step on its way to the
-  row. A step that is written into the list `nodes` itself, where the product's
-  own walk does not go. A text the agent files as an item in the same run, and
+  a recorded item of it counts as gone. A step that is written into the list `nodes` itself, where the product's
+  own walk does not go. A text the agent files as an item in the same run and
+  shows from that item, when no edge leads from the text to the row, and
   the record of an
   item (`artifacts_get`). A flow without a list of data edges, though the run
   connects it by equal names. Rows of kind artifacts, and agents without a review
