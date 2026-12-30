@@ -26,6 +26,8 @@ from typing import Any, Dict, List, Tuple
 
 import pytest
 
+import context_subflow_injection
+
 from context_subflow_injection import (
     CONTEXT_SUBFLOW_TEMPLATE_VERSION,
     ContextInjectionError,
@@ -38,6 +40,7 @@ from context_subflow_injection import (
     _refuse_unresolved_names,
     _validate_declared_slots,
     _find_declaration_carriers,
+    _satisfied_child_slots,
 )
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -1265,17 +1268,93 @@ def _orders(value):
     }
 
 
+def _who(doc):
+    """Who gets the parents' choices: per flow the slots a line answers, or the refusal."""
+    index = _FlowIndex(doc)
+    try:
+        satisfied = _satisfied_child_slots(index, "t")
+    except ContextInjectionError as error:
+        return str(error)
+    return sorted((str(flow.get("id") or ""), tuple(sorted(satisfied.get(id(flow), ())))) for flow in index.flows)
+
+
 def _reading(doc):
     index = _FlowIndex(doc)
     return (
         sorted((str(flow.get("id") or ""), tuple(sorted(index.slots(flow)))) for flow in index.flows),
         sorted(name for _, name in index.unresolved),
+        _who(doc),
     )
 
 
-@pytest.mark.parametrize("row", _PLACED, ids=lambda row: row["name"])
+_TWO_AGENTS = json.loads((Path(__file__).parent / "fixtures" / "context_slot_entries.json").read_text())["twoAgentsForOneLine"]
+
+
+def _one_agent(calls):
+    """The shared two-agent document with one of the two agents, run by ``calls`` nodes."""
+    doc = copy.deepcopy(_TWO_AGENTS["document"])
+    table = doc["$referenced_components"]
+    del table["child-b"]
+    table["call-b"]["subflow"] = {"$component_ref": "child-a"}
+    if calls == 1:
+        del table["call-b"]
+        doc["nodes"].pop()
+    return doc
+
+
+_LINES = [
+    {"name": "a line and one agent", "flow": _one_agent(1)},
+    {"name": "a line and one agent run twice", "flow": _one_agent(2)},
+    {"name": "a line and two agents", "flow": _TWO_AGENTS["document"]},
+]
+
+
+@pytest.mark.parametrize("row", _PLACED + _LINES, ids=lambda row: row["name"])
 def test_the_order_of_a_table_changes_no_reading(row):
     assert _reading(_orders(row["flow"])) == _reading(row["flow"])
+
+
+def test_a_line_that_two_different_agents_fit_is_refused():
+    """The repository test of the install gate reads the same document and sentence."""
+    for doc in (_TWO_AGENTS["document"], _orders(_TWO_AGENTS["document"])):
+        with pytest.raises(ContextInjectionError, match=re.escape(_TWO_AGENTS["sentence"])):
+            inject_context_subflows(doc, "t")
+
+
+@pytest.mark.parametrize("calls", [1, 2])
+def test_a_line_that_one_agent_fits_names_it(calls):
+    assert _who(_one_agent(calls)) == [("child-a", ("picture",)), ("root", ())]
+
+
+def test_no_scope_copies_the_tables_of_a_flow_above(monkeypatch):
+    """Counted: the scopes made depend on the tables, not on the edges, and each holds its own table only."""
+    made = []
+    within = context_subflow_injection._within
+
+    def counting(around, component):
+        scope = within(around, component)
+        if scope is not around:
+            made.append((scope.maps[0], component["$referenced_components"]))
+        return scope
+
+    monkeypatch.setattr(context_subflow_injection, "_within", counting)
+
+    def scopes_made(edges):
+        made.clear()
+        table = {f"n{i}": {"component_type": "ApiNode", "id": f"n{i}"} for i in range(50)}
+        table["n2"]["$referenced_components"] = {"inner": {"component_type": "ApiNode", "id": "inner"}}
+        ends = {"from_node": {"$component_ref": "n0"}, "to_node": {"$component_ref": "n1"}}
+        _FlowIndex({
+            "component_type": "Flow",
+            "id": "root",
+            "nodes": [{"$component_ref": name} for name in table],
+            "control_flow_connections": [{"component_type": "ControlFlowEdge", "id": f"e{i}", **ends} for i in range(edges)],
+            "$referenced_components": table,
+        })
+        assert all(layer is own for layer, own in made)
+        return len(made)
+
+    assert scopes_made(10) == scopes_made(1000) == 4
 
 
 def test_a_sibling_that_shadows_a_name_changes_nothing_in_any_order():

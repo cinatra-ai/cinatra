@@ -92,17 +92,29 @@ export function markerOf(component) {
 const tableOf = (component) =>
   isObject(component["$referenced_components"]) ? component["$referenced_components"] : {};
 
-/** Every table entry by name, and the tables around the place where each component is written (`_survey`). */
-function survey(doc) {
+/**
+ * The tables a name in `component` is looked up in (`_within` of the loader): its own in front of those around it. No
+ * entry is copied, and a component that brings no table of its own keeps the scope around it.
+ */
+function within(around, component) {
+  const table = tableOf(component);
+  return Object.keys(table).length === 0 ? around : Object.create(around, Object.getOwnPropertyDescriptors(table));
+}
+
+/**
+ * Every table entry by name, and the tables around the place where each component is written (`_survey`).
+ * @param {any} doc
+ */
+export function survey(doc) {
   const everywhere = new Map();
   const home = new Map();
-  const pending = [[doc, {}]];
+  const pending = [[doc, Object.create(null)]];
   while (pending.length > 0) {
     const [value, around] = pending.pop();
     if (Array.isArray(value)) for (const item of value) pending.push([item, around]);
     if (!isObject(value)) continue;
     home.set(value, around);
-    const inner = { ...around, ...tableOf(value) };
+    const inner = within(around, value);
     for (const [name, entry] of Object.entries(tableOf(value))) {
       everywhere.set(name, [...(everywhere.get(name) ?? []), entry]);
       pending.push([entry, inner]);
@@ -151,7 +163,7 @@ export function flowIndex(doc) {
       const name = componentRef(entry);
       if (name === undefined || names.has(name)) return undefined;
       names.add(name);
-      if (Object.hasOwn(around, name)) {
+      if (name in around) {
         entry = around[name];
         continue;
       }
@@ -164,7 +176,7 @@ export function flowIndex(doc) {
     }
     return isObject(entry) ? entry : undefined;
   };
-  const scopeIn = (component) => ({ ...home.get(component), ...tableOf(component) });
+  const scopeIn = (component) => within(home.get(component), component);
   const enter = (component) => {
     seen.add(component);
     components.push(component);

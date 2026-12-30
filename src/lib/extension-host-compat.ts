@@ -348,6 +348,17 @@ function checkOneCarrier(
       );
       continue;
     }
+    // Two agents that fit: the line does not say which one gets the pick. The same sentence as the loader's.
+    const targets = (composition.carriers === undefined ? composition.children : embedded).filter(
+      (c) => c.packageName === line.childPackage && c.slots.some((s) => s.slotId === line.childSlotId),
+    ).length;
+    if (targets > 1) {
+      conflicts.push(
+        `${describeLine(line)}: ${targets} different embedded agents declare ${line.childPackage} slot ` +
+          `"${line.childSlotId}", so the line does not say which one receives the pick. Embed one of them.`,
+      );
+      continue;
+    }
     const child = childSlots.find((s) => s.slotId === line.childSlotId);
     if (!child) {
       conflicts.push(

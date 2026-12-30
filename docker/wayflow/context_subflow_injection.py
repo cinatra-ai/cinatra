@@ -54,6 +54,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+from collections import ChainMap
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -450,6 +451,15 @@ _HOLDING_KEYS = (
 )
 
 
+def _within(around: ChainMap, component: Dict[str, Any]) -> ChainMap:
+    """The tables a name in ``component`` is looked up in: its own in front of
+    those around it. No entry is copied, and a component that brings no table of
+    its own keeps the scope around it.
+    """
+    table = _table(component)
+    return around.new_child(table) if table else around
+
+
 class _FlowIndex:
     """The components of one document, read only where the format puts them: the
     ``$referenced_components`` table of a component and its ``_HOLDING_KEYS``.
@@ -485,14 +495,14 @@ class _FlowIndex:
         #: name -> every table entry under it
         self._everywhere: Dict[str, List[Any]] = {}
         #: id(component) -> the tables around the place where it is written
-        self._home: Dict[int, Dict[str, Any]] = {}
+        self._home: Dict[int, ChainMap] = {}
         self._survey(doc)
         self._seen: set = set()
         self._flow(doc, "<root>")
 
     def _survey(self, doc: Dict[str, Any]) -> None:
         """Every table entry by name, and where each component is written."""
-        pending: List[Tuple[Any, Dict[str, Any]]] = [(doc, {})]
+        pending: List[Tuple[Any, ChainMap]] = [(doc, ChainMap())]
         while pending:
             value, around = pending.pop()
             if isinstance(value, list):
@@ -500,7 +510,7 @@ class _FlowIndex:
             if not isinstance(value, dict):
                 continue
             self._home[id(value)] = around
-            inner = {**around, **_table(value)}
+            inner = _within(around, value)
             for name, entry in _table(value).items():
                 self._everywhere.setdefault(name, []).append(entry)
                 pending.append((entry, inner))
@@ -520,7 +530,7 @@ class _FlowIndex:
             ids.update(_table(component))
         return ids
 
-    def _named(self, entry: Any, scope: Dict[str, Any], owner: str) -> Optional[Dict[str, Any]]:
+    def _named(self, entry: Any, scope: ChainMap, owner: str) -> Optional[Dict[str, Any]]:
         """The component ``entry``, written where ``scope`` holds, is or names."""
         seen: set = set()
         while _is_reference(entry):
@@ -540,11 +550,11 @@ class _FlowIndex:
             entry = kept[0]
         return entry if isinstance(entry, dict) else None
 
-    def _scope_in(self, component: Dict[str, Any]) -> Dict[str, Any]:
+    def _scope_in(self, component: Dict[str, Any]) -> ChainMap:
         """The tables a name written in this component is looked up in."""
-        return {**self._home[id(component)], **_table(component)}
+        return _within(self._home[id(component)], component)
 
-    def _enter(self, component: Dict[str, Any]) -> Dict[str, Any]:
+    def _enter(self, component: Dict[str, Any]) -> ChainMap:
         self._seen.add(id(component))
         self.components.append(component)
         return self._scope_in(component)
@@ -570,7 +580,7 @@ class _FlowIndex:
         self._children(flow, scope, owner)
 
     def _hold(
-        self, value: Any, scope: Dict[str, Any], owner: str, holder: Dict[str, Any]
+        self, value: Any, scope: ChainMap, owner: str, holder: Dict[str, Any]
     ) -> None:
         if isinstance(value, list):
             for item in value:
@@ -596,7 +606,7 @@ class _FlowIndex:
             self._hold(entry, scope, owner, component)
         self._children(component, scope, owner)
 
-    def _children(self, component: Dict[str, Any], scope: Dict[str, Any], owner: str) -> None:
+    def _children(self, component: Dict[str, Any], scope: ChainMap, owner: str) -> None:
         for key in _HOLDING_KEYS:
             if component.get(key) is not None:
                 self._hold(component[key], scope, owner, component)
@@ -924,20 +934,25 @@ def _satisfied_child_slots(
                     f"{parent_slot!r}, which this agent does not declare in "
                     "its own contextSlots"
                 )
-            target = None
-            for candidate, pkg, slot_ids in owned:
-                if candidate is definition or pkg != child_pkg:
-                    continue
-                if child_slot in slot_ids:
-                    target = candidate
-                    break
-            if target is None:
+            targets = [
+                candidate
+                for candidate, pkg, slot_ids in owned
+                if candidate is not definition and pkg == child_pkg and child_slot in slot_ids
+            ]
+            if not targets:
                 raise ContextInjectionError(
                     f"{def_label}: parent-satisfied line for {child_pkg} slot "
                     f"{child_slot!r} names no embedded agent in this document "
                     "that declares it"
                 )
-            satisfied.setdefault(id(target), set()).add(child_slot)
+            if len(targets) > 1:
+                # The same sentence as the install gate's.
+                raise ContextInjectionError(
+                    f"{def_label}: parent-satisfied line: {len(targets)} different embedded agents "
+                    f'declare {child_pkg} slot "{child_slot}", so the line does not say which one '
+                    "receives the pick. Embed one of them."
+                )
+            satisfied.setdefault(id(targets[0]), set()).add(child_slot)
     return satisfied
 
 

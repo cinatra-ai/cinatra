@@ -26,7 +26,7 @@ import {
   makeTestInstallPipelineDeps,
   type InstallPipelineDeps,
 } from "@/lib/extension-install-pipeline";
-import { contextSlotProblemsInFlow } from "../../../packages/extensions/check/src/context-slots.mjs";
+import { contextSlotProblemsInFlow, survey } from "../../../packages/extensions/check/src/context-slots.mjs";
 
 const REGISTRY = "https://registry.cinatra.ai";
 const PARENT = "@cinatra-ai/pipeline-agent";
@@ -495,4 +495,37 @@ it("reads a slot with a file form as the loader does, also in an embedded flow (
     expect(contextSlotProblemsInFlow(wrong)).toEqual([expect.stringMatching(/mimeTypes\[0\] must be a file form/)]);
     expect(readContextSlotComposition(wrong).malformed).toEqual([expect.stringMatching(/mimeTypes\[0\] must be a file form/)]);
   }
+});
+
+it("refuses a line that two different embedded agents fit, in the loader's sentence (one case with the loader's test)", () => {
+  const { twoAgentsForOneLine: row } = JSON.parse(
+    readFileSync(new URL("../../../docker/wayflow/tests/fixtures/context_slot_entries.json", import.meta.url), "utf8"),
+  ) as { twoAgentsForOneLine: { document: Node; sentence: string } };
+  const judged = (document: Node) => checkParentSatisfiedContextSlots(readContextSlotComposition(document));
+  expect(judged(row.document)).toEqual({ compatible: false, conflicts: [expect.stringContaining(row.sentence)] });
+  // One agent run by two nodes is one agent: this rule does not refuse it.
+  const one = JSON.parse(JSON.stringify(row.document)) as { $referenced_components: Record<string, Node> };
+  delete one.$referenced_components["child-b"];
+  one.$referenced_components["call-b"]!.subflow = { $component_ref: "child-a" };
+  expect(judged(one as unknown as Node)).toEqual({ compatible: true });
+});
+
+it("makes one scope per table, however many edges a flow has, and copies no entry of a table above", () => {
+  const sizes = (edges: number) => {
+    const table: Record<string, Node> = Object.fromEntries(
+      Array.from({ length: 50 }, (_, i) => [`n${i}`, { component_type: "ApiNode", id: `n${i}` }]),
+    );
+    table.n2!.$referenced_components = { inner: { component_type: "ApiNode", id: "inner" } };
+    const ends = { from_node: { $component_ref: "n0" }, to_node: { $component_ref: "n1" } };
+    const { home } = survey({
+      component_type: "Flow",
+      id: "root",
+      control_flow_connections: Array.from({ length: edges }, (_, i) => ({ component_type: "ControlFlowEdge", id: `e${i}`, ...ends })),
+      $referenced_components: table,
+    });
+    // The distinct scopes, each by the entries it holds itself.
+    return [...new Set<object>(home.values())].map((scope) => Object.keys(scope).length).sort((a, b) => a - b);
+  };
+  expect(sizes(10)).toEqual([0, 1, 50]);
+  expect(sizes(1000)).toEqual([0, 1, 50]);
 });
