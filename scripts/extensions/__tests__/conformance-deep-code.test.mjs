@@ -1,5 +1,6 @@
 // A packed code file can be one long chain, for example thousands of calls joined with commas. Its syntax
 // tree is then deeper than the call stack. The check reads such a file as it reads any other.
+// red-first-expect: Maximum call stack size exceeded
 import { describe, expect, it } from "vitest";
 import * as rules from "../../../packages/extensions/check/src/conformance-rules.mjs";
 import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
