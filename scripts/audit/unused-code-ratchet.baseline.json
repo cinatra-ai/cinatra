@@ -257,11 +257,6 @@
     ],
     [
       "exports",
-      "packages/metric-cost-api/src/actions.ts",
-      "saveSubscriptionCosts"
-    ],
-    [
-      "exports",
       "packages/metric-cost-api/src/db.ts",
       "metricsCostPool"
     ],
@@ -269,11 +264,6 @@
       "exports",
       "packages/metric-cost-api/src/store.ts",
       "readModelPricingByModel"
-    ],
-    [
-      "exports",
-      "packages/metric-cost-api/src/store.ts",
-      "readSubscriptionCosts"
     ],
     [
       "exports",

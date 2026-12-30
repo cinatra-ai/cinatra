@@ -67,16 +67,21 @@ function gitReferenceFindings(pkg) {
   );
 }
 
+/** `cinatra/config.json` of a connector as an object; null for another kind and for a file that holds none. */
+function accessConfigOf(pkg, readText) {
+  if (pkg.cinatra.kind !== "connector") return null;
+  try {
+    const config = JSON.parse(readText(CONFIG));
+    return isObject(config) ? config : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The members of a connector's access declaration (`parseConnectorAccessConfig`, packages/sdk-extensions/src/access-config.ts). Its presence, its format version and that it has one of `default` and `only` have rules of their own. */
 function accessConfigFindings(pkg, readText, scopes) {
-  if (pkg.cinatra.kind !== "connector") return [];
-  let config;
-  try {
-    config = JSON.parse(readText(CONFIG));
-  } catch {
-    return [];
-  }
-  if (!isObject(config)) return [];
+  const config = accessConfigOf(pkg, readText);
+  if (config === null) return [];
   const problems = [];
   const members = (value, at, known) => {
     if (!isObject(value)) return {};
@@ -90,6 +95,22 @@ function accessConfigFindings(pkg, readText, scopes) {
   }
   if (isProtected !== undefined && typeof isProtected !== "boolean") problems.push(`protected is ${JSON.stringify(isProtected)}; it must be true or false`);
   return problems.map((problem) => found(RULES.accessConfig, `${problem}.`, CONFIG));
+}
+
+/** The name of a connector without its scope and its ending, as `connectorAccessSlugFromPackageName` (the SDK's access-config.ts) reads it. */
+const slugOf = (name) => (name.startsWith("@") ? (name.split("/")[1] ?? name) : name).replace(/-connector$/, "");
+
+/** The SDK fixes the scope of some connectors (`assertProtectedSlugRule`, packages/sdk-extensions/src/access-config.ts). A declaration without exactly one known scope has a finding of its own already. */
+function fixedScopeFindings(pkg, readText, scopes, fixed) {
+  const scope = accessConfigOf(pkg, readText)?.access?.scope;
+  const slug = typeof pkg.name === "string" ? slugOf(pkg.name) : "";
+  if (!isObject(scope) || !Object.hasOwn(fixed, slug)) return [];
+  const [mode, ...more] = ["default", "only"].filter((key) => scope[key] !== undefined);
+  if (mode === undefined || more.length > 0 || !scopes.includes(scope[mode])) return [];
+  const must = fixed[slug];
+  return mode === must.mode && scope[mode] === must.scope
+    ? []
+    : [found(RULES.fixedScope, `the scope of a connector named ${JSON.stringify(slug)} is fixed: access.scope must be ${JSON.stringify({ [must.mode]: must.scope })}, and it is ${JSON.stringify({ [mode]: scope[mode] })}.`, CONFIG)];
 }
 
 /**
@@ -135,16 +156,19 @@ function migrationsFolderFindings({ name, cinatra: { kind, migrationsDir } }, sh
 
 /**
  * The findings of these rules for one package. `readText` reads a file of it, `shipped` are
- * the paths of the files it ships, `connectorAccessScopes` are the scopes of the SDK. Without a `cinatra` block
+ * the paths of the files it ships, `connectorAccessScopes` are the scopes of the SDK and
+ * `protectedConnectorSlugs` the connectors whose scope it fixes. This package names none of them:
+ * the caller hands the list over, and without it that rule does not run. Without a `cinatra` block
  * `manifest.missing` stands alone.
  */
-export function manifestValueFindings(pkg, readText, { connectorAccessScopes }, shipped) {
+export function manifestValueFindings(pkg, readText, { connectorAccessScopes, protectedConnectorSlugs = {} }, shipped) {
   if (!isObject(pkg?.cinatra)) return [];
   return [
     ...identityFindings(pkg),
     ...agentDependenciesFindings(pkg),
     ...gitReferenceFindings(pkg),
     ...accessConfigFindings(pkg, readText, connectorAccessScopes),
+    ...fixedScopeFindings(pkg, readText, connectorAccessScopes, protectedConnectorSlugs),
     ...startFileFindings(pkg),
     ...visibilityFindings(pkg),
     ...retiredFindings(pkg),

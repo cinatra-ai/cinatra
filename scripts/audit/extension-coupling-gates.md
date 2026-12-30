@@ -1738,6 +1738,22 @@ An agent, a connector or a skill that states no SDK version (`cinatra.sdkAbiRang
 gets a warning that says what to write and refuses nothing
 (`manifest.sdk-abi-range-missing`, cinatra#7023).
 
+**What only the finished package shows** (cinatra#7704,
+`packages/extensions/check/src/finished-package.mjs`). These rules run when the caller says that
+the files are the finished package (`finished: true`), so at a submission. The check of a
+repository does not run them: it reads the sources, before the build.
+
+| Refused | Rule |
+|---|---|
+| a name in `dependencies` whose library is not in `node_modules` of the package | `manifest.library-not-in-package` |
+| a start file whose path, as it is written, does not end in `.mjs`, `.cjs` or `.js` | `manifest.start-file-not-built` |
+| a path that the header of a package file has no room for | `files.path-too-long` |
+
+Only `node_modules` at the root of the package counts for a library, as at an installation. With
+`cinatra.dependencyMode: "closure"` the declared libraries come from a signed plan that is made
+when the package is published. The files do not show it, so they are not judged. What a file of the
+package imports is not read.
+
 **What the manifest says alone** (cinatra#7704,
 `packages/extensions/check/src/manifest-values.mjs`). An installation refuses these with
 functions of its own; the check says it before. The kind rules of the installation do not
@@ -1752,6 +1768,7 @@ refuses another one for a connector.
 | a `cinatra.agentDependencies` that is no map of names to ranges, names the package itself, or names a package that `cinatra.dependencies` does not have as needed | `manifest.agent-dependencies-invalid` |
 | a needed package in `cinatra.dependencies`, no peer, at a Git reference | `manifest.dependency-git-reference` |
 | in `cinatra/config.json` of a connector: an unknown key at the top, in `access` or in `access.scope`; an unknown scope; a `protected` that is not true or false | `manifest.connector-access-config-invalid` |
+| a connector whose scope the SDK fixes (`PROTECTED_CONNECTOR_SLUGS`), with another scope in `cinatra/config.json` or with that scope as a default | `manifest.connector-fixed-scope` |
 | a connector without `cinatra.serverEntry` that does not declare `cinatra.uiSurface: "bundled-react"` | `manifest.connector-start-file-missing` |
 | a connector with `cinatra.visibility`, whatever its value | `manifest.connector-visibility` |
 | the retired field `cinatra.migrations` | `manifest.migrations-retired` |
@@ -1767,7 +1784,9 @@ A connector without a start file runs only from the image of the application. An
 package and a repository are refused without one, also with `"bundled-react"`; the check
 lets that form pass, because it is right for such a connector.
 
-Not read yet: that a connector with a fixed scope declares that one. The form of a version and of a range is not judged, and neither is the
+The check package names no connector whose scope is
+fixed: the check of a repository reads the list from the SDK, and a caller with a list of files
+hands it over in `rules`. Without it, that rule does not run. The form of a version and of a range is not judged, and neither is the
 form of the name of an agent or a skill.
 
 **Stated limits.**
