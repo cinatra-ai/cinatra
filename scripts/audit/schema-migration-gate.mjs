@@ -38,8 +38,7 @@
 //      drizzle-store.ts into a leaf classify as the no-data-impact move it is
 //      (see the cross-file cancellation in step 2) while a drop hidden inside
 //      a leaf still reds. The same reasoning covers a LOCAL helper of
-//      drizzle-store.ts that the region spreads in (the live
-//      `...buildEmailCorrelationIndexQueries(schemaName),`): its body sits
+//      drizzle-store.ts that the region spreads in. Its body sits
 //      outside both named regions, so it is scoped in as its own region too. A
 //      spread the resolver cannot pin to either form is refused when ADDED,
 //      rather than left as a blind spot.
@@ -156,6 +155,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve, join } from "node:path";
 
 import { FRAGMENT_FILE_RE, buildManifestUnion, parseFragment } from "../../migrations/manifest-reader.mjs";
+import { isNotOnBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..", "..");
@@ -193,7 +193,7 @@ export const MIGRATION_SQL_RE = /^migrations\/(\d{4})_([a-z0-9][a-z0-9-]*)\.sql$
 export const MIGRATION_MODULE_RE = /^migrations\/core\/core__(\d{4})_([a-z0-9][a-z0-9-]*)\.mjs$/;
 
 /**
- * POISON-PILL CORRECTIONS — the single, narrow, maintainer-reviewed exemption
+ * SHIPPED MODULE CORRECTIONS — the narrow, maintainer-reviewed exemption
  * to the append-only rule for shipped runner modules (see migrations/README.md
  * "Correcting a poison-pill migration").
  *
@@ -208,9 +208,14 @@ export const MIGRATION_MODULE_RE = /^migrations\/core\/core__(\d{4})_([a-z0-9][a
  * IN-PLACE correction is the only possible fix, and rewrites no deployed
  * history.
  *
+ * Besides the poison-pill case, maintainers approved emptying only 0004,
+ * 0014, 0015, 0017 and 0082 before the first release: no instance is in
+ * production, so a shipped migration may be emptied of its old-data steps.
+ * Each transition is pinned individually.
+ *
  * Each entry is ONE-SHOT (codex convergence blocker on the correction PR):
  * it authorizes exactly the recorded content transition, pinned by sha256 of
- * the full BASE (broken) module content and of the CORRECTED result. Any
+ * the full BASE module content and of the CORRECTED result. Any
  * other edit — a different base (e.g. a later edit once the correction has
  * shipped, when the merge-base carries the corrected content) or a different
  * result — still fails append-only, as do deletion and rename.
@@ -222,6 +227,42 @@ export const MIGRATION_MODULE_RE = /^migrations\/core\/core__(\d{4})_([a-z0-9][a
  */
 export const SHIPPED_MODULE_CORRECTION_EXEMPTIONS = new Map([
   [
+    "core__0004_demote-optional-extension-anchors.mjs",
+    {
+      baseSha256: "af60f8fed2b5bf746d9b85cdcefa0d1a147722653f4bfd1e8d83208bb745cc54",
+      correctedSha256: "72ae6e1f4bd86690d049c9f7d845143638a66b550537f6bc562e95794ee17a87",
+      justification:
+        "Emptied by maintainer decision: no instance is in production, so a shipped migration may be emptied of its old-data steps.",
+    },
+  ],
+  [
+    "core__0014_nango-connection-identity-backfill.mjs",
+    {
+      baseSha256: "bcee3584fedc009a193ef52391dbc739aabd701a29417e700cbecba381637657",
+      correctedSha256: "f8359cf974aa87469c0248157c024015a9e38b88f165e180bdfecf65eaf54291",
+      justification:
+        "Emptied by maintainer decision because this module never ran on an installation with data; there is none before the first release.",
+    },
+  ],
+  [
+    "core__0015_connection-grant-seed.mjs",
+    {
+      baseSha256: "76789098cc42f99801e7d17c5017115d32675f62a4d50bf9369331e34b4eaf4c",
+      correctedSha256: "9aea93fadae4e79e5de75ee1663dc32a33ddebe1a758ade5ad77ec82984f82ff",
+      justification:
+        "Emptied by maintainer decision because this module never ran on an installation with data; there is none before the first release.",
+    },
+  ],
+  [
+    "core__0017_org-anchor-backfill.mjs",
+    {
+      baseSha256: "5481ae95380acd490e25171f3d455d6a9171e1162bcd6de04db818017590a9b9",
+      correctedSha256: "cb7f6894312316096787fceccf45b6815c5133bab310999aded17be2b012e014",
+      justification:
+        "Emptied by maintainer decision because this module never ran on an installation with data; there is none before the first release.",
+    },
+  ],
+  [
     "core__0053_organization-name-not-null.mjs",
     {
       baseSha256: "e61899a98df8e673b2c40d6566559bf4a3553ceaef13c4c3e5f51bba8f28529c",
@@ -232,6 +273,15 @@ export const SHIPPED_MODULE_CORRECTION_EXEMPTIONS = new Map([
         "statement (standalone-boot crash on every design-fixtures CI run; would crash-loop a prod deploy). " +
         "The body can never have completed anywhere, and a superseding seq can never run because the broken " +
         "0053 aborts the chain first. Corrected in place to the owned-transaction model (core__0006/0014/0015).",
+    },
+  ],
+  [
+    "core__0082_dashboard-twin-scope-tuple-backfill.mjs",
+    {
+      baseSha256: "4d2afd00bbd4126099f459ab58e846237ca2993d8a8fc72aaf7c60d4f7fa07e5",
+      correctedSha256: "10b614adc33f7f2a335dca5fdef7c830db36adfa80406e60dd02db45314f0a16",
+      justification:
+        "Emptied by maintainer decision because this module never ran on an installation with data; there is none before the first release.",
     },
   ],
 ]);
@@ -603,9 +653,8 @@ export function findDdlLeafModules(content) {
 }
 
 /**
- * Local functions of drizzle-store.ts that the executed-DDL region SPREADS in —
- * `...buildEmailCorrelationIndexQueries(schemaName),` is the live example. Their
- * bodies sit outside both named regions, yet every statement they return is
+ * Local functions of drizzle-store.ts that the executed-DDL region spreads in.
+ * Their bodies sit outside both named regions, yet every statement they return is
  * executed core-store DDL, so they are in-scope regions of this file too.
  * @param {string} content a full drizzle-store.ts revision
  * @returns {Array<{name: string, start: number, end: number}>} 1-based inclusive
@@ -1651,9 +1700,8 @@ const DDL_TARGET_RE =
 
 /**
  * DDL targets written as an OPAQUE interpolation — `ON ${t} (…)` — whose value
- * the gate cannot see a schema position inside. The shipped
- * `buildEmailCorrelationIndexQueries` writes exactly that, and it is fine
- * because `t` is bound to `` `"${escape}"."objects"` ``: the position is visible
+ * the gate cannot see a schema position inside. The gate accepts this form
+ * when `t` is bound to `` `"${escape}"."objects"` ``: the position is visible
  * in the binding. A target bound to something the gate cannot read that way —
  * `const hidden = qi(s) + "." + qi("t")` — hides the schema even though a
  * SIBLING statement in the same builder showed a perfectly good one, which is
@@ -2336,8 +2384,7 @@ export function detectMigrationArtifact(
         // A shipped module is immutable history backing ledger rows on every
         // deployed database: deletion AND edits are tampering (renames were
         // handled above). ONE exception: the exact ONE-SHOT content transition
-        // of a listed poison-pill correction (a body that can never have
-        // completed anywhere and cannot be superseded) — verified against the
+        // of a listed correction — verified against the
         // recorded base AND corrected sha256 pins, fail-closed on any
         // reconstruction failure. See SHIPPED_MODULE_CORRECTION_EXEMPTIONS.
         if (isModule) {
@@ -2351,7 +2398,7 @@ export function detectMigrationArtifact(
               resultContent !== null && contentDigest(resultContent) === exemption.correctedSha256;
             if (baseOk && resultOk) {
               corrections.push(
-                `${p}: in-place correction of a shipped poison-pill module (maintainer-reviewed one-shot exemption, base ${exemption.baseSha256.slice(0, 12)} -> corrected ${exemption.correctedSha256.slice(0, 12)}): ${exemption.justification}`,
+                `${p}: in-place correction of a shipped module on the poison-pill exemption list (maintainer-reviewed one-shot exemption, base ${exemption.baseSha256.slice(0, 12)} -> corrected ${exemption.correctedSha256.slice(0, 12)}): ${exemption.justification}`,
               );
             } else {
               integrity.push(
@@ -2800,6 +2847,19 @@ function git(args, opts = {}) {
   return execFileSync("git", args, { cwd: REPO_ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...opts });
 }
 
+/** Ends the gate red: something on the base cannot be read, so nothing can be said about it. */
+function failUnread(reason) {
+  console.error(`[schema-migration-gate] FAIL — ${reason}`);
+  process.exit(1);
+}
+
+/** The text of `path` at `rev`, or null when that commit has no such file. */
+function readAt(rev, path) {
+  const read = readFileAtBase(REPO_ROOT, rev, path);
+  if (read.ok) return read.text;
+  return isNotOnBase(read) ? null : failUnread(read.reason);
+}
+
 function resolveBase() {
   const explicit = process.env.SCHEMA_MIGRATION_BASE;
   const candidates = explicit ? [explicit] : ["origin/main", "main"];
@@ -2876,41 +2936,25 @@ function main() {
     // left out here would be invisible to the classifier, which is exactly the
     // gap that makes a relocation look like a drop. Enumerated from BOTH sides
     // so a leaf introduced (or retired) by this diff is included.
-    const showOrNull = (rev, p) => {
-      try {
-        return git(["show", `${rev}:${p}`], { stdio: ["ignore", "pipe", "ignore"] });
-      } catch {
-        return null;
-      }
-    };
     const leafPaths = new Set();
     for (const rev of [mergeBase, "HEAD"]) {
-      const content = showOrNull(rev, IN_SCOPE_FILE);
+      const content = readAt(rev, IN_SCOPE_FILE);
       if (content === null) continue;
       for (const p of findDdlLeafModules(content).keys()) leafPaths.add(p);
     }
     const paths = [IN_SCOPE_FILE, "migrations", ...OUT_OF_SCOPE_FILES, ...leafPaths];
     diffText = git(["diff", "--find-renames", mergeBase, "HEAD", "--", ...paths]);
-    readBaseFile = (p) => {
-      try {
-        // stderr silenced: the DDL-leaf resolver probes both `x.ts` and
-        // `x/index.ts` for every specifier, so "path does not exist" is the
-        // NORMAL answer for half of them — not something to print in CI.
-        return git(["show", `${mergeBase}:${p}`], { stdio: ["ignore", "pipe", "ignore"] });
-      } catch {
-        return null;
-      }
-    };
+    readBaseFile = (p) => readAt(mergeBase, p);
     listBaseDir = (dir) => {
       try {
-        // -z: NUL-delimited raw names — the newline form C-quotes unusual
-        // names, which would then fail the follow-up blob read and drop the
-        // fragment from the base union silently.
-        return git(["ls-tree", "--name-only", "-z", `${mergeBase}:${dir}`], { stdio: ["ignore", "pipe", "ignore"] })
+        // -z: NUL-delimited raw names — the newline form C-quotes unusual names.
+        // A folder that is not on the base lists nothing; one that cannot be read fails.
+        return git(["--literal-pathspecs", "ls-tree", "--full-tree", "--name-only", "-z", mergeBase, "--", `${dir}/`], { stdio: ["ignore", "pipe", "ignore"] })
           .split("\0")
-          .filter(Boolean);
+          .filter(Boolean)
+          .map((path) => path.slice(dir.length + 1));
       } catch {
-        return null; // directory absent on base
+        return failUnread(`${dir} cannot be read on the base "${mergeBase}"`);
       }
     };
     console.log(`[schema-migration-gate] diffing ${mergeBase.slice(0, 12)} (merge base of ${base}) .. HEAD`);

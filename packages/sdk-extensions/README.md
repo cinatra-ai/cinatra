@@ -25,7 +25,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.19.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.26.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -168,6 +168,47 @@ The ABI is semantic-versioned independently of the npm package version (see
   mandatory fields, `providerId` and `workspaceId`. Anyone building the payload
   must send both, using `null` for `workspaceId` when the CRM names no workspace
   (cinatra#7129).
+- **`2.20.0`** — the `provider` field of `cinatra.llmProvider` accepts any id
+  that matches `LLM_PROVIDER_ID_PATTERN`. On activation the host records a new
+  provider's declaration and models. It does not yet offer or call that provider
+  (cinatra#5115, cinatra#5116). Older hosts do not record it.
+- **`2.21.0`** — added optional `readStoredFile` on `ctx.mcp`: a connector's
+  tool that was called with a reference to a stored binary file gets the file's
+  bytes from the host, so the model never carries them. It works only during an
+  agent run. The host judges the read by that run and rejects with a readable
+  sentence and a stable `code` (`HostStoredFileRefusalCode`); the tool names the
+  exact media types and the size it takes, and the host hands over at most
+  25 MiB (cinatra#4893).
+- **`2.22.0`** — added the optional connector manifest field
+  `cinatra.signInMethods`, a non-empty list of unique sign-in method ids for
+  which the connector supplies the OAuth client. The host checks the ids at
+  install and stores them on the installation row. Core does not read them yet
+  (cinatra#4526).
+- **`2.23.0`** — the optional `toolAnswerInput` on an LLM adapter states which
+  media types each model takes in the answer of a tool or in a following
+  message, and the largest file (`maxBytes`). `validateLlmToolAnswerInput` checks
+  it. `llmToolAnswerText` gives the text of a plain tool answer, and
+  `prepareLlmToolAnswer` sorts the text, image and file parts that core hands
+  over (cinatra#7742).
+- **`2.24.0`** — added the optional `coreRecord` on an `objectTypes` claim of an
+  artifact manifest: the kind of core record the rows of the type stand for
+  (`dashboard` is the only kind today). Only the package that owns the type may
+  declare it. A kind the host does not know is refused at install, and older
+  hosts refuse the field (cinatra#8061).
+- **`2.25.0`** — added optional `settings` and `secrets` ports to
+  `ExtensionDevSetupContext`. They serve the install owner's organization
+  (cinatra#5574). When the hook returns a status or throws, both ports close in
+  that same step. If it returns a promise, they close in the host's first step
+  after it settles. The host waits for calls already started to finish. Both
+  ports refuse every later call. A hook that never answers keeps its ports.
+  The host prints text from `log` and the hook's status as written, so keep
+  secrets out of both.
+- **`2.26.0`** — removed the host service
+  `@cinatra-ai/host:content-editor-dispatch` with its types
+  `HostContentEditorDispatchService`, `WidgetActorContext` and
+  `WidgetActorOverride`. A connector starts no content edit: an edit from a
+  website goes through the assistant. A connector that still looks the service
+  up finds no provider (cinatra#7789).
 
 ### ABI-evolution policy
 
@@ -342,6 +383,17 @@ A category name starts with a lower-case letter and has only lower-case letters 
 digits, with single hyphens between them. A connector cannot be the category connector and a provider of the
 same category. A value of another form is refused at install and by the
 conformance check.
+
+## `cinatra.settingsOwner` — who owns a connector's settings (NOT part of the ABI)
+
+Settings include everything the connector saves, including keys and connections.
+Use `"person"`, `"organization"` or `"installation"` for settings that belong to
+one person, one organization or the whole installation. When each stored row
+states its own owner, list at least two different values, each only once.
+
+The host reads ownership only from this field. A connector that saves nothing
+leaves it out. For a connector with a setup page, the check reports a missing
+field as an advisory. A missing value never implies any of the three owners.
 
 ## `cinatra.devServices` — the connector's development services (NOT part of the ABI)
 

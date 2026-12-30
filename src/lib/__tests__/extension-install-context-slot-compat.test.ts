@@ -35,7 +35,7 @@ type SlotOverrides = Record<string, unknown>;
 function slot(slotId: string, over: SlotOverrides = {}): Record<string, unknown> {
   return {
     slotId,
-    acceptedArtifactExtensions: ["@cinatra-ai/brand-voice-artifact"],
+    acceptedArtifactExtensions: ["@example/house-style-artifact"],
     selectionMode: "interactive",
     resolutionMode: "accumulate",
     minItems: 0,
@@ -198,6 +198,19 @@ describe("the install gate reads every carrier, and reads a present declaration 
     expect(bad.compatible === false && bad.conflicts.join(" ")).toContain("malformed");
   });
 
+  it("a wrong slot list is a refusal that names the agent and the slot (cinatra#7743)", () => {
+    const wrong = { acceptedArtifactExtensions: [{}] };
+    const says = "acceptedArtifactExtensions[0] must be a package name such as @vendor/name";
+    expect(verdict({ lines: [], parentSlot: wrong })).toEqual({
+      compatible: false,
+      conflicts: [`${PARENT}: context slot "brandVoice": ${says}`],
+    });
+    expect(verdict({ lines: [], childSlot: wrong })).toEqual({
+      compatible: false,
+      conflicts: [`${CHILD}: context slot "ideaContext": ${says}`],
+    });
+  });
+
   it("an ABSENT declaration is still compatible", () => {
     const c = readContextSlotComposition(composed({ lines: [] }));
     expect(checkParentSatisfiedContextSlots(c)).toEqual({ compatible: true });
@@ -250,14 +263,14 @@ describe("acceptance item 5 — an incompatible declaration is refused", () => {
     const v = verdict({
       childSlot: {
         acceptedArtifactExtensions: [
-          "@cinatra-ai/brand-voice-artifact",
-          "@cinatra-ai/style-guide-artifact",
+          "@example/house-style-artifact",
+          "@example/style-guide-artifact",
         ],
       },
     });
     expect(v.compatible).toBe(false);
     if (v.compatible) throw new Error("unreachable");
-    expect(v.conflicts.join("\n")).toMatch(/@cinatra-ai\/style-guide-artifact/);
+    expect(v.conflicts.join("\n")).toMatch(/@example\/style-guide-artifact/);
     expect(v.conflicts.join("\n")).toMatch(/hand down nothing for those/);
   });
 

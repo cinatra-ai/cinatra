@@ -98,11 +98,15 @@ try {
 }
 
 // ONLY a genuinely absent file at a RESOLVABLE base ref is first introduction.
-let fileExistsAtBase = true;
+// A file or folder that is on the base and cannot be read fails closed.
+let baseText = null;
 try {
-  git(["cat-file", "-e", `${baseRef}:${ALLOWLIST_REL}`]);
+  if (git(["ls-tree", "--full-tree", "--name-only", baseRef, "--", ALLOWLIST_REL]) !== "") {
+    baseText = git(["show", `${baseRef}:${ALLOWLIST_REL}`]);
+  }
 } catch {
-  fileExistsAtBase = false;
+  console.error(`conformance ratchet FAILED: ${ALLOWLIST_REL} cannot be read on the base "${baseRef}"`);
+  process.exit(1);
 }
 
 let headKeys;
@@ -113,7 +117,7 @@ try {
   process.exit(1);
 }
 
-if (!fileExistsAtBase) {
+if (baseText === null) {
   console.log(
     `conformance ratchet: no allowlist at ${baseRef} (first introduction) — HEAD allowlist accepted as the initial ratchet (${headKeys.size} exemptions)`,
   );
@@ -122,7 +126,7 @@ if (!fileExistsAtBase) {
 
 let baseKeys;
 try {
-  baseKeys = exemptionKeys(JSON.parse(git(["show", `${baseRef}:${ALLOWLIST_REL}`])).allow, "base");
+  baseKeys = exemptionKeys(JSON.parse(baseText).allow, "base");
 } catch (err) {
   console.error(`conformance ratchet FAILED: ${err.message}`);
   process.exit(1);

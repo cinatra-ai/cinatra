@@ -38,19 +38,19 @@ describe("generatedArtifactRendererKey", () => {
 describe("semantic-type renderer registry — per-claimant winner binding", () => {
   it("derives the generated key from the package (never caller-supplied)", () => {
     semanticRendererRegistry.register({
-      objectTypeId: "@cinatra-ai/contract-artifact:artifact",
-      packageName: "@cinatra-ai/contract-artifact",
+      objectTypeId: "@example/agreement-artifact:artifact",
+      packageName: "@example/agreement-artifact",
     });
     expect(
       semanticRendererRegistry.resolve(
-        "@cinatra-ai/contract-artifact:artifact",
-        winner("@cinatra-ai/contract-artifact"),
+        "@example/agreement-artifact:artifact",
+        winner("@example/agreement-artifact"),
       ),
     ).toEqual({
-      objectTypeId: "@cinatra-ai/contract-artifact:artifact",
-      packageName: "@cinatra-ai/contract-artifact",
+      objectTypeId: "@example/agreement-artifact:artifact",
+      packageName: "@example/agreement-artifact",
       slot: "detail",
-      generatedKey: "@cinatra-ai/contract-artifact::detail",
+      generatedKey: "@example/agreement-artifact::detail",
     });
   });
 
@@ -301,8 +301,8 @@ describe("representation-provider registry — activation generation + teardown"
 
 describe("the two registries never share a keyspace", () => {
   it("a semantic key is an object-type id; a representation key is a MIME pattern — disjoint by construction", () => {
-    expect(isSemanticTypeKey("@cinatra-ai/contract-artifact:artifact")).toBe(true);
-    expect(isRepresentationPatternKey("@cinatra-ai/contract-artifact:artifact")).toBe(false);
+    expect(isSemanticTypeKey("@example/agreement-artifact:artifact")).toBe(true);
+    expect(isRepresentationPatternKey("@example/agreement-artifact:artifact")).toBe(false);
 
     expect(isRepresentationPatternKey("application/pdf")).toBe(true);
     expect(isRepresentationPatternKey("image/*")).toBe(true);

@@ -14,7 +14,7 @@ function check(files, paths = [], endpoints = {}) {
     },
     [RECORDED_REL]: {
       dependencies: [], "fixed-outside-host-in-call-stage": 3, "fixed-outside-host-in-call": [],
-      [`${rule}-stage`]: 4, [rule]: paths,
+      [`${rule}-stage`]: 6, [rule]: paths,
       "fixed-outside-host-in-script": [], "fixed-outside-host-in-shell-script": [],
     },
     "src/app/api/flight/route.ts": "",
@@ -31,7 +31,8 @@ function check(files, paths = [], endpoints = {}) {
 
 function expectFound(r, found) {
   const text = r.lines.join("\n");
-  for (const line of found) expect(text).toContain(line);
+  const reported = text.split("\n").map((line) => line.trim()).filter((line) => line.startsWith("+ "));
+  expect(reported.sort()).toEqual(found.map((line) => `+ ${line}`).sort());
   expect(r.counts.pathFindings, text).toBe(found.length);
   expect(r.ok, text).toBe(found.length === 0);
 }
@@ -48,12 +49,19 @@ describe("path tables", () => {
     ["a query and a dot segment", 'const PAGES = { open: "/kites/./view?id=1#top" };', ["PAGES /kites/view"]],
     ["a path that leaves an operating system folder", 'const PAGES = { open: "/tmp/../kites/view" };', ["PAGES /kites/view"]],
     ["a new path below core's own", 'const PAGES = { open: "/api/kites" };', ["PAGES /api/kites"]],
+    ["a table held again under a second name above it, under its own name",
+      'function open() { const again = PAGES; return again; } const PAGES = { open: "/kites/view" };', ["PAGES /kites/view"]],
+    ["paths made from a constant", 'const BASE = "/kites"; const PAGES = { open: `${BASE}/view`, add: BASE + "/add", all: VIEW }; const VIEW = "/yachts/open";',
+      ["PAGES /kites/view", "PAGES /kites/add", "PAGES /yachts/open"]],
+    ["paths written in parts", 'const PAGES = { open: `/kites/${"view"}`, add: "/yachts" + "/open" };',
+      ["PAGES /kites/view", "PAGES /yachts/open"]],
   ])("refuses %s", (_, source, found) => {
     expectFound(check({ "src/read.ts": source }), found.map((f) => `src/read.ts:1 ${f}`));
   });
 
   it.each([
     ["a served path", 'const PAGES = { open: "/api/flight" };'],
+    ["a path in a sandbox container", 'const ROOT = "/workspace"; const ENV = { home: `${ROOT}/home` };'],
     ["the beginning of a route", 'const PAGES = { base: "/api/data" , next: "/api/data/v1" };'],
     ["one segment", 'const PAGES = { open: "/kites", home: "/" };'],
     ["a text that is no path", 'const TEXT = { help: "/clear or /open/new", host: "//kites.example/view", rel: "kites/view" };'],

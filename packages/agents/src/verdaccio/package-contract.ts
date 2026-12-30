@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { builtInRules } from "../../../extensions/check/src/constants.mjs";
 import type { ReviewFinding } from "../validate-agent-json";
 import {
   collectArtifactBindingsFromOasDocument,
@@ -416,10 +417,28 @@ export const cinatraAgentPackageMetadataSchema = z.object({
   // Optional execution-provider hint in manifest.cinatra.
   // Publishers may omit for non-LangGraph templates.
   executionProvider: agentPackageExecutionProviderSchema.optional(),
+  // What the flow needs (cinatra#7022), written from the flow when the package is
+  // built. A badly formed value reads as absent; the shared check warns about it.
+  llmRequirements: z
+    .array(
+      z
+        .object({
+          preferredProvider: z.string().regex(new RegExp(String(builtInRules().llmProviderIdPattern))).optional(),
+          capabilityRequired: z.enum(["media_input", "function_tools", "native_mcp"]).optional(),
+        })
+        .strict()
+        .refine((item) => Object.keys(item).length > 0),
+    )
+    .min(1)
+    .optional()
+    .catch(undefined),
   // Optional marketplace kind and API-version tags allow existing published
   // packages without these fields to continue validating.
   kind: cinatraExtensionKindSchema.optional(),
   apiVersion: z.string().optional(),
+  // The SDK versions the package works with (cinatra#7023). A value that is no
+  // text reads as absent, as the loader reads it.
+  sdkAbiRange: z.string().optional().catch(undefined),
   // The agent's SELF-DECLARED card logo (cinatra#2469 — "every extension kind
   // must be able to self-define `cinatra.logo`"). Optional for back-compat with
   // every already-published package.

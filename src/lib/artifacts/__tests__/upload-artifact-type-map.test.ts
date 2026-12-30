@@ -10,10 +10,10 @@ import {
 // The four REQUIRED system-base packs' registered types + accepts, as the
 // registry-reading wrapper would surface them (epic #1785, wave A3).
 const BASE_CANDIDATES: UploadArtifactTypeCandidate[] = [
-  { objectTypeId: "@cinatra-ai/pdf-artifact:document", acceptMimes: ["application/pdf"] },
-  { objectTypeId: "@cinatra-ai/audio-artifact:recording", acceptMimes: ["audio/*"] },
-  { objectTypeId: "@cinatra-ai/video-artifact:video", acceptMimes: ["video/mp4", "video/webm", "video/ogg"] },
-  { objectTypeId: "@cinatra-ai/image-artifact:image", acceptMimes: ["image/*"] },
+  { objectTypeId: "@example/paged-file-artifact:document", acceptMimes: ["application/pdf"] },
+  { objectTypeId: "@example/sound-file-artifact:recording", acceptMimes: ["audio/*"] },
+  { objectTypeId: "@example/moving-picture-artifact:video", acceptMimes: ["video/mp4", "video/webm", "video/ogg"] },
+  { objectTypeId: "@example/picture-artifact:image", acceptMimes: ["image/*"] },
 ];
 
 describe("mimeAcceptedByAccepts", () => {
@@ -43,18 +43,18 @@ describe("mimeAcceptedByAccepts", () => {
 describe("resolveUploadArtifactTypeFromCandidates", () => {
   it("resolves an exact-MIME upload to the one base pack", () => {
     const r = resolveUploadArtifactTypeFromCandidates("application/pdf", BASE_CANDIDATES);
-    expect(r).toEqual({ ok: true, objectTypeId: "@cinatra-ai/pdf-artifact:document" });
+    expect(r).toEqual({ ok: true, objectTypeId: "@example/paged-file-artifact:document" });
   });
 
   it("resolves a wildcard-accepted upload (image/png → image pack)", () => {
     const r = resolveUploadArtifactTypeFromCandidates("image/png", BASE_CANDIDATES);
-    expect(r).toEqual({ ok: true, objectTypeId: "@cinatra-ai/image-artifact:image" });
+    expect(r).toEqual({ ok: true, objectTypeId: "@example/picture-artifact:image" });
   });
 
   it("resolves an enumerated video MIME, refuses a non-enumerated one", () => {
     expect(resolveUploadArtifactTypeFromCandidates("video/mp4", BASE_CANDIDATES)).toEqual({
       ok: true,
-      objectTypeId: "@cinatra-ai/video-artifact:video",
+      objectTypeId: "@example/moving-picture-artifact:video",
     });
     const miss = resolveUploadArtifactTypeFromCandidates("video/quicktime", BASE_CANDIDATES);
     expect(miss.ok).toBe(false);
@@ -76,16 +76,16 @@ describe("resolveUploadArtifactTypeFromCandidates", () => {
 
   it("REFUSES an ambiguous MIME accepted by more than one base type", () => {
     const ambiguous: UploadArtifactTypeCandidate[] = [
-      { objectTypeId: "@cinatra-ai/image-artifact:image", acceptMimes: ["image/*"] },
+      { objectTypeId: "@example/picture-artifact:image", acceptMimes: ["image/*"] },
       // A (hypothetical) second registered type also accepting image/png.
-      { objectTypeId: "@cinatra-ai/screenshot-artifact:screenshot", acceptMimes: ["image/png"] },
+      { objectTypeId: "@example/page-capture-artifact:screenshot", acceptMimes: ["image/png"] },
     ];
     const r = resolveUploadArtifactTypeFromCandidates("image/png", ambiguous);
     expect(r.ok).toBe(false);
     if (!r.ok) {
       expect(r.matched.sort()).toEqual([
-        "@cinatra-ai/image-artifact:image",
-        "@cinatra-ai/screenshot-artifact:screenshot",
+        "@example/page-capture-artifact:screenshot",
+        "@example/picture-artifact:image",
       ]);
       expect(r.reason).toMatch(/ambiguously accepted/);
     }
@@ -93,11 +93,11 @@ describe("resolveUploadArtifactTypeFromCandidates", () => {
 
   it("de-dupes a single type that lists a MIME twice (not an ambiguity)", () => {
     const dup: UploadArtifactTypeCandidate[] = [
-      { objectTypeId: "@cinatra-ai/pdf-artifact:document", acceptMimes: ["application/pdf", "application/pdf"] },
+      { objectTypeId: "@example/paged-file-artifact:document", acceptMimes: ["application/pdf", "application/pdf"] },
     ];
     expect(resolveUploadArtifactTypeFromCandidates("application/pdf", dup)).toEqual({
       ok: true,
-      objectTypeId: "@cinatra-ai/pdf-artifact:document",
+      objectTypeId: "@example/paged-file-artifact:document",
     });
   });
 });
@@ -107,31 +107,31 @@ describe("selectRequiredArtifactUploadCandidates", () => {
   // (universal `*/*`), one required pack with no file accepts, one non-required
   // third-party pack, and one host/built-in (no definer).
   const REGISTRY: RegisteredArtifactType[] = [
-    { objectTypeId: "@cinatra-ai/pdf-artifact:document", definer: "@cinatra-ai/pdf-artifact", acceptMimes: ["application/pdf"] },
-    { objectTypeId: "@cinatra-ai/image-artifact:image", definer: "@cinatra-ai/image-artifact", acceptMimes: ["image/*"] },
+    { objectTypeId: "@example/paged-file-artifact:document", definer: "@example/paged-file-artifact", acceptMimes: ["application/pdf"] },
+    { objectTypeId: "@example/picture-artifact:image", definer: "@example/picture-artifact", acceptMimes: ["image/*"] },
     // The retired generic floor — required, but a `*/*` catch-all: EXCLUDED.
     { objectTypeId: "@cinatra-ai/objects:object", definer: "@cinatra-ai/default-artifact", acceptMimes: ["*/*"] },
     // Required but declares no file MIMEs (dashboard-only): EXCLUDED.
-    { objectTypeId: "@cinatra-ai/dashboard-artifact:board", definer: "@cinatra-ai/dashboard-artifact", acceptMimes: undefined },
+    { objectTypeId: "@example/status-board-artifact:board", definer: "@example/status-board-artifact", acceptMimes: undefined },
     // A third-party pack that also accepts image/* but is NOT required: EXCLUDED
     // (this is what stops silent third-party capture of uploads).
-    { objectTypeId: "@vendor/screenshot-artifact:shot", definer: "@vendor/screenshot-artifact", acceptMimes: ["image/*"] },
+    { objectTypeId: "@vendor/page-capture-artifact:shot", definer: "@vendor/page-capture-artifact", acceptMimes: ["image/*"] },
     // A host/built-in registration (no provenance): EXCLUDED.
     { objectTypeId: "@cinatra-ai/email:body", definer: null, acceptMimes: ["message/rfc822"] },
   ];
   const REQUIRED = new Set([
-    "@cinatra-ai/pdf-artifact",
-    "@cinatra-ai/image-artifact",
+    "@example/paged-file-artifact",
+    "@example/picture-artifact",
     "@cinatra-ai/default-artifact",
-    "@cinatra-ai/dashboard-artifact",
+    "@example/status-board-artifact",
   ]);
   const isRequired = (pkg: string) => REQUIRED.has(pkg);
 
   it("keeps only required, dedicated (non-universal), file-accepting types", () => {
     const candidates = selectRequiredArtifactUploadCandidates(REGISTRY, isRequired);
     expect(candidates).toEqual([
-      { objectTypeId: "@cinatra-ai/pdf-artifact:document", acceptMimes: ["application/pdf"] },
-      { objectTypeId: "@cinatra-ai/image-artifact:image", acceptMimes: ["image/*"] },
+      { objectTypeId: "@example/paged-file-artifact:document", acceptMimes: ["application/pdf"] },
+      { objectTypeId: "@example/picture-artifact:image", acceptMimes: ["image/*"] },
     ]);
   });
 
@@ -142,21 +142,21 @@ describe("selectRequiredArtifactUploadCandidates", () => {
 
   it("EXCLUDES a non-required third-party pack (no silent upload capture)", () => {
     const candidates = selectRequiredArtifactUploadCandidates(REGISTRY, isRequired);
-    expect(candidates.some((c) => c.objectTypeId === "@vendor/screenshot-artifact:shot")).toBe(false);
+    expect(candidates.some((c) => c.objectTypeId === "@vendor/page-capture-artifact:shot")).toBe(false);
   });
 
   it("EXCLUDES host/built-in (null definer) and no-file-accepts types", () => {
     const candidates = selectRequiredArtifactUploadCandidates(REGISTRY, isRequired);
     const ids = candidates.map((c) => c.objectTypeId);
     expect(ids).not.toContain("@cinatra-ai/email:body");
-    expect(ids).not.toContain("@cinatra-ai/dashboard-artifact:board");
+    expect(ids).not.toContain("@example/status-board-artifact:board");
   });
 
   it("resolves end-to-end through the selected candidates (image/png → image pack)", () => {
     const candidates = selectRequiredArtifactUploadCandidates(REGISTRY, isRequired);
     expect(resolveUploadArtifactTypeFromCandidates("image/png", candidates)).toEqual({
       ok: true,
-      objectTypeId: "@cinatra-ai/image-artifact:image",
+      objectTypeId: "@example/picture-artifact:image",
     });
   });
 });
@@ -179,17 +179,17 @@ describe("selectRequiredArtifactUploadCandidates", () => {
 // honest about the same contract.
 // ---------------------------------------------------------------------------
 const FULL_ROSTER: UploadArtifactTypeCandidate[] = [
-  { objectTypeId: "@cinatra-ai/image-artifact:artifact", acceptMimes: ["image/*"] },
-  { objectTypeId: "@cinatra-ai/pdf-artifact:artifact", acceptMimes: ["application/pdf"] },
-  { objectTypeId: "@cinatra-ai/audio-artifact:artifact", acceptMimes: ["audio/*"] },
-  { objectTypeId: "@cinatra-ai/video-artifact:artifact", acceptMimes: ["video/*"] },
-  { objectTypeId: "@cinatra-ai/chart-artifact:artifact", acceptMimes: ["application/vnd.cinatra.chart+json"] },
-  { objectTypeId: "@cinatra-ai/zip-artifact:artifact", acceptMimes: ["application/zip", "application/x-zip-compressed"] },
-  { objectTypeId: "@cinatra-ai/text-artifact:artifact", acceptMimes: ["text/plain", "text/csv"] },
-  { objectTypeId: "@cinatra-ai/markdown-artifact:artifact", acceptMimes: ["text/markdown"] },
-  { objectTypeId: "@cinatra-ai/binary-artifact:artifact", acceptMimes: ["application/octet-stream"] },
+  { objectTypeId: "@example/picture-artifact:artifact", acceptMimes: ["image/*"] },
+  { objectTypeId: "@example/paged-file-artifact:artifact", acceptMimes: ["application/pdf"] },
+  { objectTypeId: "@example/sound-file-artifact:artifact", acceptMimes: ["audio/*"] },
+  { objectTypeId: "@example/moving-picture-artifact:artifact", acceptMimes: ["video/*"] },
+  { objectTypeId: "@example/drawn-chart-artifact:artifact", acceptMimes: ["application/vnd.cinatra.chart+json"] },
+  { objectTypeId: "@example/packed-files-artifact:artifact", acceptMimes: ["application/zip", "application/x-zip-compressed"] },
+  { objectTypeId: "@example/plain-text-artifact:artifact", acceptMimes: ["text/plain", "text/csv"] },
+  { objectTypeId: "@example/plain-note-artifact:artifact", acceptMimes: ["text/markdown"] },
+  { objectTypeId: "@example/raw-bytes-artifact:artifact", acceptMimes: ["application/octet-stream"] },
   {
-    objectTypeId: "@cinatra-ai/document-artifact:artifact",
+    objectTypeId: "@example/office-file-artifact:artifact",
     acceptMimes: [
       "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -197,36 +197,36 @@ const FULL_ROSTER: UploadArtifactTypeCandidate[] = [
       "application/vnd.oasis.opendocument.text",
     ],
   },
-  { objectTypeId: "@cinatra-ai/json-artifact:artifact", acceptMimes: ["application/json"] },
+  { objectTypeId: "@example/structured-note-artifact:artifact", acceptMimes: ["application/json"] },
 ];
 
 describe("required-base roster — exactly-one-or-refuse over the expanded set (#1883 A1)", () => {
   const cases: Array<[string, string]> = [
-    ["application/pdf", "@cinatra-ai/pdf-artifact:artifact"],
-    ["image/png", "@cinatra-ai/image-artifact:artifact"],
-    ["audio/mpeg", "@cinatra-ai/audio-artifact:artifact"],
-    ["video/mp4", "@cinatra-ai/video-artifact:artifact"],
-    ["application/vnd.cinatra.chart+json", "@cinatra-ai/chart-artifact:artifact"],
-    ["application/zip", "@cinatra-ai/zip-artifact:artifact"],
-    ["application/x-zip-compressed", "@cinatra-ai/zip-artifact:artifact"],
-    ["text/plain", "@cinatra-ai/text-artifact:artifact"],
-    ["text/markdown", "@cinatra-ai/markdown-artifact:artifact"],
-    ["application/octet-stream", "@cinatra-ai/binary-artifact:artifact"],
-    ["text/csv", "@cinatra-ai/text-artifact:artifact"],
+    ["application/pdf", "@example/paged-file-artifact:artifact"],
+    ["image/png", "@example/picture-artifact:artifact"],
+    ["audio/mpeg", "@example/sound-file-artifact:artifact"],
+    ["video/mp4", "@example/moving-picture-artifact:artifact"],
+    ["application/vnd.cinatra.chart+json", "@example/drawn-chart-artifact:artifact"],
+    ["application/zip", "@example/packed-files-artifact:artifact"],
+    ["application/x-zip-compressed", "@example/packed-files-artifact:artifact"],
+    ["text/plain", "@example/plain-text-artifact:artifact"],
+    ["text/markdown", "@example/plain-note-artifact:artifact"],
+    ["application/octet-stream", "@example/raw-bytes-artifact:artifact"],
+    ["text/csv", "@example/plain-text-artifact:artifact"],
     [
       "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-      "@cinatra-ai/document-artifact:artifact",
+      "@example/office-file-artifact:artifact",
     ],
     [
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      "@cinatra-ai/document-artifact:artifact",
+      "@example/office-file-artifact:artifact",
     ],
     [
       "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-      "@cinatra-ai/document-artifact:artifact",
+      "@example/office-file-artifact:artifact",
     ],
-    ["application/vnd.oasis.opendocument.text", "@cinatra-ai/document-artifact:artifact"],
-    ["application/json", "@cinatra-ai/json-artifact:artifact"],
+    ["application/vnd.oasis.opendocument.text", "@example/office-file-artifact:artifact"],
+    ["application/json", "@example/structured-note-artifact:artifact"],
   ];
 
   it.each(cases)("resolves %s to exactly %s", (mime, expected) => {
@@ -239,15 +239,15 @@ describe("required-base roster — exactly-one-or-refuse over the expanded set (
   it("does NOT collide application/json with the chart +json type (declared exact match only)", () => {
     expect(resolveUploadArtifactTypeFromCandidates("application/json", FULL_ROSTER)).toEqual({
       ok: true,
-      objectTypeId: "@cinatra-ai/json-artifact:artifact",
+      objectTypeId: "@example/structured-note-artifact:artifact",
     });
     expect(resolveUploadArtifactTypeFromCandidates("application/vnd.cinatra.chart+json", FULL_ROSTER)).toEqual({
       ok: true,
-      objectTypeId: "@cinatra-ai/chart-artifact:artifact",
+      objectTypeId: "@example/drawn-chart-artifact:artifact",
     });
   });
 
-  it("routes an office type to document-artifact, NOT zip-artifact (the declared mime decides, not the ZIP container)", () => {
+  it("routes an office type to office-file-artifact, NOT packed-files-artifact (the declared mime decides, not the ZIP container)", () => {
     // The core map only ever sees the DECLARED mime; the office types are never
     // application/zip, so document and zip stay disjoint here — the byte-sniff
     // refinement is handled at the blob layer (see local-disk-blob-store).
@@ -262,7 +262,7 @@ describe("required-base roster — exactly-one-or-refuse over the expanded set (
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         FULL_ROSTER,
       ),
-    ).toEqual({ ok: true, objectTypeId: "@cinatra-ai/document-artifact:artifact" });
+    ).toEqual({ ok: true, objectTypeId: "@example/office-file-artifact:artifact" });
   });
 
   it("still REFUSES an unmapped MIME after the expansion (no floor)", () => {
