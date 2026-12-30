@@ -122,7 +122,7 @@ it.each(["skill", "workflow", "connector", "artifact"])("gives the step screen d
   expect(fixes({})).toStrictEqual([fix]);
 });
 
-it("gives a sharing panels import no file, and its message names the file and the specifier", () => {
+it("gives a sharing panels import its file and line, not the key of path and specifier", () => {
   const path = "src/a -> b.tsx";
   const specifier = "@cinatra-ai/sdk-ui/connector-sharing-panels?label=a -> b";
   const files = Object.entries({
@@ -134,7 +134,7 @@ it("gives a sharing panels import no file, and its message names the file and th
   expect(more).toStrictEqual([]);
   expect(result).toStrictEqual({
     rule: "imports.sharing-panels-in-extension", severity: "error",
-    message: found[0].detail, fix: FIXES["imports.sharing-panels-in-extension"],
+    file: path, line: 1, message: found[0].detail, fix: FIXES["imports.sharing-panels-in-extension"],
   });
   expect(result.message).toContain(path);
   expect(result.message).toContain(specifier);
