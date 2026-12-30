@@ -2868,7 +2868,12 @@ export function sdkCopyFindings(pkg, shipped) {
     }
   }
   return [
-    ...declared.map((name) => found("package.json", `dependencies names ${name}, which the application provides. Move it to "peerDependencies"; an install refuses it here.`, name)),
+    ...declared.map((name) => {
+      const canMove = SDK_PACKAGE_NAMES.includes(name) &&
+        !(UI_PACKAGES.includes(name) && isRolePack(kindOf(pkg), [...shipped].map((rel) => ({ rel }))));
+      const action = canMove ? 'Move it to "peerDependencies"' : "Remove it";
+      return found("package.json", `dependencies names ${name}, which the application provides. ${action}; an install refuses it here.`, name);
+    }),
     ...[...copies].map(([folder, rel]) => found(rel, `The package brings its own copy of a package that the application provides. Leave the folder ${folder} out of the package.`, folder)),
   ];
 }

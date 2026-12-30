@@ -54,7 +54,8 @@ describe.each(CHECKS)("%s", (_, check) => {
   it.each(PROVIDED)("reports %s in dependencies", (name) => {
     const found = check(packageOf({ dependencies: { "made-up-library": "^1.0.0", [name]: "^2.0.0" } }));
     expect(ofRule(found)).toEqual([{ file: "package.json", item: name }]);
-    expect(found.find((f) => f.rule === RULE).detail).toContain('Move it to "peerDependencies"');
+    const action = name === "@cinatra-ai/mcp-client" ? "Remove it" : 'Move it to "peerDependencies"';
+    expect(found.find((f) => f.rule === RULE).detail).toContain(action);
   }, TIMEOUT);
 
   it("reports every one of them when a package lists all three", () => {
