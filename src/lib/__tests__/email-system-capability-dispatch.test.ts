@@ -112,3 +112,17 @@ describe("instance-level provider hub + platform mail", () => {
     );
   });
 });
+
+describe("the module's surface", () => {
+  it("offers no per-user send, no reply lookup and no per-user status", async () => {
+    const offered = Object.keys(await import("@/lib/email-system"));
+    for (const name of [
+      "sendEmailThroughSystem",
+      "findReplyInEmailThread",
+      "listInstalledEmailConnectorStatuses",
+      "getActiveEmailConnectorStatus",
+    ]) {
+      expect(offered).not.toContain(name);
+    }
+  });
+});
