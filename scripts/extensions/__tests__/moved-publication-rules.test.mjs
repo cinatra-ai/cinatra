@@ -24,6 +24,16 @@ it("finds the moved rules in the checkout after they leave the gate", () => {
   }
 });
 
+// red-first-pin: the gate script defines no rule of its own
+// Its rules come from the check package. This reads the name of a rule in a `rule` property and in
+// a frozen `…_RULES` map, as the suite gate does. A name handed straight to a function is not read.
+it("the gate script defines no rule of its own", () => {
+  const read = (text) => [...ruleNamesInCode("conformance-gate.mjs", text)];
+  const gate = readFileSync(new URL("../conformance-gate.mjs", import.meta.url), "utf8");
+  expect(read(gate)).toEqual([]);
+  expect(read(`${gate}\nconst OWN_RULES = Object.freeze({ one: "own.in-a-map" });\nfindings.push({ rule: "own.in-a-finding" });\n`)).toEqual(["own.in-a-map", "own.in-a-finding"]);
+});
+
 it("matches the former env file expression and finishes quickly on a long miss", async () => {
   const { isEnvFile } = await rules();
   const former = /(^|\/)\.env(\..+)?$|\.env$/;

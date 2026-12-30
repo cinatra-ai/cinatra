@@ -161,6 +161,9 @@ async function crumbBecomes(value: string | null) {
   await waitFor(() => expect(crumb()).toBe(value), { timeout: 15_000 });
 }
 
+// The message list is a lazy part of the column: loaded here, its first load is inside no wait (cinatra#8802).
+await import("../chat-messages-view");
+
 beforeEach(() => {
   listRequested = false;
   readRequests = 0;

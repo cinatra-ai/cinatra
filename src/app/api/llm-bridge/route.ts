@@ -1,7 +1,7 @@
 import type { VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { openModelStepAnswer } from "@cinatra-ai/a2a";
-import { filedAnswerOutputs, rememberFiledAnswer, verifyRunExecutedSource, readCurrentRunStepToolPolicy, readTrustedOptionalStepToolLimit } from "@cinatra-ai/agents/store";
-import type { StepToolReading } from "@cinatra-ai/agents/store";
+import { filedAnswerOutputs, rememberFiledAnswer, verifyRunExecutedSource, readCurrentRunStepToolPolicy, readTrustedOptionalModelStep } from "@cinatra-ai/agents/store";
+import type { LlmMcpServerTool, StepToolOfferPolicy } from "@cinatra-ai/llm";
 import { keepRunModel, readRunModel } from "@cinatra-ai/agents/run-model-store";
 import "server-only";
 
@@ -15,6 +15,7 @@ import {
   resolveConfiguredLlmRuntime,
   resolveImplicitGlobalProviderOrder,
   resolveProviderAdapter,
+  READ_ONLY_STEP_BUILTIN_TOOLS,
   createLocalSkillShellTool,
   deliverInjectedSkillsInline,
   readPinnedSkillRevision,
@@ -1287,12 +1288,8 @@ function toPersonalDelta(
  * verified executing source is still current: a run re-dispatched since the
  * entry check is refused, and any failure of that read (a refusal, a store
  * error) answers the entry check's fixed 403 `run_source_mismatch`, never its
- * text. Such a call keeps the default offer: a step's tool list in the flow
- * (`metadata.cinatra.tools`) is not read, the agent decides which tools it
- * uses (cinatra#6459). The one exception is a model step inside an optional
- * step: the optional-step check admitted it as read-only on its list, so it is
- * offered only the listed tools (readTrustedOptionalStepToolLimit, read in the
- * same statement; a failed read is the same 403). A run-bound call without a
+ * text. Optional model steps get Cinatra's marked reads and the web search.
+ * Media calls only verify the source. A run-bound call without a
  * verified executing source is offered no tool; a call with no resolved run is
  * not restricted here.
  */
@@ -1300,23 +1297,35 @@ async function readRunPolicyBeforeProvider(
   run: { id: string; orgId?: string | null } | null,
   verifiedExecutedSource: VerifiedExecutedRunSource | undefined,
   invocation: string | null | undefined,
+  ownServers?: WeakSet<LlmMcpServerTool>,
 ): Promise<{ refused: Response; stepToolPolicy?: undefined } |
-  { refused: null; stepToolPolicy: StepToolReading | undefined; filed?: FiledAnswer }> {
+  { refused: null; stepToolPolicy: StepToolOfferPolicy | undefined; filed?: FiledAnswer }> {
   if (!run) return { refused: null, stepToolPolicy: undefined };
   if (!verifiedExecutedSource) return { refused: null, stepToolPolicy: { kind: "declared", tools: [] } };
   let source: string;
-  let stepToolPolicy: StepToolReading | undefined;
+  let insideOptionalStep: boolean;
   try {
     ({ source } = await readCurrentRunStepToolPolicy(run.id, run.orgId!, verifiedExecutedSource));
-    stepToolPolicy = readTrustedOptionalStepToolLimit(source, verifiedExecutedSource.stepId);
+    insideOptionalStep = readTrustedOptionalModelStep(source, verifiedExecutedSource.stepId);
   } catch {
     return { refused: NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 }) };
   }
-  if (!filedAnswerOutputs(source, verifiedExecutedSource.stepId).length) return { refused: null, stepToolPolicy };
-  if (!invocation) {
+  const filesAnswer = filedAnswerOutputs(source, verifiedExecutedSource.stepId).length > 0;
+  if (filesAnswer && !invocation) {
     return { refused: NextResponse.json({ error: "The step's answer could not be prepared for filing", code: "filed_answer_unavailable" }, { status: 503 }) };
   }
-  return { refused: null, stepToolPolicy, filed: { source, invocation } };
+  let stepToolPolicy: StepToolOfferPolicy = { kind: "undeclared" };
+  if (insideOptionalStep && ownServers) {
+    const tools = await import("@/lib/mcp-server")
+      .then((m) => m.listAgentRunServedReadOnlyToolNames(run.id))
+      .catch(() => []);
+    // Only the delegated server uses the run's registration plan.
+    stepToolPolicy = {
+      kind: "declared", tools, builtinTools: READ_ONLY_STEP_BUILTIN_TOOLS,
+      ownServer: (server) => ownServers.has(server),
+    };
+  }
+  return filesAnswer && invocation ? { refused: null, stepToolPolicy, filed: { source, invocation } } : { refused: null, stepToolPolicy };
 }
 
 type FiledAnswer = { source: string; invocation: string };
@@ -2315,8 +2324,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     // just before the provider is reached (readRunPolicyBeforeProvider; the
     // media roads above read it the same way before each of their provider
     // calls). A verified call keeps the default offer, except a model step
-    // inside an optional step, which keeps its list (cinatra#6459).
-    const policyRead = await readRunPolicyBeforeProvider(runForPorts, verifiedExecutedSource, filedInvocation);
+    // inside an optional step, which gets Cinatra's marked reads and the web search.
+    const ownServers = new WeakSet<LlmMcpServerTool>();
+    const policyRead = await readRunPolicyBeforeProvider(runForPorts, verifiedExecutedSource, filedInvocation, ownServers);
     if (policyRead.refused) return policyRead.refused;
     const stepToolPolicy = policyRead.stepToolPolicy;
     const dispatchOverrides =
@@ -2347,7 +2357,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       // `"cinatra-mcp"` + external MCP server ids, so a built-in like
       // `"web_search"` would silently fall through. Built-in names are
       // mapped to provider tools and routed via `extraTools` instead.
-      const allDeclaredToolboxIds = body.toolbox_ids ?? ["cinatra-mcp"];
+      // An id named twice counts once: the offer filter of an optional step
+      // takes two equal tools as ambiguous and offers neither.
+      const allDeclaredToolboxIds = [...new Set(body.toolbox_ids ?? ["cinatra-mcp"])];
       const builtInToolNames = allDeclaredToolboxIds.filter((id) =>
         BUILT_IN_BRIDGE_TOOLS.has(id),
       );
@@ -2567,15 +2579,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
               const cinatraMcpAllowedTools =
                 resolveAgentRunCinatraMcpAllowedTools(
                   limitedOffer !== null,
-                  // cinatra#4150: a step that keeps a tool list (only a model step
-                  // inside an optional step, cinatra#6459) gets the tool list the
-                  // server serves this run, so the offer filter keeps the server
-                  // with the listed names it serves. A failed read is no tool (fail
-                  // closed); every other step keeps null.
+                  // The offer filter keeps core's server only with a list of tool names.
                   stepToolPolicy?.kind === "declared" && stepToolPolicy.tools.length > 0
-                    ? await import("@/lib/mcp-server")
-                        .then((m) => m.listAgentRunServedToolNames(runForPorts.id))
-                        .catch(() => [])
+                    ? stepToolPolicy.tools
                     : null,
                   limitedOffer ?? [],
                 );
@@ -2615,7 +2621,10 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
               );
               // The OBO token carries the run id itself (the reader's
               // delegated-actor path wins) — no durable binding needed.
-              if (oboTool) return oboTool;
+              if (oboTool) {
+                ownServers.add(oboTool);
+                return oboTool;
+              }
               return buildMachineToolWithDurableBinding();
             }
           : // cinatra#3745: a source-bound step on a provider without the
