@@ -69,7 +69,20 @@ const CASES: Array<[string, Json, string[]]> = [
 ];
 
 describe("the build of a flow document", () => {
-  // red-first-pin: tells of
+  // The code moved; each case passes before the move too.
+  // red-first-pin: tells of a sound flow
+  // red-first-pin: tells of an old field at the root
+  // red-first-pin: tells of an old field in the metadata
+  // red-first-pin: tells of an unknown owner of the approval
+  // red-first-pin: tells of a surface override without a child agent
+  // red-first-pin: tells of a surface override with a child agent
+  // red-first-pin: tells of an approval flag that is no boolean
+  // red-first-pin: tells of a reference to nothing
+  // red-first-pin: tells of a reference of an inner flow to a component of the outer flow
+  // red-first-pin: tells of a reference inside a component of an inner flow to a component of the outer flow
+  // red-first-pin: tells of a node named twice
+  // red-first-pin: tells of two start nodes
+  // red-first-pin: tells of two end nodes
   it.each(CASES)("tells of %s", (_name, document, expected) => {
     expect(structureErrors(document)).toEqual(expected);
   });
