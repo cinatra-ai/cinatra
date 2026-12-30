@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 /**
  * A RUN STARTED FROM A SCOPE BELONGS TO THAT SCOPE'S ORGANIZATION (cinatra#3693).
  *
@@ -197,16 +196,17 @@ describe("C1: a launch from a scope of organization B creates the run in B while
 });
 
 describe("C2: a launch from the workspace, the personal scope or the bare launcher stays in A (cinatra#3693)", () => {
-  for (const [label, scope, base] of [
-    ["workspace", { kind: "workspace" }, "/workspace"],
-    ["personal", { kind: "personal" }, "/personal"],
-    ["bare launcher", undefined, undefined],
+  for (const [label, scope, base, anchor] of [
+    ["workspace", { kind: "workspace" }, "/workspace", { v: 1, kind: "workspace" }],
+    ["personal", { kind: "personal" }, "/personal", { v: 1, kind: "user", id: "user-1" }],
+    ["bare launcher", undefined, undefined, null],
   ] as const) {
     it(`${label} — the run is created in the session's active organization`, async () => {
       await launch(scope, base);
       expect(mocks.readScopeSurfaceOrganizationId).not.toHaveBeenCalled();
       expect(mocks.createAndTriggerRunWithContext).toHaveBeenCalledTimes(1);
       expect(mocks.createAndTriggerRunWithContext.mock.calls[0][1]).toBe(ORG_A);
+      expect(mocks.createAndTriggerRunWithContext.mock.calls[0][3]).toEqual(anchor);
     });
   }
 });
