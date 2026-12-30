@@ -44,7 +44,8 @@ export function register({ ui, capabilities }: ExtensionHostContext) {
     config.write("ink", {
       color: "blue", at: changed ? at.replace("Z", "000Z") : at,
       ...(mode === "key in a row" && credentials),
-      ...(mode === "key as ciphertext" && { apiKey: { __enc: 1, ciphertext: credentials.apiKey, iv: "x" } }),
+      // In an object of a field: as a field of the row, core refuses a value that does not open.
+      ...(mode === "key as ciphertext" && { cap: { apiKey: { __enc: 1, ciphertext: credentials.apiKey, iv: "x" } } }),
     })
     await connect(freshDatabase(), client =>
       client.query("INSERT INTO cinatra.notifications (id, created_at, metadata) VALUES ('ink', NULL, $1::jsonb)", [changed ? "null" : null]))
