@@ -172,17 +172,52 @@ it("the body of a page is the one that was asked about, also of a request that a
   }
 });
 
-it("an object in the place of a text is refused before anything is asked or called", async () => {
-  const texts: [member: string, ...args: string[]][] = [["saveNangoConnectionRecord", "chat"], ["removeNangoConnectionRecord", "chat", "c-1"],
-    ["clearNangoConnectionRecords", "chat"], ["deleteNangoConnection", "made-up-chat", "c-1"], ["deleteNangoConnectionStrict", "made-up-chat", "c-1"]];
-  for (const [member, ...args] of texts) {
-    for (const at of args.keys()) {
-      for (const other of [[args[at]], { toString: () => args[at] }, () => args[at]]) {
-        await expect(call(member, args.with(at, other as never))).rejects.toStrictEqual(new TypeError(`Argument ${at + 1} of ${member} must be a text.`));
-      }
+it("the body stays the one that was asked about where the caller still has its bytes", async () => {
+  for (const [member, asks] of [["handleNangoConnectSessionRequest", "c-4"], ["handleNangoConnectionSaveRequest", "c-1"]]) {
+    log = [];
+    const bytes = new TextEncoder().encode(PAGE_READ.body);
+    const other = new TextEncoder().encode(PAGE_READ.body.replace("c-1", "c-8").replace("c-4", "c-8"));
+    class Keeping extends Request {
+      arrayBuffer = async () => bytes.buffer as ArrayBuffer;
+      clone = () => this;
     }
+    meanwhile = () => bytes.set(other);
+    await call(member, [new Keeping("http://localhost/api", { method: "POST", headers: { "x-page": "one" } }), {}]);
+    expect(new TextDecoder().decode(bytes)).toContain("c-8");
+    expect(log).toStrictEqual([...asked("chat", asks), [member, { headers: { "x-page": "one" }, body: PAGE_READ.body }, {}]]);
   }
+});
+
+/** Every text that a member takes, by place and, in an object, by field: those it cannot do without, and those it can. */
+const TEXTS: Record<string, { args: () => unknown[]; required: [at: number, field?: string][]; optional: [at: number, field: string][] }> = {
+  saveNangoConnectionRecord: { args: MEMBERS[0].args, required: [[0], [1, "connectionId"], [1, "providerConfigKey"]],
+    optional: [...["connectedAt", "scope", "userId", "displayName", "email", "authMode"].map((field): [number, string] => [1, field]), [2, "scope"], [2, "userId"]] },
+  removeNangoConnectionRecord: { args: MEMBERS[1].args, required: [[0], [1]], optional: [[2, "scope"], [2, "userId"]] },
+  clearNangoConnectionRecords: { args: MEMBERS[2].args, required: [[0]], optional: [[1, "scope"], [1, "userId"]] },
+  importNangoConnection: { args: MEMBERS[3].args, required: [[0, "providerConfigKey"], [0, "connectionId"]], optional: [[0, "connectorKey"]] },
+  createNangoConnectSession: { args: MEMBERS[4].args, required: [[0, "connectorKey"]],
+    optional: ["reconnectConnectionId", "scope", "userId", "userEmail", "userDisplayName"].map((field) => [0, field]) },
+  handleNangoConnectSessionRequest: { args: MEMBERS[5].args, required: [], optional: ["userId", "userEmail", "userDisplayName"].map((field) => [1, field]) },
+  handleNangoConnectionSaveRequest: { args: MEMBERS[6].args, required: [], optional: [[1, "userId"]] },
+  deleteNangoConnection: { args: () => ["made-up-chat", "c-1"], required: [[0], [1]], optional: [] },
+  deleteNangoConnectionStrict: { args: () => ["made-up-chat", "c-1"], required: [[0], [1]], optional: [] },
+};
+
+it.each(Object.keys(TEXTS))("%s refuses anything but a text in the place of a text before anything is asked or called", async (member) => {
+  const { args, required, optional } = TEXTS[member];
+  const put = (at: number, field: string | undefined, value: unknown) =>
+    args().map((arg, place) => (place !== at ? arg : field === undefined ? value : { ...(arg as object), [field]: value }));
+  const others = [7, 0, true, false, ["c-1"], { toString: () => "c-1" }, () => "c-1"];
+  const refused = (at: number, field: string | undefined, end: string) =>
+    new TypeError(`${field === undefined ? "Argument" : `${field} in argument`} ${at + 1} of ${member} must be a text${end}.`);
+  for (const [at, field] of required) {
+    for (const value of [...others, undefined, null, ""]) await expect(call(member, put(at, field, value))).rejects.toStrictEqual(refused(at, field, " that is not empty"));
+    if (field === undefined) await expect(call(member, args().slice(0, at))).rejects.toThrow(TypeError);
+  }
+  for (const [at, field] of optional) for (const value of others) await expect(call(member, put(at, field, value))).rejects.toStrictEqual(refused(at, field, ""));
+  await expect(call(member, [...args(), {}])).rejects.toStrictEqual(new TypeError(`${member} takes no argument ${args().length + 1}.`));
   expect(log).toEqual([]);
+  for (const [at, field] of optional) for (const value of [undefined, null, ""]) await expect(call(member, put(at, field, value))).resolves.toBeDefined();
 });
 
 // red-first-pin: the question comes first and names every connection the change touches, under each key it touches

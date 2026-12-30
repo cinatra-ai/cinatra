@@ -330,34 +330,50 @@ export const savedConnectionId = (record: unknown): string | undefined =>
 /** The object at place N of a call of the gateway's member M, as the contract declares it. */
 type Argument<M extends GatewayMember, N extends number> =
   NonNullable<NangoSystemSurface[M]> extends (...args: infer A) => unknown ? NonNullable<A[N]> : never;
-type Fields<M extends GatewayMember, N extends number> = Record<keyof Argument<M, N>, true>;
+/** What a declared field holds: a text it cannot do without, a text it can leave out, or something else. */
+type Holds = "text" | "text?" | "other";
+type Fields<M extends GatewayMember, N extends number> = {
+  [K in keyof Argument<M, N>]-?: NonNullable<Argument<M, N>[K]> extends string
+    ? (undefined extends Argument<M, N>[K] ? "text?" : "text")
+    : "other";
+};
 
-const SCOPE = { scope: true, userId: true } as const;
+const SCOPE = { scope: "text?", userId: "text?" } as const;
 
 /**
- * The objects among the arguments of a member that changes a connection, by place: the fields the contract
- * declares, or a request. Every other place holds a text, and anything else there is refused. A field that the contract gains does not compile
- * until it stands here.
+ * The arguments of each member that changes a connection, by place: a text, a request, or an object with the
+ * fields that the contract declares. A field that the contract gains does not compile until it stands here.
  */
-const OBJECT_ARGUMENTS = {
-  saveNangoConnectionRecord: [undefined, {
-    connectionId: true, providerConfigKey: true, connectedAt: true, scope: true, userId: true,
-    displayName: true, email: true, authMode: true, metadata: true,
-  } satisfies Fields<"saveNangoConnectionRecord", 1>, { ...SCOPE, multiple: true } satisfies Fields<"saveNangoConnectionRecord", 2>],
-  removeNangoConnectionRecord: [undefined, undefined, SCOPE satisfies Fields<"removeNangoConnectionRecord", 2>],
-  clearNangoConnectionRecords: [undefined, SCOPE satisfies Fields<"clearNangoConnectionRecords", 1>],
+const ARGUMENTS = {
+  saveNangoConnectionRecord: ["text", {
+    connectionId: "text", providerConfigKey: "text", connectedAt: "text?", scope: "text?", userId: "text?",
+    displayName: "text?", email: "text?", authMode: "text?", metadata: "other",
+  } satisfies Fields<"saveNangoConnectionRecord", 1>, { ...SCOPE, multiple: "other" } satisfies Fields<"saveNangoConnectionRecord", 2>],
+  removeNangoConnectionRecord: ["text", "text", SCOPE satisfies Fields<"removeNangoConnectionRecord", 2>],
+  clearNangoConnectionRecords: ["text", SCOPE satisfies Fields<"clearNangoConnectionRecords", 1>],
+  deleteNangoConnection: ["text", "text"],
+  deleteNangoConnectionStrict: ["text", "text"],
   importNangoConnection: [{
-    connectorKey: true, providerConfigKey: true, connectionId: true, credentials: true,
-    metadata: true, connectionConfig: true, endUser: true, tags: true,
+    connectorKey: "text?", providerConfigKey: "text", connectionId: "text", credentials: "other",
+    metadata: "other", connectionConfig: "other", endUser: "other", tags: "other",
   } satisfies Fields<"importNangoConnection", 0>],
   createNangoConnectSession: [{
-    connectorKey: true, reconnectConnectionId: true, scope: true, userId: true, userEmail: true, userDisplayName: true,
+    connectorKey: "text", reconnectConnectionId: "text?", scope: "text?", userId: "text?", userEmail: "text?", userDisplayName: "text?",
   } satisfies Fields<"createNangoConnectSession", 0>],
-  handleNangoConnectSessionRequest: ["request", { userId: true, userEmail: true, userDisplayName: true } satisfies Fields<"handleNangoConnectSessionRequest", 1>],
-  handleNangoConnectionSaveRequest: ["request", { userId: true } satisfies Fields<"handleNangoConnectionSaveRequest", 1>],
+  handleNangoConnectSessionRequest: ["request", { userId: "text?", userEmail: "text?", userDisplayName: "text?" } satisfies Fields<"handleNangoConnectSessionRequest", 1>],
+  handleNangoConnectionSaveRequest: ["request", { userId: "text?" } satisfies Fields<"handleNangoConnectionSaveRequest", 1>],
   // Not copied yet: the next step of cinatra#7378.
   handleNangoWebhookRequest: ["as given"],
-} satisfies { [M in GatewayMember]?: (Record<string, true> | "request" | "as given" | undefined)[] };
+} satisfies { [M in GatewayMember | StructuralGatewayMember]?: (Record<string, Holds> | "text" | "request" | "as given")[] };
+
+/**
+ * The gateway makes a text of what it gets, and the decision reads a text only: anything else would reach the
+ * gateway as a key or a connection that nobody was asked about.
+ */
+function requireText(value: unknown, holds: Holds, what: string): void {
+  if (holds === "text" && (typeof value !== "string" || value === "")) throw new TypeError(`${what} must be a text that is not empty.`);
+  if (holds === "text?" && value !== undefined && value !== null && typeof value !== "string") throw new TypeError(`${what} must be a text.`);
+}
 
 /** A value as the gateway sends and stores it: as JSON. */
 const plain = (value: unknown): unknown =>
@@ -368,9 +384,11 @@ const plain = (value: unknown): unknown =>
  * read too; a class with static fields is an object as well. A field that the caller leaves out stays out:
  * the gateway tells the two apart. The caller's order stays.
  */
-function copyFields(given: object, fields: Record<string, true>): Record<string, unknown> {
+function copyFields(given: object, fields: Record<string, Holds>, of: string): Record<string, unknown> {
   const names = [...new Set([...Object.keys(given), ...Object.keys(fields)])].filter((name) => Object.hasOwn(fields, name) && name in given);
-  return Object.fromEntries(names.map((name) => [name, plain((given as Record<string, unknown>)[name])]));
+  const copy: Record<string, unknown> = Object.fromEntries(names.map((name) => [name, (given as Record<string, unknown>)[name]]));
+  for (const [name, holds] of Object.entries(fields)) requireText(copy[name], holds, `${name} in ${of}`);
+  return Object.fromEntries(Object.entries(copy).map(([name, value]) => [name, plain(value)]));
 }
 
 /** A POST request with the headers that `given` has now and its body, whose reading starts now: the caller's own is read once. */
@@ -378,7 +396,8 @@ function copyRequest(given: Request): Request {
   const read = given.arrayBuffer();
   const body = new ReadableStream({
     async start(controller) {
-      controller.enqueue(new Uint8Array(await read));
+      // Bytes of its own: the caller can still have the buffer.
+      controller.enqueue(new Uint8Array(await read).slice());
       controller.close();
     },
   });
@@ -390,15 +409,19 @@ function copyRequest(given: Request): Request {
  * connection and then registers who may use it takes this copy for both.
  */
 export function copyArguments(member: string, given: readonly unknown[]): unknown[] {
-  const places = Object.hasOwn(OBJECT_ARGUMENTS, member) ? OBJECT_ARGUMENTS[member as keyof typeof OBJECT_ARGUMENTS] : [];
+  const places: readonly (Record<string, Holds> | "text" | "request" | "as given")[] =
+    Object.hasOwn(ARGUMENTS, member) ? ARGUMENTS[member as keyof typeof ARGUMENTS] : [];
+  places.forEach((place, at) => {
+    if (place === "text") requireText(given[at], place, `Argument ${at + 1} of ${member}`);
+  });
   return given.map((argument, at) => {
     const place = places[at];
-    if (place === "as given") return argument;
     if (place === "request") return copyRequest(argument as Request);
+    if (place === "text" || place === "as given") return argument;
     const isObject = (typeof argument === "object" && argument !== null) || typeof argument === "function";
-    if (place && isObject) return copyFields(argument, place);
-    // The decision could not read it as the key or the connection that the gateway takes it for.
-    if (isObject) throw new TypeError(`Argument ${at + 1} of ${member} must be a text.`);
+    if (place && isObject) return copyFields(argument, place, `argument ${at + 1} of ${member}`);
+    // An object that the contract does not name could not be copied: the caller could change it meanwhile.
+    if (isObject) throw new TypeError(`${member} takes no argument ${at + 1}.`);
     return argument;
   });
 }
