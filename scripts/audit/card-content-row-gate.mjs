@@ -1,5 +1,5 @@
 /**
- * Confirmation card row check (cinatra#7511, check 1, first stage; epic cinatra#5056).
+ * Confirmation card row check (cinatra#7511, check 1; epic cinatra#5056).
  *
  * THE RULE. Core puts the approved item on the confirmation card. An agent whose run has
  * a review does not show the text of that item a second time in a row of its own.
@@ -24,11 +24,21 @@
  *     query and no template is parsed.
  *   - THE DATA EDGES, as the product reads them (`readStepDataEdges`): a flow without a
  *     list of them gives none, though the run connects it by equal names.
- * Such a row is a finding. Only an edge from the read to the row proves it.
+ *   - TWO WAYS THROUGH STEPS, each named in the same file and read in this one form. The
+ *     row takes the output of one of these steps with no other step between:
+ *     THE TITLE (`titles`): an extract step with the listed query. Its one data edge comes
+ *     from a template step with the listed template, character for character. That step
+ *     has two data edges: the text of the read, and the title of the item's record from
+ *     the step that gives the address of this read, by the listed query.
+ *     THE HTML (`html`): a model step (`isModelBridgeApiNode`) with the listed `system` and
+ *     `user` texts, character for character, and an empty list `toolbox_ids` in its `data`.
+ *     Its one data edge is the text of the read into the listed input, and the row takes the
+ *     listed output. A publishing step is none.
+ * Such a row is a finding. Only the edges from the read to the row prove it.
  *
  * NAMED, NEVER REFUSED ("not read in this stage"; each is a note for the next one). A text
  * or list row that `text` or `contents` of any content read can reach through steps in
- * between, one or more, of any kind: a template, an extract step, a model, a tool, a
+ * between, one or more, of any kind, but for a text row that takes one of the two ways above: a template, an extract step, a model, a tool, a
  * sub-flow, also one that takes a start value, a context pick or another item beside it.
  * What such a step makes of the text is not read. Two kinds end the way: a publishing step,
  * which answers what it did, and a question to a person, which gives the person's answer.
@@ -49,21 +59,24 @@
  * the run and its recorded items are not judged; a pack of the required lock that is not
  * checked out is a scanner error.
  *
- * THE LIST. `scripts/audit/card-content-row-gate.recorded.json`: the findings at the pins
- * when the check landed, each `{ item, issue }`, sorted by item. An item is
- * `<package>: cinatra/oas.json <step> <input>`. A finding the list does not hold fails; a
+ * THE TWO LISTS. `scripts/audit/card-content-row-gate.recorded.json`: the findings at the
+ * pins when the check landed, each `{ item, issue }`, sorted by item.
+ * `scripts/audit/card-content-row-gate.recorded-through-steps.json`: the ones at the pins
+ * when it began to read the two ways through steps, in the same form. An item is
+ * `<package>: cinatra/oas.json <step> <input>`. A finding that neither holds fails; a
  * listed item that is gone fails (remove it), but not while its row is only not read in
  * this stage; an entry without an issue fails. On a pull
- * request's run the list is compared with the base's copy through the floor base guard
- * (own variable CARD_CONTENT_ROW_BASE). It may only shrink.
+ * request's run each list is compared with the base's copy through the floor base guard
+ * (own variable CARD_CONTENT_ROW_BASE). They may only shrink.
  *
  * WHERE IT RUNS. In the root vitest suite (`pnpm test:root`) through its test of record
- * scripts/audit/__tests__/card-content-row-gate.test.mjs. Rules and the list:
+ * scripts/audit/__tests__/card-content-row-gate.test.mjs. Rules and the lists:
  * scripts/audit/extension-coupling-gates.md.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { isModelBridgeApiNode } from "../../packages/extensions/check/src/agent-flow.mjs";
 import { isPassthroughUrl, readStepData } from "../ci/lib/passthrough-steps.mjs";
 import { compareFloorWithBase, introducesList } from "./lib/floor-base-guard.mjs";
 import { FLOW_REL, forEachPinnedAgentFlow, listGrowth, parseList, REPO_ROOT } from "./outward-tool-publishing-step-gate.mjs";
@@ -73,6 +86,7 @@ export const GATE = "card-content-row";
 export const ISSUE = "cinatra#7511";
 export const GATE_REL = "scripts/audit/card-content-row-gate.mjs";
 export const LIST_REL = "scripts/audit/card-content-row-gate.recorded.json";
+export const THROUGH_LIST_REL = "scripts/audit/card-content-row-gate.recorded-through-steps.json";
 export const BASE_VAR = "CARD_CONTENT_ROW_BASE";
 const TAG = `[${GATE}]`;
 
@@ -89,8 +103,11 @@ export async function loadProduct() {
   };
 }
 
-/** The extract steps that give the address of the approved item, each whole, as the pinned agents write them. */
-const STEPS = JSON.parse(readFileSync(new URL("card-content-row-gate.steps.json", import.meta.url), "utf8")).steps;
+/**
+ * As the pinned agents write them, each whole: the extract steps that give the address of the approved item
+ * (`steps`), the pairs of steps that make the title (`titles`), and the model steps that write the HTML (`html`).
+ */
+const { steps: STEPS, titles: TITLES, html: WRITERS } = JSON.parse(readFileSync(new URL("card-content-row-gate.steps.json", import.meta.url), "utf8"));
 
 /**
  * The `data` of a passthrough step as an object. A text that is JSON only once it is rendered is
@@ -147,7 +164,32 @@ export function judgeDocument(product, document) {
         source.output_values?.[output] === query && into(source, "text").some(({ source: text }) => text.template === template && into(text, answer).some((edge) => isReview(edge.source))),
     );
   const reads = [...steps.keys()].filter(isContentRead);
-  const approvedReads = new Set(reads.filter((step) => into(step, addressInput(step)).some(givesAddress)));
+  /** The edges that give a read the address of an approved item. */
+  const addressesOf = (step) => into(step, addressInput(step)).filter(givesAddress);
+  const approvedReads = new Set(reads.filter((step) => addressesOf(step).length > 0));
+
+  const isApprovedText = ({ source, output }) => output === "text" && approvedReads.has(source);
+  /** All data edges into a step. */
+  const allInto = (step) => edges.filter((edge) => edge.destination === step);
+  /** Whether a template step takes the text of an approved read and the title of the same item's record, and nothing else. */
+  const takesTitleSources = (step, { template, text, title, titleQuery }) => {
+    const given = allInto(step);
+    const read = given.find((edge) => edge.input === text && isApprovedText(edge))?.source;
+    const named = given.find((edge) => edge.input === title);
+    return step.component_type === "PluginTemplateNode" && step.template === template && given.length === 2 && read !== undefined
+      && named?.source.output_values?.[named.output] === titleQuery && addressesOf(read).some((edge) => edge.source === named.source);
+  };
+  const isTitle = ({ source, output }) => {
+    const [edge, ...more] = allInto(source);
+    return source.component_type === "PluginExtractNode" && edge !== undefined && more.length === 0
+      && TITLES.some((way) => source.output_values?.[output] === way.query && takesTitleSources(edge.source, way));
+  };
+  const isHtml = ({ source, output }) => {
+    const [edge, ...more] = allInto(source);
+    const data = isModelBridgeApiNode(source) && goesThrough(source) ? readStepData(source.data).data : null;
+    return Array.isArray(data?.toolbox_ids) && data.toolbox_ids.length === 0 && edge !== undefined && more.length === 0 && isApprovedText(edge)
+      && WRITERS.some((way) => output === way.output && edge.input === way.text && data.system === way.system && data.user === way.user);
+  };
 
   const isReadText = ({ source, output }) => reads.includes(source) && ["text", "contents"].includes(output);
   /** Whether a text can go on through a step: not when it is a read, publishes or asks a person. */
@@ -160,7 +202,7 @@ export function judgeDocument(product, document) {
   for (const [step, id] of steps) {
     for (const row of rowsOf(step)) {
       const ways = into(step, row.input);
-      const repeats = row.kind !== "list" && ways.some(({ source, output }) => output === "text" && approvedReads.has(source));
+      const repeats = row.kind !== "list" && ways.some((edge) => isApprovedText(edge) || isTitle(edge) || isHtml(edge));
       rows.push({ step: id, input: row.input, repeats, notRead: !repeats && ways.some((edge) => isReadText(edge) || reached.has(edge.source)) });
     }
   }
@@ -194,12 +236,14 @@ const packOf = (item) => item.slice(0, item.indexOf(": "));
 /** Run the check. Returns `{ ok, lines, counts, found, notRead }`; never throws for a finding. */
 export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, product } = {}) {
   const lines = [];
-  let list;
+  const lists = [];
   let scanned;
-  try {
-    list = parseList(readFileSync(join(repoRoot, LIST_REL), "utf8"));
-  } catch (e) {
-    return { ok: false, lines: [`${TAG} FAIL  ${LIST_REL} is not a readable list: ${e?.message ?? e}`], counts: null };
+  for (const path of [LIST_REL, THROUGH_LIST_REL]) {
+    try {
+      lists.push({ path, ...parseList(readFileSync(join(repoRoot, path), "utf8")) });
+    } catch (e) {
+      return { ok: false, lines: [`${TAG} FAIL  ${path} is not a readable list: ${e?.message ?? e}`], counts: null };
+    }
   }
   try {
     scanned = scan(repoRoot, product ?? (await loadProduct()));
@@ -208,26 +252,34 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
   }
   const { found, otherForms, notRead, counts } = scanned;
 
-  const guard = compareFloorWithBase({ gate: GATE, envVar: BASE_VAR, floorPath: LIST_REL, headFloor: list, parse: parseList, grown: listGrowth, repoRoot, env });
-  let ok = guard.ok;
-  if (guard.status === "unreadable" && guard.ref && introducesList(repoRoot, guard.ref, { list: LIST_REL, script: GATE_REL })) {
-    ok = true;
-    lines.push(`${TAG} floor base guard: the base "${guard.ref}" holds neither ${GATE_REL} nor ${LIST_REL} (the change that introduces the check); the list is not compared on this run.`);
+  let ok = true;
+  for (const list of lists) {
+    const guard = compareFloorWithBase({ gate: GATE, envVar: BASE_VAR, floorPath: list.path, headFloor: list, parse: parseList, grown: listGrowth, repoRoot, env });
+    // The second list came after the check: a base whose check does not name it yet does not hold it either.
+    if (guard.status === "unreadable" && guard.ref && introducesList(repoRoot, guard.ref, { list: list.path, script: GATE_REL, unnamed: list.path === THROUGH_LIST_REL })) {
+      lines.push(`${TAG} floor base guard: the base "${guard.ref}" does not hold ${list.path}, and its check does not name it (the change that introduces it); the list is not compared on this run.`);
+      continue;
+    }
+    ok &&= guard.ok;
+    lines.push(...guard.lines);
   }
-  if (guard.ok || !ok) lines.push(...guard.lines);
 
-  const listed = new Set(list.items);
+  const listed = new Set(lists.flatMap(({ items }) => items));
   const skip = new Set(notRead);
   const items = [...found.keys()].sort();
   const fresh = items.filter((i) => !listed.has(i));
-  const stale = list.items.filter((i) => !found.has(i) && !otherForms.includes(i) && !skip.has(packOf(i)));
+  const isGone = (i) => !found.has(i) && !otherForms.includes(i) && !skip.has(packOf(i));
   const recorded = items.filter((i) => listed.has(i));
   if (fresh.length) lines.push(`${TAG} FAIL  a pinned agent shows the approved item's text in a row of its own (core puts the item on the card; remove the row):`, ...fresh.map((i) => `  + ${i}  ${found.get(i)}`));
-  if (stale.length) lines.push(`${TAG} FAIL  recorded items that are gone (remove them from ${LIST_REL}):`, ...stale.map((i) => `  - ${i}`));
-  if (recorded.length) lines.push(`${TAG} recorded (each with its issue in ${LIST_REL}):`, ...recorded.map((i) => `  = ${i}  ${found.get(i)}`));
+  for (const { path, items: held } of lists) {
+    const stale = held.filter(isGone);
+    if (stale.length) lines.push(`${TAG} FAIL  recorded items that are gone (remove them from ${path}):`, ...stale.map((i) => `  - ${i}`));
+    ok &&= stale.length === 0;
+  }
+  if (recorded.length) lines.push(`${TAG} recorded (each with its issue in ${LIST_REL} or ${THROUGH_LIST_REL}):`, ...recorded.map((i) => `  = ${i}  ${found.get(i)}`));
   if (otherForms.length) lines.push(`${TAG} not read in this stage (the row takes its text from a content read in another form, or through steps in between; not judged):`, ...otherForms.map((i) => `  ? ${i}`));
   if (notRead.length) lines.push(`${TAG} not read (not checked out, pinned only for development): ${notRead.join(", ")}; their recorded items are not judged.`);
-  ok &&= fresh.length + stale.length === 0;
+  ok &&= fresh.length === 0;
   const summary = `${counts.packsRead} pack(s) read, ${counts.agentsRead} agent flow(s) read, ${counts.agentsJudged} of them with a review; ${counts.approvedReads} read(s) of an approved item, ${counts.rowsRead} text or list row(s); ${found.size} of them repeat the item, ${recorded.length} of them recorded; ${otherForms.length} not read in this stage.`;
   lines.push(ok ? `${TAG} OK  ${summary}` : `${TAG} ${summary} See ${ISSUE} and scripts/audit/extension-coupling-gates.md.`);
   return { ok, lines, counts: { ...counts, found: found.size, recorded: recorded.length }, found, otherForms, notRead };

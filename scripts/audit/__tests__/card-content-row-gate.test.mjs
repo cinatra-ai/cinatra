@@ -1,4 +1,4 @@
-// red-first-expect: the confirmation card row check does not load
+// red-first-expect: to deeply equal [ Array(1) ]
 //
 // Tests for the confirmation card row check (cinatra#7511). Every case reads a made-up
 // pack (`@example-org/...`), committed in its own git repository and pinned in a made-up
@@ -43,6 +43,7 @@ const git = (cwd, ...args) =>
   execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.email=t@example.invalid", "-c", "user.name=t", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 
 const LIST = "scripts/audit/card-content-row-gate.recorded.json";
+const THROUGH_LIST = "scripts/audit/card-content-row-gate.recorded-through-steps.json";
 const GATE = "scripts/audit/card-content-row-gate.mjs";
 const NAME = "@example-org/notice-agent";
 const ITEM = `${NAME}: cinatra/oas.json send body`;
@@ -71,7 +72,14 @@ const TOOL_FROM_TEMPLATE = textRead("{{ tool | tojson }}", `, "about": ${TOOL}`)
 const extract = (id, outputs) => node("PluginExtractNode", id, { output_values: outputs });
 /** The whole extract steps of the pinned agents that read one approved item. */
 const STEPS_FILE = join(dirname(fileURLToPath(import.meta.url)), "..", "card-content-row-gate.steps.json");
-const STEPS = existsSync(STEPS_FILE) ? JSON.parse(readFileSync(STEPS_FILE, "utf8")).steps : [{ query: "", template: "", answer: "answer" }];
+const LISTED = existsSync(STEPS_FILE) ? JSON.parse(readFileSync(STEPS_FILE, "utf8")) : {};
+const STEPS = LISTED.steps ?? [{ query: "", template: "", answer: "answer" }];
+/** The steps of the list that make the title. */
+const TITLES = LISTED.titles ?? [{ text: "text", title: "recordTitle", template: "", titleQuery: "", query: "" }];
+const [TITLE] = TITLES;
+/** The model steps of the list that write the text as HTML. */
+const WRITERS = LISTED.html ?? [{ text: "postText", output: "postHtml", system: "", user: "{{ postText }}" }];
+const [WRITER] = WRITERS;
 const [STEP] = STEPS;
 const REVIEWED = STEP.query;
 const review = node("InputMessageNode", "review", { message: "?", metadata: { cinatra: { artifactReview: { targetsInput: "targets" } } } });
@@ -83,12 +91,12 @@ const TEXTS = [{ kind: "list", label: "Texts", input: "body", columns: [{ label:
 
 const ref = (id) => ({ $component_ref: id });
 /** What a step has of its own, whether an edge uses it or not: the inputs its texts, its rows and its review name, and the outputs of such a step. */
-function ownEnds({ component_type: type, data, template, output_values, metadata }) {
+function ownEnds({ component_type: type, url, data, template, output_values, metadata }) {
   const texts = JSON.stringify([data, template]);
   const named = [...texts.matchAll(/\{\{\s*(\w+)/g)].map(([, name]) => name);
   const { publishRows, artifactReview } = metadata?.cinatra ?? {};
   const read = texts.includes("references") ? ["contents"] : ["artifactId", "representationRevisionId", "text", "truncated"];
-  const outputs = { InputMessageNode: ["answer"], PluginTemplateNode: ["output"], ApiNode: publishRows ? [] : read }[type] ?? [];
+  const outputs = { InputMessageNode: ["answer"], PluginTemplateNode: ["output"], ApiNode: publishRows || url?.endsWith("/api/llm-bridge") ? [] : read }[type] ?? [];
   const inputs = [...named, ...(publishRows ?? []).map(({ input }) => input), artifactReview?.targetsInput, type === "PluginExtractNode" ? "text" : undefined];
   return { inputs: inputs.filter(Boolean), outputs: [...outputs, ...Object.keys(output_values ?? {})] };
 }
@@ -156,7 +164,7 @@ function writePack(at, name, oas) {
 }
 
 /** `beside` is the flow of a second pack, pinned for development and always checked out. */
-function makeRoot({ oas, list = [], absent = false, required = false, root, beside }) {
+function makeRoot({ oas, list = [], through = [], absent = false, required = false, root, beside }) {
   const at = root ?? mkdtempSync(join(tmpdir(), "card-content-row-"));
   if (!root) roots.push(at);
   const pin = [writePack(at, NAME, oas)];
@@ -166,6 +174,7 @@ function makeRoot({ oas, list = [], absent = false, required = false, root, besi
   writeFile(join(at, "cinatra-dev-extensions.lock.json"), { packages: [...(required ? [] : pin), ...more] });
   writeFile(join(at, "package.json"), { name: "fixture-root", cinatra: { devExtensions: Object.fromEntries([...pin, ...more].map(({ packageName }) => [packageName, "https://example.invalid/x.git"])) } });
   writeFile(join(at, LIST), { note: "fixture", findings: list });
+  writeFile(join(at, THROUGH_LIST), { note: "fixture", findings: through });
   return at;
 }
 
@@ -182,6 +191,19 @@ const SECOND = {
   edges: [`review.answer > wrap2.${STEP.answer}`, "wrap2.output > check2.text", "check2.artifactId > read2.artifactId"],
 };
 
+const LAST = STEPS.at(-1);
+const LAST_ADDRESS = [...toCheck(LAST), "check.artifactId > read.artifactId"];
+/** The two sources of the title into the template step, that step into the extract step, and its title into the row. */
+const [TITLE_TEXT, TITLE_NAME, TITLE_ASKED, TITLE_SHOWN] = [`read.text > sources.${TITLE.text}`, `check.recordTitle > sources.${TITLE.title}`, "sources.output > title.text", "title.title > send.body"];
+/** The title the pinned agents make: of the title of the item's record, or of the heading of its text. */
+const titled = ({ way = TITLE, asked = {}, nodes = [], pick = extract("title", { title: way.query }), edges = [...LAST_ADDRESS, TITLE_TEXT, TITLE_NAME, TITLE_ASKED, TITLE_SHOWN], ...more } = {}) =>
+  notice({ query: LAST.query, template: LAST.template, outputs: { recordTitle: way.titleQuery, ...asked }, nodes: [node("PluginTemplateNode", "sources", { template: way.template }), pick, ...nodes], edges, ...more });
+/** The model step of the list that writes the text as HTML; a case changes its data or what stands beside it. */
+const writer = (data = {}, beside = {}) =>
+  node("ApiNode", "html", { url: "{{CINATRA_BASE_URL}}/api/llm-bridge", http_method: "POST", data: { agent_id: "notice-agent", system: WRITER.system, user: WRITER.user, toolbox_ids: [], ...data }, ...beside });
+const HTML_EDGES = [`read.text > html.${WRITER.text}`, `html.${WRITER.output} > send.body`];
+const written = ({ step = writer(), nodes = [], edges = [...ADDRESS, ...HTML_EDGES], ...more } = {}) => notice({ nodes: [step, ...nodes], edges, ...more });
+
 describe("a row that repeats the approved item", () => {
   it.each([
     ["the text in a row without a kind", notice()],
@@ -196,6 +218,9 @@ describe("a row that repeats the approved item", () => {
     ["straight, and through a step as a second way", notice({ nodes: [template("{{ text }}")], edges: [...through(), SHOWN] })],
     ["the second row of the step", notice({ rows: [{ label: "To", input: "to" }, ...BODY], edges: [...ADDRESS, "start.to > send.to", SHOWN] })],
     ["an address from an output with a name of its own", notice({ query: OWN_QUERY, outputs: { picked: REVIEWED }, edges: [...TO_CHECK, "check.picked > read.artifactId", SHOWN] })],
+    ...TITLES.map((way, n) => [`its title, by the steps ${n + 1} of the list`, titled({ way })]),
+    ...WRITERS.map(({ system, user, text: input, output }, n) => [`its text as HTML, by the model step ${n + 1} of the list`, written({ step: writer({ system, user }), edges: [...ADDRESS, `read.text > html.${input}`, `html.${output} > send.body`] })]),
+    ["its text as HTML, by a model step with its data as text", written({ step: writer({}, { data: JSON.stringify(writer().data) }) })],
     ["an address in an input with a name of its own, with other spaces around it", notice({ read: readOf({ ...ONE, artifactId: " {{item}} " }), edges: [...TO_CHECK, "check.artifactId > read.item", "start.id > read.artifactId", SHOWN] })],
   ])("is refused: %s", async (_what, oas) => {
     const r = await check(makeRoot({ oas }));
@@ -234,6 +259,8 @@ describe("a row that does not repeat it", () => {
     ["what an earlier publishing step answers", notice({
       nodes: [{ ...send(BODY), id: "draft", metadata: { cinatra: { publishes: true } } }], edges: [...ADDRESS, "read.text > draft.body", "draft.address > send.body"],
     }), saw],
+    ["the title of the item's record alone", titled({ edges: [...LAST_ADDRESS, "check.recordTitle > send.body"] }), saw],
+    ["what a publishing model step answers, under the name of the HTML", written({ step: writer({}, { metadata: { cinatra: { publishes: true } } }) }), saw],
     ["the address of a read that takes a text", notice({ nodes: [call("again", "artifact_content_read")], edges: [...ADDRESS, "read.text > again.artifactId", "again.artifactId > send.body"] }), saw],
   ])("passes: %s", async (_what, oas, seen) => {
     const r = await check(makeRoot({ oas }));
@@ -320,6 +347,34 @@ describe("a text that goes through steps on its way to the row", () => {
       nodes: [template("{{ text }}", "third"), template("{{ text }}", "second"), template("{{ text }}")],
       edges: [...ADDRESS, "third.output > send.body", "second.output > third.text", "between.output > second.text", "read.text > between.text"],
     })],
+    // The title of the list with one thing changed.
+    ["the title by a template with another space", titled({ way: { ...TITLE, template: `${TITLE.template} ` } })],
+    ["the title by a query with another space", titled({ way: { ...TITLE, query: ` ${TITLE.query}` } })],
+    ["the title with a record's title by a query of its own", titled({ way: { ...TITLE, titleQuery: ".record.title" } })],
+    ["the title with a name a person typed in place of the record's title", titled({ edges: [...LAST_ADDRESS, TITLE_TEXT, `start.name > sources.${TITLE.title}`, TITLE_ASKED, TITLE_SHOWN] })],
+    ["the title with a name a person typed as a second way beside the record's title", titled({ edges: [...LAST_ADDRESS, TITLE_TEXT, TITLE_NAME, `start.name > sources.${TITLE.title}`, TITLE_ASKED, TITLE_SHOWN] })],
+    ["the title with the record's title of a second approved item", titled({
+      nodes: [{ ...review, id: "review2" }, node("PluginTemplateNode", "wrap2", { template: LAST.template }), extract("check2", { artifactId: LAST.query, recordTitle: TITLE.titleQuery }), SECOND.nodes[2]],
+      edges: [...LAST_ADDRESS, "start.otherTargets > review2.targets", `review2.answer > wrap2.${LAST.answer}`, ...othersOf(LAST).map((name) => `start.other_${name} > wrap2.${name}`), ...SECOND.edges.slice(1), TITLE_TEXT, `check2.recordTitle > sources.${TITLE.title}`, TITLE_ASKED, TITLE_SHOWN],
+    }), 2],
+    ["the title with a start value as a second way into the extract step", titled({ edges: [...LAST_ADDRESS, TITLE_TEXT, TITLE_NAME, TITLE_ASKED, "start.name > title.text", TITLE_SHOWN] })],
+    ["the title from a step that is no extract step", titled({ pick: node("PluginTemplateNode", "title", { template: "{{ text }}", output_values: { title: TITLE.query } }) })],
+    ["the title from sources that are no template step", titled({ nodes: [node("PluginLlmNode", "model", { template: TITLE.template })], edges: [...LAST_ADDRESS, "read.text > model.text", "check.recordTitle > model.recordTitle", "model.output > title.text", TITLE_SHOWN] })],
+    ["the title through one more step", titled({ nodes: [template("{{ text }}")], edges: [...LAST_ADDRESS, TITLE_TEXT, TITLE_NAME, TITLE_ASKED, "title.title > between.text", "between.output > send.body"] })],
+    ["the title of a text from a read in another form", titled({ edges: [...toCheck(LAST), "start.id > read.artifactId", TITLE_TEXT, TITLE_NAME, TITLE_ASKED, TITLE_SHOWN] }), 0],
+    ["the title of the output `contents` of the approved read", titled({ edges: [...LAST_ADDRESS, `read.contents > sources.${TITLE.text}`, TITLE_NAME, TITLE_ASKED, TITLE_SHOWN] })],
+    ["the title in a list row", titled({ rows: TEXTS })],
+    // The HTML of a model step with one thing changed.
+    ["another output of the model step", written({ edges: [...ADDRESS, HTML_EDGES[0], "html.notes > send.body"] })],
+    ["the HTML of a model step that takes a start value too", written({ step: writer({ agent_run_id: "{{ cinatra_run_id }}" }), edges: [...ADDRESS, ...HTML_EDGES, "start.cinatra_run_id > html.cinatra_run_id"] })],
+    ["what a model step with other instructions writes, a translation for example", written({ step: writer({ system: "Translate the post and return a single JSON object {postHtml}." }) })],
+    ["the HTML of a model step with another text around the post", written({ step: writer({ user: `${WRITER.user} In short.` }) })],
+    ["the HTML of a model step with an id in `toolbox_ids`", written({ step: writer({ toolbox_ids: ["example-tools"] }) })],
+    ["the HTML of a model step without `toolbox_ids`", written({ step: writer({ toolbox_ids: undefined }) })],
+    ["the output of that name from a step that calls another address", written({ step: writer({}, { url: "https://example.invalid/api/convert" }) })],
+    ["the HTML of a text that went through a step before", written({ nodes: [template("{{ text }}")], edges: [...ADDRESS, "read.text > between.text", `between.output > html.${WRITER.text}`, HTML_EDGES[1]] })],
+    ["the HTML of a text from a read in another form", written({ query: OWN_QUERY }), 0],
+    ["the HTML in a list row", written({ rows: TEXTS })],
     ["a step on a loop", notice({ nodes: [template("{{ text }} {{ last }}"), template("{{ text }}", "again")], edges: through("again.output > between.last", "between.output > again.text") })],
     ["the text of a read in another form", notice({ query: OWN_QUERY, nodes: [template("{{ text }}")], edges: through() }), 0],
   ])("is named and not judged: %s", async (_what, oas, approvedReads = 1) => {
@@ -386,7 +441,37 @@ describe("the list and the packs", () => {
         makeRoot({ oas: notice(), list: listed, root });
         const r = await check(root, { ...envWithoutBase(), ...PULL_REQUEST_RUN });
         expect(r.ok, text(r)).toBe(ok);
-        expect(text(r).includes("the change that introduces the check"), text(r)).toBe(ok);
+        expect(text(r).includes(`does not hold ${LIST},`), text(r)).toBe(ok);
+      } finally {
+        cleanup();
+      }
+    }
+  }, 120_000);
+
+  it("a finding is recorded in either list, and one that is gone is named with the list it stands on", async () => {
+    const recorded = await check(makeRoot({ oas: written(), through: listed }));
+    expect(recorded.ok, text(recorded)).toBe(true);
+    expect(text(recorded)).toContain(`= ${ITEM}  `);
+    const gone = await check(makeRoot({ oas: notice({ rows: [] }), through: listed }));
+    expect(gone.ok, text(gone)).toBe(false);
+    expect(text(gone)).toContain(`recorded items that are gone (remove them from ${THROUGH_LIST}):\n  - ${ITEM}`);
+  }, 120_000);
+
+  it("on a pull request's run, the second list passes when the check on the base does not name it yet; else it may not be missing there or grow", async () => {
+    const names = { [GATE]: `// ${THROUGH_LIST}\n` };
+    const held = (findings) => ({ [THROUGH_LIST]: { note: "base", findings } });
+    for (const [base, ok, line] of [
+      [{ [GATE]: "// base\n" }, true, `does not hold ${THROUGH_LIST},`],
+      [names, false, `${THROUGH_LIST} is not on the base`],
+      [{ ...names, ...held([]) }, false, `${ITEM} (the base does not hold it)`],
+      [{ ...names, ...held(listed) }, true, `${THROUGH_LIST} does not grow`],
+    ]) {
+      const { root, cleanup } = makeFloorRepo({ base: { [LIST]: { note: "base", findings: [] }, ".gitignore": "extensions/\n", ...base }, head: { [THROUGH_LIST]: { note: "head", findings: listed } } });
+      try {
+        makeRoot({ oas: written(), through: listed, root });
+        const r = await check(root, { ...envWithoutBase(), ...PULL_REQUEST_RUN });
+        expect(r.ok, text(r)).toBe(ok);
+        expect(text(r)).toContain(line);
       } finally {
         cleanup();
       }
