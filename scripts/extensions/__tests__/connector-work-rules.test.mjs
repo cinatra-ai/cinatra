@@ -14,7 +14,7 @@ const dispatch = `const dispatch = "${id}";`;
 const request = 'fetch("/api/chat");';
 const connector = { name: "@example-org/report-connector", cinatra: { kind: "connector" } };
 
-function fixture(code, { exports, serverEntry } = {}) {
+function fixture(code, { exports, serverEntry = "./src/index.ts" } = {}) {
   return {
     "package.json": JSON.stringify({
       ...connector, version: "0.1.0", license: "MIT", files: ["src/index.ts", "cinatra", "lib"], exports,

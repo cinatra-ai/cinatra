@@ -5761,7 +5761,9 @@ async function runAgentBuilderExecutionJobInner(
       // fromStatus is the literal "running" — NOT run.status — because the
       // in-memory run object loaded at line 137 still has the stale "queued"
       // status (the DB row was just moved to "running" by the CAS at line 760).
-      await handleFirstDispatchTaskState({ runId, run, fromStatus: "running", task, authority: executionAuthority, leg: dispatchLeg,
+      // `run` was read before the context above was made. The answer need not name its context (cinatra#6469): what the
+      // runtime signed at a pause is then checked against the one that was sent.
+      await handleFirstDispatchTaskState({ runId, run: { ...run, a2aContextId: dispatchContextId }, fromStatus: "running", task, authority: executionAuthority, leg: dispatchLeg,
         attemptGeneration: run.resetGeneration ?? 0,
         reviewWaiver: { executionAttemptId: currentDispatchRun.executionAttemptId } });
     } catch (err) {

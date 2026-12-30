@@ -23,7 +23,7 @@ const AGENT_FIELDS = { packageType: "agent", manifestVersion: 1, sourceTemplateI
 const bases = {
   skill: [{ kind: "skill", sdkAbiRange: "^2" }, {}],
   agent: [{ ...AGENT_FIELDS, kind: "agent", sdkAbiRange: "^2" }, { [oas]: {} }],
-  connector: [{ kind: "connector", sdkAbiRange: "^2" }, { [config]: access }],
+  connector: [{ kind: "connector", sdkAbiRange: "^2", serverEntry: "./register.mjs" }, { [config]: access, "register.mjs": "export const register = () => {};\n" }],
   artifact: [{ kind: "artifact", artifact: { accepts: { dashboard: true } } }, {}],
 };
 

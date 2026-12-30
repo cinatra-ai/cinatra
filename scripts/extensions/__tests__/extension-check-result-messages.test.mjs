@@ -15,7 +15,7 @@ const AGENT_FIELDS = { packageType: "agent", manifestVersion: 1, sourceTemplateI
 const DRAFTS = ["connector with oas", "artifact with oas"];
 function check(name, sections) {
   const kind = name.replace(" with oas", "");
-  const settings = kind === "artifact" ? { artifact: { accepts: { dashboard: true } } } : { sdkAbiRange: "^2" };
+  const settings = kind === "artifact" ? { artifact: { accepts: { dashboard: true } } } : { sdkAbiRange: "^2", ...(kind === "connector" ? { uiSurface: "bundled-react", settingsOwner: "person" } : {}) };
   const agent = ["agent", "assistant"].includes(kind);
   const cinatra = { ...(agent ? AGENT_FIELDS : {}), kind: agent ? "agent" : kind, ...settings };
   const files = {

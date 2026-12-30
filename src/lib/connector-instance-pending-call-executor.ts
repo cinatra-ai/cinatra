@@ -810,7 +810,10 @@ export type RunToolCallRelease =
   | { outcome: "already_decided"; status: PendingCallStatus; failureCode: string | null }
   /** Nothing was decided and nothing ran: no such held call of this run, or the run is not running under the attempt
    * that made it. A call that waits goes on waiting. */
-  | { outcome: "not_released"; reason: "not_found" | "run_not_running" | "tool_executor_unavailable" };
+  | { outcome: "not_released"; reason: "not_found" | "run_not_running" | "tool_executor_unavailable" }
+  /** The time limit passed before the release was ready to call the tool. The tool did not start and will not. The row
+   * says what became of the call: it waits, somebody decided it, or it is used up. */
+  | { outcome: "no_answer" };
 
 /**
  * Let one held call of an agent run through to its tool (cinatra#6470): once, with the arguments that were held. The
@@ -819,9 +822,11 @@ export type RunToolCallRelease =
  * The call is taken with one conditional write before anything else can happen, so of two releases at the same time
  * one runs. A call that was taken is never put back: when the run or the person's rights changed since, when the
  * tool's registration changed since the hold, when the boundary refuses, or when the process ends in the middle, it
- * ends as failed. The time limit counts from the moment the release is asked for: past it, the tool does not start,
- * and an answer that arrives past it is late: the caller hears that no answer came in time, and the row says how it ended.
- * An end that cannot be written is thrown, except after the tool answered in time; the call stays used up.
+ * ends as failed. The time limit counts from the moment the release is asked for and covers everything up to the
+ * answer to the caller. Past it, the release does not begin to take the call any more and the tool does not start. An
+ * answer of the tool that arrives past it is late: the caller hears that no answer came in time, and the row says how it
+ * ended. An end that cannot be written is thrown, except after the tool answered; past the time limit it is logged.
+ * The call stays used up.
  *
  * @internal Only tests call it until the road that decides about a held call does.
  */
@@ -830,6 +835,26 @@ export async function releaseRunToolCall(
   deps: PendingCallExecutorDeps = {},
 ): Promise<RunToolCallRelease> {
   const askedAt = performance.now();
+  const { executeTimeoutMs } = resolveExecutorDeps(deps);
+  let told = false;
+  const inTime = () => !told && performance.now() - askedAt < executeTimeoutMs;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<null>((resolve) => {
+    timer = setTimeout(() => { told = true; resolve(null); }, executeTimeoutMs);
+  });
+  try {
+    return await releaseWithin({ inTime, limit }, input, deps);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** `limit` resolves to null when the time is over, `inTime` looks at the clock. The caller waits for nothing past it. */
+async function releaseWithin(
+  { inTime, limit }: { inTime: () => boolean; limit: Promise<null> },
+  input: Parameters<typeof releaseRunToolCall>[0],
+  deps: PendingCallExecutorDeps,
+): Promise<RunToolCallRelease> {
   const d = resolveExecutorDeps(deps);
   const call = deps.callHeldRunPrimitive;
   if (!call) return { outcome: "not_released", reason: "tool_executor_unavailable" };
@@ -839,40 +864,65 @@ export async function releaseRunToolCall(
     writeAudit(d, { operation, decision, resourceId: row.instanceId, userId: input.decidedBy, orgId: input.orgId,
       metadata: { ...rowMetadata(row), runId: input.runId, ...more } });
 
-  const row = await d.readRow(input.pendingCallId, d.storeDeps, of);
-  if (!row || row.orgId !== input.orgId || row.callKind !== "tool" || row.surface !== RUN_HOLD_SURFACE) {
-    return { outcome: "not_released", reason: "not_found" };
-  }
-  const decidedBefore = async (now: ConnectorInstancePendingCallRecord): Promise<RunToolCallRelease> => {
-    await audited(row, "pending_call_confirm_replayed", "denied", { alreadyDecidedStatus: now.status });
-    return { outcome: "already_decided", status: now.status, failureCode: now.failureCode };
+  /** The one wait of this release: for `step`, up to the time limit. The timer only wakes it, the clock decides: a step
+   * that kept the process busy past the limit is late as well, also when it failed. A late step goes on, and the caller of
+   * this function looks after its end. An error in time is thrown. */
+  const upToLimit = async <T>(step: Promise<T>): Promise<{ late: true } | { late: false; value: T }> => {
+    await Promise.race([step.catch(() => null), limit]);
+    return inTime() ? { late: false, value: await step } : { late: true };
   };
-  if (row.status !== "pending") return decidedBefore(row);
-  const buildFrame = deps.buildRunFrame ?? (await import("@/lib/run-held-call-frame")).buildHeldRunCallFrame;
-  const frame = await buildFrame(row);
-  if (!frame) return { outcome: "not_released", reason: "run_not_running" };
 
-  const startedAt = Date.now();
-  const taken = await d.consume(row.id, { decidedBy: input.decidedBy, runId: input.runId }, d.storeDeps);
-  if (!taken) {
-    const now = await d.readRow(row.id, d.storeDeps, of);
-    return now ? decidedBefore(now) : { outcome: "not_released", reason: "not_found" };
-  }
-  const record = (status: "executed" | "failed", extra: { failureCode?: string; resultSummary?: unknown; toctou?: boolean }) =>
-    recordAndAuditOutcome(d, taken, session, { status, ...extra, durationMs: Date.now() - startedAt });
-  const failed = async (failureCode: string, refused: boolean, error?: unknown): Promise<RunToolCallRelease> => {
-    await record("failed", { failureCode, toctou: refused });
-    return { outcome: "failed", failureCode, refused, ...(error === undefined ? {} : { error }) };
+  const ends = (release: RunToolCallRelease) => ({ ends: release });
+  /** Everything before the tool: the call is read, checked and taken, or the release ends here. */
+  const prepare = async () => {
+    const row = await d.readRow(input.pendingCallId, d.storeDeps, of);
+    if (!row || row.orgId !== input.orgId || row.callKind !== "tool" || row.surface !== RUN_HOLD_SURFACE) {
+      return ends({ outcome: "not_released", reason: "not_found" });
+    }
+    const decidedBefore = async (now: ConnectorInstancePendingCallRecord): Promise<ReturnType<typeof ends>> => {
+      await audited(row, "pending_call_confirm_replayed", "denied", { alreadyDecidedStatus: now.status });
+      return ends({ outcome: "already_decided", status: now.status, failureCode: now.failureCode });
+    };
+    if (row.status !== "pending") return decidedBefore(row);
+    const buildFrame = deps.buildRunFrame ?? (await import("@/lib/run-held-call-frame")).buildHeldRunCallFrame;
+    const frame = await buildFrame(row);
+    if (!frame) return ends({ outcome: "not_released", reason: "run_not_running" });
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
+    if (!inTime()) return ends({ outcome: "no_answer" });
+
+    const startedAt = Date.now();
+    const taken = await d.consume(row.id, { decidedBy: input.decidedBy, runId: input.runId }, d.storeDeps);
+    if (!taken) {
+      const now = await d.readRow(row.id, d.storeDeps, of);
+      return now ? decidedBefore(now) : ends({ outcome: "not_released", reason: "not_found" });
+    }
+    const record = (status: "executed" | "failed", extra: { failureCode?: string; resultSummary?: unknown; toctou?: boolean }) =>
+      recordAndAuditOutcome(d, taken, session, { status, ...extra, durationMs: Date.now() - startedAt });
+    const failed = async (failureCode: string, refused: boolean, error?: unknown): Promise<RunToolCallRelease> => {
+      await record("failed", { failureCode, toctou: refused });
+      return { outcome: "failed", failureCode, refused, ...(error === undefined ? {} : { error }) };
+    };
+    try {
+      await audited(taken, "pending_call_confirmed", "allowed", { decidedBy: input.decidedBy });
+    } catch (err) {
+      return ends(await failed("error", true, err)); // an audit log that reports a failure stops the release
+    }
+    const args = taken.args;
+    if (!args) return ends(await failed("args_missing", true));
+    return { taken, args, frame, buildFrame, mcpRequestContextStorage, record, failed };
   };
-  try {
-    await audited(taken, "pending_call_confirmed", "allowed", { decidedBy: input.decidedBy });
-  } catch (err) {
-    return failed("error", true, err); // an audit log that reports a failure stops the release
+  const preparing = prepare();
+  const prepared = await upToLimit(preparing);
+  if (prepared.late) {
+    // A preparation that stalled goes on. A call that it took, or takes right then, ends as not started.
+    void preparing.then(async (late) => { if (!("ends" in late)) await late.failed("execution_not_started", true); })
+      .catch((err) => console.error("[pending-call-executor] a release that went past its time limit did not end cleanly", err));
+    return { outcome: "no_answer" };
   }
-  const args = taken.args;
-  if (!args) return failed("args_missing", true);
+  const ready = prepared.value;
+  if ("ends" in ready) return ready.ends;
+  const { taken, args, frame, buildFrame, mcpRequestContextStorage, record } = ready;
 
-  const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
   // What the frame holds can end while the call is taken and checked, so it is read once more after all that: the tool
   // runs in this one, and only when nothing in it changed. The write authority is made new each time and not compared.
   const frameNow = async (): Promise<McpRequestContext | null> => {
@@ -885,37 +935,43 @@ export async function releaseRunToolCall(
     return computeRunToolFingerprint({ name: taken.toolName, inputSchema: now.inputSchema, markings: now.markings,
       declaredOutward: now.declaredOutward }) === taken.toolFingerprint ? null : "tool_changed";
   };
-  let told = false;
-  const inTime = () => !told && performance.now() - askedAt < d.executeTimeoutMs;
-  type Ended = { late: boolean } & ({ ok: true; answer: Awaited<ReturnType<typeof call>> } | { ok: false; err: unknown });
+  type Ended = { ok: true; answer: Awaited<ReturnType<typeof call>> } | { ok: false; err: unknown };
+  let refused: Extract<Ended, { ok: true }> | undefined;
   const ended = runWithOutwardHoldRelease({ pendingCallId: taken.id, toolName: taken.toolName, args, runId: input.runId }, () =>
     mcpRequestContextStorage.run(frame, () => call(taken.toolName, args, { changedSinceHold, frameNow, inTime })),
-    // A tool that keeps the process busy past the limit ends before the timer can run. A refusal is never late: the tool
-    // was not reached.
-  ).then((answer): Ended => ({ ok: true, answer, late: answer.outcome !== "refused" && !inTime() }),
-    (err: unknown): Ended => ({ ok: false, err, late: !inTime() }));
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const first = await Promise.race([ended, new Promise<null>((resolve) => {
-    timer = setTimeout(() => { told = true; resolve(null); }, Math.max(0, d.executeTimeoutMs - (performance.now() - askedAt)));
-  })]);
-  clearTimeout(timer);
-  if (first === null || first.late) {
-    try {
-      await record("failed", { failureCode: "execution_interrupted" });
-    } finally {
-      // Also when that could not be written: the call may still end, and its row then says how.
-      void ended.then((late) => !late.ok ? record("failed", { failureCode: "error" })
-        : late.answer.outcome === "refused" ? record("failed", { failureCode: late.answer.code, toctou: true })
-        : record("executed", { resultSummary: buildResultSummary(late.answer.result) }),
-      ).catch((err) => console.error("[pending-call-executor] late outcome of a released run call was not recorded", err));
-    }
+  ).then((answer): Ended => {
+    const end = { ok: true as const, answer };
+    if (answer.outcome === "refused") refused = end;
+    return end;
+  }, (err: unknown): Ended => ({ ok: false, err }));
+  const came = await upToLimit(ended);
+  // A refusal that is known is told also past the limit: the tool was not reached.
+  const first = came.late ? refused : came.value;
+  /** Waits for a write of the end. Past the time limit the write goes on, and what fails in it is logged. */
+  const written = async (write: Promise<unknown>): Promise<void> => {
+    if ((await upToLimit(write)).late) write.catch((err) => console.error("[pending-call-executor] the end of a released run call was not recorded", err));
+  };
+  if (!first) {
+    const interrupted = record("failed", { failureCode: "execution_interrupted" });
+    // Also when that could not be written: the call may still end, and its row then says how.
+    void interrupted.catch(() => null).then(() => ended).then((late) => !late.ok ? record("failed", { failureCode: "error" })
+      : late.answer.outcome === "refused" ? record("failed", { failureCode: late.answer.code, toctou: true })
+      : record("executed", { resultSummary: buildResultSummary(late.answer.result) }),
+    ).catch((err) => console.error("[pending-call-executor] late outcome of a released run call was not recorded", err));
+    await written(interrupted);
     return { outcome: "failed", failureCode: "execution_interrupted", refused: false };
   }
-  if (!first.ok) return failed("error", false, first.err);
-  if (first.answer.outcome === "refused") return failed(first.answer.code, true);
+  if (!first.ok) {
+    await written(record("failed", { failureCode: "error" }));
+    return { outcome: "failed", failureCode: "error", refused: false, error: first.err };
+  }
+  if (first.answer.outcome === "refused") {
+    await written(record("failed", { failureCode: first.answer.code, toctou: true }));
+    return { outcome: "failed", failureCode: first.answer.code, refused: true };
+  }
   const { result } = first.answer;
   try {
-    await record("executed", { resultSummary: buildResultSummary(result) });
+    await written(record("executed", { resultSummary: buildResultSummary(result) }));
   } catch (err) {
     // The tool has run: its answer is the caller's also when it could not be written. The call stays used up.
     console.error("[pending-call-executor] outcome of a released run call was not recorded", err);
