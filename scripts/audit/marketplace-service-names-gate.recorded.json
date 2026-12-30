@@ -1,5 +1,5 @@
 {
-  "note": "The names and the input fields through which core talks to the marketplace (cinatra#7998; scripts/audit/marketplace-service-names-gate.md). stays: each with the reason core needs it. leaving: what belongs on the marketplace, each with the issue that removes it; this list can only shrink. uses: the files of core that use a function from leaving, how often, each with the issue that removes it; this list can only shrink. importers: the files of core that import from one of those files, with the names they take from there, each with the issue that removes it; this list can only shrink.",
+  "note": "The names and the input fields through which core talks to the marketplace (cinatra#7998; scripts/audit/marketplace-service-names-gate.md). stays: each with the reason core needs it. leaving: what belongs on the marketplace, each with the issue that removes it; this list can only shrink. uses: the files of core that use a function from leaving, how often, each with the issue that removes it; this list can only shrink. importers: the files of core that import from one of those files, with the names they take from there, each with the issue that removes it; this list can only shrink. exports: what the client package gives core at run time, by the entry of its package.json, each with the reason core needs it.",
   "stays": [
     {
       "name": "extensionGet",
@@ -445,6 +445,28 @@
         "src/lib/approvals/sources/marketplace-vendor-app-moderation.tsx": [
           "marketplaceVendorAppModerationSource"
         ]
+      }
+    }
+  ],
+  "exports": [
+    {
+      "entry": ".",
+      "names": {
+        "MARKETPLACE_CONNECT_FAILURE": "Tests: marks an error of a request that got no answer from the marketplace, so that a test of core can make one",
+        "MarketplaceMcpError": "Failures: the error with the status and the text of an answer of the marketplace, which core shows or acts on",
+        "createMockMarketplaceMcpClient": "Tests: a client that answers without the marketplace; no product code of core uses it"
+      }
+    },
+    {
+      "entry": "./http-client",
+      "names": {
+        "MARKETPLACE_BASE_URL": "Address: the one address of the marketplace in production; only a test of the package imports it, core has no use of it today",
+        "MarketplacePublicCatalogTimeoutError": "Failures: the public catalog did not answer in time; only a test of the package imports it, core has no use of it today",
+        "classifyMarketplaceFailure": "Failures: says whether it is proven that the marketplace was not reached, before core allows a rename offline",
+        "createHttpMarketplaceMcpClient": "Calls: builds the client through which core calls the recorded functions",
+        "fetchPublicMarketplaceExtensionDetail": "Looking up: reads one extension from the public catalog",
+        "fetchPublicMarketplaceExtensionList": "Looking up: reads a page of the public catalog",
+        "resolveMarketplaceBaseUrl": "Address: the address that core shows in its settings and the client sends its calls to, another one in development"
       }
     }
   ]

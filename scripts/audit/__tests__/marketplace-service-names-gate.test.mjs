@@ -19,6 +19,8 @@ const RECORDED = "scripts/audit/marketplace-service-names-gate.recorded.json";
 const CLIENT = "packages/marketplace-mcp-client/src/client.ts";
 const HTTP = "packages/marketplace-mcp-client/src/http-client.ts";
 const TYPES = "packages/marketplace-mcp-client/src/types.ts";
+const INDEX = "packages/marketplace-mcp-client/src/index.ts";
+const MANIFEST = "packages/marketplace-mcp-client/package.json";
 /** Core always has its folder of pages. */
 const APP = { "src/app/layout.tsx": "export default ({ children }) => children;\n" };
 
@@ -59,6 +61,13 @@ const WHY = "Submitting: sends one version of an extension to the marketplace";
 const submit = { name: "submit", service: "submit_for_review", reason: WHY, fields: { packageName: "the package", version: "its version" } };
 const approve = { name: "approve", service: "submission_approve", issue: "cinatra#1", fields: 1 };
 const RECORD = { stays: [submit], leaving: [approve] };
+/** The package file of the client: the files it gives to core, by their name. */
+const manifest = (exports = { ".": "./src/index.ts", "./http-client": "./src/http-client.ts" }) => JSON.stringify({ name: "@cinatra-ai/marketplace-mcp-client", exports });
+const index = (more = "") => `export * from "./types";\nexport * from "./client";\n${more}\n`;
+/** What the made-up client gives core, and the lists that most cases leave empty. */
+const PACKAGE = { [MANIFEST]: manifest(), [INDEX]: index() };
+const exported = (more = {}) => [{ entry: "./http-client", names: { create: "Builds the client through which core calls", ...more } }];
+const LISTS = { uses: [], importers: [], exports: exported() };
 /** The options of the repository by which a name in an import is resolved, with more names under `paths`. */
 const tsconfig = (paths = {}) => `{ // as in the real file\n "compilerOptions": { "module": "esnext", "moduleResolution": "bundler", "allowJs": true, "paths": ${JSON.stringify({ "@/*": ["./src/*"], ...paths })}, } }`;
 
@@ -66,7 +75,7 @@ async function run({ files = {}, record = RECORD } = {}) {
   const { runCheck } = await load();
   const root = mkdtempSync(join(tmpdir(), "marketplace-service-names-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  for (const [rel, text] of Object.entries({ ...APP, [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), "tsconfig.json": tsconfig(), [RECORDED]: JSON.stringify({ uses: [], importers: [], ...record }), ...files })) {
+  for (const [rel, text] of Object.entries({ ...APP, [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), ...PACKAGE, "tsconfig.json": tsconfig(), [RECORDED]: JSON.stringify({ ...LISTS, ...record }), ...files })) {
     if (text === null) continue;
     mkdirSync(dirname(join(root, rel)), { recursive: true });
     writeFileSync(join(root, rel), text);
@@ -136,6 +145,8 @@ describe("the names written in the two places", () => {
 
 describe("only calls of the sender are read, wherever else its name stands", () => {
   const CALL = '  other: (input) => callMarketplaceTool("price_set", input),';
+  /** A record that holds this export, too. */
+  const withExport = (name) => ({ ...RECORD, exports: exported(name && { [name]: "Calls: sends one call to the marketplace" }) });
   // The sender comes from elsewhere, or is declared in another form.
   it.each([
     ["a default import", 'import callMarketplaceTool from "./send";'],
@@ -148,22 +159,23 @@ describe("only calls of the sender are read, wherever else its name stands", () 
     ["a constant", "const callMarketplaceTool = async (key: string, args: unknown) => send(key, args);"],
     ["a member of an object", "const { callMarketplaceTool } = sender;"],
     ["a declaration without a body", "declare function callMarketplaceTool(key: string, args: unknown): Promise<void>;"],
-    ["an exported function", "export default async function callMarketplaceTool(key: string, args: unknown) { return send(key, args); }"],
-  ])("%s", async (_, declaration) => {
+    ["an exported function", "export default async function callMarketplaceTool(key: string, args: unknown) { return send(key, args); }", "default"],
+  ])("%s", async (_, declaration, given) => {
     const text = (more) => http(more).replace(/^async function .*$/m, () => declaration);
     expect(text("")).toContain(declaration);
     expect(text("")).not.toContain("async function callMarketplaceTool<T>");
-    expect(await run({ files: { [HTTP]: text("") } })).toMatchObject({ ok: true, findings: [] });
-    expect(await run({ files: { [HTTP]: text(CALL) } })).toMatchObject({ ok: false, findings: ["+ service price_set"] });
+    const record = withExport(given);
+    expect(await run({ files: { [HTTP]: text("") }, record })).toMatchObject({ ok: true, findings: [] });
+    expect(await run({ files: { [HTTP]: text(CALL) }, record })).toMatchObject({ ok: false, findings: ["+ service price_set"] });
   });
 
   // The name stands in the file once more, and that place is no call.
   it.each([
-    ["an export in a list", "export { callMarketplaceTool };"],
-    ["an export under another name", "export { callMarketplaceTool as send };"],
-    ["an export from another file", 'export { callMarketplaceTool } from "./send";'],
-    ["an export of a whole file", 'export * as callMarketplaceTool from "./send";'],
-    ["the default export", "export default callMarketplaceTool;"],
+    ["an export in a list", "export { callMarketplaceTool };", "callMarketplaceTool"],
+    ["an export under another name", "export { callMarketplaceTool as send };", "send"],
+    ["an export from another file", 'export { callMarketplaceTool } from "./send";', "callMarketplaceTool"],
+    ["an export of a whole file", 'export * as callMarketplaceTool from "./send";', "callMarketplaceTool"],
+    ["the default export", "export default callMarketplaceTool;", "default"],
     ["an export assignment", "export = callMarketplaceTool;"],
     ["a type of it", "type Answer = ReturnType<typeof callMarketplaceTool>;"],
     ["a type import", 'type Send = import("./send").callMarketplaceTool;'],
@@ -179,8 +191,9 @@ describe("only calls of the sender are read, wherever else its name stands", () 
     ["a decorator", "@callMarketplaceTool class Sender {}"],
     ["a call of another member beside it", "const label = names.send(callMarketplaceTool);"],
     ["a comment and a text", 'const label = "callMarketplaceTool(name)"; // callMarketplaceTool(name)'],
-  ])("%s", async (_, line) => {
-    expect(await run({ files: { [HTTP]: `${http()}${line}\n` } })).toMatchObject({ ok: true, findings: [] });
+    // red-first-pin: only calls of the sender are read, wherever else its name stands
+  ])("%s", async (_, line, given) => {
+    expect(await run({ files: { [HTTP]: `${http()}${line}\n` }, record: withExport(given) })).toMatchObject({ ok: true, findings: [] });
   });
 });
 
@@ -302,7 +315,7 @@ describe("what cannot be read as a name is refused", () => {
     expect(r.findings[0]).toMatch(/^packages\/marketplace-mcp-client\/src\/client\.ts:5 /);
   });
 
-  it.each([CLIENT, HTTP, TYPES, RECORDED])("a missing file is never a pass: %s", async (rel) => {
+  it.each([CLIENT, HTTP, TYPES, INDEX, MANIFEST, RECORDED])("a missing file is never a pass: %s", async (rel) => {
     const r = await run({ files: { [rel]: null } });
     expect(r.ok).toBe(false);
     expect(r.text).toContain("cannot be read");
@@ -444,6 +457,90 @@ describe("the input fields of the functions", () => {
     expect(r.ok).toBe(false);
     expect(r.text).toContain("is not well formed");
     expect(r.text).toContain(why);
+  });
+});
+
+describe("what the client package gives core", () => {
+  const PRICE = "packages/marketplace-mcp-client/src/price.ts";
+  const price = { [PRICE]: "export const setPrice = () => {};\nexport interface Price { amount: number }\n" };
+  const inHttp = (line) => ({ [HTTP]: `${http()}${line}\n` });
+  const inIndex = (line, more = price) => ({ [INDEX]: index(line), ...more });
+
+  it.each([
+    ["a function", inHttp("export async function setPrice() {}"), "setPrice of ./http-client"],
+    ["a constant", inHttp("export const setPrice = () => {};"), "setPrice of ./http-client"],
+    ["a class", inHttp("export class Prices {}"), "Prices of ./http-client"],
+    ["an enum", inHttp("export enum Price { Low }"), "Price of ./http-client"],
+    ["its default", inHttp("export default () => {};"), "default of ./http-client"],
+    ["a recorded function under one more name", inHttp("export { create as setPrice };"), "setPrice of ./http-client"],
+    ["an import that is given on", { ...inHttp('import { setPrice } from "./price";\nexport { setPrice };'), ...price }, "setPrice of ./http-client"],
+    ["a function of a file that is given on whole", { [CLIENT]: `${client()}export const setPrice = 1;\n` }, "setPrice of ."],
+    ["a function of one more file, given on by its name", inIndex('export { setPrice } from "./price";'), "setPrice of ."],
+    ["one more file, given on whole", inIndex('export * from "./price";'), "setPrice of ."],
+    ["one more file, given on under one name", inIndex('export * as prices from "./price";'), "prices of ."],
+    ["a file behind another file", inIndex('export * from "./more";', { ...price, "packages/marketplace-mcp-client/src/more.ts": 'export * from "./price";\n' }), "setPrice of ."],
+    ["a file given on both as types and whole", inIndex('export type * from "./price";\nexport * from "./price";'), "setPrice of ."],
+    ["two files that give each other on", inIndex('export * from "./price";', { [PRICE]: 'export * from "./index";\nexport const setPrice = 1;\n' }), "setPrice of ."],
+    ["a function of another package", inIndex('export { setPrice } from "prices";', {}), "setPrice of ."],
+    ["one more entry of the package", { [MANIFEST]: manifest({ ".": "./src/index.ts", "./http-client": "./src/http-client.ts", "./price": "./src/price.ts" }), ...price }, "setPrice of ./price"],
+  ])("%s that is not recorded fails", async (_, files, line) => {
+    const r = await run({ files });
+    expect(r).toMatchObject({ ok: false, findings: [`+ export ${line}`] });
+    expect(r.text).toContain("belong on the marketplace");
+  });
+
+  it.each([
+    ["an interface", inHttp("export interface Price { amount: number }")],
+    ["a type", inHttp("export type Price = { amount: number };")],
+    ["a class as a type only", inIndex('export type { Prices } from "./price";', { [PRICE]: "export class Prices {}\n" })],
+    ["a class as a type only, among others", inIndex('export { type Prices } from "./price";', { [PRICE]: "export class Prices {}\n" })],
+    ["all of a file as types", inIndex('export type * from "./price";')],
+    ["all of a file as types, behind another file", inIndex('export * from "./more";', { ...price, "packages/marketplace-mcp-client/src/more.ts": 'export type * from "./price";\n' })],
+    ["all of a file as types, under one name", inIndex('export type * as prices from "./price";')],
+    ["all of another package as types", inIndex('export type * from "prices";', {})],
+    ["a function imported as a type and given on", inIndex('import type { setPrice } from "./price";\nexport { setPrice };')],
+    ["a function imported as a type among others and given on", inIndex('import { type setPrice as set } from "./price";\nexport { set as setPrice };')],
+    ["a function that stays in its file", inHttp("function setPrice() {}")],
+    ["a file that no entry gives on", { [HTTP]: http("  price: setPrice,").replace("\n", '\nimport { setPrice } from "./price";\n'), ...price }],
+  ])("%s passes", async (_, files) => {
+    expect(await run({ files })).toMatchObject({ ok: true, findings: [] });
+    // So it is not: the same file with a function that is given on.
+    const [file, text] = Object.entries(files)[0];
+    expect(await run({ files: { ...files, [file]: `${text}export const listPrices = () => {};\n` } })).toMatchObject({ ok: false, findings: [expect.stringContaining("+ export listPrices of ")] });
+  });
+
+  it("a new export passes once it is recorded with a reason, and fails when it is gone", async () => {
+    const files = inHttp("export async function fetchCatalog() {}");
+    const record = { ...RECORD, exports: exported({ fetchCatalog: "Looking up: reads the public catalog of extensions" }) };
+    expect(await run({ files, record })).toMatchObject({ ok: true, findings: [] });
+    expect(await run({ record })).toMatchObject({ ok: false, findings: ["- export fetchCatalog of ./http-client"] });
+  });
+
+  it.each([
+    ["no list of what it gives", { [MANIFEST]: JSON.stringify({ main: "./src/index.ts" }) }, 'needs "exports"'],
+    ["one file for all", { [MANIFEST]: manifest("./src/index.ts") }, 'needs "exports"'],
+    ["an entry by condition", { [MANIFEST]: manifest({ ".": { import: "./src/index.ts" }, "./http-client": "./src/http-client.ts" }) }, 'needs "exports"'],
+    ["an entry whose file is not there", { [MANIFEST]: manifest({ ".": "./src/index.ts", "./http-client": "./src/http-client.ts", "./price": "./src/price.ts" }) }, "src/price.ts is not there"],
+    ["all of another package given on", inIndex('export * from "prices";', {}), 'gives on all of "prices"'],
+    ["all of a file that is not there", inIndex('export * from "./price";', {}), 'gives on all of "./price"'],
+  ])("%s cannot be read and is no pass", async (_, files, why) => {
+    const r = await run({ files });
+    expect(r.ok).toBe(false);
+    expect(r.text).toContain("a name cannot be read");
+    // No recorded name is called gone meanwhile.
+    expect(r.findings).toEqual([expect.stringContaining(why)]);
+  });
+
+  it.each([
+    ["no list", undefined, 'it needs the list "exports"'],
+    ["no entry", [{ names: { create: WHY } }], "needs an entry"],
+    ["a name without a reason", [{ entry: "./http-client", names: { create: "ok" } }], "needs an entry"],
+    ["no names", [{ entry: "./http-client" }], "needs an entry"],
+    ["one entry twice", [...exported(), ...exported()], "exports: ./http-client is recorded twice"],
+  ])("a record of the exports with %s is not well formed", async (_, exports, why) => {
+    const { ok, text } = await run({ record: { ...RECORD, exports } });
+    expect(ok).toBe(false);
+    expect(text).toContain(why);
   });
 });
 
@@ -780,8 +877,8 @@ describe("against the base branch what has to leave only shrinks", () => {
   async function against(baseRecord, headRecord, { gate = "// the check\n", base = {}, head = {} } = {}) {
     const { runCheck } = await load();
     const repo = makeFloorRepo({
-      base: { ...APP, [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), "tsconfig.json": tsconfig(), ...(gate && { [GATE]: gate }), ...(baseRecord && { [RECORDED]: { uses: [], importers: [], ...baseRecord } }), ...base },
-      head: { [RECORDED]: { uses: [], importers: [], ...headRecord }, ...head },
+      base: { ...APP, [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), ...PACKAGE, "tsconfig.json": tsconfig(), ...(gate && { [GATE]: gate }), ...(baseRecord && { [RECORDED]: { ...LISTS, ...baseRecord } }), ...base },
+      head: { [RECORDED]: { ...LISTS, ...headRecord }, ...head },
     });
     cleanups.push(repo.cleanup);
     const r = runCheck({ repoRoot: repo.root, env: { ...envWithoutBase(), ...PULL_REQUEST_RUN } });
