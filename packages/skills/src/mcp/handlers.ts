@@ -1028,7 +1028,7 @@ export function createSkillsPrimitiveHandlers() {
           throw err;
         }
 
-        const instance = readInstanceNamespaceForWrite();
+        const instance = await readInstanceNamespaceForWrite();
         const ownership = skillOwnership(existing, instance.namespace);
         if (ownership === "third-party") return { error: THIRD_PARTY_EXTENSION_UNCHANGED };
 

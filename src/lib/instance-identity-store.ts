@@ -32,7 +32,6 @@ import {
   readRawMetadataStringFromDatabase,
   compareAndSwapMetadataValueFromDatabase,
 } from "@/lib/database";
-import { SKILL_CATALOG_MOVED } from "@/lib/database-metadata";
 // Cache lives in a SEPARATE module so vi.mock can spy on the call without
 // same-module mocking unreliability.
 import {
@@ -400,10 +399,11 @@ function readInstanceIdentityUncached(): InstanceIdentity | null {
  * the stored namespace and stops the write when it is another one by then. It
  * fails as a moved catalog does, so the caller decides again from the start.
  */
-export function readInstanceNamespaceForWrite(): {
+export async function readInstanceNamespaceForWrite(): Promise<{
   namespace: string | null;
   unchanged: { text: string; values: unknown[] };
-} {
+}> {
+  const { SKILL_CATALOG_MOVED } = await import("@/lib/database-metadata");
   const namespace = readInstanceIdentityUncached()?.instanceNamespace ?? null;
   return {
     namespace,
