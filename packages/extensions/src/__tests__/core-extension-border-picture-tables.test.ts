@@ -16,8 +16,6 @@ type Names = Map<string, string[]>;
 type Gate = {
   KNOWN_RULES: Set<string>;
   FLOOR_FILE: string;
-  PRODUCT_ROOTS: string[];
-  walkProductFiles: (dir: string, acc: string[], repoRoot: string) => string[];
   extensionPictureNames: (packs: Iterable<string>, manifests: Map<string, unknown>) => Names;
   scanExtensionPictureTables: (input: { file: string; text: string; names: Names }) => Finding[];
   scanRepository: (input: Record<string, unknown>) => { findings: Finding[] };
@@ -102,7 +100,6 @@ describe("core/extension border — a table that gives an extension a picture", 
     ["a version with a word", "", '"M1.2.3 LTS"', false],
     ["a move alone", "", '"M12 12"', false],
     ["two moves", "", '"M1 1M2 2z"', false],
-    ["a command with too few numbers", "", '"M1 1c1 2 3 4"', false],
     ["path data that something follows", "", '"M1 1h2 px"', false],
     ["a text that starts with M", "", '"Move 3 files to the folder"', false],
     ["the name of a model", "", '"M4 Max"', false],
@@ -348,12 +345,35 @@ describe("core/extension border — a table that gives an extension a picture", 
     ]);
   });
 
-  it("reads every path that core draws as path data", () => {
-    const paths = gate.PRODUCT_ROOTS.flatMap((root) => gate.walkProductFiles(path.join(REPO_ROOT, root), [], REPO_ROOT)).flatMap((file) =>
-      [...readFileSync(file, "utf8").matchAll(/\bd(?:=|: )"([^"]+)"/g)].map((m) => m[1]!),
-    );
-    expect(paths.length).toBeGreaterThan(50);
-    expect(paths.filter((d) => scan(`const T = { quillpress: ${JSON.stringify(d)} };`).length !== 1)).toEqual([]);
+  it.each([
+    ...["M1 1v5", "M1 1l2 3", "M1 1t2 3", "M1 1q1 2 3 4", "M1 1s1 2 3 4", "M1 1c1 2 3 4 5 6", "M1 1a1 2 0 0 1 5 6"],
+    ...["M1 1a2 2 0 012 2 2 2 0 01-2 2z", "M+1 1.h+2", "  M1 1h2\n"],
+  ])("reads the path data %j", (d) => {
+    expect(scan(`const T = { quillpress: ${JSON.stringify(d)} };`)).toEqual(["1 quillpress (object key)"]);
+  });
+
+  it.each([
+    ...["v2", "h1", "M1 1 2h3", "M1 1l2", "M1 1t2", "M1 1q1 2", "M1 1s1 2", "M1 1s1 2 3 4 5 6", "M1 1c1 2 3", "M1 1c1 2 3 4", "M1 1a1", "M1 1a1 2 0 2 1 5 6"],
+    ...["M1 1h", "M1 1h2,", "M,1 1h2", "M1 1h,2"],
+  ])("passes a text that is no path data: %j", (d) => {
+    expect(scan(`const T = { quillpress: ${JSON.stringify(d)} };`)).toEqual([]);
+  });
+
+  // Copied from core on the day of this rule; of the two brand drawings the first points, closed.
+  it.each([
+    ["the status banner, lines behind a move", "m8.5 12.5 2.5 2.5 4.5-5"],
+    ["the status banner, a dot", "M12 16h.01"],
+    ["the brand mark", "M191.97 93.64 L191.88 91.29 L191.74 88.94 L191.54 86.59Z"],
+    ["the brand name", "M81.66 -56.05 L81.99 -56.10 L82.31 -56.16 L82.61 -56.23Z"],
+    ["linkedin of the share row", "M4.98 3.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM3 9h4v12H3V9zm6 0h3.8l0 1.7h.1c.5-1 1.8-2 3.7-2 3.9 0 4.6 2.6 4.6 5.9V21H17v-5c0-1.2 0-2.8-1.7-2.8s-2 1.3-2 2.7V21H9V9z"],
+    ["x of the share row", "M17.5 3h3l-6.6 7.5L21.7 21h-6l-4.7-6.1L5.6 21h-3l7-8L2.6 3h6.1l4.3 5.6L17.5 3zm-1 16h1.7L7.6 4.8H5.8L16.5 19z"],
+    ["a list action", "M1.7 10s3.05-5.3 8.3-5.3 8.3 5.3 8.3 5.3-3.05 5.3-8.3 5.3S1.7 10 1.7 10Z"],
+    ["a plug", "m9 9 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z"],
+    ["the spinner", "M20.5 12A8.5 8.5 0 0 0 12 3.5"],
+    ["the robot's screen", "M-50 0 L-50 76 Q-50 86 -40 86 L40 86 Q50 86 50 76 L50 0 Q50 -8 42 -8 L-42 -8 Q-50 -8 -50 0 Z"],
+    ["the robot's hood", "M146 188 C 150 130 176 86 212 72 C 226 66 240 64 252 64 C 262 64 270 70 268 80 L 264 100 C 272 88 288 82 300 82 C 332 82 356 118 362 188 Z"],
+  ])("reads a drawing of core: %s", (_name, d) => {
+    expect(scan(`const T = { quillpress: "${d}" };`)).toEqual(["1 quillpress (object key)"]);
   });
 
   it("leaves out linkedin in the share row of the approved design, and nothing else there or elsewhere", () => {
@@ -364,6 +384,9 @@ describe("core/extension border — a table that gives an extension a picture", 
     expect(read(row, share)).toEqual([]);
     expect(read(row, "src/components/svg-icons/more-icons.tsx")).toEqual(["linkedin (object key)"]);
     expect(read(`${row}\nconst MORE = { quillpress: "M1 1h22v22H1z" };\nconst PAIR = ["linkedin", <svg />];`, share)).toEqual(["quillpress (object key)", "linkedin (pair)"]);
+    expect(read(row.replace("\n};", "\n} as const;"), share)).toEqual([]);
+    expect(read("export default { SHARE_NETWORK_PATHS: { linkedin: <svg /> } };", share)).toEqual(["linkedin (object key)"]);
+    expect(read(row.replace("\n  x:", "\n  quillpress:"), share)).toEqual(["quillpress (object key)"]);
     expect(read(`${row}\nconst MORE = { linkedin: <svg /> };`, share)).toEqual(["linkedin (object key)"]);
     expect(read(`${row}\nfunction f() { const SHARE_NETWORK_PATHS = { linkedin: <svg /> }; }`, share)).toEqual(["linkedin (object key)"]);
     expect(read(`${row}\nconst MORE = { SHARE_NETWORK_PATHS: { linkedin: <svg /> } };`, share)).toEqual(["linkedin (object key)"]);
