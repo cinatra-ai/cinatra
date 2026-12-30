@@ -14,14 +14,15 @@ import { resolveAgentRunCinatraMcpAllowedTools } from "../../../packages/mcp-ser
 // are active here, no longer from a list kept in core. WHICH runs are pinned is
 // unchanged (the bridge's run selection). This file proves:
 //   - on the build-time agents (the real generated maps), the declared union is
-//     EXACTLY the list core carried before;
+//     EXACTLY the list below: what core carried before, and each tool a
+//     pinned agent has declared since;
 //   - an agent installed and approved at run time keeps its declared tools in a
 //     build with no build-time content editor;
 //   - an unapproved runtime agent, a missing or unreadable declaration, and no
 //     content editor at all each give no tool, never all tools.
 
 // The list packages/mcp-server/src/in-admin-cms-tool-policy.ts carried before
-// cinatra#4530, copied here as the reference.
+// cinatra#4530, copied here as the reference, with each tool declared since.
 const FORMER_PINNED_TOOLS = [
   "wordpress_site_tool_call",
   "wordpress_site_tool_write",
@@ -238,7 +239,7 @@ afterEach(() => {
 });
 
 describe.skipIf(realBuildTimeEditors.size === 0)("the pin on the build-time agents (real generated maps)", () => {
-  it("the agents' declared union is exactly the list core carried before", async () => {
+  it("the agents' declared union is exactly the list core carried before and the tools declared since", async () => {
     vi.resetModules();
     const widgetStream = await import("@/lib/widget-stream-agents.server");
     const tools = await widgetStream.inAdminCmsContentEditorDeclaredTools(runtimeDeps({ rows: [] }));
