@@ -1742,6 +1742,7 @@ refuses another one for a connector.
 | a `cinatra.agentDependencies` that is no map of names to ranges, names the package itself, or names a package that `cinatra.dependencies` does not have as needed | `manifest.agent-dependencies-invalid` |
 | a needed package in `cinatra.dependencies`, no peer, at a Git reference | `manifest.dependency-git-reference` |
 | in `cinatra/config.json` of a connector: an unknown key at the top, in `access` or in `access.scope`; an unknown scope; a `protected` that is not true or false | `manifest.connector-access-config-invalid` |
+| a connector whose scope the SDK fixes (`PROTECTED_CONNECTOR_SLUGS`), with another scope in `cinatra/config.json` or with that scope as a default | `manifest.connector-fixed-scope` |
 | the retired field `cinatra.migrations` | `manifest.migrations-retired` |
 | in a connector or a skill, a `cinatra.migrationsDir` that is no path below the package, that has a backslash, that names no folder with a shipped file, or whose folder holds a visible entry that is no migration of this package (`ext_<scope>_<name>__NNNN_<description>.mjs`, each number once) | `manifest.migrations-folder-invalid` |
 
@@ -1752,8 +1753,9 @@ and once in `packages/extensions/check/src/`, compared by a test. A link in the 
 seen: the list of the shipped files holds none.
 
 Not read yet: a connector without a start
-file, a connector with `cinatra.visibility`, and that a connector with a fixed scope
-declares that one. The form of a version and of a range is not judged, and neither is the
+file, and a connector with `cinatra.visibility`. The check package names no connector whose scope is
+fixed: the check of a repository reads the list from the SDK, and a caller with a list of files
+hands it over in `rules`. Without it, that rule does not run. The form of a version and of a range is not judged, and neither is the
 form of the name of an agent or a skill.
 
 **Stated limits.**

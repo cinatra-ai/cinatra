@@ -107,6 +107,7 @@ export const FIXES = Object.freeze({
   "manifest.connector-access-config-format-version": "Set formatVersion to the number 1 in cinatra/config.json.",
   "manifest.connector-access-config-scope-xor": "Give access.scope exactly one of default or only.",
   "manifest.connector-access-config-invalid": "In cinatra/config.json keep only formatVersion, access and protected at the top, only scope in access and only default or only in access.scope. Use user, project, team, organization, workspace or admin as the scope and true or false for protected.",
+  "manifest.connector-fixed-scope": "In cinatra/config.json declare the fixed scope that the finding names, in access.scope.only and without access.scope.default.",
   "manifest.connector-connection-fields": "Follow the stated format or omit the invalid field, including the whole category if necessary. For setup pages keep a valid settingsOwner such as person.",
   "manifest.connector-settings-owner-advisory": "Declare who owns the settings in cinatra.settingsOwner, for example person.",
   "manifest.webhooks-shape": "List one or more objects in cinatra.webhooks.hooks with distinct kebab-case ids, handler paths like ./src/post and factory identifiers.",

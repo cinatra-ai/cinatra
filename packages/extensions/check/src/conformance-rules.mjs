@@ -372,6 +372,7 @@ export const RULE_DAYS = Object.freeze({
     "flow.review-targets-not-supplied",
     "manifest.agent-dependencies-invalid",
     "manifest.connector-access-config-invalid",
+    "manifest.connector-fixed-scope",
     "manifest.dependency-git-reference",
     "manifest.migrations-folder-invalid",
     "manifest.migrations-retired",
@@ -1213,6 +1214,7 @@ export const MANIFEST_VALUE_RULES = Object.freeze({
   agentDependencies: "manifest.agent-dependencies-invalid",
   gitReference: "manifest.dependency-git-reference",
   accessConfig: "manifest.connector-access-config-invalid",
+  fixedScope: "manifest.connector-fixed-scope",
   migrationsRetired: "manifest.migrations-retired",
   migrationsFolder: "manifest.migrations-folder-invalid",
 });
