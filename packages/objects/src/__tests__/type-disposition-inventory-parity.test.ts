@@ -95,11 +95,8 @@ describe("type-driven disposition inventory parity (epic #1785 merge gate)", () 
     },
   );
 
-  it("SECURITY: @cinatra-ai/email:recipient stays projection:'none' + sensitivity:'sensitive'", () => {
-    // cinatra#3089: the host no longer registers the recipient type; the email
-    // pack's own claim governs it (cinatra#3970). The pinned claim of the
-    // materialized pack is registered through the claim-governed road and the
-    // resolved definition is read. An absent pack fails this case, never skips it.
+  /** The pinned email pack's manifest, parsed. An absent pack fails the case, never skips it. */
+  function readEmailPack() {
     const root = fileURLToPath(new URL("../../../../", import.meta.url));
     const manifestPath = `${root}extensions/cinatra-ai/email-artifacts/package.json`;
     expect(existsSync(manifestPath), `the materialized email pack must be present at ${manifestPath}`).toBe(true);
@@ -109,6 +106,15 @@ describe("type-driven disposition inventory parity (epic #1785 merge gate)", () 
     };
     const parsed = parseSemanticArtifactManifest(pkg.cinatra?.artifact);
     expect(parsed.ok, "the email pack's artifact manifest must parse").toBe(true);
+    return { pkg, parsed };
+  }
+
+  it("SECURITY: @cinatra-ai/email:recipient stays projection:'none' + sensitivity:'sensitive'", () => {
+    // cinatra#3089: the host no longer registers the recipient type; the email
+    // pack's own claim governs it (cinatra#3970). The pinned claim of the
+    // materialized pack is registered through the claim-governed road and the
+    // resolved definition is read. An absent pack fails this case, never skips it.
+    const { pkg, parsed } = readEmailPack();
     if (!parsed.ok) return;
     try {
       registerParsedArtifactManifest(parsed.manifest, pkg.name);
@@ -130,15 +136,7 @@ describe("type-driven disposition inventory parity (epic #1785 merge gate)", () 
   it("the email pack's claim registers the sent-mail type, with the host's former definition", () => {
     // The host no longer registers the sent-mail type. An absent pack fails
     // this case, never skips it.
-    const root = fileURLToPath(new URL("../../../../", import.meta.url));
-    const manifestPath = `${root}extensions/cinatra-ai/email-artifacts/package.json`;
-    expect(existsSync(manifestPath), `the materialized email pack must be present at ${manifestPath}`).toBe(true);
-    const pkg = JSON.parse(readFileSync(manifestPath, "utf8")) as {
-      name: string;
-      cinatra?: { artifact?: unknown };
-    };
-    const parsed = parseSemanticArtifactManifest(pkg.cinatra?.artifact);
-    expect(parsed.ok, "the email pack's artifact manifest must parse").toBe(true);
+    const { pkg, parsed } = readEmailPack();
     if (!parsed.ok) return;
     const TYPE = "@cinatra-ai/email:sent-email";
     try {
