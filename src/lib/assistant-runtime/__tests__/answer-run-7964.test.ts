@@ -6,7 +6,7 @@ const store = vi.hoisted(() => ({ claimAnswer: vi.fn(), checkAnswer: vi.fn(), en
 const log = vi.hoisted(() => ({ xaddRunEvent: vi.fn(), expireRunStream: vi.fn() }));
 vi.mock("@/lib/assistant-answer-store", async (importOriginal) => ({
   within: (await importOriginal<typeof import("@/lib/assistant-answer-store")>()).within,
-  ANSWER_RENEW_MS: 3_000, CONVERSATION_SLOT: "conversation", ...store,
+  ANSWER_LEASE_MS: 20_000, ANSWER_RENEW_MS: 3_000, CONVERSATION_SLOT: "conversation", ...store,
 }));
 vi.mock("@cinatra-ai/a2a", () => log);
 // The fake clock of the tests does not reach the promise timers of node.
@@ -25,7 +25,7 @@ const { startAnswer, readFromElsewhere } = (await import("@/lib/assistant-runtim
 
 type Produce = Parameters<typeof startAnswer>[0]["produce"];
 
-async function start(produce: Produce) {
+async function run(produce: Produce) {
   expect(startAnswer, "the run of an answer exists").toBeTypeOf("function");
   const answer = await startAnswer({
     threadId: "t-1", checked: { ownerUserId: "u-1", teamId: null }, askedBy: "u-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", produce,
@@ -34,13 +34,11 @@ async function start(produce: Produce) {
   return answer;
 }
 
-/** The same with its assistant at work. The look just before that is not counted. */
-async function run(produce: Produce) {
-  const answer = await start(produce);
-  await vi.advanceTimersByTimeAsync(0);
-  store.checkAnswer.mockClear();
-  return answer;
-}
+/** An assistant of the runtime: it asks for its place directly before its model. */
+const asking = (model: Produce): Produce => async (...given) => {
+  await given[4]();
+  await model(...given);
+};
 
 /** An assistant that does not listen: it says more only when the test says so. */
 function deaf() {
@@ -110,46 +108,90 @@ describe("the run of an answer", () => {
     });
   });
 
-  it.each<[string, () => Promise<unknown>]>([
-    ["another request got its place", async () => "ended"],
-    ["somebody stopped it", async () => "stop"],
-    ["the database does not know", async () => { throw new Error("no database"); }],
-  ])("starts no assistant when the reply to its claim came too late: %s", async (_why, order) => {
-    store.checkAnswer.mockImplementation(order);
-    const produce = vi.fn(all);
-    const answer = await start(produce);
+  it.each<[string, string]>([
+    ["another request got its place", "ended"],
+    ["somebody stopped it", "stop"],
+  ])("asks no model when the reply to its claim came too late: %s", async (_why, order) => {
+    store.checkAnswer.mockResolvedValue(order);
+    const model = vi.fn(all);
+    const answer = await run(asking(model));
     await expect(answer.ended).resolves.toEqual({ logComplete: true });
-    expect(produce).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect([model.mock.calls, store.checkAnswer.mock.calls]).toEqual([[], [["r-1", { renew: true, left: false }]]]);
     expect(texts()).toEqual([["error", null]]);
     expect(types()).toEqual(["RUN_STARTED", "RUN_ERROR"]);
   });
 
-  it("starts no assistant when its log broke while it asked", async () => {
+  it("asks no model when its log broke before", async () => {
     log.xaddRunEvent.mockRejectedValue(new Error("redis away"));
-    const produce = vi.fn(all);
-    const answer = await start(produce);
+    const model = vi.fn(all);
+    const answer = await run(asking(model));
     await expect(answer.ended).resolves.toEqual({ logComplete: false });
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(produce).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(model).not.toHaveBeenCalled();
     expect(texts()).toEqual([["error", null]]);
   });
 
-  it("asks for its place once more, and only then starts its assistant", async () => {
+  it("asks for its place once more, and only then its model", async () => {
     let says = (_order: string): void => {};
     store.checkAnswer.mockReturnValueOnce(new Promise((resolve) => { says = resolve; }));
-    const produce = vi.fn(all);
-    const answer = await start(produce);
+    const model = vi.fn(all);
+    const answer = await run(asking(model));
     await vi.advanceTimersByTimeAsync(500);
-    expect([store.checkAnswer.mock.calls, produce.mock.calls]).toEqual([[["r-1", { renew: true, left: false }]], []]);
+    expect([store.checkAnswer.mock.calls, model.mock.calls]).toEqual([[["r-1", { renew: true, left: false }]], []]);
     says("go-on");
     await answer.ended;
-    expect(produce).toHaveBeenCalledOnce();
+    expect(model).toHaveBeenCalledOnce();
     expect(types()).toEqual(["RUN_STARTED", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END", "RUN_FINISHED"]);
+  });
+
+  it.each<[string, () => Promise<unknown>]>([
+    ["never replies", () => new Promise(() => {})],
+    ["breaks", () => Promise.reject(new Error("no database"))],
+  ])("asks its model also when the first connection to the database %s", async (_how, first) => {
+    store.checkAnswer.mockImplementationOnce(first);
+    const answer = await run(asking(all));
+    const ended = settles(answer.ended);
+    await vi.advanceTimersByTimeAsync(6_100);
+    expect(ended()).toEqual({ logComplete: true });
+    expect(texts()).toEqual([["done", "All of it"]]);
+    expect(types()).toEqual(["RUN_STARTED", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END", "RUN_FINISHED"]);
+  });
+
+  it.each<[string, () => Promise<unknown>]>([
+    ["never replies", () => new Promise(() => {})],
+    ["breaks each time", () => Promise.reject(new Error("no database"))],
+  ])("waits for its place as long as a lease lasts when the database %s, and then ends with words of its own", async (_how, look) => {
+    store.checkAnswer.mockImplementation(look);
+    const model = vi.fn(all);
+    const answer = await run(asking(model));
+    const ended = settles(answer.ended);
+    await vi.advanceTimersByTimeAsync(18_000);
+    expect(ended()).toBe(null);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(ended()).toEqual({ logComplete: true });
+    expect(model).not.toHaveBeenCalled();
+    expect(texts()).toEqual([["error", null]]);
+    expect(log.xaddRunEvent.mock.calls.map(([, event]) => [event.type, event.message])).toEqual([
+      ["RUN_STARTED", undefined], ["RUN_ERROR", "The assistant did not start. Please try again."],
+    ]);
+  });
+
+  it("does not wait for its place any more when a renewal finds that it is gone", async () => {
+    store.checkAnswer.mockReturnValueOnce(new Promise(() => {})).mockResolvedValue("ended");
+    const model = vi.fn(all);
+    const answer = await run(asking(model));
+    const ended = settles(answer.ended);
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(ended()).toEqual({ logComplete: true });
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(model).not.toHaveBeenCalled();
+    expect(texts()).toEqual([["error", null]]);
   });
 
   it("looks at its order before a tool, and ends when it has no place or cannot know", async () => {
     const asked: unknown[] = [];
-    const answer = await start(async (_send, signal, _identity, beforeTool) => {
+    const answer = await run(async (_send, signal, _identity, beforeTool) => {
       const look = () => beforeTool().then(() => "start", (err: Error) => err.message);
       asked.push(await look());
       store.checkAnswer.mockRejectedValueOnce(new Error("no database"));
@@ -162,8 +204,7 @@ describe("the run of an answer", () => {
     expect(asked).toEqual([
       "start", "The tool did not start: the state of this answer is not known.", false, "assistant answer ended", true,
     ]);
-    // Once for its start, and once for each tool.
-    expect(store.checkAnswer.mock.calls).toEqual(Array(4).fill(["r-1", { renew: true, left: false }]));
+    expect(store.checkAnswer.mock.calls).toEqual(Array(3).fill(["r-1", { renew: true, left: false }]));
     expect(types()).toEqual(["RUN_STARTED", "RUN_ERROR"]);
   });
 
@@ -262,9 +303,9 @@ describe("the run of an answer", () => {
   });
 
   it("goes on when one renewal fails", async () => {
+    store.checkAnswer.mockRejectedValueOnce(new Error("database away"));
     const assistant = deaf();
     const answer = await run(assistant.produce);
-    store.checkAnswer.mockRejectedValueOnce(new Error("database away"));
     await vi.advanceTimersByTimeAsync(3_100);
     expect(store.checkAnswer).toHaveBeenCalledTimes(3);
     expect(assistant.heard.signal?.aborted).toBe(false);
@@ -273,8 +314,9 @@ describe("the run of an answer", () => {
   });
 
   it("is renewed within its lease when a connection to the database never replies", async () => {
-    // One of its first questions after the start falls silent. The next ones have another connection.
-    for (const silentAt of [2, 3, 4]) {
+    // One of its first questions falls silent, also the one before its model. The next ones
+    // have another connection.
+    for (const silentAt of [1, 2, 3]) {
       const renewed: number[] = [];
       let asked = 0;
       store.checkAnswer.mockImplementation((_run: string, { renew }: { renew: boolean }) => {
@@ -285,7 +327,7 @@ describe("the run of an answer", () => {
       });
       const from = Date.now();
       const assistant = deaf();
-      const answer = await run(assistant.produce);
+      const answer = await run(asking(assistant.produce));
       await vi.advanceTimersByTimeAsync(40_000);
       // Its lease has 20 s, and the first one began with the claim.
       const pauses = renewed.map((at, n) => at - (renewed[n - 1] ?? from));
@@ -306,12 +348,11 @@ describe("the run of an answer", () => {
       // The connection is given up only after this time.
       return new Promise((_resolve, reject) => setTimeout(() => { open -= 1; reject(new Error("Query read timeout")); }, 30_000));
     });
-    store.checkAnswer.mockResolvedValueOnce("go-on"); // It starts.
     const assistant = deaf();
     const refused: string[] = [];
-    const answer = await run(async (send, signal, identity, beforeTool) => {
+    const answer = await run(async (send, signal, identity, beforeTool, beforeModel) => {
       await Promise.all([1, 2, 3].map(() => beforeTool().catch((err: Error) => refused.push(err.message))));
-      await assistant.produce(send, signal, identity, beforeTool);
+      await assistant.produce(send, signal, identity, beforeTool, beforeModel);
     });
     answer.leave();
     await vi.advanceTimersByTimeAsync(29_000);
@@ -364,7 +405,6 @@ describe("the run of an answer", () => {
     ];
     for (const produce of answers) {
       vi.clearAllMocks();
-      store.checkAnswer.mockResolvedValueOnce("go-on"); // It starts.
       const answer = await run(async (send, given, ...rest) => {
         signal = given;
         return produce(send, given, ...rest);
@@ -417,7 +457,7 @@ describe("the run of an answer", () => {
   });
 
   it("stores the text when the log breaks, and says that the log has no end", async () => {
-    log.xaddRunEvent.mockResolvedValueOnce("1-0").mockRejectedValue(new Error("redis away"));
+    log.xaddRunEvent.mockRejectedValue(new Error("redis away"));
     const answer = await run(async (send) => {
       send("text", { content: "Only in the database" });
       send("done", {});

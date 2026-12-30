@@ -92,6 +92,12 @@ function held(text: string) {
   return { producer, release, asked: () => asked };
 }
 
+/** The same as the runtime starts it: it asks for its place directly before its model. */
+const asking = (model: Producer): Producer => async (...given) => {
+  await given[4]();
+  await model(...given);
+};
+
 const turns = async (threadId: string) =>
   (await db.query(
     `SELECT run_id, status, end_reason, content->>'content' AS text FROM ${TURNS} WHERE thread_id = $1 ORDER BY created_at, id`,
@@ -370,7 +376,7 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     expect(no.asked()).toBe(0);
   });
 
-  it("starts no assistant when its claim got no reply until another server had closed it and answered", async () => {
+  it("asks no model when its claim got no reply until another server had closed it and answered", async () => {
     const threadId = await conversation();
     const [late, answer] = [held("Late"), held("The answer")];
     // The answer is stored. The server that wrote it hears of that only after its lease.
@@ -384,7 +390,7 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
       await expect.poll(answer.asked).toBe(1);
       return reply;
     } as never);
-    const first = await ask(threadId, late.producer, "m-1").finally(() => slow.mockRestore());
+    const first = await ask(threadId, asking(late.producer), "m-1").finally(() => slow.mockRestore());
     expect((await first.text()).match(/"type":"[A-Z_]+"/g)).toEqual(['"type":"RUN_STARTED"', '"type":"RUN_ERROR"']);
     answer.release();
     expect(await (await second!).text()).toContain("RUN_FINISHED");

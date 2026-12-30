@@ -26,6 +26,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { expireRunStream, xaddRunEvent } from "@cinatra-ai/a2a";
 import type { AgUiEvent } from "@cinatra-ai/agent-ui-protocol";
 import {
+  ANSWER_LEASE_MS,
   ANSWER_RENEW_MS,
   type AnswerClaim,
   type AnswerOrder,
@@ -61,12 +62,14 @@ const CLOSE_TRY_MS = 6_000;
 const CLOSE_AGAIN_MS = 1_000;
 
 /** Lets the assistant answer. `identity` names the row and the log of the answer.
- *  `beforeTool` is asked before a tool starts (see `keepAnswer`). */
+ *  `beforeTool` is asked before a tool starts, and `beforeModel` directly before the model
+ *  is asked (see `keepAnswer`). */
 export type AnswerProducer = (
   send: (event: string, data: unknown) => void,
   signal: AbortSignal,
   identity: { turnId: string; runId: string },
   beforeTool: () => Promise<void>,
+  beforeModel: () => Promise<void>,
 ) => Promise<void>;
 
 export type RunningAnswer = {
@@ -96,14 +99,16 @@ export type RunningAnswer = {
  * {@link LOOKS} of them are open at the same time; the next one waits for its turn within
  * its limit.
  *
- * BEFORE THE ASSISTANT STARTS, `beforeTool` is asked too, here and in `assistant_send`. The
- * reply to a claim can come later than the lease of the answer lasts. Then its place, and
- * its question too, can already have another answer.
+ * `beforeModel` is the same question, once, directly before the model is asked. The reply to a
+ * claim can come later than the lease of the answer lasts, and so can the end of what comes
+ * before the model: its rights, its skills, its history. Then the place, and the question too,
+ * can already have another answer. Without a reply it asks again for as long as a lease lasts:
+ * one dead connection does not cost an answer its start.
  */
 export function keepAnswer(
   runId: string,
   onOrder: (order: Exclude<AnswerOrder, "go-on">) => void,
-): { stop: () => void; leave: () => void; beforeTool: () => Promise<void> } {
+): { stop: () => void; leave: () => void; beforeTool: () => Promise<void>; beforeModel: () => Promise<void> } {
   let on = true;
   let left = false;
   const end = (order: Exclude<AnswerOrder, "go-on">): void => {
@@ -158,6 +163,14 @@ export function keepAnswer(
       if (order === "go-on") return;
       end(order);
       throw new Error(`assistant answer ${order}`);
+    },
+    beforeModel: async () => {
+      const until = Date.now() + ANSWER_LEASE_MS;
+      while (on && !(await look(true))) {
+        if (Date.now() + ORDER_MS >= until) throw new Error("The assistant did not start. Please try again.");
+        await delay(ORDER_MS, undefined, { ref: false });
+      }
+      if (!on) throw new Error("assistant answer ended");
     },
   };
 }
@@ -285,9 +298,10 @@ export async function startAnswer(
   const produced = (async () => {
     adapter.start();
     try {
-      await keeping.beforeTool();
-      abort.signal.throwIfAborted(); // Its log broke meanwhile.
-      await produce(adapter.send, abort.signal, { turnId, runId }, keeping.beforeTool);
+      await produce(adapter.send, abort.signal, { turnId, runId }, keeping.beforeTool, async () => {
+        await keeping.beforeModel();
+        abort.signal.throwIfAborted(); // Its log can have broken before.
+      });
       // An assistant that was cut off and says nothing on its end did not finish.
       if (!adapter.terminal) abort.signal.throwIfAborted();
       adapter.ensureTerminal();
