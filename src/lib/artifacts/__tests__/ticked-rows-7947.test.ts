@@ -126,6 +126,11 @@ describe("ticks that do not fit the reviewed version are refused and nothing is 
     return { error: result.error, outcome: mapSubmitResultToOutcome(result, "approve") };
   };
 
+  it("a key containing NUL", async () => {
+    const { error } = await refused({ tickedRows: ticks(["row\0-1"]) });
+    expect(error).toEqual({ kind: "invalid-decision", message: "`tickedRows` holds something that is no row key." });
+  });
+
   it("a key that is no row of this version", async () => {
     // red-first-expect: to not be called at all
     const { error, outcome } = await refused({ tickedRows: ticks(["row-1", "row-201"]) });

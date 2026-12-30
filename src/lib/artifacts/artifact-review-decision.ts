@@ -267,7 +267,7 @@ function normalizeTickedRows(
   if (rows.length > MAX_TICKED_ROWS) {
     return { ok: false, error: "`tickedRows` names more rows than one decision keeps." };
   }
-  if (!rows.every((row) => typeof row === "string" && row !== "" && row.length <= MAX_TICKED_ROW_KEY_CHARS)) {
+  if (!rows.every((row) => typeof row === "string" && row !== "" && row.length <= MAX_TICKED_ROW_KEY_CHARS && !row.includes("\0"))) {
     return { ok: false, error: "`tickedRows` holds something that is no row key." };
   }
   if (new Set(rows).size !== rows.length) {

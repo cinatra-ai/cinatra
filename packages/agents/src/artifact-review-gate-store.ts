@@ -1011,7 +1011,7 @@ export async function commitReviewDecision(
     // {disposition:"approve", terminal:false} — a plan that skips the gate CAS
     // entirely and lands an APPROVE audit row on a still-PENDING gate, leaving
     // the gate's decision trail disagreeing with the gate's own state. The pure
-    // decision core never builds such a plan; these two checks make it
+    // decision core never builds such a plan; these checks make it
     // structurally impossible for every other caller too.
     const expectedTerminal = plan.disposition !== "comment";
     if (plan.terminal !== expectedTerminal) {
@@ -1025,6 +1025,11 @@ export async function commitReviewDecision(
       if (row.disposition !== plan.disposition) {
         throw new Error(
           `artifact-review commit: audit row disposition "${row.disposition}" disagrees with the plan disposition "${plan.disposition}"`,
+        );
+      }
+      if (row.tickedRows !== undefined && row.tickedRows !== null && plan.disposition !== "approve") {
+        throw new Error(
+          `artifact-review commit: audit row tickedRows require "approve", got plan disposition "${plan.disposition}"`,
         );
       }
     }

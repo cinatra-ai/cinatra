@@ -983,7 +983,7 @@ afterAll(async () => {
     const { runId, reviewTaskId } = freshGateIds();
     const art = `art-${randomUUID()}`;
     const targets = [{ artifactId: art, representationRevisionId: "rev-1" }];
-    await gateStore.emitArtifactReviewGate({ runId, orgId: ORG, reviewTaskId, targets });
+    const { gateId } = await gateStore.emitArtifactReviewGate({ runId, orgId: ORG, reviewTaskId, targets });
 
     const auditRow = {
       artifactId: art,
@@ -1026,7 +1026,26 @@ afterAll(async () => {
       }),
     ).rejects.toThrow(/disagrees with the plan disposition/);
 
-    // Neither attempt touched the gate.
+    const before = await readDecisionRows(gateId);
+    for (const disposition of ["comment", "reject"] as const) {
+      await expect(
+        gateStore.commitReviewDecision({
+          runId,
+          reviewTaskId,
+          disposition,
+          terminal: disposition !== "comment",
+          fingerprint: `fp-${randomUUID()}`,
+          comment: "a note",
+          decidedBy: "user-V-reviewer",
+          auditRows: [{ ...auditRow, disposition, tickedRows: ["row-1"] }],
+          dispositionOps: [],
+          resumeIntent: null,
+          suggestionPlan: null,
+        }),
+      ).rejects.toThrow(/audit row tickedRows require "approve"/);
+      expect(await readDecisionRows(gateId)).toEqual(before);
+    }
+
     const gate = await gateStore.readReviewGate(runId, reviewTaskId);
     expect(gate?.status).toBe("pending");
     expect(gate?.resolvedBy).toBeNull();
