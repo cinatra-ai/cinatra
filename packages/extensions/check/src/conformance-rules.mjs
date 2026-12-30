@@ -365,12 +365,16 @@ export const RULE_DAYS = Object.freeze({
     "manifest.kind-retired",
   ],
   "2026-12-30": [
+    "manifest.agent-entrypoint",
+    "manifest.agent-field-invalid",
+    "manifest.agent-graph-not-in-package",
     "manifest.agent-llm-requirements-differs",
     "manifest.agent-llm-requirements-missing",
     "flow.model-step-data-as-text",
     "flow.model-step-not-read",
     "flow.review-targets-not-supplied",
     "manifest.agent-dependencies-invalid",
+    "manifest.agent-top-level-dependencies",
     "manifest.connector-access-config-invalid",
     "manifest.dependency-git-reference",
     "manifest.migrations-folder-invalid",
@@ -1215,6 +1219,14 @@ export const MANIFEST_VALUE_RULES = Object.freeze({
   accessConfig: "manifest.connector-access-config-invalid",
   migrationsRetired: "manifest.migrations-retired",
   migrationsFolder: "manifest.migrations-folder-invalid",
+});
+
+/** The rules of ./agent-manifest.mjs. */
+export const AGENT_MANIFEST_RULES = Object.freeze({
+  field: "manifest.agent-field-invalid",
+  libraries: "manifest.agent-top-level-dependencies",
+  entrypoint: "manifest.agent-entrypoint",
+  graph: "manifest.agent-graph-not-in-package",
 });
 
 /** Does one of `entries` (`{ rel }`) lie at, or below, the path `p`? */

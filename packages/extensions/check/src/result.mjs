@@ -93,6 +93,10 @@ export const FIXES = Object.freeze({
   "manifest.logo-not-shown": "Export a valid SVG using only supported shapes, gradients and attributes without external references.",
   "manifest.logo-out-of-scope": "Include the declared SVG in the published files and remove any matching exclusion.",
 
+  "manifest.agent-entrypoint": "Leave cinatra.entrypoint out, and put the definition of the agent in cinatra/oas.json.",
+  "manifest.agent-field-invalid": "Write the named field in the cinatra block of package.json with a value of the form that the finding states.",
+  "manifest.agent-graph-not-in-package": "Leave cinatra.executionProvider out, and describe what the agent does as a flow in cinatra/oas.json.",
+  "manifest.agent-top-level-dependencies": "Take dependencies out of package.json, and list the extensions that the agent needs in cinatra.dependencies.",
   "manifest.agent-missing-oas": "Move an old definition in cinatra/agent.json or agent.json to cinatra/oas.json; do not only delete it. With no definition at all, ship valid JSON at cinatra/oas.json or declare an assistant in cinatra/config.json.",
   "manifest.agent-oas-invalid-json": "Write cinatra/oas.json as a valid JSON file.",
   "manifest.agent-oas-unpublished": "Include cinatra/oas.json in the published files and remove any matching exclusion.",

@@ -18,9 +18,11 @@ const assistant = {
 };
 const readme = "# Example\n\n" + "A description of the extension. ".repeat(8);
 const capabilities = "\n\n## Capabilities\n\n- Read\n- Write";
+/** The fields that each agent has in its manifest. */
+const AGENT_FIELDS = { packageType: "agent", manifestVersion: 1, sourceTemplateId: "made-up", sourceVersionId: "made-up-1", sourceVersionNumber: 1, riskLevel: "low", hasApprovalGates: false, toolAccess: [], ownerOrgId: null };
 const bases = {
   skill: [{ kind: "skill", sdkAbiRange: "^2" }, {}],
-  agent: [{ kind: "agent", sdkAbiRange: "^2" }, { [oas]: {} }],
+  agent: [{ ...AGENT_FIELDS, kind: "agent", sdkAbiRange: "^2" }, { [oas]: {} }],
   connector: [{ kind: "connector", sdkAbiRange: "^2" }, { [config]: access }],
   artifact: [{ kind: "artifact", artifact: { accepts: { dashboard: true } } }, {}],
 };
