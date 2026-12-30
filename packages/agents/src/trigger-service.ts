@@ -1363,12 +1363,13 @@ export async function deleteRunTriggerForActor(
         return { refusal: SAVE_SCHEDULE_REFUSALS.overCannotRemove };
       }
       // A one-off its time let go keeps its row while the run goes on: the row is what says
-      // that nobody was there to start it (cinatra#7169). A run still armed is stopped first.
+      // that nobody was there to start it (cinatra#7169). A run still armed is stopped first, and a
+      // stop that meets a resume on its way (a live send) is refused the same way.
       if (trigger.triggerType === "scheduled" && trigger.releasedAt) {
         try {
           await transitionRunStatus(args.runId, "armed", "stopped", undefined, authority);
         } catch (err) {
-          if (err instanceof RunTransitionError && err.code === "stale_from_status") {
+          if (err instanceof RunTransitionError && (err.code === "stale_from_status" || err.code === "pause_resume_in_flight")) {
             return { refusal: SAVE_SCHEDULE_REFUSALS.startedCannotRemove };
           }
           throw err;
@@ -1397,8 +1398,9 @@ export async function deleteRunTriggerForActor(
       // the stop is decided and written entirely within it and the arm's
       // compare-and-set can only find the run before or after this whole stop,
       // never halfway through it.
+      // A released one-off had its stop above.
       if (
-        trigger.triggerType === "scheduled" ||
+        (trigger.triggerType === "scheduled" && !trigger.releasedAt) ||
         trigger.triggerType === "recurring"
       ) {
         try {
