@@ -178,15 +178,29 @@ function addressReader(sf, unwrap, keeping = joined) {
     }
   }
 
-  /** For each name of the file: the values assigned to it, and the calls of it. */
+  /** What a statement or an expression writes to: `a = b`, `a += b`, `a++`, `for (a of b)` and `for (a in b)`. */
+  const targetOf = (n) => {
+    if (ts.isBinaryExpression(n)) {
+      return n.operatorToken.kind >= K.FirstAssignment && n.operatorToken.kind <= K.LastAssignment ? n.left : undefined;
+    }
+    if (ts.isPostfixUnaryExpression(n)) return n.operand;
+    if (ts.isPrefixUnaryExpression(n)) return [K.PlusPlusToken, K.MinusMinusToken].includes(n.operator) ? n.operand : undefined;
+    return (ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer) ? n.initializer : undefined;
+  };
+
+  /** For each name of the file: the values assigned to it, the places that write to it, and the calls of it. */
   function collect() {
     checker = fileChecker(sf);
-    given = { assigned: new Map(), calls: new Map(), methodCalls: new Map(), listCalls: new Map(), sameOrigin: new Map() };
+    given = { assigned: new Map(), written: new Map(), calls: new Map(), methodCalls: new Map(), listCalls: new Map(), sameOrigin: new Map() };
     const add = (map, symbol, value) => {
       if (symbol) map.set(symbol, [...(map.get(symbol) ?? []), value]);
     };
     const compared = [];
     walk(sf, (n) => {
+      const target = unwrap(targetOf(n));
+      if (target && (ts.isIdentifier(target) || ts.isObjectLiteralExpression(target) || ts.isArrayLiteralExpression(target))) {
+        walk(target, (id) => ts.isIdentifier(id) && add(given.written, symbolOf(id), n));
+      }
       if (ts.isBinaryExpression(n) && n.operatorToken.kind === K.EqualsToken) {
         const left = unwrap(n.left);
         if (idOf(left)) add(given.assigned, symbolOf(idOf(left)), n.right);
@@ -519,11 +533,17 @@ function addressReader(sf, unwrap, keeping = joined) {
   /**
    * The lists whose members a name stands for one by one: `for (const name of LIST)`, and the first parameter
    * of a function that a list method takes, written there or given by its name, as in `LIST.some(matches)`.
+   * In `for (name of LIST)` the name is declared before the loop. It counts in the body of the loop, and only if
+   * nothing else in the file writes to it.
    */
   function listsOf(id) {
     if (!checker) collect();
-    const decl = symbolOf(id)?.valueDeclaration;
+    const symbol = symbolOf(id);
+    const decl = symbol?.valueDeclaration;
     if (!decl) return [];
+    const [writer, ...others] = given.written.get(symbol) ?? [];
+    if (writer && ts.isForOfStatement(writer) && others.length === 0 && ts.isIdentifier(unwrap(writer.initializer)) &&
+        id.pos >= writer.statement.pos && id.end <= writer.statement.end) return [writer.expression];
     if (ts.isVariableDeclaration(decl)) {
       const loop = decl.parent.parent;
       return ts.isForOfStatement(loop) ? [loop.expression] : [];

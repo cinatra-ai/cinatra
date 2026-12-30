@@ -241,7 +241,7 @@ literal, written there or kept in a `const` of the file, also inside one another
 |---|---|---|
 | By name or place | `url.pathname === PAGES.view`, `=== PAGES["view"]`, `=== LIST[0]` | the same, if the member is `"/api/a2a"` |
 | With a key that is not written: each member | `url.pathname === PAGES[kind]` | the same, if core serves each member |
-| Each member in turn: the first parameter of a function given to `some`, `every`, `find`, `findIndex`, `findLast`, `findLastIndex`, `filter`, `forEach`, `map` or `flatMap`, and the name of a `for … of` loop | `LIST.some((path) => url.pathname.startsWith(path))` | the same, if core serves each member |
+| Each member in turn: the first parameter of a function given to `some`, `every`, `find`, `findIndex`, `findLast`, `findLastIndex`, `filter`, `forEach`, `map` or `flatMap`, and in the body of a `for … of` loop its variable, declared in the loop or before it | `LIST.some((path) => url.pathname.startsWith(path))` | the same, if core serves each member |
 | A property of each member | `RULES.some((rule) => url.pathname === rule.path)` | the same, if core serves each path |
 
 Forms of a table that these reads know: `key: value` with a name, a text or a number as
@@ -266,8 +266,12 @@ One rule says which value a read gets:
 What another value behind `...` holds is not read.
 Forms of a function for a list method: written in the call, or given by its name, as in
 `LIST.some(matches)`. The name is that of a function declaration of the file or of the
-variable that holds the function. Of a function that calls itself for the members of a
-member, the first level inside is read.
+variable that holds the function. Only its first parameter counts, as a plain name. Of a
+function that calls itself for the members of a member, the first level inside is read.
+Forms of a loop: `for (const path of LIST)`, and `for (path of LIST)` with a variable
+declared before it. Such a variable counts in the body of that loop only, and only if
+nothing else in the file writes to it: no assignment, no second loop. A value that it has
+at its declaration changes nothing.
 
 A path table that D finds and whose member is compared gives two findings: the table
 and the comparison.
@@ -303,14 +307,15 @@ arguments of its calls nor its default, and a URL is followed back through a nam
 only when the name holds one value. So a chain of comparisons is not read (see the limits). A comparison of the origin of an address with the origin of the product's
 own base URL, as a guard against a connection to itself, makes that base count.
 
-Not read: a text without a leading `/`, a comparison that a function of another file makes, and a `Set` or a `Map` of paths. Of the members of a table or a
-list, not read, next stage: a member as a part of a longer text, a member that is a regular
-expression, a name taken out of a member (`({ path }) => …`), a list that a call gives
-back (`Object.values(PAGES)`, `LIST.filter(…).some(…)`), a getter, a method given as the
+Not read: a text without a leading `/`, and a comparison that a function of another file
+makes. Not read, next stage: a `Set` or a `Map` of paths; a function for a list method
+with an explicit `this` in front of its first parameter
+(`LIST.some(function (this: Kite, path) { … })`); and of the members of a table or a list
+a member as a part of a longer text, a member that is a regular expression, a name taken
+out of a member (`({ path }) => …`), a list that a call gives back
+(`Object.values(PAGES)`, `LIST.filter(…).some(…)`), a getter, a method given as the
 function (`LIST.some(this.matches)`), a text that a call passes to a parameter
-(`matches(PAGES.view)`), and a member in a join (`siteUrl + PAGES.view`). Also next stage: a
-loop with a variable that exists (`for (path of LIST)`), and a function with an explicit
-`this` in front of its first parameter (`LIST.some(function (this: Kite, path) { … })`).
+(`matches(PAGES.view)`), and a member in a join (`siteUrl + PAGES.view`).
 Not read: what a regular expression can match. An expression with
 a group, a choice, an optional or repeated part, a class or a wildcard, or made
 from a part that is not written, reports nothing, such as `/\/kites\/[^/]+$/`.
