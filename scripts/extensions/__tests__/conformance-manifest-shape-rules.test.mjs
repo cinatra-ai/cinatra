@@ -207,6 +207,8 @@ describe("a host peer at run time", () => {
       'export { x } from "@cinatra-ai/sdk-extensions/artifact-contract";',
       'const x = require("@cinatra-ai/mcp-client");',
       'const x = import("@cinatra-ai/sdk-ui");',
+      'const x = import(("@cinatra-ai/sdk-ui"));',
+      'const x = import("@cinatra-ai/sdk-ui" as const);',
     ]) {
       expect(entry(`${text}\n`), text).toHaveLength(1);
     }
