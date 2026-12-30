@@ -19,6 +19,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { POLICY_VERSION } from "@/lib/authz/actor-context";
 import { readStoredConnectionRecords } from "@/lib/connection-use-gate";
 import type { requireNangoSystem as RequireSystem } from "@/lib/nango-system";
+import { NANGO_CONNECTION_MATERIALIZER_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../../../scripts/audit/lib/assert-extensions-cloned.mjs";
 import { pinnedExtensionsNotOnDisk } from "../../../scripts/audit/lib/tool-names-stale-entries.mjs";
 import { requiredOnlyTree } from "../../../scripts/ci/required-only-root-suite.mjs";
@@ -135,6 +136,8 @@ const savedToday: Record<string, { providerConfigKey: string; kind: Kind; accoun
 const account = () => Object.values(savedToday).find((saved) => saved.providerConfigKey === provider)?.account;
 
 const noKey = "no-such-key";
+/** Under whose name core's own start registered a save handler, before any extension was loaded. */
+let handlersOfCore: string[];
 /** The id of the connection that the connection service has now. */
 let connectionId = "saved-connection";
 const secretKey = "probe-secret";
@@ -252,6 +255,8 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
     const modules = [...start.matchAll(/^import\s+"(@\/lib\/register-[^"]+)";/gm)].map(([, name]) => name!);
     expect(modules).toContain("@/lib/register-host-connector-services");
     for (const name of modules) await import(/* @vite-ignore */ name);
+    const { resolveCapabilityProviders } = await import("@/lib/extension-capabilities-registry");
+    handlersOfCore = resolveCapabilityProviders(NANGO_CONNECTION_MATERIALIZER_CAPABILITY).map(({ packageName }) => packageName);
     const { loadStaticBundleExtensions } = await import("@/lib/static-bundle-loader");
     const loaded = await loadStaticBundleExtensions();
     expect(loaded.filter((result) => result.status === "failed")).toEqual([]);
@@ -385,6 +390,32 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
         expect(await storedBeside(key), `The other connections after the save of ${key}`).toEqual(others);
       }
     }
+  }, 120_000);
+
+  it("asks no handler of core, and none of a package that does not declare the key", async () => {
+    expect(handlersOfCore).toEqual([]);
+    const { invalidateProvidersForPackage, registerCapabilityProvider } = await import("@/lib/extension-capabilities-registry");
+    const packageName = "@made-up/second-connector";
+    const asked: string[] = [];
+    registerCapabilityProvider(NANGO_CONNECTION_MATERIALIZER_CAPABILITY, {
+      packageName,
+      impl: {
+        materialize: async ({ connectorKey }: { connectorKey: string }) => {
+          asked.push(connectorKey);
+          return { handled: true };
+        },
+      },
+    });
+    const saved = new Set<string>();
+    try {
+      for (const { key, providerConfigKey } of flowKeys) {
+        for (const screen of screensOf(key)) if ((await attempt(screen, key, providerConfigKey)).done) saved.add(key);
+      }
+    } finally {
+      invalidateProvidersForPackage(packageName);
+    }
+    expect(asked).toEqual([]);
+    expect([...saved]).toEqual(expect.arrayContaining(due));
   }, 120_000);
 
   const refusals = (["card", "button"] as const).flatMap((screen) => kinds.map((given) => [screen, given] as const));

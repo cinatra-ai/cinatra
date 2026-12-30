@@ -2,10 +2,11 @@ import "server-only";
 
 import type {
   KnownCapabilityId,
+  NangoConnectionMaterializer,
   NangoSystemSurface,
   ResolvedCapabilityProvider,
 } from "@cinatra-ai/sdk-extensions";
-import { NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
+import { NANGO_CONNECTION_MATERIALIZER_CAPABILITY, NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 // cinatra#5115: the activated `cinatra.llmProvider` declaration of a package
 // lives exactly as long as the package's capability providers (cleared below).
 import { clearActivatedLlmProviderDeclarationForPackage } from "@cinatra-ai/agents/llm-provider-policy";
@@ -504,15 +505,44 @@ function ownershipGuardedGateway(impl: unknown, callerPackage?: string): unknown
 }
 
 /**
+ * One save handler for each connection key (cinatra#7378). A save asks every
+ * registered handler and takes each yes, so a handler is asked only for a key
+ * that its own package alone declares. A second handler of a key takes no part
+ * in the save, and neither does one of core's own: core declares no key.
+ */
+function saveHandlerOfOwnKeys(packageName: string | undefined, impl: unknown): unknown {
+  const handler = impl as Partial<NangoConnectionMaterializer> | null | undefined;
+  if (typeof handler?.materialize !== "function") return impl;
+  const guarded: NangoConnectionMaterializer = {
+    async materialize(input) {
+      const [owner, ...others] = await readConnectionKeyDeclarers(input.connectorKey);
+      if (owner !== undefined && owner === packageName && others.length === 0) return handler.materialize!(input);
+      console.info(
+        "[connection-save] the save handler of %s was not asked for the connection key %s: %s.",
+        packageName,
+        JSON.stringify(input.connectorKey),
+        owner === undefined ? "no installed connector declares it" : `it is declared by ${[owner, ...others].join(" and ")}`,
+      );
+      return { handled: false };
+    },
+  };
+  return guarded;
+}
+
+/**
  * The providers as the package that resolved them may use them: through the
- * connection gateway a connector changes only connections of a key it owns.
+ * connection gateway a connector changes only connections of a key it owns, and
+ * a save handler answers only for the keys that its own package alone declares.
  * Every other capability passes unchanged.
  */
-export function providersForCaller<P extends { impl: unknown }>(
+export function providersForCaller<P extends { packageName?: string; impl: unknown }>(
   capability: string,
   providers: readonly P[],
   callerPackage: string,
 ): P[] {
+  if (capability === NANGO_CONNECTION_MATERIALIZER_CAPABILITY) {
+    return providers.map((p) => ({ ...p, impl: saveHandlerOfOwnKeys(p.packageName, p.impl) }));
+  }
   if (capability !== NANGO_SYSTEM_CAPABILITY) return [...providers];
   return providers.map((p) => ({ ...p, impl: ownershipGuardedGateway(p.impl, callerPackage) }));
 }
