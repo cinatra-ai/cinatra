@@ -545,14 +545,22 @@ export function createAgentExtensionHandler(): ExtensionTypeHandler {
           "@/lib/agent-assigned-skills-store"
         );
         await deleteAssignedSkillsForAgentPackage(ref.packageName);
+        // Context attached to the agent's inputs reapplies in the same way. It goes
+        // last, so a refused uninstall leaves it in place; when its deletion fails,
+        // it is all that is left, and the next uninstall finds no template and
+        // deletes it.
+        const { deleteAssignedContextForAgentPackage } = await import("@/lib/agent-assigned-context-store");
 
         const existing = await readAgentTemplateByPackageName(ref.packageName);
-        if (!existing) return;
+        if (!existing) {
+          await deleteAssignedContextForAgentPackage(ref.packageName);
+          return;
+        }
 
         // Skills first — if template delete failed mid-flight, skills would
         // otherwise become orphans pointing at a missing agent.
         await deleteAgentSkillsForSlugs([slugify(ref.packageName)]);
-        await deleteAgentTemplate(existing.id);
+        await deleteAgentTemplate(existing.id, { withRecords: true });
 
         // Purge skill_matches rows by agent
         // packageId. Failures MUST NOT raise (uninstall is best-effort here).
@@ -586,6 +594,8 @@ export function createAgentExtensionHandler(): ExtensionTypeHandler {
               : diskCleanupErr,
           );
         }
+
+        await deleteAssignedContextForAgentPackage(ref.packageName);
       });
     },
 

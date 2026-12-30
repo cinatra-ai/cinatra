@@ -48,6 +48,9 @@ vi.mock("@/lib/verdaccio-config", () => ({
 vi.mock("@/lib/agent-assigned-skills-store", () => ({
   deleteAssignedSkillsForAgentPackage: mocks.deleteAssignedSkillsForAgentPackage,
 }));
+vi.mock("@/lib/agent-assigned-context-store", () => ({
+  deleteAssignedContextForAgentPackage: async () => ({ removed: [] }),
+}));
 
 import { createAgentExtensionHandler } from "../extension-handler";
 
@@ -86,7 +89,7 @@ describe("agent extension handler — uninstall reload + disk cleanup", () => {
     const handler = createAgentExtensionHandler();
     await handler.uninstall(mockRef, mockActor);
 
-    expect(mocks.deleteAgentTemplate).toHaveBeenCalledWith("tpl-1");
+    expect(mocks.deleteAgentTemplate).toHaveBeenCalledWith("tpl-1", { withRecords: true });
     expect(mocks.rmDirForRolledBackInstall).toHaveBeenCalledWith(
       "@cinatra/test-agent",
     );

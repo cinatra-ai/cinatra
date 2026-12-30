@@ -61,6 +61,12 @@ vi.mock("@/lib/verdaccio-config", () => ({ loadVerdaccioConfigForServer: vi.fn()
 vi.mock("@/lib/agent-assigned-skills-store", () => ({
   deleteAssignedSkillsForAgentPackage: mocks.deleteAssignedSkillsForAgentPackage,
 }));
+vi.mock("@/lib/agent-assigned-context-store", () => ({
+  deleteAssignedContextForAgentPackage: async (name: string) => {
+    mocks.order.push(`sweep-context ${name}`);
+    return { removed: [] };
+  },
+}));
 
 import { createAgentExtensionHandler } from "../extension-handler";
 import { withInstallLock } from "../materialize-agent-package";
@@ -111,6 +117,7 @@ describe("agent extension uninstall — direct skill-assignment teardown", () =>
       "delete-agent-skills",
       "delete-template",
       "cleanup-matches",
+      `sweep-context ${AGENT_PKG}`,
     ]);
   });
 
@@ -126,7 +133,7 @@ describe("agent extension uninstall — direct skill-assignment teardown", () =>
     await createAgentExtensionHandler().uninstall(ref, actor);
 
     expect(mocks.deleteAssignedSkillsForAgentPackage).toHaveBeenCalledWith(AGENT_PKG);
-    expect(mocks.order).toEqual(["sweep-assignments", "read-template"]);
+    expect(mocks.order).toEqual(["sweep-assignments", "read-template", `sweep-context ${AGENT_PKG}`]);
     expect(mocks.deleteAgentTemplate).not.toHaveBeenCalled();
   });
 
