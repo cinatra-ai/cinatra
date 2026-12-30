@@ -11,8 +11,8 @@
 #   * this file holds everything STATIC — transport, database wiring shape,
 #     entity/edge vocabulary. It is committed, readable, and diffable.
 #   * ENVIRONMENT VARIABLES hold everything that depends on what the OPERATOR
-#     configured in the app: which extraction provider, its key, which embedder,
-#     and the embedder's endpoint. They override the placeholders here.
+#     configured in the app: which extraction provider and its key. They
+#     override the placeholders here.
 #
 # NOTHING SECRET IS WRITTEN HERE — OR ANYWHERE ELSE UNDER docker/. There is no
 # generated env file: scripts/gen-graphiti-env.mjs resolves the key in memory and
@@ -27,20 +27,13 @@
 # load-bearing: the server does NOT degrade when the LLM key is missing, it dies
 # at startup. `CrossEncoderFactory` builds an `OpenAIRerankerClient` from the LLM
 # provider block whether or not a key exists, and `AsyncOpenAI(api_key=None)`
-# raises `Missing credentials`. A bare `docker compose up` — any run where the
-# generator has not executed — passes NO provider variables at all (the service
-# declares them value-less, so compose omits an unset one rather than setting it
-# empty), and these defaults are what it boots on. They are INTENDED to make
-# that run boot.
+# raises `Missing credentials`. `docker-compose.yml` hands over the same keyless
+# values, written out, and a start
+# with this file and no provider variable boots on the ones here.
 #
-# UNVERIFIED (cinatra#2591, stated rather than assumed): on the lane's rootless
-# podman host the mounted config was not applied at all — the server logged its
-# CODE defaults (gpt-5.5 / text-embedding-3-small) rather than the values here,
-# first because the bind mount was unreadable and then, after relabelling, for a
-# reason not chased to ground. Every live proof in that lane therefore came from
-# the `-e` env vars, NOT from this file. So the "bare `docker compose up` boots"
-# property these defaults exist to provide has NOT been demonstrated. Verify it
-# on a docker host before relying on it.
+# The server reads this file because compose starts it with `--config`. That
+# argument is the only way to name it: the server overwrites a CONFIG_PATH
+# variable with the argument's default, the file inside the image.
 #
 # And the default LLM `api_url` points at the LOCAL embedder, not at
 # api.openai.com. That is deliberate: with no configured key, extraction must
@@ -62,8 +55,7 @@ server:
   port: 8000
 
 llm:
-  # Overridden by LLM__PROVIDER / LLM__MODEL / LLM__PROVIDERS__*__API_KEY from
-  # the generated env file. `openai` here is only the shape the server falls
+  # Overridden by the LLM__* variables of the container. `openai` here is only the shape the server falls
   # back to when nothing is configured; with no key it extracts nothing.
   provider: "openai"
   model: "gpt-5.5"
@@ -71,7 +63,7 @@ llm:
   providers:
     openai:
       # See the header: a named sentinel + a no-egress URL, both overridden by
-      # the generated env file when a provider is actually configured.
+      # `npm run kg:up` when this provider is actually configured.
       api_key: "cinatra-no-extraction-provider-configured"
       api_url: "http://kg-embedder:8080/v1"
     anthropic:
@@ -79,15 +71,14 @@ llm:
       max_retries: 3
 
 embedder:
-  # Overridden by EMBEDDER__PROVIDER / EMBEDDER__MODEL / EMBEDDER__DIMENSIONS /
-  # EMBEDDER__PROVIDERS__OPENAI__API_URL from the generated env file.
+  # The EMBEDDER__* variables of the container say the same.
   #
-  # The embedder is ALWAYS addressed through the `openai` provider shape,
-  # whether it is hosted OpenAI or the local `kg-embedder` service — upstream's
-  # OpenAI embedder branch forwards `base_url` to the SDK precisely so an
-  # OpenAI-compatible endpoint can stand in. Keeping one shape is also what
-  # makes the reranker resolution deterministic (see docker/graphiti/Dockerfile
-  # on why sentence-transformers is not installed).
+  # The embedder is ALWAYS the local `kg-embedder` service, whatever key there is
+  # (why: scripts/gen-graphiti-env.mjs), addressed through the `openai` provider
+  # shape — upstream's OpenAI embedder branch forwards `base_url` to the SDK
+  # precisely so an OpenAI-compatible endpoint can stand in. Keeping one shape is
+  # also what makes the reranker resolution deterministic (see
+  # docker/graphiti/Dockerfile on why sentence-transformers is not installed).
   provider: "openai"
   model: "bge-small-en-v1.5"
   dimensions: 384
@@ -136,5 +127,7 @@ graphiti:
       description: "Information content in various forms (books, articles, reports, etc.)"
     - name: "Topic"
       description: "Subject of conversation, interest, or knowledge domain (use as last resort)"
+    - name: "Person"
+      description: "An individual human referenced in the content"
     - name: "Object"
       description: "Physical items, tools, devices, or possessions (use as last resort)"

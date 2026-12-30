@@ -147,7 +147,8 @@ done
 
 # The LOCAL embedder — the vendor-free floor. No published port: it is reachable
 # only on this isolated network, exactly as in compose.
-docker run -d --name "$EMB" --network "$NET" "$KG_EMBEDDER_IMAGE" >/dev/null
+# The generated configuration reaches it under its compose service name.
+docker run -d --name "$EMB" --network "$NET" --network-alias kg-embedder "$KG_EMBEDDER_IMAGE" >/dev/null
 wa_info "waiting for the local embedder"
 EMB_READY=0
 for i in $(seq 1 40); do
@@ -247,56 +248,6 @@ load_generated_env() {
   )"
 }
 
-neo4j_cypher() {
-  # The password is a per-run throwaway generated above, not a credential.
-  docker exec "$NEO" cypher-shell -u neo4j -p "$NEO4J_PASSWORD" --format plain "$1"
-}
-
-# ---------------------------------------------------------------------------
-# reset_neo4j <why>
-#
-# The embedder WIDTH differs between tiers (384 on the local floor, 1536 on
-# hosted OpenAI), and every tier shares one Neo4j. Vectors of two widths in one
-# store compare wrongly rather than loudly — the exact hazard the generated
-# keyed tier exists to catch — so the store is reset before the width changes.
-#
-# DELETING THE NODES IS NOT ENOUGH. A vector index carries its DIMENSIONS, and
-# an index is SCHEMA: it survives `DETACH DELETE` untouched. A 384-wide index
-# left standing is still the index the 1536-declared server writes through, so
-# clearing only the data would move the silent mismatch one layer down instead
-# of removing it. The vector indexes therefore go too, and graphiti rebuilds
-# them at the declared width on the startup that immediately follows.
-#
-# Only VECTOR indexes are dropped. They are the only dimension-bound ones, and
-# unlike a constraint-backed range index they can be dropped directly.
-# ---------------------------------------------------------------------------
-reset_neo4j() {
-  local why="$1"
-  neo4j_cypher 'MATCH (n) DETACH DELETE n' >/dev/null 2>&1 \
-    || fail "could not clear neo4j data before ${why}."
-
-  local names
-  names="$(neo4j_cypher "SHOW INDEXES YIELD name, type WHERE type = 'VECTOR' RETURN name" 2>/dev/null | tail -n +2 | tr -d '"\r')" \
-    || fail "could not enumerate neo4j vector indexes before ${why}."
-
-  local idx
-  while IFS= read -r idx; do
-    [ -n "$idx" ] || continue
-    neo4j_cypher "DROP INDEX \`${idx}\` IF EXISTS" >/dev/null 2>&1 \
-      || fail "could not drop neo4j vector index '${idx}' before ${why}."
-  done <<< "$names"
-
-  # ASSERTED, not assumed. A width-bound index that survived this would receive
-  # vectors of the other width in silence, which is the whole failure mode.
-  local remaining
-  remaining="$(neo4j_cypher "SHOW INDEXES YIELD type WHERE type = 'VECTOR' RETURN count(*) AS n" 2>/dev/null | tail -n +2 | tr -d '" \r' | head -1)" \
-    || fail "could not re-read neo4j vector indexes after the reset before ${why}."
-  [ "${remaining:-1}" = "0" ] \
-    || fail "neo4j still carries ${remaining} vector index/indexes before ${why}; one of the other width would silently receive these vectors."
-
-  wa_info "neo4j reset before ${why}: nodes deleted, every vector index dropped (the declared embedder width changes)"
-}
-
 # ---------------------------------------------------------------------------
 # start_graphiti <tier>
 #
@@ -305,7 +256,7 @@ reset_neo4j() {
 #                configured install receives, booted rather than described.
 #                `GRAPHITI_TIER_KEY` supplies the
 #                credential — a real `OPENAI_API_KEY` when one exists (tier 2,
-#                which then runs the full round trip against hosted embeddings),
+#                which then runs the full round trip on the local embedder),
 #                and an obviously-fake one otherwise (tier 1c, boot + wiring
 #                only, and it says so).
 #
@@ -352,6 +303,11 @@ start_graphiti() {
   # value under test.
   if [ "$tier" = "generated-keyed" ]; then
     load_generated_env openai
+    # The configuration without a key boots just as well, with the same embedder.
+    case "$GENERATED_ENV_SUMMARY" in
+      "hasKey=true "*) ;;
+      *) fail "the generator made a configuration without a key for a keyed install (${GENERATED_ENV_SUMMARY})." ;;
+    esac
     docker run -d --name "$GR" --network "$NET" -p 127.0.0.1::8000 \
       -v "${REPO_ROOT}/docker/graphiti/config.yaml:/app/mcp/config/cinatra.yaml:ro" \
       -e CONFIG_PATH=/app/mcp/config/cinatra.yaml \
@@ -363,20 +319,24 @@ start_graphiti() {
       -e SEMAPHORE_LIMIT=10 \
       "$GRAPHITI_IMAGE" >/dev/null
     wait_graphiti_healthy "$tier"
-    # The generator must name the HOSTED embedder for a keyed install
-    # (cinatra#2591 deliverable 3), and the width it declares must be that
-    # endpoint's. Asserted against the RUNNING container, so a generator that
-    # silently reverts to the local floor fails the arm rather than passing it.
+    # The generator must name the LOCAL embedder for a keyed install too: every
+    # tier shares one Neo4j, as every key of one install does, and a stored vector
+    # of another width makes it refuse every search. Asserted against the RUNNING
+    # container.
     local emb_url emb_dim
     emb_url="$(docker exec "$GR" printenv EMBEDDER__PROVIDERS__OPENAI__API_URL || echo "")"
     emb_dim="$(docker exec "$GR" printenv EMBEDDER__DIMENSIONS || echo "")"
-    case "$emb_url" in
-      https://api.openai.com/*) ;;
-      *) fail "generated keyed env points the embedder at '${emb_url}' — a keyed install must embed on the vendor it declares, not on the local 384-wide floor (cinatra#2591 deliverable 3)." ;;
-    esac
-    [ "$emb_dim" = "1536" ] \
-      || fail "generated keyed env declares EMBEDDER__DIMENSIONS='${emb_dim}' against ${emb_url}; the declared width must be the width that endpoint serves."
-    wa_info "generated keyed env verified IN THE CONTAINER: embedder ${emb_url} at ${emb_dim} dims"
+    if [ "$emb_url" != "http://kg-embedder:8080/v1" ] || [ "$emb_dim" != "384" ]; then
+      fail "generated keyed env points the embedder at '${emb_url}' with ${emb_dim} dims; it must be the local embedder at 384, as without a key."
+    fi
+    # The extraction settings as well.
+    local llm_provider_seen llm_url
+    llm_provider_seen="$(docker exec "$GR" printenv LLM__PROVIDER || echo "")"
+    llm_url="$(docker exec "$GR" printenv LLM__PROVIDERS__OPENAI__API_URL || echo "")"
+    if [ "$llm_provider_seen" != "openai" ] || [ "$llm_url" != "https://api.openai.com/v1" ]; then
+      fail "generated keyed env gives the container the extraction provider '${llm_provider_seen}' at '${llm_url}'; expected openai at its own address."
+    fi
+    wa_info "generated keyed env verified IN THE CONTAINER: extraction by ${llm_provider_seen} at ${llm_url}; embedder ${emb_url} at ${emb_dim} dims"
     return 0
   fi
   if [ "$tier" = "keyed" ]; then
@@ -500,14 +460,8 @@ wa_group_end
 # same generated configuration with a real key and does the round trip.
 # ---------------------------------------------------------------------------
 wa_group_start "works-after graphiti tier 1c — the generator's keyed configuration boots (no secret)"
-# THE FIRST 1536-WIDE TIER. Tiers 1 and 1b ranked at 384 on the local floor and
-# left 384-wide vector indexes behind them, so the store is reset HERE — before
-# the first server that declares the hosted width boots and rebuilds them — and
-# not later. Tier 2 declares the same 1536 and inherits what this tier built,
-# so it needs no reset of its own.
-reset_neo4j "tier 1c (the first tier that declares the hosted 1536 width)"
 GRAPHITI_TIER_KEY="sk-fake-works-after-wiring-proof-2591" start_graphiti generated-keyed
-wa_info "tier 1c: boot + embedder wiring proven on buildGraphitiEnv's own output; the key is fake, so extraction and ranking are NOT claimed here"
+wa_info "tier 1c: boot + extraction and embedder wiring proven on buildGraphitiEnv's own output; the key is fake, so extraction and ranking are NOT claimed here"
 wa_group_end
 
 # ---------------------------------------------------------------------------
@@ -516,9 +470,6 @@ wa_group_end
 # ---------------------------------------------------------------------------
 if [ "$RUN_KEYED" = "1" ]; then
   wa_group_start "works-after graphiti tier 2 — extraction on a real provider, on the generated env"
-  # No reset here: tier 1c already dropped the 384-wide schema and let graphiti
-  # rebuild it at 1536, which is the width this tier declares too. Nothing wrote
-  # a vector in between.
   GRAPHITI_TIER_KEY="$WA_LANE_OPENAI_KEY" start_graphiti generated-keyed
   MARKER="WorksAfterMarker$(wa_throwaway_hexkey 6)"
   GRAPHITI_URL="$GRAPHITI_URL" WORKS_AFTER_MARKER="$MARKER" WORKS_AFTER_TIER="keyed" \
@@ -526,7 +477,7 @@ if [ "$RUN_KEYED" = "1" ]; then
     wa_node --conditions=react-server --import tsx "${REPO_ROOT}/scripts/ci/works-after/rt/graphiti-roundtrip.ts" \
     || fail "graphiti tier 2 (episode -> extraction -> searchable entity) failed."
   wa_group_end
-  echo "${_WA_GREEN}==> works-after graphiti PASSED${_WA_RST} — tier 1 (substrate + local embedder + deterministic recovery), tier 1b (anthropic selection), tier 1c (the generator's keyed configuration boots) AND tier 2 (extraction + hosted-embedder ranking on that same generated configuration) all green."
+  echo "${_WA_GREEN}==> works-after graphiti PASSED${_WA_RST} — tier 1 (substrate + local embedder + deterministic recovery), tier 1b (anthropic selection), tier 1c (the generator's keyed configuration boots) AND tier 2 (extraction on that same generated configuration) all green."
 else
-  echo "${_WA_GREEN}==> works-after graphiti PASSED (tiers 1, 1b, 1c)${_WA_RST} — substrate + local embedder + deterministic recovery green, and the generator's keyed configuration BOOTS with its hosted-embedder wiring asserted in the container; extraction tier skipped (no key), so extraction and hosted-embedder RANKING are not claimed."
+  echo "${_WA_GREEN}==> works-after graphiti PASSED (tiers 1, 1b, 1c)${_WA_RST} — substrate + local embedder + deterministic recovery green, and the generator's keyed configuration BOOTS with its extraction and embedder wiring asserted in the container; extraction tier skipped (no key), so extraction is not claimed."
 fi
