@@ -272,10 +272,15 @@ describe("the fill and the attached files are kept with the run too", () => {
   it("keeps no file beside a message, and reads none back (cinatra#7570)", async () => {
     await store.appendRunWindowMessage({
       runId: "run-1", role: "user", surface: "run-page", text: "here is the brief", messageId: "turn-1",
-      ...({ attachments: [{ artifactId: "a1" }] } as object),
+      ...({ attachments: [{ artifactId: "stored-brief" }] } as object),
     });
     expect(JSON.parse(String(rows[0].contentJson))).not.toHaveProperty("attachments");
-    expect((await store.readRunWindowMessages("run-1"))[0]).not.toHaveProperty("attachments");
+    rows[0].contentJson = JSON.stringify({
+      ...JSON.parse(String(rows[0].contentJson)), attachments: [{ artifactId: "stored-brief" }],
+    });
+    const [read] = await store.readRunWindowMessages("run-1");
+    expect(read?.text).toBe("here is the brief");
+    expect(JSON.stringify(read)).not.toContain("stored-brief");
   });
 
   // red-first-pin: reads a malformed body as no fill, rather than half-reading it

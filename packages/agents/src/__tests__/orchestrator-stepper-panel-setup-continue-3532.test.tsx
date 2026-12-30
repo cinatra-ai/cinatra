@@ -116,6 +116,13 @@ const hitlActions = vi.hoisted(() => ({
 }));
 vi.mock("../hitl-actions", () => hitlActions);
 
+/** The window's own send: a message is answered with no fill and no press. */
+const windowActions = vi.hoisted(() => ({
+  loadRunWindowConversation: vi.fn(async () => []),
+  sendRunWindowTurn: vi.fn(async (_turn: Record<string, unknown>) => ({ ok: true, entries: [], fills: [], acted: false })),
+}));
+vi.mock("../run-window-actions", () => windowActions);
+
 /**
  * THE CONVERSATION PANEL, PASSED THROUGH. It takes no files; the one case that
  * hands a file over calls the `onSubmit` the panel is handed. Since cinatra#3487 the run
@@ -1209,7 +1216,7 @@ describe("OrchestratorStepperPanel — a renderer that reports its value unsenda
     expect(nextTaskId).toBe("review-run-3562-b");
   });
 
-  it("a file handed over beside a message goes with no Continue (cinatra#7570)", async () => {
+  it("a file handed over beside a message goes neither with it nor with the Continue (cinatra#7570)", async () => {
     const ATTACHMENT = {
       artifactId: "art-3562-attached",
       representationRevisionId: "rep-3562",
@@ -1234,8 +1241,12 @@ describe("OrchestratorStepperPanel — a renderer that reports its value unsenda
     await waitFor(() => expect(outerContinue()).not.toBeNull());
     await waitFor(() => expect(conversation.onSubmit).not.toBeNull());
     await act(async () => {
-      await conversation.onSubmit!("", [ATTACHMENT]);
+      await conversation.onSubmit!("Please read the brief.", [ATTACHMENT]);
     });
+    expect(windowActions.sendRunWindowTurn).toHaveBeenCalledTimes(1);
+    const [message] = windowActions.sendRunWindowTurn.mock.calls[0]!;
+    expect(message).toMatchObject({ runId: "run-3532", prompt: "Please read the brief." });
+    expect(JSON.stringify(message)).not.toContain("art-3562-attached");
 
     fireEvent.click(outerContinue()!);
     await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
