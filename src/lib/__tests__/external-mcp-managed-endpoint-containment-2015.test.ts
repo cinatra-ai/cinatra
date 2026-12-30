@@ -52,6 +52,7 @@ const {
   listExternalMcpServers,
   ExternalMcpServerManagedEndpointError,
   _resetManagedEndpointSweepForTests,
+  ensureManagedEndpointSweep,
 } = await import("@/lib/external-mcp-registry");
 
 const byoRow = (over: Partial<Record<string, unknown>> = {}) => ({
@@ -203,6 +204,24 @@ describe("migration sweep", () => {
     const rows = listExternalMcpServers(); // second uncached read: NO sweep
     expect(rows.find((r) => r.id === "legacy-1")?.enabled).toBe(true);
     expect(queryLog.flat().some((q) => q.text.includes("SET enabled = false"))).toBe(false);
+  });
+
+  // red-first-expect: is not a function
+  it("is asked for before the use of one server: it reads the list only when this process has not swept yet", () => {
+    const slots = globalThis as Record<string, unknown>;
+    const expire = () => { slots["__cinatraExternalMcpServerCache"] = null; };
+    ensureManagedEndpointSweep();
+    expect(queryLog.length).toBe(1);
+    expire();
+    ensureManagedEndpointSweep();
+    expect(queryLog.length).toBe(1);
+    // Another copy of this module has listed them: the list is kept only after the sweep.
+    _resetManagedEndpointSweepForTests();
+    slots["__cinatraExternalMcpServerCache"] = { rows: [], fetchedAt: Date.now() };
+    listExternalMcpServers();
+    expire();
+    ensureManagedEndpointSweep();
+    expect(queryLog.length).toBe(1);
   });
 });
 

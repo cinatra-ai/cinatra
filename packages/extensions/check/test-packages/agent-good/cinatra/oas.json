@@ -1,0 +1,42 @@
+{
+  "component_type": "Flow",
+  "agentspec_version": "26.1.0",
+  "id": "made-up-report",
+  "name": "Made-up report",
+  "start_node": {
+    "$component_ref": "start"
+  },
+  "nodes": [
+    {
+      "$component_ref": "start"
+    },
+    {
+      "$component_ref": "end"
+    }
+  ],
+  "control_flow_connections": [
+    {
+      "component_type": "ControlFlowEdge",
+      "name": "start to end",
+      "from_node": {
+        "$component_ref": "start"
+      },
+      "to_node": {
+        "$component_ref": "end"
+      }
+    }
+  ],
+  "data_flow_connections": [],
+  "$referenced_components": {
+    "start": {
+      "component_type": "StartNode",
+      "id": "start",
+      "name": "start"
+    },
+    "end": {
+      "component_type": "EndNode",
+      "id": "end",
+      "name": "end"
+    }
+  }
+}

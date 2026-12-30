@@ -4304,6 +4304,8 @@ export async function runAgentBuilderExecutionJob(
   // run's writers record inside this frame carries it (producerAttemptForRun), never a later read of the run row.
   const next: McpRequestContext = {
     ...(prev ?? {}),
+    // The run is no call of the person in whose request its job was started (cinatra#7169).
+    ...(prev?.personOfCall ? { personOfCall: null } : {}),
     projectContext: { projectId: probeRun.projectId ?? null },
     runAttempt: { runId, resetGeneration: probeRun.resetGeneration ?? 0 },
   };

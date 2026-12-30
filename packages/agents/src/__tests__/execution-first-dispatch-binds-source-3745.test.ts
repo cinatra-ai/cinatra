@@ -429,6 +429,20 @@ describe("cinatra#4762 - the attempt the job dispatches is the one its frame nam
     expect(await dispatchesOf()).toEqual([{ frame: 1, cas: 1 }]);
   });
 
+  it("a run whose job starts in the request of a person is no call of that person", async () => {
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
+    storeMock.readAgentRunById.mockResolvedValue(makeRun({ resetGeneration: 0 }));
+    const persons: unknown[] = [];
+    storeMock.transitionRunStatus.mockImplementation((async () => {
+      const frame = mcpRequestContextStorage.getStore();
+      persons.push({ userId: frame?.userId, personOfCall: frame?.personOfCall });
+    }) as never);
+    await mcpRequestContextStorage.run({ userId: "person-1", personOfCall: { userId: "person-1", organizationId: "org-1" } }, run);
+    // The rest of the request goes on into the run, as before.
+    // red-first-expect: to deeply equal
+    expect(persons[0]).toEqual({ userId: "person-1", personOfCall: null });
+  });
+
   it("with no reset in between, the frame and the dispatch name the same generation", async () => {
     storeMock.readAgentRunById.mockResolvedValue(makeRun({ resetGeneration: 0 }));
     expect(await dispatchesOf()).toEqual([{ frame: 0, cas: 0 }]);
