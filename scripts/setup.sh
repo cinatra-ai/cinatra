@@ -289,18 +289,11 @@ info "Starting infrastructure (Postgres + Redis$WAYFLOW_LABEL)..."
 # COMPOSE_PROFILE_ARGS is empty or the deliberate `--profile wayflow` flag pair,
 # so the word split below is intended.
 #
-# `env -u …` STRIPS every provider variable the graphiti service declares
-# value-less (cinatra#2582). A value-less entry means "take it from the
-# environment of the compose process", so a stray `OPENAI_API_KEY` in this
-# shell would otherwise start the knowledge-graph indexer on a key the app's
-# own resolver never approved — the wrong vendor on an Anthropic install, or a
-# key the operator disconnected. This whole-stack `up` therefore starts the
-# indexer KEYLESS by construction, and `npm run kg:up` below is the one step
-# that gives it the key the app actually stored. The list is
-# `GRAPHITI_GENERATED_NAMES` in scripts/gen-graphiti-env.mjs, and a suite
-# asserts every entry point strips exactly it.
+# This `up` starts the knowledge-graph indexer KEYLESS: `docker-compose.yml`
+# reads no provider key for it from this shell or from a `.env` file. `npm run kg:up`
+# below is the one step that gives it the key the app actually stored.
 # shellcheck disable=SC2086
-env -u LLM__PROVIDER -u LLM__PROVIDERS__OPENAI__API_KEY -u LLM__PROVIDERS__OPENAI__API_URL -u LLM__PROVIDERS__ANTHROPIC__API_KEY -u EMBEDDER__PROVIDER -u EMBEDDER__MODEL -u EMBEDDER__DIMENSIONS -u EMBEDDER__PROVIDERS__OPENAI__API_URL -u EMBEDDER__PROVIDERS__OPENAI__API_KEY -u OPENAI_API_KEY docker compose -f docker-compose.yml -f docker-compose.dev.yml $COMPOSE_PROFILE_ARGS up -d
+docker compose -f docker-compose.yml -f docker-compose.dev.yml $COMPOSE_PROFILE_ARGS up -d
 
 info "Waiting for Postgres to be ready..."
 until docker compose exec -T postgres pg_isready -U postgres >/dev/null 2>&1; do

@@ -37,22 +37,26 @@ That file had a lifetime nobody managed:
 
 ## The road that replaced it
 
-`scripts/gen-graphiti-env.mjs` resolves the key **in memory** and **runs the
-compose command itself**, with the provider variables set in that child
-process's environment:
+`scripts/gen-graphiti-env.mjs` resolves the key **in memory** and **starts the
+indexer itself**, with the provider variables set in the environment of the
+compose process:
 
 ```bash
-npm run kg:up        # resolve, then `docker compose up -d graphiti` with the key set
+npm run kg:up        # resolve, then `up -d graphiti` with the key set
+npm run kg:up:prod   # the same, without the dev compose file
 npm run kg:refresh   # the same, with this checkout's compose scoping resolved first
 npm run services     # brings the whole stack up, then ends with `kg:up`
 ```
 
-`docker-compose.yml` declares each provider variable **value-less** under the
-graphiti service's `environment:` — `NAME:` with nothing after it. Compose omits
-such a variable from the container when it is unset rather than setting it to
-the empty string, so `docker/graphiti/config.yaml`'s keyless-safe defaults still
-apply to a bare `docker compose up`. Writing `${NAME:-}` instead would set the
-empty string and override those defaults.
+`docker-compose.yml` writes out the keyless value of each provider setting of
+the graphiti service and reads none from a variable. The generator builds the
+command of `kg:up` (`--start development`) and of `kg:up:prod` (`--start
+production`) itself and runs no other. Both end their file list with `-f -`, and
+the generator writes that file to compose's standard input. It reads each setting from a name of our own,
+`OPENAI_API_KEY: ${CINATRA_KG_OPENAI_API_KEY:?…}`, and holds no value. The
+generator sets every one of those names, the keyless value included, and compose takes its process
+environment before the project's `.env` file. So neither an `OPENAI_API_KEY` nor
+a `CINATRA_KG_…` value kept in `.env` reaches the container.
 
 Consequences worth knowing before you are surprised by them:
 
@@ -73,15 +77,12 @@ Consequences worth knowing before you are surprised by them:
   an install that was already running on a stored key has just been moved onto
   the environment one, and it stays there until the next successful run — so
   re-run `npm run kg:refresh` once the database is up.
-- **A whole-stack `up` starts the indexer keyless on purpose.** A value-less
-  variable is taken from the environment of the compose process, so every
-  provider name is stripped before that `up` and handed over afterwards by
-  `kg:up`: `scripts/dev-compose-env.mjs` emits an `unset` line into the payload
-  `make dev` and `npm run services` already eval, and `scripts/setup.sh`, which
-  does not use that step, strips them itself with `env -u`. Without it a stray
-  `OPENAI_API_KEY` in `.env.local` would reach the container without ever
-  passing the app's resolver — the wrong vendor on an Anthropic install, or a
-  key the operator disconnected in the app. The window this leaves is worth
+- **A whole-stack `up` starts the indexer keyless on purpose**, whatever the
+  shell or a `.env` file holds, and `kg:up` hands the key over afterwards. A key
+  that did not pass the app's resolver could be one of a provider that is not
+  selected, or one the operator disconnected. One exception: an isolated install
+  made by the command-line tool takes every provider setting whose name ends in
+  `API_KEY` from `.env.local` when that file gives the name a value. The window this leaves is worth
   knowing: the whole-stack `up` recreates the indexer keyless, and if the
   `kg:up` that follows cannot read the stored configuration (a database that did
   not come up), it holds back and the indexer stays keyless until the next
@@ -97,10 +98,10 @@ Consequences worth knowing before you are surprised by them:
   **nothing at rest in the tree, and nothing that outlives the container it was
   handed to.** `docker compose down` is the end of it; a running container is
   not, so rotating a key still means bringing the indexer up again.
-- **The key is never handed to a child that would print it.** `docker compose
-  config` renders every resolved value to stdout, so the generator refuses that
-  subcommand through its `-- <command>` seam. Inspect the rendered configuration
-  by running compose directly, where these variables are value-less.
+- **The key is never handed to a command that would print it.** The generator
+  takes no command from its caller. Inspect the rendered configuration by
+  running `docker compose config` directly, where these settings hold the
+  keyless values.
 
 ## Dev boot and lane cleanup
 

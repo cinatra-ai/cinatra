@@ -19,9 +19,10 @@
  * So the assertion that matters has MOVED, not weakened. It used to be "the
  * resolved key lands in the file the container reads". It is now BOTH halves of
  * a stronger claim: the key lands in the ENVIRONMENT of the compose command
- * that creates the container, AND no file anywhere carries it. Nothing about
- * the writer or the exec decision is mocked — the real code runs, against a
- * temp directory and an injected runner that records what it was handed.
+ * that creates the container, AND no file in the temp tree carries it. The real
+ * code runs against a temp directory. Most tests give it a runner that records
+ * what it was handed; one lets it start a real process. The script's own last
+ * lines, which read the command line and pass the status on, are not run here.
  *
  * Also pinned: a keyless run WARNS instead of silently handing over "", a run
  * that cannot ASK does not recreate a container that may be running on a good
@@ -29,7 +30,7 @@
  * generator refuses to write anything key-shaped or anything at all under
  * `docker/`, and it deletes a pre-existing plaintext file and says that it did.
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   existsSync,
   mkdirSync,
@@ -41,6 +42,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,21 +53,19 @@ import {
   GRAPHITI_GENERATED_NAMES,
   GRAPHITI_KEY_NAMES,
   GRAPHITI_NO_LLM_SENTINEL,
-  HOSTED_EMBEDDER_API_URL,
-  HOSTED_EMBEDDER_DIMENSIONS,
-  HOSTED_EMBEDDER_MODEL,
   LOCAL_EMBEDDER_API_URL,
   LOCAL_EMBEDDER_DIMENSIONS,
   LOCAL_EMBEDDER_MODEL,
   LOCAL_EMBEDDER_PLACEHOLDER_KEY,
   assertNoKeyShapedValue,
   assertNoMaterializedKey,
-  assertRunnableCommand,
   assertWritablePath,
-  composeSubcommand,
   buildGraphitiEnv,
+  declaredModelOf,
   carriesMaterializedKey,
   composeChildEnv,
+  composeVariableName,
+  composeOverrideText,
   parseArgs,
   parseDotenv,
   serializeDotenv,
@@ -94,8 +94,8 @@ const warns = [];
 /** Records every exec the generator asks for, WITHOUT running one. What it was
  *  handed is the whole assertion, so this captures the argv and the env. */
 let runs;
-const recordRun = (command, args, env) => {
-  runs.push({ command, args, env });
+const recordRun = (command, args, env, input) => {
+  runs.push({ command, args, env, input });
   return 0;
 };
 
@@ -108,8 +108,34 @@ const sink = {
 const generate = (options) =>
   generateGraphitiEnv({ sweepDir, run: recordRun, baseEnv: {}, ...sink, ...options });
 
-/** Every value the last recorded exec put in the child environment. */
-const lastEnv = () => runs.at(-1)?.env ?? {};
+/** Neither captured stream carries one of these values. */
+const expectNotReported = (...values) => {
+  for (const value of values) {
+    expect(logs.join("\n")).not.toContain(value);
+    expect(warns.join("\n")).not.toContain(value);
+  }
+};
+
+/** The provider settings a child environment holds for the container, by the
+ *  container's own names: what stands under the names the generated file reads. */
+const settingsIn = (childEnv) =>
+  Object.fromEntries(
+    GRAPHITI_GENERATED_NAMES.filter((name) => composeVariableName(name) in childEnv).map((name) => [
+      name,
+      childEnv[composeVariableName(name)],
+    ]),
+  );
+
+/** The settings the last recorded command was handed. */
+const received = () => settingsIn(runs.at(-1).env);
+
+/** What every start but the generator's gives the container: the keyless arm,
+ *  and the sentinel in the two key settings that arm does not emit. */
+const KEYLESS = {
+  OPENAI_API_KEY: GRAPHITI_NO_LLM_SENTINEL,
+  [GRAPHITI_ANTHROPIC_KEY_NAME]: GRAPHITI_NO_LLM_SENTINEL,
+  ...buildGraphitiEnv(null).env,
+};
 
 /** Every file under the temp tree, as `path -> contents`. The "no file carries
  *  the key" assertion is over the WHOLE tree, not a path we remembered to look
@@ -142,72 +168,39 @@ afterEach(() => {
 });
 
 describe("buildGraphitiEnv (pure)", () => {
-  it("carries ONE resolved key under all three names the image reads", () => {
-    const { env, hasKey, embedder } = buildGraphitiEnv(FAKE_KEY);
+  it("carries ONE resolved key under both names extraction reads", () => {
+    const { env, hasKey } = buildGraphitiEnv(FAKE_KEY);
     expect(hasKey).toBe(true);
     for (const name of GRAPHITI_KEY_NAMES) expect(env[name]).toBe(FAKE_KEY);
-    // cinatra#2591 deliverable 3: "configured provider embeddings WHERE
-    // AVAILABLE, local Sentence-Transformers as the default FLOOR". OpenAI
-    // publishes an embeddings API, so a keyed OpenAI install embeds on its own
-    // key — no second vendor, and the local service is not involved.
-    //
-    // THE ENDPOINT MUST BE RESTATED. config.yaml defaults the embedder base URL
-    // to the no-egress local address (`http://kg-embedder:8080/v1`) so an
-    // un-generated bring-up cannot reach a vendor — the same trap the LLM half
-    // undoes one line above. Leaving it defaulted here would ask for
-    // text-embedding-3-small at 1536 wide and be SERVED bge-small-en-v1.5 at 384
-    // by the local service, which ignores the requested model name. graphiti
-    // declares the width up front, so that mismatch is compared silently wrongly
-    // rather than refused loudly. This assertion is the only thing standing
-    // between the declaration and the service.
-    expect(embedder).toBe("openai");
-    expect(env.EMBEDDER__PROVIDER).toBe("openai");
-    expect(env.EMBEDDER__PROVIDERS__OPENAI__API_URL).toBe(HOSTED_EMBEDDER_API_URL);
-    expect(env.EMBEDDER__PROVIDERS__OPENAI__API_URL).not.toBe(LOCAL_EMBEDDER_API_URL);
-    expect(env.EMBEDDER__MODEL).toBe(HOSTED_EMBEDDER_MODEL);
-    expect(env.EMBEDDER__DIMENSIONS).toBe(HOSTED_EMBEDDER_DIMENSIONS);
+    // config.yaml defaults the LLM base URL to the no-egress local address.
+    expect(env.LLM__PROVIDERS__OPENAI__API_URL).toBe("https://api.openai.com/v1");
     // The ONLY values in the file are the resolved key plus non-secret
     // selection metadata — never a second credential.
     const secretish = Object.entries(env).filter(([, v]) => v === FAKE_KEY).map(([k]) => k);
     expect(secretish.sort()).toEqual([...GRAPHITI_KEY_NAMES].sort());
   });
 
-  // cinatra#2591 — THE WIDTH INVARIANT, asserted across EVERY arm at once.
-  //
-  // The keyed-OpenAI defect this pins was a declaration and an endpoint that
-  // disagreed: 1536 declared, a 384-wide local service serving it. A per-arm
-  // assertion catches that arm; this one catches the NEXT arm too, because the
-  // rule is not "the keyed branch is right", it is "the width you declare must
-  // be the width the endpoint you name actually serves".
-  it("declares the width the endpoint it names actually serves — every arm", () => {
-    const arms = [
-      { label: "keyless", built: buildGraphitiEnv("") },
-      { label: "keyed-openai", built: buildGraphitiEnv(FAKE_KEY) },
-      { label: "keyed-anthropic", built: buildGraphitiEnv(FAKE_ANTHROPIC_KEY, "anthropic") },
-    ];
-    // The two endpoints this product can name, and the width each one serves.
-    // LOCAL is baked into docker/kg-embedder; HOSTED is OpenAI's published width
-    // for the model named alongside it.
-    const servedWidth = {
-      [LOCAL_EMBEDDER_API_URL]: { dimensions: LOCAL_EMBEDDER_DIMENSIONS, model: LOCAL_EMBEDDER_MODEL },
-      [HOSTED_EMBEDDER_API_URL]: { dimensions: HOSTED_EMBEDDER_DIMENSIONS, model: HOSTED_EMBEDDER_MODEL },
+  // An indexer without a key already writes vectors, and one stored vector of
+  // another width makes Neo4j refuse a search of its group. So the embedder must not
+  // depend on the key: it may be added, exchanged or removed at any time.
+  it("names the same embedder and width for no key, an Anthropic key and an OpenAI key", () => {
+    const embedderOf = ({ env, embedder }) => ({
+      embedder,
+      settings: Object.fromEntries(Object.entries(env).filter(([name]) => name.startsWith("EMBEDDER__"))),
+    });
+    const local = {
+      embedder: "local",
+      settings: {
+        EMBEDDER__PROVIDER: "openai",
+        EMBEDDER__MODEL: LOCAL_EMBEDDER_MODEL,
+        EMBEDDER__DIMENSIONS: LOCAL_EMBEDDER_DIMENSIONS,
+        EMBEDDER__PROVIDERS__OPENAI__API_URL: LOCAL_EMBEDDER_API_URL,
+        EMBEDDER__PROVIDERS__OPENAI__API_KEY: LOCAL_EMBEDDER_PLACEHOLDER_KEY,
+      },
     };
-
-    for (const { label, built } of arms) {
-      const url = built.env.EMBEDDER__PROVIDERS__OPENAI__API_URL;
-      // Never left to the config.yaml default: that default is the no-egress
-      // local address, so an arm that omits the URL silently inherits the local
-      // service whatever it declares.
-      expect(url, `${label}: names no embedder endpoint`).toBeTruthy();
-      const served = servedWidth[url];
-      expect(served, `${label}: names an endpoint of unknown width (${url})`).toBeTruthy();
-      expect(built.env.EMBEDDER__DIMENSIONS, `${label}: declared width`).toBe(served.dimensions);
-      expect(built.env.EMBEDDER__MODEL, `${label}: declared model`).toBe(served.model);
-      // And the `embedder` label the caller LOGS must agree with the wire.
-      expect(built.embedder, `${label}: reported embedder`).toBe(
-        url === LOCAL_EMBEDDER_API_URL ? "local" : "openai",
-      );
-    }
+    expect(embedderOf(buildGraphitiEnv(""))).toEqual(local);
+    expect(embedderOf(buildGraphitiEnv(FAKE_ANTHROPIC_KEY, "anthropic"))).toEqual(local);
+    expect(embedderOf(buildGraphitiEnv(FAKE_KEY, "openai"))).toEqual(local);
   });
 
   // cinatra#2591 deliverable 2 — MULTI-PROVIDER EXTRACTION.
@@ -216,6 +209,7 @@ describe("buildGraphitiEnv (pure)", () => {
     expect(hasKey).toBe(true);
     expect(env.LLM__PROVIDER).toBe("anthropic");
     expect(env[GRAPHITI_ANTHROPIC_KEY_NAME]).toBe(FAKE_ANTHROPIC_KEY);
+    expect(env.LLM__PROVIDERS__OPENAI__API_URL).toBeUndefined();
 
     // Anthropic publishes NO embeddings API, so an Anthropic install MUST rank
     // on the local floor — that is the whole reason the floor exists. If this
@@ -229,8 +223,7 @@ describe("buildGraphitiEnv (pure)", () => {
   it("never writes the Anthropic key onto an OpenAI-shaped variable", () => {
     const { env } = buildGraphitiEnv(FAKE_ANTHROPIC_KEY, "anthropic");
     // graphiti_core reads the bare OPENAI_API_KEY at init and the embedder's
-    // OpenAI-shaped client reads the other two. On this arm they all address the
-    // LOCAL floor, so the Anthropic credential must appear on EXACTLY one
+    // OpenAI-shaped client reads its own. On this arm both address the LOCAL floor, so the Anthropic credential must appear on EXACTLY one
     // variable — anything else would put it on a wire it has no business on.
     for (const name of GRAPHITI_KEY_NAMES) {
       expect(env[name]).not.toBe(FAKE_ANTHROPIC_KEY);
@@ -243,9 +236,9 @@ describe("buildGraphitiEnv (pure)", () => {
   });
 
   it("keeps an Anthropic file readable as KEYED by the cold-start guard", () => {
-    // The clobber guard scans for a materialized credential. An Anthropic file
-    // carries none of the three OpenAI names, so a guard that scanned only those
-    // would call it keyless and rewrite a real key away on a cold bring-up.
+    // `carriesMaterializedKey` says whether a leftover file held a real key. An
+    // Anthropic file carries it under none of the OpenAI names, so a scan of only
+    // those would call the file keyless.
     //
     // Written out by hand rather than round-tripped through buildGraphitiEnv, so
     // this asserts the GUARD and not the writer: the file below is what an
@@ -284,10 +277,8 @@ describe("buildGraphitiEnv (pure)", () => {
   });
 
   it("does not let the sentinel or the local placeholder read as a materialized key", () => {
-    // The cold-start guard asks "is a key already materialized?" to decide
-    // preserve-vs-rewrite. If either non-credential answered yes, a keyless file
-    // would be preserved forever and a key the operator later configured would
-    // never reach the container.
+    // The answer decides whether the operator is told that a credential was exposed
+    // and whether `--write-env` refuses the text. Neither value is a credential.
     expect(carriesMaterializedKey(serializeDotenv(buildGraphitiEnv(null).env))).toBe(false);
     expect(carriesMaterializedKey(serializeDotenv(buildGraphitiEnv(FAKE_KEY).env))).toBe(true);
   });
@@ -332,9 +323,8 @@ describe("buildGraphitiEnv (pure)", () => {
 
 describe("the generated names are the whole set", () => {
   // GRAPHITI_GENERATED_NAMES is what docker-compose.yml declares and what the
-  // child environment SCRUBS before setting its own. A variable added to an arm
-  // and not to this list would be declared nowhere and scrubbed from nothing —
-  // it would silently keep whatever the invoking shell happened to export.
+  // child environment sets anew. A variable added to an arm and not to this list
+  // would silently keep whatever the invoking shell happened to export.
   it("is exactly the union of every arm's variables", () => {
     const union = new Set([
       ...Object.keys(buildGraphitiEnv("").env),
@@ -352,45 +342,66 @@ describe("the generated names are the whole set", () => {
 });
 
 describe("the child environment handed to compose", () => {
-  it("carries the resolved key under all three names the image reads", () => {
+  it("carries the resolved key under both names extraction reads", () => {
     const { env } = buildGraphitiEnv(FAKE_KEY);
     const child = composeChildEnv(env, { PATH: "/usr/bin" });
-    for (const name of GRAPHITI_KEY_NAMES) expect(child[name]).toBe(FAKE_KEY);
+    for (const name of GRAPHITI_KEY_NAMES) expect(settingsIn(child)[name]).toBe(FAKE_KEY);
     // The rest of the invoking environment travels through untouched: this is
     // the environment `docker compose` itself runs in, and it needs PATH,
     // COMPOSE_PROJECT_NAME and the port plan the shared scoping step exported.
     expect(child.PATH).toBe("/usr/bin");
   });
 
-  it("SCRUBS an inherited value the arm does not set", () => {
-    // `npm run services` does `set -a && source .env.local`, so a stray
-    // OPENAI_API_KEY in that file is in this process's environment. The keyless
-    // arm emits none — and must not let the inherited one through, because the
-    // app's own resolver already declined to use it (a binding to another
-    // vendor, an unreadable key). Merging would hand the container a credential
-    // no one chose.
-    const { env } = buildGraphitiEnv(null);
-    expect(env.OPENAI_API_KEY).toBeUndefined();
-    const child = composeChildEnv(env, { OPENAI_API_KEY: "sk-fake-inherited-2582", PATH: "/x" });
-    expect(child.OPENAI_API_KEY).toBeUndefined();
-    expect(child.PATH).toBe("/x");
-  });
-
   it("SCRUBS an inherited value on every generated name", () => {
     const inherited = Object.fromEntries(
-      GRAPHITI_GENERATED_NAMES.map((name) => [name, `inherited-${name}`]),
+      GRAPHITI_GENERATED_NAMES.map((name) => [composeVariableName(name), `inherited-${name}`]),
     );
-    const child = composeChildEnv(buildGraphitiEnv(null).env, inherited);
-    for (const name of GRAPHITI_GENERATED_NAMES) {
-      expect(String(child[name] ?? ""), name).not.toContain("inherited-");
-    }
+    const { env } = buildGraphitiEnv(null);
+    const child = composeChildEnv(env, { ...inherited, PATH: "/x" });
+    // Every name is set, so none is left for the project's `.env` file.
+    expect(settingsIn(child)).toEqual({
+      ...env,
+      OPENAI_API_KEY: GRAPHITI_NO_LLM_SENTINEL,
+      [GRAPHITI_ANTHROPIC_KEY_NAME]: GRAPHITI_NO_LLM_SENTINEL,
+    });
+    expect(child.PATH).toBe("/x");
+  });
+});
+
+describe("provider and model are one pair", () => {
+  const PAIRS = ["development", "production"].flatMap((start) => [
+    ["openai", start, FAKE_KEY, "anthropic"],
+    ["anthropic", start, FAKE_ANTHROPIC_KEY, "openai"],
+  ]);
+
+  it.each(PAIRS)("hands over %s together with the model its connector declares (%s)", async (provider, start, key, other) => {
+    const { GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS } = await import("@/lib/generated/extensions.server");
+    const modelsOf = (name) =>
+      Object.values(GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS).find((d) => d.provider === name).models;
+
+    await generate({ start, resolveKey: async () => ({ key, provider, reason: "stored config" }) });
+    expect(received()).toMatchObject({ LLM__PROVIDER: provider, LLM__MODEL: modelsOf(provider).default });
+    expect(modelsOf(other).allowed).not.toContain(received().LLM__MODEL);
+    expectNotReported(key);
+  });
+
+  it.each(PAIRS)("starts keyless, and says why, when no connector declares a model for %s (%s)", async (provider, start, key) => {
+    const result = await generate({
+      start,
+      resolveKey: async () => ({ key, provider, reason: "stored config" }),
+      readModel: async () => undefined,
+    });
+    expect(result).toMatchObject({ state: "absent", ran: true });
+    expect(received()).toEqual(KEYLESS);
+    expect(warns.join("\n")).toContain(`no connector declares a default model for ${provider}`);
+    expectNotReported(key);
   });
 });
 
 describe("the materialization seam", () => {
   it("hands the resolved key to the compose command and writes NO file", async () => {
     const result = await generate({
-      command: ["docker", "compose", "up", "-d", "graphiti"],
+      start: "production",
       resolveKey: async () => ({
         key: FAKE_KEY,
         reason: "resolved from the app's stored OpenAI provider configuration",
@@ -402,12 +413,14 @@ describe("the materialization seam", () => {
     // reads — the claim the old file-write test made, now made about the road
     // the container actually gets its configuration from.
     expect(runs).toHaveLength(1);
-    expect(runs[0].command).toBe("docker");
-    expect(runs[0].args).toEqual(["compose", "up", "-d", "graphiti"]);
-    for (const name of GRAPHITI_KEY_NAMES) expect(lastEnv()[name]).toBe(FAKE_KEY);
+    expect(received()).toEqual({
+      ...KEYLESS,
+      ...buildGraphitiEnv(FAKE_KEY, "openai", await declaredModelOf("openai")).env,
+    });
     // …and NOTHING on disk carries it. Asserted over the whole temp tree.
     expect(treeContents()).toEqual({});
     expect(logs.join("\n")).toContain("knowledge-graph provider key CONFIGURED");
+    expectNotReported(FAKE_KEY);
   });
 
   it("never puts the key in an ARGV", async () => {
@@ -415,35 +428,36 @@ describe("the materialization seam", () => {
     // environment is not. `-e NAME` (not `-e NAME=value`) is the same rule the
     // works-after proof tier follows.
     await generate({
-      command: ["docker", "compose", "up", "-d", "graphiti"],
+      start: "production",
       resolveKey: async () => ({ key: FAKE_KEY, reason: "stored config" }),
     });
     expect(JSON.stringify(runs[0].args)).not.toContain(FAKE_KEY);
     expect(runs[0].command).not.toContain(FAKE_KEY);
+    expectNotReported(FAKE_KEY);
   });
 
   it("never writes the key into a log line", async () => {
     await generate({
-      command: ["docker", "compose", "up"],
+      start: "production",
       resolveKey: async () => ({ key: FAKE_KEY, reason: "resolved from the stored config" }),
     });
-    expect([...logs, ...warns].join("\n")).not.toContain(FAKE_KEY);
+    expectNotReported(FAKE_KEY);
   });
 
   it("propagates the compose command's exit status", async () => {
-    // This script stands in for `docker compose` inside an `&&` chain, so a
-    // failed bring-up has to stop that chain rather than reporting success.
+    // The generator's result carries it; the script ends with that status.
     const result = await generate({
-      command: ["docker", "compose", "up"],
+      start: "production",
       run: () => 17,
       resolveKey: async () => ({ key: FAKE_KEY, reason: "stored config" }),
     });
     expect(result.status).toBe(17);
+    expectNotReported(FAKE_KEY);
   });
 
   it("WARNS an honest keyless state instead of handing over empty values", async () => {
     const result = await generate({
-      command: ["docker", "compose", "up", "-d", "graphiti"],
+      start: "production",
       resolveKey: async () => ({
         key: null,
         reason: "no OpenAI provider key is configured in the app and OPENAI_API_KEY is unset",
@@ -452,9 +466,9 @@ describe("the materialization seam", () => {
 
     expect(result).toMatchObject({ state: "absent", embedder: "local", ran: true });
     // No credential reached the container: the bare OPENAI_API_KEY that
-    // graphiti_core reads is absent, and the LLM slot holds the named sentinel.
-    expect(lastEnv().OPENAI_API_KEY).toBeUndefined();
-    expect(lastEnv().LLM__PROVIDERS__OPENAI__API_KEY).toBe(GRAPHITI_NO_LLM_SENTINEL);
+    // graphiti_core reads and the LLM slot both hold the named sentinel.
+    expect(received().OPENAI_API_KEY).toBe(GRAPHITI_NO_LLM_SENTINEL);
+    expect(received().LLM__PROVIDERS__OPENAI__API_KEY).toBe(GRAPHITI_NO_LLM_SENTINEL);
 
     const warning = warns.join("\n");
     expect(warning).toContain("EXTRACTION is OFF");
@@ -466,13 +480,13 @@ describe("the materialization seam", () => {
     expect(warning).toContain("LOCAL embedder");
   });
 
-  it("does NOT recreate the container when it could not ASK", async () => {
+  it.each(["development", "production"])("does NOT recreate the container when it could not ASK (%s)", async (start) => {
     // The cold-bring-up case, moved from the file to the container: the stored
     // key is unreadable on this pass, and the container may well be running on
     // a good one. Recreating it here would silently turn indexing off on a
     // working install, so nothing is recreated and the reason is said out loud.
     const result = await generate({
-      command: ["docker", "compose", "up", "-d", "graphiti"],
+      start,
       resolveKey: async () => ({
         key: null,
         reason: "the app's provider-key resolver was not reachable (Error)",
@@ -497,7 +511,7 @@ describe("the materialization seam", () => {
     // replaces it. So the verdict changes and the run SAYS what it did, which is
     // what makes it safe to change.
     const result = await generate({
-      command: ["docker", "compose", "up", "-d", "graphiti"],
+      start: "production",
       resolveKey: async () => ({
         key: "sk-fake-stale-env-2582",
         source: "environment",
@@ -507,11 +521,11 @@ describe("the materialization seam", () => {
     });
 
     expect(result.ran).toBe(true);
-    expect(lastEnv().OPENAI_API_KEY).toBe("sk-fake-stale-env-2582");
+    expect(received().OPENAI_API_KEY).toBe("sk-fake-stale-env-2582");
     const warning = warns.join("\n");
     expect(warning).toContain("ENVIRONMENT fallback");
     expect(warning).toContain("could not be read");
-    expect(warning).not.toContain("sk-fake-stale-env-2582");
+    expectNotReported("sk-fake-stale-env-2582");
   });
 
   it("holds back when it could not ask AND has nothing to offer", async () => {
@@ -519,7 +533,7 @@ describe("the materialization seam", () => {
     // place, recreating would start the container keyless and turn extraction
     // off on an install that may be running perfectly well.
     const result = await generate({
-      command: ["docker", "compose", "up", "-d", "graphiti"],
+      start: "production",
       resolveKey: async () => ({
         key: null,
         reason: "the app's provider-key resolver was not reachable (Error)",
@@ -532,7 +546,7 @@ describe("the materialization seam", () => {
 
   it("DOES use the fallback when the configuration read fine and held no key", async () => {
     const result = await generate({
-      command: ["docker", "compose", "up", "-d", "graphiti"],
+      start: "production",
       resolveKey: async () => ({
         key: "sk-fake-env-2582",
         source: "environment",
@@ -542,7 +556,8 @@ describe("the materialization seam", () => {
     });
 
     expect(result.ran).toBe(true);
-    expect(lastEnv().OPENAI_API_KEY).toBe("sk-fake-env-2582");
+    expect(received().OPENAI_API_KEY).toBe("sk-fake-env-2582");
+    expectNotReported("sk-fake-env-2582");
   });
 
   it("DOES clear the key from the container when the operator removed it", async () => {
@@ -550,7 +565,7 @@ describe("the materialization seam", () => {
     // cold start. Not recreating there would leave a revoked credential running
     // in the indexer container forever.
     const result = await generate({
-      command: ["docker", "compose", "up", "-d", "graphiti"],
+      start: "production",
       resolveKey: async () => ({
         key: null,
         reason: "no OpenAI provider key is configured in the app and OPENAI_API_KEY is unset",
@@ -559,25 +574,26 @@ describe("the materialization seam", () => {
     });
 
     expect(result).toMatchObject({ state: "absent", ran: true });
-    expect(lastEnv().OPENAI_API_KEY).toBeUndefined();
-    expect(lastEnv().LLM__PROVIDERS__OPENAI__API_KEY).toBe(GRAPHITI_NO_LLM_SENTINEL);
+    expect(received().OPENAI_API_KEY).toBe(GRAPHITI_NO_LLM_SENTINEL);
+    expect(received().LLM__PROVIDERS__OPENAI__API_KEY).toBe(GRAPHITI_NO_LLM_SENTINEL);
   });
 
   it("hands over a ROTATED key rather than a stale one", async () => {
     await generate({
-      command: ["docker", "compose", "up"],
+      start: "production",
       resolveKey: async () => ({ key: "sk-fake-old-2582", reason: "stored config" }),
     });
     await generate({
-      command: ["docker", "compose", "up"],
+      start: "production",
       resolveKey: async () => ({ key: FAKE_KEY, reason: "stored config" }),
     });
-    expect(lastEnv().OPENAI_API_KEY).toBe(FAKE_KEY);
+    expect(received().OPENAI_API_KEY).toBe(FAKE_KEY);
+    expectNotReported("sk-fake-old-2582", FAKE_KEY);
   });
 
   it("refuses a control-character key WITHOUT recreating the container", async () => {
     const result = await generate({
-      command: ["docker", "compose", "up", "-d", "graphiti"],
+      start: "production",
       resolveKey: async () => ({
         key: "sk-fake\nINJECTED=1",
         reason: "stored config",
@@ -589,16 +605,17 @@ describe("the materialization seam", () => {
     expect(runs).toEqual([]);
     const warning = warns.join("\n");
     expect(warning).toContain("REFUSED");
-    expect(warning).not.toContain("INJECTED");
+    expectNotReported("sk-fake\nINJECTED=1", "INJECTED");
   });
 
-  it("runs nothing at all when no command was given", async () => {
+  it("runs nothing at all when no start was asked for", async () => {
     const result = await generate({
       resolveKey: async () => ({ key: FAKE_KEY, reason: "stored config" }),
     });
     expect(result).toMatchObject({ state: "configured", ran: false, wrote: false });
     expect(runs).toEqual([]);
     expect(treeContents()).toEqual({});
+    expectNotReported(FAKE_KEY);
   });
 });
 
@@ -614,6 +631,7 @@ describe("nothing key-shaped is ever written", () => {
       }),
     ).rejects.toThrow(/REFUSED to write/);
     expect(existsSync(templatePath)).toBe(false);
+    expectNotReported(FAKE_KEY);
   });
 
   it("DOES write the keyless wiring, which carries no credential", async () => {
@@ -660,6 +678,7 @@ describe("nothing key-shaped is ever written", () => {
     }
     expect(message).toContain("OPENAI_API_KEY");
     expect(message).not.toContain(OPAQUE);
+    expectNotReported(OPAQUE);
   });
 
   it("REFUSES a path that lands under docker/ through a SYMLINKED parent", () => {
@@ -684,48 +703,13 @@ describe("nothing key-shaped is ever written", () => {
   });
 });
 
-describe("the key is never handed to a child that would print it", () => {
-  it("REFUSES `docker compose config`, which renders every resolved value", async () => {
-    // The seam takes any command on purpose — this script stands in for compose
-    // in an `&&` chain. But `config` PRINTS the resolved environment, so running
-    // it here would put the credential on a terminal and into a CI log.
-    await expect(
-      generate({
-        command: ["docker", "compose", "-f", "docker-compose.yml", "config"],
-        resolveKey: async () => ({ key: FAKE_KEY, reason: "stored config" }),
-      }),
-    ).rejects.toThrow(/REFUSED to run/);
-    expect(runs).toEqual([]);
-  });
-
-  it("still runs the bring-up it exists for", async () => {
-    const result = await generate({
-      command: ["docker", "compose", "-f", "docker-compose.yml", "up", "-d", "graphiti"],
-      resolveKey: async () => ({ key: FAKE_KEY, reason: "stored config" }),
-    });
-    expect(result.ran).toBe(true);
-    expect(lastEnv().OPENAI_API_KEY).toBe(FAKE_KEY);
-  });
-
-  it("reads the subcommand past the flags that take a value", () => {
-    // `-f config` must not read as the `config` subcommand, and a non-compose
-    // command has no subcommand to judge at all.
-    expect(composeSubcommand(["docker", "compose", "-f", "config", "up"])).toBe("up");
-    expect(composeSubcommand(["docker", "compose", "--profile", "config", "up", "-d"])).toBe("up");
-    expect(composeSubcommand(["docker-compose", "config"])).toBe("config");
-    expect(composeSubcommand(["printenv", "OPENAI_API_KEY"])).toBe(null);
-    expect(() => assertRunnableCommand(["printenv", "config"])).not.toThrow();
-    expect(() => assertRunnableCommand(["docker", "compose", "convert"])).toThrow(/REFUSED to run/);
-  });
-});
-
 describe("the old plaintext file is swept away", () => {
   const legacyPath = () => path.join(sweepDir, ".graphiti.env");
 
   it("DELETES a pre-existing file that carries a key, and says so LOUDLY", async () => {
     writeFileSync(
       legacyPath(),
-      GRAPHITI_KEY_NAMES.map((name) => `${name}=${FAKE_KEY}`).join("\n"),
+      [...GRAPHITI_KEY_NAMES, "EMBEDDER__PROVIDERS__OPENAI__API_KEY"].map((name) => `${name}=${FAKE_KEY}`).join("\n"),
       { mode: 0o600 },
     );
 
@@ -741,7 +725,7 @@ describe("the old plaintext file is swept away", () => {
     // The operator is told what to DO about it — the file is gone, the key was
     // still at rest on this disk.
     expect(warning).toContain("rotate it");
-    expect(warning).not.toContain(FAKE_KEY);
+    expectNotReported(FAKE_KEY);
   });
 
   it("DELETES an Anthropic file too — the credential is on its own variable", async () => {
@@ -749,6 +733,7 @@ describe("the old plaintext file is swept away", () => {
     const result = await generate({ resolveKey: async () => ({ key: null, reason: "no key" }) });
     expect(existsSync(legacyPath())).toBe(false);
     expect(result.sweptKeyBearing).toEqual([legacyPath()]);
+    expectNotReported(FAKE_ANTHROPIC_KEY);
   });
 
   it("DELETES a stranded `.tmp-<pid>` sibling of an interrupted write", async () => {
@@ -757,6 +742,7 @@ describe("the old plaintext file is swept away", () => {
     const result = await generate({ resolveKey: async () => ({ key: null, reason: "no key" }) });
     expect(existsSync(stranded)).toBe(false);
     expect(result.sweptKeyBearing).toEqual([stranded]);
+    expectNotReported(FAKE_KEY);
   });
 
   it("removes a keyless leftover QUIETLY — there is nothing to act on", async () => {
@@ -785,29 +771,45 @@ describe("the old plaintext file is swept away", () => {
 });
 
 describe("the command line", () => {
-  it("takes everything after a bare `--` as the command", () => {
-    expect(parseArgs(["--", "docker", "compose", "up", "-d", "graphiti"])).toEqual({
-      writeEnvPath: null,
-      command: ["docker", "compose", "up", "-d", "graphiti"],
-    });
-  });
-
-  it("reports the state and runs nothing when given no command", () => {
-    expect(parseArgs([])).toEqual({ writeEnvPath: null, command: [] });
-  });
-
-  it("takes --write-env before the separator", () => {
-    expect(parseArgs(["--write-env", "/tmp/x.env", "--", "docker", "compose", "up"])).toEqual({
+  it.each(["development", "production"])("takes `--start %s`, alone or beside --write-env", (start) => {
+    expect(parseArgs(["--start", start])).toEqual({ writeEnvPath: null, start });
+    expect(parseArgs(["--write-env", "/tmp/x.env", "--start", start])).toEqual({
       writeEnvPath: "/tmp/x.env",
-      command: ["docker", "compose", "up"],
+      start,
     });
   });
 
-  it("refuses an unknown option rather than guessing", () => {
-    // A typo'd flag that is silently ignored is how a bring-up ends up not
-    // doing the thing its author asked for.
-    expect(() => parseArgs(["--write-en", "/tmp/x"])).toThrow(/unknown option/);
+  it("reports the state and starts nothing when given nothing", () => {
+    expect(parseArgs([])).toEqual({ writeEnvPath: null, start: null });
     expect(() => parseArgs(["--write-env"])).toThrow(/needs a path/);
+  });
+
+  it.each(
+    [
+      ["--"],
+      ["--", "docker", "compose", "up", "-d", "graphiti"],
+      ["up"],
+      ["--start"],
+      ["--start", "staging"],
+      ["--start", "toString"],
+      ["--start=production"],
+      ["--start", "production", "--start", "development"],
+      ["--write-env", "/tmp/x", "--write-env", "/tmp/y"],
+      ["--write-env", "/tmp/x", "--start", "production", "--write-env", "/tmp/x"],
+      ["--start", "production", "--force-recreate"],
+      ["--write-en", "/tmp/x"],
+    ].map((argv) => [argv.join(" "), argv]),
+  )("refuses `%s` with a sentence", (_, argv) => {
+    expect(() => parseArgs(argv)).toThrow(/unknown option or value at .*\. Usage: /);
+  });
+
+  it.each(
+    [[], [""], ["  "], ["--"], ["--", "docker"], ["--start", "production"], ["-x"]].map((rest) => [
+      JSON.stringify(rest),
+      rest,
+    ]),
+  )("takes no path for --write-env from %s", (_, rest) => {
+    expect(() => parseArgs(["--write-env", ...rest])).toThrow(/--write-env needs a path/);
   });
 });
 
@@ -821,77 +823,176 @@ describe("carriesMaterializedKey (pure)", () => {
   });
 });
 
-describe("docker-compose.yml declares exactly what the generator hands over", () => {
-  // THE TWO HALVES MUST AGREE, and nothing else makes them. A variable the
-  // generator sets but the service does not declare is silently dropped by
-  // compose and the container never sees it; a variable the service declares
-  // but the generator never sets is a name that would quietly take whatever the
-  // invoking shell exported. Both failures are invisible at run time — the
-  // indexer just behaves as if it were configured differently — so the
-  // agreement is asserted here instead of being trusted.
-  const REPO_ROOT = path.resolve(fileURLToPath(import.meta.url), "..", "..", "..");
+describe("what compose makes of the files", () => {
+  /** The names the generator writes, and the names compose reads them from. */
+  const NAMES = GRAPHITI_GENERATED_NAMES.flatMap((name) => [name, composeVariableName(name)]);
 
-  /** The VALUE-LESS entries of the graphiti service's `environment:` block —
-   *  `NAME:` with nothing after it, which is how compose is told to take the
-   *  value from its own environment. Read by line rather than with a YAML
-   *  parser so this suite stays free of a dependency the gate half cannot use. */
-  function declaredPassThroughNames() {
-    const text = readFileSync(path.join(REPO_ROOT, "docker-compose.yml"), "utf8");
-    const lines = text.split("\n");
-    const start = lines.findIndex((line) => line === "  graphiti:");
-    expect(start, "the graphiti service").toBeGreaterThan(-1);
-    const names = [];
-    let inEnvironment = false;
-    for (const line of lines.slice(start + 1)) {
-      // A new top-level service ends the block.
-      if (/^ {2}\S/.test(line)) break;
-      if (/^ {4}environment:\s*$/.test(line)) {
-        inEnvironment = true;
-        continue;
-      }
-      // A new service-level key ends the environment block.
-      if (inEnvironment && /^ {4}\S/.test(line)) break;
-      if (!inEnvironment) continue;
-      const match = line.match(/^ {6}([A-Z0-9_]+):\s*$/);
-      if (match) names.push(match[1]);
-    }
-    return names;
-  }
+  /** A foreign value under each of those names in ONE place: this process's
+   *  environment (`shell`) or the env file (`env file`). Compose prefers the first, so
+   *  a value in both would say nothing about the file. The database password
+   *  comes from the same place and shows that compose read it. */
+  const strayIn = (place) => {
+    const foreign = { ...Object.fromEntries(NAMES.map((name) => [name, "stray"])), NEO4J_PASSWORD: `read-from-the-${place}` };
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !(name in foreign)));
+    writeFileSync(path.join(dir, "stray.env"), place === "env file" ? serializeDotenv(foreign) : "");
+    return place === "shell" ? { ...env, ...foreign } : env;
+  };
 
-  it("declares every generated name, value-less, and no others", () => {
-    expect(declaredPassThroughNames().sort()).toEqual([...GRAPHITI_GENERATED_NAMES].sort());
+  /** The indexer's environment as `docker compose config` prints it for a compose
+   *  command, its environment and its standard input. The words of the start are
+   *  replaced by `config`, so no container is started. */
+  const composed = ({ command, args, env, input }) => {
+    expect([command, args[0], ...args.slice(-3)]).toEqual(["docker", "compose", "up", "-d", "graphiti"]);
+    const words = ["compose", "--env-file", path.join(dir, "stray.env"), ...args.slice(1, -3), "config", "--format", "json"];
+    const result = spawnSync(command, words, { cwd: CHECKOUT_ROOT, env, input, encoding: "utf8" });
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+    return JSON.parse(result.stdout).services.graphiti.environment;
+  };
+
+  const PLACES = ["shell", "env file"];
+
+  it.each(
+    PLACES.flatMap((place) => [
+      [place, "development", ["-f", "docker-compose.yml", "-f", "docker-compose.dev.yml"]],
+      [place, "production", ["-f", "docker-compose.yml"]],
+    ]),
+  )("gives the keyless settings without the generator, with foreign values under its names in the %s (%s files)", (place, _, files) => {
+    const environment = composed({ command: "docker", args: ["compose", ...files, "up", "-d", "graphiti"], env: strayIn(place) });
+    expect(environment).toMatchObject(KEYLESS);
+    expect(Object.values(environment)).not.toContain("stray");
+    expect(environment.DATABASE__PROVIDERS__NEO4J__PASSWORD).toBe(`read-from-the-${place}`);
   });
 
-  /** The graphiti service block, from its own key to the next service's. */
-  function graphitiServiceBlock() {
-    const lines = readFileSync(path.join(REPO_ROOT, "docker-compose.yml"), "utf8").split("\n");
-    const start = lines.findIndex((line) => line === "  graphiti:");
-    expect(start, "the graphiti service").toBeGreaterThan(-1);
-    const rest = lines.slice(start + 1);
-    const end = rest.findIndex((line) => /^ {2}\S/.test(line));
-    return (end === -1 ? rest : rest.slice(0, end)).join("\n");
-  }
+  // The recorded command, environment and standard input go to compose as they are.
+  it.each(
+    PLACES.flatMap((place) =>
+      ["development", "production"].flatMap((start) => [
+        [place, start, "no key", null, "openai", KEYLESS],
+        [place, start, "an OpenAI key", FAKE_KEY, "openai", { LLM__PROVIDER: "openai", LLM__PROVIDERS__OPENAI__API_KEY: FAKE_KEY }],
+        [place, start, "an Anthropic key", FAKE_ANTHROPIC_KEY, "anthropic", { LLM__PROVIDER: "anthropic", [GRAPHITI_ANTHROPIC_KEY_NAME]: FAKE_ANTHROPIC_KEY }],
+      ]),
+    ),
+  )("gives what the generator hands over, with foreign values under its names in the %s (%s, %s)", async (place, start, _, key, provider, expected) => {
+    await generate({ start, baseEnv: strayIn(place), resolveKey: async () => ({ key, provider, reason: "stored config" }) });
+    expect(runs).toHaveLength(1);
+    const environment = composed(runs[0]);
+    expect(Object.keys(received()).sort()).toEqual([...GRAPHITI_GENERATED_NAMES].sort());
+    expect(environment).toMatchObject(received());
+    expect(environment).toMatchObject(expected);
+    expect(Object.values(environment)).not.toContain("stray");
+    expect(environment.DATABASE__PROVIDERS__NEO4J__PASSWORD).toBe(`read-from-the-${place}`);
+    if (key) expectNotReported(key);
+  });
+});
 
-  it("does NOT read an env_file — that road is gone", () => {
-    // `env_file:` on this service is the defect: it is what made a decrypted
-    // key on disk the way the container got configured. Comment lines are
-    // stripped first — the block explains the old road at length, and the
-    // assertion is about the WIRING, not the prose describing it.
-    const directives = graphitiServiceBlock()
-      .split("\n")
-      .filter((line) => !/^\s*#/.test(line))
-      .join("\n");
-    expect(directives).not.toContain("env_file");
-    expect(directives).not.toContain(".graphiti.env");
+describe("the start of the indexer", () => {
+  it.each([
+    ["development", ["compose", "-f", "docker-compose.yml", "-f", "docker-compose.dev.yml", "-f", "-", "up", "-d", "graphiti"]],
+    ["production", ["compose", "-f", "docker-compose.yml", "-f", "-", "up", "-d", "graphiti"]],
+  ])("runs one command for `%s`", async (start, args) => {
+    await generate({ start, resolveKey: async () => ({ key: FAKE_KEY, reason: "stored config" }) });
+    expect(runs.map((run) => [run.command, run.args])).toEqual([["docker", args]]);
+    expectNotReported(FAKE_KEY);
   });
 
-  it("interpolates none of them with an empty default", () => {
-    // `${NAME:-}` would set the empty string, which OVERRIDES config.yaml's
-    // keyless-safe defaults and crash-loops the server — the same override trap
-    // the nango and wayflow services document.
-    const text = readFileSync(path.join(REPO_ROOT, "docker-compose.yml"), "utf8");
-    for (const name of GRAPHITI_GENERATED_NAMES) {
-      expect(text, name).not.toContain(`${name}: \${${name}:-}`);
+  it.each([0, 17])("hands a real process its arguments, environment and compose file, and returns its status %i", async (status) => {
+    // A stand-in `docker` that keeps what it gets and ends with that status.
+    const seen = path.join(sweepDir, "seen.json");
+    // It gives up after a while, so a run that hands it no input fails here.
+    writeFileSync(
+      path.join(sweepDir, "docker"),
+      [
+        `#!${process.execPath}`,
+        'const fs = require("node:fs");',
+        'let input = "";',
+        "setTimeout(() => process.exit(3), 3000);",
+        'process.stdin.on("data", (part) => (input += part));',
+        'process.stdin.on("end", () => {',
+        `  fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args: process.argv.slice(2), env: process.env, input }));`,
+        `  process.exit(${status});`,
+        "});",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const options = {
+      resolveKey: async () => ({ key: FAKE_KEY, reason: "stored config", provider: "openai" }),
+      start: "production",
+      baseEnv: { PATH: `${sweepDir}${path.delimiter}${process.env.PATH}`, COMPOSE_PROJECT_NAME: "a-project" },
+    };
+    const result = await generateGraphitiEnv({ ...options, sweepDir, ...sink });
+    expect(result).toMatchObject({ ran: true, status });
+
+    await generate(options);
+    const got = JSON.parse(readFileSync(seen, "utf8"));
+    expect(got.args).toEqual(runs[0].args);
+    expect(got.env).toMatchObject(runs[0].env);
+    expect(got.env[composeVariableName("LLM__PROVIDERS__OPENAI__API_KEY")]).toBe(FAKE_KEY);
+    expect(got.input).toBe(composeOverrideText());
+    expect(got.args.join(" ") + got.input).not.toContain(FAKE_KEY);
+    expectNotReported(FAKE_KEY);
+  });
+
+  it.each([
+    ["ends by a signal", 'process.stdin.resume().on("end", () => process.kill(process.pid, "SIGKILL"));', /^$/],
+    ["is not there", null, /docker.*ENOENT/],
+  ])("reports status 1 when the docker command %s", async (_, body, said) => {
+    if (body) writeFileSync(path.join(sweepDir, "docker"), `#!${process.execPath}\n${body}\n`, { mode: 0o755 });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const result = await generateGraphitiEnv({
+        resolveKey: async () => ({ key: FAKE_KEY, reason: "stored config" }),
+        start: "production",
+        baseEnv: { PATH: sweepDir },
+        sweepDir,
+        ...sink,
+      });
+      expect(result).toMatchObject({ ran: true, status: 1 });
+      const printed = error.mock.calls.flat().join("\n");
+      expect(printed).toMatch(said);
+      expect(printed).not.toContain(FAKE_KEY);
+    } finally {
+      error.mockRestore();
     }
+    expectNotReported(FAKE_KEY);
+  });
+});
+
+describe("what is reported after a start", () => {
+  const keyed = async () => ({ key: FAKE_KEY, reason: "stored config" });
+  const keyless = async () => ({ key: null, reason: "no key" });
+  const said = () => [...logs, ...warns].join("\n");
+
+  it("reports a successful start as keyed", async () => {
+    await generate({ start: "development", resolveKey: keyed });
+    expect(said()).toContain("CONFIGURED");
+    expect(said()).not.toContain("is not known");
+    expectNotReported(FAKE_KEY);
+  });
+
+  it.each([
+    ["keyed", keyed, [FAKE_KEY]],
+    ["keyless", keyless, []],
+  ])("does not speak for the indexer after a failed start (%s)", async (_, resolveKey, keys) => {
+    await generate({ start: "production", run: () => 17, resolveKey });
+    expect(said()).toContain("ended with status 17");
+    expect(said()).toContain("is not known");
+    expect(said()).not.toContain("CONFIGURED");
+    expect(said()).not.toContain("EXTRACTION is OFF");
+    expectNotReported(...keys);
+  });
+
+  it("does not speak for the container when nothing ran (keyless)", async () => {
+    await generate({ resolveKey: keyless });
+    expect(said()).toContain("did not touch the indexer container");
+    expect(said()).not.toContain("EXTRACTION is OFF");
+  });
+
+  it("does not say the key was handed over when nothing ran (keyed)", async () => {
+    await generate({ resolveKey: keyed });
+    expect(said()).toContain("Nothing was handed to the indexer.");
+    expect(said()).not.toContain("It was handed");
+    expectNotReported(FAKE_KEY);
   });
 });

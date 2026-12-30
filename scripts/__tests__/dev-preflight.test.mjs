@@ -71,10 +71,9 @@ import {
   parseHostPort,
   shouldDiagnoseDrift,
 } from "../lib/docker-port-drift.mjs";
-// The one list of provider variables the graphiti service takes from the
-// compose process's environment. Imported rather than re-typed so the strip the
-// entry points perform cannot drift from what the service declares.
-import { GRAPHITI_GENERATED_NAMES } from "../gen-graphiti-env.mjs";
+// The one list of provider variables the indexer gets. Imported rather than
+// re-typed so the strip the entry points perform cannot drift from it.
+import { GRAPHITI_GENERATED_NAMES, indexerStartCommand } from "../gen-graphiti-env.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
@@ -3311,7 +3310,7 @@ describe("whole-stack entry points — the guard the Makefile and package.json a
   /** The `assign → eval` prefix of one recipe, up to (not including) the step
    *  that runs compose. Split on `&&` rather than searched for a literal
    *  ` && docker compose`, because the compose call may be the tail of a step
-   *  that execs it (`node …/gen-graphiti-env.mjs -- docker compose … up`). */
+   *  that runs it itself (`node …/gen-graphiti-env.mjs --start …`). */
   const guardOf = (commandLine) => {
     const expanded = expandNpmRun(commandLine);
     const start = expanded.indexOf("CINATRA_COMPOSE_ENV=");
@@ -3326,7 +3325,9 @@ describe("whole-stack entry points — the guard the Makefile and package.json a
     // helper fences `services:down`, `logs` and `clean`; the entry point that
     // must reach an `up` is asserted by name below.
     const upIndex = segments.findIndex((segment) =>
-      /(^|\s)docker compose\s[^|;]*\b(up|down|logs|restart|stop|start)\b/.test(segment),
+      /(^|\s)docker compose\s[^|;]*\b(up|down|logs|restart|stop|start)\b|gen-graphiti-env\.mjs\s/.test(
+        segment,
+      ),
     );
     if (upIndex <= 0) throw new Error(`no docker compose up after the guard in: ${commandLine}`);
     return segments.slice(0, upIndex).join(" && ");
@@ -3366,27 +3367,20 @@ describe("whole-stack entry points — the guard the Makefile and package.json a
     expect(KG_REFRESH_GUARD()).not.toContain("--require-manageable");
   });
 
-  // …and the step it fences really is a compose bring-up. `kg:refresh` delegates
-  // it to `kg:up`, which resolves the provider key in memory and EXECS compose
-  // with it set in that command's environment — the road that replaced the
-  // decrypted key file the indexer used to read (cinatra#2582). Pinned here so
-  // the indirection cannot quietly become a step that starts nothing.
-  it("delegates the graphiti bring-up to a step that execs compose with the key", () => {
-    expect(PKG.scripts["kg:refresh"]).toContain("npm run kg:up");
-    expect(PKG.scripts["kg:up"]).toContain("scripts/gen-graphiti-env.mjs -- docker compose");
-    expect(PKG.scripts["kg:up"]).toContain("up -d graphiti");
+  // `kg:refresh` leaves the start to `kg:up`, whose script resolves the key in
+  // memory and runs compose with it in that command's environment (cinatra#2582).
+  // What `kg:up` itself says in package.json is not checked here.
+  // red-first-expect: indexerStartCommand) is not a function
+  it("names `kg:up` in `kg:refresh`, and the generator's command starts graphiti", () => {
+    expect(PKG.scripts["kg:refresh"]).toMatch(/&& npm run kg:up$/);
+    expect(indexerStartCommand("development").slice(-3)).toEqual(["up", "-d", "graphiti"]);
   });
 
-  // …and the whole-stack `up` that runs BEFORE the key is handed over must not
-  // be able to pick a provider key up from the shell. Every provider variable
-  // the graphiti service declares is value-less — "take it from the environment
-  // of the compose process" — and `npm run services` does
-  // `set -a && source .env.local` first, so a stray `OPENAI_API_KEY` there would
-  // otherwise start the indexer on a key the app's resolver never approved (the
-  // wrong vendor on an Anthropic install, or one the operator disconnected).
-  // The shared step strips them, so every caller of the guarded chain is
-  // covered at once; the list is read from the generator so a variable added
-  // there cannot escape the strip (cinatra#2582).
+  // …and no other shell setting stands in for the key: the resolver behind `kg:up`
+  // has a documented `OPENAI_API_KEY` fallback, which it reads from this checkout's
+  // `.env.local`. The shared step strips the provider variables in the shell that
+  // evals it (`make dev` runs `kg:up` in another one); the list is read from the
+  // generator so a variable added there cannot escape the strip (cinatra#2582).
   it("strips every provider variable in the step the whole-stack bring-ups eval", () => {
     const emitted = spawnSync("node", [SHARED_STEP], { encoding: "utf8" });
     expect(emitted.status).toBe(0);
@@ -3403,15 +3397,6 @@ describe("whole-stack entry points — the guard the Makefile and package.json a
     expect(result.status).toBe(0);
     expect(result.reached).toBe(true);
     expect(result.stdout).not.toContain(AMBIENT);
-  });
-
-  // setup.sh brings the stack up without the shared step, so it does the strip
-  // itself, with the same list.
-  it("strips them in the setup script's whole-stack up as well", () => {
-    const setup = readFileSync(path.join(REPO_ROOT, "scripts", "setup.sh"), "utf8");
-    const line = setup.split("\n").find((l) => l.startsWith("env -u ") && l.includes("docker compose"));
-    expect(line, "setup.sh should strip the provider variables before its up").toBeDefined();
-    for (const name of GRAPHITI_GENERATED_NAMES) expect(line).toContain(`-u ${name}`);
   });
 
   // The shape that swallowed the exit status must not come back anywhere.
