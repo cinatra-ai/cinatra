@@ -32,8 +32,9 @@ export type UnfinishedRemoval = {
 
 /** The parts of an uninstall that the dispatcher owns. */
 export type RemovalSteps = {
-  /** Throws when the extension must stay, because others need it by now. */
-  assertRemovable: (removal: UnfinishedRemoval) => Promise<void>;
+  /** The checks of the uninstall itself: throws when the extension has to stay. */
+  assertRemovable: (removal: UnfinishedRemoval) => Promise<{ archivedDependentExists: boolean }>;
+  meansItMustStay: (error: unknown) => Promise<boolean>;
   hasRuns: (removal: UnfinishedRemoval) => Promise<boolean>;
   archive: (removal: UnfinishedRemoval, actor: Actor) => Promise<void>;
   retireClaims: (removal: UnfinishedRemoval, actor: Actor) => Promise<void>;
@@ -44,7 +45,7 @@ export type RemovalSteps = {
 /** Who finishes a removal. The audit entry written at its start names the person. */
 const FINISHER: Actor = { actorType: "system", source: "worker" };
 
-/** `install`: the package is about to be installed again. */
+/** `install`: the package is about to be installed or restored again. */
 type Run = "first" | "later" | "install";
 
 const store = () => import("@/lib/extension-removal-store");
@@ -120,8 +121,6 @@ async function finish(removal: UnfinishedRemoval, steps: RemovalSteps, actor: Ac
   const { readAgentTemplateByPackageName } = await import("@cinatra-ai/agents");
   const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
   const { fireExtensionCapabilityTeardown } = await import("./capability-teardown-hook");
-  const { DependencyClosureError } = await import("./dependency-closure");
-  const { SignInMethodInUseError } = await import("./sign-in-use");
   const { packageName } = removal;
   const rows = await readInstalledExtensionsByPackageName(packageName);
   const template = await readAgentTemplateByPackageName(packageName);
@@ -134,19 +133,21 @@ async function finish(removal: UnfinishedRemoval, steps: RemovalSteps, actor: Ac
   const goesOn = !removal.removed && !installedAgain;
 
   if (goesOn) {
-    if (!first && live) {
+    let archivedDependentExists = false;
+    if (!first && rows.length > 0) {
       try {
-        await steps.assertRemovable(removal);
+        ({ archivedDependentExists } = await steps.assertRemovable(removal));
       } catch (error) {
-        const needed = error instanceof DependencyClosureError || error instanceof SignInMethodInUseError;
-        if (run !== "install" || !needed) throw error;
+        if (run !== "install" || !(await steps.meansItMustStay(error))) throw error;
         // It has to stay, and somebody asks for it again: that withdraws the uninstall.
         await dropRemoval(removal);
         return false;
       }
     }
     // An uninstall never deletes run history: an agent used by now is archived.
-    if (template && (await steps.hasRuns(removal))) {
+    // So is a package that an archived one needs, unless its agent is gone already.
+    const agentIsGone = removal.templateIds.length > 0 && !template;
+    if ((archivedDependentExists && !agentIsGone) || (template && (await steps.hasRuns(removal)))) {
       await steps.archive(removal, actor);
       fireExtensionCapabilityTeardown(packageName);
       await dropRemoval(removal);
@@ -184,7 +185,8 @@ async function finish(removal: UnfinishedRemoval, steps: RemovalSteps, actor: Ac
   }
   if (done) await dropRemoval(removal);
   else console.warn(`[extension-removal] the removal of ${packageName} is finished at the next start`);
-  return !installedAgain;
+  // A bundled extension archived since then: a new uninstall has its own work to do.
+  return goesOn || (!installedAgain && rows.length === 0);
 }
 
 /** What a step deletes after its main row is gone: a stop in between leaves it without an owner. */

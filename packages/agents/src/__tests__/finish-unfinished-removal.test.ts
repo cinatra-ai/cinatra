@@ -9,6 +9,12 @@ import type { UnfinishedRemoval } from "@cinatra-ai/extensions";
 const PACKAGE = "@acme/half-removed-agent";
 const finish = vi.hoisted(() => vi.fn());
 const wrote = vi.hoisted(() => vi.fn());
+/** Its import registers the handlers that finishing needs. */
+const handlers = vi.hoisted(() => ({ registered: false }));
+vi.mock("@cinatra-ai/extensions/handler-bootstrap", () => {
+  handlers.registered = true;
+  return {};
+});
 vi.mock("@cinatra-ai/extensions", () => ({ extensionRegistry: { finishUnfinishedRemoval: finish } }));
 vi.mock("@/lib/extension-store-payload", () => ({ resolveFinalizedStorePayload: wrote }));
 vi.mock("../agent-template-identity", async (original) => ({
@@ -52,6 +58,7 @@ describe("an agent whose uninstall stopped", () => {
     const outcome = await bringBack().then(() => "success", (error: Error) => error.message);
     expect(outcome).toBe("not finished yet");
     expect(finish).toHaveBeenCalledWith(PACKAGE, "install");
+    expect(handlers.registered).toBe(true);
     expect(wrote).not.toHaveBeenCalled();
   });
 });

@@ -447,6 +447,7 @@ export async function deleteExtensionPermissions(
   const schema = postgresSchema;
   runPostgresQueriesSync({
     connectionString,
+    transaction: true,
     queries: [
       {
         text: `DELETE FROM "${schema.replaceAll('"', '""')}"."extension_co_owners"

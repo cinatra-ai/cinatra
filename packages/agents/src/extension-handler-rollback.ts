@@ -241,8 +241,9 @@ export async function removeAgentRest(input: {
   shadowDeleteObject(templateId);
   if (input.installedAgain) return;
   const { deleteAgentSkillsForSlugs, cleanupForAgent } = await import("@cinatra-ai/skills");
-  await deleteAgentSkillsForSlugs([packageName.replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "")]);
+  const { failedIds } = await deleteAgentSkillsForSlugs([packageName.replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "")]);
   await cleanupForAgent(packageName);
+  if (failedIds?.length) throw new Error(`the files of ${failedIds.join(", ")} could not be deleted`);
   if (input.first) {
     if (extensionDirPresent(packageName)) throw new Error("the runtime files could not be deleted");
     return;

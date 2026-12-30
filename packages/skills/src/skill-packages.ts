@@ -882,6 +882,7 @@ async function deleteSharing(where: Record<string, string>, value: string | stri
   const { connectionString, schema, runPostgresQueriesSync } = await rowStore();
   runPostgresQueriesSync({
     connectionString,
+    transaction: true,
     queries: Object.entries(where).map(([table, condition]) => ({
       text: `DELETE FROM "${schema.replaceAll('"', '""')}"."${table}" WHERE ${condition}`,
       values: [value],
@@ -934,6 +935,7 @@ export async function removeAllPolymorphicSkillPermissionsForPackage(packageId: 
   const { connectionString, schema, runPostgresQueriesSync } = await rowStore();
   runPostgresQueriesSync({
     connectionString,
+    transaction: true,
     queries: [
       {
         text: `DELETE FROM "${schema.replaceAll('"', '""')}"."extension_co_owners"

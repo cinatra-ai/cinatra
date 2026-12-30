@@ -17,6 +17,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import pg from "pg";
@@ -26,7 +27,7 @@ import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
 /** The running process: how many writes it did, and the write it ends after. */
 const { world, isWrite, wrote, never } = vi.hoisted(() => {
-  const world = { writes: 0, endAfter: Infinity as number | RegExp, ended: false };
+  const world = { writes: 0, endAfter: Infinity as number | RegExp, ended: false, looseBatches: [] as string[], foldersDeleted: 0 };
   return {
     world,
     isWrite: (text: string) => /^\s*(insert|update|delete|commit|with\b[\s\S]*\b(insert|update|delete)\b)/i.test(text),
@@ -88,6 +89,8 @@ vi.mock("@/lib/postgres-sync", async (original) => {
       if (world.ended) throw new Error("the process has ended");
       const result = ask(input);
       const writes = input.queries.filter((q) => isWrite(q.text));
+      // These commit one by one, and the test cannot stop in between.
+      if (writes.length > 1 && !input.transaction) world.looseBatches.push(writes.map((q) => q.text).join("; "));
       if (writes.length > 0) wrote(writes.map((q) => `${q.text} ${JSON.stringify(q.values ?? [])}`).join("; "));
       if (world.ended) throw new Error("the process has ended");
       return result;
@@ -120,6 +123,7 @@ describe.skipIf(!enabled)("an interrupted removal of an extension, on Postgres",
   let dataRoot: string;
   let everyRow: string;
   let counter = 0;
+  let undeletable: string | null = null;
   const realQuery = pg.Client.prototype.query;
   const realConnect = pg.Pool.prototype.connect;
   const realRm = fsPromises.rm;
@@ -180,10 +184,16 @@ describe.skipIf(!enabled)("an interrupted removal of an extension, on Postgres",
     } as typeof realConnect;
     vi.spyOn(fsPromises, "rm").mockImplementation(async (...args) => {
       if (world.ended) return never();
+      if (undeletable && String(args[0]).includes(undeletable)) throw new Error("permission denied");
       await realRm(...args);
-      if (String(args[0]).startsWith(dataRoot)) wrote(`rm ${args[0]}`);
+      if (String(args[0]).startsWith(dataRoot)) {
+        world.foldersDeleted += 1;
+        wrote(`rm ${args[0]}`);
+      }
       if (world.ended) return never();
     });
+    // Without it, `import { rm }` keeps the real one.
+    syncBuiltinESMExports();
 
     await import("@/lib/extension-data-teardown-wiring");
     const { writeSkillsStorageConfig } = await import("@cinatra-ai/skills");
@@ -203,6 +213,7 @@ describe.skipIf(!enabled)("an interrupted removal of an extension, on Postgres",
     pg.Client.prototype.query = realQuery;
     pg.Pool.prototype.connect = realConnect;
     vi.restoreAllMocks();
+    syncBuiltinESMExports();
     vi.unstubAllEnvs();
     await db.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`);
     delete (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized;
@@ -307,6 +318,13 @@ describe.skipIf(!enabled)("an interrupted removal of an extension, on Postgres",
       } as Parameters<typeof installExtensionManifest>[0],
       { actor: { source: "worker" }, reason: "integration fixture" },
     );
+  }
+
+  async function transition(ext: Extension, op: "lock" | "unlock" | "archive") {
+    const { transitionExtensionLifecycle } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+    await transitionExtensionLifecycle(ext.rowId, op, {
+      actor: { source: "worker", roles: ["platform_admin"] }, reason: "integration fixture", allowUnlock: true,
+    });
   }
 
   function file(...parts: string[]) {
@@ -431,8 +449,12 @@ describe.skipIf(!enabled)("an interrupted removal of an extension, on Postgres",
   it.each(kinds)("%s: an uninstall that runs to its end leaves nothing", async (kind) => {
     const ext = await installed(kind);
     expect((await left(ext)).length).toBeGreaterThan(4);
+    Object.assign(world, { looseBatches: [], foldersDeleted: 0 });
     await uninstall(ext);
     expect(await left(ext)).toEqual([]);
+    // What the interruption counts: every folder, and no batch that commits in parts.
+    expect(world.foldersDeleted > 0).toBe(kind !== "connector");
+    expect(world.looseBatches).toEqual([]);
   });
 
   describe.each(kinds)("%s: an uninstall that stops", (kind) => {
@@ -544,6 +566,28 @@ describe.skipIf(!enabled)("an interrupted removal of an extension, on Postgres",
     expect(await isRecorded(ext)).toBe(false);
   });
 
+  it("a bundled extension uninstalled a second time while its first removal is recorded leaves no new settings", async () => {
+    const ext = await installed("connector", {
+      source: { type: "bundled", packageName: "@acme/bundled", version: "1.0.0" },
+    });
+    plane(undefined);
+    await uninstall(ext);
+    const { extensionRegistry } = await import("@cinatra-ai/extensions");
+    await expect(extensionRegistry.restore("connector", refOf(ext), admin)).rejects.toThrow("re-activated the canonical row");
+    await writeSettings(ext, "new");
+    await extensionRegistry.archive("connector", refOf(ext), admin);
+    await uninstall(ext);
+    expect(await settingsOf(ext)).toEqual([]);
+  });
+
+  it("an extension whose kind has no handler keeps its settings", async () => {
+    const ext = await installed("connector");
+    const { extensionRegistry } = await import("@cinatra-ai/extensions");
+    await expect(extensionRegistry.uninstall("workflow", refOf(ext), admin)).rejects.toThrow("No extension handler registered");
+    expect(await settingsOf(ext)).toEqual(["old", "old", "old"]);
+    expect(await isRecorded(ext)).toBe(false);
+  });
+
   it("an install of an extension that another one requires by now gives its uninstall up", async () => {
     const ext = await installed("connector");
     expect(await whileSecretsStay(() => uninstall(ext))).toBe("failure");
@@ -556,6 +600,67 @@ describe.skipIf(!enabled)("an interrupted removal of an extension, on Postgres",
     await extensionRegistry.install("connector", refOf(ext), admin).catch(() => undefined);
     expect(await isRecorded(ext)).toBe(false);
     expect(await rowsOf(ext)).toEqual([{ id: ext.rowId, status: "active" }]);
+  });
+
+  it.each(kinds)("%s: locked after its uninstall stopped, it keeps its settings until it is unlocked", async (kind) => {
+    const ext = await installed(kind);
+    expect(await endsAfter(/extension_removal:/, () => uninstall(ext))).toBe(true);
+    await transition(ext, "lock");
+    const before = await left(ext);
+    await expect(nextStart()).rejects.toThrow("extension is locked");
+    await expect(uninstall(ext)).rejects.toThrow("extension is locked");
+    expect(await left(ext)).toEqual(before);
+    expect(await isRecorded(ext)).toBe(true);
+    await transition(ext, "unlock");
+    await nextStart();
+    expect(await left(ext)).toEqual([]);
+  });
+
+  describe("an agent added after the uninstall stopped names the extension as its dependency", () => {
+    async function stoppedWithDependent() {
+      const ext = await installed("connector");
+      expect(await endsAfter(/extension_removal:/, () => uninstall(ext))).toBe(true);
+      const dependent = await installed("agent");
+      await db.query(`UPDATE "${SCHEMA}".agent_templates SET agent_dependencies = $1 WHERE id = $2`, [
+        JSON.stringify({ [ext.packageName]: "*" }), `tpl-${dependent.token}`,
+      ]);
+      return { ext, dependent };
+    }
+
+    it("active: the extension stays as it is until that agent is gone", async () => {
+      const { ext, dependent } = await stoppedWithDependent();
+      await expect(nextStart()).rejects.toThrow("requires this extension");
+      await expect(uninstall(ext)).rejects.toThrow("requires this extension");
+      expect(await settingsOf(ext)).toEqual(["old", "old", "old"]);
+      expect(await rowsOf(ext)).toEqual([{ id: ext.rowId, status: "active" }]);
+      expect(await isRecorded(ext)).toBe(true);
+      await uninstall(dependent);
+      await nextStart();
+      expect(await left(ext)).toEqual([]);
+    });
+
+    it("archived: the extension is archived, with its settings", async () => {
+      const { ext, dependent } = await stoppedWithDependent();
+      await transition(dependent, "archive");
+      await nextStart();
+      expect(await settingsOf(ext)).toEqual(["old", "old", "old"]);
+      expect(await rowsOf(ext)).toEqual([{ id: ext.rowId, status: "archived" }]);
+      expect(await isRecorded(ext)).toBe(false);
+    });
+  });
+
+  it.each(["agent", "skill"] as const)("%s: a skill whose file cannot be deleted stays in the catalog, and is deleted later", async (kind) => {
+    const ext = await installed(kind);
+    const skill = async () => (await left(ext)).filter((found) => /^skills: \(custom:|^file: skill-store.*SKILL\.md$/.test(found));
+    const before = await skill();
+    expect(before).toHaveLength(2);
+    undeletable = path.join(dataRoot, "skill-store");
+    await uninstall(ext).catch(() => undefined);
+    undeletable = null;
+    expect(await skill()).toEqual(before);
+    expect(await isRecorded(ext)).toBe(true);
+    await nextStart();
+    expect(await left(ext)).toEqual([]);
   });
 
   it("an extension that another one requires by now stays until that one is gone", async () => {

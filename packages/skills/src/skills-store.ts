@@ -2069,16 +2069,16 @@ export async function upsertRepositoryBackedSkillPackage(input: {
  * Bulk-delete agent-level catalog rows whose
  * directory slug matches any of `slugs`. Removes each `level: "agent"`
  * row whose `id` starts with `custom:<slug>:` AND deletes the matching
- * on-disk directory best-effort if it lives within the content store
- * or the skills data root.
+ * on-disk directory if it lives within the content store or the skills
+ * data root. A row whose file cannot be deleted stays: it is in `failedIds`.
  *
- * Returns `{ deletedIds: string[] }`. Idempotent: no matching rows is a no-op.
+ * Returns `{ deletedIds, failedIds }`. Idempotent: no matching rows is a no-op.
  * A row whose id is in `keepIds` stays, with its files (cinatra#5567).
  */
 export async function deleteAgentSkillsForSlugs(
   slugs: string[],
   keepIds: readonly string[] = [],
-): Promise<{ deletedIds: string[] }> {
+): Promise<{ deletedIds: string[]; failedIds?: string[] }> {
   if (!Array.isArray(slugs) || slugs.length === 0) {
     return { deletedIds: [] };
   }
@@ -2103,34 +2103,23 @@ export async function deleteAgentSkillsForSlugs(
   const idPrefixes = Array.from(slugifiedSet).map((s) => `custom:${s}:`);
 
   const catalog = await readSkillsCatalog();
-  const deletedIds: string[] = [];
+  const failedIds: string[] = [];
 
-  const remainingSkills = catalog.skills.filter((skill) => {
-    if (skill.level !== "agent" || keepIds.includes(skill.id)) return true;
-    const matchesPrefix = idPrefixes.some((prefix) => skill.id.startsWith(prefix));
-    const matchesPackageSlug =
-      typeof skill.packageSlug === "string" && slugifiedSet.has(skill.packageSlug);
-    if (matchesPrefix || matchesPackageSlug) {
-      deletedIds.push(skill.id);
-      return false;
-    }
-    return true;
-  });
+  const isMatch = (skill: PersistedSkill) =>
+    skill.level === "agent" &&
+    !keepIds.includes(skill.id) &&
+    (idPrefixes.some((prefix) => skill.id.startsWith(prefix)) ||
+      (typeof skill.packageSlug === "string" && slugifiedSet.has(skill.packageSlug)));
 
-  if (deletedIds.length > 0) await removeSharingOfSkills(deletedIds);
-
-  // Files before the catalog rows: only the rows name them. Best-effort disk cleanup. Compute target directory as
+  // Files before the catalog rows: only the rows name them, so they stay
+  // when a file cannot be deleted. Compute target directory as
   // <root>/~agent/<slugifiedNpmName>/ and verify the resolved real path stays
   // within its root before rm. `upsertSkill` writes below the content store.
   const dataRoot = path.resolve(getSkillsDataRootPath());
   const storeRoot = path.resolve(getSkillStoreRootPath());
   const rootOf = (file: string) => (file.startsWith(storeRoot + path.sep) ? storeRoot : dataRoot);
   for (const skill of catalog.skills) {
-    if (skill.level !== "agent" || keepIds.includes(skill.id)) continue;
-    const matchesPrefix = idPrefixes.some((prefix) => skill.id.startsWith(prefix));
-    const matchesPackageSlug =
-      typeof skill.packageSlug === "string" && slugifiedSet.has(skill.packageSlug);
-    if (!matchesPrefix && !matchesPackageSlug) continue;
+    if (!isMatch(skill)) continue;
 
     // skill.packageSlug holds the slugified npm name (e.g. "x-foo") that
     // upsertSkill writes for type:"agent" rows — the disk parent under
@@ -2167,7 +2156,7 @@ export async function deleteAgentSkillsForSlugs(
           try {
             await rm(skillDir, { recursive: true, force: true });
           } catch {
-            // best-effort
+            failedIds.push(skill.id);
           }
         }
       }
@@ -2220,15 +2209,17 @@ export async function deleteAgentSkillsForSlugs(
     }
   }
 
+  const deletedIds = catalog.skills.filter(isMatch).map(({ id }) => id).filter((id) => !failedIds.includes(id));
   if (deletedIds.length > 0) {
+    await removeSharingOfSkills(deletedIds);
     replaceSkillCatalogInDatabase({
       skillPackages: catalog.skillPackages,
-      skills: remainingSkills,
+      skills: catalog.skills.filter(({ id }) => !deletedIds.includes(id)),
     });
     try { revalidatePath("/skills"); } catch { /* best-effort: non-RSC contexts (boot/instrumentation) lack the static-generation store */ }
   }
 
-  return { deletedIds };
+  return { deletedIds, failedIds };
 }
 
 /** Delete an uninstalled package's folder and the agent skills registered from its `agents/`. May run again. */
@@ -2269,7 +2260,9 @@ async function removeAgentSkillsOfFolder(repositoryPath: string): Promise<string
     }
   }
 
-  if (agentSlugsForCleanup.length > 0) await deleteAgentSkillsForSlugs(agentSlugsForCleanup);
+  const { failedIds } = await deleteAgentSkillsForSlugs(agentSlugsForCleanup);
+  // The folder stays too: only it names these agents.
+  if (failedIds?.length) throw new Error(`the files of ${failedIds.join(", ")} could not be deleted`);
   // The disk removal shares this containment (#300): strictly inside the
   // installed-packages root, lexically and by its real path.
   return repositoryPathConfined ? resolvedRepositoryPath : null;
