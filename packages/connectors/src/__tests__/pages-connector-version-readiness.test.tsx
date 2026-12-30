@@ -350,6 +350,10 @@ describe("a promise where a value is expected", () => {
       "as what is registered, with a function of its own",
       (promise) => Object.assign(promise as object, { read: async () => ({ connected: true }) }),
     ],
+    [
+      "as what is registered, with a function of its own and without its `then`",
+      (promise) => Object.assign(promise as object, { read: async () => ({ connected: true }), then: undefined }),
+    ],
     ["as its function", (promise) => ({ read: promise })],
     ["as whether it is connected", (promise) => ({ read: async () => ({ connected: promise }) })],
     ["as the label", (promise) => ({ read: async () => ({ connected: true, connectedLabel: promise }) })],

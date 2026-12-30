@@ -80,7 +80,7 @@ export type RetainedVersionKeyedObjectType = { typeId: string; ioSpec?: unknown;
 export type RetainedVersionKeyedUiAction = { id: string; handler: (input: unknown) => Promise<unknown> };
 
 /** What a version registered under `connector-readiness`, and its `read`, read once when it was registered. */
-export type VersionKeyedReadiness = { impl: unknown; read: unknown };
+export type VersionKeyedReadiness = { impl: unknown; read: unknown; isPromise: boolean };
 
 type VersionKeyedEntry = {
   /** The identity the entry was begun under (for whole-registry listings). */
@@ -244,8 +244,8 @@ export function beginVersionKeyedRegistration(
         );
       }
       if (capability === "connector-readiness") {
-        ignoreLateFailure(provider.impl);
-        entry.readiness = { impl: provider.impl, read: readOnce(provider.impl, "read") };
+        const isPromise = ignoreLateFailure(provider.impl);
+        entry.readiness = { impl: provider.impl, read: readOnce(provider.impl, "read"), isPromise };
         return;
       }
       entry.capabilityProviders.set(capability, provider);

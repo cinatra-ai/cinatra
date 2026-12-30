@@ -15,11 +15,13 @@ export function readOnce(holder: unknown, name: string): unknown {
   }
 }
 
-/** A promise that nobody waits for may fail later without an unhandled error. */
-export function ignoreLateFailure(value: unknown): void {
+/** Says whether this is a promise. One that nobody waits for may then fail later without an unhandled error. */
+export function ignoreLateFailure(value: unknown): boolean {
+  if (!types.isPromise(value)) return false;
   try {
-    if (types.isPromise(value)) Promise.prototype.then.call(value, undefined, () => undefined);
+    Promise.prototype.then.call(value, undefined, () => undefined);
   } catch {
     // This promise takes no handler.
   }
+  return true;
 }

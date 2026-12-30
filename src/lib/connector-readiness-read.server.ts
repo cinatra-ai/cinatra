@@ -42,10 +42,10 @@ async function versionThatMayAnswer(
 
 /** Asks what a version registered, and copies its answer. A promise in place of a value is never one. */
 async function plainAnswer(
-  { impl, read }: VersionKeyedReadiness,
+  { impl, read, isPromise }: VersionKeyedReadiness,
   userId: string | null,
 ): Promise<ConnectorReadiness | "malformed"> {
-  if (typeof read !== "function" || typeof readOnce(impl, "then") === "function") return "malformed";
+  if (isPromise || typeof read !== "function" || typeof readOnce(impl, "then") === "function") return "malformed";
   let answer: unknown;
   try {
     answer = await Reflect.apply(read, impl, [{ userId }]);
