@@ -194,7 +194,7 @@ Each row is one test with the same number.
   `Record` holds count as a whole, with all that the list or the `Record` is written with. With another key (`Props[keyof Props]`), with `infer`, and as an argument of a generic
   type of core that takes members out with a key or `infer`, each member counts. What a type parameter can be
   (`X extends React.ElementType`) counts where the type is put together from `X` or hands it on to another type,
-  not where a member holds one. When this was built, 487 of the 6775
+  not where a member holds one. When this was built, 487 of the 6777
   declarations in core were not read for one of these reasons.
 - A generic type that is itself a choice (`type T<X> = X extends string ? A : B`) is read by the members that both
   answers have; one that is made with it is read by its own.
