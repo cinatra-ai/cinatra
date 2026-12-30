@@ -566,7 +566,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      root flow; `flow.review-targets-not-supplied` (OAS-RUNTIME-013, its review
      step part) reads the steps marked for artifact review. The install roads call
      the same functions (`packages/extensions/check/src/agent-flow.mjs`,
-     `agent-flow-inputs.mjs` and `agent-flow-review.mjs`) and refuse.
+     `agent-flow-inputs.mjs` and `agent-flow-review.mjs`) and refuse. The same
+     reading compares `cinatra.llmRequirements` with the flow (cinatra#7022), as
+     warnings too: `manifest.agent-llm-requirements-missing` and
+     `manifest.agent-llm-requirements-differs`.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to
@@ -1696,7 +1699,7 @@ own repository runs them on itself. What each rule reads is written beside it.
 | What is refused | Rule |
 | --- | --- |
 | a manifest that names no extension kind, or an unknown one | `manifest.kind-missing-or-unknown` |
-| a file whose path differs only in capitals from a path the check looks up, no file having the exact path (any kind); a folder that differs so from `cinatra/`, `src/` or `skills/` of an agent, from `src/components/ui/` of an agent, a skill or a workflow, from `skills/` of any package that holds a skill there, or from a setup page path that is a folder (not a connector), no file standing in the exact folder; `skills/<name>/SKILL.md` with the file name in other capitals | `manifest.file-name-case` |
+| a file whose path differs only in capitals from a path the check looks up, no file having the exact path (any kind); a folder that differs so from `cinatra/`, `src/` or `skills/` of an agent, from `src/components/ui/` of an agent, a skill or a workflow, from `skills/` of any package that holds a skill there, or from a setup page path that is a folder (not a connector), no file standing in the exact folder; `skills/<name>/SKILL.md` with the file name in other capitals; the file of a display entry (artifact renderer, registry item, chat view) that is there only in other capitals, with the endings the check tries | `manifest.file-name-case` |
 | a program file an agent ships, declared or not; a link | `roles.program-file-in-agent` |
 | host-run code an agent declares: a tool module, a server entry, a renderer component, a chat view, a migrations directory | `roles.host-run-code-declared-in-agent`, `roles.migrations-dir-declared-in-agent` |
 | a flow step that calls `extension_tool`, or an API step that cannot be read (any kind) | `roles.extension-tool-step` |
@@ -1722,6 +1725,27 @@ same crossings (`checkBaselineAgainstBase`).
 An agent, a connector or a skill that states no SDK version (`cinatra.sdkAbiRange`)
 gets a warning that says what to write and refuses nothing
 (`manifest.sdk-abi-range-missing`, cinatra#7023).
+
+**What the manifest says alone** (cinatra#7704,
+`packages/extensions/check/src/manifest-values.mjs`). An installation refuses these with
+functions of its own; the check says it before. The kind rules of the installation do not
+call this file. The form of a name is narrower here than at every installation: an
+installation from a registry refuses a name without a scope. The full form is the one that
+the handlers of a connector and an artifact state; the loader of the extensions folder
+refuses another one for a connector.
+
+| What is refused | Rule |
+|---|---|
+| no `name` or no `version`; a connector or an artifact whose name is not `@<vendor>/<name>` | `manifest.package-identity` |
+| a `cinatra.agentDependencies` that is no map of names to ranges, names the package itself, or names a package that `cinatra.dependencies` does not have as needed | `manifest.agent-dependencies-invalid` |
+| a needed package in `cinatra.dependencies`, no peer, at a Git reference | `manifest.dependency-git-reference` |
+| in `cinatra/config.json` of a connector: an unknown key at the top, in `access` or in `access.scope`; an unknown scope; a `protected` that is not true or false | `manifest.connector-access-config-invalid` |
+| the retired field `cinatra.migrations` | `manifest.migrations-retired` |
+
+Not read yet: the folder that `cinatra.migrationsDir` names, a connector without a start
+file, a connector with `cinatra.visibility`, and that a connector with a fixed scope
+declares that one. The form of a version and of a range is not judged, and neither is the
+form of the name of an agent or a skill.
 
 **Stated limits.**
 
@@ -1845,6 +1869,94 @@ the package's published source files only (its walk skips `dist/`, `build/`,
     (`uiImportFiles` in `scripts/extensions/conformance-gate.mjs` does not
     enter it), while installation requires runtime dependencies to be bundled
     (`src/lib/extension-package-store-core.ts:445`).
+
+## The rules over the source text of a package (cinatra#7012)
+
+Seven rules read the source text of an extension package:
+`imports.core-internal`, `imports.deep-dist`, `imports.undeclared-sdk-subpath`,
+`imports.non-sdk-first-party`, `ctx-ports.undocumented-access`,
+`fs-ban.direct-filesystem-access` and `env-ban.direct-process-env-access`. They
+stand in `packages/extensions/check/src/source-rules.mjs`. The gate
+`scripts/extensions/conformance-gate.mjs` asks them; an installation does not.
+
+They are patterns over a text, not a reading of the code. The gate takes the
+comments out of the text first (`scripts/audit/lib/strip-comments.mjs`, with its
+own limits). The scope of each rule is its pattern: a form that the pattern does
+not match is not read.
+
+**What they read**
+
+- **An import** (`IMPORT_PATTERNS`), with a module name in quotes:
+  `import <names> from "…"` with a blank before the names, before `from` and
+  after it; `import "…"` with a blank; `export <names> from "…"` with a blank
+  before the names and after `from`; `require("…")`; `import("…")`. Names are
+  letters from `a` to `z`, digits, `_`, `*`, `{`, `}`, commas and blanks.
+- **The file system** (`FS_IMPORT_RE`): `fs` or `fs/promises`, with or without
+  `node:`, in quotes after `from` and a blank, in `require(` or in `import(`.
+- **The environment:** the text `process.env`.
+- **A port** (`CTX_ACCESS_RE`): the text `ctx.<name>`, in the start file and in
+  each file it exports from with `export * from "./…"` or
+  `export { … } from "./…"` (`LOCAL_REEXPORT_RE`), one step.
+- **The start file:** the text that `exports` gives for `cinatra.serverEntry`;
+  of an object its `default`, else its first text; without an entry there, the
+  path that `serverEntry` itself names.
+- **The files** of the import, file system and environment rules: those with the
+  ending `.ts`, `.tsx`, `.mts`, `.cts`, `.mjs`, `.cjs`, `.js` or `.jsx` under a
+  name in `files` of `package.json`, or under `src/` and `cinatra/` when `files`
+  is missing or empty. A name is compared as it is written, without a slash at
+  its end; an entry with `!` leaves out what lies under its name. Folders named
+  `dist`, `build`, `.next`, `coverage`, `node_modules` and `.git` are not entered.
+
+**Not read today; the next change of these rules reads them**
+
+- A form without the blank that the language does not need:
+  `import{a}from"@/lib/a"`, `import"@/a"`, `export{x}from"./boot"`,
+  `export*from"./boot"`; and one with a blank the pattern does not know:
+  `require ("…")`, `ctx .name`, a line break before `.name` or `.env`.
+- For the four import rules, a name with `$` or a letter outside `a` to `z`, or
+  in quotes, between `import` or `export` and `from`.
+- `import "node:fs"` without a name.
+- A module name in a template without a value; and, for the four import rules, one
+  with a type (`"…" as const`) and one before a second argument or a comma.
+- `ctx?.name`, `ctx!.name`, `(ctx as T).name`; the same three of `process`.
+- `export * as name from "./…"` in the start file.
+- The exact file that a re-export names: its ending is taken off first, so
+  `./boot.cjs` can give `boot.mjs`, and `./boot.service` is looked up as `boot`.
+- The conditions of `exports` in the order of the loader (`import`, `default`,
+  `require`).
+- In `files`: a name with `./` or `/` before it (`./src`), a pattern
+  (`src/**/*.ts`), the order of the entries, and the empty list. The next change
+  takes the list of files that npm publishes, which also reads `.npmignore` and
+  the files of `main` and `bin`.
+
+These are reported today although nothing is wrong, and the next change stops it:
+a text in quotes, in a template or between tags that mentions an import, `ctx.name`
+or `process.env`; `export { type T } from "./…"`, which makes the other file a
+file of ports; and a re-export into a folder that is not entered.
+
+**Not read, without a stage yet**
+
+- A loader under another name (`createRequire(…)("…")`, `const load =
+  createRequire(…)`), `require.resolve`, `import.meta.resolve`,
+  `import.meta.glob`, `new URL("…", import.meta.url)`, `vi.mock("…")`, a module
+  name in a variable, and a module named only by a type reference or in a comment.
+- A relative path that leaves the package, an alias other than `@/`, and the
+  `imports` field of `package.json`.
+- A built file in a folder other than `dist/`, and `"<package>/dist"` itself.
+- `ctx["name"]`, `const { name } = ctx`, `register({ name })`, a context under
+  another name, and a function of another file that is called with it.
+- A file that the start file imports and then exports, and a second step of
+  re-exports.
+- `process["env"]`, `const { env } = process`, `process` under another name,
+  `env` from `node:process`, and `import.meta.env`.
+- `process.getBuiltinModule("fs")`, and packages that read files for the caller.
+- A published source file beside `src/` and `cinatra/` when `files` is missing;
+  a file with another ending, such as `.vue`; a file in a linked folder.
+
+Reported although nothing is wrong, without a stage yet: a `ctx` of another kind in
+the start file or in a file it exports from, such as the second parameter of a
+callback; `env` of another object that is named `process`; a type that names
+`process.env` or the file system; and a subpath with `dist/` that a package declares.
 
 ## An agent asks a person through a surface of catalogue components (cinatra#5850)
 
