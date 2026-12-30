@@ -412,10 +412,11 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
 
   // The report names no step, but carries values of its own for all that names a stop. Another report records the stop
   // while this one is on its way: what it recorded stands, whole.
-  it.each<[string, "before" | "after", Stop["made"]]>([
+  it.each<[string, "before" | "after", Stop["made"], string?]>([
     ["just before this one is taken", "before", "changed"],
     ["right after this one was taken", "after", "both"],
-  ])("a pause that names no step leaves the stop as another report recorded it %s", async (_name, when, made) => {
+    ["at another task, just before this one is taken", "before", "changed", "another-task"],
+  ])("a pause that names no step leaves the stop as another report recorded it %s", async (_name, when, made, task) => {
     const run = await seedRun();
     let recorded: unknown[] = [];
     const all = async () => [await runRow(run), await stopOf(run), await storedRowsOf(run), await decisionsOf(run)];
@@ -427,7 +428,7 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
       if (when === "after") await theOther();
       return taken;
     });
-    await stopAtWaitingStep(run, { says: { cinatra_gate_node: { node: " late", attestation: "g1:late" } }, names: "ctx-late", made });
+    await stopAtWaitingStep(run, { says: { cinatra_gate_node: { node: " late", attestation: "g1:late" } }, names: "ctx-late", made, task });
     expect(recorded).toEqual([{ status: "pending_approval", error: null }, [taskOf(run), taskOf(run), run.contextId, claimOf(run)],
       [expect.objectContaining({ ambiguous: false }), expect.objectContaining({ ambiguous: false })], [expect.objectContaining({ status: "parked" })]]);
     expect(await all()).toEqual(recorded);

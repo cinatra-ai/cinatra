@@ -129,7 +129,9 @@ export async function tellStopForHeldCalls(args: {
   let outputsStored = false;
   const storeOutputs = async () => {
     outputsStored = true;
-    await args.storeStepOutputs(recorded);
+    // A run that waits was taken there by another report: what that one stored stands, whatever task it named.
+    await args.storeStepOutputs(async (tx) => (await recorded(tx)) || rowsOf(await tx.execute(
+      sql`SELECT 1 FROM ${sql.identifier(orgWriteLeaseSchemaName())}.agent_runs WHERE id = ${run.id} AND status = 'pending_approval'`)).length > 0);
   };
   const stop = async (): Promise<"handled" | "changed-nothing"> => {
     if (await recorded()) return "changed-nothing";
