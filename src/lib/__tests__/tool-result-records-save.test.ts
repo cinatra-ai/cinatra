@@ -43,9 +43,13 @@ vi.mock("../../../packages/objects/src/graphiti-client", () => ({
   searchNodes: async () => ({ nodes: [] }),
   identityHashToUuid: (hash: string, group: string) => "obj-" + group + "-" + hash,
 }));
-vi.mock("@/lib/objects/claim-activation-gate", () => ({
-  assertActivatedTypePayloadValid: () => {},
-  typeHasActiveDedicatedClaim: async () => true,
+/** Whether the type carries a dedicated claim, which the payload gate asks for. */
+let dedicated = true;
+/** The schema of the type as it is registered before each case: a note is required. */
+const original = vi.fn((data: unknown) => ({ success: typeof (data as { note?: unknown }).note === "string", data }));
+vi.mock("@/lib/objects/claim-activation-gate", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  typeHasActiveDedicatedClaim: () => dedicated,
 }));
 vi.mock("@/lib/objects/draftable-lock-gate", () => ({ assertDraftableWriteAllowed: async () => {} }));
 let orgRole = "member";
@@ -132,13 +136,15 @@ beforeEach(() => {
   note = "first";
   orgRole = "member";
   duringLookup = null;
+  dedicated = true;
+  original.mockClear();
   installed = [{
     id: "iext-1", packageName: "@example/connector", organizationId: null, version: "1.0.0", status: "active",
     dependencies: [{ packageName: "@example/records", kind: "artifact" }], source: { type: "verdaccio", version: "1.0.0" },
   }];
   objectTypeRegistry.removeByPackage("@example/records");
   objectTypeRegistry.register(
-    { type: TYPE, identityKey: (data: { key?: string }) => data.key ?? null, schema: { safeParse: (data: unknown) => ({ success: true, data }) } } as never,
+    { type: TYPE, identityKey: (data: { key?: string }) => data.key ?? null, schema: { safeParse: original } } as never,
     "@example/records",
   );
   vi.spyOn(console, "warn").mockImplementation(() => {}).mockClear();
@@ -189,6 +195,7 @@ describe("the records of a tool's result, saved", () => {
     expect(rows()).toEqual([]);
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("no longer stands"));
     expect(parsed).not.toHaveBeenCalled();
+    expect(original).toHaveBeenCalledWith(expect.objectContaining({ key: "k-1" }));
     if (later) expect(later).not.toHaveBeenCalled();
   });
 
@@ -203,6 +210,14 @@ describe("the records of a tool's result, saved", () => {
     await call("user-1");
     expect(rows()).toEqual([["user", "user-1", "private", "second"]]);
     expect(later).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("stores no record that the type's schema does not accept (dedicated claim: %s)", async (claimed) => {
+    dedicated = claimed;
+    note = undefined as never;
+    await call("user-1");
+    expect(rows()).toEqual([]);
+    expect(console.warn).toHaveBeenCalledTimes(1);
   });
 
   it("refuses an exact save of data that the type gives no identity", async () => {

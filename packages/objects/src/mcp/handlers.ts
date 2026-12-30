@@ -2733,6 +2733,15 @@ export function createObjectsPrimitiveHandlers() {
       // type BEFORE it is persisted. No-op for the generic fallback type (its
       // schema accepts any object) and for unclaimed types.
       await enforceActivatedTypePayload(persistedType, orgId, persistedData, held?.definition);
+      // An exact save is checked by the schema of its held type, whatever claim the type carries.
+      if (input.exactType && held?.definition.schema?.safeParse(persistedData).success !== true) {
+        throw new PrimitiveInvocationError({
+          code: OBJECTS_EXACT_TYPE_NOT_HELD,
+          message: `"${persistedType}" does not accept this record`,
+          retryable: false,
+          details: { attemptedType: persistedType },
+        });
+      }
       // The memory gates above key on the DECLARED `typeHint`, which is how
       // every memory write actually arrives — the type resolves statically on
       // an exact typeHint and the sync client always sends it. A save that

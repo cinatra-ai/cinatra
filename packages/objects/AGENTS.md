@@ -451,7 +451,7 @@ record is refused as before (`OBJECTS_COLLISION_ROW_DELETED`).
 
 | Code | Raised when |
 |---|---|
-| `OBJECTS_EXACT_TYPE_NOT_HELD` | `exactType: true` on data with neither an external id nor an identity of the type, or the type's registration changed or ended before the write |
+| `OBJECTS_EXACT_TYPE_NOT_HELD` | `exactType: true` on data with neither an external id nor an identity of the type, data the type's schema does not accept, or the type's registration changed or ended before the write |
 | `OBJECTS_IF_ABSENT_NO_IDENTITY` | `ifAbsent: true` on data the type gives no identity, so there is no record it could be absent by |
 
 `objectIdForIdentity(type, data, orgId)` (from `@cinatra-ai/objects/mcp-handlers`)
