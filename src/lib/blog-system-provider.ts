@@ -9,10 +9,10 @@ import "server-only";
 // Degraded mode: provider absent (connector not installed/active) →
 // `resolveBlogSystem()` returns null; callers degrade per feature (the draft
 // build throws a descriptive error surfaced by its existing failure path).
-// Core calls only `buildDraftPayload`: it calls neither the image member
-// (cinatra#4529) nor the converter lookup (cinatra#4862). Both stay optional
-// on the SDK type for extensions that still register them, so the guard below
-// checks the one member core calls.
+// No product code of core calls a member now. The image member (cinatra#4529)
+// and the converter lookup (cinatra#4862) stay optional on the SDK type for
+// extensions that still register them, so the guard below checks only
+// `buildDraftPayload`.
 
 import type { BlogSystemProvider } from "@cinatra-ai/sdk-extensions";
 import { BLOG_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";

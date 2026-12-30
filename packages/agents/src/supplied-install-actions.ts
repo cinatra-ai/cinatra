@@ -48,6 +48,7 @@ import type {
   SuppliedReplacementQuestion,
 } from "./supplied-install-replacement";
 import type { SuppliedPackageKind } from "@cinatra-ai/extension-types";
+import type { NotInstalledDependencies } from "@cinatra-ai/extensions/manifest-dependencies";
 import { adminFacingSuppliedInstallRefusal } from "./supplied-install-refusal-copy";
 import type { ReloadResult } from "./wayflow-reload-client";
 import { runtimeMountFailureReason } from "./wayflow-preflight";
@@ -108,7 +109,7 @@ export type SuppliedPackagePreview = {
 };
 
 export type SuppliedInstallResult =
-  | {
+  | NotInstalledDependencies & {
       ok: true;
       kind: SuppliedPackageKind;
       packageName: string;
@@ -963,6 +964,7 @@ async function installAtScope(
       }
     }
 
+    const { readNotInstalledDependencies } = await import("@cinatra-ai/extensions/manifest-dependencies");
     return {
       ok: true,
       kind: candidate.kind,
@@ -972,6 +974,11 @@ async function installAtScope(
       ...(replacedVersion ? { replacedVersion } : {}),
       ...(uploadConsent ? { uploadConsent } : {}),
       ...(warnings.length > 0 ? { warnings } : {}),
+      ...(await readNotInstalledDependencies(
+        candidate.packageName,
+        () => JSON.parse(candidate.packageJson ?? "null") as unknown,
+        scope.rowOwnership,
+      )),
     };
   };
 
