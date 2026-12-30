@@ -22,8 +22,8 @@ const over = (read, cinatra, name = "src/a.ts") => (code) => {
 };
 const connector = over(rules.connectorWorkFindings, { kind: "connector" });
 const assistant = over(rules.assistantChatFindings, { kind: "connector", llmProvider: { abiVersion: 2, provider: "openai" } });
-const loadedPeers = over(rules.hostPeerValueImportFindings, { kind: "connector", serverEntry: "./src/a.ts" });
-const [PEER, PEER_2] = rules.HOST_PEER_PACKAGES;
+/** What the code loads at run time. Answers with a text where the reader is missing, so a test fails at what it asks. */
+const loads = (code) => rules.runtimeLoads?.("a.ts", code) ?? "the reader is missing";
 const shipped = (code) => {
   const files = { "cinatra/a.mjs": code, "lib/b.mjs": "" };
   return rules.agentFilesShippedFromTree({ name: "@example-org/made-up", files: ["cinatra"] }, Object.keys(files), (rel) => files[rel]);
@@ -37,11 +37,9 @@ describe("reads a code file that is one long chain", () => {
     ["a text for the knowledge graph", (code) => rules.episodeWriteLines("a.ts", code), inChain("ctx.addGraphitiEpisodeForObject(x)"), [[FIRST], [LAST]]],
     ["an import of the UI package", (code) => rules.uiImportSpecifiers("a.ts", code), besideChain('import { Button } from "@cinatra-ai/sdk-ui";'), Array(4).fill(["@cinatra-ai/sdk-ui"])],
     ["an import", (code) => rules.moduleSpecifiers("a.ts", code), inChain('import("made-up")'), Array(2).fill(["made-up"])],
-    ["an import at run time", loadedPeers, inChain(`import("${PEER}")`), Array(2).fill([PEER])],
-    // red-first-pin: and finds a require() at run time in it
-    ["a require() at run time", loadedPeers, inChain(`require("${PEER}")`), Array(2).fill([PEER])],
-    // red-first-pin: and finds a require() beside a chain of calls on one value in it
-    ["a require() beside a chain of calls on one value", loadedPeers, [`require("${PEER}");\nq${".a()".repeat(20_000)};\nexport class A { m() { return require("${PEER_2}"); } }\n`], [[PEER, PEER_2]]],
+    ["an import at run time", loads, inChain('import("made-up")'), Array(2).fill([{ spec: "made-up", form: "import" }])],
+    ["a require() at run time", loads, inChain('require("made-up")'), Array(2).fill([{ spec: "made-up", form: "require" }])],
+    ["a require() beside a chain of calls on one value", loads, [`require("made-up");\nq${".a()".repeat(20_000)};\nexport class A { m() { return require("other"); } }\n`], [[{ spec: "made-up", form: "require" }, { spec: "other", form: "require" }]]],
     ["the name of a rule", (code) => [...rules.ruleNamesInCode("a.ts", code)], inChain('({ rule: "made.up" })'), Array(2).fill(["made.up"])],
     ["a call of a chat route", connector, inChain('fetch("/api/chat")'), Array(2).fill(["connector.calls-chat-route"])],
     ["a provider that an assistant may not register", assistant, inChain('ctx.capabilities.registerProvider("chat-user-context", {})'), Array(2).fill(["chat-user-context"])],
