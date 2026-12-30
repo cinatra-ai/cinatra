@@ -284,7 +284,7 @@ describe("POST /api/artifacts/upload", () => {
     expect(await response.json()).toEqual({ ok: false, error: "Forbidden" });
   });
 
-  it("the classifier signal takes 256 characters of the chat id, the place takes all of it", async () => {
+  it("a chat id longer than 256 characters decides the place and gives no classifier signal", async () => {
     getAuthSession.mockResolvedValue({
       user: { id: "u1" },
       session: { activeOrganizationId: "org1" },
@@ -301,10 +301,12 @@ describe("POST /api/artifacts/upload", () => {
         originKind: "upload",
       },
     });
-    const longId = "t".repeat(1000);
+    const longId = "t".repeat(257);
     await POST("hi", { filename: "a.txt", chatThreadId: longId });
-    const call = writeUploadedArtifact.mock.calls[0]?.[0] as Record<string, unknown>;
-    expect((call?.chatContextSource as { threadId: string }).threadId).toHaveLength(256);
+    await POST("hi", { filename: "a.txt", chatThreadId: longId.slice(1) });
+    const [call, atTheLimit] = writeUploadedArtifact.mock.calls.map(([input]) => input as Record<string, unknown>);
+    expect(call).not.toHaveProperty("chatContextSource");
+    expect(atTheLimit.chatContextSource).toEqual({ threadId: longId.slice(1) });
     await (call.place as () => Promise<unknown>)();
     expect(placeOfChatFile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadId: longId }));
   });

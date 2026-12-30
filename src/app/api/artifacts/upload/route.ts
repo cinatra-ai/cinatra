@@ -11,6 +11,7 @@ import { AuthzError } from "@/lib/authz/errors";
 // creation is enabled on the semantic model. BlobTooLargeError remains as the
 // only expected artifact-service throw handled by this route.
 import { BlobTooLargeError } from "@cinatra-ai/artifacts";
+import { CLASSIFIER_SIGNALS_CAPS } from "@cinatra-ai/objects/classifier-signals";
 
 // Upload ingestion API. Node runtime is required for fs and streaming support.
 // The route is CREDENTIAL-gated (session OR the widget branch below) and
@@ -156,13 +157,9 @@ export async function POST(request: Request): Promise<Response> {
   // x-artifact-filename/x-artifact-title convention, carries a chat-thread
   // handle. The service-layer composer authorizes via
   // readChatThreadForClassifier; unknown, cross-user, or wrong-org threads are
-  // silently omitted. Cap the header value at 256 chars so a bad caller cannot
-  // exhaust the signals byte cap before validation.
-  const rawThreadHeader = request.headers.get("x-artifact-chat-thread-id");
-  const chatThreadId =
-    typeof rawThreadHeader === "string" && rawThreadHeader.length > 0
-      ? rawThreadHeader.slice(0, 256)
-      : undefined;
+  // silently omitted. An id longer than the signal holds gives no signal; it is
+  // never shortened, because a shorter id can name another chat.
+  const chatThreadId = request.headers.get("x-artifact-chat-thread-id") || undefined;
 
   try {
     const result = await createUploadedArtifact({
@@ -182,10 +179,11 @@ export async function POST(request: Request): Promise<Response> {
         request.body as ReadableStream<Uint8Array>,
       ),
       maxBytes: MAX_UPLOAD_BYTES,
-      ...(chatThreadId ? { chatContextSource: { threadId: chatThreadId } } : {}),
-      // The place needs the whole id: two chats can share its first 256 characters.
-      ...(rawThreadHeader && admin !== null
-        ? { place: () => placeOfChatFile({ threadId: rawThreadHeader, userId, orgId, isPlatformAdmin: admin }) }
+      ...(chatThreadId && chatThreadId.length <= CLASSIFIER_SIGNALS_CAPS.maxThreadIdChars
+        ? { chatContextSource: { threadId: chatThreadId } }
+        : {}),
+      ...(chatThreadId && admin !== null
+        ? { place: () => placeOfChatFile({ threadId: chatThreadId, userId, orgId, isPlatformAdmin: admin }) }
         : {}),
     });
     return Response.json({ ok: true, ...result }, { status: 201 });

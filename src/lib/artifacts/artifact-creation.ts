@@ -754,7 +754,9 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
       sizeBytes: authoritative.sizeBytes,
     };
     let chatContext: ClassifierSignals["chatContext"] | undefined;
-    if (input.chatContextSource?.threadId && input.createdBy) {
+    // A file of a project is open to more people than the chat, so it carries no
+    // messages of the chat.
+    if (input.chatContextSource?.threadId && input.createdBy && !place?.projectId) {
       // Static import (cinatra#104): this module ALREADY has database.ts in
       // its static import graph, and database.ts is an ASYNC module under
       // Turbopack dev — a runtime `require("@/lib/database")` returns the

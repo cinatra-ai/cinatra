@@ -7,6 +7,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import Module from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "pg";
@@ -19,13 +20,6 @@ vi.mock("@/lib/auth", () => ({ auth: { api: { getSession: async () => null } } }
 vi.mock("@/lib/auth-session", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/auth-session")>()),
   getAuthSession: async () => ({ user: { id: "ada", role }, session: { activeOrganizationId: "org" } }),
-}));
-vi.mock("@/lib/database", async () => ({
-  ...(await import("@/lib/postgres-config")),
-  ensurePostgresSchema: () => {},
-  readChatThreadForClassifier: () => null,
-  readMetadataValueFromDatabase: (_key: string, fallback: unknown) => fallback,
-  writeMetadataValueToDatabase: () => {},
 }));
 vi.mock("@/lib/postgres-schema-init", () => ({ ensurePostgresSchema: () => {} }));
 // The type of the file is not under test.
@@ -44,7 +38,7 @@ const lane = `chat_file_${randomUUID().replaceAll("-", "")}`;
 
 // Ada uploads; her active organization is `org`. She is in `team`, not in `other`.
 const rows = `
-  TRUNCATE public."organization", public."user", public."member", public."team", public."teamMember",
+  TRUNCATE cinatra.representation, cinatra.assistant_turns, public."organization", public."user", public."member", public."team", public."teamMember",
     cinatra.projects, cinatra.project_access, cinatra.project_co_owners, cinatra.assistant_threads,
     cinatra.objects, cinatra.resource CASCADE;
   INSERT INTO public."organization" (id, name, slug, "createdAt")
@@ -80,6 +74,13 @@ const rows = `
   INSERT INTO cinatra.assistant_threads (id, owner_user_id, org_id, project_id)
     SELECT 'project ' || id, 'ada', 'org', id FROM cinatra.projects;
 `;
+// Every chat holds one message, which names the chat.
+const messages = `
+  INSERT INTO cinatra.assistant_turns (id, thread_id, role, status, ordinal, content)
+    SELECT 'legacy:' || id, id, 'user', 'completed', 0,
+      jsonb_build_object('id', id, 'role', 'user', 'content', 'said in ' || id)
+      FROM cinatra.assistant_threads;
+`;
 const inProject = (id: string) => ({ owner_level: "organization", owner_id: "org", visibility: "private", project_id: id });
 const inTeam = (id: string) => ({ owner_level: "team", owner_id: id, visibility: "team", project_id: null });
 const ofPerson = (id: string) => ({ owner_level: "user", owner_id: id, visibility: "private", project_id: null });
@@ -108,6 +109,14 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
     const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
     const { replayStoreSchema } = await import("@/lib/test-support/store-schema-replay");
     await replayStoreSchema(db, buildCreateStoreSchemaQueries("cinatra"), { additionalHeads: ["DO $$ "] });
+    // The reader of the messages loads these two at run time, by names that only the build resolves.
+    const loaded: Record<string, unknown> = {
+      "@/lib/assistant-thread-store": await import("@/lib/assistant-thread-store"),
+      "@cinatra-ai/objects/classifier-signals": await import("@cinatra-ai/objects/classifier-signals"),
+    };
+    const loader = Module as unknown as { _load: (name: string, ...rest: unknown[]) => unknown };
+    const load = loader._load;
+    vi.spyOn(loader, "_load").mockImplementation((name, ...rest) => loaded[name] ?? load(name, ...rest));
     const { objectTypeRegistry } = await import("@cinatra-ai/objects/registry");
     const { z } = await import("zod");
     objectTypeRegistry.register({
@@ -128,6 +137,7 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
     const { getPostgresAsyncPool } = await import("@/lib/db/pooled");
     const { getPostgresConnectionString } = await import("@/lib/postgres-config");
     await Promise.all([betterAuthPool.end(), getPostgresAsyncPool(getPostgresConnectionString()).end()]);
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     rmSync(root, { recursive: true, force: true });
@@ -138,7 +148,7 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
 
   beforeEach(async () => {
     role = "user";
-    await db.query(rows);
+    await db.query(rows + messages);
   });
 
   async function upload(threadId: string) {
@@ -151,6 +161,28 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
     const files = await db.query("SELECT owner_level, owner_id, visibility, project_id FROM cinatra.objects");
     return { status: response.status, body: await response.json(), files: files.rows };
   }
+
+  /** What the stored file carries of a chat, to help to recognize its type. */
+  async function chatOfFile() {
+    const { rows: stored } = await db.query("SELECT classifier_signals AS signals FROM cinatra.representation");
+    expect(stored).toHaveLength(1);
+    expect(stored[0].signals.upload).toMatchObject({ filename: "a.txt" });
+    return stored[0].signals.chatContext;
+  }
+  const saidIn = (threadId: string) => ({ threadId, messages: [{ role: "user", content: `said in ${threadId}` }] });
+
+  it.each(["personal", "team"])("%s: the file carries the messages of its own chat", async (threadId) => {
+    expect((await upload(threadId)).status).toBe(201);
+    expect(await chatOfFile()).toEqual(saidIn(threadId));
+  });
+
+  it.each(["project own", "project granted", "team, moved into a project"])(
+    "%s: the file belongs to a project, so it carries no messages of the chat",
+    async (threadId) => {
+      expect((await upload(threadId)).status).toBe(201);
+      expect(await chatOfFile()).toBeUndefined();
+    },
+  );
 
   it.each([
     ["personal", ofPerson("ada")],
@@ -213,9 +245,16 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
         ($1, 'ada', 'org', NULL, NULL), ($2, NULL, NULL, 'team', NULL), ($3, 'ada', 'org', NULL, 'own')`,
       [prefix, `${prefix}-team`, `${prefix}-project`],
     );
+    await db.query("DELETE FROM cinatra.assistant_turns");
+    await db.query(messages);
     expect(await upload(`${prefix}-team`)).toMatchObject({ status: 201, files: [inTeam("team")] });
-    await db.query("DELETE FROM cinatra.objects");
+    expect(await chatOfFile()).toBeUndefined();
+    await db.query("TRUNCATE cinatra.objects, cinatra.representation CASCADE");
     expect(await upload(`${prefix}-project`)).toMatchObject({ status: 201, files: [inProject("own")] });
+    expect(await chatOfFile()).toBeUndefined();
+    await db.query("TRUNCATE cinatra.objects, cinatra.representation CASCADE");
+    expect(await upload(prefix)).toMatchObject({ status: 201, files: [ofPerson("ada")] });
+    expect(await chatOfFile()).toEqual(saidIn(prefix));
   });
 
   describe("a platform administrator", () => {
