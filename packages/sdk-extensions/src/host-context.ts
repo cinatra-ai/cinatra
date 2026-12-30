@@ -325,7 +325,9 @@ export type HostAuthSessionPort = {
  * repeated call makes no second item. `resultField` is the field of the
  * handler's result that holds one record or a list of them. The host stores
  * each as the own, private record of the person the call is made for, under that
- * person's rights; a call without such a person or organisation stores nothing.
+ * person's rights; inside an agent run the run's scope decides owner and
+ * visibility, as for every record of that run. A call without such a person or
+ * organisation, and one of a service account, stores nothing.
  * A save that fails never fails the call. Only the default version of a package
  * may state records: a side-by-side version that does is refused at registration.
  *

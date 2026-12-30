@@ -243,6 +243,19 @@ describe("objects_save definedBy (cinatra#4859)", () => {
     ]);
   });
 
+  it("gives the record of an agent run the owner the run's scope states", async () => {
+    register(OWNER);
+    await handlers["objects_save"]({
+      primitiveName: "objects_save", input: { rawData: { key: "a" }, typeHint: TYPE, definedBy: [OWNER] },
+      actor: actorContextToObjectsEnvelope({
+        principalType: "HumanUser", principalId: "usr-9", organizationId: "org-1", orgRole: "member",
+        authSource: "worker", policyVersion: "v1", oboCeiling: [{ tier: "team", id: "team-1" }],
+      } as never),
+      mode: "agentic",
+    } as never);
+    expect([...store.values()][0]).toMatchObject({ ownerLevel: "team", ownerId: "team-1", visibility: "team" });
+  });
+
   it("lets no second person of the same organization read the record of a call", async () => {
     register(OWNER);
     const person = (principalId: string) => actorContextToObjectsEnvelope({

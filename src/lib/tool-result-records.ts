@@ -105,7 +105,10 @@ export async function storeToolResultRecords(
     }
     // A record is stored as a person's own and private; without a person it would be open to
     // the whole organisation, so nothing is stored.
-    const userId = person.userId;
+    // A service account carries its creator's id (`userIsCaller` false): that is no person
+    // who made the call.
+    const frame = mcpRequestContextStorage.getStore();
+    const userId = !frame?.a2aActorContext && frame?.userIsCaller === false ? undefined : person.userId;
     if (!userId) {
       report("the call names no person whose record it would be");
       return;
@@ -116,7 +119,6 @@ export async function storeToolResultRecords(
       return;
     }
     // An agent run's ceiling travels with the save, so that its record is no wider than the run.
-    const frame = mcpRequestContextStorage.getStore();
     const oboCeiling =
       (await resolveExtensionActorContext())?.oboCeiling ??
       (frame?.a2aActorContext ? undefined : frame?.oboCeiling);

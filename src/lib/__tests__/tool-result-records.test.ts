@@ -165,6 +165,7 @@ describe("the records a tool's result states", () => {
     ["the call names no person", { orgId: "org-1" }, "member", "names no person"],
     ["an agent-to-agent caller has no person", { ...FRAME, a2aActorContext: { orgId: "org-2" } }, "member", "names no person"],
     ["the caller is no member", FRAME, undefined, "no member"],
+    ["the frame's person is not the caller", { ...FRAME, userIsCaller: false }, "member", "names no person"],
   ])("stores nothing when %s", async (_name, frame, role, why) => {
     membership = role;
     await inFrame(frame, () => register(RECORDS, { record: RECORD })({}));
