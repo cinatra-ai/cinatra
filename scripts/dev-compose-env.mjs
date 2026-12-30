@@ -130,10 +130,11 @@ if (process.argv.includes("--json")) {
     process.stderr.write(`[dev-compose-env] ⚠ ${line}\n`);
   }
 
-  // STRIP THE PROVIDER VARIABLES FIRST (cinatra#2582). The bring-ups that eval
-  // this step end with `npm run kg:up`, whose resolver has a documented
-  // `OPENAI_API_KEY` fallback. It reads that from this checkout's `.env.local`
-  // through node; a value that some other shell setting left behind is not it.
+  // STRIP THE PROVIDER VARIABLES FIRST (cinatra#2582). `npm run kg:up` has a
+  // documented `OPENAI_API_KEY` fallback, which it reads from this checkout's
+  // `.env.local` through node. Where it runs in the shell that evals this step
+  // (`npm run services`, `npm run kg:refresh`), a value the shell held before is
+  // not it. `make dev` runs it in a shell of its own, which this does not reach.
   process.stdout.write(`unset ${GRAPHITI_GENERATED_NAMES.join(" ")}\n`);
 
   const lines = [];

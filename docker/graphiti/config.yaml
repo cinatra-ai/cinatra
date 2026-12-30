@@ -28,8 +28,8 @@
 # at startup. `CrossEncoderFactory` builds an `OpenAIRerankerClient` from the LLM
 # provider block whether or not a key exists, and `AsyncOpenAI(api_key=None)`
 # raises `Missing credentials`. `docker-compose.yml` hands over the same keyless
-# values, written out, and a start of the image without any provider variable
-# boots on the ones here.
+# values, written out, and a start
+# with this file and no provider variable boots on the ones here.
 #
 # The server reads this file because compose starts it with `--config`. That
 # argument is the only way to name it: the server overwrites a CONFIG_PATH
@@ -55,8 +55,7 @@ server:
   port: 8000
 
 llm:
-  # Overridden by LLM__PROVIDER / LLM__MODEL / LLM__PROVIDERS__*__API_KEY from
-  # the generated env file. `openai` here is only the shape the server falls
+  # Overridden by the LLM__* variables of the container. `openai` here is only the shape the server falls
   # back to when nothing is configured; with no key it extracts nothing.
   provider: "openai"
   model: "gpt-5.5"
@@ -64,7 +63,7 @@ llm:
   providers:
     openai:
       # See the header: a named sentinel + a no-egress URL, both overridden by
-      # the generated env file when a provider is actually configured.
+      # `npm run kg:up` when this provider is actually configured.
       api_key: "cinatra-no-extraction-provider-configured"
       api_url: "http://kg-embedder:8080/v1"
     anthropic:
@@ -72,8 +71,7 @@ llm:
       max_retries: 3
 
 embedder:
-  # Overridden by EMBEDDER__PROVIDER / EMBEDDER__MODEL / EMBEDDER__DIMENSIONS /
-  # EMBEDDER__PROVIDERS__OPENAI__API_URL from the generated env file.
+  # The EMBEDDER__* variables of the container say the same.
   #
   # The embedder is ALWAYS the local `kg-embedder` service, whatever key there is
   # (why: scripts/gen-graphiti-env.mjs), addressed through the `openai` provider

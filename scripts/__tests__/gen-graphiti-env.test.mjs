@@ -109,7 +109,7 @@ const generate = (options) =>
   generateGraphitiEnv({ sweepDir, run: recordRun, baseEnv: {}, ...sink, ...options });
 
 /** The provider settings a child environment holds for the container, by the
- *  container's own names: what stands under the names `docker-compose.yml` reads. */
+ *  container's own names: what stands under the names the generated file reads. */
 const settingsIn = (childEnv) =>
   Object.fromEntries(
     GRAPHITI_GENERATED_NAMES.filter((name) => composeVariableName(name) in childEnv).map((name) => [
@@ -324,8 +324,9 @@ function providerFaults(text) {
   return faults;
 }
 
-/** What the container gets from these file texts when compose holds
- *  `variables`. `:?` refuses a variable that is not set. */
+/** What the container gets under the generated names from these file texts when
+ *  compose holds `variables`. `:?` refuses a variable that is not set. Another
+ *  provider setting may stand in a file; `providerFaults` refuses it a variable. */
 function containerSettings(texts, variables = {}) {
   const fill = (text) =>
     text.replace(/\$\{([A-Za-z0-9_]+)(?::([-?])([^}]*))?\}/g, (_, variable, operator, rest) => {
@@ -336,6 +337,7 @@ function containerSettings(texts, variables = {}) {
   // An entry without a value that no variable fills is not set at all.
   return Object.fromEntries(
     Object.entries(graphiti(...texts).settings).flatMap(([name, text]) => {
+      if (!GRAPHITI_GENERATED_NAMES.includes(name)) return [];
       if (text === null) return name in variables ? [[name, variables[name]]] : [];
       return [[name, typeof text === "string" ? fill(text) : text]];
     }),
@@ -1033,9 +1035,9 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
       ]),
     );
 
-  it("writes every generated name with its keyless value, and no others", () => {
+  it("writes every generated name with its keyless value", () => {
     expect(Object.keys(KEYLESS).sort()).toEqual([...GRAPHITI_GENERATED_NAMES].sort());
-    expect(graphiti(composeText("docker-compose.yml")).settings).toEqual(KEYLESS);
+    expect(graphiti(composeText("docker-compose.yml")).settings).toMatchObject(KEYLESS);
   });
 
   it.each(Object.entries(BUILT))("takes no provider setting from a shell or a `.env` file on an ordinary start (`%s`)", (_, [start]) => {

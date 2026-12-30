@@ -273,16 +273,12 @@ load_generated_env() {
 #                runs with llm.provider=anthropic and the local embedder floor —
 #                the shape `scripts/gen-graphiti-env.mjs` hands over for an
 #                install whose committed provider is Anthropic. It proves the
-#                claim the floor exists for: an Anthropic install BOOTS and RANKS
-#                with exactly ONE vendor, because Anthropic publishes no
+#                claim the floor exists for: an Anthropic install BOOTS and FINDS
+#                ITS ROWS with exactly ONE vendor, because Anthropic publishes no
 #                embeddings API and the vectors come from the local service.
-#                The openai provider block is left at its config.yaml defaults
-#                (named sentinel + no-egress URL) ON PURPOSE: CrossEncoderFactory
-#                may still construct a reranker from it, and the sentinel is what
-#                keeps that construction from raising — see the keyless tier.
-#                Extraction itself is only exercised when ANTHROPIC_API_KEY is
-#                supplied; without it this tier asserts boot + ranking, and says
-#                so rather than implying a proof it did not run.
+#                The openai provider block is not set here.
+#                Extraction is NOT exercised, with or without ANTHROPIC_API_KEY:
+#                this tier asserts boot + recovery by a query, and says so.
 # ---------------------------------------------------------------------------
 start_graphiti() {
   local tier="$1"
@@ -411,9 +407,8 @@ wa_group_end
 # still pass with `llm.provider=anthropic`.
 #
 # This tier needs NO secret: it asserts that the server boots on the Anthropic
-# provider block and that seeding + ranking (embedder-only work) still resolve
-# rows deterministically. Anthropic EXTRACTION is only exercised when
-# ANTHROPIC_API_KEY is set, and the arm never claims otherwise.
+# provider block and that a seeded row is found by a query. Anthropic EXTRACTION
+# is not exercised, and the arm never claims otherwise.
 # ---------------------------------------------------------------------------
 wa_group_start "works-after graphiti tier 1b — anthropic provider selection on the local embedder floor"
 start_graphiti anthropic
@@ -422,11 +417,7 @@ GRAPHITI_URL="$GRAPHITI_URL" WORKS_AFTER_MARKER="$MARKER" WORKS_AFTER_TIER="keyl
   WORKS_AFTER_DEADLINE_MS="${WORKS_AFTER_DEADLINE_MS:-120000}" \
   wa_node --conditions=react-server --import tsx "${REPO_ROOT}/scripts/ci/works-after/rt/graphiti-roundtrip.ts" \
   || fail "graphiti tier 1b (anthropic provider selection + deterministic recovery on the local embedder) failed."
-if [ -n "${ANTHROPIC_API_KEY:-}" ]; then
-  wa_info "tier 1b ran with a real ANTHROPIC_API_KEY — anthropic extraction exercised"
-else
-  wa_info "tier 1b ran WITHOUT an anthropic key — boot + local-embedder ranking proven; anthropic extraction NOT exercised"
-fi
+wa_info "tier 1b: boot + recovery by a query proven; anthropic extraction NOT exercised"
 wa_group_end
 
 # ---------------------------------------------------------------------------

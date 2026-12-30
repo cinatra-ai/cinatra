@@ -71,9 +71,8 @@ import {
   parseHostPort,
   shouldDiagnoseDrift,
 } from "../lib/docker-port-drift.mjs";
-// The one list of provider variables the graphiti service takes from the
-// compose process's environment. Imported rather than re-typed so the strip the
-// entry points perform cannot drift from what the service declares.
+// The one list of provider variables the indexer gets. Imported rather than
+// re-typed so the strip the entry points perform cannot drift from it.
 import { GRAPHITI_GENERATED_NAMES, indexerStartCommand } from "../gen-graphiti-env.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -3381,8 +3380,8 @@ describe("whole-stack entry points — the guard the Makefile and package.json a
 
   // …and no other shell setting stands in for the key: the resolver behind `kg:up`
   // has a documented `OPENAI_API_KEY` fallback, which it reads from this checkout's
-  // `.env.local`. The shared step strips the provider variables, so every caller of
-  // the guarded chain is covered at once; the list is read from the generator so a
+  // `.env.local`. The shared step strips the provider variables in the shell that
+  // evals it (`make dev` runs `kg:up` in another one); the list is read from the generator so a
   // variable added there cannot escape the strip (cinatra#2582).
   it("strips every provider variable in the step the whole-stack bring-ups eval", () => {
     const emitted = spawnSync("node", [SHARED_STEP], { encoding: "utf8" });

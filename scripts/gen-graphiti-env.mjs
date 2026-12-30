@@ -383,7 +383,7 @@ export const GRAPHITI_GENERATED_NAMES = [
   "OPENAI_API_KEY",
 ];
 
-/** The variable `docker-compose.yml` reads a container setting from. A name of
+/** The variable the generated file reads a container setting from. A name of
  *  our own, so that no shell and no `.env` file supplies it by accident. */
 export const composeVariableName = (name) => `CINATRA_KG_${name}`;
 
