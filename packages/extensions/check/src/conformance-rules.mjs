@@ -347,6 +347,7 @@ export const RULE_DAYS = Object.freeze({
   "2026-12-30": [
     "flow.model-step-not-read",
     "flow.review-targets-not-supplied",
+    "secrets.key-in-package",
   ],
 });
 
@@ -354,6 +355,7 @@ export const RULE_DAYS = Object.freeze({
 export const SUBMISSION_RULES = Object.freeze({
   installScript: "install.lifecycle-script",
   machineCode: "install.machine-code",
+  secret: "secrets.key-in-package",
 });
 
 // ---------------------------------------------------------------------------
