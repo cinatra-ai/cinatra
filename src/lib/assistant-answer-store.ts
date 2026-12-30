@@ -45,6 +45,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { runPostgresQueriesAsync } from "@/lib/postgres-async";
+import { LONGER_WHEN_LEFT, LONGER_WHEN_LEFT_MS } from "@/lib/assistant-thread-schema";
 import type { AssistantThread } from "@/lib/assistant-thread-store";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
@@ -59,7 +60,7 @@ export const ANSWER_RENEW_MS = 3_000;
 /** The same for an answer without a place. It holds up nobody, so this is long: no
  *  living server stands still for that time. When its server is gone, a claim after
  *  that time closes it. */
-export const LEFT_LEASE_MS = 600_000;
+export const LEFT_LEASE_MS = ANSWER_LEASE_MS + LONGER_WHEN_LEFT_MS;
 /** How long one word of a reader counts. */
 const READER_MS = 10_000;
 /** How long a claim waits at most. An answer whose server says nothing has lost its place
@@ -81,11 +82,6 @@ const inMs = (parameter: string) => `clock_timestamp() + ${parameter}::int * int
  *  request says would let anybody start a second answer beside the first. */
 const several = (thread: string) =>
   `COALESCE((SELECT scalars->>'slackMode' FROM ${THREADS} WHERE id = ${thread}) = 'true', false)`;
-/** How much longer the lease of an answer is that its page cannot read any more. It is
- *  renewed as often as the others. A last renewal from before that can still have given it
- *  the short one. */
-const LONGER_WHEN_LEFT = `CASE WHEN end_reason = 'left' AND lease_expires_at > clock_timestamp() + ${ANSWER_LEASE_MS} * interval '1 millisecond'
-  THEN ${LEFT_LEASE_MS - ANSWER_LEASE_MS} ELSE 0 END * interval '1 millisecond'`;
 /** Another request than the one that started it reads this answer. */
 const IS_READ = "EXISTS (SELECT 1 FROM jsonb_each_text(read_by) reader WHERE reader.value::timestamptz > clock_timestamp())";
 
@@ -346,7 +342,8 @@ export type AnswerOrder =
  * With `left`, the page that started it cannot read it any more, and the renewal also gives
  * up the place. With `gone` that page went away, and the renewal tells the answer to stop.
  * Neither happens while another request reads the answer. Every renewal of such an answer
- * says it, so it is no loss when one of them fails.
+ * says it, so it is no loss when one of them fails. A renewal from before that comes late
+ * leaves the lease as it is.
  */
 export async function checkAnswer(
   runId: string,
@@ -360,7 +357,7 @@ export async function checkAnswer(
   const set = options.left
     ? `lease_expires_at = CASE WHEN ${IS_READ} THEN ${inMs("$2")} ELSE ${inMs("$3")} END,
        answer_slot = CASE WHEN ${IS_READ} THEN answer_slot END, end_reason = CASE WHEN ${IS_READ} THEN end_reason ELSE 'left' END`
-    : `lease_expires_at = ${inMs("$2")}`;
+    : `lease_expires_at = CASE WHEN end_reason = 'left' THEN lease_expires_at ELSE ${inMs("$2")} END`;
   const stop = options.gone ? `, stop_requested_at = CASE WHEN NOT ${IS_READ} THEN clock_timestamp() END` : "";
   const renew = {
     text: `UPDATE ${TURNS} SET ${set}${stop} WHERE run_id = $1 AND status = 'running' AND stop_requested_at IS NULL`,
