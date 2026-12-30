@@ -822,6 +822,8 @@ export type RunToolCallRelease =
  * ends as failed. The time limit counts from the moment the release is asked for: past it, the tool does not start,
  * and an answer that arrives past it is late: the caller hears that no answer came in time, and the row says how it ended.
  * An end that cannot be written is thrown, except after the tool answered in time; the call stays used up.
+ *
+ * @internal Only tests call it until the road that decides about a held call does.
  */
 export async function releaseRunToolCall(
   input: { pendingCallId: string; runId: string; orgId: string; decidedBy: string },
