@@ -15,7 +15,7 @@ import {
   deriveProjectionGroupId,
   deriveScopeLane,
   entryMark,
-  hasEntryMark,
+  markedRow,
   readProjectionEpochs,
 } from "./graphiti-projection-policy";
 // Claimed-row projection (#1427 AC-3) now resolves the disposition through the
@@ -420,10 +420,19 @@ function resolveClaimedRowProjection(row: CanonicalRow): ClaimedRowProjection | 
 
 /**
  * How long after a delete an entry of the row is expected at the latest: five minutes
- * for a projection that had read the row before, ten for the queue of the graph. The
- * graph states no limit for its queue, so the ten minutes are an assumption.
+ * for a hand-over that had read the living row before (at most two calls of two minutes
+ * each, see `graphiti-client.ts`), ten for the queue of the graph. The graph states no limit for its queue, so the ten minutes
+ * are an assumption.
  */
 const ENTRY_WAIT = "15 minutes";
+
+/**
+ * Asked right before an adapter's entry is handed over: an export can take any time. The
+ * organization must be the row's own, because the entry goes to the lane of that one.
+ */
+export function isLiveRow(objectId: string, orgId: string | null): boolean {
+  return readCanonicalRow(objectId, orgId)?.org_id === orgId;
+}
 
 function readCanonicalRow(
   objectId: string,
@@ -1066,12 +1075,12 @@ export async function deleteCurrentEpisodeFromGraphiti(input: {
     throw new RemovalNotOverError("the row was changed during the removal");
   }
   for (const episode of episodes) {
-    if (episode.source_description?.startsWith(entryMark(row.id))) await deleteEpisode({ uuid: episode.uuid });
+    if (markedRow(episode.source_description) === row.id) await deleteEpisode({ uuid: episode.uuid });
   }
   if (episodes.length >= ENTRY_LIMIT) {
     throw new Error(`the lanes of the row hold ${ENTRY_LIMIT} entries or more; not all of them were read`);
   }
-  if (!episodes.every((episode) => hasEntryMark(episode.source_description))) {
+  if (episodes.some((episode) => markedRow(episode.source_description) === null)) {
     throw new Error("a lane of the row holds an entry without the mark of its row; it can be one of this row");
   }
   if (row.recently_deleted) throw new RemovalNotOverError("the graph can still write an entry of the row");

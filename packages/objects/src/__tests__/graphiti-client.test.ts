@@ -15,6 +15,7 @@ const mockClose = vi.fn();
 const clientCtor = vi.fn();
 const transportCtor = vi.fn();
 
+vi.mock("undici", () => ({ fetch: vi.fn(async () => new Response()) }));
 vi.mock("@modelcontextprotocol/client", async (importOriginal) => ({
   ...await importOriginal<typeof import("@modelcontextprotocol/client")>(),
   // Arrow functions cannot be constructors — use a regular function so `new` works.
@@ -159,8 +160,9 @@ describe("graphiti-client (MCP)", () => {
   // Transport wiring and caller-visible errors
   // -------------------------------------------------------------------------
   describe("behaviour parity", () => {
-    it("keeps the undici fetch + 30s timeout transport wiring", async () => {
-      const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+    it("keeps the undici fetch and puts one time limit on the whole call", async () => {
+      const limit = new AbortController();
+      const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
       mockCallTool.mockResolvedValue(mcpText({ status: "ok" }));
       const { getStatus } = await import("../graphiti-client");
       await getStatus();
@@ -168,16 +170,24 @@ describe("graphiti-client (MCP)", () => {
       expect(transportCtor).toHaveBeenCalled();
       const [url, opts] = transportCtor.mock.calls[0] as [
         URL,
-        { fetch?: unknown; requestInit?: { signal?: unknown } },
+        { fetch: typeof fetch },
       ];
       expect(url.toString()).toMatch(/\/mcp$/);
-      // undici's fetch BY IDENTITY, not merely "a function" — global fetch is
-      // patched by Next.js and would propagate the request-lifecycle
-      // AbortSignal into the MCP stream, aborting it when the render completes.
-      expect(opts.fetch).toBe(undiciFetch);
-      expect(opts.requestInit?.signal).toBeInstanceOf(AbortSignal);
-      // The exact budget, not just "some signal".
-      expect(timeoutSpy).toHaveBeenCalledWith(30_000);
+      // undici's fetch, not global fetch: that one is patched by Next.js and
+      // would propagate the request-lifecycle AbortSignal into the MCP stream,
+      // aborting it when the render completes.
+      const request = new AbortController();
+      const sent = (init?: RequestInit) => {
+        void opts.fetch("http://graph/mcp", init);
+        return vi.mocked(undiciFetch).mock.lastCall as unknown as [string, RequestInit];
+      };
+      const [first, second, third] = [sent({ method: "POST", signal: request.signal }), sent({ signal: new AbortController().signal }), sent()];
+      expect(first).toEqual(["http://graph/mcp", { method: "POST", signal: expect.any(AbortSignal) }]);
+      request.abort();
+      expect([first, second, third].map(([, init]) => init.signal!.aborted)).toEqual([true, false, false]);
+      limit.abort();
+      expect([second, third].map(([, init]) => init.signal!.aborted)).toEqual([true, true]);
+      expect(timeoutSpy.mock.calls).toEqual([[120_000]]);
       timeoutSpy.mockRestore();
     });
 

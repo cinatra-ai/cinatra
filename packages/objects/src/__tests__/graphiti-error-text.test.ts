@@ -42,6 +42,7 @@ async function serve(answer: Answer, failAt = "tools/call") {
     const { method, id, params } = JSON.parse(body);
     methods.push(method);
     if (method === "tools/call") tools.push(params.name);
+    if (method === failAt && method === "notifications/initialized") return void answer(id); // It never replies.
     if (method === "notifications/initialized") {
       res.writeHead(202).end();
       return;
@@ -68,6 +69,7 @@ async function serve(answer: Answer, failAt = "tools/call") {
     methods,
     tools,
     async close() {
+      server.closeAllConnections();
       server.close();
       await once(server, "close");
     },
@@ -210,6 +212,24 @@ it("hides HTTP 500 reply text during initialize", async () => {
   try {
     await expectProjectionFailure("Graphiti add_memory: HTTP 500");
     expect(peer.methods).toEqual(["initialize"]);
+  } finally {
+    await peer.close();
+  }
+});
+
+it("ends a call at its one time limit when the handshake is not answered", async () => {
+  const limit = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+  const peer = await serve(() => {
+    limit.abort(new Error("the time is over"));
+    return { body: "" };
+  }, "notifications/initialized");
+  try {
+    setupProjection("upsert");
+    const open = new Promise((resolve) => setTimeout(resolve, 3000, "still open"));
+    expect(await Promise.race([processProjectionOutbox(), open])).toEqual({ processed: 0, failed: 1, waiting: 0 });
+    expect(timeout).toHaveBeenCalledWith(120_000);
+    expect(peer.methods).toEqual(["initialize", "notifications/initialized"]);
   } finally {
     await peer.close();
   }

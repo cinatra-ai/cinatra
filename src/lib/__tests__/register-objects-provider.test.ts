@@ -17,6 +17,7 @@ const {
   registerAdapterMock,
   objectsSaveMock,
   setIndexingProbeMock,
+  isLiveRowMock,
 } = vi.hoisted(() => ({
   addEpisodeMock: vi.fn(),
   identityHashToUuidMock: vi.fn((id: string, group: string) => `uuid:${id}:${group}`),
@@ -24,6 +25,7 @@ const {
   registerAdapterMock: vi.fn(),
   objectsSaveMock: vi.fn(),
   setIndexingProbeMock: vi.fn(),
+  isLiveRowMock: vi.fn(() => true),
 }));
 
 vi.mock("@cinatra-ai/objects/registry", () => ({ objectTypeRegistry: { register: registerTypeMock } }));
@@ -35,6 +37,7 @@ vi.mock("@cinatra-ai/objects/graphiti-client", () => ({
   identityHashToUuid: identityHashToUuidMock,
   setKnowledgeGraphIndexingProbe: setIndexingProbeMock,
 }));
+vi.mock("@cinatra-ai/objects/graphiti-projector", () => ({ isLiveRow: isLiveRowMock }));
 vi.mock("@cinatra-ai/objects/mcp-handlers", () => ({
   createObjectsPrimitiveHandlers: () => ({ objects_save: objectsSaveMock }),
 }));
@@ -116,6 +119,14 @@ describe("register-objects-provider (host objects DI binder)", () => {
   it("puts the mark of the row in front of a description that names another row", async () => {
     await provider.addGraphitiEpisodeForObject({ objectId: "obj-1", orgId: "org-1", name: "N", episodeBody: "[1]", sourceDescription: '[row "obj-2"] s' });
     expect(addEpisodeMock.mock.lastCall![0]).toMatchObject({ name: "N", source_description: '[row "obj-1"] [row "obj-2"] s' });
+  });
+
+  it("hands over no entry of a row that was deleted meanwhile", async () => {
+    isLiveRowMock.mockReturnValueOnce(false);
+    const sent = provider.addGraphitiEpisodeForObject({ objectId: "obj-1", orgId: "org-1", name: "N", episodeBody: "[1]", sourceDescription: "s" });
+    await expect(sent).rejects.toThrow("obj-1 is no living row of this organization");
+    expect(isLiveRowMock).toHaveBeenLastCalledWith("obj-1", "org-1");
+    expect(addEpisodeMock).not.toHaveBeenCalled();
   });
 
   it("registerObjectType / registerSyncAdapter delegate to the host registries", () => {

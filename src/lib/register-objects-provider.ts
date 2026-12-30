@@ -11,7 +11,7 @@ import "server-only";
 //
 // This file imports ONLY the SDK setter + `@cinatra-ai/objects` LEAF subpaths
 // (`/registry`, `/sync-adapters/registry`, `/graphiti-client`,
-// `/graphiti-projection-policy`, `/mcp-handlers`) —
+// `/graphiti-projection-policy`, `/graphiti-projector`, `/mcp-handlers`) —
 // `@cinatra-ai/objects` is a host `packages/` package (NOT an extension), so this
 // adds NO core→extension edge (host→host binding, the preferred IoC mechanism).
 // Subpaths (not the barrel) per packages/objects/AGENTS.md: the barrel re-exports
@@ -32,6 +32,7 @@ import {
   identityHashToUuid,
 } from "@cinatra-ai/objects/graphiti-client";
 import { entryMark } from "@cinatra-ai/objects/graphiti-projection-policy";
+import { isLiveRow } from "@cinatra-ai/objects/graphiti-projector";
 import { createObjectsPrimitiveHandlers } from "@cinatra-ai/objects/mcp-handlers";
 
 /**
@@ -64,6 +65,9 @@ setObjectsProvider({
     // a `uuid` param (Graphiti 0.28.2 mis-interprets `uuid` on add_memory as
     // "re-process existing node").
     const episodeUuid = identityHashToUuid(input.objectId, groupId);
+    if (!isLiveRow(input.objectId, input.orgId)) {
+      throw new Error(`${input.objectId} is no living row of this organization; its entry is not handed over`);
+    }
     await addEpisode({
       name: input.name,
       episode_body: input.episodeBody,

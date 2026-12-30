@@ -137,8 +137,12 @@ function graphitiError(toolName: string, error: unknown): unknown {
   return error;
 }
 
+/** The time limit of one call with its handshake, from the first request to the end of the last answer. */
+const CALL_LIMIT_MS = 120_000;
+
 async function callMcp(toolName: string, args: Record<string, unknown>): Promise<unknown> {
   const baseUrl = getGraphitiUrl();
+  const limit = AbortSignal.timeout(CALL_LIMIT_MS);
   const transport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), {
     // Use undici fetch so the connection is not bound to the Next.js request
     // AbortSignal, which would abort SSE streams when the RSC render completes.
@@ -147,8 +151,12 @@ async function callMcp(toolName: string, args: Record<string, unknown>): Promise
     // declares its own structurally incompatible `RequestInit` (its `body`
     // rejects `ArrayBufferView<ArrayBuffer>`). The mismatch is in the type
     // declarations only — undici's fetch is what we deliberately want here.
-    fetch: undiciFetch as unknown as typeof fetch,
-    requestInit: { signal: AbortSignal.timeout(30_000) },
+    // The limit is set here: the transport puts its own signal over one in `requestInit`.
+    fetch: ((url: string | URL, init?: RequestInit) =>
+      undiciFetch(url, {
+        ...init,
+        signal: init?.signal ? AbortSignal.any([init.signal, limit]) : limit,
+      } as never)) as unknown as typeof fetch,
   });
   const client = new Client(
     { name: "cinatra-objects", version: "1.0.0" },

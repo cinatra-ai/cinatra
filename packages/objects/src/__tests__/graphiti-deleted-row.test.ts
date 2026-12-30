@@ -63,6 +63,7 @@ vi.mock("../graphiti-client", () => {
     },
   };
 });
+vi.mock("@cinatra-ai/objects/mcp-handlers", () => ({ createObjectsPrimitiveHandlers: () => ({}) }));
 vi.mock("@/lib/postgres-sync", () => {
   const done = (rowCount: number) => ({ rows: [], rowCount });
   const outbox = (text: string, values: unknown[]) => {
@@ -100,7 +101,7 @@ vi.mock("@/lib/postgres-sync", () => {
   const objects = (text: string, values: unknown[]) => {
     const { row } = world;
     if (text.startsWith("SELECT id, type")) {
-      if (values[0] !== row.id || (text.includes("AND deleted_at IS NULL") && row.deleted_at !== null)) return { rows: [] };
+      if (values[0] !== row.id || (values[1] !== null && values[1] !== row.org_id) || (text.includes("AND deleted_at IS NULL") && row.deleted_at !== null)) return { rows: [] };
       const wait = /deleted_at > now\(\) - interval '(\d+) minutes' AS recently_deleted/.exec(text);
       return { rows: [{ ...row, recently_deleted: wait && row.deleted_at !== null ? Number(row.deleted_at) > world.now - Number(wait[1]) : null }] };
     }
@@ -123,10 +124,10 @@ vi.mock("@/lib/postgres-sync", () => {
   };
 });
 
-import { addEpisode } from "../graphiti-client";
 import { processProjectionOutbox } from "../graphiti-projector";
 import { driveGraphitiRebuild } from "../graphiti-rebuild";
-import { objectSyncAdapterRegistry } from "../sync-adapters/registry";
+import { requireObjectsProvider } from "@cinatra-ai/sdk-extensions";
+import "../../../../src/lib/register-objects-provider";
 
 const ID = "row-1";
 const userLane = "cinatra-org-org-1-user-user-1";
@@ -265,23 +266,58 @@ describe("after a delete, the graph holds", () => {
     removed();
   });
 
-  it.each([["answered", true], ["not answered", false]])("no entry that an adapter composed, whatever it holds (hand-over %s)", async (_name, answers) => {
-    objectSyncAdapterRegistry.register({
-      id: "adapted", targetSystem: "graphiti", displayName: "Adapted", supportedTypes: ["test:adapted"], configSchema: {} as never,
-      export: async () => {
-        await addEpisode({ name: "Any name", source_description: `[row "${ID}"] any`, episode_body: "[1]", source: "json", group_id: organizationLane });
-        return { ok: true, externalId: "from-the-adapter" };
-      },
+  describe("of a row that an adapter exports", () => {
+    let exporting: () => unknown;
+    const composed = { name: `About [oid:${ID}]`, episodeBody: '{"text":"of the adapter"}', sourceDescription: '[row "row-2"] any' };
+    beforeEach(() => {
+      exporting = () => {};
+      requireObjectsProvider().registerSyncAdapter({
+        id: "adapted", targetSystem: "graphiti", displayName: "Adapted", supportedTypes: ["test:adapted"], configSchema: {} as never,
+        export: async (object) => {
+          await exporting();
+          const { episodeUuid } = await requireObjectsProvider().addGraphitiEpisodeForObject({ objectId: object.id, orgId: object.orgId, ...composed });
+          return { ok: true, externalId: episodeUuid };
+        },
+      });
+      world.row.type = "test:adapted";
     });
-    world.row.type = "test:adapted";
-    world.answers = answers;
-    await work();
-    world.jobs.length = 0;
-    expect(standing()).toEqual([organizationLane]);
-    personDeletes();
-    pass(15);
-    await work();
-    removed();
+
+    it.each([["answered", true], ["not answered", false]])("no entry that the adapter composed (hand-over %s)", async (_name, answers) => {
+      world.answers = answers;
+      await work();
+      world.jobs.length = 0;
+      expect(standing()).toEqual([organizationLane]);
+      expect(world.entries).toMatchObject([{ name: composed.name, content: composed.episodeBody }]);
+      personDeletes();
+      pass(15);
+      await work();
+      expect(world.entries).toEqual([]);
+      removed();
+    });
+
+    it("no entry of an export that ends after the delete is done", async () => {
+      let done = false;
+      exporting = async () => {
+        personDeletes();
+        pass(15);
+        await work();
+        removed();
+        done = true;
+      };
+      const exported = world.jobs[0]!;
+      await work();
+      expect(done).toBe(true);
+      expect(exported.status).toBe("failed");
+      expect(world.given).toBe(0);
+      removed();
+    });
+
+    it("nothing in the lane of another organization, or of none", async () => {
+      for (const orgId of [null, "org-2"]) {
+        await expect(requireObjectsProvider().addGraphitiEpisodeForObject({ objectId: ID, orgId, ...composed })).rejects.toThrow("no living row");
+      }
+      expect(world.given).toBe(0);
+    });
   });
 
   it("nothing when a rebuild came in between: the delete stays open and still removes a late entry", async () => {
@@ -403,6 +439,19 @@ describe("the delete job", () => {
     expect(await work()).toMatchObject({ waiting: 1 });
   });
 
+  it("stays open when the deleted row gets another version during the removal", async () => {
+    personDeletes();
+    pass(15);
+    world.meanwhile = { at: "after list", run: () => {
+      world.row.version = 3;
+    } };
+    expect(await work()).toEqual({ processed: 0, failed: 0, waiting: 1 });
+    expect(world.entries).toHaveLength(1);
+    await work();
+    expect(world.entries).toEqual([]);
+    expect(world.row.graphiti_sync_status).toBe("deleted");
+  });
+
   it("goes behind the others while it waits", async () => {
     personDeletes();
     const waiting = last();
@@ -425,9 +474,11 @@ describe("the delete job", () => {
     expect(last().status).toBe("done");
   });
 
-  it("leaves an entry without a mark, whatever its name says, and does not take the row as removed beside it", async () => {
-    const unmarked = { uuid: "unmarked", name: `Any name [oid:${ID}]`, content: ID, group_id: organizationLane };
-    world.entries.push(unmarked);
+  it.each([
+    undefined, "", "any", `[oid:${ID}]`, `[row ${ID}] any`, `[row "${ID}`, `[row "${ID}"]`, `[row "${ID}"]any`, `[row "${ID}] any`, ` [row "${ID}"] any`, `any [row "${ID}"] any`, `[row "\\q"] any`, `[row "${ID.replace("r", "\\u0072")}"] any`,
+  ].flatMap((description) => [userLane, organizationLane].map((lane) => [description, lane] as const)))("leaves an entry without a complete mark, and does not take the row as removed beside it: %j in %s", async (source_description, group_id) => {
+    const unmarked = { uuid: "unmarked", name: `Any name [oid:${ID}]`, source_description, content: ID, group_id };
+    world.entries.unshift(unmarked);
     personDeletes();
     pass(15);
     expect(await work()).toEqual({ processed: 0, failed: 1, waiting: 0 });
