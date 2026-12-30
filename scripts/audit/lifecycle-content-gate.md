@@ -1,6 +1,7 @@
 # The lifecycle never draws or cuts the content of an item
 
 Check: `scripts/audit/lifecycle-content-gate.mjs` (cinatra#7909).
+It reads the steps of a flow with `packages/extensions/check/src/agent-flow-steps.mjs`.
 
 An item handles its content. Its own view draws it, in pages when it is long,
 and that view is the same in the review, on the publish card and on the item's
