@@ -37,11 +37,13 @@ describe("lifecycle lock across module copies", () => {
     expect(events).toEqual(["end first", "start second"]);
   });
 
-  it("re-enters both locks inline through the other copy", async () => {
+  it("re-enters both locks through the other copy without waiting", async () => {
     const [first, second] = await copies();
     await first.withInstallLock("@fixture/one", async () => {
       const inner = vi.fn(async () => {});
       const done = second.withInstallLock("@fixture/one", inner);
+      // The outer call still holds the package here.
+      await oneTurn();
       expect(inner).toHaveBeenCalledOnce();
       await done;
     });
