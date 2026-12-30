@@ -541,15 +541,20 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `assistant` block requests none of the host ports `db`, `jobs`, `notifications`
      and `objects`, declares no `cinatra.views` and no renderer component, and
      makes no call `x.registerProvider("chat-user-context", ...)`, with the id
-     written whole, as a `const` of the file whose value is the text written whole, or as
+     written whole, as a `const` of the file whose value is the text written whole, as
+     such an `export const` of another file of the package, imported by name over a
+     relative path that names exactly one file, or as
      the SDK's constant imported by name. Any other form of the call, and everything else, passes. The lists with their reasons and the limits stand at the rule. It runs
      in CI and at the installation; no pinned package breaks it.
    - The agent flow rules (cinatra#7020, `agentFlowFindings`): what an
      installation refuses in `cinatra/oas.json` of a package of kind `agent`,
      as warnings. `flow.environment-placeholder` (OAS-RUNTIME-017) reads the
      text and the parsed document; `flow.catch-node-or-reserved-name`
-     (OAS-RUNTIME-018) reads every component. The install roads call the same
-     functions (`packages/extensions/check/src/agent-flow.mjs`) and refuse.
+     (OAS-RUNTIME-018) reads every component; `flow.visible-input-not-asked`
+     (visible_input_setup_omission) reads the inputs and the start step of the
+     root flow. The install roads call the same functions
+     (`packages/extensions/check/src/agent-flow.mjs` and
+     `agent-flow-inputs.mjs`) and refuse.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to
@@ -1677,7 +1682,7 @@ own repository runs them on itself. What each rule reads is written beside it.
 | What is refused | Rule |
 | --- | --- |
 | a manifest that names no extension kind, or an unknown one | `manifest.kind-missing-or-unknown` |
-| a file whose path differs only in capitals from a path the check looks up, no file having the exact path (any kind) | `manifest.file-name-case` |
+| a file whose path differs only in capitals from a path the check looks up, no file having the exact path (any kind); a folder that differs so from `cinatra/`, `src/` or `skills/` of an agent, or from `src/components/ui/` of an agent, a skill or a workflow, no file standing in the exact folder | `manifest.file-name-case` |
 | a program file an agent ships, declared or not; a link | `roles.program-file-in-agent` |
 | host-run code an agent declares: a tool module, a server entry, a renderer component, a chat view, a migrations directory | `roles.host-run-code-declared-in-agent`, `roles.migrations-dir-declared-in-agent` |
 | a flow step that calls `extension_tool`, or an API step that cannot be read (any kind) | `roles.extension-tool-step` |

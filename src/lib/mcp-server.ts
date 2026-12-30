@@ -59,7 +59,8 @@ import { setLiveAgentManifestProvider } from "@cinatra-ai/agents";
 import { readLiveAgentPackageNames } from "@/lib/a2a-manifest-gate";
 import { auth } from "@/lib/auth";
 import { getAuthSession } from "@/lib/auth-session";
-import { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
+import { updateConnectorConfigInDatabase } from "@/lib/connector-config-update";
+import { readConnectorConfigFromDatabase } from "@/lib/database";
 import { resolveProviderAdapter, withoutBuiltinToolNames } from "@cinatra-ai/llm";
 import {
   listExtensionMcpTools,
@@ -664,8 +665,8 @@ function readMcpServerSettings() {
   return readConnectorConfigFromDatabase<Partial<McpServerSettings>>(MCP_SERVER_SETTINGS_KEY, {});
 }
 
-async function writeMcpServerSettings(value: McpServerSettings) {
-  writeConnectorConfigToDatabase(MCP_SERVER_SETTINGS_KEY, value);
+function updateMcpServerSettings(change: (stored: Partial<McpServerSettings>) => McpServerSettings) {
+  updateConnectorConfigInDatabase(MCP_SERVER_SETTINGS_KEY, change);
 }
 
 export const mcpServerAuthPlugins = createMcpServerAuthPlugins({
@@ -691,7 +692,7 @@ export const mcpServerMount = createMcpServerMount({
   serverVersion: "0.2.0",
   serverInstructions: CINATRA_MCP_INSTRUCTIONS,
   serverExperimental: CINATRA_MCP_EXPERIMENTAL,
-  writeSettings: writeMcpServerSettings,
+  updateSettings: updateMcpServerSettings,
   // #1195 durable run-context binding: resolve the run-token-keyed redis
   // binding through the ONE run-token seam (readAgentRunByTokenHash — the run
   // row stays the source of truth). App-wired because packages/mcp-server

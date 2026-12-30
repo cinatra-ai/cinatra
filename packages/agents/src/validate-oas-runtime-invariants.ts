@@ -158,10 +158,15 @@ import { mergeParentLeafCinatra, readPropertyNesting } from "./oas-compiler";
 import {
   PLATFORM_SUPPLIED_FLOW_INPUTS,
   isExemptFromUnsatisfiableInputCheck,
-  isOnVisibleInputInstallBaseline,
   // eslint-disable-next-line @typescript-eslint/ban-ts-comment
   // @ts-ignore — dependency-free .mjs data module (allowJs)
 } from "../../../scripts/extensions/platform-supplied-flow-inputs.mjs";
+import {
+  extractDefaultedTitles,
+  extractStartStringList,
+  resolveComponentRef,
+  visibleInputFindings,
+} from "../../extensions/check/src/agent-flow-inputs.mjs";
 
 export { CATCH_NODE_KINDS, OPTIONAL_RESERVED_PREFIX };
 
@@ -1727,24 +1732,6 @@ function scanUnsatisfiableFlowInputs(
   return findings;
 }
 
-/**
- * Titles of the input descriptors that declare an explicit `default`.
- *
- * `"default" in input` — not a truthiness test. `"default": ""` is the
- * canonical hidden-input declaration across the bundled runtime agent set, and
- * a falsy-but-present default satisfies the runtime exactly like any other.
- */
-function extractDefaultedTitles(rawInputs: unknown): Set<string> {
-  if (!Array.isArray(rawInputs)) return new Set();
-  return new Set(
-    rawInputs
-      .filter(isPlainObject)
-      .filter((i) => "default" in i)
-      .map((i) => i.title)
-      .filter((t): t is string => typeof t === "string"),
-  );
-}
-
 /** The bare package name, for the per-(package, input) exemption lookup. */
 function resolvePackageName(parsed: Record<string, unknown>): string {
   const metadata = isPlainObject(parsed.metadata)
@@ -1757,26 +1744,6 @@ function resolvePackageName(parsed: Record<string, unknown>): string {
     return cinatra.packageName;
   }
   return typeof parsed.id === "string" ? parsed.id : "";
-}
-
-/**
- * One list out of the StartNode's `metadata.cinatra` — `required` (the APP's
- * list, the only fields the setup loop collects; `oas-compiler.ts` step 7
- * copies it verbatim into the compiled `inputSchema.required`) or `hidden`
- * (the fields marked `x-hidden` and never rendered).
- */
-function extractStartStringList(
-  rawStartNode: unknown,
-  key: "required" | "hidden",
-): string[] {
-  if (!isPlainObject(rawStartNode)) return [];
-  const metadata = (rawStartNode as Record<string, unknown>).metadata;
-  if (!isPlainObject(metadata)) return [];
-  const cinatra = (metadata as Record<string, unknown>).cinatra;
-  if (!isPlainObject(cinatra)) return [];
-  const list = (cinatra as Record<string, unknown>)[key];
-  if (!Array.isArray(list)) return [];
-  return list.filter((t): t is string => typeof t === "string");
 }
 
 // ---------------------------------------------------------------------------
@@ -1795,12 +1762,6 @@ interface FlowComponent {
   flowInputDefaults: Set<string>;
   startNodeRef: string;
   startNode: { inputTitles: string[] } | null;
-  /**
-   * The StartNode's `metadata.cinatra.required` — the APP's list, the only
-   * fields the setup loop collects (`oas-compiler.ts` step 7 copies it into the
-   * compiled `inputSchema.required`). Empty when the node declares none.
-   */
-  startRequired: string[];
   /**
    * The StartNode's `metadata.cinatra.hidden` — the fields the compiler marks
    * `x-hidden` and the setup form never renders (`oas-compiler.ts` step 7).
@@ -1894,7 +1855,6 @@ function extractFlow(
   const startNode = isPlainObject(refs[startNodeRef])
     ? extractIoNode(refs[startNodeRef] as Record<string, unknown>)
     : null;
-  const startRequired = extractStartStringList(refs[startNodeRef], "required");
   const startHidden = extractStartStringList(refs[startNodeRef], "hidden");
   const endNode = endNodes[0] ?? null;
 
@@ -1962,7 +1922,6 @@ function extractFlow(
     flowInputDefaults,
     startNodeRef,
     startNode,
-    startRequired,
     startHidden,
     endNodeRef,
     endNode: endNode
@@ -2055,12 +2014,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
     !Array.isArray(value) &&
     Object.getPrototypeOf(value) === Object.prototype
   );
-}
-
-function resolveComponentRef(value: unknown): string | null {
-  if (!isPlainObject(value)) return null;
-  const ref = (value as Record<string, unknown>)["$component_ref"];
-  return typeof ref === "string" ? ref : null;
 }
 
 function walkStrings(
@@ -2529,31 +2482,14 @@ export function scanOasForUndeclaredTypeSaves(
 
 /**
  * cinatra#3759: a root Flow input not collected by setup needs a declared
- * default. Installers pass their actual package identity; OAS metadata cannot
- * impersonate one of the bounded legacy package/input pairs.
+ * default. The rule stands in the package of the shared check. A finding names
+ * the package that installs; without one it names the agent of the document.
  */
 export function scanOasForVisibleInputContractFindings(
   parsed: Record<string, unknown>,
   packageName = resolvePackageName(parsed),
 ): ReviewFinding[] {
-  if (parsed.component_type !== "Flow") return [];
-  const flow = extractFlow(parsed);
-  if (!flow) return [];
-  const findings: ReviewFinding[] = [];
-  const agentLabel = packageName || describeAgentForFindings(parsed);
-  for (const title of flow.flowInputTitles) {
-    if (flow.startHidden.includes(title) || flow.startRequired.includes(title)) continue;
-    if (flow.flowInputDefaults.has(title) || PLATFORM_SUPPLIED_FLOW_INPUTS.includes(title)) continue;
-    if (isOnVisibleInputInstallBaseline(packageName, title)) continue;
-    findings.push({
-      code: "visible_input_setup_omission",
-      severity: "blocker",
-      message: `${agentLabel}: visible Flow input "${title}" has no default and is not declared required in the StartNode's metadata.cinatra.required. Setup cannot ask for it as a required field. Declare it required or give the Flow and StartNode input an explicit default before installing.`,
-      location: `inputs[] "${title}" (Flow "${flow.flowId}")`,
-      source: "deterministic",
-    });
-  }
-  return findings;
+  return visibleInputFindings(parsed, packageName || describeAgentForFindings(parsed));
 }
 
 /**

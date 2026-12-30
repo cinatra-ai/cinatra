@@ -1,5 +1,7 @@
 // RULE manifest.file-name-case: a file whose path equals a path the check looks
-// up except for capitals, while no file has the exact path.
+// up except for capitals, while no file has the exact path; and a folder that
+// equals, except for capitals, one a rule reads files by, while no file stands in
+// the exact folder.
 //
 // The rules compare names letter by letter. A file system that ignores case
 // answers `cinatra/OAS.json` for `cinatra/oas.json`, so a file no rule judged
@@ -14,18 +16,31 @@
 //   - README.md and the license file `license` names, where the caller judges them;
 //   - the files `cinatra.logo` and `cinatra.serverEntry` (through `exports`) name.
 //
-// LIMITS: only files, never a folder. Capitals are the letters A to Z: a name
-// that differs in the capital of another letter is not reported. Not read: the
-// entries for which the check tries endings (an artifact renderer, a registry
-// item, a chat view), the names an import statement spells, and the files a rule
-// reads by their folder.
+// The folders, each from the package root, reported once for each spelling:
+//   - cinatra/, src/ and skills/ (an agent, or a package that holds
+//     cinatra/oas.json);
+//   - src/components/ui/ (an agent, a skill or a workflow, or a package that
+//     holds cinatra/oas.json), where a file other than a test file stands in it.
+// A file that has a finding of its own does not count for its folder.
+//
+// LIMITS: Capitals are the letters A to Z: a name that differs in the capital of
+// another letter is not reported. Not read: a setup page path that is a folder;
+// the entries for which the check tries endings (an artifact renderer, a registry
+// item, a chat view), which it refuses as unresolved in other capitals; the names
+// an import statement spells and the targets of an exports key; the folder src/ of
+// a package that is no agent; a folder within a package below node_modules.
 
 import {
   AGENT_DEFINITION_PATHS,
+  AGENT_HOST_READ_DIRS,
   FILE_NAME_RULES,
   OLD_AGENT_DEFINITIONS,
+  PRIMITIVE_COPY_DIR,
   SETUP_PAGE_FILES,
   declaredServerEntry,
+  isAgentPack,
+  isRolePack,
+  isTestFile,
   normalizePackagePath,
 } from "./conformance-rules.mjs";
 import { namedLicenseFile } from "./license-declaration.mjs";
@@ -56,6 +71,16 @@ function expectedFiles(pkg, present, { isPublished, readme, license }) {
   return names;
 }
 
+/** The folders a rule reads files by in a package with the files `present`: name, what it is, and which files count. */
+function expectedFolders(pkg, present) {
+  const kind = pkg?.cinatra?.kind;
+  const entries = [...present].map((rel) => ({ rel }));
+  const folders = [];
+  if (isAgentPack(kind, entries)) for (const dir of AGENT_HOST_READ_DIRS) folders.push([`${dir}/`, "a folder of an agent", () => true]);
+  if (isRolePack(kind, entries)) folders.push([PRIMITIVE_COPY_DIR, "the folder of design primitive copies", (rel) => !isTestFile(rel)]);
+  return folders;
+}
+
 /**
  * The findings of one package. `files` are its files; `published` are those the
  * published package holds, where the caller knows them (every file otherwise).
@@ -65,7 +90,14 @@ function expectedFiles(pkg, present, { isPublished, readme, license }) {
  */
 export function fileNameCaseFindings(pkg, files, { published = files, readme = false, license = false } = {}) {
   const found = new Map();
-  for (const names of published === files ? [files] : [files, published]) {
+  const report = (spelled, expected, what) =>
+    found.set(JSON.stringify([spelled, expected]), {
+      rule: FILE_NAME_RULES.fileNameCase,
+      file: spelled,
+      detail: `"${spelled}" differs only in capitals from "${expected}" (${what}). Write the name exactly so; a system that ignores capitals reads one for the other.`,
+      item: expected,
+    });
+  const lists = (published === files ? [files] : [files, published]).map((names) => {
     // Each name is folded once, and an expected path only when a file is as long.
     const present = new Set(names);
     const sameFold = new Map();
@@ -76,16 +108,25 @@ export function fileNameCaseFindings(pkg, files, { published = files, readme = f
       else sameFold.set(folded, [name]);
       longest = Math.max(longest, name.length);
     }
-    for (const [expected, what] of expectedFiles(pkg, present, { isPublished: names === published, readme, license })) {
+    return { present, sameFold, longest, isPublished: names === published };
+  });
+  // The files of both lists come first: a file with a finding of its own counts for its folder in neither.
+  const judged = new Set();
+  for (const { present, sameFold, longest, isPublished } of lists) {
+    for (const [expected, what] of expectedFiles(pkg, present, { isPublished, readme, license })) {
       if (present.has(expected) || expected.length > longest) continue;
       for (const spelled of [...(sameFold.get(lower(expected)) ?? [])].sort()) {
-        found.set(JSON.stringify([spelled, expected]), {
-          rule: FILE_NAME_RULES.fileNameCase,
-          file: spelled,
-          detail: `"${spelled}" differs only in capitals from "${expected}" (${what}). Write the name exactly so; a system that ignores capitals reads one for the other.`,
-          item: expected,
-        });
+        judged.add(spelled);
+        report(spelled, expected, what);
       }
+    }
+  }
+  for (const { present, sameFold } of lists) {
+    for (const [expected, what, counts] of expectedFolders(pkg, present)) {
+      const inside = [...sameFold].filter(([folded]) => folded.startsWith(expected)).flatMap(([, spellings]) => spellings);
+      if (inside.some((name) => name.startsWith(expected))) continue;
+      const spelled = inside.filter((name) => !judged.has(name) && counts(name)).map((name) => name.slice(0, expected.length));
+      for (const folder of [...new Set(spelled)].sort()) report(folder, expected, what);
     }
   }
   return [...found.values()];
