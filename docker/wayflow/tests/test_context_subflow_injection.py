@@ -25,7 +25,6 @@ from typing import Any, Dict, List, Tuple
 import pytest
 
 from context_subflow_injection import (
-    _markers_with_definitions,
     CONTEXT_SUBFLOW_TEMPLATE_VERSION,
     ContextInjectionError,
     build_context_flow_node,
@@ -1113,20 +1112,71 @@ def test_a_context_marker_on_no_context_step_is_refused(spell, holder):
 
 
 def test_the_token_fill_reads_the_same_context_steps():
-    doc = _agent("root")
-    _in_the_data_of_a_step(doc, doc)
-    assert _markers_with_definitions(doc) == []
+    """A marked FlowNode kept in a step's data is no context step: nothing is filled."""
+    doc = _legacy_leaf_doc()
+    del doc["metadata"]["cinatra"]["contextSlots"]
+    step = doc["$referenced_components"].pop("context_notesContext")
+    doc["nodes"].remove({"$component_ref": "context_notesContext"})
+    doc["$referenced_components"]["work"]["data"] = {"step": step}
+    _strip_token_plumbing(doc["$referenced_components"][_LEGACY_SUBFLOW])
+    out, report = inject_context_subflows(doc, "t")
+    assert out is doc and report == []
+
+
+def _listed_by_name(doc, leaf):
     _place(doc, "b", _RESOLVE_URL)
-    assert [slot for _, slot, _ in _markers_with_definitions(doc)] == ["b"]
+    return {"$component_ref": "context_b"}
 
 
-@pytest.mark.parametrize("by", [{"$component_ref": "context_b"}, "context_b"], ids=["reference", "bare id"])
-def test_an_embedded_agent_that_runs_a_placed_step_of_the_flow_above_is_refused(by):
+def _listed_by_bare_id(doc, leaf):
+    _place(doc, "b", _RESOLVE_URL)
+    return "context_b"
+
+
+def _listed_through_an_alias(doc, leaf):
+    _place(doc, "b", _RESOLVE_URL)
+    leaf["$referenced_components"]["alias"] = {"$component_ref": "context_b"}
+    return {"$component_ref": "alias"}
+
+
+def _kept_by_a_sibling(doc, leaf):
+    other = _agent("other")
+    _place(other, "b", _RESOLVE_URL)
+    _embed(doc, other, "call-other")
+    return {"$component_ref": "context_b"}
+
+
+@pytest.mark.parametrize(
+    "borrow", [_listed_by_name, _listed_by_bare_id, _listed_through_an_alias, _kept_by_a_sibling]
+)
+def test_an_embedded_agent_that_runs_a_placed_step_of_another_flow_is_refused(borrow):
     doc, leaf = _agent("root"), _agent("leaf", ["c"])
-    _place(doc, "b", _RESOLVE_URL)
-    leaf["nodes"].append(by)
+    entry = borrow(doc, leaf)
+    leaf["nodes"].append(entry)
     _embed(doc, leaf, "call-leaf")
-    with pytest.raises(ContextInjectionError, match="'leaf' declares context slots and places a context step for slot 'b'"):
+    with pytest.raises(
+        ContextInjectionError,
+        match="'leaf' declares context slots and places a context step for slot 'b'.*"
+        "parentSatisfiedContextSlots",
+    ):
+        inject_context_subflows(doc, "t")
+
+
+@pytest.mark.parametrize("handed_down", [True, False], ids=["handed down", "asked by the agent"])
+def test_a_slot_handed_down_shares_its_id_with_a_placed_step(handed_down):
+    doc, leaf, other = _agent("root", ["b"]), _agent("leaf", ["c"]), _agent("other")
+    _place(other, "c", _RESOLVE_URL)
+    _embed(doc, other, "call-other")
+    _embed(doc, leaf, "call-leaf")
+    if handed_down:
+        doc["metadata"]["cinatra"]["parentSatisfiedContextSlots"] = [
+            {"parentSlotId": "b", "childPackage": "@example-org/leaf", "childSlotId": "c"}
+        ]
+        records = {}
+        inject_context_subflows(doc, "t", records=records)
+        assert records == {}
+        return
+    with pytest.raises(ContextInjectionError, match="'leaf' declares context slot 'c', and another"):
         inject_context_subflows(doc, "t")
 
 

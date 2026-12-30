@@ -63,11 +63,13 @@
  * THE SLOT A NODE RESOLVES (cinatra#4314). The loader knows an author-placed
  * node by its marker, `metadata.cinatra.purpose` =
  * `author-placed-context-resolution-for-<slotId>` (or the
- * `loader-injected-` form), read on the definition's own nodes and never in
- * a nested definition (:56-57, :394-429); it never reads the node's id. A
- * marked slot gets no injected node, whatever component carries the marker,
- * so this gate refuses a declared slot whose marker no context FlowNode of
- * the definition carries: nothing would resolve it (cinatra#4418). This gate
+ * `loader-injected-` form); it never reads the node's id. One reading says
+ * what a placed context step is (`_placed_steps`): a marked FlowNode that a
+ * definition holds among its own components or lists in its nodes, never a
+ * nested definition's own. A slot with such a step gets no injected node, so
+ * this gate refuses it when that FlowNode is no context FlowNode: nothing would
+ * resolve it (cinatra#4418). The loader refuses a marker on anything else, and
+ * so does this gate. This gate
  * maps a context FlowNode to
  * its slot by the same marker. An unmarked context FlowNode in a single-slot
  * agent is read as that slot's node for the edge and order checks, but its
@@ -274,24 +276,79 @@ function isFlowDefinition(node: Ref): boolean {
     || Array.isArray(node.nodes)
   );
 }
-/** The slots a marker carries in this definition, never in a nested definition
- *  (`_definition_local_marker_slots`, :394-429). The loader injects no subflow
- *  for these; every other declared slot is declaration-only. */
-function markerSlots(oas: Ref): Set<string> {
-  const slots = new Set<string>();
-  const scan = (x: unknown, root: boolean): void => {
+/** What a placed context step is (`_placed_steps`): for each definition of the
+ *  document, the marked FlowNodes it holds among its own components or lists in
+ *  its nodes. An entry may be a reference to another entry, and a component kept
+ *  by another flow can be named too. */
+function placedSteps(oas: Ref): Map<Ref, Set<Ref>> {
+  const anywhere = new Map<string, unknown[]>();
+  const index = (x: unknown): void => {
     if (Array.isArray(x)) {
-      for (const v of x) scan(v, false);
+      for (const v of x) index(v);
       return;
     }
     if (!isObject(x)) return;
-    if (!root && isFlowDefinition(x)) return;
-    const slot = markerOf(x);
-    if (slot !== undefined) slots.add(slot);
-    for (const v of Object.values(x)) scan(v, false);
+    const own = x["$referenced_components"];
+    if (isObject(own)) {
+      for (const [name, c] of Object.entries(own)) anywhere.set(name, [...(anywhere.get(name) ?? []), c]);
+    }
+    for (const v of Object.values(x)) index(v);
   };
-  scan(oas, true);
-  return slots;
+  const named = (entry: unknown, scope: Ref, seen: Set<string>): Ref[] => {
+    const isAlias = typeof entry === "string"
+      || (isObject(entry) && !("component_type" in entry) && "$component_ref" in entry);
+    if (!isAlias) return isObject(entry) ? [entry] : [];
+    const name = componentRef(entry);
+    if (name === undefined || seen.has(name)) return [];
+    seen.add(name);
+    const targets = Object.hasOwn(scope, name) ? [scope[name]] : anywhere.get(name) ?? [];
+    return targets.flatMap((t) => named(t, scope, seen));
+  };
+  const placed = new Map<Ref, Set<Ref>>();
+  const walk = (x: unknown, scope: Ref): void => {
+    if (Array.isArray(x)) {
+      for (const v of x) walk(v, scope);
+      return;
+    }
+    if (!isObject(x)) return;
+    const own = x["$referenced_components"];
+    const here = isObject(own) ? { ...scope, ...own } : scope;
+    if (x === oas || isFlowDefinition(x)) {
+      const entries = [...(isObject(own) ? Object.values(own) : []), ...(Array.isArray(x.nodes) ? x.nodes : [])];
+      const steps = entries
+        .flatMap((e) => named(e, here, new Set()))
+        .filter((c) => c.component_type === "FlowNode" && markerOf(c) !== undefined);
+      placed.set(x, new Set(steps));
+    }
+    for (const v of Object.values(x)) walk(v, here);
+  };
+  index(oas);
+  walk(oas, {});
+  return placed;
+}
+/** The slots of the context steps placed in this definition. The loader injects
+ *  no subflow for these; every other declared slot is declaration-only. */
+function markerSlots(oas: Ref): Set<string> {
+  return new Set([...(placedSteps(oas).get(oas) ?? [])].map((c) => markerOf(c)!));
+}
+/** A marker on anything but a placed context step (`_refuse_stray_markers`). */
+function strayMarkerProblems(oas: Ref): string[] {
+  const steps = new Set([...placedSteps(oas).values()].flatMap((s) => [...s]));
+  const problems: string[] = [];
+  const walk = (x: unknown): void => {
+    if (Array.isArray(x)) {
+      for (const v of x) walk(v);
+      return;
+    }
+    if (!isObject(x)) return;
+    const slot = markerOf(x);
+    if (slot !== undefined && !steps.has(x)) {
+      problems.push(`${String(x.id)} carries the context marker of slot ${slot} and is no context step; the loader refuses the mount`);
+    }
+    for (const v of Object.values(x)) walk(v);
+  };
+  walk(oas);
+  return problems;
 }
 /** Every `id` string and every `$referenced_components` key in the document
  *  (`_collect_all_ids`, :370-391). */
@@ -485,6 +542,7 @@ function wiringProblems(oas: Ref, pkg: unknown): string[] {
     if (edge.requirement !== "required") problems.push(`the ${CONTEXT_SELECTION_AGENT} edge must be required, not ${edge.requirement}`);
   }
   problems.push(...slotDeclarationProblems(oas));
+  problems.push(...strayMarkerProblems(oas));
 
   const slotIds = declaredSlots(oas).map((s) => s.slotId);
   const all = refs(oas);
@@ -530,11 +588,8 @@ function wiringProblems(oas: Ref, pkg: unknown): string[] {
     if (!(cj > ci)) problems.push(`${fnId} must come before its consumer ${consumer}`);
   }
 
-  // A marker takes its slot off the injection road wherever the definition
-  // carries it (:394-429), so a slot whose marker no context FlowNode carries
-  // has no resolution at all (cinatra#4418). At least one context FlowNode of
-  // this definition must carry the marker; the same marker repeated on an
-  // ordinary node beside that FlowNode is accepted.
+  // A placed step takes its slot off the injection road, so a slot whose step
+  // is no context FlowNode has no resolution at all (cinatra#4418).
   const resolvedByNode = new Set(
     Object.values(all)
       .filter((c) => isObject(c) && isContextFlowNode(oas, c))
@@ -1312,27 +1367,29 @@ describe("a context-resolution marker counts only on a context FlowNode (cinatra
   const unresolved = (slotId: string) =>
     `slot ${slotId} is marked as resolved by an author-placed node, but no context FlowNode of the definition carries the marker; the loader injects no node for it, so nothing resolves it`;
 
+  const stray = (id: string, slotId: string) =>
+    `${id} carries the context marker of slot ${slotId} and is no context step; the loader refuses the mount`;
+
   it("refuses a marker on an ordinary node", () => {
     const doc = agent(["a"], {});
     components(doc).work.metadata = marker("a");
-    expect(wiringProblems(doc, CTX_PKG)).toEqual([unresolved("a")]);
-    expect(hasContextResolution(doc, CTX_PKG)).toBe(false);
+    expect(wiringProblems(doc, CTX_PKG)).toEqual([stray("work", "a")]);
 
     const multi = agent(["a", "b"], { a: "aContextSlotBindings" });
     components(multi).work.metadata = marker("b");
-    expect(wiringProblems(multi, CTX_PKG)).toEqual([unresolved("b")]);
+    expect(wiringProblems(multi, CTX_PKG)).toEqual([stray("work", "b")]);
   });
 
   it("refuses the loader-injected- marker on an ordinary node", () => {
     const doc = agent(["a"], {});
     components(doc).work.metadata = { cinatra: { purpose: "loader-injected-context-resolution-for-a" } };
-    expect(wiringProblems(doc, CTX_PKG)).toEqual([unresolved("a")]);
+    expect(wiringProblems(doc, CTX_PKG)).toEqual([stray("work", "a")]);
   });
 
   it("refuses a marker on the definition itself", () => {
     const doc = agent(["a"], {});
     ((doc.metadata as Ref).cinatra as Ref).purpose = "author-placed-context-resolution-for-a";
-    expect(wiringProblems(doc, CTX_PKG)).toEqual([unresolved("a")]);
+    expect(wiringProblems(doc, CTX_PKG)).toEqual([stray("synthetic-agent-flow", "a")]);
   });
 
   it("refuses a marker on a FlowNode whose subflow resolves no context", () => {
@@ -1342,11 +1399,25 @@ describe("a context-resolution marker counts only on a context FlowNode (cinatra
     expect(wiringProblems(doc, CTX_PKG)).toEqual([unresolved("a")]);
   });
 
-  it("accepts the marker on a context FlowNode, also when an ordinary node repeats it", () => {
+  it("reads a step listed through an alias or kept by another flow", () => {
+    const kept = agent(["a"], {});
+    components(kept).child = {
+      component_type: "Flow",
+      id: "child-flow",
+      $referenced_components: { resolve: { component_type: "FlowNode", metadata: marker("a") } },
+    };
+    components(kept).alias = ref("resolve");
+    for (const entry of [ref("resolve"), ref("alias")]) {
+      kept.nodes = [ref("start"), entry, ref("work"), ref("end")];
+      expect([...markerSlots(kept)]).toEqual(["a"]);
+    }
+  });
+
+  it("accepts the marker on a context FlowNode, and no repeat of it on an ordinary node", () => {
     expect(wiringProblems(agent(["a"], { a: "contextSlotBindings" }), CTX_PKG)).toEqual([]);
     const repeated = agent(["a"], { a: "contextSlotBindings" });
     components(repeated).work.metadata = marker("a");
-    expect(wiringProblems(repeated, CTX_PKG)).toEqual([]);
+    expect(wiringProblems(repeated, CTX_PKG)).toEqual([stray("work", "a")]);
     const injected = agent(["a"], { a: "contextSlotBindings" });
     components(injected).context_a.metadata = { cinatra: { purpose: "loader-injected-context-resolution-for-a" } };
     expect(wiringProblems(injected, CTX_PKG)).toEqual([]);

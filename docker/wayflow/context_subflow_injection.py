@@ -432,10 +432,40 @@ def _placed_steps(doc: Dict[str, Any]) -> Dict[int, Dict[int, str]]:
     its ``nodes``, written there or named by a reference.
     Returns ``id(definition) -> {id(step): slot id}``.
 
+    A name is read as pyagentspec reads it: an entry may be a reference to
+    another entry, and a component kept by another flow can be named too.
+
     Definition-LOCAL: a nested agent's step is its own and never counts for the
     definition above it.
     """
     placed: Dict[int, Dict[int, str]] = {}
+    anywhere: Dict[str, List[Any]] = {}
+
+    def index(node: Any) -> None:
+        if isinstance(node, list):
+            for item in node:
+                index(item)
+        elif isinstance(node, dict):
+            own = node.get("$referenced_components")
+            if isinstance(own, dict):
+                for name, component in own.items():
+                    anywhere.setdefault(name, []).append(component)
+            for value in node.values():
+                index(value)
+
+    def named(entry: Any, refs: Dict[str, Any], seen: set) -> List[Any]:
+        """The components ``entry`` stands for: itself, or what it names."""
+        is_alias = isinstance(entry, str) or (
+            isinstance(entry, dict) and "component_type" not in entry and "$component_ref" in entry
+        )
+        if not is_alias:
+            return [entry]
+        name = _component_ref(entry)
+        if name is None or name in seen:
+            return []
+        seen.add(name)
+        targets = [refs[name]] if name in refs else anywhere.get(name, [])
+        return [found for target in targets for found in named(target, refs, seen)]
 
     def walk(node: Any, refs: Dict[str, Any]) -> None:
         if isinstance(node, list):
@@ -448,17 +478,15 @@ def _placed_steps(doc: Dict[str, Any]) -> Dict[int, Dict[int, str]]:
         if isinstance(own, dict):
             refs = {**refs, **own}
         if node is doc or _is_flow_definition(node):
-            listed = []
-            for entry in node.get("nodes") or []:
-                name = _component_ref(entry)
-                listed.append(refs.get(name) if name is not None else entry)
-            for step in [*(own if isinstance(own, dict) else {}).values(), *listed]:
+            entries = [*(own if isinstance(own, dict) else {}).values(), *(node.get("nodes") or [])]
+            for step in [found for entry in entries for found in named(entry, refs, set())]:
                 slot = _marker_slot(step) if isinstance(step, dict) else None
                 if slot is not None:
                     placed.setdefault(id(node), {})[id(step)] = slot
         for value in node.values():
             walk(value, refs)
 
+    index(doc)
     walk(doc, {})
     return placed
 
@@ -1287,7 +1315,10 @@ def _refuse_placed_steps(definition: Dict[str, Any], placed: Dict[int, Dict[int,
         raise ContextInjectionError(
             f"definition {definition.get('id')!r} declares context slots and places a "
             f"context step for slot {slot_id!r}. An embedded agent that declares slots "
-            "places no context step: the loader adds one for each slot."
+            "places no context step: the loader adds one for each slot. Remove that step "
+            "from the agent's nodes and components. To hand a pick down, the flow above "
+            "declares a slot of its own and names it, with this agent's slot, in "
+            "parentSatisfiedContextSlots."
         )
 
 
