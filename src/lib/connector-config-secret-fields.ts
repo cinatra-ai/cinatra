@@ -188,6 +188,8 @@ function plainSettings(id: string, incoming: unknown): unknown {
  *   encrypted value is given at a place that is not a secret one; the caller then stores nothing.
  */
 export function sealedSave(id: string, incoming: unknown, named: readonly string[] = []): (currentRaw: unknown) => unknown {
+  // Copied before the settings are asked, so nothing that runs then changes the names.
+  const names = [...named];
   const plain = plainSettings(id, incoming);
   const root = asRecord(plain);
   const givenEntries = entryIndex(root);
@@ -195,7 +197,7 @@ export function sealedSave(id: string, incoming: unknown, named: readonly string
   let sealed: (readonly string[])[] = [];
   return (currentRaw) => {
     sealed = [...sealed, ...sealedPlaces(currentRaw)];
-    const { paths, isSecret, isList } = secretPaths(id, named, sealed);
+    const { paths, isSecret, isList } = secretPaths(id, names, sealed);
     if (!root) {
       if (paths.length > 0 && plain !== null) {
         throw new Error(`[connector-config-secret] not saved: the settings connector_config:${id} were not accepted, they have the wrong form`);

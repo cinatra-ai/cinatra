@@ -195,6 +195,33 @@ it("keeps a row in the cache only when its declared fields are encrypted, blank 
   }
 });
 
+// red-first-expect: no fallback is kept
+it.each(["folio", "other"])("keeps that no row is stored, and never the fallback of a caller: %s", (id) => {
+  const key = `connector_config:${id}`;
+  let asked = 0;
+  const fallbacks: Array<[object, object]> = [
+    [{ ink: "black" }, { ink: "black" }],
+    [{ toJSON: () => ({ ink: "black" }) }, { ink: "black" }],
+    [{ get ink() { return (asked += 1) === 1 ? "" : "black"; } }, { ink: expect.any(String) }],
+    [{ size: 1 }, { size: 1 }],
+  ];
+  for (const [fallback, answer] of fallbacks) {
+    rows.clear();
+    globalThis.__cinatraConnectorConfigCache?.clear();
+    expect(read(id, fallback)).toEqual(answer);
+    expect(globalThis.__cinatraConnectorConfigCache?.get(key), "no fallback is kept").toEqual({ value: undefined, expiresAt: expect.any(Number) });
+    // The table is not asked again, and another caller gets its own fallback.
+    rows.set(key, JSON.stringify({ size: 9 }));
+    expect(read(id, { size: 2 })).toEqual({ size: 2 });
+  }
+});
+
+it("encrypts the fields that a save names as they were named when it was called", () => {
+  const secretFields = ["ink"];
+  write("other", { toJSON: () => { secretFields.length = 0; return { ink: "black" }; } }, { secretFields });
+  expect(stored("other")).toEqual({ ink: SEALED });
+});
+
 it("refuses an encrypted value in settings that declare no secret field, on both write roads", () => {
   const key = "connector_config:other";
   const ink = { __enc: 1, ...encryptSecret("black", key + ".ink") };
@@ -204,6 +231,32 @@ it("refuses an encrypted value in settings that declare no secret field, on both
   expect(() => updateConnectorConfigInDatabase("other", () => ({ ink }))).toThrow("connector_config:other.ink was not accepted");
   expect(rows.get(key)).toBe(before);
   expect(read("other", {})).toEqual({ ink: "old" });
+  // Nor does the change get one in through the settings it is given.
+  const ownNote = { __enc: 1, ...encryptSecret("black", 'connector_config_entry:["other","pages","note"]') };
+  rows.set(key, JSON.stringify({ ink: "old", pages: [{ id: "a", note: "old" }] }));
+  const unchanged = rows.get(key);
+  type Given = { ink?: unknown; pages: Array<{ note?: unknown }> };
+  const inPlace: Array<[(given: Given) => void, string]> = [
+    [(given) => { given.ink = ink; }, "ink"],
+    [(given) => { given.pages[0].note = ownNote; }, "pages[].note"],
+    [(given) => { given.pages.push({ note: ownNote }); }, "pages[].note"],
+  ];
+  for (const [put, path] of inPlace) {
+    const answer = (given: object) => { put(given as Given); return given as Record<string, unknown>; };
+    expect(() => updateConnectorConfigInDatabase("other", answer)).toThrow(`connector_config:other.${path} was not accepted`);
+    expect(rows.get(key)).toBe(unchanged);
+  }
+  // A change that has to run again gets the row as it is then, not what it wrote into the first one.
+  const sizes: unknown[] = [];
+  rows.set(key, JSON.stringify({ size: 1 }));
+  afterRead.run = () => rows.set(key, JSON.stringify({ size: 5 }));
+  updateConnectorConfigInDatabase("other", (given) => {
+    sizes.push(given.size);
+    given.size = Number(given.size) + 1;
+    return given;
+  });
+  expect(sizes).toEqual([1, 5]);
+  expect(stored("other")).toEqual({ size: 6 });
   // A row that holds one already is not updated in place.
   const change = vi.fn(() => ({ size: 1 }));
   for (const stored of [{ ink }, { pages: [null, { ink }] }]) {

@@ -36,7 +36,8 @@ export function updateConnectorConfigInDatabase(
       // The change runs before anything is written, so one that fails leaves the row as it was, also a missing one.
       const stored = parseSettings(raw ?? "{}");
       if (hasSealedField(stored)) throw secret();
-      const next = prepareSealedWrite(connectorId, change(stored), stored);
+      // The change gets settings of its own, so nothing that it writes into them counts as stored.
+      const next = prepareSealedWrite(connectorId, change(parseSettings(raw ?? "{}")), stored);
       const saved =
         raw === null
           ? writeMetadataValueIfAbsentInternal(key, next)

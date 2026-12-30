@@ -56,7 +56,7 @@ not. A declared path that holds something other than text or null counts as miss
 answered as it is stored. A value that cannot be opened, or that counts as missing, is left out of the
 answer, and a warning names its path. A process keeps a row that it has read for some
 seconds as it is stored, once all declared fields of the row are encrypted, blank or
-missing. A save, a read and that check take the same walk over the places of a row.
+missing. It never keeps the fallback that a caller passes for a missing row. A save, a read and that check take the same walk over the places of a row.
 
 ## Family contracts stay in the SDK and are neutral
 

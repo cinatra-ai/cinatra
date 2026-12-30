@@ -757,24 +757,24 @@ const CONNECTOR_CONFIG_CACHE_TTL_MS = 10_000;
 
 export function readConnectorConfigFromDatabase<T>(connectorId: string, fallback: T): T {
   const cacheKey = `connector_config:${connectorId}`;
-  if (readsConnectorConfigFresh()) {
-    const value = readMetadataValueInternal(cacheKey, fallback);
-    return unsealSecretFields(connectorId, clonePersistedValue(value)).value as T;
-  }
+  // undefined says that no row is stored; the caller then gets its own fallback, which is never kept.
+  const answer = (stored: unknown) =>
+    unsealSecretFields(connectorId, clonePersistedValue(stored === undefined ? fallback : stored)).value as T;
+  if (readsConnectorConfigFresh()) return answer(readMetadataValueInternal<unknown>(cacheKey, undefined));
   const cache = getConnectorConfigCache();
   const cached = cache.get(cacheKey);
 
   // The cache holds the row as it is stored; a clone is opened for the caller.
   if (cached && cached.expiresAt > Date.now()) {
-    return unsealSecretFields(connectorId, clonePersistedValue(cached.value)).value as T;
+    return answer(cached.value);
   }
 
-  const value = readMetadataValueInternal(cacheKey, fallback);
+  const stored = readMetadataValueInternal<unknown>(cacheKey, undefined);
   // A row is kept here once all its declared fields are encrypted.
-  if (isSealedRow(connectorId, value)) {
-    cache.set(cacheKey, { value: clonePersistedValue(value), expiresAt: Date.now() + CONNECTOR_CONFIG_CACHE_TTL_MS });
+  if (isSealedRow(connectorId, stored)) {
+    cache.set(cacheKey, { value: clonePersistedValue(stored), expiresAt: Date.now() + CONNECTOR_CONFIG_CACHE_TTL_MS });
   }
-  return unsealSecretFields(connectorId, clonePersistedValue(value)).value as T;
+  return answer(stored);
 }
 
 // What is stored decides which fields are encrypted and what a blank field keeps, so the
