@@ -41,7 +41,7 @@ describe("what the tarball reader calls a damaged archive", () => {
     ["a text", () => "made-up"],
     ["nothing", () => undefined],
   ])("is not %s given for the bytes", async (_label, make) => {
-    await expect(readPackageTarball(make())).rejects.toThrow(new TypeError("The archive must be given as bytes."));
+    await expect(readPackageTarball(make())).rejects.toMatchObject({ name: "TypeError", message: "The archive must be given as bytes." });
   });
 
   it("is not an allocation that fails while it reads", async () => {
@@ -74,22 +74,54 @@ describe("a value of a package file that is no text is read as empty", () => {
   const dependency = (kind) => [{ packageName: "@example-org/other", edgeType: "runtime", requirement: "required", versionConstraint: { kind, range: "^1.0.0" } }];
 
   it.each([
-    ["the name of an agent with a flow", (value) => files(named({ kind: "agent" }, { name: value }), { "cinatra/oas.json": {} }), "manifest.license-missing"],
-    ["the name of an artifact with a type claim", (value) => files(named({ kind: "artifact", artifact: { objectTypes: [] } }, { name: value })), "manifest.artifact-descriptor-invalid"],
-    ["the name of an artifact with a display and no exports", (value) => files(named({ kind: "artifact", artifact: { ui: { abiVersion: 1, renderers: { detail: { entry: "./src/view.ts" } } } } }, { name: value }), { "src/view.ts": "export const a = 1;\n" }), "manifest.artifact-ui-exports-missing"],
     ["the kind of a version constraint", (value) => files(named({ kind: "connector", dependencies: dependency(value) })), "manifest.dependencies-malformed"],
     ["a requested host port of an assistant", (value) => files(named({ kind: "connector", requestedHostPorts: [value] }), { "cinatra/config.json": assistant }), "manifest.requested-host-ports-unknown"],
   ])("%s", async (_label, make, rule) => {
     const where = async (value) => {
       const list = make(value);
       const findings = [...checkExtensionFiles(list).findings, ...(await checkSubmissionFiles(list)).findings];
-      return findings.map((f) => `${f.rule} ${f.file}`);
+      // A message that quotes the value is compared with the value left out.
+      return findings.map((f) => `${f.rule} ${f.file} ${f.detail.replace(JSON.stringify(value), `""`)}`);
     };
     // Every finding that an empty text gets, and no other.
     const empty = await where("");
-    expect(empty).toContain(`${rule} package.json`);
+    expect(empty.filter((found) => found.startsWith(`${rule} package.json `))).not.toEqual([]);
     expect(empty.length).toBeGreaterThan(1);
     expect(await where(NO_TEXT())).toEqual(empty);
+  });
+
+  // The messages that put the name of the package into their text, each whole.
+  const refusedFlow = (code, told) => `An installation refuses this flow (${code}): : ${told}`;
+  const flow = { component_type: "Flow", id: "f", inputs: [{ title: "topic" }], metadata: { made: "{{BASE_URL}}" } };
+  const artifact = (more) => ({ kind: "artifact", artifact: { accepts: { dashboard: true }, ...more } });
+
+  it.each([
+    [
+      "the two refusals of a flow",
+      (more) => files({ version: "0.1.0", cinatra: { kind: "agent" }, ...more }, { "cinatra/oas.json": flow }),
+      /^flow\./,
+      [
+        ["flow.visible-input-not-asked", refusedFlow("visible_input_setup_omission", `visible Flow input "topic" has no default and is not declared required in the StartNode's metadata.cinatra.required. Setup cannot ask for it as a required field. Declare it required or give the Flow and StartNode input an explicit default before installing.`)],
+        ["flow.environment-placeholder", refusedFlow("OAS-RUNTIME-017", "the flow carries {{BASE_URL}}; the only environment placeholder a flow may carry is {{CINATRA_BASE_URL}} (cinatra#5062). The flow service refuses to load it. Remove the placeholder, or pass the value as a flow input.")],
+      ],
+    ],
+    [
+      "a type claim of an artifact",
+      (more) => files({ version: "0.1.0", cinatra: artifact({ objectTypes: [] }), ...more }),
+      /^manifest\.artifact-descriptor-invalid$/,
+      [["manifest.artifact-descriptor-invalid", "cinatra.artifact: : cinatra.artifact.objectTypes must be a non-empty array of claim entries."]],
+    ],
+    [
+      "a display without exports",
+      (more) => files({ version: "0.1.0", cinatra: artifact({ ui: { abiVersion: 1, renderers: { detail: { entry: "./src/view.ts" } } } }), ...more }, { "src/view.ts": "export const a = 1;\n" }),
+      /^manifest\.artifact-ui-exports-missing$/,
+      [["manifest.artifact-ui-exports-missing", `cinatra.artifact.ui.renderers.detail declares a display but the package declares NO "exports" subpath map — an artifact extension publishes its display through its OWN exports, so a consumer imports "/src/view" rather than a deep internal path the host has to keep alive with a per-extension alias. Add "exports": { "./src/view": "./src/view.ts" }.`]],
+    ],
+  ])("a name that is empty, an object or missing is left out of %s", (_label, make, asked, expected) => {
+    for (const more of [{ name: "" }, { name: {} }, { name: NO_TEXT() }, {}]) {
+      const found = checkExtensionFiles(make(more)).findings.filter((f) => asked.test(f.rule));
+      expect(found.map((f) => [f.rule, f.detail]), JSON.stringify(more)).toEqual(expected);
+    }
   });
 
   const hard = (rule) => [{ rule, severity: "error", file: "package.json", detail: "d" }];
