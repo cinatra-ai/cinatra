@@ -59,7 +59,7 @@ vi.mock("@/app/artifacts/[id]/review-gate-ports", async (original) => ({
     permissions: { canDecide: true, canComment: true },
   }),
 }));
-vi.mock("../review-actor", () => ({ resolveReviewActorContext: async () => p.actor }));
+vi.mock("../[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/review-actor", () => ({ resolveReviewActorContext: async () => p.actor }));
 
 // What the page draws around the card is not read here.
 vi.mock("@/lib/auth-session", () => ({
@@ -93,13 +93,13 @@ vi.mock("@cinatra-ai/agents/run-page-chrome", () => ({
 vi.mock("@cinatra-ai/agents/lifecycle-card-runtime", () => ({
   LifecycleCardSurfaceProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
-vi.mock("../verification-view", () => ({ VerificationView: () => null }));
+vi.mock("../[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/verification-view", () => ({ VerificationView: () => null }));
 vi.mock("@/components/layout/main", () => ({ Main: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
 vi.mock("@/components/page-content", () => ({
   PageContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
 
-import AgentRunReviewPage from "../page";
+import AgentRunReviewPage from "../[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/page";
 
 async function actionOfThePage(): Promise<SubmitAction> {
   p.submitAction = null;
