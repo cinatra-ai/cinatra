@@ -3,6 +3,7 @@
   "not compared": {
     "metadata.value: ciphertext": "Encryption produces different text each time.",
     "metadata.value: iv": "Encryption uses a new IV each time.",
+    "metadata.value: connections: []": "The settings of the connection service name every connector. An empty list says nothing about the connector under test, and each new connector would change every record. A list with an entry is compared, also that of another connector.",
     "nango_connection.created_at": "PostgreSQL defaults to now().",
     "nango_connection.deleted_at": "PostgreSQL sets now() on deletion.",
     "extension_access_policy.updated_at": "PostgreSQL sets now() on write.",
@@ -111,7 +112,7 @@
               "change": "inserted",
               "row": {
                 "key": "connector_config:nango_connections",
-                "value": "{\"connections\":{\"a2aServer\":[],\"apify\":[],\"apollo\":[],\"claude\":[],\"drupal\":[],\"gemini\":[],\"github\":[],\"gmail\":[],\"googleCalendar\":[],\"googleOAuth\":[],\"linkedin\":[],\"openai\":[{\"connectedAt\":\"2026-01-02T03:04:05.678Z\",\"scope\":\"app\",\"connectionId\":\"cinatra-openai\",\"providerConfigKey\":\"cinatra-openai\",\"metadata\":{\"projectId\":null,\"organizationId\":null},\"connectorKey\":\"openai\"}],\"tailscale\":[],\"tailscaleOauth\":[],\"wordpress\":[],\"youtube\":[]}}"
+                "value": "{\"connections\":{\"openai\":[{\"connectedAt\":\"2026-01-02T03:04:05.678Z\",\"scope\":\"app\",\"connectionId\":\"cinatra-openai\",\"providerConfigKey\":\"cinatra-openai\",\"metadata\":{\"projectId\":null,\"organizationId\":null},\"connectorKey\":\"openai\"}]}}"
               }
             },
             {
@@ -284,7 +285,7 @@
               "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
-                "value": "{\"connections\":{\"a2aServer\":[],\"apify\":[],\"apollo\":[],\"claude\":[],\"drupal\":[],\"gemini\":[],\"github\":[],\"gmail\":[],\"googleCalendar\":[],\"googleOAuth\":[],\"linkedin\":[],\"openai\":[{\"connectedAt\":\"2026-01-02T04:04:05.678Z\",\"scope\":\"app\",\"connectionId\":\"cinatra-openai\",\"providerConfigKey\":\"cinatra-openai\",\"metadata\":{\"projectId\":null,\"organizationId\":null},\"connectorKey\":\"openai\"}],\"tailscale\":[],\"tailscaleOauth\":[],\"wordpress\":[],\"youtube\":[]}}"
+                "value": "{\"connections\":{\"openai\":[{\"connectedAt\":\"2026-01-02T04:04:05.678Z\",\"scope\":\"app\",\"connectionId\":\"cinatra-openai\",\"providerConfigKey\":\"cinatra-openai\",\"metadata\":{\"projectId\":null,\"organizationId\":null},\"connectorKey\":\"openai\"}]}}"
               }
             },
             {
@@ -403,7 +404,7 @@
               "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
-                "value": "{\"connections\":{\"a2aServer\":[],\"apify\":[],\"apollo\":[],\"claude\":[],\"drupal\":[],\"gemini\":[],\"github\":[],\"gmail\":[],\"googleCalendar\":[],\"googleOAuth\":[],\"linkedin\":[],\"openai\":[],\"tailscale\":[],\"tailscaleOauth\":[],\"wordpress\":[],\"youtube\":[]}}"
+                "value": "{\"connections\":{}}"
               }
             },
             {
@@ -411,7 +412,7 @@
               "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
-                "value": "{\"connections\":{\"a2aServer\":[],\"apify\":[],\"apollo\":[],\"claude\":[],\"drupal\":[],\"gemini\":[],\"github\":[],\"gmail\":[],\"googleCalendar\":[],\"googleOAuth\":[],\"linkedin\":[],\"openai\":[],\"tailscale\":[],\"tailscaleOauth\":[],\"wordpress\":[],\"youtube\":[]}}"
+                "value": "{\"connections\":{}}"
               }
             },
             {
@@ -478,7 +479,7 @@
               "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
-                "value": "{\"connections\":{\"a2aServer\":[],\"apify\":[],\"apollo\":[],\"claude\":[],\"drupal\":[],\"gemini\":[],\"github\":[],\"gmail\":[],\"googleCalendar\":[],\"googleOAuth\":[],\"linkedin\":[],\"openai\":[],\"tailscale\":[],\"tailscaleOauth\":[],\"wordpress\":[],\"youtube\":[]}}"
+                "value": "{\"connections\":{}}"
               }
             },
             {

@@ -434,6 +434,22 @@ it("leaves out only listed text and keeps other bytes, non-text values and nulls
   ])
 })
 
+it("leaves out the empty lists of the connections, and keeps every list with an entry, of any connector", () => {
+  const entry = "metadata.value: connections: []"
+  const left = (value: string, table = "metadata") => {
+    const database = [{ table, row: { value } as Record<string, unknown> }]
+    const used = leaveOut(database, { [entry]: "says nothing" })
+    return [database[0].row.value, [...used]]
+  }
+  const full = '{"models":[],"connections":{"ink":[{"id":1,"tags":[]}],"paper":[null],"pen":{}},"secret":null}'
+  expect(left(full.replace('"ink"', '"chat":[],"ink"').replace('"pen"', '"mail":[],"pen"'))).toEqual([full, [entry]])
+  expect(left('{"connections":{"ink":[]}}')).toEqual(['{"connections":{}}', [entry]])
+  for (const value of [full, '{ "connections": {"ink":[]} }', '{"connections":[]}', '{"connections":[[]]}', '{"connections":null}',
+    '{"other":{"connections":{"ink":[]}}}', 'null', 'connections', '{"connections":{"ink":[]}'
+  ]) expect(left(value)).toEqual([value, []])
+  expect(left('{"connections":{"ink":[]}}', "other")).toEqual(['{"connections":{"ink":[]}}', []])
+})
+
 it("shows whether two rows carry the same random ID, also in a later attempt", () => {
   const list = { "connection.id": "random", "policy.resource_id": "random" }
   const [a, b, c] = ["a", "b", "c"].map(letter => letter.repeat(8) + "-0000-4000-8000-000000000000")
@@ -470,14 +486,8 @@ const linesOf = (at: string, side: "before" | "after", row: Record<string, unkno
   .map(([column, written]) => ({ connector: name, line: at + column, before: absent, after: absent, [side]: written }))
 const connection = (connectionId: string, connectedAt: string, owner: Record<string, string>) =>
   ({ connectedAt, ...owner, providerConfigKey: "ink", connectionId, connectorKey: "ink" })
-// The setting that lists the saved connections: no connection under the keys of the recorded file, then those of Ink.
-function savedList(...connections: Record<string, string>[]) {
-  const rows = (Object.values(recorded.connectors) as { administrator: { "first save": Sample } }[])
-    .flatMap(({ administrator }) => administrator["first save"].database)
-  const listed = JSON.parse(String(rows.find(({ row }) => row?.key === "connector_config:nango_connections")?.row?.value))
-  const empty = Object.fromEntries(Object.keys(listed.connections).map(key => [key, []]))
-  return JSON.stringify({ connections: { ...empty, ink: connections } })
-}
+// The setting that lists the saved connections; the empty lists of the other connectors are left out.
+const savedList = (...connections: Record<string, string>[]) => JSON.stringify({ connections: { ink: connections } })
 const notification = {
   body: null, href: null, kind: null, title: null, topic: null, payload: null, read_at: null, user_id: null,
   metadata: null, created_at: null, dedupe_key: null, recipient_id: null, source_job_id: null, recipient_kind: null, source_job_name: null,
