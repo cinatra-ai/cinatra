@@ -25,13 +25,16 @@ const SCHEMA = vi.hoisted(() => {
   return own;
 });
 
-const directory = vi.hoisted(() => ({ standing: true, teams: ["team-1"] }));
+/** The members of the organization, each with the teams of that person. Who is not in it is no member. */
+const directory = vi.hoisted(() => ({ org: "", teamsOf: {} as Record<string, string[]> }));
 vi.mock("@/lib/agent-run-actor-resolve", () => ({
-  resolveAgentRunMcpActor: async () => (directory.standing ? { platformRole: "member" } : null),
+  resolveAgentRunMcpActor: async ({ runBy, orgId }: { runBy: string; orgId: string }) =>
+    orgId === directory.org && directory.teamsOf[runBy] ? { platformRole: "member" } : null,
 }));
 vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  readTeamsForUser: async () => directory.teams.map((id) => ({ id })),
+  readTeamsForUser: async (userId: string, orgId: string) =>
+    (orgId === directory.org ? (directory.teamsOf[userId] ?? []) : []).map((id) => ({ id })),
   readProjectGrantsForUser: async () => [],
 }));
 
@@ -66,6 +69,7 @@ const TYPE = `${PACK}:note`;
 const OUTER_AGENT = "@example/outer-agent";
 const ORG = `org-${randomUUID()}`;
 const PERSON = `usr-${randomUUID()}`;
+const COLLEAGUE = `usr-${randomUUID()}`;
 const TEAM_CEILING = [{ tier: "team", id: "team-1" }, { tier: "organization", id: ORG }];
 
 let admin: Client;
@@ -104,14 +108,14 @@ async function seedVersion(artifactId: string, revision: number, content: string
   return { revisionId, file };
 }
 
-/** An item that belongs to the team. */
-async function seedItem(title: string, content: string | Buffer, mime = "text/markdown"): Promise<Pick> {
+/** An item that belongs to a team. */
+async function seedItem(title: string, content: string | Buffer, mime = "text/markdown", team = "team-1"): Promise<Pick> {
   const artifactId = `item-${++counter}-${randomUUID()}`;
   const { revisionId, file } = await seedVersion(artifactId, 1, content, mime);
   await admin.query(
     `INSERT INTO ${S}."objects" (id, type, data, org_id, created_by, owner_level, owner_id, visibility, source)
-     VALUES ($1,$2,$3::jsonb,$4,$5,'team','team-1','team','test')`,
-    [artifactId, TYPE, JSON.stringify({ title, mime, latestRepresentationRevisionId: revisionId }), ORG, PERSON],
+     VALUES ($1,$2,$3::jsonb,$4,$5,'team',$6,'team','test')`,
+    [artifactId, TYPE, JSON.stringify({ title, mime, latestRepresentationRevisionId: revisionId }), ORG, PERSON, team],
   );
   const assertionId = `sa-${artifactId}`;
   await admin.query(
@@ -142,12 +146,12 @@ async function numbersOf(runId: string) {
   return rows.map((row) => [row.slot_id, Number(row.answer_seq)]);
 }
 
-async function seedRun(ceiling: unknown[] | null = TEAM_CEILING): Promise<string> {
+async function seedRun(ceiling: unknown[] | null = TEAM_CEILING, runBy = PERSON): Promise<string> {
   const runId = `run-${randomUUID()}`;
   await admin.query(
     `INSERT INTO ${S}."agent_runs" (id, template_id, input_params, status, org_id, run_by, obo_ceiling)
      VALUES ($1,'reader-template','{}','running',$2,$3,$4)`,
-    [runId, ORG, PERSON, ceiling && JSON.stringify(ceiling)],
+    [runId, ORG, runBy, ceiling && JSON.stringify(ceiling)],
   );
   return runId;
 }
@@ -270,8 +274,8 @@ describeDb("reading a picked context item on a real Postgres (cinatra#7745)", ()
   });
 
   beforeEach(() => {
-    directory.standing = true;
-    directory.teams = ["team-1"];
+    directory.org = ORG;
+    directory.teamsOf = { [PERSON]: ["team-1"], [COLLEAGUE]: ["team-2"] };
   });
 
   it("reads a long text in parts, and records each reading", async () => {
@@ -360,12 +364,13 @@ describeDb("reading a picked context item on a real Postgres (cinatra#7745)", ()
     await choose(runId, [note]);
     expect(await read(runId, "c1")).toMatchObject({ status: "text" });
 
-    directory.teams = [];
+    directory.teamsOf[PERSON] = [];
     expect(await read(runId, "c1")).toMatchObject({ reason: "not-allowed" });
-    directory.teams = ["team-1"];
-    directory.standing = false;
+    directory.teamsOf[PERSON] = ["team-1"];
+    expect(await read(runId, "c1")).toMatchObject({ status: "text" });
+    delete directory.teamsOf[PERSON];
     expect(await read(runId, "c1")).toMatchObject({ reason: "not-allowed" });
-    expect(await recordsOf(runId)).toHaveLength(1);
+    expect(await recordsOf(runId)).toHaveLength(2);
   });
 
   it("reads the picked version, also when there is a newer one", async () => {
@@ -409,6 +414,12 @@ describeDb("reading a picked context item on a real Postgres (cinatra#7745)", ()
     expect(JSON.stringify([first, second])).not.toContain("Later title");
     // A file has no title of its own, so it goes by the name the item has now.
     expect(await read(runId, "c3")).toMatchObject({ status: "text", title: "Later title" });
+
+    await writeFile(titled.file, JSON.stringify({ title: "Replaced title", body: "one" }));
+    const { describePickedContextItems } = await import("../context-item-read");
+    const [told] = await describePickedContextItems(runId);
+    expect(told).toMatchObject({ item: "c1", status: "unavailable", reason: "damaged" });
+    expect(JSON.stringify(told)).not.toContain("Replaced title");
   });
 
   it("gives nothing when the record cannot be written", async () => {
@@ -447,6 +458,9 @@ describeDb("reading a picked context item on a real Postgres (cinatra#7745)", ()
       ["deleted", "This item was deleted."],
       ["damaged", "The stored file of this item is damaged and cannot be read."],
     ]);
+    // The list names each with the same reason, and gives no title.
+    const { describePickedContextItems } = await import("../context-item-read");
+    expect(await describePickedContextItems(runId)).toEqual(answers);
   });
 
   // red-first-expect: a text shorter or longer than recorded
@@ -555,7 +569,7 @@ describeDb("reading a picked context item on a real Postgres (cinatra#7745)", ()
     expect(await read(runId, "c1")).toMatchObject({ status: "text" });
   });
 
-  it("gives a model step the list of its run and the tool that reads it, for that run and that person only", async () => {
+  it("gives a model step the list of its run and the tool that reads it, for that run only", async () => {
     const { contextItemsForModelStep } = await import("../context-item-tool");
     const [mine, other] = [await seedItem("Acme voice", "Warm and short."), await seedItem("Other notes", "For another run.")];
     const [runId, otherRun] = [await seedRun(), await seedRun()];
@@ -570,12 +584,30 @@ describeDb("reading a picked context item on a real Postgres (cinatra#7745)", ()
     expect(await tool!.execute({ item: "c1" })).toMatchObject({ status: "text", text: "Warm and short." });
     expect(await tool!.execute({ item: "c2" })).toMatchObject({ reason: "not-picked" });
 
-    directory.teams = [];
-    try {
-      expect(await tool!.execute({ item: "c1" })).toMatchObject({ reason: "not-allowed" });
-      expect((await contextItemsForModelStep(runId))?.system).not.toContain("Acme voice");
-    } finally {
-      directory.teams = ["team-1"];
+    directory.teamsOf[PERSON] = [];
+    expect(await tool!.execute({ item: "c1" })).toMatchObject({ reason: "not-allowed" });
+    expect((await contextItemsForModelStep(runId))?.system).not.toContain("Acme voice");
+  });
+
+  it("asks for the person of each run: two people with the same picks read what their own team may see", async () => {
+    const { contextItemsForModelStep } = await import("../context-item-tool");
+    const first = await seedItem("Notes of team one", "words of team one");
+    const second = await seedItem("Notes of team two", "words of team two", "text/markdown", "team-2");
+    // Both runs may go anywhere in the organization, so only the person makes the difference.
+    const everywhere = [{ tier: "organization", id: ORG }];
+    for (const [runBy, seen, unseen, own, foreign] of [
+      [PERSON, "c1", "c2", "one", "two"],
+      [COLLEAGUE, "c2", "c1", "two", "one"],
+    ] as const) {
+      const runId = await seedRun(everywhere, runBy);
+      await choose(runId, [first, second]);
+      const step = await contextItemsForModelStep(runId);
+      expect(step?.system).toContain(`Notes of team ${own}`);
+      expect(step?.system).not.toContain(`Notes of team ${foreign}`);
+      const [tool] = step!.tools;
+      expect(await tool!.execute({ item: seen })).toMatchObject({ status: "text", text: `words of team ${own}` });
+      expect(await tool!.execute({ item: unseen })).toMatchObject({ reason: "not-allowed" });
+      expect(await recordsOf(runId)).toMatchObject([{ actor_principal_id: runBy }]);
     }
   });
 });

@@ -55,12 +55,26 @@ export type ExtensionArtifactContent = {
   totalBytes: number;
 };
 
-/** Whether these bytes are the whole recorded revision: its recorded size and, where one is recorded, its hash. */
+/** Takes a stored file piece by piece. `whole`, asked once after the last piece, says whether it is the
+ *  recorded revision: its recorded size and, where one is recorded, its hash. */
+export function compareWithRecorded(recorded: { sizeBytes: number; sha256?: string }) {
+  const hash = createHash("sha256");
+  let size = 0;
+  return {
+    add(bytes: Uint8Array): void {
+      size += bytes.length;
+      hash.update(bytes);
+    },
+    whole: (): boolean =>
+      size === recorded.sizeBytes && (!recorded.sha256 || hash.digest("hex") === recorded.sha256),
+  };
+}
+
+/** Whether these bytes are the whole recorded revision. */
 export function isWholeAsRecorded(bytes: Uint8Array, recorded: { sizeBytes: number; sha256?: string }): boolean {
-  return (
-    bytes.length === recorded.sizeBytes &&
-    (!recorded.sha256 || createHash("sha256").update(bytes).digest("hex") === recorded.sha256)
-  );
+  const file = compareWithRecorded(recorded);
+  file.add(bytes);
+  return file.whole();
 }
 
 /** Exactly the text that these bytes hold, a byte order mark included, or null

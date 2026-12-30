@@ -4,6 +4,7 @@
  * database decides (which version, who may see it, the record itself) is proven
  * in `context-item-read.integration.test.ts`.
  */
+import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -265,8 +266,42 @@ describe("what the agent is told of its items", () => {
       { item: "c1", title: "A note", type: "Note Artifact", mime: "text/markdown" },
       { item: "c2", title: "A note", type: "Note Artifact", mime: "text/markdown" },
     ]);
-    expect(h.bytes).not.toHaveBeenCalled();
     expect(h.audit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["is gone from the store", "version-gone", () => h.bytes.mockImplementation(() => { throw Object.assign(new Error("gone"), { code: "ENOENT" }); })],
+    ["is not the recorded one", "damaged", () => h.bytes.mockReturnValue(Buffer.from("another file"))],
+    ["is not valid UTF-8", "damaged", () => store(Buffer.from([0xff]))],
+    ["is empty", "empty", () => store("")],
+  ])("gives no title of an item whose file %s, as a reading refuses it", async (_name, reason, arrange) => {
+    const { describePickedContextItems, readPickedContextItem } = await load();
+    arrange();
+    const [told] = await describePickedContextItems("run");
+    expect(told).toMatchObject({ status: "unavailable", item: "c1", reason });
+    expect(JSON.stringify(told)).not.toContain("A note");
+    expect(await readPickedContextItem({ runId: "run", item: "c1" })).toEqual(told);
+  });
+
+  it("gives no title out of a captured record that was replaced", async () => {
+    const { describePickedContextItems } = await load();
+    const record = JSON.stringify({ title: "Captured" });
+    const version = { storageKey: "k", mime: "application/json", sizeBytes: record.length, contentSnapshot: true, sha256: createHash("sha256").update(record).digest("hex") };
+    h.version.mockReturnValue(version);
+    h.bytes.mockReturnValue(Buffer.from(record));
+    expect(await describePickedContextItems("run")).toMatchObject([{ title: "Captured" }]);
+    h.bytes.mockReturnValue(Buffer.from(record.replace("Captured", "Replaced"))); // of the same length
+    const told = await describePickedContextItems("run");
+    expect(told).toMatchObject([{ status: "unavailable", reason: "damaged" }]);
+    expect(JSON.stringify(told)).not.toContain("Replaced");
+  });
+
+  it("names a file that is not a text with its title and form, once it is found whole", async () => {
+    const { describePickedContextItems } = await load();
+    store(Buffer.from([1, 2, 3]), "application/pdf");
+    expect(await describePickedContextItems("run")).toEqual([{ item: "c1", title: "A note", type: "Note Artifact", mime: "application/pdf" }]);
+    h.bytes.mockReturnValue(Buffer.from([1, 2]));
+    expect(await describePickedContextItems("run")).toMatchObject([{ status: "unavailable", reason: "damaged" }]);
   });
 
   it("names an item that cannot be opened with the reason, and without its title", async () => {
@@ -337,6 +372,17 @@ describe("the tool of a model step", () => {
     const [tool] = (await step())!.tools;
     expect(await tool!.execute(args)).toMatchObject({ status: "unavailable", reason });
   });
+
+  it.each([
+    ["was not picked", () => {}, "not-picked"],
+    ["is asked for in a run that has ended", () => h.run.mockResolvedValue({ id: "run", orgId: "org", runBy: "person", oboCeiling: CEILING, status: "completed" }), "run-ended"],
+  ])("answers a name of 8,000 signs that %s inside the limit of the AI connectors", async (_name, arrange, reason) => {
+    const [tool] = (await step())!.tools;
+    arrange();
+    const refused = await tool!.execute({ item: "c1" + "\u0001".repeat(8_000) });
+    expect(refused).toMatchObject({ status: "unavailable", reason });
+    expect(JSON.stringify(refused).length).toBeLessThanOrEqual(8_000);
+  });
 });
 
 describe("nothing is given without a right and a record", () => {
@@ -398,7 +444,6 @@ describe("nothing is given without a right and a record", () => {
       reason: "not-text",
       message: "This item is a file of the form application/pdf. Only a text can be read.",
     });
-    expect(h.bytes).not.toHaveBeenCalled();
     expect(h.audit).not.toHaveBeenCalled();
   });
 

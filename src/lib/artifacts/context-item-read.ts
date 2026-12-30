@@ -7,7 +7,7 @@ import { getObjectById } from "@/lib/objects-store";
 import { baseMime } from "./artifact-content-channel";
 import { artifactKindLabelFor } from "./artifact-kind-label";
 import { resolveArtifactVersionForServe } from "./artifact-read";
-import { exactUtf8Text, isExtensionArtifactTextMime, isWholeAsRecorded } from "./artifact-representation-text";
+import { compareWithRecorded, exactUtf8Text, isExtensionArtifactTextMime } from "./artifact-representation-text";
 import { deriveContextPersonForRun } from "./context-route-io";
 import { createLocalDiskBlobStore } from "./local-disk-blob-store";
 import { readRunContextAnswers } from "./run-context-selections-store";
@@ -27,6 +27,9 @@ import { readRunContextAnswers } from "./run-context-selections-store";
 // saved with the run, and the reading is recorded before anything is given. No
 // ceiling, no read.
 // ---------------------------------------------------------------------------
+
+/** Longer than any short name (`c1`, `c2`, ...). A given name is cut here, because a refusal repeats it. */
+const CONTEXT_ITEM_NAME_CHARS = 20;
 
 /** The longest title that is given, in characters. */
 const CONTEXT_ITEM_TITLE_CHARS = 200;
@@ -130,17 +133,29 @@ export function listPickedContextItems(input: {
   });
 }
 
-/** The bytes of a stored file, or null when they are not there any more. */
-async function readStoredBytes(orgId: string, storageKey: string): Promise<Buffer | null> {
+/**
+ * The stored file of a version, or which of the two it is: not there any more,
+ * or not the file that was recorded. The bytes are held only with `keep`; a file
+ * that is only checked is never in memory as a whole.
+ */
+async function readStoredFile(
+  orgId: string,
+  version: { storageKey: string; sizeBytes: number; sha256?: string },
+  keep: boolean,
+): Promise<Buffer | "gone" | "damaged"> {
+  const recorded = compareWithRecorded(version);
+  const kept: Uint8Array[] = [];
   try {
-    const { stream } = await createLocalDiskBlobStore().openByStorageKey({ orgId, storageKey });
-    const chunks: Uint8Array[] = [];
-    for await (const chunk of stream) chunks.push(chunk);
-    return Buffer.concat(chunks);
+    const { stream } = await createLocalDiskBlobStore().openByStorageKey({ orgId, storageKey: version.storageKey });
+    for await (const chunk of stream) {
+      recorded.add(chunk);
+      if (keep) kept.push(chunk);
+    }
   } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return "gone";
     throw err;
   }
+  return recorded.whole() ? Buffer.concat(kept) : "damaged";
 }
 
 /** The position, or the one before it when it would cut a character in two. */
@@ -191,7 +206,15 @@ const notAllowed = (item: string) =>
 const versionGone = (item: string) =>
   unavailable(item, "version-gone", "The version of this item that was picked is no longer stored.");
 
-/** The picked version of an item as this reader may open it now, or why not. */
+const damaged = (item: string) =>
+  unavailable(item, "damaged", "The stored file of this item is damaged and cannot be read.");
+
+/**
+ * The picked version of an item as this reader may open it now, or why not. The
+ * list and the reading both open an item here, so the list gives a title only
+ * after the rights AND the stored file were checked. `text` is null for a file
+ * that is not a text.
+ */
 async function openPickedItem(
   { orgId, actor }: Exclude<Awaited<ReturnType<typeof readerOfRun>>, Unavailable>,
   { item, artifactId, representationRevisionId, extension }: PickedContextItem,
@@ -211,28 +234,35 @@ async function openPickedItem(
     liveOnly: true,
   });
   if (!version) return versionGone(item);
-  // A captured record keeps the title it was captured with, inside its file.
-  const bytes = version.contentSnapshot ? await readStoredBytes(orgId, version.storageKey) : undefined;
-  if (bytes === null) return versionGone(item);
+  const mime = baseMime(version.mime);
+  const isText = isExtensionArtifactTextMime(mime);
+  const file = await readStoredFile(orgId, version, isText || version.contentSnapshot === true);
+  if (file === "gone") return versionGone(item);
+  if (file === "damaged") return damaged(item);
+  const text = isText ? exactUtf8Text(file) : null;
+  if (isText && text === null) return damaged(item);
+  if (text?.trim() === "") return unavailable(item, "empty", "This item is empty.");
   const type = artifactKindLabelFor(extension);
-  const title = (bytes ? capturedTitleOf(bytes) : titleOf(row.data)) ?? type;
-  return { version, bytes, facts: { item, title, type, mime: baseMime(version.mime) } satisfies ItemFacts };
+  // A captured record keeps the title it was captured with, inside its file.
+  const title = (version.contentSnapshot ? capturedTitleOf(file) : titleOf(row.data)) ?? type;
+  return { text, facts: { item, title, type, mime } satisfies ItemFacts };
 }
 
 /**
  * What a run's agent is told of its picked items: name, title, type and file
  * form, and nothing of the content. An item that cannot be opened now is named
- * with the reason only, so its title is not given either.
+ * with the reason only, so its title is not given either. The files are checked
+ * one after the other, so at most one text is in memory.
  */
 export async function describePickedContextItems(runId: string): Promise<(ItemFacts | Unavailable)[]> {
   const reader = await readerOfRun(runId, "");
   if ("status" in reader) return [];
-  return Promise.all(
-    reader.picks.map(async (picked) => {
-      const opened = await openPickedItem(reader, picked);
-      return "status" in opened ? opened : opened.facts;
-    }),
-  );
+  const told: (ItemFacts | Unavailable)[] = [];
+  for (const picked of reader.picks) {
+    const opened = await openPickedItem(reader, picked);
+    told.push("status" in opened ? opened : opened.facts);
+  }
+  return told;
 }
 
 /**
@@ -241,9 +271,10 @@ export async function describePickedContextItems(runId: string): Promise<(ItemFa
  * `runId` comes from a verified source; this function judges the run's rights,
  * it does not prove that the call belongs to the run. `start` is a position in
  * characters; without it the text starts at its beginning. The stored file is
- * loaded whole at each reading. `maxJsonChars` is the longest answer, as JSON,
- * that the caller can hand on: the part is then as long as that allows, and
- * `next` says where it goes on.
+ * loaded whole at each reading, because only the whole file shows that it is the
+ * recorded one; a stored file has up to 100 MB. `maxJsonChars` is the longest
+ * answer, as JSON, that the caller can hand on: the part is then as long as that
+ * allows, and `next` says where it goes on.
  */
 export async function readPickedContextItem(input: {
   runId: string;
@@ -251,7 +282,8 @@ export async function readPickedContextItem(input: {
   start?: number;
   maxJsonChars?: number;
 }): Promise<ContextItemReading> {
-  const { runId, item, maxJsonChars = Number.POSITIVE_INFINITY } = input;
+  const { runId, maxJsonChars = Number.POSITIVE_INFINITY } = input;
+  const item = input.item.slice(0, CONTEXT_ITEM_NAME_CHARS);
   const reader = await readerOfRun(runId, item);
   if ("status" in reader) return reader;
   const { run, orgId, picks } = reader;
@@ -260,17 +292,10 @@ export async function readPickedContextItem(input: {
   const { artifactId, representationRevisionId } = picked;
   const opened = await openPickedItem(reader, picked);
   if ("status" in opened) return opened;
-  const { version, facts } = opened;
-  if (!isExtensionArtifactTextMime(facts.mime)) {
+  const { text, facts } = opened;
+  if (text === null) {
     return unavailable(item, "not-text", `This item is a file of the form ${facts.mime}. Only a text can be read.`);
   }
-  const bytes = opened.bytes ?? (await readStoredBytes(orgId, version.storageKey));
-  if (!bytes) return versionGone(item);
-  const text = isWholeAsRecorded(bytes, version) ? exactUtf8Text(bytes) : null;
-  if (text === null) {
-    return unavailable(item, "damaged", "The stored file of this item is damaged and cannot be read.");
-  }
-  if (text.trim() === "") return unavailable(item, "empty", "This item is empty.");
 
   /** Gives the reading only when its record was written. */
   const given = async (
