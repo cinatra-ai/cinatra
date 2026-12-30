@@ -63,9 +63,8 @@ import {
   resolveComposeHostPortPlan,
   resolveComposeProjectName,
 } from "./lib/dev-preflight.mjs";
-// The provider variables the knowledge-graph service declares VALUE-LESS. One
-// definition, imported rather than re-typed, so this strip cannot drift from
-// what the service takes (cinatra#2582).
+// The provider variables of the knowledge-graph service. One definition,
+// imported rather than re-typed (cinatra#2582).
 import { GRAPHITI_GENERATED_NAMES } from "./gen-graphiti-env.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -131,18 +130,11 @@ if (process.argv.includes("--json")) {
     process.stderr.write(`[dev-compose-env] ⚠ ${line}\n`);
   }
 
-  // STRIP THE PROVIDER VARIABLES FIRST (cinatra#2582). The graphiti service
-  // declares every provider variable value-less — "take it from the environment
-  // of the compose process" — so a whole-stack `up` run from a shell that has
-  // one (`npm run services` does `set -a && source .env.local` before it gets
-  // here) would hand the knowledge-graph indexer a key the app's own resolver
-  // never approved: the wrong vendor on an Anthropic install, or a key the
-  // operator disconnected in the app. Stripping them here rather than at each
-  // recipe keeps the guarded chain the entry points run — and the one this repo
-  // PRINTS as a remedy — one readable line, and covers every caller of this
-  // step at once. `npm run kg:up` afterwards is what hands the container the key
-  // the app actually stored; it reads its own `.env.local` through node, so the
-  // resolver's documented environment fallback still works.
+  // STRIP THE PROVIDER VARIABLES FIRST (cinatra#2582). `npm run kg:up` has a
+  // documented `OPENAI_API_KEY` fallback, which it reads from this checkout's
+  // `.env.local` through node. Where it runs in the shell that evals this step
+  // (`npm run services`, `npm run kg:refresh`, `scripts/setup.sh`), a value the shell held before is
+  // not it. `make dev` runs it in a shell of its own, which this does not reach.
   process.stdout.write(`unset ${GRAPHITI_GENERATED_NAMES.join(" ")}\n`);
 
   const lines = [];

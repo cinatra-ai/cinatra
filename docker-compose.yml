@@ -589,43 +589,33 @@ services:
     # read it with `env_file:`. That file outlived `docker compose down`, `make
     # clean`, a branch switch and a whole checkout, and being gitignored no gate
     # could see it. `scripts/gen-graphiti-env.mjs` now resolves the key in memory
-    # and RUNS the compose command itself with the variables below set in its
-    # environment:
+    # and RUNS the compose command itself, with each provider setting below set
+    # in its environment under the name `CINATRA_KG_<setting>`:
     #
     #     npm run kg:refresh      (or `npm run services`, which ends with it)
     #
-    # VALUE-LESS ON PURPOSE. Each provider entry below is written `NAME:` with no
-    # value — "take it from the environment of the compose process". Compose
-    # OMITS such a variable from the container when it is unset, rather than
-    # setting it to the empty string, so `docker/graphiti/config.yaml`'s
-    # keyless-safe defaults (the named boot sentinel and the no-egress local
-    # URLs) still apply to a bare `docker compose up` that never ran the
-    # generator. Writing `${NAME:-}` instead would set the empty string and
-    # override those defaults — the same override trap the nango and wayflow
-    # services document above, and it would crash-loop this server.
+    # THIS FILE HOLDS THE KEYLESS VALUE OF EVERY PROVIDER SETTING, written out.
+    # Compose fills `${…}` from its process environment AND from the project's
+    # `.env` file, so a variable here, whatever its name, would let a key kept in
+    # either place reach the indexer without the app's resolver: one of a provider
+    # that is not selected, or one the operator disconnected in the app. The
+    # variables are read only in the file the generator writes to the standard
+    # input of its compose command (`npm run kg:up` and `kg:up:prod`, `-f -`).
     #
-    # A BARE `docker compose up` IS THEREFORE KEYLESS, and that is the designed
-    # behaviour, not an oversight: extraction is off, nothing reaches a vendor,
-    # and the app reports the state. Bring the indexer up with a key through the
-    # generator; there is no file to inspect instead.
+    # EVERY START BUT THE GENERATOR'S IS THEREFORE KEYLESS, and that is the
+    # designed behaviour: extraction is off, nothing reaches a vendor, and the app
+    # reports the state. The values are the keyless arm of `buildGraphitiEnv`,
+    # and a suite asserts that each of them stands here with that value.
     #
-    # …KEYLESS UNLESS THE INVOKING SHELL HAS ONE. "Value-less" means "take it
-    # from the environment of the compose process", so a compose invocation
-    # whose shell happens to export `OPENAI_API_KEY` — `npm run services` does
-    # `set -a && source .env.local` — would hand the container a key the app's
-    # own resolver never approved: the wrong vendor on an Anthropic install, or
-    # a key the operator disconnected in the app. The generator cannot prevent
-    # that, because it is not in that road at all. So every whole-stack entry
-    # point (`npm run services`, `make dev`, `scripts/setup.sh`) strips exactly
-    # the names below with `env -u …` before its `up`, and hands the key over
-    # afterwards through `kg:up`. A suite asserts that list stays in step with
-    # `GRAPHITI_GENERATED_NAMES`.
+    # One exception: an isolated install made by the command-line tool turns the
+    # literal of every entry below whose name ends in API_KEY back into a
+    # reference when `.env.local` gives that name a value, so its start gets
+    # that value.
     environment:
-      # The upstream server is YAML-first: CONFIG_PATH selects the file, and env
+      # The upstream server is YAML-first: `--config` below selects the file, and env
       # vars (pydantic-settings, `__` nested delimiter) deep-merge OVER it. So
       # this file holds the static shape and the generator supplies the provider
       # selection — the two never share a key.
-      CONFIG_PATH: /app/mcp/config/cinatra.yaml
       # Database wiring is static and shares no key with the generated set.
       DATABASE__PROVIDER: neo4j
       DATABASE__PROVIDERS__NEO4J__URI: bolt://neo4j:7687
@@ -633,21 +623,24 @@ services:
       DATABASE__PROVIDERS__NEO4J__PASSWORD: ${NEO4J_PASSWORD:-cinatra-local}
       SEMAPHORE_LIMIT: "10"
       # Resolved and handed over by scripts/gen-graphiti-env.mjs. This list is
-      # `GRAPHITI_GENERATED_NAMES` in that script, and a suite asserts the two
-      # agree — a variable declared in one place and not the other is a
-      # setting the container silently never receives.
-      LLM__PROVIDER:
-      LLM__PROVIDERS__OPENAI__API_KEY:
-      LLM__PROVIDERS__OPENAI__API_URL:
-      LLM__PROVIDERS__ANTHROPIC__API_KEY:
-      EMBEDDER__PROVIDER:
-      EMBEDDER__MODEL:
-      EMBEDDER__DIMENSIONS:
-      EMBEDDER__PROVIDERS__OPENAI__API_URL:
-      EMBEDDER__PROVIDERS__OPENAI__API_KEY:
-      OPENAI_API_KEY:
+      # `GRAPHITI_GENERATED_NAMES` in that script. A suite asserts that every name of
+      # that list stands here with its keyless value; it does not see a further entry.
+      LLM__PROVIDER: openai
+      LLM__MODEL: cinatra-no-extraction-provider-configured
+      LLM__PROVIDERS__OPENAI__API_KEY: cinatra-no-extraction-provider-configured
+      LLM__PROVIDERS__OPENAI__API_URL: http://kg-embedder:8080/v1
+      LLM__PROVIDERS__ANTHROPIC__API_KEY: cinatra-no-extraction-provider-configured
+      EMBEDDER__PROVIDER: openai
+      EMBEDDER__MODEL: bge-small-en-v1.5
+      EMBEDDER__DIMENSIONS: "384"
+      EMBEDDER__PROVIDERS__OPENAI__API_URL: http://kg-embedder:8080/v1
+      EMBEDDER__PROVIDERS__OPENAI__API_KEY: cinatra-local-embedder
+      OPENAI_API_KEY: cinatra-no-extraction-provider-configured
     volumes:
       - ./docker/graphiti/config.yaml:/app/mcp/config/cinatra.yaml:ro
+    # The server takes the path of its configuration from this argument only. It
+    # overwrites CONFIG_PATH with the argument's default, the image's own file.
+    command: ["uv", "run", "--no-sync", "main.py", "--config", "/app/mcp/config/cinatra.yaml"]
     depends_on:
       neo4j:
         condition: service_healthy
