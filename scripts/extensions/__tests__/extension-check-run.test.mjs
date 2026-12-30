@@ -46,7 +46,7 @@ describe("a run that was able to check", () => {
   });
 
   it("answers the findings of the check and of a submission in the result form, each with its fix", async () => {
-    const expected = formatFindings([...checkExtensionFiles(files()).findings, ...(await checkSubmissionFiles(files())).findings]);
+    const expected = formatFindings([...checkExtensionFiles(files(), { finished: true }).findings, ...(await checkSubmissionFiles(files())).findings]);
     const result = await runExtensionCheck({ files: files() });
     expect(result).toEqual({ state: "checked", findings: expected });
     expect(result.findings.map((f) => f.rule)).toContain("install.lifecycle-script");
@@ -122,6 +122,30 @@ describe("a path that stands twice in a list is judged once, with its last conte
       state: "checked",
       findings: [{ rule: "archive.path-conflict", severity: "error", message: 'Entry conflicts with another path. ("package/package.json")', fix: FIXES["archive.path-conflict"] }],
     });
+  });
+});
+
+describe("the run judges the finished package, as it is submitted", () => {
+  const long = `src/${"a".repeat(120)}.js`;
+  const unbuilt = () => [
+    ...fileList({ "package.json": JSON.stringify({ name: "@example-org/sample", version: "0.1.0", dependencies: { "made-up-library": "1.0.0" }, cinatra: { kind: "connector", serverEntry: "./src/index.ts" } }) }),
+    ...fileList({ "src/index.ts": "export const a = 1;\n" }),
+  ];
+  const finished = ["manifest.library-not-in-package", "manifest.start-file-not-built", "files.path-too-long"];
+  const found = async (input) => {
+    const result = await runExtensionCheck(input);
+    expect(result.state).toBe("checked");
+    expect(result.findings.map((f) => f.rule)).not.toContain("check.package-unreadable");
+    return result.findings.map((f) => f.rule).filter((rule) => finished.includes(rule)).sort();
+  };
+
+  it("in a file list: a missing library, a start file that is not built and a path that is too long", async () => {
+    expect(await found({ files: [...unbuilt(), ...fileList({ [long]: "" })] })).toEqual([...finished].sort());
+  });
+
+  // A tarball the reader takes holds no path that is too long: its header has no room for one.
+  it("in a tarball: a missing library and a start file that is not built", async () => {
+    expect(await found({ bytes: packed(unbuilt()) })).toEqual(["manifest.library-not-in-package", "manifest.start-file-not-built"]);
   });
 });
 

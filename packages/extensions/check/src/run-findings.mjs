@@ -74,7 +74,8 @@ async function ruleFindings({ bytes, files }, checks = {}) {
   // Loaded by itself, so that what fails here is no fault of the package.
   loadParser();
   try {
-    const { findings, endedEarly } = checkFiles(data);
+    // The run is of a submitted package, not of a repository.
+    const { findings, endedEarly } = checkFiles(data, { finished: true });
     // No rule about the package ran, so none for a submission runs either.
     if (endedEarly) return findings;
     return [...findings, ...(await checkSubmission(data)).findings];
