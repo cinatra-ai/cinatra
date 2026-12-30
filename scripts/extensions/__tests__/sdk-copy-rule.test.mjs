@@ -48,6 +48,8 @@ function gate(files) {
   return result.blocking;
 }
 
+const refusal = (name, action) => `dependencies names ${name}, which the application provides. ${action}; an install refuses it here.`;
+
 const CHECKS = [["file list", listed], ["repository check", gate]];
 
 describe.each(CHECKS)("%s", (_, check) => {
@@ -55,7 +57,7 @@ describe.each(CHECKS)("%s", (_, check) => {
     const found = check(packageOf({ dependencies: { "made-up-library": "^1.0.0", [name]: "^2.0.0" } }));
     expect(ofRule(found)).toEqual([{ file: "package.json", item: name }]);
     const action = name === "@cinatra-ai/mcp-client" ? "Remove it" : 'Move it to "peerDependencies"';
-    expect(found.find((f) => f.rule === RULE).detail).toContain(action);
+    expect(found.find((f) => f.rule === RULE).detail).toBe(refusal(name, action));
   }, TIMEOUT);
 
   it("reports every one of them when a package lists all three", () => {
@@ -155,12 +157,12 @@ describe("the installation", () => {
 // The oas.json is in the tree and not published: it still makes the package one
 // that draws no screen, so the SDK's UI cannot be moved to the peers.
 describe("the repository check with a flow definition that is not published", () => {
-  it.each(["connector", "artifact"])("says to remove the UI package from a %s, and removing it is enough", (kind) => {
+  it.each(["connector", "artifact"])("says to remove the UI package from a %s, and without it no finding names it", (kind) => {
     const UI = "@cinatra-ai/sdk-ui";
     const of = (pkg) => packageOf({ files: ["src"], ...pkg }, { "cinatra/oas.json": "{}" }, kind);
     const named = (found) => found.filter((f) => f.item === UI || f.detail.includes(UI));
-    const [copy] = named(gate(of({ dependencies: { [UI]: "^2.0.0" } }))).filter((f) => f.rule === RULE);
-    expect(copy.detail).toContain("Remove it");
+    const copies = gate(of({ dependencies: { [UI]: "^2.0.0" } })).filter((f) => f.rule === RULE);
+    expect(copies.map((f) => f.detail)).toEqual([refusal(UI, "Remove it")]);
     expect(named(gate(of({})))).toEqual([]);
   }, TIMEOUT);
 });

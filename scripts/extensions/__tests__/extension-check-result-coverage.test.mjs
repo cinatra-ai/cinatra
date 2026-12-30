@@ -9,8 +9,7 @@ const src = fileURLToPath(new URL("../../../packages/extensions/check/src/", imp
 // Every source of the package is read, so a new rule file cannot be left out.
 const sources = readdirSync(src, { recursive: true, withFileTypes: true })
   .filter((entry) => entry.isFile())
-  .map((entry) => relative(src, join(entry.parentPath, entry.name)))
-  .filter((name) => name !== "result.mjs").sort();
+  .map((entry) => relative(src, join(entry.parentPath, entry.name))).sort();
 
 // These functions serve other callers. Assert below that no code here calls them.
 const outside = new Set([
@@ -81,6 +80,10 @@ function collectIds(program) {
           ? checker.getTypeAtLocation(name.expression).value
           : name?.text);
         const computed = fields.some((p) => p.name && ts.isComputedPropertyName(p.name));
+        // The formatter hands on the rule of the finding it was given: no new id.
+        const given = fields[keys.indexOf("rule")];
+        if (path.endsWith("result.mjs") && given && ts.isShorthandPropertyAssignment(given) &&
+          binding(given.name)?.valueDeclaration?.initializer?.getText() === 'nonblank(field(finding, "rule"), "unknown")') return;
         // A dynamic key beside detail or severity could be the rule itself.
         const spread = fields.some(ts.isSpreadAssignment);
         const payload = keys.includes("detail") || keys.includes("severity");
@@ -271,6 +274,17 @@ function collectExample(files) {
   host.readFile = (name) => files[name];
   return collectIds(ts.createProgram(Object.keys(files), options, host));
 }
+
+it("adds no id for the rule the formatter hands on, and reads another finding beside it", () => {
+  const ids = collectExample({ "result.mjs": `
+    function entry(finding) {
+      const rule = nonblank(field(finding, "rule"), "unknown");
+      return { rule, severity, ...rest };
+    }
+    const extra = { rule: "new.id", detail };
+  ` });
+  expect(ids).toEqual(new Set(["new.id"]));
+});
 
 it("reads the codes of flow findings across source files", () => {
   const ids = collectExample({
