@@ -2032,8 +2032,10 @@ Next stage:
 - Vendor marks in the other react-icons entries, for example `FcGoogle` in `react-icons/fc`,
   `BsGithub` in `react-icons/bs`, the marks of Remix, Ant Design and css.gg, and in Line Awesome every
   mark under another name than one of Font Awesome's brands. Core imports none of them today.
-- Vendor marks drawn by hand as inline SVG (five in `connector-brand-icons.tsx`, one in
-  `chat-messages-view.tsx`): an import rule cannot read them.
+- Marks of outside products that are no connector, drawn by hand as inline SVG: an import rule cannot read
+  them. A connector's mark drawn by hand is read by its name (`vendor-name-in-local-function`,
+  `vendor-short-name-in-core-export` and the other name rules) and in a table by
+  `extension-picture-table-in-core`.
 - Files outside `src/` and `packages/`.
 
 ### `extension-picture-table-in-core` (cinatra#7997)
@@ -2079,6 +2081,9 @@ A picture is one of these, written beside the name or behind a name there:
 
 - JSX, an inline `<svg>` included, and a text or a link too: the check cannot see what JSX draws
 - an image address: `data:image/…`, or a text that ends in an image file extension
+- SVG path data: `{ linkedin: "M22 12a10 …" }`, read by the grammar of path data
+  (`scripts/ci/lib/svg-path-data.mjs`): a move first, the right count of numbers behind every command, at
+  least one line or curve, and nothing else
 - a name imported from an image file (`import mark from "./quill.svg"`)
 - a name imported from an icon package: `lucide-react`, `react-icons`, `@icons-pack/react-simple-icons`
 - a call that gives a picture: `createElement(…)` of React, a call of an icon package such as
@@ -2118,13 +2123,20 @@ What passes on purpose:
   connectors are read like all others.
 - The short and display names of agents, skills and artifacts, which are common words too (`planner`).
 - A logo read from a record at run time (`logo: connector.logo`): it holds no name.
+- The row `linkedin` in the table `SHARE_NETWORK_PATHS` of
+  `src/components/svg-icons/share-network-icons.tsx` (`SHARE_ROW` in the check): the approved design draws the marks of the share row of the extension detail
+  (`specs/app-extensions.html`), and there the mark stands for a link to share a page, not for the
+  connector. Another connector in that table, and `linkedin` in any other table or file, is refused.
 
 Each finding is keyed `<path>::<name> (<place>)`, with no line number. The rule landed with the 18 rows
 of `src/components/connector-brand-icons.tsx`, each recorded with cinatra#4517, which removes them. The
 list only shrinks.
 
-Stated limits: a name or an image address put together at run time, an extension that no lock pins, and
-the name of an outside system that no pinned connector declares as one of the names above.
+Stated limits: a name, an image address or path data put together at run time, an extension that no lock
+pins, and the mark of an outside product that no pinned connector declares as one of the names above. A
+drawing that stands in no row is not read here: the name rules read a function, a constant of the module,
+an export and a file that carry a connector's name, but no rule reads a `const` inside a function
+(`const apifyIcon = <svg />`).
 
 Stated costs: the icon of a share network written as JSX beside `linkedin` is refused as well, because the
 check cannot tell the network from the connector. So is an icon beside `Google` on a button to sign in:

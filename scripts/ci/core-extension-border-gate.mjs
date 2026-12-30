@@ -369,6 +369,7 @@ import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
 import { brandIconSource, installedFontAwesomeBrands } from "./lib/brand-icon-packages.mjs";
 import { connectorDeclaredNames, scanAddressShortNames } from "./lib/address-short-names.mjs";
 import { scanRoleNames } from "./lib/role-names.mjs";
+import { isPathData } from "./lib/svg-path-data.mjs";
 import { Document, LineCounter, isAlias, isMap, isScalar, isSeq, parse as parseYaml, parseAllDocuments } from "yaml";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -4611,6 +4612,18 @@ export function extensionPictureNames(packs, manifests) {
 
 const IMAGE_ADDRESS_RE = /^data:image\/|\.(?:svg|png|jpe?g|webp|gif|avif|ico)(?:[?#].*)?$/i;
 
+/** The one table whose row may bear a connector's name: the approved design draws the share row of the extension
+ *  detail (specs/app-extensions.html), where the mark stands for a link to share a page, not for the connector. */
+const SHARE_ROW = { file: "src/components/svg-icons/share-network-icons.tsx", table: "SHARE_NETWORK_PATHS", name: "linkedin" };
+
+/** Whether an object literal is the value of the constant `name` of its module. */
+function isModuleTable(object, name) {
+  let n = object;
+  while (unwrap(n.parent) === object) n = n.parent;
+  const d = n.parent;
+  return ts.isVariableDeclaration(d) && d.initializer === n && ts.isIdentifier(d.name) && d.name.text === name && ts.isSourceFile(d.parent.parent.parent);
+}
+
 /** The packages core takes icons from. Every value they export counts as a picture. */
 const ICON_PACKAGE_RE = /^(?:lucide-react|react-icons|@icons-pack\/react-simple-icons)(?:\/|$)/;
 
@@ -4765,7 +4778,7 @@ function declaredAs(d, modules, path) {
   return (nameCheckerOf(from).getExportSpecifierLocalTargetSymbol(d)?.declarations ?? []).flatMap((x) => declaredAs(x, modules, on));
 }
 
-/** Whether a value written in a row holds a picture: JSX, an image address, a function
+/** Whether a value written in a row holds a picture: JSX, an image address, SVG path data, a function
  *  that returns one, an object, array or condition with one in it, what a list spreads (`...icons`), or a name or a property that stands for
  *  one of these (standsFor). Of `a ? b : c` the branches are read, of `a || b` and `a ?? b` both sides, and of
  *  `a && b` the right one: a picture on the left is only the condition. `seen` holds what the names
@@ -4779,7 +4792,7 @@ function isPicture(node, seen, modules, unread = new Set()) {
   if (ts.isSpreadElement(n)) return holds(n.expression);
   if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n) || ts.isJsxFragment(n)) return true;
   const text = stringValue(n);
-  if (text !== null) return IMAGE_ADDRESS_RE.test(text);
+  if (text !== null) return IMAGE_ADDRESS_RE.test(text) || isPathData(text);
   // A call gives what its function returns; `createElement` and what an icon package exports give a picture.
   if (ts.isCallExpression(n) && standsFor(n.expression, modules).includes(HANDS_ON)) return holds(n.arguments[0]);
   if (ts.isCallExpression(n) || ts.isAwaitExpression(n)) return holds(n.expression);
@@ -4913,7 +4926,8 @@ export function scanExtensionPictureTables({ file, text, names, modules = () => 
     if (!ts.isObjectLiteralExpression(n)) return;
     for (const m of n.properties) {
       const key = memberKey(m);
-      if (key !== null && names.has(key) && holdsPicture(memberValue(m))) report(m, key, "object key");
+      const isShareRow = file === SHARE_ROW.file && key === SHARE_ROW.name && isModuleTable(n, SHARE_ROW.table);
+      if (key !== null && names.has(key) && !isShareRow && holdsPicture(memberValue(m))) report(m, key, "object key");
       const value = ts.isPropertyAssignment(m) ? stringValue(m.initializer) : null;
       if (value !== null && names.has(value) && n.properties.some((o) => o !== m && holdsPicture(memberValue(o)))) report(m, value, "record");
     }
