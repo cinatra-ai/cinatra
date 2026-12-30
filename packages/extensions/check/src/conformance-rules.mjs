@@ -2294,8 +2294,9 @@ export function connectorSkillFindings(pkg, files) {
 //   - a static `import` or `export ... from` of a library or a subpath of it,
 //     unless the declaration or every name in it is marked `type`;
 //   - the same loaded by a call or by `import x = require()`, the name written as
-//     one plain string: `import()`, `require()` (also where the file made its
-//     `require` with `createRequire`) and `module.require()`;
+//     one plain string, also with brackets or a type around it (`"x" as const`):
+//     `import()`, `require()` (also where the file made its `require` with
+//     `createRequire`) and `module.require()`;
 //   - an address with one of the hosts: a string that is an address as a whole,
 //     or a template that begins with one (http, https, ws, wss);
 //   - a string that is as a whole one of MODEL_SERVICES.
@@ -2304,13 +2305,16 @@ export function connectorSkillFindings(pkg, files) {
 // what is only declared: with `declare`, an abstract member, and a function,
 // method or constructor without a body (an overload). So do the name of a class
 // field without a value, in quotes or in brackets, and the plain quoted value of
-// an attribute of a page element (a link).
-// NEXT STAGE: the host of a provider that stands only inside its library; a host
-// written without its scheme; a service id taken from a constant of the SDK.
-// LIMITS: a library or host that no pinned provider names; libraries and hosts in an
+// an attribute of a page element (a link). A `require` that the file declares
+// itself loads nothing and passes, and so does `require.resolve()`.
+// NEXT STAGE: a host written without its scheme; a service id taken from a
+// constant of the SDK.
+// LIMITS: a library or host that no pinned provider names: an address that no
+// provider writes in its own code cannot be learned (one pinned provider has its
+// address only inside its library); libraries and hosts in an
 // extension's own repository and at the installation, where the providers are not at
 // hand (core's tests read them once the extension is pinned); a library under an
-// alias in the dependencies, or loaded under a name that is no plain string, by
+// alias in the dependencies or in the manifest's `imports`, or loaded under a name that is no plain string, by
 // `createRequire()` called at once or by a loader of another name; a host with a
 // blank in it or put together from parts; an address in JSON or another field of
 // the manifest; code of a bundled package, of an unpublished file outside `src/`
@@ -2371,7 +2375,9 @@ function modelUses(rel, text) {
     return ts.isStringLiteralLike(name);
   };
   // A list of its own, no recursion: a packed file joins thousands of calls in one expression, each one level deeper.
-  const open = [parseCodeFile(ts, rel, text, rel)];
+  const sf = parseCodeFile(ts, programNameOf(rel), text, rel);
+  const loadedModule = moduleLoadReader(ts, sf);
+  const open = [sf];
   const add = (node) => void open.push(node);
   while (open.length > 0) {
     const node = open.pop();
@@ -2383,8 +2389,8 @@ function modelUses(rel, text) {
     if (node.parent && isEmptyFieldName(node)) continue;
     if (ts.isJsxAttribute(node) && node.initializer && ts.isStringLiteral(node.initializer)) continue;
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) uses.modules.add(node.moduleSpecifier.text);
-    const loaded = loadedModuleOf(ts, node);
-    if (loaded && ts.isStringLiteralLike(loaded)) uses.modules.add(loaded.text);
+    const loaded = loadedModule(node);
+    if (loaded !== undefined) uses.modules.add(loaded);
     if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node)) {
       const host = addressHostOf(node.text);
       if (host) uses.hosts.add(host);
@@ -2561,6 +2567,12 @@ function assistantMarkOf(pkg, files, readText) {
 const ASSISTANT_SDK_ID_CONSTANTS = Object.freeze({ CHAT_USER_CONTEXT_CAPABILITY_ID: "chat-user-context" });
 
 /**
+ * The name under which the code file `rel` is parsed for `declarationReader`: one of the program's own, so
+ * that the parsed file and the program agree on it, its ending in lower case, the one form the program takes.
+ */
+const programNameOf = (rel) => `/checked${rel.slice(rel.lastIndexOf(".")).toLowerCase()}`;
+
+/**
  * The declaration a name of the parsed file `sf` stands for, by the parser's own
  * scope reading. The program takes that one file: no disk, no library, no other module.
  */
@@ -2617,9 +2629,7 @@ function onlyFileNamed(files, from, spec) {
 /** The registrations of a refused capability id in the code file `rel`, in the order of their lines: `{ id, line }` each. `readImported(spec)` gives another file of the package, `{ rel, text }`, or null. */
 function refusedRegistrations(rel, text, readImported) {
   const ts = loadTypeScriptParser();
-  // A name of the program's own, so that the parsed file and the program agree on it.
-  // The ending in lower case, the one form the program takes.
-  const sf = parseCodeFile(ts, `/checked${rel.slice(rel.lastIndexOf(".")).toLowerCase()}`, text, rel);
+  const sf = parseCodeFile(ts, programNameOf(rel), text, rel);
   const bare = (node) => unwrapped(ts, node);
   /** The text of a `const` declaration whose value is written whole, or null. */
   const constText = (declared) => {
@@ -2746,20 +2756,25 @@ export const SHARING_PANELS_RULES = Object.freeze({
  * each once: a static import (type-only included) and `import x = require()`,
  * an export-from, a dynamic `import()`, a `require()` or `module.require()` and
  * a type `import()` whose argument is a string literal (a template without a
- * substitution included). A string elsewhere is no specifier. A file that does
+ * substitution included). A `require` of the file's own is no such call
+ * (`moduleLoadReader`). A string elsewhere is no specifier. A file that does
  * not parse is a ScannerError naming `label`.
  */
 export function moduleSpecifiers(rel, text, label = rel) {
   const ts = loadTypeScriptParser();
-  const sf = parseCodeFile(ts, rel, text, label);
+  const sf = parseCodeFile(ts, programNameOf(rel), text, label);
   const found = new Set();
   const take = (node) => {
     if (node && ts.isStringLiteralLike(node)) found.add(node.text);
   };
+  const loadedModule = moduleLoadReader(ts, sf);
   const visit = (node) => {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) take(node.moduleSpecifier);
     else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) take(node.moduleReference.expression);
-    else if (ts.isCallExpression(node)) take(loadedModuleOf(ts, node));
+    else if (ts.isCallExpression(node)) {
+      const loaded = loadedModule(node);
+      if (loaded !== undefined) found.add(loaded);
+    }
     else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) take(node.argument.literal);
   };
   walkTree(ts, sf, visit);
@@ -3106,15 +3121,52 @@ export function sdkCopyFindings(pkg, shipped) {
   ];
 }
 
-/** What names the module that `node` loads as `import()`, `require()`, `module.require()` or `import x = require()`, or undefined for any other node. */
-function loadedModuleOf(ts, node) {
-  if (ts.isImportEqualsDeclaration(node)) return !node.isTypeOnly && ts.isExternalModuleReference(node.moduleReference) ? node.moduleReference.expression : undefined;
-  if (!ts.isCallExpression(node)) return undefined;
-  const callee = node.expression;
-  const isRequire =
-    (ts.isIdentifier(callee) && callee.text === "require") ||
-    (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "module" && callee.name.text === "require");
-  return callee.kind === ts.SyntaxKind.ImportKeyword || isRequire ? node.arguments[0] : undefined;
+/**
+ * Reads one parsed file: which module a node of it loads as `import()`, `require()`, `module.require()` or
+ * `import x = require()`, by the name written as one plain string, or undefined. Brackets and types around
+ * the name are no part of it. A `require` or `module` that the file declares itself is another function,
+ * unless it is only declared (`declare`) or made with `createRequire()`. In a packed file whose one chain
+ * of calls is too deep for the scope reading, every `require` counts as the loader.
+ */
+function moduleLoadReader(ts, sf) {
+  let declarationOf;
+  /** What the file declares under the name of `identifier`, or undefined. The scopes are read only in a file that declares one of the two names. */
+  const declaredFor = (identifier) => {
+    if (declarationOf === undefined) {
+      let own = false;
+      walkTree(ts, sf, (node) => {
+        if (ts.isIdentifier(node) && (node.text === "require" || node.text === "module") && node.parent.name === node && !ts.isPropertyAccessExpression(node.parent)) own = true;
+      });
+      declarationOf = () => undefined;
+      try {
+        if (own) declarationOf = declarationReader(ts, sf);
+      } catch (err) {
+        if (!(err instanceof RangeError)) throw err;
+      }
+    }
+    return declarationOf(identifier);
+  };
+  const isCreateRequire = (value) => {
+    if (!value || !ts.isCallExpression(value)) return false;
+    const callee = unwrapped(ts, value.expression);
+    if (ts.isPropertyAccessExpression(callee)) return callee.name.text === "createRequire";
+    if (!ts.isIdentifier(callee)) return false;
+    const declared = declaredFor(callee);
+    return (declared && ts.isImportSpecifier(declared) ? (declared.propertyName ?? declared.name).text : callee.text) === "createRequire";
+  };
+  const isLoader = (identifier) => {
+    const declared = declaredFor(identifier);
+    return !declared || (ts.getCombinedModifierFlags(declared) & ts.ModifierFlags.Ambient) !== 0 || (ts.isVariableDeclaration(declared) && isCreateRequire(unwrapped(ts, declared.initializer)));
+  };
+  const isRequire = (callee) =>
+    (ts.isIdentifier(callee) && callee.text === "require" && isLoader(callee)) ||
+    (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "module" && callee.name.text === "require" && isLoader(callee.expression));
+  return (node) => {
+    let name;
+    if (ts.isImportEqualsDeclaration(node)) name = !node.isTypeOnly && ts.isExternalModuleReference(node.moduleReference) ? node.moduleReference.expression : undefined;
+    else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || isRequire(node.expression))) name = unwrapped(ts, node.arguments[0]);
+    return name && ts.isStringLiteralLike(name) ? name.text : undefined;
+  };
 }
 
 /**
@@ -3124,6 +3176,8 @@ function loadedModuleOf(ts, node) {
  */
 export function runtimeModuleSpecifiers(rel, text) {
   const ts = loadTypeScriptParser();
+  const sf = parseCodeFile(ts, programNameOf(rel), text, rel);
+  const loadedModule = moduleLoadReader(ts, sf);
   const found = new Set();
   const take = (node) => {
     if (node && ts.isStringLiteralLike(node)) found.add(node.text);
@@ -3133,9 +3187,12 @@ export function runtimeModuleSpecifiers(rel, text) {
       if (!node.importClause?.isTypeOnly) take(node.moduleSpecifier);
     } else if (ts.isExportDeclaration(node)) {
       if (!node.isTypeOnly) take(node.moduleSpecifier);
-    } else take(loadedModuleOf(ts, node));
+    } else {
+      const loaded = loadedModule(node);
+      if (loaded !== undefined) found.add(loaded);
+    }
   };
-  walkTree(ts, parseCodeFile(ts, rel, text, rel), visit);
+  walkTree(ts, sf, visit);
   return [...found].sort();
 }
 
