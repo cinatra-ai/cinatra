@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 
 // Widget-stream token broker (cinatra#220).
@@ -59,7 +59,15 @@ import {
   normalizeOriginStrict,
   __testing,
 } from "@/lib/widget-token-broker";
+import { encryptSecret } from "@/lib/instance-secrets";
+import { validateWidgetStreamToken } from "@/lib/widget-stream-auth";
 import type { GeneratedWidgetStreamAuth } from "@/lib/generated/extensions.server";
+
+vi.mock("@/lib/generated/agent-bindings", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  // An invented connector.
+  GENERATED_SECRET_SETTINGS: { gate: ["apiKey"] },
+}));
 
 const WP_AUTH: GeneratedWidgetStreamAuth = {
   tokenConfigKey: "wordpress_widget_auth",
@@ -370,6 +378,24 @@ describe("widget-token-broker — mint guards + sweep", () => {
 });
 
 describe("widget-token-broker — long-lived key auth + flag", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    { reader: "shared key", accepts: validateWidgetStreamToken },
+    { reader: "token exchange", accepts: isAuthorizedLongLivedKey },
+  ])("opens an encrypted key and takes a new one at once: $reader", ({ accepts }) => {
+    vi.stubEnv("CINATRA_ENCRYPTION_KEY", "0123456789abcdef".repeat(4));
+    const auth = { instancesConfigKey: "pages", tokenConfigKey: "gate", requiredInstanceFields: ["id"] };
+    const sealed = (key: string) => ({ __enc: 1, ...encryptSecret(key, "connector_config:gate.apiKey") });
+    CONFIG.gate = { apiKey: sealed("sample-key") };
+    expect(accepts("sample-key", auth)).toBe(true);
+    CONFIG.gate = { apiKey: sealed("replacement") };
+    expect(accepts("sample-key", auth)).toBe(false);
+    expect(accepts("replacement", auth)).toBe(true);
+  });
+
   it("isAuthorizedLongLivedKey: constant-time match against configured apiKey", () => {
     expect(isAuthorizedLongLivedKey("long-lived-key-value", WP_AUTH)).toBe(true);
     expect(isAuthorizedLongLivedKey("wrong", WP_AUTH)).toBe(false);

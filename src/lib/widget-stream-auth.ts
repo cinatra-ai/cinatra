@@ -4,6 +4,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 
 import { normalizeConcreteOrigin } from "@cinatra-ai/streams/origin-policy";
 
+import { unsealSecretFields } from "@/lib/connector-config-secret-fields";
 import type { GeneratedWidgetStreamAuth } from "@/lib/generated/extensions.server";
 import {
   readConnectorConfigFromDatabase,
@@ -14,6 +15,12 @@ import {
   listActiveConnectSiteOrigins,
   touchConnectSiteLastUsed,
 } from "@/lib/connect-sites-store";
+
+/** The settings that hold the widget key, past the settings cache, so that a new key counts at once. */
+export function readWidgetKeySettingsFresh<T>(settingsId: string): T | null {
+  const row = readMetadataValueFromDatabase<unknown>(`connector_config:${settingsId}`, null);
+  return unsealSecretFields(settingsId, row).value as T | null;
+}
 
 // ---------------------------------------------------------------------------
 // cinatra#221 — per-site credential + connect-site allowlist union.
@@ -358,13 +365,9 @@ export function validateWidgetStreamToken(
 
   // Legacy shared apiKey path (browser back-compat behind the kill switch).
   if (!isLegacySharedKeyEnabled()) return false;
-  // cinatra#220: read the legacy apiKey UNCACHED (via readMetadataValueFromDatabase
-  // on the `connector_config:` key) so key rotation takes effect immediately,
-  // not after the 10s connector_config cache TTL.
-  const config = readMetadataValueFromDatabase<{ apiKey?: unknown } | null>(
-    `connector_config:${auth.tokenConfigKey}`,
-    null,
-  );
+  // cinatra#220: read the legacy apiKey UNCACHED so key rotation takes effect
+  // immediately, not after the 10s connector_config cache TTL.
+  const config = readWidgetKeySettingsFresh<{ apiKey?: unknown }>(auth.tokenConfigKey);
   const apiKey = typeof config?.apiKey === "string" ? config.apiKey : "";
   if (!apiKey) return false;
   const a = Buffer.from(token);

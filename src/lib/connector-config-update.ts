@@ -1,6 +1,6 @@
 import "server-only";
 
-import { hasSecretFields } from "@/lib/connector-config-secret-fields";
+import { hasSecretFields, plainSettings, prepareSealedWrite } from "@/lib/connector-config-secret-fields";
 import {
   compareAndSwapMetadataValueInternal,
   readRawMetadataStringInternal,
@@ -33,7 +33,9 @@ export function updateConnectorConfigInDatabase(
     for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
       const raw = readRawMetadataStringInternal(key);
       // The change runs before anything is written, so one that fails leaves the row as it was, also a missing one.
-      const next = change(parseSettings(raw ?? "{}"));
+      // It gets settings of its own, so nothing that it writes into them counts as stored.
+      const settings = plainSettings(connectorId, change(parseSettings(raw ?? "{}")));
+      const next = prepareSealedWrite(connectorId, settings, parseSettings(raw ?? "{}"));
       const saved =
         raw === null
           ? writeMetadataValueIfAbsentInternal(key, next)

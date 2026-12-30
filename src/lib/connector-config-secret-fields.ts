@@ -11,8 +11,9 @@
 //   the plaintext value transparently and remain UNCHANGED.
 //
 // FIELD ALLOW-MAP
-//   Only fields explicitly listed in `SECRET_CONFIG_FIELDS` are ever encrypted.
-//   Today: `nango → ["secretKey"]` and `google_oauth → ["clientSecret"]`.
+//   Only fields listed in `GENERATED_SECRET_SETTINGS` are ever encrypted: what the
+//   connectors of the image declare in `cinatra.secretSettingsFields`, and the
+//   field of core's own Google sign-in row.
 //   Non-secret keys (and non-secret fields of a secret-bearing key, e.g. nango
 //   `serverUrl`) are persisted verbatim.
 //
@@ -42,26 +43,21 @@
 //     never routed through the seal path, so it is unaffected by rotation).
 // -----------------------------------------------------------------------------
 
+import { GENERATED_SECRET_SETTINGS } from "@/lib/generated/agent-bindings";
 import { encryptSecret, decryptSecret } from "@/lib/instance-secrets";
 
 // -----------------------------------------------------------------------------
 // Allow-map — the ONLY fields that are ever encrypted at rest.
 // -----------------------------------------------------------------------------
 
-const SECRET_CONFIG_FIELDS: Record<string, readonly string[]> = {
-  nango: ["secretKey"],
-  google_oauth: ["clientSecret"],
-};
-
 /** True when the connectorId has any field designated as a secret. */
 export function hasSecretFields(connectorId: string): boolean {
-  const fields = SECRET_CONFIG_FIELDS[connectorId];
-  return Array.isArray(fields) && fields.length > 0;
+  return secretFieldsFor(connectorId).length > 0;
 }
 
 /** The designated secret field names for a connectorId (empty when none). */
 export function secretFieldsFor(connectorId: string): readonly string[] {
-  return SECRET_CONFIG_FIELDS[connectorId] ?? [];
+  return Object.hasOwn(GENERATED_SECRET_SETTINGS, connectorId) ? GENERATED_SECRET_SETTINGS[connectorId] : [];
 }
 
 /** Field-scoped AAD binding a sealed blob to its connector + field. */
@@ -138,8 +134,8 @@ function asRecord(value: unknown): Record<string, unknown> | null {
  * connectors and non-record values pass through unchanged.
  */
 export function canonicalizeSealedFields(connectorId: string, value: unknown): unknown {
-  const fields = SECRET_CONFIG_FIELDS[connectorId];
-  if (!fields || fields.length === 0) return value;
+  const fields = secretFieldsFor(connectorId);
+  if (fields.length === 0) return value;
   const record = asRecord(value);
   if (!record) return value;
 
@@ -182,8 +178,8 @@ export function canonicalizeSealedFields(connectorId: string, value: unknown): u
  *   plaintext). Reads of unrelated keys never reach this path.
  */
 export function sealSecretFields(connectorId: string, value: unknown): unknown {
-  const fields = SECRET_CONFIG_FIELDS[connectorId];
-  if (!fields || fields.length === 0) return value;
+  const fields = secretFieldsFor(connectorId);
+  if (fields.length === 0) return value;
 
   const record = asRecord(value);
   if (!record) return value;
@@ -244,14 +240,48 @@ export function sealSecretFields(connectorId: string, value: unknown): unknown {
 // -----------------------------------------------------------------------------
 
 /**
+ * The settings of a caller as plain JSON. They are asked once, so what a save judges is what it
+ * stores. The error names the settings only: one of the settings themselves could carry a value.
+ */
+export function plainSettings(connectorId: string, settings: unknown): unknown {
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(settings);
+  } catch {
+    // Refused below, like settings of which JSON makes nothing.
+  }
+  if (text === undefined) throw notSaved(connectorId, "they cannot be turned into plain JSON");
+  return JSON.parse(text);
+}
+
+function notSaved(connectorId: string, reason: string): Error {
+  return new Error(`[connector-config-secret] the settings connector_config:${connectorId} were not saved: ${reason}`);
+}
+
+/**
+ * A field that is stored encrypted and that no declaration names (any more) is answered as it is
+ * stored. A save keeps it so or removes it; it never puts another value in its place.
+ */
+function assertStoredSealsKept(connectorId: string, incoming: unknown, currentRaw: unknown): void {
+  const given = asRecord(incoming) ?? {};
+  for (const [field, stored] of Object.entries(asRecord(currentRaw) ?? {})) {
+    if (!isSealed(stored) || secretFieldsFor(connectorId).includes(field)) continue;
+    const value = Object.hasOwn(given, field) ? given[field] : null;
+    if (value !== null && JSON.stringify(value) !== JSON.stringify(stored)) {
+      throw notSaved(connectorId, `the field ${field} is stored encrypted and is not declared as a secret field`);
+    }
+  }
+}
+
+/**
  * Compute the value to PERSIST for a connector-config write, applying both the
  * preserve-on-blank-save merge (MF#3) and the encrypt-on-write seal (MF#1/#5).
  *
  * @param connectorId connector key being written.
- * @param incoming    the normalized incoming write value.
+ * @param incoming    the incoming write value, as plain JSON.
  * @param currentRaw  the RAW at-rest row (sealed blobs verbatim), or null when
  *                    there is no current row. Used only to fall back to an
- *                    existing sealed secret when the incoming write omits it.
+ *                    existing secret when the incoming write omits it.
  * @returns the value to persist (sealed at rest).
  * @throws fail-closed when a plaintext secret needs sealing but the encryption
  *   key is missing/invalid — the caller must NOT persist plaintext on throw.
@@ -261,16 +291,17 @@ export function prepareSealedWrite(
   incoming: unknown,
   currentRaw: unknown,
 ): unknown {
+  assertStoredSealsKept(connectorId, incoming, currentRaw);
   if (!hasSecretFields(connectorId)) return incoming;
   const merged = mergePreservedSecretFields(connectorId, incoming, currentRaw);
   return sealSecretFields(connectorId, merged);
 }
 
 /**
- * Merge already-sealed secret fields from the raw at-rest row into `incoming`
- * when the incoming write provides no replacement plaintext/sealed value for
- * that field (MF#3). Operates on the RAW current row so the sealed blob is
- * preserved verbatim (never decrypted, never re-sealed).
+ * Merge secret fields from the raw at-rest row into `incoming` when the incoming
+ * write leaves that field out or blank (MF#3). Operates on the RAW current row so
+ * a sealed blob is preserved verbatim (never decrypted, never re-sealed); a value
+ * that is stored plain is sealed after this. null removes the field.
  */
 function mergePreservedSecretFields(
   connectorId: string,
@@ -279,12 +310,15 @@ function mergePreservedSecretFields(
 ): unknown {
   const record = asRecord(incoming);
   if (!record) return incoming;
-  const currentRecord = asRecord(currentRaw);
-  if (!currentRecord) return incoming;
+  const currentRecord = asRecord(currentRaw) ?? {};
 
   const out: Record<string, unknown> = { ...record };
   for (const field of secretFieldsFor(connectorId)) {
     const incomingField = out[field];
+    if (incomingField === null) {
+      delete out[field];
+      continue;
+    }
     const hasIncomingPlaintext =
       typeof incomingField === "string" && incomingField.length > 0;
     const hasIncomingSealed = isSealed(incomingField);
@@ -295,6 +329,8 @@ function mergePreservedSecretFields(
       // Canonicalize the preserved blob so a sealed-shaped at-rest row carrying
       // extra (potentially plaintext) properties is reduced to the ciphertext.
       out[field] = canonicalSealed(currentField);
+    } else if (!hasIncomingPlaintext && !hasIncomingSealed && typeof currentField === "string" && currentField) {
+      out[field] = currentField;
     }
   }
   return out;
@@ -326,8 +362,8 @@ export interface UnsealResult {
  *   - Any other malformed value → removed fail-closed + redacted warning.
  */
 export function unsealSecretFields(connectorId: string, value: unknown): UnsealResult {
-  const fields = SECRET_CONFIG_FIELDS[connectorId];
-  if (!fields || fields.length === 0) {
+  const fields = secretFieldsFor(connectorId);
+  if (fields.length === 0) {
     return { value, sawLegacyPlaintext: false, decryptFailed: false };
   }
 
@@ -402,7 +438,7 @@ export function unsealSecretFields(connectorId: string, value: unknown): UnsealR
 // first-party module on their reachable graph is a budget regression.
 //
 // The row differs from a connector-config row in two ways that keep it on its own
-// functions rather than in `SECRET_CONFIG_FIELDS`: it is a plain metadata key
+// functions rather than in `GENERATED_SECRET_SETTINGS`: it is a plain metadata key
 // (not `connector_config:<id>`), and it carries the body-logging policy below.
 //
 // TWO defects are closed here, both PLATFORM-side:
