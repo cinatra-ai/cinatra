@@ -158,8 +158,33 @@ function listRows(doc) {
   return count;
 }
 
-/** The node kinds that run their flow once for each part of a list. */
-const MAP_KINDS = new Set(["MapNode", "ParallelMapNode"]);
+/**
+ * The one key under which each kind of node holds its flow, or its list of flows; the runtime drops a
+ * flow under any other key. `again`: the node can run it more than once, for each part of a list or
+ * after a failure. Source: the fields of type `Flow` in the runtime's own component definitions
+ * (pyagentspec and wayflowcore 26.1.2, the versions that docker/wayflow/Dockerfile pins), of the kinds
+ * that its loader takes in a flow.
+ */
+const FLOW_PLACES = new Map([
+  ["FlowNode", { key: "subflow" }],
+  ["MapNode", { key: "subflow", again: true }],
+  ["ParallelMapNode", { key: "subflow", again: true }],
+  ["ParallelFlowNode", { key: "subflows", list: true }],
+  ["ExtendedMapNode", { key: "flow", again: true }],
+  ["ExtendedParallelMapNode", { key: "flow", again: true }],
+  ["ExtendedParallelFlowNode", { key: "flows", list: true }],
+  ["PluginCatchExceptionNode", { key: "flow" }],
+  ["PluginRetryNode", { key: "flow", again: true }],
+]);
+const FLOW_KINDS = new Set(["Flow", "ExtendedFlow"]);
+/** The places in which a node, an agent or a group of agents holds agents that a run calls. */
+const AGENT_PLACES = new Map([
+  ["AgentNode", ["agent"]],
+  ["ExtendedAgentNode", ["agent"]],
+  ["ExtendedAgent", ["agents"]],
+  ["ManagerWorkers", ["group_manager", "workers"]],
+  ["Swarm", ["first_agent", "relationships"]],
+]);
 /** What a step does with an item: "review", "publish", both or nothing. */
 function kindsOf(node) {
   const own = node.metadata?.cinatra;
@@ -188,8 +213,9 @@ function printed(name, component, index) {
 /**
  * `returns`: the review and publish steps of a parsed flow that one run can reach
  * more than once. The step, or a node whose flow holds it, stands on a loop of
- * control edges, or a map node runs its flow. Each step is named by the names of the
- * nodes that lead to it.
+ * control edges, or its flow is run more than once: by a node that repeats it, or by an
+ * agent, which calls its flows as often as it wants. Each step is named by the names of
+ * the nodes that lead to it.
  *
  * `pairs`: two steps of one kind (`first`, `second`) that one run can pass both. The
  * second, or the node whose flow holds it, can be reached from the first; or one node
@@ -238,6 +264,22 @@ export function readSteps(doc) {
   /** What makes two places of one flow one step: the `id` of the component. Without one, the component itself. */
   const stepOf = ({ component }) => (typeof component.id === "string" ? component.id : component);
   /**
+   * The flows of the agents that a component holds, with the place of each as it is printed.
+   * An agent that stands in several places is read at the first one.
+   */
+  const flowsOfAgents = ({ component, names }, path, seen) =>
+    (AGENT_PLACES.get(component.component_type) ?? []).flatMap((key) => {
+      const value = component[key];
+      const held = Array.isArray(value) ? value.flat().map((v, i) => [v, `${path}[${key}][${i}]`]) : [[value, `${path}[${key}]`]];
+      return held.flatMap(([v, at]) => {
+        const agent = componentAt(v, names);
+        if (!agent || seen.has(stepOf(agent))) return [];
+        seen.add(stepOf(agent));
+        const own = agent.component.component_type === "ExtendedAgent" && Array.isArray(agent.component.flows) ? agent.component.flows : [];
+        return [...own.map((flow, i) => [flow, `${at}[flows][${i}]`, agent.names, true]), ...flowsOfAgents(agent, at, seen)];
+      });
+    });
+  /**
    * Reads one flow; answers its review and publish steps, those of the flows it holds
    * included. `flows`: this flow and those that hold it. `names`: the lists of names here.
    */
@@ -280,12 +322,14 @@ export function readSteps(doc) {
       const repeated = again || later.has(id);
       const steps = kindsOf(node).map((kind) => ({ kind, step: `${prefix}${name}` }));
       if (repeated && steps.length) returns.add(steps[0].step);
-      const places = [[node.subflow, name], [node.flow, node.subflow === undefined ? name : `${name}[flow]`], ...listOf(node.subflows).map((f, i) => [f, `${name}[${i}]`])];
-      for (const [place, held] of places) {
-        const inner = componentAt(place, found.names);
+      const { key, list, again: runsAgain = false } = FLOW_PLACES.get(node.component_type) ?? {};
+      const own = list ? listOf(node[key]).map((f, i) => [f, `${name}[${i}]`]) : key ? [[node[key], name]] : [];
+      const places = [...own.map((place) => [...place, found.names, runsAgain]), ...flowsOfAgents(found, name, new Set())];
+      for (const [place, held, around, calledAgain] of places) {
+        const inner = componentAt(place, around);
         // A flow that holds itself ends here; the runtime refuses it.
-        if (inner?.component.component_type !== "Flow" || flows.includes(inner.component)) continue;
-        const inside = visit(inner.component, `${prefix}${held}/`, repeated || MAP_KINDS.has(node.component_type), [inner.component, ...flows], inner.names);
+        if (!FLOW_KINDS.has(inner?.component.component_type) || flows.includes(inner.component)) continue;
+        const inside = visit(inner.component, `${prefix}${held}/`, repeated || calledAgain, [inner.component, ...flows], inner.names);
         pair(steps, inside);
         steps.push(...inside);
       }
