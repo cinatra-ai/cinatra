@@ -20,14 +20,28 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 
 const localPreflightRead = vi.fn();
 vi.mock("@/lib/database-metadata",()=>({readStoredNangoPlatformSettingsForPreflight: async()=>({secretKey:"SYNTHETIC_PLATFORM_KEY"}),readConnectorConfigurationForPreflight:(...a:unknown[])=>localPreflightRead(...a)}));
-const { configRows } = vi.hoisted(() => ({ configRows: new Map<string, unknown>() }));
+const { configRows, afterStoredRead } = vi.hoisted(() => ({
+  configRows: new Map<string, unknown>(),
+  // Runs once after the next read of the stored client: another writer's change.
+  afterStoredRead: { run: undefined as (() => void) | undefined },
+}));
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/database", () => ({
-  readConnectorConfigFromDatabase: (id: string, fallback: unknown) =>
-    configRows.has(id) ? configRows.get(id) : fallback,
-  writeConnectorConfigToDatabase: (id: string, value: unknown) => {
-    configRows.set(id, value);
+  readConnectorConfigFromDatabase: (id: string, fallback: unknown) => {
+    const value = configRows.has(id) ? configRows.get(id) : fallback;
+    if (id === "google_oauth") {
+      const run = afterStoredRead.run;
+      afterStoredRead.run = undefined;
+      run?.();
+    }
+    return value;
+  },
+  // As the real save: a secret that is left out keeps the stored one.
+  writeConnectorConfigToDatabase: (id: string, value: object | null) => {
+    const kept = (configRows.get(id) as { clientSecret?: string } | undefined)?.clientSecret;
+    const blank = id === "google_oauth" && !(value as { clientSecret?: string } | null)?.clientSecret;
+    configRows.set(id, blank && kept ? { ...value, clientSecret: kept } : value);
   },
   deleteConnectorConfig: (id: string) => {
     configRows.delete(id);
@@ -325,6 +339,31 @@ describe("overlapping saves cannot finalize each other's mirror outcome", () => 
 });
 
 describe("retrying after a failed mirror (the recourse copy says 'save again')", () => {
+  it("a blank secret keeps what the row holds at the save, also when the connection service has a copy", async () => {
+    const { ensureCalls } = installHealthyNango();
+    const mirrored = () => ensureCalls.map(({ credentials }) => credentials?.client_secret);
+    await saveGoogleOAuthSettings({ clientId: "id-1", clientSecret: "dummy-1" });
+
+    afterStoredRead.run = () => void configRows.set("google_oauth", { clientId: "id-1", clientSecret: "dummy-2" });
+    expect(await saveGoogleOAuthSettings({ clientId: "id-2" })).toMatchObject({ clientId: "id-2", clientSecret: "dummy-2" });
+    expect(storedRow()).toMatchObject({ clientId: "id-2", clientSecret: "dummy-2" });
+    expect(mirrored()).toEqual(["dummy-1", "dummy-2"]);
+
+    afterStoredRead.run = () => void configRows.delete("google_oauth");
+    expect((await saveGoogleOAuthSettings({ clientId: "id-3" })).clientSecret).toBeUndefined();
+    expect(storedRow().clientId).toBe("id-3");
+    expect(storedRow().clientSecret).toBeUndefined();
+    expect(mirrored()).toEqual(["dummy-1", "dummy-2"]);
+  });
+
+  it("a blank secret takes the copy of the connection service when the row holds another", async () => {
+    const { ensureCalls } = installNangoStub({ integrationCredentials: { clientId: "id-1", clientSecret: "dummy-service" } });
+    configRows.set("google_oauth", { clientId: "id-1", clientSecret: "dummy-row" });
+    expect((await saveGoogleOAuthSettings({ clientId: "id-1" })).clientSecret).toBe("dummy-service");
+    expect(storedRow().clientSecret).toBe("dummy-service");
+    expect(ensureCalls.map(({ credentials }) => credentials?.client_secret)).toEqual(["dummy-service"]);
+  });
+
   it("keeps the rotation when the operator re-saves with the secret left blank", async () => {
     // The trap Codex round 2 caught: the merge base and the re-rendered form
     // both read Nango-FIRST, and Nango still holds the PREVIOUS client after a

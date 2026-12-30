@@ -270,6 +270,74 @@ it("seals the provisioned service secret when no connector of the image declares
   expect(read("nango", {})).toMatchObject(input);
 });
 
+describe("what a save does with a secret", () => {
+  type Part = { code?: string | null };
+  const GIVEN: Array<[string, Part]> = [["given", { code: "next" }], ["left out", {}], ["blank", { code: "" }], ["null", { code: null }]];
+  const field = (part: Part) => ("code" in part ? { ink: part.code } : {});
+  const entries = (...ids: object[]) => (part: Part) => ({ slots: ids.map((entry, at) => (at === 0 ? { ...entry, ...part } : entry)) });
+  it.each<[string, string, (part: Part) => object, boolean]>([
+    ["a field", "folio", field, true],
+    ["an entry with a unique id", "rack", entries({ id: "a" }, { id: "b" }), true],
+    ["an entry with an empty id", "rack", entries({ id: "" }, { id: "b" }, {}), true],
+    ["an entry with an id that another has too", "rack", entries({ id: "a" }, { id: "a" }), false],
+    ["an entry with an empty id that another has too", "rack", entries({ id: "" }, { id: "" }), false],
+    ["an entry without an id", "rack", entries({}, { id: "b" }), false],
+  ])("%s", (_name, id, row, isSame) => {
+    const key = `connector_config:${id}`;
+    for (const [what, part] of GIVEN) {
+      const none = what === "blank" ? { code: "" } : {};
+      for (const removed of [false, true]) {
+        rows.delete(key);
+        write(id, row({ code: "old" }));
+        // Another writer removes the secret after this save has read the row.
+        if (removed) afterRead.run = () => rows.set(key, JSON.stringify(row({})));
+        compareAndSwap.mockClear();
+        write(id, row(part));
+        expect(compareAndSwap).toHaveBeenCalledTimes(removed ? 2 : 1);
+        const kept = isSame && !removed && (what === "left out" || what === "blank");
+        const expected = row(what === "given" ? { code: "next" } : kept ? { code: "old" } : none);
+        expect(read(id, {}), `when it is ${what}${removed ? " and removed meanwhile" : ""}`).toEqual(expected);
+        expect(rows.get(key)).not.toMatch(/old|next/);
+      }
+    }
+  });
+});
+
+// red-first-expect: keeps what is stored at the save
+it("a blank provisioned secret keeps what is stored at the save", () => {
+  vi.stubEnv("CINATRA_RUNTIME_MODE", "development");
+  const key = "connector_config:nango";
+  const stored = (text: string) => ({ secretKey: { __enc: 1, ...encryptSecret(text, `${key}.secretKey`) }, serverUrl: "https://one.example" });
+  const cases: Array<[object, object]> = [
+    [stored("dummy-1"), { secretKey: "dummy-1" }],
+    [stored("dummy-2"), { secretKey: "dummy-2" }],
+    [{ serverUrl: "https://one.example" }, {}],
+  ];
+  for (const secretKey of [undefined, "", "  "]) {
+    for (const [meanwhile, secret] of cases) {
+      rows.set(key, JSON.stringify(stored("dummy-1")));
+      globalThis.__cinatraConnectorConfigCache?.clear();
+      afterRead.run = () => rows.set(key, JSON.stringify(meanwhile));
+      const outcome = provisionConnectorServiceSecret({ secretKey, serverUrl: "https://two.example" });
+      expect(read("nango", {}), "keeps what is stored at the save").toEqual({ ...secret, serverUrl: "https://two.example" });
+      expect(outcome).toEqual({ written: true, secretKeyOnFile: "secretKey" in secret, serverUrl: "https://two.example" });
+    }
+  }
+});
+
+it("a provisioning that changes nothing does not write", () => {
+  vi.stubEnv("CINATRA_RUNTIME_MODE", "development");
+  const settings = { secretKey: "dummy", serverUrl: "https://one.example" };
+  expect(provisionConnectorServiceSecret(settings).written).toBe(true);
+  const stored = rows.get("connector_config:nango");
+  for (const input of [settings, { serverUrl: settings.serverUrl }, { secretKey: "" }, {}]) {
+    expect(provisionConnectorServiceSecret(input)).toEqual({ written: false, secretKeyOnFile: true, serverUrl: settings.serverUrl });
+    expect(rows.get("connector_config:nango")).toBe(stored);
+  }
+  expect(provisionConnectorServiceSecret({ secretKey: "dummy-next" }).written).toBe(true);
+  expect(read("nango", {})).toMatchObject({ ...settings, secretKey: "dummy-next" });
+});
+
 describe("the stored Google OAuth client", () => {
   // Breaks when the secret is not sealed on its way to the row.
   it("is saved with a sealed secret and read as it was typed", async () => {
@@ -293,6 +361,15 @@ describe("the stored Google OAuth client", () => {
     for (const clientSecret of [7, true, {}, [CLIENT.clientSecret], { nested: CLIENT.clientSecret }]) {
       expect(await answers(clientSecret), JSON.stringify(clientSecret)).toEqual(["id-1", undefined, "incomplete", null]);
     }
+  });
+
+  it("a blank secret does not bring back one that was removed since it was read", async () => {
+    await saveGoogleOAuthSettings(CLIENT);
+    globalThis.__cinatraConnectorConfigCache?.clear();
+    afterRead.run = () => rows.delete("connector_config:google_oauth");
+    const saved = await saveGoogleOAuthSettings({ clientId: "id-2" });
+    expect([saved.clientId, saved.clientSecret]).toEqual(["id-2", undefined]);
+    expect(await getGoogleOAuthSettings()).toMatchObject({ clientId: "id-2", clientSecret: undefined });
   });
 
   // Breaks when a disconnect only blanks the row: a write without a secret keeps the sealed one.

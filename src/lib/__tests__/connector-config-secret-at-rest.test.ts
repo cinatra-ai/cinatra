@@ -537,6 +537,49 @@ describe("a declared field", () => {
     }
   });
 
+  // red-first-expect: names the settings and the field
+  it("refuses settings that cannot be turned into plain JSON, and names the settings and the field alone", () => {
+    const fail = (): never => {
+      throw new Error("made-up-secret", { cause: "made-up-secret" });
+    };
+    const getter = (name: string, rest: object = {}) => Object.defineProperty({ ...rest }, name, { enumerable: true, get: fail });
+    const circle: Record<string, unknown> = {};
+    circle["made-up-secret"] = circle;
+    const cases: Array<[string, () => unknown, string]> = [
+      ["nango", () => getter("secretKey", { serverUrl: "u" }), "the value at connector_config:nango.secretKey"],
+      ["nango", () => ({ serverUrl: "u", secretKey: { toJSON: fail }, next: 1 }), "the value at connector_config:nango.secretKey"],
+      ["nango", () => ({ secretKey: "x", serverUrl: BigInt(1) }), "the value at connector_config:nango.serverUrl"],
+      ["palette", () => ({ box: 1, colors: [{ id: "a" }, getter("tint")] }), "the value at connector_config:palette.colors"],
+      ["palette", () => ({ colors: [{ id: "a", tint: { toJSON: fail } }] }), "the value at connector_config:palette.colors"],
+      ["sketch", () => ({ box: circle }), "the value at connector_config:sketch.box"],
+      ["sketch", () => ({ toJSON: () => getter("ink") }), "the value at connector_config:sketch.ink"],
+      ["nango", () => ({ secretKey: "x", toJSON: fail }), "the settings connector_config:nango"],
+    ];
+    for (const [id, settings, place] of cases) {
+      const db = makeFakeDb();
+      db.kv.set(`connector_config:${id}`, "{}");
+      let thrown: unknown;
+      try {
+        db.write(id, settings());
+      } catch (error) {
+        thrown = error;
+      }
+      expect(String(thrown), `names the settings and the field: ${place}`).toBe(
+        `Error: [connector-config-secret] not saved: ${place} cannot be turned into plain JSON`,
+      );
+      expect(inspect(thrown, { depth: null, showHidden: true })).not.toContain("made-up-secret");
+      expect(thrown).not.toHaveProperty("cause");
+      expect(db.kv.get(`connector_config:${id}`)).toBe("{}");
+    }
+  });
+
+  it("stores the text that JSON makes of the settings", () => {
+    const odd = JSON.parse('{ "b": 1, "2": [null], "__proto__": { "a": 1 }, "": "x", "toString": 3 }');
+    const values = [odd, { d: new Date(0), u: undefined, f: () => 1, n: NaN, l: [undefined] }, [1, { a: 1 }], new Map([[1, 2]]),
+      new String("text"), new Number(7), new Boolean(false), "text", 7, null, undefined, () => 1];
+    for (const value of values) expect(JSON.stringify(seal("sketch", value))).toBe(JSON.stringify(value));
+  });
+
   it("keeps a stored value that no longer opens when the field is blank or missing", () => {
     const db = makeFakeDb();
     db.write("nango", { secretKey: "stored" });

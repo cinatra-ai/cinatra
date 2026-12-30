@@ -430,7 +430,7 @@ export async function saveGoogleOAuthSettings(input: {
   // view, which is stored-first while Nango is known stale (see
   // `resolveGoogleOAuthSettings`) — so a retry after a failed mirror keeps the
   // rotation the operator just made instead of re-merging Nango's previous copy.
-  const current = await getGoogleOAuthSettings();
+  const { settings: current, stored } = await resolveGoogleOAuthSettings();
   const normalizedRedirectUri = input.redirectUri?.trim() || current.redirectUri || getNangoOAuthCallbackUrl();
   const nextSettings: GoogleOAuthSettings = {
     clientId: input.clientId?.trim() || current.clientId,
@@ -450,7 +450,14 @@ export async function saveGoogleOAuthSettings(input: {
     clientId: nextSettings.clientId,
     clientSecret: nextSettings.clientSecret,
   };
-  writeStoredGoogleOAuthSettings(attempt);
+  // A blank secret that the row already holds stays blank up to the save, which keeps the one that is
+  // stored then, not the one that was read here. The mirror takes what the row holds after it.
+  if (!input.clientSecret?.trim() && current.clientSecret === stored.clientSecret) {
+    writeStoredGoogleOAuthSettings({ ...attempt, clientSecret: undefined });
+    attempt.clientSecret = nextSettings.clientSecret = readStoredSettings().clientSecret;
+  } else {
+    writeStoredGoogleOAuthSettings(attempt);
+  }
 
   // DEGRADED SUCCESS, not a failure (the repo's `saved-degraded` /
   // `savedWithoutConnectionService` doctrine — see

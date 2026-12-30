@@ -127,14 +127,48 @@ function sealField(id: string, steps: readonly string[], given: unknown, stored:
   return canonicalSealed(value);
 }
 
-// The entries of a list by their text `id`. An id that two of them share names neither.
+// The entries of a list by their text `id`, an empty one too. An id that two of them share names neither.
 function entriesById(list: unknown): Map<string, Row | null> {
   const entries = new Map<string, Row | null>();
   for (const entry of Array.isArray(list) ? list : []) {
     const id = own(asRecord(entry), "id");
-    if (typeof id === "string" && id) entries.set(id, entries.has(id) ? null : (entry as Row));
+    if (typeof id === "string") entries.set(id, entries.has(id) ? null : (entry as Row));
   }
   return entries;
+}
+
+/** The entries of each list of a row, by id. A list is gone through once, however many fields ask for it. */
+function entryIndex(row: Row | null): (head: string) => Map<string, Row | null> {
+  const lists = new Map<string, Map<string, Row | null>>();
+  return (head) => {
+    const entries = lists.get(head) ?? entriesById(own(row, head));
+    lists.set(head, entries);
+    return entries;
+  };
+}
+
+/**
+ * Turns the settings of a caller into plain JSON. An object among them can fail while it is asked, and its error can
+ * hold a value of the settings. So a sentence of our own takes its place, which names the settings id and, once one was read, the field.
+ */
+function plainSettings(id: string, incoming: unknown): unknown {
+  let field: string | undefined;
+  let isRoot = true;
+  // JSON asks this for the settings first. It gets the same fields, which note their name when they are read.
+  const noteField = (_key: string, value: unknown): unknown => {
+    const root = isRoot ? asRecord(value) : null;
+    isRoot = false;
+    if (!root || [String, Number, Boolean, BigInt].some((boxed) => value instanceof boxed)) return value;
+    const noted = Object.keys(root).map((name) => [name, { enumerable: true, get: () => root[(field = name)] }] as const);
+    return Object.defineProperties(Object.create(null) as Row, Object.fromEntries(noted));
+  };
+  try {
+    const text = JSON.stringify(incoming, noteField) as string | undefined;
+    return text === undefined ? undefined : JSON.parse(text);
+  } catch {
+    const place = field === undefined ? "the settings connector_config:" + id : `the value at connector_config:${id}.${field}`;
+    throw new Error(`[connector-config-secret] not saved: ${place} cannot be turned into plain JSON`);
+  }
 }
 
 /**
@@ -145,12 +179,11 @@ function entriesById(list: unknown): Map<string, Row | null> {
  * The settings are turned into plain JSON here, once. Every answer is made of that alone,
  * so a save that has to try again does not ask the object of the caller again.
  *
- * @throws, itself or its answer, when a value has the wrong form, or cannot be opened or encrypted, or when an
+ * @throws, itself or its answer, when the settings cannot be turned into plain JSON, when a value has the wrong form, or cannot be opened or encrypted, or when an
  *   encrypted value is given at a place that is not a secret one; the caller then stores nothing.
  */
 export function sealedSave(id: string, incoming: unknown, named: readonly string[] = []): (currentRaw: unknown) => unknown {
-  const text = JSON.stringify(incoming) as string | undefined;
-  const plain: unknown = text === undefined ? undefined : JSON.parse(text);
+  const plain = plainSettings(id, incoming);
   const { paths, isSecret, isList } = secretPaths(id, named);
   const root = asRecord(plain);
   if (!root) {
@@ -159,12 +192,14 @@ export function sealedSave(id: string, incoming: unknown, named: readonly string
     }
     return () => plain;
   }
+  const givenEntries = entryIndex(root);
   return (currentRaw) => {
     const current = asRecord(currentRaw);
+    const storedEntries = entryIndex(current);
     const storedEntry = (head: string, entry: Row): Row | null | undefined => {
       const entryId = own(entry, "id");
-      if (typeof entryId !== "string" || !entriesById(own(root, head)).get(entryId)) return undefined;
-      return entriesById(own(current, head)).get(entryId);
+      if (typeof entryId !== "string" || !givenEntries(head).get(entryId)) return undefined;
+      return storedEntries(head).get(entryId);
     };
     return mapPlaces(root, paths, (steps, value, entry) => {
       const [head, leaf] = steps;

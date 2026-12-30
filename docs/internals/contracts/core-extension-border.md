@@ -27,7 +27,8 @@ packages built into the image; those of several packages for one id add up. A
 declaration of a package that is installed later is checked and not used yet.
 
 A save turns the settings into plain JSON once, before it judges them, and stores what
-it judged, also when it has to try again. It encrypts each declared path, each
+it judged, also when it has to try again. Settings that cannot be turned into plain JSON refuse
+the save, and the error names the settings id and the field that was read last, if there is one. It encrypts each declared path, each
 path that a writer in core names for its save, and the client secret of core's own
 Google sign-in row, whose connector is not in every image. The manifest generator puts
 that field into the map of the declarations and judges them together. The save keeps the stored value when
@@ -38,7 +39,7 @@ null refuses the save, and the error names the path. Settings with such a
 path that are neither an object nor null as a whole refuse the save too, and that error names the settings id. A save that brings an encrypted
 value instead of text is refused when that value does not open at its path, or when
 it stands at another place that a read opens. An entry of a
-list is the same entry across saves when it carries the same text `id`; an entry
+list is the same entry across saves when it carries the same text `id`, also an empty one; an entry
 without one, or with an `id` that two stored or two saved entries share, has to bring its values
 again. An entry or a list that is left out is removed with its values. A save of
 settings with such a path that finds the row changed while it ran reads it again before
