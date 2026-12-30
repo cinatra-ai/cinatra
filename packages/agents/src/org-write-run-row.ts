@@ -20,6 +20,9 @@ export type AgentRunRowForOrgWriteAuthority = {
   /** Raw policy/ceiling snapshots — opaque here; the ceiling hook evaluates. */
   readonly authPolicy: unknown;
   readonly oboCeiling: unknown;
+  /** Whether another run started this one: its stored place must then say so (`storedRunPlace`). */
+  readonly parentRunId: string | null;
+  readonly startedByRunId: string | null;
 };
 
 export async function readAgentRunRowForOrgWriteAuthority(
@@ -35,6 +38,8 @@ export async function readAgentRunRowForOrgWriteAuthority(
       humanWaitAttemptId: agentRuns.humanWaitAttemptId,
       authPolicy: agentRuns.authPolicy,
       oboCeiling: agentRuns.oboCeiling,
+      parentRunId: agentRuns.parentRunId,
+      startedByRunId: agentRuns.startedByRunId,
     })
     .from(agentRuns)
     .where(eq(agentRuns.id, runId))

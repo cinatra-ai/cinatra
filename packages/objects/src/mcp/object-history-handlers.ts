@@ -28,8 +28,10 @@ import {
 } from "@/lib/object-history";
 import {
   enforceResourceAccess,
+  kernelActorForRead,
   type ResourceForAccessCheck,
 } from "@/lib/authz/enforce-resource-access";
+import { actorMaySeeRow } from "@/lib/derived-store-ownership";
 import { AuthzError } from "@/lib/authz/errors";
 import { normalizeOwnerLevel } from "@/lib/authz/resource-ref";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
@@ -125,12 +127,33 @@ function redactInaccessibleEvent(
   };
 }
 
+/**
+ * May the caller read an object that stands like this? A run also needs what the
+ * lists of objects ask of every row, so its history shows no state that no list
+ * would have shown it (cinatra#7659).
+ */
+async function enforceRead(
+  identity: ResourceForAccessCheck,
+  request: PrimitiveInvocationRequest<unknown>,
+): Promise<void> {
+  await enforceResourceAccess(identity, request.actor, "object.read");
+  if (!isRun(request)) return;
+  const seen = actorMaySeeRow(kernelActorForRead(request.actor, getActorExt(request.actor).orgId), {
+    ownerLevel: identity.ownerLevel,
+    ownerId: identity.ownerId,
+    visibility: identity.visibility ?? null,
+    projectId: identity.projectId ?? null,
+    orgId: identity.organizationId,
+  });
+  if (!seen) throw new AuthzError({ statusCode: 404, reason: "hidden", message: "Not found." });
+}
+
 async function mayRead(
   identity: ResourceForAccessCheck,
   request: PrimitiveInvocationRequest<unknown>,
 ): Promise<boolean> {
   try {
-    await enforceResourceAccess(identity, request.actor, "object.read");
+    await enforceRead(identity, request);
     return true;
   } catch (e) {
     if (e instanceof AuthzError) return false;
@@ -401,11 +424,7 @@ export function createObjectHistoryPrimitiveHandlers() {
       if (!target) {
         return { ok: false as const, reason: "not-found" as const };
       }
-      await enforceResourceAccess(
-        buildObjectResourceCheck(target),
-        request.actor,
-        "object.read",
-      );
+      await enforceRead(buildObjectResourceCheck(target), request);
       const events = listEventsForObject(input.objectId, {
         limit: input.limit,
         orgId: target.orgId,

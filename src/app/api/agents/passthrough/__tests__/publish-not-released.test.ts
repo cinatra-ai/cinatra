@@ -113,7 +113,7 @@ const RUN = {
   runBy: "user-1",
   templateId: "tpl-1",
   packageVersion: null,
-  oboCeiling: null,
+  oboCeiling: [{ tier: "organization", id: "org-1" }],
 };
 // A frameless tool and a run-scoped tool on the road's allowlist.
 const FRAMELESS_TOOL = "trigger_config_set";

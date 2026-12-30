@@ -284,19 +284,32 @@ export function scopeOwnershipFromCeilingChain(
 }
 
 /**
- * Mint-time containment check. The PERSISTED dispatch chain is valid iff it
- * CONTAINS every freshly re-derived element (superset OK — a composed child
- * chain legitimately carries parent elements the mint path cannot re-derive).
- * A missing / empty persisted chain is never contained → fail closed.
+ * Is the first place at least as narrow as the second? Every element of the
+ * second stands in the first, and an element that is bounded by the runs above
+ * it (`within`) is bounded there by all of these places too. More is fine: a
+ * composed child chain legitimately carries parent elements the mint path cannot
+ * re-derive. A missing / empty first place is never contained → fail closed.
  */
 export function oboCeilingContains(
   persisted: OboCeilingChain | null | undefined,
   recomputed: OboCeilingChain,
 ): boolean {
   if (!persisted || persisted.length === 0) return false;
+  const same = (a: OboCeiling, b: OboCeiling) => a.tier === b.tier && a.id === b.id;
   return recomputed.every((r) =>
-    persisted.some((p) => p.tier === r.tier && p.id === r.id),
+    persisted.some((p) => same(p, r) && (r.within ?? []).every((bound) => (p.within ?? []).some((q) => same(q, bound)))),
   );
+}
+
+/**
+ * A place as a set, for a comparison or a digest: order and repeats do not count,
+ * the places an element is within do. An element with none says so or says
+ * nothing; both give the same.
+ */
+export function oboCeilingAsSet(chain: OboCeilingChain | null | undefined): string[] {
+  const text = ({ tier, id }: OboCeiling) => JSON.stringify([tier, id]);
+  const sorted = (texts: string[]) => [...new Set(texts)].sort();
+  return sorted((chain ?? []).map((c) => (c.within?.length ? JSON.stringify([c.tier, c.id, sorted(c.within.map(text))]) : text(c))));
 }
 
 // ---------------------------------------------------------------------------

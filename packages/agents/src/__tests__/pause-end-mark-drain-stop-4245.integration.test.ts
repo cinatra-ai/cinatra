@@ -172,8 +172,8 @@ async function seedPaused(opts: { generation?: number; task?: string; column?: s
   const rev = `rev-${randomUUID()}`;
   await pool(
     `INSERT INTO ${S()}."agent_runs" (id, template_id, org_id, status, input_params, run_by, pause_generation, a2a_task_id,
-       lifecycle_moment, lifecycle_card_kind, lifecycle_card_ref)
-     VALUES ($1, $2, $3, $4, '{}', $5, $6, $7, $8, $8, $9)`,
+       lifecycle_moment, lifecycle_card_kind, lifecycle_card_ref, obo_ceiling)
+     VALUES ($1, $2, $3, $4, '{}', $5, $6, $7, $8, $8, $9, json_build_array(json_build_object('tier','organization','id',$3::text))::text)`,
     [runId, templateId, ORG, opts.status ?? "pending_approval", USER, opts.generation ?? 3, opts.column ?? task,
       opts.moment ? "review" : null, opts.moment ? `card-${runId}` : null],
   );

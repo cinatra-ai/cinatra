@@ -2,7 +2,7 @@ import type { AgentCreationPreflightResult } from "./preflight-agent-creation";
 import { preflightAgentCreation } from "./preflight-agent-creation";
 import { resolveRequiredCreationSkillIds } from "./resolve-required-creation-skill-ids";
 import { createHash } from "node:crypto";
-import type { OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
+import { oboCeilingAsSet, type OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { AGENT_RUN_START_KEY_GRAMMAR, AGENT_RUN_START_KEY_RE, START_REFUSAL } from "./run-status";
 
 void (null as unknown as AgentCreationPreflightResult);
@@ -162,7 +162,8 @@ export function agentRunStartKeyScope(input: {
 
 /**
  * The stored key: a digest over (organization, scope, scope ceiling, key), never
- * the key itself. The ceiling is a SET, so its order and repeats do not count.
+ * the key itself. The ceiling is a SET, so its order and repeats do not count; the
+ * places it is within do.
  */
 export function deriveAgentRunStartKey(
   orgId: string,
@@ -170,7 +171,7 @@ export function deriveAgentRunStartKey(
   key: string,
   oboCeiling: OboCeilingChain | null | undefined,
 ): string {
-  const ceiling = [...new Set((oboCeiling ?? []).map(({ tier, id }) => JSON.stringify([tier, id])))].sort();
+  const ceiling = oboCeilingAsSet(oboCeiling);
   const digest = createHash("sha256").update(JSON.stringify([orgId, scope, ceiling, key])).digest("hex");
   return `${AGENT_RUN_START_KEY_PREFIX}${digest}`;
 }

@@ -123,7 +123,7 @@ const RUN = {
   runBy: "user-1",
   templateId: "tpl-1",
   packageVersion: null,
-  oboCeiling: null,
+  oboCeiling: [{ tier: "organization", id: "org-1" }],
 };
 // A frameless tool and a run-scoped tool on the road's allowlist.
 const FRAMELESS_TOOL = "trigger_config_set";
@@ -252,7 +252,7 @@ describe("the passthrough road's source-bound step", () => {
     expect(h.observed).toHaveLength(1);
     const frame = h.observed[0]!.frame as Record<string, unknown>;
     expect(frame).toEqual({ runId: RUN.id, verifiedRunScopeId: RUN.id, userId: RUN.runBy, orgId: RUN.orgId,
-      verifiedStepId: NODE, verifiedExecutedSource: VERIFIED_SOURCE, orgWriteAuthority: AUTHORITY });
+      verifiedStepId: NODE, oboCeiling: RUN.oboCeiling, verifiedExecutedSource: VERIFIED_SOURCE, orgWriteAuthority: AUTHORITY });
     expect(h.mintRunWriteAuthorityForMcp).toHaveBeenCalledWith({
       runId: RUN.id, orgId: RUN.orgId, executionAttemptId: VERIFIED_SOURCE.executionAttemptId,
     });
@@ -344,7 +344,7 @@ describe("the passthrough road carries the verified executing source", () => {
     expect(res.status).toBe(200);
     expect(h.observed).toHaveLength(1);
     expect(h.observed[0]!.frame).toEqual({ runId: RUN.id, userId: RUN.runBy, orgId: RUN.orgId,
-      verifiedStepId: NODE, verifiedExecutedSource: VERIFIED_SOURCE, orgWriteAuthority: AUTHORITY });
+      verifiedStepId: NODE, oboCeiling: RUN.oboCeiling, verifiedExecutedSource: VERIFIED_SOURCE, orgWriteAuthority: AUTHORITY });
     expect(h.mintRunWriteAuthorityForMcp).toHaveBeenCalledWith({
       runId: RUN.id, orgId: RUN.orgId, executionAttemptId: VERIFIED_SOURCE.executionAttemptId,
     });

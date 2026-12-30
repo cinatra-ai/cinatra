@@ -74,7 +74,7 @@ vi.mock("@/lib/extension-host-context", () => ({
 import { POST } from "@/app/api/agents/passthrough/route";
 import { enforceResourceAccess } from "@/lib/authz/enforce-resource-access";
 
-const RUN = { id: "run-4313", orgId: "org-1", runBy: "user-1", oboCeiling: null as unknown };
+const RUN = { id: "run-4313", orgId: "org-1", runBy: "user-1", oboCeiling: [{ tier: "organization", id: "org-1" }] as unknown };
 
 // The organization-owned artifact row the publish run writes back onto.
 const ORG_OWNED_ARTIFACT = {
@@ -116,7 +116,7 @@ async function handlerActor(): Promise<Record<string, unknown>> {
 }
 
 beforeEach(() => {
-  RUN.oboCeiling = null;
+  RUN.oboCeiling = [{ tier: "organization", id: "org-1" }];
   h.readAgentRunById.mockReset().mockImplementation(async () => ({ ...RUN }));
   h.objectsUpdate.mockReset().mockResolvedValue({ ok: true, changeSetId: "cs-1" });
   h.resolveRunOwnerMembershipOrgRole.mockReset().mockResolvedValue("org_owner");
@@ -190,9 +190,12 @@ describe("cinatra#4313: the primitive actor carries the owner's membership role"
 });
 
 describe("cinatra#4313: the primitive actor carries the run's OBO ceiling", () => {
-  it("stamps no ceiling for a run that has none", async () => {
-    const actor = await handlerActor();
-    expect(actor).not.toHaveProperty("oboCeiling");
+  it("refuses a run that has none, and nothing is written (cinatra#7659)", async () => {
+    RUN.oboCeiling = null;
+    const res = await POST(writeAddressRequest());
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: "run_scope_missing" });
+    expect(h.objectsUpdate).not.toHaveBeenCalled();
   });
 
   it("stamps the run's ceiling, and the kernel refuses an org owner's run outside it", async () => {

@@ -117,7 +117,7 @@ const RUN = {
   runBy: "user-1",
   templateId: "tpl-1",
   packageVersion: null,
-  oboCeiling: null,
+  oboCeiling: [{ tier: "organization", id: "org-1" }],
 };
 const RUN_SCOPED_TOOL = "agent_run_hitl_prompts_list";
 const FRAMELESS_TOOL = "trigger_config_set";

@@ -89,6 +89,23 @@ export function oboCeilingStartFailure(err: unknown): { error: string; code: str
 }
 
 /**
+ * The place a run is stored with, or null when it has none that can be used. A
+ * run that another run started says on its person or team within which places the
+ * runs above it are, also when there are none (`deriveRunOboCeilingJson`). Stored
+ * without that, it is no place: the absence is never read as "not restricted".
+ */
+export function storedRunPlace(
+  row: Pick<typeof agentRuns.$inferSelect, "oboCeiling" | "parentRunId" | "startedByRunId">,
+): OboCeilingChain | null {
+  const chain = parseOboCeilingChain(row.oboCeiling ?? null);
+  const started = Boolean(row.parentRunId || row.startedByRunId);
+  return started && chain?.some((element) => saysWithin(element) && !element.within) ? null : chain;
+}
+
+/** The elements that can be bounded by a wider place above them. */
+const saysWithin = ({ tier }: OboCeiling): boolean => tier === "user" || tier === "team";
+
+/**
  * The scope ceiling a child run composes onto when another run starts it.
  *
  * A run started by another run is never wider than that run. The verified
@@ -101,11 +118,9 @@ export function oboCeilingStartFailure(err: unknown): { error: string; code: str
  * The stored column is read RAW, because the record reader turns a malformed
  * chain into null and so cannot tell it from no chain at all:
  *   - no starter row in this organization: refused, nothing is started;
- *   - no ceiling recorded (SQL NULL): the meaning project dispatch gave a null
- *     parent ceiling, nothing to compose; the child keeps its own agent's
- *     ceiling, narrowed by the frame's own ceiling when the frame has one;
- *   - a stored value that is not a valid chain (unparseable, empty, wrong
- *     shape): refused, nothing is started.
+ *   - no valid chain stored (none recorded, unparseable, empty, wrong shape, or
+ *     a started run that does not say within which places it is): refused,
+ *     nothing is started.
  * Without a starter only the frame's own ceiling is passed (set for agent-run
  * OBO frames only), so a call outside a run frame carries none and is
  * unchanged.
@@ -121,8 +136,7 @@ export async function starterRunCeiling(
     throw new Error("The verified starter run could not be read in this organization; no child was started.");
   }
   const raw = starter.oboCeiling;
-  if (raw === null || raw === undefined) return frameCeiling ?? null;
-  const chain = typeof raw === "string" ? parseOboCeilingChain(raw) : null;
+  const chain = typeof raw === "string" ? storedRunPlace({ ...starter, oboCeiling: raw }) : null;
   if (!chain) {
     throw new Error("The verified starter run's stored scope ceiling is not a valid chain; no child was started.");
   }
@@ -218,7 +232,7 @@ export function deserializeRun(row: typeof agentRuns.$inferSelect): AgentRunReco
     idempotencyKey: row.idempotencyKey ?? null,
     // persisted OBO scope-ceiling chain (JSON-as-text). Defensive parse — a
     // malformed / empty stored value becomes null (fails closed at mint).
-    oboCeiling: parseOboCeilingChain(row.oboCeiling ?? null),
+    oboCeiling: storedRunPlace(row),
     // dependent_install_id surfaced onto the record so buildActorContextFromRun
     // carries it onto the ActorContext for edge-bound serving (cinatra#1392 Gap 2).
     dependentInstallId: row.dependentInstallId ?? null,
@@ -367,7 +381,9 @@ export async function deriveRunOboCeilingJson(input: {
       ownerContainments,
     );
     if (!composed.ok) throw new OboCeilingCompositionError(composed);
-    return JSON.stringify(composed.chain);
+    // The child always says within which places it is, also when there are none:
+    // `storedRunPlace` refuses a started run that says nothing.
+    return JSON.stringify(composed.chain.map((c) => (saysWithin(c) ? { ...c, within: c.within ?? [] } : c)));
   }
   return JSON.stringify(childChain);
 }

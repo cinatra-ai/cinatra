@@ -256,6 +256,31 @@ describe("oboCeilingContains", () => {
     expect(oboCeilingContains(persisted, recomputed)).toBe(false);
   });
 
+  it("a place that is confined by the runs above it contains only what is confined at least as far (cinatra#7659)", () => {
+    const place = (within?: OboCeilingChain): OboCeilingChain => [
+      { tier: "user", id: "u1", ...(within ? { within } : {}) },
+      { tier: "organization", id: ORG },
+    ];
+    const teamOne = { tier: "team" as const, id: "t1" };
+    const teamTwo = { tier: "team" as const, id: "t2" };
+    const workspace = { tier: "workspace" as const, id: "w1" };
+    // [the run that is asked about, the place that asks, admitted]
+    const table: Array<[OboCeilingChain, OboCeilingChain, boolean]> = [
+      [place(), place([teamOne]), false],
+      [place([]), place([teamOne]), false],
+      [place([teamTwo]), place([teamOne]), false],
+      [place([teamOne]), place([teamOne, workspace]), false],
+      [place([teamOne]), place([teamOne]), true],
+      [place([workspace, teamOne]), place([teamOne]), true],
+      [place([teamOne]), place(), true],
+      [place([]), place(), true],
+      [place(), place([]), true],
+    ];
+    for (const [run, asking, admitted] of table) {
+      expect([run, asking, oboCeilingContains(run, asking)]).toEqual([run, asking, admitted]);
+    }
+  });
+
   it("null / empty persisted → not contained (fail closed)", () => {
     expect(oboCeilingContains(null, recomputed)).toBe(false);
     expect(oboCeilingContains([], recomputed)).toBe(false);

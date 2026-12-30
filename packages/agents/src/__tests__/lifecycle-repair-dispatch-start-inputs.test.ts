@@ -256,7 +256,7 @@ function arrangeProducer(input: unknown, overrides: Record<string, unknown> = {}
   const row = pendingRepair();
   const template: Record<string, unknown> = { id: "template-producing", packageName: "@any-vendor/repair-producer" };
   if (lifecycleConfig !== undefined) template.lifecycleConfig = lifecycleConfig;
-  ports.producer = { templateId: "template-producing", orgId: "repair-org", runBy: "human-origin", oboCeiling: null,
+  ports.producer = { templateId: "template-producing", orgId: "repair-org", runBy: "human-origin", oboCeiling: JSON.stringify([{ tier: "organization", id: "repair-org" }]),
     inputParams: typeof input === "string" ? input : JSON.stringify(input), ...overrides };
   ports.reads = [[row], [ports.producer], [template], []];
   ports.updateResults = [[{ id: row.id }]];
@@ -321,8 +321,18 @@ describe("generic producing-run input inheritance", () => {
 });
 
 describe("input data cannot become repair authorization", () => {
+  it.each([
+    ["none", { oboCeiling: null }],
+    ["one of a started run that does not say within which places it is",
+      { startedByRunId: "run-above", oboCeiling: JSON.stringify([{ tier: "user", id: "human-origin" }, { tier: "organization", id: "repair-org" }]) }],
+  ])("a producer whose stored place is %s starts no repair (cinatra#7659)", async (_what, stored) => {
+    arrangeProducer({ custom: "kept" }, stored);
+    expect(await dispatchPendingProducerRepairs()).toMatchObject({ dispatched: 0, failed: 0, escalated: 1 });
+    expect(ports.created).toEqual([]);
+  });
+
   it("keeps the server's human, organization, authority, producer and OBO ceiling outside inherited input data", async () => {
-    const parentCeiling = { marker: "original-parent-ceiling" };
+    const parentCeiling = [{ tier: "team", id: "original-parent-team" }, { tier: "organization", id: "repair-org" }];
     arrangeProducer({ instructions: "Old", orgId: "forged-org", runBy: "forged-user", authority: "forged-authority", parentRunId: "forged-parent" },
       { oboCeiling: JSON.stringify(parentCeiling) });
     await dispatchPendingProducerRepairs();
@@ -1115,7 +1125,7 @@ describe("input data cannot become repair authorization", () => {
   it("isolates a failed creation so the next pending repair still dispatches", async () => {
     const first = pendingRepair({ id: "repair-first" });
     const second = pendingRepair({ id: "repair-second" });
-    const producer = { templateId: "template-producing", orgId: "repair-org", runBy: "human-origin", oboCeiling: null, inputParams: JSON.stringify({ custom: "retained" }) };
+    const producer = { templateId: "template-producing", orgId: "repair-org", runBy: "human-origin", oboCeiling: JSON.stringify([{ tier: "organization", id: "repair-org" }]), inputParams: JSON.stringify({ custom: "retained" }) };
     const template = { id: "template-producing", packageName: "@any-vendor/repair-producer" };
     ports.reads = [[first, second], [producer], [template], [], [producer], [template], []];
     ports.updateResults = [[{ id: "repair-second" }]];

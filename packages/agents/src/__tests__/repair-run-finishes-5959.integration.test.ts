@@ -180,7 +180,7 @@ async function driveToRunningRepairRun(): Promise<{ repairId: string; repairRunI
   );
   const producerRunId = `run-${randomUUID()}`;
   await pool(
-    `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs" (id, template_id, org_id, run_by, input_params) VALUES ($1,$2,$3,$4,'{}')`,
+    `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs" (id, template_id, org_id, run_by, input_params, obo_ceiling) VALUES ($1,$2,$3,$4,'{}', json_build_array(json_build_object('tier','organization','id',$3::text))::text)`,
     [producerRunId, templateId, ORG, MEMBER_USER],
   );
   const base = producedEvent({ producerRunId });
@@ -381,8 +381,8 @@ describe.skipIf(!HAS_DB)("cinatra#5959 — a repair run finishes and its work go
   it("a run whose id only looks like a repair run's is still held on its pending work", async () => {
     const runId = `lifecycle-repair-run:${randomUUID()}`;
     await pool(
-      `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs" (id, template_id, org_id, status, run_by, input_params)
-       VALUES ($1,$2,$3,'running',$4,'{}')`,
+      `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs" (id, template_id, org_id, status, run_by, input_params, obo_ceiling)
+       VALUES ($1,$2,$3,'running',$4,'{}', json_build_array(json_build_object('tier','organization','id',$3::text))::text)`,
       [runId, `tmpl-${randomUUID()}`, ORG, MEMBER_USER],
     );
     await writeRunAnswer(runId);

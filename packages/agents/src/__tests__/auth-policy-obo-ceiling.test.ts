@@ -77,6 +77,20 @@ describe("enforceRunAccess — OBO scope-ceiling (W2/#1051)", () => {
     ).rejects.toMatchObject({ statusCode: 403, reason: "forbidden" });
   });
 
+  it("denies a personal run confined by a team another, unconfined personal run of the same person (cinatra#7659)", async () => {
+    const confined: OboCeilingChain = [
+      { tier: "user", id: U, within: [{ tier: "team", id: TEAM }] },
+      { tier: "organization", id: ORG },
+    ];
+    const run = { id: "r1", runBy: U, orgId: ORG, oboCeiling: userChain };
+    await expect(
+      enforceRunAccess(run, oboActor(confined), "read"),
+    ).rejects.toMatchObject({ statusCode: 403, reason: "forbidden" });
+    await expect(
+      enforceRunAccess({ ...run, oboCeiling: confined }, oboActor(confined), "read"),
+    ).resolves.toBeUndefined();
+  });
+
   it("fails closed on a real run whose persisted chain is corrupt (null)", async () => {
     const run = { id: "r1", runBy: U, orgId: ORG, oboCeiling: null };
     await expect(

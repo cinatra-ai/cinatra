@@ -281,8 +281,8 @@ describe("a run anchored to a scope: objects_save and objects_save_many write al
     expect(h.upsert).not.toHaveBeenCalled();
   });
 
-  it("lets the same run owner overwrite that row through either tool when the run has no ceiling", async () => {
-    RUN.oboCeiling = null;
+  it("lets the same run owner overwrite that row through either tool when the run is that person's own", async () => {
+    RUN.oboCeiling = [{ tier: "user", id: "user-1" }, { tier: "organization", id: "org-1" }];
     h.getObjectById.mockReturnValue(USER_OWNED_ROW);
     expect((await POST(saveOne({ key: "taken" }))).status).toBe(200);
     expect((await POST(saveMany([{ key: "taken" }]))).status).toBe(200);
