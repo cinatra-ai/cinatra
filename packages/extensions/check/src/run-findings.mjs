@@ -4,6 +4,7 @@
 import { isUint8Array } from "node:util/types";
 import { loadTypeScriptParser, ScannerError } from "./conformance-rules.mjs";
 import { checkExtensionFiles } from "./index.mjs";
+import { fileListFindings } from "./list-limits.mjs";
 import { readPackageTarball } from "./read-tarball.mjs";
 import { checkSubmissionFiles, SearchError } from "./submission-rules.mjs";
 import { TarballError } from "./tarball-error.mjs";
@@ -70,14 +71,17 @@ async function ruleFindings({ bytes, files }, checks = {}) {
   requireFileList(data);
   // Loaded by itself, so that what fails here is no fault of the package.
   loadParser();
-  let own = [];
   try {
-    own = checkFiles(data).findings;
-    // The rules for a submission read plain paths only.
-    if (own.some((finding) => finding.rule === "files.unsafe-path")) return own;
-    return [...own, ...(await checkSubmission(data)).findings];
+    const { findings, endedEarly } = checkFiles(data);
+    // No rule about the package ran, so none for a submission runs either.
+    if (endedEarly) return findings;
+    return [...findings, ...(await checkSubmission(data)).findings];
   } catch (error) {
-    const unreadable = (message) => [...own, oneError("check.package-unreadable", message)];
+    // A finding made from a package that cannot be read can quote the text of a file
+    // (a byte that is no UTF-8 does not stop the check): only those about the limits
+    // of the list, which name paths, stay.
+    const listed = () => fileListFindings(data.map(({ path, bytes }) => ({ path, size: bytes.length })));
+    const unreadable = (message) => [...listed(), oneError("check.package-unreadable", message)];
     if (error instanceof RangeError && error.message === STACK_OUT) return unreadable("A file is nested too deeply to be checked.");
     // A search for tokens that failed says nothing about the package.
     if (error instanceof ScannerError && !(error instanceof SearchError)) return unreadable(unreadableSentence(error.message));

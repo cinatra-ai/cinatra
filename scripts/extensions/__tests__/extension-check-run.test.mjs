@@ -8,6 +8,7 @@ import { Worker } from "node:worker_threads";
 import { Header } from "tar";
 import { ScannerError } from "../../../packages/extensions/check/src/conformance-rules.mjs";
 import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
+import { FILE_LIST_LIMITS } from "../../../packages/extensions/check/src/list-limits.mjs";
 import { FIXES, formatFindings } from "../../../packages/extensions/check/src/result.mjs";
 import { checkSubmissionFiles, SearchError } from "../../../packages/extensions/check/src/submission-rules.mjs";
 
@@ -54,6 +55,7 @@ describe("a run that was able to check", () => {
 
   it("answers a packed tarball as it answers the list", async () => {
     const direct = await runExtensionCheck({ files: files() });
+    expect(direct.state).toBe("checked");
     expect(await runExtensionCheck({ bytes: packed(files()) })).toEqual(direct);
   });
 
@@ -62,12 +64,17 @@ describe("a run that was able to check", () => {
     const before = await runExtensionCheck({ files: list });
     const running = runExtensionCheck({ files: list });
     list[1].bytes.set([0x7f, 0x45, 0x4c, 0x46]);
+    expect(before.state).toBe("checked");
     expect(await running).toEqual(before);
-    expect(await runExtensionCheck({ files: list })).not.toEqual(before);
+    const after = await runExtensionCheck({ files: list });
+    expect(after.state).toBe("checked");
+    expect(after.findings.map((f) => f.rule)).toContain("install.machine-code");
+    expect(before.findings.map((f) => f.rule)).not.toContain("install.machine-code");
   });
 
   it("answers a list with a path that is no plain path by the findings about the list", async () => {
     const result = await runExtensionCheck({ files: fileList({ "../package.json": "{}" }) });
+    expect(result.state).toBe("checked");
     expect(result.findings.map((f) => f.rule)).toEqual(["files.unsafe-path"]);
   });
 });
@@ -83,11 +90,41 @@ describe("a fault of the package is checked, with one error", () => {
     expect(await runExtensionCheck({ files })).toEqual({ state: "checked", findings: [unreadable(expect.stringMatching(message))] });
   });
 
-  it("a deeper package.json that only the rules for a submission read, beside the findings of the others", async () => {
+  it("a deeper package.json that only the rules for a submission read, without the findings of the others", async () => {
     const files = [...connector(), ...fileList({ "vendor/package.json": "{" })];
-    const own = formatFindings(checkExtensionFiles(files).findings);
-    expect(own.length).toBeGreaterThan(0);
-    expect((await runExtensionCheck({ files })).findings).toEqual([unreadable(expect.stringMatching(/vendor\/package\.json/)), ...own]);
+    expect(checkExtensionFiles(files).findings.length).toBeGreaterThan(0);
+    expect(await runExtensionCheck({ files })).toEqual({ state: "checked", findings: [unreadable("vendor/package.json is no valid JSON.")] });
+  });
+
+  // The check reads such a byte as a replacement character, the rules for a submission refuse it.
+  it("a manifest with a byte that is no UTF-8 quotes no name of it", async () => {
+    const bytes = Buffer.from(manifest({ kind: "connector" }, { name: "made-up-name", description: "?" }));
+    bytes[bytes.indexOf("?")] = 0xff;
+    const files = [{ path: "package.json", bytes }];
+    expect(JSON.stringify(checkExtensionFiles(files).findings)).toContain("made-up-name");
+    const result = await runExtensionCheck({ files });
+    expect(result).toEqual({ state: "checked", findings: [unreadable("package.json is no valid JSON.")] });
+    expect(JSON.stringify(result)).not.toContain("made-up-name");
+  });
+
+  const marked = (text) => Buffer.from(`\ufeff${text}`);
+  const wide = (text) => Buffer.from(`\ufeff${text}`, "utf16le");
+  const text = manifest({ kind: "connector" }, { name: "made-up-name" });
+  it.each([
+    ["a manifest behind a byte order mark", [{ path: "package.json", bytes: marked(text) }], "package.json does not parse as JSON."],
+    ["a manifest in UTF-16, low byte first", [{ path: "package.json", bytes: wide(text) }], "package.json does not parse as JSON."],
+    ["a manifest in UTF-16, high byte first", [{ path: "package.json", bytes: wide(text).swap16() }], "package.json does not parse as JSON."],
+    ["a deeper package.json in UTF-16", [...connector(), { path: "vendor/package.json", bytes: wide(text) }], "vendor/package.json is no valid JSON."],
+  ])("%s is one finding", async (_label, files, message) => {
+    expect(await runExtensionCheck({ files })).toEqual({ state: "checked", findings: [unreadable(message)] });
+  });
+
+  it("a list whose manifest is spelled with other capitals has no rule for a submission run over it", async () => {
+    const files = fileList({ "Package.json": "{}", "binding.gyp": "made-up" });
+    const own = checkExtensionFiles(files);
+    expect(own.endedEarly).toBe(true);
+    expect(own.findings.length).toBeGreaterThan(0);
+    expect(await runExtensionCheck({ files })).toEqual({ state: "checked", findings: formatFindings(own.findings) });
   });
 
   it("a tarball the reader refuses", async () => {
@@ -169,12 +206,22 @@ describe("a fault of one of the check's functions is no finding about the packag
     }
   });
 
+  const cannotRead = { rule: "check.package-unreadable", severity: "error", detail: "A file of the package cannot be read." };
+  const stackOut = () => new RangeError("Maximum call stack size exceeded");
+  const found = () => ({ findings: [{ rule: "made-up", severity: "error", file: "package.json", detail: "quoted-value" }] });
+
   it.each([
-    ["the rules of the check", { checkFiles: fail(new ScannerError("made-up")) }],
-    ["the rules for a submission", { checkFiles: () => ({ findings: [] }), checkSubmission: failAsync(new ScannerError("made-up")) }],
-  ])("a package that %s cannot read is one finding, with a sentence of the run", async (_label, checks) => {
-    const found = await findingsOf(input, checks);
-    expect(found.filter((f) => f.rule === "check.package-unreadable")).toEqual([{ rule: "check.package-unreadable", severity: "error", detail: "A file of the package cannot be read." }]);
+    ["the rules of the check cannot read", { checkFiles: fail(new ScannerError("made-up")) }, cannotRead],
+    ["the rules for a submission cannot read", { checkFiles: found, checkSubmission: failAsync(new ScannerError("made-up")) }, cannotRead],
+    ["is nested too deeply for the rules for a submission", { checkFiles: found, checkSubmission: failAsync(stackOut()) }, { ...cannotRead, detail: "A file is nested too deeply to be checked." }],
+  ])("a package that %s has that one finding and no other of the check", async (_label, checks, finding) => {
+    expect(await findingsOf(input, checks)).toEqual([finding]);
+  });
+
+  it("the findings about the limits of the file list stay beside it", async () => {
+    const files = fileList(Object.fromEntries(Array.from({ length: FILE_LIST_LIMITS.entries + 1 }, (_, at) => [`src/made-up-${at}`, ""])));
+    const rules = (await findingsOf({ files }, { checkFiles: fail(new ScannerError("made-up")) })).map((f) => f.rule);
+    expect(rules).toEqual(["files.too-many-entries", "check.package-unreadable"]);
   });
 });
 
@@ -189,9 +236,10 @@ describe("text of a file that does not parse stays out of the answer", () => {
     ["cinatra/config.json of an agent", { "package.json": agent, "cinatra/config.json": `{"a": ${KEY}}` }, "not valid JSON."],
     ["a code file", { "package.json": manifest({ kind: "skill" }), "src/index.ts": `export const a = 1 ${KEY};\n` }, "src/index.ts does not parse at line 1."],
   ])("%s", async (_label, files, detail) => {
-    const found = await findingsOf({ files: fileList(files) });
-    expect(found.map((f) => f.detail)).toContain(detail);
-    const answer = JSON.stringify(await runExtensionCheck({ files: fileList(files) }));
+    const result = await runExtensionCheck({ files: fileList(files) });
+    expect(result.state).toBe("checked");
+    expect(result.findings.filter((f) => /unreadable|invalid/.test(f.rule)).map((f) => f.message)).toContain(detail);
+    const answer = JSON.stringify(result);
     for (let at = 0; at + 3 <= KEY.length; at += 1) expect(answer).not.toContain(KEY.slice(at, at + 3));
   });
 });
