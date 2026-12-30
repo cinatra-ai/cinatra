@@ -52,8 +52,8 @@ export type ChatThreadAccessInputs = {
 };
 
 /**
- * Tenant-safe single-thread loader for the authenticated HTTP read path
- * (GET /api/chat/thread/[threadId]).
+ * Tenant-safe single-thread loader for the route that resumes a run's stream.
+ * The thread read itself decides on the row it reads (`assistant-thread-read.ts`).
  *
  * Fetches the payload and, only on the branch that needs it, resolves the
  * actor's membership in the team's owning org, returning the raw inputs. The

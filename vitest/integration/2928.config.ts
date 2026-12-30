@@ -60,6 +60,8 @@ export default defineConfig({
       "src/lib/__tests__/project-skills-of-the-organization-8241.integration.test.ts",
       // cinatra#7455 — the auditor names only skills delivered to the run.
       "src/lib/__tests__/the-audit-names-delivered-skills-7455.integration.test.ts",
+      // cinatra#7807 — a personal chat is read by its owner alone.
+      "src/lib/__tests__/personal-chat-reads-7807.integration.test.ts",
       "src/lib/dashboards/__tests__/integration/dashboard-run-access.integration.test.ts",
       // cinatra#7447: the organizations data of dashboards follows the current memberships.
       "src/lib/dashboards/__tests__/integration/organizations-membership.integration.test.ts",

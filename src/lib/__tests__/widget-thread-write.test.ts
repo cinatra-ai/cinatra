@@ -35,6 +35,10 @@ vi.mock("@/lib/assistant-thread-store", () => ({
   listAssistantThreadIdsWithDurableContent: () => [],
   listAssistantThreadSummariesForOwnerInOrg: () => [],
 }));
+// The widget's read of one thread, stood in for by the same stored answer.
+vi.mock("@/lib/assistant-thread-snapshot", () => ({
+  readAssistantThreadSnapshot: async (id: string) => reconstructThreadPayload(id),
+}));
 vi.mock("@/lib/chat-thread-store", () => ({
   loadChatThreadForActorAccess: () => ({
     ownerUserId: "widget-user",

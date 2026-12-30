@@ -749,7 +749,7 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
       // module's Promise (all exports `undefined`), which made this block
       // silently drop chatContext on every upload (TypeError swallowed by
       // the fail-soft catch below).
-      const resolved = readChatThreadForClassifier({
+      const resolved = await readChatThreadForClassifier({
         threadId: input.chatContextSource.threadId,
         actorUserId: input.createdBy,
         activeOrgId: input.orgId,
