@@ -1,39 +1,46 @@
 /**
- * cinatra#2641 — the PER-IMAGE rate card.
+ * cinatra#2641, cinatra#5066: the cost of an image call.
  *
- * Image generation's dominant charge is per produced image, not per completion
- * token, so it is priced off its own card. What is pinned here is the card's
- * honesty rather than its arithmetic:
+ * An image is charged per produced image, not per completion token. The rate is
+ * the one the provider's own connector states; core holds none. Pinned here:
  *
- *   - every rate cites the provider page it was read off, the SERVICE TIER it is
- *     quoted at, and the date it was read — a rate with no provenance is a
- *     number nobody can re-check, and providers publish several tiers per model;
  *   - the rate identity includes the PROVIDER, not just the model name. A model
  *     name is a string an adapter chooses; the provider is the adapter the
  *     metering seam wrapped;
- *   - a provider/model pair with no entry answers `null`, never `0` — `null` is
- *     this module's "unknown" signal and the dashboard's own unknown-cost
- *     surface, while a stored `0` reads as "this image was free";
+ *   - a provider/model pair without a stated rate answers `null`, never `0`:
+ *     `null` is shown as an unknown cost, a stored `0` as a free image;
  *   - EVERY component the provider bills must be reported before anything is
- *     priced. Google charges the prompt as well as the images, so pricing the
- *     images alone would store a partial that renders like a complete total;
+ *     priced. A provider can charge the prompt as well as the images, so pricing
+ *     the images alone would store a partial that renders like a complete total;
  *   - a count that is not a safe integer in range answers `null` too. Those
  *     numbers come from third-party connector code and are MULTIPLIED by a
- *     dollar rate, so every malformed value must degrade to unpriced rather than
- *     to a confidently-stored nonsense price.
+ *     dollar rate, so every malformed value must degrade to unpriced.
  */
 import { describe, it, expect, vi } from "vitest";
+
+const PROVIDER = "made-up-provider";
+const MODEL = "made-up-image-model";
 
 vi.mock("../src/db", () => ({
   db: { execute: vi.fn(async () => ({ rows: [] })) },
   metadataTable: {},
 }));
+vi.mock("@/lib/llm-provider-surfaces", () => ({
+  getLlmProviderSurface: (id: string) =>
+    id === PROVIDER
+      ? {
+          providerId: PROVIDER,
+          readPricing: () => [
+            { model: MODEL, perImageUsd: 0.04, inputPerMillion: 0.3, asOf: "2026-12-30" },
+            { model: "flat-price-model", perImageUsd: 0.05, asOf: "2026-12-30" },
+            { model: "text-only-model", inputPerMillion: 1, outputPerMillion: 2, asOf: "2026-12-30" },
+          ],
+        }
+      : null,
+}));
 
-import { computeImageCostUsd, IMAGE_PRICING } from "../src/pricing";
+import { computeImageCostUsd } from "../src/pricing";
 
-/** The one provider/model pair the Gemini connector's image path calls today. */
-const PROVIDER = "gemini";
-const MODEL = "gemini-2.5-flash-image";
 const priced = (overrides: Record<string, unknown> = {}) =>
   computeImageCostUsd({
     provider: PROVIDER,
@@ -43,58 +50,24 @@ const priced = (overrides: Record<string, unknown> = {}) =>
     ...overrides,
   });
 
-describe("the per-image rate card states where each rate came from", () => {
-  it("cites a source URL, a service tier and an as-of date for every entry", () => {
-    const entries = Object.entries(IMAGE_PRICING).flatMap(([provider, byModel]) =>
-      Object.entries(byModel).map(([model, rate]) => [`${provider}/${model}`, rate] as const),
-    );
-    expect(entries.length).toBeGreaterThan(0);
-
-    for (const [key, rate] of entries) {
-      expect(rate.perImageUsd, `${key} must carry a positive rate`).toBeGreaterThan(0);
-      expect(rate.source, `${key} must cite the provider page`).toMatch(/^https:\/\//);
-      // A provider that publishes Standard / Batch / Flex / Priority rates for
-      // the same model makes an untiered number ambiguous.
-      expect(rate.tier, `${key} must name the service tier`).toBeTruthy();
-      // ISO date, so "when was this checked" has a machine-readable answer.
-      expect(rate.asOf, `${key} must state when the rate was read`).toMatch(
-        /^\d{4}-\d{2}-\d{2}$/,
-      );
-    }
-  });
-
-  it("carries Google's published Gemini 2.5 Flash Image standard rates", () => {
-    // "Image output is priced at $30 per 1,000,000 tokens. Output images up to
-    // 1024x1024px consume 1290 tokens and are equivalent to $0.039 per image."
-    // Standard-tier input on the same row: "$0.30 (text / image)" per 1M.
-    // https://ai.google.dev/gemini-api/docs/pricing
-    expect(IMAGE_PRICING[PROVIDER][MODEL]).toMatchObject({
-      perImageUsd: 0.039,
-      inputPerMillion: 0.3,
-      tier: "standard",
-      source: "https://ai.google.dev/gemini-api/docs/pricing",
-    });
-  });
-
-  it("holds no rate for a model whose price depends on output resolution", () => {
-    // Gemini 3 Pro Image and Gemini 3.1 Flash Image are priced per resolution
-    // tier, and the adapter ABI's image response reports no resolution. Picking
-    // a tier would be inventing a number, so those models stay ABSENT and their
-    // rows stay unpriced — the honest outcome, and the reason this assertion is
-    // a guard rather than a gap.
-    expect(IMAGE_PRICING[PROVIDER]["gemini-3-pro-image"]).toBeUndefined();
-    expect(IMAGE_PRICING[PROVIDER]["gemini-3.1-flash-image"]).toBeUndefined();
+describe("core holds no image price of its own", () => {
+  it("answers null for a real image model whose connector is not installed", () => {
+    expect(priced({ provider: "gemini", model: "gemini-2.5-flash-image" })).toBeNull();
   });
 });
 
 describe("computeImageCostUsd", () => {
   it("charges the images AND the prompt the provider bills for", () => {
-    // 1 image at $0.039 + 1,000,000 prompt tokens at $0.30/1M.
-    expect(priced({ images: 1, inputTokens: 1_000_000 })).toBeCloseTo(0.339, 10);
+    // 1 image at $0.04 + 1,000,000 prompt tokens at $0.30/1M.
+    expect(priced({ images: 1, inputTokens: 1_000_000 })).toBeCloseTo(0.34, 10);
     // 3 images, no prompt charge to add.
-    expect(priced({ images: 3, inputTokens: 0 })).toBeCloseTo(0.117, 10);
+    expect(priced({ images: 3, inputTokens: 0 })).toBeCloseTo(0.12, 10);
     // The realistic shape: one image on a ~1,200-token prompt.
-    expect(priced({ images: 1, inputTokens: 1_200 })).toBeCloseTo(0.03936, 10);
+    expect(priced({ images: 1, inputTokens: 1_200 })).toBeCloseTo(0.04036, 10);
+  });
+
+  it("needs no prompt count for a model whose statement has no input rate", () => {
+    expect(priced({ model: "flat-price-model", images: 2, inputTokens: undefined })).toBeCloseTo(0.1, 10);
   });
 
   it("answers null when the adapter attested no image count", () => {
@@ -118,7 +91,7 @@ describe("computeImageCostUsd", () => {
   it("refuses another provider claiming this model's NAME", () => {
     // The rate identity is (provider, model). A model name is a string an
     // adapter chooses; without the provider in the key, any connector could
-    // borrow Google's rate by naming Google's model.
+    // borrow another provider's rate by naming its model.
     expect(priced({ provider: "openai" })).toBeNull();
     expect(priced({ provider: "anthropic" })).toBeNull();
     expect(priced({ provider: null })).toBeNull();
@@ -127,10 +100,10 @@ describe("computeImageCostUsd", () => {
 
   it("answers null for a model with no per-image rate", () => {
     // Including the "unknown" the seam writes when no model was attested, and a
-    // model the per-token COMPLETION card knows — knowing a completion rate says
-    // nothing about what an image costs.
+    // model stated with completion rates only — those say nothing about what an
+    // image costs.
     expect(priced({ model: "unknown" })).toBeNull();
-    expect(priced({ model: "gpt-5.5" })).toBeNull();
+    expect(priced({ model: "text-only-model" })).toBeNull();
     expect(priced({ model: null })).toBeNull();
     expect(priced({ model: "" })).toBeNull();
   });

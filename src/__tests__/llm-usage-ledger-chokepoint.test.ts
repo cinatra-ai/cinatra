@@ -477,11 +477,11 @@ describe("known-open paths are recorded, not hidden", () => {
     // future edit that removes any link in the chain is visible in a diff:
     //   1. the ABI lets an image response report a PER-IMAGE unit;
     //   2. the seam forwards what the adapter reported (and never defaults it);
-    //   3. the subscriber has a per-image card with a rate to price against.
+    //   3. the subscriber prices it from the rate the provider's connector states.
     //
     // Behaviour is proved elsewhere — `packages/llm/src/usage-metering.test.ts`
     // for the seam, `packages/metric-cost-api/tests/image-pricing.test.ts` for
-    // the card, `.../tests/image-usage-row.test.ts` for the routing. This file
+    // the price, `.../tests/image-usage-row.test.ts` for the routing. This file
     // proves STRUCTURE.
     const abi = SOURCE_FILES.find(
       (file) =>
@@ -507,20 +507,18 @@ describe("known-open paths are recorded, not hidden", () => {
     );
     expect(subscriberSource!.text).toMatch(/event\.imagePromptTokensReported\s*\n?\s*\? event\.inputTokens/);
 
-    const card = SOURCE_FILES.find(
+    const pricing = SOURCE_FILES.find(
       (file) => file.rel === "packages/metric-cost-api/src/pricing/index.ts",
     );
-    expect(card).toBeDefined();
-    expect(card!.text).toMatch(/export function computeImageCostUsd\(/);
-    // A rate card nobody can re-check is not evidence. Every entry names the
-    // provider page it came from, the service tier it is quoted at, and the date
-    // it was read.
-    expect(card!.text).toMatch(/asOf: "\d{4}-\d{2}-\d{2}"/);
-    expect(card!.text).toMatch(/source: "https:\/\//);
-    expect(card!.text).toMatch(/tier: "/);
+    expect(pricing).toBeDefined();
+    expect(pricing!.text).toMatch(/export function computeImageCostUsd\(/);
+    // The rate is the connector's statement, which must say when it was read;
+    // core holds no image rate itself (cinatra#5066).
+    expect(pricing!.text).toMatch(/typeof price\.asOf === "string"/);
+    expect(pricing!.text).not.toMatch(/perImageUsd: \d/);
     // And the provider is part of the rate identity — a model NAME alone would
     // let any connector borrow another provider's rate by naming its model.
-    expect(card!.text).toMatch(/provider: string \| null \| undefined/);
+    expect(pricing!.text).toMatch(/provider: string \| null \| undefined/);
   });
 
   it("the image row's counted-but-unpriced entry RETIRED when the pin advanced", () => {
