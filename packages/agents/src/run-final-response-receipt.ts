@@ -72,10 +72,13 @@ export async function recordRunFinalResponseMessage(input: {
    *  attempt checks it under the run row's share lock in the transaction that writes, and a lost token throws
    *  SendFenceLostError with nothing written. */
   sendFence?: SendFence;
+  /** cinatra#6469: the transaction of the move that completes the run. Each attempt is a savepoint in it, so the message
+   *  stands only with that move, and one that cannot be written leaves the move alone. */
+  executor?: Pick<typeof db, "select" | "transaction">;
 }): Promise<AgentRunMessageRecord | null> {
   if (!input.runId) throw new Error("recordRunFinalResponseMessage: runId is required");
   if (input.text.length === 0) return null;
-  if (input.sendFence) return recordFencedFinalResponseMessage({ ...input, sendFence: input.sendFence });
+  if (input.sendFence || input.executor) return recordFencedFinalResponseMessage(input);
 
   if (await hasFinalMessage(input.runId)) return null;
 
@@ -114,17 +117,20 @@ export async function recordRunFinalResponseMessage(input: {
 }
 
 /** The fenced form: the same writer, each attempt in one transaction that holds the run row while it still holds the
- *  sender's token. A sequence collision aborts that transaction, so the retry opens a new one and checks again. */
+ *  sender's token, or that belongs to the caller's. A sequence collision aborts that transaction, so the retry opens a new
+ *  one and checks again. */
 async function recordFencedFinalResponseMessage(input: {
   runId: string;
   text: string;
-  sendFence: SendFence;
+  sendFence?: SendFence;
+  executor?: Pick<typeof db, "select" | "transaction">;
 }): Promise<AgentRunMessageRecord | null> {
+  const via = input.executor ?? db;
   let lastErr: unknown = null;
   for (let attempt = 0; attempt < RUN_FINAL_RESPONSE_SEQUENCE_ATTEMPTS; attempt += 1) {
     try {
-      return await db.transaction(async (tx) => {
-        await lockSendFenceInTx(tx, input.runId, input.sendFence, "the final transcript message");
+      return await via.transaction(async (tx) => {
+        if (input.sendFence) await lockSendFenceInTx(tx, input.runId, input.sendFence, "the final transcript message");
         if (await hasFinalMessage(input.runId, tx)) return null;
         const [{ highWater } = { highWater: null }] = await tx
           .select({ highWater: max(agentRunMessages.sequence) })
@@ -142,7 +148,7 @@ async function recordFencedFinalResponseMessage(input: {
     } catch (err) {
       lastErr = err;
       if (!isUniqueViolation(err)) throw err;
-      if (await hasFinalMessage(input.runId)) return null;
+      if (await hasFinalMessage(input.runId, via)) return null;
     }
   }
   throw lastErr instanceof Error

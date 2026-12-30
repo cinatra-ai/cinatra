@@ -232,6 +232,8 @@ export interface InsertParkedDecisionInput {
    *  checked under the same share lock in the insert's own transaction. A lost token inserts nothing and throws
    *  SendFenceLostError. */
   sendFence?: SendFence;
+  /** cinatra#6469: with `attemptGeneration`, asked under the same share lock. What it throws inserts nothing. */
+  check?: (tx: typeof db) => Promise<void>;
 }
 
 export interface InsertParkedDecisionResult {
@@ -280,6 +282,9 @@ export async function insertParkedDecision(
     .values({
       id: randomUUID(), orgId, runId, nodeId, gateTaskId, a2aContextId, status: "parked", surfacedValues: surfaced,
       declaredRows: declared,
+      // cinatra#6469: the time of this statement, not of the start of its transaction: that can lie before the wait for the
+      // run's lock, and the newest decision of the run is the one that was written last.
+      createdAt: sql`clock_timestamp()`,
       // The attempt's generation, checked under the run row's SHARE lock in this transaction; or, with no attempt named,
       // the run's generation read in this statement, only while the run is held at a gate; else -1 (an ended attempt).
       // The read takes a KEY SHARE lock on the run row, held until this statement commits. It conflicts with the FOR
@@ -321,6 +326,7 @@ export async function insertParkedDecision(
           inArray(agentRuns.status, ["running", "pending_approval"])))
         .for("share");
       if (!live) throw new PublishDecisionError("stale-attempt", "the attempt that reached this stop has ended");
+      await input.check?.(tx as unknown as typeof db);
     }
     return insertVia(tx);
   });

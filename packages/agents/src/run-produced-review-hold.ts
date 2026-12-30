@@ -825,8 +825,8 @@ async function parkRun(
     // the run stays parked and still owes exactly one terminal write, which is
     // what this function promises its caller.
     if (fromStatus === PARKED_STATUS) {
-      const written = await withParkWriteRetry(runId, () =>
-        db
+      const write = (via: Pick<typeof db, "update">) =>
+        via
           .update(agentRuns)
           .set({
             stepResults: JSON.stringify(parkedStepResults),
@@ -837,6 +837,8 @@ async function parkRun(
               eq(agentRuns.id, runId),
               eq(agentRuns.orgId, orgId),
               eq(agentRuns.status, PARKED_STATUS),
+              // cinatra#6469: never on the wait of an attempt that a retry has started since.
+              ...(input.attemptGeneration !== undefined ? [eq(agentRuns.resetGeneration, input.attemptGeneration)] : []),
               // FIRST WRITER WINS, on EITHER half (fix leg 12). The guard has to
               // name the column as well as the marker, or a second recovery chain
               // would be refused by the marker on a legacy row and admitted on a
@@ -846,8 +848,20 @@ async function parkRun(
                   AND jsonb_path_exists(${agentRuns.stepResults}::jsonb, ${WITHHELD_TERMINAL_JSONPATH}::jsonpath))`,
             ),
           )
-          .returning({ id: agentRuns.id }),
-      );
+          .returning({ id: agentRuns.id });
+      const { inTransaction } = input;
+      const written = await withParkWriteRetry(runId, () => (inTransaction
+        ? db.transaction(async (tx) => {
+            const rows = await write(tx);
+            if (rows.length > 0) await inTransaction(tx as unknown as typeof db);
+            return rows;
+          })
+        : write(db)),
+      ).catch((err) => {
+        if (err instanceof RunTransitionError && err.code === "stale_from_status") return null;
+        throw err;
+      });
+      if (written === null) return { held: true, reason: "stale-from-status" };
       console.log(
         written.length > 0
           ? `[produced-review-hold] run=${runId} stays parked on its produced output's review (${reason})`

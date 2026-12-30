@@ -415,6 +415,8 @@ export async function updateAgentRunStatusConditional(
 export async function recordExecutionLegEnded(
   input: { runId: string; orgId: string; leg: number; attemptGeneration: number },
   authority: OrgWriteAuthority | undefined,
+  /** cinatra#6469: asked in the transaction of the record. When it throws, nothing is recorded. */
+  check?: (tx: typeof db) => Promise<void>,
 ): Promise<boolean> {
   const { runId, orgId, leg, attemptGeneration } = input;
   try {
@@ -427,6 +429,7 @@ export async function recordExecutionLegEnded(
         .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId), eq(agentRuns.executionLeg, leg),
           eq(agentRuns.resetGeneration, attemptGeneration)))
         .returning({ id: agentRuns.id });
+      if (rows.length === 1) await check?.(dtx);
       written = rows.length === 1;
     });
     return written;
@@ -854,6 +857,8 @@ export async function bindResumeLegToTask(input: {
   taskId: string;
   contextId?: string | null;
   sendFence?: SendFence;
+  /** cinatra#6469: as in bindDispatchAnswer. */
+  check?: (tx: typeof db) => Promise<void>;
 }): Promise<boolean> {
   const { runId, claimed } = input;
   const bound = await bindAnswerTask(input, [
@@ -863,7 +868,7 @@ export async function bindResumeLegToTask(input: {
       ? isNull(agentRuns.executionAttemptId)
       : eq(agentRuns.executionAttemptId, claimed.executionAttemptId),
     ...(input.sendFence ? sendFenceHolds(input.sendFence) : []),
-  ]);
+  ], input.check);
   if (!bound && input.sendFence) sendFenceLost(runId, input.sendFence, "the leg's task");
   return bound;
 }
@@ -873,6 +878,8 @@ export async function bindResumeLegToTask(input: {
  * answer's task (and context) only while no retry has set it back since. `false`: a retry did, and nothing was written.
  * The generation is the whole condition: a stopped run keeps the task of its answer, and a stopped run that was resumed
  * goes on in the same conversation, whose first answer still belongs to it. A database error is thrown.
+ * `check` is asked after the write, in its transaction, while the run row is locked. When it throws, the write is rolled
+ * back: a lost move answers `false` as well, any other error is thrown.
  */
 export async function bindDispatchAnswer(input: {
   runId: string;
@@ -880,8 +887,9 @@ export async function bindDispatchAnswer(input: {
   attemptGeneration: number;
   taskId: string;
   contextId?: string | null;
+  check?: (tx: typeof db) => Promise<void>;
 }): Promise<boolean> {
-  return bindAnswerTask(input, [eq(agentRuns.resetGeneration, input.attemptGeneration)]);
+  return bindAnswerTask(input, [eq(agentRuns.resetGeneration, input.attemptGeneration)], input.check);
 }
 
 /** Whether no retry has set the run back since the answer's dispatch: the condition of bindDispatchAnswer, for an answer
@@ -896,23 +904,31 @@ export async function runIsAtGeneration(
   return (await (tx ? rows.for("share") : rows)).length === 1;
 }
 
-/** The one write of an answer's task and context on the run's row, only while every condition holds. */
+/** The one write of an answer's task and context on the run's row, only while every condition holds and `check` does not
+ *  refuse it in the same transaction. */
 async function bindAnswerTask(
   input: { runId: string; orgId: string; taskId: string; contextId?: string | null },
   conditions: SQL[],
+  check?: (tx: typeof db) => Promise<void>,
 ): Promise<boolean> {
   const { runId, orgId, taskId } = input;
   if (!runId || !taskId) throw new Error("bindAnswerTask: runId and taskId are required");
   const MAX_ATTEMPTS = 3;
+  const write = async (via: Pick<typeof db, "update">) => (await via
+    .update(agentRuns)
+    .set({ a2aTaskId: taskId, ...(input.contextId ? { a2aContextId: input.contextId } : {}) })
+    .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId), ...conditions))
+    .returning({ id: agentRuns.id })).length === 1;
   for (let attempt = 1; ; attempt++) {
     try {
-      const rows = await db
-        .update(agentRuns)
-        .set({ a2aTaskId: taskId, ...(input.contextId ? { a2aContextId: input.contextId } : {}) })
-        .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId), ...conditions))
-        .returning({ id: agentRuns.id });
-      return rows.length === 1;
+      if (!check) return await write(db);
+      return await db.transaction(async (tx) => {
+        const bound = await write(tx);
+        if (bound) await check(tx as unknown as typeof db);
+        return bound;
+      });
     } catch (err) {
+      if (err instanceof RunTransitionError && err.code === "stale_from_status") return false;
       // The same transient collision updateAgentRunA2ATaskId retries (store.ts).
       const msg = err instanceof Error ? err.message : String(err);
       if (!msg.includes("tuple concurrently updated") || attempt === MAX_ATTEMPTS) throw err;

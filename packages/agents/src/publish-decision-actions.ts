@@ -296,11 +296,14 @@ export async function holdRunAtPublishGate(args: {
   /** cinatra#5983: the gate was reached in a sender's reply: the decision row and every move of the run here land only
    *  while the run still holds that sender's token. */
   sendFence?: SendFence;
+  /** cinatra#6469: the gate was reached in the answer to a first dispatch: asked in the transaction of the decision row
+   *  and of every move of the run here. A lost move writes nothing. */
+  check?: Parameters<typeof insertParkedDecision>[0]["check"];
 }): Promise<boolean> {
-  const { run, fromStatus, task, claim, authority, sendFence } = args;
+  const { run, fromStatus, task, claim, authority, sendFence, check } = args;
   // cinatra#4762: the attempt that reached this gate, as the run record its caller read for the attempt names it.
   // cinatra#5983: every move below carries the sender's token with the attempt, when the gate came in a reply.
-  const attempt = { attemptGeneration: run.resetGeneration ?? 0, ...(sendFence ? { sendFence } : {}) };
+  const attempt = { attemptGeneration: run.resetGeneration ?? 0, ...(sendFence ? { sendFence } : {}), ...(check ? { inTransaction: check } : {}) };
   const contextId = task.contextId ?? run.a2aContextId;
   const verified = verifyGateNodeClaim({
     key: process.env.CINATRA_CONTEXT_ATTEST_KEY,
@@ -394,6 +397,7 @@ export async function holdRunAtPublishGate(args: {
       // cinatra#4762: the row is written only while the run is still at this attempt, in the insert's own transaction.
       attemptGeneration: attempt.attemptGeneration,
       ...(sendFence ? { sendFence } : {}),
+      ...(check ? { check } : {}),
     });
     // The stop belongs to an attempt that has ended: an existing row of an earlier reset generation, or a new row
     // stamped while the run was no longer held at a gate (its attempt failed and may have been reset meanwhile). It

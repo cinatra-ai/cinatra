@@ -186,9 +186,10 @@ vi.mock("../run-transition", async (orig) => ({
 // No AI call of these runs waits for a person: a look for one finds no row.
 vi.mock("../db", async (orig) => ({ ...(await orig<typeof import("../db")>()), db: { execute: vi.fn(async () => ({ rows: [] })) } }));
 // The publish hold that a waived review reads before it sends: no decision is open.
+const lookForStop = vi.hoisted(() => vi.fn(async (...of: unknown[]) => { void of; return false; }));
 vi.mock("../publish-decision-store", async (orig) => ({
   ...((await orig()) as Record<string, unknown>),
-  reportComesAfterStop: async () => false,
+  reportComesAfterStop: lookForStop,
   readLatestDecisionForRun: async () => null,
 }));
 // Its resume gets the client double of this suite; the send is the real one.
@@ -687,7 +688,7 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     sendTask.mockImplementationOnce(async () => failedAnswer());
     await run();
     expect(recordLegEnded).toHaveBeenCalledTimes(1);
-    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7, attemptGeneration: 0 }, expect.anything());
+    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7, attemptGeneration: 0 }, expect.anything(), expect.any(Function));
   });
 
   it("a final answer whose valid segment receipt could not be written records no end: its work cannot be claimed yet", async () => {
@@ -713,7 +714,7 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     await run();
     const answers = vi.mocked(persistSegmentReceipt).mock.results.map((r) => r.value);
     expect(await Promise.all(answers)).toEqual(["dropped"]);
-    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7, attemptGeneration: 0 }, expect.anything());
+    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7, attemptGeneration: 0 }, expect.anything(), expect.any(Function));
   });
 
   // red-first-pin: a send that times out records nothing: the runtime may still be executing
@@ -995,14 +996,22 @@ describe("cinatra#6469 - an answer from before a retry", () => {
     sendTask.mockResolvedValueOnce(answered("failed") as never);
     await run();
     expect(bindDispatchAnswer).toHaveBeenCalledWith({
-      runId: RUN_ID, orgId: "org-1", attemptGeneration: 2, taskId: "task-late", contextId: "ctx-late" });
-    expect(moves().find(([, from, to]) => from === "running" && to === "failed")![3]).toMatchObject({ attemptGeneration: 2 });
+      runId: RUN_ID, orgId: "org-1", attemptGeneration: 2, taskId: "task-late", contextId: "ctx-late", check: expect.any(Function) });
+    const move = moves().find(([, from, to]) => from === "running" && to === "failed")![3] as { inTransaction: (tx: unknown) => Promise<void> };
+    expect(move).toMatchObject({ attemptGeneration: 2 });
+    // The question belongs to the leg that this dispatch started, and is asked in the transaction it is handed.
+    await move.inTransaction("the transaction");
+    expect(lookForStop).toHaveBeenLastCalledWith(RUN_ID, "cinatra_held_calls_gate__", 7, "the transaction");
   });
 
   it("a send that is refused fails the run only at the generation the job dispatched", async () => {
     sendTask.mockRejectedValueOnce(new Error("made-up refusal"));
     await run();
-    expect(moves().find(([, from, to]) => from === "running" && to === "failed")![3]).toMatchObject({ attemptGeneration: 2 });
+    const move = moves().find(([, from, to]) => from === "running" && to === "failed")![3] as { inTransaction: (tx: unknown) => Promise<void> };
+    expect(move).toMatchObject({ attemptGeneration: 2 });
+    // The question belongs to the leg that this dispatch started, and is asked in the transaction it is handed.
+    await move.inTransaction("the transaction");
+    expect(lookForStop).toHaveBeenLastCalledWith(RUN_ID, "cinatra_held_calls_gate__", 7, "the transaction");
   });
 
   /** What the log is told when the run reads as `now` once the failure was `written`, or lost to another writer. */
@@ -1085,8 +1094,13 @@ describe("cinatra#6469 - an answer from before a retry", () => {
         authority: { orgId: "org-1" } as never, leg: 7, attemptGeneration: 0, reviewWaiver: { executionAttemptId: "attempt-1" } });
 
       expect(sendTask).toHaveBeenCalledTimes(sent);
+      if (sent > 0) {
+        const [{ check }] = bindResumeLeg.mock.lastCall as unknown as [{ check: (tx: unknown) => Promise<void> }];
+        await check("the transaction");
+        expect(lookForStop).toHaveBeenLastCalledWith(RUN_ID, "cinatra_held_calls_gate__", 7, "the transaction");
+      }
       expect(moves().filter(([, , to]) => to === "completed")).toEqual([]);
-      expect(recordLegEnded.mock.calls).toEqual([[{ runId: RUN_ID, orgId: "org-1", leg: 7, attemptGeneration: 0 }, { orgId: "org-1" }]]);
+      expect(recordLegEnded.mock.calls).toEqual([[{ runId: RUN_ID, orgId: "org-1", leg: 7, attemptGeneration: 0 }, { orgId: "org-1" }, expect.any(Function)]]);
       sendTask.mockReset().mockImplementation(async () => { throw new Error("sent (test stop)"); });
     });
   });

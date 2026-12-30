@@ -42,6 +42,25 @@ export const namesAStep = (node: string): boolean => /^[\p{L}\p{N}_]/u.test(node
  *  of that leg after it is late, whatever it says. */
 export const comesAfterStop = (runId: string, leg: number): Promise<boolean> => reportComesAfterStop(runId, HELD_CALLS_GATE_NODE_PREFIX, leg);
 
+/**
+ * The question every write of a report of a dispatch asks in its own transaction: may this report still write? The
+ * transaction holds the lock of the run row already, so a stop is recorded either before this look, and the write is rolled
+ * back, or after the write. What it throws after a stop is a lost move (`stale_from_status`), as for a run that another act
+ * has moved on. A look that fails is a StopReportNotEndedError: nobody may write without it.
+ */
+export const refuseAfterStop = (runId: string, leg: number) => async (tx: typeof db): Promise<void> => {
+  let refused: boolean;
+  try {
+    refused = await reportComesAfterStop(runId, HELD_CALLS_GATE_NODE_PREFIX, leg, tx);
+  } catch (fault) {
+    throw new StopReportNotEndedError(fault);
+  }
+  if (refused) {
+    throw new RunTransitionError({ code: "stale_from_status", runId, from: "running", to: "running",
+      message: `run ${runId}: the report of leg ${leg} comes after a stop for held calls` });
+  }
+};
+
 /** Does a call of any step of the run's present attempt wait? A run that then waits at a pause without a name would wait
  *  with no decision for that call. */
 export async function anyCallWaits(run: { runId: string; orgId: string }): Promise<boolean> {
