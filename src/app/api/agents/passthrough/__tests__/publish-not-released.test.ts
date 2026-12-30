@@ -173,6 +173,15 @@ describe("the passthrough road refuses a publish the decision does not let throu
     expect(h.observed).toHaveLength(0);
   });
 
+  it("a run without a stored place is refused before the decision is asked for (cinatra#7659)", async () => {
+    h.readAgentRunById.mockResolvedValue({ ...RUN, oboCeiling: null });
+    const res = await POST(makeReq(RUN_SCOPED_TOOL, stepHeaders()));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: "run_scope_missing" });
+    expect(h.publishCallAllowed).not.toHaveBeenCalled();
+    expect(h.observed).toHaveLength(0);
+  });
+
   it("a call with no valid step pair asks with no step, and is refused the same way", async () => {
     const valid = stepHeaders();
     for (const headers of [{}, stepHeaders({ key: "another-key-under-test" }), { ...valid, "x-cinatra-step-node": "other-node" }]) {

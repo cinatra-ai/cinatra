@@ -161,12 +161,12 @@ async function save(selection: string[]): Promise<void> {
 }
 
 /** One call of a tool by a person, who is also the one signed in on the browser, or for whom an assistant calls. */
-async function tool(person: string, name: string, input: object, besideSessionOf?: string): Promise<unknown> {
+async function tool(person: string, name: string, input: object, besideSessionOf?: string, place?: object[]): Promise<unknown> {
   signedIn.id = besideSessionOf ?? person;
   // What the tool server hands on for an assistant's call: the person, without teams or projects.
   const actor = besideSessionOf
     ? { actorType: "model", source: "agent", userId: person, orgId: PEOPLE[person]!.org }
-    : { actorType: "human", source: "ui", userId: person };
+    : { actorType: "human", source: "ui", userId: person, ...(place ? { oboCeiling: place } : {}) };
   const handlers = { ...createAgentsPrimitiveHandlers(), ...createAgentBuilderPrimitiveHandlers() } as unknown as Record<string, (request: unknown) => Promise<unknown>>;
   return handlers[name]!({ primitiveName: name, mode: "deterministic", input, actor });
 }
@@ -389,6 +389,16 @@ describe("a list of runs follows the access a person set on each run (cinatra#69
       expect(page).toMatchObject({ items: [{ id: "run-2" }], total: 1 });
       expect(page.nextCursor).toBeUndefined();
     }
+  });
+
+  it.each(["startedByRunId", "parentRunId"])("a run lists a started run (%s) only when that run says within which places it is (cinatra#7659)", async (above) => {
+    const place = (extra: object) => [{ tier: "user", id: "owner", ...extra }, { tier: "organization", id: ORG }];
+    const listed = async (stored: object[]) => {
+      Object.assign(tables.agent_runs![0]!, { [above]: "run-above", oboCeiling: JSON.stringify(stored) });
+      return ((await tool("owner", "agent_run_list", {}, undefined, place({}))) as Page).total;
+    };
+    expect(await listed(place({ within: [] }))).toBe(1);
+    expect(await listed(place({}))).toBe(0);
   });
 
   it("the pages of a list, followed to the end, give each run the person may read exactly once", async () => {

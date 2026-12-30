@@ -17,7 +17,7 @@ vi.mock("@/lib/object-history", () => ({
 
 import { createObjectHistoryPrimitiveHandlers } from "../mcp/object-history-handlers";
 
-type Scope = typeof OPEN | typeof PRIVATE;
+type Scope = { owner_level: string; owner_id: string; visibility: string | null; project_id: null };
 const state = (scope: Scope, text: string) => ({ payload: { org_id: "org-1", ...scope, data: { text } } });
 const event = (id: string, before: ReturnType<typeof state> | null, scope: Scope, text: string) => ({
   id, objectId: "memory", orgId: "org-1", beforeSnapshot: before, afterSnapshot: state(scope, text),
@@ -76,4 +76,12 @@ it("a run of the organization gets no history of an object that is private to an
     { primitiveName: "object_history_list", mode: "deterministic", actor, input: { objectId: "memory" } } as never);
   await expect(ask(ORGANIZATION_RUN)).rejects.toMatchObject({ statusCode: 404, message: "Not found." });
   await expect(ask({ ...ORGANIZATION_RUN, userId: "person-1" })).resolves.toMatchObject({ ok: true });
+});
+
+it("a state that stored no share value is open to no run by it (cinatra#7659)", async () => {
+  const unsaid = { ...PRIVATE, visibility: null };
+  store.events = [event("shared", state(unsaid, "private draft"), OPEN, "shared"), event("created", null, unsaid, "private draft")];
+  const answer = await handlers.object_history_list(
+    { primitiveName: "object_history_list", mode: "deterministic", actor: TEAM_RUN, input: { objectId: "memory" } } as never);
+  expect(texts((answer as { events: unknown }).events)).toEqual([["shared", null, "shared"], ["created", null, null]]);
 });

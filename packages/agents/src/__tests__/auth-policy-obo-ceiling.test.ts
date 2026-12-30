@@ -9,6 +9,7 @@
  * (no `oboCeiling` field) is skipped; a real run with a corrupt (null) chain
  * fails closed.
  */
+// red-first-expect: promise resolved "undefined" instead of rejecting
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 import * as authz from "@/lib/authz";
