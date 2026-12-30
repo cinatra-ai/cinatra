@@ -229,7 +229,8 @@ function mountOf(volume) {
   if (typeof volume !== "string") {
     return { source: volume.source, target: volume.target, readOnly: volume.read_only === true };
   }
-  const [source, target, mode = ""] = volume.split(":");
+  // A colon inside `${…}` separates nothing.
+  const [source, target, mode = ""] = volume.match(/(?:\$\{[^}]*\}|[^:])+/g) ?? [];
   return { source, target: target ?? source, readOnly: mode.split(",").includes("ro") };
 }
 
@@ -288,6 +289,25 @@ const wordsOf = (written) =>
     (word) => typeof word === "string",
   );
 
+/** Where the server is told to read our configuration. */
+const CONFIGURATION = "/app/mcp/config/cinatra.yaml";
+
+/** Whether a mount target with a variable can be the configuration's place: with
+ *  the default of each variable, or with any value where it has no plain one. */
+function canCoverConfiguration(target) {
+  if (!VARIABLE.test(target)) return false;
+  const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const parts = target.split(/(\$\{[^{}]*\}|\$[A-Za-z_]\w*)/);
+  // What is left of a nested variable.
+  if (parts.some((part, i) => i % 2 === 0 && VARIABLE.test(part))) return true;
+  const pattern = parts.map((part, i) => {
+    if (i % 2 === 0) return literal(part);
+    const preset = part.match(/^\$\{\w+:?-(.*)\}$/);
+    return preset ? literal(preset[1]) : ".*";
+  });
+  return new RegExp(`^${pattern.join("")}$`).test(CONFIGURATION);
+}
+
 const ENV_FILE = /\.env(\.|$)/;
 
 /** What one compose file, for itself, could let into the indexer. */
@@ -301,9 +321,11 @@ function providerFaults(text) {
     faults.push("a variable in the command");
   }
   // An env file carries keys, mounted as well as read; a variable can name one
-  // as the source. Where a fixed source is mounted does not matter.
+  // as the source. The place of a fixed source matters only where it can cover our
+  // configuration.
   for (const volume of service.volumes ?? []) {
-    const source = mountOf(volume).source ?? "";
+    const { source = "", target = "" } = mountOf(volume);
+    if (canCoverConfiguration(target)) faults.push("a variable that can cover the configuration");
     if (VARIABLE.test(source)) faults.push("a variable as the source of a mount");
     if (ENV_FILE.test(path.basename(source))) faults.push("a mount of an env file");
   }
@@ -1093,9 +1115,23 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
 
   it.each([
     ["short", ["      - ./a.yaml:${PLACE:-/x}/a.yaml:ro"]],
-    ["long", ["      - type: bind", "        source: ./a.yaml", "        target: ${PLACE}", "        read_only: true"]],
-  ])("allows a variable place for a fixed file (%s form)", (_, volume) => {
+    ["long", ["      - type: bind", "        source: ./a.yaml", "        target: ${PLACE:-/x}", "        read_only: true"]],
+    ["no default, another name", ["      - ./a.yaml:${PLACE}/a.yaml:ro"]],
+  ])("allows a variable place for a fixed file (%s)", (_, volume) => {
     expect(providerFaults(service("    volumes:", ...volume))).toEqual([]);
+  });
+
+  it.each([
+    "./a.yaml:${PLACE:-/app/mcp/config/cinatra.yaml}:ro",
+    "./a.yaml:${PLACE-/app/mcp/config}/cinatra.yaml",
+    "./a.yaml:/app/mcp/config/cinatra.yaml${END:-}",
+    "./a.yaml:${PLACE}",
+    "./a.yaml:$PLACE/cinatra.yaml",
+    "./a.yaml:${PLACE:-${OTHER}}",
+  ])("finds a variable that can cover the configuration (%s)", (volume) => {
+    expect(providerFaults(service("    volumes:", `      - ${volume}`))).toEqual([
+      "a variable that can cover the configuration",
+    ]);
   });
 
   it("allows a semaphore limit from the environment", () => {
@@ -1282,8 +1318,9 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     }
   });
 
-  // The merged forms the repository starts: each command of the generator, whose
-  // files the whole-stack bring-ups use too.
+  // Reads the compose files of this repository as they stand: those of each command
+  // of the generator, which the whole-stack bring-ups use too. No variable is filled
+  // in; `providerFaults` refuses one that can cover the configuration.
   it.each(Object.entries(BUILT))("mounts the configuration the server is told to read (`%s`)", (_, [start]) => {
     const files = indexerStartCommand(start).flatMap((word, i, words) => (words[i - 1] === "-f" ? [word] : []));
     const texts = files.map((file) => (file === GENERATOR_FILE ? composeOverrideText() : composeText(file)));
@@ -1301,6 +1338,7 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     expect(words.slice(0, at)).toEqual(JSON.parse(imageCommand));
     expect(words.filter((word) => typeof word === "string" && word.startsWith("--config="))).toEqual([]);
     const target = words[at + 1];
+    expect(target).toBe(CONFIGURATION);
     expect(mounts[target]).toEqual({ source: "./docker/graphiti/config.yaml", target, readOnly: true });
     expect(environment).not.toHaveProperty("CONFIG_PATH");
   });
