@@ -1,6 +1,9 @@
 import { createGunzip } from "node:zlib";
 import { Parser } from "tar";
 import { FILE_LIST_LIMITS as limits, isPlainPath, PATH_PARTS_LIMIT } from "./list-limits.mjs";
+import { TarballError } from "./tarball-error.mjs";
+
+export { TarballError };
 
 const BLOCK = 512;
 // Per entry one header and one block of padding; plus the two end blocks.
@@ -16,14 +19,8 @@ const FOLDER_TYPE = "5";
 const METADATA_TYPES = ["x", "g", "X", "L", "N", "K"];
 // A size as packers write it: ten or eleven octal digits, then spaces or NUL.
 const SIZE_FIELD = /^([0-7]{10,11})[ \0]+$/;
-
-export class TarballError extends Error {
-  constructor(code, message, path) {
-    super(path === undefined ? message : `${message} (${JSON.stringify(path)})`);
-    this.name = "TarballError";
-    this.code = code;
-  }
-}
+// What zlib says of compressed data it cannot read.
+const DATA_ERRORS = ["Z_DATA_ERROR", "Z_BUF_ERROR", "Z_NEED_DICT"];
 
 function broken(path) {
   return new TarballError("invalid-archive", "The gzip tar archive is damaged or incomplete.", path);
@@ -183,6 +180,8 @@ async function scan(input, collect) {
     if (input.subarray(gzip.bytesWritten).some((byte) => byte !== 0)) throw broken();
   } catch (error) {
     if (error instanceof TarballError) throw error;
+    // Only the data of the archive makes it damaged; all else is a fault of the check.
+    if (!DATA_ERRORS.includes(error?.code)) throw error;
     throw broken(current);
   }
   if (!fileCount) throw noFiles();
@@ -191,7 +190,7 @@ async function scan(input, collect) {
 
 /** Validate all headers before retaining any file content. */
 export async function readPackageTarball(bytes) {
-  if (!(bytes instanceof Uint8Array)) throw broken();
+  if (!(bytes instanceof Uint8Array)) throw new TypeError("The archive must be given as bytes.");
   if (bytes.byteLength > limits.totalBytes) throw new TarballError("input-too-large", "Compressed archive exceeds the size limit.");
   // Both passes must see the same bytes even if the caller changes its buffer.
   const input = Buffer.from(bytes);
