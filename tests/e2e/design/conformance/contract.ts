@@ -4876,7 +4876,7 @@ const CONNECTOR_SETUP_DRIVER: SurfaceDriver = {
         // assertDispatch cannot be used for this one: its exactly-once-SET rule
         // demands the dispatched write actions be exactly {clearConnection},
         // and this driver legitimately dispatched `saveConnection` first to
-        // release the §II item-8 gate. So the SAME three guarantees are
+        // get a Disconnect at all. So the SAME three guarantees are
         // asserted by hand below against the two-element write set this
         // driver does expect — nothing refused, the write set exactly
         // {saveConnection, clearConnection}, and identical payloads across
@@ -5166,7 +5166,7 @@ const CONNECTOR_MULTI_SETUP_DRIVER: SurfaceDriver = {
     // connect -> connected. This surface declares Connect ONLY (a single
     // connection is disconnected from its own row in the Connections tab), so
     // the transition is witnessed on the form's live connected state rather
-    // than on a released Disconnect gate.
+    // than on a Disconnect that appears.
     connect: {
       outcome: "connected",
       run: async (page, root) => {

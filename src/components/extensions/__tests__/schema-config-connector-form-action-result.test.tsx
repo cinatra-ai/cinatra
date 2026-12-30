@@ -200,6 +200,23 @@ describe("schema-config action results — the error-banner verdict (#2752)", ()
     expect(toast.success).not.toHaveBeenCalled();
   });
 
+  // Catches: "Done." for an answer that says OK but whose text never came or cannot be read.
+  it.each([
+    ["is no JSON", () => new Response("<!DOCTYPE html><title>Sign in</title>", { status: 200 }), /^The answer to this action could not be read\./],
+    ["runs into the time limit", () => Object.assign(new Response("{}", { status: 200 }), {
+      json: () => Promise.reject(new DOMException("signal timed out", "TimeoutError")),
+    }), /^This action did not respond in time/],
+  ])("an OK answer whose text %s is a failure, and the message says what to do", async (_what, answer, message) => {
+    vi.stubGlobal("fetch", vi.fn(async () => answer()) as unknown as typeof fetch);
+    await renderForm(surfaceOf(NO_BANNER_SURFACE));
+    await clickAction("Add schedule");
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(message));
+    expect(vi.mocked(toast.error).mock.calls[0][0]).toMatch(/reload the page before you try again\.$/);
+  });
+
   it("a declared SUCCESS variant is unchanged — its static message toasts as success", async () => {
     stubAction({ result: { banner: "saved" } });
     await renderForm(surfaceOf(DECLARED_BANNER_SURFACE));

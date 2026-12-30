@@ -123,8 +123,8 @@ export type SchemaConfigConnectorFormProps = {
   /**
    * The connector's initial connected state (host readiness — the resolved
    * status-probe signal, the SAME `resolveConnectorBadgeState` seed the
-   * right-column status card reads). Seeds the canonical Connect / Disconnect
-   * pair: Disconnect is disabled until connected (design §II item 8). A
+   * right-column status card reads). Seeds the buttons of the
+   * connection: Connect while not connected, then Disconnect and Save. A
    * successful `role:"connect"` action flips it true; `role:"disconnect"` flips
    * it false. Absent → treated as not connected.
    */
@@ -202,7 +202,9 @@ async function invokeAction(installId: string, actionId: string, input: unknown)
       body: JSON.stringify(input ?? {}),
       signal: actionTimeoutSignal(),
     });
-    const body = (await res.json().catch(() => ({}))) as { result?: unknown; error?: string };
+    // An OK answer counts only when its text can be read: the sign-in page of a
+    // lost session answers OK too, and a connection can end in the middle.
+    const body = (await (res.ok ? res.json() : res.json().catch(() => ({})))) as { result?: unknown; error?: string };
     return res.ok ? { ok: true, result: body.result } : { ok: false, error: body.error ?? `Request failed (${res.status}).` };
   } catch (e) {
     // An abort is the bound above, never a server answer: say what happened in
@@ -213,6 +215,14 @@ async function invokeAction(installId: string, actionId: string, input: unknown)
         ok: false,
         error:
           "This action did not respond in time and was given up on. It may not have completed — " +
+          "reload the page before you try again.",
+      };
+    }
+    if (name === "SyntaxError") {
+      return {
+        ok: false,
+        error:
+          "The answer to this action could not be read. It may not have completed — " +
           "reload the page before you try again.",
       };
     }
@@ -477,10 +487,10 @@ export function SchemaConfigConnectorForm({
   // deliberately NOT rendered here (they would duplicate the page header).
   return (
     // `data-connected` reflects the form's LIVE connection state — the same
-    // `connected` that gates Disconnect. It is the surface's observable
-    // "connect -> connected" outcome on a connector that declares NO
+    // `connected` that decides which buttons are drawn. It is the surface's
+    // observable "connect -> connected" outcome on a connector that declares NO
     // Disconnect (the multi-connection Setup tab: Connect only), where the
-    // gated Disconnect cannot witness the transition.
+    // buttons do not change.
     <FieldSet
       data-testid="schema-config-form"
       data-package={packageName}
@@ -859,6 +869,7 @@ function ConnectionActionsRow({
     setPending(false);
     if (onActionResult(result)) setConnected(field.role === "connect");
   };
+  if (!connect && !(disconnect && connected)) return null;
   return (
     <div data-testid="connection-actions" className="flex flex-wrap justify-end gap-2 pt-2">
       {disconnect && connected ? (

@@ -582,12 +582,12 @@ describe("SchemaConfigConnectorForm — canonical Connect/Disconnect pair (#1101
     });
 
   /** The host answers every action like this; returns the called addresses, and adds what was sent to `sent`. */
-  function answerWith(body: object, status = 200, sent: unknown[] = []) {
+  function answerWith(body: object | string, status = 200, sent: unknown[] = []) {
     const urls: string[] = [];
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       urls.push(String(url));
       sent.push(JSON.parse(String(init?.body)));
-      return new Response(JSON.stringify(body), { status });
+      return new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
     });
     vi.stubGlobal("fetch", fetchMock as unknown as typeof fetch);
     return urls;
@@ -628,10 +628,12 @@ describe("SchemaConfigConnectorForm — canonical Connect/Disconnect pair (#1101
     expect(sent).toEqual([expect.objectContaining({ apiKey: "first" }), expect.objectContaining({ apiKey: "second" })]);
   });
 
-  const FAILURES: Array<[string, object, number]> = [
+  const FAILURES: Array<[string, object | string, number]> = [
     ["names an error", { result: { banner: "error", message: "The key is wrong." } }, 200],
     ["names an outcome the connector does not declare", { result: { banner: "other" } }, 200],
     ["is refused", { error: "No." }, 500],
+    ["is the sign-in page of a lost session", "<!DOCTYPE html><title>Sign in</title>", 200],
+    ["is empty", "", 200],
   ];
 
   // Catches: reading "the action ran" as "the action succeeded".
@@ -767,6 +769,17 @@ describe("SchemaConfigConnectorForm — canonical Connect/Disconnect pair (#1101
     await press("connector-disconnect");
     await press("connector-disconnect-confirm");
     expect(drawn()).toEqual(CONNECTED);
+  });
+
+  // Catches: an empty row where no button works.
+  it("a connector with a disconnect action alone draws no row until it is connected", async () => {
+    const surface = { fields: [CONN_SURFACE.fields[0], CONN_SURFACE.fields[2]] };
+    await mount(false, surface);
+    expect(rowOfButtons()).toBeNull();
+    await act(() => root.unmount());
+    root = createRoot(container);
+    await mount(true, surface);
+    expect(drawn()).toEqual([CONNECTED[0]]);
   });
 
   // Catches: "Save" where the button adds one more connection.
