@@ -23,7 +23,8 @@ export function settleRunLogExpiry(runId: string, ended: boolean): void {
 async function follow(runId: string, ended: boolean): Promise<void> {
   await (ended ? expireRunStream(runId) : keepRunStream(runId));
   const [run] = await db.select({ status: agentRuns.status }).from(agentRuns).where(eq(agentRuns.id, runId));
-  if (!run) return;
+  // No row: the run was deleted, and a log without an expiry would stay for ever.
+  if (!run) return ended ? undefined : expireRunStream(runId);
   const endedNow = TERMINAL_RUN_STATUSES.has(run.status as AgentRunStatus);
   if (endedNow !== ended) await follow(runId, endedNow);
 }

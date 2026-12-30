@@ -253,13 +253,33 @@ describe("transitionRunStatus — an ended run that goes on keeps its log (cinat
     }
   });
 
-  // Read from the transition table, so an edge added later is held too.
-  const otherEdges = [...LEGAL_TRANSITIONS]
-    .map((edge) => edge.split("->") as [AgentRunStatus, AgentRunStatus])
-    .filter(([from, to]) => !(TERMINAL_RUN_STATUSES.has(from) && !TERMINAL_RUN_STATUSES.has(to)));
+  it("a look follows the change that corrects too", async () => {
+    const stored: string[] = [];
+    shared.keepRunStream.mockImplementation(async () => void stored.push("keep"));
+    expireRunStream.mockImplementation(async () => {
+      stored.push("expire");
+      // The run goes on again while the expiry is set anew.
+      shared.committedStatus = "queued";
+      return undefined;
+    });
+    try {
+      // The first look finds the run ended again.
+      shared.committedStatus = "stopped";
+      await transitionRunStatus(RUN, "stopped", "queued", undefined, SESSION);
+      await vi.waitFor(() => expect(stored).toEqual(["keep", "expire", "keep"]));
+    } finally {
+      expireRunStream.mockImplementation(async () => undefined);
+      shared.keepRunStream.mockImplementation(async () => undefined);
+    }
+  });
 
-  it("leaves only Retry and Resume out of the other edges", () => {
-    expect(otherEdges).toHaveLength(LEGAL_TRANSITIONS.size - 2);
+  // Read from the transition table, so an edge or a way on added later is held too.
+  const edges = [...LEGAL_TRANSITIONS].map((edge) => edge.split("->") as [AgentRunStatus, AgentRunStatus]);
+  const waysOn = edges.filter(([from, to]) => TERMINAL_RUN_STATUSES.has(from) && !TERMINAL_RUN_STATUSES.has(to));
+  const otherEdges = edges.filter((edge) => !waysOn.includes(edge));
+
+  it("leaves Retry and Resume to the tests of the ways on", () => {
+    expect(waysOn).toEqual(expect.arrayContaining([["failed", "pending_input"], ["stopped", "queued"]]));
   });
 
   it.each(otherEdges)("%s -> %s clears no expiry", async (from, to) => {

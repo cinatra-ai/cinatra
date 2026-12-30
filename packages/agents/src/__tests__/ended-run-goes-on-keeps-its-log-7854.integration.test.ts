@@ -183,6 +183,18 @@ describe.skipIf(!HAS_DB)("a run that goes on after it ended keeps its event log"
     await waitForTtl(runId, (ttl) => expect(ttl).toBeGreaterThan(0));
   });
 
+  it("the log of a deleted run expires, also when the change of the Resume before comes last", async () => {
+    const runId = await endedRun("stopped");
+    slow.next = "keep";
+    await transitionRunStatus(runId, "stopped", "queued", undefined, SESSION);
+    await transitionRunStatus(runId, "queued", "stopped", undefined, SESSION);
+    await vi.waitFor(() => expect(slow.done.filter((change) => change === `expire ${runId}`)).toHaveLength(2));
+    await admin.query(`DELETE FROM ${S}.agent_runs WHERE id = $1`, [runId]);
+    // The late change took the expiry away, and with no row left it is set again.
+    expect(await letGo()).toBe(NO_EXPIRY);
+    await waitForTtl(runId, (ttl) => expect(ttl).toBeGreaterThan(0));
+  });
+
   it("a run that goes on again is kept, also when the change of the stop before comes last", async () => {
     const runId = await endedRun("stopped");
     await transitionRunStatus(runId, "stopped", "queued", undefined, SESSION);
