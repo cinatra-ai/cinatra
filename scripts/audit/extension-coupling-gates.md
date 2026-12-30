@@ -566,7 +566,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      root flow; `flow.review-targets-not-supplied` (OAS-RUNTIME-013, its review
      step part) reads the steps marked for artifact review. The install roads call
      the same functions (`packages/extensions/check/src/agent-flow.mjs`,
-     `agent-flow-inputs.mjs` and `agent-flow-review.mjs`) and refuse.
+     `agent-flow-inputs.mjs` and `agent-flow-review.mjs`) and refuse. The same
+     reading compares `cinatra.llmRequirements` with the flow (cinatra#7022), as
+     warnings too: `manifest.agent-llm-requirements-missing` and
+     `manifest.agent-llm-requirements-differs`.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to
