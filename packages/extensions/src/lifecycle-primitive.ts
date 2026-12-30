@@ -897,6 +897,8 @@ export async function sourceSwitchExtension(
     version?: string;
     /** Written in the same transaction as the source; without them the edges stay. */
     dependencies?: InstalledExtension["dependencies"];
+    /** Leave a row that is no longer live as it is. */
+    onlyWhileLive?: boolean;
   },
 ): Promise<InstalledExtension> {
   const ext = await readInstalledExtensionById(id);
@@ -1016,9 +1018,36 @@ export async function sourceSwitchExtension(
       );
     }
   }
+  if (opts.dependencies) assertDeclaredDependencies("sourceSwitchExtension", ext.packageName, opts.dependencies, opts);
   // status preserved (locked stays locked, archived stays archived).
-  const updated = await _internalUpdateInstalledExtensionSource(id, newSource, opts.version, opts.dependencies);
+  const updated = await _internalUpdateInstalledExtensionSource(
+    id,
+    newSource,
+    opts.version,
+    opts.dependencies,
+    opts.onlyWhileLive,
+  );
   return updated;
+}
+
+/** Every writer of declared edges refuses a malformed one, a self-edge included. */
+function assertDeclaredDependencies(
+  writer: string,
+  packageName: string,
+  dependencies: ExtensionDependency[],
+  opts: TransitionOpts,
+): void {
+  for (const dep of dependencies) {
+    const problems = validateExtensionDependencyShape(dep, packageName);
+    if (problems.length > 0) {
+      throw new LifecycleTransitionError(
+        "INVALID_INPUT",
+        `${writer} refused for ${packageName} — malformed edge ` +
+          `${JSON.stringify(dep)}: ${problems.join("; ")} (actor: ${opts.actor.source}, reason: ${opts.reason})`,
+        { dep, problems },
+      );
+    }
+  }
 }
 
 /**
@@ -1044,17 +1073,7 @@ export async function recordExtensionDependencies(
       `installed_extension '${id}' not found`,
     );
   }
-  for (const dep of dependencies) {
-    const problems = validateExtensionDependencyShape(dep, ext.packageName);
-    if (problems.length > 0) {
-      throw new LifecycleTransitionError(
-        "INVALID_INPUT",
-        `recordExtensionDependencies refused for ${ext.packageName} — malformed edge ` +
-          `${JSON.stringify(dep)}: ${problems.join("; ")} (actor: ${opts.actor.source}, reason: ${opts.reason})`,
-        { dep, problems },
-      );
-    }
-  }
+  assertDeclaredDependencies("recordExtensionDependencies", ext.packageName, dependencies, opts);
   return _internalUpdateInstalledExtensionMetadata(id, { dependencies });
 }
 

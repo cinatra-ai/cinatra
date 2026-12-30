@@ -539,6 +539,25 @@ describe("sourceSwitchExtension", () => {
     }
   });
 
+  it("refuses dependencies that name the package itself, and writes nothing", async () => {
+    vi.mocked(store.readInstalledExtensionById).mockResolvedValue(activeRow);
+    vi.mocked(store._internalUpdateInstalledExtensionSource).mockClear();
+    const self = {
+      packageName: activeRow.packageName,
+      edgeType: "runtime" as const,
+      versionConstraint: { kind: "semver-range" as const, range: "*" },
+      requirement: "required" as const,
+    };
+    await expect(
+      sourceSwitchExtension(
+        "ext-2",
+        { type: "git", host: "git.example.test", repo: "owner/repo", ref: "v1", resolvedSha: "abc123" },
+        { ...OPTS, dependencies: [self] },
+      ),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    expect(store._internalUpdateInstalledExtensionSource).not.toHaveBeenCalled();
+  });
+
   it("rejects a source-switch with incomplete provenance", async () => {
     vi.mocked(store.readInstalledExtensionById).mockResolvedValue(activeRow);
     await expect(

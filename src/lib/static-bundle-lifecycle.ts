@@ -423,16 +423,21 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
         // through to the outer catch: its anchored-row re-read would misread
         // "anchor exists" as a benign insert race and swallow the failure.
         try {
-          await sourceSwitchExtension(
+          const switched = await sourceSwitchExtension(
             anchored.id,
             staticBundleAnchorSource(rec.packageName, version, nextDigest),
             {
               ...actorOpts,
               reason: "static-bundle anchor refresh (image version/digest/dependencies changed)",
               dependencies: rec.dependencies ?? [],
+              // The version the dependency lookup reads follows the image too.
+              ...(rec.version ? { version: rec.version } : {}),
+              onlyWhileLive: true,
             },
           );
-          result.refreshed.push(rec.packageName);
+          // Archived since the read above: nothing was written.
+          if (switched?.status === "archived") liveAnchored.delete(rec.packageName);
+          else result.refreshed.push(rec.packageName);
         } catch (err) {
           result.refreshFailed.push(rec.packageName);
           console.error(
@@ -459,7 +464,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
           ...actorOpts,
           reason: "static-bundle anchor adoption (existing platform row)",
           // A live row takes the image's edges in the same write; an archived one keeps its history.
-          ...(live ? { dependencies: rec.dependencies ?? [] } : {}),
+          ...(live ? { dependencies: rec.dependencies ?? [], ...(rec.version ? { version: rec.version } : {}) } : {}),
         });
         await ensureDeclarationCached(rec, platformRow.id, platformRow.accessDeclaration);
         await ensureConnectionDeclarationStamped(rec, platformRow.id, platformRow.connectorConnectionDeclaration);

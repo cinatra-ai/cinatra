@@ -173,12 +173,14 @@ describe("ensureStaticBundleLifecycleAnchors", () => {
     expect(sourceSwitchExtension).not.toHaveBeenCalled();
   });
 
-  const switched = () => sourceSwitchExtension.mock.calls.map((call) => [call[0], call[2].dependencies]);
+  /** What each switch wrote: the row, the new source and the dependencies, of the same call. */
+  const switched = () => sourceSwitchExtension.mock.calls.map((call) => [call[0], call[1], call[2].dependencies]);
+  const imageSource = staticBundleAnchorSource("@cinatra-ai/bundled-connector", "0.1.0");
 
   it("LIVE anchor whose dependencies are behind the image → they change with the provenance", async () => {
     readInstalledExtensionsByPackageName.mockResolvedValue([{ ...anchorRow("active"), dependencies: [] }]);
     await runSeeder();
-    expect(switched()).toEqual([["iext_anchor", imageDependencies]]);
+    expect(switched()).toEqual([["iext_anchor", imageSource, imageDependencies]]);
   });
 
   it("an image upgrade writes provenance and dependencies in one call", async () => {
@@ -190,13 +192,23 @@ describe("ensureStaticBundleLifecycleAnchors", () => {
       },
     ]);
     await runSeeder();
-    expect(switched()).toEqual([["iext_anchor", imageDependencies]]);
+    expect(switched()).toEqual([["iext_anchor", imageSource, imageDependencies]]);
+  });
+
+  it("an upgrade moves the version with the source and leaves a row archived meanwhile alone", async () => {
+    readInstalledExtensionsByPackageName.mockResolvedValue([
+      { ...anchorRow("active"), source: staticBundleAnchorSource("@cinatra-ai/bundled-connector", "0.0.9") },
+    ]);
+    sourceSwitchExtension.mockResolvedValueOnce(anchorRow("archived"));
+    const result = await runSeeder();
+    expect(sourceSwitchExtension.mock.calls[0]![2]).toMatchObject({ version: "0.1.0", onlyWhileLive: true });
+    expect(result.refreshed).not.toContain("@cinatra-ai/bundled-connector");
   });
 
   it("an adopted live platform row takes the image dependencies with its new provenance", async () => {
     readInstalledExtensionsByPackageName.mockResolvedValue([platformNonAnchorRow("active")]);
     await runSeeder();
-    expect(switched()).toEqual([["iext_platform", imageDependencies]]);
+    expect(switched()).toEqual([["iext_platform", imageSource, imageDependencies]]);
   });
 
   it("an adopted archived platform row keeps the dependencies it was retired with", async () => {

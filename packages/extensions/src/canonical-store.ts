@@ -668,18 +668,35 @@ export async function _internalUpdateInstalledExtensionSource(
   id: string,
   source: ExtensionSource,
   version?: string,
-  /** The new source's declared dependencies: they land with it or not at all. */
+  /**
+   * The new source's declared dependencies: they land with it or not at all. An
+   * archived row keeps the ones it was retired with.
+   */
   dependencies?: ExtensionDependency[],
+  /** Write nothing at all to a row that is no longer live. */
+  onlyWhileLive?: boolean,
 ): Promise<InstalledExtension> {
   const db = await getDb();
   return db.transaction(async (tx) => {
     const result = await tx
       .update(installedExtensionTable)
       .set({ source: source as unknown, ...(version ? { version } : {}), updatedAt: new Date() })
-      .where(eq(installedExtensionTable.id, id))
+      // Asked by the write itself, so an archive that lands first is seen.
+      .where(
+        and(
+          eq(installedExtensionTable.id, id),
+          onlyWhileLive ? inArray(installedExtensionTable.status, ["active", "locked"]) : undefined,
+        ),
+      )
       .returning();
-    if (!result[0]) throw new Error(`installed_extension ${id} not found for source update`);
-    if (dependencies !== undefined) {
+    if (!result[0]) {
+      const kept = onlyWhileLive
+        ? await tx.select().from(installedExtensionTable).where(eq(installedExtensionTable.id, id)).limit(1)
+        : [];
+      if (kept[0]) return hydrateSingleRow(tx, kept[0]);
+      throw new Error(`installed_extension ${id} not found for source update`);
+    }
+    if (dependencies !== undefined && result[0].status !== "archived") {
       await replaceDependencyEdgesInTx(tx, id, dependencies, result[0].organizationId);
     }
     return hydrateSingleRow(tx, result[0]);
