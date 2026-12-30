@@ -123,6 +123,27 @@ describe("a default installation is still priced by the pinned connectors", () =
     });
   }
 
+  it("prices no image without a rate a connector states, for every model name core knows", async () => {
+    const known: ProviderModel[] = [{ provider: "gemini", model: "gemini-2.5-flash-image" }];
+    for (const declaration of Object.values(GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS)) {
+      const { provider, models } = declaration as { provider: string; models: { allowed: string[] } };
+      for (const model of models.allowed) known.push({ provider, model });
+    }
+    expect(known.length).toBeGreaterThan(Object.keys(GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS).length);
+    const priced = () => known.filter((pair) => computeImageCostUsd({ ...pair, images: 1, inputTokens: 0 }) !== null);
+    // No connector is installed.
+    expect(priced()).toEqual([]);
+    // The connectors are installed: only a pair with a stated image rate has a price.
+    for (const packageName of Object.keys(GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS)) {
+      if (present(packageName)) await registerPackage(packageName);
+    }
+    expect(priced()).toEqual(
+      known.filter(({ provider, model }) =>
+        getLlmProviderSurface(provider)?.readPricing?.().some((p) => p.model === model && p.perImageUsd !== undefined),
+      ),
+    );
+  });
+
   it("detects a connector's text rates but ignores a batch multiplier alone", async () => {
     const provider = "acme";
     registerCapabilityProvider("llm-provider-surface", {

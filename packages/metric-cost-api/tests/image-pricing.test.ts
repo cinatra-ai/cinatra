@@ -20,6 +20,7 @@ import { describe, it, expect, vi } from "vitest";
 
 const PROVIDER = "made-up-provider";
 const MODEL = "made-up-image-model";
+const dated = vi.hoisted(() => ({ asOf: "2026-12-30" as unknown }));
 
 vi.mock("../src/db", () => ({
   db: { execute: vi.fn(async () => ({ rows: [] })) },
@@ -33,6 +34,7 @@ vi.mock("@/lib/llm-provider-surfaces", () => ({
           readPricing: () => [
             { model: MODEL, perImageUsd: 0.04, inputPerMillion: 0.3, asOf: "2026-12-30" },
             { model: "flat-price-model", perImageUsd: 0.05, asOf: "2026-12-30" },
+            { model: "dated-model", perImageUsd: 0.05, asOf: dated.asOf },
             { model: "text-only-model", inputPerMillion: 1, outputPerMillion: 2, asOf: "2026-12-30" },
           ],
         }
@@ -53,6 +55,27 @@ const priced = (overrides: Record<string, unknown> = {}) =>
 describe("core holds no image price of its own", () => {
   it("answers null for a real image model whose connector is not installed", () => {
     expect(priced({ provider: "gemini", model: "gemini-2.5-flash-image" })).toBeNull();
+  });
+});
+
+describe("an image statement that is right except for its date", () => {
+  const cost = (asOf: unknown) => {
+    dated.asOf = asOf;
+    return priced({ model: "dated-model" });
+  };
+
+  it("is used with a valid date", () => {
+    expect(cost("2026-12-30")).toBe(0.05);
+  });
+
+  it.each<[string, unknown]>([
+    ["no date", undefined],
+    ["an empty text", ""],
+    ["a text that is no date", "last week"],
+    ["a day that does not exist", "2026-13-45"],
+    ["a number", 2026],
+  ])("is refused with %s", (_name, asOf) => {
+    expect(cost(asOf)).toBeNull();
   });
 });
 
