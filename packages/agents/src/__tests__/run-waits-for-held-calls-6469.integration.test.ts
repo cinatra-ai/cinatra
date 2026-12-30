@@ -430,6 +430,22 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     expect((await decisionsOf(run)).map((row) => row.status)).toEqual(statuses);
   });
 
+  const FLOW_STEP: Stop = { says: { cinatra_gate_node: { node: "another_step", attestation: "" } } };
+  it.each([
+    ["waits at its stop", waits], ["runs on after its stop", answered], ["has no stop yet", nothing],
+  ].flatMap(([where, before]) => ([["the flow is done", { state: "completed" }], ["the flow failed", { state: "failed" }], ["the run waits at a step of the flow", FLOW_STEP]] as const)
+    .map(([says, over]) => [where, says, before, over] as [string, string, (run: Seeded) => Promise<unknown>, Stop])))(
+    "when the look for a stop fails, nothing is applied and the worker hears it: the run %s, the report says that %s", async (_where, _says, before, over) => {
+      const run = await seedRun();
+      await before(run);
+      await setRun(run, "execution_leg_ended_at = NULL");
+      const all = async () => [await one(`SELECT * FROM ${T("agent_runs")} WHERE id = $1`, [run.runId]), await decisionsOf(run), await storedRowsOf(run), await stopOf(run), failedEndsOf(run)];
+      const stood = await all();
+      vi.mocked(decisions.reportComesAfterStop).mockRejectedValueOnce(new Error("the database does not answer"));
+      await expect(stopAtWaitingStep(run, { ...over, made: "changed", task: "another-task", context: "another-context" })).rejects.toBeInstanceOf(heldCalls.StopReportNotEndedError);
+      expect(await all()).toEqual(stood);
+    });
+
   it("ends as failed at a pause that names no step while a call waits, without the task and the conversation of that pause", async () => {
     const run = await seedRun();
     const id = await leaveCall(run);

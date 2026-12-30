@@ -68,11 +68,11 @@ const FAILURE: Partial<Record<StopRefused["code"], string>> = {
 };
 const NOT_RECORDED = "publish_decision_unrecorded: the publish decision could not be recorded";
 
-/** A failed report of a stop whose end could not be written or checked. Nobody may end the run without a look at the
- *  stop. */
+/** A failed report of a stop whose end could not be written or checked, or any report of a run when the look for a stop
+ *  failed. Nobody may end the run without a look at the stop. */
 export class StopReportNotEndedError extends Error {
   constructor(cause: unknown) {
-    super("the failed report of a stop for held calls could not be ended", { cause });
+    super("the report of a run could not be handled, because its stop for held calls could not be recorded, ended or looked up", { cause });
     this.name = "StopReportNotEndedError";
   }
 }

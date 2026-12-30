@@ -2433,11 +2433,16 @@ export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateA
   const leg = args.leg ?? run.executionLeg ?? 0;
   const pauseGeneration = task.status?.state === "input-required" ? attemptGeneration : undefined;
   const stopAtStep = pauseGeneration !== undefined && claim.node.startsWith(HELD_CALLS_GATE_NODE_PREFIX);
-  // Any other report after a recorded stop changes nothing, the end of its leg included. Null: this look failed.
-  const late = attemptGeneration === undefined || stopAtStep ? false : await comesAfterStop(runId, leg).catch(() => null);
+  const namelessPause = pauseGeneration !== undefined && claim.node === "";
+  // Any other report after a recorded stop changes nothing, the end of its leg included. When this look fails, no report
+  // is applied: a pause without a name goes the way of the stop, which looks again (null), and the job of any other fails.
+  const late = attemptGeneration === undefined || stopAtStep ? false : await comesAfterStop(runId, leg).catch((fault: unknown) => {
+    if (namelessPause) return null;
+    throw new StopReportNotEndedError(fault);
+  });
   if (late) return;
   // A pause that names no step while a call waits ends the run as failed. When a look fails, it goes that way too.
-  const isStop = stopAtStep || (pauseGeneration !== undefined && claim.node === ""
+  const isStop = stopAtStep || (namelessPause
     && (late === null || (await anyCallWaits({ runId, orgId: run.orgId }).catch(() => true))));
   if (!isStop) {
     await handleWayflowTaskState({
