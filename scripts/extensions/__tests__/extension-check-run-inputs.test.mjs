@@ -69,6 +69,16 @@ describe("what the tarball reader calls a damaged archive", () => {
     await expect(readPackageTarball(input)).rejects.toBe(failure);
   });
 
+  it("is not a fault of the machine while a header block is checked", async () => {
+    const input = packed();
+    const failure = new RangeError("Array buffer allocation failed");
+    const decode = vi.spyOn(Header.prototype, "decode").mockImplementation(() => {
+      throw failure;
+    });
+    expect(await rejectionOf(readPackageTarball(input))).toBe(failure);
+    expect(decode).toHaveBeenCalledTimes(1);
+  });
+
   // One file, so that the parser gets a header, gives an entry and reads content.
   function packed() {
     const header = new Header({ path: "package/a.txt", type: "File", size: 1 });

@@ -20,8 +20,9 @@
 //
 // The run is a worker thread, ended when the time is up, whatever it is doing. The
 // start of the worker is inside that time. Outside it: the copy of the input into
-// the worker, which this thread makes, and the copy of the answer back. Bytes on
-// shared memory are not copied, so they are not fixed at the call.
+// the worker, which this thread makes. The worker copies the answer while the time
+// runs, and a finished answer that has not arrived when it is up is "stopped".
+// Bytes on shared memory are not copied, so they are not fixed at the call.
 //
 // The heap of the worker is limited to 512 MB with Node's `resourceLimits`. Bytes
 // of buffers do not count in it; for those the limits of the tarball reader are
