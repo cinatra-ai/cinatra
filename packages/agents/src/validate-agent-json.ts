@@ -196,9 +196,7 @@ function matchJwtShape(value: string): [string] | null {
 // Placeholder patterns that short-circuit a scanned value to "no finding".
 const PLACEHOLDER_PATTERNS: RegExp[] = [
   /^\s*\{\{[\s\S]*\}\}\s*$/, // {{var}}
-  /\$\{[A-Z0-9_]+\}/, // ${TOKEN}
   /^\$[A-Z0-9_]+$/, // $TOKEN
-  /<[A-Z0-9_]+>/, // <API_KEY>
   /^\s*\*+\s*$/, // ***
   /^\s*REDACTED\s*$/i,
 ];
@@ -206,6 +204,7 @@ const PLACEHOLDER_PATTERNS: RegExp[] = [
 // Substrings whose presence (case-insensitive) marks a token as a doc example
 // and prevents flagging.
 const PLACEHOLDER_SUBSTRINGS = ["example", "redacted", "placeholder"];
+const PLACEHOLDER_SUBSTRINGS_RE = new RegExp(PLACEHOLDER_SUBSTRINGS.join("|"), "i");
 
 // Min length for an opaque entropy-based token candidate.
 const ENTROPY_MIN_LENGTH = 24;
@@ -214,8 +213,10 @@ const ENTROPY_MIN_LENGTH = 24;
 // below the level of typical opaque credentials and above natural text.
 const ENTROPY_THRESHOLD = 4.5;
 
-// Token splitter — separates words, JSON punctuation, and brackets.
-const TOKEN_SPLIT_RE = /[\s,;:|()\[\]<>{}"'`]+/;
+// Token splitter — separates words, JSON punctuation, and brackets. A reference to
+// a value that is kept elsewhere, ${TOKEN} or <API_KEY>, separates words too: it
+// excuses only itself, never the text beside it (cinatra#8339).
+const TOKEN_SPLIT_RE = /\$\{[A-Z0-9_]+\}|<[A-Z0-9_]+>|[\s,;:|()\[\]<>{}"'`]/;
 
 function computeShannonEntropy(s: string): number {
   if (!s) return 0;
@@ -254,6 +255,28 @@ function isPlaceholderToken(token: string): boolean {
   return false;
 }
 
+/** The first key in one word behind `Bearer`. A sample excuses only the part of
+ *  the word between two slashes that it stands in, and there no whole key with a
+ *  known beginning that only signs join to it (cinatra#8339). Such a key has a
+ *  digit; a sample that is written out, like "sk-your-key-placeholder", has none. */
+function detectInBearerWord(word: string): string | null {
+  if (!isPlaceholderToken(word)) return detectCredentialPattern(word);
+  for (const part of word.split("/")) {
+    if (isPlaceholderValue(part)) continue;
+    if (!isPlaceholderToken(part)) {
+      const found = detectCredentialPattern(part);
+      if (found) return found;
+      continue;
+    }
+    for (const rest of part.split(PLACEHOLDER_SUBSTRINGS_RE)) {
+      // Without the signs that join the two, such as "-" or "=".
+      const text = /[A-Za-z0-9](?:.*[A-Za-z0-9])?/.exec(rest)?.[0] ?? "";
+      for (const { name, re } of KNOWN_PREFIX_PATTERNS) if (/\d/.test(text) && re.test(text)) return name;
+    }
+  }
+  return null;
+}
+
 // Inspect a single scanned string value and return the first detected
 // credential pattern label, or null when the value looks safe.
 /**
@@ -277,11 +300,16 @@ export function detectCredentialPattern(value: string): string | null {
   const bearerMatch = /^\s*Bearer\s+(\S+)\s*$/i.exec(value);
   if (bearerMatch) {
     const inner = bearerMatch[1];
-    if (isPlaceholderToken(inner)) return null;
-    return detectCredentialPattern(inner);
+    if (isPlaceholderValue(inner)) return null;
+    for (const word of inner.split(TOKEN_SPLIT_RE)) {
+      const found = detectInBearerWord(word);
+      if (found) return found;
+    }
+    return null;
   }
 
   // Tokenize, then score each candidate token independently.
+  const behindBearer = /^\s*Bearer\s/i.test(value);
   const tokens = value.split(TOKEN_SPLIT_RE).filter((t) => t.length > 0);
   for (const token of tokens) {
     // Known prefix match — flag immediately regardless of entropy. The
@@ -295,7 +323,11 @@ export function detectCredentialPattern(value: string): string | null {
       if (re.test(token)) return name;
     }
 
-    if (isPlaceholderToken(token)) continue;
+    if (isPlaceholderToken(token)) {
+      const found = behindBearer ? detectInBearerWord(token) : null;
+      if (found) return found;
+      continue;
+    }
 
     // High-entropy opaque token.
     if (token.length >= ENTROPY_MIN_LENGTH) {
@@ -350,10 +382,10 @@ function walkOasForScannableStrings(
  *
  * Walks ONLY values under scannable keys (body, data, config, headers,
  * params, system_prompt, prompt_template, message, system, user). Skips
- * placeholders ({{var}}, ${VAR}, <KEY>, ***, REDACTED, anything containing
- * "EXAMPLE" / "redacted" / "placeholder"). Flags known credential prefixes,
- * JWT-shape strings, and high-entropy opaque tokens (Shannon entropy ≥ 4.5
- * bits/char and length ≥ 24).
+ * placeholders ({{var}}, ***, REDACTED, a word containing "EXAMPLE" /
+ * "redacted" / "placeholder"); ${VAR} and <KEY> excuse only themselves. Flags
+ * known credential prefixes, JWT-shape strings, and high-entropy opaque tokens
+ * (Shannon entropy ≥ 4.5 bits/char and length ≥ 24).
  */
 export function scanOasForLiteralSecrets(parsed: Record<string, unknown>): ReviewFinding[] {
   const findings: ReviewFinding[] = [];

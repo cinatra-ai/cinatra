@@ -101,6 +101,7 @@ vi.mock("../agent-runtime-mount", () => ({
 }));
 vi.mock("../zip-helpers", () => ({ createZipBuffer: vi.fn() }));
 vi.mock("../oas-compiler", () => ({
+  validateOasFlowStructural: vi.fn(() => []),
   compileOasAgentJson: vi.fn((parsed: unknown) => parsed),
 }));
 vi.mock("@/lib/background-jobs", () => ({
@@ -417,4 +418,57 @@ describe("agent_source_compile / agent_source_publish — review_blocked gate", 
     // but the failure mode should NOT be `review_blocked`.
     expect(result.code).not.toBe("review_blocked");
   });
+
+  // cinatra#8339: a placeholder excuses only itself.
+  const besideKey = ["gh", "p_"].join("") + "Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1Hf5Jg0Pa";
+  const beside = "Send ${TOKEN} " + besideKey;
+
+  it("agent_source_write refuses a key beside a placeholder in the definition file and writes nothing", async () => {
+    const write = async (note: string) => {
+      const oas = buildCleanOas();
+      (oas.$referenced_components as { api_step: { body: unknown } }).api_step.body = { note };
+      const request = buildRequest("agent_source_write");
+      return createAgentBuilderPrimitiveHandlers().agent_source_write!({ ...request, input: { ...request.input, content: JSON.stringify(oas) } } as never);
+    };
+    const refused = (await write(beside)) as { error?: string };
+    expect(refused.error).toContain("$referenced_components.api_step.body.note");
+    expect(refused.error).toContain("pattern=github-pat");
+    expect(JSON.stringify(refused)).not.toContain(besideKey);
+    expect(await fs.readdir(tmpRoot)).toEqual([]);
+    // The same flow with a plain word there is written.
+    expect((await write("Send ${TOKEN} lantern")) as object).not.toHaveProperty("error");
+    expect(await fs.readdir(tmpRoot)).not.toEqual([]);
+  });
+
+  it.each(["agent_source_compile", "agent_source_publish"])("%s refuses a key beside a placeholder in the definition file", async (primitiveName) => {
+    const oas = buildCleanOas();
+    (oas.$referenced_components as { api_step: { body: unknown } }).api_step.body = { note: beside };
+    await writeOasFixture(TEST_SLUG, oas);
+    const result = (await createAgentBuilderPrimitiveHandlers()[primitiveName]!(buildRequest(primitiveName) as never)) as {
+      code?: string;
+      blockers?: Array<{ code: string; location?: string }>;
+    };
+    expect(result.code).toBe("review_blocked");
+    expect(result.blockers!.map((b) => [b.code, b.location])).toEqual([
+      ["literal_credential_detected", "$referenced_components.api_step.body.note"],
+    ]);
+    expect(JSON.stringify(result)).not.toContain(besideKey);
+    expect(mockPublishAgentPackageFromGitDir).not.toHaveBeenCalled();
+  });
+
+  it.each(["agent_source_compile", "agent_source_publish", "artifact_source_compile", "skill_source_compile"])(
+    "%s refuses a key beside a placeholder in a file of the package",
+    async (primitiveName) => {
+      await writeOasFixture(TEST_SLUG, buildCleanOas());
+      await writeSiblingFile(TEST_SLUG, "docs/setup.md", `# Setup\n\n${beside}\n`);
+      const result = (await createAgentBuilderPrimitiveHandlers()[primitiveName]!(buildRequest(primitiveName) as never)) as {
+        code?: string;
+        blockers?: Array<{ code: string; location?: string }>;
+      };
+      expect(result.code).toBe("review_blocked");
+      expect(result.blockers!.map((b) => [b.code, b.location])).toEqual([["literal_credential_in_sibling_file", "docs/setup.md:3"]]);
+      expect(JSON.stringify(result)).not.toContain(besideKey);
+      expect(mockPublishAgentPackageFromGitDir).not.toHaveBeenCalled();
+    },
+  );
 });

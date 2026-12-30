@@ -11,7 +11,7 @@
  * - Findings NEVER echo the matched secret string.
  * - Deterministic: alphabetical traversal, POSIX separators.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -24,6 +24,7 @@ import {
   LOCKFILE_BASENAMES,
   MAX_SCAN_BYTES,
 } from "../scan-package-siblings";
+import { publishAgentPackageFromGitDir, publishExtensionPackageFromDir } from "../verdaccio/client";
 
 let tmpRoot: string;
 
@@ -32,6 +33,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await fs.rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
 });
 
@@ -368,5 +370,33 @@ describe("scanPackageSiblingFilesForLiteralSecrets — edge cases", () => {
     const r1 = await scanPackageSiblingFilesForLiteralSecrets(tmpRoot);
     const r2 = await scanPackageSiblingFilesForLiteralSecrets(tmpRoot);
     expect(JSON.stringify(r1)).toEqual(JSON.stringify(r2));
+  });
+});
+
+// cinatra#8339: a placeholder excuses only itself, on the last look before the registry too.
+describe("a key beside a placeholder", () => {
+  const key = ["gh", "p_"].join("") + "Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1Hf5Jg0Pa";
+  const registry = { registryUrl: "http://registry.invalid", packageScope: "@cinatra", token: "t" } as never;
+
+  it("is named with its file and line, never with its text, in a file of one line", async () => {
+    await write("cinatra/config.json", JSON.stringify({ url: "${BASE_URL}", token: key }));
+    const findings = await scanPackageSiblingFilesForLiteralSecrets(tmpRoot);
+    expect(findings.map((f) => [f.code, f.location])).toEqual([["literal_credential_in_sibling_file", "cinatra/config.json:1"]]);
+    expect(findings[0]!.message).toContain("pattern=github-pat");
+    expect(JSON.stringify(findings)).not.toContain(key);
+  });
+
+  it.each(["agent", "artifact", "skill"] as const)("is found before a package is published: %s", async (kind) => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("no registry here"));
+    await write("package.json", JSON.stringify({ name: "@cinatra/x", version: "0.1.0", cinatra: { kind } }));
+    await write("docs/setup.md", `# Setup\n\nSend \${TOKEN} ${key}\n`);
+    const publish =
+      kind === "agent"
+        ? publishAgentPackageFromGitDir({ agentDir: tmpRoot } as never, registry)
+        : publishExtensionPackageFromDir({ packageDir: tmpRoot, kind }, registry);
+    const error = await publish.then(() => null, (e: Error) => e);
+    expect(error?.message).toContain("refusing to publish package with 1 credential/forbidden-file blocker (docs/setup.md:3)");
+    expect(error?.message).not.toContain(key);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
