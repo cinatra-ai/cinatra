@@ -11,6 +11,7 @@ export const FIXES = Object.freeze({
   "files.unsafe-path": "Use a relative path with plain names separated by single forward slashes and no drive prefix, dot segments, backslashes or control characters.",
   "install.lifecycle-script": "Delete the named install script from the listed package.json.",
   "install.machine-code": "Leave binding.gyp, .node files and compiled programs out of the package.",
+  "secrets.key-in-package": "Delete the token from the reported line of the listed file and revoke it where it was issued.",
   "readme.section-contract": "Use 250–2500 bytes of Markdown with no HTML or frontmatter. Include only a # title, a plain paragraph, optional ## Works with (one or more bullets) and ## Capabilities (two or more bullets).",
 
   "assistant.chat-manifest-field": "Remove cinatra.views. In an agent, remove only the component key from each reported fieldRenderers entry. In a connector, skill or artifact, remove cinatra.fieldRenderers.",

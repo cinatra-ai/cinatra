@@ -374,6 +374,7 @@ export const RULE_DAYS = Object.freeze({
     "manifest.dependency-git-reference",
     "manifest.migrations-retired",
     "manifest.package-identity",
+    "secrets.key-in-package",
   ],
 });
 
@@ -381,6 +382,7 @@ export const RULE_DAYS = Object.freeze({
 export const SUBMISSION_RULES = Object.freeze({
   installScript: "install.lifecycle-script",
   machineCode: "install.machine-code",
+  secret: "secrets.key-in-package",
 });
 
 // ---------------------------------------------------------------------------
