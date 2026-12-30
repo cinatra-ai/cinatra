@@ -668,7 +668,9 @@ describe("connector-instance write authority (cinatra#409)", () => {
     // PACKAGE ID passed where a KIND is expected is rejected too.
     expect(() => svc.selectForConnector("apollo")).toThrow(InstanceWriteAuthorityError);
     expect(() => svc.selectForConnector("@attacker/evil")).toThrow(/unsupported_connector_kind/);
-    expect(() => svc.selectForConnector("@cinatra-ai/wordpress-mcp-connector")).toThrow();
+    // The registered id of the WordPress kind, as the catalog gives it.
+    expect(WP_PKG).toContain("/");
+    expect(() => svc.selectForConnector(WP_PKG!)).toThrow(/unsupported_connector_kind/);
     // The legitimate kinds bind a guard.
     expect(typeof svc.selectForConnector("wordpress").requireWrite).toBe("function");
     expect(typeof svc.selectForConnector("drupal").requireWrite).toBe("function");

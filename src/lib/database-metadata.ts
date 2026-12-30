@@ -81,22 +81,24 @@ export function readRawMetadataStringInternal(key: string): string | null {
 // `writeMetadataValueInternal` (unconditional upsert) this can NEVER clobber a
 // concurrent writer's value — the lease-bootstrap path depends on that
 // (cinatra#1364): two racing bootstrappers both attempt the seed, one no-ops,
-// and the CAS that follows elects exactly one lease winner.
-export function writeMetadataValueIfAbsentInternal(key: string, value: unknown) {
+// and the CAS that follows elects exactly one lease winner. Returns true when
+// the row was written, false when there was one already.
+export function writeMetadataValueIfAbsentInternal(key: string, value: unknown): boolean {
   ensurePostgresSchema();
   // Raw SQL kept HERE (not a drizzle-store builder): drizzle-store.ts sits at
   // its file-size-ratchet ceiling, and this module already owns the sibling
   // raw guarded-fence statement below.
   const table = `"${postgresSchema.replaceAll('"', '""')}"."metadata"`;
-  runPostgresQueriesSync({
+  const [result] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     queries: [
       {
-        text: `INSERT INTO ${table} (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING`,
+        text: `INSERT INTO ${table} (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING RETURNING key`,
         values: [key, JSON.stringify(value)],
       },
     ],
   });
+  return (result?.rows?.length ?? 0) > 0;
 }
 
 // Atomically update a metadata row's value to `newValue` ONLY when the stored
