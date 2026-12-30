@@ -169,7 +169,7 @@ describe("cinatra#5983 — the reply's writes carry the sender's token", () => {
 
   it("the normal reply on a resumed leg records the end of its leg", async () => {
     await handleResumedLegTaskState({ ...reply({ pauseClaimToken: "tok-a" }), resumed: { leg: 7, previousLegEnded: true } });
-    expect(recordExecutionLegEndedSpy).toHaveBeenCalledWith({ runId: "run-5983", orgId: "org-5983", leg: 7 }, TEST_AUTHORITY);
+    expect(recordExecutionLegEndedSpy).toHaveBeenCalledWith({ runId: "run-5983", orgId: "org-5983", leg: 7, attemptGeneration: 0 }, TEST_AUTHORITY);
   });
 
   it("a reply whose terminal move finds the token gone is not applied, and no end of its leg is recorded", async () => {

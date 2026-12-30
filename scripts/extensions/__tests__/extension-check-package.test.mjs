@@ -71,6 +71,8 @@ function forbiddenLoads(rel, code) {
   expect(sf.parseDiagnostics, rel).toEqual([]);
   // `node:module` stays: the parser is loaded through it, on demand.
   const allowed = new Set(["node:module", "node:path"]);
+  // `node:crypto` only for the digest of the rules.
+  if (rel === join("src", "version.mjs")) allowed.add("node:crypto").add("node:util/types");
   if (rel === join("src", "read-tarball.mjs")) allowed.add("tar").add("node:zlib");
   if (rel === join("src", "submission-rules.mjs")) allowed.add("node:util/types");
   const inside = (specifier) => specifier.startsWith(".") && resolve(PACKAGE_DIR, dirname(rel), specifier).startsWith(PACKAGE_DIR + sep);
@@ -119,14 +121,25 @@ function forbiddenLoads(rel, code) {
   return found;
 }
 
+/** The code without the lines that only give a finding its text: such a text can mention what the package may not use. */
+const withoutFindingTexts = (code) => code.replace(/^[ \t]*detail: "(?:[^"\\\n]|\\.)*",$/gm, "");
+
 describe("the extension check package stands alone", () => {
+  it("only the text of a finding mentions process.env in the code of the rules over the source files, comments aside", () => {
+    expect(readdirSync(join(PACKAGE_DIR, "src"))).toContain("source-rules.mjs");
+    const code = readFileSync(join(PACKAGE_DIR, "src", "source-rules.mjs"), "utf8");
+    expect(code).toContain('detail: "reads process.env directly');
+    expect(withoutFindingTexts(code)).not.toMatch(/^[^/*]*\bprocess\./m);
+    expect(withoutFindingTexts('  detail: "a",\n  detail: process.env.A,\n')).toContain("process.env.A");
+  });
+
   it("imports no Node module for files, processes or network and keeps the tarball reader separate", () => {
     const modules = readdirSync(PACKAGE_DIR, { recursive: true })
       .map(String)
       .filter((rel) => /\.[cm]?[jt]s$/.test(rel) && !rel.split("/").includes("node_modules"));
     expect(modules.length).toBeGreaterThanOrEqual(5);
     for (const rel of modules) {
-      const code = readFileSync(join(PACKAGE_DIR, rel), "utf8");
+      const code = withoutFindingTexts(readFileSync(join(PACKAGE_DIR, rel), "utf8"));
       expect(forbiddenLoads(rel, code), rel).toEqual([]);
       expect(code.replace(/^[ \t]*(?:\/\/|\/\*|\*).*$/gm, "").match(/\bprocess\.|\bfetch\(/g), rel).toBeNull();
     }
@@ -324,6 +337,7 @@ describe("the entry checks a package that has no folder", () => {
     expect(check).toThrow("package.json is not a JSON object");
   });
 
+  // red-first-pin: checks cinatra when it is missing with and without an accepted kind
   const missing = ["manifest.missing"];
   const unknown = ["manifest.kind-missing-or-unknown"];
   const noConfig = ["manifest.connector-missing-access-config"];
@@ -336,7 +350,7 @@ describe("the entry checks a package that has no folder", () => {
     ["an object without a kind", { sdkAbiRange: "^2" }, unknown, noConfig],
     ["an object with the wrong kind", { sdkAbiRange: "^2", kind: "skill" }, [], noConfig],
   ])("checks cinatra when it is %s with and without an accepted kind", (_, cinatra, original, accepted) => {
-    const files = fileList({ "package.json": JSON.stringify({ name: "@example-org/x", license: "MIT", cinatra }), "README.md": readme });
+    const files = fileList({ "package.json": JSON.stringify({ name: "@example-org/x", version: "0.1.0", license: "MIT", cinatra }), "README.md": readme });
     expect(rulesOf(checkExtensionFiles(files))).toEqual(original);
     expect(rulesOf(checkExtensionFiles(files, { expectedKind: "connector" }))).toEqual(accepted);
   });
@@ -593,7 +607,10 @@ describe("the limits of a file list", () => {
 
   it.each(["../out.ts", "/etc/out.ts", "src\\out.ts", "C:/out.ts"])("is the whole result of the entry for %j, and no other rule runs", (path) => {
     expect(rulesOf(checkExtensionFiles(fileList(missingLogo)))).toEqual(["manifest.logo-unresolved"]);
-    expect(rulesOf(checkExtensionFiles(fileList({ ...missingLogo, [path]: "" })))).toEqual(["files.unsafe-path"]);
+    const answer = checkExtensionFiles(fileList({ ...missingLogo, [path]: "" }));
+    expect(rulesOf(answer)).toEqual(["files.unsafe-path"]);
+    expect(answer.endedEarly).toBe(true);
+    expect(checkExtensionFiles(fileList(missingLogo))).not.toHaveProperty("endedEarly");
   });
 });
 

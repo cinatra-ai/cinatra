@@ -47,6 +47,41 @@
     ],
     [
       "exports",
+      "packages/agents/src/auditor-snapshot-store.ts",
+      "hasPendingAuditorSnapshot"
+    ],
+    [
+      "exports",
+      "packages/agents/src/pages.tsx",
+      "AgentBuilderImportPage"
+    ],
+    [
+      "exports",
+      "packages/agents/src/pages.tsx",
+      "AgentBuilderRunPage"
+    ],
+    [
+      "exports",
+      "packages/agents/src/pages.tsx",
+      "AgentDataAccountsPage"
+    ],
+    [
+      "exports",
+      "packages/agents/src/pages.tsx",
+      "AgentDataContactsPage"
+    ],
+    [
+      "exports",
+      "packages/agents/src/pages.tsx",
+      "LegacyTranscriptPage"
+    ],
+    [
+      "exports",
+      "packages/agents/src/project-lease-store.ts",
+      "readProjectLease"
+    ],
+    [
+      "exports",
       "packages/agents/src/run-sharing-actions.ts",
       "removeRunCoOwner"
     ],
@@ -59,6 +94,21 @@
       "exports",
       "packages/agents/src/validate-task-spec.ts",
       "validateAgenticTaskSpec"
+    ],
+    [
+      "exports",
+      "packages/chat/src/chat-history-drawer.tsx",
+      "ChatHistoryDrawer"
+    ],
+    [
+      "exports",
+      "packages/chat/src/chat-panel.tsx",
+      "ChatPanel"
+    ],
+    [
+      "exports",
+      "packages/chat/src/chat-sidebar-bar.tsx",
+      "ChatSideBar"
     ],
     [
       "exports",
@@ -132,8 +182,53 @@
     ],
     [
       "exports",
+      "packages/extension-types/src/index.ts",
+      "CONTENT_DIGEST_DISTINCTNESS"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/agent-context-slots-reader.ts",
+      "__test"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/agent-context-slots-reader.ts",
+      "readParentSatisfiedContextSlotsFromOas"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/canonical-gate.ts",
+      "enforceCanonicalManifest"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/components/license-warning-dialog.tsx",
+      "LicenseWarningDialog"
+    ],
+    [
+      "exports",
       "packages/extensions/src/permissions-actions.ts",
       "readExtensionAccessPolicyAction"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/registry-immutability.ts",
+      "assertVerdaccioImmutabilityOrFail"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/screens/registry-uninstall-form.tsx",
+      "RegistryUninstallForm"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/system-extension-inventory.ts",
+      "lockSystemExtensionsAtBoot"
+    ],
+    [
+      "exports",
+      "packages/google-oauth-connection/src/index.ts",
+      "getUserGoogleOAuthStatus"
     ],
     [
       "exports",
@@ -152,6 +247,11 @@
     ],
     [
       "exports",
+      "packages/mcp-server/src/delegated-chat-admission.ts",
+      "isDelegatedChatAdmitted"
+    ],
+    [
+      "exports",
       "packages/metric-cost-api/src/actions.ts",
       "saveBudgetConfig"
     ],
@@ -167,13 +267,43 @@
     ],
     [
       "exports",
+      "packages/metric-cost-api/src/store.ts",
+      "readModelPricingByModel"
+    ],
+    [
+      "exports",
+      "packages/metric-cost-api/src/store.ts",
+      "readSubscriptionCosts"
+    ],
+    [
+      "exports",
+      "packages/objects/src/connector-ref.ts",
+      "CONNECTOR_REF_REPRESENTATION_FORM"
+    ],
+    [
+      "exports",
       "packages/objects/src/db.ts",
       "objectsPool"
     ],
     [
       "exports",
+      "packages/objects/src/renderer-types.ts",
+      "assertReactRenderers"
+    ],
+    [
+      "exports",
+      "packages/org-write-kernel/src/leases.ts",
+      "leaseHeldQuery"
+    ],
+    [
+      "exports",
       "packages/permissions/src/organization-page.tsx",
       "generateStaticParams"
+    ],
+    [
+      "exports",
+      "packages/permissions/src/settings-card.tsx",
+      "PermissionsSettingsCard"
     ],
     [
       "exports",
@@ -332,8 +462,93 @@
     ],
     [
       "exports",
+      "packages/skills/src/llm-matching/batch-runs-store.ts",
+      "readInFlightBatchRuns"
+    ],
+    [
+      "exports",
+      "packages/skills/src/llm-matching/constants.ts",
+      "SKILL_MATCH_INLINE_CONCURRENCY"
+    ],
+    [
+      "exports",
+      "packages/skills/src/llm-matching/drift-sampler-boot.ts",
+      "unregisterSkillMatchMaintenance"
+    ],
+    [
+      "exports",
       "packages/skills/src/llm-matching/drift-sampler.ts",
       "parsePairKey"
+    ],
+    [
+      "exports",
+      "packages/skills/src/llm-matching/drift-sampler.ts",
+      "readSkillMatchManualStale"
+    ],
+    [
+      "exports",
+      "packages/skills/src/llm-matching/skill-matches-store.ts",
+      "readSkillMatchesBySkill"
+    ],
+    [
+      "exports",
+      "packages/skills/src/matching.ts",
+      "buildAgentMatchContext"
+    ],
+    [
+      "exports",
+      "packages/skills/src/matching.ts",
+      "evaluateSkillMatchRulesStrict"
+    ],
+    [
+      "exports",
+      "packages/skills/src/personal-skills.ts",
+      "getPersonalSkillForCurrentUserAndAgent"
+    ],
+    [
+      "exports",
+      "packages/skills/src/personal-skills.ts",
+      "listPersonalSkillsForCurrentUser"
+    ],
+    [
+      "exports",
+      "packages/skills/src/personal-skills.ts",
+      "listPersonalSkillsForCurrentUserAndAgent"
+    ],
+    [
+      "exports",
+      "packages/skills/src/recommendation/request-aware-scorer.ts",
+      "RECOMMENDATION_POOL_CAP"
+    ],
+    [
+      "exports",
+      "packages/skills/src/skill-packages.ts",
+      "isExtensionRegisteredSkillPackage"
+    ],
+    [
+      "exports",
+      "packages/skills/src/skill-paths.ts",
+      "loadSlugMap"
+    ],
+    [
+      "exports",
+      "packages/skills/src/skills-registry.ts",
+      "getInstalledSkillBySlug"
+    ],
+    [
+      "exports",
+      "packages/skills/src/skills-registry.ts",
+      "getInstalledSkillPackageBySlug"
+    ],
+    [
+      "exports",
+      "packages/skills/src/skills-registry.ts",
+      "getVisibleInstalledSkillPackageBySlug"
+    ],
+    [
+      "exports",
+      "packages/trigger/src/mcp/metadata.ts",
+      "triggerPrimitiveMetadata"
     ],
     [
       "exports",
@@ -514,11 +729,6 @@
       "exports",
       "src/app/design-fixtures/conformance/upload-extension-fixture-data.ts",
       "UPLOAD_CONFORMANCE_REPO_URL"
-    ],
-    [
-      "exports",
-      "src/app/projects/actions.ts",
-      "renameProjectSlugAction"
     ],
     [
       "exports",
@@ -1247,6 +1457,16 @@
     ],
     [
       "types",
+      "packages/agents/src/upload-archive.ts",
+      "SuppliedArchiveKind"
+    ],
+    [
+      "types",
+      "packages/agents/src/verdaccio/package-contract.ts",
+      "RegenerateDeclarationEntry"
+    ],
+    [
+      "types",
       "packages/dashboards/src/extension/dashboard-config-v12.ts",
       "DashboardRowField"
     ],
@@ -1282,13 +1502,78 @@
     ],
     [
       "types",
+      "packages/execution-plane/src/service/protocol.ts",
+      "BrokerResultFor"
+    ],
+    [
+      "types",
+      "packages/execution-plane/src/service/protocol.ts",
+      "WorkerResultFor"
+    ],
+    [
+      "types",
       "packages/extensions/src/permissions-store.ts",
       "ExtensionAccessPolicyRow"
     ],
     [
       "types",
+      "packages/extensions/src/screens/update-plan-model.ts",
+      "PlanExtensionUpdateResult"
+    ],
+    [
+      "types",
+      "packages/marketplace-mcp-client/src/types.ts",
+      "PaginationInput"
+    ],
+    [
+      "types",
+      "packages/marketplace-mcp-client/src/types.ts",
+      "PaginationResult"
+    ],
+    [
+      "types",
+      "packages/objects/src/claims.ts",
+      "ArtifactClaimEvent"
+    ],
+    [
+      "types",
+      "packages/objects/src/connector-ref.ts",
+      "ConnectorRefFacade"
+    ],
+    [
+      "types",
+      "packages/objects/src/effective-identity.ts",
+      "AssertionBasis"
+    ],
+    [
+      "types",
       "packages/sdk-dashboard/src/adapters/drizzle-cube/cubes/agent-runs.ts",
       "AgentRunsSecurityContext"
+    ],
+    [
+      "types",
+      "packages/skills/src/mcp/client/deterministic-client.ts",
+      "DeterministicSkillsClient"
+    ],
+    [
+      "types",
+      "packages/trigger/src/mcp/schemas.ts",
+      "RunIdInput"
+    ],
+    [
+      "types",
+      "packages/trigger/src/mcp/schemas.ts",
+      "TriggerConfigSetInput"
+    ],
+    [
+      "types",
+      "packages/webhooks/src/schema.ts",
+      "WebhookIdempotencyRow"
+    ],
+    [
+      "types",
+      "packages/webhooks/src/schema.ts",
+      "WebhookSecretBindingRow"
     ],
     [
       "types",

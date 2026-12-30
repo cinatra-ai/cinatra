@@ -809,6 +809,18 @@ describe("dispatchPlannedExtensionMcpTool — plan-pinned dispatch (codex round-
     return makeDeps({ dependentInstallId: DEP_ID, rows: { [DEP_ID]: dependent, "install-sib": sib } });
   }
 
+  /** The tool may run until the last read of the lookup, and not after it. */
+  function goneAtTheLastRead(deps: ResolveEdgeBoundExtensionDeps, last: string) {
+    let gone = false;
+    const beforeHandler = vi.fn(() => { if (gone) throw new Error("gone"); });
+    const readInstalledExtensionById = async (id: string) => {
+      const found = await deps.readInstalledExtensionById!(id);
+      if (id === last) gone = true;
+      return found;
+    };
+    return { beforeHandler, deps: { ...deps, readInstalledExtensionById } };
+  }
+
   it("planned DEFAULT + decision none/default → the global handler", async () => {
     const out = await dispatchPlannedExtensionMcpTool(
       { expected: "default", tool: defaultTool },
@@ -816,6 +828,31 @@ describe("dispatchPlannedExtensionMcpTool — plan-pinned dispatch (codex round-
       depsWith({ edges: false }),
     );
     expect(out).toEqual({ served: "global" });
+  });
+
+  it("planned DEFAULT that may not run any more after the lookup: its handler does not run", async () => {
+    const { beforeHandler, deps } = goneAtTheLastRead(depsWith({ edges: false }), DEP_ID);
+    const outcome = await dispatchPlannedExtensionMcpTool(
+      { expected: "default", tool: defaultTool, beforeHandler },
+      {},
+      deps,
+    ).catch((err: Error) => err.message);
+    expect(outcome).toBe("gone");
+    expect(globalHandler).not.toHaveBeenCalled();
+  });
+
+  it("planned VERSIONED that may not run any more after the lookup: its handler does not run", async () => {
+    const sink = beginVersionKeyedRegistration(TARGET, V);
+    sink.retainMcpTool({ name: "the_tool", handler: versionedHandler, packageName: TARGET });
+    sink.commit();
+    const { beforeHandler, deps } = goneAtTheLastRead(depsWith({}), "install-sib");
+    const outcome = await dispatchPlannedExtensionMcpTool(
+      { expected: "versioned", packageName: TARGET, name: "the_tool", version: V, beforeHandler },
+      {},
+      deps,
+    ).catch((err: Error) => err.message);
+    expect(outcome).toBe("gone");
+    expect(versionedHandler).not.toHaveBeenCalled();
   });
 
   it("planned DEFAULT + decision flips to versioned → EDGE_BOUND_PLAN_DRIFT (never crosses schemas)", async () => {

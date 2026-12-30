@@ -35,8 +35,6 @@ const WRITERS = {
   deliverOutbound: "packages/webhooks/src/outbound.ts",
   googleApiFetch: "packages/google-oauth-connection/src/index.ts",
   deliverMentionWebhook: "src/lib/assistant-webhook.ts",
-  publishBlogPostDraftToWordPress: "src/lib/blog/wordpress.ts",
-  deleteWordPressDraft: "src/lib/blog/generation.ts",
 };
 const CONTRACTS = {
   EmailConnector: `${SDK}/email-connector-contract.ts`,
@@ -46,7 +44,6 @@ const CONTRACTS = {
   EmailSystemProvider: `${SDK}/host-connector-services-contract.ts`,
   EMAIL_SYSTEM_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
   HostWordPressContentService: `${SDK}/host-connector-services-contract.ts`,
-  requireWordPressContentClient: "src/lib/connector-client-providers.ts",
   HostLinkedInConnectionService: `${SDK}/host-connector-services-contract.ts`,
   LinkedInConnectionClient: "src/lib/connector-client-providers.ts",
   resolveLinkedInConnectionClient: "src/lib/connector-client-providers.ts",
@@ -323,19 +320,6 @@ it("7 a tracked source file that is missing from the working tree fails by name"
 // What the check was built for, written out: a person approves a text, and core
 // puts it into an outside system by itself. An agent's step has to do that.
 const PUBLISHES_ITSELF = {
-  "a connector's client": [
-    "requireWordPressContentClient",
-    `import { requireWordPressContentClient, type WordPressInstanceRow } from "@/lib/connector-client-providers";
-
-export async function publishApprovedText(approved: { site: WordPressInstanceRow; postId: number; title: string; html: string }) {
-  await requireWordPressContentClient().updatePost({
-    instance: approved.site,
-    wordpressPostId: approved.postId,
-    fields: { title: approved.title, content: approved.html, status: "publish" },
-  });
-}
-`,
-  ],
   "a tool of the website": [
     "invokeConnectorInstanceTool",
     `import { invokeConnectorInstanceTool, type ConnectorInstanceInvokerDeps, type InvokerTrustedActor } from "@/lib/connector-instance-invoker";
@@ -346,13 +330,6 @@ export async function publishApprovedText(approved: { connectorKey: string; inst
     deps,
   );
 }
-`,
-  ],
-  "a publishing function core has already": [
-    "publishBlogPostDraftToWordPress",
-    `import { publishBlogPostDraftToWordPress } from "@/lib/blog/wordpress";
-
-export const publishApprovedText = (approved: Parameters<typeof publishBlogPostDraftToWordPress>[0]) => publishBlogPostDraftToWordPress(approved);
 `,
   ],
   "the service core offers to connectors": [
@@ -526,6 +503,8 @@ const CHANGES_THE_SITE = {
   "its written-out name on a variable that may be absent": [`${ADMIN}export async function f() {\n  const hooks = resolveWordPressInstanceAdmin()?.webhookSubscriptions;\n  await hooks?.["remove"](${SITE}, "1");\n}\n`, REMOVE],
   "the member taken in a parameter": [`import type { WordPressInstanceAdminClient } from "@/lib/connector-client-providers";\nexport const f = ({ register: add }: WordPressInstanceAdminClient["webhookSubscriptions"]) => add(${SITE}, { target_url: "x" });\n`, REGISTER],
   "the member taken in a parameter that may be absent": [`${ADMIN}import type { WordPressInstanceAdminClient } from "@/lib/connector-client-providers";\nexport const f = ({ remove }: WordPressInstanceAdminClient["webhookSubscriptions"] | undefined = requireWordPressInstanceAdmin().webhookSubscriptions) => remove(${SITE}, "1");\n`, REMOVE],
+  "the member taken by a computed text name": [`${ADMIN}export async function f() {\n  const { ["register"]: add } = requireWordPressInstanceAdmin().webhookSubscriptions;\n  await add(${SITE}, { target_url: "x" });\n}\n`, REGISTER],
+  "the member taken by a computed text name in backticks, in a parameter": [`import type { WordPressInstanceAdminClient } from "@/lib/connector-client-providers";\nexport const f = ({ [\`remove\`]: drop }: WordPressInstanceAdminClient["webhookSubscriptions"]) => drop(${SITE}, "1");\n`, REMOVE],
   "the member given to another function": [`${ADMIN}export const f = (each: (send: unknown) => void) => each(requireWordPressInstanceAdmin().webhookSubscriptions.register);\n`, REGISTER],
   "a client that another file hands over": [`import type { WordPressInstanceAdminClient } from "@/lib/connector-client-providers";\nexport const f = (client: WordPressInstanceAdminClient) => client.webhookSubscriptions.remove(${SITE}, "1");\n`, REMOVE],
   "the service core offers to connectors": [`import type { HostWordPressMcpService } from "@cinatra-ai/sdk-extensions";\nexport const f = (site: Pick<HostWordPressMcpService, "webhookSubscriptions">) => site.webhookSubscriptions.register(${SITE}, { target_url: "x" });\n`, REGISTER],
@@ -544,6 +523,30 @@ it("18 what manages the connection passes, and so does a function of core's own 
     "src/lib/c.ts": `const own = { webhookSubscriptions: { register: (id: string) => id, remove: (id: string) => id } };\nconst { register } = own.webhookSubscriptions;\nexport const f = () => [register("1"), own.webhookSubscriptions.remove("1")];\n`,
     "src/lib/d.ts": `import type { WordPressInstanceAdminClient } from "@/lib/connector-client-providers";\nexport type Register = WordPressInstanceAdminClient["webhookSubscriptions"]["register"];\n`,
   })).toEqual([]);
+}, 120_000);
+
+const HOOKS = `${ADMIN}import type { WordPressInstanceAdminClient } from "@/lib/connector-client-providers";\ntype Hooks = WordPressInstanceAdminClient["webhookSubscriptions"];\n`;
+
+it("18 another member taken by a computed text name passes, and so does the member of an object of core's own", () => {
+  expect(found({
+    "src/lib/a.ts": `${HOOKS}export async function f() {\n  const { ["list"]: all } = requireWordPressInstanceAdmin().webhookSubscriptions;\n  return all(${SITE});\n}\n`,
+    "src/lib/b.ts": `const own = { register: (id: string) => id };\nconst { ["register"]: add } = own;\nexport const f = () => add("1");\n`,
+  })).toEqual([]);
+}, 120_000);
+
+it("18 a parameter taken apart in a type or in a declaration without a body is no use", () => {
+  const r = check({
+    "src/lib/a.ts": `${HOOKS}export type Send = ({ register }: Hooks) => void;\nexport type Make = new ({ remove: drop }: Hooks) => object;\n`,
+    "src/lib/b.ts": `${HOOKS}export interface Sender {\n  run({ ["register"]: add }: Hooks): void;\n  each: ({ webhookSubscriptions: { remove } }: WordPressInstanceAdminClient) => void;\n}\n`,
+    "src/lib/c.ts": `${HOOKS}export declare function send({ register }: Hooks): void;\nexport abstract class Sender {\n  abstract run({ remove }: Hooks): void;\n}\n`,
+  });
+  expect(r.ok, text(r)).toBe(true);
+}, 120_000);
+
+it("17 beside such a type, the function that takes the parameter apart counts once", () => {
+  const r = check({ [FILE]: `${HOOKS}type Send = ({ register }: Hooks) => unknown;\nexport const f: Send = ({ register }) => register(${SITE}, { target_url: "x" });\n` });
+  expect(r.ok, text(r)).toBe(false);
+  expect(r.lines.filter((l) => l.startsWith("  + "))).toEqual([`  + ${FILE} ${REGISTER}`]);
 }, 120_000);
 
 // As core does it for the connector: the service it offers calls the client with what the connector gave.
@@ -574,4 +577,318 @@ it("20 a contract that no longer declares a watched member fails", () => {
   const r = check({ "src/lib/connector-client-providers.ts": `${Object.entries(CONTRACTS).filter(([, rel]) => rel === "src/lib/connector-client-providers.ts").map(([name]) => `export const ${name} = 1;\n`).join("")}export type WordPressInstanceAdminClient = { listInstances(): string[] };\n` });
   expect(r.ok, text(r)).toBe(false);
   expect(text(r)).toContain("no longer declares `WordPressInstanceAdminClient.webhookSubscriptions.register`");
+}, 120_000);
+
+// A table for the tasks of a project tool, as code is normally written here (cinatra#8001).
+const columns = (body) => `import { pgSchema, text } from "drizzle-orm/pg-core";\nconst s = pgSchema("c");\nexport const t = s.table("project_tasks", ${body});\n`;
+const TASK_TABLE = columns(`{ id: text("id").primaryKey(), title: text("title").notNull(), dueDate: text("due_date") }`);
+const FAILS = "core declares a table or an operation for tasks";
+
+it("21 a table for the tasks of a project tool fails", () => {
+  const r = check({ [FILE]: TASK_TABLE });
+  expect(r.ok, text(r)).toBe(false);
+  expect(text(r)).toContain(FAILS);
+  expect(text(r)).toContain(`+ ${FILE} task table project_tasks`);
+  expect(text(r)).toContain("name it to the maintainers");
+}, 120_000);
+
+it("22 each written form of such a table is read", () => {
+  const forms = {
+    [columns(`{ label: text("title"), due: text("due_date") }`)]: ["task table project_tasks"],
+    [columns(`{ label: text("title").notNull(), due: text("due_date").default("a").notNull() }`)]: ["task table project_tasks"],
+    [columns(`(c) => { return { title: c.text(), dueAt: c.text() }; }`)]: ["task table project_tasks"],
+    [columns(`(c) => ({ title: c.text(), assigneeId: c.text() })`)]: ["task table project_tasks"],
+    [`import { pgTable, text } from "drizzle-orm/pg-core";\nexport const t = pgTable("tasks", { name: text("name"), startDate: text() });`]: ["task table tasks"],
+    [`import { pgTable, text } from "drizzle-orm/pg-core";\nexport const t = pgTable("tasks" as const, { name: text("name"), startDate: text() });`]: ["task table tasks"],
+    [`import { pgSchema } from "drizzle-orm/pg-core";\nexport const t = pgSchema("c").table("project_leases" as const, {});`]: ["table project_leases"],
+  };
+  const fields = ["dueDate", "dueAt", "dueOn", "deadline", "startDate", "assignee", "assignees", "assigneeId", "assigneeIds", "dependsOn"].map((f) => columns(`{ title: text(), ${f}: text() }`));
+  const files = [...Object.keys(forms), ...fields];
+  const wanted = [...Object.values(forms), ...fields.map(() => ["task table project_tasks"])];
+  const all = found(Object.fromEntries(files.map((source, i) => [`src/lib/form-${i}.ts`, `${source}\nexport {};\n`])));
+  expect(files.map((_, i) => all.filter((k) => k.startsWith(`src/lib/form-${i}.ts `)).map((k) => k.slice(k.indexOf(" ") + 1)))).toEqual(wanted);
+}, 120_000);
+
+it("23 a table without a planning field passes, one without a title or a name, and a type or a value", () => {
+  const right = `import { pgSchema, text } from "drizzle-orm/pg-core";
+const s = pgSchema("c");
+export const teams = s.table("teams", { id: text("id"), name: text("name"), title: text("title"), status: text("status") });
+export const windows = s.table("windows", { startDate: text("start_date"), dueDate: text("due_date") });
+export const labels = s.table("labels", { nameOfTask: text("name_of_task"), dueDates: text("due_dates"), assigneeName: text("assignee_name") });
+export const window = { title: "Review", dueDate: "2027-01-01" };
+export type Row = { title: string; dueDate: string };
+`;
+  expect(found({ [FILE]: right, "src/lib/wrong.ts": TASK_TABLE })).toEqual(["src/lib/wrong.ts task table project_tasks"]);
+  // The name of a column is a text; a variable that is given to the column is no name.
+  expect(found({ [FILE]: columns(`{ label: text(title), due: text(dueDate) }`), "src/lib/wrong.ts": TASK_TABLE })).toEqual(["src/lib/wrong.ts task table project_tasks"]);
+}, 120_000);
+
+const OPERATIONS = ["createWorkItem", "updateWorkItem", "closeWorkItem", "getWorkItem", "getWorkItemByKey", "listWorkItems", "upsertTriggerTask", "readTriggerTask", "deleteTriggerTask"];
+
+/** Each form written with each of the nine operations, one file each, and the place each must give. */
+const crossed = (forms) => {
+  const files = OPERATIONS.flatMap((name) => forms.map((form, i) => ({ file: `src/lib/form-${i}-${name}.ts`, source: `${form(name)}\nexport {};\n`, name })));
+  return { files: Object.fromEntries(files.map(({ file, source }) => [file, source])), places: files.map(({ file, name }) => `${file} operation ${name}`).sort() };
+};
+
+it("24 each operation on tasks that core declares itself counts, in each written form", () => {
+  const { files, places } = crossed([
+    (name) => `export async function ${name}() {}`,
+    (name) => `export const f = function ${name}() {};`,
+    (name) => `export type T = { ${name}: () => void };`,
+    (name) => `export interface T { ${name}(): void }`,
+    (name) => `export class T { ${name}() {} }`,
+    (name) => `export class T { ${name} = () => null; }`,
+    (name) => `export class T { #${name}() {} }`,
+    (name) => `export class T { set ${name}(value: any) {} }`,
+    (name) => `export class T { constructor(readonly ${name}: () => Promise<void>) {} }`,
+    (name) => `export const t = { ${name}: () => null };`,
+    (name) => `export const t = { ${name}() {} };`,
+    (name) => `export const t = { ["${name}"]: () => null };`,
+    (name) => `export const t = { get ${name}() { return null; } };`,
+    (name) => `export const t = (${name}: any) => ({ ${name} });`,
+  ]);
+  expect(places).toHaveLength(9 * 14);
+  expect(found(files).sort()).toEqual(places);
+}, 120_000);
+
+it("25 each place that takes an operation out of an object counts; another name or a text does not", () => {
+  const { files, places } = crossed([
+    (name) => `export const a = (s: any) => s.${name}({});`,
+    (name) => `export const a = (s: any) => s?.${name};`,
+    (name) => `export const a = (s: any) => s["${name}"]({});`,
+    (name) => `export const a = (s: any) => { const { ${name}: make } = s; return make; };`,
+    (name) => `export const a = ({ ${name} }: any) => ${name};`,
+    (name) => `export const a = (s: any) => { const { ["${name}"]: make } = s; return make; };`,
+  ]);
+  expect(places).toHaveLength(9 * 6);
+  // A binding of any other kind is no operation: the failure lists each form that is wrongly read.
+  const right = [
+    `// createWorkItem\nexport const createWorkItems = (s: any) => [s.createItem, "createWorkItem"];`,
+    "export const f = (rows: string[], createWorkItem: number) => rows[createWorkItem];",
+    "export const f = (rows: string[]) => { const createWorkItem = 0; return rows[createWorkItem]; };",
+    "export const f = (rows: any[]) => { const createWorkItem = rows.find((r) => r.id); return createWorkItem; };",
+    "export const f = async (load: any) => { const createWorkItem = await load(() => 1); return createWorkItem; };",
+    "export const f = () => { let createWorkItem: string | undefined; return createWorkItem; };",
+    "export const f = (input: any) => { const { id, ...createWorkItem } = input; return [id, createWorkItem]; };",
+    "export const f = ({ id, ...createWorkItem }: any) => [id, createWorkItem];",
+    "export const f = (input: any) => { let id, createWorkItem; ({ id, ...createWorkItem } = input); return [id, createWorkItem]; };",
+    "export const f = (input: any) => { const { id: createWorkItem = 1 } = input; return createWorkItem; };",
+    "export const f = (input: any) => { const { a: { id: createWorkItem } } = input; return createWorkItem; };",
+    "export const f = (input: any) => { let createWorkItem; ({ id: createWorkItem } = input); return createWorkItem; };",
+    "export const f = (input: any) => { const [createWorkItem, ...getWorkItem] = input; return [createWorkItem, getWorkItem]; };",
+    "export const f = (createWorkItem = 1, ...getWorkItem: any[]) => [createWorkItem, getWorkItem];",
+    "export const f = () => { try { return 1; } catch (createWorkItem) { return createWorkItem; } };",
+    "export const f = (rows: any) => { for (const createWorkItem of rows) void createWorkItem; for (const getWorkItem in rows) void getWorkItem; for (let i = 0, listWorkItems = 1; i < listWorkItems; i++) void i; };",
+    "export const f = (rows: any, createWorkItem: string) => { const { [createWorkItem]: row } = rows; return { [createWorkItem]: row }; };",
+    "export class T { constructor(createWorkItem: number) { void createWorkItem; } }",
+    `import createWorkItem, { getWorkItem, b as listWorkItems } from "./names";\nexport const all = [createWorkItem, getWorkItem, listWorkItems];`,
+    `import * as createWorkItem from "./names";\nexport const all = [createWorkItem];`,
+    // A parameter taken apart in a type or in a declaration without a body takes nothing.
+    "export type F = ({ createWorkItem }: any) => void;",
+    "export declare function f({ createWorkItem }: any): void;",
+    // Not read yet: a variable, also when it holds a function.
+    "export const createWorkItem = async () => null;",
+    "export const f = (opts: any) => { const createWorkItem = opts.create ?? (async () => null); return createWorkItem(); };",
+  ];
+  const names = "const a = 1;\nexport const b = 2;\nexport default a;\n";
+  expect(right.filter((source) => found({ "src/lib/names.ts": names, "src/lib/right.ts": `${source}\n` }).length)).toEqual([]);
+  expect(found(files).sort()).toEqual(places);
+}, 120_000);
+
+it("26 such a place can only be recorded, with its issue, and a record whose place is gone fails", () => {
+  const source = `${TASK_TABLE}export function createWorkItem() {}\nexport const o = { createWorkItem };\n`;
+  const imports = ["task table project_tasks", "operation createWorkItem", "operation createWorkItem #2"];
+  const entry = { file: FILE, imports, issue: "cinatra#1" };
+  const recorded = check({ [FILE]: source }, { recorded: [entry] });
+  expect(recorded.ok, text(recorded)).toBe(true);
+  for (const issue of [undefined, "", "later"]) {
+    const none = check({ [FILE]: source }, { recorded: [{ ...entry, issue }] });
+    expect(none.ok, text(none)).toBe(false);
+    expect(text(none)).toContain("names no issue");
+  }
+  for (const name of imports) {
+    const allowed = check({ [FILE]: source }, { allowed: [{ ...ALLOWED, imports: [name] }], recorded: [{ ...entry, imports: imports.filter((i) => i !== name) }] });
+    expect(allowed.ok, text(allowed)).toBe(false);
+    expect(text(allowed)).toContain("can only be recorded");
+    expect(text(allowed)).toContain(`  ${FILE} ${name}`);
+  }
+  const gone = check({ [FILE]: TASK_TABLE }, { recorded: [entry] });
+  expect(gone.ok, text(gone)).toBe(false);
+  expect(text(gone)).toContain(`- ${FILE} operation createWorkItem #2`);
+}, 120_000);
+
+const OPERATION = "export const o = { createWorkItem: () => null };\n";
+
+it.each([
+  ["task table project_tasks", TASK_TABLE, TASK_TABLE.replace("dueDate", "created").replace("due_date", "created")],
+  ["operation createWorkItem", OPERATION, OPERATION.replace("createWorkItem", "createItem")],
+])("27 against the base branch the count of `%s` only shrinks", (name, once, none) => {
+  const again = `${once}export namespace again {\n${once.replace(/^import .*\nconst .*\n/, "")}}\n`;
+  const run = (before, after, times) => {
+    const names = [name, `${name} #2`].slice(0, times);
+    const record = (imports) => ({ recorded: imports.length ? [{ file: FILE, imports, issue: "cinatra#1" }] : [] });
+    // The base's list names every place of the change: only the base's source says what is new.
+    const f = makeFloorRepo({ base: { ...coreFiles(before === null ? {} : { [FILE]: before }, record(names)), [gate.GATE_REL]: "// the check\n" }, head: coreFiles({ [FILE]: after }, record(names)) });
+    roots.push(f.root);
+    return gate.runCheck({ repoRoot: f.root, env: { ...envWithoutBase(), ...PULL_REQUEST_RUN } });
+  };
+  for (const [before, after, times] of [[once, once, 1], [again, again, 2], [again, once, 1]]) {
+    const held = run(before, after, times);
+    expect(held.ok, text(held)).toBe(true);
+  }
+  for (const [before, after, times, grown] of [[null, once, 1, name], [none, once, 1, name], [once, again, 2, `${name} #2`]]) {
+    const added = run(before, after, times);
+    expect(added.ok, text(added)).toBe(false);
+    expect(text(added)).toContain("GREW");
+    expect(text(added)).toContain(`${FILE} ${grown}`);
+  }
+}, 120_000);
+
+// The same name twice in one file is ordinary code: the schema of a table here, a parameter or another value there.
+const DRIZZLE = 'import { pgSchema, pgTable, text } from "drizzle-orm/pg-core";\n';
+const TASK_COLUMNS = "{ title: text(), dueDate: text() }";
+
+it.each([
+  ["a parameter", "export function without(schema: unknown, pgTable: unknown, pgSchema: unknown) { return [schema, pgTable, pgSchema]; }"],
+  ["a const of another function", "export function other() { const schema = {}, pgTable = 1, pgSchema = 2; return [schema, pgTable, pgSchema]; }"],
+  ["a name taken out of a value", "export const other = ({ schema, pgTable, pgSchema }: any) => [schema, pgTable, pgSchema];"],
+])("28 a table is read beside %s of the same name", (_, elsewhere) => {
+  const files = {
+    "src/lib/a.ts": `${DRIZZLE}${elsewhere}
+export function tables(name: string) {
+  const schema = pgSchema(name);
+  return { tasks: schema.table("tasks", ${TASK_COLUMNS}), leases: schema.table("project_leases", {}) };
+}
+`,
+    "src/lib/b.ts": `${DRIZZLE}${elsewhere}
+export const tasks = pgTable("tasks", ${TASK_COLUMNS});
+export const leases = pgSchema("c").table("project_leases", {});
+`,
+  };
+  expect(found(files).sort()).toEqual(["src/lib/a.ts table project_leases", "src/lib/a.ts task table tasks", "src/lib/b.ts table project_leases", "src/lib/b.ts task table tasks"]);
+}, 120_000);
+
+it("29 a name that stands for something else in its own scope declares no table", () => {
+  const right = `${DRIZZLE}const schema = pgSchema("c");
+export const notes = schema.table("notes", { title: text() });
+export function page(schema: any) { return [schema.table("tasks", ${TASK_COLUMNS}), schema.table("project_leases", {})]; }
+export function draw(pgTable: any) { return [pgTable("tasks", ${TASK_COLUMNS}), pgTable("project_leases", {})]; }
+`;
+  expect(found({ [FILE]: right, "src/lib/wrong.ts": TASK_TABLE })).toEqual(["src/lib/wrong.ts task table project_tasks"]);
+}, 120_000);
+
+it("30 a file with a table that does not parse fails, never passes", () => {
+  const r = check({ [FILE]: `${DRIZZLE}export const t = pgTable("notes", {);\n` });
+  expect(r.ok).toBe(false);
+  expect(text(r)).toContain(`${FILE} does not parse`);
+}, 120_000);
+
+// A table made by SQL text, as the schema files of core write it (cinatra#8001).
+const ddl = (statement, before = "") => `${before}export function queries(schemaName: string) {\n  const q = schemaName.replaceAll('"', '""');\n  return [{ text: \`${statement}\` }];\n}\n`;
+const LEASES = 'CREATE TABLE IF NOT EXISTS "${q}"."project_leases" (\n    org_id text NOT NULL,\n    holder_id text NOT NULL\n  )';
+const TASKS = 'CREATE TABLE IF NOT EXISTS "${q}"."project_tasks" (\n    id text PRIMARY KEY,\n    title text NOT NULL,\n    due_date timestamptz\n  )';
+/** What each source gives, one file each, in their order. */
+const placesOf = (sources) => {
+  const all = found(Object.fromEntries(sources.map((source, i) => [`src/lib/text-${i}.ts`, `${source}\nexport {};\n`])));
+  return sources.map((_, i) => all.filter((k) => k.startsWith(`src/lib/text-${i}.ts `)).map((k) => k.slice(k.indexOf(" ") + 1)));
+};
+
+it("31 a table of a project tool, or one for tasks, that core makes by SQL text fails", () => {
+  for (const name of ["agent_run_pm_links", "project_instances", "project_leases", "project_dispatch_attempts"]) {
+    const r = check({ [FILE]: ddl(LEASES.replace("project_leases", name)) });
+    expect(r.ok, text(r)).toBe(false);
+    expect(text(r)).toContain(`+ ${FILE} table ${name}`);
+  }
+  const tasks = check({ [FILE]: ddl(TASKS) });
+  expect(tasks.ok, text(tasks)).toBe(false);
+  expect(text(tasks)).toContain(FAILS);
+  expect(text(tasks)).toContain(`+ ${FILE} task table project_tasks`);
+}, 120_000);
+
+it("32 each written form of such a text is read", () => {
+  const statements = {
+    // The name: with and without a schema, in quotes and not, held by a constant of the file.
+    'CREATE TABLE project_leases (id text)': ["table project_leases"],
+    'create table Project_Leases (id text)': ["table project_leases"],
+    'CREATE UNLOGGED TABLE "project_leases" (id text)': ["table project_leases"],
+    'CREATE TEMP TABLE IF NOT EXISTS ${q}.project_leases(id text)': ["table project_leases"],
+    'CREATE TABLE cinatra."project_leases"\n(id text)': ["table project_leases"],
+    'CREATE TABLE "${schemaName.replaceAll(\'"\', \'""\')}"."project_leases" (id text)': ["table project_leases"],
+    'CREATE TABLE "${q}"."${LEASES}" (id text)': ["table project_leases"],
+    'CREATE TABLE "${q}".${LEASES} (id text)': ["table project_leases"],
+    'CREATE TABLE /* one row each */ "${q}" . "project_leases" -- the lease\n (id text)': ["table project_leases"],
+    '/* off /* old */ still off */ CREATE TABLE project_leases (id text) /* the lease */': ["table project_leases"],
+    'DO $$ BEGIN\n  IF true THEN CREATE TABLE project_leases (id text); END IF;\nEND $$': ["table project_leases"],
+    'CREATE TABLE notes (id text); CREATE TABLE project_leases (id text); CREATE TABLE project_leases (id text)': ["table project_leases", "table project_leases #2"],
+    // The columns.
+    'CREATE TABLE tasks (name text, "dueDate" date)': ["task table tasks"],
+    'CREATE TABLE tasks (name text, dueDate date)': ["task table tasks"],
+    'CREATE TABLE tasks (id text, price numeric(10, 2) DEFAULT 1,\n -- who does it\n "assignee_id" text, CHECK (id IN (\'a\', \'b\')), "title" text)': ["task table tasks"],
+    'CREATE TABLE tasks (note text DEFAULT \'it\'\'s (open\', title text, due_at timestamptz)': ["task table tasks"],
+    'CREATE TABLE tasks (note text DEFAULT E\'it\\\\\'s (open\', title text, due_at timestamptz)': ["task table tasks"],
+    'CREATE TABLE tasks (${COLUMNS})': ["task table tasks"],
+    'CREATE TABLE "${q}"."${tableName(1)}" (title text, deadline date)': ["task table ${tableName(1)}"],
+  };
+  const before = 'const LEASES = "project_leases";\nconst COLUMNS = "id text, title text, start_date date" as const;\ndeclare function tableName(n: number): string;\n';
+  expect(placesOf(Object.keys(statements).map((statement) => ddl(statement, before)))).toEqual(Object.values(statements));
+  const fields = ["due_date", "due_at", "due_on", "deadline", "start_date", "assignee", "assignees", "assignee_id", "assignee_ids", "depends_on"];
+  expect(placesOf(fields.map((f) => ddl(`CREATE TABLE tasks (title text, ${f} text)`)))).toEqual(fields.map(() => ["task table tasks"]));
+  // The text itself: in quotes, a plain template, a tagged one, and one given to a call.
+  const written = ['export const a = "CREATE TABLE project_leases (id text)";', "export const a = 'CREATE TABLE project_leases (id text)';", "export const a = `CREATE TABLE project_leases (id text)`;", "export const a = (sql: any) => sql`CREATE TABLE ${sql.raw(1)}.project_leases (id text)`;", "export const a = (db: any, s: string) => db.query(`CREATE TABLE ${s}.project_leases (id text)`);", 'export const a = "CREATE\\n\\tTABLE project_leases (id text)";'];
+  expect(placesOf(written)).toEqual(written.map(() => ["table project_leases"]));
+}, 120_000);
+
+it("33 other SQL text and other tables pass", () => {
+  const right = [
+    "CREATE TABLE teams (id text, name text, title text, status text)",
+    "CREATE TABLE windows (start_date date, due_date date)",
+    "CREATE TABLE labels (name_of_task text, due_dates text, assignee_name text)",
+    "CREATE TABLE project_settings (id text)",
+    'CREATE TABLE "Project_Leases" (id text)',
+    "CREATE TABLE notes (id text REFERENCES project_leases (title, due_date), CONSTRAINT title CHECK (due_date > 1))",
+    "CREATE TABLE notes (title text, kind text CHECK (kind IN ('name', 'due_date')), day date DEFAULT date(1, due_date))",
+    "CREATE TABLE notes (title text /* , due_date date */)\n -- CREATE TABLE project_leases (id text)",
+    "/* off /* old */ CREATE TABLE project_leases (id text) */ SELECT 1",
+    "CREATE TABLE notes (title text /* /* a */ /* b */ , due_date date */)",
+    "CREATE TABLE notes (title text); SELECT count(id, due_date)",
+    "-- the CREATE TABLE of project_leases (above) stays\nALTER TABLE project_leases ADD COLUMN IF NOT EXISTS title text",
+    'CREATE INDEX IF NOT EXISTS leases_idx ON "${q}"."project_leases" (title, due_date)',
+    "DROP TABLE IF EXISTS project_leases; INSERT INTO project_leases (title, due_date) VALUES (1, 2)",
+    "INSERT INTO notes (body) VALUES ('CREATE TABLE project_leases (id text)')",
+    'CREATE TABLE "${q}"."${LEASES}" (id text)',
+  ];
+  // The constant of another function is not the one this text names.
+  const before = 'export function other() { const LEASES = "project_leases"; return LEASES; }\ndeclare const LEASES: string;\n';
+  expect(placesOf([...right.map((statement) => ddl(statement, before)), "// CREATE TABLE project_leases (id text)\n/** CREATE TABLE project_leases (id text) */", 'throw new Error("the store did not create table project_leases");', ddl(TASKS)])).toEqual([...right, 1, 2].map(() => []).concat([["task table project_tasks"]]));
+}, 120_000);
+
+it("34 a table made by SQL text can only be recorded, and against the base branch its count only shrinks", () => {
+  const both = `${ddl(LEASES)}${ddl(TASKS).replace("queries", "more")}`;
+  const imports = ["table project_leases", "task table project_tasks"];
+  const entry = { file: FILE, imports, issue: "cinatra#1" };
+  const recorded = check({ [FILE]: both }, { recorded: [entry] });
+  expect(recorded.ok, text(recorded)).toBe(true);
+  const allowed = check({ [FILE]: both }, { allowed: [{ ...ALLOWED, imports }] });
+  expect(allowed.ok).toBe(false);
+  expect(text(allowed)).toContain("can only be recorded");
+  // A table declared through drizzle and by text in one file is two places.
+  const twoWays = check({ [FILE]: `${table("project_leases")}${ddl(LEASES)}` }, { recorded: [TABLE] });
+  expect(text(twoWays)).toContain(`+ ${FILE} table project_leases #2`);
+  const run = (before, after, names) => {
+    const record = { recorded: [{ ...entry, imports: names }] };
+    const f = makeFloorRepo({ base: { ...coreFiles({ [FILE]: before }, record), [gate.GATE_REL]: "// the check\n" }, head: coreFiles({ [FILE]: after }, record) });
+    roots.push(f.root);
+    return gate.runCheck({ repoRoot: f.root, env: { ...envWithoutBase(), ...PULL_REQUEST_RUN } });
+  };
+  for (const [before, after, names] of [[both, both, imports], [both, ddl(LEASES), [imports[0]]]]) {
+    const held = run(before, after, names);
+    expect(held.ok, text(held)).toBe(true);
+  }
+  for (const [before, grown] of [[ddl(LEASES), imports[1]], [ddl(TASKS), imports[0]]]) {
+    const added = run(before, both, imports);
+    expect(added.ok, text(added)).toBe(false);
+    expect(text(added)).toContain("GREW");
+    expect(text(added)).toContain(`${FILE} ${grown}`);
+  }
 }, 120_000);

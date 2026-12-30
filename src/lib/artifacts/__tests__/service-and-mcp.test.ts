@@ -365,14 +365,6 @@ describe("Media route purge gate", () => {
       // (library-import-actions.ts) calls THIS module, not the writer
       // directly.
       "artifact-url-import.ts",
-      // Blog materializer — SERVICE-LAYER lib module that pushes
-      // agent-produced blog post-body bytes through
-      // createSemanticArtifact + assertSemanticType (same single-write-path
-      // invariants), one artifact per call. It is part of the canonical
-      // write path, not an alternate writer. The idea module keeps only its
-      // reader (cinatra#3034) and no longer writes at all; so does the image
-      // module, which keeps only its publish reader.
-      "blog-post-artifact-materializer.ts",
       // Declarative run-completion materializer (cinatra#923) — the
       // SERVICE-LAYER module that pushes EndNode-binding-declared outputs
       // through createSemanticArtifact under the idempotency ledger (the

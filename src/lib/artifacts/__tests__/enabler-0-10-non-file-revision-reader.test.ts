@@ -37,7 +37,7 @@ const CONFIG = { portlets: [{ id: "p1" }] };
 const DASHBOARD = {
   artifactId: TARGET.artifactId,
   title: "Revenue",
-  objectType: "@cinatra-ai/dashboard-artifact:dashboard",
+  objectType: "@example/chart-board-artifact:dashboard",
   mime: "application/vnd.cinatra.dashboard+json",
   size: 0,
   createdAt: "2026-08-01T00:00:00.000Z",
@@ -45,8 +45,8 @@ const DASHBOARD = {
   ownerLevel: "organization",
   visibility: "organization",
   sourceUrl: null,
-  effectiveIdentity: { kind: "extension", extension: "@cinatra-ai/dashboard-artifact" },
-  presentationIdentity: { kind: "extension", extension: "@cinatra-ai/dashboard-artifact" },
+  effectiveIdentity: { kind: "extension", extension: "@example/chart-board-artifact" },
+  presentationIdentity: { kind: "extension", extension: "@example/chart-board-artifact" },
 } as unknown as ArtifactSummary;
 
 const NON_FILE_MEMBER: RevisionMemberOutcome = {
@@ -73,7 +73,7 @@ describe("enabler 0.10 — a non-file revision is a MEMBER, not a floor", () => 
       revisionMember: () => NON_FILE_MEMBER,
       resolveMount: (input) => {
         seen.push({ mime: input.mime });
-        return { kind: "build-map", packageName: "@cinatra-ai/dashboard-artifact", generatedKey: "k" };
+        return { kind: "build-map", packageName: "@example/chart-board-artifact", generatedKey: "k" };
       },
       buildProps: (input) =>
         buildArtifactRendererProps({
