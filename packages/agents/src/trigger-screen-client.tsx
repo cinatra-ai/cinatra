@@ -428,7 +428,7 @@ export function TriggerScreenClient(props: TriggerScreenClientProps) {
   const timezone = watch("timezone");
 
   // ONE resolution for both Timezone controls (cinatra#3142). The value handed
-  // to a control is always a member of the list rendered beneath it — including
+  // to a control is, when it is a zone, a member of the list beneath it — including
   // when the platform's zone list could not be read, and including a bound
   // value of the empty string, which `??` never coalesced.
   const timezoneField = useMemo(

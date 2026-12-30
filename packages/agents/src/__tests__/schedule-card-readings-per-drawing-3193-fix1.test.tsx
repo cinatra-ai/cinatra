@@ -33,7 +33,7 @@
 //     src/__tests__/schedule-card-readings-per-drawing-3193-fix1.test.tsx
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import type { LifecycleCardState } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import type {
@@ -288,7 +288,9 @@ describe("the configured reading's floor is Save changes, quiet until a row chan
 
     const timezone = view.container.querySelector('[data-field="recurring-timezone"]');
     expect(timezone).not.toBeNull();
-    fireEvent.change(timezone as HTMLInputElement, { target: { value: "Europe/Lisbon" } });
+    fireEvent.input(timezone as HTMLInputElement, { inputType: "insertText", target: { value: "Europe/Lisbon" } });
+    // red-first-expect: Unable to find role="option"
+    fireEvent.click(await screen.findByRole("option", { name: "Europe/Lisbon" }));
     await waitFor(() =>
       expect(
         (

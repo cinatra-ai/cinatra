@@ -12,11 +12,15 @@
  * The invariant belongs in ONE place, not re-argued at each call site:
  *
  *   THE VALUE HANDED TO THE CONTROL IS ALWAYS A MEMBER OF THE OPTION LIST
- *   RENDERED BENEATH IT.
+ *   RENDERED BENEATH IT, UNLESS IT IS NO NAME BY `isTimezone`.
+ *
+ * A bound value that is no such name is still shown in the closed field,
+ * so a person sees what the schedule says, but it is not offered as a choice
+ * (cinatra#6981).
  *
  * This module states it. The value is the first non-blank of the bound value,
  * the browser's zone and the last-resort zone; the option list is the platform's
- * set with that value guaranteed present. A list that could not be read is
+ * set with that value, when it is a zone, guaranteed present. A list that could not be read is
  * carried out as `degraded` so the render can SAY so — the old fallback was
  * silent, and the only visible symptom was a blank control.
  *
@@ -40,14 +44,17 @@ export const COMBOBOX_OPTION_THRESHOLD = 8;
 /** What a trigger falls back to drawing when it holds nothing yet. */
 export const TIMEZONE_PLACEHOLDER = "Select a time zone";
 
-/** What the render says instead of degrading in silence. */
+/**
+ * What the render says instead of degrading in silence. The list below it has
+ * the current zone, when it is one, and UTC.
+ */
 export const TIMEZONE_DEGRADED_NOTE =
   "This browser did not offer its time-zone list. Only the current zone is available.";
 
 export interface TimezoneFieldResolution {
-  /** The value bound to the control. Never blank, always in `options`. */
+  /** The value bound to the control. Never blank; in `options` when it is a zone. */
   value: string;
-  /** The options rendered beneath it. Sorted, de-duplicated, contains `value`. */
+  /** The options rendered beneath it. Sorted, de-duplicated, zones only. */
   options: string[];
   /** True when the platform's zone list could not be read. */
   degraded: boolean;
@@ -75,12 +82,16 @@ export function resolveTimezoneField(input: {
   supported: readonly string[] | null;
 }): TimezoneFieldResolution {
   const value = firstNonBlank(input.bound, input.browserTimezone, TIMEZONE_FALLBACK);
-  const offered = Array.isArray(input.supported) ? input.supported : [];
-  const degraded = input.supported === null || offered.length === 0;
+  const degraded = !input.supported?.length;
+  // Without a list UTC is still offered, so a word that is no zone can be put right.
+  const offered = degraded ? [TIMEZONE_FALLBACK] : input.supported!;
 
   // The value joins the list rather than the list being trusted to hold it:
-  // that is the invariant, stated as construction rather than as a check.
-  const options = [...new Set([...offered, value])].sort();
+  // that is the invariant, stated as construction rather than as a check. A
+  // word that is no zone does not join: nobody may pick it.
+  const options = [
+    ...new Set(isTimezone(value, input.supported) ? [...offered, value] : offered),
+  ].sort();
 
   return {
     value,
@@ -91,9 +102,68 @@ export function resolveTimezoneField(input: {
 }
 
 /**
- * The platform's zone list, or `null` when it could not be read. `null` — not a
- * one-entry list — so the caller can tell "the browser offers only UTC" from
- * "the browser told us nothing", and say so.
+ * Names a platform takes but may leave out of its own list (cinatra#6981): UTC,
+ * and today's name of a zone the platform lists under its old one, so a person
+ * finds Asia/Kolkata as well as Asia/Calcutta.
+ */
+const NAMES_A_PLATFORM_LEAVES_OUT = [
+  TIMEZONE_FALLBACK,
+  "Africa/Asmara",
+  "America/Argentina/Buenos_Aires",
+  "America/Argentina/Catamarca",
+  "America/Argentina/Cordoba",
+  "America/Argentina/Jujuy",
+  "America/Argentina/Mendoza",
+  "America/Atikokan",
+  "America/Indiana/Indianapolis",
+  "America/Kentucky/Louisville",
+  "America/Nuuk",
+  "Asia/Ho_Chi_Minh",
+  "Asia/Kathmandu",
+  "Asia/Kolkata",
+  "Asia/Yangon",
+  "Atlantic/Faroe",
+  "Europe/Kyiv",
+  "Pacific/Chuuk",
+  "Pacific/Kanton",
+  "Pacific/Pohnpei",
+];
+
+/** Does the platform take this name, and in this case, as far as it tells? */
+function isTakenByPlatform(timezone: string): boolean {
+  try {
+    const zone = new Intl.DateTimeFormat("en-US", { timeZone: timezone }).resolvedOptions().timeZone;
+    return zone === timezone || zone.toLowerCase() !== timezone.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Is this the name of a time zone? The one answer for the field and for what the
+ * assistant places in it. A name of the list is one. A platform takes more than its
+ * list, and only "Area/Place" of that is a name: it reads BST as Dhaka, and takes
+ * +01:00 and names in any case.
+ */
+export function isTimezone(
+  timezone: string,
+  supported: readonly string[] | null = readSupportedTimezones(),
+): boolean {
+  if (supported?.includes(timezone)) return true;
+  if (NAMES_A_PLATFORM_LEAVES_OUT.includes(timezone)) return isTakenByPlatform(timezone);
+  return (
+    /^[A-Z]\w*(\/[A-Z][\w+-]*)+$/.test(timezone) &&
+    isTakenByPlatform(timezone) &&
+    ![...(supported ?? []), ...NAMES_A_PLATFORM_LEAVES_OUT].some(
+      (name) => name.toLowerCase() === timezone.toLowerCase(),
+    )
+  );
+}
+
+/**
+ * The platform's zone list with the names above, or `null` when it could not be
+ * read. `null` — not a one-entry list — so the caller can tell "the browser
+ * offers only UTC" from "the browser told us nothing", and say so.
  */
 export function readSupportedTimezones(): string[] | null {
   try {
@@ -103,7 +173,7 @@ export function readSupportedTimezones(): string[] | null {
     if (typeof supportedValuesOf !== "function") return null;
     const zones = supportedValuesOf.call(Intl, "timeZone");
     if (!Array.isArray(zones) || zones.length === 0) return null;
-    return zones;
+    return [...new Set([...zones, ...NAMES_A_PLATFORM_LEAVES_OUT.filter(isTakenByPlatform)])];
   } catch {
     return null;
   }
