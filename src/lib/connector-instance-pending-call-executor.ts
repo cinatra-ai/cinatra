@@ -426,6 +426,9 @@ async function recordAndAuditOutcome(
   return recorded.record;
 }
 
+/** cinatra#6324: how a confirmed connector call is told once it may have run: what it did is unknown. */
+const OUTCOME_UNKNOWN = "outcome_unknown";
+
 async function executeConfirmedCall(
   ctx: {
     row: ConnectorInstancePendingCallRecord;
@@ -476,6 +479,22 @@ async function executeConfirmedCall(
     connectorInstancePin: { connectorKey: row.connectorKey, instanceId: row.instanceId },
   };
   const primitiveName = row.primitiveName ?? `${row.connectorKey}_site_tool_call`;
+
+  // cinatra#6324: a confirmed call may have run from the one line on that calls the site tool itself, when its
+  // server and its catalog row are resolved and every check before it passed. The catalog reads before that line are
+  // not the call. From there on, a call that does not end with a stored success is told as outcome unknown, also when
+  // the site answered with an error or the connection for the call failed: that nothing ran is not claimed.
+  let mayHaveRun = false;
+  let timedOut = false;
+  const callDeps: typeof invokerDeps = {
+    ...invokerDeps,
+    callWireTool: (call) => {
+      mayHaveRun = true;
+      return invokerDeps.callWireTool(call);
+    },
+  };
+  const failureCodeOf = (err: unknown) =>
+    mayHaveRun ? OUTCOME_UNKNOWN : err instanceof InvokerError ? err.code : "error";
 
   try {
     // §4.2 step 5a — execution-TARGET consent binding: pre-resolve through the
@@ -556,7 +575,7 @@ async function executeConfirmedCall(
         intent: `confirmed:${row.id}`,
         ...(row.causation ? { causation: row.causation } : {}),
       },
-      invokerDeps,
+      callDeps,
     );
     const settled = invokePromise.then(
       (result) => ({ ok: true as const, result }),
@@ -576,6 +595,7 @@ async function executeConfirmedCall(
       // INDETERMINATE: the wire may still be running. Terminalize honestly and
       // let the settled promise late-upgrade to the truth (audited by the
       // store as pending_call_outcome_late; we add the executor-side row).
+      timedOut = true;
       const interrupted = await failTerminal("execution_interrupted", false);
       void settled.then(async (outcome) => {
         try {
@@ -586,12 +606,11 @@ async function executeConfirmedCall(
               durationMs: Date.now() - startedAt,
             });
           } else {
-            const code =
-              outcome.err instanceof InvokerError ? outcome.err.code : "error";
+            const code = failureCodeOf(outcome.err);
             await recordAndAuditOutcome(d, row, session, {
               status: "failed",
               failureCode: code,
-              toctou: outcome.err instanceof InvokerError && TOCTOU_DENIAL_CODES.has(code),
+              toctou: TOCTOU_DENIAL_CODES.has(code),
               durationMs: Date.now() - startedAt,
             });
           }
@@ -618,15 +637,16 @@ async function executeConfirmedCall(
           })());
     }
 
-    const err = raced.err;
-    const code = err instanceof InvokerError ? err.code : "error";
-    return failTerminal(code, err instanceof InvokerError && TOCTOU_DENIAL_CODES.has(code));
+    const code = failureCodeOf(raced.err);
+    return failTerminal(code, TOCTOU_DENIAL_CODES.has(code));
   } catch (err) {
     // Any unexpected infrastructure failure (fingerprint list read, store
     // write, resolver crash) terminalizes fail-closed — the wire was never
-    // reached past the CAS except through the guarded race above.
-    const code = err instanceof InvokerError ? err.code : "error";
-    return failTerminal(code, err instanceof InvokerError && TOCTOU_DENIAL_CODES.has(code));
+    // reached past the CAS except through the guarded race above. A write can
+    // fail here after the call ran (cinatra#6324), or while a call past its
+    // time limit goes on and may still be sent.
+    const code = timedOut ? OUTCOME_UNKNOWN : failureCodeOf(err);
+    return failTerminal(code, TOCTOU_DENIAL_CODES.has(code));
   }
 }
 

@@ -177,6 +177,9 @@ describe("a recorded file that is not well formed", () => {
     ["holds a pair without a reason", list({ pairs: [without(pairs, "reason")] }), "pairs[0] needs a reason"],
     ["holds a step without an issue", list({ withoutItem: [without(withoutItem, "issue")] }), "withoutItem[0] names no issue (cinatra#<n>)"],
     ...[undefined, 0, -1, 1.5, "1"].map((count) => [`holds list rows with the count ${JSON.stringify(count)}`, list({ flows: [{ ...flows, count }] }), "flows[0] needs a count of 1 or more"]),
+    ...[false, "true", null].map((ahead) => [`holds a step with the mark ${JSON.stringify(ahead)}`, list({ returns: [{ ...returns, ahead }] }), "returns[0] has an \"ahead\" that is not true"]),
+    ["holds list rows ahead", list({ flows: [{ ...flows, ahead: true }] }), "flows[0] cannot be ahead"],
+    ["holds a pair ahead and a second time", list({ pairs: [pairs, { ...pairs, ahead: true }] }), `pairs[1] records ${place} :: one, then two a second time`],
     ["holds list rows a second time", list({ flows: [flows, flows] }), `flows[1] records ${place} a second time`],
     ["holds a way back a second time", list({ returns: [returns, returns] }), `returns[1] records ${place} :: review a second time`],
   ])("is an error of the shared check and of core's own when it %s", (_name, content, problem) => {
@@ -206,6 +209,10 @@ describe("what a recorded entry covers", () => {
     expect(left(doc, {})).toEqual(all);
     expect(under({})).toEqual(all.slice(1));
     for (const change of [...other, ...Object.keys(entry).map((key) => ({ [key]: "gone" }))]) expect(under(change)).toEqual(all);
+  });
+
+  it.each(STEPS)("an entry under %s that is recorded ahead covers its step too", (part, entry, rule, doc, items) => {
+    expect(left(doc, { [part]: [{ ...at, reason, ...entry, ahead: true }] })).toEqual(items.slice(1).map((item) => [rule, item]));
   });
 
   it("an entry under flows covers its number of list rows in its package and file, and no more", () => {

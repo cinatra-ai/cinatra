@@ -2,13 +2,21 @@
 
 import { builtInRules } from "./constants.mjs";
 import { fileNameCaseFindings } from "./file-name-case.mjs";
-import { licenseDeclarationFindings } from "./license-declaration.mjs";
-import { licenseTextFindings } from "./license-text.mjs";
+import { LICENSE_DECLARATION_RULES, licenseDeclarationFindings } from "./license-declaration.mjs";
+import { LICENSE_TEXT_RULES, licenseTextFindings } from "./license-text.mjs";
 import { fileListFindings } from "./list-limits.mjs";
 import { manifestValueFindings } from "./manifest-values.mjs";
 import { finishedPackageFindings } from "./finished-package.mjs";
 import { packageTree } from "./package-files.mjs";
 import {
+  AGENT_FLOW_RULES,
+  AGENT_MANIFEST_RULES,
+  CONNECTOR_WORK_RULES,
+  FINISHED_PACKAGE_RULES,
+  LLM_NEED_RULES,
+  MANIFEST_SHAPE_RULES,
+  MANIFEST_VALUE_RULES,
+  README_RULES,
   SETUP_PAGE_FILES,
   SHARING_PANELS_SPECIFIERS,
   ScannerError,
@@ -29,7 +37,7 @@ import {
 } from "./conformance-rules.mjs";
 
 export { builtInRules } from "./constants.mjs";
-export { FILE_LIST_LIMITS, fileListFindings, isPlainPath } from "./list-limits.mjs";
+export { FILE_LIST_LIMITS, FILE_LIST_RULES, fileListFindings, isPlainPath } from "./list-limits.mjs";
 export { fileNameCaseFindings } from "./file-name-case.mjs";
 export { licenseDeclarationFindings };
 export { manifestValueFindings } from "./manifest-values.mjs";
@@ -37,8 +45,83 @@ export { finishedPackageFindings } from "./finished-package.mjs";
 export { packageTree } from "./package-files.mjs";
 export * from "./conformance-rules.mjs";
 
+/** The rules of the parts that a caller can leave out as a whole (`unusedRules`). */
+export const RULES_BY_PART = Object.freeze({
+  license: Object.freeze([...LICENSE_DECLARATION_RULES, ...LICENSE_TEXT_RULES]),
+  readme: Object.freeze(Object.values(README_RULES)),
+  connectorWork: Object.freeze(Object.values(CONNECTOR_WORK_RULES)),
+  manifestValues: Object.freeze([...Object.values(MANIFEST_VALUE_RULES), ...Object.values(AGENT_MANIFEST_RULES)]),
+  hostPeerImport: Object.freeze([MANIFEST_SHAPE_RULES.hostPeerValueImport]),
+  sdkCopy: Object.freeze([MANIFEST_SHAPE_RULES.sdkCopy]),
+  agentFlow: Object.freeze([...Object.values(AGENT_FLOW_RULES), ...Object.values(LLM_NEED_RULES)]),
+  finished: Object.freeze(Object.values(FINISHED_PACKAGE_RULES)),
+});
+
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const outside = (name) => (rel) => !rel.split("/").includes(name);
+
+/**
+ * The one entry of the rules: every rule about one package, in one order.
+ * `tree` holds its files (`packageTree`), `pkg` is its manifest, read as the
+ * caller treats the package. Whether a finding refuses is the caller's setting.
+ *
+ * - `unusedRules`: rule ids whose findings the caller does not want. Each part
+ *   of RULES_BY_PART that has no other rule is not run, so it cannot fail either.
+ * - `rules`: the values the rules compare with.
+ * - `finished`: see `checkExtensionFiles`.
+ * - `importedNames`: whether the rule about capitals (`fileNameCaseFindings`) also reads the
+ *   names in the imports below the server entry.
+ * - `listed`: the findings about the limits of the list, when the caller has them already.
+ * - `onFileList`: is given the findings about the limits before any other rule runs, so a file
+ *   that a later rule cannot read does not lose them.
+ * - `manifest`: the manifest for the rules that report a missing `cinatra` block.
+ * - `code`: the paths that the rules about imports, steps and roles read.
+ * - `shipped`: the paths that the rule about program files of an agent judges, or a
+ *   function that gives them; it is asked when the rule runs, so after `onFileList`.
+ * - `stepReading`: which file is a flow, and how its steps are walked
+ *   (`checkMoreRoleRules`).
+ *
+ * A file that a rule cannot read is thrown to the caller, never passed.
+ *
+ * @param {ReturnType<typeof packageTree>} tree
+ * @param {any} pkg
+ * @param {{ rules?: any, unusedRules?: ReadonlySet<string>, finished?: boolean, manifest?: any, importedNames?: boolean, listed?: any[], onFileList?: (findings: any[]) => void, code?: string[], shipped?: string[] | (() => string[]), stepReading?: any }} [options]
+ */
+export function packageFindings(tree, pkg, { rules = builtInRules(), unusedRules = new Set(), finished = false, manifest = pkg, importedNames = true, listed, onFileList, code, shipped = tree.paths, stepReading } = {}) {
+  const all = tree.paths.filter(outside(".git"));
+  const regular = all.filter(outside("node_modules"));
+  const read = code ?? regular;
+  const readText = (rel) => tree.readText(rel);
+  // `<path>/` for each exact setup page path that is a folder.
+  const setupFolders = SETUP_PAGE_FILES.filter((p) => all.some((rel) => rel.startsWith(`${p}/`))).map((p) => `${p}/`);
+  const used = (part) => RULES_BY_PART[part].some((rule) => !unusedRules.has(rule));
+  const ifUsed = (part, run) => (used(part) ? run() : []);
+
+  const limits = listed ?? fileListFindings(tree.paths.map((path) => ({ path, size: tree.size(path) })));
+  onFileList?.(limits);
+
+  return [
+    ...limits,
+    ...fileNameCaseFindings(pkg, tree.paths, { readme: used("readme"), license: used("license"), readText: importedNames ? readText : null }),
+    ...checkKindRoles(pkg, [...tree.paths, ...setupFolders].sort()),
+    ...checkManifest(tree, manifest, rules, { unusedRules }),
+    ...checkManifestShape(pkg, regular, rules),
+    ...(pkg.cinatra && typeof pkg.cinatra === "object" ? extensionKindFindings(pkg) : []),
+    ...ifUsed("license", () => [...licenseDeclarationFindings(pkg, tree.paths, readText), ...licenseTextFindings(pkg, tree.paths, readText)]),
+    ...checkAgentKindRoles(pkg),
+    ...ifUsed("readme", () => readmeFindings(pkg, readText)),
+    ...uiImportFindings(pkg, read, readText),
+    ...ifUsed("connectorWork", () => connectorWorkFindings(pkg, regular, readText)),
+    ...ifUsed("manifestValues", () => manifestValueFindings(manifest, readText, rules, tree.paths)),
+    ...ifUsed("hostPeerImport", () => hostPeerValueImportFindings(pkg, regular, readText)),
+    ...ifUsed("sdkCopy", () => sdkCopyFindings(pkg, tree.paths)),
+    ...sharingPanelsImportFindings(pkg, read, readText, SHARING_PANELS_SPECIFIERS),
+    ...checkMoreRoleRules(pkg, read, readText, stepReading),
+    ...programFileInAgentFindings(pkg, (typeof shipped === "function" ? shipped() : shipped).map((rel) => ({ rel, link: false }))),
+    ...ifUsed("agentFlow", () => agentFlowFindings(pkg, regular, readText, rules)),
+    ...(finished ? ifUsed("finished", () => finishedPackageFindings(pkg, tree.paths)) : []),
+  ].filter((finding) => !unusedRules.has(finding.rule));
+}
 
 /**
  * Check exactly the files that ship in the package, and only those files.
@@ -88,34 +171,5 @@ export function checkExtensionFiles(files, { expectedKind, rules = builtInRules(
   const hasManifest = isObject(written.cinatra);
   if (expectedKind !== undefined) pkg = { ...written, cinatra: { ...(hasManifest ? written.cinatra : {}), kind: expectedKind } };
 
-  const all = tree.paths.filter(outside(".git"));
-  const regular = all.filter(outside("node_modules"));
-  const readText = (rel) => tree.readText(rel);
-  // `<path>/` for each exact setup page path that is a folder.
-  const setupFolders = SETUP_PAGE_FILES.filter((p) => all.some((rel) => rel.startsWith(`${p}/`))).map((p) => `${p}/`);
-
-  return {
-    findings: [
-      ...listed,
-      ...fileNameCaseFindings(pkg, tree.paths, { readme: true, license: true }),
-      ...checkKindRoles(pkg, [...tree.paths, ...setupFolders].sort()),
-      ...checkManifest(tree, hasManifest ? pkg : written, rules),
-      ...licenseDeclarationFindings(pkg, tree.paths, readText),
-      ...licenseTextFindings(pkg, tree.paths, readText),
-      ...checkAgentKindRoles(pkg),
-      ...(pkg.cinatra && typeof pkg.cinatra === "object" ? extensionKindFindings(pkg) : []),
-      ...readmeFindings(pkg, readText),
-      ...uiImportFindings(pkg, regular, readText),
-      ...connectorWorkFindings(pkg, regular, readText),
-      ...checkManifestShape(pkg, regular, rules),
-      ...manifestValueFindings(hasManifest ? pkg : written, readText, rules, tree.paths),
-      ...hostPeerValueImportFindings(pkg, regular, readText),
-      ...sdkCopyFindings(pkg, tree.paths),
-      ...sharingPanelsImportFindings(pkg, regular, readText, SHARING_PANELS_SPECIFIERS),
-      ...checkMoreRoleRules(pkg, regular, readText),
-      ...programFileInAgentFindings(pkg, tree.paths.map((rel) => ({ rel, link: false }))),
-      ...agentFlowFindings(pkg, regular, readText, rules),
-      ...(finished ? finishedPackageFindings(pkg, tree.paths) : []),
-    ],
-  };
+  return { findings: packageFindings(tree, pkg, { rules, finished, listed, manifest: hasManifest ? pkg : written }) };
 }

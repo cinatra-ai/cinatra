@@ -1,6 +1,8 @@
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { loggingFieldName, shownLogsField } from "@/lib/development-logging-field";
 
 /** One row of the form. `id` is the name its checkbox posts under (`<id>LoggingEnabled`). */
 export type DevelopmentLoggingRow = {
@@ -9,6 +11,8 @@ export type DevelopmentLoggingRow = {
   description: string;
   enabled: boolean;
   directory: string;
+  /** False: the box is drawn, but a save passes over it. */
+  savable: boolean;
 };
 
 type DevelopmentLoggingSettingsPanelProps = {
@@ -36,8 +40,11 @@ export function DevelopmentLoggingSettingsPanel({
       <form action={action} className="mt-6 flex flex-col gap-4">
         {providers.map((provider) => (
           <Label key={provider.id} className="flex items-start gap-3 rounded-control border border-line bg-surface-strong px-4 py-4">
+            {provider.savable && <Input type="hidden" name={shownLogsField(provider.enabled)} value={provider.id} />}
+            {/* The key: a box takes a new setting, also after somebody changed it. */}
             <Checkbox
-              name={`${provider.id}LoggingEnabled`}
+              key={String(provider.enabled)}
+              name={loggingFieldName(provider.id)}
               defaultChecked={provider.enabled}
               className="mt-1"
             />
