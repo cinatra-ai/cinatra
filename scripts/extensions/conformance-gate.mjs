@@ -110,7 +110,7 @@ import {
   checkConnectorManifestBorder,
 } from "./lib/conformance-rules.mjs";
 import { fileNameCaseFindings } from "../../packages/extensions/check/src/file-name-case.mjs";
-import { contextPortFindings, fsAndEnvFindings, importFindings } from "../../packages/extensions/check/src/source-rules.mjs";
+import { contextPortFindings, FOLDERS_NOT_ENTERED, fsAndEnvFindings, importFindings } from "../../packages/extensions/check/src/source-rules.mjs";
 import { stripComments } from "../audit/lib/strip-comments.mjs";
 // cinatra#5421: the manifest rules (`checkManifest`) live in the shared rules, so
 // the install road runs the same code; this script keeps exporting the one it
@@ -131,7 +131,7 @@ const DOC_EXTENSIONS = [".md", ".json"];
 // observed in this checker's fleet spot-check ships source-only-via-dist).
 // The packlist check (npm pack, independent of this walk) still covers a
 // published dist/ directory's CONTENTS for the packaging rule.
-const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", "coverage"]);
+const SKIP_DIRS = new Set(FOLDERS_NOT_ENTERED);
 
 /** Walk every file under `root` (source + doc/manifest extensions), skipping
  * build/VCS noise dirs. Callers filter by extension/scope as needed. */
@@ -894,12 +894,16 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // (eslint.config.mjs, tools/, root-level test configs) is real content but
   // outside the extension→host boundary this gate polices. See `isInScope`.
   const inScope = scopedFiles(allFiles, pkg);
-  const inScopeSource = inScope.filter(isSourceFile);
   // cinatra#7012: the private name and internal host rules read the files npm publishes,
   // whatever their ending. A file with a zero byte is not read as text. Without npm's
   // list they read nothing, and `checkPacklist` fails the package.
   // npm's list for this run: made once, here, and handed on. The next run makes its own.
   const packlist = resolvePacklist(packageDir);
+  // The source files that are read are published ones, by npm's list: it reads patterns in
+  // `files`, such as `src/**/*.ts`, their order, and `.npmignore`. Without `files` only those in
+  // src/ and cinatra/ count. Without npm's list `isInScope` alone says it.
+  const packedNames = packlist.files && new Set(packlist.files);
+  const inScopeSource = (packedNames ? (Array.isArray(pkg.files) ? allFiles : inScope).filter((rel) => packedNames.has(rel)) : inScope).filter(isSourceFile);
   const publishedTexts = new Map();
   for (const rel of packlist.files ?? []) {
     const bytes = readFileSync(join(packageDir, rel));
@@ -909,16 +913,21 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // by the UI imports rule, the sharing panels rule and the setup page files rule.
   let regularFiles;
   let namedFiles;
+  // The rules over the source files; a file that does not parse is an error of the check.
+  let imports;
+  let ports;
+  let fsAndEnv;
   try {
     regularFiles = uiImportFiles(packageDir);
     namedFiles = uiImportFiles(packageDir, { nested: true });
+    const readText = (rel) => readFileSync(join(packageDir, rel), "utf8");
+    imports = importFindings(pkg, inScopeSource, readText, rules);
+    ports = contextPortFindings(folderTree(packageDir, packlist), pkg, readText, rules);
+    fsAndEnv = fsAndEnvFindings(pkg, inScopeSource, readText, { fs: NODE_FS_ALLOWLIST, env: PROCESS_ENV_ALLOWLIST });
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;
   }
-
-  // The text of a file without its comments, as the rules over the source text read it.
-  const readCode = (rel) => stripComments(readFileSync(join(packageDir, rel), "utf8"));
 
   const findings = [
     // cinatra#7010: a file whose path differs from an expected one only in capitals,
@@ -928,12 +937,12 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
       published: packlist.files ?? namedFiles,
       readme: true,
     }),
-    ...importFindings(pkg, inScopeSource, readCode, rules),
+    ...imports,
     ...checkManifest(packageDir, pkg, rules, { packed: packlist }),
-    ...contextPortFindings(folderTree(packageDir, packlist), pkg, readCode, rules),
+    ...ports,
     ...checkPacklist(pkg, packlist, () => existsSync(join(packageDir, ".npmignore"))),
     ...checkHygiene((rel) => publishedTexts.get(rel), [...publishedTexts.keys()]),
-    ...fsAndEnvFindings(pkg, inScopeSource, readCode, { fs: NODE_FS_ALLOWLIST, env: PROCESS_ENV_ALLOWLIST }),
+    ...fsAndEnv,
     // cinatra#3828: the kind role rules, over this package's manifest and its
     // files (`setupPageRuleFiles`): every regular file of the tree, as core
     // reads every file of the pinned commit, and every published regular file

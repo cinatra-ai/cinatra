@@ -1855,60 +1855,42 @@ Seven rules read the source text of an extension package:
 stand in `packages/extensions/check/src/source-rules.mjs`. The gate
 `scripts/extensions/conformance-gate.mjs` asks them; an installation does not.
 
-They are patterns over a text, not a reading of the code. The gate takes the
-comments out of the text first (`scripts/audit/lib/strip-comments.mjs`, with its
-own limits). The scope of each rule is its pattern: a form that the pattern does
-not match is not read.
+They read the code: each file is parsed, so a comment and a text in quotes, in a
+template or between tags are no code. A file that does not parse ends the check
+with an error, never with a pass. The start file is always parsed, another file
+only when its text holds a part of what the rule looks for.
 
 **What they read**
 
-- **An import** (`IMPORT_PATTERNS`), with a module name in quotes:
-  `import <names> from "…"` with a blank before the names, before `from` and
-  after it; `import "…"` with a blank; `export <names> from "…"` with a blank
-  before the names and after `from`; `require("…")`; `import("…")`. Names are
-  letters from `a` to `z`, digits, `_`, `*`, `{`, `}`, commas and blanks.
-- **The file system** (`FS_IMPORT_RE`): `fs` or `fs/promises`, with or without
-  `node:`, in quotes after `from` and a blank, in `require(` or in `import(`.
-- **The environment:** the text `process.env`.
-- **A port** (`CTX_ACCESS_RE`): the text `ctx.<name>`, in the start file and in
-  each file it exports from with `export * from "./…"` or
-  `export { … } from "./…"` (`LOCAL_REEXPORT_RE`), one step.
-- **The start file:** the text that `exports` gives for `cinatra.serverEntry`;
-  of an object its `default`, else its first text; without an entry there, the
-  path that `serverEntry` itself names.
+- **A module that is named**, for the four import rules and the file system rule:
+  an import with or without names; an export from a file; `import x =
+  require("…")`; `import("…")` in code and in a type; and a call of a function
+  whose name ends in `require`, also as a member (`module.require("…")`). The
+  module name is a text in quotes or a template without a value in it, also in
+  brackets or with a type given to it (`"…" as const`). Blanks, line breaks, the
+  letters of the names and further arguments make no difference.
+- **The file system:** a module named `fs` or `fs/promises`, with or without
+  `node:`.
+- **The environment:** `env` taken from `process`: `process.env`,
+  `process?.env`, `process!.env`, `(process as T).env`, also when `process` is
+  itself a member (`globalThis.process.env`), and `typeof process.env`.
+- **A port:** a name taken from `ctx` in the same ways, in the start file and in
+  each file it exports from by a name with `./` or `../`, one step: `export *`,
+  `export * as name`, or `export { … }` with at least one name that is no type.
+  The exact file is looked for first, then one with a source ending added, then
+  the source of a built name (`./a.js` for `a.ts`). A name that leads into a
+  folder that is not entered (see below) is not followed.
+- **The start file:** the one the loader takes for `cinatra.serverEntry`; of the
+  conditions in `exports` it is `import`, then `default`, then `require`. Without
+  an entry in `exports` it is the path that `serverEntry` itself names. When the
+  built file is not there, its source file is read.
 - **The files** of the import, file system and environment rules: those with the
-  ending `.ts`, `.tsx`, `.mts`, `.cts`, `.mjs`, `.cjs`, `.js` or `.jsx` under a
-  name in `files` of `package.json`, or under `src/` and `cinatra/` when `files`
-  is missing or empty. A name is compared as it is written, without a slash at
-  its end; an entry with `!` leaves out what lies under its name. Folders named
-  `dist`, `build`, `.next`, `coverage`, `node_modules` and `.git` are not entered.
-
-**Not read today; the next change of these rules reads them**
-
-- A form without the blank that the language does not need:
-  `import{a}from"@/lib/a"`, `import"@/a"`, `export{x}from"./boot"`,
-  `export*from"./boot"`; and one with a blank the pattern does not know:
-  `require ("…")`, `ctx .name`, a line break before `.name` or `.env`.
-- For the four import rules, a name with `$` or a letter outside `a` to `z`, or
-  in quotes, between `import` or `export` and `from`.
-- `import "node:fs"` without a name.
-- A module name in a template without a value; and, for the four import rules, one
-  with a type (`"…" as const`) and one before a second argument or a comma.
-- `ctx?.name`, `ctx!.name`, `(ctx as T).name`; the same three of `process`.
-- `export * as name from "./…"` in the start file.
-- The exact file that a re-export names: its ending is taken off first, so
-  `./boot.cjs` can give `boot.mjs`, and `./boot.service` is looked up as `boot`.
-- The conditions of `exports` in the order of the loader (`import`, `default`,
-  `require`).
-- In `files`: a name with `./` or `/` before it (`./src`), a pattern
-  (`src/**/*.ts`), the order of the entries, and the empty list. The next change
-  takes the list of files that npm publishes, which also reads `.npmignore` and
-  the files of `main` and `bin`.
-
-These are reported today although nothing is wrong, and the next change stops it:
-a text in quotes, in a template or between tags that mentions an import, `ctx.name`
-or `process.env`; `export { type T } from "./…"`, which makes the other file a
-file of ports; and a re-export into a folder that is not entered.
+  ending `.ts`, `.tsx`, `.mts`, `.cts`, `.mjs`, `.cjs`, `.js` or `.jsx` that npm
+  publishes. npm's own list decides: it follows patterns in `files` and their
+  order, reads `.npmignore`, and adds the files of `main` and `bin`. When `files` is missing, only published files under
+  `src/` and `cinatra/` are read. When npm makes no list, which fails the package
+  by itself, the plain names in `files` count. Folders named `dist`, `build`,
+  `.next`, `coverage`, `node_modules` and `.git` are not entered.
 
 **Not read, without a stage yet**
 
@@ -1921,8 +1903,8 @@ file of ports; and a re-export into a folder that is not entered.
 - A built file in a folder other than `dist/`, and `"<package>/dist"` itself.
 - `ctx["name"]`, `const { name } = ctx`, `register({ name })`, a context under
   another name, and a function of another file that is called with it.
-- A file that the start file imports and then exports, and a second step of
-  re-exports.
+- A file that the start file imports and then exports, a second step of
+  re-exports, and `export * from "."` or `".."`.
 - `process["env"]`, `const { env } = process`, `process` under another name,
   `env` from `node:process`, and `import.meta.env`.
 - `process.getBuiltinModule("fs")`, and packages that read files for the caller.

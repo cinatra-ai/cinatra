@@ -1,47 +1,79 @@
-// The rules over the text of a package's source files: what it imports, which host ports its
-// start file uses, and that it reads neither the file system nor process.env (cinatra#7012).
+// The rules over a package's source files: what they import, which host ports the start file
+// uses, and that they read neither the file system nor process.env (cinatra#7012).
 // Only the gate of the repositories asks them today; an install does not.
 //
-// `readCode(rel)` gives the text of a file without its comments. `tree` is the package as in
-// ./package-files.mjs; only its `isFile` is asked for. The caller says which files are read.
-//
-// The rules are patterns over a text. What they read, and which ordinary forms they do not read,
-// stands in scripts/audit/extension-coupling-gates.md, "The rules over the source text of a package".
+// Each rule reads the syntax tree of a file, so a text in quotes and a comment are no code. What they
+// read, and what they do not, stands in scripts/audit/extension-coupling-gates.md, "The rules over
+// the source text of a package".
+// `readText(rel)` gives the text of a file. The start file is always parsed, another file only when
+// its text can hold what the rule looks for; one that does not parse is a ScannerError. The caller
+// says which files are read.
 
 import { posix } from "node:path";
-import { CTX_NON_PORT_KEYS, SOURCE_RULES, candidateFile } from "./conformance-rules.mjs";
+import { CODE_FILE_RE, CTX_NON_PORT_KEYS, SOURCE_RULES, candidateFile, declaredServerEntry, loadTypeScriptParser, parseCodeFile, walkTree } from "./conformance-rules.mjs";
+
+/** Calls `visit` on every node of the code file `rel`. */
+function everyNode(ts, rel, text, visit) {
+  walkTree(ts, parseCodeFile(ts, rel, text, rel), visit);
+}
+
+/** The value itself, without brackets around it, a type given to it (`as`, `satisfies`, `<…>`) or a `!` behind it. */
+function plainValue(ts, node) {
+  let value = node;
+  while (ts.isParenthesizedExpression(value) || ts.isNonNullExpression(value) || ts.isAsExpression(value) || ts.isSatisfiesExpression(value) || ts.isTypeAssertionExpression(value)) value = value.expression;
+  return value;
+}
+
+/**
+ * The name a node takes from the value `owner`, or null: `owner.name`, `owner?.name`,
+ * `owner!.name`, in code or in a type (`typeof owner.name`). The owner can itself be a
+ * member of that name (`this.owner.name`).
+ */
+function memberOf(ts, node, owner) {
+  if (ts.isQualifiedName(node)) return (ts.isIdentifier(node.left) ? node.left : node.left.right).text === owner ? node.right.text : null;
+  if (!ts.isPropertyAccessExpression(node)) return null;
+  const value = plainValue(ts, node.expression);
+  const name = ts.isPropertyAccessExpression(value) ? value.name : value;
+  return ts.isIdentifier(name) && name.text === owner ? node.name.text : null;
+}
+
+/**
+ * The module a node names, or null: an import with or without names, an export from a file,
+ * `import x = require("…")`, `import("…")` in code or in a type, and a call of a function whose
+ * name ends in `require`. The name is a text in quotes or a template without a value in it, also
+ * with a type given to it (`"…" as const`).
+ */
+function moduleNamedBy(ts, node) {
+  let named = null;
+  if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) named = node.moduleSpecifier;
+  else if (ts.isExternalModuleReference(node)) named = node.expression;
+  else if (ts.isImportTypeNode(node)) named = ts.isLiteralTypeNode(node.argument) ? node.argument.literal : null;
+  else if (ts.isCallExpression(node)) {
+    const called = plainValue(ts, node.expression);
+    const name = ts.isPropertyAccessExpression(called) ? called.name : called;
+    if (called.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(name) && name.text.endsWith("require"))) named = node.arguments[0];
+  }
+  const text = named && plainValue(ts, named);
+  return text && ts.isStringLiteralLike(text) ? text.text : null;
+}
 
 // ---------------------------------------------------------------------------
 // 1. Imports — only public SDK entrypoints, no core-internal/deep-dist/
 //    undeclared-peer imports.
 // ---------------------------------------------------------------------------
 
-// Deliberately NARROW, real-import-syntax-anchored patterns — a loose
-// "from" + quoted-string scan false-matched arbitrary prose ("derived from
-// 'x'", a redacted "all fields stripped" placeholder, etc.) during this
-// checker's own fleet spot-check. Each pattern anchors on the actual
-// import/require/export keyword so it cannot cross a statement boundary:
-//   - static import with bindings: `import {a, b as c} from "x"` / `import *
-//     as ns from "x"` / `import type T from "x"` (bindings restricted to
-//     identifier/comma/space/braces/asterisk/"as"/"type" characters only)
-//   - bare side-effect import: `import "x"`
-//   - re-export: `export {a} from "x"` / `export * from "x"`
-//   - `require("x")`
-//   - dynamic `import("x")`
-const IMPORT_PATTERNS = [
-  /\bimport\s+(?:type\s+)?[\w*\s{},]+\s+from\s+["']([^"']+)["']/g,
-  /\bimport\s+["']([^"']+)["']/g,
-  /\bexport\s+(?:type\s+)?[\w*\s{},]*\s*from\s+["']([^"']+)["']/g,
-  /\brequire\(\s*["']([^"']+)["']\s*\)/g,
-  /\bimport\(\s*["']([^"']+)["']\s*\)/g,
-];
+/** What the text of a file has to hold before its imports are read: a part of a name the rule can refuse. */
+const REFUSED_NAME_PART = /@\/|dist\/|@cinatra-ai\//;
 
-function extractImportSpecifiers(fileText) {
-  const specs = [];
-  for (const re of IMPORT_PATTERNS) {
-    for (const m of fileText.matchAll(re)) specs.push(m[1]);
-  }
-  return specs;
+/** The modules the code file `rel` names, one entry for each place. */
+function modulesNamedIn(rel, text) {
+  const ts = loadTypeScriptParser();
+  const found = [];
+  everyNode(ts, rel, text, (node) => {
+    const name = moduleNamedBy(ts, node);
+    if (name !== null) found.push(name);
+  });
+  return found;
 }
 
 function subpathFor(specifier, pkgName) {
@@ -51,13 +83,14 @@ function subpathFor(specifier, pkgName) {
 }
 
 /** RULE: a source file imports of the host only what the SDK packages declare and the modules the host serves. */
-export function importFindings(pkg, relFiles, readCode, rules) {
+export function importFindings(pkg, relFiles, readText, rules) {
   const findings = [];
   const ownName = pkg.name;
 
   for (const rel of relFiles) {
-    const text = readCode(rel);
-    for (const spec of extractImportSpecifiers(text)) {
+    const text = readText(rel);
+    if (!REFUSED_NAME_PART.test(text)) continue;
+    for (const spec of modulesNamedIn(rel, text)) {
       if (spec.startsWith(".") || spec.startsWith("/")) continue; // relative/own-tree
       if (spec.startsWith("node:")) continue; // node builtins handled by the fs-ban rule
       if (spec === "@/" || spec.startsWith("@/")) {
@@ -132,48 +165,44 @@ export function importFindings(pkg, relFiles, readCode, rules) {
 // 3. ctx-port discipline — register(ctx) uses documented ports only.
 // ---------------------------------------------------------------------------
 
-const CTX_ACCESS_RE = /\bctx\.([A-Za-z_$][\w$]*)/g;
+/** Whether an export declaration gives names of the other file on that are more than types: `export *`, also under one name, or a name without `type`. */
+function givesValuesOn(ts, node) {
+  if (node.isTypeOnly) return false;
+  if (!node.exportClause || !ts.isNamedExports(node.exportClause)) return true;
+  return node.exportClause.elements.some((name) => !name.isTypeOnly);
+}
+
+/** The folders of a package whose files the rules over the source files do not read: tools and builds write them. */
+export const FOLDERS_NOT_ENTERED = Object.freeze(["node_modules", ".git", "dist", "build", ".next", "coverage"]);
+
+/** The code file that the start file `entry` exports from under the relative name `from`, or null; none in a folder of the list above that this name enters. */
+function fileExportedFrom(tree, entry, from) {
+  if (from.split("/").some((part) => FOLDERS_NOT_ENTERED.includes(part))) return null;
+  return codeFileOf(tree, posix.join(posix.dirname(entry), from));
+}
+
+/** The code file a path names: the file itself, one with a source ending added, or the source file of a built name (`a.js` for `a.ts`). */
+function codeFileOf(tree, rel) {
+  const file = candidateFile(tree, rel) ?? candidateFile(tree, rel.replace(/\.[^./]+$/, ""));
+  return file !== null && CODE_FILE_RE.test(file) ? file : null;
+}
 
 /**
- * Resolve `cinatra.serverEntry` (an exports-map key, e.g. "./register") to
- * the on-disk file it points at, the same resolution
- * `runtime-loader.resolveDeclaredServerEntry` performs host-side. Returns
- * null when it can't be resolved (reported as a separate, distinct finding
- * by the caller — a dangling serverEntry is itself a real problem, but not
- * this check's job to report twice).
+ * The file `cinatra.serverEntry` names, as the loader finds it (`declaredServerEntry`: of the
+ * conditions of an `exports` entry `import` is first, then `default`, then `require`), or its source
+ * file when the built one is not there. Null when there is none, or when it is no code file;
+ * `manifest.server-entry-unresolved` reports an entry that cannot be loaded.
  */
-function resolveServerEntryFile(tree, pkg) {
-  const entry = pkg?.cinatra?.serverEntry;
-  if (typeof entry !== "string") return null;
-  const target = pkg.exports?.[entry];
-  if (typeof target === "string") {
-    const rel = target.replace(/^\.\//, "");
-    return tree.isFile(rel) ? rel : candidateFile(tree, rel.replace(/\.[^./]+$/, ""));
-  }
-  // `target` can also be a CONDITIONAL exports subtree ({types, default, ...})
-  // rather than a bare string — resolveDeclaredServerEntry's host-side
-  // authority handles the full conditions algorithm; this is a lighter mirror
-  // that just takes the conditional entry's "default" (or first string value)
-  // as the best-effort target.
-  if (target && typeof target === "object") {
-    const candidate = target.default ?? Object.values(target).find((v) => typeof v === "string");
-    if (typeof candidate === "string") {
-      const rel = candidate.replace(/^\.\//, "");
-      if (tree.isFile(rel)) return rel;
-    }
-  }
-  // Literal-fallback: `serverEntry` not found in (or package has no)
-  // `exports` — treat it as a direct relative path (with a source extension
-  // guessed), the same fallback the host's `resolveDeclaredServerEntry`
-  // applies when an extension omits an exports map entirely.
-  const literal = entry.replace(/^\.\//, "");
-  return candidateFile(tree, literal);
+function serverEntryFileOf(tree, pkg) {
+  const rel = pkg?.cinatra ? declaredServerEntry(pkg)?.rel : undefined;
+  if (!rel) return null;
+  return codeFileOf(tree, rel);
 }
 
 /**
  * ctx-port discipline: register(ctx)/bootstrap(ctx)/destroy(ctx) may only
  * use documented `ExtensionHostContext` ports. SCOPE, deliberately narrow: a
- * static regex scan of ONLY the resolved `cinatra.serverEntry` module (the
+ * reading of ONLY the resolved `cinatra.serverEntry` module (the
  * one file the SDK ABI guarantees receives `ExtensionHostContext` — see
  * `register.ts`'s `ExtensionServerEntry`). Any other `ctx`-named parameter
  * elsewhere in the package (a webhook handler's `WebhookContext`, a devSetup
@@ -182,7 +211,8 @@ function resolveServerEntryFile(tree, pkg) {
  * source tree for a bare `ctx.` produced exactly that false-positive class
  * during this checker's own fleet spot-check. This is a heuristic, not a
  * type-aware call-graph analysis: a ctx-taking helper imported into
- * serverEntry and called with a RENAMED ctx parameter is not followed. It
+ * serverEntry and called with ctx is not followed, and a `ctx` of another
+ * kind inside the files read (a callback's own parameter) counts as the host's. It
  * DOES follow one level of local relative RE-EXPORT from the entry file
  * (`export {bootstrap} from "./bootstrap"` / `export * from "./lifecycle"`)
  * — the `register`/`bootstrap`/`destroy` ABI hooks are commonly split across
@@ -190,35 +220,33 @@ function resolveServerEntryFile(tree, pkg) {
  * that entirely would be a material blind spot on exactly the lifecycle
  * hooks this check exists for.
  */
-const LOCAL_REEXPORT_RE = /\bexport\s+(?:\*|\{[^}]*\})\s+from\s+["'](\.\.?\/[^"']+)["']/g;
-
-export function contextPortFindings(tree, pkg, readCode, rules) {
+export function contextPortFindings(tree, pkg, readText, rules) {
   const findings = [];
-  const entryFile = resolveServerEntryFile(tree, pkg);
+  const entryFile = serverEntryFileOf(tree, pkg);
   if (!entryFile) return findings;
 
+  const ts = loadTypeScriptParser();
   const filesToScan = [entryFile];
-  const entryText = readCode(entryFile);
-  for (const m of entryText.matchAll(LOCAL_REEXPORT_RE)) {
-    const resolved = candidateFile(tree, posix.join(posix.dirname(entryFile), m[1]).replace(/\.[^./]+$/, ""));
-    if (resolved && !filesToScan.includes(resolved)) filesToScan.push(resolved);
-  }
-
   const seen = new Set();
+  // The list grows only while its first file, the entry, is read.
   for (const file of filesToScan) {
-    const text = file === entryFile ? entryText : readCode(file);
-    for (const m of text.matchAll(CTX_ACCESS_RE)) {
-      const name = m[1];
-      if (rules.hostPortNames.has(name) || CTX_NON_PORT_KEYS.has(name)) continue;
+    everyNode(ts, file, readText(file), (node) => {
+      if (file === entryFile && ts.isExportDeclaration(node) && givesValuesOn(ts, node)) {
+        const from = moduleNamedBy(ts, node);
+        const beside = from !== null && /^\.\.?\//.test(from) ? fileExportedFrom(tree, entryFile, from) : null;
+        if (beside && !filesToScan.includes(beside)) filesToScan.push(beside);
+      }
+      const name = memberOf(ts, node, "ctx");
+      if (name === null || rules.hostPortNames.has(name) || CTX_NON_PORT_KEYS.has(name)) return;
       const key = `${file}:${name}`;
-      if (seen.has(key)) continue;
+      if (seen.has(key)) return;
       seen.add(key);
       findings.push({
         rule: SOURCE_RULES.undocumentedPort,
         file,
         detail: `ctx.${name} is not one of the documented host ports (${[...rules.hostPortNames].join(", ")}) — register(ctx) may only use documented ports.`,
       });
-    }
+    });
   }
   return findings;
 }
@@ -227,27 +255,37 @@ export function contextPortFindings(tree, pkg, readCode, rules) {
 // #981/#982 deny-by-default: node:fs and process.env.
 // ---------------------------------------------------------------------------
 
-// `importFindings` skips `node:` specifiers; this rule reads those of the file
-// system: after `from`, in `require(…)` and in `import(…)`.
-const FS_IMPORT_RE = /(?:from\s+|require\(\s*|import\(\s*)["'](node:)?fs(\/promises)?["']/;
+// `importFindings` skips `node:` modules, so this is the only rule that reads an import of the
+// file system, in every form.
+const FS_MODULE_RE = /^(?:node:)?fs(?:\/promises)?$/;
+
+/** Whether the code file `rel` takes `env` from `process`. */
+function readsProcessEnv(rel, text) {
+  const ts = loadTypeScriptParser();
+  let reads = false;
+  everyNode(ts, rel, text, (node) => {
+    if (memberOf(ts, node, "process") === "env") reads = true;
+  });
+  return reads;
+}
 
 /**
  * RULE: a source file reads no file system and no process.env. `allowed` names the files the caller
  * lets through, each as `<package name>:<path>`: one list for the file system, one for process.env.
  */
-export function fsAndEnvFindings(pkg, relFiles, readCode, allowed) {
+export function fsAndEnvFindings(pkg, relFiles, readText, allowed) {
   const findings = [];
   for (const rel of relFiles) {
     const key = `${pkg.name}:${rel}`;
-    const text = readCode(rel);
-    if (FS_IMPORT_RE.test(text) && !allowed.fs.has(key)) {
+    const text = readText(rel);
+    if (/\bfs\b/.test(text) && !allowed.fs.has(key) && modulesNamedIn(rel, text).some((name) => FS_MODULE_RE.test(name))) {
       findings.push({
         rule: SOURCE_RULES.fileSystem,
         file: rel,
         detail: 'imports "node:fs"/"fs" — extension source must not perform direct filesystem logging/IO; use ctx.logger.capture (or the relevant host port) instead (cinatra#981).',
       });
     }
-    if (/\bprocess\.env\b/.test(text) && !allowed.env.has(key)) {
+    if (/\bprocess\b/.test(text) && !allowed.env.has(key) && readsProcessEnv(rel, text)) {
       findings.push({
         rule: SOURCE_RULES.processEnv,
         file: rel,

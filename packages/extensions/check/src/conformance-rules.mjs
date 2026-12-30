@@ -1305,7 +1305,7 @@ function scriptKindOf(ts, rel) {
 }
 
 /** `text` parsed as the code file `rel`; a file that does not parse is a ScannerError naming `label`. */
-function parseCodeFile(ts, rel, text, label) {
+export function parseCodeFile(ts, rel, text, label) {
   const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKindOf(ts, rel));
   const diag = sf.parseDiagnostics ?? [];
   if (diag.length) {
@@ -1323,7 +1323,7 @@ const OBJECTS_PROVIDER_NAMES =
  * Visits every node of a syntax tree, each before its children and these in the order they stand.
  * It keeps a stack of its own: a long chain of operators or calls is deeper than the call stack.
  */
-function walkTree(ts, root, visit) {
+export function walkTree(ts, root, visit) {
   const open = [root];
   while (open.length > 0) {
     const node = open.pop();
