@@ -24,11 +24,16 @@
  *     query and no template is parsed.
  *   - THE DATA EDGES, as the product reads them (`readStepDataEdges`): a flow without a
  *     list of them gives none, though the run connects it by equal names.
- * Such a row is a finding.
+ * Such a row is a finding. Only an edge from the read to the row proves it.
  *
- * NOT READ IN THIS STAGE (each is a note for the next one). A text or list row that takes
- * `text` or `contents` straight from any other content read is named on the run as "not
- * read in this stage" and does not fail: an address from an extract step with another query
+ * NAMED, NEVER REFUSED ("not read in this stage"; each is a note for the next one). A text
+ * or list row that `text` or `contents` of any content read can reach through steps in
+ * between, one or more, of any kind: a template, an extract step, a model, a tool, a
+ * sub-flow, also one that takes a start value, a context pick or another item beside it.
+ * What such a step makes of the text is not read. Two kinds end the way: a publishing step,
+ * which answers what it did, and a question to a person, which gives the person's answer.
+ * Another content read ends it too: what it answers is the item it reads. And a text or
+ * list row that takes `text` or `contents` straight from any other content read: an address from an extract step with another query
  * or another template, also one that differs in a space, or from another step or a start
  * value; an answer that takes another way into the extract step; an `artifactId` that is more than one placeholder or is written out; a batch
  * (`references`); `data` that is written as text. Whether a step is a content read is
@@ -36,9 +41,8 @@
  * rendered is read with a mark in place of each `{{ }}`, up to its first `}}`. Not seen at
  * all: a step whose `tool` is a template itself, whole or in part, or whose text is no JSON
  * object with these marks in it (one with `{% if %}`, one with a `}}` inside an expression,
- * one that is a single placeholder); a step that is written into the list `nodes` itself, where the product's own walk does not go; a text
- * that passes another step on its way to the row; a text the agent files as an item in the
- * same run (`artifact_materialize`, `contentFrom`); the record of an item
+ * one that is a single placeholder); a step that is written into the list `nodes` itself, where the product's own walk does not go; a text the agent files as an item in the
+ * same run (`artifact_materialize`, `contentFrom`) and shows from that item, when no edge leads from the text to the row; the record of an item
  * (`artifacts_get`); rows of kind artifacts, and agents without a review of their own.
  *
  * AN ABSENT PACK. A pack pinned only for development that is not checked out is named on
@@ -145,12 +149,19 @@ export function judgeDocument(product, document) {
   const reads = [...steps.keys()].filter(isContentRead);
   const approvedReads = new Set(reads.filter((step) => into(step, addressInput(step)).some(givesAddress)));
 
+  const isReadText = ({ source, output }) => reads.includes(source) && ["text", "contents"].includes(output);
+  /** Whether a text can go on through a step: not when it is a read, publishes or asks a person. */
+  const goesThrough = (step) => !reads.includes(step) && step.metadata?.cinatra?.publishes !== true && !["InputMessageNode", "PluginInputMessageNode"].includes(step.component_type);
+  /** The steps that a text of a content read can reach. A step added while the set is walked is walked too. */
+  const reached = new Set(edges.filter(isReadText).map((edge) => edge.destination).filter(goesThrough));
+  for (const step of reached) for (const { source, destination } of edges) if (source === step && goesThrough(destination)) reached.add(destination);
+
   const rows = [];
   for (const [step, id] of steps) {
     for (const row of rowsOf(step)) {
-      const from = into(step, row.input).filter(({ source, output }) => reads.includes(source) && ["text", "contents"].includes(output));
-      const repeats = (edge) => row.kind !== "list" && edge.output === "text" && approvedReads.has(edge.source);
-      rows.push({ step: id, input: row.input, repeats: from.some(repeats), notRead: from.length > 0 && !from.some(repeats) });
+      const ways = into(step, row.input);
+      const repeats = row.kind !== "list" && ways.some(({ source, output }) => output === "text" && approvedReads.has(source));
+      rows.push({ step: id, input: row.input, repeats, notRead: !repeats && ways.some((edge) => isReadText(edge) || reached.has(edge.source)) });
     }
   }
   return { rows, approvedReads: approvedReads.size };
@@ -214,7 +225,7 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
   if (fresh.length) lines.push(`${TAG} FAIL  a pinned agent shows the approved item's text in a row of its own (core puts the item on the card; remove the row):`, ...fresh.map((i) => `  + ${i}  ${found.get(i)}`));
   if (stale.length) lines.push(`${TAG} FAIL  recorded items that are gone (remove them from ${LIST_REL}):`, ...stale.map((i) => `  - ${i}`));
   if (recorded.length) lines.push(`${TAG} recorded (each with its issue in ${LIST_REL}):`, ...recorded.map((i) => `  = ${i}  ${found.get(i)}`));
-  if (otherForms.length) lines.push(`${TAG} not read in this stage (the row takes its text from a content read in another form; not judged):`, ...otherForms.map((i) => `  ? ${i}`));
+  if (otherForms.length) lines.push(`${TAG} not read in this stage (the row takes its text from a content read in another form, or through steps in between; not judged):`, ...otherForms.map((i) => `  ? ${i}`));
   if (notRead.length) lines.push(`${TAG} not read (not checked out, pinned only for development): ${notRead.join(", ")}; their recorded items are not judged.`);
   ok &&= fresh.length + stale.length === 0;
   const summary = `${counts.packsRead} pack(s) read, ${counts.agentsRead} agent flow(s) read, ${counts.agentsJudged} of them with a review; ${counts.approvedReads} read(s) of an approved item, ${counts.rowsRead} text or list row(s); ${found.size} of them repeat the item, ${recorded.length} of them recorded; ${otherForms.length} not read in this stage.`;

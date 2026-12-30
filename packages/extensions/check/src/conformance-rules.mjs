@@ -38,8 +38,12 @@ import {
   hasConnectorExecutorBlock,
   validateAssistantConfig,
 } from "./assistant-declaration.mjs";
-import { contextSlotProblemsInFlow } from "./context-slots.mjs";
-import { authoredCatchFindings, environmentPlaceholderFindings } from "./agent-flow.mjs";
+import { contextSlotProblemsInFlow, SCOPED_PACKAGE_NAME_RE } from "./context-slots.mjs";
+import { authoredCatchFindings, environmentPlaceholderFindings, modelStepPlaceFindings } from "./agent-flow.mjs";
+import { visibleInputFindings } from "./agent-flow-inputs.mjs";
+import { reviewTargetFindings } from "./agent-flow-review.mjs";
+import { builtInRules } from "./constants.mjs";
+import { UnreadableNeed, llmRequirementsFromFlow, sameNeeds } from "./llm-requirements.mjs";
 
 /**
  * Does the declared SDK ABI range ADMIT the host ABI? (cinatra#5131)
@@ -100,6 +104,17 @@ export function isSdkAbiRangeAdmitted(hostAbi, range) {
  * ports — never flagged by the ctx-port-discipline check.
  */
 export const CTX_NON_PORT_KEYS = new Set(["abiVersion", "packageName"]);
+
+/** The rules over the text of a package's source files; their names stand here, beside their day. */
+export const SOURCE_RULES = Object.freeze({
+  coreInternal: "imports.core-internal",
+  deepDist: "imports.deep-dist",
+  undeclaredSdkSubpath: "imports.undeclared-sdk-subpath",
+  nonSdkFirstParty: "imports.non-sdk-first-party",
+  undocumentedPort: "ctx-ports.undocumented-access",
+  fileSystem: "fs-ban.direct-filesystem-access",
+  processEnv: "env-ban.direct-process-env-access",
+});
 
 /** The host capability that hands a connector the objects provider (cinatra#4529). */
 export const OBJECTS_INTEGRATION_ROAD = "@cinatra-ai/host:objects-integration";
@@ -330,6 +345,7 @@ export const RULE_DAYS = Object.freeze({
     "manifest.logo-too-large",
   ],
   "2026-12-29": [
+    "connector.asks-model",
     "install.lifecycle-script",
     "install.machine-code",
     "connector.undeclared-skill",
@@ -337,8 +353,20 @@ export const RULE_DAYS = Object.freeze({
     "flow.catch-node-or-reserved-name",
     "manifest.sdk-abi-range-missing",
     "flow.environment-placeholder",
+    "flow.visible-input-not-asked",
     "manifest.dependency-kind-retired",
     "manifest.kind-retired",
+  ],
+  "2026-12-30": [
+    "manifest.agent-llm-requirements-differs",
+    "manifest.agent-llm-requirements-missing",
+    "flow.model-step-not-read",
+    "flow.review-targets-not-supplied",
+    "manifest.agent-dependencies-invalid",
+    "manifest.connector-access-config-invalid",
+    "manifest.dependency-git-reference",
+    "manifest.migrations-retired",
+    "manifest.package-identity",
   ],
 });
 
@@ -361,10 +389,6 @@ export const SUBMISSION_RULES = Object.freeze({
 
 /** The fields, in the order they are read and reported. */
 export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys", "category", "outsideSystem", "settingsOwner", "signInMethods"]);
-
-// The scoped shape the connector handler requires of a connector's own package
-// name (SCOPED_PACKAGE_NAME_RE in packages/extensions/src/connector-handler.ts).
-const SCOPED_PACKAGE_NAME_RE = /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
 
 /**
  * The fields of one `cinatra` block that are present, values as written, or
@@ -1172,6 +1196,15 @@ export const AGENT_DEFINITION_PATHS = Object.freeze(["cinatra/oas.json"]);
 /** A name that differs from an expected one only in capitals; the rule stands in ./file-name-case.mjs. */
 export const FILE_NAME_RULES = Object.freeze({ fileNameCase: "manifest.file-name-case" });
 
+/** The rules of ./manifest-values.mjs; their names stand here, beside their day. */
+export const MANIFEST_VALUE_RULES = Object.freeze({
+  identity: "manifest.package-identity",
+  agentDependencies: "manifest.agent-dependencies-invalid",
+  gitReference: "manifest.dependency-git-reference",
+  accessConfig: "manifest.connector-access-config-invalid",
+  migrationsRetired: "manifest.migrations-retired",
+});
+
 /** Does one of `entries` (`{ rel }`) lie at, or below, the path `p`? */
 export function holdsPath(entries, p) {
   return entries.some((e) => e.rel === p || e.rel.startsWith(`${p}/`));
@@ -1304,48 +1337,35 @@ function parseCodeFile(ts, rel, text, label) {
 const OBJECTS_PROVIDER_NAMES =
   /(?<![A-Za-z0-9_\-:/@])@cinatra-ai\/host:objects-integration(?![A-Za-z0-9_\-:/@])|\b(?:objectsIntegration|ObjectsProvider|getObjectsProvider|requireObjectsProvider|getObjectsProviderOrNull)\b/;
 
+/**
+ * Visits every node of a syntax tree, each before its children and these in the order they stand.
+ * It keeps a stack of its own: a long chain of operators or calls is deeper than the call stack.
+ */
+function walkTree(ts, root, visit) {
+  const open = [root];
+  while (open.length > 0) {
+    const node = open.pop();
+    visit(node);
+    const children = [];
+    ts.forEachChild(node, (child) => void children.push(child));
+    while (children.length > 0) open.push(children.pop());
+  }
+}
+
 /** Whether comment-stripped source text names the objects provider: the capability id, its SDK constant, or the SDK's own type and resolvers. */
 export function namesObjectsProvider(text) {
   return OBJECTS_PROVIDER_NAMES.test(text);
 }
 
-// Collect declarations before reading uses, so a parameter or a later local
-// declaration hides an outer constant throughout its scope.
-function localBindings(ts) {
-  const declared = new Map();
-  const declare = (scope, name, value) => {
-    if (!declared.has(scope)) declared.set(scope, new Map());
-    declared.get(scope).set(name, value);
-  };
-  const scopeOf = (node) => {
-    if (ts.isParameter(node) || ts.isCatchClause(node.parent)) return node.parent;
-    const list = node.parent;
-    let scope = ts.isVariableStatement(list.parent) ? list.parent.parent : list.parent;
-    if (ts.isCaseOrDefaultClause(scope)) scope = scope.parent;
-    if ((list.flags & ts.NodeFlags.BlockScoped) === 0) while (!ts.isSourceFile(scope) && !ts.isFunctionLike(scope)) scope = scope.parent;
-    return scope;
-  };
-  const collect = (node) => {
-    if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
-      const scope = scopeOf(node);
-      const isConst = ts.isVariableDeclaration(node) && (node.parent.flags & ts.NodeFlags.Const) !== 0;
-      const bind = (name) => {
-        if (ts.isIdentifier(name)) declare(scope, name.text, name === node.name && isConst ? node.initializer : null);
-        else for (const element of name.elements) if (ts.isBindingElement(element)) bind(element.name);
-      };
-      bind(node.name);
-    } else if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) {
-      declare(node.parent, node.name.text, null);
-    }
-  };
-  const lookup = (identifier) => {
-    for (let scope = identifier.parent; scope; scope = scope.parent) {
-      const names = declared.get(scope);
-      if (names?.has(identifier.text)) return names.get(identifier.text);
-    }
-    return undefined;
-  };
-  return { collect, lookup };
+/** Whether the node is only written around a value: brackets, a type, or `!`. */
+const isWrapper = (ts, n) =>
+  ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isTypeAssertionExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n);
+
+/** The value itself, without what is only written around it. */
+function unwrapped(ts, node) {
+  let n = node;
+  while (n && isWrapper(ts, n)) n = n.expression;
+  return n;
 }
 
 /**
@@ -1358,59 +1378,78 @@ function localBindings(ts) {
  * on `this` or `super`, and a call whose request is an object literal (in place,
  * or a `const` of the same file that gets no `typeHint` later) without
  * `typeHint`, which the provider's request always carries.
+ *
+ * A `const` gets it later by a write to that same declaration, anywhere in the
+ * file: an assignment to `<const>.typeHint` or `<const>["typeHint"]`, or
+ * `Object.assign(<const>, ...)` with any source. A read of the property, a
+ * variable in the brackets and a write to another value of the same name do not
+ * count. A write through a second name of the object is not read, and neither is
+ * `Object.defineProperty(<const>, "typeHint", ...)`.
  */
 export function objectWriteLines(rel, text, label = rel) {
   // The parser is loaded only for a file that spells the method.
   if (!text.includes(OBJECTS_PROVIDER_WRITE_METHOD)) return [];
   const ts = loadTypeScriptParser();
-  const sf = parseCodeFile(ts, rel, text, label);
-  const unwrap = (node) => {
-    let n = node;
-    while (n && (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n))) n = n.expression;
-    return n;
-  };
+  // A name of the program's own, as in refusedRegistrations.
+  const sf = parseCodeFile(ts, `/checked${rel.slice(rel.lastIndexOf(".")).toLowerCase()}`, text, label);
+  const unwrap = (node) => unwrapped(ts, node);
   const nameOf = (n) => {
     const key = n && ts.isComputedPropertyName(n) ? unwrap(n.expression) : n;
     if (!key || (key !== n && ts.isIdentifier(key))) return null;
     return ts.isIdentifier(key) || ts.isStringLiteralLike(key) || ts.isNumericLiteral(key) || ts.isBigIntLiteral(key) ? key.text : null;
   };
-  const bindings = localBindings(ts);
-  // The names whose object gets a `typeHint`, or unread properties, after it is built.
-  const completed = new Set();
-  const collect = (node) => {
-    bindings.collect(node);
-    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
-      const key = ts.isPropertyAccessExpression(node) ? node.name : unwrap(node.argumentExpression);
-      const target = unwrap(node.expression);
-      if (ts.isIdentifier(target) && nameOf(key) === "typeHint") completed.add(target.text);
-    } else if (ts.isCallExpression(node) && node.arguments.length > 1 && node.expression.getText(sf) === "Object.assign") {
-      const target = unwrap(node.arguments[0]);
-      if (ts.isIdentifier(target)) completed.add(target.text);
-    }
-    ts.forEachChild(node, collect);
-  };
-  /** Whether an object literal is the target of a destructuring assignment. */
-  const isAssignmentTarget = (literal) => {
-    let node = literal;
+  /** Whether a value is written to: by an assignment, or as a part of one that takes a value apart. */
+  const isAssignmentTarget = (target) => {
+    let node = target;
     for (;;) {
       const p = node.parent;
-      if (ts.isBinaryExpression(p)) return p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.left === node;
+      if (ts.isBinaryExpression(p)) {
+        const { kind } = p.operatorToken;
+        return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment && p.left === node;
+      }
       if (ts.isForOfStatement(p) || ts.isForInStatement(p)) return p.initializer === node;
       const passes =
-        ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p) || ts.isNonNullExpression(p) ||
+        isWrapper(ts, p) ||
         ts.isArrayLiteralExpression(p) || ts.isSpreadElement(p) || ts.isSpreadAssignment(p) || ts.isObjectLiteralExpression(p) ||
         (ts.isPropertyAssignment(p) && p.initializer === node);
       if (!passes) return false;
       node = p;
     }
   };
-  collect(sf);
+  let declarationOf;
+  let completed;
+  /** The name of the member an access takes, where it is written out: `x.name` or `x["name"]`. */
+  const memberOf = (node) => {
+    if (ts.isPropertyAccessExpression(node)) return node.name.text;
+    const key = ts.isElementAccessExpression(node) ? unwrap(node.argumentExpression) : null;
+    return key && ts.isStringLiteralLike(key) ? key.text : null;
+  };
+  const isObjectAssign = (callee) => {
+    if (memberOf(callee) !== "assign") return false;
+    const object = unwrap(callee.expression);
+    return ts.isIdentifier(object) && object.text === "Object";
+  };
+  /** The declarations whose object gets a `typeHint`, or unread properties, after it is built. */
+  const completedDeclarations = () => {
+    const found = new Set();
+    const collect = (node) => {
+      let target = null;
+      if (memberOf(node) === "typeHint" && isAssignmentTarget(node)) target = unwrap(node.expression);
+      else if (ts.isCallExpression(node) && node.arguments.length > 1 && isObjectAssign(unwrap(node.expression))) target = unwrap(node.arguments[0]);
+      if (target && ts.isIdentifier(target)) found.add(declarationOf(target));
+    };
+    walkTree(ts, sf, collect);
+    return found;
+  };
   const carriesNoTypeHint = (arg) => {
     let value = unwrap(arg);
     if (value && ts.isIdentifier(value)) {
-      const { text: name } = value;
-      if (completed.has(name)) return false;
-      value = unwrap(bindings.lookup(value));
+      declarationOf ??= declarationReader(ts, sf);
+      const declared = declarationOf(value);
+      if (!declared || !ts.isVariableDeclaration(declared) || !ts.isIdentifier(declared.name) || (declared.parent.flags & ts.NodeFlags.Const) === 0) return false;
+      completed ??= completedDeclarations();
+      if (completed.has(declared)) return false;
+      value = unwrap(declared.initializer);
     }
     if (!value || !ts.isObjectLiteralExpression(value)) return false;
     return value.properties.every((p) => {
@@ -1421,18 +1460,13 @@ export function objectWriteLines(rel, text, label = rel) {
   const lines = [];
   const add = (node) => lines.push(sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1);
   const visit = (node) => {
-    const member = ts.isPropertyAccessExpression(node)
-      ? node.name
-      : ts.isElementAccessExpression(node)
-        ? unwrap(node.argumentExpression)
-        : null;
-    if (member && (ts.isPropertyAccessExpression(node) || ts.isStringLiteralLike(member)) && member.text === OBJECTS_PROVIDER_WRITE_METHOD) {
+    if (memberOf(node) === OBJECTS_PROVIDER_WRITE_METHOD) {
       const receiver = unwrap(node.expression);
       const own = receiver.kind === ts.SyntaxKind.ThisKeyword || receiver.kind === ts.SyntaxKind.SuperKeyword;
       let outer = node;
-      while (ts.isParenthesizedExpression(outer.parent) || ts.isNonNullExpression(outer.parent)) outer = outer.parent;
+      while (isWrapper(ts, outer.parent)) outer = outer.parent;
       const call = ts.isCallExpression(outer.parent) && outer.parent.expression === outer ? outer.parent : null;
-      if (!own && !(call && carriesNoTypeHint(call.arguments[0]))) add(member);
+      if (!own && !(call && carriesNoTypeHint(call.arguments[0]))) add(ts.isPropertyAccessExpression(node) ? node.name : unwrap(node.argumentExpression));
     } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && nameOf(node.propertyName ?? node.name) === OBJECTS_PROVIDER_WRITE_METHOD) {
       add(node);
     } else if (
@@ -1442,9 +1476,8 @@ export function objectWriteLines(rel, text, label = rel) {
     ) {
       add(node);
     }
-    ts.forEachChild(node, visit);
   };
-  visit(sf);
+  walkTree(ts, sf, visit);
   return lines;
 }
 
@@ -1465,9 +1498,8 @@ export function episodeWriteLines(rel, text, label = rel) {
       const own = value.kind === ts.SyntaxKind.ThisKeyword || value.kind === ts.SyntaxKind.SuperKeyword;
       if (!own) lines.push(sf.getLineAndCharacterOfPosition(name.getStart(sf)).line + 1);
     }
-    ts.forEachChild(node, visit);
   };
-  visit(sf);
+  walkTree(ts, sf, visit);
   return lines;
 }
 
@@ -1484,9 +1516,8 @@ export function uiImportSpecifiers(rel, text, label = rel) {
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
       if (isUiSpecifier(node.moduleSpecifier.text)) found.add(node.moduleSpecifier.text);
     }
-    ts.forEachChild(node, visit);
   };
-  visit(sf);
+  walkTree(ts, sf, visit);
   return [...found].sort();
 }
 
@@ -1543,11 +1574,7 @@ function connectorWorkInFile(rel, text) {
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, rel);
   const literal = (node) => ts.isStringLiteralLike(node) ? node.getText(sf).slice(1, -1) : undefined;
-  const unwrap = (node) => {
-    let n = node;
-    while (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isTypeAssertionExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n)) n = n.expression;
-    return n;
-  };
+  const unwrap = (node) => unwrapped(ts, node);
   const isFetch = (callee) =>
     (ts.isIdentifier(callee) && callee.getText(sf) === "fetch") ||
     (ts.isPropertyAccessExpression(callee) && callee.name.getText(sf) === "fetch") ||
@@ -1563,9 +1590,8 @@ function connectorWorkInFile(rel, text) {
       CHAT_ROUTES.includes(literal(unwrap(node.arguments[0]))) && isFetch(unwrap(node.expression))) {
       found.add(CONNECTOR_WORK_RULES.callsChatRoute);
     }
-    ts.forEachChild(node, visit);
   };
-  visit(sf);
+  walkTree(ts, sf, visit);
   return found;
 }
 
@@ -1630,7 +1656,7 @@ export const AGENT_HOST_READ_DIRS = Object.freeze(["cinatra", "src", "skills"]);
 // this reads the manifest's `files` itself. It errs to one side only: what it
 // cannot read counts as shipped. A file outside AGENT_HOST_READ_DIRS counts when
 //   - `files` lists it or a folder above it. No `files`, or an entry with a
-//     pattern other than a trailing `/*` or `/**`, ships every file; an entry
+//     pattern other than a trailing `/*`, `/**` or `/**/*`, ships every file; an entry
 //     with a leading `!` and an ignore file take nothing out. Names npm never
 //     publishes (NEVER_PUBLISHED) do not count;
 //   - a string of package.json names it, or names its folder with `./`;
@@ -1663,7 +1689,7 @@ function filesFieldReader(pkg) {
   if (!Array.isArray(field) || field.length === 0 || field.some((e) => typeof e !== "string")) return () => true;
   const entries = field
     .filter((e) => !e.startsWith("!"))
-    .map((e) => withoutTrailingSlashes(e.replace(/^\.?\/+/, "").replace(/\/\*{1,2}(?:\/\*)?$/, "")).toLowerCase());
+    .map((e) => withoutTrailingSlashes(e.replace(/\/{2,}/g, "/").replace(/^\.?\/+/, "").replace(/\/(?:\*|\*\*|\*\*\/\*)$/, "")).toLowerCase());
   if (entries.some((e) => e === "" || e === "." || e.includes("..") || /[*?[\]{}()|\\]/.test(e))) return () => true;
   return (rel) => entries.some((e) => rel.toLowerCase() === e || rel.toLowerCase().startsWith(`${e}/`));
 }
@@ -1696,9 +1722,8 @@ function stringsOfCode(rel, text) {
       out.push(`${node.head.text}*`);
       for (const span of node.templateSpans) out.push(span.literal.text);
     }
-    ts.forEachChild(node, visit);
   };
-  visit(parseCodeFile(ts, rel, text, rel));
+  walkTree(ts, parseCodeFile(ts, rel, text, rel), visit);
   return out;
 }
 
@@ -1750,8 +1775,11 @@ export function programFileInAgentFindings(pkg, shipped) {
     .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
 
-/** The rules of a flow document the app refuses at an installation, by the code it shows (./agent-flow.mjs). */
+/** The rules of a flow document the app refuses at an installation, by the code it shows (./agent-flow.mjs, ./agent-flow-inputs.mjs, ./agent-flow-review.mjs). */
 export const AGENT_FLOW_RULES = Object.freeze({
+  "visible_input_setup_omission": "flow.visible-input-not-asked",
+  "OAS-RUNTIME-013": "flow.review-targets-not-supplied",
+  "OAS-RUNTIME-016": "flow.model-step-not-read",
   "OAS-RUNTIME-017": "flow.environment-placeholder",
   "OAS-RUNTIME-018": "flow.catch-node-or-reserved-name",
 });
@@ -1765,8 +1793,9 @@ export const AGENT_FLOW_RULES = Object.freeze({
  * @param {any} pkg
  * @param {readonly string[]} files
  * @param {(rel: string) => string} readText
+ * @param {any} [rules] the values the rules compare with; the written ones by default
  */
-export function agentFlowFindings(pkg, files, readText) {
+export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) {
   if (kindOf(pkg) !== "agent") return [];
   return AGENT_DEFINITION_PATHS.filter((rel) => files.includes(rel)).flatMap((rel) => {
     const text = readText(rel);
@@ -1780,11 +1809,49 @@ export function agentFlowFindings(pkg, files, readText) {
     if (document === null || typeof document !== "object" || Array.isArray(document)) return [];
     // The placeholders of the file's text and of the parsed document, as the compile reads both: a
     // repeated key leaves its first value in the text only, a JSON escape shows its name when parsed.
-    return [...environmentPlaceholderFindings([text, document], String(pkg.name)), ...authoredCatchFindings(document)].map((f) => ({
+    const refused = [
+      ...visibleInputFindings(document, String(pkg.name)),
+      ...reviewTargetFindings(document),
+      ...modelStepPlaceFindings(document),
+      ...environmentPlaceholderFindings([text, document], String(pkg.name)),
+      ...authoredCatchFindings(document),
+    ].map((f) => ({
       ...finding(AGENT_FLOW_RULES[f.code], rel, `An installation refuses this flow (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location),
       severity: "advisory",
     }));
+    return [...refused, ...needFindings(pkg.cinatra.llmRequirements, document, rules)];
   });
+}
+
+/** The rules that compare `cinatra.llmRequirements` with the flow (cinatra#7022). */
+export const LLM_NEED_RULES = Object.freeze({
+  missing: "manifest.agent-llm-requirements-missing",
+  differs: "manifest.agent-llm-requirements-differs",
+});
+
+/**
+ * The written entry beside what the flow states, as warnings. The flow is the
+ * source of truth. A badly formed entry has its own rule (`checkWrittenLlmRequirements`)
+ * and is not compared; neither is a flow with a need that cannot be read.
+ * @param {unknown} written
+ * @param {unknown} flow
+ * @param {any} rules
+ */
+function needFindings(written, flow, rules) {
+  if (written !== undefined && llmRequirementsProblem(written, rules) !== undefined) return [];
+  let needs;
+  try {
+    needs = llmRequirementsFromFlow(flow, rules);
+  } catch (err) {
+    if (err instanceof UnreadableNeed) return [];
+    throw err;
+  }
+  if (written === undefined ? needs.length === 0 : sameNeeds(written, needs)) return [];
+  const list = JSON.stringify(needs);
+  const write = `Write into "cinatra" of package.json: "llmRequirements": ${list.length > 400 ? `a list of the ${needs.length} different needs of the flow (longer than the 400 signs that are shown here)` : list}.`;
+  const advice = (rule, detail) => [{ ...finding(rule, "package.json", detail), severity: "advisory" }];
+  if (written === undefined) return advice(LLM_NEED_RULES.missing, `The flow states a need for a model that cinatra.llmRequirements does not. ${write}`);
+  return advice(LLM_NEED_RULES.differs, `cinatra.llmRequirements does not state what the flow states. ${needs.length === 0 ? "The flow states no need. Take cinatra.llmRequirements out." : write}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1825,6 +1892,7 @@ export const MORE_ROLE_RULES = Object.freeze({
   primitiveCopy: "roles.primitive-copy-in-agent-skill-or-workflow",
   screenFile: "roles.screen-file-in-skill-or-workflow",
   connectorSkill: "connector.undeclared-skill",
+  connectorModel: "connector.asks-model",
 });
 
 // ---------------------------------------------------------------------------
@@ -2238,8 +2306,9 @@ export function hitlDeclarationFindings(pkg, files) {
 // WHAT PASSES: `skills/<name>/SKILL.md` at the package root where <name> is a
 // value of `cinatra.capabilities`, the field by which core finds a skill of a
 // connector. Every other such path is refused.
-// NOT READ: whether a connector asks a model; instruction text in code or in a
-// file of another name; a `SKILL.md` inside a bundled package or a test folder.
+// NOT READ: instruction text in code or in a file of another name; a `SKILL.md`
+// inside a bundled package or a test folder. Whether a connector asks a model is
+// the next rule.
 // ---------------------------------------------------------------------------
 
 const SKILL_NOT_READ_DIRS = new Set(["node_modules", "__tests__", "__fixtures__"]);
@@ -2255,6 +2324,182 @@ export function connectorSkillFindings(pkg, files) {
     })
     .sort()
     .map((rel) => finding(MORE_ROLE_RULES.connectorSkill, rel, `this connector ships the skill ${rel}, which its manifest does not declare. A skill of a connector stands at skills/<name>/SKILL.md, and a value of cinatra.capabilities is that <name>.`));
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#7999: a connector asks no model. A connector whose manifest declares
+// `cinatra.llmProvider` is the connection to a model, so it may.
+//
+// WHAT IS A MODEL'S comes from the product, no name stands here. Each connector
+// that declares a model provider says it (`modelFactsOf`):
+//   - its LIBRARIES: the entries of its `cinatra.serverExternalPackages` that it
+//     also depends on;
+//   - its HOSTS: the host of every address in its code.
+// The host's own two services that reach a model are MODEL_SERVICES.
+//
+// WHERE: the services are read wherever this check runs. The libraries and hosts
+// need the providers' packages, so they are read only where all connectors stand
+// together: core's tests over the pinned extensions
+// (scripts/extensions/__tests__/connector-model-rule.test.mjs).
+//
+// WHICH FILES: package.json, and every code file under `src/` or that the
+// manifest's `files` publishes (`filesFieldReader`: `dist/*`, `dist/**` and
+// `dist/**/*` are the folder `dist`, as npm packs them; an entry with any other
+// pattern, or no `files`, counts as everything; a `!` entry takes nothing out).
+// Not read: declaration files, `node_modules`, and tests (`*.test.*`,
+// `*.spec.*`, `__tests__/`, `tests/`, `test/`). Where all connectors
+// stand together every one of these files is parsed; in one package alone only a
+// file that spells a service. One of them that does not parse is an error.
+// WHAT IT REFUSES, compared exactly:
+//   - a library as a key of `dependencies`, `optionalDependencies` or
+//     `peerDependencies`;
+//   - a static `import` or `export ... from` of a library or a subpath of it,
+//     unless the declaration or every name in it is marked `type`;
+//   - the same loaded with `import()`, its name written as one plain string, also
+//     with brackets or a type around it (`import("x" as const)`);
+//   - an address with one of the hosts: a string that is an address as a whole,
+//     or a template that begins with one (http, https, ws, wss);
+//   - a string that is as a whole one of MODEL_SERVICES.
+// What is gone when the code runs is no use and passes: a comment, a type, an
+// import or an export of types only, a name marked `type` in a mixed list, and
+// what is only declared: with `declare`, an abstract member, and a function,
+// method or constructor without a body (an overload). So do the name of a class
+// field without a value, in quotes or in brackets, and the plain quoted value of
+// an attribute of a page element (a link).
+// `require(...)` is not read by this rule; extension packages are ES modules.
+// NEXT STAGE: a library or host that no pinned provider names, so also a
+// provider whose host stands only inside its library; libraries and hosts in an
+// extension's own repository and at the installation; an alias in the
+// dependencies; a host written without its
+// scheme, with a blank in it, or put together from parts; an address in JSON or
+// another field of the manifest; code of a bundled package, of an unpublished file
+// outside `src/` that other code loads, or of a file that `main`, `bin`, `browser`
+// or `serverEntry` names and `files` leaves out; a service id taken from a constant of the SDK.
+// LIMITS: `import()` of a name that stands in a constant or is put together from
+// parts; in one package alone, a service spelled with an escape in its string;
+// every address in a provider's code counts as its host, also one that
+// is no model's; an address that is a setting; the model of a connected MCP
+// client; instruction text in code, which the review judges; a connector that
+// declares a model provider and is none.
+// ---------------------------------------------------------------------------
+
+/** The host services that reach a model: ask it, and hand it skills. */
+export const MODEL_SERVICES = Object.freeze(["llm-provider-adapter", "llm-skill-delivery-adapter"]);
+
+const NO_MODEL_FACTS = Object.freeze({ libraries: [], hosts: [] });
+const MODEL_DEPENDENCY_FIELDS = Object.freeze(["dependencies", "optionalDependencies", "peerDependencies"]);
+
+const declaresModelProvider = (pkg) => kindOf(pkg) === CONNECTOR_KIND && isPlainObject(pkg.cinatra.llmProvider);
+
+/** The code files of a connector that the model rule reads. */
+function modelRuleFiles(pkg, files) {
+  const published = filesFieldReader(pkg);
+  const read = files.filter((rel) => isUiImportFile(rel) && !/(?:^|\/)(?:node_modules|tests?|__tests__)\//.test(rel) && (rel.startsWith("src/") || published(rel)));
+  return [...new Set(read)].sort();
+}
+
+/** The host of `text` when it is an address as a whole, or undefined. */
+function addressHostOf(text) {
+  return /^(?:https?|wss?):\/\/\S+$/i.test(text) && URL.canParse(text) ? new URL(text).hostname : undefined;
+}
+
+/** What the code file `rel` uses: `modules` it imports as a value or loads with `import()`, `hosts` of its addresses, `services` of the host that reach a model. */
+function modelUses(rel, text) {
+  const ts = loadTypeScriptParser();
+  const uses = { modules: new Set(), hosts: new Set(), services: new Set() };
+  const typesOnly = (node) => {
+    const clause = ts.isImportDeclaration(node) ? node.importClause : node;
+    if (!clause) return false;
+    if (clause.isTypeOnly) return true;
+    const names = ts.isImportDeclaration(node) ? clause.namedBindings : clause.exportClause;
+    return !clause.name && names !== undefined && (ts.isNamedImports(names) || ts.isNamedExports(names)) && names.elements.length > 0 && names.elements.every((e) => e.isTypeOnly);
+  };
+  // What is gone when the code runs: a type, an import or an export of types only, one such name in a mixed list, and what is only declared.
+  const isErased = (node) =>
+    ts.isInterfaceDeclaration(node) ||
+    ts.isTypeAliasDeclaration(node) ||
+    (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) ||
+    ts.isTypeOnlyImportOrExportDeclaration(node) ||
+    ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && typesOnly(node)) ||
+    (ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.DeclareKeyword || (m.kind === ts.SyntaxKind.AbstractKeyword && ts.isClassElement(node)))) ||
+    ((ts.isFunctionDeclaration(node) || (ts.isClassElement(node) && ts.isFunctionLike(node))) && !node.body);
+  // The name of a class field without a value, `"x"`, `["x"]` or `["x" as const]`, asks nobody. A call in the brackets runs.
+  const isEmptyFieldName = (node) => {
+    if (!ts.isPropertyDeclaration(node.parent) || node.parent.name !== node || node.parent.initializer) return false;
+    let name = ts.isComputedPropertyName(node) ? node.expression : node;
+    while (ts.isParenthesizedExpression(name) || ts.isAsExpression(name) || ts.isTypeAssertionExpression(name) || ts.isSatisfiesExpression(name) || ts.isNonNullExpression(name)) name = name.expression;
+    return ts.isStringLiteralLike(name);
+  };
+  // A list of its own, no recursion: a packed file joins thousands of calls in one expression, each one level deeper.
+  const open = [parseCodeFile(ts, rel, text, rel)];
+  const add = (node) => void open.push(node);
+  while (open.length > 0) {
+    const node = open.pop();
+    if (isErased(node)) {
+      // A decorator runs, also one of a field that is only declared.
+      if (ts.canHaveDecorators(node)) ts.getDecorators(node)?.forEach(add);
+      continue;
+    }
+    if (node.parent && isEmptyFieldName(node)) continue;
+    if (ts.isJsxAttribute(node) && node.initializer && ts.isStringLiteral(node.initializer)) continue;
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) uses.modules.add(node.moduleSpecifier.text);
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      const name = unwrapped(ts, node.arguments[0]);
+      if (name && ts.isStringLiteralLike(name)) uses.modules.add(name.text);
+    }
+    if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node)) {
+      const host = addressHostOf(node.text);
+      if (host) uses.hosts.add(host);
+      if (ts.isStringLiteralLike(node) && MODEL_SERVICES.includes(node.text)) uses.services.add(node.text);
+    }
+    ts.forEachChild(node, add);
+  }
+  return uses;
+}
+
+/** The libraries and hosts of the model that this connector connects, none for a package that declares no model provider. */
+export function modelFactsOf(pkg, files, readText) {
+  if (!declaresModelProvider(pkg)) return NO_MODEL_FACTS;
+  const declared = pkg.cinatra.serverExternalPackages;
+  const dependsOn = (name) => MODEL_DEPENDENCY_FIELDS.some((field) => isPlainObject(pkg[field]) && hasOwn(pkg[field], name));
+  const hosts = modelRuleFiles(pkg, files).flatMap((rel) => [...modelUses(rel, readText(rel)).hosts]);
+  return { libraries: Array.isArray(declared) ? declared.filter(dependsOn) : [], hosts: [...new Set(hosts)].sort() };
+}
+
+/** RULE: a connector that declares no model provider asks no model. `facts` are given, also empty ones, when all connectors stand together; without them one package is read alone, and only for the host's services. */
+export function connectorModelFindings(pkg, files, readText, facts) {
+  if (kindOf(pkg) !== CONNECTOR_KIND || declaresModelProvider(pkg)) return [];
+  const refused = (file, what, item) =>
+    finding(MORE_ROLE_RULES.connectorModel, file, `this connector ${what}, with which a model is asked. Work that needs a model is done by an agent with a skill; only a connector that declares cinatra.llmProvider is the connection to one.`, item);
+  const together = facts !== undefined;
+  const { libraries, hosts } = facts ?? NO_MODEL_FACTS;
+  const found = [];
+  for (const field of MODEL_DEPENDENCY_FIELDS) {
+    for (const name of isPlainObject(pkg[field]) ? Object.keys(pkg[field]) : []) {
+      if (libraries.includes(name)) found.push(refused("package.json", `declares the library ${name} in ${field}`, `${field} ${name}`));
+    }
+  }
+  // Beside the others every file is parsed, as a provider's are: a string can write an address in more than one form, and a file that does not parse is an error, never a pass.
+  const mayUse = (text) => together || MODEL_SERVICES.some((id) => text.includes(id));
+  for (const rel of modelRuleFiles(pkg, files)) {
+    const text = readText(rel);
+    if (!mayUse(text)) continue;
+    const uses = modelUses(rel, text);
+    const items = [
+      ...libraries.filter((name) => [...uses.modules].some((spec) => spec === name || spec.startsWith(`${name}/`))).map((name) => `library ${name}`),
+      ...hosts.filter((host) => uses.hosts.has(host)).map((host) => `host ${host}`),
+      ...[...uses.services].map((id) => `service ${id}`),
+    ];
+    for (const item of items.sort()) found.push(refused(rel, `uses the ${item}`, item));
+  }
+  return found;
+}
+
+/** The rule over packages that stand together, `{ pkg, files, readText }` each: what the model providers among them name is refused in every other connector. */
+export function connectorModelFindingsTogether(packages) {
+  const facts = packages.map(({ pkg, files, readText }) => modelFactsOf(pkg, files, readText));
+  const all = { libraries: [...new Set(facts.flatMap((f) => f.libraries))].sort(), hosts: [...new Set(facts.flatMap((f) => f.hosts))].sort() };
+  return packages.flatMap(({ pkg, files, readText }) => connectorModelFindings(pkg, files, readText, all).map((f) => ({ ...f, package: pkg.name })));
 }
 
 /** The folder a pack keeps its own copies of the product's design primitives in. */
@@ -2282,9 +2527,9 @@ export function screenFileFindings(pkg, files) {
     .map((rel) => finding(MORE_ROLE_RULES.screenFile, rel, `a package of kind ${kindLabel(pkg)} keeps the screen file ${rel}. A skill or a workflow has no screen of its own.`));
 }
 
-/** The five rules and the assistant rule over one package: its manifest, its regular files and their text. */
+/** The five rules, the two connector rules and the assistant rule over one package: its manifest, its regular files and their text. */
 export function checkMoreRoleRules(pkg, files, readText, stepReading) {
-  return [...connectorSkillFindings(pkg, files), ...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files), ...assistantChatFindings(pkg, files, readText)];
+  return [...connectorSkillFindings(pkg, files), ...connectorModelFindings(pkg, files, readText), ...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files), ...assistantChatFindings(pkg, files, readText)];
 }
 
 // ---------------------------------------------------------------------------
@@ -2303,24 +2548,37 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 //   - A capability id is read in ONE POSITION: the first argument of a call of
 //     `registerProvider` on an object, `x.registerProvider(...)`, also with
 //     `?.`. There it is read written whole; as a name of a `const` of the file
-//     whose value is the text written whole; or as the SDK's constant imported
-//     by its name (also under another name) from `@cinatra-ai/sdk-extensions`
-//     or a subpath of it. Which declaration a name stands for is the parser's
-//     own scope reading of that one file. The id, the name and the call are read
-//     through parentheses, type assertions, `satisfies` and `!`. Any other form
-//     passes.
+//     whose value is the text written whole; as such a `const` of another file of
+//     the package, declared there with `export const` and imported by its name
+//     (also under another name) over a relative path that names exactly one file of
+//     the package (`onlyFileNamed`), read as Node reads it; or as the SDK's constant
+//     imported the same way from `@cinatra-ai/sdk-extensions` or a subpath of it.
+//     Which declaration a name stands for is the parser's own scope reading of that
+//     one file. The id, the name and the call are read through parentheses, type
+//     assertions, `satisfies` and `!`. Any other form passes.
 // WHICH FILES: every code file of the package, whoever loads it, but declaration
 // files, `node_modules`, and what its name or folder marks as a test:
 // `*.test.<ending>`, `*.spec.<ending>` and what lies under `__tests__/`, `tests/`
-// or `test/`. A code file that does not parse is an error.
+// or `test/`. These are left out as the place of a registration; a `const` that a
+// read file imports from one of them is read. A code file that does not parse is an
+// error.
 // Limits: a role that needs the jobs or objects port (a CRM, say) is refused
 // too, because no manifest field names such a role yet; another capability id
 // passes, whatever its provider does; the id of a `registerAction` is not
 // judged by its meaning; a package without one of the three marks is not an
 // assistant here.
 // Not read yet: an id behind a member, a `let` or `var`, a name taken out of a
-// value or got by `require`, a `const` of another file or of another name; an id
-// put together from texts; `registerProvider` in brackets or under another name;
+// value or got by `require`, a `const` whose value is another name; a `const` of
+// another file that is exported apart from its declaration, passed on by a file in
+// between or taken as the default; an import over the package's own name or its
+// `imports`; a path that names no file exactly and can name two (`./ids` for `ids.ts`
+// beside `ids.tsx`, `ids.json` or `ids/index.ts`), that names the folder itself or
+// ends in a slash (`"."`, `"./"`, `"./ids/"`), that holds two slashes in a row, a
+// space, a letter outside ASCII or a code of an address (`%20`), that leads to a
+// folder with a `package.json` of its own, or that leaves the package and comes back
+// by the name of its folder; an id put together from texts; arguments
+// spread from a list, `registerProvider(...args)`; `registerProvider` in brackets or
+// under another name;
 // a test the package publishes; reading the capability instead of registering it.
 // ---------------------------------------------------------------------------
 
@@ -2368,7 +2626,7 @@ const ASSISTANT_SDK_ID_CONSTANTS = Object.freeze({ CHAT_USER_CONTEXT_CAPABILITY_
  * The declaration a name of the parsed file `sf` stands for, by the parser's own
  * scope reading. The program takes that one file: no disk, no library, no other module.
  */
-function declarationReader(ts, sf) {
+export function declarationReader(ts, sf) {
   const host = {
     getSourceFile: (name) => (name === sf.fileName ? sf : undefined),
     getDefaultLibFileName: () => "lib.d.ts",
@@ -2390,16 +2648,53 @@ function declarationReader(ts, sf) {
   };
 }
 
-/** The registrations of a refused capability id in the code file `rel`, in the order of their lines: `{ id, line }` each. */
-function refusedRegistrations(rel, text) {
+/** The folder of the package in the address of a path. No real folder has this name. */
+const PACKAGE_FOLDER = "/the-package-under-check/";
+
+/**
+ * The file of the package a relative import of the file `from` names, or null when it names none or can
+ * name more than one. The path is read as an address, as Node reads it: a query or a fragment is no part
+ * of the file's name. A file named with its ending is that file, also beside its source. Between two
+ * others the rule does not choose, so the endings here are every one a bundler looks for, `.css` and
+ * `.json` too.
+ */
+function onlyFileNamed(files, from, spec) {
+  // What the import itself writes: a code, a space or a letter outside ASCII is not read.
+  const [written] = spec.split(/[?#]/);
+  if (!/^\.\.?\//.test(written) || /%|[^!-~]/.test(written)) return null;
+  // The folders of `from` are names on a disk, so they are encoded for the address and decoded after it.
+  const { pathname } = new URL(written, `file://${PACKAGE_FOLDER}${from.split("/").map(encodeURIComponent).join("/")}`);
+  const address = decodeURIComponent(pathname);
+  if (!address.startsWith(PACKAGE_FOLDER)) return null;
+  const path = address.slice(PACKAGE_FOLDER.length);
+  if (files.has(path)) return path;
+  // `./x.js` names the source `./x.ts` or `./x.tsx` before the build.
+  const built = /^(.*\.[mc]?)jsx?$/.exec(path);
+  const sources = built ? [`${built[1]}ts`, `${built[1]}tsx`] : [];
+  const endings = [...RUNTIME_EXTENSIONS, ".css", ".json"];
+  const named = [...sources, ...endings.map((ext) => path + ext), ...endings.map((ext) => `${path}/index${ext}`), `${path}/package.json`].filter((p) => files.has(p));
+  return named.length === 1 ? named[0] : null;
+}
+
+/** The registrations of a refused capability id in the code file `rel`, in the order of their lines: `{ id, line }` each. `readImported(spec)` gives another file of the package, `{ rel, text }`, or null. */
+function refusedRegistrations(rel, text, readImported) {
   const ts = loadTypeScriptParser();
   // A name of the program's own, so that the parsed file and the program agree on it.
   // The ending in lower case, the one form the program takes.
   const sf = parseCodeFile(ts, `/checked${rel.slice(rel.lastIndexOf(".")).toLowerCase()}`, text, rel);
-  const bare = (node) => {
-    let n = node;
-    while (n && (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isTypeAssertionExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n))) n = n.expression;
-    return n;
+  const bare = (node) => unwrapped(ts, node);
+  /** The text of a `const` declaration whose value is written whole, or null. */
+  const constText = (declared) => {
+    const written = ts.isIdentifier(declared.name) && (declared.parent.flags & ts.NodeFlags.Const) !== 0 ? bare(declared.initializer) : null;
+    return written && ts.isStringLiteralLike(written) ? written.text : null;
+  };
+  /** The text of `export const <name>` of another file of the package, or null. */
+  const importedText = (spec, name) => {
+    const file = readImported(spec);
+    if (file === null) return null;
+    const exported = parseCodeFile(ts, file.rel, file.text, file.rel).statements.filter((s) => ts.isVariableStatement(s) && s.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+    const declared = exported.flatMap((s) => [...s.declarationList.declarations]).find((d) => ts.isIdentifier(d.name) && d.name.text === name);
+    return declared ? constText(declared) : null;
   };
   let declarationOf;
   /** The id the argument stands for, or null where the rule cannot tell. */
@@ -2410,16 +2705,14 @@ function refusedRegistrations(rel, text) {
     declarationOf ??= declarationReader(ts, sf);
     const declared = declarationOf(value);
     if (!declared) return null;
-    if (ts.isVariableDeclaration(declared)) {
-      const written = ts.isIdentifier(declared.name) && (declared.parent.flags & ts.NodeFlags.Const) !== 0 ? bare(declared.initializer) : null;
-      return written && ts.isStringLiteralLike(written) ? written.text : null;
-    }
+    if (ts.isVariableDeclaration(declared)) return constText(declared);
     const specifier = ts.isImportSpecifier(declared) ? declared.parent.parent.parent.moduleSpecifier : null;
     if (!specifier || !ts.isStringLiteralLike(specifier)) return null;
     const from = specifier.text;
     const imported = (declared.propertyName ?? declared.name).text;
     const sdk = from === "@cinatra-ai/sdk-extensions" || from.startsWith("@cinatra-ai/sdk-extensions/");
-    return sdk && hasOwn(ASSISTANT_SDK_ID_CONSTANTS, imported) ? ASSISTANT_SDK_ID_CONSTANTS[imported] : null;
+    if (sdk) return hasOwn(ASSISTANT_SDK_ID_CONSTANTS, imported) ? ASSISTANT_SDK_ID_CONSTANTS[imported] : null;
+    return importedText(from, imported);
   };
   const found = [];
   const visit = (node) => {
@@ -2430,9 +2723,8 @@ function refusedRegistrations(rel, text) {
         found.push({ id, line: sf.getLineAndCharacterOfPosition(callee.name.getStart(sf)).line + 1 });
       }
     }
-    ts.forEachChild(node, visit);
   };
-  visit(sf);
+  walkTree(ts, sf, visit);
   // A chain of calls is visited from its end.
   return found.sort((a, b) => a.line - b.line);
 }
@@ -2453,8 +2745,13 @@ export function assistantChatFindings(pkg, files, readText) {
   }
   const isTest = (rel) => isTestFile(rel) || /(?:^|\/)(?:tests?|__tests__)\//.test(rel);
   const read = files.filter((rel) => CODE_FILE_RE.test(rel) && !DECLARATION_FILE_RE.test(rel) && !isTest(rel));
+  const all = new Set(files);
   for (const rel of [...new Set(read)].sort()) {
-    const uses = new Map(refusedRegistrations(rel, readText(rel)).reverse().map(({ id, line }) => [id, line]));
+    const readImported = (spec) => {
+      const target = onlyFileNamed(all, rel, spec);
+      return target !== null && CODE_FILE_RE.test(target) ? { rel: target, text: readText(target) } : null;
+    };
+    const uses = new Map(refusedRegistrations(rel, readText(rel), readImported).reverse().map(({ id, line }) => [id, line]));
     for (const [id, line] of uses) found.push(refused(ASSISTANT_RULES.provider, rel, `registers the capability ${id} (line ${line})`, ASSISTANT_REFUSED_PROVIDERS[id], id));
   }
   return found;
@@ -2529,9 +2826,8 @@ export function moduleSpecifiers(rel, text, label = rel) {
     else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) take(node.moduleReference.expression);
     else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || isRequire(node.expression))) take(node.arguments[0]);
     else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) take(node.argument.literal);
-    ts.forEachChild(node, visit);
   };
-  visit(sf);
+  walkTree(ts, sf, visit);
   return [...found].sort();
 }
 
@@ -2575,9 +2871,8 @@ export function ruleNamesInCode(rel, text) {
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
       takeMap(ts.isPropertyAccessExpression(node.left) ? node.left.name : node.left, node.right);
     }
-    ts.forEachChild(node, visit);
   };
-  visit(parseCodeFile(ts, rel, text, rel));
+  walkTree(ts, parseCodeFile(ts, rel, text, rel), visit);
   return found;
 }
 
@@ -2800,7 +3095,10 @@ export function artifactDescriptorProblems(a) {
     }
     if (a.accepts.dashboard !== undefined && a.accepts.dashboard !== true) problems.push("accepts.dashboard must be true");
   }
-  for (const key of ["satisfies", "agentDependencies"]) if (a[key] !== undefined && !isStringList(a[key])) problems.push(`${key} must be a list of non-empty strings`);
+  if (a.agentDependencies !== undefined && !isStringList(a.agentDependencies)) problems.push("agentDependencies must be a list of non-empty strings");
+  if (a.satisfies !== undefined && !(isStringList(a.satisfies) && a.satisfies.every((name) => SCOPED_PACKAGE_NAME_RE.test(name)))) {
+    problems.push("satisfies must be a list of package names such as @vendor/name");
+  }
   if (a.templates !== undefined && !Array.isArray(a.templates)) problems.push("templates must be a list");
   for (const [i, t] of (Array.isArray(a.templates) ? a.templates : []).entries()) {
     const at = `templates[${i}]`;
@@ -2856,7 +3154,7 @@ export const HOST_PEER_PACKAGES = Object.freeze([...SDK_PACKAGE_NAMES, "@cinatra
 const HOST_PEER_COPY_RE = new RegExp(`(?:^|/)node_modules/(?:${HOST_PEER_PACKAGES.join("|")})(?=/)`, "g");
 
 /** RULE: the package brings no copy of a package the application provides. `shipped` are the files that ship in it. */
-export function sdkCopyFindings(pkg, shipped) {
+export function sdkCopyFindings(pkg, shipped, roleFiles = shipped) {
   const found = (file, detail, item) => finding(MANIFEST_SHAPE_RULES.sdkCopy, file, detail, item);
   const declared = HOST_PEER_PACKAGES.filter((name) => isPlainObject(pkg.dependencies) && hasOwn(pkg.dependencies, name));
   // The first file of each copy, by its folder.
@@ -2868,7 +3166,12 @@ export function sdkCopyFindings(pkg, shipped) {
     }
   }
   return [
-    ...declared.map((name) => found("package.json", `dependencies names ${name}, which the application provides. Move it to "peerDependencies"; an install refuses it here.`, name)),
+    ...declared.map((name) => {
+      const canMove = SDK_PACKAGE_NAMES.includes(name) &&
+        !(UI_PACKAGES.includes(name) && isRolePack(kindOf(pkg), [...roleFiles].map((rel) => ({ rel }))));
+      const action = canMove ? 'Move it to "peerDependencies"' : "Remove it";
+      return found("package.json", `dependencies names ${name}, which the application provides. ${action}; an install refuses it here.`, name);
+    }),
     ...[...copies].map(([folder, rel]) => found(rel, `The package brings its own copy of a package that the application provides. Leave the folder ${folder} out of the package.`, folder)),
   ];
 }
@@ -2895,9 +3198,8 @@ export function runtimeModuleSpecifiers(rel, text) {
     } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
       if (!node.isTypeOnly) take(node.moduleReference.expression);
     } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || isRequire(node.expression))) take(node.arguments[0]);
-    ts.forEachChild(node, visit);
   };
-  visit(parseCodeFile(ts, rel, text, rel));
+  walkTree(ts, parseCodeFile(ts, rel, text, rel), visit);
   return [...found].sort();
 }
 
@@ -3631,11 +3933,6 @@ export function candidateFile(tree, relNoExt) {
   return candidates.find((c) => tree.isFile(c)) ?? null;
 }
 
-/** True for a file; a folder of that name is none (reading it would end the whole check). */
-export function isFileAt(tree, rel) {
-  return tree.isFile(rel);
-}
-
 // The published-package scope: package.json's own `files` allowlist (npm's
 // authoritative "what ships" declaration), or a sane default when absent.
 // This is the boundary EVERY check below runs against — a repo's dev-only
@@ -3977,7 +4274,8 @@ const LLM_PROVIDER_ALLOWED_KEYS = new Set([
 const LLM_PROVIDER_NATIVE_MCP_ALLOWED_KEYS = new Set(["status", "transports", "approval"]);
 const LLM_PROVIDER_MODELS_ALLOWED_KEYS = new Set(["default", "allowed"]);
 
-function isUiEntryContained(entry) {
+/** Whether a display entry of the manifest is a path below the package folder, written from "./" on. */
+export function isUiEntryContained(entry) {
   if (typeof entry !== "string" || entry.length === 0) return false;
   if (!entry.startsWith("./")) return false;
   if (entry.includes("\\")) return false;
@@ -4327,7 +4625,7 @@ function publishesDisplayAtGeneratorKey(tree, exportedSubpaths, entry, resolvedR
  * the generator adds (a name with a dot, `detail.v2`), and then the name without
  * its last part with a source extension. Null when nothing resolves.
  */
-function resolveDisplayEntry(tree, rel) {
+export function resolveDisplayEntry(tree, rel) {
   if (tree.isFile(rel)) return rel;
   if (tree.exists(rel)) return candidateFile(tree, rel);
   const whole = [`${rel}.ts`, `${rel}.tsx`].find((candidate) => tree.isFile(candidate));

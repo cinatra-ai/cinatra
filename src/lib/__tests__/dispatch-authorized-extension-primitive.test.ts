@@ -80,6 +80,20 @@ describe("dispatchAuthorizedExtensionPrimitive", () => {
     expect((planned[0] as { registration: unknown }).registration).toBe(authorized);
   });
 
+  it.each(["extension-versioned", "extension-default"] as const)("hands on what is asked right before the handler (%s)", async (kind) => {
+    const authorized = registration("2.4.0");
+    listed.push(authorized);
+    const { dispatchAuthorizedExtensionPrimitive } = await import("@/lib/extension-authorized-dispatch");
+    const beforeHandler = vi.fn();
+    await dispatchAuthorizedExtensionPrimitive(
+      { kind, packageName: PKG, version: "2.4.0", name: "acme_thing_list", registration: authorized }, {}, beforeHandler);
+    expect(beforeHandler).not.toHaveBeenCalled();
+    const asked = (planned[0] as { beforeHandler?: () => void }).beforeHandler;
+    expect(asked).toBeTypeOf("function");
+    asked!();
+    expect(beforeHandler).toHaveBeenCalledTimes(1);
+  });
+
   it("REFUSES when the authorized DEFAULT registration resolves to another version than the target", async () => {
     const moved = registration("2.5.0");
     listed.push(moved);

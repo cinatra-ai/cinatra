@@ -33,7 +33,7 @@
 
 import type { ActorRoleHints } from "@/lib/authz/build-actor-context";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
-import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
+import { mcpRequestContextStorage, type PersonOfCall } from "@cinatra-ai/mcp-server/request-context";
 
 /** The transport-verified axes an in-process primitive actor envelope carries. */
 export type FrameRoleHintsEnvelope = {
@@ -141,6 +141,17 @@ export function carriedOrgRole(organizationId: string, actor: CallerEnvelope): A
 export function hasBorrowedUserId(actor: CallerEnvelope | null | undefined): boolean {
   const frame = mcpRequestContextStorage.getStore();
   return actor?.actorType === "a2a" || Boolean(frame && (frame.a2aActorContext || frame.userIsCaller === false));
+}
+
+/**
+ * The person who makes the call, or null: the one the transport found, when the
+ * envelope is the one of that call. A call without a request has none, and neither has
+ * one that another caller makes inside the request.
+ */
+export function personWhoCalls(actor: CallerEnvelope | null | undefined): PersonOfCall | null {
+  const person = mcpRequestContextStorage.getStore()?.personOfCall;
+  const isOwnEnvelope = actor?.actorType === "model" || actor?.actorType === "human";
+  return person && isOwnEnvelope && actor.userId === person.userId ? person : null;
 }
 
 /**

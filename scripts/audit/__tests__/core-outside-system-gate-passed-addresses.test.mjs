@@ -14,7 +14,7 @@ function check(files, paths = [], endpoints = {}) {
     },
     [RECORDED_REL]: {
       dependencies: [], "fixed-outside-host-in-call-stage": 3, "fixed-outside-host-in-call": [],
-      [`${rule}-stage`]: 5, [rule]: paths,
+      [`${rule}-stage`]: 7, [rule]: paths,
       "fixed-outside-host-in-script": [], "fixed-outside-host-in-shell-script": [],
     },
     "src/app/api/flight/route.ts": "",
@@ -109,6 +109,56 @@ describe("addresses passed on in a file", () => {
     ["another name for another property", 'const { siteUrl, root: base } = row; base + "/kites/view";'],
     ["values in a circle", 'let a = b; let b = a; a + "/kites/view";'],
   ])("accepts %s", (_, source) => accepts(source, PASSED_ON));
+});
+
+const TO_A_CLASS = 'class Red { base; constructor(base) { this.base = base; } red() { return this.base + "/kites/red"; } } new Red(siteUrl);';
+const TO_A_PARAMETER = 'function red({ base }) { return base + "/kites/red"; } red({ base: siteUrl });';
+
+describe("addresses handed on to a method or a constructor", () => {
+  it.each([
+    ["a method called on a new object", 'class Kite { open(id, base) { return base + "/kites/view"; } } new Kite().open(1, siteUrl);'],
+    ["a method called on a typed parameter", 'class Kite { open(base) { return base + "/kites/view"; } } function go(kite: Kite) { kite.open(siteUrl); }'],
+    ["a private method called inside its class", 'class Kite { go() { return this.#open(siteUrl); } #open(base) { return base + "/kites/view"; } }', "#open"],
+    ["a function in a field of a class", 'class Kite { open = (base) => base + "/kites/view"; } new Kite().open(siteUrl);'],
+    ["a method of an object literal", 'const kite = { open(base) { return base + "/kites/view"; } }; kite.open(siteUrl);'],
+    ["a function under a key of an object literal", 'const kite = { open: (base) => base + "/kites/view" }; kite.open(siteUrl);'],
+    ["a constructor", 'class Kite { constructor(base) { send(base + "/kites/view"); } } new Kite(siteUrl);', "constructor"],
+    ["a field that a constructor sets", 'class Kite { base; constructor(base) { this.base = base; } open() { return this.base + "/kites/view"; } } new Kite(siteUrl);'],
+    ["a field that a constructor declares", 'class Kite { constructor(private base) {} open() { return this.base + "/kites/view"; } } new Kite(siteUrl);'],
+    ["a field that holds an address from the start", 'class Kite { base = siteUrl; open() { return this.base + "/kites/view"; } }'],
+  ])("refuses a path on an address in %s", (_, source, name) => refuses(source, "/kites/view", name));
+
+  it.each([
+    ["a path on another parameter of the method", 'class Kite { open(base, id) { return id + "/kites/view"; } } new Kite().open(siteUrl, other);'],
+    ["a method of the same name in another class", 'class Kite { open(base) { return base + "/kites/view"; } } class Boat { open(base) {} } new Boat().open(siteUrl);'],
+    ["a method of the same name on a parameter without a type", 'class Kite { open(base) { return base + "/kites/view"; } } function go(row) { row.open(siteUrl); }'],
+    ["a constructor when only another class gets the address", 'class Kite { constructor(base) { send(base + "/kites/view"); } } class Boat { constructor(base) {} } new Kite(other); new Boat(siteUrl);'],
+    ["a path on another field", 'class Kite { base; id; constructor(base, id) { this.base = base; this.id = id; } open() { return this.id + "/kites/view"; } } new Kite(siteUrl, other);'],
+    ["a field of the same name in another class", 'class Boat { constructor(private base) {} } new Boat(siteUrl); class Kite { base = other; open() { return this.base + "/kites/view"; } }'],
+    ["a served path on a field", 'class Kite { constructor(private base) {} open() { return this.base + "/api/flight"; } } new Kite(siteUrl);'],
+    ["an argument behind a spread argument", 'class Kite { constructor(id, base) { send(base + "/kites/view"); } } function go(ids) { new Kite(...ids, siteUrl); }'],
+  ])("accepts %s", (_, source) => accepts(source, TO_A_CLASS));
+});
+
+describe("an address taken out in a parameter", () => {
+  it.each([
+    ["a property with the name of an address", 'function open({ siteUrl: base }) { return base + "/kites/view"; }'],
+    ["a property that the call gives an address", 'function open({ base }) { return base + "/kites/view"; } open({ id: 1, base: siteUrl });'],
+    ["a property in the short form", 'function open({ base }) { return base + "/kites/view"; } function go() { const base = siteUrl.trim(); open({ base }); }'],
+    ["a property of an object kept in a const", 'function open({ base }) { return base + "/kites/view"; } const options = { base: siteUrl }; open(options);'],
+    ["a property whose key is a constant", 'function open({ base }) { return base + "/kites/view"; } const BASE = "base"; open({ [BASE]: siteUrl });'],
+    ["a property behind three dots of another value", 'function open({ base }) { return base + "/kites/view"; } function go(row) { open({ ...row, base: siteUrl }); }'],
+    ["the origin of a parsed URL", 'function open({ origin }) { return origin + "/kites/view"; } open(new URL(siteUrl));'],
+    ["a default of the property", 'function open({ base = siteUrl }) { return base + "/kites/view"; }'],
+    ["a default of the parameter", 'function open({ base } = { base: siteUrl }) { return base + "/kites/view"; }'],
+  ])("refuses a path on %s", (_, source) => refuses(source));
+
+  it.each([
+    ["another property of the same call", 'function open({ id }) { return id + "/kites/view"; } open({ base: siteUrl, id: other });'],
+    ["the rest of an object", 'function open({ ...base }) { return base + "/kites/view"; } open({ base: siteUrl });'],
+    ["a property that comes through three dots", 'function open({ base }) { return base + "/kites/view"; } const options = { base: siteUrl }; open({ ...options });'],
+    ["the host name of a parsed URL", 'function open({ hostname }) { return hostname + "/kites/view"; } open(new URL(siteUrl));'],
+  ])("accepts a path on %s", (_, source) => accepts(source, TO_A_PARAMETER));
 });
 
 describe("a path held in a constant", () => {

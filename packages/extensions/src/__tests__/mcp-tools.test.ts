@@ -215,6 +215,7 @@ describe("extensions MCP tool handlers", () => {
       success: true,
       packageName: "@cinatra/my-agent",
       packageVersion: "2.0.0",
+      notInstalledDependencies: [],
     });
   });
 
@@ -244,6 +245,7 @@ describe("extensions MCP tool handlers", () => {
       success: true,
       packageName: "@cinatra/my-agent",
       packageVersion: "3.4.5",
+      notInstalledDependencies: [],
     });
   });
 

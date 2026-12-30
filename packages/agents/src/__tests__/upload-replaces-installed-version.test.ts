@@ -12,6 +12,8 @@ const NEW = "b".repeat(64);
 type Row = Record<string, unknown> & { version: string; status: string };
 const state = vi.hoisted(() => ({
   rows: [] as unknown[],
+  /** The install records of the dependencies. */
+  dependencyRows: [] as Array<{ packageName: string }>,
   uploaded: { kind: "agent", version: "1.1.0" },
   unfinished: 0,
   countedWhere: [] as unknown[],
@@ -39,6 +41,8 @@ vi.mock("@/lib/supplied-package-install", () => road);
 
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   readInstalledExtensionsByPackageName: vi.fn(async () => [...state.rows]),
+  readInstalledExtensionsByPackageNames: vi.fn(async (names: string[]) =>
+    new Map(names.map((name) => [name, state.dependencyRows.filter((row) => row.packageName === name)]))),
   readInstalledExtensionByIdentity: vi.fn(async () => state.rows[0] ?? null),
 }));
 const access = vi.hoisted(() => ({ setExtensionInstallAccess: vi.fn(async () => undefined) }));
@@ -103,6 +107,7 @@ beforeEach(() => {
   state.rows = [installed()];
   state.uploaded = { kind: "agent", version: "1.1.0" };
   state.unfinished = 0;
+  state.dependencyRows = [];
   state.countedWhere = [];
   whileWaiting.run = () => {};
   road.installSuppliedCandidate.mockImplementation(async () => undefined);
@@ -190,6 +195,26 @@ describe("the replacement", () => {
     expect(access.setExtensionInstallAccess).not.toHaveBeenCalled();
   });
 
+  it("names what the new version declares, for the scope of the installed one (cinatra#7014)", async () => {
+    const peer = (packageName: string) => ({
+      packageName, kind: "connector", edgeType: "peer", requirement: "required", versionConstraint: { kind: "semver-range", range: "^1.0.0" },
+    });
+    state.rows = [installed({ dependencies: [peer("@acme/old-connector")] })];
+    const packageJson = JSON.stringify({ name: PKG, version: "1.1.0", cinatra: { kind: "agent", dependencies: [peer("@acme/new-connector")] } });
+    road.prepareSuppliedArchiveSnapshot.mockResolvedValueOnce({ package: { packageJson } });
+    road.installSuppliedCandidate.mockImplementationOnce(async () => {
+      state.rows = [installed({ version: "1.1.0", dependencies: [peer("@acme/new-connector")] })];
+      return undefined;
+    });
+    // The organization on the screen has it, the workspace, where the package stands, does not.
+    state.dependencyRows = [{ id: "iext-9", packageName: "@acme/new-connector", status: "active", isDefault: true, ownerLevel: "organization", organizationId: "org-1" } as never];
+    const result = await upload(yes, "organization");
+    expect(result).toMatchObject({ ok: true, version: "1.1.0", replacedVersion: "1.0.0" });
+    expect(result.ok && result.notInstalledDependencies).toEqual([
+      { packageName: "@acme/new-connector", kind: "connector", edgeType: "peer", requirement: "required", version: "^1.0.0" },
+    ]);
+  });
+
   // red-first-expect: expected true to be false
   it("needs the right to install at the installed version's scope", async () => {
     authz.assertCanInstallAtTarget.mockImplementation(async (_roles, target) => {
@@ -265,5 +290,30 @@ describe("what is refused instead of asked", () => {
   it("a replacement whose old version is gone", async () => {
     state.rows = [];
     await refusal(/1\.0\.0 is no longer installed, so nothing was replaced/, yes);
+  });
+});
+
+describe("the dependencies that a first upload did not bring (cinatra#7014)", () => {
+  const upFirst = async (level: "workspace" | "organization") => {
+    state.rows = [];
+    const peer = (packageName: string, kind: string) => ({
+      packageName, kind, edgeType: "peer", requirement: "required", versionConstraint: { kind: "semver-range", range: "^1.0.0" },
+    });
+    const dependencies = [peer("@acme/here-connector", "connector"), peer("@acme/helper-agent", "agent")];
+    road.prepareSuppliedArchiveSnapshot.mockResolvedValueOnce({ package: { packageJson: JSON.stringify({ name: PKG, version: "1.1.0", cinatra: { kind: "agent", dependencies } }) } });
+    state.dependencyRows = [{ id: "iext-9", packageName: "@acme/here-connector", status: "active", isDefault: true, ownerLevel: "organization", organizationId: "org-1" } as never];
+    return upload(undefined, level);
+  };
+
+  it("are read for the organization it is installed for", async () => {
+    const result = await upFirst("organization");
+    expect(result).toMatchObject({ ok: true, notInstalledDependencies: [{ packageName: "@acme/helper-agent" }] });
+    expect(result.ok && result.notInstalledDependencies).toHaveLength(1);
+  });
+
+  it("are not said to be missing for the workspace, where an agent can stand in an organization", async () => {
+    const result = await upFirst("workspace");
+    expect(result).toMatchObject({ ok: true, dependenciesNotRead: expect.stringContaining(PKG) });
+    expect(result).not.toHaveProperty("notInstalledDependencies");
   });
 });
