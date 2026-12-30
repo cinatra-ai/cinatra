@@ -89,7 +89,6 @@ export function numberIds(database: Database, list: Record<string, string>, ids:
 }
 
 export function checkUsed(list: Record<string, unknown>, used: Set<string>) {
-  for (const entry of Object.keys(list)) {
-    if (!used.has(entry)) throw new Error("Unused entry in the lists of this test: " + entry)
-  }
+  const unused = Object.keys(list).filter(entry => !used.has(entry))
+  if (unused.length) throw new Error("Unused in the lists of this test: " + unused.join(", "))
 }

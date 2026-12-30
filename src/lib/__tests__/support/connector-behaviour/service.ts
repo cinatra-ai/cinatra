@@ -38,7 +38,7 @@ const ignored = new Set(["host", "connection", "content-length", "user-agent",
 export async function serve(tls: ServerOptions, state = emptyState(), refuse = false, outside: Answers = {}) {
   const requests: Record<string, unknown>[] = []
   const errors: string[] = []
-  const served = new Set<string>() // the entries of `outside` that were sent
+  const served = new Set<string>() // the entries of `outside` whose answer was written out in full
   const refused = { error: { message: "The connection service refused the key." } }
 
   function answer(method: string, url: URL, authorized: boolean, body?: Body): [number, unknown] {
@@ -112,7 +112,7 @@ export async function serve(tls: ServerOptions, state = emptyState(), refuse = f
       }
       const key = answerKey(method, address)
       if (Object.hasOwn(outside, key)) {
-        served.add(key)
+        res.on("finish", () => served.add(key))
         res.writeHead(200, { "content-type": "application/json" })
         res.end(JSON.stringify(outside[key]))
         return

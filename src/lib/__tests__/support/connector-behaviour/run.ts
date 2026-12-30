@@ -32,8 +32,10 @@ function queue() {
 }
 
 export function harness(service: string, list: Record<string, string>, idList: Record<string, string>, answers: Answers) {
-  const outside = { ...answers, ...inkAnswers }
-  const hosts = hostsOf(outside)
+  const hosts = hostsOf({ ...answers, ...inkAnswers })
+  // The sample has its own answers, counted under names of their own: it neither changes nor uses those of the connectors.
+  const nameOf = (key: string, sample: boolean) => (sample ? "sample: " : "") + key
+  const sampleAnswers = Object.fromEntries(Object.entries(inkAnswers).map(([key, answer]) => [nameOf(key, true), answer]))
   const used = new Set<string>()
   const clock = Date.parse("2026-01-02T03:04:05.678Z")
   const runId = randomUUID()
@@ -106,7 +108,7 @@ export function harness(service: string, list: Record<string, string>, idList: R
     return enqueue(async () => {
       const db = await pool.create(from.db)
       await connect(db, client => client.query("DELETE FROM recording.changes"))
-      const server = await serve(tls(), structuredClone(from.state), index === 2, outside)
+      const server = await serve(tls(), structuredClone(from.state), index === 2, ink ? inkAnswers : answers)
       try {
         const answer = await child(db, {
           CLOCK: String(from === seed ? clock : clock + 3_600_000),
@@ -118,7 +120,7 @@ export function harness(service: string, list: Record<string, string>, idList: R
         const result = { answer, requests: server.requests, database }
         checkRaw(result)
         const known = new Map(from.ids)
-        server.served.forEach(key => used.add(key))
+        server.served.forEach(key => used.add(nameOf(key, Boolean(ink))))
         const entries = [...leaveOut(database, list), ...numberIds(database, idList, known)]
         if (!ink) entries.forEach(entry => used.add(entry))
         return { db, state: server.state, ids: known, result }
@@ -167,6 +169,7 @@ export function harness(service: string, list: Record<string, string>, idList: R
   }
   return {
     setup, tls, observe, sample, sampleSaves, close, ids, checkId,
-    checkList: () => checkUsed({ ...list, ...idList, ...outside }, used), scratch: () => pool.create(seed.db),
+    checkList: () => checkUsed({ ...list, ...idList, ...answers, ...sampleAnswers }, used),
+    scratch: () => pool.create(seed.db),
   }
 }

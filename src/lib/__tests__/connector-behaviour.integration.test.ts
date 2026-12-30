@@ -10,10 +10,12 @@
 // To rewrite the recording outside CI, set SUPABASE_DB_URL to a scratch PostgreSQL server
 // and run UPDATE_CONNECTOR_BEHAVIOUR=1 pnpm test:connector-behaviour.
 import type { Metafile } from "esbuild"
+import { once } from "node:events"
 import { readFileSync, writeFileSync } from "node:fs"
 import { request } from "node:http"
 import { request as secureRequest } from "node:https"
 import { createConnection } from "node:net"
+import { setTimeout as wait } from "node:timers/promises"
 import { connect as connectTls } from "node:tls"
 import { afterAll, beforeAll, expect, it } from "vitest"
 import { ROOT_SUITE_PLACEHOLDER_DB_URL } from "../../../vitest.placeholder-db-url"
@@ -38,6 +40,8 @@ const { "connection service": service, connectors }: {
 } = JSON.parse(readFileSync("scripts/audit/connector-behaviour.connectors.json", "utf8"))
 const name = "@sample/ink-connector"
 const names = Object.keys(connectors)
+// An answer for the connectors at the address that the sample asks. No connector asks for it, so it has to stay unused.
+const unusedAnswer = { "GET https://api.ink.invalid/v1/account": { name: "An account of no sample" } }
 let run: ReturnType<typeof harness>
 let metafile: Metafile
 type Sample = Awaited<ReturnType<typeof run.sample>>
@@ -57,7 +61,7 @@ function checkConnectors(list: string[], connectionService: string) {
 
 beforeAll(async () => {
   checkConnectors(names, service)
-  run = harness(service, recorded["not compared"], recorded["random ids"], answers)
+  run = harness(service, recorded["not compared"], recorded["random ids"], { ...answers, ...unusedAnswer })
   metafile = await run.setup(names)
   const modes = ["normal", "same", "changed", "elsewhere", "unknown", "key in a row", "session", "tunnel", "key as ciphertext",
     "silent connection", "key in the answer", "account", "account, newer library", "account, other page"]
@@ -97,7 +101,8 @@ it("matches every listed connector and writes a new record only on request outsi
   const update = process.env.UPDATE_CONNECTOR_BEHAVIOUR === "1" && process.env.CI === undefined
   const actual = Object.fromEntries(names.map((key, index) => [key, value(observed[index])]))
   checkNames(names, actual)
-  run.checkList()
+  // Every entry of the lists was used but the one that has to stay unused.
+  expect(run.checkList).toThrow(new Error("Unused in the lists of this test: " + Object.keys(unusedAnswer)[0]))
   if (update) return writeFileSync(file, JSON.stringify({ ...recorded, connectors: actual }, null, 2) + "\n")
   checkNames(names, recorded.connectors)
   const differences = compare(recorded.connectors, actual)
@@ -574,7 +579,7 @@ it("reports a member's save that is no longer refused: the answer, each request 
 it("names an outside answer that no connector asks for", async () => {
   const idle = harness(service, {}, {}, { "GET https://idle.invalid/": {} })
   try {
-    expect(() => idle.checkList()).toThrow("Unused entry in the lists of this test: GET https://idle.invalid/")
+    expect(() => idle.checkList()).toThrow("Unused in the lists of this test: GET https://idle.invalid/, sample: GET https://api.ink.invalid/v1/account")
   } finally {
     await idle.close()
   }
@@ -594,6 +599,22 @@ it("counts a listed answer as used only when it was sent", async () => {
     expect([await send("/sent", {}), await send("/unsent", { "x-end": "1" })]).toEqual([200, 500])
     expect(server.requests).toHaveLength(2)
     expect([...server.served]).toEqual(["POST http://ink.invalid/sent"])
+  } finally {
+    server.close()
+  }
+})
+
+it("does not count a listed answer as used when the client goes before it is written out", async () => {
+  // More than the system keeps for a client that does not read, so the answer cannot be written out.
+  const server = await serve(run.tls(), undefined, false, { "GET http://ink.invalid/long": "x".repeat(64 * 1024 * 1024) })
+  try {
+    const socket = createConnection(Number(server.plain), () => socket.write("GET /long HTTP/1.1\r\nHost: ink.invalid\r\n\r\n"))
+    await once(socket.on("error", () => {}), "readable")
+    socket.destroy()
+    await server.ended()
+    await wait(200) // The answer learns only now that its client has gone.
+    expect(server.requests).toHaveLength(1)
+    expect([...server.served]).toEqual([])
   } finally {
     server.close()
   }
