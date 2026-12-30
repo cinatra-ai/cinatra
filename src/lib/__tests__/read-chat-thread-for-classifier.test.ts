@@ -9,18 +9,16 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // (cinatra#7807): the snapshot read is stood in for and runs the real rule.
 
 const stored = vi.hoisted(() => ({ axes: vi.fn(), asked: vi.fn() }));
-vi.mock("@/lib/assistant-thread-snapshot", () => ({
-  readAssistantThreadSnapshot: async (
-    id: string,
-    reader: { actorUserId: string; activeOrgId?: string; admits: (thread: object) => boolean },
-  ) => {
-    stored.asked(id, reader.actorUserId, reader.activeOrgId);
-    const axes = stored.axes();
-    return axes && reader.admits(axes)
-      ? { messages: [{ id: "m1", role: "user", content: "hello", createdAt: "2026-01-01T00:00:00.000Z" }] }
-      : null;
-  },
-}));
+const readSnapshot = async (
+  id: string,
+  reader: { actorUserId: string; activeOrgId?: string; admits: (thread: never) => boolean },
+) => {
+  stored.asked(id, reader.actorUserId, reader.activeOrgId);
+  const axes = stored.axes();
+  return axes && reader.admits(axes as never)
+    ? { messages: [{ id: "m1", role: "user", content: "hello", createdAt: "2026-01-01T00:00:00.000Z" }] }
+    : null;
+};
 
 // Every statement of the module's own finds nothing: the rows come from the read above.
 vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync: () => [{ rows: [] }] }));
@@ -32,7 +30,8 @@ const ACTOR = "user-actor-1";
 const ORG = "org-x";
 const TID = "thread-1";
 
-const read = () => readChatThreadForClassifier({ threadId: TID, actorUserId: ACTOR, activeOrgId: ORG });
+const read = () =>
+  readChatThreadForClassifier({ threadId: TID, actorUserId: ACTOR, activeOrgId: ORG, readSnapshot });
 const row = (axes: { ownerUserId?: string; teamId?: string; orgId?: string; isActorOnTeamInActiveOrg?: boolean }) => ({
   ownerUserId: null,
   teamId: null,

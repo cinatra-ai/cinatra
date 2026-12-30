@@ -13,6 +13,7 @@ import {
   buildUpsertSkillPackageQuery,
   buildWriteMetadataQuery,
 } from "@/lib/drizzle-store";
+import type { readAssistantThreadSnapshot } from "@/lib/assistant-thread-snapshot";
 import type { ExtensionLifecycleAuditRow } from "@/lib/drizzle-store";
 // S6 un-fencing (cinatra#2093): global-default eligibility DERIVES from the ABI
 // v2 `defaultCapable` flag. Read from the SDK LEAF (not the agents policy leaf)
@@ -1099,10 +1100,10 @@ export async function readChatThreadForClassifier(input: {
   threadId: string;
   actorUserId: string;
   activeOrgId: string;
+  /** Handed in by the caller: the store stays out of this module's graph, which every page reaches. */
+  readSnapshot: typeof readAssistantThreadSnapshot;
 }): Promise<{ threadId: string; messages: Array<{ role: "user" | "assistant"; content: string }> } | null> {
-  // Loaded here: the store stays out of this module's import-time graph.
-  const { readAssistantThreadSnapshot } = await import("@/lib/assistant-thread-snapshot");
-  const thread = await readAssistantThreadSnapshot(input.threadId, {
+  const thread = await input.readSnapshot(input.threadId, {
     actorUserId: input.actorUserId,
     activeOrgId: input.activeOrgId,
     admits: (row) =>

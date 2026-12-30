@@ -528,7 +528,8 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
 
     async function read(id: string, activeOrgId: string = org) {
       const { readChatThreadForClassifier } = await vi.importActual<typeof import("@/lib/database")>("@/lib/database");
-      return readChatThreadForClassifier({ threadId: id, actorUserId: idOf("member"), activeOrgId });
+      const { readAssistantThreadSnapshot } = await import("@/lib/assistant-thread-snapshot");
+      return readChatThreadForClassifier({ threadId: id, actorUserId: idOf("member"), activeOrgId, readSnapshot: readAssistantThreadSnapshot });
     }
 
     // The row and the memberships are read by step 2, which opens the snapshot.
