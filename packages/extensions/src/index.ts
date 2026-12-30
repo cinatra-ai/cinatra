@@ -1258,11 +1258,12 @@ async function recordInstalledAssistant(
       reason: `last step of the ${op}`,
     });
   } catch (err) {
+    // It does not say what is left: the write is also refused when the record was archived,
+    // replaced or removed meanwhile, and a batch takes back what it added after this error.
     throw new Error(
-      `${op} of ${packageName} is in place and the agent is set up, but what the package declares about ` +
-        `its assistant could not be recorded (${err instanceof Error ? err.message : String(err)}). ` +
-        `Install record '${rowId}' keeps the declaration it held before; updating or reinstalling the ` +
-        `package records it.`,
+      `The last step of the ${op} of ${packageName} failed: what the package declares about its assistant ` +
+        `could not be recorded on install record '${rowId}' (${err instanceof Error ? err.message : String(err)}). ` +
+        `If the package is still installed, update or reinstall it to record the declaration.`,
       { cause: err },
     );
   }
@@ -1717,7 +1718,7 @@ class ExtensionRegistryImpl {
         });
       }
       // THE LAST STEP (cinatra#1927): what the installed files declare about the
-      // assistant. Nothing can fail after it, so no undo has to know about it.
+      // assistant. Nothing in the dispatcher can fail after it, so none of its undo code knows it.
       if (declared) await recordInstalledAssistant(ref.packageName, op, declared, actor);
     });
   }

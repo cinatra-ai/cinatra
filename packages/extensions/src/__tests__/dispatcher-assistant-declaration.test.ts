@@ -82,16 +82,27 @@ const upload = {
   ...registry, provenance: { type: "local", path: "new.tgz", contentDigest: "c".repeat(64) },
 } as PackageRef;
 
+/** The records that a failure leaves: id, status and declaration. */
+const live = [["iext_row", "active", declared("1.0.0")]];
+const liveWithNone = [["iext_row", "active", null]];
+const archived = [["iext_row", "archived", declared("1.0.0")]];
+const newArchived = [[expect.stringMatching(/^iext_/), "archived", null]];
+// The dispatcher leaves this one live today; whether it should is not the question here.
+const keptArchivedOrLive = [["iext_row", expect.any(String), declared("1.0.0")]];
+
+// The last two columns: what is left when the package is refused, and when the agent cannot be set up.
 const roads = [
-  ["a first install from the registry", "install", registry, [], {}],
-  ["a first install of an upload", "install", upload, [], {}],
-  ["a retry of an install that never finished", "install", registry, [unfinishedRow()], {}],
-  ["a registry install over an archived record", "install", registry, [registryRow({ status: "archived" })], {}],
-  ["an upload over an archived record", "install", upload, [uploadedRow({ status: "archived" })], {}],
-  ["an update from the registry", "update", registry, [registryRow()], {}],
-  ["an update of a record that holds none", "update", registry, [registryRow({ assistantDeclaration: null })], {}],
+  ["a first install from the registry", "install", registry, [], {}, [], newArchived],
+  ["a first install of an upload", "install", upload, [], {}, [], newArchived],
+  ["a retry of an install that never finished", "install", registry, [unfinishedRow()], {}, [], archived],
+  ["a registry install over an archived record", "install", registry, [registryRow({ status: "archived" })], {},
+    keptArchivedOrLive, archived],
+  ["an upload over an archived record", "install", upload, [uploadedRow({ status: "archived" })], {}, archived, archived],
+  ["an update from the registry", "update", registry, [registryRow()], {}, live, live],
+  ["an update of a record that holds none", "update", registry, [registryRow({ assistantDeclaration: null })], {},
+    liveWithNone, liveWithNone],
   ["an upload that replaces the installed version", "install", upload, [uploadedRow()],
-    { replaceInstalledRowId: "iext_row" }],
+    { replaceInstalledRowId: "iext_row" }, live, live],
 ] as const;
 
 const handler = makeHandler("agent");
@@ -136,12 +147,12 @@ beforeEach(() => {
   );
 });
 
-describe.each(roads)("%s", (_name, op, ref, before, options) => {
+describe.each(roads)("%s", (_name, op, ref, before, options, leftWhenRefused, leftWithoutAgent) => {
   beforeEach(() => {
     store.rows = structuredClone(before) as unknown as Row[];
   });
   const held = (before[0] as Row | undefined)?.assistantDeclaration ?? null;
-  const stands = () => rows().map((r) => r.assistantDeclaration ?? null);
+  const left = () => rows().map((r) => [r.id, r.status, r.assistantDeclaration]);
 
   it("records the declaration of the installed files as its last step", async () => {
     await run(op, ref, options);
@@ -153,28 +164,42 @@ describe.each(roads)("%s", (_name, op, ref, before, options) => {
     ]);
   });
 
-  it("leaves the record's declaration as it was when the package is refused", async () => {
+  it("keeps every record that had finished before, with its declaration, when the package is refused", async () => {
     pipeline.mockResolvedValue({ finalized: false, activated: false, reason: "refused" });
     await expect(run(op, ref, options)).rejects.toThrow(/did not finalize/);
-    expect(stands().every((d) => JSON.stringify(d) === JSON.stringify(held))).toBe(true);
+    expect(left()).toEqual(leftWhenRefused);
     expect(store.steps).toEqual([]);
   });
 
   it("leaves the record's declaration as it was when the agent cannot be set up", async () => {
     vi.mocked(handler[op]).mockRejectedValue(new Error("bad flow"));
     await expect(run(op, ref, options)).rejects.toThrow("bad flow");
-    expect(stands()).toEqual([held]);
+    expect(left()).toEqual(leftWithoutAgent);
     expect(store.steps).not.toContain("declaration recorded");
   });
 
-  it("names what stands when the last step itself fails", async () => {
+  it("names the step that failed when it is the last one, and undoes nothing", async () => {
     primitive.recordExtensionAssistantDeclaration.mockRejectedValue(new Error("store down"));
     await expect(run(op, ref, options)).rejects.toThrow(
-      new RegExp(`${op} of ${PACKAGE} is in place and the agent is set up, but .* \\(store down\\).*keeps the declaration`),
+      new RegExp(`^The last step of the ${op} of ${PACKAGE} failed: .* could not be recorded .*\\(store down\\)`),
     );
-    expect(rows().map((r) => [r.status, r.source.activeDigest])).toEqual([["active", "files-2.0.0"]]);
-    expect(stands()).toEqual([held]);
+    expect(rows().map((r) => [r.status, r.source.activeDigest, r.assistantDeclaration])).toEqual([
+      ["active", "files-2.0.0", held],
+    ]);
   });
+});
+
+it.each([
+  ["archived", () => change("iext_row", { ["status"]: "archived" })],
+  ["given other files", () => change("iext_row", { source: { ...fromRegistry, activeDigest: "other files" } })],
+  ["removed", () => void (store.rows = [])],
+])("does not say what is left when the record was %s before the last step", async (_how, meanwhile) => {
+  store.rows = [registryRow()];
+  vi.mocked(handler.update).mockImplementation(async () => meanwhile());
+  const failure = String(await run("update", registry, {}).catch((err: Error) => err));
+  expect(failure).toContain("could not be recorded on install record 'iext_row' (not live with these files)");
+  expect(failure).toContain("If the package is still installed");
+  expect(failure).not.toMatch(/in place|keeps|is set up/);
 });
 
 it("leaves the declaration as it was when archiving the organization records fails", async () => {
