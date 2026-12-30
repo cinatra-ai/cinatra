@@ -20,8 +20,8 @@
 // WHAT COUNTS (the predicate, narrowed to be truthful):
 //   1. The string value is a concrete PRESENTATION IDENTITY — a curated
 //      vocabulary drawn from the epic's migration inventory:
-//        - representation forms: the inline-preview MIME allowlist + the viewer
-//          selection MIMEs, and the `image/` `video/` `audio/` prefix tokens;
+//        - representation forms: concrete text, pdf and media MIMEs, and the
+//          `image/` `video/` `audio/` prefix tokens;
 //        - chat renderable-view viewTypes (M4);
 //        - object/artifact TYPE ids of the shape `@scope/name:local` (M2) — only
 //          in a presentational (.tsx) module, so materializers / stores /
@@ -45,9 +45,9 @@ import { CLAIMED_OBJECT_TYPE_ID_RE } from "../../extensions/artifact-objecttypes
  * migration inventory (grounded against the live host-side arms). Extending this
  * set widens what the gate SEES; it never on its own changes the baseline (a
  * newly-seen site is an `unknown` finding the ratchet fails on until it is
- * dispositioned). Exact MIME forms mirror
- * `src/lib/artifacts/artifact-read.ts` PREVIEW_INLINE_MIME_ALLOWLIST + the
- * viewer selection set; the prefixes mirror `pick-handler.ts`.
+ * dispositioned). The exact MIME forms are a list of their own, no copy of a list
+ * in the application: a form that has left core stays here, so that the gate sees
+ * it when it comes back.
  */
 export const REPRESENTATION_MIME_EXACT = new Set([
   "text/markdown",

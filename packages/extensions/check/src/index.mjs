@@ -46,7 +46,8 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  *
  * - `expectedKind`: the kind the caller accepted the package as.
  * - `rules`: the values the rules compare with; the written ones by
- *   default.
+ *   default. `protectedConnectorSlugs`, the connectors whose scope the SDK
+ *   fixes, is not written in: a caller that has the SDK adds it.
  *
  * A list beyond the limits of a package is reported (`files.*`). One with a
  * path that is no plain path is answered with those findings alone, and no

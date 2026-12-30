@@ -29,8 +29,9 @@ export function register({ ui, capabilities }: ExtensionHostContext) {
     const providerConfigKey = "ink"
     // The kept modes also save the connection in core: for the workspace, as a personal one, and at the second save
     // under a new id beside the first connection (`multiple`; without it core puts the new one in its place in the list).
-    const kept = ["kept", "kept personal", "kept anew"].includes(mode!)
-    if (kept) await requireExtensionAction(name, "manage")
+    // "kept for all" does not ask who saves.
+    const kept = ["kept", "kept personal", "kept anew", "kept for all"].includes(mode!)
+    if (kept && mode !== "kept for all") await requireExtensionAction(name, "manage")
     const again = kept && config.read("ink", null) !== null
     const connectionId = mode === "kept anew" && again ? "ink-again" : "ink-main"
     await service.ensureNangoIntegration({ providerConfigKey, provider: "ink", displayName: changed ? "Paper" : "Ink" })

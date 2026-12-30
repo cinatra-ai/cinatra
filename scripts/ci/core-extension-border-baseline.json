@@ -4282,16 +4282,6 @@
     },
     {
       "rule": "vendor-name-in-call-argument",
-      "key": "packages/metric-cost-api/src/actions.ts::argument apifyMonthlyUsd of get carries apify",
-      "reason": "A form field for the price of one outside service. It stood in core when this rule landed (cinatra#7326). cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-name-in-call-argument",
-      "key": "packages/metric-cost-api/src/actions.ts::argument apolloMonthlyUsd of get carries apollo",
-      "reason": "A form field for the price of one outside service. It stood in core when this rule landed (cinatra#7326). cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-name-in-call-argument",
       "key": "packages/sdk-extensions/src/google-oauth-connection-contract.ts::argument @cinatra-ai/sdk-extensions:google-oauth-connection-provider/v1 of createHostDepsSlot carries googleOAuth",
       "reason": "A contract of the SDK named after one vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
     },
@@ -5059,11 +5049,6 @@
       "rule": "vendor-provider-name-in-core",
       "key": "packages/llm/src/index.ts::gemini vs params.provider (comparison) [vendor-short-name-decision-in-core]",
       "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "vendor-provider-name-in-core",
-      "key": "packages/metric-cost-api/src/pricing/index.ts::gemini vs IMAGE_PRICING (object key) [vendor-short-name-key-in-core]",
-      "reason": "Core keeps a price table keyed by one provider's short name. cinatra#5066 removes it."
     },
     {
       "rule": "vendor-short-name-decision-in-core",

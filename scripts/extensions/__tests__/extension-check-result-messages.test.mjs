@@ -13,7 +13,7 @@ const required = {
 const DRAFTS = ["connector with oas", "artifact with oas"];
 function check(name, sections) {
   const kind = name.replace(" with oas", "");
-  const settings = kind === "artifact" ? { artifact: { accepts: { dashboard: true } } } : { sdkAbiRange: "^2" };
+  const settings = kind === "artifact" ? { artifact: { accepts: { dashboard: true } } } : { sdkAbiRange: "^2", ...(kind === "connector" ? { uiSurface: "bundled-react", settingsOwner: "person" } : {}) };
   const cinatra = { kind: kind === "assistant" ? "agent" : kind, ...settings };
   const files = {
     "package.json": { name: "@example-org/sample", version: "0.1.0", license: "MIT", cinatra, ...sections },
