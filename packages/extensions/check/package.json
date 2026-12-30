@@ -11,7 +11,8 @@
     "./rules": "./src/conformance-rules.mjs",
     "./submission": "./src/submission-rules.mjs",
     "./tarball": "./src/read-tarball.mjs",
-    "./assistant-declaration": "./src/assistant-declaration.mjs"
+    "./assistant-declaration": "./src/assistant-declaration.mjs",
+    "./version": "./src/version.mjs"
   },
   "engines": {
     "node": ">=22"

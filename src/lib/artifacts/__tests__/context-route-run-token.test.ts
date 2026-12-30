@@ -57,7 +57,7 @@ vi.mock("../context-resolver", () => ({ resolveContextSlot: () => [] }));
 const { deriveContextRouteContext } = await import("../context-route-io");
 const { ContextRouteError } = await import("../context-route-support");
 
-const PKG = "@cinatra-ai/blog-draft-writer-agent";
+const PKG = "@example/draft-writer-agent";
 
 function req(headers: Record<string, string>): Request {
   return new Request("http://localhost/api/context-resolve", {
