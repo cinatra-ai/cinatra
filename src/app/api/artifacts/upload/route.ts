@@ -155,8 +155,8 @@ export async function POST(request: Request): Promise<Response> {
   const title = request.headers.get("x-artifact-title") ?? filename;
   // Opt-in classifier signal: an x-artifact-* header, matching the existing
   // x-artifact-filename/x-artifact-title convention, carries a chat-thread
-  // handle. The service-layer composer authorizes via
-  // readChatThreadForClassifier; unknown, cross-user, or wrong-org threads are
+  // handle. `placeOfChatFile` reads its messages with the place; for the widget
+  // the service-layer composer authorizes via readChatThreadForClassifier; unknown, cross-user, or wrong-org threads are
   // silently omitted. An id longer than the signal holds gives no signal; it is
   // never shortened, because a shorter id can name another chat.
   // The id is sent encoded, in a header of its own, because a header cannot carry
@@ -186,11 +186,11 @@ export async function POST(request: Request): Promise<Response> {
         request.body as ReadableStream<Uint8Array>,
       ),
       maxBytes: MAX_UPLOAD_BYTES,
-      ...(chatThreadId && chatThreadId.length <= CLASSIFIER_SIGNALS_CAPS.maxThreadIdChars
-        ? { chatContextSource: { threadId: chatThreadId } }
-        : {}),
       ...(chatThreadId && admin !== null
         ? { place: () => placeOfChatFile({ threadId: chatThreadId, userId, orgId, isPlatformAdmin: admin }) }
+        : {}),
+      ...(chatThreadId && admin === null && chatThreadId.length <= CLASSIFIER_SIGNALS_CAPS.maxThreadIdChars
+        ? { chatContextSource: { threadId: chatThreadId } }
         : {}),
     });
     return Response.json({ ok: true, ...result }, { status: 201 });

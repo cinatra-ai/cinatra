@@ -12,7 +12,12 @@
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
-import { getAssistantThread, reconstructThreadPayload } from "@/lib/assistant-thread-store";
+import {
+  getAssistantThread,
+  readAssistantThreadWithPayload,
+  reconstructThreadPayload,
+  type AssistantThread,
+} from "@/lib/assistant-thread-store";
 
 /**
  * May `actorUserId` access team `teamId`'s chat thread? A team chat is visible
@@ -76,7 +81,25 @@ export function loadChatThreadForActorAccess(input: {
   // mirror (getAssistantThread), NOT the legacy chat_threads.payload. A missing
   // mirror row is "absent" (caller surfaces a 404, existence not disclosed).
   const thread = getAssistantThread(input.threadId);
-  if (!thread) return null;
+  return thread && accessInputsOf(thread, input);
+}
+
+/** The same with the messages of the chat; both come from one reading of the chat. */
+export function loadChatThreadWithMessagesForActorAccess(input: {
+  threadId: string;
+  actorUserId: string;
+  isPlatformAdmin: boolean;
+}): (ChatThreadAccessInputs & { messages: Array<Record<string, unknown>> }) | null {
+  const read = readAssistantThreadWithPayload(input.threadId);
+  if (!read) return null;
+  const messages = read.payload?.messages;
+  return { ...accessInputsOf(read.thread, input), messages: Array.isArray(messages) ? messages : [] };
+}
+
+function accessInputsOf(
+  thread: AssistantThread,
+  input: { actorUserId: string; isPlatformAdmin: boolean },
+): ChatThreadAccessInputs {
   const ownerUserId = thread.ownerUserId;
   const teamId = thread.teamId;
 

@@ -2925,6 +2925,13 @@ export function assembleThreadPayloadFromParts(
  * `assembleThreadPayloadFromParts`'s narrow fold-in rule.
  */
 export function reconstructThreadPayload(threadId: string): Record<string, unknown> | null {
+  return readAssistantThreadWithPayload(threadId)?.payload ?? null;
+}
+
+/** The thread row and its payload (see `reconstructThreadPayload`) from one reading. */
+export function readAssistantThreadWithPayload(
+  threadId: string,
+): { thread: AssistantThread; payload: Record<string, unknown> | null } | null {
   ensurePostgresSchema();
   const schema = schemaIdent();
   const prefix = RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX;
@@ -3026,7 +3033,7 @@ export function reconstructThreadPayload(threadId: string): Record<string, unkno
   const pausedParticipants = (pauseRes?.rows ?? []).map(
     (r) => String((r as Record<string, unknown>).participant_id),
   );
-  return assembleThreadPayloadFromParts(thread, turns, pausedParticipants, scalars);
+  return { thread, payload: assembleThreadPayloadFromParts(thread, turns, pausedParticipants, scalars) };
 }
 
 /** One pending @mention of an assistant on a user message (cinatra#1037 P5.6 PR2

@@ -29,12 +29,15 @@ vi.mock("@/lib/artifacts/upload-artifact-type-map", async (importOriginal) => ({
   resolveUploadArtifactType: () => ({ ok: true, objectTypeId: TYPE }),
 }));
 const placeAsked = vi.fn();
+const placeAnswered = vi.fn();
 vi.mock("@/lib/artifacts/place-of-chat-file", async (importOriginal) => {
   const { placeOfChatFile } = await importOriginal<typeof import("../place-of-chat-file")>();
   return {
-    placeOfChatFile: (input: Parameters<typeof placeOfChatFile>[0]) => {
+    placeOfChatFile: async (input: Parameters<typeof placeOfChatFile>[0]) => {
       placeAsked();
-      return placeOfChatFile(input);
+      const answer = await placeOfChatFile(input);
+      await placeAnswered();
+      return answer;
     },
   };
 });
@@ -42,6 +45,7 @@ vi.mock("@/lib/artifacts/matcher-enqueue", () => ({ enqueueArtifactMatchRun: asy
 
 const base = process.env.SUPABASE_DB_URL ?? "";
 const enabled = process.env.CINATRA_DB_INTEGRATION_TESTS === "1" && base !== "" && !isPlaceholderDbUrl(base);
+const beforeMessagesAreRead = vi.fn();
 const lane = `chat_file_${randomUUID().replaceAll("-", "")}`;
 
 // Ada uploads; her active organization is `org`. She is in `team`, not in `other`.
@@ -118,8 +122,15 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
     const { replayStoreSchema } = await import("@/lib/test-support/store-schema-replay");
     await replayStoreSchema(db, buildCreateStoreSchemaQueries("cinatra"), { additionalHeads: ["DO $$ "] });
     // The reader of the messages loads these two at run time, by names that only the build resolves.
+    const threadStore = await import("@/lib/assistant-thread-store");
     const loaded: Record<string, unknown> = {
-      "@/lib/assistant-thread-store": await import("@/lib/assistant-thread-store"),
+      "@/lib/assistant-thread-store": {
+        ...threadStore,
+        reconstructThreadPayload: (threadId: string) => {
+          beforeMessagesAreRead();
+          return threadStore.reconstructThreadPayload(threadId);
+        },
+      },
       "@cinatra-ai/objects/classifier-signals": await import("@cinatra-ai/objects/classifier-signals"),
     };
     const loader = Module as unknown as { _load: (name: string, ...rest: unknown[]) => unknown };
@@ -157,6 +168,7 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
   beforeEach(async () => {
     role = "user";
     placeAsked.mockReset();
+    placeAnswered.mockReset();
     await db.query(rows + messages);
   });
 
@@ -273,6 +285,40 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
     expect(filesInStore()).toHaveLength(before.length + 1);
   });
 
+  /** The chat is deleted and another person's or another place's chat is stored under its id. */
+  const replaceChat = (id: string, owner: string) => [
+    { text: "DELETE FROM cinatra.assistant_threads WHERE id = $1", values: [id] },
+    { text: "INSERT INTO cinatra.assistant_threads (id, owner_user_id, org_id) VALUES ($1, $2, 'org')", values: [id, owner] },
+    {
+      text: `INSERT INTO cinatra.assistant_turns (id, thread_id, role, status, ordinal, content)
+        VALUES ('legacy:new', $1, 'user', 'completed', 0, '{"id": "new", "role": "user", "content": "said in the new chat"}')`,
+      values: [id],
+    },
+  ];
+
+  it("takes the messages from the same reading of the chat as the place", async () => {
+    placeAnswered.mockImplementation(async () => {
+      for (const { text, values } of replaceChat("team", "ada")) await db.query(text, values);
+    });
+    expect(await upload("team")).toMatchObject({ status: 201, files: [inTeam("team")] });
+    expect(placeAnswered).toHaveBeenCalledOnce();
+    expect(await chatOfFile()).toEqual(saidIn("team"));
+  });
+
+  it.each(["ada", "bob"])("without a place: a chat of %s stored under the same id gives no messages", async (owner) => {
+    const { readChatThreadForClassifier } = await import("@/lib/database");
+    const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
+    const { getPostgresConnectionString } = await import("@/lib/postgres-config");
+    const read = () => readChatThreadForClassifier({ threadId: "team", actorUserId: "ada", activeOrgId: "org" });
+    expect(read()).toEqual(saidIn("team"));
+    beforeMessagesAreRead.mockImplementationOnce(() => {
+      runPostgresQueriesSync({
+        connectionString: getPostgresConnectionString(), transaction: true, queries: replaceChat("team", owner),
+      });
+    });
+    expect(read()).toBeNull();
+  });
+
   it("tells two chats apart whose ids differ only in white space at the end", async () => {
     await db.query(`INSERT INTO cinatra.assistant_threads (id, owner_user_id, org_id, team_id)
       VALUES ('report', 'ada', 'org', NULL), ('report ', NULL, NULL, 'team')`);
@@ -355,6 +401,14 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
       ["team she is not in", inTeam("other")],
     ])("%s: the file belongs to the place of the chat, not to the administrator", async (threadId, place) => {
       expect(await upload(threadId)).toMatchObject({ status: 201, files: [place] });
+    });
+
+    it.each([
+      ["bob", undefined],
+      ["team", saidIn("team")],
+    ])("%s: only a chat of a team gives its messages", async (threadId, context) => {
+      expect((await upload(threadId)).status).toBe(201);
+      expect(await chatOfFile()).toEqual(context);
     });
 
     it.each([

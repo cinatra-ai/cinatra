@@ -165,7 +165,7 @@ describe("POST /api/artifacts/upload", () => {
     expect(res.status).toBe(403);
   });
 
-  it("x-artifact-encoded-chat-id header forwards as chatContextSource handle", async () => {
+  it("x-artifact-encoded-chat-id header goes to the question for the place", async () => {
     getAuthSession.mockResolvedValue({
       user: { id: "u1" },
       session: { activeOrganizationId: "org1" },
@@ -187,10 +187,9 @@ describe("POST /api/artifacts/upload", () => {
       chatThreadId: "thread-abc-123",
     });
     expect(res.status).toBe(201);
-    // Route passes only the HANDLE — never a pre-built signals blob.
-    // The service composes server-side.
     const call = writeUploadedArtifact.mock.calls[0]?.[0] as Record<string, unknown>;
-    expect(call?.chatContextSource).toEqual({ threadId: "thread-abc-123" });
+    // The answer brings the messages of the chat; no second handle asks for them.
+    expect(call).not.toHaveProperty("chatContextSource");
     // The route hands the question to the write and does not ask itself.
     expect(placeOfChatFile).not.toHaveBeenCalled();
     await (call.place as () => Promise<unknown>)();
@@ -271,6 +270,8 @@ describe("POST /api/artifacts/upload", () => {
     const call = writeUploadedArtifact.mock.calls[0]?.[0];
     expect(call).toMatchObject({ ownerLevel: "user", ownerId: "visitor", visibility: "private" });
     expect(call).not.toHaveProperty("place");
+    // Only the handle, never messages or a signals blob.
+    expect(call.chatContextSource).toEqual({ threadId: "shared" });
   });
 
   it("answers 403 when the person may not write in the place of the chat", async () => {
@@ -284,7 +285,7 @@ describe("POST /api/artifacts/upload", () => {
     expect(await response.json()).toEqual({ ok: false, error: "Forbidden" });
   });
 
-  it("a chat id longer than 256 characters decides the place and gives no classifier signal", async () => {
+  it("from the chat window on another website, a chat id longer than 256 characters gives no classifier signal", async () => {
     getAuthSession.mockResolvedValue({
       user: { id: "u1" },
       session: { activeOrganizationId: "org1" },
@@ -301,6 +302,7 @@ describe("POST /api/artifacts/upload", () => {
         originKind: "upload",
       },
     });
+    isWidget.mockReturnValue(true);
     // Each letter takes six characters in the header; the id itself counts.
     const longId = "й".repeat(257);
     await POST("hi", { filename: "a.txt", chatThreadId: longId });
@@ -308,8 +310,6 @@ describe("POST /api/artifacts/upload", () => {
     const [call, atTheLimit] = writeUploadedArtifact.mock.calls.map(([input]) => input as Record<string, unknown>);
     expect(call).not.toHaveProperty("chatContextSource");
     expect(atTheLimit.chatContextSource).toEqual({ threadId: longId.slice(1) });
-    await (call.place as () => Promise<unknown>)();
-    expect(placeOfChatFile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadId: longId }));
   });
 
   // ---------------------------------------------------------------------------

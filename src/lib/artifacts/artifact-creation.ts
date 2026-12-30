@@ -1,5 +1,6 @@
 import "server-only";
 import type { ScopeDerivedOwnership } from "@cinatra-ai/mcp-server/obo-ceiling";
+import type { PlaceOfChatFile } from "./place-of-chat-file";
 import { randomUUID } from "node:crypto";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
@@ -137,9 +138,10 @@ export type CreateSemanticArtifactInput = {
   /**
    * Says where the file belongs, in place of the owner fields above and of the
    * request's project. Asked once, after the bytes are received and before they are
-   * kept. If it throws, nothing is stored.
+   * kept. If it throws, nothing is stored. The messages of the chat come with the
+   * answer, so `chatContextSource` is not read beside it.
    */
-  place?: () => Promise<ScopeDerivedOwnership>;
+  place?: () => Promise<PlaceOfChatFile>;
   title?: string;
   declaredMime?: string;
   originKind?: ArtifactOriginKind;
@@ -405,6 +407,7 @@ export async function createSemanticArtifact(
   let visibility =
     input.visibility ?? defaultVisibilityFor(ownerLevelNorm);
   let place = undefined as ScopeDerivedOwnership | undefined;
+  let chatContext: ClassifierSignals["chatContext"];
   const originKind: ArtifactOriginKind = input.originKind ?? "upload";
   const maxBytes = input.maxBytes ?? ARTIFACT_BLOB_MAX_DEFAULT_BYTES;
 
@@ -434,7 +437,9 @@ export async function createSemanticArtifact(
     declaredMime: input.declaredMime,
     maxBytes,
   }, async () => {
-    place = await input.place?.();
+    const answer = await input.place?.();
+    place = answer?.owner;
+    chatContext = answer?.chatContext;
     if (place) ({ ownerLevel: ownerLevelNorm, ownerId, visibility } = place);
   });
 
@@ -753,10 +758,7 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
       parentType: input.parentType,
       sizeBytes: authoritative.sizeBytes,
     };
-    let chatContext: ClassifierSignals["chatContext"] | undefined;
-    // A file of a project is open to more people than the chat, so it carries no
-    // messages of the chat.
-    if (input.chatContextSource?.threadId && input.createdBy && !place?.projectId) {
+    if (input.chatContextSource?.threadId && input.createdBy && !place) {
       // Static import (cinatra#104): this module ALREADY has database.ts in
       // its static import graph, and database.ts is an ASYNC module under
       // Turbopack dev — a runtime `require("@/lib/database")` returns the

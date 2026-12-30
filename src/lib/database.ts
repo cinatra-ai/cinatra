@@ -1106,8 +1106,8 @@ export function readChatThreadForClassifier(input: {
   // tenant-sensitive TOCTOU between "read ownership" and "check membership").
   // The team-membership EXISTS keys on the mirror's OWN team_id column, evaluated
   // on the same snapshot as the ownership fields. chat_threads is NO LONGER read:
-  // the messages are reconstructed from the durable assistant_turns.content below
-  // (a message-only TOCTOU is harmless — messages are not an authz input).
+  // the messages are reconstructed from the durable assistant_turns.content below,
+  // and only while the chat is still the one authorized here.
   const [threadRes] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     queries: [
@@ -1116,6 +1116,7 @@ export function readChatThreadForClassifier(input: {
                  at.owner_user_id AS owner_user_id,
                  at.team_id       AS team_id,
                  at.org_id        AS mirror_org_id,
+                 at.created_at    AS created_at,
                  EXISTS (
                    SELECT 1
                    FROM public."team" t
@@ -1136,6 +1137,7 @@ export function readChatThreadForClassifier(input: {
         owner_user_id?: string | null;
         team_id?: string | null;
         mirror_org_id?: string | null;
+        created_at?: string | Date;
         team_member_ok?: boolean;
       }
     | undefined;
@@ -1162,18 +1164,19 @@ export function readChatThreadForClassifier(input: {
   if (teamId && !row.team_member_ok) return null;
 
   // 5) Authorized — strip the messages payload to {role, content}, cap
-  //    last-3, content cap 1000 (matches the leaf module's defaults).
-  //    Importing the leaf via dynamic require keeps this server-only
-  //    file out of `@cinatra-ai/objects`'s import-time graph (which
-  //    would pull in heavy mcp/registries surface). The dynamic require
-  //    is the same pattern used for `artifact-refs-store` above.
-  // Reconstruct the messages from the durable structured turns (NOT
-  // chat_threads.payload). Lazy require matches this module's cross-store
-  // convention (project-inheritance / artifact-refs-store) and keeps the
-  // sync-leaf assistant-thread-store out of the import-time graph.
+  //    last-3, content cap 1000 (matches the leaf module's defaults). The leaf is
+  //    required at run time, like `artifact-refs-store` above, to stay out of the
+  //    import-time graph of `@cinatra-ai/objects`.
+  // The messages come from the durable structured turns (NOT chat_threads.payload);
+  // the store is required at run time too (cross-store convention of this module).
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const threadStore = require("@/lib/assistant-thread-store") as typeof import("@/lib/assistant-thread-store");
   const reconstructed = threadStore.reconstructThreadPayload(input.threadId);
+  if (
+    (reconstructed?.ownerUserId ?? null) !== (ownerUserId || null) ||
+    (reconstructed?.teamId ?? null) !== (teamId || null) ||
+    Date.parse(String(reconstructed?.createdAt)) !== new Date(row.created_at ?? NaN).getTime()
+  ) return null; // Another chat is stored under the id by now.
   const rawMessages = Array.isArray(reconstructed?.messages) ? reconstructed.messages : [];
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const leaf = require("@cinatra-ai/objects/classifier-signals") as typeof import("@cinatra-ai/objects/classifier-signals");
