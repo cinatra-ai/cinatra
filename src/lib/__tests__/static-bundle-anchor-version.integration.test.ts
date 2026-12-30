@@ -172,7 +172,7 @@ suite("built-in install records at start", () => {
 
   const OLD = ["@edge-test/before"];
   /** The line for a record left as it is, not the line of a failed write. */
-  const SIBLING = "the package has another platform record";
+  const SIBLING = "the package has another record without an organization";
 
   /** The start's lines that name this record. */
   async function said(id: string) {
@@ -239,14 +239,14 @@ suite("built-in install records at start", () => {
   //
   //   built-in    beside it                    column
   //   platform    platform                     stays
-  //   platform    workspace                    moves
+  //   platform    workspace                    stays
   //   platform    organization, team, user     moves
   //   workspace   platform                     stays
   //   workspace   workspace                    stays
   //   workspace   organization, team, user     moves
   it.each<[Level, Level, "stays" | "moves"]>([
     ["platform", "platform", "stays"],
-    ["platform", "workspace", "moves"],
+    ["platform", "workspace", "stays"],
     ["platform", "organization", "moves"],
     ["platform", "team", "moves"],
     ["platform", "user", "moves"],
@@ -275,6 +275,22 @@ suite("built-in install records at start", () => {
     expect(await row(anchor)).toEqual([column === "stays" ? "1.0.0" : "2.0.0", OLD]);
     expect(lines.filter((line) => line.includes(SIBLING))).toHaveLength(column === "stays" ? 1 : 0);
     expect(await row(sibling)).toEqual(["3.0.0", OLD]);
+  });
+
+  // A record of the image that is seeded in the same start binds its dependency while the
+  // records stand as they did: the built-in record, not a workspace record with an earlier id.
+  it("leaves a newly seeded dependent bound to the built-in record beside a workspace record", async () => {
+    const name = "@edge-test/picked";
+    const workspace = await installed(name, { id: "iext_a_picked", level: "workspace", version: "3.0.0", fromRegistry: true });
+    const builtIn = await installed(name, { id: "iext_z_picked" });
+    const dependent = "@edge-test/picks";
+    image.records.push(inImage(name), inImage(dependent, [needs(name, "^1.0.0")]));
+    const result = await start();
+    expect([result.failed, result.refreshFailed]).toEqual([[], []]);
+    const { readInstalledExtensionsByPackageName } = await import("@cinatra-ai/extensions/canonical-store");
+    const [seeded] = await readInstalledExtensionsByPackageName(dependent);
+    expect(seeded.dependencyEdges!.map((edge) => edge.resolvedInstallId)).toEqual([builtIn]);
+    expect([await row(builtIn), await row(workspace)]).toEqual([["1.0.0", OLD], ["3.0.0", OLD]]);
   });
 
   it("keeps the new source when another record appears after the read", async () => {

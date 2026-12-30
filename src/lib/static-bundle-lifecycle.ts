@@ -385,7 +385,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
       if (await followSourceVersion(row.id, rec.version)) return;
       console.error(
         `[static-bundle-lifecycle] the record ${row.id} of ${rec.packageName} keeps version ${row.version}, ` +
-          `not ${rec.version}: the package has another platform record, or the record changed since the read`,
+          `not ${rec.version}: the package has another record without an organization, or the record changed since the read`,
       );
     } catch (err) {
       console.error(

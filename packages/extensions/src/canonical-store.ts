@@ -674,10 +674,10 @@ export async function _internalUpdateInstalledExtensionStatus(
 
 /**
  * The `version` column follows the row's own source: one statement that writes only while
- * the source names `version` and the package has no other record without an organization
- * at this record's owner level, and no other platform record, whatever this one's level.
- * Beside such a record the column is left as it is; also when that record is being created
- * at the same moment. Returns null when nothing moved.
+ * the source names `version` and the package has no other record without an organization,
+ * at any owner level. Among such records a dependency picks one by its version, so beside
+ * another the column is left as it is; also when that record is being created at the same
+ * moment. Returns null when nothing moved.
  */
 export async function _internalFollowSourceVersion(
   id: string,
@@ -695,8 +695,6 @@ export async function _internalFollowSourceVersion(
         .where(
           sql`${row.id} = ${id} AND ${row.source}->>'version' = ${version} AND NOT EXISTS (
             SELECT 1 FROM ${row} AS other WHERE other.id <> ${row.id} AND other.organization_id IS NULL
-              AND (other.owner_level = 'platform'
-                OR (other.owner_level = ${row.ownerLevel} AND other.owner_id = ${row.ownerId}))
               AND other.package_name = ${row.packageName})`,
         )
         .returning();
