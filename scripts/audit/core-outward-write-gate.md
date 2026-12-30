@@ -55,7 +55,7 @@ workspace packages.
 - **SQL text** (`textTablesOf`): each text and each template of a file that holds
   `CREATE TABLE <name> (...)`, in any place of the text, also with `TEMP` or `UNLOGGED`, `IF NOT EXISTS`, a schema,
   and names with or without quotes. The columns are the first name of each part between the brackets. A
-  comment in the SQL and a text in single quotes are left out. A `const` of the file with a written-out text that is
+  comment in the SQL, also one that holds another comment, and a text in single quotes are left out. A `const` of the file with a written-out text that is
   put into a template is read as that text. Any other value put in stands as the file writes it, so such a table for
   tasks is named `task table ${...}`. `ALTER TABLE`, an index and a query make no table.
 - **An operation on tasks** (`TASK_OPERATIONS`): `createWorkItem`, `updateWorkItem`, `closeWorkItem`,
@@ -162,6 +162,8 @@ Each row is one test with the same number.
   `ALTER TABLE` adds, a statement that is itself a text in SQL (`EXECUTE '...'`), and a text that is put together with
   `+` or `join`. A name from another file or from a call (`${quoteIdent(NAME)}`) is not known, so one of the four tables written that way is
   not seen; a table for tasks is. The `.mjs` files, the migrations among them, are no source the check reads.
+- In SQL text a literal between dollar signs is read like the body of a `DO` block, so a statement in such a
+  literal counts. A template whose words `CREATE TABLE` come from a constant is not read.
 - A type, an interface or a class for tasks is not read. Whether a member is a field is a question of its
   type, which can stand in another file, so the base branch and the change have to be read with the same
   program.

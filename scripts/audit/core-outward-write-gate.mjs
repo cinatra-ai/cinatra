@@ -180,15 +180,30 @@ function tablesOf({ file, text }) {
 }
 // A value put into a template stands in the SQL text as one character of its own, which is read as part of a name.
 const HOLE = 0xf0000;
-/** The words of an SQL text: a comment, a text in quotes, a name in quotes, a name, or any other character. */
-const SQL_WORDS = /--[^\n]*|\/\*[\s\S]*?\*\/|\be'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*'|"((?:[^"]|"")*)"|([\p{L}_\u{F0000}-\u{FFFFD}][\p{L}\d_$\u{F0000}-\u{FFFFD}]*)|\S/giu;
+/** The words of an SQL text: a comment to the end of the line, the start of a block comment, a text in quotes, a name in quotes, a name, or any other character. */
+const SQL_WORDS = /--[^\n]*|\/\*|\be'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*'|"((?:[^"]|"")*)"|([\p{L}_\u{F0000}-\u{FFFFD}][\p{L}\d_$\u{F0000}-\u{FFFFD}]*)|\S/giu;
+/** Where the block comment that starts at `at` ends. In PostgreSQL one block comment can hold another. */
+function blockCommentEnd(sql, at) {
+  const edge = /\/\*|\*\//g;
+  edge.lastIndex = at;
+  let depth = 0;
+  for (let m; (m = edge.exec(sql)); ) {
+    depth += m[0] === "/*" ? 1 : -1;
+    if (depth === 0) return edge.lastIndex;
+  }
+  return sql.length;
+}
 /** The tables an SQL text makes, `{ name, columns }`: each `CREATE TABLE <name> (...)`, with the first name of each part in the brackets. */
 function sqlTables(sql) {
-  const words = [...sql.matchAll(SQL_WORDS)].flatMap(([all, quoted, bare]) => {
-    if (quoted !== undefined) return { name: quoted.replaceAll('""', '"') };
-    if (bare !== undefined) return { name: bare.toLowerCase(), key: bare.toLowerCase() }; // an unquoted name has no capitals
-    return all.length === 1 ? { mark: all } : []; // a comment and a text in quotes are left out
-  });
+  const words = [];
+  const next = new RegExp(SQL_WORDS);
+  for (let m; (m = next.exec(sql)); ) {
+    const [all, quoted, bare] = m;
+    if (all === "/*") next.lastIndex = blockCommentEnd(sql, m.index);
+    else if (quoted !== undefined) words.push({ name: quoted.replaceAll('""', '"') });
+    else if (bare !== undefined) words.push({ name: bare.toLowerCase(), key: bare.toLowerCase() }); // an unquoted name has no capitals
+    else if (all.length === 1) words.push({ mark: all }); // a comment and a text in quotes are left out
+  }
   const tables = [];
   for (let i = 0; i < words.length; i++) {
     if (words[i].key !== "create") continue;

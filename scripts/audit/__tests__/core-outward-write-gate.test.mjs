@@ -818,6 +818,7 @@ it("32 each written form of such a text is read", () => {
     'CREATE TABLE "${q}"."${LEASES}" (id text)': ["table project_leases"],
     'CREATE TABLE "${q}".${LEASES} (id text)': ["table project_leases"],
     'CREATE TABLE /* one row each */ "${q}" . "project_leases" -- the lease\n (id text)': ["table project_leases"],
+    '/* off /* old */ still off */ CREATE TABLE project_leases (id text) /* the lease */': ["table project_leases"],
     'DO $$ BEGIN\n  IF true THEN CREATE TABLE project_leases (id text); END IF;\nEND $$': ["table project_leases"],
     'CREATE TABLE notes (id text); CREATE TABLE project_leases (id text); CREATE TABLE project_leases (id text)': ["table project_leases", "table project_leases #2"],
     // The columns.
@@ -848,6 +849,8 @@ it("33 other SQL text and other tables pass", () => {
     "CREATE TABLE notes (id text REFERENCES project_leases (title, due_date), CONSTRAINT title CHECK (due_date > 1))",
     "CREATE TABLE notes (title text, kind text CHECK (kind IN ('name', 'due_date')), day date DEFAULT date(1, due_date))",
     "CREATE TABLE notes (title text /* , due_date date */)\n -- CREATE TABLE project_leases (id text)",
+    "/* off /* old */ CREATE TABLE project_leases (id text) */ SELECT 1",
+    "CREATE TABLE notes (title text /* /* a */ /* b */ , due_date date */)",
     "CREATE TABLE notes (title text); SELECT count(id, due_date)",
     "-- the CREATE TABLE of project_leases (above) stays\nALTER TABLE project_leases ADD COLUMN IF NOT EXISTS title text",
     'CREATE INDEX IF NOT EXISTS leases_idx ON "${q}"."project_leases" (title, due_date)',
