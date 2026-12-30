@@ -324,16 +324,19 @@ export async function holdRunAtPublishGate(args: {
   if (verified === null) {
     // cinatra#6469: no template declares the stop for held calls, so its claim alone says what the pause is.
     const heldCalls = typeof claim?.node === "string" && claim.node.startsWith(HELD_CALLS_GATE_NODE_PREFIX);
-    let publishes: boolean | null = heldCalls ? true : null;
-    if (publishes === null) try {
+    if (heldCalls) {
+      await endFailedReportOfStop({ run, fromStatus, claim, taskId: task.id, error: new HeldCallsStopRefused("unverified_claim"), attempt, authority, onStopToldAgain: args.onStopToldAgain });
+      return true;
+    }
+    let publishes: boolean | null = null;
+    try {
       const template = await readAgentTemplateById(run.templateId);
       if (template) publishes = (template.publishingSteps?.length ?? 0) > 0;
     } catch { /* unreadable: decided below, as a template that is not found */ }
     // Not found or unreadable: only a pause that claims a publish gate fails; any other keeps today's road, as on main.
     publishes ??= typeof claim?.node === "string" && claim.node.startsWith(PUBLISH_GATE_NODE_PREFIX);
     if (!publishes) return false;
-    const failed = await moveRun(run.id, fromStatus, "failed", { error: `${PUBLISH_GATE_UNVERIFIED}: the pause carries no verified step claim`, completedAt: new Date(), ...attempt, ...(heldCalls ? { endParkedDecisions: true as const } : {}) }, authority);
-    if (heldCalls && !failed && claim && (await readDecisionOfStop(run.id, claim.node, task.id))) args.onStopToldAgain?.();
+    await moveRun(run.id, fromStatus, "failed", { error: `${PUBLISH_GATE_UNVERIFIED}: the pause carries no verified step claim`, completedAt: new Date(), ...attempt }, authority);
     return true;
   }
   if (verified.startsWith(HELD_CALLS_GATE_NODE_PREFIX)) {
@@ -451,7 +454,7 @@ export async function holdRunAtPublishGate(args: {
 
 /** Thrown inside the move of a stop for held calls, so that the move is rolled back. */
 class HeldCallsStopRefused extends Error {
-  constructor(readonly code: "already_recorded" | "no_waiting_call") {
+  constructor(readonly code: "already_recorded" | "no_waiting_call" | "unverified_claim") {
     super(code);
     this.name = "HeldCallsStopRefused";
   }
@@ -479,7 +482,6 @@ async function stopForHeldCalls(args: {
   onStopToldAgain?: () => void;
 }): Promise<void> {
   const { run, fromStatus, node, taskId, contextId, attempt, authority } = args;
-  let error = PUBLISH_DECISION_UNRECORDED_TEXT;
   try {
     await transitionRunStatus(run.id, fromStatus, "pending_approval", {
       ...attempt,
@@ -498,27 +500,48 @@ async function stopForHeldCalls(args: {
     }, authority);
     return;
   } catch (err) {
-    if (err instanceof HeldCallsStopRefused && err.code === "already_recorded") return args.onStopToldAgain?.();
-    if (isStale(err)) {
-      // Another report of this stop won the move, or the run ended before its first one. Only the first is a repetition.
-      if (await readDecisionOfStop(run.id, node, taskId)) args.onStopToldAgain?.();
-      return;
+    await endFailedReportOfStop({ run, fromStatus, claim: { node }, taskId, error: err, attempt, authority, onStopToldAgain: args.onStopToldAgain });
+  }
+}
+
+/**
+ * cinatra#6469: the ONE end of a report of a stop for held calls that failed, wherever it failed. The runtime can tell a
+ * stop twice, so this report may be the second one, and the first one may have moved the run meanwhile. So the failure is
+ * written only on a run that stands as the report found it: in the transaction of the move to `failed`, no decision of this
+ * stop is recorded. Is there one, on whatever status, the report changed nothing and is told again. A run that left its
+ * status without such a decision has ended or gone on by another act and is left alone. A fault in here is thrown.
+ */
+export async function endFailedReportOfStop(args: {
+  run: AgentRunRecord;
+  fromStatus: AgentRunStatus;
+  claim: { node: string };
+  taskId: string;
+  error: unknown;
+  attempt: { attemptGeneration: number; sendFence?: SendFence };
+  authority: OrgWriteAuthority;
+  onStopToldAgain?: () => void;
+}): Promise<void> {
+  const { run, claim: { node }, taskId, error: err } = args;
+  const refused = err instanceof HeldCallsStopRefused ? err.code : null;
+  if (refused === null && !isStale(err)) console.warn(`[publish-decision] a stop for held calls could not be recorded: ${nameOf(err)}`);
+  const error = refused === "no_waiting_call" ? `${HELD_CALLS_MISSING}: the calls this step left for a person could not be found`
+    : refused === "unverified_claim" ? `${PUBLISH_GATE_UNVERIFIED}: the pause carries no verified step claim`
+    : PUBLISH_DECISION_UNRECORDED_TEXT;
+  // A move that was lost, or a decision that was found, is no failure to write: only the reading below is left.
+  if (refused !== "already_recorded" && !isStale(err)) {
+    try {
+      const ended = await moveRun(run.id, args.fromStatus, "failed", {
+        error, completedAt: new Date(), ...args.attempt, endParkedDecisions: true,
+        inTransaction: async (tx) => {
+          if (await readDecisionOfStop(run.id, node, taskId, tx)) throw new HeldCallsStopRefused("already_recorded");
+        },
+      }, args.authority);
+      if (ended) return;
+    } catch (fault) {
+      if (!(fault instanceof HeldCallsStopRefused)) throw fault;
     }
-    if (err instanceof HeldCallsStopRefused) error = `${HELD_CALLS_MISSING}: the calls this step left for a person could not be found`;
-    else console.warn(`[publish-decision] a stop for held calls could not be recorded: ${nameOf(err)}`);
   }
-  try {
-    await moveRun(run.id, fromStatus, "failed", {
-      error, completedAt: new Date(), ...attempt, endParkedDecisions: true,
-      // A fault of this report says nothing about a run that another report of the same stop has moved already.
-      inTransaction: async (tx) => {
-        if (await readDecisionOfStop(run.id, node, taskId, tx)) throw new HeldCallsStopRefused("already_recorded");
-      },
-    }, authority);
-  } catch (err) {
-    if (!(err instanceof HeldCallsStopRefused)) throw err;
-    args.onStopToldAgain?.();
-  }
+  if (await readDecisionOfStop(run.id, node, taskId)) args.onStopToldAgain?.();
 }
 
 /** cinatra#6469: does this pause tell a stop for held calls again whose decision is recorded, answered or not? Then the

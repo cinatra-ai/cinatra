@@ -66,6 +66,7 @@ let calls: typeof import("@/lib/connector-instance-pending-call-store");
 let serde: typeof import("../agent-run-serde");
 let store: typeof import("../store");
 let a2a: typeof import("@cinatra-ai/a2a");
+let transition: typeof import("../run-transition");
 let gate: typeof import("../publish-decision-actions");
 let execution: typeof import("../execution");
 let dbMod: typeof import("../db");
@@ -153,6 +154,7 @@ beforeAll(async () => {
   serde = await import("../agent-run-serde");
   store = await import("../store");
   a2a = await import("@cinatra-ai/a2a");
+  transition = await import("../run-transition");
   gate = await import("../publish-decision-actions");
   execution = await import("../execution");
   dbMod = await import("../db");
@@ -208,13 +210,13 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     ["runs, decision answered: repeated report", answered, again(), ["running", "released"]],
     ["runs, a later decision answered too: repeated report",
       async (run) => { await waitsLater(run); await allowed(run); }, again(), ["running", "released", "released"]],
-    ["runs, decision answered: no signature", answered, again({ unsigned: true }), ["failed", "released"]],
+    ["runs, decision answered: no signature", answered, again({ unsigned: true }), ["running", "released"]],
     ["waits, decision parked: repeated report", waits, again(fromPause), ["pending_approval", "parked"]],
     ["waits, decision parked: a report that read the run as running", waits, again(), ["pending_approval", "parked"]],
     ["waits, decision parked: such a report that names no generation", waits, again({ attemptGeneration: null }), ["pending_approval", "parked"]],
     ["waits, decision parked: no signature, the run read as running", waits, again({ unsigned: true }), ["pending_approval", "parked"]],
-    ["waits, decision parked: no signature", waits, again({ ...fromPause, unsigned: true }), ["failed", "run_ended"]],
-    ["waits, decision parked: wrong signature", waits, again({ ...fromPause, key: "another key" }), ["failed", "run_ended"]],
+    ["waits, decision parked: no signature", waits, again({ ...fromPause, unsigned: true }), ["pending_approval", "parked"]],
+    ["waits, decision parked: wrong signature", waits, again({ ...fromPause, key: "another key" }), ["pending_approval", "parked"]],
     ["waits at a later stop: repeated report of the answered one", waitsLater, again(fromPause), ["pending_approval", "released", "parked"]],
     ["waits at a later stop: such a report that read the run as running", waitsLater, again(), ["pending_approval", "released", "parked"]],
     ["has ended, no decision: first report",
@@ -330,19 +332,58 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     }
   });
 
-  it("runs on from its stop when a late report of it meets a fault of the database", async () => {
-    const run = await seedRun();
-    hold.afterTheQuestion = async () => {
-      await answered(run);
-      hold.afterTheQuestion = async () => { throw new Error("connection lost"); };
-    };
-    const id = await leaveCall(run, { n: 2 });
-    await stopAtWaitingStep(run);
-    expect(hold.afterTheQuestion).toBeNull();
-    expect(await runRow(run)).toMatchObject({ status: "running", error: null });
-    expect((await decisionsOf(run)).map((row) => row.status)).toEqual(["released"]);
-    expect(await callRow(id)).toMatchObject({ status: "executing" });
-  });
+  // Every place a report can fail at x what another report of the same stop did right before. `asks` are the acts at the
+  // looks for the decision, in their order: the first one, the one in the move, the one in the end, the one behind it.
+  const down = async () => { throw new Error("connection lost"); };
+  type Act = () => Promise<unknown>;
+  const asks = (...acts: Array<Act | null>) => {
+    const [act, ...later] = acts;
+    hold.afterTheQuestion = async () => { try { await act?.(); } finally { if (later.length > 0) asks(...later); } };
+  };
+  /** The next move to `failed` begins with `act`; the one after it is as always. */
+  const atTheEnd = (act: Act) => {
+    const real = store.transitionRunStatus;
+    const spy = vi.spyOn(store, "transitionRunStatus").mockImplementation(async (...args: Parameters<typeof real>) => {
+      if (args[2] === "failed") { spy.mockRestore(); await act(); }
+      return real(...args);
+    });
+  };
+  const atTheGeneration = (act: Act) => {
+    vi.spyOn(transition, "runIsAtGeneration").mockImplementationOnce(async () => { await act(); return true; });
+  };
+  const meanwhile: Array<[string, null | ((run: Seeded) => Promise<unknown>), [string, ...string[]]]> = [
+    ["no other report came", null, ["failed"]],
+    ["another one stopped the run", stopAtWaitingStep, ["pending_approval", "parked"]],
+    ["another one stopped the run, and it was allowed", async (run) => { await stopAtWaitingStep(run); await allowed(run); }, ["running", "released"]],
+  ];
+  const places: Array<[string, (other: Act) => void]> = [
+    ["the first look for the decision", (other) => asks(async () => { await other(); await down(); })],
+    ["the read of the generation", (other) => atTheGeneration(async () => { await other(); await down(); })],
+    ["the look in the move, and the other report came before the move", (other) => asks(other, down)],
+    ["the look in the move, and the other report came after its rollback", (other) => { asks(null, down); atTheEnd(other); }],
+    ["the move and the first try to end the run", (other) => { asks(null, down); atTheEnd(async () => { await other(); await down(); }); }],
+    ["the first look and the look in the end", (other) => asks(async () => { await other(); await down(); }, down)],
+  ];
+  it.each(places.flatMap(([place, arm]) => meanwhile.map(([what, other, [status, ...decisions]]) => ({ place, what, arm, other, status, decisions }))))(
+    "a report fails at $place; $what", async ({ place, arm, other, status, decisions }) => {
+      const run = await seedRun();
+      await leaveCall(run);
+      let before: unknown;
+      const state = async () => ({ status: (await runRow(run))?.status, gate: await gateTaskOf(run), legEnd: await legEndOf(run) });
+      arm(async () => { await other?.(run); before = await state(); });
+      const report = stopAtWaitingStep(run);
+      if (place === "the first look and the look in the end") {
+        // The end itself could not be written: the run stands as it is, and the worker is told so.
+        await expect(report).rejects.toBeInstanceOf(execution.HeldCallsReportNotEndedError);
+        expect(await state()).toEqual(before);
+        return;
+      }
+      await report;
+      expect({ run: (await runRow(run))?.status, decisions: (await decisionsOf(run)).map((row) => row.status) }).toEqual({ run: status, decisions });
+      if (other) expect(await state()).toEqual(before);
+      else expect(await legEndOf(run)).toBeInstanceOf(Date);
+      expect(hold.afterTheQuestion).toBeNull();
+    });
 
   it("does not stop when the latest-task key cannot be written: the run fails, with no decision", async () => {
     const run = await seedRun();

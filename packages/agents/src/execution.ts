@@ -634,7 +634,7 @@ import {
   refusedAnswerReason,
   verifyGateNodeClaim,
 } from "@/lib/agent-run-token";
-import { assertNoOpenPublishDecision, heldCallsStopIsRecorded, holdRunAtPublishGate } from "./publish-decision-actions";
+import { assertNoOpenPublishDecision, endFailedReportOfStop, heldCallsStopIsRecorded, holdRunAtPublishGate } from "./publish-decision-actions";
 import { HELD_CALLS_GATE_NODE_PREFIX } from "./run-held-calls";
 // cinatra#2566 — the lifecycle card REF CODEC only (node:crypto + the app
 // secret). Deliberately NOT the refetch resolver: importing that here would pull
@@ -2423,12 +2423,26 @@ export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateA
   let receiptNotStored = false;
   let fromBeforeRetry = false;
   let toldAgain = false;
-  await handleWayflowTaskState({
-    ...args,
-    onSegmentReceiptNotStored: () => { receiptNotStored = true; },
-    onAnswerFromBeforeRetry: () => { fromBeforeRetry = true; },
-    onStopToldAgain: () => { toldAgain = true; },
-  });
+  const onStopToldAgain = () => { toldAgain = true; };
+  try {
+    await handleWayflowTaskState({
+      ...args,
+      onSegmentReceiptNotStored: () => { receiptNotStored = true; },
+      onAnswerFromBeforeRetry: () => { fromBeforeRetry = true; },
+      onStopToldAgain,
+    });
+  } catch (err) {
+    // cinatra#6469: a fault before or behind the move of a stop for held calls. The worker's own catch ends the run
+    // without a look at the stop, so the report ends here. A sender with a claim settles its fault itself.
+    const claim = args.attemptGeneration === undefined ? null : heldCallsClaimOf(args.task);
+    if (!claim) throw err;
+    try {
+      await endFailedReportOfStop({ run: args.run, fromStatus: args.fromStatus, claim, taskId: args.task.id, error: err,
+        attempt: { attemptGeneration: args.attemptGeneration! }, authority: args.authority, onStopToldAgain });
+    } catch (fault) {
+      throw new HeldCallsReportNotEndedError(fault);
+    }
+  }
   // cinatra#6469: an answer from before a retry records nothing, the end of its leg included. A stop that is told again
   // records nothing either: the end of the leg is for the first report of it to record.
   if (fromBeforeRetry || toldAgain) return;
@@ -2482,6 +2496,22 @@ export async function handleResumedLegTaskState(args: HandleWayflowTaskStateArgs
   }
 }
 
+/** cinatra#6469: the claim of a pause that says it is the stop for held calls, else null. */
+function heldCallsClaimOf(task: HandleWayflowTaskStateArgs["task"]): ReturnType<typeof extractCinatraGateNodeClaim> {
+  if (task.status?.state !== "input-required") return null;
+  const claim = extractCinatraGateNodeClaim((task as { history?: ReadonlyArray<GateNodeHistoryMessage> }).history);
+  return claim?.node.startsWith(HELD_CALLS_GATE_NODE_PREFIX) ? claim : null;
+}
+
+/** cinatra#6469: a failed report of a stop for held calls whose end could not be written or checked. The run stands as it
+ *  is: nobody may end it without a look at the stop. */
+export class HeldCallsReportNotEndedError extends Error {
+  constructor(cause: unknown) {
+    super("the failed report of a stop for held calls could not be ended", { cause });
+    this.name = "HeldCallsReportNotEndedError";
+  }
+}
+
 export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): Promise<void> {
   const { runId, run, fromStatus, task, authority, pauseClaimToken, claimedGate, attemptGeneration } = args;
   const taskState = task.status?.state;
@@ -2492,7 +2522,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
   // it on the row before that, as for every pause, but only while the run still holds the claim: no later stop is there.
   const gateNodeClaim = taskState === "input-required"
     ? extractCinatraGateNodeClaim((task as { history?: ReadonlyArray<GateNodeHistoryMessage> }).history) : null;
-  const heldCallsStop = gateNodeClaim?.node.startsWith(HELD_CALLS_GATE_NODE_PREFIX) === true;
+  const heldCallsStop = heldCallsClaimOf(task) !== null;
   const stopToldAgain = () => {
     console.log(`[wayflow] run=${runId} task=${task.id}: this stop is recorded already, or the run left it; nothing is written`);
     args.onAnswerNotApplied?.();
@@ -5806,7 +5836,7 @@ async function runAgentBuilderExecutionJobInner(
       // no terminal status may be written for this run yet. Re-throwing keeps
       // the attempt a retryable failure instead of converting it into the
       // `failed` write the hold exists to prevent.
-      if (err instanceof ProducedReviewHoldUnpersistedError) throw err;
+      if (err instanceof ProducedReviewHoldUnpersistedError || err instanceof HeldCallsReportNotEndedError) throw err;
       const runError = describeWayflowDispatchError(err, wayflowUrl, {
         // Read here (the single I/O point) and threaded in: the guidance
         // must match what THIS install recorded, not assume every install
