@@ -1,0 +1,274 @@
+// A plain save of a connection, through the connection service's own save (cinatra#7378), with core and the
+// pinned extensions loaded. Two claims: a key that the connect flow offers can be saved, shared and personal,
+// with a connection that has only the fields of its own kind of credential; and a key that does not exist is
+// refused and stores nothing. The connect flow offers a key when the save request takes it, so not when the
+// request answers as it does for a key that does not exist.
+// Everything outside is stood in by what the real one answers: the metadata table, the connection service, and
+// the services that a save asks about the account. An address that none of them has gets their 404.
+// In the run with only the required extensions on disk, the keys of the connectors that are there are judged;
+// everywhere else a missing one fails the test, or skips it where the extensions are not required.
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { POLICY_VERSION } from "@/lib/authz/actor-context";
+import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../../../scripts/audit/lib/assert-extensions-cloned.mjs";
+import { pinnedExtensionsNotOnDisk } from "../../../scripts/audit/lib/tool-names-stale-entries.mjs";
+import { requiredOnlyTree } from "../../../scripts/ci/required-only-root-suite.mjs";
+
+/** The metadata table: each row as the text that is stored, and every key that was written or deleted. */
+const table = vi.hoisted(() => ({ rows: new Map<string, string>(), changes: [] as string[] }));
+
+// The tests get a stub in place of this module, with a store of its own that nothing here would see.
+vi.mock("@/lib/database", () => import("../database"));
+vi.mock("@/lib/database-metadata", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/database-metadata")>();
+  const openAi = await import("@/lib/connector-config-secret-fields");
+  const { rows, changes } = table;
+  const write = (key: string, text: string) => {
+    changes.push(key);
+    rows.set(key, text);
+    return true;
+  };
+  const readRaw = (key: string) => rows.get(key) ?? null;
+  const readValue = <T>(key: string, fallback: T): T => {
+    const text = readRaw(key);
+    return text ? original.safeParseJson(text, fallback) : fallback;
+  };
+  const insertIfAbsent = (key: string, value: unknown) => void (rows.has(key) || write(key, JSON.stringify(value)));
+  const compareAndSwap = (key: string, next: string, expected: string) => readRaw(key) === expected && write(key, next);
+  // The module's own OpenAI functions call the real ones beside them, so they are bound to these rows again.
+  const port = { readValue, readRaw, insertIfAbsent, compareAndSwap };
+  return {
+    ...original,
+    readUnsealedOpenAIConnectionRow: () => openAi.readUnsealedOpenAIConnectionRowVia(port),
+    readRawOpenAIConnectionRow: () => openAi.readRawOpenAIConnectionRowVia(port),
+    writeSealedOpenAIConnectionRow: (next: unknown, options?: { preserveExistingSecret?: boolean }) =>
+      openAi.writeSealedOpenAIConnectionRowVia(port, next, options),
+    upgradeLegacyOpenAIConnectionRow: () => openAi.upgradeLegacyOpenAIConnectionRowVia(port),
+    readMetadataValueInternal: readValue,
+    readRawMetadataStringInternal: readRaw,
+    writeMetadataValueInternal: (key: string, value: unknown) => void write(key, JSON.stringify(value)),
+    writeMetadataValueIfAbsentInternal: insertIfAbsent,
+    writeMetadataValueIfGuardTokenHeldInternal: (key: string, value: unknown, guard: string, token: string) =>
+      JSON.parse(readRaw(guard) ?? "{}").token === token && write(key, JSON.stringify(value)),
+    compareAndSwapMetadataValueInternal: compareAndSwap,
+    deleteMetadataValueInternal: (key: string) => {
+      changes.push(key);
+      rows.delete(key);
+    },
+    deleteMetadataByPrefixInternal: (prefix: string) => {
+      changes.push(`${prefix}*`);
+      for (const key of [...rows.keys()].filter((row) => row.startsWith(prefix))) rows.delete(key);
+    },
+  };
+});
+// Every other statement fails, as it does without a database.
+const refuseStatements = vi.hoisted(() => (): never => {
+  throw new Error("There is no database in this test.");
+});
+vi.mock("@/lib/postgres-sync", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  runPostgresQueriesSync: refuseStatements,
+}));
+vi.mock("@/lib/db/pooled", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  runPostgresQueriesAsync: async () => refuseStatements(),
+}));
+// The framework refuses to refresh a page outside a request of its own.
+vi.mock("next/cache", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  revalidatePath: () => undefined,
+}));
+vi.mock("@/lib/static-bundle-lifecycle", () => ({ ensureStaticBundleLifecycleAnchors: async () => undefined }));
+vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  readEffectiveStatusByPackageNames: async (names: string[]) => new Map(names.map((name) => [name, "active"])),
+}));
+
+const token = "probe-token";
+/** The credentials of a connection as the connection service answers them, one for each kind that the connect flow makes. */
+const credentials = {
+  BASIC: { type: "BASIC", username: "probe", password: "probe-password" },
+  OAUTH2: { type: "OAUTH2", access_token: token, expires_at: "2099-01-01T00:00:00.000Z", raw: { access_token: token, token_type: "Bearer" } },
+  API_KEY: { type: "API_KEY", apiKey: "probe-key" },
+};
+type Kind = keyof typeof credentials;
+const kinds = Object.keys(credentials) as Kind[];
+/** The kind of the connection that the connection service has now. */
+let kind: Kind = "BASIC";
+
+const noKey = "no-such-key";
+const connectionId = "saved-connection";
+const siteUrl = "https://site.example";
+const scopes = ["app", "user"] as const;
+const root = join(__dirname, "../../..");
+const pinned: Array<{ name: string; sha: string }> = pinnedPacks(root);
+const missing = pinnedExtensionsNotOnDisk(root, pinned.map((pack) => pack.name));
+const requiredOnly = requiredOnlyTree();
+const incomplete = missing.length > 0 && !requiredOnly;
+
+/** The connection service: the connection, and what the account's own service says of it through the proxy. */
+const service = createServer((request, response) => {
+  const { pathname, searchParams } = new URL(request.url!, "http://localhost");
+  const answer = (status: number, body: unknown) => {
+    response.writeHead(status, { "content-type": "application/json" });
+    response.end(JSON.stringify(body));
+  };
+  if (pathname === `/connections/${connectionId}`) {
+    const at = "2026-01-01T00:00:00.000Z";
+    return answer(200, {
+      id: 1, connection_id: connectionId, provider_config_key: searchParams.get("provider_config_key"), provider: "probe",
+      connection_config: {}, metadata: null, errors: [], tags: {}, created_at: at, updated_at: at, last_fetched_at: at,
+      end_user: { id: "probe", display_name: "Probe", email: "probe@example.org", tags: null, organization: null },
+      credentials: credentials[kind],
+    });
+  }
+  if (pathname === "/proxy/oauth2/v3/userinfo") {
+    return answer(200, { sub: "1", name: "Probe", given_name: "Probe", email: "account@example.org", email_verified: true });
+  }
+  return answer(404, { error: { code: "not_found", message: "Not found" } });
+});
+
+/** The services that a save asks directly, by address without the query. Each takes only the credentials of its own kind. */
+const bearer = `Bearer ${token}`;
+const basic = `Basic ${Buffer.from("probe:probe-password").toString("base64")}`;
+const outside = new Map<string, [authorization: string, body: unknown]>([
+  ["https://api.linkedin.com/v2/userinfo", [bearer, { sub: "member", name: "Probe", given_name: "Probe", family_name: "Member" }]],
+  ["https://api.linkedin.com/v2/organizationAcls", [bearer, { elements: [], paging: { count: 10, start: 0, links: [] } }]],
+  [`${siteUrl}/wp/v2/users/me`, [basic, { id: 1, name: "Probe", slug: "probe" }]],
+  [`${siteUrl}/wp/v2/settings`, [basic, { title: "Site" }]],
+]);
+
+type Manifest = { kind?: string; connectionKeys?: string[] };
+/** The `cinatra` block of a pinned pack's package.json, read at its pinned commit. */
+function manifestOf({ name, sha }: { name: string; sha: string }): Manifest | undefined {
+  const { dir, rel } = packCheckout(root, name, sha);
+  const file = "package.json";
+  const entry = packFiles(dir, sha, rel).find((candidate: { rel: string }) => candidate.rel === file);
+  return readPinnedJson(dir, sha, entry, `${name} ${file}`).cinatra;
+}
+
+describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a plain save of a connection", () => {
+  type System = ReturnType<typeof import("@/lib/nango-system")["requireNangoSystem"]>;
+  let system: System;
+  /** The keys of the connect flow that an installed connector owns. */
+  const flowKeys: Array<{ key: string; providerConfigKey: string }> = [];
+  const logs = mkdtempSync(join(tmpdir(), "connection-saves-"));
+
+  beforeAll(async () => {
+    if (!requiredOnly) expect(missing, "Missing pinned extensions").toEqual([]);
+    await new Promise<void>((done) => service.listen(0, "localhost", done));
+    const serverUrl = `http://localhost:${(service.address() as AddressInfo).port}`;
+    vi.stubEnv("NANGO_SECRET_KEY", "probe");
+    vi.stubEnv("NANGO_SERVER_URL", serverUrl);
+    // The logs of a connector go below this folder.
+    vi.stubEnv("CINATRA_EXTENSION_DATA_ROOT", logs);
+    const send = globalThis.fetch;
+    vi.stubGlobal("fetch", async (...asked: Parameters<typeof fetch>) => {
+      const request = new Request(...asked);
+      if (request.url.startsWith(`${serverUrl}/`)) return send(request);
+      const { origin, pathname, searchParams } = new URL(request.url);
+      // A site takes the road also as the query `rest_route`, and below /wp-json.
+      const road = searchParams.get("rest_route") ?? pathname.replace(/^\/wp-json/, "");
+      const [authorization, body] = outside.get(origin + road) ?? [];
+      if (!authorization) return Response.json({ message: "Not found" }, { status: 404 });
+      return request.headers.get("authorization") === authorization
+        ? Response.json(body)
+        : Response.json({ message: "Unauthorized" }, { status: 401 });
+    });
+    // The signed-in user who saves, with an active organization.
+    vi.spyOn(await import("@/lib/auth-session"), "getActorContext").mockResolvedValue(
+      { principalType: "HumanUser", principalId: "probe", organizationId: "probe-organization", authSource: "ui", policyVersion: POLICY_VERSION });
+
+    // Core's own registrations, as the server's start imports them, and then the extensions.
+    const start = readFileSync(join(root, "src/instrumentation.node.ts"), "utf8");
+    const modules = [...start.matchAll(/^import\s+"(@\/lib\/register-[^"]+)";/gm)].map(([, name]) => name!);
+    expect(modules).toContain("@/lib/register-host-connector-services");
+    for (const name of modules) await import(/* @vite-ignore */ name);
+    const { loadStaticBundleExtensions } = await import("@/lib/static-bundle-loader");
+    expect((await loadStaticBundleExtensions()).filter((result) => result.status === "failed")).toEqual([]);
+
+    // The pinned manifests stand in for the install records. No connection has an owner yet.
+    const { readConnectionKeyDeclarers, setConnectionOwnershipReaders } = await import("@/lib/extension-capabilities-registry");
+    const records = pinned.filter((pack) => !missing.includes(pack.name)).map((pack) => ({ pack, cinatra: manifestOf(pack) }))
+      .filter(({ cinatra }) => cinatra?.kind === "connector")
+      .map(({ pack, cinatra }) => ({ kind: "connector", status: "active", packageName: pack.name, connectorConnectionDeclaration: cinatra }));
+    // One more connector owns the key that does not exist, so that the save request itself answers for it.
+    records.push({ kind: "connector", status: "active", packageName: "no-such-connector", connectorConnectionDeclaration: { connectionKeys: [noKey] } });
+    setConnectionOwnershipReaders({ listConnectorRecords: async () => records, readConnectionIdentity: async () => null });
+
+    system = (await import("@/lib/nango-system")).requireNangoSystem();
+    for (const { key, providerConfigKey, usesConnectUI } of Object.values(system.connectorDefinitions)) {
+      if (!usesConnectUI) continue;
+      // With only the required extensions on disk, the connector of a key may not be there.
+      if (requiredOnly && (await readConnectionKeyDeclarers(key)).length === 0) continue;
+      flowKeys.push({ key, providerConfigKey });
+    }
+  }, 300_000);
+
+  // A save starts with an empty table, and with nothing of an earlier one in the cache.
+  const empty = () => {
+    table.rows.clear();
+    table.changes.length = 0;
+    globalThis.__cinatraConnectorConfigCache?.clear();
+  };
+  beforeEach(empty);
+
+  afterAll(() => {
+    service.close();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    rmSync(logs, { recursive: true, force: true });
+  });
+
+  const save = (connectorKey: string, providerConfigKey: string, scope: (typeof scopes)[number]) =>
+    system.handleNangoConnectionSaveRequest(
+      new Request("https://app.example/api/nango/connections/save", {
+        method: "POST",
+        body: JSON.stringify({ connectorKey, providerConfigKey, connectionId, scope, siteUrl }),
+      }),
+      { userId: "probe" },
+    );
+
+  it("works for every key that the connect flow offers, with only the fields of one kind of credential", async () => {
+    let offered = 0;
+    for (const scope of scopes) {
+      empty();
+      const unknown = JSON.stringify(await save(noKey, noKey, scope));
+      for (const { key, providerConfigKey } of flowKeys) {
+        const answers: Array<{ kind: Kind; answer: unknown }> = [];
+        let saved: unknown[] = [];
+        for (kind of kinds) {
+          empty();
+          const answer = await save(key, providerConfigKey, scope);
+          const { status = 200, body } = answer;
+          answers.push({ kind, answer });
+          if (status >= 200 && status < 300 && body.success === true) {
+            saved = system.listSavedNangoConnections(key as Parameters<System["listSavedNangoConnections"]>[0]);
+            break;
+          }
+        }
+        // The answer to the key that does not exist, as it would read for this one.
+        const refusal = unknown.replaceAll(noKey, key);
+        if (answers.every(({ answer }) => JSON.stringify(answer) === refusal)) continue;
+        offered += 1;
+        const user = scope === "user" ? { userId: "probe" } : {};
+        expect.soft(saved, `${key} ${scope}: ${JSON.stringify(answers)}`).toEqual(
+          [expect.objectContaining({ connectorKey: key, connectionId, providerConfigKey, scope, ...user })]);
+      }
+    }
+    // The required extensions alone may hold no connector with such a key.
+    expect(offered > 0 || requiredOnly).toBe(true);
+  }, 120_000);
+
+  it.each(scopes)("is refused for a key that does not exist, and stores nothing (%s)", async (scope) => {
+    const { status = 200, body } = await save(noKey, noKey, scope);
+    expect(status, JSON.stringify(body)).toBeGreaterThanOrEqual(400);
+    expect(body.success).not.toBe(true);
+    expect(table.changes).toEqual([]);
+  });
+});
