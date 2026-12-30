@@ -583,7 +583,7 @@ const GATEWAY_MEMBER_RULES = {
     if (saved().every((one) => isIn(askedAbout, one))) return proceed();
     // Read again before each: a removal waits too.
     for (const one of askedAbout) {
-      if (isIn(saved(), one)) await gateway.removeNangoConnectionRecord(connectorKey, one.connectionId, one.owner);
+      if (isIn(saved(), one)) await withFreshConnectorConfig(() => gateway.removeNangoConnectionRecord(connectorKey, one.connectionId, one.owner));
     }
   },
   deleteNangoConnection: deletesOne,
@@ -695,7 +695,8 @@ function ownershipGuardedGateway(impl: unknown, callerPackage?: string): unknown
         decide: async (change) => {
           await requireConnectionKeyOwner(change, gateway, callerPackage);
         },
-        proceed: async () => value.apply(target, args),
+        // What the member reads is what is stored now, too: it writes the whole list again from what it read.
+        proceed: async () => withFreshConnectorConfig(() => value.apply(target, args)),
       });
     };
   };

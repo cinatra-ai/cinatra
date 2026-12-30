@@ -22,21 +22,27 @@ import { clearGoogleOAuthNangoSyncMarker, deleteStoredGoogleOAuthSettings } from
 // Import via the `@cinatra-ai/google-oauth-connection/disconnect` alias.
 // ---------------------------------------------------------------------------
 
+type Removed = { connectionId: string; providerConfigKey?: string };
+
 /** The ownership decision of the disconnect road (cinatra#5317), asked before the first of its writes: a refused
- * disconnect changes nothing. It returns the connections that it was asked about: only those are removed. */
-async function requireGoogleOAuthKeyOwner(options?: { scope: "user"; userId: string }) {
+ * disconnect changes nothing. It returns the connections to remove, each of which it was asked about. */
+async function requireGoogleOAuthKeyOwner(options?: { scope: "user"; userId: string }): Promise<Removed[]> {
   const gateway = getNangoSystem();
   const { requireConnectionKeyOwner } = await import("@/lib/connection-identity-seam");
   const { withOneConnectorConfigReading } = await import("@/lib/connector-config-fresh-scope");
   return withOneConnectorConfigReading(async () => {
     const saved = gateway?.listSavedNangoConnections("googleOAuth", options) ?? [];
-    await requireConnectionKeyOwner({ connectorKey: "googleOAuth", connectionIds: saved.map((c) => c.connectionId) }, gateway);
-    return saved;
+    // Without a person the installation-wide connection only: a person's own stays (cinatra#7095).
+    const removed: Removed[] = options ? saved : saved.filter((c) => c.scope !== "user");
+    // Without a record the service can still have the one of the installation, under its first id.
+    if (!options && removed.length === 0) removed.push({ connectionId: "cinatra-google-oauth" });
+    await requireConnectionKeyOwner({ connectorKey: "googleOAuth", connectionIds: [...saved, ...removed].map((c) => c.connectionId) }, gateway);
+    return removed;
   });
 }
 
 /** Revokes each in the one order of a revocation (cinatra#952 W2): identity row, upstream token, pointer record. */
-async function revokeEach(connections: readonly { connectionId: string; providerConfigKey?: string }[]) {
+async function revokeEach(connections: readonly Removed[]) {
   const { revokeConnection } = await import("@/lib/connection-identity-seam");
   for (const { connectionId, providerConfigKey = CINATRA_NANGO_PROVIDER_CONFIG_KEYS.googleOAuth } of connections) {
     await revokeConnection({ connectorKey: "googleOAuth", connectionId, providerConfigKey });
@@ -44,16 +50,13 @@ async function revokeEach(connections: readonly { connectionId: string; provider
 }
 
 export async function clearGoogleOAuthConnection() {
-  const saved = await requireGoogleOAuthKeyOwner();
+  const removed = await requireGoogleOAuthKeyOwner();
   // The row is removed, not blanked: a write without a secret keeps the sealed one.
   deleteStoredGoogleOAuthSettings();
   // cinatra#2545 — the client this marker described is gone, so the marker must
   // not outlive it and degrade the status of a later, unrelated save.
   clearGoogleOAuthNangoSyncMarker();
-  // The installation-wide connection only: a person's own stays (cinatra#7095).
-  const forAll = saved.filter((c) => c.scope !== "user");
-  // Without a record the service can still have the one of the installation, under its first id.
-  await revokeEach(forAll.length > 0 ? forAll : [{ connectionId: "cinatra-google-oauth" }]);
+  await revokeEach(removed);
 }
 
 export async function clearUserGoogleOAuthConnection(userId: string) {

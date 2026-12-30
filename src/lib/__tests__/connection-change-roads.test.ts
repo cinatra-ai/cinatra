@@ -31,6 +31,8 @@ const world = vi.hoisted(() => ({
   gatewayCalls: [] as string[],
   /** The same calls with their arguments. */
   called: [] as unknown[][],
+  /** The connections that each such call reads. */
+  read: [] as unknown[],
   softDeleted: [] as string[],
   settingsWritten: 0,
   /** What another process has stored by the second reading. */
@@ -120,18 +122,37 @@ const savedUnder = (key: string) => {
   const inScope = reading.readConnectorConfigInScope?.("the saved connections", () => {
     const stored = world.saved;
     world.saved = world.savedNext ?? stored;
+    world.savedNext = null;
     return stored;
   });
   return (inScope?.value ?? world.kept ?? world.saved)[key] ?? [];
 };
 
-/** The OAuth provider double: answers reads, records every member that would change a connection. */
+type Owner = { scope?: string; userId?: string };
+const isOf = (c: Owner, owner?: Owner) => !owner?.scope || ((c.scope ?? "app") === owner.scope && (owner.scope !== "user" || c.userId === owner.userId));
+
+/** Reads all lists, takes the matching connections out of the one, and writes all lists, as the gateway does. */
+const takeOut = (key: string, matches: (c: Owner & { connectionId: string }) => boolean) => {
+  const all = Object.fromEntries(Object.keys(PROVIDER).map((name) => [name, [...savedUnder(name)]]));
+  world.saved = { ...all, [key]: all[key].filter((c) => !matches(c)) };
+  // The process keeps what it wrote.
+  if (world.kept) world.kept = world.saved as never;
+};
+
+/** The OAuth provider double: answers reads, keeps the records it removes from, records every member that would change a connection. */
 function oauthProviderDouble({ states, only, shows, multiple = false }: { states?: true; only?: string; shows?: true; multiple?: boolean } = {}) {
   const stated = (key: string) => ({ oneForInstallation: (!only || only === key) && states });
+  const removes = (member: string, remove: (...args: never[]) => void) => async (...args: unknown[]) => {
+    world.gatewayCalls.push(member);
+    world.called.push([member, ...args]);
+    world.read.push(savedUnder("chat"));
+    remove(...(args as never[]));
+  };
   const records = (member: string, answer: unknown = undefined) =>
     async (...args: unknown[]) => {
       world.gatewayCalls.push(member);
       world.called.push([member, ...args]);
+      world.read.push(savedUnder("chat"));
       return answer;
     };
   return {
@@ -143,13 +164,13 @@ function oauthProviderDouble({ states, only, shows, multiple = false }: { states
     connectionIds: {},
     connectorDefinitions: { chat: { key: "chat", multiple, ...stated("chat") }, googleOAuth: { key: "googleOAuth", multiple: false, ...stated("googleOAuth") } },
     listSavedNangoConnections: (key: string, opts?: { scope?: string; userId?: string }) =>
-      savedUnder(key).filter((c) => !opts?.scope || ((c.scope ?? "app") === opts.scope && (opts.scope !== "user" || c.userId === opts.userId))),
+      savedUnder(key).filter((c) => isOf(c, opts)),
     // Without a scope it answers with the one for everybody; with a person's own only where that one serves everybody.
     getPrimarySavedNangoConnection: (key: string, opts?: { scope?: string; userId?: string }) =>
       savedUnder(key).find((c) => (c.scope ?? "app") === (opts?.scope ?? "app")) ?? (!opts?.scope && shows ? savedUnder(key)[0] ?? null : null),
     saveNangoConnectionRecord: records("saveNangoConnectionRecord"),
-    removeNangoConnectionRecord: records("removeNangoConnectionRecord"),
-    clearNangoConnectionRecords: records("clearNangoConnectionRecords"),
+    removeNangoConnectionRecord: removes("removeNangoConnectionRecord", (key: string, id: string, owner?: Owner) => takeOut(key, (c) => c.connectionId === id && isOf(c, owner))),
+    clearNangoConnectionRecords: removes("clearNangoConnectionRecords", (key: string, owner?: Owner) => takeOut(key, (c) => isOf(c, owner))),
     importNangoConnection: records("importNangoConnection"),
     deleteNangoConnection: records("deleteNangoConnection"),
     deleteNangoConnectionStrict: records("deleteNangoConnectionStrict"),
@@ -258,6 +279,7 @@ beforeEach(() => {
   world.kept = null;
   world.savedNext = null;
   world.called = [];
+  world.read = [];
   world.role = "org_admin";
 });
 
@@ -403,11 +425,57 @@ it("a disconnect removes the connection that it was asked about, not the one tha
     world.kept = connection(SAVED) as never;
     world.saved = connection("present") as never;
     // Another process saves one more as soon as the decision has read.
-    world.savedNext = connection("later") as never;
+    world.savedNext = { googleOAuth: [...connection("present").googleOAuth, ...connection("later").googleOAuth], chat: [{ connectionId: "c-9", providerConfigKey: PROVIDER.chat }] } as never;
     [world.called, world.softDeleted] = [[], []];
     await disconnect();
     expect(world.softDeleted).toEqual(["identity-present"]);
     expect(world.called).toEqual([["deleteNangoConnection", key, "present"], ["removeNangoConnectionRecord", "googleOAuth", "present", undefined]]);
+    expect(world.saved).toEqual({ ...connection("later"), chat: [{ connectionId: "c-9", providerConfigKey: PROVIDER.chat }] });
+  }
+});
+
+it("a refused disconnect of the installation changes nothing, also where no record names its connection", async () => {
+  const person = { connectionId: "own", providerConfigKey: PROVIDER.googleOAuth, ...MINE };
+  for (const saved of [[], [person]]) {
+    arrange("owner archived", MADE_UP[0], MADE_UP[1]);
+    world.saved.googleOAuth = [...saved];
+    // The service has it under its first id, saved by the connector that is archived now.
+    world.identities = [{ ...world.identities[1], id: "identity-first", connectionId: "cinatra-google-oauth" }];
+    expect([await outcome(clearGoogleOAuthConnection), world.settingsWritten, world.softDeleted, world.called]).toEqual(["refused", 0, [], []]);
+    expect(world.saved.googleOAuth).toEqual(saved);
+    // The connector that is in use now saved it: it goes, and a person's own stays.
+    world.identities[0].connectorPackageId = MADE_UP[1];
+    expect([await outcome(clearGoogleOAuthConnection), world.settingsWritten, world.softDeleted]).toEqual(["passed", 2, ["identity-first"]]);
+    expect(world.called[0]).toEqual(["deleteNangoConnection", PROVIDER.googleOAuth, "cinatra-google-oauth"]);
+    expect(world.saved.googleOAuth).toEqual(saved);
+    [world.called, world.softDeleted, world.settingsWritten] = [[], [], 0];
+  }
+});
+
+it("on every road the gateway itself reads what is stored now, not what this process kept", async () => {
+  for (const { name, connectors: [first, second], run } of ROADS) {
+    arrange("one owner", first, second);
+    const stored = world.saved.chat;
+    const gone = [{ connectionId: "gone", providerConfigKey: PROVIDER.chat, ...APP }];
+    world.kept = { chat: gone, googleOAuth: gone } as never;
+    world.read = [];
+    expect([name, await outcome(() => run(first))]).toEqual([name, "passed"]);
+    expect([name, world.read[0]]).toEqual([name, stored]);
+  }
+});
+
+it("a clearing takes out only what is stored now, and leaves what was saved meanwhile", async () => {
+  const one = (connectionId: string, owner: object) => ({ connectionId, providerConfigKey: PROVIDER.chat, ...owner });
+  for (const [next, left, calls] of [
+    [null, [], ["clearNangoConnectionRecords"]],
+    [[one("c-7", APP), one("later", THEIRS)], [one("later", THEIRS)], ["removeNangoConnectionRecord"]],
+  ] as const) {
+    arrange("one owner", MADE_UP[0], MADE_UP[1]);
+    [world.kept, world.gatewayCalls] = [{ chat: [one("gone", APP)] } as never, []];
+    world.saved = { chat: [one("c-7", APP)], googleOAuth: [] } as never;
+    world.savedNext = next && ({ chat: next, googleOAuth: [] } as never);
+    await gateway.clearNangoConnectionRecords("chat");
+    expect([world.saved.chat, world.gatewayCalls]).toEqual([left, calls]);
   }
 });
 
