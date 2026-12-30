@@ -183,8 +183,9 @@ export async function POST(request: Request): Promise<Response> {
       ),
       maxBytes: MAX_UPLOAD_BYTES,
       ...(chatThreadId ? { chatContextSource: { threadId: chatThreadId } } : {}),
-      ...(chatThreadId && admin !== null
-        ? { place: () => placeOfChatFile({ threadId: chatThreadId, userId, orgId, isPlatformAdmin: admin }) }
+      // The place needs the whole id: two chats can share its first 256 characters.
+      ...(rawThreadHeader && admin !== null
+        ? { place: () => placeOfChatFile({ threadId: rawThreadHeader, userId, orgId, isPlatformAdmin: admin }) }
         : {}),
     });
     return Response.json({ ok: true, ...result }, { status: 201 });

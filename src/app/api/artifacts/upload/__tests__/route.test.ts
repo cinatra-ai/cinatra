@@ -284,7 +284,7 @@ describe("POST /api/artifacts/upload", () => {
     expect(await response.json()).toEqual({ ok: false, error: "Forbidden" });
   });
 
-  it("header value is truncated to 256 chars (cap-floor; the leaf schema also enforces)", async () => {
+  it("the classifier signal takes 256 characters of the chat id, the place takes all of it", async () => {
     getAuthSession.mockResolvedValue({
       user: { id: "u1" },
       session: { activeOrganizationId: "org1" },
@@ -305,6 +305,8 @@ describe("POST /api/artifacts/upload", () => {
     await POST("hi", { filename: "a.txt", chatThreadId: longId });
     const call = writeUploadedArtifact.mock.calls[0]?.[0] as Record<string, unknown>;
     expect((call?.chatContextSource as { threadId: string }).threadId).toHaveLength(256);
+    await (call.place as () => Promise<unknown>)();
+    expect(placeOfChatFile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadId: longId }));
   });
 
   // ---------------------------------------------------------------------------

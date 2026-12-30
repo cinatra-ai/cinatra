@@ -6,7 +6,7 @@
  * creates a database of its own on the server that SUPABASE_DB_URL names.
  */
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "pg";
@@ -175,9 +175,24 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
     expect(await upload(threadId)).toMatchObject({ status: 201, files: [ofPerson("ada")] });
   });
 
+  const filesInStore = () =>
+    readdirSync(root, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => path.join(entry.parentPath, entry.name))
+      .sort();
+
+  it("a stored file is in the store", async () => {
+    const before = filesInStore();
+    await upload("personal");
+    expect(filesInStore()).toHaveLength(before.length + 1);
+  });
+
+  // Every upload has bytes of its own, so a file left behind is a new one.
   async function expectRefusal(threadId: string) {
+    const before = filesInStore();
     expect(await upload(threadId)).toEqual({ status: 403, body: { ok: false, error: "Forbidden" }, files: [] });
     expect((await db.query("SELECT 1 FROM cinatra.resource")).rows).toEqual([]);
+    expect(filesInStore()).toEqual(before);
   }
 
   it.each([
@@ -189,6 +204,18 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
     "project elsewhere",
   ])("%s: she sees the chat but may not write there, so the file is refused", async (threadId) => {
     await expectRefusal(threadId);
+  });
+
+  it("tells two chats apart whose ids share the first 256 characters", async () => {
+    const prefix = "c".repeat(256);
+    await db.query(
+      `INSERT INTO cinatra.assistant_threads (id, owner_user_id, org_id, team_id, project_id) VALUES
+        ($1, 'ada', 'org', NULL, NULL), ($2, NULL, NULL, 'team', NULL), ($3, 'ada', 'org', NULL, 'own')`,
+      [prefix, `${prefix}-team`, `${prefix}-project`],
+    );
+    expect(await upload(`${prefix}-team`)).toMatchObject({ status: 201, files: [inTeam("team")] });
+    await db.query("DELETE FROM cinatra.objects");
+    expect(await upload(`${prefix}-project`)).toMatchObject({ status: 201, files: [inProject("own")] });
   });
 
   describe("a platform administrator", () => {

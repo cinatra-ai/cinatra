@@ -136,8 +136,8 @@ export type CreateSemanticArtifactInput = {
   visibility?: CanonicalVisibility;
   /**
    * Says where the file belongs, in place of the owner fields above and of the
-   * request's project. Asked once, after the bytes are received and before any row
-   * is written. If it throws, no row is written.
+   * request's project. Asked once, after the bytes are received and before they are
+   * kept. If it throws, nothing is stored.
    */
   place?: () => Promise<ScopeDerivedOwnership>;
   title?: string;
@@ -404,7 +404,7 @@ export async function createSemanticArtifact(
   }
   let visibility =
     input.visibility ?? defaultVisibilityFor(ownerLevelNorm);
-  let place: ScopeDerivedOwnership | undefined;
+  let place = undefined as ScopeDerivedOwnership | undefined;
   const originKind: ArtifactOriginKind = input.originKind ?? "upload";
   const maxBytes = input.maxBytes ?? ARTIFACT_BLOB_MAX_DEFAULT_BYTES;
 
@@ -433,6 +433,9 @@ export async function createSemanticArtifact(
     stream: input.stream,
     declaredMime: input.declaredMime,
     maxBytes,
+  }, async () => {
+    place = await input.place?.();
+    if (place) ({ ownerLevel: ownerLevelNorm, ownerId, visibility } = place);
   });
 
   // -------------------------------------------------------------------
@@ -491,8 +494,6 @@ export async function createSemanticArtifact(
         `object payload does not satisfy the declared schema for "${input.objectType}": ${parsed.error.message}`,
       );
     }
-    place = await input.place?.();
-    if (place) ({ ownerLevel: ownerLevelNorm, ownerId, visibility } = place);
   } catch (err) {
     await blobStore
       .deleteByStorageKey({ orgId: input.orgId, storageKey: newBlob.storageKey })
