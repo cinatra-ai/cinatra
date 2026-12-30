@@ -288,6 +288,14 @@ export function resolveDisplayName(cin) {
     : null;
 }
 
+// Resolve `cinatra.pairedBrand` of a connector (trimmed, non-empty) or null: the
+// brand named beside the Cinatra mark on a card that is drawn paired (cinatra#4517).
+export function resolvePairedBrand(cin) {
+  return cin.kind === "connector" && typeof cin.pairedBrand === "string" && cin.pairedBrand.trim().length > 0
+    ? cin.pairedBrand.trim()
+    : null;
+}
+
 // Resolve self-declared connector vendor identity (`cinatra.vendor`, #12) or
 // null. Carried THROUGH unvalidated — the SDK/host own no vendor roster, so the
 // only structural shaping here is "object with non-empty string key + name".
@@ -1449,6 +1457,9 @@ export async function buildManifest() {
         ? cin.artifact.objectTypes.map(({ type, claim }) => ({ type, claim }))
         : [],
       logo: sanitizeLogoDataUri(x.dir, cin.logo),
+      // The brand a paired card names. Emitted as its own core-side map
+      // (GENERATED_CONNECTOR_PAIRED_BRANDS), never on the SDK record type.
+      pairedBrand: resolvePairedBrand(cin),
       // Self-declared connector vendor identity (`cinatra.vendor`, #12); null
       // when undeclared. Carried through unvalidated — the marketplace publish
       // gate (separate repo) owns shape/ownership/uniqueness/provider-mapping.
@@ -2394,6 +2405,14 @@ function emitServer(records, connectorEntryModules, connectorMcpModules, connect
     `// src/lib/connector-connection-declaration.ts.\n` +
     `export const GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: Record<string, Record<string, unknown>> = {\n` +
     `${emitConnectorConnectionDeclarations(records)}};\n\n` +
+    `// connector → the brand its card names beside the Cinatra mark (only connectors\n` +
+    `// that declare cinatra.pairedBrand), cinatra#4517. Read by /connectors.\n` +
+    `export const GENERATED_CONNECTOR_PAIRED_BRANDS: Record<string, string> = {\n` +
+    records
+      .filter((r) => r.pairedBrand)
+      .map((r) => `  ${JSON.stringify(r.packageName)}: ${JSON.stringify(r.pairedBrand)},\n`)
+      .join("") +
+    `};\n\n` +
     `// Every loader-map entry below carries the generator-owned presence\n` +
     `// classification: resolution "required" (cinatra.systemExtensions member —\n` +
     `// unguarded import, absence fails loudly) | "guardedOptional" (loader\n` +

@@ -304,6 +304,13 @@ export const GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: Record<string, Record<
   "@cinatra-ai/youtube-connector": {"mcpPrimitivePrefixes":["youtube_"],"connectionKeys":["youtube"]},
 };
 
+// connector → the brand its card names beside the Cinatra mark (only connectors
+// that declare cinatra.pairedBrand), cinatra#4517. Read by /connectors.
+export const GENERATED_CONNECTOR_PAIRED_BRANDS: Record<string, string> = {
+  "@cinatra-ai/drupal-assistant-connector": "Drupal",
+  "@cinatra-ai/wordpress-assistant-connector": "WordPress",
+};
+
 // Every loader-map entry below carries the generator-owned presence
 // classification: resolution "required" (cinatra.systemExtensions member —
 // unguarded import, absence fails loudly) | "guardedOptional" (loader

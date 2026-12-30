@@ -395,6 +395,13 @@ The host reads ownership only from this field. A connector that saves nothing
 leaves it out. For a connector with a setup page, the check reports a missing
 field as an advisory. A missing value never implies any of the three owners.
 
+## `cinatra.pairedBrand` — a card drawn paired with Cinatra (NOT part of the ABI)
+
+A connector MAY declare the name of the brand it connects in both directions, for
+example `"pairedBrand": "Example"`. Its card then shows the declared logo, an arrow
+and the Cinatra mark, and names the brand for screen readers. Without the field, or
+with a blank value, the card shows the logo alone.
+
 ## `cinatra.devServices` — the connector's development services (NOT part of the ABI)
 
 A connector MAY declare `cinatra.devServices`: the package-relative path of one

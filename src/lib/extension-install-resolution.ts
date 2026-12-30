@@ -537,7 +537,7 @@ async function resolveTrustedRuntimeStoreRecord(
  * codex finding 3: the route `vendor`/`slug` are DERIVED FROM THE PACKAGE NAME
  * (`@<vendor>/<slug>`), NEVER from self-described manifest metadata, so a
  * connector cannot spoof another connector's route. Only the DISPLAY-only fields
- * (displayName, logo) come from the manifest — and only AFTER the trust gate
+ * (displayName, logo, pairedBrand) come from the manifest — and only AFTER the trust gate
  * passes — and the logo is sanitized to a safe data-URI by the reader the
  * manifest generator uses.
  */
@@ -551,6 +551,8 @@ export type RuntimeConnectorCardRecord = {
   displayName: string;
   /** Sanitized data-URI logo, or null. */
   logo: string | null;
+  /** The brand named beside the Cinatra mark (`cinatra.pairedBrand`), or null. */
+  pairedBrand: string | null;
   /** The connector's declared UI surface (schema-config / bundled-react / null). */
   uiSurface: ConnectorUiManifest["uiSurface"];
 };
@@ -607,6 +609,10 @@ export async function resolveRuntimeConnectorCardRecord(
     slug: derived.slug,
     displayName,
     logo,
+    pairedBrand:
+      typeof cinatra?.pairedBrand === "string" && cinatra.pairedBrand.trim()
+        ? cinatra.pairedBrand.trim()
+        : null,
     uiSurface: record.uiSurface ?? null,
   };
 }

@@ -1007,16 +1007,6 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "packages/connectors/src/connectors-client.tsx::drupal-assistant-connector (@cinatra-ai/drupal-assistant-connector)",
-      "reason": "The connectors client keys brand icons by the assistant connectors' unscoped package names. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/connectors/src/connectors-client.tsx::wordpress-assistant-connector (@cinatra-ai/wordpress-assistant-connector)",
-      "reason": "The connectors client keys brand icons by the assistant connectors' unscoped package names. It stood in core when this rule landed. cinatra#4517 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "packages/skills/src/extension-skill-resolver.ts::automation-authoring-skill (@cinatra-ai/automation-authoring-skill)",
       "reason": "The extension skill resolver lists skill packages by their unscoped names. It stood in core when this rule landed. cinatra#4524 removes it."
     },

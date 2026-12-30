@@ -90,12 +90,10 @@ function expectUnchangedLogo(tile: HTMLElement) {
   expect(tile.className).not.toMatch(/filter|mask|blend|grayscale|invert|sepia|hue-rotate|brightness|contrast|saturate|opacity/);
 }
 
-describe.each([
-  ["wordpress-assistant-connector", "WordPress", "W"],
-  ["drupal-assistant-connector", "Drupal", "D"],
-])("/connectors: %s is drawn paired with what it declares", (slug, brand, initial) => {
+describe("/connectors: a connector that declares a paired brand is drawn paired", () => {
   // The name starts with another letter than the brand, so the ordinary tile cannot pass for the pair.
-  const card = { slug, name: "Site Publisher" };
+  const brand = "QuillPress";
+  const card = { slug: "new-connector", name: "Site Publisher", pairedBrand: brand };
 
   function expectPair(tile: HTMLElement) {
     expect(tile.getAttribute("role")).toBe("img");
@@ -113,9 +111,19 @@ describe.each([
   it("draws the first letter of the brand name when none is declared", () => {
     const tile = tileFor(card);
     expectPair(tile);
-    expect(letterOf(tile)).toBe(initial);
+    expect(letterOf(tile)).toBe("Q");
     expect(tile.querySelector("img")).toBeNull();
   });
+
+  it.each(["wordpress-assistant-connector", "drupal-assistant-connector"])(
+    "draws %s alone when it declares no brand: its slug says nothing",
+    (slug) => {
+      const tile = tileFor({ slug, name: "Site Publisher" });
+      expect(tile.getAttribute("aria-label")).toBeNull();
+      expect(letterOf(tile)).toBe("S");
+      expect(tile.querySelector("svg")).toBeNull();
+    },
+  );
 });
 
 describe("/connectors: a vendor logo is shown exactly as the connector gives it", () => {

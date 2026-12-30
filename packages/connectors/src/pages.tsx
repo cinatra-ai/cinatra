@@ -9,7 +9,7 @@ import {
   readOrgsWithTeamsForUserActiveOnly,
   readProjectsForUser,
 } from "@/lib/better-auth-db";
-import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
+import { GENERATED_CONNECTOR_PAIRED_BRANDS, STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
 import { Main } from "@/components/layout/main";
 import {
   ConnectorsClient,
@@ -34,7 +34,7 @@ import {
 import {
   resolveInstalledCatalogConnectorIds,
   listRuntimeOnlyConnectorCards,
-  readRuntimeInstalledCatalogLogo,
+  readRuntimeInstalledCatalogBrand,
 } from "@/lib/installed-connectors.server";
 import { isConnectorVisibleToActor } from "@/lib/connector-policy";
 import { connectorCatalogDefaultVisibility } from "@/lib/connector-access-config-host";
@@ -181,14 +181,16 @@ export async function ConnectorsPage({ searchParams }: ConnectorsPageProps) {
       // Prefer the extension's own self-describing identity (manifest
       // displayName + sanitized logo data URI) over the static host catalog, so
       // a connector renders its own card. Falls back to the catalog displayName
-      // (always present) and, for the logo, to the client icon map when null. A
-      // connector installed at run time is not in the manifest; its declared logo
-      // is read from its verified package.
+      // (always present). A connector installed at run time is not in the
+      // manifest; its declared logo and paired brand are read from its verified
+      // package.
       const manifest = STATIC_EXTENSION_MANIFEST[entry.packageId];
+      const installed = manifest ? null : await readRuntimeInstalledCatalogBrand(entry.packageId, actor);
       return {
         slug: entry.slug,
         name: manifest?.displayName ?? entry.displayName,
-        logo: manifest?.logo ?? (await readRuntimeInstalledCatalogLogo(entry.packageId, actor)),
+        logo: manifest?.logo ?? installed?.logo,
+        pairedBrand: GENERATED_CONNECTOR_PAIRED_BRANDS[entry.packageId] ?? installed?.pairedBrand,
         connected: readiness.connected,
         connectedLabel: readiness.connectedLabel,
         href: entry.setupHref,
@@ -202,6 +204,7 @@ export async function ConnectorsPage({ searchParams }: ConnectorsPageProps) {
     slug: card.slug,
     name: card.displayName,
     logo: card.logo,
+    pairedBrand: card.pairedBrand,
     connected: false,
     href: `/connectors/${card.vendor}/${card.slug}/setup`,
   }));
