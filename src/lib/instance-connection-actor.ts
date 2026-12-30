@@ -35,6 +35,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import type { ActorContext } from "@/lib/authz";
+import type { ConnectionCall } from "@/lib/connection-use-gate";
 import { POLICY_VERSION } from "@/lib/authz/actor-context";
 import type { NangoConnectionIdentity } from "@cinatra-ai/extensions/connection-identity-store";
 
@@ -301,6 +302,154 @@ export async function authorizeWorkerConnectionUse(input: {
     throw err;
   }
   return true;
+}
+
+/** The one refusal a connector gets: it says nothing about the person, the owner, the sharing or the reason. */
+const CONNECTION_NOT_OPEN =
+  "This connection is not open to this call. Its owner or an administrator of the organization can give access.";
+
+/** Control characters and lone surrogates: the database refuses a record that holds some of them. */
+const UNRECORDABLE = /[\p{Cc}\p{Cs}]/u;
+const isRecordable = (text: unknown): boolean => typeof text === "string" && text.length <= 256 && !UNRECORDABLE.test(text);
+/** A record holds the text of the one who asks, or of an invalid one only its length. */
+const recorded = (text: unknown): string =>
+  isRecordable(text) ? (text as string) : `invalid (length ${typeof text === "string" ? text.length : 0})`;
+
+/**
+ * May the CURRENT CALL use the saved connection with this id (cinatra#7169)?
+ * For a connector that is given an account by its id. It returns when the call
+ * may use it, and throws in every other case. A refusal is recorded with its
+ * reason (the same one of the same run once a minute); the connector gets one
+ * and the same refusal for all of them, which `isConnectionUseDeniedError` names.
+ *
+ * The person and the organization come from ONE source, which the kind of the
+ * call chooses before anything is taken from it (`callerOfCurrentCall`). Nothing
+ * of them is taken from the connector or handed to it. The membership is read
+ * now, and the sharing setting decides as in `enforceConnectionUseForCall`.
+ * NO seeding: a connection without a recorded owner is used by nobody here.
+ *
+ * A question that cannot be answered is a refusal too, with a record of its own.
+ * No connector can ask yet: the host does not publish this to them.
+ * @internal Only the tests call it until the host publishes it.
+ */
+export async function enforceConnectionUseForCurrentCall(input: {
+  connectorKey: string;
+  connectionId: string;
+  source: string;
+}): Promise<void> {
+  const call: ConnectionCall = { userId: null, organizationId: null };
+  const asked = { connectorKey: recorded(undefined), connectionId: recorded(undefined), source: recorded(undefined) };
+  try {
+    const { connectorKey, connectionId, source } = input;
+    Object.assign(asked, {
+      connectorKey: recorded(connectorKey), connectionId: recorded(connectionId), source: recorded(source),
+    });
+    await decideForCurrentCall(asked, [connectorKey, connectionId, source].every(isRecordable), call);
+  } catch (error) {
+    // A refusal of the decision has its record. Anything else is recorded here, and
+    // the error itself stays inside the host.
+    if (!isConnectionUseDeniedError(error)) await recordUnansweredQuestion(asked, call).catch(() => {});
+    const gate = await import("@/lib/connection-use-gate").catch(() => null);
+    // Without the module there is still the one refusal, and nothing of the reason.
+    if (!gate) throw Object.assign(new Error(CONNECTION_NOT_OPEN), { connectionUseDenied: true });
+    throw new gate.ConnectionUseDeniedError({ statusCode: 403, reason: "forbidden", message: CONNECTION_NOT_OPEN });
+  }
+}
+
+/** The record of a question that failed on its way. The reason is the host's own. */
+async function recordUnansweredQuestion(
+  input: { connectorKey: string; connectionId: string; source: string },
+  call: ConnectionCall,
+): Promise<never> {
+  const { refuseConnectionForCall } = await import("@/lib/connection-use-gate");
+  const { connectorKey, connectionId, source } = input;
+  return refuseConnectionForCall({
+    connectorKey, registrationId: null, connectionId, reason: "decision_failed", call, source, message: CONNECTION_NOT_OPEN,
+  });
+}
+
+type CurrentCaller = ConnectionCall & {
+  /** Why this kind of call gets no connection, whoever it names. */
+  refusal: "not_a_person" | "service_account" | "person_is_not_the_caller" | null;
+};
+
+/**
+ * The caller of the current call. The kind of the call chooses one source, and no
+ * other is asked after it:
+ *  - a call between agents: refused, and nobody is taken from it;
+ *  - a transport that says the person it names is not calling: refused;
+ *  - a call inside an actor frame (a run or a job): that frame;
+ *  - a call of the transport alone: what the transport names, and only where it
+ *    says that this person is calling;
+ *  - a call in neither: the browser session.
+ * A source that cannot be read throws: no other source answers in its place.
+ */
+async function callerOfCurrentCall(): Promise<CurrentCaller> {
+  const [{ mcpRequestContextStorage }, { getActorContext }] = await Promise.all([
+    import("@cinatra-ai/mcp-server/request-context"),
+    import("@cinatra-ai/llm"),
+  ]);
+  const transport = mcpRequestContextStorage.getStore();
+  if (transport?.a2aActorContext) return { userId: null, organizationId: null, refusal: "not_a_person" };
+  const named = transport && {
+    userId: transport.userId ?? null, organizationId: transport.orgId ?? null, authSource: "mcp" as const,
+  };
+  if (named && transport.userIsCaller === false) return { ...named, refusal: "person_is_not_the_caller" };
+  const running = getActorContext() as ActorContext | undefined;
+  if (running) return callerOfActor(running);
+  if (named) {
+    const calls = transport.userIsCaller === true || !named.userId;
+    return { ...named, refusal: calls ? null : "person_is_not_the_caller" };
+  }
+  const { getActorContext: readBrowserSession } = await import("@/lib/auth-session");
+  const session = await readBrowserSession();
+  return session ? callerOfActor(session) : { userId: null, organizationId: null, refusal: null };
+}
+
+/** The person an actor acts for. Only a person, or a worker on behalf of one, gets a connection. */
+function callerOfActor(actor: ActorContext): CurrentCaller {
+  const { principalType, authSource } = actor;
+  return {
+    userId: principalType === "HumanUser" ? actor.principalId : (actor.runAsUserId ?? actor.delegatedBy ?? null),
+    organizationId: actor.organizationId ?? null,
+    authSource,
+    refusal: principalType === "HumanUser" || principalType === "InternalWorker"
+      ? null
+      : principalType === "ServiceAccount" ? "service_account" : "not_a_person",
+  };
+}
+
+/** `call` is filled as soon as the caller is known, so that every record names it. */
+async function decideForCurrentCall(
+  input: { connectorKey: string; connectionId: string; source: string },
+  valid: boolean,
+  call: ConnectionCall,
+): Promise<void> {
+  const { connectorKey, connectionId, source } = input;
+  const gate = await import("@/lib/connection-use-gate");
+  const refuse = (reason: string) =>
+    gate.refuseConnectionForCall({
+      connectorKey, registrationId: null, connectionId, reason, call, source, message: CONNECTION_NOT_OPEN,
+    });
+  const { refusal, ...caller } = await callerOfCurrentCall();
+  Object.assign(call, caller);
+  const { userId, organizationId } = caller;
+
+  if (refusal) return refuse(refusal);
+  if (!valid) return refuse("invalid_input");
+  if (!userId || !organizationId) return refuse("no_person_or_organization");
+
+  const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
+  const { betterAuthDb } = await import("@/lib/better-auth-db");
+  // Read on the database itself, so that nothing comes from the cache of the request.
+  const { orgRole } = await resolveActorGrantsForUserInOrg(userId, organizationId, betterAuthDb);
+  const refuseNotMember = () => refuse("not_a_member");
+  if (!orgRole) return refuseNotMember();
+
+  const { readNangoConnectionByNaturalKey } = await import("@cinatra-ai/extensions/connection-identity-store");
+  const identity = await readNangoConnectionByNaturalKey(connectorKey, connectionId);
+  if (!identity) return refuse("no_recorded_owner");
+  await gate.enforceConnectionUseForCall({ identity, call, refuseNotMember, source });
 }
 
 /**

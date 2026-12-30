@@ -39,6 +39,8 @@ export default defineConfig({
       // cinatra#5114: who gets a registration that was left behind, when two
       // people connect at once or the write fails.
       "src/lib/__tests__/connection-left-registration.integration.test.ts",
+      // A connector asks whether the current call may use a connection it knows by its id.
+      "src/lib/__tests__/connection-use-of-connector.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {
