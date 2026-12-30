@@ -106,11 +106,13 @@ expect_refusal() {
 }
 
 expect_verdict() {
-  # expect_verdict <file> <reason> <case> — the matrix's verdict in an output, read as
-  # JSON whatever its spacing; the path prints its own error line behind it.
-  local reason
-  reason="$(node -e 'const t=require("fs").readFileSync(process.argv[1],"utf8");process.stdout.write(String(JSON.parse(t.slice(t.indexOf("{"),t.lastIndexOf("}")+1)).reason));' "$1")" || reason="no verdict"
-  [ "$reason" = "$2" ] || { cat "$1" >&2; fail "$3 was refused with the reason '${reason}', expected '$2' (output above)."; }
+  # expect_verdict <file> <service> <from> <to> <supported|refused> <case> — the
+  # matrix's verdict in an output, read as JSON whatever its spacing; the path prints
+  # its own error line behind it. It has to be about this hop: a lost or swapped
+  # version is refused with the same reason. "refused" is a refusal of a known service.
+  local got
+  got="$(node -e 'const t=require("fs").readFileSync(process.argv[1],"utf8");const v=JSON.parse(t.slice(t.indexOf("{"),t.lastIndexOf("}")+1));const known=["unsupported","explicitly-unsupported"].includes(v.reason);process.stdout.write([v.serviceId,v.from,v.to,v.supported?"supported":known?"refused":v.reason].join(" "));' "$1")" || got="no verdict"
+  [ "$got" = "$2 $3 $4 $5" ] || { cat "$1" >&2; fail "$6: the verdict is '${got}', expected '$2 $3 $4 $5' (output above)."; }
 }
 
 same_services() {
@@ -191,12 +193,13 @@ wa_log "works-after upgrade-redis: guarded path ${REDIS_FROM_TAG} -> ${REDIS_TO_
 wa_info "negatives: downgrade + unlisted hops must FAIL CLOSED at resolve time"
 rc=0; node "$RESOLVE" platform-redis 8 7 >"${WORK}/downgrade.out" || rc=$?
 [ "$rc" -eq 3 ] || { cat "${WORK}/downgrade.out" >&2; fail "platform-redis 8 -> 7 (downgrade) resolved rc=${rc}, expected fail-closed 3."; }
-expect_verdict "${WORK}/downgrade.out" "explicitly-unsupported" "platform-redis 8 -> 7 (downgrade)"
-rc=0; node "$RESOLVE" platform-redis 8 9 >"${WORK}/unlisted.out" || rc=$?
-[ "$rc" -eq 3 ] || { cat "${WORK}/unlisted.out" >&2; fail "platform-redis 8 -> 9 (unlisted) resolved rc=${rc}, expected fail-closed 3."; }
-expect_verdict "${WORK}/unlisted.out" "unsupported" "platform-redis 8 -> 9 (unlisted)"
-node "$RESOLVE" platform-redis "$FROM_MAJOR" "$TO_MAJOR" >/dev/null \
+expect_verdict "${WORK}/downgrade.out" platform-redis 8 7 refused "the downgrade"
+rc=0; node "$RESOLVE" platform-redis 8 99 >"${WORK}/unlisted.out" || rc=$?
+[ "$rc" -eq 3 ] || { cat "${WORK}/unlisted.out" >&2; fail "platform-redis 8 -> 99 (unlisted) resolved rc=${rc}, expected fail-closed 3."; }
+expect_verdict "${WORK}/unlisted.out" platform-redis 8 99 refused "the unlisted hop"
+node "$RESOLVE" platform-redis "$FROM_MAJOR" "$TO_MAJOR" >"${WORK}/supported.out" \
   || fail "platform-redis ${FROM_MAJOR} -> ${TO_MAJOR} should be a supported matrix transition."
+expect_verdict "${WORK}/supported.out" platform-redis "$FROM_MAJOR" "$TO_MAJOR" supported "the hop of this run"
 
 # The path itself refuses an unlisted hop, before any mutation. The volume does
 # not exist, so an accepted hop would exit 3 as well: the matrix has to be the
@@ -204,9 +207,9 @@ node "$RESOLVE" platform-redis "$FROM_MAJOR" "$TO_MAJOR" >/dev/null \
 rc=0
 UPGRADE_LEDGER_FILE="${WORK}/never-written.json" bash "$PATH_SH" \
   --service platform-redis --volume "does-not-exist-${RUN_ID}" \
-  --from 8 --to 9 --backup-dir "$BACKUPS" >/dev/null 2>"${WORK}/path-unlisted.err" || rc=$?
-expect_refusal "$rc" 3 "${WORK}/path-unlisted.err" "matrix refuses platform-redis: 8 -> 9" "the unlisted hop through the path"
-expect_verdict "${WORK}/path-unlisted.err" "unsupported" "the unlisted hop through the path"
+  --from 8 --to 99 --backup-dir "$BACKUPS" >/dev/null 2>"${WORK}/path-unlisted.err" || rc=$?
+expect_refusal "$rc" 3 "${WORK}/path-unlisted.err" "matrix refuses platform-redis: 8 -> 99 " "the unlisted hop through the path"
+expect_verdict "${WORK}/path-unlisted.err" platform-redis 8 99 refused "the unlisted hop through the path"
 [ ! -f "${WORK}/never-written.json" ] || fail "a refused hop must not touch the ledger."
 
 # ── 1. fixture ───────────────────────────────────────────────────────────────

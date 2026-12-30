@@ -54,15 +54,36 @@ function assertRefused(r, code, reason, why) {
   assert.match(r.stderr, reason, why);
 }
 
-// A path that the matrix refuses: its error names the hop, and the verdict before
-// it, read as JSON whatever its spacing, gives the reason.
-function assertPathRefused(r, [service, from, to], reason) {
+// A verdict is held to the hop it is about, not to its outcome alone: a lost or
+// swapped version is refused with the same reason as the hop that was asked for.
+// "refused" stands for both kinds of refusal of a known service, so a row of the
+// real matrix may change from unlisted to listed as unsupported.
+function assertVerdict(text, [service, from, to], outcome) {
+  const why = `${service} ${from}->${to}`;
+  assert.match(text, /\{[^]*\}/, `${why}: no verdict in: ${text}`);
+  const v = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
+  const refused = v.reason === "unsupported" || v.reason === "explicitly-unsupported";
+  const got = v.supported ? "supported" : outcome === "refused" && refused ? "refused" : v.reason;
+  assert.deepEqual([v.serviceId, v.from, v.to, got], [service, from, to, outcome], why);
+  return v;
+}
+
+// A path that the matrix refuses: its error names the hop and carries the verdict.
+function assertPathRefused(r, [service, from, to]) {
   const why = `${service} ${from}->${to} must refuse`;
   assert.equal(r.status, 3, `${why}: exit ${r.status} (stderr=${r.stderr})`);
   assert.ok(r.stderr.includes(`matrix refuses ${service}: ${from} -> ${to} `), `${why}: ${r.stderr}`);
-  assert.match(r.stderr, /\{[^]*\}/, `${why}: the error carries no verdict: ${r.stderr}`);
-  const verdict = JSON.parse(r.stderr.slice(r.stderr.indexOf("{"), r.stderr.lastIndexOf("}") + 1));
-  assert.deepEqual([verdict.serviceId, verdict.from, verdict.to, verdict.reason], [service, from, to, reason], why);
+  assertVerdict(r.stderr, [service, from, to], "refused");
+}
+
+// A copy of the matrix with a row of the test's own, for a case that needs an
+// entry in a certain state: the real entry stays free to change.
+function matrixWith(serviceId, fields) {
+  const matrix = JSON.parse(readFileSync(resolve(REPO_ROOT, "config/upgrade/upgrade-matrix.json"), "utf8"));
+  Object.assign(matrix.services.find((s) => s.id === serviceId), fields);
+  const p = join(mkdtempSync(join(tmpdir(), "uf-matrix-")), "upgrade-matrix.json");
+  writeFileSync(p, JSON.stringify(matrix));
+  return p;
 }
 
 // ── fixture candidate defaults ───────────────────────────────────────────────
@@ -108,24 +129,41 @@ test("supported tuples exit 0 with family + imageRepo in the verdict", () => {
   ]) {
     const r = runNode([RESOLVE, svc, from, to]);
     assert.equal(r.status, 0, `${svc} ${from}->${to} should be supported: ${r.stderr}`);
-    const v = JSON.parse(r.stdout);
-    assert.equal(v.supported, true);
+    const v = assertVerdict(r.stdout, [svc, from, to], "supported");
     assert.equal(v.service.family, family);
     assert.equal(v.service.imageRepo, repo);
   }
 });
 
 test("unsupported hops, downgrades, and unknown services exit fail-closed 3", () => {
-  for (const [svc, from, to, why, reason] of [
-    ["wordpress-mariadb", "11.4", "12.0", "sequential-only (skips 11.8)", "explicitly-unsupported"],
-    ["wordpress-mariadb", "11.8", "11.4", "unlisted downgrade", "unsupported"],
-    ["platform-redis", "8", "7", "downgrade (explicitly unsupported)", "explicitly-unsupported"],
-    ["platform-redis", "8", "9", "unlisted hop", "unsupported"],
+  for (const [svc, from, to, why, outcome] of [
+    ["wordpress-mariadb", "11.4", "12.0", "sequential-only (skips 11.8)", "refused"],
+    ["wordpress-mariadb", "11.8", "11.4", "downgrade", "refused"],
+    ["platform-redis", "8", "7", "downgrade", "refused"],
+    ["platform-redis", "8", "99", "a version that no release has", "refused"],
     ["no-such-service", "1", "2", "unknown service", "unknown-service:no-such-service"],
   ]) {
     const r = runNode([RESOLVE, svc, from, to]);
     assert.equal(r.status, 3, `${svc} ${from}->${to} (${why}) must exit 3, got ${r.status}`);
-    assert.equal(JSON.parse(r.stdout).reason, reason, `${svc} ${from}->${to} (${why})`);
+    assertVerdict(r.stdout, [svc, from, to], outcome);
+  }
+});
+
+test("the verdict tells an unlisted hop and a hop listed as unsupported apart", () => {
+  const p = matrixWith("platform-redis", {
+    transitions: [
+      { from: "7", to: "8", supported: true, mechanism: "discard-recreate" },
+      { from: "8", to: "7", supported: false, mechanism: "discard-recreate" },
+    ],
+  });
+  for (const [from, to, code, outcome] of [
+    ["7", "8", 0, "supported"],
+    ["8", "7", 3, "explicitly-unsupported"],
+    ["8", "9", 3, "unsupported"],
+  ]) {
+    const r = runNode([RESOLVE, "platform-redis", from, to, "--matrix", p]);
+    assert.equal(r.status, code, `platform-redis ${from}->${to}: ${r.stderr}`);
+    assertVerdict(r.stdout, ["platform-redis", from, to], outcome);
   }
 });
 
@@ -141,7 +179,8 @@ test("a matrix-revision skew is fail-closed (exit 3), never acted on", () => {
   const p = join(dir, "matrix.json");
   writeFileSync(p, JSON.stringify(doctored));
   const r = runNode([RESOLVE, "wordpress-mariadb", "11.4", "11.8", "--matrix", p]);
-  assertRefused(r, 3, /FAIL-CLOSED: upgrade-matrix revision \d+ != expected \d+/, "revision skew must fail closed");
+  const skew = new RegExp(`FAIL-CLOSED: upgrade-matrix revision ${doctored.revision} != expected ${doctored.revision - 1}`);
+  assertRefused(r, 3, skew, "revision skew must fail closed");
 });
 
 // ── ledger.mjs (transactional journal semantics) ─────────────────────────────
@@ -231,7 +270,7 @@ test("path scripts: bad invocations exit the documented usage code 2", () => {
     [REDIS_PATH, "--service", "platform-redis", "--volume", "v", "--from", "7", "--to", "8", "--from-tag", "8-alpine", "--backup-dir", "/tmp"],
     { UPGRADE_LEDGER_FILE: "/tmp/never-upgrade-paths-test.json" },
   );
-  assertRefused(rBind, 2, /does not run the matrix version/, "a --from-tag off the resolved series must refuse");
+  assertRefused(rBind, 2, /--from-tag '8-alpine' does not run the matrix version '7'/, "a --from-tag off the resolved series must refuse");
   // mariadb requires the root password via ENV (never argv).
   const r = runBash(
     [MARIADB_PATH, "--service", "wordpress-mariadb", "--volume", "v", "--from", "11.4", "--to", "11.8", "--backup-dir", "/tmp"],
@@ -247,12 +286,12 @@ test("path scripts: an unsupported tuple refuses fail-closed (3) BEFORE any muta
     [MARIADB_PATH, "--service", "wordpress-mariadb", "--volume", "v", "--from", "11.4", "--to", "12.0", "--backup-dir", dir],
     { UPGRADE_MARIADB_ROOT_PASSWORD: "x", UPGRADE_LEDGER_FILE: ledger },
   );
-  assertPathRefused(mdb, ["wordpress-mariadb", "11.4", "12.0"], "explicitly-unsupported");
+  assertPathRefused(mdb, ["wordpress-mariadb", "11.4", "12.0"]);
   const rds = runBash(
     [REDIS_PATH, "--service", "platform-redis", "--volume", "v", "--from", "8", "--to", "7", "--backup-dir", dir],
     { UPGRADE_LEDGER_FILE: ledger },
   );
-  assertPathRefused(rds, ["platform-redis", "8", "7"], "explicitly-unsupported");
+  assertPathRefused(rds, ["platform-redis", "8", "7"]);
   assert.ok(!existsSync(ledger), "a refusal must never touch the ledger");
 });
 
@@ -294,23 +333,21 @@ test("postgres: supported transitions resolve (platform 17→18 baseline, nango 
   ]) {
     const r = runNode([RESOLVE, svc, from, to]);
     assert.equal(r.status, 0, `${svc} ${from}->${to} should be supported: ${r.stderr}`);
-    const v = JSON.parse(r.stdout);
-    assert.equal(v.supported, true);
+    const v = assertVerdict(r.stdout, [svc, from, to], "supported");
     assert.equal(v.service.family, "postgres");
     assert.equal(v.mechanism, "logical-dump-restore");
   }
 });
 
-test("postgres: a downgrade, an unsupported hop and an unlisted hop fail closed (exit 3)", () => {
-  for (const [svc, from, to, why, reason] of [
-    ["platform-postgres", "18", "17", "unlisted downgrade", "unsupported"],
-    ["nango-postgres", "17", "18", "unvalidated upstream", "explicitly-unsupported"],
-    ["platform-postgres", "18", "19", "not validated", "explicitly-unsupported"],
-    ["platform-postgres", "17", "19", "unlisted hop", "unsupported"],
+test("postgres: a downgrade, an unvalidated hop and an unlisted hop fail closed (exit 3)", () => {
+  for (const [svc, from, to, why] of [
+    ["platform-postgres", "18", "17", "downgrade"],
+    ["nango-postgres", "17", "18", "unvalidated upstream"],
+    ["platform-postgres", "18", "99", "a version that no release has"],
   ]) {
     const r = runNode([RESOLVE, svc, from, to]);
     assert.equal(r.status, 3, `${svc} ${from}->${to} (${why}) must exit 3, got ${r.status}`);
-    assert.equal(JSON.parse(r.stdout).reason, reason, `${svc} ${from}->${to} (${why})`);
+    assertVerdict(r.stdout, [svc, from, to], "refused");
   }
 });
 
@@ -322,7 +359,7 @@ test("postgres path script: bad invocations exit usage code 2; an unsupported tu
     [PG_PATH, "--service", "platform-postgres", "--volume", "v", "--from", "17", "--to", "18", "--from-tag", "18-alpine", "--backup-dir", "/tmp"],
     { UPGRADE_LEDGER_FILE: "/tmp/never-upgrade-postgres-test.json" },
   );
-  assertRefused(rBind, 2, /does not run the matrix version/, "a --from-tag off the resolved series must refuse");
+  assertRefused(rBind, 2, /--from-tag '18-alpine' does not run the matrix version '17'/, "a --from-tag off the resolved series must refuse");
   // An unsupported tuple refuses fail-closed BEFORE any mutation — ledger never created.
   const dir = mkdtempSync(join(tmpdir(), "uf-pg-refuse-"));
   const ledger = join(dir, "never.json");
@@ -330,7 +367,7 @@ test("postgres path script: bad invocations exit usage code 2; an unsupported tu
     [PG_PATH, "--service", "platform-postgres", "--volume", "v", "--from", "18", "--to", "17", "--backup-dir", dir],
     { UPGRADE_LEDGER_FILE: ledger },
   );
-  assertPathRefused(down, ["platform-postgres", "18", "17"], "unsupported");
+  assertPathRefused(down, ["platform-postgres", "18", "17"]);
   assert.ok(!existsSync(ledger), "a refusal must never touch the ledger");
 });
 
@@ -428,6 +465,7 @@ test("the drift-guard table covers EVERY matrix-derived fixture default (no sile
 });
 
 test("resolve-transition --pin/--image-repo fail closed on malformed invocations (cinatra#2304)", () => {
+  const digestless = matrixWith("platform-redis", { baselinePin: { image: "redis:8-alpine", major: "8", digest: null } });
   // A typo must never silently change WHICH pin is printed (codex round-1).
   for (const [args, code, why, message] of [
     [["--pin", "neo4j", "--tagg"], 2, "unknown flag must not be swallowed as a positional", /unknown flag '--tagg'/],
@@ -435,9 +473,9 @@ test("resolve-transition --pin/--image-repo fail closed on malformed invocations
     [["--image-repo", "neo4j", "--pin", "platform-redis"], 2, "mixed modes must refuse", /mutually exclusive/],
     [["--pin", "neo4j", "stray"], 2, "a stray positional must refuse", /unexpected argument\(s\) for --pin: stray/],
     [["--coupled", "x"], 2, "--coupled without --pin must refuse", /only valid with --pin/],
-    [["--pin", "wordpress-mariadb"], 3, "a digestless matrix pin must refuse (a derived default pins bytes)", /is not digest-bound/],
-    [["--pin", "nope"], 3, "an unknown service must refuse", /unknown matrix service/],
-    [["--pin", "nango-postgres", "--coupled", "nope/nope"], 3, "an unmatched coupled repo must refuse", /found 0/],
+    [["--pin", "platform-redis", "--matrix", digestless], 3, "a digestless matrix pin must refuse (a derived default pins bytes)", /pin for 'platform-redis' is not digest-bound: redis:8-alpine\./],
+    [["--pin", "nope"], 3, "an unknown service must refuse", /unknown matrix service 'nope'/],
+    [["--pin", "nango-postgres", "--coupled", "nope/nope"], 3, "an unmatched coupled repo must refuse", /coupled app image 'nope\/nope' on 'nango-postgres', found 0/],
     // A repeated value flag must not silently last-one-wins (codex round-1).
     [["--pin", "neo4j", "--pin", "platform-redis"], 2, "a duplicate --pin must refuse, not print the second pin", /--pin given more than once/],
     [["--image-repo", "neo4j", "--image-repo", "platform-redis"], 2, "a duplicate --image-repo must refuse", /--image-repo given more than once/],
@@ -535,8 +573,7 @@ const NEO4J_PATH = resolve(REPO_ROOT, "scripts/upgrade/neo4j-upgrade-major.sh");
 test("neo4j: the supported store-format hop resolves; a downgrade and unlisted hops fail closed", () => {
   const ok = runNode([RESOLVE, "neo4j", "5.26", "2026.05"]);
   assert.equal(ok.status, 0, `neo4j 5.26->2026.05 should be supported: ${ok.stderr}`);
-  const v = JSON.parse(ok.stdout);
-  assert.equal(v.supported, true);
+  const v = assertVerdict(ok.stdout, ["neo4j", "5.26", "2026.05"], "supported");
   assert.equal(v.service.family, "neo4j");
   assert.equal(v.mechanism, "in-place-store-format");
   for (const [from, to, why] of [
@@ -546,7 +583,7 @@ test("neo4j: the supported store-format hop resolves; a downgrade and unlisted h
   ]) {
     const r = runNode([RESOLVE, "neo4j", from, to]);
     assert.equal(r.status, 3, `neo4j ${from}->${to} (${why}) must fail closed`);
-    assert.equal(JSON.parse(r.stdout).reason, "unsupported", `neo4j ${from}->${to} (${why})`);
+    assertVerdict(r.stdout, ["neo4j", from, to], "refused");
   }
 });
 
@@ -564,7 +601,7 @@ test("neo4j path script: bad invocations exit usage code 2; the neo4j password i
     [NEO4J_PATH, "--service", "neo4j", "--volume", "v", "--from", "5.26", "--to", "2026.05", "--from-tag", "2026.05-community", "--backup-dir", "/tmp"],
     { UPGRADE_NEO4J_PASSWORD: "longenough8", UPGRADE_LEDGER_FILE: "/tmp/never-neo4j-paths-test.json" },
   );
-  assertRefused(rBind, 2, /does not run the matrix version/, "a --from-tag off the resolved series must refuse");
+  assertRefused(rBind, 2, /--from-tag '2026\.05-community' does not run the matrix version '5\.26'/, "a --from-tag off the resolved series must refuse");
 });
 
 test("neo4j path script: an unsupported tuple refuses fail-closed (3) BEFORE any mutation — ledger never created", () => {
@@ -574,7 +611,7 @@ test("neo4j path script: an unsupported tuple refuses fail-closed (3) BEFORE any
     [NEO4J_PATH, "--service", "neo4j", "--volume", "v", "--from", "2026.05", "--to", "5.26", "--backup-dir", dir],
     { UPGRADE_NEO4J_PASSWORD: "longenough8", UPGRADE_LEDGER_FILE: ledger },
   );
-  assertPathRefused(down, ["neo4j", "2026.05", "5.26"], "unsupported");
+  assertPathRefused(down, ["neo4j", "2026.05", "5.26"]);
   assert.ok(!existsSync(ledger), "a refusal must never touch the ledger");
 });
 
