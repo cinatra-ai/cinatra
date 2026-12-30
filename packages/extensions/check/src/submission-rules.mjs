@@ -83,9 +83,17 @@ const LINE_END = /\r\n|[\r\n\u2028\u2029]/g;
 // The type as RFC 7468 writes it: printable signs, with single blanks or hyphens between them.
 const KEY_BEGINS = /-{5}BEGIN ((?:[!-,.-~]+[ -])*PRIVATE KEY(?: BLOCK)?)-{5}$/;
 const KEY_HEADER = /^[a-z][a-z0-9-]*:/i;
-const ENCODED = /^([a-z0-9+/]*)(={0,2})$/i;
+const ENCODED = /^([a-z0-9+/]*)(=*)$/i;
 const PGP_CHECK_SUM = /^=[a-z0-9+/]{4}$/i;
 const SHORTEST_BODY = 40;
+// What may come next in a block, by the last thing read. All else ends it. Only a PGP key has a check sum.
+const NEXT = {
+  "opening words": { header: "opening words", signs: "signs" },
+  signs: { signs: "signs", "=": "one equals sign", "check sum": "check sum" },
+  "one equals sign": { "=": "two equals signs", "check sum": "check sum" },
+  "two equals signs": { "check sum": "check sum" },
+  "check sum": {},
+};
 
 /** The place behind the first line end at or behind `from`, else the end of the text. */
 function behindLineEnd(text, from) {
@@ -93,15 +101,20 @@ function behindLineEnd(text, from) {
   return LINE_END.exec(text) ? LINE_END.lastIndex : text.length;
 }
 
-/** Whether a line is one more header or a line of the body of a block. The body is counted. */
-function holds(block, read) {
-  if (block.pgp && PGP_CHECK_SUM.test(read)) return (block.bodyEnds = true);
-  const encoded = ENCODED.exec(read);
-  if (!encoded) return block.body === 0 && KEY_HEADER.test(read);
-  if (block.bodyEnds) return false;
-  block.body += encoded[1].length;
-  block.bodyEnds = encoded[2] !== "";
-  return true;
+/** What stands on a line that is not empty, as steps of `NEXT`. */
+function stepsOf(read, pgp) {
+  const [, signs, equals] = ENCODED.exec(read) ?? [];
+  if (signs !== undefined) return [...(signs ? ["signs"] : []), ...equals.slice(0, 3)];
+  if (KEY_HEADER.test(read)) return ["header"];
+  return [pgp && PGP_CHECK_SUM.test(read) ? "check sum" : "other"];
+}
+
+/** Whether a block goes on with a line. Its last thing read moves on, and the signs of its body are counted. */
+function goesOn(block, read) {
+  return stepsOf(read, block.pgp).every((step) => {
+    if (step === "signs") block.signs += read.replaceAll("=", "").length;
+    return (block.last = NEXT[block.last][step]);
+  });
 }
 
 /** The lines on which the first `most` private key blocks of a text begin. */
@@ -114,12 +127,12 @@ function keyLines(text, most) {
     const read = text.slice(at, next).trim();
     at = next;
     if (read === "") continue;
-    if (block && !holds(block, read)) {
-      if (block.body >= SHORTEST_BODY && read.startsWith(block.ends)) lines.push(block.line);
+    if (block && !goesOn(block, read)) {
+      if (block.signs >= SHORTEST_BODY && read.startsWith(block.ends)) lines.push(block.line);
       block = null;
     }
     const begins = KEY_BEGINS.exec(read);
-    if (begins) block = { line, ends: `-----END ${begins[1]}-----`, pgp: begins[1].endsWith(" BLOCK"), body: 0, bodyEnds: false };
+    if (begins) block = { line, ends: `-----END ${begins[1]}-----`, pgp: begins[1].endsWith(" BLOCK"), signs: 0, last: "opening words" };
   }
   return lines;
 }

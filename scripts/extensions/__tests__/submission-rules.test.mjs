@@ -191,15 +191,18 @@ const LAST = REST.at(-1);
 
 describe("private key blocks", () => {
   it.each([
-    ...["PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY", "DSA PRIVATE KEY", "OPENSSH PRIVATE KEY", "RSA-PSS PRIVATE KEY", "X9.42 DH PRIVATE KEY"].map((type) => [`a block of the type ${type}`, keyBlock(type)]),
+    ...["PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY", "DSA PRIVATE KEY", "OPENSSH PRIVATE KEY", "RSA-PSS PRIVATE KEY", "X9.42 DH PRIVATE KEY", "Made_up-kind of-1 PRIVATE KEY"].map((type) => [`a block of the type ${type}`, keyBlock(type)]),
     ["an encrypted key with its headers", ENCRYPTED],
     ["a PGP key with its headers and its check sum", PGP],
+    ["a PGP key whose check sum holds a slash", PGP.toSpliced(-2, 1, "=/b3/")],
+    ["a key with headers of other names", keyBlock("PRIVATE KEY", ["X509-Info: made up", "hash: SHA256"])],
     ["an indented block", ENCRYPTED.map((line) => `    \t${line}  `)],
     ["a block with blank lines between all its lines", ENCRYPTED.flatMap((line) => [line, "", " "])],
     ["a block in a text of code", [`const key = \`${FIRST}`, ...REST.slice(0, -1), `${LAST}\`;`]],
     ["a body of 40 signs on two lines", [FIRST, "k7Q2".repeat(5), "k7Q2".repeat(5), LAST]],
     ["a body that ends with an equals sign", [FIRST, REST[0], "k7Q=", LAST]],
     ["a body that ends with two equals signs on a line of their own", [FIRST, REST[0], "==", LAST]],
+    ["a body whose two equals signs stand on two lines", [FIRST, `${REST[0].slice(2)}=`, "=", LAST]],
     ["a PGP key whose body ends with two equals signs before its check sum", [...PGP.slice(0, -2), "k7==", ...PGP.slice(-2)]],
   ])("reports %s, where it begins", async (_what, lines) => {
     for (const end of ["\n", "\r\n", "\r", "\u2028"]) {
@@ -211,26 +214,60 @@ describe("private key blocks", () => {
   it.each([
     ["the opening words alone", [FIRST]],
     ["a block without a body", [FIRST, LAST]],
-    ["a block with dots in place of the body", [FIRST, "...", LAST]],
-    ["a block with words in place of the body", [FIRST, "PASTE YOUR KEY HERE", LAST]],
+    ["a block with dots in place of the body", [FIRST, ".".repeat(64), LAST]],
+    ...["-", "_", "*"].map((sign) => [`a block with the sign ${sign} within its body`, [FIRST, `${REST[0]}${sign}${REST[0]}`, LAST]]),
+    ["a block with words in place of the body", [FIRST, "PASTE YOUR KEY HERE ".repeat(4), LAST]],
     ["a body of 39 signs", [FIRST, "k7Q2".repeat(5), "k7Q2".repeat(5).slice(1), LAST]],
     ["a body of 39 signs and an equals sign", [FIRST, "k7Q2".repeat(5), `${"k7Q2".repeat(5).slice(1)}=`, LAST]],
+    ["a body of 39 signs and two equals signs", [FIRST, `${"k7Q2".repeat(10).slice(1)}==`, LAST]],
+    ["a PGP key with a body of 39 signs and a check sum", [PGP[0], "k7Q2".repeat(10).slice(1), "=aB3+", PGP.at(-1)]],
+    ...["=aB3", "=aB3+x"].map((sum) => [`a PGP key with the check sum ${sum}`, PGP.toSpliced(-2, 1, sum)]),
     ["a body of 40 equals signs", [FIRST, "=".repeat(40), LAST]],
     ["a body of 20 lines with two equals signs", [FIRST, ...Array(20).fill("=="), LAST]],
     ["three equals signs at the end of the body", [FIRST, `${REST[0]}===`, LAST]],
     ["an equals sign within a line of the body", [FIRST, `${REST[0]}=${REST[0]}`, LAST]],
     ["encoded text behind the end of the body", [FIRST, `${REST[0]}==`, REST[0], LAST]],
     ["the check sum of a PGP key in another key", [FIRST, REST[0], "=aB3+", LAST]],
+    ["two check sums of a PGP key", PGP.toSpliced(-1, 0, "=aB3+")],
     ["encoded text behind the check sum of a PGP key", PGP.toSpliced(-1, 0, REST[0])],
     ["a body with a line of other text", [FIRST, REST[0], "made up", ...REST.slice(1)]],
+    ["a line of words with a colon in place of a header", [FIRST, "see this: made up", ...REST]],
     ["a header behind the body", [FIRST, REST[0], "Comment: made up", LAST]],
     ["a block that ends with the words of another type", [...ENCRYPTED.slice(0, -1), LAST]],
+    ["a block that ends with the words of a type that begins like its own", [...keyBlock().slice(0, -1), PGP.at(-1).replace("PGP ", "")]],
+    ...[[FIRST.slice(1), ...REST], [FIRST.slice(0, -1), ...REST], [FIRST, ...REST.slice(0, -1), LAST.slice(0, -1)]].map((lines, at) => [`a block with four hyphens at ${["the start", "the end", "the end of its last line"][at]}`, lines]),
     ["words behind the opening words on their line", [`${FIRST} made up`, ...REST]],
     ["a public key", keyBlock("PUBLIC KEY")],
+    ["a PGP public key", keyBlock("PGP PUBLIC KEY BLOCK")],
     ["a certificate", keyBlock("CERTIFICATE")],
     ["encoded text behind an empty block", [FIRST, LAST, REST[0], LAST]],
   ])("says nothing of %s", async (_what, lines) => {
     expect(await scan("a.txt", lines.join("\n"))).toEqual([]);
+  });
+
+  // Each line that can stand in a block, and what may come before it and behind it.
+  const TEXT = "k7Q2".repeat(10);
+  const LINES = { header: "Comment: made up", text: TEXT, "text=": `${TEXT}=`, "text==": `${TEXT}==`, "=": "=", "==": "==", "===": "===", sum: "=aB3+", words: "made up" };
+  const MAY_FOLLOW = {
+    headers: { header: "headers", text: "body", "text=": "body=", "text==": "body==" },
+    body: { text: "body", "text=": "body=", "text==": "body==", "=": "body=", "==": "body==", sum: "sum" },
+    "body=": { "=": "body==", sum: "sum" },
+    "body==": { sum: "sum" },
+    sum: {},
+  };
+  it.each([["PRIVATE KEY", false], ["PGP PRIVATE KEY BLOCK", true]])("of the type %s are read by one table, for all orders of up to four lines", async (type, pgp) => {
+    const [opening, closing] = keyBlock(type, [], 0);
+    let orders = [[]];
+    for (let length = 1; length <= 4; length += 1) orders = [...orders, ...orders.filter((order) => order.length === length - 1).flatMap((order) => Object.keys(LINES).map((line) => [...order, line]))];
+    expect(orders).toHaveLength(1 + 9 + 9 ** 2 + 9 ** 3 + 9 ** 4);
+    const isBlock = (order) => !["headers", undefined].includes(order.reduce((at, line) => (line === "sum" && !pgp ? undefined : MAY_FOLLOW[at]?.[line]), "headers"));
+    const found = [];
+    for (let from = 0; from < orders.length; from += 900) {
+      const starts = [];
+      const text = orders.slice(from, from + 900).flatMap((order) => [opening, ...order.map((line) => LINES[line]), closing].map((line, at) => (starts.push(at === 0 ? order : null), line)));
+      for (const { line } of await scan("a.txt", text.join("\n"))) found.push(starts[line - 1]);
+    }
+    expect(found).toEqual(orders.filter(isBlock));
   });
 
   it.each([
@@ -255,6 +292,8 @@ describe("private key blocks", () => {
     const shared = (...blocks) => blocks.reduce((text, block) => [...text.slice(0, -1), `${text.at(-1)}\`, \`${block[0]}`, ...block.slice(1)]);
     const lines = [1, REST.length + 1, REST.length + ENCRYPTED.length];
     expect(await scan("a.txt", shared([FIRST, ...REST], ENCRYPTED, PGP).join("\n"))).toEqual(lines.map((line) => secret("a.txt", line)));
+    // Two files put together, the first one without a line end.
+    expect(await scan("a.txt", `${keyBlock().join("\n")}${ENCRYPTED.join("\n")}`)).toEqual(lines.slice(0, 2).map((line) => secret("a.txt", line)));
     // The first one ends with the words of another type, so only the ones behind it are blocks.
     expect(await scan("a.txt", shared([FIRST, ...REST.slice(0, -1), ENCRYPTED.at(-1)], ENCRYPTED, PGP).join("\n"))).toEqual(lines.slice(1).map((line) => secret("a.txt", line)));
     // The one in the middle holds no body.
