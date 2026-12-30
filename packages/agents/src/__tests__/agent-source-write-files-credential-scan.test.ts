@@ -260,7 +260,7 @@ describe("agent_source_write_files in-memory credential scan", () => {
   });
 });
 
-describe("every write road finds a key beside a placeholder (cinatra#8339)", () => {
+describe("each road that writes the other files of a package finds a key beside a placeholder (cinatra#8339)", () => {
   const key = ["gh", "p_"].join("") + "Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1Hf5Jg0Pa";
 
   it.each([

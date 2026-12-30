@@ -211,10 +211,13 @@ const ENTROPY_MIN_LENGTH = 24;
 // below the level of typical opaque credentials and above natural text.
 const ENTROPY_THRESHOLD = 4.5;
 
-// Token splitter — separates words, JSON punctuation, and brackets. A reference,
-// ${TOKEN} or <API_KEY>, separates words too: it excuses only itself, never the
-// text beside it (cinatra#8339).
-const TOKEN_SPLIT_RE = /\$\{[A-Z0-9_]+\}|<[A-Z0-9_]+>|[\s,;:|()\[\]<>{}"'`]/;
+// A reference to a value that is kept elsewhere: ${TOKEN} or <API_KEY>. It excuses
+// only itself, never the text beside it (cinatra#8339).
+const REFERENCE_RE = /\$\{[A-Z0-9_]+\}|<[A-Z0-9_]+>/;
+
+// Token splitter — separates words, JSON punctuation, and brackets. A reference
+// separates words too.
+const TOKEN_SPLIT_RE = new RegExp(`${REFERENCE_RE.source}|[\\s,;:|()\\[\\]<>{}"'\`]`);
 
 function computeShannonEntropy(s: string): number {
   if (!s) return 0;
@@ -276,8 +279,13 @@ export function detectCredentialPattern(value: string): string | null {
   const bearerMatch = /^\s*Bearer\s+(\S+)\s*$/i.exec(value);
   if (bearerMatch) {
     const inner = bearerMatch[1];
-    if (isPlaceholderToken(inner)) return null;
-    return detectCredentialPattern(inner);
+    if (isPlaceholderValue(inner)) return null;
+    // Cut at each reference first, so its name excuses nothing beside it.
+    for (const piece of inner.split(REFERENCE_RE)) {
+      const found = isPlaceholderToken(piece) ? null : detectCredentialPattern(piece);
+      if (found) return found;
+    }
+    return null;
   }
 
   // Tokenize, then score each candidate token independently.
@@ -349,10 +357,10 @@ function walkOasForScannableStrings(
  *
  * Walks ONLY values under scannable keys (body, data, config, headers,
  * params, system_prompt, prompt_template, message, system, user). Skips
- * placeholders ({{var}}, ${VAR}, <KEY>, ***, REDACTED, anything containing
- * "EXAMPLE" / "redacted" / "placeholder"). Flags known credential prefixes,
- * JWT-shape strings, and high-entropy opaque tokens (Shannon entropy ≥ 4.5
- * bits/char and length ≥ 24).
+ * placeholders ({{var}}, ***, REDACTED, a word containing "EXAMPLE" /
+ * "redacted" / "placeholder"); ${VAR} and <KEY> excuse only themselves. Flags
+ * known credential prefixes, JWT-shape strings, and high-entropy opaque tokens
+ * (Shannon entropy ≥ 4.5 bits/char and length ≥ 24).
  */
 export function scanOasForLiteralSecrets(parsed: Record<string, unknown>): ReviewFinding[] {
   const findings: ReviewFinding[] = [];

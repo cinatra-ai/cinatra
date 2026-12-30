@@ -384,6 +384,19 @@ describe("a value with a reference in it (cinatra#8339)", () => {
     }
   });
 
+  it("lets a reference whose name is a sample word excuse no key it is written together with", () => {
+    for (const [pattern, key] of keys) {
+      for (const ref of ["${EXAMPLE}", "<PLACEHOLDER>", "${HOST_REDACTED}", "${HOST}"]) {
+        for (const joined of [key + ref, ref + key, ref + key + ref, `${key}${ref}sk-EXAMPLE`]) {
+          for (const text of [joined, `Bearer ${joined}`, `Bearer ${joined}\n`]) expect([text, detectCredentialPattern(text)]).toEqual([text, pattern]);
+        }
+      }
+    }
+    for (const text of ["Bearer ${EXAMPLE}", "Bearer <PLACEHOLDER>", "Bearer lantern${EXAMPLE}", "Bearer sk-EXAMPLE${HOST}"]) {
+      expect([text, detectCredentialPattern(text)]).toEqual([text, null]);
+    }
+  });
+
   it("answers for a value without ${NAME} and <NAME> as before", () => {
     for (const text of [`reports/$${randomName}/daily`, `$$${randomName}`, `x$${randomName}`, `$HOST_${tail}`]) {
       expect([text, detectCredentialPattern(text)]).toEqual([text, "high-entropy-token"]);
