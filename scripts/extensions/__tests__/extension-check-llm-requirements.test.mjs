@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
+import { builtInRules, checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
 import { runConformanceGate } from "../conformance-gate.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -32,7 +32,7 @@ const needsOf = (entry, blocks, root) => {
   return textsOf(entry === undefined ? {} : { llmRequirements: entry }, { "cinatra/oas.json": JSON.stringify(flow) });
 };
 const NEED_RULES = [MISSING, DIFFERS, RULE];
-const needFindings = (texts) => checkExtensionFiles(Object.entries(texts).map(([path, text]) => ({ path, bytes: Buffer.from(text) }))).findings.filter((f) => NEED_RULES.includes(f.rule));
+const needFindings = (texts, options) => checkExtensionFiles(Object.entries(texts).map(([path, text]) => ({ path, bytes: Buffer.from(text) })), options).findings.filter((f) => NEED_RULES.includes(f.rule));
 const A = { preferredProvider: "example-a" };
 const B = { preferredProvider: "example-b", capabilityRequired: "media_input" };
 
@@ -58,6 +58,7 @@ describe("a written cinatra.llmRequirements beside the flow (cinatra#7022)", () 
     ["no model step and no entry", undefined, []],
   ])("says nothing on %s", (_, entry, blocks) => {
     expect(needFindings(needsOf(entry, blocks))).toEqual([]);
+    expect(needFindings(needsOf([{ preferredProvider: "example-z" }], blocks)).map((f) => f.rule)).toEqual([DIFFERS]);
   });
 
   it("says only that the form is bad when it is", () => {
@@ -67,6 +68,17 @@ describe("a written cinatra.llmRequirements beside the flow (cinatra#7022)", () 
   it.each([["with an entry", [B]], ["without one", undefined]])("compares nothing when a need cannot be read, %s", (_, entry) => {
     expect(needFindings(needsOf(entry, [A, { preferredProvider: "{{ provider }}" }]))).toEqual([]);
     expect(needFindings(needsOf(entry, [A]))).toHaveLength(1);
+  });
+
+  it("compares by the values the caller gives", () => {
+    const { llmCapabilities, ...others } = builtInRules();
+    const rules = { ...others, llmCapabilities: llmCapabilities.filter((name) => name !== "media_input") };
+    // The entry is badly formed by these values, beside a flow without a need and beside the same need.
+    for (const blocks of [[], [B]]) expect(needFindings(needsOf([B], blocks), { rules }).map((f) => f.rule)).toEqual([RULE]);
+    // No advice to write what these values refuse; another need is still compared.
+    expect(needFindings(needsOf(undefined, [B]), { rules })).toEqual([]);
+    expect(needFindings(needsOf(undefined, [A]), { rules }).map((f) => f.rule)).toEqual([MISSING]);
+    expect(needFindings(needsOf([B], [])).map((f) => f.rule)).toEqual([DIFFERS]);
   });
 
   it("compares nothing without a flow it can read, and in a package of another kind", () => {

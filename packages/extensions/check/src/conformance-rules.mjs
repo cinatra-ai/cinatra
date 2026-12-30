@@ -1756,8 +1756,9 @@ export const AGENT_FLOW_RULES = Object.freeze({
  * @param {any} pkg
  * @param {readonly string[]} files
  * @param {(rel: string) => string} readText
+ * @param {any} [rules] the values the rules compare with; the written ones by default
  */
-export function agentFlowFindings(pkg, files, readText) {
+export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) {
   if (kindOf(pkg) !== "agent") return [];
   return AGENT_DEFINITION_PATHS.filter((rel) => files.includes(rel)).flatMap((rel) => {
     const text = readText(rel);
@@ -1780,7 +1781,7 @@ export function agentFlowFindings(pkg, files, readText) {
       ...finding(AGENT_FLOW_RULES[f.code], rel, `An installation refuses this flow (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location),
       severity: "advisory",
     }));
-    return [...refused, ...needFindings(pkg.cinatra.llmRequirements, document)];
+    return [...refused, ...needFindings(pkg.cinatra.llmRequirements, document, rules)];
   });
 }
 
@@ -1796,19 +1797,20 @@ export const LLM_NEED_RULES = Object.freeze({
  * and is not compared; neither is a flow with a need that cannot be read.
  * @param {unknown} written
  * @param {unknown} flow
+ * @param {any} rules
  */
-function needFindings(written, flow) {
-  if (written !== undefined && llmRequirementsProblem(written, builtInRules()) !== undefined) return [];
+function needFindings(written, flow, rules) {
+  if (written !== undefined && llmRequirementsProblem(written, rules) !== undefined) return [];
   let needs;
   try {
-    needs = llmRequirementsFromFlow(flow);
+    needs = llmRequirementsFromFlow(flow, rules);
   } catch (err) {
     if (err instanceof UnreadableNeed) return [];
     throw err;
   }
   if (written === undefined ? needs.length === 0 : sameNeeds(written, needs)) return [];
   const list = JSON.stringify(needs);
-  const write = `Write into "cinatra" of package.json: "llmRequirements": ${list.length > 400 ? `a list of the ${needs.length} different needs of the flow` : list}.`;
+  const write = `Write into "cinatra" of package.json: "llmRequirements": ${list.length > 400 ? `a list of the ${needs.length} different needs of the flow (longer than the 400 signs that are shown here)` : list}.`;
   const advice = (rule, detail) => [{ ...finding(rule, "package.json", detail), severity: "advisory" }];
   if (written === undefined) return advice(LLM_NEED_RULES.missing, `The flow states a need for a model that cinatra.llmRequirements does not. ${write}`);
   return advice(LLM_NEED_RULES.differs, `cinatra.llmRequirements does not state what the flow states. ${needs.length === 0 ? "The flow states no need. Take cinatra.llmRequirements out." : write}`);
