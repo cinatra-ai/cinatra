@@ -3,7 +3,7 @@
   "routes": {
     "/sign-in": 167,
     "/api/mcp": 1346,
-    "/chat": 1464,
+    "/chat": 1463,
     "/api/a2a": 1354,
     "/api/llm-bridge": 1364
   },
@@ -27,10 +27,10 @@
       "pr": 5921
     },
     "/chat": {
-      "from": 1463,
-      "to": 1464,
-      "reason": "Issue 6469 (a run stops for the calls an AI step left for a person). packages/agents/src/execution.ts is on this route, because a chat can start a run. It now also asks whether calls wait for a person and stops the run for them, and that code is one new module, packages/agents/src/run-held-calls.ts. The route walk follows dynamic imports, so a lazy import does not keep it off. No other module joins the route and none leaves it. Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned, on the merge of this change with main at 0b8d01b5: 1464, +1 over the main ceiling of 1463, and 1463 with the import of that module taken out.",
-      "pr": 8817
+      "from": 1462,
+      "to": 1463,
+      "reason": "Issue 7280 (servers on one database take turns when they change extensions). The install lock in packages/agents/src/materialize-agent-package.ts is on this route, because a chat can install an extension. It now also takes a lock in the database, and that code is one new module, packages/agents/src/extension-lifecycle-database-lock.ts. It is a file of its own because the tests without a database replace exactly this file. The route walk follows dynamic imports, so a lazy import does not keep it off. No other module joins the route. Measured by scripts/audit/route-graph-ratchet.mjs in CI, on the merge of this change with main at 5dc68656: 1460, +1 over the main ceiling of 1459 there. Main has since raised the ceiling to 1462 for three other modules, so the ceiling here is one above that: 1463.",
+      "pr": 8784
     },
     "/sign-in": {
       "from": 165,
