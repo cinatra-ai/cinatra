@@ -1361,6 +1361,18 @@ export async function deleteRunTriggerForActor(
       if (scheduleIsOver(trigger, live?.status ?? run.status)) {
         return { refusal: SAVE_SCHEDULE_REFUSALS.overCannotRemove };
       }
+      // A one-off its time let go keeps its row while the run goes on: the row is what says
+      // that nobody was there to start it (cinatra#7169). A run still armed is stopped first.
+      if (trigger.triggerType === "scheduled" && trigger.releasedAt) {
+        try {
+          await transitionRunStatus(args.runId, "armed", "stopped", undefined, authority);
+        } catch (err) {
+          if (err instanceof RunTransitionError && err.code === "stale_from_status") {
+            return { refusal: SAVE_SCHEDULE_REFUSALS.startedCannotRemove };
+          }
+          throw err;
+        }
+      }
       try {
         await cancelTriggerSchedule({
           jobSchedulerId: trigger.jobSchedulerId,

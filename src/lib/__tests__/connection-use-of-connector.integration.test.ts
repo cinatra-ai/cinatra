@@ -405,6 +405,23 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
     expect((await records(connection)).at(-1)).toMatchObject({ decision: "denied", reason: "call_not_answered" });
   });
 
+  // A frame and its run have to agree on every part; each case changes one of them.
+  type Twist = (call: McpRequestContext) => McpRequestContext;
+  const token = (call: McpRequestContext, over: object) => ({ ...call.delegatedActor!, ...over }) as McpRequestContext["delegatedActor"];
+  it.each<[string, Twist, string]>([
+    ["whose transport does not say the person calls", (call) => ({ ...call, userIsCaller: false }), "person_is_not_the_caller"],
+    ["whose transport names another person", (call) => ({ ...call, userId: MEMBER }), "call_not_answered"],
+    ["whose transport names another organization", (call) => ({ ...call, orgId: OTHER }), "call_not_answered"],
+    ["whose transport names another run", (call) => ({ ...call, runId: randomUUID() }), "call_not_answered"],
+    ["for a person the run does not belong to", (call) => ({ ...call, userId: MEMBER, delegatedActor: token(call, { userId: MEMBER }) }), "call_not_answered"],
+    ["for an organization the run does not belong to", (call) => ({ ...call, orgId: OTHER, delegatedActor: token(call, { orgId: OTHER }) }), "call_not_answered"],
+  ])("refuses the call of a run %s", async (_name, twist, reason) => {
+    const connection = await connect("workspace");
+    const call = twist(await runCall(OWNER));
+    expect(await useInRun(connection.connectionId, call)).toEqual(NOT_READ);
+    expect(await records(connection)).toEqual([expect.objectContaining({ decision: "denied", reason })]);
+  });
+
   it.each(["scheduled", "recurring"] as const)("a run whose %s schedule its person switches to immediate uses a connection", async (triggerType) => {
     const connection = await connect("owner");
     const call = await runCall(OWNER);
