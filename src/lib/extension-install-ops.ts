@@ -28,7 +28,7 @@ import "server-only";
 // writers drained (a coordinated deploy, not a rolling one where pre-0005 and
 // post-0005 app processes write the journal concurrently). cinatra is a single
 // writable install region per deploy; the install path is additionally serialized
-// per-package in-process (`withInstallLock`).
+// (`withInstallLock`).
 //
 // Reads/writes go through an INJECTED query so the store is unit-testable
 // without a DB. The default path is a lazy, globalThis-cached `pg.Pool` (NEVER a
@@ -458,7 +458,7 @@ export async function finalizeInstallOp(
   );
 }
 
-/** Mark the op `failed` (the saga then unwinds; a later compensation sets `rolled_back`). */
+/** @internal Tests only — mark the op `failed`. */
 export async function failInstallOp(
   installOpId: string,
   deps?: InstallOpsDeps,
@@ -468,8 +468,8 @@ export async function failInstallOp(
 
 /**
  * Journal-unwind an orphaned (crash-abandoned) install op at boot: mark it
- * `failed` then `rolled_back` so it is no longer unfinalized and can never be
- * mistaken for an in-flight install. Best-effort + idempotent — a transient DB
+ * `rolled_back`, if it is still unsettled, so it is no longer unfinalized and can
+ * never be mistaken for an in-flight install. Best-effort + idempotent — a transient DB
  * error is logged, never thrown (the boot sweep must not crash boot). The
  * kind-specific data rollback each install path owned lives in that path (the
  * general pipeline's materialized artifacts are GC'd by the store reaper); this
@@ -482,8 +482,15 @@ export async function compensateOrphanInstallOp(
   deps?: InstallOpsDeps,
 ): Promise<void> {
   try {
-    await failInstallOp(op.installOpId, deps);
-    await advanceInstallOpPhase({ installOpId: op.installOpId, phase: "rolled_back" }, deps);
+    const { query, schema } = await resolveDeps(deps);
+    // The step can finish after the sweep listed it. A settled one keeps its phase: the
+    // `finalized` row is the trusted anchor of the installation.
+    await query(
+      `UPDATE ${qualifiedTable(schema)}
+          SET phase = 'rolled_back', updated_at = now()
+        WHERE install_op_id = $1 AND phase <> ALL($2::text[])`,
+      [op.installOpId, [...TERMINAL_PHASES]],
+    );
   } catch (e) {
     console.error(`[install-ops] boot-cleanup (journal unwind) failed for ${op.packageName}:`, e);
   }

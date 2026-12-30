@@ -1394,10 +1394,8 @@ export async function installExtensionWithDependencies(
           : orgId;
 
     // 2. PLAN (+ pre-state capture + overlap guard + ledger begin) under the
-    //    GLOBAL lifecycle lock — then release it before installing members
-    //    (each member install takes its own per-package lock; holding the
-    //    global lock across full installs would serialize every unrelated
-    //    lifecycle op behind the batch).
+    //    GLOBAL lifecycle lock. The whole batch already holds it (see the end of
+    //    this function), so nothing changes between the plan and the last member.
     const planned = await deps.withGlobalLifecycleLock(async () => {
       const plan = await deps.plan({
         root: { packageName: input.packageName, version: rootVersion },
@@ -2093,14 +2091,16 @@ export async function installExtensionWithDependencies(
       // Already INSIDE the caller's context — run directly (re-entering with
       // the same object would be a harmless nest; skipping it keeps the
       // adopted context the single source of truth).
-      return runBatch();
+      return deps.withGlobalLifecycleLock(runBatch);
     }
     return deps.withGrantContext(
       { rootPackageName: input.packageName, resolution, memberKinds: targetKinds },
-      runBatch,
+      () => deps.withGlobalLifecycleLock(runBatch),
     );
   }
-  return runBatch();
+  // One turn for the whole batch, its undo and its end included: another server, or
+  // another request, changes no extension in between.
+  return deps.withGlobalLifecycleLock(runBatch);
 }
 
 // ---------------------------------------------------------------------------
@@ -2204,9 +2204,19 @@ export async function sweepStaleInstallBatches(
       });
     });
 
-  const stale = await listStale(olderThanMs);
+  const { withGlobalExtensionLifecycleLock } = await import("@cinatra-ai/agents/materialize-agent-package");
   let swept = 0;
-  for (const batch of stale) {
+  for (const { batchId } of await listStale(olderThanMs)) {
+    await withGlobalExtensionLifecycleLock(async () => {
+      // Without a turn nothing is written, so the batch stays open for the next start.
+      // A running batch has the turn until its end. One that is still open now was left behind.
+      const batch = (await listStale(olderThanMs)).find((b) => b.batchId === batchId);
+      if (batch) await compensate(batch);
+    });
+  }
+  return { swept };
+
+  async function compensate(batch: InstallBatch) {
     // Inverse install order = reverse ledger order (the ledger is topo-ordered).
     // Which members are torn down is decided by the SAME pure rule the live
     // abort path uses (cinatra#2415): the durable per-member provenance
@@ -2299,7 +2309,6 @@ export async function sweepStaleInstallBatches(
     await setPhase(batch.batchId, failures === 0 ? "compensated" : "failed").catch(() => undefined);
     swept += 1;
   }
-  return { swept };
 }
 
 /**
