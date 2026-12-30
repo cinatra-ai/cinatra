@@ -460,7 +460,7 @@ if [ "$RUN_KEYED" = "1" ]; then
     wa_node --conditions=react-server --import tsx "${REPO_ROOT}/scripts/ci/works-after/rt/graphiti-roundtrip.ts" \
     || fail "graphiti tier 2 (episode -> extraction -> searchable entity) failed."
   wa_group_end
-  echo "${_WA_GREEN}==> works-after graphiti PASSED${_WA_RST} — tier 1 (substrate + local embedder + deterministic recovery), tier 1b (anthropic selection), tier 1c (the generator's keyed configuration boots) AND tier 2 (extraction + ranking on that same generated configuration) all green."
+  echo "${_WA_GREEN}==> works-after graphiti PASSED${_WA_RST} — tier 1 (substrate + local embedder + deterministic recovery), tier 1b (anthropic selection), tier 1c (the generator's keyed configuration boots) AND tier 2 (extraction + the extracted entity found by its name, on that same generated configuration) all green."
 else
   echo "${_WA_GREEN}==> works-after graphiti PASSED (tiers 1, 1b, 1c)${_WA_RST} — substrate + local embedder + deterministic recovery green, and the generator's keyed configuration BOOTS with its embedder wiring asserted in the container; extraction tier skipped (no key), so extraction is not claimed."
 fi

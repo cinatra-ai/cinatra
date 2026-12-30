@@ -300,10 +300,12 @@ function providerFaults(text) {
   if ([service.command, service.entrypoint].flatMap(wordsOf).some((word) => VARIABLE.test(word))) {
     faults.push("a variable in the command");
   }
-  // An env file carries keys, mounted as well as read; a variable can name one.
+  // An env file carries keys, mounted as well as read; a variable can name one
+  // as the source. Where a fixed source is mounted does not matter.
   for (const volume of service.volumes ?? []) {
-    if (wordsOf(volume).some((word) => VARIABLE.test(word))) faults.push("a variable in a mount");
-    if (ENV_FILE.test(path.basename(mountOf(volume).source ?? ""))) faults.push("a mount of an env file");
+    const source = mountOf(volume).source ?? "";
+    if (VARIABLE.test(source)) faults.push("a variable as the source of a mount");
+    if (ENV_FILE.test(path.basename(source))) faults.push("a mount of an env file");
   }
   // A config or secret is a file in the container too.
   for (const kind of ["configs", "secrets"]) {
@@ -1087,6 +1089,13 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     expect.soft(graphiti(text).settings).toEqual({ [name]: value });
   });
 
+  it.each([
+    ["short", ["      - ./a.yaml:${PLACE:-/x}/a.yaml:ro"]],
+    ["long", ["      - type: bind", "        source: ./a.yaml", "        target: ${PLACE}", "        read_only: true"]],
+  ])("allows a variable place for a fixed file (%s form)", (_, volume) => {
+    expect(providerFaults(service("    volumes:", ...volume))).toEqual([]);
+  });
+
   it("allows a semaphore limit from the environment", () => {
     const text = service("    environment:", "      SEMAPHORE_LIMIT: ${LIMIT:-10}");
     expect(providerFaults(text)).toEqual([]);
@@ -1131,7 +1140,9 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     ["include", "include:\n  - other.yml"],
     ["a mount of the old key file", service("    volumes:", "      - ./docker/graphiti/.graphiti.env:/x")],
     ["a mount of the project's env file", service("    volumes:", "      - ./.env.local:/app/mcp/.env")],
-    ["a variable in a mount", service("    volumes:", "      - ${OTHER_PATH}:/x")],
+    ["a variable as a mount", service("    volumes:", "      - ${OTHER_MOUNT}")],
+    ["a variable as the source of a mount", service("    volumes:", "      - ${OTHER_PATH:-./a}:/x:ro")],
+    ["a variable in the source of a mount", service("    volumes:", "      - ./${OTHER_FILE}:/x")],
     ["a tag of compose", service("    environment: !reset []")],
   ])("finds %s", (_, text) => {
     expect(providerFaults(text)).not.toEqual([]);
@@ -1155,6 +1166,7 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     ["a config from an env file", [service("    configs:", "      - source: k"), "configs:", "  k:", "    file: ./.env"].join("\n")],
     ["a command word with a variable", service("    command:", "      - run", "      - ${OTHER_KEY}")],
     ["a long mount of an env file", service("    volumes:", "      - type: bind", "        source: ./.env", "        target: /x")],
+    ["a long mount with a variable source", service("    volumes:", "      - type: bind", "        source: ${OTHER_PATH}", "        target: /x")],
   ])("finds %s as well", (_, text) => {
     expect(providerFaults(text)).not.toEqual([]);
   });
