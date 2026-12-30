@@ -108,7 +108,7 @@ function activateForeign(id: string) {
 }
 const field = (id: string) => `${id}LoggingEnabled`;
 
-/** The real save action. Loaded here, so that the tests of the drawing do not need its file. */
+/** The real save action. Loaded here, so that the tests of the drawing also run on code without its file. */
 const save = async (data: FormData) => {
   const file = await vi.importActual<typeof import("@/app/configuration/telemetry/actions")>("../actions");
   await file.saveDevelopmentLoggingAction(data);
