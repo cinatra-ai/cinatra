@@ -145,7 +145,7 @@ describe("chat_mention_reply authz — the mention's audience", () => {
     expect(res.handled).toBe(true);
     expect(res.assistantMessage).toBe("here you go");
     expect(h.answers).toEqual([
-      { threadId: "t1", messageId: "m1", assistantUserId: ASSISTANT, text: "here you go", orgId: orgId ?? null },
+      { threadId: "t1", messageId: "m1", question: "@a please", assistantUserId: ASSISTANT, text: "here you go", orgId: orgId ?? null },
     ]);
   });
 

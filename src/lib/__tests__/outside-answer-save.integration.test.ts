@@ -80,8 +80,8 @@ function chat(id: string, messages: Message[], over: Record<string, unknown> = {
   return { id, title: "T", ownerUserId: "u", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", messages, ...over };
 }
 
-const answerNow = async (threadId: string, text: string, assistantUserId = OTHER) =>
-  store.answerWaitingMention({ threadId, messageId: "u1", assistantUserId, text, orgId: null });
+const answerNow = async (threadId: string, text: string, assistantUserId = OTHER, asked = "what is new?") =>
+  store.answerWaitingMention({ threadId, messageId: "u1", question: asked, assistantUserId, text, orgId: null });
 
 /** The same call in another process: its statements, on a connection of their own. */
 async function answerElsewhere(threadId: string, text: string, assistantUserId = OTHER): Promise<boolean> {
@@ -174,7 +174,7 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
     const other = { ...question("pending"), content: "and what is old?" };
     await save(chat("reworded", [other]));
     expect(stored("reworded").messages).toEqual([other]);
-    expect(await answerNow("reworded", "again")).toBe(true);
+    expect(await answerNow("reworded", "again", OTHER, other.content)).toBe(true);
     await save(chat("reworded", [other]));
     expect(stored("reworded").messages.map((m) => m.content)).toEqual([other.content, "again"]);
   });
@@ -268,7 +268,54 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
     expect(messages[0].mentionState).toEqual({ [OTHER]: "handled", second: "handled" });
     expect(messages.slice(1).map((m) => [m.authorUserId, m.content]).sort()).toEqual([[OTHER, "one"], ["second", "two"]]);
     expect([...(taggedAssistantUserIds as string[])].sort()).toEqual(["first", OTHER, "second"].sort());
+    // The page has read neither of them, or the first alone.
+    const pending = { ...question("pending"), mentionState: { [OTHER]: "pending", second: "pending" } };
+    const answers = ids("pair").slice(1);
+    for (const known of [[], [messages[1]]]) {
+      await save(chat("pair", [pending, reply, ...known]));
+      expect(ids("pair")).toEqual(["u1", "a1", ...answers]);
+      expect(stored("pair").messages[0].mentionState).toEqual({ [OTHER]: "handled", second: "handled" });
+    }
   });
+
+  it("stores the answer of the second assistant that waits while a save lacks the one of the first", async () => {
+    const pending = { ...question("pending"), mentionState: { [OTHER]: "pending", second: "pending" } };
+    await save(chat("between", [pending]));
+    expect(await answerNow("between", "one")).toBe(true);
+    await other.query("BEGIN");
+    for (const q of inheritance.buildAssistantThreadMirrorQueries({
+      schemaName: SCHEMA, thread: chat("between", [pending, reply]), explicitMirrorOrgId: null,
+    })) await other.query(q.text, q.values);
+    const call = answerElsewhere("between", "two", "second");
+    await untilWaiting(1);
+    await other.query("COMMIT");
+    expect(await call).toBe(true);
+    expect(stored("between").messages.map((m) => m.content)).toEqual([pending.content, reply.content, "one", "two"]);
+    expect(stored("between").messages[0].mentionState).toEqual({ [OTHER]: "handled", second: "handled" });
+  });
+
+  it("stores no answer when another question takes the id at the same moment, and offers that one", async () => {
+    await save(chat("swapped", [question("pending")]));
+    const next = { ...question("pending"), content: "and what is old?" };
+    await other.query("BEGIN");
+    for (const q of inheritance.buildAssistantThreadMirrorQueries({
+      schemaName: SCHEMA, thread: chat("swapped", [next]), explicitMirrorOrgId: null,
+    })) await other.query(q.text, q.values);
+    const call = answerElsewhere("swapped", "to the first");
+    await untilWaiting(1);
+    await other.query("COMMIT");
+    expect(await call).toBe(false);
+    expect(stored("swapped").messages).toEqual([next]);
+    expect(store.scanPendingMentionsForAssistant(OTHER, { limit: 100 }).filter((item) => item.threadId === "swapped")).toHaveLength(1);
+  });
+
+  it.each([["a list", [OTHER]], ["a state that is no state", { [OTHER]: ["handled"] }], ["a mention that still waits", { [OTHER]: "pending" }]])(
+    "removes a reply whose question has %s for a mark", async (name, mentionState) => {
+      const asked = { ...question("pending"), mentionState };
+      await save(chat(`mark ${name}`, [asked, { ...reply, authorUserId: OTHER, answerTo: "u1" }]));
+      await save(chat(`mark ${name}`, [asked]));
+      expect(ids(`mark ${name}`)).toEqual(["u1"]);
+    });
 
   it("stores no answer for a message that a save takes away at the same moment", async () => {
     await save(chat("taken", [question("pending")]));
@@ -289,7 +336,7 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
   ])("stores no answer for %s", async (name, messageId, assistantUserId, mentionState) => {
     const before = [{ id: "u1", role: "user", content: "what is new?", ...(mentionState ? { mentionState } : {}) }];
     await save(chat(name, before));
-    expect(await store.answerWaitingMention({ threadId: name, messageId, assistantUserId, text: "late", orgId: null })).toBe(false);
+    expect(await store.answerWaitingMention({ threadId: name, messageId, question: "what is new?", assistantUserId, text: "late", orgId: null })).toBe(false);
     expect(stored(name)).toMatchObject({ messages: before, updatedAt: "2026-01-01T00:00:00.000Z" });
     expect(stored(name).taggedAssistantUserIds ?? []).toEqual([]);
   });
@@ -466,7 +513,7 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
       await admin.query(q.text, q.values);
     }
     const started = Date.now();
-    expect(await store.answerWaitingMention({ threadId: name, messageId: "u1", assistantUserId: OTHER, text: "one", orgId: "org-of-the-call" })).toBe(true);
+    expect(await store.answerWaitingMention({ threadId: name, messageId: "u1", question: "what is new?", assistantUserId: OTHER, text: "one", orgId: "org-of-the-call" })).toBe(true);
     const { rows } = await admin.query(`SELECT org_id, updated_at FROM "${SCHEMA}"."assistant_threads" WHERE id = $1`, [name]);
     expect(rows[0].org_id).toBe(expected);
     expect(rows[0].updated_at.getTime()).toBeGreaterThan(started - 60_000);

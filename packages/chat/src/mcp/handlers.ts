@@ -98,6 +98,8 @@ async function handleChatMentionReply(
   }
 
   const assistantUserId = actor.userId;
+  // The text that waits for the answer: another one under the same id is another question.
+  let question = "";
   /** Why the mention is not waiting for this assistant, or null when it is. */
   const refusal = (): string | null => {
     const thread = reconstructThreadPayload(threadId) as unknown as ChatThread | null;
@@ -105,7 +107,10 @@ async function handleChatMentionReply(
     // Audience authz: a PENDING mention for THIS assistant on THIS exact message.
     const target = thread.messages?.find((m) => m.id === messageId && m.role === "user");
     const state = target?.mentionState?.[assistantUserId];
-    if (state === "pending") return null;
+    if (target && state === "pending") {
+      question = target.content;
+      return null;
+    }
     return state === "handled"
       ? `The mention on message ${messageId} in thread ${threadId} was answered already.`
       : `No pending mention for this assistant on message ${messageId} in thread ${threadId}.`;
@@ -117,6 +122,7 @@ async function handleChatMentionReply(
   const stored = answerWaitingMention({
     threadId,
     messageId,
+    question,
     assistantUserId,
     text: message,
     orgId: typeof transportOrgId === "string" ? transportOrgId : null,

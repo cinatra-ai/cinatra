@@ -24,7 +24,7 @@ import { randomUUID } from "node:crypto";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
-import { buildLegacyMirrorTurnId } from "@/lib/project-inheritance";
+import { buildLegacyMirrorTurnId, isSameQuestion, mentionStateIs } from "@/lib/project-inheritance";
 // The PURE title-slug allocator core (cinatra#1878 W3, AC#2). Zero-dep leaf —
 // keeps this sync store sync (reaches no async-root import); the container-scoped
 // atomic mint below drives it against the `assistant_threads_container_slug_uniq`
@@ -3093,6 +3093,8 @@ export type MentionAnswer = {
   threadId: string;
   /** The user message that mentions the assistant. */
   messageId: string;
+  /** The text of that message, as it was read when the answer was let through. */
+  question: string;
   assistantUserId: string;
   text: string;
   /** Kept for a conversation that has no organization and no team yet. */
@@ -3102,9 +3104,10 @@ export type MentionAnswer = {
 /**
  * The only place that stores that answer first. Takes the waiting mark and stores the
  * answer in ONE statement. False when no mark waits: another call has answered, or the
- * message is gone. Who said the message is read from the message itself, as where a
- * mention is offered (`scanPendingMentionsForAssistant`): a save can write another message
- * under the same id, and the role column keeps what was stored first.
+ * message is gone or says something else by now. Who said the message is read from the
+ * message itself, as where a mention is offered (`scanPendingMentionsForAssistant`): a save
+ * can write another message under the same id, and the role column keeps what was stored
+ * first.
  *
  * The conversation is locked first, as a save of the page does, in a statement of its
  * own: what follows then reads what the calls and saves before it have stored. The
@@ -3147,8 +3150,9 @@ WHERE turn.id = shown.id AND shown.unnumbered`,
         text: `WITH asked AS (
   UPDATE "${schema}"."assistant_turns" AS question
   SET content = jsonb_set(question.content, ARRAY['mentionState', $3::text], '"handled"'::jsonb), updated_at = now()
-  WHERE question.thread_id = $1 AND question.id = $2 AND question.run_id IS NULL AND question.content->>'role' = 'user'
-    AND question.content->'mentionState'->$3::text = '"pending"'::jsonb
+  WHERE question.thread_id = $1 AND question.id = $2 AND question.run_id IS NULL
+    AND ${isSameQuestion("question.content", "jsonb_build_object('role', 'user', 'content', $8::text)")}
+    AND ${mentionStateIs("pending", "question.content", "$3::text")}
   RETURNING question.thread_id
 ), taking_part AS (
   UPDATE "${schema}"."assistant_threads" AS t
@@ -3175,6 +3179,7 @@ RETURNING id`,
           JSON.stringify(message),
           answer.orgId,
           message.createdAt,
+          answer.question,
         ],
       },
     ],

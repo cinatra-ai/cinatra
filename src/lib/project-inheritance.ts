@@ -634,6 +634,18 @@ export function extractRemovedRunIdsFromThread(
 }
 
 /**
+ * SQL: whether two messages (jsonb) are the same question: a user says both and their text
+ * is the same. An id alone can come back for another one (cinatra#7877).
+ */
+export const isSameQuestion = (stored: string, other: string): string =>
+  `${stored}->>'role' = 'user' AND ${other}->>'role' = 'user' AND ${stored}->'content' = ${other}->'content'`;
+
+/** SQL: whether the mention of one assistant on a message (jsonb) has this state. A mark
+ *  that is no object holds no state. */
+export const mentionStateIs = (state: "pending" | "handled", message: string, assistantUserId: string): string =>
+  `${message}->'mentionState'->${assistantUserId} = '"${state}"'::jsonb`;
+
+/**
  * Build the assistant_turns mirror reconcile queries for one thread write:
  *   0. SUPERSEDE the run-bound turns this save ASSERTS it removed — the rows the
  *      DELETE cannot touch and the reload would otherwise fold back in
@@ -648,8 +660,8 @@ export function extractRemovedRunIdsFromThread(
  *      legacy write can NEVER delete a runtime-minted turn row. THE ANSWER OF AN
  *      OUTSIDE ASSISTANT STAYS (cinatra#7877): it is stored while the page may be
  *      writing a reply, so a page's copy can lack it. It is known by the question it
- *      names (`answerTo`) and by its author, who is marked on that question, and stays
- *      while the save keeps the question. A save that names it as removed removes it.
+ *      names (`answerTo`) and by its author, whose mention on that question is "handled",
+ *      and stays while the save keeps the question. A save that names it as removed removes it.
  *      Role and author are read from the message itself: the columns keep what was first
  *      stored under an id.
  *   2. Constant-parameter multi-row INSERT (parallel unnest arrays — no
@@ -662,8 +674,6 @@ export function extractRemovedRunIdsFromThread(
  *      (role/created_at/attribution) is immutable and left as first inserted.
  *      The outside answers that the DELETE kept and the save does not contain get new
  *      numbers with it: they stand behind the saved messages, in the order they had.
- *      In both statements the stored and the saved message are the same question when a
- *      user says both and their text is the same: an id alone can come back for another one.
  * Returns [delete] / [delete, insert], with the supersede PREPENDED when — and
  * only when — the save carried an explicit truncation intent.
  */
@@ -696,8 +706,6 @@ export function buildAssistantTurnMirrorReconcileQueries(args: {
     buildLegacyMirrorTurnId(args.threadId, messageId),
   );
   const assertedRemovedRunIds = args.removedRunIds ?? [];
-  const isSameQuestion = (before: string, saved: string) =>
-    `${before}->>'role' = 'user' AND ${saved}->>'role' = 'user' AND ${before}->'content' = ${saved}->'content'`;
   const questions = args.turns.filter((t) => t.role === "user");
   const queries: Array<{ text: string; values: unknown[] }> = [
     ...(assertedRemovedIds.length > 0 || assertedRemovedRunIds.length > 0
@@ -723,7 +731,7 @@ WHERE thread_id = $1
     JOIN unnest($4::text[], $5::text[]) AS saved(id, content) ON saved.id = asked.id
     WHERE asked.thread_id = $1 AND asked.run_id IS NULL AND ${isSameQuestion("asked.content", "saved.content::jsonb")}
       AND asked.content->>'id' = "assistant_turns".content->>'answerTo'
-      AND asked.content->'mentionState' ? ("assistant_turns".content->>'authorUserId')
+      AND ${mentionStateIs("handled", "asked.content", `("assistant_turns".content->>'authorUserId')`)}
   ))`,
       values: [args.threadId, ids, assertedRemovedIds, questions.map((t) => t.id), questions.map((t) => t.content)],
     },
