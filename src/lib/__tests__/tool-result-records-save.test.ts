@@ -47,10 +47,30 @@ vi.mock("@/lib/objects/claim-activation-gate", () => ({
   assertActivatedTypePayloadValid: () => {},
   typeHasActiveDedicatedClaim: async () => true,
 }));
-vi.mock("@/lib/objects/draftable-lock-gate", () => ({ assertDraftableWriteAllowed: async () => {} }));
+vi.mock("@/lib/objects/draftable-lock-gate", () => ({ assertDraftableWriteAllowed: async () => {
+  during.draftLock?.();
+  during.draftLock = null;
+} }));
 let orgRole = "member";
 /** Runs once, during the membership lookup. */
 let duringLookup: null | (() => void) = null;
+/** Runs once, during a later step of the save. */
+const during = vi.hoisted(() => ({ draftLock: null as null | (() => void), accessCheck: null as null | (() => void) }));
+vi.mock("@/lib/authz/enforce-resource-access", async (original) => {
+  const real = await original<typeof import("@/lib/authz/enforce-resource-access")>();
+  return {
+    ...real,
+    enforceResourceAccess: async (...args: Parameters<typeof real.enforceResourceAccess>) => {
+      const result = await real.enforceResourceAccess(...args);
+      // The check of the write onto the row that stands.
+      if (args[2] === "object.update") {
+        during.accessCheck?.();
+        during.accessCheck = null;
+      }
+      return result;
+    },
+  };
+});
 vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: {} }));
 vi.mock("@/lib/auth-session", () => ({
   resolveOrgRoleForUser: async () => "member",
@@ -132,6 +152,7 @@ beforeEach(() => {
   note = "first";
   orgRole = "member";
   duringLookup = null;
+  Object.assign(during, { draftLock: null, accessCheck: null });
   installed = [{
     id: "iext-1", packageName: "@example/connector", organizationId: null, version: "1.0.0", status: "active",
     dependencies: [{ packageName: "@example/records", kind: "artifact" }], source: { type: "verdaccio", version: "1.0.0" },
@@ -174,6 +195,7 @@ describe("the records of a tool's result, saved", () => {
     await call("user-2");
     expect(rows()).toEqual([["user", "user-1", "private", "first"]]);
     expect(console.warn).toHaveBeenCalledTimes(1);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("Access denied"));
   });
 
   it.each([
@@ -188,6 +210,36 @@ describe("the records of a tool's result, saved", () => {
     await call("user-1");
     expect(rows()).toEqual([]);
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("no longer stands"));
+  });
+
+  const definition = () =>
+    ({ type: TYPE, identityKey: (data: { key?: string }) => data.key ?? null, schema: { safeParse: (data: unknown) => ({ success: true, data }) } }) as never;
+  it.each([
+    ["draftLock", () => objectTypeRegistry.register(definition(), "@example/records")],
+    ["accessCheck", () => void objectTypeRegistry.removeByPackage("@example/records")],
+  ] as const)("writes nothing when the type changes during the save (%s)", async (step, change) => {
+    // A record that stands, so that the save asks every step.
+    await call("user-1");
+    note = "second";
+    during[step] = change;
+    await call("user-1");
+    expect(during[step]).toBeNull();
+    expect(rows()).toEqual([["user", "user-1", "private", "first"]]);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("no longer stands"));
+  });
+
+  it("refuses an exact save of data that the type gives no identity", async () => {
+    const save = createObjectsPrimitiveHandlers()["objects_save"]({
+      primitiveName: "objects_save",
+      input: { typeHint: TYPE, exactType: true, rawData: { note: "without a key" } },
+      actor: actorContextToObjectsEnvelope({
+        principalType: "HumanUser", principalId: "user-1", organizationId: "org-1", orgRole: "member",
+        authSource: "worker", policyVersion: "v1",
+      } as never),
+      mode: "agentic",
+    } as never);
+    await expect(save).rejects.toMatchObject({ code: "OBJECTS_EXACT_TYPE_NOT_HELD" });
+    expect(rows()).toEqual([]);
   });
 
   it("does not write a record again after its scope was widened, and says so", async () => {

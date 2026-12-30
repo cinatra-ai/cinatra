@@ -15,6 +15,7 @@ let afterSave: (() => void) | null = null;
 /** The store refuses a record with this key. */
 let refusedKey: string | null = null;
 vi.mock("@cinatra-ai/objects", () => ({
+  withAdmittedDefinition: (_admitted: unknown, save: () => unknown) => save(),
   createSessionObjectsClient: (actor: Record<string, unknown>) => {
     actors.push(actor);
     return {
@@ -162,7 +163,7 @@ describe("the records a tool's result states", () => {
     const handler = register(RECORDS, result);
     await expect(inFrame(FRAME, () => handler({}))).resolves.toBe(result);
     expect(result).toEqual({ ok: true, record: { key: "k-1", subject: "Hello" } });
-    expect(saved).toEqual([{ ownerLevel: "user", ownerId: "user-1", visibility: "private", typeHint: RECORDS.typeId, exactType: true, admittedDefinition: expect.anything(), rawData: RECORD, projectId: null }]);
+    expect(saved).toEqual([{ ownerLevel: "user", ownerId: "user-1", visibility: "private", typeHint: RECORDS.typeId, exactType: true, rawData: RECORD, projectId: null }]);
     // What the objects store is told: the person, so the record is theirs and private.
     expect(envelope()).toMatchObject({ actorType: "human", userId: "user-1", orgId: "org-1", roles: ["member"] });
   });
@@ -186,7 +187,7 @@ describe("the records a tool's result states", () => {
   it("stores the record of a chat turn as its person's", async () => {
     await inFrame(CHAT, () => register(RECORDS, { record: RECORD })({}));
     expect(envelope()).toMatchObject({ actorType: "human", userId: "user-1", orgId: "org-1" });
-    expect(saved).toEqual([{ ownerLevel: "user", ownerId: "user-1", visibility: "private", typeHint: RECORDS.typeId, exactType: true, admittedDefinition: expect.anything(), rawData: RECORD, projectId: null }]);
+    expect(saved).toEqual([{ ownerLevel: "user", ownerId: "user-1", visibility: "private", typeHint: RECORDS.typeId, exactType: true, rawData: RECORD, projectId: null }]);
   });
 
   it("stores every item of a list", async () => {
@@ -402,6 +403,7 @@ describe("the records a tool's result states", () => {
   it.each([
     ["declares no dependency, while the record holds a newer version's", []],
     ["was loaded without a reading of its manifest", undefined],
+    ["names the package under another kind", [{ packageName: "@example/records", kind: "skill" }]],
   ])("stores nothing when the registering code %s", async (_name, declaredDependencies) => {
     // The middle of an undone update: the old source is back, the new version's edges are not gone yet.
     await inFrame(FRAME, () => register(RECORDS, { record: RECORD }, { ...LOADED, declaredDependencies })({}));

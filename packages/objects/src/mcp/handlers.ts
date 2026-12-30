@@ -1,4 +1,5 @@
 import "server-only";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "crypto";
 import type { PrimitiveInvocationRequest, PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 // Value import: the structured, typed error the fail-closed write boundary
@@ -2071,6 +2072,11 @@ const OBJECTS_COLLISION_ROW_DELETED = "OBJECTS_COLLISION_ROW_DELETED" as const;
 const OBJECTS_IF_ABSENT_NO_IDENTITY = "OBJECTS_IF_ABSENT_NO_IDENTITY" as const;
 const OBJECTS_EXACT_TYPE_NOT_HELD = "OBJECTS_EXACT_TYPE_NOT_HELD" as const;
 
+/** The definition an in-process caller of an exact save admitted. It never travels as input. */
+const admittedDefinitions = new AsyncLocalStorage<unknown>();
+export const withAdmittedDefinition = <T>(admitted: unknown, save: () => Promise<T>): Promise<T> =>
+  admittedDefinitions.run(admitted, save);
+
 /**
  * THE ANSWER OF AN `ifAbsent` SAVE THAT FOUND ITS RECORD (cinatra#6285): the
  * record as it is stored, nothing written. It is read as `objects_get` reads
@@ -2501,17 +2507,21 @@ export function createObjectsPrimitiveHandlers() {
       // Graphiti assigns its own and we locate episodes by _cinatra.objectId.
       const identityHash = resolveIdentity(persistedType, persistedData);
       // An exact save writes only with an identity, and only while the definition its caller
-      // admitted still stands: a type can be reloaded while a save is on its way. Nothing is
-      // awaited between this check and the identity above.
-      const admitted = input.admittedDefinition;
-      if (input.exactType && (!identityHash || (admitted !== undefined && objectTypeRegistry.resolve(persistedType) !== admitted))) {
+      // admitted still stands: a type can be reloaded while a save is on its way. Asked here,
+      // with nothing awaited since the identity above, and again directly before the write.
+      const handed = admittedDefinitions.getStore();
+      const admitted = handed === undefined ? objectTypeRegistry.resolve(persistedType) : handed;
+      const assertExactTypeHeld = () => {
+        if (!input.exactType) return;
+        if (identityHash && objectTypeRegistry.resolve(persistedType) === admitted) return;
         throw new PrimitiveInvocationError({
           code: OBJECTS_EXACT_TYPE_NOT_HELD,
           message: `"${persistedType}" no longer stands as it was named, or gives this record no identity`,
           retryable: false,
           details: { attemptedType: persistedType },
         });
-      }
+      };
+      assertExactTypeHeld();
       if (ifAbsent && !identityHash) {
         throw new PrimitiveInvocationError({
           code: OBJECTS_IF_ABSENT_NO_IDENTITY,
@@ -2815,6 +2825,7 @@ export function createObjectsPrimitiveHandlers() {
       };
       let record: ReturnType<typeof runGuardedSaveUpsert>;
       try {
+        assertExactTypeHeld();
         record = runGuardedSaveUpsert(saveWrite);
       } catch (err) {
         if (

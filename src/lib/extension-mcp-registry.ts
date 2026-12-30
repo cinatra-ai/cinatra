@@ -310,7 +310,7 @@ async function storeToolResultRecords(
     }
     const { userId, orgId } = person;
 
-    const { createSessionObjectsClient } = await import("@cinatra-ai/objects");
+    const { createSessionObjectsClient, withAdmittedDefinition } = await import("@cinatra-ai/objects");
     const { objectTypeRegistry } = await import("@cinatra-ai/objects/registry");
     const { admitsArtifactType, resolveArtifactDependencyAdmission } = await import("@/lib/artifacts/extension-artifact-admission");
     const { ensureArtifactTypesRegisteredWithStore } = await import("@/lib/artifacts/ensure-artifact-registry");
@@ -368,11 +368,10 @@ async function storeToolResultRecords(
           authSource: "worker",
           policyVersion: POLICY_VERSION,
         });
-        await client.save({
+        await withAdmittedDefinition(admittedDefinition, () => client.save({
           typeHint: declaration.typeId,
           // The type can be unloaded while the lookups above run.
           exactType: true,
-          admittedDefinition,
           rawData: record,
           // Stated on every save: a record that now has a wider scope is not written again.
           ownerLevel: "user",
@@ -380,7 +379,7 @@ async function storeToolResultRecords(
           visibility: "private",
           // No project of the request may open the record to that project's members.
           projectId: null,
-        });
+        }));
       } catch (err) {
         report(err instanceof Error ? err.message : String(err));
       }
