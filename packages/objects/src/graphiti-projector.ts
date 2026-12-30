@@ -676,10 +676,10 @@ async function retractPriorLaneEpisode(row: CanonicalRow, reason: string): Promi
   );
 }
 
-/** Changes nothing when the row was restored or changed since it was read. */
-function markDeleted(row: CanonicalRow): void {
+/** Changes nothing, and returns false, when the row was restored or changed since it was read. */
+function markDeleted(row: CanonicalRow): boolean {
   const schema = postgresSchema.replaceAll('"', '""');
-  runPostgresQueriesSync({
+  const [result] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     queries: [
       {
@@ -695,6 +695,7 @@ function markDeleted(row: CanonicalRow): void {
       },
     ],
   });
+  return (result?.rowCount ?? 0) > 0;
 }
 
 /**
@@ -716,7 +717,12 @@ export async function projectObjectToGraphiti(input: {
   // will return nothing — the reconcile CLI handles such orphans).
   const row = readCanonicalRow(input.objectId, input.orgId);
   if (!row) {
-    throw new Error(`projectObjectToGraphiti: canonical row not found id=${input.objectId}`);
+    const deleted = readCanonicalRow(input.objectId, input.orgId, { deletedToo: true });
+    if (!deleted) throw new Error(`projectObjectToGraphiti: canonical row not found id=${input.objectId}`);
+    // A deleted row can still be changed. The job of its latest change has nothing to
+    // project; it ends as a removal does, so that the row does not stay pending or failed.
+    if (deleted.version <= input.objectVersion) await deleteCurrentEpisodeFromGraphiti(input);
+    return { episodeUuid: null, skipped: true };
   }
   // Stale-outbox guard (BEFORE addEpisode).
   // If the canonical row has already advanced past this outbox entry's
@@ -1085,7 +1091,9 @@ export async function deleteCurrentEpisodeFromGraphiti(input: {
   if (episodes.length >= ENTRY_LIMIT) {
     throw new Error(`the lanes of the row hold ${ENTRY_LIMIT} entries or more; not all of them were read`);
   }
-  markDeleted(row);
+  if (!markDeleted(row) && read()?.deleted_at) {
+    throw new RemovalNotOverError("the row was changed during the removal");
+  }
 }
 
 /**

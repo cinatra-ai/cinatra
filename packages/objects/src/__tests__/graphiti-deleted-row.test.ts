@@ -428,8 +428,10 @@ describe("when the row is restored, the graph holds the entry of the restored ro
   it.each(["before list", "after list", "remove"] as const)("while the delete job is at work, %s", async (at) => {
     personDeletes();
     pass(15);
+    const deletion = last();
     world.meanwhile = { at, run: restoredAndProjected };
     await work();
+    expect(deletion.status).toBe(at === "remove" ? "done" : "pending");
     // Only a removal that had begun before the restore is carried out.
     expect(world.entries.map((e) => e.uuid)).toEqual(at === "remove" ? ["graph-2"] : ["graph-1", "graph-2"]);
     await restored();
@@ -502,17 +504,62 @@ describe("the delete job", () => {
     expect(await work()).toMatchObject({ waiting: 1 });
   });
 
-  it("stays open when the deleted row gets another version during the removal", async () => {
+  it.each([["after list", 1], ["remove", 0]] as const)("stays open when the deleted row gets another version during the removal, %s", async (at, left) => {
     personDeletes();
     pass(15);
-    world.meanwhile = { at: "after list", run: () => {
+    world.meanwhile = { at, run: () => {
       world.row.version = 3;
     } };
     expect(await work()).toEqual({ processed: 0, failed: 0, waiting: 1 });
-    expect(world.entries).toHaveLength(1);
-    await work();
+    expect(world.entries).toHaveLength(left);
+    expect(last()).toMatchObject({ status: "pending", attempts: 0 });
+    expect(world.row.graphiti_sync_status).toBe("pending");
+    expect(await work()).toEqual({ processed: 1, failed: 0, waiting: 0 });
     expect(world.entries).toEqual([]);
     expect(world.row.graphiti_sync_status).toBe("deleted");
+  });
+
+  const everyJobIsDone = () => {
+    expect(world.jobs.map((j) => j.status)).toEqual(world.jobs.map(() => "done"));
+    expect(standing()).toEqual([]);
+    expect(world.row).toMatchObject({ deleted_at: 1000, graphiti_sync_status: "deleted", graphiti_episode_uuid: null, projected_group_id: null });
+  };
+
+  it.each(["after list", "remove"] as const)("and the job of a change to the deleted row both end, when the change comes %s", async (at) => {
+    personDeletes();
+    pass(15);
+    world.meanwhile = { at, run: () => change({}) };
+    expect(await work()).toEqual({ processed: 0, failed: 0, waiting: 1 });
+    expect(await work()).toEqual({ processed: 2, failed: 0, waiting: 0 });
+    expect(world.given).toBe(1);
+    everyJobIsDone();
+  });
+
+  it("is over, and a later change to the deleted row leaves it marked as removed", async () => {
+    personDeletes();
+    pass(15);
+    await work();
+    change({});
+    expect(world.row.graphiti_sync_status).toBe("pending");
+    expect(await work()).toEqual({ processed: 1, failed: 0, waiting: 0 });
+    expect(world.given).toBe(1);
+    everyJobIsDone();
+  });
+
+  it("alone owns the row when an older change was not projected before the delete", async () => {
+    change({});
+    personDeletes();
+    expect(await work()).toEqual({ processed: 1, failed: 0, waiting: 1 });
+    expect(world.jobs.map((j) => j.status)).toEqual(["done", "done", "pending"]);
+    pass(15);
+    await work();
+    everyJobIsDone();
+  });
+
+  it("does not hide a projection whose row does not exist", async () => {
+    change({});
+    world.row.id = "row-2";
+    expect(await work()).toEqual({ processed: 0, failed: 1, waiting: 0 });
   });
 
   it("goes behind the others while it waits", async () => {

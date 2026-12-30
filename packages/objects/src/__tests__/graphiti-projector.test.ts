@@ -496,6 +496,7 @@ describe("delete operation", () => {
         deleted_at: "2026-01-02T00:00:00Z",
         projected_group_id: null,
       }],
+      rowCount: 1,
     }]);
     delEp.mockResolvedValue(undefined);
     await deleteCurrentEpisodeFromGraphiti({ objectId: "obj-1", orgId: "org-1" });
