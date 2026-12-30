@@ -33,8 +33,9 @@ export function superviseRun(input, { timeoutMs, heapMb, worker }) {
     };
     const couldNotRun = (sentence, error) => answer("could-not-run", { reason: reasonOf(sentence, error) });
     try {
-      const { bytes, files, ...others } = input;
-      if (Object.keys(others).length > 0) throw new TypeError("Only bytes or files can be given.");
+      if (typeof input !== "object" || input === null) throw new TypeError("The input must be an object.");
+      if (Reflect.ownKeys(input).some((key) => key !== "bytes" && key !== "files")) throw new TypeError("Only bytes or files can be given.");
+      const { bytes, files } = input;
       const options = { workerData: { bytes, files }, resourceLimits: { maxOldGenerationSizeMb: heapMb } };
       // Written out, so that a bundler can find the file of the worker.
       thread = worker ? new Worker(worker, options) : new Worker(new URL("./run-worker.mjs", import.meta.url), options);

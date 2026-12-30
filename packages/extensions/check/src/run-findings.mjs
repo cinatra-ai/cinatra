@@ -13,6 +13,29 @@ const STACK_OUT = "Maximum call stack size exceeded";
 
 const oneError = (rule, detail) => ({ rule, severity: "error", detail });
 
+// A run's findings are stored and shown, and no search for secrets has run over a
+// file that cannot be read: a parser's message, which quotes the file, stays out.
+const NO_JSON = "not valid JSON: ";
+const atLine = (line) => (line ? ` at line ${line}` : "");
+const jsonLine = (message) => /\(line (\d+) column \d+\)(?=\)?$| \(the product reads)/.exec(message)?.[1];
+
+// A file name can hold control characters.
+const printable = (name) => JSON.stringify(name).slice(1, -1);
+
+/** A sentence of ours for a ScannerError: the file and, where known, the line. */
+function unreadableSentence(message) {
+  if (message === "the file list holds no package.json" || message === "package.json is not a JSON object") return message;
+  if (message.startsWith("package.json does not parse (")) return `package.json does not parse as JSON${atLine(jsonLine(message))}.`;
+  const code = /^(.*?) does not parse \(.* at (\d+):\d+\); the check fails closed$/s.exec(message);
+  if (code) return `${printable(code[1])} does not parse${atLine(code[2])}.`;
+  const json = /^(.*) is no valid JSON; the check fails closed\.$/s.exec(message);
+  if (json) return `${printable(json[1])} is no valid JSON.`;
+  return "A file of the package cannot be read.";
+}
+
+const withoutQuotedText = (finding) =>
+  finding.detail.startsWith(NO_JSON) ? { ...finding, detail: `not valid JSON${atLine(jsonLine(finding.detail))}.` } : finding;
+
 /** A list in another form is a fault of the caller, and is not read as other bytes. */
 function requireFileList(files) {
   if (!Array.isArray(files)) throw new TypeError("The files must be given as a list.");
@@ -24,10 +47,15 @@ function requireFileList(files) {
 }
 
 /**
- * The findings of one run, in the form of the rules. `checks` stands in for the
+ * The findings of one run, in the form of the rules and without text quoted from
+ * a file that does not parse. `checks` stands in for the
  * three functions of the check in a test: a fault of one of them is thrown on.
  */
-export async function findingsOf({ bytes, files }, checks = {}) {
+export async function findingsOf(input, checks) {
+  return (await ruleFindings(input, checks)).map(withoutQuotedText);
+}
+
+async function ruleFindings({ bytes, files }, checks = {}) {
   const { loadParser = loadTypeScriptParser, checkFiles = checkExtensionFiles, checkSubmission = checkSubmissionFiles } = checks;
   if ((bytes === undefined) === (files === undefined)) throw new TypeError("Give the bytes of a tarball or a list of files.");
   let data = files;
@@ -52,7 +80,7 @@ export async function findingsOf({ bytes, files }, checks = {}) {
     const unreadable = (message) => [...own, oneError("check.package-unreadable", message)];
     if (error instanceof RangeError && error.message === STACK_OUT) return unreadable("A file is nested too deeply to be checked.");
     // A search for tokens that failed says nothing about the package.
-    if (error instanceof ScannerError && !(error instanceof SearchError)) return unreadable(error.message);
+    if (error instanceof ScannerError && !(error instanceof SearchError)) return unreadable(unreadableSentence(error.message));
     throw error;
   }
 }

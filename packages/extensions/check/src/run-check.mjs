@@ -11,7 +11,8 @@
 // of the package (also a refused tarball, a code file that does not parse or one
 // nested too deeply) is "checked" with one error; the findings of a set of rules
 // that had finished stay beside it. A failure of the check itself, also of the
-// search for tokens, is "could-not-run".
+// search for tokens, is "could-not-run". Its reason is for a log only and may
+// quote a file or a name: it is not stored with a submission and not shown.
 //
 // The reason is for a log, not for a person: a fixed sentence, then the message of
 // the failure when it holds more than blanks, cut to 500 characters. It can name a

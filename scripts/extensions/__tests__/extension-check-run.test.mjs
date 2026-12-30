@@ -3,6 +3,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { EventEmitter } from "node:events";
 import { gzipSync } from "node:zlib";
+import { spawnSync } from "node:child_process";
 import { Worker } from "node:worker_threads";
 import { Header } from "tar";
 import { ScannerError } from "../../../packages/extensions/check/src/conformance-rules.mjs";
@@ -110,6 +111,11 @@ describe("a fault of the caller or of the check is could-not-run, never an empty
     ["neither bytes nor files", {}, failed(both)],
     ["both", { bytes: Buffer.from("made-up"), files: [] }, failed(both)],
     ["another key", { files: connector(), timeoutMs: 1 }, "The check could not be started. Only bytes or files can be given."],
+    ["a symbol key", { files: connector(), [Symbol("made-up")]: 1 }, "The check could not be started. Only bytes or files can be given."],
+    ["a hidden key", Object.defineProperty({ files: connector() }, "timeoutMs", { value: 1 }), "The check could not be started. Only bytes or files can be given."],
+    ["a number", 5, "The check could not be started. The input must be an object."],
+    ["nothing", undefined, "The check could not be started. The input must be an object."],
+    ["a getter that throws", { get files() { throw new Error("made-up"); } }, "The check could not be started. made-up"],
     ["bytes that are a text", { bytes: "made-up" }, failed("The archive must be given as bytes.")],
     ["a list that is no list", { files: "made-up" }, failed("The files must be given as a list.")],
     ["an entry that is nothing", { files: [null] }, failed("A path in the file list is no text.")],
@@ -166,9 +172,27 @@ describe("a fault of one of the check's functions is no finding about the packag
   it.each([
     ["the rules of the check", { checkFiles: fail(new ScannerError("made-up")) }],
     ["the rules for a submission", { checkFiles: () => ({ findings: [] }), checkSubmission: failAsync(new ScannerError("made-up")) }],
-  ])("a package that %s cannot read is one finding", async (_label, checks) => {
+  ])("a package that %s cannot read is one finding, with a sentence of the run", async (_label, checks) => {
     const found = await findingsOf(input, checks);
-    expect(found.filter((f) => f.rule === "check.package-unreadable")).toEqual([{ rule: "check.package-unreadable", severity: "error", detail: "made-up" }]);
+    expect(found.filter((f) => f.rule === "check.package-unreadable")).toEqual([{ rule: "check.package-unreadable", severity: "error", detail: "A file of the package cannot be read." }]);
+  });
+});
+
+describe("text of a file that does not parse stays out of the answer", () => {
+  const KEY = "zqXv9QkJ7wPz4TnB";
+  const agent = manifest({ kind: "agent" });
+  it.each([
+    ["package.json", { "package.json": `{"name": ${KEY}}` }, "package.json does not parse as JSON."],
+    ["package.json, at a line", { "package.json": `{\n"a": "b" ${KEY}}` }, "package.json does not parse as JSON at line 2."],
+    ["cinatra/oas.json", { "package.json": agent, "cinatra/oas.json": `{"a": ${KEY}}` }, "not valid JSON."],
+    ["cinatra/config.json of a connector", { "package.json": manifest({ kind: "connector" }), "cinatra/config.json": `{"a": ${KEY}}` }, "not valid JSON."],
+    ["cinatra/config.json of an agent", { "package.json": agent, "cinatra/config.json": `{"a": ${KEY}}` }, "not valid JSON."],
+    ["a code file", { "package.json": manifest({ kind: "skill" }), "src/index.ts": `export const a = 1 ${KEY};\n` }, "src/index.ts does not parse at line 1."],
+  ])("%s", async (_label, files, detail) => {
+    const found = await findingsOf({ files: fileList(files) });
+    expect(found.map((f) => f.detail)).toContain(detail);
+    const answer = JSON.stringify(await runExtensionCheck({ files: fileList(files) }));
+    for (let at = 0; at + 3 <= KEY.length; at += 1) expect(answer).not.toContain(KEY.slice(at, at + 3));
   });
 });
 
@@ -218,12 +242,15 @@ describe("what a worker does, in one answer", () => {
     expect((await superviseRun({ files: connector() }, { timeoutMs: 1, heapMb: 512 })).state).toBe(STOPPED);
   });
 
-  // A heap flag of the process replaces the limit of the worker, so the worker
-  // stops by itself at 768 MB.
-  it("running out of memory", { timeout: 60_000 }, async () => {
-    const flagged = /max[-_]old[-_]space[-_]size/.test(`${process.env.NODE_OPTIONS} ${process.execArgv.join(" ")}`);
-    const result = await run("const kept = []; while (kept.length < 768) kept.push(new Array(131072).fill(kept.length));", { heapMb: 32 });
-    expect(result).toEqual(couldNotRun(flagged ? "The check ended without an answer." : expect.stringMatching(/^The check ran out of memory\. /)));
+  // A heap flag of the process replaces the limit of the worker, so the run has a
+  // process of its own, with no flag but the ones given here.
+  it("running out of memory", { timeout: 90_000 }, () => {
+    const supervisor = new URL("../../../packages/extensions/check/src/run-supervisor.mjs", import.meta.url).href;
+    const eats = "data:text/javascript,const kept = []; while (kept.length < 768) kept.push(new Array(131072).fill(kept.length));";
+    const code = `const { superviseRun } = await import(${JSON.stringify(supervisor)});
+      console.log(JSON.stringify(await superviseRun({ files: [] }, { timeoutMs: 60000, heapMb: 32, worker: new URL(${JSON.stringify(eats)}) })));`;
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", code], { env: { ...process.env, NODE_OPTIONS: "" }, encoding: "utf8", timeout: 80_000 });
+    expect(JSON.parse(child.stdout)).toEqual(couldNotRun(expect.stringMatching(/^The check ran out of memory\. /)));
   });
 
   it.each([
