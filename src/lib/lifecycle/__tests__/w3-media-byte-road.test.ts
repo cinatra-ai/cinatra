@@ -109,29 +109,28 @@ describe("which forms the byte road takes (cinatra#4847)", () => {
     expect(isByteRoadForm("application/x-made-up; version=1.7")).toBe(true);
   });
 
-  it.each(["text/html", "text/plain", "application/json", "application/octet-stream"])("refuses %s with a parameter, also when a renderer declares exactly that", (form) => {
-    declare(`${form}; profile=made-up`);
-    expect(isByteRoadForm(`${form}; profile=made-up`)).toBe(false);
-  });
-
   it("takes every form of a declared family, and no other family", () => {
     declare("model/*");
     expect(isByteRoadForm("model/x-made-up")).toBe(true);
+    expect(isByteRoadForm("model/x-made-up-too; version=1.7")).toBe(true);
+    expect(isByteRoadForm("models/x-made-up")).toBe(false);
     expect(isByteRoadForm("font/x-made-up")).toBe(false);
   });
 
+  /** The form as it is, with a parameter, and written in capital letters with space around it. */
+  const waysToWrite = (form: string) => [form, `${form}; profile=made-up`, ` ${form.toUpperCase()} ; charset=utf-8`];
+
   it.each(["text/plain", "text/csv", "text/markdown", "application/json", "application/vnd.made-up+json"])(
-    "leaves %s to the content channel, also when a renderer declares it",
+    "leaves %s to the content channel, however it is written, also when a renderer declares it",
     (form) => {
-      declare(form);
-      expect(isByteRoadForm(form)).toBe(false);
+      declare(...waysToWrite(form));
+      expect(waysToWrite(form).map((written) => isByteRoadForm(written))).toEqual([false, false, false]);
     },
   );
 
-  it.each(["text/html", "application/xhtml+xml"])("refuses %s, which can run script, also when a renderer declares it", (form) => {
-    declare(form);
-    expect(isByteRoadForm(form)).toBe(false);
-    expect(isByteRoadForm(` ${form.toUpperCase()} ; charset=utf-8`)).toBe(false);
+  it.each(["text/html", "application/xhtml+xml"])("refuses %s, which can run script, however it is written, also when a renderer declares it", (form) => {
+    declare(...waysToWrite(form));
+    expect(waysToWrite(form).map((written) => isByteRoadForm(written))).toEqual([false, false, false]);
   });
 
   it("reads no form out of the catch-all of every form", () => {
@@ -140,10 +139,16 @@ describe("which forms the byte road takes (cinatra#4847)", () => {
     expect(isByteRoadForm("*/*")).toBe(false);
   });
 
-  it("refuses the form that says nothing about its content, also when a renderer declares it", () => {
-    declare("application/octet-stream", "application/*");
-    expect(isByteRoadForm("application/octet-stream")).toBe(false);
+  it("refuses the form that says nothing about its content, however it is written, also when a renderer declares it", () => {
+    const unknown = waysToWrite("application/octet-stream");
+    declare(...unknown, "application/*");
+    expect(unknown.map((written) => isByteRoadForm(written))).toEqual([false, false, false]);
     expect(isByteRoadForm("application/x-made-up")).toBe(true);
+  });
+
+  it.each([null, undefined, ""])("refuses a file without a form (%s)", (form) => {
+    declare("application/*");
+    expect(isByteRoadForm(form)).toBe(false);
   });
 });
 

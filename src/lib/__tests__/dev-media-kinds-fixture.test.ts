@@ -16,6 +16,9 @@ vi.mock("@/lib/auth-session", () => ({ resolveUserContextForUserId: mock.userCon
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import {
+  REVIEW_ISLAND_BYTE_CAPABILITY_QUERY_PARAM, REVIEW_ISLAND_BYTE_ROUTE, verifyReviewIslandByteCapability,
+} from "@/lib/lifecycle/review-island-byte-capability";
 import { buildIslandArtifactByteMinter, isByteRoadForm } from "@/lib/lifecycle/review-island-byte-road";
 import { sniffMime } from "@/lib/artifacts/local-disk-blob-store";
 import { crc32, mediaKindSamples } from "../../../scripts/fixtures/lib/media-kind-samples";
@@ -73,11 +76,17 @@ describe("development media kind samples (#3459)", () => {
     const mint = buildIslandArtifactByteMinter({
       principal: { orgId: "o", userId: "u", jti: "j", siteId: "s", client: "c", instanceId: "i", agentSlug: "a" }, runId: "r", reviewTaskId: "t",
     });
+    /** Where an address leads, for which file, and for what it was sealed. */
+    const opened = (address: string | null | undefined) => {
+      const url = new URL(address ?? "", "https://example.invalid");
+      const sealed = verifyReviewIslandByteCapability(url.searchParams.get(REVIEW_ISLAND_BYTE_CAPABILITY_QUERY_PARAM));
+      return [url.pathname, sealed?.artifactId, sealed?.representationRevisionId, sealed?.disposition];
+    };
     for (const s of samples) {
       expect(isByteRoadForm(s.mime), s.kind).toBe(true);
-      expect(mint({ artifactId: s.kind, representationRevisionId: "1", mime: s.mime }), s.kind).toEqual({
-        preview: expect.stringMatching(/^\/api\//), download: expect.stringMatching(/^\/api\//),
-      });
+      const urls = mint({ artifactId: s.kind, representationRevisionId: `of ${s.kind}`, mime: s.mime });
+      const of = (purpose: string) => [REVIEW_ISLAND_BYTE_ROUTE, s.kind, `of ${s.kind}`, purpose];
+      expect([opened(urls?.preview), opened(urls?.download)], s.kind).toEqual([of("preview"), of("download")]);
     }
   });
 
