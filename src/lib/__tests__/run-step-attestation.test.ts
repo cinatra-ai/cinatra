@@ -65,6 +65,9 @@ const api = runToken as unknown as {
   RUN_EXECUTION_ATTEMPT_HEADER?: string;
   CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY?: string;
   verifyRunStepPublishDecision?: (input: Record<string, unknown>) => string | null;
+  RUN_STEP_CALL_HEADER?: string;
+  RUN_STEP_CALL_ATTESTATION_HEADER?: string;
+  verifyRunStepCall?: (input: Record<string, unknown>) => string | null;
   RUN_PUBLISH_DECISION_HEADER?: string;
   RUN_PUBLISH_DECISION_ATTESTATION_HEADER?: string;
   CINATRA_PUBLISH_DECISION_MESSAGE_KEY?: string;
@@ -415,6 +418,72 @@ describe("the publish decision a step's call was made under (s3)", () => {
     expect(verify(at("d\nx"))).toBeNull();
     expect(verify(at("d".repeat(513)))).toBeNull();
     expect(verify(at("d".repeat(512)))).toBe("d".repeat(512));
+  });
+});
+
+describe("the id of one visit of a model step (s4)", () => {
+  const RAW = "a".repeat(64);
+  const EXECUTED = "b".repeat(64);
+  const DECLARATION = "c".repeat(64);
+  const ATTEMPT = "attempt-a";
+  const CALL = "3f0f7c1e-2f43-4b0a-9c55-0d9a4a5b6c7d";
+  const proof = { stepId: NODE, contextId: CTX, executionAttemptId: ATTEMPT, sourceSha256: RAW,
+    executedSourceSha256: EXECUTED, declarationSourceSha256: DECLARATION };
+  const stepSigned = (expiry = NOW_S + 300) =>
+    `s2:${expiry}:${hmacHex(KEY, `s2\n${CTX}\n${NODE}\n${ATTEMPT}\n${RAW}\n${EXECUTED}\n${DECLARATION}\n${expiry}`)}`;
+  function signed(opts: { key?: string; expiry?: number; call?: string; node?: string; step?: string; prefix?: string } = {}): string {
+    const expiry = opts.expiry ?? NOW_S + 300;
+    const stepSig = (opts.step ?? stepSigned(expiry)).split(":")[2];
+    const prefix = opts.prefix ?? "s4";
+    return `s4:${expiry}:${hmacHex(opts.key ?? KEY,
+      `${prefix}\n${CTX}\n${opts.node ?? NODE}\n${ATTEMPT}\n${RAW}\n${EXECUTED}\n${DECLARATION}\n${opts.call ?? CALL}\n${stepSig}\n${expiry}`)}`;
+  }
+  const input = (over: Record<string, unknown> = {}) => ({ key: KEY, proof, stepCallId: CALL,
+    attestation: signed(), stepAttestation: stepSigned(), nowMs: NOW_MS, ...over });
+  function verify(value: Record<string, unknown>) {
+    expect(typeof api.verifyRunStepCall).toBe("function");
+    return api.verifyRunStepCall!(value);
+  }
+
+  it("names its two headers", () => {
+    expect([api.RUN_STEP_CALL_HEADER, api.RUN_STEP_CALL_ATTESTATION_HEADER])
+      .toEqual(["x-cinatra-step-call", "x-cinatra-step-call-attestation"]);
+  });
+
+  it("answers the id signed over the same step, attempt and source as the call's proof", () => {
+    expect(verify(input())).toBe(CALL);
+  });
+
+  it("answers null for a forged, expired or missing value", () => {
+    expect(verify(input({ stepCallId: "00000000-0000-4000-8000-000000000000" }))).toBeNull();
+    expect(verify(input({ attestation: signed({ node: "other-step" }) }))).toBeNull();
+    expect(verify(input({ attestation: signed({ key: OTHER_KEY }) }))).toBeNull();
+    expect(verify(input({ attestation: signed({ expiry: NOW_S - 61 }), stepAttestation: stepSigned(NOW_S - 61) }))).toBeNull();
+    expect(verify(input({ attestation: signed({ expiry: NOW_S + 601 }), stepAttestation: stepSigned(NOW_S + 601) }))).toBeNull();
+    for (const missing of [{ key: "" }, { key: " " }, { proof: null }, { stepCallId: null }, { stepCallId: "" },
+      { attestation: null }, { stepAttestation: null }]) expect(verify(input(missing)), JSON.stringify(missing)).toBeNull();
+    expect(verify(input({ proof: { ...proof, extra: "x" } }))).toBeNull();
+  });
+
+  it("a publish decision's signature is no step call's, and the other way round", () => {
+    expect(verify(input({ attestation: signed({ prefix: "s3" }) }))).toBeNull();
+    expect(verify(input({ attestation: signed().replace(/^s4/, "s3") }))).toBeNull();
+    expect(api.verifyRunStepPublishDecision!({ key: KEY, proof, publishDecisionId: CALL,
+      attestation: signed().replace(/^s4/, "s3"), stepAttestation: stepSigned(), nowMs: NOW_MS })).toBeNull();
+  });
+
+  it("is valid only beside the s2 value it was signed with", () => {
+    const later = stepSigned(NOW_S + 301);
+    expect(verify(input({ stepAttestation: later }))).toBeNull();
+    expect(verify(input({ attestation: signed({ expiry: NOW_S + 301 }), stepAttestation: later }))).toBe(CALL);
+    expect(verify(input({ stepAttestation: `s2:${NOW_S + 300}:${"e".repeat(64)}` }))).toBeNull();
+  });
+
+  it("refuses an id with a line break or longer than 512 characters", () => {
+    const at = (call: string) => input({ stepCallId: call, attestation: signed({ call }) });
+    expect(verify(at("c\nx"))).toBeNull();
+    expect(verify(at("c".repeat(513)))).toBeNull();
+    expect(verify(at("c".repeat(512)))).toBe("c".repeat(512));
   });
 });
 

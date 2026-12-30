@@ -94,6 +94,36 @@ describe("conformance-gate — a conformant connector fixture", () => {
   });
 });
 
+describe("conformance-gate — published files checked for private names (cinatra#7012)", () => {
+  const [repo] = conformanceRules.PRIVATE_ORG_REPO_SLUGS;
+  const host = ["kon", "soleh"].join("");
+  const privateRepo = "hygiene.private-repo-reference";
+  const internalHost = "hygiene.internal-hostname-reference";
+
+  it.each([
+    { file: "dist/index.js", pkg: { files: ["dist"] }, expected: privateRepo },
+    { file: "lib/example.js", pkg: { files: ["lib/*.js"] }, expected: privateRepo },
+    { file: "root.js", pkg: { files: undefined }, name: host, expected: internalHost },
+    { file: "src/ignored.js", pkg: { files: ["src"] }, extra: { "src/.npmignore": "ignored.js\n" }, expected: null },
+    { file: "src/unlisted.js", pkg: { bundleDependencies: [] }, expected: null },
+    { file: "README.md", pkg: { files: ["src"] }, expected: privateRepo },
+    { file: "docs/GUIDE.MD", pkg: { files: ["docs"] }, expected: privateRepo },
+    { file: "NOTICE", pkg: { files: ["src", "NOTICE*"] }, expected: privateRepo },
+    { file: "src/blob.bin", pkg: { files: ["src"] }, lead: "\0", expected: null },
+  ])("$file yields $expected", ({ file, pkg, name = repo, extra, lead = "", expected }) => {
+    const files = cleanConnectorFiles({ pkg });
+    const pkgDir = writeFixture({ ...files, ...extra, [file]: `${lead}${files[file] ?? ""}// ${name}\n` });
+    try {
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      expect(result.infra).toBe(false);
+      expect(result.blocking.some((f) => f.rule === "packlist.pack-dry-run-failed")).toBe("bundleDependencies" in pkg);
+      expect(result.blocking.filter((f) => f.rule.startsWith("hygiene."))).toMatchObject(expected ? [{ file, rule: expected }] : []);
+    } finally {
+      rmSync(pkgDir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("conformance-gate — seeded violations (the #979 acceptance proof)", () => {
   it("flags a core-internal `@/` import", () => {
     const pkgDir = writeFixture(cleanConnectorFiles({ index: 'import { thing } from "@/lib/thing";\nexport {};\n' }));
