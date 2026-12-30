@@ -114,21 +114,33 @@ export async function readLatestAgUiInterrupt(
 }
 
 /**
- * The rows the newest choice surface `surfaceId` of the run offers, as the run log holds them (none for a surface
- * without a picker), or null when the log holds no data model of that surface (cinatra#7457).
+ * The rows the live choice surface `surfaceId` of the run offers, as the run log holds them (none for a surface
+ * without a picker), or null when the log does not hold that surface whole (cinatra#7457): read newest first, its
+ * data model, then its components and its creation, with no delete in between. A newer creation or components without
+ * their data model are a surface that did not finish publishing.
  */
 export async function readPublishedChoiceRows(
   runId: string,
   surfaceId: string,
 ): Promise<Array<{ id: string; title: string }> | null> {
   const events = await readRecentRunEventsReverse(runId, 300, { maxA2uiEntryBytes: A2UI_FRAME_MAX_BYTES });
+  let rows: unknown;
+  let components = false;
   for (const { event } of events) {
     const { channel, ...message } = event as Record<string, unknown>;
     if (channel !== "a2ui") continue;
     const frame = readA2UiFrame(message, runId);
-    if (frame?.surfaceId !== surfaceId || frame.kind !== "updateDataModel") continue;
-    const rows = (frame.message as { updateDataModel: { value?: { rows?: unknown } } }).updateDataModel.value?.rows;
-    return Array.isArray(rows) ? (rows as Array<{ id: string; title: string }>) : null;
+    if (frame?.surfaceId !== surfaceId) continue;
+    if (rows === undefined) {
+      if (frame.kind !== "updateDataModel") return null;
+      rows = (frame.message as { updateDataModel: { value?: { rows?: unknown } } }).updateDataModel.value?.rows ?? null;
+    } else if (frame.kind === "updateComponents") {
+      components = true;
+    } else if (frame.kind === "createSurface") {
+      return components && Array.isArray(rows) ? (rows as Array<{ id: string; title: string }>) : null;
+    } else if (frame.kind === "deleteSurface") {
+      return null;
+    }
   }
   return null;
 }

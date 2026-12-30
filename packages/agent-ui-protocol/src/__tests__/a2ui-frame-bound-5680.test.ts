@@ -45,13 +45,6 @@ const declaration: ChoiceStepDeclaration = {
   errorText: "Plinths unreadable.",
 };
 
-/** Rows whose data model frame has a run log entry of exactly `n` bytes. */
-function rowsOfEntryBytes(n: number) {
-  const rowsWith = (title: string) => [{ id: "p-1", title }];
-  const base = entryBytes(translateChoiceStepToA2Ui(SURFACE, { declaration, rows: rowsWith("") })[2]);
-  return rowsWith("x".repeat(n - base));
-}
-
 /**
  * Rows within the surface reader's bounds whose data model frame has a run log entry of exactly `n` UTF-8 bytes: rows
  * of 2000 three-byte characters, then ASCII rows up to the exact size.
@@ -106,7 +99,7 @@ describe("cinatra#5680 — the A2UI publisher bounds a frame's bytes", () => {
   });
 
   it("a choice step whose surface has a frame one byte above the bound publishes its error surface", async () => {
-    const rows = rowsOfEntryBytes(A2UI_FRAME_MAX_BYTES + 1);
+    const rows = shownRowsOfEntryBytes(A2UI_FRAME_MAX_BYTES + 1);
     const { messages, adapter } = choiceAdapter();
     adapter.onInterrupt({}, "x", { rowsIn: rows }, "t1", undefined, { declaration, rows });
     await flush();

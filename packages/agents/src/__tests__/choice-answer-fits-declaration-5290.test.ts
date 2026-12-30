@@ -477,6 +477,41 @@ describe("a paused step that cannot be identified in a flow that declares a choi
     await expectRefused(answer([{ id: "q9", title: "Quill nine" }]), /not one of the step's rows/);
   });
 
+  type Logged = Record<string, unknown>;
+  const deleted: Logged = { channel: "a2ui", version: "v0.9", deleteSurface: { surfaceId: "run-5290:hitl:wayflow-task-5290" } };
+  it.each<{ what: string; log: (published: Logged[]) => Logged[] }>([
+    { what: "was deleted", log: (published) => [...published, deleted] },
+    { what: "has a newer creation and nothing else", log: (published) => [...published, published[0]!] },
+    { what: "has newer components without their data model", log: (published) => [...published, published[1]!] },
+    { what: "was deleted and written again without its creation", log: (published) => [...published, deleted, ...published.slice(1)] },
+    { what: "has no components", log: (published) => [published[0]!, published[2]!] },
+  ])("with a missing record, no pick goes on when the published surface $what", async ({ log }) => {
+    await publishedWithoutRecord([{ id: "q1", title: "Quill one" }]);
+    runLog.events = log(runLog.events);
+    await expectRefused(answer([{ id: "q1", title: "Quill one" }]), /cannot be identified, so the answer cannot be checked/);
+  });
+
+  it("with a missing record, a pick of a surface that was updated once more goes on", async () => {
+    await publishedWithoutRecord([{ id: "q1", title: "Quill one" }]);
+    runLog.events = [...runLog.events, ...runLog.events.slice(1)];
+    await approveReviewTaskInternal("wayflow-task-5290", "reader-a", answer([{ id: "q1", title: "Quill one" }]));
+    expect(sendTask).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { field: "question", length: 2000, sends: 1 },
+    { field: "question", length: 2001, sends: 0 },
+    { field: "submitLabel", length: 2001, sends: 0 },
+  ])("a pick under a $field of $length characters is sent $sends times, as the screen shows the step", async ({ field, length, sends }) => {
+    useStep({ selection: "one", minSelected: 1 });
+    const template = await storeMock.readAgentTemplateById();
+    template.approvalPolicy.steps[0].choice[field] = "Q".repeat(length);
+    const picked = answer([{ id: "q1", title: "Quill one" }]);
+    if (sends === 0) await expectRefused(picked, /not one of the step's rows/);
+    else await approveReviewTaskInternal("wayflow-task-5290", "reader-a", picked);
+    expect(sendTask).toHaveBeenCalledTimes(sends);
+  });
+
   it("with a missing record and a published failed read, no pick fits", async () => {
     await publishedWithoutRecord(null);
     await expectRefused(answer([{ id: "q1", title: "Quill one" }]), /not one of the step's rows/);
