@@ -325,7 +325,10 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
   });
 
   // The schedule is never without a co-owner: the second one is added before the first goes.
-  it("carries the co-owner who replaced another while the copy was under way", async () => {
+  it.each([
+    ["the second list", shared],
+    ["the first list", own],
+  ])("carries the co-owner who replaced another while the copy waited for %s", async (_name, closed) => {
     const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
     const scheduleRunId = await seedRun();
     const runId = await seedRun();
@@ -334,8 +337,9 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
     await watcher.connect();
     const { rows } = await c.query(`SELECT pg_backend_pid() AS pid`);
     await c.query("BEGIN");
-    // The second list is closed to readers, so the copy has to wait before it reads the lists.
-    await c.query(`LOCK TABLE ${shared} IN ACCESS EXCLUSIVE MODE`);
+    // One list is closed to readers, so the copy waits. A copy that had already read the
+    // other list by then would carry nobody.
+    await c.query(`LOCK TABLE ${closed} IN ACCESS EXCLUSIVE MODE`);
     const warn = vi.spyOn(console, "warn");
     const copy = carryCoOwnersToScheduledRun({ scheduleRunId, runId, orgId });
     try {
@@ -418,7 +422,10 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
     }
   });
 
-  it("lets a person be removed from the schedule's lists while the copy is under way", async () => {
+  it.each([
+    ["the first list", false],
+    ["the second list", true],
+  ])("lets a person be removed from the schedule's lists while the copy is writing %s", async (_name, second) => {
     const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
     const scheduleRunId = await seedRun();
     const runId = await seedRun();
@@ -427,7 +434,12 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
     await remover.connect();
     // An open write of the same new row holds the copy in the middle of its work.
     await c.query("BEGIN");
-    await c.query(`INSERT INTO ${own} (run_id, user_id, granted_by) VALUES ($1, $2, $3)`, [runId, member, owner]);
+    await c.query(
+      second
+        ? `INSERT INTO ${shared} (resource_kind, resource_id, user_id, granted_by) VALUES ('agent_run', $1, $2, $3)`
+        : `INSERT INTO ${own} (run_id, user_id, granted_by) VALUES ($1, $2, $3)`,
+      [runId, member, owner],
+    );
     const copy = carryCoOwnersToScheduledRun({ scheduleRunId, runId, orgId });
     try {
       const { rows } = await c.query(`SELECT pg_backend_pid() AS pid`);
