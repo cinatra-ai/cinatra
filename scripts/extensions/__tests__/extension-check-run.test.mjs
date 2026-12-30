@@ -582,6 +582,77 @@ describe("what a worker does, in one answer", () => {
     expect(memory.detached).toBe(false);
   });
 
+  // The list is read by index, its length, each entry and each property once.
+  const entry = () => ({ path: "a", bytes: slice() });
+  const other = () => [{ path: "b", bytes: new Uint8Array(3) }];
+  const own = (value) => ({ value });
+  const List = class extends Array {
+    map() {
+      return this;
+    }
+  };
+
+  it.each([
+    ["a map of its own, which gives the list itself", () => Object.defineProperty([entry()], "map", own(function () {
+      return this;
+    }))],
+    ["a map of a subclass", () => Object.assign(new List(1), [entry()])],
+    ["a map of its own, which gives another list", () => Object.defineProperty([entry()], "map", own(other))],
+    ["a constructor of its own, which makes another list", () => Object.defineProperty([entry()], "constructor", own({ [Symbol.species]: function () {
+      return { 0: null };
+    } }))],
+    ["an iterator of its own", () => Object.defineProperty([entry()], Symbol.iterator, own(() => other()[Symbol.iterator]()))],
+  ])("a list with %s is read by index", async (_label, list) => {
+    expect(await received({ files: list() })).toEqual([[10, 10, "ArrayBuffer"]]);
+  });
+
+  it("the list and each entry are read once, and what was read first counts", async () => {
+    const reads = {};
+    // Answers `first` the first time it is read, and `later` from then on.
+    const changing = (name, first, later) => () => ((reads[name] = (reads[name] ?? 0) + 1) === 1 ? first : later);
+    const item = Object.defineProperties({}, {
+      path: { get: changing("path", "a", "b") },
+      bytes: { get: changing("bytes", slice(), new Uint8Array(3)) },
+    });
+    const list = Object.defineProperty([null], 0, { get: changing("entry", item, null) });
+    const length = changing("length", 1, 0);
+    const files = new Proxy(list, { get: (target, name) => (name === "length" ? length() : Reflect.get(target, name)) });
+    const names = "data:text/javascript,import { parentPort, workerData } from 'node:worker_threads'; parentPort.postMessage(workerData.files.map((f) => [f.path, f.bytes.length]));";
+    expect((await superviseRun({ files }, { timeoutMs: 60_000, heapMb: 64, worker: new URL(names) })).findings).toEqual([["a", 10]]);
+    expect(reads).toEqual({ length: 1, entry: 1, path: 1, bytes: 1 });
+  });
+
+  it("nothing of a list is read behind an entry that is refused", async () => {
+    const read = [];
+    const files = new Proxy([null, entry()], { get: (target, name) => {
+      read.push(name);
+      return Reflect.get(target, name);
+    } });
+    expect(await superviseRun({ files }, { timeoutMs: 60_000, heapMb: 512 })).toEqual(couldNotRun("The check failed. A path in the file list is no text."));
+    expect(read).toEqual(["length", "0"]);
+  });
+
+  // Such a view has the length 0, and would else be judged as an empty file.
+  const leftOutOfBounds = () => {
+    const buffer = new ArrayBuffer(8, { maxByteLength: 16 });
+    const view = new Uint8Array(buffer, 0, 8);
+    buffer.resize(4);
+    return view;
+  };
+  const detached = () => {
+    const view = new Uint8Array(8);
+    view.buffer.transfer();
+    return view;
+  };
+
+  it.each([
+    ["a file left out of bounds by a shrunk buffer", () => ({ files: [{ path: "package.json", bytes: leftOutOfBounds() }] })],
+    ["a tarball left out of bounds by a shrunk buffer", () => ({ bytes: leftOutOfBounds() })],
+    ["a file whose memory was moved away", () => ({ files: [{ path: "package.json", bytes: detached() }] })],
+  ])("%s is could-not-run, not an empty one", async (_label, input) => {
+    expect(await runExtensionCheck(input())).toEqual(couldNotRun(expect.stringMatching(/^The check could not be started\. /)));
+  });
+
   it("the copies are moved to the worker, not cloned once more", async () => {
     const push = Array.prototype.push;
     const listed = [];

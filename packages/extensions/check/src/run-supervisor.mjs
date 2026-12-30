@@ -24,20 +24,41 @@ function reasonOf(sentence, error) {
  * call and moved to the worker, never the rest of the memory under it. An archive
  * over the limit is cut one byte behind it, which the reader refuses as it refuses
  * the whole. What is no bytes is not copied: null stands for it and is refused.
+ *
+ * No method of the caller's values runs: a list is read by index, and its length,
+ * each entry, each path and each content once. No size and no count is judged
+ * here: the worker judges the copies.
  */
 function workerInput(bytes, files) {
   const transferList = [];
   const copyOf = (view, most = Infinity) => {
     if (!isUint8Array(view)) return null;
+    // Throws where the view is detached or out of bounds: it would read as empty.
+    Uint8Array.prototype.keys.call(view);
     // Read through the prototype, then copied: no property of the view's own decides.
     const at = (name) => Reflect.get(Uint8Array.prototype, name, view);
     const copy = new Uint8Array(new Uint8Array(at("buffer"), at("byteOffset"), Math.min(at("length"), most)));
     transferList.push(copy.buffer);
     return copy;
   };
+  const listOf = (files) => {
+    const { length } = files;
+    const list = [];
+    for (let index = 0; index < length; index += 1) {
+      const file = files[index];
+      if (file === null || typeof file !== "object") {
+        // The worker refuses the list here or at an earlier entry: no more is read.
+        list[index] = file;
+        break;
+      }
+      const { path, bytes } = file;
+      list[index] = { path, bytes: copyOf(bytes) };
+    }
+    return list;
+  };
   const workerData = {
     bytes: bytes === undefined ? undefined : copyOf(bytes, FILE_LIST_LIMITS.totalBytes + 1),
-    files: Array.isArray(files) ? files.map((file) => (file === null || typeof file !== "object" ? file : { path: file.path, bytes: copyOf(file.bytes) })) : files,
+    files: Array.isArray(files) ? listOf(files) : files,
   };
   return { workerData, transferList };
 }
