@@ -3,6 +3,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { gzipSync } from "node:zlib";
 import { createRequire } from "node:module";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createHook } from "node:async_hooks";
 import { posix } from "node:path";
 import vm from "node:vm";
@@ -667,5 +670,55 @@ describe("what the tarball reader calls a damaged archive", () => {
     const result = await runExtensionCheck(() => readPackageTarball(make()));
     expect(result.state).toBe("checked");
     expect(result.findings.map((f) => f.rule)).toEqual(["archive.invalid-archive"]);
+  });
+});
+
+describe("what of the check package only the run module does", () => {
+  const src = fileURLToPath(new URL("../../../packages/extensions/check/src/", import.meta.url));
+
+  /** Whether `code` reaches the module cache of a loader, and whether it names `node:vm`. */
+  function uses(code) {
+    const sf = ts.createSourceFile("source.mjs", code, ts.ScriptTarget.Latest, true);
+    const names = new Set(["require"]);
+    const found = { cache: false, vm: false };
+    const made = (node) => ts.isCallExpression(node) && node.expression.getText(sf) === "createRequire";
+    // `require`, `module.require`, what `createRequire` gives and a name that holds it.
+    const loader = (node) => made(node) || (ts.isIdentifier(node) && names.has(node.text)) || (ts.isPropertyAccessExpression(node) && node.name.text === "require");
+    const visit = (node) => {
+      if (ts.isVariableDeclaration(node) && node.initializer) {
+        if (ts.isIdentifier(node.name) && loader(node.initializer)) names.add(node.name.text);
+        const taken = ts.isObjectBindingPattern(node.name) ? node.name.elements.map((e) => (e.propertyName ?? e.name).getText(sf)) : [];
+        if (taken.includes("cache") && loader(node.initializer)) found.cache = true;
+      }
+      if (ts.isPropertyAccessExpression(node) && node.name.text === "cache" && loader(node.expression)) found.cache = true;
+      if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) && node.argumentExpression.text === "cache" && loader(node.expression)) found.cache = true;
+      if (ts.isStringLiteralLike(node) && /^(node:)?vm$/.test(node.text)) found.vm = true;
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    return found;
+  }
+
+  it("is to reach the loader's module cache and to load node:vm, in no other source", () => {
+    const sources = readdirSync(src, { recursive: true }).map(String).filter((rel) => /\.[cm]?[jt]s$/.test(rel));
+    expect(sources.length).toBeGreaterThan(10);
+    const having = (what) => sources.filter((rel) => uses(readFileSync(join(src, rel), "utf8"))[what]);
+    expect(having("cache")).toEqual(["run-check.mjs"]);
+    expect(having("vm")).toEqual(["run-check.mjs"]);
+  });
+
+  it.each([
+    "createRequire(import.meta.url).cache;",
+    'createRequire(import.meta.url)["cache"];',
+    'delete require.cache["a"];',
+    "module.require.cache;",
+    "const load = createRequire(import.meta.url);\ndelete load.cache[key];",
+    "const { cache } = require;",
+  ])("is seen: the cache in %j", (code) => {
+    expect(uses(code).cache).toBe(true);
+  });
+
+  it.each(['import vm from "node:vm";', 'export * from "vm";', 'require("node:vm");', 'await import("vm");'])("is seen: node:vm in %j", (code) => {
+    expect(uses(code).vm).toBe(true);
   });
 });

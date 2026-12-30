@@ -149,7 +149,6 @@ describe("the extension check package stands alone", () => {
     }
   });
 
-  // red-first-pin: the extension check package stands alone refuses "createRequire(import.meta.url).cache;"
   it.each([
     ['import fs from "node:fs";'],
     ['  import fs from "node:fs";'],
@@ -175,7 +174,6 @@ describe("the extension check package stands alone", () => {
     ['const load = require;'],
     ['const load = module.require;'],
     ['createRequire(import.meta.url)("node:fs");'],
-    ['createRequire(import.meta.url).cache;'],
     ['createRequire(import.meta.url)("fs");'],
     ['const load = createRequire(import.meta.url);\nload("fs");'],
     ['import { createRequire as make } from "node:module";'],
