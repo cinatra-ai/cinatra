@@ -365,9 +365,9 @@ type Query = { text: string; values: unknown[] };
 const tableOf = (name: string) => `"${postgresSchema.replaceAll('"', '""')}"."${name}"`;
 
 /**
- * The only way to change who owns a run. It locks the run first, so of two changes at once
- * the second sees what the first did. `change` stores nothing when it would leave the run
- * without an owner; `isDone` finds a row when the wanted state is stored.
+ * The only way to change who owns a run. It locks the run first, with a lock that excludes
+ * itself, so of two changes at once the second sees what the first did. `change` stores nothing
+ * when it would leave the run without an owner; `isDone` finds a row when the wanted state is stored.
  *
  * The caller stands still while it waits, and with it a change of the run in this process.
  * So it waits at most a second for the run, and a failure of any kind is an answer, never an error.
@@ -375,7 +375,6 @@ const tableOf = (name: string) => `"${postgresSchema.replaceAll('"', '""')}"."${
 async function changeRunOwners(
   action: string,
   runId: string,
-  lock: "KEY SHARE" | "NO KEY UPDATE",
   change: Query,
   isDone: Query,
 ): Promise<OwnersChange> {
@@ -384,7 +383,7 @@ async function changeRunOwners(
   try {
     const [, run, , done] = ask([
       { text: "SET LOCAL lock_timeout = '1s'" },
-      { text: `SELECT id FROM ${tableOf("agent_runs")} WHERE id = $1 FOR ${lock}`, values: [runId] },
+      { text: `SELECT id FROM ${tableOf("agent_runs")} WHERE id = $1 FOR NO KEY UPDATE`, values: [runId] },
       change,
       isDone,
     ]);
@@ -405,7 +404,7 @@ export async function addExtensionCoOwner(
 ): Promise<OwnersChange> {
   const grants = tableOf("extension_co_owners");
   if (resourceKind === "agent_run") {
-    return changeRunOwners("addExtensionCoOwner", resourceId, "KEY SHARE", {
+    return changeRunOwners("addExtensionCoOwner", resourceId, {
       text: `INSERT INTO ${grants} (resource_kind, resource_id, user_id, granted_by)
              SELECT $1::text, id, $3::text, $4::text FROM ${tableOf("agent_runs")} WHERE id = $2::text
              ON CONFLICT (resource_kind, resource_id, user_id) DO NOTHING`,
@@ -431,7 +430,7 @@ export async function removeExtensionCoOwner(
   const grants = tableOf("extension_co_owners");
   const values = [resourceKind, resourceId, userId];
   if (resourceKind === "agent_run") {
-    return changeRunOwners("removeExtensionCoOwner", resourceId, "NO KEY UPDATE", {
+    return changeRunOwners("removeExtensionCoOwner", resourceId, {
       text: `DELETE FROM ${grants} WHERE ${GRANT}
                AND (NOT EXISTS (SELECT 1 FROM ${tableOf("agent_runs")} WHERE id = $2::text AND run_by IS NULL)
                  OR EXISTS (SELECT 1 FROM ${grants} other
@@ -446,7 +445,7 @@ export async function removeExtensionCoOwner(
 /** Takes away the person who started the run. Answers `last_owner` when no co-owner remains. */
 export async function removeRunStarter(runId: string): Promise<OwnersChange> {
   const runs = tableOf("agent_runs");
-  return changeRunOwners("removeRunStarter", runId, "NO KEY UPDATE", {
+  return changeRunOwners("removeRunStarter", runId, {
     text: `UPDATE ${runs} SET run_by = NULL
            WHERE id = $1 AND EXISTS (SELECT 1 FROM ${tableOf("extension_co_owners")}
                                      WHERE resource_kind = 'agent_run' AND resource_id = $1)`,

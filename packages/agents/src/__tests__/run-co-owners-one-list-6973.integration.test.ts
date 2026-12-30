@@ -79,7 +79,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("one list of run co-owners", ()
           PERFORM pg_stat_clear_snapshot();
           SELECT coalesce(array_agg(pid), '{}') INTO waiting FROM pg_stat_activity
             WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid))
-              AND (query ILIKE '%for key share%' OR query ILIKE '%for no key update%');
+              AND query ILIKE '%for no key update%';
           IF ends IS NULL AND cardinality(waiting) > 0 THEN
             ends := clock_timestamp() + make_interval(secs => more_seconds);
           END IF;
@@ -238,7 +238,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("one list of run co-owners", ()
       await withConnection(async (other) => {
         await other.query("BEGIN");
         const grant = await other.query(`WITH run AS (
-            SELECT id FROM "${schema}".agent_runs WHERE id = $2::text FOR KEY SHARE
+            SELECT id FROM "${schema}".agent_runs WHERE id = $2::text FOR NO KEY UPDATE
           ), added AS (
             INSERT INTO "${schema}".extension_co_owners (resource_kind, resource_id, user_id, granted_by)
             SELECT $1::text, run.id, $3::text, $4::text FROM run
@@ -366,6 +366,26 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("one list of run co-owners", ()
     ) DELETE FROM "${schema}".extension_co_owners USING run
       WHERE resource_kind = 'agent_run' AND resource_id = run.id AND user_id = '${user}'`;
 
+    it("an addition waits for a removal that found nothing to remove", async () => {
+      const waiting = await holdRun(removal(first), 0, async () => {
+        expect(await add()).toEqual({ ok: true });
+      });
+      expect(waiting).toHaveLength(1);
+      expect(await owners()).toEqual([first]);
+    }, 20_000);
+
+    it("a removal finds a co-owner who was about to be stored", async () => {
+      const addition = `WITH run AS (
+        SELECT id FROM "${schema}".agent_runs WHERE id = '${id}' FOR NO KEY UPDATE
+      ) INSERT INTO "${schema}".extension_co_owners (resource_kind, resource_id, user_id, granted_by)
+        SELECT 'agent_run', run.id, '${first}', '${owner}' FROM run`;
+      const waiting = await holdRun(addition, 0, async () => {
+        expect(await remove()).toEqual({ ok: true });
+      });
+      expect(waiting).toHaveLength(1);
+      expect(await owners()).toEqual([]);
+    }, 20_000);
+
     it("the last co-owner of a run without its starter stays", async () => {
       await add(first);
       await add(second);
@@ -443,6 +463,31 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("one list of run co-owners", ()
     expect(await owners()).toEqual([]);
     await expectAccess(false);
   }, 90_000);
+
+  it("going back makes the old table with the co-owners of the runs that exist", async () => {
+    const { up, down } = (await import("../../../../migrations/core/core__0162_drop-run-co-owners.mjs")) as unknown as
+      Record<"up" | "down", (pgm: { sql: (text: string) => void }) => void>;
+    const goneRun = randomUUID();
+    await add();
+    await permissions.addExtensionCoOwner("skill", id, second, owner);
+    await client.query(`INSERT INTO "${schema}".extension_co_owners (resource_kind, resource_id, user_id, granted_by)
+      VALUES ('agent_run', $1, $2, $3)`, [goneRun, first, owner]);
+    const [grant] = await permissions.readExtensionCoOwners("agent_run", id);
+    await withConnection(async (other) => {
+      await other.query(`SET search_path TO "${schema}", public`);
+      const run = async (step: typeof up) => {
+        const texts: string[] = [];
+        step({ sql: (text) => void texts.push(text) });
+        for (const text of texts) await other.query(text);
+      };
+      await run(down);
+      const { rows } = await other.query("SELECT * FROM run_co_owners WHERE run_id = ANY($1)", [[id, goneRun]]);
+      expect(rows).toEqual([{ run_id: id, user_id: first, granted_by: owner, granted_at: grant!.grantedAt }]);
+      await run(up);
+    });
+    await client.query(`DELETE FROM "${schema}".extension_co_owners WHERE resource_id = $1`, [goneRun]);
+    expect(await owners()).toEqual([first]);
+  });
 
   it("startup creates no separate run co-owner table", async () => {
     const result = await client.query(`SELECT table_name FROM information_schema.tables

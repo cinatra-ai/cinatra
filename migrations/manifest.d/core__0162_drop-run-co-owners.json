@@ -1,7 +1,7 @@
 {
   "seq": "0162",
   "file": "core/core__0162_drop-run-co-owners.mjs",
-  "summary": "Drop run_co_owners (cinatra#6973). The shared extension_co_owners table determines run access, so no rows are carried over. Down recreates the empty table and its index.",
+  "summary": "Drop run_co_owners (cinatra#6973). The shared extension_co_owners table determines run access, so no rows are carried over. Down recreates the table and its index and fills it with the co-owners of the runs that exist.",
   "destructive": true,
   "tables": [
     "run_co_owners"
