@@ -273,13 +273,13 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   // The shared rules use the application's own copy of the parser.
   loadTypeScriptParser(() => ts);
   const judgedAsAgent = isAgentPack(kind, files.map((rel) => ({ rel })));
-  const shipped: string[] = wholeTree && judgedAsAgent ? agentFilesShippedFromTree(judged, files, (rel: string) => tree.readText(rel)) : files;
   const found: Array<KindRoleFinding & { severity?: string }> = packageFindings(tree, judged, {
     rules: manifestRuleValues(),
     unusedRules: NOT_RUN_AT_INSTALL,
     onFileList: (limits: KindRoleFinding[]) => limits.forEach((f) => console.warn(`[kind-role-rules] ${storeDir}: [${f.rule}] ${f.detail}`)),
     code: files.filter((rel) => !rel.split("/").includes("node_modules")),
-    shipped,
+    // It reads and parses files, so it is a function: the limits are logged before.
+    shipped: (): string[] => (wholeTree && judgedAsAgent ? agentFilesShippedFromTree(judged, files, (rel: string) => tree.readText(rel)) : files),
     // The step rule reads the one flow the compiler reads, and its calls only,
     // and only for an agent: nothing compiles a definition of another kind.
     stepReading: { isFlowFile: (rel: string) => isAgentManifest(judged) && rel === AGENT_DEFINITION_FILE, walkFlow: passthroughCalls },

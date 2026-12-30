@@ -74,7 +74,8 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  *   that a later rule cannot read does not lose them.
  * - `manifest`: the manifest for the rules that report a missing `cinatra` block.
  * - `code`: the paths that the rules about imports, steps and roles read.
- * - `shipped`: the paths that the rule about program files of an agent judges.
+ * - `shipped`: the paths that the rule about program files of an agent judges, or a
+ *   function that gives them; it is asked when the rule runs, so after `onFileList`.
  * - `stepReading`: which file is a flow, and how its steps are walked
  *   (`checkMoreRoleRules`).
  *
@@ -82,7 +83,7 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  *
  * @param {ReturnType<typeof packageTree>} tree
  * @param {any} pkg
- * @param {{ rules?: any, unusedRules?: ReadonlySet<string>, finished?: boolean, manifest?: any, listed?: any[], onFileList?: (findings: any[]) => void, code?: string[], shipped?: string[], stepReading?: any }} [options]
+ * @param {{ rules?: any, unusedRules?: ReadonlySet<string>, finished?: boolean, manifest?: any, listed?: any[], onFileList?: (findings: any[]) => void, code?: string[], shipped?: string[] | (() => string[]), stepReading?: any }} [options]
  */
 export function packageFindings(tree, pkg, { rules = builtInRules(), unusedRules = new Set(), finished = false, manifest = pkg, listed, onFileList, code, shipped = tree.paths, stepReading } = {}) {
   const all = tree.paths.filter(outside(".git"));
@@ -114,7 +115,7 @@ export function packageFindings(tree, pkg, { rules = builtInRules(), unusedRules
     ...ifUsed("sdkCopy", () => sdkCopyFindings(pkg, tree.paths)),
     ...sharingPanelsImportFindings(pkg, read, readText, SHARING_PANELS_SPECIFIERS),
     ...checkMoreRoleRules(pkg, read, readText, stepReading),
-    ...programFileInAgentFindings(pkg, shipped.map((rel) => ({ rel, link: false }))),
+    ...programFileInAgentFindings(pkg, (typeof shipped === "function" ? shipped() : shipped).map((rel) => ({ rel, link: false }))),
     ...ifUsed("agentFlow", () => agentFlowFindings(pkg, regular, readText, rules)),
     ...(finished ? ifUsed("finished", () => finishedPackageFindings(pkg, tree.paths)) : []),
   ].filter((finding) => !unusedRules.has(finding.rule));

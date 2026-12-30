@@ -49,37 +49,59 @@ const TAKEN_FROM_THE_CHECK: Record<string, string> = {
   packageTree: "the files of the package: an input of the entry",
 };
 
-/** Every name that a file imports from the shared rules, by any form of import. */
-function takenFromTheRules(path: string): string[] {
-  const file = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
+/**
+ * Every name that a source takes from the shared rules by a named import. A string that names
+ * one of their files anywhere else (`require`, `import()`, a re-export, a namespace) counts as all of it.
+ */
+function takenFromTheRules(source: string): string[] {
   const names: string[] = [];
   const visit = (node: ts.Node): void => {
-    const from = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier : ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword ? node.arguments[0] : undefined;
-    if (from && ts.isStringLiteral(from) && /(^|\/)(packages\/extensions\/check|scripts\/extensions)\//.test(from.text)) {
-      const named = ts.isImportDeclaration(node) && !node.importClause?.name ? node.importClause?.namedBindings : undefined;
-      if (named && ts.isNamedImports(named)) names.push(...named.elements.map((e) => (e.propertyName ?? e.name).text));
-      else names.push(`all of ${from.text}`);
+    if (ts.isStringLiteralLike(node) && /(^|\/)packages\/extensions\/check(\/|$)|(^|\/)scripts\/extensions\/|^@cinatra-ai\/extension-check(\/|$)/.test(node.text)) {
+      const clause = ts.isImportDeclaration(node.parent) ? node.parent.importClause : undefined;
+      if (clause && !clause.name && clause.namedBindings && ts.isNamedImports(clause.namedBindings)) names.push(...clause.namedBindings.elements.map((e) => (e.propertyName ?? e.name).text));
+      else names.push(`all of ${node.text}`);
     }
     ts.forEachChild(node, visit);
   };
-  visit(file);
+  visit(ts.createSourceFile("source.ts", source, ts.ScriptTarget.Latest, true));
   return names.sort();
 }
 
 describe("the one entry", () => {
+  const gateSource = readFileSync(new URL("../extension-kind-role-install-gate.ts", import.meta.url), "utf8");
+
   // red-first-expect: to deeply equal [ 'FILE_LIST_RULES'
   it("is the only rule that the install gate takes from the check package", () => {
-    expect(takenFromTheRules(join(process.cwd(), "src/lib/extension-kind-role-install-gate.ts"))).toEqual(Object.keys(TAKEN_FROM_THE_CHECK).sort());
+    expect(takenFromTheRules(gateSource)).toEqual(Object.keys(TAKEN_FROM_THE_CHECK).sort());
   });
 
-  // red-first-pin: logs a file limit also when a later rule cannot read a file
-  it("logs a file limit also when a later rule cannot read a file", async () => {
+  const RULES_FILE = "../../packages/extensions/check/src/conformance-rules.mjs";
+  // red-first-expect: to deeply equal [ 'FILE_LIST_RULES'
+  it.each([
+    ["a named import", `import { readmeFindings as other } from "${RULES_FILE}";`, "readmeFindings"],
+    ["a named import of the other path", 'import { readmeFindings } from "../../scripts/extensions/lib/conformance-rules.mjs";', "readmeFindings"],
+    ["a namespace import", `import * as rules from "${RULES_FILE}";`, `all of ${RULES_FILE}`],
+    ["require", `const { readmeFindings } = require("${RULES_FILE}") as typeof import("${RULES_FILE}");`, `all of ${RULES_FILE}`],
+    ["a dynamic import", `const rules = await import("${RULES_FILE}");`, `all of ${RULES_FILE}`],
+    ["a re-export", `export { readmeFindings } from "${RULES_FILE}";`, `all of ${RULES_FILE}`],
+  ])("is no longer the only one when the gate takes another rule by %s", (_form, line, name) => {
+    const taken = takenFromTheRules(`${gateSource}\n${line}\n`);
+    expect(taken).toContain(name);
+    expect(taken.filter((one) => one !== name)).toEqual(Object.keys(TAKEN_FROM_THE_CHECK).sort());
+  });
+
+  // red-first-pin: logs a file limit also when a later rule cannot read a file of a connector
+  // red-first-pin: logs a file limit also when a later rule cannot read a file of a whole repository of an agent
+  it.each([
+    ["a connector", connector, false],
+    ["a whole repository of an agent", { name: "@made-up/probe-agent", version: "1.0.0", files: ["src"], cinatra: { kind: "agent" } }, true],
+  ])("logs a file limit also when a later rule cannot read a file of %s", async (_what, pkg, wholeTree) => {
     const dir = mkdtempSync(join(tmpdir(), "one-entry-"));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       mkdirSync(join(dir, "src"));
-      for (const [path, text] of [["package.json", JSON.stringify(connector)], ["a\\b.txt", ""], ["src/a.ts", `import { Panel } from "${check.SHARING_PANELS_SPECIFIERS[0]}";\nimport {`]]) writeFileSync(join(dir, path), text);
-      await expect(gate.readKindRoleFindingsFromStore(dir, "connector")).rejects.toThrow("src/a.ts does not parse");
+      for (const [path, text] of [["package.json", JSON.stringify(pkg)], ["a\\b.txt", ""], ["src/a.ts", `import { Panel } from "${check.SHARING_PANELS_SPECIFIERS[0]}";\nimport {`]]) writeFileSync(join(dir, path), text);
+      await expect(gate.readKindRoleFindingsFromStore(dir, pkg.cinatra.kind, wholeTree)).rejects.toThrow("src/a.ts does not parse");
       expect(warn.mock.calls.map(([line]) => /\[(files\.[a-z-]+)\]/.exec(String(line))?.[1])).toEqual(["files.unsafe-path"]);
     } finally {
       warn.mockRestore();
