@@ -282,7 +282,7 @@ describe("private keys", () => {
   it("are found in a text of 21 million line ends, within the time of a test", async () => {
     const blanks = "\n".repeat(7_000_000);
     expect(await scan("a.txt", `${blanks}${FIRST}${blanks}${signs(40)}${blanks}${LAST}`)).toEqual([secret("a.txt", 7_000_001)]);
-    expect(await scan("a.txt", `${FIRST}${blanks}${signs(39)}${blanks}${LAST}`)).toEqual([]);
+    expect(await scan("a.txt", `${blanks}${FIRST}${blanks}${signs(39)}${blanks}${LAST}`)).toEqual([]);
   }, 60_000);
   it("are searched in a file whose one line goes on for ten million signs behind the opening words", async () => {
     const opens = FIRST.slice(0, 11);
