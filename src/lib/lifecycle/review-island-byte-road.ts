@@ -34,11 +34,7 @@ import {
   representationMatchSpecificity,
 } from "@cinatra-ai/objects/artifact-renderer-registry";
 
-import {
-  baseMime,
-  isJsonDocumentMime,
-  resolveArtifactContentClass,
-} from "@/lib/artifacts/artifact-content-channel";
+import { baseMime, isJsonDocumentMime, isTextProjectionForm } from "@/lib/artifacts/artifact-text-forms";
 import { GENERATED_ARTIFACT_RENDERERS } from "@/lib/generated/artifact-renderers";
 import {
   mintReviewIslandByteCapability,
@@ -63,7 +59,7 @@ export function isByteRoadForm(mime: string | null | undefined): boolean {
   const form = baseMime(mime);
   if (form === UNKNOWN_CONTENT_FORM) return false;
   if (isScriptCapableForm(form)) return false;
-  if (isJsonDocumentMime(form) || resolveArtifactContentClass({ form: "file", mime: form }) !== null) return false;
+  if (isJsonDocumentMime(form) || isTextProjectionForm(form)) return false;
   return Object.values(GENERATED_ARTIFACT_RENDERERS).some(({ representations }) =>
     representations.some((declared) => declared !== "*/*" && representationMatchSpecificity(declared, form) >= 0),
   );
