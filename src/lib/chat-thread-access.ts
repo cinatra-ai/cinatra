@@ -74,8 +74,11 @@ export function evaluateChatThreadAccess(input: {
   return (input.legacyOwnerlessPolicy ?? "public") === "public";
 }
 
-/** At most this much of a chat goes to the classifier of a file (`CLASSIFIER_SIGNALS_CAPS`). */
-export const LAST_CHAT_MESSAGES = { count: 3, chars: 1000 } as const;
+/**
+ * At most this much of a chat goes to the classifier of a file (`CLASSIFIER_SIGNALS_CAPS`).
+ * A chat with a longer id gives none: the stored signal keeps the whole id or nothing.
+ */
+export const LAST_CHAT_MESSAGES = { count: 3, chars: 1000, threadIdChars: 256 } as const;
 
 /**
  * The last messages said in a chat, as `[{role, content}]`, oldest first. This is an

@@ -4,7 +4,6 @@ import { resolveActorGrantsForUserInOrg } from "@/lib/auth-session";
 import { betterAuthDb } from "@/lib/better-auth-db";
 import { AuthzError } from "@/lib/authz/errors";
 import {
-  CLASSIFIER_SIGNALS_CAPS,
   stripChatMessagesForClassifier,
   type ClassifierChatContext,
 } from "@cinatra-ai/objects/classifier-signals";
@@ -78,9 +77,7 @@ export async function placeOfChatFile(input: {
 
 function contextOf(threadId: string, last: Array<Record<string, unknown>>): Pick<PlaceOfChatFile, "chatContext"> {
   const messages = stripChatMessagesForClassifier(last);
-  // The stored signal keeps the whole id or nothing.
-  if (messages.length === 0 || threadId.length > CLASSIFIER_SIGNALS_CAPS.maxThreadIdChars) return {};
-  return { chatContext: { threadId, messages } };
+  return messages.length > 0 ? { chatContext: { threadId, messages } } : {};
 }
 
 function refused(): AuthzError {

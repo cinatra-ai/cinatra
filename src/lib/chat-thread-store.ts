@@ -16,7 +16,7 @@ import type { AuthReadExecutor } from "@/lib/better-auth-db";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
 import { getAssistantThread, reconstructThreadPayload } from "@/lib/assistant-thread-store";
-import { lastChatMessagesSql } from "@/lib/chat-thread-access";
+import { LAST_CHAT_MESSAGES, lastChatMessagesSql } from "@/lib/chat-thread-access";
 
 /**
  * May `actorUserId` access team `teamId`'s chat thread? A team chat is visible
@@ -114,7 +114,8 @@ export type ChatForFile = ChatThreadAccessInputs & {
  * the caller's transaction, which reads the grants of a project beside it. It reads
  * the messages only for the actor's own chat in the active organization and for the
  * chat of a team that the actor sees and may write for. The file of a project
- * carries none, because a project is open to more people than the chat. As in the
+ * carries none, because a project is open to more people than the chat; neither does
+ * a chat with an id that the signals of the file cannot hold. As in the
  * loader above, the caller decides with `evaluateChatThreadAccess` whether the actor
  * sees the chat.
  */
@@ -130,7 +131,7 @@ export async function readChatForFile(
     SELECT chat.owner_user_id, chat.team_id, chat.org_id, chat.project_id,
            project.id AS found_project_id, project.organization_id AS project_org_id, project.archived_at,
            person.is_admin, team.sees, team.writes,
-           CASE WHEN chat.project_id IS NULL AND (
+           CASE WHEN ${threadId.length <= LAST_CHAT_MESSAGES.threadIdChars} AND chat.project_id IS NULL AND (
              (chat.owner_user_id = ${actorUserId} AND chat.org_id = ${activeOrgId})
              OR (chat.owner_user_id IS NULL AND (team.sees OR person.is_admin) AND team.writes)
            ) THEN ${sql.raw(lastChatMessagesSql({ schema, threadId: "chat.id" }))} END AS messages

@@ -268,10 +268,22 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
       .map((entry) => path.join(entry.parentPath, entry.name))
       .sort();
 
+  const isStaged = (file: string) => file.includes(`${path.sep}.staging${path.sep}`);
+  const staged = () => filesInStore().filter(isStaged);
+  const published = () => filesInStore().filter((file) => !isStaged(file));
+
+  /** One file is new in the store with these bytes, and none is left waiting. */
+  function expectPublished(before: string[], bytes: string) {
+    const added = published().filter((file) => !before.includes(file));
+    expect(added.map((file) => readFileSync(file, "utf8"))).toEqual([bytes]);
+    expect(staged()).toEqual([]);
+  }
+
   it("a stored file is in the store", async () => {
-    const before = filesInStore();
-    await upload("personal");
-    expect(filesInStore()).toHaveLength(before.length + 1);
+    const before = published();
+    const bytes = randomUUID();
+    expect(await send("personal", bytes)).toMatchObject({ status: 201, files: [ofPerson("ada")] });
+    expectPublished(before, bytes);
   });
 
   // Every upload has bytes of its own, so a file left behind is a new one.
@@ -294,12 +306,10 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
   });
 
   it("asks for the place once, after the last byte and before the file is kept", async () => {
-    const before = filesInStore();
-    const staged = () => filesInStore().filter((file) => file.includes(`${path.sep}.staging${path.sep}`));
+    const before = published();
     let keptWhenAsked: string[] | undefined;
     placeAsked.mockImplementation(() => {
-      const waiting = staged();
-      keptWhenAsked = filesInStore().filter((file) => !waiting.includes(file));
+      keptWhenAsked = published();
     });
     let bytes!: ReadableStreamDefaultController<Uint8Array>;
     const answer = send("team", new ReadableStream<Uint8Array>({ start: (controller) => void (bytes = controller) }));
@@ -312,16 +322,17 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
     expect(await answer).toMatchObject({ status: 201, files: [inTeam("team")] });
     expect(placeAsked).toHaveBeenCalledOnce();
     expect(keptWhenAsked).toEqual(before);
-    expect(filesInStore()).toHaveLength(before.length + 1);
+    expectPublished(before, "bytesbytes");
   });
 
   /** The first half of the file arrives, then the statement runs, then the rest arrives. */
   async function uploadWhile(statement: string, threadId: string) {
     let bytes!: ReadableStreamDefaultController<Uint8Array>;
     const half = () => bytes.enqueue(new TextEncoder().encode(randomUUID()));
+    expect(staged()).toEqual([]);
     const answer = send(encodeURIComponent(threadId), new ReadableStream<Uint8Array>({ start: (controller) => void (bytes = controller) }));
     half();
-    await vi.waitFor(() => expect(filesInStore().some((file) => file.includes(`${path.sep}.staging${path.sep}`))).toBe(true));
+    await vi.waitFor(() => expect(staged()).toHaveLength(1));
     expect(placeAsked).not.toHaveBeenCalled();
     await db.query(statement);
     half();
@@ -439,19 +450,19 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
   });
 
   it.each([
-    "bob",
-    "bob, of her team",
-    "bob, without an organization",
-    "bob, in her project",
-    "team she is not in",
-    "team of her second organization",
-    "team of a foreign organization",
-    "personal, second organization",
-    "personal, without an organization",
-    "without a place",
-    "project own",
-  ])("%s: the messages do not leave the database", async (threadId) => {
-    await upload(threadId);
+    ["bob", 201],
+    ["bob, of her team", 201],
+    ["bob, without an organization", 201],
+    ["bob, in her project", 201],
+    ["team she is not in", 403],
+    ["team of her second organization", 403],
+    ["team of a foreign organization", 201],
+    ["personal, second organization", 201],
+    ["personal, without an organization", 201],
+    ["without a place", 201],
+    ["project own", 201],
+  ])("%s: the messages do not leave the database (%i)", async (threadId, status) => {
+    expect((await upload(threadId)).status).toBe(status);
     expect(chatRead).toHaveBeenCalled();
     expect(returned()).not.toContain("said in");
   });
@@ -491,6 +502,7 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
   it("reads as many messages, and as much of each, as a file may carry", () => {
     expect(LAST_CHAT_MESSAGES).toEqual({
       count: CLASSIFIER_SIGNALS_CAPS.maxChatMessages, chars: CLASSIFIER_SIGNALS_CAPS.maxChatMessageContentChars,
+      threadIdChars: CLASSIFIER_SIGNALS_CAPS.maxThreadIdChars,
     });
   });
 
@@ -580,6 +592,7 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
     await db.query(messages);
     expect(await upload(`${prefix}-team`)).toMatchObject({ status: 201, files: [inTeam("team")] });
     expect(await chatOfFile()).toBeUndefined();
+    expect(returned()).not.toContain("said in");
     await db.query("TRUNCATE cinatra.objects, cinatra.representation CASCADE");
     expect(await upload(`${prefix}-project`)).toMatchObject({ status: 201, files: [inProject("own")] });
     expect(await chatOfFile()).toBeUndefined();
@@ -642,10 +655,11 @@ describe.skipIf(!enabled)("the place of a file added in a chat, on a real databa
         `UPDATE cinatra.assistant_turns SET content = jsonb_set(content, '{content}', to_jsonb($1::text)) WHERE thread_id = $2`,
         [said + "\u{1F600}", "team she is not in"],
       );
-      const before = filesInStore();
-      expect(await upload("team she is not in")).toMatchObject({ status: 201, files: [inTeam("other")] });
+      const before = published();
+      const bytes = randomUUID();
+      expect(await send(encodeURIComponent("team she is not in"), bytes)).toMatchObject({ status: 201, files: [inTeam("other")] });
       expect(await chatOfFile()).toEqual({ threadId: "team she is not in", messages: [{ role: "user", content: said }] });
-      expect(filesInStore()).toHaveLength(before.length + 1);
+      expectPublished(before, bytes);
     });
 
     it("who is not in the organization of the team gives the file the messages of its chat too", async () => {
