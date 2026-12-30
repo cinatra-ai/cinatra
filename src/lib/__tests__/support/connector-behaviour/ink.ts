@@ -8,6 +8,7 @@ import { headers as requestHeaders } from "./headers"
 import { connect, freshDatabase } from "./database"
 
 const name = "@sample/ink-connector"
+export const answers = { "GET https://api.ink.invalid/v1/account": { name: "Made-up account" } }
 export const record: NormalizedExtensionRecord = {
   packageName: name, scope: "sample", kind: "connector", version: "1.0.0", sourceDir: "", serverEntry: "./register",
   hasOas: false, hasMcpModule: false, hasSetupPage: false, hasSettingsPage: false, uiSurface: null,
@@ -71,6 +72,19 @@ export function register({ ui, capabilities }: ExtensionHostContext) {
           resolve()
         }).on("error", reject)
       }).catch(() => undefined)
+    }
+    const account = "https://api.ink.invalid/v1/account"
+    if (mode?.startsWith("account")) {
+      const version = mode === "account, newer library" ? "2.0.0" : "1.0.0"
+      const response = await fetch(account + (mode === "account, other page" ? "/other" : "?fields=name"), {
+        headers: {
+          "x-api-key": credentials.apiKey, "x-ink": "blue", "x-stainless-retry-count": "0",
+          // Written out here, and not taken from the list that leaves them out.
+          "x-goog-api-client": version, "x-stainless-arch": version, "x-stainless-lang": version, "x-stainless-os": version,
+          "x-stainless-package-version": version, "x-stainless-runtime": version, "x-stainless-runtime-version": version,
+        },
+      })
+      return await response.json()
     }
     if (mode === "unknown") {
       await fetch(url + "/unknown", { headers }).then(response => response.json()).catch(() => undefined)
