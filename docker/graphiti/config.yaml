@@ -11,8 +11,8 @@
 #   * this file holds everything STATIC — transport, database wiring shape,
 #     entity/edge vocabulary. It is committed, readable, and diffable.
 #   * ENVIRONMENT VARIABLES hold everything that depends on what the OPERATOR
-#     configured in the app: which extraction provider, its key, which embedder,
-#     and the embedder's endpoint. They override the placeholders here.
+#     configured in the app: which extraction provider and its key. They
+#     override the placeholders here.
 #
 # NOTHING SECRET IS WRITTEN HERE — OR ANYWHERE ELSE UNDER docker/. There is no
 # generated env file: scripts/gen-graphiti-env.mjs resolves the key in memory and
@@ -75,12 +75,12 @@ embedder:
   # Overridden by EMBEDDER__PROVIDER / EMBEDDER__MODEL / EMBEDDER__DIMENSIONS /
   # EMBEDDER__PROVIDERS__OPENAI__API_URL from the generated env file.
   #
-  # The embedder is ALWAYS addressed through the `openai` provider shape,
-  # whether it is hosted OpenAI or the local `kg-embedder` service — upstream's
-  # OpenAI embedder branch forwards `base_url` to the SDK precisely so an
-  # OpenAI-compatible endpoint can stand in. Keeping one shape is also what
-  # makes the reranker resolution deterministic (see docker/graphiti/Dockerfile
-  # on why sentence-transformers is not installed).
+  # The embedder is ALWAYS the local `kg-embedder` service, whatever key there is
+  # (why: scripts/gen-graphiti-env.mjs), addressed through the `openai` provider
+  # shape — upstream's OpenAI embedder branch forwards `base_url` to the SDK
+  # precisely so an OpenAI-compatible endpoint can stand in. Keeping one shape is
+  # also what makes the reranker resolution deterministic (see
+  # docker/graphiti/Dockerfile on why sentence-transformers is not installed).
   provider: "openai"
   model: "bge-small-en-v1.5"
   dimensions: 384

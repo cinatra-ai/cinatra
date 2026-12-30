@@ -44,8 +44,8 @@
 # `sentence-transformers` (and therefore torch, ~2.5 GB) for exactly ONE thing:
 # the local BGE cross-encoder that `CrossEncoderFactory` falls back to when
 # NEITHER the LLM nor the embedder provider has a native reranker. cinatra always
-# configures the embedder as the `openai` provider shape (hosted OpenAI, or the
-# local OpenAI-compatible `kg-embedder` service — see docker/kg-embedder), so
+# configures the embedder as the `openai` provider shape (the local
+# OpenAI-compatible `kg-embedder` service — see docker/kg-embedder), so
 # `_reranker_for_provider('embedder', ...)` always returns an OpenAIRerankerClient
 # and the BGE branch is unreachable. On top of that, the recall path
 # (`search_nodes`) uses NODE_HYBRID_SEARCH_RRF, which is reciprocal-rank fusion

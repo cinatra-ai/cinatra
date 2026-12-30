@@ -52,9 +52,7 @@ import {
   GRAPHITI_GENERATED_NAMES,
   GRAPHITI_KEY_NAMES,
   GRAPHITI_NO_LLM_SENTINEL,
-  HOSTED_EMBEDDER_API_URL,
-  HOSTED_EMBEDDER_DIMENSIONS,
-  HOSTED_EMBEDDER_MODEL,
+  HOSTED_LLM_API_URL,
   LOCAL_EMBEDDER_API_URL,
   LOCAL_EMBEDDER_DIMENSIONS,
   LOCAL_EMBEDDER_MODEL,
@@ -214,14 +212,16 @@ function settingNames(section) {
 const { llm, embedder } = parse(composeText("docker/graphiti/config.yaml"), { merge: true });
 const providerSections = { llm, embedder };
 const PROVIDER_PREFIXES = Object.keys(providerSections).map((section) => `${section.toUpperCase()}__`);
-const generated = readCompose(composeOverrideText()).file.services.graphiti;
-const PROVIDER_NAMES = new Set([
-  ...environmentOf(generated).map(([name]) => name),
-  ...settingNames(providerSections),
-]);
 
+/** Every provider setting: what the generated file writes, and what our
+ *  configuration names in its two provider sections. */
+let providerNames;
 function isProviderSetting(name) {
-  return PROVIDER_NAMES.has(name) || PROVIDER_PREFIXES.some((prefix) => name.startsWith(prefix));
+  providerNames ??= new Set([
+    ...environmentOf(readCompose(composeOverrideText()).file.services.graphiti).map(([written]) => written),
+    ...settingNames(providerSections),
+  ]);
+  return providerNames.has(name) || PROVIDER_PREFIXES.some((prefix) => name.startsWith(prefix));
 }
 
 /** A volume in its short or long form. */
@@ -398,72 +398,39 @@ afterEach(() => {
 });
 
 describe("buildGraphitiEnv (pure)", () => {
-  it("carries ONE resolved key under all three names the image reads", () => {
-    const { env, hasKey, embedder } = buildGraphitiEnv(FAKE_KEY);
+  it("carries ONE resolved key under both names extraction reads", () => {
+    const { env, hasKey } = buildGraphitiEnv(FAKE_KEY);
     expect(hasKey).toBe(true);
     for (const name of GRAPHITI_KEY_NAMES) expect(env[name]).toBe(FAKE_KEY);
-    // cinatra#2591 deliverable 3: "configured provider embeddings WHERE
-    // AVAILABLE, local Sentence-Transformers as the default FLOOR". OpenAI
-    // publishes an embeddings API, so a keyed OpenAI install embeds on its own
-    // key — no second vendor, and the local service is not involved.
-    //
-    // THE ENDPOINT MUST BE RESTATED. config.yaml defaults the embedder base URL
-    // to the no-egress local address (`http://kg-embedder:8080/v1`) so an
-    // un-generated bring-up cannot reach a vendor — the same trap the LLM half
-    // undoes one line above. Leaving it defaulted here would ask for
-    // text-embedding-3-small at 1536 wide and be SERVED bge-small-en-v1.5 at 384
-    // by the local service, which ignores the requested model name. graphiti
-    // declares the width up front, so that mismatch is compared silently wrongly
-    // rather than refused loudly. This assertion is the only thing standing
-    // between the declaration and the service.
-    expect(embedder).toBe("openai");
-    expect(env.EMBEDDER__PROVIDER).toBe("openai");
-    expect(env.EMBEDDER__PROVIDERS__OPENAI__API_URL).toBe(HOSTED_EMBEDDER_API_URL);
-    expect(env.EMBEDDER__PROVIDERS__OPENAI__API_URL).not.toBe(LOCAL_EMBEDDER_API_URL);
-    expect(env.EMBEDDER__MODEL).toBe(HOSTED_EMBEDDER_MODEL);
-    expect(env.EMBEDDER__DIMENSIONS).toBe(HOSTED_EMBEDDER_DIMENSIONS);
+    // config.yaml defaults the LLM base URL to the no-egress local address.
+    expect(env.LLM__PROVIDERS__OPENAI__API_URL).toBe(HOSTED_LLM_API_URL);
     // The ONLY values in the file are the resolved key plus non-secret
     // selection metadata — never a second credential.
     const secretish = Object.entries(env).filter(([, v]) => v === FAKE_KEY).map(([k]) => k);
     expect(secretish.sort()).toEqual([...GRAPHITI_KEY_NAMES].sort());
   });
 
-  // cinatra#2591 — THE WIDTH INVARIANT, asserted across EVERY arm at once.
-  //
-  // The keyed-OpenAI defect this pins was a declaration and an endpoint that
-  // disagreed: 1536 declared, a 384-wide local service serving it. A per-arm
-  // assertion catches that arm; this one catches the NEXT arm too, because the
-  // rule is not "the keyed branch is right", it is "the width you declare must
-  // be the width the endpoint you name actually serves".
-  it("declares the width the endpoint it names actually serves — every arm", () => {
-    const arms = [
-      { label: "keyless", built: buildGraphitiEnv("") },
-      { label: "keyed-openai", built: buildGraphitiEnv(FAKE_KEY) },
-      { label: "keyed-anthropic", built: buildGraphitiEnv(FAKE_ANTHROPIC_KEY, "anthropic") },
-    ];
-    // The two endpoints this product can name, and the width each one serves.
-    // LOCAL is baked into docker/kg-embedder; HOSTED is OpenAI's published width
-    // for the model named alongside it.
-    const servedWidth = {
-      [LOCAL_EMBEDDER_API_URL]: { dimensions: LOCAL_EMBEDDER_DIMENSIONS, model: LOCAL_EMBEDDER_MODEL },
-      [HOSTED_EMBEDDER_API_URL]: { dimensions: HOSTED_EMBEDDER_DIMENSIONS, model: HOSTED_EMBEDDER_MODEL },
+  // An indexer without a key already writes vectors, and one stored vector of
+  // another width makes Neo4j refuse every search. So the embedder must not
+  // depend on the key: it may be added, exchanged or removed at any time.
+  it("names the same embedder and width for no key, an Anthropic key and an OpenAI key", () => {
+    const embedderOf = ({ env, embedder }) => ({
+      embedder,
+      settings: Object.fromEntries(Object.entries(env).filter(([name]) => name.startsWith("EMBEDDER__"))),
+    });
+    const local = {
+      embedder: "local",
+      settings: {
+        EMBEDDER__PROVIDER: "openai",
+        EMBEDDER__MODEL: LOCAL_EMBEDDER_MODEL,
+        EMBEDDER__DIMENSIONS: LOCAL_EMBEDDER_DIMENSIONS,
+        EMBEDDER__PROVIDERS__OPENAI__API_URL: LOCAL_EMBEDDER_API_URL,
+        EMBEDDER__PROVIDERS__OPENAI__API_KEY: LOCAL_EMBEDDER_PLACEHOLDER_KEY,
+      },
     };
-
-    for (const { label, built } of arms) {
-      const url = built.env.EMBEDDER__PROVIDERS__OPENAI__API_URL;
-      // Never left to the config.yaml default: that default is the no-egress
-      // local address, so an arm that omits the URL silently inherits the local
-      // service whatever it declares.
-      expect(url, `${label}: names no embedder endpoint`).toBeTruthy();
-      const served = servedWidth[url];
-      expect(served, `${label}: names an endpoint of unknown width (${url})`).toBeTruthy();
-      expect(built.env.EMBEDDER__DIMENSIONS, `${label}: declared width`).toBe(served.dimensions);
-      expect(built.env.EMBEDDER__MODEL, `${label}: declared model`).toBe(served.model);
-      // And the `embedder` label the caller LOGS must agree with the wire.
-      expect(built.embedder, `${label}: reported embedder`).toBe(
-        url === LOCAL_EMBEDDER_API_URL ? "local" : "openai",
-      );
-    }
+    expect(embedderOf(buildGraphitiEnv(""))).toEqual(local);
+    expect(embedderOf(buildGraphitiEnv(FAKE_ANTHROPIC_KEY, "anthropic"))).toEqual(local);
+    expect(embedderOf(buildGraphitiEnv(FAKE_KEY, "openai"))).toEqual(local);
   });
 
   // cinatra#2591 deliverable 2 — MULTI-PROVIDER EXTRACTION.
@@ -608,7 +575,7 @@ describe("the generated names are the whole set", () => {
 });
 
 describe("the child environment handed to compose", () => {
-  it("carries the resolved key under all three names the image reads", () => {
+  it("carries the resolved key under both names extraction reads", () => {
     const { env } = buildGraphitiEnv(FAKE_KEY);
     const child = composeChildEnv(env, { PATH: "/usr/bin" });
     for (const name of GRAPHITI_KEY_NAMES) expect(settingsIn(child)[name]).toBe(FAKE_KEY);
@@ -935,7 +902,7 @@ describe("the old plaintext file is swept away", () => {
   it("DELETES a pre-existing file that carries a key, and says so LOUDLY", async () => {
     writeFileSync(
       legacyPath(),
-      GRAPHITI_KEY_NAMES.map((name) => `${name}=${FAKE_KEY}`).join("\n"),
+      [...GRAPHITI_KEY_NAMES, "EMBEDDER__PROVIDERS__OPENAI__API_KEY"].map((name) => `${name}=${FAKE_KEY}`).join("\n"),
       { mode: 0o600 },
     );
 
@@ -1056,12 +1023,13 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
   // indexer just behaves as if it were configured differently — so the
   // agreement is asserted here instead of being trusted.
   /** A value for every name a shell or a `.env` file could hold. */
-  const STRAY = Object.fromEntries(
-    GRAPHITI_GENERATED_NAMES.flatMap((name) => [
-      [name, "stray"],
-      [composeVariableName(name), "stray"],
-    ]),
-  );
+  const strayValues = () =>
+    Object.fromEntries(
+      GRAPHITI_GENERATED_NAMES.flatMap((name) => [
+        [name, "stray"],
+        [composeVariableName(name), "stray"],
+      ]),
+    );
 
   it("writes every generated name with its keyless value, and no others", () => {
     expect(Object.keys(KEYLESS).sort()).toEqual([...GRAPHITI_GENERATED_NAMES].sort());
@@ -1074,7 +1042,7 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     const words = indexerStartCommand(start);
     const files = words.flatMap((word, i) => (word === "-f" ? [words[i + 1]] : []));
     const texts = files.filter((file) => file !== GENERATOR_FILE).map(composeText);
-    expect(containerSettings(texts, STRAY)).toEqual(KEYLESS);
+    expect(containerSettings(texts, strayValues())).toEqual(KEYLESS);
   });
 
   // Each file for itself, before any merge: a variable of ANY name would be a
@@ -1211,7 +1179,10 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     expect(providerFaults(text)).toEqual([]);
   });
 
-  it("reads the generator's names, all of them and no others, in the generator's file", () => {
+  // red-first-expect: composeOverrideText is not a function
+  it("reads the generator's names, all of them and no others, in the generator's file", async () => {
+    // Imported here, so that this test names what is missing in an older generator.
+    const { composeOverrideText } = await import("../gen-graphiti-env.mjs");
     expect(graphiti(composeOverrideText()).settings).toEqual(
       Object.fromEntries(
         GRAPHITI_GENERATED_NAMES.map((name) => [
@@ -1229,7 +1200,7 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
   ])("gives the container what the generator set, over `.env` (%s)", (_, key, provider) => {
     const { env } = buildGraphitiEnv(key, provider);
     // Compose takes its process environment before the `.env` file.
-    const variables = { ...STRAY, ...composeChildEnv(env, {}) };
+    const variables = { ...strayValues(), ...composeChildEnv(env, {}) };
     expect(containerSettings([composeText("docker-compose.yml"), composeOverrideText()], variables)).toEqual({
       ...KEYLESS,
       ...env,
@@ -1307,6 +1278,13 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     // The server takes the last `--config`; words after its path are its own.
     const at = words.lastIndexOf("--config");
     expect(at).toBeGreaterThan(-1);
+    // Neither the image nor the service has an entrypoint, so this command replaces all of its CMD: the
+    // program and its start have to be written out here as well.
+    const dockerfile = composeText("docker/graphiti/Dockerfile");
+    expect(dockerfile).not.toMatch(/^ENTRYPOINT\b/m);
+    for (const text of texts) expect(readCompose(text).file.services?.graphiti ?? {}).not.toHaveProperty("entrypoint");
+    const [, imageCommand] = dockerfile.match(/^CMD (\[.*\])$/m) ?? [];
+    expect(words.slice(0, at)).toEqual(JSON.parse(imageCommand));
     expect(words.filter((word) => typeof word === "string" && word.startsWith("--config="))).toEqual([]);
     const target = words[at + 1];
     expect(mounts[target]).toEqual({ source: "./docker/graphiti/config.yaml", target, readOnly: true });

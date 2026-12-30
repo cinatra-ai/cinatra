@@ -19,7 +19,7 @@
 // regardless of which path the live smoke test confirms.
 //
 // To run manually:
-//   npm run kg:up   # production compose files: npm run kg:up:prod
+//   docker compose up -d graphiti neo4j   # in your dev compose
 //   RUN_GRAPHITI_SMOKE=1 pnpm --filter @cinatra-ai/objects test --run \
 //     -t "search_nodes preserves cinatra_object_id"
 //

@@ -168,42 +168,44 @@ import { containsKeyShapedValue, findKeyShapedLines } from "./lib/key-shaped-val
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 
-// The keys that carry the resolved provider KEY. It uses pydantic-settings
-// (`__` nested delimiter) for its own config AND graphiti_core reads the bare
-// OPENAI_API_KEY during internal initialization, so all three carry the same
-// value. Every other setting (database wiring, SEMAPHORE_LIMIT) is
-// static and stays in the compose `environment:` block: those are not
-// interpolated, share no key with this file, and so never hit the
-// empty-override trap.
-export const GRAPHITI_KEY_NAMES = [
-  "LLM__PROVIDERS__OPENAI__API_KEY",
-  "EMBEDDER__PROVIDERS__OPENAI__API_KEY",
-  "OPENAI_API_KEY",
-];
+// The variables that carry a resolved OpenAI key. The server reads its own
+// through pydantic-settings (`__` nested delimiter), and graphiti_core reads the
+// bare OPENAI_API_KEY during internal initialization. The embedder's key is not
+// one of them: the embedder is always the local service. Every other setting
+// (database wiring, SEMAPHORE_LIMIT) is static and stays in the compose
+// `environment:` block: those are not interpolated, share no key with this file,
+// and so never hit the empty-override trap.
+export const GRAPHITI_KEY_NAMES = ["LLM__PROVIDERS__OPENAI__API_KEY", "OPENAI_API_KEY"];
 
 // The Anthropic extraction key's own variable (cinatra#2591 deliverable 2). It
-// is deliberately NOT in GRAPHITI_KEY_NAMES: those three all carry the SAME
-// OpenAI value, and an Anthropic key must never be written into any of them.
-// `OPENAI_API_KEY` in particular is read by graphiti_core during init and by the
-// EMBEDDER's OpenAI-shaped client — on an Anthropic install that client points
-// at the local floor, so putting the Anthropic key there would both be wrong
-// and put a credential on a wire that has no business seeing it.
+// is deliberately NOT in GRAPHITI_KEY_NAMES: those carry the OpenAI value, and an
+// Anthropic key must never be written into any of them.
 export const GRAPHITI_ANTHROPIC_KEY_NAME = "LLM__PROVIDERS__ANTHROPIC__API_KEY";
 
-/** Every variable that can carry a REAL credential, across both providers.
- *  `shouldPreserveExisting` scans this set. */
-export const GRAPHITI_ALL_KEY_NAMES = [...GRAPHITI_KEY_NAMES, GRAPHITI_ANTHROPIC_KEY_NAME];
+/** Every variable that can carry a REAL credential in a file of the old road,
+ *  where the embedder carried the OpenAI key too. */
+export const GRAPHITI_ALL_KEY_NAMES = [
+  ...GRAPHITI_KEY_NAMES,
+  "EMBEDDER__PROVIDERS__OPENAI__API_KEY",
+  GRAPHITI_ANTHROPIC_KEY_NAME,
+];
 
 // ---------------------------------------------------------------------------
 // THE EMBEDDER FLOOR, AND A BOOT CRASH IT ALSO FIXES (cinatra#2591).
 //
 // EMBEDDER. Graphiti ranks on embeddings, and every embedder provider it
-// supports is a paid hosted API (Anthropic has none at all). So when the app has
-// a usable OpenAI key, the embedder rides that key; otherwise it falls back to
-// the LOCAL `kg-embedder` service, which speaks the OpenAI `/v1/embeddings`
-// contract over a baked-in sentence-transformers model. Upstream's OpenAI
-// embedder branch forwards `base_url` to the SDK precisely so a local endpoint
-// can stand in.
+// supports is a paid hosted API (Anthropic has none at all). So the embedder is
+// ALWAYS the LOCAL `kg-embedder` service, which speaks the OpenAI
+// `/v1/embeddings` contract over a baked-in sentence-transformers model.
+// Upstream's OpenAI embedder branch forwards `base_url` to the SDK precisely so a
+// local endpoint can stand in.
+//
+// ALWAYS, also with an OpenAI key, because the width of the vectors must not
+// change with the key. The indexer writes from its first start, with no key at
+// all, and a search compares the query with every stored vector: one vector of
+// another width makes Neo4j refuse the whole search ("Invalid argument to the
+// function vector.similarity.cosine"). A provider's own embeddings need a rebuild
+// of the graph from the stored rows with them.
 //
 // The floor is not a consolation prize: since cinatra#2591 seeds a deterministic
 // anchor node per projected row, RANKING depends on the embedder and not on
@@ -247,8 +249,7 @@ export const NO_EGRESS_LLM_API_URL = "http://kg-embedder:8080/v1";
 /** Where the local embedder answers on the compose network. */
 export const LOCAL_EMBEDDER_API_URL = "http://kg-embedder:8080/v1";
 /** Model + width baked into docker/kg-embedder. `dimensions` MUST match the
- *  model: graphiti declares the width up front and a mismatch produces vectors
- *  the store compares silently wrongly rather than loudly. */
+ *  model: the server cuts a longer vector to it. */
 export const LOCAL_EMBEDDER_MODEL = "bge-small-en-v1.5";
 export const LOCAL_EMBEDDER_DIMENSIONS = "384";
 /** The OpenAI SDK refuses to construct without a non-empty key, and the local
@@ -256,28 +257,17 @@ export const LOCAL_EMBEDDER_DIMENSIONS = "384";
  *  published to a host interface). This is a placeholder, not a credential. */
 export const LOCAL_EMBEDDER_PLACEHOLDER_KEY = "cinatra-local-embedder";
 
-/** The HOSTED embedder — cinatra#2591 deliverable 3's "configured provider
- *  embeddings where available". OpenAI publishes an embeddings API, so a keyed
- *  OpenAI install ranks on its own key and the local floor stays what it is
- *  named: a floor for installs that have no embeddings vendor (keyless, and
- *  Anthropic, which publishes none).
- *
- *  THE URL IS NOT OPTIONAL. config.yaml defaults the embedder base URL to the
- *  no-egress LOCAL address for the same reason it defaults the LLM one — an
- *  un-generated `docker compose up` must boot and must not reach a vendor. So a
- *  configured install has to put the real endpoint back EXPLICITLY, exactly as
- *  the LLM half does. Omitting it does not fall back to something harmless: it
- *  asks for `text-embedding-3-small` at 1536 wide and is served
- *  `bge-small-en-v1.5` at 384 by the local service, which ignores the requested
- *  model name. graphiti declares the width up front, so the mismatch is compared
- *  silently wrongly rather than refused loudly.
- *
- *  MODEL, WIDTH and URL are therefore one decision, and the generator's tests
- *  assert them as one across every arm. */
+/** The embedder settings of every configuration, whatever key there is. */
+const EMBEDDER_ENV = {
+  EMBEDDER__PROVIDER: "openai",
+  EMBEDDER__MODEL: LOCAL_EMBEDDER_MODEL,
+  EMBEDDER__DIMENSIONS: LOCAL_EMBEDDER_DIMENSIONS,
+  EMBEDDER__PROVIDERS__OPENAI__API_URL: LOCAL_EMBEDDER_API_URL,
+  EMBEDDER__PROVIDERS__OPENAI__API_KEY: LOCAL_EMBEDDER_PLACEHOLDER_KEY,
+};
+
+/** Where extraction goes with an OpenAI key. */
 export const HOSTED_LLM_API_URL = "https://api.openai.com/v1";
-export const HOSTED_EMBEDDER_API_URL = HOSTED_LLM_API_URL;
-export const HOSTED_EMBEDDER_MODEL = "text-embedding-3-small";
-export const HOSTED_EMBEDDER_DIMENSIONS = "1536";
 
 // Parse a dotenv file into a flat object. Mirrors gen-nango-env.mjs /
 // gen-wayflow-env.mjs (same regex) so the parsers never drift.
@@ -317,11 +307,7 @@ export function buildGraphitiEnv(apiKey, provider = "openai") {
         LLM__PROVIDER: "openai",
         LLM__PROVIDERS__OPENAI__API_KEY: GRAPHITI_NO_LLM_SENTINEL,
         LLM__PROVIDERS__OPENAI__API_URL: NO_EGRESS_LLM_API_URL,
-        EMBEDDER__PROVIDER: "openai",
-        EMBEDDER__MODEL: LOCAL_EMBEDDER_MODEL,
-        EMBEDDER__DIMENSIONS: LOCAL_EMBEDDER_DIMENSIONS,
-        EMBEDDER__PROVIDERS__OPENAI__API_URL: LOCAL_EMBEDDER_API_URL,
-        EMBEDDER__PROVIDERS__OPENAI__API_KEY: LOCAL_EMBEDDER_PLACEHOLDER_KEY,
+        ...EMBEDDER_ENV,
       },
       hasKey: false,
       embedder: "local",
@@ -335,11 +321,9 @@ export function buildGraphitiEnv(apiKey, provider = "openai") {
   // the embedder floor was built for: extraction hosted, ranking local, exactly
   // ONE vendor in the install.
   //
-  // The three GRAPHITI_KEY_NAMES variables are still written, and NOT with the
-  // Anthropic key: they carry the local embedder's placeholder, because
-  // graphiti_core reads the bare OPENAI_API_KEY during init and the embedder's
-  // OpenAI-shaped client reads the other two. Pointing them at the local floor
-  // keeps the Anthropic credential on exactly one variable.
+  // OPENAI_API_KEY is written as well, NOT with the Anthropic key: it carries the
+  // local embedder's placeholder, because graphiti_core reads it during init. So
+  // the Anthropic credential stays on exactly one variable.
   if (provider === "anthropic") {
     return {
       env: {
@@ -348,11 +332,7 @@ export function buildGraphitiEnv(apiKey, provider = "openai") {
         // config.yaml already carries the real Anthropic base URL (it has no
         // no-egress default to undo — an Anthropic block with a local URL could
         // never serve anything), so it is not restated here.
-        EMBEDDER__PROVIDER: "openai",
-        EMBEDDER__MODEL: LOCAL_EMBEDDER_MODEL,
-        EMBEDDER__DIMENSIONS: LOCAL_EMBEDDER_DIMENSIONS,
-        EMBEDDER__PROVIDERS__OPENAI__API_URL: LOCAL_EMBEDDER_API_URL,
-        EMBEDDER__PROVIDERS__OPENAI__API_KEY: LOCAL_EMBEDDER_PLACEHOLDER_KEY,
+        ...EMBEDDER_ENV,
         OPENAI_API_KEY: LOCAL_EMBEDDER_PLACEHOLDER_KEY,
       },
       hasKey: true,
@@ -361,21 +341,22 @@ export function buildGraphitiEnv(apiKey, provider = "openai") {
     };
   }
 
-  // KEYED, OPENAI. Extraction and embeddings both ride the configured key, and
-  // BOTH base URLs are restated. config.yaml defaults each of them to the
-  // no-egress local address so a bare `docker compose up` (no generated file)
-  // cannot talk to a vendor; a configured install must put the real endpoint
-  // back explicitly, on both halves. Restating only the LLM half would leave the
-  // embedder pointed at the local 384-wide service under a 1536 declaration.
-  const env = {};
-  for (const name of GRAPHITI_KEY_NAMES) env[name] = usable;
-  env.LLM__PROVIDER = "openai";
-  env.LLM__PROVIDERS__OPENAI__API_URL = HOSTED_LLM_API_URL;
-  env.EMBEDDER__PROVIDER = "openai";
-  env.EMBEDDER__MODEL = HOSTED_EMBEDDER_MODEL;
-  env.EMBEDDER__DIMENSIONS = HOSTED_EMBEDDER_DIMENSIONS;
-  env.EMBEDDER__PROVIDERS__OPENAI__API_URL = HOSTED_EMBEDDER_API_URL;
-  return { env, hasKey: true, embedder: "openai", rejected: null };
+  // KEYED, OPENAI. The key is for extraction only. The base URL is restated:
+  // config.yaml defaults it to the no-egress local address so a bare
+  // `docker compose up` cannot talk to a vendor, and a configured install must
+  // put the real endpoint back explicitly.
+  return {
+    env: {
+      LLM__PROVIDER: "openai",
+      LLM__PROVIDERS__OPENAI__API_KEY: usable,
+      LLM__PROVIDERS__OPENAI__API_URL: HOSTED_LLM_API_URL,
+      ...EMBEDDER_ENV,
+      OPENAI_API_KEY: usable,
+    },
+    hasKey: true,
+    embedder: "local",
+    rejected: null,
+  };
 }
 
 /** Every variable name ANY arm can emit — the union across keyless, keyed-OpenAI
@@ -749,7 +730,7 @@ function runCommand(command, args, env, input) {
  *   log?: (msg: string) => void,
  *   warn?: (msg: string) => void,
  * }} options
- * @returns {Promise<{state: "configured"|"absent", embedder: "openai"|"local",
+ * @returns {Promise<{state: "configured"|"absent", embedder: "local",
  *                    keyCount: number, ran: boolean, status: number, wrote: boolean,
  *                    swept: string[], sweptKeyBearing: string[]}>}
  */
