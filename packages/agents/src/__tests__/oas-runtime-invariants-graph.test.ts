@@ -3,6 +3,7 @@
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
+import { inputGateMountFindings } from "../../../extensions/check/src/agent-flow-runtime.mjs";
 import { unsatisfiableHiddenInputFindings } from "../../../extensions/check/src/agent-flow-inputs.mjs";
 import { scanOasForRuntimeInvariantFindings } from "../validate-oas-runtime-invariants";
 
@@ -188,5 +189,32 @@ describe("the hidden inputs of a flow (OAS-RUNTIME-014), read in the check packa
     expect(titles({ flowInputDefaults: new Set(["secret"]) })).toEqual([]);
     expect(titles({}, (title) => title === "secret")).toEqual([]);
     expect(titles({ startHidden: ["cinatra_run_id", "agent_run_id"] })).toEqual([]);
+  });
+});
+
+describe("an input gate of a flow (OAS-RUNTIME-013), read in the check package", () => {
+  const gate = (more: Json) => inputGateMountFindings({ component_type: "InputMessageNode", id: "ask", ...more });
+
+  // red-first-expect: is not a function
+  it("finds nothing in a gate with one text output and plain input names", () => {
+    expect(gate({ inputs: [text("topic")], outputs: [text("answer")] })).toEqual([]);
+  });
+
+  // red-first-expect: is not a function
+  it("finds a gate with two outputs and one that is authored as the plugin form", () => {
+    expect(gate({ outputs: [text("a"), text("b")] }).map((f) => [f.code, f.location])).toEqual([["OAS-RUNTIME-013", "$"]]);
+    expect(inputGateMountFindings({ component_type: "PluginInputMessageNode", name: "ask" }).map((f) => f.code)).toEqual(["OAS-RUNTIME-013"]);
+  });
+});
+
+describe("the declaration of an optional step, read in the check package", () => {
+  // red-first-expect: agent-flow-optional.mjs
+  it("reads a whole declaration and says what is wrong with another", async () => {
+    const { readOptionalStepShape } = await import("../../../extensions/check/src/agent-flow-optional.mjs");
+    expect(readOptionalStepShape({ tolerates: ["reported_failure", "could_not_run"], defaults: {} })).toEqual({
+      ok: true,
+      value: { tolerates: ["could_not_run", "reported_failure"], defaults: {} },
+    });
+    expect(readOptionalStepShape({ tolerates: ["reported_failure"], defaults: {} })).toEqual({ ok: false, reason: "does not list could_not_run in tolerates" });
   });
 });

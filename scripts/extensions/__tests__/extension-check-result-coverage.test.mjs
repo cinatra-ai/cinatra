@@ -19,6 +19,7 @@ const outside = new Set([
   "scanApiNodePlaceholderInputsParity", "scanForJsTernaryPlaceholders", "scanForFloatPropertyIntegerDefault",
   "scanAgentRunIdPropagation", "scanEndNodeOutputSources",
   "unsatisfiableHiddenInputFindings",
+  "inputGateMountFindings",
   "scanForCinatraLlmInSource", "scanForToolboxIdsInSource", "scanForStepToolDeclarations",
 ]);
 

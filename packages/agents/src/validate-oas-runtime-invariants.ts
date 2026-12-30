@@ -150,7 +150,6 @@ import {
   CATCH_NODE_KINDS,
   environmentPlaceholderFindings,
   forEachRunStep,
-  gateLabel,
   isModelBridgeApiNode,
   modelStepPlaceFindings,
   OPTIONAL_RESERVED_PREFIX,
@@ -158,7 +157,6 @@ import {
 import { SIDE_EFFECT_PATTERNS } from "./trigger-infer-side-effects";
 import { mergeParentLeafCinatra, readPropertyNesting } from "./oas-compiler";
 import {
-  PLATFORM_SUPPLIED_FLOW_INPUTS,
   isExemptFromUnsatisfiableInputCheck,
   // eslint-disable-next-line @typescript-eslint/ban-ts-comment
   // @ts-ignore — dependency-free .mjs data module (allowJs)
@@ -187,7 +185,10 @@ import {
   scanEndNodeOutputSources,
   scanForFloatPropertyIntegerDefault,
   scanForJsTernaryPlaceholders,
+  inputGateMountFindings,
 } from "../../extensions/check/src/agent-flow-runtime.mjs";
+import { walkComponentObjects } from "../../extensions/check/src/agent-flow-graph.mjs";
+import { OPTIONAL_FAILURE_KINDS, OPTIONAL_REASON_MAX, readOptionalStepShape } from "../../extensions/check/src/agent-flow-optional.mjs";
 
 export { CATCH_NODE_KINDS, forEachRunStep, isModelBridgeApiNode, OPTIONAL_RESERVED_PREFIX, readStepToolDeclaration };
 export type { StepToolDeclaration };
@@ -207,7 +208,7 @@ export function scanOasForRuntimeInvariantFindings(
   findings.push(...scanForToolboxIdsInSource(parsed));
   findings.push(...scanForStepToolDeclarations(parsed));
   findings.push(...scanForInternalA2aAgentMisuse(parsed));
-  findings.push(...scanInputMessageGateMountability(parsed));
+  findings.push(...inputGateMountFindings(parsed));
   findings.push(...reviewTargetFindings(parsed));
   findings.push(...modelStepPlaceFindings(parsed));
   findings.push(...environmentPlaceholderFindings(parsed, describeAgentForFindings(parsed)));
@@ -521,227 +522,6 @@ function scanForInternalA2aAgentMisuse(
 }
 
 // ---------------------------------------------------------------------------
-// Invariant 13 — HITL gate mountability on the pinned runtime (OAS-RUNTIME-013).
-//
-// This mirrors, on the HOST side, exactly what the WayFlow loader shim
-// `_reconcile_input_message_gates` (docker/wayflow/agent_loader.py, cinatra#1830)
-// can and cannot repair, so an OAS that the container refuses to mount is
-// rejected at authoring/CI time instead of at boot.
-//
-// Every rule below is grounded in an observed pyagentspec==26.1.2 outcome
-// (see docker/wayflow/tests/test_gate_mount_both_paths.py, which asserts the
-// same cases against the real runtime):
-//
-//   declared `inputs`, plain unique identifier titles   → shim repairs, MOUNTS
-//   declared `inputs` + non-identifier title            → shim declines, REJECTED
-//   declared `inputs` + duplicate titles                → shim declines, REJECTED
-//   declared `inputs` + a TRUTHY message_template       → shim skips, REJECTED
-//   declared `inputs` + a FALSY message_template
-//     (null / false / 0 / "" / [] / {})                 → shim OVERWRITES it, MOUNTS
-//   declared `inputs` + a `message` (with or without a
-//     matching placeholder)                             → shim repairs, MOUNTS
-//   more than one declared output                       → REJECTED with or
-//     without declared inputs (the one-string-output rule); the shim cannot help
-//   an EMPTY declared `outputs` array                   → REJECTED ("expected a
-//     property titled `user_provided_input`"). An ABSENT `outputs` field is a
-//     different case: the runtime defaults it and MOUNTS, and the host compiler
-//     already rejects it (MISSING_INPUT_MESSAGE_OUTPUT), so it is not repeated here.
-//   a single output whose declared `type` is not
-//     "string"                                          → REJECTED ("Expected an
-//     output of type string, given `<type>` instead")
-//   `PluginInputMessageNode` authored directly          → the RUNTIME accepts it.
-//     This one rule is a HOST-contract rule rather than a mount rule: the host
-//     compiler pins the `InputMessageNode` literal, so an authored
-//     PluginInputMessageNode gate is invisible to it (no approval step, no
-//     renderer binding) — a silently ungated side effect.
-// ---------------------------------------------------------------------------
-
-/** Jinja identifier the loader shim is willing to fold into a synthesized
- *  `message_template` — byte-identical to `_GATE_INPUT_TITLE_RE` in
- *  `docker/wayflow/agent_loader.py`. */
-const GATE_INPUT_TITLE_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-/** Python truthiness for a JSON value, because the loader shim's
- *  "already templated?" test is `bool(obj.get("message_template"))`. A falsy
- *  value there is OVERWRITTEN by the synthesized template (so the gate mounts);
- *  only a truthy one makes the shim skip the node. Mirroring JS truthiness
- *  instead would red `[]` / `{}`, which Python treats as falsy. */
-function isPythonTruthy(value: unknown): boolean {
-  if (value === undefined || value === null || value === false) return false;
-  if (value === 0 || value === "") return false;
-  if (Array.isArray(value)) return value.length > 0;
-  if (isPlainObject(value)) return Object.keys(value).length > 0;
-  return Boolean(value);
-}
-
-const HITL_GATE_DOC =
-  "See docs/internals/workflows/agent-run-hitl-prompt-primitives.md " +
-  '("Pinned-runtime contract for the gate node", cinatra#1830/#2140).';
-
-function scanInputMessageGateMountability(
-  parsed: Record<string, unknown>,
-): ReviewFinding[] {
-  const findings: ReviewFinding[] = [];
-  walkComponentObjects(parsed, (node, path) => {
-    const componentType = node["component_type"];
-
-    if (componentType === "PluginInputMessageNode") {
-      findings.push({
-        code: "OAS-RUNTIME-013",
-        severity: "blocker",
-        message:
-          `Gate "${gateLabel(node)}" is authored as "PluginInputMessageNode". ` +
-          `Do not author the reconciled form directly: the host compiler ` +
-          `(packages/agents/src/oas-compiler.ts) pins ` +
-          `component_type === "InputMessageNode" to detect a HITL gate, so a ` +
-          `PluginInputMessageNode is invisible to it — the run gets no approval ` +
-          `step and no renderer binding even though the WayFlow runtime mounts ` +
-          `it happily (a SILENTLY ungated side effect). Author ` +
-          `"InputMessageNode" with declared inputs[] fed by a DataFlowEdge and ` +
-          `let the loader shim reconcile it at mount. ${HITL_GATE_DOC}`,
-        location: path,
-        source: "deterministic",
-      });
-      return;
-    }
-
-    if (componentType !== "InputMessageNode") return;
-
-    // --- one-string-output rule -------------------------------------------
-    // Only an EXPLICIT `outputs` array is judged here. An absent field is
-    // defaulted by the runtime (it mounts) and is already rejected by the host
-    // compiler, so flagging it again would be a rule this scan cannot back with
-    // an observed mount failure.
-    const outputs = node["outputs"];
-    if (Array.isArray(outputs) && outputs.length > 1) {
-      const titles = outputs.map((o) =>
-        isPlainObject(o) && typeof o["title"] === "string" ? o["title"] : "<unnamed>",
-      );
-      findings.push({
-        code: "OAS-RUNTIME-013",
-        severity: "blocker",
-        message:
-          `InputMessageNode gate "${gateLabel(node)}" declares ${outputs.length} ` +
-          `outputs [${titles.map((t) => `"${t}"`).join(", ")}]. A gate returns ` +
-          `EXACTLY ONE string output — the resume payload. pyagentspec rejects a ` +
-          `multi-output gate at mount ("received a property titled ` +
-          `\`${titles[1]}\`, but expected only properties with the titles: ` +
-          `['${titles[0]}']") and the loader shim cannot repair it. Extract the ` +
-          `extra fields from the single resume payload in a post-resume node. ` +
-          `${HITL_GATE_DOC}`,
-        location: path,
-        source: "deterministic",
-      });
-    } else if (Array.isArray(outputs) && outputs.length === 0) {
-      findings.push({
-        code: "OAS-RUNTIME-013",
-        severity: "blocker",
-        message:
-          `InputMessageNode gate "${gateLabel(node)}" declares an EMPTY outputs[]. ` +
-          `A gate must declare exactly one string output (the resume payload); ` +
-          `pyagentspec rejects an output-less gate at mount ("expected a property ` +
-          `titled \`user_provided_input\`, but none of the passed properties have ` +
-          `this title: []"). ${HITL_GATE_DOC}`,
-        location: path,
-        source: "deterministic",
-      });
-    } else if (Array.isArray(outputs) && outputs.length === 1) {
-      const only = outputs[0];
-      const declaredType = isPlainObject(only) ? only["type"] : undefined;
-      if (typeof declaredType === "string" && declaredType !== "string") {
-        findings.push({
-          code: "OAS-RUNTIME-013",
-          severity: "blocker",
-          message:
-            `InputMessageNode gate "${gateLabel(node)}" declares its single output ` +
-            `as "type":"${declaredType}". A gate output is the JSON-encoded resume ` +
-            `payload and must be a string; pyagentspec rejects any other type at ` +
-            `mount ("Expected an output of type string, given \`${declaredType}\` ` +
-            `instead"). Parse the payload in a post-resume node. ${HITL_GATE_DOC}`,
-          location: path,
-          source: "deterministic",
-        });
-      }
-    }
-
-    // --- declared-inputs reconcilability ----------------------------------
-    const inputs = node["inputs"];
-    if (!Array.isArray(inputs) || inputs.length === 0) return;
-
-    // An author-supplied `message_template` makes the shim treat the node as
-    // already reconciled and skip it — the declared `inputs` then survive into
-    // the runtime and the mount is rejected. Python truthiness, not JS: the shim
-    // OVERWRITES a falsy message_template (null/false/0/""/[]/{}) and the gate
-    // still mounts, so those must NOT be flagged.
-    if (isPythonTruthy(node["message_template"])) {
-      findings.push({
-        code: "OAS-RUNTIME-013",
-        severity: "blocker",
-        message:
-          `InputMessageNode gate "${gateLabel(node)}" declares inputs[] AND an ` +
-          `author-supplied "message_template". The WayFlow loader shim skips a ` +
-          `gate that already carries a message_template, so the declared inputs ` +
-          `reach pyagentspec unreconciled and the mount is rejected ("received a ` +
-          `property titled \`<name>\`, but did not expect any properties"). Drop ` +
-          `the message_template and let the shim synthesize it. ${HITL_GATE_DOC}`,
-        location: path,
-        source: "deterministic",
-      });
-      return;
-    }
-
-    const titles = inputs.map((i) =>
-      isPlainObject(i) && typeof i["title"] === "string" ? i["title"] : null,
-    );
-    const badTitles = titles.filter(
-      (t): t is string | null => t === null || !GATE_INPUT_TITLE_RE.test(t),
-    );
-    if (badTitles.length > 0) {
-      findings.push({
-        code: "OAS-RUNTIME-013",
-        severity: "blocker",
-        message:
-          `InputMessageNode gate "${gateLabel(node)}" declares input title(s) ` +
-          `[${badTitles.map((t) => (t === null ? "<missing>" : `"${t}"`)).join(", ")}] ` +
-          `that are not plain Jinja identifiers (/${GATE_INPUT_TITLE_RE.source}/). ` +
-          `The WayFlow loader shim folds declared gate inputs into a synthesized ` +
-          `message_template and refuses to do so for a title it cannot safely ` +
-          `emit, so the gate stays an unreconciled InputMessageNode and ` +
-          `pyagentspec rejects it at mount ("received a property titled ` +
-          `\`<name>\`, but did not expect any properties"). Rename the input to a ` +
-          `plain identifier. ${HITL_GATE_DOC}`,
-        location: path,
-        source: "deterministic",
-      });
-      return;
-    }
-
-    const seen = new Set<string>();
-    const duplicates = new Set<string>();
-    for (const t of titles as string[]) {
-      if (seen.has(t)) duplicates.add(t);
-      seen.add(t);
-    }
-    if (duplicates.size > 0) {
-      findings.push({
-        code: "OAS-RUNTIME-013",
-        severity: "blocker",
-        message:
-          `InputMessageNode gate "${gateLabel(node)}" declares duplicate input ` +
-          `title(s) [${[...duplicates].map((t) => `"${t}"`).join(", ")}]. The ` +
-          `WayFlow loader shim declines to fold duplicate titles, and pyagentspec ` +
-          `rejects the gate at mount ("Found multiple instances of properties ` +
-          `(inputs or outputs) with the same title in a InputMessageNode"). ` +
-          `${HITL_GATE_DOC}`,
-        location: path,
-        source: "deterministic",
-      });
-    }
-  });
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
 // Invariant 14 — a declared Flow input the run can never carry
 // (OAS-RUNTIME-014, cinatra#3003).
 // ---------------------------------------------------------------------------
@@ -1042,30 +822,6 @@ function scanLegacyPersistenceProse(
   return findings;
 }
 
-/**
- * Visit every plain-object node in the tree (component-shaped or not), with its
- * `$`-rooted path. Used by the riskClass scan, which must find riskClass on a
- * node at any depth. Cycle-safe via a visited set (`$component_ref` graphs can
- * in principle revisit an object).
- */
-function walkComponentObjects(
-  root: Record<string, unknown>,
-  visit: (node: Record<string, unknown>, path: string) => void,
-): void {
-  const seen = new Set<object>();
-  function go(value: unknown, path: string): void {
-    if (Array.isArray(value)) {
-      for (let i = 0; i < value.length; i++) go(value[i], `${path}[${i}]`);
-      return;
-    }
-    if (!isPlainObject(value)) return;
-    if (seen.has(value)) return;
-    seen.add(value);
-    visit(value, path);
-    for (const [k, v] of Object.entries(value)) go(v, `${path}.${k}`);
-  }
-  go(root, "$");
-}
 
 /**
  * Visit every string-valued property with its immediate KEY and `$`-rooted path.
@@ -1317,9 +1073,8 @@ export function scanOasForInstallFindings(
  *                            alone. The loader refuses the same pair.
  */
 
-export const OPTIONAL_FAILURE_KINDS = ["could_not_run", "reported_failure"] as const;
 export type OptionalFailureKind = (typeof OPTIONAL_FAILURE_KINDS)[number];
-export const OPTIONAL_REASON_MAX = 200;
+export { OPTIONAL_FAILURE_KINDS, OPTIONAL_REASON_MAX };
 
 /** The declaration as the compiled step carries it. */
 export type CompiledOptionalStep = {
@@ -1460,37 +1215,6 @@ export const OPTIONAL_STEP_INNER_KINDS: ReadonlySet<string> = new Set([
 const LLM_BRIDGE_WRITTEN_URL = "{{CINATRA_BASE_URL}}/api/llm-bridge";
 
 /** The exact shape, or the reason it is not. */
-function readShape(value: unknown): { ok: true; value: CompiledOptionalStep } | { ok: false; reason: string } {
-  if (!isObj(value)) return { ok: false, reason: "is not an object" };
-  for (const key of Object.keys(value)) {
-    if (key !== "tolerates" && key !== "defaults" && key !== "reason") return { ok: false, reason: "holds a key other than tolerates, defaults and reason" };
-  }
-  const tolerates = value.tolerates;
-  if (!Array.isArray(tolerates) || tolerates.length === 0) return { ok: false, reason: "has no list tolerates" };
-  const kinds: OptionalFailureKind[] = [];
-  for (const kind of tolerates) {
-    if (!(OPTIONAL_FAILURE_KINDS as readonly unknown[]).includes(kind)) return { ok: false, reason: "lists in tolerates a value other than could_not_run and reported_failure" };
-    if (kinds.includes(kind as OptionalFailureKind)) return { ok: false, reason: "lists a kind in tolerates twice" };
-    kinds.push(kind as OptionalFailureKind);
-  }
-  if (!kinds.includes("could_not_run")) return { ok: false, reason: "does not list could_not_run in tolerates" };
-  if (!isObj(value.defaults)) return { ok: false, reason: "has no object defaults" };
-  if (hasOwnKey(value, "reason")) {
-    const reason = value.reason;
-    if (typeof reason !== "string" || reason.trim() === "" || reason.length > OPTIONAL_REASON_MAX) {
-      return { ok: false, reason: `has a reason that is not a text of 1 to ${OPTIONAL_REASON_MAX} characters` };
-    }
-  }
-  return {
-    ok: true,
-    value: {
-      tolerates: OPTIONAL_FAILURE_KINDS.filter((k) => kinds.includes(k)),
-      defaults: { ...(value.defaults as Obj) },
-      ...(typeof value.reason === "string" ? { reason: value.reason } : {}),
-    },
-  };
-}
-
 type Placement = { flow: Obj; key: string; scopes: readonly Obj[]; root: boolean };
 
 /** The flows a node holds: a `subflow` (FlowNode, MapNode), a ParallelFlowNode's `subflows`, a catch node's `flow`. */
@@ -1789,7 +1513,7 @@ export function checkOptionalSteps(
   const ordinary = ordinaryCalls(document, new Set(declarations.map(({ node }) => node)), placed);
   for (const { node, label } of declarations) {
     const who = `node ${quoteId(typeof node.id === "string" ? node.id : label)}`;
-    const shape = readShape(cinatraOf(node)!.optional);
+    const shape = readOptionalStepShape(cinatraOf(node)!.optional);
     if (!shape.ok) return { ok: false, error: `OPTIONAL_MALFORMED: ${who} declares metadata.cinatra.optional that ${shape.reason}` };
     const places = placed.get(node) ?? [];
     if (places.length === 0) {
@@ -1879,7 +1603,7 @@ function innermostOptionalStepOfFailure(
         .map((entry) => ({ key: componentRefId(entry), node: resolveHeldComponent(entry, flowScopes) }))
         .filter((e) => e.node && e.node.component_type !== "StartNode" && e.node.component_type !== "EndNode");
       const only = wrapped.length === 1 ? wrapped[0]! : null;
-      const declared = only?.node ? readShape(cinatraOf(only.node)?.optional) : null;
+      const declared = only?.node ? readOptionalStepShape(cinatraOf(only.node)?.optional) : null;
       if (only && only.key !== null && declared?.ok && declared.value.tolerates.includes(kind)) {
         const held = subtreeOf(flow, inner);
         if (held.some(({ comp }) => comp.component_type === "ApiNode" && comp.id === stepId)) {
