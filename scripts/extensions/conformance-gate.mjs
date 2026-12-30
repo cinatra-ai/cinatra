@@ -1135,15 +1135,22 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   }
   pkg.__dir = packageDir;
   const allFiles = walkAllFiles(packageDir).map((f) => relative(packageDir, f));
-  // Every check below runs over the PUBLISHED-PACKAGE scope (package.json
+  // The import and other source rules run over the PUBLISHED-PACKAGE scope (package.json
   // `files`, or src/+cinatra/ by default) — a repo's dev-only tooling
   // (eslint.config.mjs, tools/, root-level test configs) is real content but
   // outside the extension→host boundary this gate polices. See `isInScope`.
   const inScope = scopedFiles(allFiles, pkg);
   const inScopeSource = inScope.filter(isSourceFile);
-  // Hygiene additionally covers the always-published root README/LICENSE
-  // even when a narrow `files` allowlist would otherwise exclude them.
-  const hygieneScope = [...new Set([...inScope, "README.md", "package.json"].filter((f) => existsSync(join(packageDir, f))))];
+  // cinatra#7012: the private name and internal host rules read the files npm publishes,
+  // whatever their ending. A file with a zero byte is not read as text. Without npm's
+  // list they read nothing, and `checkPacklist` fails the package.
+  // npm's list for this run: made once, here, and handed on. The next run makes its own.
+  const packlist = resolvePacklist(packageDir);
+  const publishedTexts = new Map();
+  for (const rel of packlist.files ?? []) {
+    const bytes = readFileSync(join(packageDir, rel));
+    if (!bytes.includes(0)) publishedTexts.set(rel, bytes.toString("utf8"));
+  }
   // cinatra#5331: every regular file of the package tree (`uiImportFiles`), read
   // by the UI imports rule, the sharing panels rule and the setup page files rule.
   let regularFiles;
@@ -1161,14 +1168,14 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // among the regular files of the tree and among the published ones. Where npm
     // gives no list, every file counts as published, as at install.
     ...fileNameCaseFindings(pkg, namedFiles, {
-      published: resolvePacklist(packageDir).files ?? namedFiles,
+      published: packlist.files ?? namedFiles,
       readme: true,
     }),
     ...checkImports(packageDir, pkg, rules, inScopeSource),
-    ...checkManifest(packageDir, pkg, rules),
+    ...checkManifest(packageDir, pkg, rules, { packed: packlist }),
     ...checkCtxPorts(packageDir, rules, pkg),
-    ...checkPacklist(pkg, resolvePacklist(packageDir), () => existsSync(join(packageDir, ".npmignore"))),
-    ...checkHygiene((rel) => readFileSync(join(packageDir, rel), "utf8"), hygieneScope),
+    ...checkPacklist(pkg, packlist, () => existsSync(join(packageDir, ".npmignore"))),
+    ...checkHygiene((rel) => publishedTexts.get(rel), [...publishedTexts.keys()]),
     ...checkFsAndEnvBans(pkg, inScopeSource),
     // cinatra#3828: the kind role rules, over this package's manifest and its
     // files (`setupPageRuleFiles`): every regular file of the tree, as core
@@ -1181,7 +1188,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
       setupPageRuleFiles(
         packageDir,
         regularFiles,
-        (resolvePacklist(packageDir).files ?? inScope).filter((rel) => {
+        (packlist.files ?? inScope).filter((rel) => {
           try {
             return lstatSync(join(packageDir, rel)).isFile();
           } catch {
@@ -1211,7 +1218,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // A definition behind a linked folder makes the package an agent for this rule too (cinatra#3828).
     const linkedDefinition = AGENT_DEFINITION_PATHS.filter((p) => !regularFiles.includes(p) && existsSync(join(packageDir, p)));
     findings.push(...uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
-    const published = resolvePacklist(packageDir).files ?? inScope;
+    const published = packlist.files ?? inScope;
     const packed = new Set(published);
     const serverEntry = declaredServerEntry(pkg)?.rel;
     const connectorFiles = regularFiles.filter((rel) => rel.startsWith("src/") || packed.has(rel) || rel === serverEntry);
