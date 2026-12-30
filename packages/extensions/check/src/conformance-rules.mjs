@@ -44,7 +44,7 @@ import { visibleInputFindings } from "./agent-flow-inputs.mjs";
 import { listRows, readSteps, stepsWithoutItem } from "./agent-flow-steps.mjs";
 import { reviewTargetFindings } from "./agent-flow-review.mjs";
 import { builtInRules } from "./constants.mjs";
-import { UnreadableNeed, llmRequirementsFromFlow, sameNeeds } from "./llm-requirements.mjs";
+import { UnreadableNeed, llmRequirementsFromFlow, sameNeeds, templateTextDataPlaces } from "./llm-requirements.mjs";
 
 /**
  * Does the declared SDK ABI range ADMIT the host ABI? (cinatra#5131)
@@ -368,6 +368,7 @@ export const RULE_DAYS = Object.freeze({
   "2026-12-30": [
     "manifest.agent-llm-requirements-differs",
     "manifest.agent-llm-requirements-missing",
+    "flow.model-step-data-as-text",
     "flow.model-step-not-read",
     "flow.publish-list-row",
     "flow.publish-step-without-item",
@@ -377,6 +378,7 @@ export const RULE_DAYS = Object.freeze({
     "manifest.agent-dependencies-invalid",
     "manifest.connector-access-config-invalid",
     "manifest.dependency-git-reference",
+    "manifest.migrations-folder-invalid",
     "manifest.migrations-retired",
     "manifest.package-identity",
     "secrets.key-in-package",
@@ -1217,6 +1219,7 @@ export const MANIFEST_VALUE_RULES = Object.freeze({
   gitReference: "manifest.dependency-git-reference",
   accessConfig: "manifest.connector-access-config-invalid",
   migrationsRetired: "manifest.migrations-retired",
+  migrationsFolder: "manifest.migrations-folder-invalid",
 });
 
 /** Does one of `entries` (`{ rel }`) lie at, or below, the path `p`? */
@@ -1833,7 +1836,17 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
       ...finding(AGENT_FLOW_RULES[f.code], rel, `An installation refuses this flow (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location),
       severity: "advisory",
     }));
-    return [...refused, ...needFindings(pkg.cinatra.llmRequirements, document, rules)];
+    const unread = templateTextDataPlaces(document).map((place) => ({
+      ...finding(
+        LLM_NEED_RULES.dataAsText,
+        rel,
+        `The data at ${place} is written as a text with a sign of a template ({{, {% or {#), so a need for a model that it states is not read. ` +
+          "Write the data as an object, with the provider and the capability in cinatra_llm written out; a template can stand in its other values.",
+        place,
+      ),
+      severity: "advisory",
+    }));
+    return [...refused, ...unread, ...needFindings(pkg.cinatra.llmRequirements, document, rules)];
   });
 }
 
@@ -1891,10 +1904,11 @@ export function flowStepFindings(pkg, files, readText, recorded = null) {
   return found.map((f) => ({ ...f, detail: `${f.detail} This is a warning, because core's recorded exceptions are not at hand here. Core refuses it when it pins this commit, unless it is recorded.`, severity: "advisory" }));
 }
 
-/** The rules that compare `cinatra.llmRequirements` with the flow (cinatra#7022). */
+/** The rules that compare `cinatra.llmRequirements` with the flow, and the one for step data that is not read for it (cinatra#7022). */
 export const LLM_NEED_RULES = Object.freeze({
   missing: "manifest.agent-llm-requirements-missing",
   differs: "manifest.agent-llm-requirements-differs",
+  dataAsText: "flow.model-step-data-as-text",
 });
 
 /**
