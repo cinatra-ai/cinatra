@@ -972,7 +972,13 @@ it("36 each written form of such a type is read", () => {
     "interface Props<X> extends React.HTMLAttributes<HTMLElement> { row: Due & { title: string }; more: X } export type T = Props<string>['row'];",
     "type Props = Record<'row', Due & { title: string; icon: React.ReactNode }>; export type T = Props['row'];",
     "type Props = { [K in 'row' | 'note']: { task: Due & { title: string }; icon: React.ReactNode } }; export type T = Props['row']['task'];",
+    "interface Props extends React.ComponentProps<typeof dated> { row: Due & { title: string } } export type T = Props['row'];",
+    "type Made = ReturnType<typeof get>; interface Props extends Made { rows: (Due & { title: string })[] } export type T = Props['rows'][number];",
+    "type Props = Record<string, Due & { title: string; icon: React.ReactNode }>; export type T = Props['row'];",
+    // One that holds itself.
+    "interface Notes { note: { title: string; dueDate: string; up: Notes['note'] | null } } export type T = Notes[keyof Notes];",
     // An element is taken as a whole.
+    "type Row = Due & { icon: React.ReactNode }; export type T = [Row, Row & { id: string }][0 | 1] & { title: string };",
     "type Row = Due & { icon: React.ReactNode }; interface Rows extends Array<Row> { more: string } export type T = Rows[number] & { title: string };",
     "type Row = Due & { icon: React.ReactNode }; type Rows = Row[] | (Row & { id: string })[]; export type T = Rows[number] & { title: string };",
     "type Props = { rows: (Due & { title: string; icon: React.ReactNode })[] }; export type T = Props['rows'][number];",
@@ -1090,6 +1096,8 @@ it("38 a type that takes in a part from an outside package is not read (a stated
     "interface Props<X> { row: X; more: string } export type T = Props<Dated>['row'] & { title: string };",
     "interface Props<X> { rows: X[]; more: string } export type T = Props<Dated>['rows'][number] & { title: string };",
     "interface Props { [name: string]: Dated } export type T = Props['row'] & { title: string };",
+    "interface Props { [name: string]: Dated } export type T = Props[number] & { title: string };",
+    "type Props = { 0: Dated }; export type T = Props[0] & { title: string };",
     "interface Saves { save(task: Dated): void } export type T = Parameters<Saves['save']>[0] & { title: string };",
     "export type T = (Due extends object ? Dated : never) & { title: string };",
     "type With<X = Dated> = X & { title: string }; export type T = With;",

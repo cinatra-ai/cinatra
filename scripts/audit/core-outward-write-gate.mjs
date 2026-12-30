@@ -458,16 +458,27 @@ export function scan(repoRoot = REPO_ROOT) {
   const isParameter = (n) => ts.isTypeReferenceNode(n) && Boolean(checker.getSymbolAtLocation(n.typeName)?.declarations?.some(ts.isTypeParameterDeclaration));
   const holdsParameter = (n) => isParameter(n) || Boolean(ts.forEachChild(n, holdsParameter));
   const unseen = () => ({ true: new Set(), false: new Set() });
+  /** True for a list and for a `Record`: what a key gives is a part of how the type is written, not a member in it. */
+  const givesWhole = (type, kind) => {
+    const at = checker.getIndexInfoOfType(type, kind);
+    return at !== undefined && (!at.declaration || isTypeScripts(at.declaration));
+  };
   /** `hasUnread` for the member that a written key takes out of a type. */
   const memberUnread = (object, key, seen, open) => {
     const from = checker.getTypeFromTypeNode(object);
     const member = checker.getPropertyOfType(from, key);
-    if (!member) return hasUnread(object, seen, true);
+    if (!member) return hasUnread(object, seen, !givesWhole(from, ts.IndexKind.String));
     const written = member.declarations ?? [];
     const types = written.flatMap((d) => [d.type, ...(d.parameters ?? []).map((p) => p.type)]);
     // What an interface or a class writes itself does not depend on its bases or arguments: only a value in the way there counts.
     const isOwn = written.length > 0 && written.every((d) => from.symbol?.declarations?.includes(d.parent)) && !types.some((type) => type && holdsParameter(type));
-    return hasUnread(object, isOwn ? { ...unseen(), onlyValues: true } : seen) || types.some((type) => !type || hasUnread(type, seen, open));
+    if (hasUnread(object, isOwn && !seen.onlyValues ? { ...unseen(), onlyValues: true } : seen)) return true;
+    return types.some((type) => {
+      if (!type) return true;
+      if (seen[open].has(type)) return false; // a type that holds itself
+      seen[open].add(type);
+      return hasUnread(type, seen, open);
+    });
   };
   /**
    * True when a written type takes in a part that this check does not read, or when that is not clear: a part from
@@ -487,9 +498,9 @@ export function scan(repoRoot = REPO_ROOT) {
       const keys = namesOfKey(node.indexType);
       if (keys) return keys.some((key) => memberUnread(node.objectType, key, seen, open));
       // An element of a list is taken as a whole.
-      const isElement = checker.getTypeFromTypeNode(node.indexType).flags & ts.TypeFlags.NumberLike;
-      const at = isElement && checker.getIndexInfoOfType(checker.getTypeFromTypeNode(node.objectType), ts.IndexKind.Number)?.declaration;
-      return hasUnread(node.objectType, seen, open || !isElement || Boolean(at && !isTypeScripts(at))) || hasUnread(node.indexType, seen);
+      const isElement = waysOf(checker.getTypeFromTypeNode(node.indexType)).every((t) => t.flags & ts.TypeFlags.NumberLike)
+        && givesWhole(checker.getTypeFromTypeNode(node.objectType), ts.IndexKind.Number);
+      return hasUnread(node.objectType, seen, open || !isElement) || hasUnread(node.indexType, seen);
     }
     if (ts.isConditionalTypeNode(node)) {
       const opens = open || holdsInfer(node.extendsType);
@@ -510,7 +521,7 @@ export function scan(repoRoot = REPO_ROOT) {
       if (open && ts.isClassDeclaration(d)) return true; // its members can be values
       const bases = (d.heritageClauses ?? []).filter((h) => h.token === ts.SyntaxKind.ExtendsKeyword).flatMap((h) => h.types);
       const members = ts.isInterfaceDeclaration(d) ? d.members.filter((m) => open || isSignature(m)) : [];
-      return [...(ts.isTypeAliasDeclaration(d) ? [d.type] : bases), ...members].some((part) => hasUnread(part, seen, open));
+      return [...(ts.isTypeAliasDeclaration(d) ? [d.type] : seen.onlyValues ? [] : bases), ...members].some((part) => hasUnread(part, seen, open));
     });
   };
   /** The name of a type for tasks that is declared here: an interface, a type or a class. TypeScript says which members it has. */
