@@ -63,11 +63,13 @@
  * THE SLOT A NODE RESOLVES (cinatra#4314). The loader knows an author-placed
  * node by its marker, `metadata.cinatra.purpose` =
  * `author-placed-context-resolution-for-<slotId>` (or the
- * `loader-injected-` form), read on the definition's own nodes and never in
- * a nested definition (:56-57, :394-429); it never reads the node's id. A
- * marked slot gets no injected node, whatever component carries the marker,
- * so this gate refuses a declared slot whose marker no context FlowNode of
- * the definition carries: nothing would resolve it (cinatra#4418). This gate
+ * `loader-injected-` form); it never reads the node's id. One reading says
+ * what a placed context step is (`_placed_steps`): a marked FlowNode that a
+ * definition holds among its own components or lists in its nodes, never a
+ * nested definition's own. A slot with such a step gets no injected node, so
+ * this gate refuses it when that FlowNode is no context FlowNode: nothing would
+ * resolve it (cinatra#4418). The loader refuses a marker on anything else, and
+ * so does this gate. This gate
  * maps a context FlowNode to
  * its slot by the same marker. An unmarked context FlowNode in a single-slot
  * agent is read as that slot's node for the edge and order checks, but its
@@ -133,6 +135,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
+import { NESTING_KEYS } from "../../check/src/agent-flow.mjs";
 import { contextSlotsProblem } from "../../check/src/context-slots.mjs";
 import { parseManifestDependencyEdges } from "../manifest-dependencies";
 
@@ -266,7 +269,7 @@ function markerOf(node: Ref): string | undefined {
   }
   return undefined;
 }
-/** `_is_flow_definition` (:218-224). */
+/** `_is_flow_definition`. */
 function isFlowDefinition(node: Ref): boolean {
   return typeof node.id === "string" && (
     isObject(node["$referenced_components"])
@@ -274,24 +277,97 @@ function isFlowDefinition(node: Ref): boolean {
     || Array.isArray(node.nodes)
   );
 }
-/** The slots a marker carries in this definition, never in a nested definition
- *  (`_definition_local_marker_slots`, :394-429). The loader injects no subflow
- *  for these; every other declared slot is declaration-only. */
-function markerSlots(oas: Ref): Set<string> {
-  const slots = new Set<string>();
-  const scan = (x: unknown, root: boolean): void => {
-    if (Array.isArray(x)) {
-      for (const v of x) scan(v, false);
+/** `_HOLDING_KEYS`: the product's nesting keys and the two plugin fields that hold agents. */
+const HOLDING_KEYS = [...NESTING_KEYS.filter((k) => k !== "$referenced_components"), "flows", "context_providers"];
+
+/** `_FlowIndex`: the components of one document, read only where the format puts
+ *  them. The loader and this mirror are tested on one table
+ *  (docker/wayflow/tests/fixtures/placed_context_steps.json). */
+function flowIndex(doc: Ref) {
+  const flows: Ref[] = [];
+  const components: Ref[] = [];
+  const placed = new Map<Ref, Set<Ref>>();
+  const unresolved: string[] = [];
+  const names = new Set<string>();
+  const seenComponents = new Set<Ref>();
+  const table = (c: Ref): Ref => (isObject(c["$referenced_components"]) ? (c["$referenced_components"] as Ref) : {});
+  const named = (value: unknown, scope: Ref): Ref | undefined => {
+    let entry = value;
+    const seen = new Set<string>();
+    while (typeof entry === "string" || (isObject(entry) && !("component_type" in entry) && "$component_ref" in entry)) {
+      const name = componentRef(entry);
+      if (name === undefined || seen.has(name)) return undefined;
+      if (!Object.hasOwn(scope, name)) {
+        unresolved.push(name);
+        return undefined;
+      }
+      seen.add(name);
+      entry = scope[name];
+    }
+    return isObject(entry) ? entry : undefined;
+  };
+  const enter = (c: Ref, scope: Ref): Ref => {
+    seenComponents.add(c);
+    components.push(c);
+    for (const name of Object.keys(table(c))) names.add(name);
+    return { ...scope, ...table(c) };
+  };
+  const hold = (value: unknown, scope: Ref): void => {
+    if (Array.isArray(value)) {
+      for (const v of value) hold(v, scope);
       return;
     }
-    if (!isObject(x)) return;
-    if (!root && isFlowDefinition(x)) return;
-    const slot = markerOf(x);
-    if (slot !== undefined) slots.add(slot);
-    for (const v of Object.values(x)) scan(v, false);
+    const c = named(value, scope);
+    if (!c || seenComponents.has(c)) return;
+    if (c.component_type === "Flow" || (!("component_type" in c) && isFlowDefinition(c))) {
+      flow(c, scope);
+      return;
+    }
+    const here = enter(c, scope);
+    for (const entry of Object.values(table(c))) hold(entry, here);
+    children(c, here);
   };
-  scan(oas, true);
-  return slots;
+  const children = (c: Ref, scope: Ref): void => {
+    for (const key of HOLDING_KEYS) {
+      if (Object.hasOwn(c, key)) hold(c[key], scope);
+    }
+  };
+  const flow = (f: Ref, scope: Ref): void => {
+    flows.push(f);
+    const here = enter(f, scope);
+    for (const entry of [...Object.values(table(f)), ...(Array.isArray(f.nodes) ? f.nodes : [])]) {
+      const c = named(entry, here);
+      if (!c) continue;
+      if (c.component_type === "FlowNode" && markerOf(c) !== undefined) {
+        placed.set(f, (placed.get(f) ?? new Set<Ref>()).add(c));
+      }
+      hold(c, here);
+    }
+    children(f, here);
+  };
+  flow(doc, {});
+  const steps = new Set([...placed.values()].flatMap((s) => [...s]));
+  return {
+    flows,
+    placed,
+    strays: components.filter((c) => markerOf(c) !== undefined && !steps.has(c)),
+    unreadable: [...new Set(unresolved.filter((name) => names.has(name)))].sort(),
+  };
+}
+/** The slots of the context steps placed in this definition. The loader injects
+ *  no subflow for these; every other declared slot is declaration-only. */
+function markerSlots(oas: Ref): Set<string> {
+  return new Set([...(flowIndex(oas).placed.get(oas) ?? [])].map((c) => markerOf(c)!));
+}
+/** What the loader refuses in the reading itself: a marker on anything but a
+ *  placed context step (`_refuse_stray_markers`), and a name only another flow
+ *  holds (`_refuse_unresolved_names`). */
+function readingProblems(oas: Ref): string[] {
+  const { strays, unreadable } = flowIndex(oas);
+  return [
+    ...strays.map((c) => `${String(c.id)} carries the context marker of slot ${markerOf(c)} and is no context step; the loader refuses the mount`),
+    ...unreadable.map((name) => `component ${name} is named where only another flow holds it; the loader refuses the mount`),
+  ];
 }
 /** Every `id` string and every `$referenced_components` key in the document
  *  (`_collect_all_ids`, :370-391). */
@@ -485,6 +561,7 @@ function wiringProblems(oas: Ref, pkg: unknown): string[] {
     if (edge.requirement !== "required") problems.push(`the ${CONTEXT_SELECTION_AGENT} edge must be required, not ${edge.requirement}`);
   }
   problems.push(...slotDeclarationProblems(oas));
+  problems.push(...readingProblems(oas));
 
   const slotIds = declaredSlots(oas).map((s) => s.slotId);
   const all = refs(oas);
@@ -530,11 +607,8 @@ function wiringProblems(oas: Ref, pkg: unknown): string[] {
     if (!(cj > ci)) problems.push(`${fnId} must come before its consumer ${consumer}`);
   }
 
-  // A marker takes its slot off the injection road wherever the definition
-  // carries it (:394-429), so a slot whose marker no context FlowNode carries
-  // has no resolution at all (cinatra#4418). At least one context FlowNode of
-  // this definition must carry the marker; the same marker repeated on an
-  // ordinary node beside that FlowNode is accepted.
+  // A placed step takes its slot off the injection road, so a slot whose step
+  // is no context FlowNode has no resolution at all (cinatra#4418).
   const resolvedByNode = new Set(
     Object.values(all)
       .filter((c) => isObject(c) && isContextFlowNode(oas, c))
@@ -1312,27 +1386,29 @@ describe("a context-resolution marker counts only on a context FlowNode (cinatra
   const unresolved = (slotId: string) =>
     `slot ${slotId} is marked as resolved by an author-placed node, but no context FlowNode of the definition carries the marker; the loader injects no node for it, so nothing resolves it`;
 
+  const stray = (id: string, slotId: string) =>
+    `${id} carries the context marker of slot ${slotId} and is no context step; the loader refuses the mount`;
+
   it("refuses a marker on an ordinary node", () => {
     const doc = agent(["a"], {});
     components(doc).work.metadata = marker("a");
-    expect(wiringProblems(doc, CTX_PKG)).toEqual([unresolved("a")]);
-    expect(hasContextResolution(doc, CTX_PKG)).toBe(false);
+    expect(wiringProblems(doc, CTX_PKG)).toEqual([stray("work", "a")]);
 
     const multi = agent(["a", "b"], { a: "aContextSlotBindings" });
     components(multi).work.metadata = marker("b");
-    expect(wiringProblems(multi, CTX_PKG)).toEqual([unresolved("b")]);
+    expect(wiringProblems(multi, CTX_PKG)).toEqual([stray("work", "b")]);
   });
 
   it("refuses the loader-injected- marker on an ordinary node", () => {
     const doc = agent(["a"], {});
     components(doc).work.metadata = { cinatra: { purpose: "loader-injected-context-resolution-for-a" } };
-    expect(wiringProblems(doc, CTX_PKG)).toEqual([unresolved("a")]);
+    expect(wiringProblems(doc, CTX_PKG)).toEqual([stray("work", "a")]);
   });
 
   it("refuses a marker on the definition itself", () => {
     const doc = agent(["a"], {});
     ((doc.metadata as Ref).cinatra as Ref).purpose = "author-placed-context-resolution-for-a";
-    expect(wiringProblems(doc, CTX_PKG)).toEqual([unresolved("a")]);
+    expect(wiringProblems(doc, CTX_PKG)).toEqual([stray("synthetic-agent-flow", "a")]);
   });
 
   it("refuses a marker on a FlowNode whose subflow resolves no context", () => {
@@ -1345,10 +1421,38 @@ describe("a context-resolution marker counts only on a context FlowNode (cinatra
   it("accepts the marker on a context FlowNode, also when an ordinary node repeats it", () => {
     expect(wiringProblems(agent(["a"], { a: "contextSlotBindings" }), CTX_PKG)).toEqual([]);
     const repeated = agent(["a"], { a: "contextSlotBindings" });
-    components(repeated).work.metadata = marker("a");
+    // An ordinary FlowNode is a placed step to the loader; a work node is not.
+    components(repeated).extra = { component_type: "FlowNode", id: "extra", metadata: marker("a"), subflow: ref("other-flow") };
     expect(wiringProblems(repeated, CTX_PKG)).toEqual([]);
+    components(repeated).work.metadata = marker("a");
+    expect(wiringProblems(repeated, CTX_PKG)).toEqual([stray("work", "a")]);
     const injected = agent(["a"], { a: "contextSlotBindings" });
     components(injected).context_a.metadata = { cinatra: { purpose: "loader-injected-context-resolution-for-a" } };
     expect(wiringProblems(injected, CTX_PKG)).toEqual([]);
+  });
+});
+
+type PlacedRow = { name: string; flow: Ref; steps: Record<string, string[]>; strays: string[]; unreadable: string[] };
+const PLACED_ROWS = JSON.parse(
+  readFileSync(join(__dirname, "..", "..", "..", "..", "docker", "wayflow", "tests", "fixtures", "placed_context_steps.json"), "utf8"),
+) as PlacedRow[];
+
+describe("a placed context step is read as the loader reads it (one table with the loader's test)", () => {
+  it("follows the keys the loader follows", () => {
+    const source = readFileSync(join(__dirname, "..", "..", "..", "..", "docker", "wayflow", "context_subflow_injection.py"), "utf8");
+    const tuple = /_HOLDING_KEYS = \(([^)]*)\)/.exec(source)?.[1] ?? "";
+    expect([...tuple.matchAll(/"(\w+)"/g)].map((m) => m[1]).sort()).toEqual([...HOLDING_KEYS].sort());
+  });
+
+  it.each(PLACED_ROWS)("$name", (row) => {
+    const index = flowIndex(row.flow);
+    const steps = Object.fromEntries(
+      index.flows
+        .filter((f) => index.placed.has(f))
+        .map((f) => [String(f.id), [...new Set([...index.placed.get(f)!].map((c) => markerOf(c)!))].sort()]),
+    );
+    expect(steps).toEqual(row.steps);
+    expect(index.strays.map((c) => c.id)).toEqual(row.strays);
+    expect(index.unreadable).toEqual(row.unreadable);
   });
 });
