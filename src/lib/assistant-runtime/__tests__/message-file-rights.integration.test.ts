@@ -282,7 +282,13 @@ const TAKES_TEXT = {
  *  (the provider has it already), or why the product refused it. Anything else that happens is an error of the test.
  *  The product walks over the whole list; the test only sees each step go by. `meanwhile` happens at the moment the
  *  first file is done, so a turn that asks for the rights of all its files at the start opens the later ones too. */
-async function send(actor: ActorContext, refs: LlmAttachmentRef | LlmAttachmentRef[], meanwhile?: () => Promise<unknown>) {
+async function send(
+  actor: ActorContext,
+  refs: LlmAttachmentRef | LlmAttachmentRef[],
+  meanwhile?: () => Promise<unknown>,
+  /** Happens when the turn has begun, before its first file. */
+  beforeFiles?: () => Promise<unknown>,
+) {
   sent.length = 0;
   told = "";
   way.refusals.length = 0;
@@ -293,6 +299,7 @@ async function send(actor: ActorContext, refs: LlmAttachmentRef | LlmAttachmentR
   const became: string[] = [];
   const events: string[] = [];
   streamBehaviour = async (input) => {
+    await beforeFiles?.();
     const ports = input.attachmentResolverPorts as AttachmentResolverPorts;
     let cacheFailed: unknown;
     const reasons: string[] = [];
@@ -379,6 +386,33 @@ async function send(actor: ActorContext, refs: LlmAttachmentRef | LlmAttachmentR
   expect(other).not.toHaveBeenCalled();
   return { files: became, uploaded: [...sent] };
 }
+/** Every statement that the product sends to the database on the connections of this process, one after another. `fail`
+ *  says of each whether it fails. The own connection of the test is left out. */
+async function watchStatements<T>(run: () => Promise<T>, fail: (text: string, at: number) => boolean = () => false) {
+  const texts: string[] = [];
+  const real = Client.prototype.query as (this: Client, ...args: unknown[]) => unknown;
+  const spy = vi.spyOn(Client.prototype, "query").mockImplementation(function (this: Client, ...args: unknown[]) {
+    const text = typeof args[0] === "string" ? args[0] : (args[0] as { text: string }).text;
+    if (this === admin || /^\s*(begin|commit|rollback|set)\b/i.test(text)) return real.apply(this, args);
+    texts.push(text);
+    if (!fail(text, texts.length - 1)) return real.apply(this, args);
+    const error = new Error(STATEMENT_FAILED);
+    const callback = args.at(-1);
+    return typeof callback === "function" ? void callback(error) : Promise.reject(error);
+  } as never);
+  try {
+    return { result: await run(), texts };
+  } finally {
+    spy.mockRestore();
+  }
+}
+const STATEMENT_FAILED = "this statement failed";
+/** The message of an error and of what caused it. */
+const whole = (error: unknown): string => (error instanceof Error ? `${error.message} ${whole(error.cause)}` : "");
+/** A platform administrator who is no member of the organization. */
+const administrator = (): ActorContext => ({ ...inTheChat(OUTSIDER), platformRole: "platform_admin", orgRole: undefined }) as ActorContext;
+const setPlatformRole = (role: string | null) => admin.query(`UPDATE public."user" SET role = $2 WHERE id = $1`, [OUTSIDER, role]);
+
 const TEAM = `team-${randomUUID()}`;
 const joinTeam = (team: string, userId: string) =>
   admin.query(`INSERT INTO public."teamMember" (id, "teamId", "userId", "createdAt") VALUES ($1,$2,$3,now())`, [randomUUID(), team, userId]);
@@ -405,10 +439,10 @@ describeDb("the files of a message, opened with the rights of the person of the 
     await admin.query(`CREATE SCHEMA ${S}`);
     schemaMade = true;
     for (const [name, columns] of [
-      ["user", `id text PRIMARY KEY, username text, name text NOT NULL, email text NOT NULL, "emailVerified" boolean NOT NULL`],
+      ["user", `id text PRIMARY KEY, username text, name text NOT NULL, email text NOT NULL, "emailVerified" boolean NOT NULL, role text`],
       ["organization", `id text PRIMARY KEY, slug text NOT NULL, name text NOT NULL, "createdAt" timestamptz NOT NULL, "archivedAt" timestamptz, "archiveEpoch" int`],
       ["team", `id text PRIMARY KEY, "organizationId" text NOT NULL, name text NOT NULL, slug text NOT NULL, "createdAt" timestamptz NOT NULL`],
-      ["teamMember", `id text PRIMARY KEY, "teamId" text NOT NULL, "userId" text NOT NULL, "createdAt" timestamptz NOT NULL`],
+      ["teamMember", `id text PRIMARY KEY, "teamId" text NOT NULL, "userId" text NOT NULL, "createdAt" timestamptz NOT NULL, role text`],
       ["member", `id text PRIMARY KEY, "organizationId" text, "userId" text, "createdAt" timestamptz, role text`],
       ["oauthClient", `id text PRIMARY KEY, "clientId" text`],
     ]) {
@@ -524,6 +558,60 @@ describeDb("the files of a message, opened with the rights of the person of the 
       expect((await send(as(OUTSIDER), refs).finally(() => leaveOrganization(OUTSIDER))).files).toEqual(["new", "new"]);
     },
   );
+
+  it.each([["the chat", inTheChat], ["the chat window on a website", onAWebsite]])(
+    "gives nothing to a person who joins the organization after the turn has begun and before its first file: %s",
+    async (_where, as) => {
+      const ref = await file("open, for later", { level: "organization", id: ORG });
+      const turn = send(as(OUTSIDER), ref, undefined, () => joinOrganization(OUTSIDER));
+      expect(await turn.finally(() => leaveOrganization(OUTSIDER))).toEqual(refusedAs(NO_PERSON));
+    },
+  );
+
+  it("takes no failed reading of a right for a missing right, whichever reading it is", async () => {
+    const { actorAsOfNow } = await import("@/lib/auth-session");
+    await joinTeam(TEAM, OUTSIDER);
+    await joinOrganization(OUTSIDER);
+    await setPlatformRole("admin");
+    try {
+      const actor = { ...administrator(), orgRole: "member", teamIds: [TEAM], teamRoles: { [TEAM]: "member" } } as ActorContext;
+      const { result, texts } = await watchStatements(() => actorAsOfNow(actor));
+      expect(result).toMatchObject({ platformRole: "platform_admin", orgRole: "member", teamIds: [TEAM] });
+      // The membership, the team role column, the teams, the projects and who may use them, the platform role.
+      for (const table of ["member", "information_schema", "teamMember", "projects", "project_access", "project_co_owners", "user"]) {
+        expect(texts.some((text) => new RegExp(`\\b${table}\\b`).test(text)), table).toBe(true);
+      }
+      for (const [at, text] of texts.entries()) {
+        const outcome = await watchStatements(() => actorAsOfNow(actor).then(() => "an answer", whole), (_text, i) => i === at);
+        expect(outcome.result, text).toContain(STATEMENT_FAILED);
+      }
+    } finally {
+      await setPlatformRole(null);
+      await leaveOrganization(OUTSIDER);
+      await leave(TEAM, OUTSIDER);
+    }
+  });
+
+  it("tells a failed reading of the platform role as a failure, and logs it", async () => {
+    const open: Owner = { level: "organization", id: ORG };
+    const [first, second] = [await file("for the administrator", open), await file("and one more", open)];
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await setPlatformRole("admin");
+    let broken = false;
+    try {
+      expect((await send(administrator(), first)).uploaded).toEqual(["for the administrator"]);
+      const turn = () => send(administrator(), [first, second], async () => void (broken = true));
+      const { result } = await watchStatements(() => turn().then(() => "an ordinary turn", whole), (text) => broken && /from "user"/.test(text));
+      expect(result).toContain(STATEMENT_FAILED); // The test itself ends with the failure of the cache, which comes first.
+      expect(told.split("\n").filter((line) => line.startsWith("- "))).toEqual([expect.stringMatching(/provider upload failed: the file could not be opened$/)]);
+      expect(told).not.toContain(STATEMENT_FAILED);
+      const logged = log.mock.calls.filter(([line]) => String(line).includes(second.artifactId));
+      expect(logged.map(([, error]) => whole(error))).toEqual([expect.stringContaining(STATEMENT_FAILED)]);
+    } finally {
+      log.mockRestore();
+      await setPlatformRole(null);
+    }
+  });
 
   it.each([
     ["decision", COLLEAGUE, NOT_READABLE, "the decision is broken"],

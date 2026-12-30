@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { and, eq } from "drizzle-orm";
 import { mapMembershipRoleToOrgRole } from "@cinatra-ai/mcp-server/auth-plugins";
 import { auth, ensureGoogleAvatarSync, ensureInitialAdminBootstrap, ensureDefaultOrganizationMembership, ensureAssistantBootstrap } from "@/lib/auth";
-import { betterAuthDb, betterAuthMembers, readUserIsPlatformAdmin } from "@/lib/better-auth-db";
+import { betterAuthDb, betterAuthMembers, readUserIsPlatformAdminStrict } from "@/lib/better-auth-db";
 import { notifPerf, notifPerfNote, notifPerfNow } from "@cinatra-ai/notifications/perf-log";
 import { CURRENT_PATH_HEADER, buildSignInPath } from "@/lib/auth-redirect-target";
 
@@ -456,13 +456,19 @@ export async function resolveActorGrantsForUserInOrg(
  * actor that is held narrow (a chat window on a website) stays narrow.
  * `undefined` when `actor` is no person of an organization, or the person has
  * left it and is no platform administrator.
+ *
+ * A failed reading is an error here and never the answer "no": on a transaction
+ * every lookup asks the database itself and throws.
  */
 export async function actorAsOfNow(actor: ActorContext): Promise<ActorContext | undefined> {
   const { platformRole, orgRole, teamRoles, projectGrants, projectIds: _derived, ...person } = actor;
   void _derived;
   if (actor.principalType !== "HumanUser" || !actor.organizationId) return undefined;
-  const now = await resolveActorGrantsForUserInOrg(actor.principalId, actor.organizationId, betterAuthDb);
-  const platformAdmin = platformRole === "platform_admin" && (await readUserIsPlatformAdmin(actor.principalId));
+  const { principalId, organizationId } = actor;
+  const { now, platformAdmin } = await betterAuthDb.transaction(async (tx) => ({
+    now: await resolveActorGrantsForUserInOrg(principalId, organizationId, tx),
+    platformAdmin: platformRole === "platform_admin" && (await readUserIsPlatformAdminStrict(principalId, tx)),
+  }));
   // Without a role of the organization to begin with, a membership found now is a new one.
   if (!(orgRole && now.orgRole) && !platformAdmin) return undefined;
   const teamIds = now.teamIds.filter((id) => actor.teamIds?.includes(id));

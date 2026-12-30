@@ -11,20 +11,29 @@ const now = vi.hoisted(() => ({
   projects: [] as { projectId: string; effectiveRole: string; accessSource: string }[],
   platformAdmin: false,
   broken: false,
+  /** The reading of the platform role fails. */
+  platformBroken: false,
 }));
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/auth", () => ({ auth: {} }));
 vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   betterAuthDb: {
-    select: () => ({ from: () => ({ where: () => ({ limit: async () => {
-      if (now.broken) throw new Error("the database is down");
-      return now.orgRole ? [{ role: now.orgRole }] : [];
-    } }) }) }),
+    transaction: async (read: (tx: unknown) => unknown) => read({
+      select: () => ({ from: () => ({ where: () => ({ limit: async () => {
+        if (now.broken) throw new Error("the database is down");
+        return now.orgRole ? [{ role: now.orgRole }] : [];
+      } }) }) }),
+    }),
   },
   readTeamsForUser: async () => now.teams,
   readProjectGrantsForUser: async () => now.projects,
-  readUserIsPlatformAdmin: async () => now.platformAdmin,
+  // The two answers of the product: one takes a failed reading for a "no", the other tells it.
+  readUserIsPlatformAdmin: async () => now.platformAdmin && !now.platformBroken,
+  readUserIsPlatformAdminStrict: async () => {
+    if (now.platformBroken) throw new Error("the platform role was not read");
+    return now.platformAdmin;
+  },
 }));
 
 async function asOfNow(actor: ActorContext): Promise<ActorContext | undefined> {
@@ -55,6 +64,7 @@ beforeEach(() => {
   now.projects = [grant("p1", "write"), grant("p2")];
   now.platformAdmin = false;
   now.broken = false;
+  now.platformBroken = false;
 });
 
 describe("the person of a turn, as of now", () => {
@@ -101,6 +111,13 @@ describe("the person of a turn, as of now", () => {
     // A membership given during the turn does not take its place.
     now.orgRole = "member";
     expect(await asOfNow(admin)).toBeUndefined();
+  });
+
+  it("tells a failed reading of the platform role, and does not take it for a role that has ended", async () => {
+    now.orgRole = undefined;
+    now.platformAdmin = true;
+    now.platformBroken = true;
+    await expect(asOfNow(person({ platformRole: "platform_admin", orgRole: undefined }))).rejects.toThrow("the platform role was not read");
   });
 
   it("leaves a platform administrator no role in an organization that this person has left", async () => {
