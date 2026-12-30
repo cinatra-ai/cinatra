@@ -154,6 +154,9 @@ async function scan(input, collect) {
   // With raw input and every entry drained, parser events run synchronously
   // inside write/end. Throwing stops the parser and closes the gzip iterator.
   const gzip = createGunzip();
+  // Judged at its source: a fault from anywhere else can carry the same code.
+  const unreadable = new WeakSet();
+  gzip.on("error", (error) => { if (DATA_ERRORS.includes(error.code)) unreadable.add(error); });
   gzip.end(input);
   let rest = Buffer.alloc(0);
   try {
@@ -185,10 +188,8 @@ async function scan(input, collect) {
     // Gunzip can stop at a zero byte between members.
     if (input.subarray(gzip.bytesWritten).some((byte) => byte !== 0)) throw broken();
   } catch (error) {
-    if (error instanceof TarballError) throw error;
     // Only the data of the archive makes it damaged; all else is a fault of the check.
-    if (!DATA_ERRORS.includes(error?.code)) throw error;
-    throw broken(current);
+    throw unreadable.has(error) ? broken(current) : error;
   }
   if (!fileCount) throw noFiles();
   return files;

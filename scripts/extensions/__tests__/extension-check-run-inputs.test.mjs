@@ -93,6 +93,21 @@ describe("what the tarball reader calls a damaged archive", () => {
     expect(await rejectionOf(readPackageTarball(input))).toBe(failure);
   });
 
+  const zlibCoded = (code) => Object.assign(new Error("made-up fault"), { code });
+
+  it.each([
+    ["an error event of the parser with zlib's code for bad data", Parser.prototype, "write", "Z_DATA_ERROR", function (failure) { this.emit("error", failure); }],
+    ["a listener of the parser with zlib's code for bad data", ReadEntry.prototype, "resume", "Z_DATA_ERROR", function (failure) { throw failure; }],
+    ["the unpacking stream when it has no memory", Gunzip.prototype, "_transform", "Z_MEM_ERROR", function (failure, _chunk, _encoding, done) { done(failure); }],
+  ])("is not what comes out of %s", async (_label, target, method, code, fail) => {
+    const input = packed();
+    const failure = zlibCoded(code);
+    vi.spyOn(target, method).mockImplementation(function (...args) {
+      return fail.call(this, failure, ...args);
+    });
+    expect(await rejectionOf(readPackageTarball(input))).toBe(failure);
+  });
+
   it.each([
     ["a plain Error", () => new Error("made-up fault")],
     ["a plain Error with its own code", () => Object.assign(new Error("made-up fault"), { code: "ERR_MADE_UP" })],
@@ -133,18 +148,32 @@ describe("what the tarball reader calls a damaged archive", () => {
     expect([error.code, error.message]).toEqual(["invalid-archive", `${damaged} (${JSON.stringify(path)})`]);
   });
 
-  it("is an archive that ends inside a file", async () => {
+  it.each([
+    ["ends inside a file", 1536],
+    ["ends after a file, without the end blocks", 2048],
+  ])("is an archive that %s", async (_label, length) => {
     const whole = gunzipSync(spoiled(() => {}));
-    const error = await rejectionOf(readPackageTarball(gzipSync(whole.subarray(0, 1536))));
+    const error = await rejectionOf(readPackageTarball(gzipSync(whole.subarray(0, length))));
     expect(error).toBeInstanceOf(TarballError);
     expect([error.code, error.message]).toEqual(["invalid-archive", `${damaged} ("package/b.txt")`]);
   });
 
   it("is what the parser itself says of what it reads", async () => {
     const input = packed();
-    vi.spyOn(Parser.prototype, "write").mockImplementation(function () {
-      this.warn("TAR_BAD_ARCHIVE", "made-up complaint");
+    const write = Parser.prototype.write;
+    // The writes go on, so that the archive is refused for the complaint or not at all.
+    vi.spyOn(Parser.prototype, "write").mockImplementation(function (...args) {
+      this.warn("TAR_BAD_ARCHIVE", "made-up complaint", { entry: { path: "package/only-the-complaint" } });
+      return write.apply(this, args);
     });
+    const error = await rejectionOf(readPackageTarball(input));
+    expect(error).toBeInstanceOf(TarballError);
+    expect([error.code, error.message]).toEqual(["invalid-archive", `${damaged} ("package/only-the-complaint")`]);
+  });
+
+  it.each(["Z_DATA_ERROR", "Z_BUF_ERROR", "Z_NEED_DICT"])("is what the unpacking stream says with %s", async (code) => {
+    const input = packed();
+    vi.spyOn(Gunzip.prototype, "_transform").mockImplementation((_chunk, _encoding, done) => done(zlibCoded(code)));
     const error = await rejectionOf(readPackageTarball(input));
     expect(error).toBeInstanceOf(TarballError);
     expect(error.code).toBe("invalid-archive");
@@ -217,9 +246,22 @@ describe("a value of a package file that is no text is read as empty", () => {
       const found = checkExtensionFiles(make(more)).findings.filter((f) => asked.test(f.rule));
       expect(found, JSON.stringify(more)).toStrictEqual(expected);
     }
+    // A name that is a text is in each of these messages.
+    const told = checkExtensionFiles(make({ name: "@example-org/sample" })).findings.filter((f) => asked.test(f.rule));
+    expect(told.map((f) => [f.rule, f.detail.includes("@example-org/sample")])).toEqual(expected.map((f) => [f.rule, true]));
   });
 
   const hard = (rule) => [{ rule, severity: "error", file: "package.json", detail: "d" }];
+
+  it("a name that is a text is part of the key of a known finding and of a recorded baseline", () => {
+    const rule = "env-ban.direct-process-env-access";
+    const pkg = named({ kind: "connector" });
+    const floor = applyConnectorKnownFindingsFloor(pkg, hard(rule), { [`@example-org/sample:package.json:${rule}`]: "made-up" });
+    expect(floor.floored.map((f) => f.floorKey)).toEqual([`@example-org/sample:package.json:${rule}`]);
+    const recorded = { "@example-org/sample": { "made-up::package.json": "made-up" } };
+    const out = partitionAgainstBaseline(pkg.name, hard("made-up"), recorded, false, "b");
+    expect([out.known.length, out.blocking.length]).toEqual([1, 0]);
+  });
 
   it("the name in the known findings of a connector", () => {
     const rule = "env-ban.direct-process-env-access";
@@ -291,20 +333,22 @@ describe("a value of a package file that is no text is read as empty", () => {
   ])("every place of a %s package (exports: %s) is checked without a throw and answered with findings", { timeout: 60_000 }, async (kind, exported) => {
     const base = full(kind, exported);
     const thrown = [];
-    // Which finding the rules give differs from place to place; only that there is one is claimed.
+    // Which findings the rules give differs from place to place; these two are in each answer.
     const unanswered = [];
     const compiled = { path: "vendor/made-up.node", bytes: Buffer.from("made-up") };
+    // A copy of a host package gets a finding from one of the last rules, whatever the manifest says.
+    const copy = { path: "node_modules/@cinatra-ai/sdk-extensions/index.js", bytes: Buffer.from("made-up") };
     expect(inside(base).length).toBeGreaterThan(0);
     for (const path of inside(base)) {
       for (const make of VALUES) {
         const docs = structuredClone(base);
         const holder = path.slice(0, -1).reduce((at, key) => at[key], docs);
         holder[path.at(-1)] = make();
-        const list = [...files(docs["package.json"], { ...texts, "cinatra/config.json": docs["cinatra/config.json"], "cinatra/oas.json": docs["cinatra/oas.json"] }), compiled];
+        const list = [...files(docs["package.json"], { ...texts, "cinatra/config.json": docs["cinatra/config.json"], "cinatra/oas.json": docs["cinatra/oas.json"] }), compiled, copy];
         try {
           const rules = checkExtensionFiles(list).findings.map((f) => f.rule);
           const submitted = (await checkSubmissionFiles(list)).findings.map((f) => f.rule);
-          if (rules.length === 0 || !submitted.includes("install.machine-code")) unanswered.push(path.join("."));
+          if (!rules.includes("manifest.sdk-copy-in-package") || !submitted.includes("install.machine-code")) unanswered.push(path.join("."));
         } catch (error) {
           thrown.push(`${path.join(".")} = ${JSON.stringify(make())}: ${error.message}`);
         }
