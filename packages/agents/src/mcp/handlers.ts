@@ -3022,9 +3022,9 @@ async function handleAgentBuilderGitWriteFiles(
   const packageJsonPath = join(agentRoot, "package.json");
   const skillMdPath = join(agentRoot, "skills", packageSlug, "SKILL.md");
 
-  const files = [{ path: "package.json", text: JSON.stringify(parsedPackageJson, null, 2) + "\n" }];
-  if (writesSkillMd && skillMd) files.push({ path: join("skills", packageSlug, "SKILL.md"), text: skillMd });
   try {
+    const files = [{ path: "package.json", text: JSON.stringify(parsedPackageJson, null, 2) + "\n" }];
+    if (writesSkillMd && skillMd) files.push({ path: join("skills", packageSlug, "SKILL.md"), text: skillMd });
     // cinatra/ dir kept — oas.json (written by handleAgentBuilderGitWrite) needs it. INNER pkg dir, not vendor.
     await writePackageFiles(agentRoot, files, ["cinatra"]);
   } catch (err) {
@@ -4580,9 +4580,9 @@ async function handleArtifactSourceWrite(
   const packageJsonPath = join(pkgRoot, "package.json");
   const skillMdPath = join(pkgRoot, "skills", packageSlug, "SKILL.md");
 
-  const files = [{ path: "package.json", text: JSON.stringify(parsedPackageJson, null, 2) + "\n" }];
-  if (typeof skillMd === "string" && skillMd.length > 0) files.push({ path: join("skills", packageSlug, "SKILL.md"), text: skillMd });
   try {
+    const files = [{ path: "package.json", text: JSON.stringify(parsedPackageJson, null, 2) + "\n" }];
+    if (typeof skillMd === "string" && skillMd.length > 0) files.push({ path: join("skills", packageSlug, "SKILL.md"), text: skillMd });
     await writePackageFiles(pkgRoot, files);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

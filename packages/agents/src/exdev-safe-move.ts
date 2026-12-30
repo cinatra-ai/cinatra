@@ -1,14 +1,16 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, type Stats } from "node:fs";
 import {
   access,
+  chmod,
+  chown,
   constants,
-  copyFile,
   cp,
   lstat,
   mkdir,
   open,
   readdir,
+  readlink,
   realpath,
   rename,
   rm,
@@ -243,8 +245,10 @@ type StagedFile = {
   target: string;
   /** The new text, complete, beside the file it is for. */
   fresh: string;
-  /** A copy of the file as it was; null when there was none. */
-  before: string | null;
+  /** The name of the earlier file itself while the new text stands in its place. */
+  aside: string;
+  isAside: boolean;
+  isPlaced: boolean;
 };
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -255,86 +259,108 @@ async function makeFolder(folder: string, made: string[]): Promise<void> {
   for (let at = folder; !existsSync(at); at = path.dirname(at)) missing.unshift(at);
   // mkdir names the folder only when this call made it.
   for (const at of missing) if ((await mkdir(at, { recursive: true })) !== undefined) made.push(at);
+  // Refuses a file that stands in the place of the folder.
+  await mkdir(folder, { recursive: true });
 }
 
-/** The file that a write to `file` changes: a link stays, and the file it leads to gets the text. */
-async function fileBehind(file: string): Promise<{ target: string; exists: boolean }> {
-  const entry = await lstat(file).catch((err: NodeJS.ErrnoException) => {
-    if (err.code === "ENOENT") return null;
-    throw err;
-  });
-  if (!entry) return { target: file, exists: false };
-  const target = await realpath(file);
-  if (!(await stat(target)).isFile()) throw new Error(`not a file: ${file}`);
-  // A rename also replaces a file that must not be written, so this is asked here.
-  await access(target, constants.W_OK);
-  return { target, exists: true };
+/** The file that a write to `file` changes. A link stays: the file it leads to gets the text, also when that one is not there yet. */
+async function fileBehind(file: string): Promise<{ target: string; earlier: Stats | null }> {
+  let target = file;
+  for (let links = 0; links <= 40; links += 1) {
+    const earlier = await lstat(target).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === "ENOENT") return null;
+      throw err;
+    });
+    if (earlier?.isSymbolicLink()) {
+      target = path.resolve(await realpath(path.dirname(target)), await readlink(target));
+      continue;
+    }
+    if (earlier && !earlier.isFile()) throw new Error(`not a file: ${file}`);
+    // A rename also replaces a file that must not be written, so this is asked here.
+    if (earlier) await access(target, constants.W_OK);
+    return { target, earlier };
+  }
+  throw new Error(`too many links: ${file}`);
+}
+
+/** Writes the new text beside its file, with the mode and, where the system allows it, the owner of the earlier file. */
+async function writeFresh(fresh: string, text: string, earlier: Stats | null): Promise<void> {
+  if (!earlier) return writeFile(fresh, text, "utf8");
+  const mode = earlier.mode & 0o777;
+  await writeFile(fresh, text, { encoding: "utf8", mode });
+  await chmod(fresh, mode);
+  const { uid, gid } = await stat(fresh);
+  if (uid !== earlier.uid || gid !== earlier.gid) await chown(fresh, earlier.uid, earlier.gid).catch(() => undefined);
 }
 
 /**
  * Writes all files of a package, or none. Every text is first written in full beside
- * its file, and every file that is there is copied; only then does each text take its
- * place by a rename. After a failure the package is as it was before, and a package
- * that did not exist leaves no folder.
+ * its file; only then is each earlier file renamed aside and its new text renamed into
+ * its place. After a failure the earlier files themselves are renamed back, so the
+ * package is as it was before, and a package that did not exist leaves no folder.
  *
  * Throws the first failure. When something could not be put back, the message says
- * what, and the copy of a file that could not be put back stays beside it.
+ * what, and an earlier file that could not be put back stays beside its place.
  */
 export async function writePackageFiles(root: string, files: PackageFile[], folders: string[] = []): Promise<void> {
   const made: string[] = [];
   const staged: StagedFile[] = [];
-  const replaced: StagedFile[] = [];
   try {
     await mkdir(path.dirname(root), { recursive: true });
     for (const folder of ["", ...folders]) await makeFolder(path.join(root, folder), made);
     for (const file of files) {
       const at = path.join(root, file.path);
       await makeFolder(path.dirname(at), made);
-      const { target, exists } = await fileBehind(at);
+      const { target, earlier } = await fileBehind(at);
       const beside = path.join(path.dirname(target), `.${path.basename(target)}.${randomUUID()}`);
-      const entry: StagedFile = { target, fresh: `${beside}.new`, before: exists ? `${beside}.before` : null };
+      const entry = { target, fresh: `${beside}.new`, aside: `${beside}.before`, isAside: false, isPlaced: false };
       staged.push(entry);
-      // The copy also carries the mode of the file to the new text.
-      if (entry.before) {
-        await copyFile(target, entry.before);
-        await copyFile(target, entry.fresh);
-      }
-      await writeFile(entry.fresh, file.text, "utf8");
+      await writeFresh(entry.fresh, file.text, earlier);
     }
     for (const entry of staged) {
+      entry.isAside = await setAside(entry);
       await replaceFileInSameDir(entry.fresh, entry.target);
-      replaced.push(entry);
+      entry.isPlaced = true;
     }
   } catch (err) {
-    const left = await putBack(root, staged, replaced, made);
+    const left = await putBack(root, staged, made);
     if (left.length === 0) throw err;
     throw new Error(`${messageOf(err)}. The package could not be put back completely: ${left.join("; ")}`);
   }
-  for (const { before } of staged) {
-    if (!before) continue;
-    // The new texts are in place, so a copy that stays is no failed write.
-    await rm(before, { force: true }).catch((err: unknown) => {
-      console.warn(`[writePackageFiles] a copy of an earlier file stays: ${messageOf(err)}`);
+  for (const { aside, isAside } of staged) {
+    if (!isAside) continue;
+    // The new texts are in place, so an earlier file that stays is no failed write.
+    await rm(aside, { force: true }).catch((err: unknown) => {
+      console.warn(`[writePackageFiles] an earlier file stays: ${messageOf(err)}`);
     });
   }
 }
 
+/** Renames the earlier file aside. False when there is none. */
+async function setAside({ target, aside }: StagedFile): Promise<boolean> {
+  try {
+    await replaceFileInSameDir(target, aside);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw err;
+  }
+}
+
 /** Undoes a write that failed. Answers what could not be undone. */
-async function putBack(root: string, staged: StagedFile[], replaced: StagedFile[], made: string[]): Promise<string[]> {
+async function putBack(root: string, staged: StagedFile[], made: string[]): Promise<string[]> {
   const left: string[] = [];
   const attempt = async (at: string, undo: () => Promise<void>, note = ""): Promise<void> => {
     await undo().catch((err: unknown) => {
       left.push(`${path.relative(root, at) || "the folder"} (${messageOf(err)})${note}`);
     });
   };
-  for (const entry of staged) {
-    const { target, fresh, before } = entry;
-    if (!replaced.includes(entry)) {
-      await attempt(fresh, () => rm(fresh, { force: true }));
-      if (before) await attempt(before, () => rm(before, { force: true }));
-    } else if (before) {
-      await attempt(target, () => replaceFileInSameDir(before, target), `, its earlier text is in ${path.relative(root, before)}`);
-    } else {
+  // The last one first: two paths can lead to one file.
+  for (const { target, fresh, aside, isAside, isPlaced } of [...staged].reverse()) {
+    if (!isPlaced) await attempt(fresh, () => rm(fresh, { force: true }));
+    if (isAside) {
+      await attempt(target, () => replaceFileInSameDir(aside, target), `, its earlier text is in ${path.relative(root, aside)}`);
+    } else if (isPlaced) {
       await attempt(target, () => rm(target, { force: true }));
     }
   }
