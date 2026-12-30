@@ -2636,7 +2636,12 @@ export function connectorModelFindings(pkg, files, readText, facts) {
     // The first line that writes the host, in an address or as a string of its own.
     const hostLine = (host) => Math.min(uses.hosts.get(host) ?? Infinity, (host.includes(".") && !/^[\d.]+$/.test(host) && uses.texts.get(host)) || Infinity);
     // The first line that loads the library or one of its subpaths.
-    const libraryLine = (name) => Math.min(...[...uses.modules].filter(([spec]) => spec === name || spec.startsWith(`${name}/`)).map(([, line]) => line));
+    // A loop, not a spread into Math.min: the package decides how many specifiers there are.
+    const libraryLine = (name) => {
+      let first = Infinity;
+      for (const [spec, line] of uses.modules) if (line < first && (spec === name || spec.startsWith(`${name}/`))) first = line;
+      return first;
+    };
     const items = [
       ...libraries.map((name) => [`library ${name}`, libraryLine(name)]).filter(([, line]) => line !== Infinity),
       ...hosts.map((host) => [`host ${host}`, hostLine(host)]).filter(([, line]) => line !== Infinity),

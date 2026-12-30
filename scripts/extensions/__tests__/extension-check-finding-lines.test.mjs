@@ -87,6 +87,13 @@ describe("the line of the first crossing", () => {
     ]);
   });
 
+  it("of a library that is loaded by more specifiers than a call takes arguments", () => {
+    const facts = { libraries: ["sample-model"], hosts: [] };
+    const imports = Array.from({ length: 200_000 }, (_, at) => `import "sample-model/${at}";`);
+    const files = { "src/a.ts": ["// one", "", ...imports].join("\n") };
+    expect(lines(run(connectorModelFindings, of("connector"), files, facts))).toEqual([["src/a.ts", "library sample-model", 3]]);
+  }, 60_000);
+
   it("of a host is the first line that writes it, as an address or as its name", () => {
     const facts = { libraries: [], hosts: ["api.example.com"] };
     const at = (...written) => run(connectorModelFindings, of("connector"), { "src/a.ts": written.join("\n") }, facts).map((f) => f.line);
