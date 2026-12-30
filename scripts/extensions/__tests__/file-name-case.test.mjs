@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkExtensionFiles, fileNameCaseFindings } from "../../../packages/extensions/check/src/index.mjs";
 import { runConformanceGate } from "../conformance-gate.mjs";
@@ -287,11 +287,11 @@ describe("the file that an import below the server entry names", () => {
   ])("is reported for %s", (_, entry, spelled, exact, built) => {
     const ending = built ? [["src/register.ts", built]] : [];
     // The file that is found imports another one, whose name is wrong too: it is read, with a finding of its own or without.
-    const files = (...names) => loading(entry, Object.fromEntries(names.flatMap((name) => [[name, 'export const child = () => import("./child");\n'], [join(dirname(name), "Child.ts"), code]])));
-    const child = (name) => [join(dirname(name), "Child.ts"), join(dirname(exact), "child.ts")];
+    const files = (...names) => loading(entry, Object.fromEntries(names.flatMap((name) => [[name, 'export const child = () => import("./child");\n'], [posix.join(posix.dirname(name), "Child.ts"), code]])));
+    const child = (name) => [posix.join(posix.dirname(name), "Child.ts"), posix.join(posix.dirname(exact), "child.ts")];
     expect(named(inList(files(spelled)))).toEqual([...ending, [spelled, exact], child(spelled)]);
     expect(named(inList(files(exact)))).toEqual([...ending, child(exact)]);
-    expect(named(inList(files(exact, spelled)))).toEqual([...ending, ...[...new Set([exact, spelled].map(dirname))].map((folder) => child(join(folder, "x"))).sort()]);
+    expect(named(inList(files(exact, spelled)))).toEqual([...ending, ...[...new Set([exact, spelled].map((name) => posix.dirname(name)))].map((folder) => child(posix.join(folder, "x"))).sort()]);
   });
 
   it("an ending in capitals is reported at each file that imports so, and only where a source is built into the name", () => {
