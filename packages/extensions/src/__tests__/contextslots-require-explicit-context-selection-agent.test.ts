@@ -53,7 +53,8 @@
  * THE BINDING INPUT'S NAME (cinatra#4314). This gate used to require the literal
  * destination `contextSlotBindings` on every agent. The WayFlow loader accepts a
  * consumer input titled `contextSlotBindings` only when the definition declares
- * exactly one slot, and `<slotId>ContextSlotBindings` always * (the loader\'s `_consumer_edges_for_slot`). It refuses the bare name
+ * exactly one slot, and `<slotId>ContextSlotBindings` always
+ * (the loader's `_consumer_edges_for_slot`). It refuses the bare name
  * in a multi-slot definition, and the parent-satisfied hand-down
  * always writes the qualified name. So a single-slot agent may use either
  * name, and a multi-slot agent must use the qualified name of the slot the

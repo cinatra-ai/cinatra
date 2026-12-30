@@ -1381,6 +1381,20 @@ def test_the_pick_reaches_the_agent_by_the_name_it_asks_as(on_definition, on_nod
             ] == [({"$component_ref": "context_b"}, "cContextSlotBindings")]
 
 
+_TWO_NAMES = json.loads((Path(__file__).parent / "fixtures" / "context_slot_entries.json").read_text())["oneAgentTwoNames"]
+
+
+@pytest.mark.parametrize("turned", [False, True], ids=["as written", "the other node first"])
+def test_an_agent_that_two_nodes_name_differently_is_refused(turned):
+    """The repository test of the install gate reads the same document."""
+    doc = copy.deepcopy(_TWO_NAMES["document"])
+    if turned:
+        doc = _orders(doc)
+        doc["nodes"].reverse()
+    with pytest.raises(ContextInjectionError, match=_TWO_NAMES["sentence"]):
+        inject_context_subflows(doc, "t")
+
+
 def test_no_scope_copies_the_tables_of_a_flow_above(monkeypatch):
     """Counted: the scopes made depend on the tables, not on the edges. Each scope is its component's own table in
     front of the very tables around it, none of them copied."""

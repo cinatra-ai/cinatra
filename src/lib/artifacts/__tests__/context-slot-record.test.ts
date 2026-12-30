@@ -106,6 +106,15 @@ it("refuses a correctly signed record on a node outside the step grammar", () =>
     .toMatchObject({ ok: false, code: "attestation_node_unrecognized" });
 });
 
+it("refuses a correctly signed record on the step of another slot", () => {
+  const other = "ctx-second-resolve_context";
+  const signature = createHmac("sha256", key)
+    .update(`v3\n${contextId}\n${other}\n${expiry}\n${valid.record}`)
+    .digest("hex");
+  expect(verifyContextRecord({ ...valid, nodeIdHeader: other, attestationHeader: `v3:${expiry}:${signature}` }))
+    .toMatchObject({ ok: false, code: "attestation_slot_mismatch" });
+});
+
 describe("parseInjectedContextNodeId", () => {
   it("parses the three injected ApiNode kinds", () => {
     expect(parseInjectedContextNodeId("ctx-ideaContext-resolve_context")).toEqual(

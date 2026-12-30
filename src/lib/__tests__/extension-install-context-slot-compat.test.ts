@@ -579,6 +579,24 @@ describe("an embedded agent is counted and owned by the name the loader asks und
     expect(judged(document)).toEqual(refusedWith(twoNames("@made-up/root-agent")));
   });
 
+  it.each([["as written", false], ["the other node first", true]])(
+    "an unnamed agent that two nodes name differently is refused, %s (one case with the loader's test)",
+    (_order, turned) => {
+      const { oneAgentTwoNames } = JSON.parse(
+        readFileSync(new URL("../../../docker/wayflow/tests/fixtures/context_slot_entries.json", import.meta.url), "utf8"),
+      ) as { oneAgentTwoNames: { document: Node; sentence: string } };
+      const document = JSON.parse(JSON.stringify(oneAgentTwoNames.document)) as {
+        nodes: unknown[];
+        $referenced_components: Record<string, Node>;
+      };
+      if (turned) {
+        document.nodes.reverse();
+        document.$referenced_components = Object.fromEntries(Object.entries(document.$referenced_components).reverse());
+      }
+      expect(judged(document)).toEqual(refusedWith(expect.stringContaining(oneAgentTwoNames.sentence)));
+    },
+  );
+
   it("without a line no owner is judged", () => {
     const document = namedOn(true, true, "@made-up/other-agent") as unknown as {
       metadata: { cinatra: { parentSatisfiedContextSlots?: unknown } };

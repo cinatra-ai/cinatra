@@ -319,5 +319,90 @@
       }
     },
     "sentence": "2 different embedded agents declare @made-up/child-agent slot \"picture\", so the line does not say which one receives the pick. Embed one of them."
+  },
+  "oneAgentTwoNames": {
+    "about": "one unnamed embedded agent that two nodes run under two different names",
+    "document": {
+      "component_type": "Flow",
+      "id": "root",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@made-up/root-agent",
+          "contextSlots": [
+            {
+              "slotId": "brief",
+              "acceptedArtifactExtensions": [
+                "@example/voice-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ],
+          "parentSatisfiedContextSlots": [
+            {
+              "parentSlotId": "brief",
+              "childPackage": "@made-up/child-agent",
+              "childSlotId": "picture"
+            }
+          ]
+        }
+      },
+      "nodes": [
+        {
+          "$component_ref": "call-a"
+        },
+        {
+          "$component_ref": "call-b"
+        }
+      ],
+      "$referenced_components": {
+        "call-a": {
+          "component_type": "FlowNode",
+          "id": "call-a",
+          "subflow": {
+            "$component_ref": "child-a"
+          },
+          "metadata": {
+            "cinatra": {
+              "packageName": "@made-up/child-agent"
+            }
+          }
+        },
+        "call-b": {
+          "component_type": "FlowNode",
+          "id": "call-b",
+          "subflow": {
+            "$component_ref": "child-a"
+          },
+          "metadata": {
+            "cinatra": {
+              "packageName": "@made-up/other-agent"
+            }
+          }
+        },
+        "child-a": {
+          "component_type": "Flow",
+          "id": "child-a",
+          "metadata": {
+            "madeUpFlow": true,
+            "cinatra": {
+              "contextSlots": [
+                {
+                  "slotId": "picture",
+                  "acceptedArtifactExtensions": [
+                    "@example/voice-artifact"
+                  ],
+                  "selectionMode": "interactive",
+                  "resolutionMode": "override"
+                }
+              ]
+            }
+          },
+          "nodes": []
+        }
+      }
+    },
+    "sentence": "ambiguous owner package for declared contextSlots"
   }
 }
