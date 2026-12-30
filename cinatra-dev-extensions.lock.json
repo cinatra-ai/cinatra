@@ -200,7 +200,7 @@
     {
       "packageName": "@cinatra-ai/email-artifacts",
       "repo": "cinatra-ai/email-artifacts",
-      "resolvedSha": "c41b8292f268b39d2432471aad9934b9d3394e59"
+      "resolvedSha": "17fad9cdfa1fcadacb3983c41f9a0af089a5f034"
     },
     {
       "packageName": "@cinatra-ai/email-body-matcher-skill",
