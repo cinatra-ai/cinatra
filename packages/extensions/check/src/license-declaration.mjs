@@ -1,6 +1,8 @@
 // Check for a named license and any required file. We do not judge whether
 // the expression is valid or inspect the file beyond checking for non-blank text.
 
+export const LICENSE_DECLARATION_RULES = Object.freeze(["manifest.license-list", "manifest.license-missing", "manifest.license-file-missing"]);
+
 const REFERENCE = /^see\s+licen[cs]e\s+in(?:\s+|$)([^]*)$/i;
 
 function licenseText(entry) {

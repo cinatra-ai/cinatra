@@ -211,10 +211,10 @@ describe("the listing of the store folder", () => {
   it.each([
     ["a failed read of a listed entry", "cinatra/config.json", "EIO"],
     ["a listed entry that is gone", "cinatra/config.json", "ENOENT"],
-    ["a failed look for a setup page", "setup-page.tsx", "EACCES"],
+    ["a failed read of a setup page", "src/setup-page.tsx", "EACCES"],
   ])("refuses the install on %s", async (_, path, code) => {
     lstatFailures.set(path, code);
-    await expect(rulesAtInstall(storeDir(files))).rejects.toThrow(`made-up ${code}`);
+    await expect(rulesAtInstall(storeDir({ "src/setup-page.tsx": "", ...files }))).rejects.toThrow(`made-up ${code}`);
   });
 
   it("still checks connector access when a file stands in the way of a setup page", async () => {
