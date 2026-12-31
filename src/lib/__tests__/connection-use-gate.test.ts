@@ -620,6 +620,7 @@ describe("a start over every pairing of own and shared connections", () => {
     listSavedNangoConnections.mockReset().mockReturnValue(github);
     // Each start of a test is judged by its own questions to the provider.
     metadataList.mockClear();
+    logDeniedAuditEventStrictWithCooldown.mockClear();
   }
   beforeEach(() => {
     readExtensionAccessPolicy.mockResolvedValue(policy("workspace"));
@@ -668,11 +669,17 @@ describe("a start over every pairing of own and shared connections", () => {
         world(own, shared, { empty, turned });
         expect(await outcome(), JSON.stringify({ empty, turned })).toBe(answer);
         // One reading of the saved records for the choice and the address.
-        expect(configRead.mock.calls.length).toBe(own.length + shared.length > 0 ? 1 : 0);
+        expect(configRead.mock.calls.filter(([name]) => name === "nango_connections").length).toBe(own.length + shared.length > 0 ? 1 : 0);
         expect(listSavedNangoConnections).not.toHaveBeenCalled();
         // The provider is asked once, and not at all without one chosen connection that has a record.
         const asked = answer !== SEVERAL && [...own, ...shared].some((state) => state !== "removed");
         expect(metadataList.mock.calls.length, JSON.stringify({ empty, turned })).toBe(asked ? 1 : 0);
+        // Each refusal is recorded once with its reason. What could not be confirmed is no refusal.
+        const refusals = logDeniedAuditEventStrictWithCooldown.mock.calls.map(([event]) => event.metadata);
+        const usable = shared.filter((state) => state !== "removed").length;
+        expect(refusals, JSON.stringify({ empty, turned })).toMatchObject(
+          answer === SEVERAL ? [{ reason: "ambiguous_shared_candidates", candidateCount: usable }] : answer === false ? [{ reason: "no_candidate" }] : [],
+        );
         // A run that starts then uses the very address that the start asked for, and reads the records itself.
         const run = () => resolveConnectionForUse({ connectorKey: "github", actor });
         if (answer === SEVERAL) await expect(run()).rejects.toBeInstanceOf(AmbiguousSharedConnectionError);
@@ -683,6 +690,18 @@ describe("a start over every pairing of own and shared connections", () => {
         }
       }
     }
+  });
+
+  it.each<[string, State[], State[]]>([
+    ["own", ["saved"], []],
+    ["shared", [], ["saved"]],
+    ["own beside a shared", ["saved"], ["saved"]],
+  ])("an %s connection is not called missing when the records cannot be read", async (_what, own, shared) => {
+    world(own, shared);
+    configRead.mockRejectedValue(new Error("made-up"));
+    expect(await outcome()).toBe(UNKNOWN);
+    expect(metadataList).not.toHaveBeenCalled();
+    expect(logDeniedAuditEventStrictWithCooldown).not.toHaveBeenCalled();
   });
 
   it("goes by one reading when the saved records change meanwhile", async () => {
@@ -697,6 +716,30 @@ describe("a start over every pairing of own and shared connections", () => {
     world([], ["saved"]);
     readExtensionAccessPolicy.mockResolvedValue(policy("owner"));
     expect(await outcome()).toBe(false);
+    expect(metadataList).not.toHaveBeenCalled();
+  });
+});
+
+describe("a start with an external server goes by the server's own row", () => {
+  const packageId = "@cinatra-ai/host:external-mcp";
+  const server = { id: "s", enabled: true, serverUrl: "https://server.invalid/mcp", nangoConnectionId: "saved-for-s" as string | null, scope: "org", userId: OTHER_A as string | null, orgId: ORG as string | null };
+  const start = (connectionId: string) => {
+    readExtensionAccessPolicy.mockResolvedValue(policy("workspace"));
+    listNangoConnectionsForScopeFilter.mockResolvedValue([row({ connectorPackageId: packageId, connectorKey: "externalMcp", connectionId })]);
+    return hasRequiredConnectorConnectionForUse({ packageId, actor });
+  };
+  it.each<[string, Partial<typeof server>, boolean]>([
+    ["of the organization", {}, true],
+    ["of no organization", { orgId: null }, true],
+    ["of the person", { scope: "user", userId: ME }, true],
+    ["of another organization", { orgId: "org-2" }, false],
+    ["of another person", { scope: "user" }, false],
+    ["that is switched off", { enabled: false }, false],
+    ["without an address", { serverUrl: " " }, false],
+    ["with another connection", { nangoConnectionId: "another" }, false],
+  ])("a server %s", async (_what, over, answer) => {
+    externalRows.mockResolvedValue([{ ...server, ...over }]);
+    expect(await start("saved-for-s")).toBe(answer);
     expect(metadataList).not.toHaveBeenCalled();
   });
 });
