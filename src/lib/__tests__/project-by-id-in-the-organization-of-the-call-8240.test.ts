@@ -36,12 +36,16 @@ const noRows = () => {
   const chain = { from: () => chain, innerJoin: () => chain, where: () => chain, orderBy: () => chain, limit: async () => [] };
   return chain;
 };
+vi.mock("@/lib/authz/role-grant-store", async (original) => ({ ...(await original<object>()), resolveEffectiveRoleNamesForUser: async () => [] }));
 vi.mock("@/lib/better-auth-db", async (original) => ({
   ...(await original<object>()),
   betterAuthDb: { select: noRows },
   readUserIsOrgMember: world.readMember,
   readTeamsForUser: async () => [],
   readProjectGrantsForUser: async () => [],
+  // Answers for every co-owner, so that the organization is judged by the code under test.
+  readProjectGrantsForUserInOrg: async (user: string) =>
+    world.coOwners.includes(user) ? [{ projectId: "project", effectiveRole: "admin", accessSource: "user" }] : [],
 }));
 
 type Tool = (input: unknown) => Promise<unknown>;
