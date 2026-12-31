@@ -1209,7 +1209,7 @@ export function deleteChatThreadFromDatabase(
     connectionString: getPostgresConnectionString(),
     transaction: true,
     queries: [
-      // The locks in the order that every writer of a chat keeps (`buildReferrerLockQuery`):
+      // The locks in the order of a save (`buildReferrerLockQuery`):
       // the chat's own lock, its pins, the thread. They are held until all of it is deleted.
       // The leftover stands before the thread, as in the delete of all chats below, which
       // takes no lock of a chat. The thread itself goes last: the statements before it ask for it.
