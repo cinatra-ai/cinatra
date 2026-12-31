@@ -21,6 +21,7 @@
  * (design review, Decision 2): a retry under archive gets the archived refusal INSTEAD of
  * the idempotent existing-row return, and creates no new row either way.
  */
+// red-first-expect: instead of rejecting
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const shared = vi.hoisted(() => ({
