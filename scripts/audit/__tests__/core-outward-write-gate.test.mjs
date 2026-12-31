@@ -2104,3 +2104,154 @@ it("47 beside such a base, a body that does not write both as a value passes", (
   ];
   expect(allTypesIn(inFiles(forms)).filter((found) => !found.startsWith("src/lib/parts.ts"))).toEqual([]);
 }, 120_000);
+
+// The fields that a zod schema lists (cinatra#8772).
+const FIELDS = `import { z } from "zod";
+import { OUTSIDE } from "outside";
+export const TASK_FIELDS = { title: z.string(), dueDate: z.string() };
+export const DUE_FIELD = { dueDate: z.string() };
+export const FROZEN_FIELDS = Object.freeze({ title: z.string(), dueDate: z.string() });
+export const OTHER_FIELDS = { title: z.string(), status: z.string() };
+export const FIELDS = { due: { dueDate: z.string() } satisfies z.ZodRawShape };
+export const MIXED_FIELDS = { ...OUTSIDE, title: z.string(), dueDate: z.string() };
+export const DUE = "dueDate";
+export const makeFields = () => ({ title: z.string(), dueDate: z.string() });
+export {};
+`;
+const ZOD_IMPORT = 'import { z } from "zod"; import { DUE, DUE_FIELD, FIELDS, FROZEN_FIELDS, makeFields, MIXED_FIELDS, OTHER_FIELDS, TASK_FIELDS } from "./fields"; import { OUTSIDE } from "outside";';
+/** The check finds no outside package. Only for the look at the types of the forms themselves each of them is declared. */
+const PACKAGES = { "src/lib/packages.d.ts": `declare module "zod" { export namespace z { type infer<T> = any; type ZodTypeAny = any; type ZodRawShape = any; } export const z: any, x: any, string: any, strictObject: any; export default z; }\n${["zod/v4", "zodiac", "outside"].map((name) => `declare module "${name}";`).join("\n")}` };
+const schemasIn = (forms) => {
+  const files = { "src/lib/fields.ts": FIELDS, ...Object.fromEntries(forms.map((source, i) => [`src/lib/form-${i}.ts`, source.includes("from ") ? source : `${ZOD_IMPORT}\n${source}\nexport {};\n`])) };
+  expect(errorsIn({ ...files, ...PACKAGES })).toEqual([]);
+  return gate.scan(tree(files)).taskTypes.sort();
+};
+const schemaAt = (line) => (_, i) => ["src/lib/form-", i, ".ts schema in line ", line].join("");
+
+it("63 a zod schema that lists a title or a name and a planning field fails, for each way to list them", () => {
+  const forms = [
+    "export const s = z.object({ title: z.string(), dueDate: z.string() });",
+    "export const s = z.strictObject({ name: z.string(), assignee: z.string().nullable() });",
+    "export const s = z.looseObject({ title: z.string(), due_date: z.string() });",
+    "export const s = z.object({ title: z.string(), dueDate: z.string() }).strict(); export type T = z.infer<typeof s>;",
+    "export const s = z.object({ title: z.string(), dueDate: z.string() }).passthrough().optional();",
+    "export const s = z.object({ 'title': z.string(), ['dueDate']: z.string() } as const);",
+    "export const s = z.object({ title: z.string(), [DUE]: z.string() });",
+    "const title = z.string(); export const s = z.object({ title, dueDate: z.string() });",
+    // At any place, not only in a constant.
+    "export const read = (body: unknown) => z.object({ title: z.string(), dueDate: z.string() }).parse(body);",
+    "export const s = z.array(z.object({ title: z.string(), dueDate: z.string() }));",
+    "export const s = z.object({ tasks: z.array(z.object({ title: z.string(), dueDate: z.string() })) });",
+    // A list of fields with a name of its own, here or in another file, as a whole or spread.
+    "export const s = z.object(TASK_FIELDS);",
+    "export const s = z.object(FROZEN_FIELDS).strict();",
+    "export const s = z.object(makeFields());",
+    "export const s = z.object({ ...TASK_FIELDS, id: z.string() });",
+    "export const s = z.object({ title: z.string(), ...DUE_FIELD });",
+    "const own = { title: z.string() } as const; export const s = z.object({ ...own, ...DUE_FIELD });",
+    "declare const wide: boolean; export const s = z.object({ title: z.string(), ...(wide ? DUE_FIELD : {}) });",
+    // A part from outside hides nothing that core writes beside it.
+    "export const s = z.object({ ...OUTSIDE, title: z.string(), dueDate: z.string() });",
+    "export const s = z.object({ ...OUTSIDE, title: z.string(), [DUE]: z.string() });",
+    "export const s = z.object({ ...OUTSIDE, title: z.string(), ...DUE_FIELD });",
+    "export const s = z.object({ ...OUTSIDE, ...{ ...OUTSIDE, title: z.string() }, ...DUE_FIELD });",
+    "const own = { ...OUTSIDE, title: z.string(), dueDate: z.string() }; export const s = z.object({ ...own, id: z.string() });",
+    "export const s = z.object(MIXED_FIELDS);",
+    "export const s = z.object({ title: z.string(), ...FIELDS.due });",
+    // So does a list with a type of zod's own, or with one that names no field.
+    "const own = { title: z.string(), dueDate: z.string() } satisfies z.ZodRawShape; export const s = z.object(own);",
+    "const own: z.ZodRawShape = { title: z.string(), dueDate: z.string() }; export const s = z.object(own);",
+    "const own: Record<string, z.ZodTypeAny> = { title: z.string(), dueDate: z.string() }; export const s = z.object({ ...own });",
+    "const own = Object.freeze({ title: z.string(), dueDate: z.string() } satisfies z.ZodRawShape); export const s = z.object(own);",
+    // The type of a dictionary hides none of the lists in it.
+    "const lists: Record<string, z.ZodRawShape> = { due: { dueDate: z.string() } }; export const s = z.object({ title: z.string(), ...lists.due });",
+    "const lists: { due: z.ZodRawShape } = { due: { dueDate: z.string() } }; export const s = z.object({ title: z.string(), ...lists['due'] });",
+    "const lists = Object.freeze({ due: { dueDate: z.string() } satisfies z.ZodRawShape }); export const s = z.object({ title: z.string(), ...lists.due });",
+    "const lists: Record<string, Record<string, z.ZodRawShape>> = { of: { due: { dueDate: z.string() } } }; export const s = z.object({ title: z.string(), ...lists.of.due });",
+    "const lists: Record<string, z.ZodRawShape> = { due: { dueDate: z.string() } }; const again = lists; const due = again.due; export const s = z.object({ title: z.string(), ...due });",
+    "export const s = z.object({ title: z.string(), ...FIELDS['due'] });",
+    // Each choice counts, also beside such a part.
+    "declare const wide: boolean; export const s = z.object({ ...OUTSIDE, title: z.string(), ...(wide ? DUE_FIELD : { id: z.string() }) });",
+    "declare const wide: boolean; export const s = z.object({ ...OUTSIDE, title: z.string(), ...(wide && DUE_FIELD) });",
+    "declare const wide: boolean; export const s = z.object(wide ? OUTSIDE : TASK_FIELDS);",
+    "export const s = z.object(OUTSIDE ?? TASK_FIELDS);",
+  ];
+  expect(schemasIn(forms)).toEqual(forms.map(schemaAt(2)).sort());
+}, 120_000);
+
+it("63 the schema library is known by its import, whatever name the file gives it", () => {
+  const list = "({ title: x.string(), dueDate: x.string() });";
+  const read = [
+    `import { z as x } from "zod";\nexport const s = x.object${list}`,
+    `import * as x from "zod";\nexport const s = x.strictObject${list}`,
+    `import x from "zod";\nexport const s = x.looseObject${list}`,
+    `import { z as x } from "zod/v4";\nexport const s = x.object${list}`,
+    `import { z as x } from "zod";\nexport const s = x\n  .object${list}`,
+  ];
+  expect(schemasIn(read)).toEqual(read.map((_, i) => schemaAt(i === 4 ? 3 : 2)(_, i)).sort());
+  const other = [
+    `import { x } from "zod";\nexport const s = x.object${list}`,
+    `import { z as x } from "zodiac";\nexport const s = x.object${list}`,
+    `import { z } from "zod";\nconst x = { string: () => z.string(), object: (value: object) => value };\nexport const s = x.object${list}`,
+    `import { z } from "zod";\nexport const s = (x: any) => x.object${list}`,
+    `import { z } from "zod";\nexport const s = (z: any) => z.object({ title: "", dueDate: "" });`,
+  ];
+  expect(schemasIn(other)).toEqual([]);
+}, 120_000);
+
+it("64 other schemas pass, and a nested one counts only for its own fields", () => {
+  expect(schemasIn([
+    "export const s = z.object({ title: z.string(), status: z.string() });",
+    "export const s = z.object({ dueDate: z.string(), startDate: z.string() });",
+    "export const s = z.object({ title: z.string(), plan: z.object({ dueDate: z.string() }) });",
+    "export const s = z.object({ dueDate: z.string(), owner: z.object({ name: z.string() }) });",
+    "export const s = z.object(OTHER_FIELDS); export const t = z.object({ ...OTHER_FIELDS, id: z.string() });",
+    "export const s = z.object({}); export const t = z.object();",
+    "export const s = z.record(z.string(), z.string()); export const t = z.enum(['title', 'dueDate']);",
+    // Each of two choices has one of the fields, never both.
+    "declare const wide: boolean; export const s = z.object(wide ? { title: z.string() } : { dueDate: z.string() });",
+    "declare const wide: boolean; export const s = z.object({ ...(wide ? { title: z.string() } : { dueDate: z.string() }) });",
+    "declare const wide: boolean; export const s = z.object({ ...OUTSIDE, ...(wide ? { title: z.string() } : DUE_FIELD) });",
+    "declare const wide: boolean; const own = (wide ? { title: z.string() } : { dueDate: z.string() }) satisfies z.ZodRawShape; export const s = z.object(own);",
+    "declare const wide: boolean; const list = wide ? { title: z.string() } : { dueDate: z.string() }; export const s = z.object(list); export const t = z.object({ ...list });",
+    "const lists: Record<string, z.ZodRawShape> = { due: { dueDate: z.string() }, other: { id: z.string() } }; export const s = z.object({ title: z.string(), ...lists.other });",
+    // A condition is no list of fields, whatever its own members are.
+    "export const make = (more?: { deadline: number }) => z.object({ title: z.string(), ...(more && { note: z.string() }) });",
+    "export const make = (more?: { name: string }) => z.object({ ...OUTSIDE, dueDate: z.string(), ...(more ? { note: z.string() } : {}) });",
+    // What the outside part has is not known.
+    "export const s = z.object(OUTSIDE); export const t = z.object({ ...OUTSIDE, title: z.string() });",
+    "declare const picked: Pick<typeof OUTSIDE, 'title' | 'dueDate'>; export const s = z.object(picked); export const t = z.object({ ...picked });",
+  ])).toEqual([]);
+}, 120_000);
+
+it("65 these forms of a schema are not read (stated limits)", () => {
+  expect(schemasIn([
+    "const s = z.object({ title: z.string() }); export const t = s.extend({ dueDate: z.string() });",
+    "const s = z.object({ title: z.string() }); export const t = s.merge(z.object({ dueDate: z.string() }));",
+    "const s = z.object({ title: z.string() }); export const t = z.object({ ...s.shape, dueDate: z.string() });",
+    "const { object } = z; export const s = object({ title: z.string(), dueDate: z.string() });",
+    "export const tool = { inputSchema: TASK_FIELDS };",
+    "const make = () => ({ ...OUTSIDE, title: z.string(), dueDate: z.string() }); export const s = z.object(make());",
+    "const due = { dueDate: z.string() } satisfies z.ZodRawShape; const held = { due }; export const s = z.object({ title: z.string(), ...held.due });",
+    "const { due } = FIELDS; export const s = z.object({ title: z.string(), ...due });",
+    "export const make = (own: z.ZodRawShape = DUE_FIELD) => z.object({ title: z.string(), ...own });",
+    "const lists: Record<string, z.ZodRawShape> = { ...FIELDS }; export const s = z.object({ title: z.string(), ...lists.due });",
+    "const own: Record<string, z.ZodTypeAny> = {}; own.title = z.string(); own.dueDate = z.string(); export const s = z.object(own);",
+    "export const s = z.object(Object.fromEntries(['title', 'dueDate'].map((name) => [name, z.string()])));",
+    "let own: z.ZodRawShape; own = { title: z.string(), dueDate: z.string() }; export const s = z.object(own);",
+    "declare const own: Record<'title' | 'dueDate', z.ZodTypeAny>; export const s = z.object(own);",
+    "export const tool = { type: 'object', properties: { title: { type: 'string' }, dueDate: { type: 'string' } } };",
+  ])).toEqual([]);
+}, 120_000);
+
+it("63 such a schema fails the check, once with all its nested ones, and no list lets it pass", () => {
+  const source = 'import { z } from "zod";\nexport const s = z.object({\n  title: z.string(),\n  dueDate: z.string(),\n  steps: z.array(z.object({ name: z.string(), deadline: z.string() })),\n});\nexport type Task = z.infer<typeof s>;\n';
+  expect(gate.scan(tree({ [FILE]: source })).taskTypes).toEqual([`${FILE} schema in line 2`]);
+  const entry = { file: FILE, imports: ["schema in line 2"] };
+  for (const list of [{}, { recorded: [{ ...entry, issue: "cinatra#1" }] }, { allowed: [{ ...ALLOWED, ...entry }] }]) {
+    const r = check({ [FILE]: source }, list);
+    expect(r.ok, text(r)).toBe(false);
+    expect(text(r)).toContain("core declares a type for tasks, or a zod schema that lists its fields");
+    expect(text(r)).toContain(`+ ${FILE} schema in line 2`);
+  }
+}, 120_000);
