@@ -61,7 +61,9 @@ function statementsOf(sql: string, inBody = false): string[] {
 }
 const isFunction = (sql: string) => /^create\s+(or\s+replace\s+)?(function|procedure)\b/i.test(sql);
 
-/** One of its statements changes rows, runs a function or a text, or is no DDL (a call, for one). */
+/** One of its statements changes rows, runs a function or a text, or is no DDL (a call, for one).
+ *  Inside a block or a function it reads only these commands: INSERT INTO, UPDATE, DELETE FROM,
+ *  MERGE INTO, TRUNCATE, COPY, PERFORM, CALL and EXECUTE. Every other command there is not seen. */
 const mayChangeRows = (text: string) =>
   statementsOf(text).some(
     (sql) =>
