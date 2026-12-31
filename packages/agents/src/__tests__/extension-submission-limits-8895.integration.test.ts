@@ -441,13 +441,16 @@ RETURNING date_trunc('minute', now()) + interval '21 hours' AS minute`,
     expect((await submit(kind)).code).toBeUndefined();
   });
 
-  it("a stored limit that cannot be read is an error, never no limit", async () => {
+  it.each(WRITERS)("a stored limit that cannot be read is an error, never no limit, and no check runs: %s", async (writer) => {
+    const send = await ready(writer, "user-fennel");
     for (const value of ["{", '{"openPerPerson":0}', '{"openPerPerson":"5"}', '{"openPerPerson":2.5}', "[]"]) {
       await sql(`INSERT INTO "${schema}"."metadata" (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [SETTING, value]);
-      await expect(submit("skill"), value).rejects.toThrow(/^The stored limit(s on submissions| "Open submissions per person") cannot be read\.$/);
+      expect(await refusedAtOnce(() => send().catch(String)), value).toMatch(
+        /^Error: The stored limit(s on submissions| "Open submissions per person") cannot be read\.$/,
+      );
     }
     expect(await openCount()).toBe(0);
     await setLimits({ openPerPerson: null } as never);
-    expect((await submit("skill")).code).toBeUndefined();
+    expect((await send()).code).toBeUndefined();
   });
 });

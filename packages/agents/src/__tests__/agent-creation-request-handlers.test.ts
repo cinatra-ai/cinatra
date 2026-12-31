@@ -208,7 +208,7 @@ const accessMock = vi.hoisted(() => ({ setExtensionInstallAccess: vi.fn(async ()
 vi.mock("@cinatra-ai/extensions/install-access-contract", () => accessMock);
 
 import {
-  handleAgentCreationRequestPropose,
+  handleAgentCreationRequestPropose as proposeHandler,
   handleAgentCreationRequestDecide,
   handleAgentCreationRequestGet,
   handleAgentCreationRequestRetryPublish,
@@ -216,7 +216,8 @@ import {
 import { handleAgentCreationReview } from "../agent-creation-review";
 import { eachCheckRunsOnce } from "./each-check-runs-once";
 
-eachCheckRunsOnce(limitsMock.startSubmissionCheck, vi.mocked(handleAgentCreationReview));
+const atItsCost = eachCheckRunsOnce(limitsMock.startSubmissionCheck, vi.mocked(handleAgentCreationReview));
+const handleAgentCreationRequestPropose = atItsCost(proposeHandler);
 
 function req(name: string, input: Record<string, unknown>, actor: Record<string, unknown>) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

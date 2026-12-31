@@ -206,9 +206,9 @@ const sourceTools = vi.hoisted(() => ({
 vi.mock("../mcp/handlers", () => ({ createAgentBuilderPrimitiveHandlers: () => sourceTools }));
 
 import {
-  handleAgentCreationRequestPropose,
+  handleAgentCreationRequestPropose as proposeHandler,
   handleAgentCreationRequestDecide,
-  handleAgentCreationRequestEdit,
+  handleAgentCreationRequestEdit as editHandler,
   proposalBuildLimits,
 } from "../mcp/agent-creation-request-handlers";
 import { admitLocalRegistryPackage, instanceLocalRegistry } from "@/lib/extension-trust-config";
@@ -224,7 +224,9 @@ import { InMemoryExtensionUpdateReadModelStore } from "@cinatra-ai/registries/sr
 import { createNotificationForRecipient } from "@cinatra-ai/notifications/server";
 import { eachCheckRunsOnce } from "./each-check-runs-once";
 
-eachCheckRunsOnce(limitsMock.startSubmissionCheck, reviewMock.handleAgentCreationReview);
+const atItsCost = eachCheckRunsOnce(limitsMock.startSubmissionCheck, reviewMock.handleAgentCreationReview);
+const handleAgentCreationRequestPropose = atItsCost(proposeHandler);
+const handleAgentCreationRequestEdit = atItsCost(editHandler);
 
 // ---------------------------------------------------------------------------
 // The local registry, served in this process.
@@ -801,9 +803,11 @@ describe("agent creation: built in a private folder, published under `proposed`,
     proposalBuildLimits.buildMs = 1_500;
     registry.hangPublishOf.add("@fixture-ns/stuck-notes-agent");
 
+    const send = (name: string, actor: Record<string, unknown>) =>
+      proposeHandler(call("agent_creation_request_propose", proposal(name, "0.1.0"), actor)) as Promise<Answer>;
     const [stuck, next] = await Promise.all([
-      propose(proposal("stuck-notes-agent", "0.1.0"), author),
-      propose(proposal("lantern-notes-agent", "0.1.0"), { ...author, userId: "user-ember" }),
+      send("stuck-notes-agent", author),
+      send("lantern-notes-agent", { ...author, userId: "user-ember" }),
     ]).finally(() => {
       proposalBuildLimits.buildMs = limit;
     });

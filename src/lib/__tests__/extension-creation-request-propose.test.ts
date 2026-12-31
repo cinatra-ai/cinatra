@@ -86,7 +86,14 @@ const member = (userId = "user-member") => ({ actorType: "model", source: "agent
 const call = async (name: string, input: unknown, actor: Record<string, unknown> = member()) => {
   const handler = handlers[name];
   expect(handler, `the tool ${name}`).toBeTypeOf("function");
-  return (await handler!({ primitiveName: name, input, actor, mode: "agentic" })) as Record<string, unknown>;
+  const before = [limits.checks.length, limits.fileChecks];
+  const answer = (await handler!({ primitiveName: name, input, actor, mode: "agentic" })) as Record<string, unknown>;
+  const cost = [limits.checks.length - before[0]!, limits.fileChecks - before[1]!];
+  // cinatra#8895 — only a proposal or an edit that reaches the file check counts one; every other refusal is free.
+  const checked = /_(propose|edit)$/.test(name) && (!answer.error || answer.code === "proposal_refused" || /changed meanwhile/.test(String(answer.error)));
+  if (answer.limit) expect(cost, "a check refused by a limit").toEqual([1, limits.refuse ? 0 : 1]);
+  else expect(cost, `checks counted, file checks that ran: ${answer.error ?? "no refusal"}`).toEqual(checked ? [1, 1] : [0, 0]);
+  return answer;
 };
 
 const proposalDirs = () => readdirSync(tmpdir()).filter((d) => d.startsWith("cinatra-proposal-"));
@@ -318,6 +325,20 @@ describe("cinatra#6304 — the file set of a proposal is untrusted input (securi
       "proposal.code-unreadable",
     ]);
     expect(proposalDirs()).toEqual(before);
+  });
+
+  it("a call without a person or an active organization is refused, and runs no file check", async () => {
+    handlers = await loadHandlers();
+    await call("skill_creation_request_propose", { files: skillFiles() });
+    rows[0]!.status = "rejected";
+    for (const [actor, error] of [
+      [{ ...member(), userId: undefined }, "authenticated user required"],
+      [{ ...member(), orgId: undefined }, "active organization required"],
+    ] as const) {
+      expect((await call("skill_creation_request_propose", { files: skillFiles() }, actor)).error).toBe(error);
+      expect((await call("skill_creation_request_edit", { id: rows[0]!.id, files: skillFiles() }, actor)).error).toBe(error);
+    }
+    expect(limits.checks).toHaveLength(1);
   });
 
   it("get and edit find nothing of another organization; edit refuses another author", async () => {

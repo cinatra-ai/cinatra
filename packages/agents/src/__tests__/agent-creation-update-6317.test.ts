@@ -174,15 +174,17 @@ vi.mock("@/lib/authz/role-grant-store", () => ({
 }));
 
 import {
-  handleAgentCreationRequestPropose,
-  handleAgentCreationRequestEdit,
+  handleAgentCreationRequestPropose as proposeHandler,
+  handleAgentCreationRequestEdit as editHandler,
   handleAgentCreationRequestDecide,
   handleAgentCreationRequestRetryPublish,
 } from "../mcp/agent-creation-request-handlers";
 import { handleAgentCreationReview } from "../agent-creation-review";
 import { eachCheckRunsOnce } from "./each-check-runs-once";
 
-eachCheckRunsOnce(limitsMock.startSubmissionCheck, vi.mocked(handleAgentCreationReview));
+const atItsCost = eachCheckRunsOnce(limitsMock.startSubmissionCheck, vi.mocked(handleAgentCreationReview));
+const handleAgentCreationRequestPropose = atItsCost(proposeHandler);
+const handleAgentCreationRequestEdit = atItsCost(editHandler);
 
 function req(name: string, input: Record<string, unknown>, actor: Record<string, unknown>) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

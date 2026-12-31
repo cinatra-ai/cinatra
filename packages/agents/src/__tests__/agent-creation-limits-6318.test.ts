@@ -86,13 +86,15 @@ vi.mock("@/lib/verdaccio-config", () => ({ loadVerdaccioConfigForServer: vi.fn(a
 vi.mock("@/lib/dev-extensions", () => ({ readEffectivePublishScopeOverride: vi.fn(() => null) }));
 
 import {
-  handleAgentCreationRequestPropose,
-  handleAgentCreationRequestEdit,
+  handleAgentCreationRequestPropose as proposeHandler,
+  handleAgentCreationRequestEdit as editHandler,
   handleAgentCreationRequestDecide,
 } from "../mcp/agent-creation-request-handlers";
 import { eachCheckRunsOnce } from "./each-check-runs-once";
 
-eachCheckRunsOnce(limitsMock.startSubmissionCheck, reviewMock.handleAgentCreationReview);
+const atItsCost = eachCheckRunsOnce(limitsMock.startSubmissionCheck, reviewMock.handleAgentCreationReview);
+const handleAgentCreationRequestPropose = atItsCost(proposeHandler);
+const handleAgentCreationRequestEdit = atItsCost(editHandler);
 
 type Answer = {
   error?: string;
