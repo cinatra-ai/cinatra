@@ -27,7 +27,7 @@ const decisions = vi.hoisted(() => ({
 vi.mock("../publish-decision-store", () => decisions);
 
 // cinatra#7468: which revision each item is shown at has its own suite (publish-item-versions.test.ts).
-const shownItems = vi.hoisted(() => ({ readShownItemVersions: vi.fn() }));
+const shownItems = vi.hoisted(() => ({ readShownItemVersionsFor: vi.fn() }));
 vi.mock("../publish-item-versions", () => shownItems);
 
 const access = vi.hoisted(() => ({
@@ -97,7 +97,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   storeMock.readAgentRunById.mockResolvedValue(RUN);
   storeMock.readAgentTemplateById.mockResolvedValue(TEMPLATE);
-  shownItems.readShownItemVersions.mockResolvedValue({});
+  shownItems.readShownItemVersionsFor.mockResolvedValue({});
   decisions.readLatestDecisionForRun.mockResolvedValue(decision());
   access.enforcePublishDecisionAccess.mockResolvedValue({ run: RUN, deciderId: "user-a", authority: {} });
   access.releasedPublishAwaitsResume.mockResolvedValue(false);
@@ -416,22 +416,22 @@ describe("the artifacts row (C1b)", () => {
 
   it("names in the row's ref the revisions the row stands for, the corrected one when a person saved it (cinatra#7468)", async () => {
     decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows: WITH_ARTIFACTS.publishRows.post, surfacedValues: { title: "About us", page: TARGETS } }));
-    shownItems.readShownItemVersions.mockResolvedValue({ "rev-1": "rev-9" });
+    shownItems.readShownItemVersionsFor.mockResolvedValue({ "rev-1": "rev-9" });
     const state = await read();
     if (state.state !== "pending") throw new Error("expected a pending card");
     const row = state.rows[1] as { ref: string };
     expect(decodePublishDecisionIslandRef(row.ref)?.versions).toBe(
       publishItemVersionsKey([{ artifactId: "art-1", representationRevisionId: "rev-9" }]));
-    expect(shownItems.readShownItemVersions).toHaveBeenCalledWith("org-1", expect.objectContaining({ id: "d1" }));
+    expect(shownItems.readShownItemVersionsFor).toHaveBeenCalledWith("org-1", expect.objectContaining({ id: "d1" }), WHO);
     // One reading for the ref and the headers: the names above the preview are asked for exactly the same revisions.
-    expect(shownItems.readShownItemVersions).toHaveBeenCalledTimes(1);
+    expect(shownItems.readShownItemVersionsFor).toHaveBeenCalledTimes(1);
     expect(proven.readProvenPublishDecisionSubject).toHaveBeenLastCalledWith(
       expect.objectContaining({ input: "page", versions: decodePublishDecisionIslandRef(row.ref)?.versions }));
   });
 
   it("shows the recorded revisions when the corrected ones cannot be read (cinatra#7468)", async () => {
     decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows: WITH_ARTIFACTS.publishRows.post, surfacedValues: { page: TARGETS } }));
-    shownItems.readShownItemVersions.mockRejectedValue(new Error("read failed"));
+    shownItems.readShownItemVersionsFor.mockRejectedValue(new Error("read failed"));
     const state = await read();
     if (state.state !== "pending") throw new Error("expected a pending card");
     expect(decodePublishDecisionIslandRef((state.rows[0] as { ref: string }).ref)?.versions).toBe(publishItemVersionsKey(TARGETS));

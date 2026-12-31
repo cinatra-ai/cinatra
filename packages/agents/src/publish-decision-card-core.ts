@@ -50,7 +50,7 @@ import {
   type PublishDecisionAnswer,
 } from "./publish-decision-actions";
 import { readAllowedRunEnd, readLatestDecisionForRun } from "./publish-decision-store";
-import { readShownItemVersions } from "./publish-item-versions";
+import { readShownItemVersionsFor } from "./publish-item-versions";
 import { readAgentRunById, readAgentTemplateById, type AgentRunRecord } from "./store";
 
 export { PUBLISH_DECISION_CARD_NONE, PUBLISH_DECISION_MAX_NOTE_LENGTH, PUBLISH_ROWS_MAX } from "./publish-decision-card";
@@ -131,10 +131,11 @@ async function cardStateForRun(
   // island reads the targets from the decision and proves each one was made by the run. A surfaced value that is not a
   // target list draws the row's "could not be shown" line rather than dropping it, so no one decides on a row that
   // vanished; so does a ref that cannot be minted. The address for a credential host is minted by its broker read.
-  // cinatra#7468: the ref names the revisions the row stands for, read once here: the headers and the frame draw exactly
-  // those, and the answer names them back. A read that fails moves nothing.
+  // cinatra#7468: the ref names the revisions the row stands for, read once here for this reader, after the access check
+  // of each item: the headers and the frame draw exactly those, and the answer names them back. A read that fails moves
+  // nothing.
   const versions: PublishItemVersions = declared.some((row) => publishRowKind(row) === "artifacts")
-    ? await readShownItemVersions(run.orgId, decision).catch(() => ({})) : {};
+    ? await readShownItemVersionsFor(run.orgId, decision, who).catch(() => ({})) : {};
   const drawn = new Map<PublishDecisionCardRow, { input: string; versions: string }>();
   const rows = publishDecisionCardRows(declared, decision.surfacedValues, ({ input, label }, surfaced) => {
     const targets = normalizeReviewTargets(surfaced);

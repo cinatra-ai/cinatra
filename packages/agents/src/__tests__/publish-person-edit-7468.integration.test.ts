@@ -60,7 +60,7 @@ let serde: typeof import("../agent-run-serde");
 let decisions: typeof import("../publish-decision-store");
 let store: typeof import("../store");
 let core: typeof import("../publish-decision-card-core");
-let subject: typeof import("../publish-decision-island-subject");
+let island: typeof import("@/lib/lifecycle/publish-decision-island");
 let representations: typeof import("@/lib/artifacts/representation-store");
 let audit: typeof import("@/lib/artifacts/artifact-edit-audit");
 let refs: typeof import("@/lib/lifecycle/lifecycle-card-ref");
@@ -140,12 +140,20 @@ async function card(run: Run) {
   return { state, ref: row.ref };
 }
 
-/** The revisions the card's own island draws for the ref it was handed, or null when it draws nothing. */
+/** The revisions the card's own island draws for the ref it was handed, or null when it draws nothing. The island's
+ *  loader runs with its real reads; only the drawing of the proven items is replaced. */
 async function drawn(run: Run, ref: string): Promise<string[] | null> {
   const named = refs.decodePublishDecisionIslandRef(ref)!;
-  const found = await subject.readPublishDecisionIslandSubject({ runId: run.id, decisionId: run.decision, input: "emailBodies", who: WHO });
-  if (!found || refs.publishItemVersionsKey(found.targets) !== named.versions) return null;
-  return found.targets.map((t) => t.representationRevisionId);
+  let begun: string[] | null = null;
+  const surface = await island.loadPublishDecisionIslandSurfaceWith({ ...named, actorCtx: { ...WHO, orgId: ORG } }, {
+    ...island.PUBLISH_DECISION_ISLAND_PORTS,
+    begin: async ({ targets }) => {
+      begun = targets.map((t) => t.representationRevisionId);
+      return { ok: true, targets: [] };
+    },
+    stream: () => [],
+  });
+  return surface.kind === "ready" && named.runId === run.id ? begun : null;
 }
 
 const allow = (run: Run, ref: string) =>
@@ -196,7 +204,7 @@ beforeAll(async () => {
   decisions = await import("../publish-decision-store");
   store = await import("../store");
   core = await import("../publish-decision-card-core");
-  subject = await import("../publish-decision-island-subject");
+  island = await import("@/lib/lifecycle/publish-decision-island");
   representations = await import("@/lib/artifacts/representation-store");
   audit = await import("@/lib/artifacts/artifact-edit-audit");
   refs = await import("@/lib/lifecycle/lifecycle-card-ref");
@@ -283,6 +291,29 @@ describe.skipIf(!HAS_DB)("an edit made before the answer", () => {
     expect(await allow(run, shown.ref)).toBe("reread");
     expect(await statusOf(run)).toBe("parked");
     expect(await sends(run)).toBe(0);
+  }, 30_000);
+
+  it("names an item's version from what the reader may open", async () => {
+    const run = await seedRun();
+    await admin.query(`UPDATE ${S}."objects" SET owner_level = 'user', owner_id = 'person-7468', visibility = 'private' WHERE id = $1`, [run.item.itemId]);
+    const before = await card(run);
+    await personSaves(run);
+    expect((await card(run)).ref).toBe(before.ref);
+    await personSaves(run);
+    const after = await card(run);
+    expect(after.state).toEqual(before.state);
+    expect(await allow(run, after.ref)).toBe("reread");
+    expect(await statusOf(run)).toBe("parked");
+  }, 30_000);
+
+  it("is not shown once the item is deleted, and cannot be allowed", async () => {
+    const run = await seedRun();
+    await personSaves(run);
+    await admin.query(`UPDATE ${S}."objects" SET deleted_at = now() WHERE id = $1`, [run.item.itemId]);
+    const shown = await card(run);
+    expect(await drawn(run, shown.ref)).toBeNull();
+    expect(await allow(run, shown.ref)).toBe("reread");
+    expect(await statusOf(run)).toBe("parked");
   }, 30_000);
 
   it("is shown after several saves of a person, the newest one", async () => {

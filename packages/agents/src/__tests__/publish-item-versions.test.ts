@@ -9,6 +9,10 @@ vi.mock("../publish-decision-store", async (original) => ({ ...(await original<o
 const tools = vi.hoisted(() => ({ readRunToolStatements: vi.fn() }));
 vi.mock("@/lib/extension-self-mcp", () => tools);
 
+const artifacts = vi.hoisted(() => ({ readArtifactForDetail: vi.fn(), readArtifactForSettledReview: vi.fn() }));
+vi.mock("@/lib/artifacts/artifact-service", () => artifacts);
+vi.mock("@/lib/authz/build-actor-context", () => ({ buildActorContextFromPrimitive: (actor: unknown, orgId: string, hints: unknown) => ({ actor, orgId, hints }) }));
+
 const load = () => import("../publish-item-versions");
 
 const SENDS = { declaredOutward: { subject: { artifactId: "a", representationRevisionId: "r" }, bind: { fromRow: {}, revisionText: "body" } }, onlyReads: false };
@@ -90,5 +94,55 @@ describe("the revisions the card shows", () => {
     store.readPublishItemVersions.mockResolvedValue({ "rev-1": "rev-2" });
     expect(await readShownItemVersions("org-1", decision("released"))).toEqual({ "rev-1": "rev-2" });
     expect(store.readRunBoundGraph).not.toHaveBeenCalled();
+  });
+});
+
+describe("the revisions a reader's card names", () => {
+  const WHO = { actor: { actorType: "human", source: "ui", userId: "user-a" }, roleHints: { actorOrganizationId: "org-1" } } as never;
+  const items = [{ artifactId: "art-1", representationRevisionId: "rev-1" }, { artifactId: "art-2", representationRevisionId: "rev-2" }];
+  const decision = { runId: "run-1", nodeId: "send", status: "parked", releasedItems: null,
+    declaredRows: [{ kind: "artifacts", label: "Items", input: "items" }], surfacedValues: { items } } as never;
+  const opens = (...ids: string[]) => artifacts.readArtifactForDetail.mockImplementation(
+    ({ artifactId }: { artifactId: string }) => ({ kind: ids.includes(artifactId) ? "ok" : "not-found" }));
+
+  beforeEach(() => {
+    store.readPublishItemVersions.mockResolvedValue({ "rev-1": "rev-1b", "rev-2": "rev-2b" });
+    store.readRunBoundGraph.mockResolvedValue(graph(step(["sends"])));
+  });
+
+  it("are the corrected ones for a reader who may open every item of the card", async () => {
+    const { readShownItemVersionsFor } = await load();
+    expect(readShownItemVersionsFor, "the reading for one reader exists").toBeTypeOf("function");
+    opens("art-1", "art-2");
+    expect(await readShownItemVersionsFor("org-1", decision, WHO)).toEqual({ "rev-1": "rev-1b", "rev-2": "rev-2b" });
+    expect(artifacts.readArtifactForDetail).toHaveBeenCalledWith({ artifactId: "art-1", orgId: "org-1",
+      actor: { actor: (WHO as { actor: unknown }).actor, orgId: "org-1", hints: { actorOrganizationId: "org-1" } } });
+    opens("art-2");
+    expect(await readShownItemVersionsFor("org-1", decision, WHO)).toEqual({});
+    // Also when only the item that reader may open was corrected: the card stays as one whole.
+    store.readPublishItemVersions.mockResolvedValue({ "rev-2": "rev-2b" });
+    expect(await readShownItemVersionsFor("org-1", decision, WHO)).toEqual({});
+    opens();
+    expect(await readShownItemVersionsFor("org-1", decision, WHO)).toEqual({});
+  });
+
+  it("are the recorded ones for another organization's reader and when the items cannot be read", async () => {
+    const { readShownItemVersionsFor } = await load();
+    expect(readShownItemVersionsFor, "the reading for one reader exists").toBeTypeOf("function");
+    opens("art-1", "art-2");
+    expect(await readShownItemVersionsFor("org-1", decision, { ...(WHO as object), orgId: "org-2" } as never)).toEqual({});
+    expect(await readShownItemVersionsFor("org-1", decision, { actor: {}, roleHints: {} } as never)).toEqual({});
+    artifacts.readArtifactForDetail.mockImplementation(() => { throw new Error("read failed"); });
+    expect(await readShownItemVersionsFor("org-1", decision, WHO)).toEqual({});
+  });
+
+  it("read a deleted item only on an answered card: a waiting card never moves to an item that cannot go out", async () => {
+    const { readShownItemVersionsFor } = await load();
+    expect(readShownItemVersionsFor, "the reading for one reader exists").toBeTypeOf("function");
+    opens("art-1");
+    artifacts.readArtifactForSettledReview.mockReturnValue({ kind: "ok" });
+    expect(await readShownItemVersionsFor("org-1", decision, WHO)).toEqual({});
+    expect(await readShownItemVersionsFor("org-1", { ...(decision as object), status: "released" } as never, WHO))
+      .toEqual({ "rev-1": "rev-1b", "rev-2": "rev-2b" });
   });
 });
