@@ -1634,7 +1634,7 @@ it("53 an element that is taken out of a list is read, for each way to take it a
   expectReadByPart(lists.flatMap((list) => ways.filter((way) => !(list.includes(": [") && way.includes("at: number"))).map((way) => `${list} ${way} ${LATER}`)));
 }, 240_000);
 
-it("59 a value with `satisfies` and a text that is put together with `as const` are read by the names of their members alone, unless `as const` stands before `satisfies`", () => {
+it("59 a value with `satisfies` and a text that is put together with `as const` are not read, unless `as const` stands before `satisfies`", () => {
   const button = "React.ButtonHTMLAttributes<HTMLButtonElement>['type']";
   const at = `const at = { row: 'button', deep: { row: 'button' } } satisfies { row: ${button}; deep: { row: ${button} } };`;
   const held = "declare const held: { [key: string]: { text: string } | { dueDate: string }; button: { text: string }; butbutton: { text: string }; butsubmit: { text: string }; butreset: { text: string } };";
@@ -1651,7 +1651,6 @@ it("59 a value with `satisfies` and a text that is put together with `as const` 
     `${at} ${fields} export type T = Pick<Fields, keyof Fields & typeof at.row> & { title: string };`,
     `${at} ${fields} type Kind = typeof at.row; export type T = Omit<Fields, Exclude<keyof Fields, Kind>> & { title: string };`,
     `const at = { one: 1 } satisfies { one: React.AriaAttributes['aria-colindex'] }; declare const held: [{ text: string }, { dueDate: string }]; const taken = held[at.one]; ${taken}`,
-    // Below `keyof` a key counts all the same.
     `${at} declare const by: { [key: string]: { text: string; dueDate?: string }; button: { text: string } }; export type T = Record<keyof (typeof by)[typeof at.row], string> & { title: string };`,
     `${at} ${fields} export type T = Record<keyof Pick<Fields, keyof Fields & typeof at.row>, string> & { title: string };`,
     // What a function or a call gives is not fixed by the `as const` around it.
@@ -1660,6 +1659,7 @@ it("59 a value with `satisfies` and a text that is put together with `as const` 
     `const args = [{ text: '' }, { dueDate: '' }] satisfies Parameters<React.Reducer<{ text: string }, { dueDate: string }>>; const taken = args[0]; ${taken}`,
     "const args = [{ text: '' }, { dueDate: '' }] satisfies Parameters<React.Reducer<{ text: string }, { dueDate: string }>>; export type T = (typeof args)[0] & { title: string };",
     "const args = [{ text: '' }, { dueDate: '' }] satisfies Parameters<React.Reducer<{ text: string }, { dueDate: string }>>; export type T = Record<keyof (typeof args)[0], string> & { title: string };",
+    "const args = [{ text: '' }, { dueDate: '' }] satisfies Parameters<React.Reducer<{ text: string }, { dueDate: string }>>; export type T = ('0' extends keyof typeof args ? { text: string } : { dueDate: string }) & { title: string };",
   ];
   expect(typesIn(inFiles(outside))).toEqual(["src/lib/parts.ts type Both"]);
   const own = [
@@ -1668,10 +1668,8 @@ it("59 a value with `satisfies` and a text that is put together with `as const` 
     "const KEY = Symbol.for('key'); interface Row { [KEY]?: string; dueDate: string } export type T = Row & { title: string };",
     `const at = { row: 'other' } as const satisfies { row: string }; ${held} const taken = held[at.row]; ${taken}`,
     "const KEYS = ['title', 'dueDate'] as const satisfies readonly string[]; export type T = { [K in (typeof KEYS)[number]]: string };",
-    "const names = { title: '', dueDate: '' } satisfies Record<string, React.ReactNode>; export type T = { [K in keyof typeof names]: string };",
-    "const names = { title: '', dueDate: '' } satisfies Record<string, React.ReactNode>; export type T = Record<keyof typeof names, string>;",
+    "const names = { title: '', dueDate: '' } as const satisfies Record<string, React.ReactNode>; export type T = Record<keyof typeof names, string>;",
     `const own = { of: { dueDate: '' } } as const satisfies { of: { dueDate: React.ReactNode } }; const taken = own.of; ${taken}`,
-    "const names = { of: { title: '', dueDate: '' } } satisfies { of: Record<string, React.ReactNode> }; export type T = Record<keyof typeof names.of, string>;",
   ];
   expect(typesIn(inFiles(own))).toEqual(["src/lib/parts.ts type Both", ...own.map((_, i) => ["src/lib/form-", i, ".ts type T"].join(""))].sort());
 }, 240_000);

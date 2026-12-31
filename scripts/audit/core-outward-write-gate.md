@@ -123,7 +123,7 @@ as the texts and numbers that its type names, and each member that they name cou
 
 `Parameters` reads only the parameters of a function, and `ReturnType` only its result.
 The type behind `satisfies` says whether a text in the value stays that text and whether a list has fixed places. So a value with `satisfies` is
-not read, unless `as const` stands before it and no function or call in it, or only the names of its members are asked for (`keyof typeof held`). A text that is put together
+not read, unless `as const` stands before it and no function or call in it. A text that is put together
 with `as const` is not read either. A key that takes a member out is no known key when it is such a value, or one that is not written out.
 
 A field of a class without a written type (`row = { ... }`) is read by its value in the same way when it is taken out (`Props["row"]`).
@@ -234,7 +234,7 @@ Each row is one test with the same number.
 | 58 | the same for what `Parameters` and `ReturnType` take of a function | passes / fails |
 | 55 | each written form of a value, `undefined`, `null` and `-1` among them, beside a type for tasks in a list | fails |
 | 54 | the same for each way a key is given: a declared member, an index signature alone or beside members, a dictionary in another one, in a member or in a list | passes / fails |
-| 59 | a value with `satisfies`, or a text put together with `as const`, taken as a key or by its place in a list / with `as const` before `satisfies`, or below `keyof` | passes / fails |
+| 59 | a value with `satisfies`, or a text put together with `as const`, taken as a key, by its place in a list or by its names / with `as const` before `satisfies` | passes / fails |
 
 ## Forms left out on purpose
 
@@ -316,8 +316,8 @@ item and `wrap(async () => ...)` a function, and both are a call that takes in a
   (`Record<string, Row> & { row: Task }`) counts with it: it can give the key as well.
   With another key (`Props[keyof Props]`) each member that it names counts. A key that stands for a type parameter names none: then every member counts, and
   a class with such a key, and one such key after another, are not read.
-- When this was built, 316 of the 6841 declarations in core were not read in full for one of these reasons: 244 of them only
-  because of an outside package, 36 only because they are made of a type parameter, and 36 mostly because of a value that is not written out. Of an
+- When this was built, 319 of the 6841 declarations in core were not read in full for one of these reasons: 244 of them only
+  because of an outside package, 36 only because they are made of a type parameter, and 39 mostly because of a value that is not written out. Of an
   interface or a class among them the own body is read.
 - A type without a name that has neither braces, `&` nor a condition is not read: `Record<"title" | "dueDate", string>` or
   `Omit<Props["task"], "id">` at a parameter. Neither is the type TypeScript finds for a value (`const task = { title, dueDate }`),
