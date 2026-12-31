@@ -139,7 +139,8 @@ function entriesOf(answer: unknown, facts: MarketplaceSectionFacts): Entry[] | n
       entries.push({ row, version: row.version, time, kind });
     }
   }
-  // An older submission of this package may be further down the list.
+  // An older submission of this package may be further down the list. A newer one cannot: the
+  // marketplace sends the newest first.
   if (!listed && !facts.listIsComplete) return null;
   // Superseded submissions alone: the one that took their place is not here.
   if (listed && !entries.some((entry) => entry.kind === "submission")) return null;

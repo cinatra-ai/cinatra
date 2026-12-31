@@ -748,7 +748,9 @@ export interface MarketplaceVendorSubmission {
   status: string;
   target_final_identity: string;
   artifact_digest: string;
+  /** `YYYY-MM-DD HH:MM:SS` in UTC, as are all times of a submission. */
   submitted_at: string;
+  /** `YYYY-MM-DD HH:MM:SS` in UTC. */
   decided_at: string | null;
   decision_reason: string | null;
   /**
@@ -797,6 +799,11 @@ export interface MarketplaceRefusedAttempt {
 }
 
 export interface MarketplaceExtensionSubmissionListSelfOutput {
+  /**
+   * Newest first by `submitted_at`, cut to the asked number of rows (50 when
+   * none is asked): a row left out is not newer than one that is here. Rows of
+   * the same second are in no fixed order.
+   */
   submissions: MarketplaceOwnSubmission[];
   /** Newest first, one per extension; absent when the marketplace cannot read them. */
   attempts?: MarketplaceRefusedAttempt[];
