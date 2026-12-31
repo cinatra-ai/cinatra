@@ -49,6 +49,8 @@ const LOCK = "hashtext('cinatra-schema-init')";
 const TRIGGERS = `tgname IN ('user_slug_move_trg', 'team_slug_move_trg', 'org_slug_move_trg')`;
 
 const PROCESS = `import("./src/lib/postgres-schema-init.ts").then((m) => (m.ensurePostgresSchema ?? m.default.ensurePostgresSchema)());`;
+const BOOTSTRAP = ["--import", "tsx", "scripts/schema-bootstrap.mts"];
+const PROVISION = ["--import", "tsx", "scripts/ci/apply-store-schema.mjs"];
 /** Notes each command on the schema with the session that ran it. */
 const NOTES = `
   CREATE SCHEMA x9008_notes;
@@ -131,6 +133,27 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
     expect({ code, signal }, said).toEqual({ code: failure === undefined ? 0 : 1, signal: null });
     if (failure !== undefined) expect(said).toContain(failure);
     return (await rows(`SELECT array_agg(tag ORDER BY id) AS tags FROM x9008_notes.ran WHERE app = '${app}' GROUP BY pid ORDER BY min(id)`)).map(({ tags }) => nameOf(tags));
+  }
+
+  type Migrate = (direction?: "up" | "down") => Promise<{ ranNames: string[] }>;
+  /** For each second statement a folder with one migration of two, which runs without a transaction. */
+  async function withMigrations(second: string[], body: (...migrate: Migrate[]) => Promise<unknown>) {
+    const { runCoreMigrations } = await import("../../../packages/migrations/src/core-migrations.mjs");
+    const roots = second.map((statement) => {
+      const rootDir = mkdtempSync(path.join(tmpdir(), "x9008-"));
+      mkdirSync(path.join(rootDir, "migrations/core"), { recursive: true });
+      writeFileSync(
+        path.join(rootDir, "migrations/core/core__0001_x9008.mjs"),
+        `export const up = (pgm) => { pgm.noTransaction(); pgm.sql('CREATE TABLE x9008_new (a int)'); pgm.sql('${statement}'); };\n`,
+      );
+      return rootDir;
+    });
+    try {
+      await body(...roots.map((rootDir): Migrate => (direction = "up") => runCoreMigrations({ connectionString: ownUrl, schemaName: schema, rootDir, direction, log: () => {} })));
+    } finally {
+      for (const rootDir of roots) rmSync(rootDir, { recursive: true, force: true });
+      await db.query(`DROP TABLE IF EXISTS "${schema}".x9008_new, "${schema}".pgmigrations`);
+    }
   }
 
   /** Until `count` sessions wait for the lock of the setup. */
@@ -394,8 +417,9 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
     }
 
     it.each([
-      ["the setup of a process", ["--import", "tsx", "-e", PROCESS], () => db.query(`UPDATE "${schema}".schema_setup SET statements_hash = 'another list'`)],
-      ["the bootstrap script of a deployment", ["--import", "tsx", "scripts/schema-bootstrap.mts"], async () => {}],
+      ["the setup of a process", ["--import", "tsx", "-e", PROCESS], () => db.query(`UPDATE "${schema}".schema_setup SET statements_hash = repeat('0', 64)`)],
+      ["the bootstrap script of a deployment", BOOTSTRAP, async () => {}],
+      ["the script that provisions a database in CI", PROVISION, async () => {}],
     ])("%s", async (_who, args, before) => {
       await startHere();
       await before();
@@ -407,29 +431,15 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
     });
 
     it("a migration that runs without a transaction, and one that has nothing to do keeps the record", async () => {
-      const { runCoreMigrations } = await import("../../../packages/migrations/src/core-migrations.mjs");
-      const roots: string[] = [];
-      /** A folder with one migration of two statements. */
-      const withMigration = (second: string) => {
-        const rootDir = mkdtempSync(path.join(tmpdir(), "x9008-"));
-        roots.push(rootDir);
-        mkdirSync(path.join(rootDir, "migrations/core"), { recursive: true });
-        writeFileSync(
-          path.join(rootDir, "migrations/core/core__0001_x9008.mjs"),
-          `export const up = (pgm) => { pgm.noTransaction(); pgm.sql('CREATE TABLE x9008_new (a int)'); pgm.sql('${second}'); };\n`,
-        );
-        return (direction: "up" | "down" = "up") => runCoreMigrations({ connectionString: ownUrl, schemaName: schema, rootDir, direction, log: () => {} });
-      };
-      try {
+      await withMigrations(["SELECT 1 / 0", "SELECT 1"], async (failing, migrate) => {
         await startHere();
-        await expect(withMigration("SELECT 1 / 0")()).rejects.toThrow("division by zero");
+        await expect(failing()).rejects.toThrow("division by zero");
         // Its first statement stays: there was no transaction to take it back.
         expect(await rows(`SELECT 1 WHERE to_regclass('"${schema}".x9008_new') IS NOT NULL`)).toHaveLength(1);
         expect(await record()).toEqual([]);
         expect(await start()).toEqual(LIST);
 
         await db.query(`DROP TABLE "${schema}".x9008_new`);
-        const migrate = withMigration("SELECT 1");
         expect((await migrate()).ranNames).toEqual(["core__0001_x9008"]);
         expect(await record()).toEqual([]);
         expect(await start()).toEqual(LIST);
@@ -439,12 +449,26 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
         await db.query(`DELETE FROM "${schema}".pgmigrations`);
         expect((await migrate("down")).ranNames).toEqual([]);
         await expectUpToDate();
-      } finally {
-        for (const rootDir of roots) rmSync(rootDir, { recursive: true, force: true });
-        await db.query(`DROP TABLE IF EXISTS "${schema}".x9008_new, "${schema}".pgmigrations`);
-      }
+      });
     });
   });
+
+  it.each([["setup of a process", ["--import", "tsx", "-e", PROCESS]], ["bootstrap script", BOOTSTRAP], ["provisioning script", PROVISION]])(
+    "the %s waits for the lock before it touches the record",
+    async (_who, args) => {
+      await startHere();
+      await db.query(`SELECT pg_advisory_lock(${LOCK})`);
+      const program = run(args);
+      try {
+        await untilTheyWait(1);
+        expect(await record()).toHaveLength(1);
+      } finally {
+        await db.query(`SELECT pg_advisory_unlock(${LOCK})`);
+        const { code, said } = await program.end;
+        expect(code, said).toBe(0);
+      }
+    },
+  );
 
   it("a table of the same name that is not the record is refused and keeps its rows", async () => {
     await startHere();
@@ -454,9 +478,17 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
     try {
       const refusal = 'column "statements_hash" does not exist';
       await expect(startHere()).rejects.toThrow(refusal);
-      const { code, said } = await run(["--import", "tsx", "scripts/schema-bootstrap.mts"]).end;
+      const { code, said } = await run(BOOTSTRAP).end;
       expect({ code, said }).toEqual({ code: 1, said: expect.stringContaining(refusal) });
       await expect(runCoreMigrations({ connectionString: ownUrl, schemaName: schema, rootDir: root, log: () => {} })).rejects.toThrow(refusal);
+      expect(await rows(`SELECT note FROM "${schema}".schema_setup`)).toEqual([{ note: "kept" }]);
+
+      await db.query(`DROP TABLE "${schema}".schema_setup`);
+      await db.query(`CREATE TABLE "${schema}".schema_setup AS SELECT 'abc' AS statements_hash, 'kept' AS note`);
+      await db.query(`ALTER TABLE "${schema}".schema_setup ALTER COLUMN note SET NOT NULL`);
+      await expect(startHere()).rejects.toThrow('null value in column "note"');
+      expect((await run(BOOTSTRAP).end).code).toBe(0);
+      await withMigrations(["SELECT 1"], (migrate) => migrate());
       expect(await rows(`SELECT note FROM "${schema}".schema_setup`)).toEqual([{ note: "kept" }]);
     } finally {
       await db.query(`DROP TABLE "${schema}".schema_setup`);

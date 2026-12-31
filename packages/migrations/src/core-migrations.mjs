@@ -202,8 +202,8 @@ function buildRunnerLogger(log, label) {
 async function takeSetupRecordAway(client, table) {
   const exists = await client.query("SELECT to_regclass($1) AS t", [table]);
   if (!exists.rows[0]?.t) return [];
-  // A table of another shape has no such column: the statement fails and deletes nothing.
-  const { rows } = await client.query(`DELETE FROM ${table} WHERE statements_hash IS NOT NULL RETURNING statements_hash`);
+  // Only a row that is such a hash. A table of another shape has no such column: the statement fails.
+  const { rows } = await client.query(`DELETE FROM ${table} WHERE statements_hash ~ '^[0-9a-f]{64}$' RETURNING statements_hash`);
   return rows.map((row) => String(row.statements_hash));
 }
 
