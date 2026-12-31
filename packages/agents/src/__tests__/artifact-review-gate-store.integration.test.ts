@@ -503,8 +503,8 @@ afterAll(async () => {
 
     const ports = makeDecidePorts({
       provenance: {
-        [aBuild]: { kind: "build-map", packageName: "@cinatra-ai/email-artifacts", digest: null },
-        [aRuntime]: { kind: "runtime", packageName: "@cinatra-ai/blog-post-artifact", digest: "sha256:deadbeef" },
+        [aBuild]: { kind: "build-map", packageName: "@example/letter-artifacts", digest: null },
+        [aRuntime]: { kind: "runtime", packageName: "@example/field-note-artifact", digest: "sha256:deadbeef" },
       },
     });
     const res = await  submitReviewDecisionCore(
@@ -527,7 +527,7 @@ afterAll(async () => {
     const buildRow = audit.find((r) => r.artifactId === aBuild)!;
     expect(buildRow.representationRevisionId).toBe("rev-b");
     expect(buildRow.rendererKind).toBe("build-map");
-    expect(buildRow.rendererPackage).toBe("@cinatra-ai/email-artifacts");
+    expect(buildRow.rendererPackage).toBe("@example/letter-artifacts");
     expect(buildRow.rendererDigest).toBeNull();
     const runtimeRow = audit.find((r) => r.artifactId === aRuntime)!;
     expect(runtimeRow.rendererKind).toBe("runtime");
@@ -733,7 +733,7 @@ afterAll(async () => {
 
     const ports = makeDecidePorts({
       provenance: {
-        [aDraft]: { kind: "build-map", packageName: "@cinatra-ai/markdown-artifact", digest: null },
+        [aDraft]: { kind: "build-map", packageName: "@example/plain-note-artifact", digest: null },
       },
     });
     const res = await submitReviewDecisionCore(
@@ -749,7 +749,7 @@ afterAll(async () => {
     const audit = await gateStore.readGateAuditRows(emit.gateId);
     expect(audit).toHaveLength(1);
     expect(audit[0].rendererKind).toBe("build-map");
-    expect(audit[0].rendererPackage).toBe("@cinatra-ai/markdown-artifact");
+    expect(audit[0].rendererPackage).toBe("@example/plain-note-artifact");
     expect(audit[0].rendererDigest).toBeNull();
     expect(audit[0].representationRevisionId).toBe("rev-md-draft");
     // Rendered, never a fallback: the floor gate counts floor rows, and there is none.

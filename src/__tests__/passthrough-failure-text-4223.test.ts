@@ -175,7 +175,7 @@ describe("cinatra#4223 — the passthrough's failure texts", () => {
         tool: "artifact_image_generate",
         agent_run_id: "run-1",
         input: {
-          extension: "@cinatra-ai/blog-image-artifact",
+          extension: "@example/cover-picture-artifact",
           prompt: "a lighthouse at dusk",
           title: "The lighthouse",
           node_id: "make_picture",

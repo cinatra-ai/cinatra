@@ -1559,10 +1559,13 @@ and judged like any other file's.
 
 **The list.** `core-pack-pin-gate.baseline.json` holds, per file, the count of
 findings per pinned package (no positions, so moving lines does not change
-it). The optional `reasons` object pairs each sentence with a sorted list of
-files that have to name a pinned pack. Each file must be on the committed
-list and may have only one reason. A reason excuses no count and
-`--write-baseline` drops it when its last file goes.
+it). The `reasons` object pairs each sentence with a sorted list of files that
+have to name a pinned pack. Each file must be on the committed list and may
+have only one reason; a listed file without a reason fails (cinatra#7621), so
+the list holds only places with a stated reason. The check reads that a reason
+is there, not whether it is true for the file: that is for the reader of the
+change. A reason excuses no count, `--write-baseline` adds none and drops one
+when its last file goes.
 A count above the list fails, so a new mention in a listed file fails; a
 count below it fails until `--write-baseline` lowers it. The writer only
 shrinks: each count becomes the least of the live count, the committed list's

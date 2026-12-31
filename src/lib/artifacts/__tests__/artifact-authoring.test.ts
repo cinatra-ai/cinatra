@@ -104,19 +104,19 @@ const ACTOR: ActorContext = {
   policyVersion: "v2",
 };
 
-function makeIcpDef(over: { authoring?: string[] } = {}) {
+function makeProfileDef(over: { authoring?: string[] } = {}) {
   return {
-    type: "@cinatra-ai/marketing-icp-artifact:artifact",
+    type: "@example/buyer-profile-artifact:artifact",
     isArtifact: {
       accepts: {
         file: { mimeTypes: ["text/markdown", "text/plain"] },
       },
       skills: {
         authoring: over.authoring ?? [
-          "@cinatra-ai/marketing-icp-artifact:marketing-icp-author",
+          "@example/buyer-profile-artifact:buyer-profile-author",
         ],
         matchers: [
-          "@cinatra-ai/marketing-icp-artifact:marketing-icp-matcher",
+          "@example/buyer-profile-artifact:buyer-profile-matcher",
         ],
       },
     },
@@ -125,13 +125,13 @@ function makeIcpDef(over: { authoring?: string[] } = {}) {
 
 function makeBinaryDef() {
   return {
-    type: "@cinatra-ai/screenshot-artifact:artifact",
+    type: "@example/page-capture-artifact:artifact",
     isArtifact: {
       accepts: {
         file: { mimeTypes: ["image/png", "image/jpeg"] },
       },
       skills: {
-        authoring: ["@cinatra-ai/screenshot-artifact:author"],
+        authoring: ["@example/page-capture-artifact:author"],
       },
     },
   };
@@ -141,13 +141,13 @@ function makeNoAuthoringDef() {
   // An extension that has matchers but NO authoring skill must be refused
   // to block the self-classification smuggle path.
   return {
-    type: "@cinatra-ai/brand-voice-artifact:artifact",
+    type: "@example/house-style-artifact:artifact",
     isArtifact: {
       accepts: {
         file: { mimeTypes: ["text/markdown"] },
       },
       skills: {
-        matchers: ["@cinatra-ai/brand-voice-artifact:brand-voice-matcher"],
+        matchers: ["@example/house-style-artifact:house-style-matcher"],
       },
     },
   };
@@ -180,14 +180,14 @@ describe("authorArtifact — happy path", () => {
   });
 
   it("emits the artifact, types it 'authoring_skill', and commits the ledger", async () => {
-    listArtifactsMock.mockReturnValue([makeIcpDef()]);
+    listArtifactsMock.mockReturnValue([makeProfileDef()]);
     const res = await authorArtifact({
       orgId: "org-a",
       actor: ACTOR,
-      extension: "@cinatra-ai/marketing-icp-artifact",
-      content: "# ACME Corp ICP\n\nAt least one paragraph of real content.",
+      extension: "@example/buyer-profile-artifact",
+      content: "# ACME Corp buyer profile\n\nAt least one paragraph of real content.",
       declaredMime: "text/markdown",
-      title: "ACME Corp ICP",
+      title: "ACME Corp buyer profile",
     });
     expect(res.ok).toBe(true);
     if (!res.ok) return;
@@ -199,7 +199,7 @@ describe("authorArtifact — happy path", () => {
     expect(assertSemanticTypeMock).toHaveBeenCalledWith({
       orgId: "org-a",
       artifactId: "art-1",
-      extension: "@cinatra-ai/marketing-icp-artifact",
+      extension: "@example/buyer-profile-artifact",
       assertedBy: "authoring_skill",
       principal: "user-1",
     });
@@ -249,13 +249,13 @@ describe("authorArtifact — validation failures (NO ledger / NO write)", () => 
   });
 
   it("rejects with mime-not-accepted when declaredMime is not in manifest", async () => {
-    listArtifactsMock.mockReturnValue([makeIcpDef()]);
+    listArtifactsMock.mockReturnValue([makeProfileDef()]);
     const res = await authorArtifact({
       orgId: "org-a",
       actor: ACTOR,
-      extension: "@cinatra-ai/marketing-icp-artifact",
+      extension: "@example/buyer-profile-artifact",
       content: "x",
-      declaredMime: "application/pdf", // ICP manifest does NOT include pdf in this fixture
+      declaredMime: "application/pdf", // The profile manifest does NOT include pdf in this fixture
       title: "X",
     });
     expect(res.ok).toBe(false);
@@ -269,7 +269,7 @@ describe("authorArtifact — validation failures (NO ledger / NO write)", () => 
     const res = await authorArtifact({
       orgId: "org-a",
       actor: ACTOR,
-      extension: "@cinatra-ai/screenshot-artifact",
+      extension: "@example/page-capture-artifact",
       content: "x",
       declaredMime: "text/markdown",
       title: "X",
@@ -284,7 +284,7 @@ describe("authorArtifact — validation failures (NO ledger / NO write)", () => 
     const res = await authorArtifact({
       orgId: "org-a",
       actor: ACTOR,
-      extension: "@cinatra-ai/screenshot-artifact",
+      extension: "@example/page-capture-artifact",
       content: "this is text",
       declaredMime: "image/png", // binary mime + text content — refused
       title: "X",
@@ -300,7 +300,7 @@ describe("authorArtifact — validation failures (NO ledger / NO write)", () => 
     const res = await authorArtifact({
       orgId: "org-a",
       actor: ACTOR,
-      extension: "@cinatra-ai/brand-voice-artifact",
+      extension: "@example/house-style-artifact",
       content: "x",
       declaredMime: "text/markdown",
       title: "X",
@@ -313,12 +313,12 @@ describe("authorArtifact — validation failures (NO ledger / NO write)", () => 
   });
 
   it("rejects with content-too-large when content exceeds 10MB cap", async () => {
-    listArtifactsMock.mockReturnValue([makeIcpDef()]);
+    listArtifactsMock.mockReturnValue([makeProfileDef()]);
     const large = "x".repeat(10 * 1024 * 1024 + 1);
     const res = await authorArtifact({
       orgId: "org-a",
       actor: ACTOR,
-      extension: "@cinatra-ai/marketing-icp-artifact",
+      extension: "@example/buyer-profile-artifact",
       content: large,
       declaredMime: "text/markdown",
       title: "X",
@@ -346,17 +346,17 @@ describe("authorArtifact — ledger refusals", () => {
   });
 
   it("refuses on cycle (does NOT write artifact)", async () => {
-    listArtifactsMock.mockReturnValue([makeIcpDef()]);
+    listArtifactsMock.mockReturnValue([makeProfileDef()]);
     recordAuthoringInvocationMock.mockReturnValue({
       ok: false,
       reason: "cycle",
       chain: [],
-      detail: "@cinatra-ai/marketing-icp-artifact already in chain at depth 0",
+      detail: "@example/buyer-profile-artifact already in chain at depth 0",
     });
     const res = await authorArtifact({
       orgId: "org-a",
       actor: ACTOR,
-      extension: "@cinatra-ai/marketing-icp-artifact",
+      extension: "@example/buyer-profile-artifact",
       content: "x",
       declaredMime: "text/markdown",
       title: "X",
@@ -370,7 +370,7 @@ describe("authorArtifact — ledger refusals", () => {
   });
 
   it("refuses on depth-cap-exceeded (does NOT write artifact)", async () => {
-    listArtifactsMock.mockReturnValue([makeIcpDef()]);
+    listArtifactsMock.mockReturnValue([makeProfileDef()]);
     recordAuthoringInvocationMock.mockReturnValue({
       ok: false,
       reason: "depth-cap-exceeded",
@@ -380,7 +380,7 @@ describe("authorArtifact — ledger refusals", () => {
     const res = await authorArtifact({
       orgId: "org-a",
       actor: ACTOR,
-      extension: "@cinatra-ai/marketing-icp-artifact",
+      extension: "@example/buyer-profile-artifact",
       content: "x",
       declaredMime: "text/markdown",
       title: "X",
@@ -393,7 +393,7 @@ describe("authorArtifact — ledger refusals", () => {
   });
 
   it("refuses on parent-not-found for a dangling parentStepId", async () => {
-    listArtifactsMock.mockReturnValue([makeIcpDef()]);
+    listArtifactsMock.mockReturnValue([makeProfileDef()]);
     recordAuthoringInvocationMock.mockReturnValue({
       ok: false,
       reason: "parent-not-found",
@@ -403,7 +403,7 @@ describe("authorArtifact — ledger refusals", () => {
     const res = await authorArtifact({
       orgId: "org-a",
       actor: ACTOR,
-      extension: "@cinatra-ai/marketing-icp-artifact",
+      extension: "@example/buyer-profile-artifact",
       content: "x",
       declaredMime: "text/markdown",
       title: "X",
@@ -434,13 +434,13 @@ describe("authorArtifact — abort on infra failure", () => {
   });
 
   it("marks ledger aborted when createSemanticArtifact throws", async () => {
-    listArtifactsMock.mockReturnValue([makeIcpDef()]);
+    listArtifactsMock.mockReturnValue([makeProfileDef()]);
     createSemanticArtifactMock.mockRejectedValue(new Error("blob store down"));
     await expect(
       authorArtifact({
         orgId: "org-a",
         actor: ACTOR,
-        extension: "@cinatra-ai/marketing-icp-artifact",
+        extension: "@example/buyer-profile-artifact",
         content: "x",
         declaredMime: "text/markdown",
         title: "X",
@@ -451,7 +451,7 @@ describe("authorArtifact — abort on infra failure", () => {
   });
 
   it("marks ledger aborted AND tombstones the orphan artifact when assertSemanticType throws", async () => {
-    listArtifactsMock.mockReturnValue([makeIcpDef()]);
+    listArtifactsMock.mockReturnValue([makeProfileDef()]);
     createSemanticArtifactMock.mockResolvedValue({
       objectId: "art-x",
       artifactId: "art-x",
@@ -467,7 +467,7 @@ describe("authorArtifact — abort on infra failure", () => {
       authorArtifact({
         orgId: "org-a",
         actor: ACTOR,
-        extension: "@cinatra-ai/marketing-icp-artifact",
+        extension: "@example/buyer-profile-artifact",
         content: "x",
         declaredMime: "text/markdown",
         title: "X",
@@ -485,7 +485,7 @@ describe("authorArtifact — abort on infra failure", () => {
   });
 
   it("tombstone-failure does NOT mask the original assertion error", async () => {
-    listArtifactsMock.mockReturnValue([makeIcpDef()]);
+    listArtifactsMock.mockReturnValue([makeProfileDef()]);
     createSemanticArtifactMock.mockResolvedValue({
       objectId: "art-y",
       artifactId: "art-y",
@@ -504,7 +504,7 @@ describe("authorArtifact — abort on infra failure", () => {
       authorArtifact({
         orgId: "org-a",
         actor: ACTOR,
-        extension: "@cinatra-ai/marketing-icp-artifact",
+        extension: "@example/buyer-profile-artifact",
         content: "x",
         declaredMime: "text/markdown",
         title: "X",
@@ -519,46 +519,46 @@ describe("searchArtifactExtensions", () => {
     registerAllObjectTypesMock.mockReset();
   });
 
-  it("ranks marketing-icp first for query 'icp'", async () => {
+  it("ranks buyer-profile first for query 'profile'", async () => {
     listArtifactsMock.mockReturnValue([
-      makeIcpDef(),
+      makeProfileDef(),
       {
-        type: "@cinatra-ai/brand-voice-artifact:artifact",
+        type: "@example/house-style-artifact:artifact",
         isArtifact: {
           accepts: { file: { mimeTypes: ["text/markdown"] } },
           skills: {},
         },
       },
     ]);
-    const results = await searchArtifactExtensions({ query: "icp" });
+    const results = await searchArtifactExtensions({ query: "profile" });
     expect(results.length).toBeGreaterThan(0);
     expect(results[0].packageName).toBe(
-      "@cinatra-ai/marketing-icp-artifact",
+      "@example/buyer-profile-artifact",
     );
     expect(results[0].hasAuthoringSkill).toBe(true);
   });
 
   it("returns empty array for nonsense query", async () => {
-    listArtifactsMock.mockReturnValue([makeIcpDef()]);
+    listArtifactsMock.mockReturnValue([makeProfileDef()]);
     const results = await searchArtifactExtensions({ query: "zzzzznothere" });
     expect(results).toEqual([]);
   });
 
   it("supports multi-token queries (matches on any token)", async () => {
     listArtifactsMock.mockReturnValue([
-      makeIcpDef(),
+      makeProfileDef(),
       {
-        type: "@cinatra-ai/brand-voice-artifact:artifact",
+        type: "@example/house-style-artifact:artifact",
         isArtifact: {
           accepts: { file: { mimeTypes: ["text/markdown"] } },
           skills: {},
         },
       },
     ]);
-    const results = await searchArtifactExtensions({ query: "brand voice" });
+    const results = await searchArtifactExtensions({ query: "house style" });
     expect(results.length).toBeGreaterThan(0);
     expect(results[0].packageName).toBe(
-      "@cinatra-ai/brand-voice-artifact",
+      "@example/house-style-artifact",
     );
   });
 });
@@ -573,15 +573,15 @@ describe("searchArtifactExtensions — hasAuthoringSkill is the RE-KEYED set", (
 
   it("reports TRUE when the declared authoring edge resolves", async () => {
     listArtifactsMock.mockReturnValue([
-      makeIcpDef({
-        authoring: ["@cinatra-ai/marketing-icp-authoring-skill:marketing-icp-authoring"],
+      makeProfileDef({
+        authoring: ["@example/buyer-profile-authoring-skill:buyer-profile-authoring"],
       }),
     ]);
     resolveAuthoringEdgeMock.mockResolvedValue({
-      skillId: "@cinatra-ai/marketing-icp-authoring-skill:marketing-icp-authoring",
-      packageName: "@cinatra-ai/marketing-icp-authoring-skill",
+      skillId: "@example/buyer-profile-authoring-skill:buyer-profile-authoring",
+      packageName: "@example/buyer-profile-authoring-skill",
     });
-    const [hit] = await searchArtifactExtensions({ query: "marketing icp" });
+    const [hit] = await searchArtifactExtensions({ query: "buyer profile" });
     expect(hit.hasAuthoringSkill).toBe(true);
   });
 
@@ -590,19 +590,19 @@ describe("searchArtifactExtensions — hasAuthoringSkill is the RE-KEYED set", (
     // authoringSkillIds[0] and follow it". A `true` here with an empty
     // re-keyed set would send it to fetch a skill that does not exist.
     listArtifactsMock.mockReturnValue([
-      makeIcpDef({
-        authoring: ["@cinatra-ai/marketing-icp-authoring-skill:marketing-icp-authoring"],
+      makeProfileDef({
+        authoring: ["@example/buyer-profile-authoring-skill:buyer-profile-authoring"],
       }),
     ]);
     resolveAuthoringEdgeMock.mockResolvedValue(null);
-    const [hit] = await searchArtifactExtensions({ query: "marketing icp" });
+    const [hit] = await searchArtifactExtensions({ query: "buyer profile" });
     expect(hit.hasAuthoringSkill).toBe(false);
   });
 
   it("still reports TRUE for an un-migrated same-package authoring id", async () => {
-    listArtifactsMock.mockReturnValue([makeIcpDef()]);
+    listArtifactsMock.mockReturnValue([makeProfileDef()]);
     resolveAuthoringEdgeMock.mockResolvedValue(null);
-    const [hit] = await searchArtifactExtensions({ query: "marketing icp" });
+    const [hit] = await searchArtifactExtensions({ query: "buyer profile" });
     expect(hit.hasAuthoringSkill).toBe(true);
   });
 });
@@ -616,15 +616,15 @@ describe("getArtifactExtension", () => {
   });
 
   it("returns the manifest view for an installed extension", async () => {
-    listArtifactsMock.mockReturnValue([makeIcpDef()]);
+    listArtifactsMock.mockReturnValue([makeProfileDef()]);
     const view = await getArtifactExtension(
-      "@cinatra-ai/marketing-icp-artifact",
+      "@example/buyer-profile-artifact",
     );
     expect(view).not.toBeNull();
     if (!view) return;
-    expect(view.label).toBe("Marketing Icp Artifact");
+    expect(view.label).toBe("Buyer Profile Artifact");
     expect(view.authoringSkillIds).toEqual([
-      "@cinatra-ai/marketing-icp-artifact:marketing-icp-author",
+      "@example/buyer-profile-artifact:buyer-profile-author",
     ]);
     expect(view.matcherSkillIds.length).toBe(1);
     expect(view.acceptedMimes).toContain("text/markdown");
@@ -634,27 +634,27 @@ describe("getArtifactExtension", () => {
   // cinatra#2090 S3 — the RESOLVED authoring edge is authoritative. A manifest
   // string is only a claim once the bundle lives in a different package.
   it("re-keys authoringSkillIds onto the RESOLVED declared authoring edge", async () => {
-    listArtifactsMock.mockReturnValue([makeIcpDef()]);
+    listArtifactsMock.mockReturnValue([makeProfileDef()]);
     resolveAuthoringEdgeMock.mockResolvedValue({
-      skillId: "@cinatra-ai/marketing-icp-authoring-skill:marketing-icp-authoring",
-      packageName: "@cinatra-ai/marketing-icp-authoring-skill",
+      skillId: "@example/buyer-profile-authoring-skill:buyer-profile-authoring",
+      packageName: "@example/buyer-profile-authoring-skill",
     });
-    const view = await getArtifactExtension("@cinatra-ai/marketing-icp-artifact");
+    const view = await getArtifactExtension("@example/buyer-profile-artifact");
     expect(resolveAuthoringEdgeMock).toHaveBeenCalledWith(
-      "@cinatra-ai/marketing-icp-artifact",
+      "@example/buyer-profile-artifact",
       "authoring",
     );
     expect(view?.authoringSkillIds).toEqual([
-      "@cinatra-ai/marketing-icp-authoring-skill:marketing-icp-authoring",
+      "@example/buyer-profile-authoring-skill:buyer-profile-authoring",
     ]);
   });
 
   it("falls back to the manifest list when NO authoring edge is declared (rolling migration)", async () => {
-    listArtifactsMock.mockReturnValue([makeIcpDef()]);
+    listArtifactsMock.mockReturnValue([makeProfileDef()]);
     resolveAuthoringEdgeMock.mockResolvedValue(null);
-    const view = await getArtifactExtension("@cinatra-ai/marketing-icp-artifact");
+    const view = await getArtifactExtension("@example/buyer-profile-artifact");
     expect(view?.authoringSkillIds).toEqual([
-      "@cinatra-ai/marketing-icp-artifact:marketing-icp-author",
+      "@example/buyer-profile-artifact:buyer-profile-author",
     ]);
   });
 
@@ -664,12 +664,12 @@ describe("getArtifactExtension", () => {
     // it would let an extension nominate any package's skill at
     // `authoring_skill` precedence, which outranks the matcher.
     listArtifactsMock.mockReturnValue([
-      makeIcpDef({
-        authoring: ["@cinatra-ai/marketing-icp-authoring-skill:marketing-icp-authoring"],
+      makeProfileDef({
+        authoring: ["@example/buyer-profile-authoring-skill:buyer-profile-authoring"],
       }),
     ]);
     resolveAuthoringEdgeMock.mockResolvedValue(null);
-    const view = await getArtifactExtension("@cinatra-ai/marketing-icp-artifact");
+    const view = await getArtifactExtension("@example/buyer-profile-artifact");
     expect(view?.authoringSkillIds).toEqual([]);
   });
 
@@ -678,14 +678,14 @@ describe("getArtifactExtension", () => {
     // fail-closed outcome as a deliberate non-declaration, or an fs blip
     // silently refuses an extension that was authoring fine a moment earlier.
     listArtifactsMock.mockReturnValue([
-      makeIcpDef({
-        authoring: ["@cinatra-ai/marketing-icp-authoring-skill:marketing-icp-authoring"],
+      makeProfileDef({
+        authoring: ["@example/buyer-profile-authoring-skill:buyer-profile-authoring"],
       }),
     ]);
     resolveAuthoringEdgeMock.mockRejectedValue(new Error("scan exploded"));
-    const view = await getArtifactExtension("@cinatra-ai/marketing-icp-artifact");
+    const view = await getArtifactExtension("@example/buyer-profile-artifact");
     expect(view?.authoringSkillIds).toEqual([
-      "@cinatra-ai/marketing-icp-authoring-skill:marketing-icp-authoring",
+      "@example/buyer-profile-authoring-skill:buyer-profile-authoring",
     ]);
   });
 
@@ -726,7 +726,7 @@ describe("authorArtifact — WARN-phase declarative dedupe (cinatra#923)", () =>
   const RUN_EMIT = {
     orgId: "org-a",
     actor: ACTOR,
-    extension: "@cinatra-ai/marketing-icp-artifact",
+    extension: "@example/buyer-profile-artifact",
     content: "declared bytes",
     declaredMime: "text/markdown" as const,
     title: "LLM transcription of the declared output",
@@ -734,7 +734,7 @@ describe("authorArtifact — WARN-phase declarative dedupe (cinatra#923)", () =>
   };
 
   it("absorbs an in-run emit whose bytes a declared binding already materialized", async () => {
-    listArtifactsMock.mockReturnValue([makeIcpDef()]);
+    listArtifactsMock.mockReturnValue([makeProfileDef()]);
     findFinalizedDeclarativeMock.mockResolvedValue({
       artifactId: "art-declared",
       representationRevisionId: "rep-declared",
@@ -755,7 +755,7 @@ describe("authorArtifact — WARN-phase declarative dedupe (cinatra#923)", () =>
   });
 
   it("an absorbed emit restamps the declared revision for its attempt, and a refused restamp is its answer, never a second write (cinatra#4762)", async () => {
-    listArtifactsMock.mockReturnValue([makeIcpDef()]);
+    listArtifactsMock.mockReturnValue([makeProfileDef()]);
     findFinalizedDeclarativeMock.mockResolvedValue({ artifactId: "art-declared", representationRevisionId: "rep-declared" });
     await authorArtifact(RUN_EMIT);
     expect(restampReusedRevisionMock).toHaveBeenCalledWith({
@@ -767,7 +767,7 @@ describe("authorArtifact — WARN-phase declarative dedupe (cinatra#923)", () =>
   });
 
   it("absorbs BEFORE the authoring-skill refusal (declarative-only extension)", async () => {
-    // brand-voice declares NO authoring skill — a residual prompt emit
+    // house-style declares NO authoring skill — a residual prompt emit
     // against it must be absorbed, not errored, when the declarative row
     // exists.
     listArtifactsMock.mockReturnValue([makeNoAuthoringDef()]);
@@ -777,7 +777,7 @@ describe("authorArtifact — WARN-phase declarative dedupe (cinatra#923)", () =>
     });
     const res = await authorArtifact({
       ...RUN_EMIT,
-      extension: "@cinatra-ai/brand-voice-artifact",
+      extension: "@example/house-style-artifact",
     });
     expect(res.ok).toBe(true);
     if (!res.ok) return;
@@ -785,7 +785,7 @@ describe("authorArtifact — WARN-phase declarative dedupe (cinatra#923)", () =>
   });
 
   it("never suppresses without a finalized declarative row (distinct emits stay legitimate)", async () => {
-    listArtifactsMock.mockReturnValue([makeIcpDef()]);
+    listArtifactsMock.mockReturnValue([makeProfileDef()]);
     findFinalizedDeclarativeMock.mockResolvedValue(null);
     const res = await authorArtifact(RUN_EMIT);
     expect(res.ok).toBe(true);
@@ -796,7 +796,7 @@ describe("authorArtifact — WARN-phase declarative dedupe (cinatra#923)", () =>
   });
 
   it("skips the lookup entirely for chat emits (no runId)", async () => {
-    listArtifactsMock.mockReturnValue([makeIcpDef()]);
+    listArtifactsMock.mockReturnValue([makeProfileDef()]);
     const res = await authorArtifact({ ...RUN_EMIT, runId: null });
     expect(res.ok).toBe(true);
     expect(findFinalizedDeclarativeMock).not.toHaveBeenCalled();
@@ -804,7 +804,7 @@ describe("authorArtifact — WARN-phase declarative dedupe (cinatra#923)", () =>
   });
 
   it("a lookup failure is advisory — the normal emit proceeds", async () => {
-    listArtifactsMock.mockReturnValue([makeIcpDef()]);
+    listArtifactsMock.mockReturnValue([makeProfileDef()]);
     findFinalizedDeclarativeMock.mockRejectedValue(new Error("db down"));
     const res = await authorArtifact(RUN_EMIT);
     expect(res.ok).toBe(true);
@@ -812,7 +812,7 @@ describe("authorArtifact — WARN-phase declarative dedupe (cinatra#923)", () =>
   });
 
   it("records a best-effort llm_emit provenance row on a successful in-run emit", async () => {
-    listArtifactsMock.mockReturnValue([makeIcpDef()]);
+    listArtifactsMock.mockReturnValue([makeProfileDef()]);
     const res = await authorArtifact(RUN_EMIT);
     expect(res.ok).toBe(true);
     expect(recordLlmEmitMock).toHaveBeenCalledWith(
@@ -820,7 +820,7 @@ describe("authorArtifact — WARN-phase declarative dedupe (cinatra#923)", () =>
         orgId: "org-a",
         runId: "run-1",
         authoringStepId: "aut_root",
-        extension: "@cinatra-ai/marketing-icp-artifact",
+        extension: "@example/buyer-profile-artifact",
         artifactId: "art-1",
         representationRevisionId: "rep-1",
       }),
@@ -828,7 +828,7 @@ describe("authorArtifact — WARN-phase declarative dedupe (cinatra#923)", () =>
   });
 
   it("a provenance-row failure never fails the committed emit", async () => {
-    listArtifactsMock.mockReturnValue([makeIcpDef()]);
+    listArtifactsMock.mockReturnValue([makeProfileDef()]);
     recordLlmEmitMock.mockRejectedValue(new Error("ledger down"));
     const res = await authorArtifact(RUN_EMIT);
     expect(res.ok).toBe(true);

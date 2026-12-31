@@ -7,12 +7,24 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-// Mark ONE real catalog connector (tailscale) as schema-config in the static
-// manifest, and keep another (github) as bundled-react. The registry reads
-// `uiSurface` from this manifest to decide whether a loader is required.
-// github is the bundled-react fixture because it genuinely still ships a React
-// setup page: the parity assertion below reads the real generated map of page
-// loaders. All other connectors are read as the build recorded them.
+// Two real catalog connectors that ship a React setup page, taken from the
+// generated map of page loaders (the parity assertion below reads the same map),
+// so this file names none itself. FORM is marked as schema-config in the static
+// manifest: its loader exists, and the registry must leave it out all the same.
+// PAGE stays bundled-react. The registry reads `uiSurface` from this manifest to
+// decide whether a loader is required. All other connectors are read as the build
+// recorded them.
+const { FORM, PAGE } = await vi.hoisted(async () => {
+  const { GENERATED_CONNECTOR_SETUP_PAGES } = await import("@/lib/generated/connector-setup-pages");
+  const { getConnectorDescriptorBySlug } = await import("@cinatra-ai/connectors-catalog/descriptors.mjs");
+  const [form, page] = Object.keys(GENERATED_CONNECTOR_SETUP_PAGES).map((slug) => ({
+    slug,
+    packageId: getConnectorDescriptorBySlug(slug)?.packageId ?? "",
+  }));
+  const none = { slug: "", packageId: "" };
+  return { FORM: form ?? none, PAGE: page ?? none };
+});
+
 vi.mock("@/lib/generated/extensions.server", async (importOriginal) => ({
   STATIC_EXTENSION_MANIFEST: {
     ...(await importOriginal<typeof import("@/lib/generated/extensions.server")>()).STATIC_EXTENSION_MANIFEST,
@@ -24,16 +36,16 @@ vi.mock("@/lib/generated/extensions.server", async (importOriginal) => ({
       },
       requestedHostPorts: ["ui", "secrets"],
     },
-    "@cinatra-ai/tailscale-connector": {
-      packageName: "@cinatra-ai/tailscale-connector",
+    [FORM.packageId]: {
+      packageName: FORM.packageId,
       uiSurface: "schema-config",
       configSchema: {
         fields: [{ kind: "secret", key: "apiKey", label: "API key" }],
       },
       requestedHostPorts: ["ui", "secrets"],
     },
-    "@cinatra-ai/github-connector": {
-      packageName: "@cinatra-ai/github-connector",
+    [PAGE.packageId]: {
+      packageName: PAGE.packageId,
       uiSurface: "bundled-react",
       configSchema: null,
       requestedHostPorts: [],
@@ -48,17 +60,24 @@ import {
   getConnectorRegistryEntryByPackageId,
   listConnectorRegistryEntries,
 } from "@/lib/connectors-registry.server";
-import { assertSetupPagesParityWithCatalog } from "@/lib/connector-setup-pages";
+import { assertSetupPagesParityWithCatalog, hasConnectorSetupPage } from "@/lib/connector-setup-pages";
 
 describe("schema-config connectors are listable without a setup-page loader", () => {
+  it("the build ships a React setup page for both connectors this file takes", () => {
+    expect(FORM.packageId).toContain("/");
+    expect(PAGE.packageId).toContain("/");
+    expect(hasConnectorSetupPage(FORM.slug)).toBe(true);
+    expect(hasConnectorSetupPage(PAGE.slug)).toBe(true);
+  });
+
   it("a schema-config descriptor reports it needs no React loader", () => {
-    expect(connectorRequiresSetupPageLoader("@cinatra-ai/tailscale-connector")).toBe(false);
-    expect(slugRequiresSetupPageLoader("tailscale-connector")).toBe(false);
+    expect(connectorRequiresSetupPageLoader(FORM.packageId)).toBe(false);
+    expect(slugRequiresSetupPageLoader(FORM.slug)).toBe(false);
   });
 
   it("a bundled-react descriptor still reports it needs a React loader", () => {
-    expect(connectorRequiresSetupPageLoader("@cinatra-ai/github-connector")).toBe(true);
-    expect(slugRequiresSetupPageLoader("github-connector")).toBe(true);
+    expect(connectorRequiresSetupPageLoader(PAGE.packageId)).toBe(true);
+    expect(slugRequiresSetupPageLoader(PAGE.slug)).toBe(true);
   });
 
   it("a connector the static manifest does not cover defaults to needing a loader", () => {
@@ -66,26 +85,26 @@ describe("schema-config connectors are listable without a setup-page loader", ()
   });
 
   it("registers a schema-config connector with loadSetupPage === null (no throw)", () => {
-    const bySlug = getConnectorRegistryEntryBySlug("tailscale-connector");
+    const bySlug = getConnectorRegistryEntryBySlug(FORM.slug);
     expect(bySlug).toBeDefined();
     expect(bySlug?.loadSetupPage).toBeNull();
 
-    const byPackageId = getConnectorRegistryEntryByPackageId("@cinatra-ai/tailscale-connector");
+    const byPackageId = getConnectorRegistryEntryByPackageId(FORM.packageId);
     expect(byPackageId).toBeDefined();
     expect(byPackageId?.loadSetupPage).toBeNull();
   });
 
   it("still resolves a real loader for a bundled-react connector", () => {
-    const entry = getConnectorRegistryEntryBySlug("github-connector");
+    const entry = getConnectorRegistryEntryBySlug(PAGE.slug);
     expect(entry).toBeDefined();
     expect(typeof entry?.loadSetupPage).toBe("function");
   });
 
   it("lists the full catalog without throwing on the schema-config connector", () => {
     const entries = listConnectorRegistryEntries();
-    const tailscale = entries.find((e) => e.slug === "tailscale-connector");
-    expect(tailscale, "tailscale is listed").toBeDefined();
-    expect(tailscale?.loadSetupPage).toBeNull();
+    const form = entries.find((e) => e.slug === FORM.slug);
+    expect(form, "the schema-config connector is listed").toBeDefined();
+    expect(form?.loadSetupPage).toBeNull();
     // The loaderless schema-config connector does not break listing the rest.
     expect(entries.length).toBeGreaterThan(1);
   });
@@ -111,7 +130,7 @@ describe("schema-config connectors are listable without a setup-page loader", ()
   });
 
   it("setup-page parity is satisfied when the schema-config connector is exempt", () => {
-    // With tailscale marked schema-config, removing its loader entry would still
+    // With FORM marked schema-config, removing its loader entry would still
     // pass parity because the predicate exempts it.
     expect(() =>
       assertSetupPagesParityWithCatalog(slugRequiresSetupPageLoader),

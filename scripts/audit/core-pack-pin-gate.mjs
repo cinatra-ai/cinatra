@@ -34,10 +34,12 @@
 // a count below it fails until --write-baseline lowers it; the writer never
 // raises a count; the list is compared with the base branch through
 // lib/floor-base-guard.mjs (CORE_PACK_PIN_BASE, else GITHUB_BASE_REF).
-// Optional reasons say why a listed file names a pack. They excuse no count
-// and leave the list with the file.
+// Reasons say why a listed file has to name a pack: each listed file stands
+// under exactly one, and a listed file without one fails (cinatra#7621). They
+// excuse no count and leave the list with the file. Whether a reason is true for
+// its file is for the reader of the change; the check reads only that it is there.
 //
-// Exit 0 clean, 1 raised / stale / grown list, 2 scanner error. Flags: --report, --write-baseline.
+// Exit 0 clean, 1 raised / stale / grown list or a file without a reason, 2 scanner error. Flags: --report, --write-baseline.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
@@ -324,7 +326,7 @@ function readHeadFloor(root) {
   }
 }
 
-/** The whole check: `{ ok, lines, live, added, stale, unlisted }`. */
+/** The whole check: `{ ok, lines, live, added, stale, unlisted, unreasoned }`. */
 export function runGate({ root = REPO_ROOT, env = process.env } = {}) {
   const head = readHeadFloor(root);
   if (head.problem || head.reasonProblem) return { ok: false, lines: [`${TAG} FAIL — ${head.problem ?? head.reasonProblem}.`] };
@@ -340,12 +342,15 @@ export function runGate({ root = REPO_ROOT, env = process.env } = {}) {
     );
   }
   if (stale.length) lines.push(`${TAG} FAIL — ${stale.length} count(s) fell below the list; run --write-baseline to lower it:`, ...stale.map((k) => `  - ${k}`));
-  const unlisted = Object.values(head.reasons).flat().filter((file) => !Object.keys(head.files[file] ?? {}).length);
+  const reasoned = Object.values(head.reasons).flat();
+  const unlisted = reasoned.filter((file) => !Object.keys(head.files[file] ?? {}).length);
   for (const file of unlisted) lines.push(`${TAG} FAIL — a reason names ${file}, which the list does not hold.`);
-  const ok = guard.ok && !added.length && !stale.length && !unlisted.length;
+  const unreasoned = Object.keys(head.files).filter((file) => !reasoned.includes(file)).sort();
+  for (const file of unreasoned) lines.push(`${TAG} FAIL — ${JSON.stringify(file)} has no reason. Use a made-up pack in it, or name it under the reason in the list that is true for it.`);
+  const ok = guard.ok && !added.length && !stale.length && !unlisted.length && !unreasoned.length;
   const total = Object.values(live).reduce((a, b) => a + b, 0);
-  if (ok) lines.push(`${TAG} OK — ${total} finding(s) in ${new Set(Object.keys(live).map((k) => k.split(" :: ")[0])).size} file(s), all inside the shrink-only list.`);
-  return { ok, lines, live, added, stale, unlisted };
+  if (ok) lines.push(`${TAG} OK — ${total} finding(s) in ${new Set(Object.keys(live).map((k) => k.split(" :: ")[0])).size} file(s), all inside the shrink-only list, each file with its reason.`);
+  return { ok, lines, live, added, stale, unlisted, unreasoned };
 }
 
 /**
