@@ -407,6 +407,7 @@ export const RULE_DAYS = Object.freeze({
     "flow.model-step-without-model",
     "flow.model-step-without-toolboxes",
     "flow.step-tools-invalid",
+    "manifest.skill-not-in-package",
   ],
 });
 
@@ -1267,6 +1268,7 @@ export const MANIFEST_VALUE_RULES = Object.freeze({
   migrationsFolder: "manifest.migrations-folder-invalid",
   startFile: "manifest.connector-start-file-missing",
   visibility: "manifest.connector-visibility",
+  skill: "manifest.skill-not-in-package",
 });
 
 /** The rules of ./finished-package.mjs. */
