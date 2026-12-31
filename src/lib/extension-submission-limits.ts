@@ -180,17 +180,16 @@ export function startSubmissionCheck({ kind, ...author }: Author & { kind: Submi
     if (full) return full;
 
     if (limits.checksPerPersonIn24Hours !== null) {
-      // The check that has to leave the 24 hours before there is room again.
+      // The check that has to leave the 24 hours before there is room again. The sentence names
+      // a whole minute, so the next one; rounded here, where the time still has its microseconds.
       const last = await tx.query(
-        `SELECT started_at + interval '24 hours' AS room_at FROM ${CHECKS}
+        `SELECT date_trunc('minute', started_at + interval '24 hours 1 minute' - interval '1 microsecond') AS room_at FROM ${CHECKS}
 WHERE org_id = $1 AND author_id = $2 AND started_at > clock_timestamp() - interval '24 hours'
 ORDER BY started_at DESC OFFSET $3 LIMIT 1`,
         [author.orgId, author.authorId, limits.checksPerPersonIn24Hours - 1],
       );
       if (last.rows[0]) {
-        // The sentence names a whole minute, so the next one is named.
-        const roomAt = (last.rows[0].room_at as Date).getTime();
-        return refusal("checksPerPersonIn24Hours", limits.checksPerPersonIn24Hours, new Date(Math.ceil(roomAt / 60_000) * 60_000));
+        return refusal("checksPerPersonIn24Hours", limits.checksPerPersonIn24Hours, last.rows[0].room_at as Date);
       }
     }
 

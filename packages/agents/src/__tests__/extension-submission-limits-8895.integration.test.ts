@@ -254,13 +254,15 @@ CREATE TRIGGER see_changed BEFORE UPDATE ON ${tableOf(kind)} FOR EACH ROW
     await rejectAll();
     const [{ id }] = await sql(`SELECT id FROM "${schema}"."extension_creation_request" WHERE org_id = $1 AND kind = 'skill'`, [org]);
     expect(((await other.skill_creation_request_edit!(request("", { id, files: [] }, "user-fennel"))) as Answer).error).toBeUndefined();
-    // The first check began three hours before the others; there is room again when that one is 24 hours old.
-    const [{ room_at }] = await sql(
-      `UPDATE "${schema}"."extension_submission_check" SET started_at = started_at - interval '3 hours'
+    // The first check began three hours before the others, on a whole minute; there is room again when it is 24 hours old.
+    const beganAt = (past: string) =>
+      sql(
+        `UPDATE "${schema}"."extension_submission_check" SET started_at = date_trunc('minute', now()) - interval '3 hours' + $2::interval
 WHERE id = (SELECT id FROM "${schema}"."extension_submission_check" WHERE org_id = $1 ORDER BY started_at LIMIT 1)
-RETURNING started_at + interval '24 hours' AS room_at`,
-      [org],
-    );
+RETURNING date_trunc('minute', now()) + interval '21 hours' AS minute`,
+        [org, past],
+      ).then(([row]) => (row.minute as Date).getTime());
+    const minute = await beganAt("0");
     for (const kind of KINDS) {
       const answer = await refusedAtOnce(() => submit(kind));
       expect(answer, kind).toMatchObject({ code: "extension_submission_limit_reached", limit: "checksPerPersonIn24Hours", max: 5 });
@@ -268,8 +270,12 @@ RETURNING started_at + interval '24 hours' AS room_at`,
         'The limit "Automatic checks per person in 24 hours" is reached: one person can run at most 5 checks in 24 hours, and every ' +
           `submission and every change runs one. Send this again after ${answer.retryAfter!.slice(0, 16).replace("T", " ")} UTC. An administrator can change this limit.`,
       );
-      // The next whole minute, never one before there is room.
-      expect(answer.retryAfter).toBe(new Date(Math.ceil(room_at.getTime() / 60_000) * 60_000).toISOString());
+      expect(answer.retryAfter).toBe(new Date(minute).toISOString());
+    }
+    // The smallest time after a whole minute: that minute is too early, so the next one is named.
+    for (const past of ["1 microsecond", "59.999999 seconds"]) {
+      const then = await beganAt(past);
+      expect((await refusedAtOnce(() => submit("agent"))).retryAfter, past).toBe(new Date(then + 60_000).toISOString());
     }
     // Another person has room, and the same person has in another organization.
     expect((await submit("agent", "user-moss")).code, "another person").toBeUndefined();
@@ -330,8 +336,8 @@ RETURNING started_at + interval '24 hours' AS room_at`,
         await held.release();
       }
       expect((await answers).map((a) => a.limit).filter(Boolean)).toEqual([limit]);
-      // The check of the refused one ran, so it stays counted.
-      expect([await openCount(), (await checkCount()) - before]).toEqual([1, 2]);
+      // The check of the refused one ran, once, so it stays counted.
+      expect([await openCount(), started, (await checkCount()) - before]).toEqual([1, 2, 2]);
     },
   );
 
@@ -356,7 +362,10 @@ RETURNING started_at + interval '24 hours' AS room_at`,
   it.each(WRITERS)("the check and the submission are written in the transaction that holds the lock: %s", async (writer) => {
     const send = await ready(writer, "user-fennel");
     await sql(`DELETE FROM "${schema}"."write_seen" WHERE org_id = $1`, [org]);
+    let ran = 0;
+    hooks.duringCheck = async () => void ran++;
     expect((await send()).code).toBeUndefined();
+    expect(ran).toBe(1);
     const table = writer.endsWith("agent") ? "agent_creation_request" : "extension_creation_request";
     expect(await sql(`SELECT written, locked FROM "${schema}"."write_seen" WHERE org_id = $1 ORDER BY id`, [org])).toEqual([
       { written: "extension_submission_check", locked: true },
@@ -409,7 +418,9 @@ RETURNING started_at + interval '24 hours' AS room_at`,
     const send = await ready(`changed ${kind}`, "user-fennel");
     const before = await checkCount();
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    let ran = 0;
     hooks.duringCheck = async () => {
+      ran++;
       throw new Error("the check broke");
     };
     const answers = [await submit(kind).catch(String), await send().catch(String)];
@@ -419,7 +430,7 @@ RETURNING started_at + interval '24 hours' AS room_at`,
         ? [expect.objectContaining({ code: "review_report_missing" }), expect.objectContaining({ code: "review_report_missing" })]
         : ["Error: the check broke", "Error: the check broke"],
     );
-    expect([await openCount(), (await checkCount()) - before]).toEqual([0, 2]);
+    expect([await openCount(), ran, (await checkCount()) - before]).toEqual([0, 2, 2]);
     hooks.duringCheck = null;
     expect((await submit(kind)).code).toBeUndefined();
   });
