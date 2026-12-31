@@ -141,8 +141,10 @@ describe("the addresses that are served", () => {
 
 const entry = { file: "src/list.ts", name: "PAGES", address: "/gone", issue: "cinatra#1", reason: "The page is gone." };
 const list = (entries = [], notAppAddresses = [], stage = 1) => ({ stage, entries, notAppAddresses });
+const TEST_ONLY = "scripts/audit/capability-lookup-gate.recorded.json";
 const app = {
   [GATE]: "",
+  [TEST_ONLY]: { stage: 1, wrappers: [], entries: [], testOnly: [{ file: "packages/x/src/conformance-entry.ts", reason: "Only tests import it." }] },
   "next.config.ts": 'export default { async redirects() { return [{ source: "/old", destination: "/a" }]; } };',
   "src/app/a/page.tsx": "", "src/app/b/[id]/route.ts": "", "src/app/favicon.ico": "x", "src/app/robots.ts": "", "public/logo.svg": "x",
 };
@@ -230,9 +232,28 @@ describe("the check on a tree", () => {
     passes(files, { head: list([{ ...entry, file, name: "PATHS" }]), uncommitted: { [file]: "export const PATHS = [];" } });
   });
 
-  it("leaves tests and design fixtures out", () => {
-    const dead = 'const PAGES = ["/gone"];';
-    passes({ "src/a.test.ts": dead, "src/__tests__/a.ts": dead, "src/app/design-fixtures/a.ts": dead });
+  // One row for each kind of file that the sibling checks of core leave out.
+  it.each([
+    ["a test", "src/a.test.ts"], ["a spec", "src/a.spec.tsx"], ["a mock file", "src/a.mock.ts"], ["a fixture file", "src/a.fixture.ts"],
+    ["a story", "src/a.stories.tsx"], ["a test configuration", "packages/x/vitest.config.ts"],
+    ["a declaration", "src/a.d.ts"], ["a module declaration", "src/a.d.mts"],
+    ...["__tests__", "__mocks__", "__fixtures__", "__stubs__", "__snapshots__", "test", "tests", "testing", "mock", "mocks", "fixture",
+      "fixtures", "test-support", "e2e", "dist", "build", "coverage", "node_modules"].map((folder) => [`the folder ${folder}`, `packages/x/src/${folder}/a.ts`]),
+    ["a page in a test double folder", "src/app/__tests__/page.tsx"],
+    ["a fixtures module", "packages/x/src/fixtures.ts"], ["a conformance fixtures module", "packages/x/src/conformance-fixtures.ts"],
+    ["a module of test fakes", "packages/x/src/testing.ts"], ["the test host context", "packages/x/src/test-host-context.ts"],
+    ["the design fixtures", "src/app/design-fixtures/nav.ts"],
+    ["a module recorded as test-only", "packages/x/src/conformance-entry.ts"],
+  ])("leaves out %s", (_, file) => {
+    passes({ [file]: 'export const PAGES = ["/gone"]; export const nav = [{ href: "/gone" }];' });
+  });
+
+  it.each([
+    ["a module beside a test-only one", "packages/x/src/conformance-entries.ts"],
+    ["a page in a folder named test", "src/app/a/test/page.tsx"],
+    ["a file of a package outside its src folder", "packages/x/bin/a.mjs"],
+  ])("reads %s", (_, file) => {
+    refuses(`${file}:1: PAGES names /gone`, { [file]: 'export const PAGES = ["/gone"];' });
   });
 });
 

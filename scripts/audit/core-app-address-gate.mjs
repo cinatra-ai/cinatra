@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 
 import { PRODUCT_ROOTS, parseSource, routeEntryFiles, walkProductFiles } from "../ci/core-extension-border-gate.mjs";
-import { coreProduct } from "./capability-lookup-gate.mjs";
+import { coreProduct, testOnlyFiles } from "./capability-lookup-gate.mjs";
 import { compareFloorWithBase, introducesList } from "./lib/floor-base-guard.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -196,12 +196,14 @@ function isPublicFile(root, address, start) {
  *  the required extensions writes shorter maps into the checkout, and those are not what core ships. */
 function* productSources(root) {
   const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  const testOnly = testOnlyFiles(root);
+  const isRead = (file) => coreProduct(file) && !testOnly.has(file);
   const walked = PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(root, dir))).map((path) => posix(relative(root, path)));
   for (const file of new Set([...walked, ...routeEntryFiles(root)])) {
-    if (!file.startsWith(GENERATED) && coreProduct(file)) yield [file, read(root, file)];
+    if (!file.startsWith(GENERATED) && isRead(file)) yield [file, read(root, file)];
   }
   for (const file of git("ls-tree", "-r", "--name-only", "-z", "HEAD", "--", GENERATED).split("\0")) {
-    if (file && coreProduct(file)) yield [file, git("show", `HEAD:${file}`)];
+    if (file && isRead(file)) yield [file, git("show", `HEAD:${file}`)];
   }
 }
 

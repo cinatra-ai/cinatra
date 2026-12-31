@@ -8,10 +8,22 @@ A list of app addresses in core may name only addresses that the app serves.
 ## What is read
 
 The gate reads core's JavaScript and TypeScript product files under `src/` and
-`packages/`, with the file filter of `capability-lookup-gate.mjs`: tests, fixtures,
-declarations and `src/app/design-fixtures` stay out. It reads the generated maps in
-`src/lib/generated/` as the commit holds them, because a run with only the required
-extensions writes shorter maps into the checkout.
+`packages/`. It takes the file filter and the list of test-only modules from
+`capability-lookup-gate.mjs`, so both checks read the same files.
+
+| Left out | Decided by |
+|---|---|
+| Tests, specs, mocks, fixtures, stories and test configuration | the file name |
+| Declarations (`.d.ts`, `.d.mts`, `.d.cts`) | the file name |
+| Helper modules of tests (`fixtures`, `conformance-fixtures`, `testing`, `test-host-context`) | the file name |
+| Folders of tests, test doubles, fixtures, end-to-end tests and build output | the folder name |
+| `src/app/design-fixtures` | the path |
+| Modules that only tests load | `testOnly` in `capability-lookup-gate.recorded.json` |
+
+A `page` or `route` file under `src/app` is read whatever its folder is called, except in
+a test double folder. The generated maps in `src/lib/generated/` are read as the commit
+holds them, because a run with only the required extensions writes shorter maps into the
+checkout.
 
 An address is a text that starts with one `/` and holds no space.
 
