@@ -862,11 +862,6 @@
     ],
     [
       "exports",
-      "src/lib/auth-route-guard.ts",
-      "authRouteGuardConfig"
-    ],
-    [
-      "exports",
       "src/lib/authz/__tests__/fixtures.ts",
       "FIXT_MEMBER_B"
     ],
