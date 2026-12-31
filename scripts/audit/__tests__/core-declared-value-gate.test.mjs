@@ -643,12 +643,16 @@ describe("family words", () => {
       // Read: a display name of ASCII letters with single spaces.
       ["display name: one word", named("Voyage"), ["voyage"]],
       ["display name: several words", named("Shell Log"), ["shell log"]],
+      ["display name: three words", named("Tide Voyage Log"), ["tide voyage log"]],
+      ["display name: words of one letter", named("Plan B C"), ["plan b c"]],
       ["display name: capitals", named("CRM"), ["crm"]],
       ["display name: a capital inside", named("LinkedIn Note"), ["linkedin note"]],
       ["display name: a plural stays as it is", named("Voyages"), ["voyages"]],
       // Read: a record name of a-z with single hyphens.
       ["record name: one word", record("voyage"), ["voyage"]],
       ["record name: several words", record("shell-log"), ["shell log"]],
+      ["record name: three words", record("tide-voyage-log"), ["tide voyage log"]],
+      ["record name: words of one letter", record("plan-b-c"), ["plan b c"]],
       // Read: a top-level key of a-z and Id.
       ["Id key", idKey("voyageId"), ["voyage"]],
       ["one word from two fields", { ...named("Voyage"), ...idKey("voyageId") }, ["voyage"]],
@@ -711,7 +715,7 @@ describe("family words", () => {
       ["properties a list", changed({ schema: { properties: ["crmId"] } }), [NAME, RECORD]],
     ];
     const SHOWN = [
-      "Tide almanac", "voyage", "voyages", "shell log", "shell-log", "shell_log", "shelllog", "shell--log", "shell", "log", "logs", "linkedin note",
+      "Tide almanac", "tide voyage log", "plan b c", "voyage", "voyages", "shell log", "shell-log", "shell_log", "shelllog", "shell--log", "shell", "log", "logs", "linkedin note",
       "crm", "voyage 2", "voyage2", "a/b voyage", "a b voyage", "gr\u00f6\u00dfe", "gr", "vox\u0301", "vox", "\u0301 voyage", "\u0130lan", "ilan", "lan",
       "null", "\u822a\u6d77\u65e5\u8a8c", "\u{20bb7}\u91ce\u5bb6", "web2-log", "web2 log", "web", "ab", "a b", "\u00e9cole", "cole", "run", "artifact", "origin",
     ].join(", ");
@@ -849,7 +853,9 @@ describe("family words", () => {
       expect(await found(`const x = <p>{id}${entity}Voyage</p>;`)).toEqual([]);
       expect(await found(`const x = <p>Voyage${entity}{id}</p>;`)).toEqual([]);
     });
-    it.each(["&#32;", "&#x20;", "&#8217;", "&#x2019;", "&#x201C;", "&rsquo;", "&Auml;", "&frac12;"])("does not read a run with %s", async (entity) => {
+    it.each([
+      "&#9;", "&#32;", "&#8217;", "&#128640;", "&#xA;", "&#x20;", "&#x2019;", "&#x201C;", "&#x1F680;", "&lt;", "&amp;", "&rsquo;", "&thetasym;", "&Harbourmaster;", "&Auml;", "&frac12;",
+    ])("does not read a run with %s", async (entity) => {
       expect(await found(`const x = <p>Voyage${entity}Box</p>;`)).toEqual([]);
       expect(await found(`const x = <p>Box${entity}Voyage</p>;`)).toEqual([]);
     });
