@@ -628,6 +628,30 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      each component, one written in place in `nodes` too. A model step written in
      place is left to `flow.model-step-not-read`. None of these rules reads a model
      step of a flow written in place under `flows` or `context_providers`.
+     Six more warnings (cinatra#7021, `agent-flow-structure.mjs`) name the faults in the
+     build of `cinatra/oas.json` by which those roads refuse, whatever kind of
+     document its root is. The rules stop no installation; the compile that follows
+     there refuses some of these flows by itself, for example one without an end step.
+     In CI all rules of `agentFlowFindings` read the file only when the package
+     publishes it, so a draft beside an assistant gives no warning.
+     `flow.old-field` reads `componentType` at the root and eight
+     old fields in `metadata.cinatra`; `flow.agent-step-field-invalid` reads
+     `hitlOwnedBy`, `a2uiSurfaceIdOverride` and `requiresApproval` of each AgentNode in
+     the `$referenced_components` at the top; `flow.reference-without-target` reads
+     each object with a text `$component_ref`, but neither what stands beside it in the
+     same object nor the `$component_ref` of a `Flow` with its own
+     `$referenced_components`, because those roads accept both (of each of these rules the
+     check lists the first 100 warnings of a flow and then one with the number of the
+     others, each cut after 1,000 characters); `flow.node-listed-twice` reads the `nodes`
+     of the root; `flow.start-step-not-one` and `flow.end-step-not-one` count the
+     StartNodes and EndNodes in the `$referenced_components` at the top. They judge as
+     those roads do. So they do not read the old fields, the agent steps, the `nodes` or
+     the count of start and end steps of an inner flow, and they warn for some flows
+     that the flow service may take: a start or end step written in place, a second end
+     step, a reference of an inner flow with its own `$referenced_components` to a
+     component of the flow around it, a reference from a component that is no `Flow` but holds its own
+     `$referenced_components`, and an object in the data of a step that looks like a
+     reference.
    - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):
      `flow.publish-list-row`, `flow.step-reached-again`, `flow.two-steps-of-one-kind`,
      `flow.publish-step-without-item` and `flow.name-defined-twice`. They read every `cinatra/*.json` whose root is
