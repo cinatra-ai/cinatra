@@ -1029,6 +1029,9 @@ export async function uninstallRegistryPackage(input: {
       return failure;
     }
 
+    // Skills first, as the extension handler does: none may stay for an agent that is gone.
+    const { removeRegisteredSkills } = await import("./agent-skill-registration");
+    await removeRegisteredSkills(parsed.packageName);
     const deleted = await deleteAgentTemplate(existing.id);
 
     void logAuditEvent({

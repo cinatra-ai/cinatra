@@ -798,6 +798,8 @@ describe("assertCanInstallAtTarget — workspace/admin scopes (cinatra#1527)", (
 });
 
 vi.mock("../removal-gate", () => ({ assertAgentTemplateRemovable: vi.fn() }));
+const deleteAgentSkillsForSlugs = vi.hoisted(() => vi.fn());
+vi.mock("@cinatra-ai/skills", () => ({ deleteAgentSkillsForSlugs }));
 
 /** One full turn of the event loop: an operation that does not wait for the lock gets on. */
 const oneTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -849,6 +851,7 @@ describe("registry uninstall", () => {
       expect(canDo).toHaveBeenCalledTimes(3);
       expect(assertAgentTemplateRemovable).toHaveBeenCalledWith(input.packageName);
       expect(deleteAgentTemplate).toHaveBeenCalledWith(input.templateId);
+      expect(deleteAgentSkillsForSlugs.mock.calls).toEqual([[["fixture-one"]]]);
     } else {
       await expect(pending).rejects.toMatchObject({ statusCode: 404 });
       if (change === "other org") {
@@ -862,6 +865,7 @@ describe("registry uninstall", () => {
       }));
       expect(assertAgentTemplateRemovable).not.toHaveBeenCalled();
       expect(deleteAgentTemplate).not.toHaveBeenCalled();
+      expect(deleteAgentSkillsForSlugs).not.toHaveBeenCalled();
     }
   });
 });

@@ -394,7 +394,7 @@ async function deliverSkillOfAgent(
       // The write is refused when the catalog moves; this finds an edit from before upsertSkill read it, and has the caller try again.
       guardWrite: async () => {
         const now = (await readSkillsCatalogSnapshot()).skills.find((skill) => skill.id === id);
-        if (now?.content !== content) throw new Error((await import("@/lib/database-metadata")).SKILL_CATALOG_MOVED);
+        if (now?.content !== content || now.description !== stored.description) throw new Error((await import("@/lib/database-metadata")).SKILL_CATALOG_MOVED);
         return [];
       },
     });

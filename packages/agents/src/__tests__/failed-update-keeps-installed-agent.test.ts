@@ -16,6 +16,8 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const PACK = "@acme-agents/list-organizer-agent";
+/** An agent that needs PACK. */
+const DEPENDENT = "@acme-agents/planner-agent";
 const OLD_EDGES = [
   {
     packageName: "@acme-agents/old-connector",
@@ -36,6 +38,8 @@ const state = vi.hoisted(() => ({
   skills: [] as Skill[],
   inBatch: false,
   servedAtReload: [] as string[],
+  /** The template of the agent that needs PACK, for an update that brings PACK along. */
+  dependent: null as Record<string, unknown> | null,
 }));
 
 // --- the installation table and the pipeline in front of the handler --------
@@ -57,8 +61,8 @@ vi.mock("../../../extensions/src/activate-hook", () => ({
   }),
 }));
 vi.mock("@/lib/extension-store-payload", () => ({
-  resolveFinalizedStorePayload: vi.fn(async () => ({
-    storeDir: path.join(state.root, "store", state.storeVersion),
+  resolveFinalizedStorePayload: vi.fn(async ({ packageName }: { packageName: string }) => ({
+    storeDir: path.join(state.root, "store", ...(packageName === DEPENDENT ? ["dependent"] : []), state.storeVersion),
     digest: "d".repeat(128),
     version: state.storeVersion,
     registryUrl: null,
@@ -66,8 +70,10 @@ vi.mock("@/lib/extension-store-payload", () => ({
 }));
 vi.mock("@/lib/extension-dependency-plan", () => ({
   planDependencyInstall: vi.fn(async (input: { root: { packageName: string; version: string } }) => ({
-    ordered: [{ ...input.root, action: "update", alreadyInstalled: false }],
-    memberKinds: new Map([[input.root.packageName, "agent"]]),
+    ordered: [...(input.root.packageName === DEPENDENT ? [{ packageName: PACK, version: "2.0.0" }] : []), input.root].map(
+      (member) => ({ ...member, action: "update", alreadyInstalled: false }),
+    ),
+    memberKinds: new Map([[PACK, "agent"], [DEPENDENT, "agent"]]),
   })),
 }));
 vi.mock("@cinatra-ai/extensions/destination-resolver", () => ({
@@ -81,13 +87,14 @@ vi.mock("@cinatra-ai/extensions/destination-resolver", () => ({
 // --- the template, version and skill tables ----------------------------------
 const createVersion = vi.hoisted(() => vi.fn());
 vi.mock("../store", () => ({
-  readAgentTemplateByPackageName: async () => state.template,
-  updateAgentTemplate: async (_id: string, patch: Record<string, unknown>) => {
+  readAgentTemplateByPackageName: async (name: string) => (name === DEPENDENT ? state.dependent : state.template),
+  updateAgentTemplate: async (id: string, patch: Record<string, unknown>) => {
     const set = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
     delete set.recordSeededFlowDigest;
     if (patch.recordSeededFlowDigest) set.seededFlowDigest = "digest-of-the-new-flow";
-    state.template = { ...state.template, ...set };
-    return state.template;
+    const slot = id === state.dependent?.id ? "dependent" : "template";
+    state[slot] = { ...state[slot], ...set };
+    return state[slot];
   },
   createAgentVersion: createVersion,
 }));
@@ -106,7 +113,7 @@ vi.mock("@cinatra-ai/agents", async () => ({
   withInstallLock: (_name: string, fn: () => unknown) => fn(),
   isSagaOwnedFanoutActive: () => state.inBatch,
   deleteAgentTemplate,
-  readAgentTemplateByPackageName: async () => state.template,
+  readAgentTemplateByPackageName: async (name: string) => (name === DEPENDENT ? state.dependent : state.template),
   updateAgentTemplate: vi.fn(),
   readActiveExtensionTemplates: vi.fn(async () => []),
   readArchivedExtensionTemplates: vi.fn(async () => []),
@@ -116,8 +123,8 @@ vi.mock("@cinatra-ai/skills", async () => ({
   deriveSkillRegistration: (await vi.importActual<typeof import("../../../skills/src/extension-skill-resolver")>("../../../skills/src/extension-skill-resolver")).deriveSkillRegistration,
   upsertSkill,
   readSkillsCatalog: async () => ({ skillPackages: [], skills: state.skills }),
-  deleteAgentSkillsForSlugs: async (_slugs: string[], keepIds: string[] = []) => {
-    state.skills = state.skills.filter((s) => keepIds.includes(s.id));
+  deleteAgentSkillsForSlugs: async (slugs: string[], keepIds: string[] = []) => {
+    state.skills = state.skills.filter((s) => s.level !== "agent" || !slugs.includes(s.packageSlug as string) || keepIds.includes(s.id));
     return { deletedIds: [] };
   },
   parseFrontmatter: () => ({ attributes: {} }),
@@ -165,19 +172,20 @@ vi.mock("../wayflow-reload-client", () => ({
 
 import { extensionRegistry } from "@cinatra-ai/extensions";
 import { createAgentExtensionHandler } from "../extension-handler";
+import { installAgentPackageWithDependencies } from "../install-package-with-dependencies";
 
 const agentFile = (file: string) =>
   path.join(state.root, "mount", "acme-agents", "list-organizer-agent", file);
 const flowOnDisk = () => JSON.parse(readFileSync(agentFile("package.json"), "utf8")).version as string;
 
 /** A pack of `version` as the store holds it, with a skill of each given name. */
-function packInStore(version: string, skills: string[]) {
-  const dir = path.join(state.root, "store", version);
+function packInStore(version: string, skills: string[], name = PACK) {
+  const dir = path.join(state.root, "store", ...(name === DEPENDENT ? ["dependent"] : []), version);
   mkdirSync(path.join(dir, "cinatra"), { recursive: true });
   writeFileSync(
     path.join(dir, "package.json"),
     JSON.stringify({
-      name: PACK,
+      name,
       version,
       cinatra: {
         kind: "agent",
@@ -222,7 +230,7 @@ const update = () =>
 
 const skillId = (name: string) => `${PACK}:${name}`;
 /** The store gives every skill the slug of its package. */
-const PACK_SLUG = "acme-agents-list-organizer-agent";
+const slugOf = (name: string) => name.slice(1).replace("/", "-");
 const storedSkills = () =>
   state.skills.map(({ id, content, accessPolicy }) => ({ id, content, accessPolicy }));
 const snapshot = () =>
@@ -240,6 +248,7 @@ beforeEach(() => {
   state.storeVersion = "1.0.0";
   state.inBatch = false;
   state.servedAtReload = [];
+  state.dependent = null;
   packInStore("1.0.0", ["sorting"]);
   packInStore("2.0.0", ["naming", "sorting"]);
   mkdirSync(path.dirname(agentFile("x")), { recursive: true });
@@ -299,7 +308,7 @@ beforeEach(() => {
     {
       id: skillId("sorting"),
       level: "agent",
-      packageSlug: PACK_SLUG,
+      packageSlug: slugOf(PACK),
       name: "sorting",
       description: "How to sort",
       content: "# sorting 1.0.0",
@@ -320,11 +329,11 @@ beforeEach(() => {
     for (const row of state.rows) if (targets.some((t) => t.id === row.id)) row.dependencies = next;
     return { patchedRowIds: [] };
   });
-  // As the store does: an existing row keeps its access settings.
+  // As the store does: an existing row keeps its access settings, and with them its level.
   upsertSkill.mockImplementation(async (input: Record<string, unknown>) => {
     const id = input.skillId as string;
     const held = state.skills.find((s) => s.id === id);
-    const row = { ...held, ...input, id, level: "agent", packageSlug: PACK_SLUG } as Skill;
+    const row = { ...held, ...input, id, level: held?.accessPolicy ? held.level : "agent", packageSlug: slugOf(input.packageName as string) } as Skill;
     state.skills = [...state.skills.filter((s) => s.id !== id), row];
     return row;
   });
@@ -386,6 +395,17 @@ describe.each([
     expectOldVersionInPlace();
   });
 
+  it.each([
+    ["that a run stored for the workspace", { level: "workspace", agentId: undefined, accessPolicy: undefined }],
+    ["that is shared with a team", { level: "team" }],
+  ])("whose skills cannot be registered leaves the text of a skill %s", async (_what, row) => {
+    state.skills = [{ ...state.skills[0]!, ...row, content: "# sorting, edited" }];
+    before = snapshot();
+    failAtTheLastSkill();
+    await expect(update()).rejects.toThrow("skill store error");
+    expectOldVersionInPlace();
+  });
+
   it("whose new version row cannot be written leaves the old version", async () => {
     createVersion.mockRejectedValue(new Error("version insert failed"));
     await expect(update()).rejects.toThrow("version insert failed");
@@ -395,6 +415,40 @@ describe.each([
   it("whose dependencies cannot be recorded leaves the old version", async () => {
     edges.write.mockRejectedValueOnce(new Error("edge write failed"));
     await expect(update()).rejects.toThrow("edge write failed");
+    expectOldVersionInPlace();
+  });
+});
+
+describe.each([
+  ["on the Extensions page", () => installAgentPackageWithDependencies(
+    { packageName: DEPENDENT, packageVersion: "2.0.0", orgId: "org-1", ownerLevel: "organization", ownerId: "org-1", status: "active" },
+    { registryUrl: "https://registry.test", packageScope: "@acme-agents", token: "t", uiUrl: "https://registry.test" },
+  )],
+  ["by a tool", () => createAgentExtensionHandler().update(
+    { registryUrl: "https://registry.test", packageName: DEPENDENT, version: "2.0.0" } as never,
+    actor,
+  )],
+])("an update of an agent, asked for %s, that brings along a newer version of an agent it needs", (_label, updateDependent) => {
+  beforeEach(() => {
+    state.storeVersion = "2.0.0";
+    state.dependent = { ...state.template, id: "tpl-2", packageName: DEPENDENT };
+    packInStore("2.0.0", ["planning"], DEPENDENT);
+  });
+
+  it("stores the skills of the new version for both agents", async () => {
+    await updateDependent();
+    expect(flowOnDisk()).toBe("2.0.0");
+    expect(state.skills.map(({ id, agentId, content }) => [id, agentId, content]).sort()).toEqual([
+      [skillId("naming"), PACK, "# naming 2.0.0"],
+      [skillId("sorting"), PACK, "# sorting 2.0.0"],
+      [`${DEPENDENT}:planning`, DEPENDENT, "# planning 2.0.0"],
+    ]);
+    expect(upsertSkill).toHaveBeenCalledTimes(3);
+  });
+
+  it("leaves the skills of the needed agent when its new version cannot be installed", async () => {
+    createVersion.mockRejectedValueOnce(new Error("version insert failed"));
+    await expect(updateDependent()).rejects.toThrow("version insert failed");
     expectOldVersionInPlace();
   });
 });

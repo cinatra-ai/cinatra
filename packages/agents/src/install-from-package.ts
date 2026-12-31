@@ -8,6 +8,7 @@ import type { AgentInstallPlace } from "./auth-policy-types";
 
 import type { InstallCheckWarnings } from "@/lib/extension-kind-role-install-gate";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
 import type { SuppliedPackageProvenance } from "@cinatra-ai/extension-types";
@@ -143,6 +144,8 @@ export type InstallAgentFromPackageInput = {
    * untouched. A throw undoes the install and leaves the agent that was there.
    */
   whileReversible?: () => Promise<void>;
+  /** The caller registers the skills of this package itself. Otherwise this install does, and puts them back when it fails. */
+  callerRegistersSkills?: boolean;
 };
 
 export type InstallAgentFromPackageResult = {
@@ -663,8 +666,16 @@ async function _installAgentFromPackageImpl(
     // later step fails and the files roll back (cinatra#4264 A1b, cinatra#5567).
     let templateRestore: { templateId: string; prior: Partial<CreateAgentTemplateInput> } | null = null;
     let edgesTouched = false;
+    let undoSkills: (() => Promise<void>) | undefined;
     try {
       await input.whileReversible?.();
+      const skillsDir = join(extracted.tempDir, "skills");
+      if (!input.callerRegistersSkills && existsSync(skillsDir)) {
+        const { readRegisteredSkills, restoreRegisteredSkills, upsertSkillsFromDir } = await import("./agent-skill-registration");
+        const skillsBefore = await readRegisteredSkills(extracted.packageName);
+        undoSkills = () => restoreRegisteredSkills(extracted.packageName, skillsBefore);
+        await upsertSkillsFromDir(skillsDir, extracted.packageName);
+      }
 
       const claimed = await claimAgentTemplateIdentity(
         { packageName: extracted.packageName, claim },
@@ -829,6 +840,7 @@ async function _installAgentFromPackageImpl(
       if (materializeResult !== null) {
         await rollbackMaterialize(materializeResult);
       }
+      await undoSkills?.();
       // The files are back on the previous version, so everything this install
       // rewrote on the template goes back too (cinatra#5567), as do the edges.
       // Best-effort like the rollback: the original error is rethrown.

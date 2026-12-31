@@ -482,6 +482,8 @@ export type InstallAgentPackageWithDependenciesInput = {
   actor?: InstallActorRoleBag;
   /** cinatra#5567: see InstallAgentFromPackageInput; run for the ROOT only. */
   whileReversible?: () => Promise<void>;
+  /** See callerRegistersSkills of InstallAgentFromPackageInput; for the ROOT only. */
+  callerRegistersRootSkills?: boolean;
 };
 
 export type InstallAgentPackageWithDependenciesResult = {
@@ -695,6 +697,7 @@ async function _installAgentPackageWithDependenciesImpl(
           : {}),
         ...(isRootNode && input.requireStorePayloadForRoot ? { requireStorePayload: true } : {}),
         ...(isRootNode && input.whileReversible ? { whileReversible: input.whileReversible } : {}),
+        ...(isRootNode && input.callerRegistersRootSkills ? { callerRegistersSkills: true } : {}),
         ...(checkedIntegrity.has(member.packageName) ? { expectedIntegrity: checkedIntegrity.get(member.packageName)! } : {}),
         // Decision 4 stamping: every member carries the ROOT's tuple
         // (member.rowOwnership === the derived root tuple — the planner forces

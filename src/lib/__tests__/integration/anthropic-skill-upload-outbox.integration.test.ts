@@ -1187,13 +1187,13 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       expect(stored(id)).toMatchObject({ agentId, sourcePath, source: { origin: "extension" } });
     }, 120_000);
 
-    /** The writers of an agent's skills. The compile of the agent's source makes the same call as the development start. */
+    /** The writers of an agent's skills. The compile of the agent's source makes the same call as the development start; its own test stands in packages/agents. */
     async function agentWriters(agentId: string, folder: string) {
       const dir = join(storePath, "source/agents", agentId, "skills");
       await writeFiles(join(dir, folder), files);
       const { registerPackageAgentSkill } = await registrars();
       const { deriveSkillRegistration } = await import("../../../../packages/skills/src/extension-skill-resolver");
-      const { upsertSkillsFromDir } = await import("../../../../packages/agents/src/extension-handler");
+      const { upsertSkillsFromDir } = await import("../../../../packages/agents/src/agent-skill-registration");
       return {
         install: () => upsertSkillsFromDir(dir, agentId),
         /** What a step of a run does with the skill of its own agent. */
@@ -1204,9 +1204,9 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     const atFile = (file: string) => rows().skills.filter(({ sourcePath }) => sourcePath === file);
 
     it.each<[string, string, Array<"install" | "start">]>([
-      ["an install and then a compile or a start", "installed-first", ["install", "start"]],
-      ["a compile or a start and then an install", "started-first", ["start", "install"]],
-      ["a compile and a start", "compiled", ["start", "start"]],
+      ["an install and then a start", "installed-first", ["install", "start"]],
+      ["a start and then an install", "started-first", ["start", "install"]],
+      ["two starts", "started-twice", ["start", "start"]],
     ])("keeps one skill for one folder of an agent after %s, and edits it", async (_what, name, order) => {
       const agentId = `@acme/${name}-agent`;
       const writers = await agentWriters(agentId, "outline");
@@ -1244,17 +1244,22 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       await expectOnlyTextChanged(id, { ...files, "SKILL.md": text });
     }, 120_000);
 
-    it("keeps an edit that is saved while a run records the other files of the skill", async () => {
-      const agentId = "@acme/edited-while-mounted-agent";
+    it.each<[string, Record<string, string>, (hook: () => void) => void]>([
+      ["text that is saved right before a run writes", { content: text }, (hook) => { beforeNextReplace = hook; }],
+      ["text that is saved right after a run read it", { content: text }, (hook) => { afterCatalogRead = hook; }],
+      ["description that is saved right after a run read it", { description: "Described meanwhile" }, (hook) => { afterCatalogRead = hook; }],
+    ])("keeps a new %s, when the run records the other files of the skill", async (what, change, at) => {
+      const agentId = `@acme/edited-${what.replaceAll(" ", "-")}-agent`;
       const { install, mount } = await agentWriters(agentId, "outline");
       await install();
       const id = `${agentId}:outline`;
-      beforeNextReplace = () => patchSkill(id, { content: text });
+      at(() => patchSkill(id, change));
       await mount();
-      expect(beforeNextReplace).toBeUndefined();
-      expect(stored(id)).toMatchObject({ agentId, level: "agent", content: text });
-      expect(await recorded(id)).toEqual({ ...files, "SKILL.md": text });
-      expect(await filesOf(id)).toEqual({ ...files, "SKILL.md": text });
+      expect([beforeNextReplace, afterCatalogRead]).toEqual([undefined, undefined]);
+      expect(stored(id)).toMatchObject({ agentId, level: "agent", description: "Write outlines", content: delivered, ...change });
+      const now = { ...files, "SKILL.md": change.content ?? delivered };
+      expect(await recorded(id)).toEqual(now);
+      expect(await filesOf(id)).toEqual(now);
     }, 120_000);
 
     it("keeps the skills of two vendors apart when their agents and folders have the same names", async () => {
