@@ -705,7 +705,7 @@ async function runInstallPipelineCore(
   // repository, over this package; same inert window and GC contract.
   const checkWarnings = await enforceKindRoleRulesInertly(deps, {
     storeDir: mat.storeDir,
-    packageName: input.packageName,
+    packageName: input.packageName, packageVersion: resolvedVersion,
     isLiveDigest: materializedDirIsLive,
     // cinatra#3828: judged by the kind the product treats the package as.
     ...(input.expectedKind ? { expectedKind: input.expectedKind } : {}),
