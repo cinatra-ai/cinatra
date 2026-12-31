@@ -43,6 +43,7 @@
     "./screens": "./src/screens/index.ts",
     "./screens/marketplace-detail-modal": "./src/screens/marketplace-detail-modal.tsx",
     "./screens/marketplace-listing-card": "./src/screens/marketplace-listing-card.tsx",
+    "./screens/marketplace-section-model": "./src/screens/marketplace-section-model.ts",
     "./screens/marketplace-install-form": "./src/screens/marketplace-install-form.tsx",
     "./screens/marketplace-card-model": "./src/screens/marketplace-card-model.ts",
     "./screens/marketplace-failure-copy": "./src/screens/marketplace-failure-copy.ts",
