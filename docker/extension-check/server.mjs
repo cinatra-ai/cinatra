@@ -8,8 +8,8 @@
 // One run at a time: a second request is answered 503 while one is read or
 // checked. The run has its own time and memory limits (run-check.mjs).
 //
-// An answer given before the body has been read to its end closes the connection:
-// what the client still sends is not kept.
+// An answer of the service given before the body has been read to its end closes
+// the connection: what the client still sends is not kept.
 //
 // The check is read from packages/extensions/check, two folders up: an image
 // keeps both folders at their places in the repository and installs the lock
@@ -86,27 +86,24 @@ export const heldBodyBytes = () => held;
 
 /**
  * `{ bytes }` of the whole body, or `{ status }`: too large, too slow or broken off.
- * With the result the listeners are off and the parts are given up.
+ * Each part is copied into `storage`, whose size is the limit, so that what is kept
+ * does not grow with the number of parts. With the result the listeners are off.
  */
-function readBody(request, timeMs) {
+function readBody(request, storage, timeMs) {
   return new Promise((resolve) => {
-    const chunks = [];
     let length = 0;
     const done = (result) => {
       clearTimeout(timer);
       request.off("data", take).off("end", end).off("close", close);
-      while (chunks.length) held -= chunks.pop().length;
+      held -= length;
       resolve(result);
     };
-    const end = () => done({ bytes: Buffer.concat(chunks) });
+    const end = () => done({ bytes: storage.subarray(0, length) });
     const close = () => done({ status: 400 });
     const take = (chunk) => {
-      length += chunk.length;
-      if (length > BODY_LIMIT_BYTES) done({ status: 413 });
-      else {
-        chunks.push(chunk);
-        held += chunk.length;
-      }
+      if (length + chunk.length > storage.length) return done({ status: 413 });
+      length += chunk.copy(storage, length);
+      held += chunk.length;
     };
     const timer = setTimeout(done, timeMs, { status: 408 });
     request.on("data", take);
@@ -119,7 +116,9 @@ function readBody(request, timeMs) {
 export function createCheckServer({ run = runExtensionCheck, bodyTimeMs = BODY_TIME_LIMIT_MS, log = console.error } = {}) {
   const version = versionOfCheck();
   let busy = false;
-  return createServer(async (request, response) => {
+  // For one body at a time; a run copies what it is given when it is called.
+  const storage = Buffer.allocUnsafe(BODY_LIMIT_BYTES);
+  const server = createServer(async (request, response) => {
     const send = (status, body, headers) => {
       const text = JSON.stringify(body);
       response.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), ...headers });
@@ -132,7 +131,7 @@ export function createCheckServer({ run = runExtensionCheck, bodyTimeMs = BODY_T
     if (busy) return sendAndClose(503, { error: "busy" });
     busy = true;
     try {
-      const { bytes, status } = await readBody(request, bodyTimeMs);
+      const { bytes, status } = await readBody(request, storage, bodyTimeMs);
       if (status === 408) return sendAndClose(408, { error: "too-slow" });
       if (status === 413) return sendAndClose(413, { error: "too-large" });
       // The client is gone; this answer reaches no one.
@@ -147,6 +146,14 @@ export function createCheckServer({ run = runExtensionCheck, bodyTimeMs = BODY_T
       busy = false;
     }
   });
+  // Node hands a CONNECT request to this event only, with the socket and no
+  // listener for its errors.
+  server.on("connect", (request, socket) => {
+    const text = JSON.stringify({ error: "not-found" });
+    socket.on("error", () => {});
+    socket.end(`HTTP/1.1 404 Not Found\r\ncontent-type: application/json\r\ncontent-length: ${text.length}\r\nconnection: close\r\n\r\n${text}`, () => socket.destroy());
+  });
+  return server;
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

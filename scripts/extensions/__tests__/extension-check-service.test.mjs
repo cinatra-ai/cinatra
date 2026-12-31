@@ -261,6 +261,22 @@ describe("POST /check", () => {
     expect((await ask(port, { body: small() })).body).toEqual(clean);
   });
 
+  it("keeps a body sent in many parts of one byte in one storage of the size of the limit", async () => {
+    const got = [];
+    const { port } = await serve({ run: async ({ bytes }) => (got.push({ store: bytes.buffer, size: bytes.buffer.byteLength, text: Buffer.from(bytes).toString() }), { state: "checked", findings: [] }) });
+    for (const letter of ["a", "b"]) {
+      const socket = connect(port, "localhost");
+      socket.on("error", () => {});
+      socket.resume();
+      const closed = new Promise((done) => socket.on("close", done));
+      socket.write(`POST /check HTTP/1.1\r\nHost: x\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n${`1\r\n${letter}\r\n`.repeat(50_000)}0\r\n\r\n`);
+      await closed;
+    }
+    expect(got.map(({ size, text }) => [size, text])).toEqual([[BODY_LIMIT_BYTES, "a".repeat(50_000)], [BODY_LIMIT_BYTES, "b".repeat(50_000)]]);
+    expect(got[0].store === got[1].store).toBe(true);
+    expect(heldBodyBytes()).toBe(0);
+  });
+
   it("frees the run when the client breaks off, and runs no check on the part", async () => {
     const lengths = [];
     const { port, server } = await serve({ run: async ({ bytes }) => (lengths.push(bytes.length), { state: "checked", findings: [] }) });
@@ -404,6 +420,8 @@ describe("the findings of an answer", () => {
     const size = (list) => list.reduce((sum, item) => sum + Buffer.byteLength(JSON.stringify(item)) + 1, 0);
     expect(size(kept)).toBeLessThanOrEqual(ANSWER_FINDINGS_BYTES);
     expect(size([...kept, kept[0]])).toBeGreaterThan(ANSWER_FINDINGS_BYTES);
+    // The finding with the number stands outside that count.
+    expect(size(sent) - size(kept)).toBeLessThan(300);
     expect(sent.at(-1)).toEqual(leftOut("error", 200 - kept.length));
   });
 });
@@ -416,15 +434,66 @@ describe("the paths of the check", () => {
 });
 
 describe("the other requests", () => {
-  it("answers the version of the check, to HEAD without a body", async () => {
+  it("answers the version of the check", async () => {
     const { port } = await serve();
     expect((await ask(port, { method: "GET", path: "/version" })).body).toEqual(version);
-    expect(await ask(port, { method: "HEAD", path: "/version" })).toMatchObject({ status: 200, text: "" });
   });
 
   it.each([["GET", "/check"], ["POST", "/version"], ["GET", "/"], ["POST", "/check/"], ["PUT", "/check"]])("answers %s %s as not found", async (method, path) => {
     const { port } = await serve();
     expect((await ask(port, { method, path })).status).toBe(404);
+  });
+
+  /** All the bytes that come back for `sent`, until the service ends the connection. */
+  const raw = (port, sent) =>
+    new Promise((done) => {
+      const socket = connect(port, "localhost");
+      let text = "";
+      socket.on("error", () => {});
+      socket.on("data", (data) => (text += data));
+      socket.on("close", () => done(text));
+      socket.write(sent);
+    });
+  const statuses = (text) => [...text.matchAll(/HTTP\/1\.1 (\d{3}) /g)].map((found) => Number(found[1]));
+
+  it("sends HEAD /version the headers and not one byte of body", async () => {
+    const { port } = await serve();
+    const text = await raw(port, "HEAD /version HTTP/1.1\r\nHost: x\r\n\r\n");
+    expect(statuses(text)).toEqual([200]);
+    expect(text).toContain(`\r\ncontent-length: ${JSON.stringify(version).length}\r\n`);
+    expect(text.indexOf("\r\n\r\n")).toBe(text.length - 4);
+  });
+
+  it("answers CONNECT as not found, hears errors of the socket and closes it though the client stays", async () => {
+    const { port, server } = await serve();
+    const arrived = new Promise((done) => server.once("connection", done));
+    const client = connect({ port, host: "localhost", allowHalfOpen: true });
+    let text = "";
+    client.on("error", () => {});
+    client.on("data", (data) => (text += data));
+    const ended = new Promise((done) => client.on("end", done));
+    let heard;
+    server.once("connect", (_request, socket) => (heard = socket.listenerCount("error")));
+    client.write("CONNECT localhost:443 HTTP/1.1\r\nHost: x\r\n\r\n");
+    const socket = await arrived;
+    expect(await isClosed(socket)).toBe(true);
+    await ended;
+    expect(statuses(text)).toEqual([404]);
+    expect(text).toMatch(CLOSED);
+    expect(text.endsWith('\r\n\r\n{"error":"not-found"}')).toBe(true);
+    expect(heard).toBeGreaterThan(0);
+    client.destroy();
+  });
+
+  it.each([
+    ["an upgrade as the same request without it", "GET /version HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: made-up\r\n\r\n", [200]],
+    ["Expect: 100-continue with 100 and then its answer", "POST /nope HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 1\r\n\r\n", [100, 404]],
+    ["another Expect with Node's 417", "POST /check HTTP/1.1\r\nHost: x\r\nExpect: made-up\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", [417]],
+    ["a method Node does not know with Node's 400", "MADEUP /version HTTP/1.1\r\nHost: x\r\n\r\n", [400]],
+  ])("answers %s", async (_label, sent, expected) => {
+    const { port } = await serve();
+    expect(statuses(await raw(port, sent))).toEqual(expected);
+    expect((await ask(port, { body: small() })).body).toEqual(clean);
   });
 
   it("refuses a very long header line and goes on", async () => {
