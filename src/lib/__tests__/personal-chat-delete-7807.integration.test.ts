@@ -122,7 +122,7 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
   /** Stores a chat, its messages and a pause. */
   let write: (id: string, title: string, owned: Owned) => void;
   /** One statement at once, for a change in front of a write. */
-  let now: (text: string, values: unknown[]) => void;
+  let now: (text: string, values: unknown[]) => unknown[];
   const before = { schema: process.env.SUPABASE_SCHEMA, ready: globalThis.__cinatraPostgresSchemaInitialized };
 
   beforeAll(async () => {
@@ -167,7 +167,7 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
         { assistantMirrorOrgId: org },
       );
     const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
-    now = (text, values) => void runPostgresQueriesSync({ connectionString: DB_URL, queries: [{ text, values }] });
+    now = (text, values) => runPostgresQueriesSync({ connectionString: DB_URL, queries: [{ text, values }] })[0].rows;
   }, 300_000);
 
   afterAll(async () => {
@@ -205,19 +205,19 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
     }
   }
 
-  /** Every stored row of the chat, whole. */
-  async function rowsOf(id: string) {
-    const rows = async (table: string, column: string) =>
-      (await db.query(`SELECT to_jsonb(r) AS row FROM "${schema}".${table} r WHERE ${column} = $1 ORDER BY to_jsonb(r)::text`, [id]))
-        .rows.map(({ row }) => row as Record<string, unknown>);
-    return {
-      thread: await rows("assistant_threads", "id"),
-      turns: await rows("assistant_turns", "thread_id"),
-      paused: await rows("assistant_thread_pause_state", "thread_id"),
-      pins: await rows("artifact_refs", "referrer_id"),
-      leftover: await rows("chat_threads", "id"),
-    };
-  }
+  const TABLES = {
+    thread: ["assistant_threads", "id"],
+    turns: ["assistant_turns", "thread_id"],
+    paused: ["assistant_thread_pause_state", "thread_id"],
+    pins: ["artifact_refs", "referrer_id"],
+    leftover: ["chat_threads", "id"],
+  } as const;
+  type Rows = Record<keyof typeof TABLES, Record<string, unknown>[]>;
+  /** Every stored row of the chat, whole: all columns, the timestamps too. */
+  const ALL_ROWS = () =>
+    `SELECT ${Object.entries(TABLES).map(([name, [table, column]]) =>
+      `(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]') FROM "${schema}".${table} r WHERE ${column} = $1) AS ${name}`).join(", ")}`;
+  const rowsOf = async (id: string) => (await db.query(ALL_ROWS(), [id])).rows[0] as Rows;
   const NOTHING = { thread: [], turns: [], paused: [], pins: [], leftover: [] };
 
   async function stored(chat: Chat) {
@@ -264,20 +264,22 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
   it.each(changes)("a delete leaves a chat ($chat) that is $then by the time of the write", async ({ chat, person, owned }) => {
     // red-first-expect: to deeply equal
     const { id, rows } = await stored(chat);
-    let changed = false;
+    let replacement: Rows | null = null;
     between.meanwhile = () => {
       now(`DELETE FROM "${schema}".assistant_threads WHERE id = $1`, [id]);
       write(id, "replacement", owned());
-      changed = true;
+      replacement = now(ALL_ROWS(), [id])[0] as Rows;
     };
     const heard = await take("delete", id, person);
-    expect(changed).toBe(true);
-    const left = await rowsOf(id);
-    expect(left.thread).toEqual([expect.objectContaining({ title: "replacement" })]);
-    expect(left.turns).toEqual([expect.objectContaining({ content: expect.objectContaining({ content: "replacement message" }) })]);
-    expect(left.paused).toEqual([expect.objectContaining({ participant_id: "replacement paused" })]);
-    expect(left.pins).toEqual(rows.pins);
-    expect(left.leftover).toEqual(rows.leftover);
+    // The new chat has its own owner, message and pause; the pins and the old row are the ones from before.
+    expect(replacement).toEqual({
+      thread: [expect.objectContaining({ title: "replacement", owner_user_id: owned().ownerUserId ?? null, team_id: owned().teamId ?? null })],
+      turns: [expect.objectContaining({ content: expect.objectContaining({ content: "replacement message" }) })],
+      paused: [expect.objectContaining({ participant_id: "replacement paused" })],
+      pins: rows.pins,
+      leftover: rows.leftover,
+    });
+    expect(await rowsOf(id)).toEqual(replacement);
     expect(heard).toEqual({ answer: undefined });
   });
 
