@@ -335,7 +335,8 @@ read the way that road reads them, with the config
   the turn would freeze from its columns; frozen scopes always count. The route
   never claims or writes a row. A chat created inside a project does not get the
   project's layer yet, neither here nor in its turns: the chat page names no
-  project when the chat is created.
+  project when the chat is created. A project's layer counts, here and in a
+  turn, only while the person can read the project.
 - Window — `runWindowTurn` (`src/lib/lifecycle/run-window-turn.ts`): the actor
   that `requireRunWindowAccess(runId, "read")` resolves;
   `resolveUserContextForUserId(actor.userId, { activeOrganizationId:

@@ -1,6 +1,6 @@
 /**
- * A source tool that fails while it writes never removes a package that existed before.
- * The folder of a new package is removed.
+ * A source tool that fails before the first file is in its place leaves a package that
+ * existed before exactly as it was. Of a new package nothing stays after any failure.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as path from "node:path";
@@ -9,18 +9,67 @@ import * as os from "node:os";
 
 const { mockReadInstanceIdentity, disk } = vi.hoisted(() => ({
   mockReadInstanceIdentity: vi.fn(() => null as unknown),
-  /** The text, counted from 1, that no longer fits on the disk. */
-  disk: { fullAt: 0, writes: 0 },
+  disk: {
+    /** The step that fails, as in `steps`. */
+    failing: "",
+    /** What was done on the disk: "folder", or "write", "flush" or "rename" with the file it is for. */
+    steps: [] as string[],
+    /** The files that are open. */
+    open: new Set<unknown>(),
+  },
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:fs/promises")>();
+  /** The file of the package that a path is for: a temporary file is for the one of its folder. */
+  const step = (what: string, at: string) => {
+    const done = `${what} ${path.basename(path.dirname(path.dirname(at))) === "skills" ? "SKILL.md" : "package.json"}`;
+    disk.steps.push(done);
+    if (done === disk.failing) throw new Error("ENOSPC: no space left on device");
+  };
+  const write = async (at: string, text: unknown, all: () => Promise<void>, part: (text: string) => Promise<void>) => {
+    try {
+      step("write", at);
+    } catch (err) {
+      // A full disk takes the first part of the text.
+      await part(String(text).slice(0, 5));
+      throw err;
+    }
+    return all();
+  };
   return {
     ...original,
-    writeFile: async (...args: Parameters<typeof original.writeFile>) => {
-      disk.writes += 1;
-      if (disk.writes === disk.fullAt) throw new Error("ENOSPC: no space left on device");
-      return original.writeFile(...args);
+    mkdir: async (...args: Parameters<typeof original.mkdir>) => {
+      disk.steps.push("folder");
+      return original.mkdir(...args);
+    },
+    writeFile: async (...args: Parameters<typeof original.writeFile>) =>
+      write(String(args[0]), args[1], () => original.writeFile(...args), (part) => original.writeFile(args[0], part)),
+    rename: async (from: string, to: string) => {
+      step("rename", to);
+      return original.rename(from, to);
+    },
+    open: async (...args: Parameters<typeof original.open>) => {
+      const at = String(args[0]);
+      const file = await original.open(...args);
+      disk.open.add(file);
+      const own: Record<string, unknown> = {
+        writeFile: async (text: string) => write(at, text, () => file.writeFile(text), (part) => file.writeFile(part)),
+        sync: async () => {
+          step("flush", at);
+          return file.sync();
+        },
+        close: async () => {
+          disk.open.delete(file);
+          return file.close();
+        },
+      };
+      return new Proxy(file, {
+        get: (target, key) => {
+          const value = own[String(key)] ?? Reflect.get(target, key, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
     },
   };
 });
@@ -109,95 +158,293 @@ const VALID_ARTIFACT_MANIFEST = {
 const VALID_SKILL_MD = "---\nname: demo-skill\ndescription: A demo skill.\n---\nDo the demo thing.";
 
 const SLUG = "made-up-package";
-const OWNERS_FILES = { "README.md": "The text of the owner.", "references/terms.md": "More text of the owner." };
+const PACKAGE_FILE = "package.json";
+const SKILL_FILE = `skills/${SLUG}/SKILL.md`;
+const README = { "README.md": "The text of the owner." };
+const OTHER_FILES = { ...README, "references/terms.md": "More text of the owner.", "skills/other/SKILL.md": "Another skill of the owner." };
+/** The skill file has a byte that is no UTF-8 text. */
+const EARLIER: Record<string, string> = { ...OTHER_FILES, [PACKAGE_FILE]: '{ "version": "0.1.0" }', [SKILL_FILE]: "The earlier skill, caf\xe9." };
 
-let tmpRoot: string;
+type Case = { tool: string; kind?: string; cinatra?: Record<string, unknown>; files: string[] };
+/** In the order in which they are written. */
+const BOTH = [SKILL_FILE, PACKAGE_FILE];
+/** Each tool, and each kind of package that agent_source_write_files writes, with the files it writes. */
+const CASES: Record<string, Case> = {
+  skill_source_write: { tool: "skill_source_write", files: BOTH },
+  artifact_source_write: { tool: "artifact_source_write", cinatra: { artifact: VALID_ARTIFACT_MANIFEST }, files: BOTH },
+  "agent_source_write_files (agent)": { tool: "agent_source_write_files", files: [PACKAGE_FILE] },
+  "agent_source_write_files (skill)": { tool: "agent_source_write_files", kind: "skill", files: BOTH },
+  "agent_source_write_files (artifact)": { tool: "agent_source_write_files", kind: "artifact", cinatra: { artifact: VALID_ARTIFACT_MANIFEST }, files: BOTH },
+};
+const NAMES = Object.keys(CASES);
+const WITH_A_SKILL_FILE = NAMES.filter((name) => CASES[name].files === BOTH);
+/** Each tool with each file it writes. */
+const EACH_FILE = NAMES.flatMap((name) => CASES[name].files.map((file) => [name, file]));
+/** Each tool with each step up to the first rename. */
+const BEFORE_THE_FIRST_RENAME = NAMES.flatMap((name) => {
+  const files = CASES[name].files.map((file) => path.basename(file));
+  return [...files.flatMap((file) => [`write ${file}`, `flush ${file}`]), `rename ${files[0]}`].map((step) => [name, step]);
+});
+
+let vendorRoot: string;
 let root: string;
 let originalCwd: string;
 
-/** The tool writes its `failsAt`-th text to a full disk. */
-async function callOnFullDisk(tool: string, cinatra: Record<string, unknown>, failsAt: number) {
-  Object.assign(disk, { fullAt: failsAt, writes: 0 });
+/** Calls the tool. `failing` names the step that fails, `extra` is more text of the package file. */
+async function call(name: string, failing = "", extra = "") {
+  const { tool, kind, cinatra = {}, files } = CASES[name];
+  const packageJson = JSON.stringify({ name: `@cinatra-ai/${SLUG}`, version: "0.2.0", license: "Apache-2.0", cinatra });
+  Object.assign(disk, { failing, steps: [] });
   return createAgentBuilderPrimitiveHandlers()[tool]({
     primitiveName: tool,
     input: {
       packageSlug: SLUG,
-      packageJson: JSON.stringify({ name: `@cinatra-ai/${SLUG}`, version: "0.2.0", license: "Apache-2.0", cinatra }),
-      ...(tool === "agent_source_write_files" ? {} : { skillMd: VALID_SKILL_MD }),
+      packageJson: packageJson.slice(0, -1) + extra + "}",
+      ...(kind ? { kind } : {}),
+      ...(files === BOTH ? { skillMd: VALID_SKILL_MD } : {}),
     },
     actor: { actorType: "user", source: "ui", userId: "u-admin", platformRole: "platform_admin" },
     mode: "deterministic",
   } as never);
 }
 
-async function existingPackage(folder: string) {
-  await fs.mkdir(path.join(folder, "references"), { recursive: true });
-  await fs.writeFile(path.join(folder, "package.json"), "{}");
-  for (const [name, text] of Object.entries(OWNERS_FILES)) await fs.writeFile(path.join(folder, name), text);
+async function existingPackage(folder: string, files: Record<string, string> = EARLIER) {
+  for (const [name, text] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(folder, name)), { recursive: true });
+    await fs.writeFile(path.join(folder, name), text, "latin1");
+  }
 }
 
-/** The owner's files that still have their text. */
-async function ownersFiles(folder: string) {
+/** Every entry beside and in the package: a file with its bytes, a folder with "(folder)", a link with its goal. */
+async function everything() {
   const found: Record<string, string> = {};
-  for (const name of Object.keys(OWNERS_FILES)) {
-    found[name] = await fs.readFile(path.join(folder, name), "utf-8").catch(() => "(no file)");
+  for (const name of await fs.readdir(vendorRoot, { recursive: true })) {
+    const at = path.join(vendorRoot, name);
+    const entry = await fs.lstat(at);
+    found[name] = entry.isSymbolicLink() ? `-> ${await fs.readlink(at)}` : entry.isDirectory() ? "(folder)" : await fs.readFile(at, "latin1");
   }
   return found;
 }
 
 beforeEach(async () => {
-  Object.assign(disk, { fullAt: 0, writes: 0 });
-  tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "source-write-"));
-  root = path.join(tmpRoot, "cinatra-ai", SLUG);
+  const tmpRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "source-write-")));
+  vendorRoot = path.join(tmpRoot, "cinatra-ai");
+  root = path.join(vendorRoot, SLUG);
+  Object.assign(disk, { failing: "", steps: [], open: new Set() });
   originalCwd = process.cwd();
   process.chdir(tmpRoot);
 });
 afterEach(async () => {
   process.chdir(originalCwd);
-  await fs.rm(tmpRoot, { recursive: true, force: true });
+  await fs.rm(path.dirname(vendorRoot), { recursive: true, force: true });
+  // Catches: a file that stays open, in every test.
+  expect(disk.open.size).toBe(0);
 });
 
 const FULL = { error: "Failed to write files: ENOSPC: no space left on device" };
-
-/** Each tool, with each of its texts as the one that fails. */
-const FAILURES: Array<[string, number, Record<string, unknown>]> = [
-  ["skill_source_write", 1, {}],
-  ["skill_source_write", 2, {}],
-  ["artifact_source_write", 1, { artifact: VALID_ARTIFACT_MANIFEST }],
-  ["artifact_source_write", 2, { artifact: VALID_ARTIFACT_MANIFEST }],
-  ["agent_source_write_files", 1, { kind: "agent" }],
-];
+const AN_ERROR = { error: expect.stringContaining("Failed to write files: ") };
+const isRoot = process.getuid?.() === 0;
 
 describe("a source tool that fails while it writes", () => {
-  // Catches: a clean-up that removes the whole package.
-  it.each(FAILURES)("%s keeps a package that existed when text %i fails", async (tool, failsAt, cinatra) => {
+  // Catches: a text that is written into the file itself, and a temporary file that stays.
+  it.each(BEFORE_THE_FIRST_RENAME)("%s leaves an existing package as it was when this step fails: %s", async (name, step) => {
     await existingPackage(root);
-    expect(await callOnFullDisk(tool, cinatra, failsAt)).toEqual(FULL);
-    expect(await ownersFiles(root)).toEqual(OWNERS_FILES);
+    const before = await everything();
+    expect(await call(name, step)).toEqual(FULL);
+    expect(await everything()).toEqual(before);
   });
 
-  // Catches: no clean-up at all, and a clean-up that also takes the package beside it.
-  // red-first-pin: skill_source_write removes a new package when text 1 fails
-  // red-first-pin: skill_source_write removes a new package when text 2 fails
-  // red-first-pin: artifact_source_write removes a new package when text 1 fails
-  // red-first-pin: artifact_source_write removes a new package when text 2 fails
-  // red-first-pin: agent_source_write_files removes a new package when text 1 fails
-  it.each(FAILURES)("%s removes a new package when text %i fails", async (tool, failsAt, cinatra) => {
-    const beside = path.join(tmpRoot, "cinatra-ai", "made-up-neighbour");
-    await existingPackage(beside);
-    expect(await callOnFullDisk(tool, cinatra, failsAt)).toEqual(FULL);
-    expect(await fs.readdir(path.dirname(root))).toEqual(["made-up-neighbour"]);
-    expect(await ownersFiles(beside)).toEqual(OWNERS_FILES);
+  // Catches: a folder that the failed write added to an existing package, also one in another new one, and a clean-up that takes another skill.
+  it.each(
+    BEFORE_THE_FIRST_RENAME.flatMap(([name, step]) => [
+      { name, step, before: "another skill", files: OTHER_FILES },
+      { name, step, before: "no skills folder", files: README },
+    ]),
+  )("$name adds nothing to a package with $before when this step fails: $step", async ({ name, step, files }) => {
+    await existingPackage(root, files);
+    const before = await everything();
+    expect(await call(name, step)).toEqual(FULL);
+    expect(await everything()).toEqual(before);
   });
+
+  // Catches: no clean-up at all, one that stops at a file which is in its place, and one that also takes the package beside it.
+  // red-first-pin: skill_source_write leaves nothing of a new package when this step fails: write SKILL.md
+  // red-first-pin: skill_source_write leaves nothing of a new package when this step fails: write package.json
+  // red-first-pin: artifact_source_write leaves nothing of a new package when this step fails: write SKILL.md
+  // red-first-pin: artifact_source_write leaves nothing of a new package when this step fails: write package.json
+  // red-first-pin: agent_source_write_files (agent) leaves nothing of a new package when this step fails: write package.json
+  // red-first-pin: agent_source_write_files (skill) leaves nothing of a new package when this step fails: write SKILL.md
+  // red-first-pin: agent_source_write_files (skill) leaves nothing of a new package when this step fails: write package.json
+  // red-first-pin: agent_source_write_files (artifact) leaves nothing of a new package when this step fails: write SKILL.md
+  // red-first-pin: agent_source_write_files (artifact) leaves nothing of a new package when this step fails: write package.json
+  it.each([...BEFORE_THE_FIRST_RENAME, ...WITH_A_SKILL_FILE.map((name) => [name, "rename package.json"])])(
+    "%s leaves nothing of a new package when this step fails: %s",
+    async (name, step) => {
+      await existingPackage(path.join(vendorRoot, "made-up-neighbour"));
+      const before = await everything();
+      expect(await call(name, step)).toEqual(FULL);
+      expect(await everything()).toEqual(before);
+    },
+  );
 
   // Catches: a new package that is not seen as new because the folder above it is new too.
-  // red-first-pin: skill_source_write removes the first package of all when text 1 fails
-  // red-first-pin: skill_source_write removes the first package of all when text 2 fails
-  // red-first-pin: artifact_source_write removes the first package of all when text 1 fails
-  // red-first-pin: artifact_source_write removes the first package of all when text 2 fails
-  // red-first-pin: agent_source_write_files removes the first package of all when text 1 fails
-  it.each(FAILURES)("%s removes the first package of all when text %i fails", async (tool, failsAt, cinatra) => {
-    expect(await callOnFullDisk(tool, cinatra, failsAt)).toEqual(FULL);
-    expect(await fs.readdir(path.dirname(root))).toEqual([]);
+  // red-first-pin: skill_source_write leaves nothing of the first package of all when skills/made-up-package/SKILL.md fails
+  // red-first-pin: skill_source_write leaves nothing of the first package of all when package.json fails
+  // red-first-pin: artifact_source_write leaves nothing of the first package of all when skills/made-up-package/SKILL.md fails
+  // red-first-pin: artifact_source_write leaves nothing of the first package of all when package.json fails
+  // red-first-pin: agent_source_write_files (agent) leaves nothing of the first package of all when package.json fails
+  // red-first-pin: agent_source_write_files (skill) leaves nothing of the first package of all when skills/made-up-package/SKILL.md fails
+  // red-first-pin: agent_source_write_files (skill) leaves nothing of the first package of all when package.json fails
+  // red-first-pin: agent_source_write_files (artifact) leaves nothing of the first package of all when skills/made-up-package/SKILL.md fails
+  // red-first-pin: agent_source_write_files (artifact) leaves nothing of the first package of all when package.json fails
+  it.each(EACH_FILE)("%s leaves nothing of the first package of all when %s fails", async (name, file) => {
+    expect(await call(name, `write ${path.basename(file)}`)).toEqual(FULL);
+    expect(await everything()).toEqual({});
+  });
+
+  // Catches: a file with a part of a text. The stated limit: the first file is the new one already.
+  it.each(WITH_A_SKILL_FILE)("%s leaves each file whole when the second rename fails", async (name) => {
+    await existingPackage(root);
+    const before = await everything();
+    expect(await call(name, "rename package.json")).toEqual(FULL);
+    expect(await everything()).toEqual({ ...before, [`${SLUG}/${SKILL_FILE}`]: VALID_SKILL_MD });
+  });
+
+  // Catches: a text that is made outside the part that answers a failure. The package file is nested too deeply to be written.
+  // red-first-pin: skill_source_write answers a package file that cannot be written as text
+  // red-first-pin: artifact_source_write answers a package file that cannot be written as text
+  it.each(NAMES)("%s answers a package file that cannot be written as text", async (name) => {
+    await existingPackage(root);
+    const before = await everything();
+    const deep = `,"extra":${"[".repeat(100_000)}${"]".repeat(100_000)}`;
+    expect(await call(name, "", deep)).toEqual(AN_ERROR);
+    expect(await everything()).toEqual(before);
+  });
+});
+
+describe("a source tool that refuses before it makes anything", () => {
+  // Catches: a write through a link, a rename over a link, and a look at the files that comes after a folder is made.
+  it.each(EACH_FILE.flatMap(([name, file]) => ["README.md", "not-there-yet.md"].map((goal) => [name, file, goal])))(
+    "%s refuses %s as a link to %s",
+    async (name, file, goal) => {
+      await existingPackage(root);
+      await fs.rm(path.join(root, file));
+      await fs.symlink(path.relative(path.dirname(file), goal), path.join(root, file));
+      const before = await everything();
+      expect(await call(name)).toEqual({ error: `Failed to write files: ${file} is not a regular file` });
+      expect(disk.steps).toEqual([]);
+      expect(await everything()).toEqual(before);
+    },
+  );
+
+  // Catches: a look that only refuses links.
+  it.each(EACH_FILE)("%s refuses a folder in the place of %s", async (name, file) => {
+    await existingPackage(root, { ...OTHER_FILES, [`${file}/notes.md`]: "Notes." });
+    const before = await everything();
+    expect(await call(name)).toEqual({ error: `Failed to write files: ${file} is not a regular file` });
+    expect(disk.steps).toEqual([]);
+    expect(await everything()).toEqual(before);
+  });
+
+  // Catches: a rename that replaces a read-only file.
+  it.each(EACH_FILE)("%s refuses a read-only file: %s", async (name, file) => {
+    await existingPackage(root);
+    await fs.chmod(path.join(root, file), 0o444);
+    const before = await everything();
+    expect(await call(name)).toEqual({ error: `Failed to write files: ${file} is read-only` });
+    expect(disk.steps).toEqual([]);
+    expect(await everything()).toEqual(before);
+  });
+
+  // Catches: a look at the mode bits only. The group may write this file, its owner may not.
+  it.skipIf(isRoot).each(EACH_FILE)("%s refuses a file that this process may not write: %s", async (name, file) => {
+    await existingPackage(root);
+    await fs.chmod(path.join(root, file), 0o464);
+    const before = await everything();
+    expect(await call(name)).toEqual({ error: expect.stringMatching(/^Failed to write files: EACCES/) });
+    expect(disk.steps).toEqual([]);
+    expect(await everything()).toEqual(before);
+  });
+
+  // Catches: a file in the place of a folder that is found only when the package file is written.
+  it.each(WITH_A_SKILL_FILE)("%s refuses a file in the place of the skills folder", async (name) => {
+    await existingPackage(root, { ...README, [PACKAGE_FILE]: "{}", skills: "A file." });
+    const before = await everything();
+    expect(await call(name)).toEqual(AN_ERROR);
+    expect(disk.steps).toEqual([]);
+    expect(await everything()).toEqual(before);
+  });
+});
+
+describe("a source tool that finds an obstacle only when the folders are made", () => {
+  // Catches: a write that goes on beside a file which stands in the place of the cinatra folder.
+  // red-first-pin: agent_source_write_files refuses a file in the place of the cinatra folder
+  it("agent_source_write_files refuses a file in the place of the cinatra folder", async () => {
+    await existingPackage(root, { ...EARLIER, cinatra: "A file." });
+    const before = await everything();
+    expect(await call("agent_source_write_files (agent)")).toEqual(AN_ERROR);
+    expect(await everything()).toEqual(before);
+  });
+
+  // Catches: a look at the files only before the folders are made. The skill folder leads to its file only through the new cinatra folder.
+  it.each(["agent_source_write_files (skill)", "agent_source_write_files (artifact)"])("%s refuses a link that is found through a folder it makes", async (name) => {
+    await existingPackage(root, { ...README, [PACKAGE_FILE]: "{}", "kept/notes.md": "Notes." });
+    await fs.symlink("notes.md", path.join(root, "kept/SKILL.md"));
+    await fs.mkdir(path.join(root, "skills"));
+    await fs.symlink("../cinatra/../kept", path.join(root, "skills", SLUG));
+    const before = await everything();
+    expect(await call(name)).toEqual({ error: `Failed to write files: ${SKILL_FILE} is not a regular file` });
+    expect(await everything()).toEqual(before);
+  });
+});
+
+describe("a source tool that writes an existing package", () => {
+  // Catches: a rename before a text is on the disk or before every text is, and a package file that names a skill file which is not there yet.
+  it.each(NAMES)("%s flushes every text before the first rename, and the skill file comes first", async (name) => {
+    await existingPackage(root);
+    expect(await call(name)).toMatchObject({ written: true });
+    const files = CASES[name].files.map((file) => path.basename(file));
+    expect(disk.steps.filter((step) => step !== "folder")).toEqual([
+      ...files.flatMap((file) => [`write ${file}`, `flush ${file}`]),
+      ...files.map((file) => `rename ${file}`),
+    ]);
+  });
+
+  // Catches: a temporary file that stays, and mode bits that are not those of the earlier file.
+  // red-first-pin: skill_source_write changes only the files it writes and keeps their mode bits
+  // red-first-pin: artifact_source_write changes only the files it writes and keeps their mode bits
+  // red-first-pin: agent_source_write_files (agent) changes only the files it writes and keeps their mode bits
+  // red-first-pin: agent_source_write_files (skill) changes only the files it writes and keeps their mode bits
+  // red-first-pin: agent_source_write_files (artifact) changes only the files it writes and keeps their mode bits
+  it.each(NAMES)("%s changes only the files it writes and keeps their mode bits", async (name) => {
+    await existingPackage(root, { ...EARLIER, "cinatra/oas.json": "{}" });
+    const modes: Record<string, number> = { [PACKAGE_FILE]: 0o600, [SKILL_FILE]: 0o666 };
+    for (const [file, mode] of Object.entries(modes)) await fs.chmod(path.join(root, file), mode);
+    const before = await everything();
+    expect(await call(name)).toMatchObject({ written: true });
+    const after = await everything();
+    const text = after[`${SLUG}/${PACKAGE_FILE}`];
+    expect(JSON.parse(text)).toMatchObject({ name: `@cinatra-ai/${SLUG}`, version: "0.2.0", license: "Apache-2.0" });
+    const skill = CASES[name].files === BOTH ? { [`${SLUG}/${SKILL_FILE}`]: VALID_SKILL_MD } : {};
+    expect(after).toEqual({ ...before, [`${SLUG}/${PACKAGE_FILE}`]: text, ...skill });
+    for (const [file, mode] of Object.entries(modes)) expect((await fs.stat(path.join(root, file))).mode & 0o777).toBe(mode);
+  });
+
+  // Catches: a folder that is refused or replaced because it is a link.
+  // red-first-pin: skill_source_write writes a package whose folder and skill folder are links
+  // red-first-pin: artifact_source_write writes a package whose folder and skill folder are links
+  // red-first-pin: agent_source_write_files (skill) writes a package whose folder and skill folder are links
+  // red-first-pin: agent_source_write_files (artifact) writes a package whose folder and skill folder are links
+  it.each(WITH_A_SKILL_FILE)("%s writes a package whose folder and skill folder are links", async (name) => {
+    await existingPackage(path.join(vendorRoot, "elsewhere"), { ...OTHER_FILES, [PACKAGE_FILE]: "{}", "kept/SKILL.md": "The earlier skill." });
+    await fs.symlink("../kept", path.join(vendorRoot, "elsewhere", "skills", SLUG));
+    await fs.symlink("elsewhere", root);
+    expect(await call(name)).toMatchObject({ written: true });
+    expect(await everything()).toMatchObject({
+      [SLUG]: "-> elsewhere",
+      [`elsewhere/skills/${SLUG}`]: "-> ../kept",
+      "elsewhere/kept/SKILL.md": VALID_SKILL_MD,
+      "elsewhere/package.json": expect.stringContaining("0.2.0"),
+    });
   });
 });
