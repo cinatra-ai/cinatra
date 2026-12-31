@@ -1,6 +1,6 @@
 /**
  * Four cards of the Configuration page lead to the submissions (cinatra#8894;
- * design: app-extensions, section IX). The links of the other cards stay.
+ * design: app-extensions, section IX), and no other card does.
  */
 import { JSDOM } from "jsdom";
 import { createElement, type ComponentProps } from "react";

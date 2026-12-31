@@ -252,11 +252,11 @@ async function asksForItsInput(page: Page, version: string): Promise<void> {
 
 const settings = (kind: string) =>
   `/configuration/extensions/settings/${kind}/${encodeURIComponent(`@${VENDOR}`)}/${SLUG}-${kind}`;
-/** The list of the installed extensions in its first view, and the one with the archived ones. */
-const INSTALLED_LIST = "/configuration/extensions/installations";
-const onInstalledList = (url: URL) => url.pathname.replace(/\/$/, "") + url.search === INSTALLED_LIST;
-const onArchivedList = (url: URL) => url.pathname.replace(/\/$/, "") + url.search === `${INSTALLED_LIST}?tab=archived`;
-const onAgentsList = (url: URL) => /^\/agents\/?$/.test(url.pathname);
+/** Is the page at this address, path and query? */
+const at = (address: string) => (url: URL) => url.pathname.replace(/\/$/, "") + url.search === address;
+const onInstalledList = at("/configuration/extensions/installations");
+const onArchivedList = at("/configuration/extensions/installations?tab=archived");
+const onAgentsList = at("/agents");
 
 async function archive(page: Page, kind: string): Promise<void> {
   await page.goto(settings(kind));

@@ -688,17 +688,7 @@ for (const palette of PALETTES) {
         await installAtChosenScope(page);
 
         // The screen's own promise: it navigates to where the kind can be SEEN.
-        const observable = {
-          agent: "/agents",
-          skill: "/skills",
-          artifact: "/configuration/extensions/installations",
-        }[kind];
-        // Anchored at the END of the path on purpose: the upload screen itself
-        // lives at /configuration/extensions/upload, so a prefix match would
-        // have let the ARTIFACT kind "arrive" at its own listing without ever
-        // leaving the form — a green cell for a navigation that never happened.
-        // Only the skills catalog is opened with a query: the search for the package.
-        await page.waitForURL(new RegExp(kind === "skill" ? `${observable}/?(?:[?#].*)?$` : `${observable}/?$`), { timeout: 60_000 });
+        await page.waitForURL(landingOf(kind), { timeout: 60_000 });
         await applyPalette(page, palette);
         // The package itself is on the surface that kind is listed on. The
         // agents listing titles a card with the flow's OWN declared name and
@@ -982,11 +972,23 @@ function packLabel(tag: string): string {
     .join(" ");
 }
 
+/**
+ * The address an install ends on, whole: the path and the query. The skill's is the catalog's
+ * search for the package; the other two lists open in their first view.
+ */
+function landingOf(kind: "agent" | "skill" | "artifact", tag: string = RUN_TAG): (url: URL) => boolean {
+  const address = {
+    agent: "/agents",
+    skill: `/skills?q=${encodeURIComponent(packageName("skill", tag))}`,
+    artifact: "/configuration/extensions/installations",
+  }[kind];
+  return (url) => url.pathname.replace(/\/$/, "") + url.search === address;
+}
+
 async function installThroughUpload(
   page: Page,
-  kind: "agent" | "skill" | "connector" | "artifact",
+  kind: "agent" | "skill" | "artifact",
   palette: (typeof PALETTES)[number],
-  landing: RegExp,
   tag: string = DEEP_TAG,
 ): Promise<void> {
   await openUpload(page, palette);
@@ -995,7 +997,7 @@ async function installThroughUpload(
     kind.charAt(0).toUpperCase() + kind.slice(1),
   );
   await installAtChosenScope(page);
-  await page.waitForURL(landing, { timeout: 90_000 });
+  await page.waitForURL(landingOf(kind, tag), { timeout: 90_000 });
 }
 
 for (const palette of PALETTES) {
@@ -1108,9 +1110,9 @@ for (const palette of PALETTES) {
 
       // THE CARD. An assignment page is the page of a package, so the cell
       // supplies its own agent package at the scope the panel chooses.
-      await installThroughUpload(page, "agent", palette, /\/agents\/?(?:[?#].*)?$/, tag);
+      await installThroughUpload(page, "agent", palette, tag);
       // THE OFFER. The same screen, the same road, the same chosen scope.
-      await installThroughUpload(page, "skill", palette, /\/skills\/?(?:[?#].*)?$/, tag);
+      await installThroughUpload(page, "skill", palette, tag);
 
       // ---------------------------------------------------------------------
       // THE POSITIVE READING.
@@ -1281,12 +1283,7 @@ for (const palette of PALETTES) {
     test(`CELL4 ${palette}: an object made in the artifacts area files under the pack's declared type, and the type filter offers it`, async ({
       page,
     }) => {
-      await installThroughUpload(
-        page,
-        "artifact",
-        palette,
-        /\/configuration\/extensions\/installations\/?$/,
-      );
+      await installThroughUpload(page, "artifact", palette);
 
       // A taller window for this cell alone: the picker lists EVERY installed
       // type that accepts the file's MIME, and on an instance carrying many of
