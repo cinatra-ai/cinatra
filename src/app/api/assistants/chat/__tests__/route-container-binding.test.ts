@@ -18,7 +18,6 @@ const requireActorContext = vi.fn();
 const isPlatformAdmin = vi.fn();
 const describeLlmRuntimeUnavailability = vi.fn();
 const runChatTurn = vi.fn();
-const readChatThreadOwnershipById = vi.fn();
 const createAssistantThread = vi.fn();
 const getAssistantThread = vi.fn();
 const bindThreadContainerIfUnbound = vi.fn();
@@ -74,7 +73,6 @@ vi.mock("@/lib/assistant-selector-audience", () => ({
   }),
 }));
 vi.mock("@/lib/chat-thread-store", () => ({
-  readChatThreadOwnershipById: (id: string) => readChatThreadOwnershipById(id),
   isActorTeamMemberForChat: () => false,
 }));
 vi.mock("@/lib/assistant-thread-store", () => ({
@@ -168,7 +166,6 @@ beforeEach(() => {
   requireActorContext.mockResolvedValue({ actorType: "human", userId: "user-1" });
   isPlatformAdmin.mockReturnValue(false);
   describeLlmRuntimeUnavailability.mockResolvedValue(null);
-  readChatThreadOwnershipById.mockReturnValue(null);
   getAssistantThread.mockReturnValue(null);
   createAssistantThread.mockImplementation((input: Record<string, unknown>) => input);
   bindThreadContainerIfUnbound.mockReturnValue({ kind: "bound" });
@@ -281,7 +278,6 @@ describe("the MIRROR-WON ordering (the field's normal one)", () => {
   beforeEach(() => {
     // The client's unawaited save already INSERTed the row, so the turn does not
     // create it — `needsStructuredRow` is false.
-    readChatThreadOwnershipById.mockReturnValue({ ownerUserId: "user-1", teamId: null });
     getAssistantThread.mockReturnValue({ id: THREAD_ID, ownerUserId: "user-1" });
   });
 

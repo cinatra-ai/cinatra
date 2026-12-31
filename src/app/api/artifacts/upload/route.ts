@@ -1,6 +1,5 @@
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { authorizeThreadForTurn } from "@/lib/assistant-runtime/ag-ui-stream-route";
-import { getAssistantThread } from "@/lib/assistant-thread-store";
 import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
 import { AuthzError } from "@/lib/authz/errors";
 import { readProjectById } from "@/lib/projects-store-dao";
@@ -134,7 +133,8 @@ async function projectOfChat(input: {
   // The page reads the chat by a web address. An id that an address can read as another
   // one may not be the chat that the person sees: its file stays private.
   if (encodeURIComponent(threadId) !== threadId || threadId === "." || threadId === "..") return null;
-  const projectId = getAssistantThread(threadId)?.projectId;
+  // The project of the very row that was authorized: a second read could be another chat.
+  const projectId = may.thread?.projectId;
   if (!projectId || (await readProjectById(projectId))?.organizationId !== orgId) return null;
   return projectId;
 }

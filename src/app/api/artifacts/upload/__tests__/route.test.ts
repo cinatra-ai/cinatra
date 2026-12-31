@@ -8,7 +8,7 @@ const getAuthSession = vi.fn();
 const writeUploadedArtifact = vi.fn();
 const notifyUploadRefusal = vi.fn();
 const authenticateWidget = vi.fn();
-const authorizeThread = vi.fn(() => ({ ok: true }));
+const authorizeThread = vi.fn(() => ({ ok: true, thread: null }));
 
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: () => getAuthSession(),
@@ -19,7 +19,6 @@ vi.mock("@/lib/auth-session", () => ({
 vi.mock("@/lib/assistant-runtime/ag-ui-stream-route", () => ({
   authorizeThreadForTurn: () => authorizeThread(),
 }));
-vi.mock("@/lib/assistant-thread-store", () => ({ getAssistantThread: () => null }));
 vi.mock("@/lib/widget-conversation-branch", () => ({
   authenticateWidgetConversationRequest: (...args: unknown[]) => authenticateWidget(...args),
 }));
@@ -170,7 +169,7 @@ describe("POST /api/artifacts/upload", () => {
 
   it("403 when the send of the chat would be refused, and nothing is stored", async () => {
     getAuthSession.mockResolvedValue({ user: { id: "u1" }, session: { activeOrganizationId: "org1" } });
-    authorizeThread.mockReturnValueOnce({ ok: false });
+    authorizeThread.mockReturnValueOnce({ ok: false, thread: null });
     const res = await POST("hi", { filename: "a.txt", chatThreadId: "thread-1" });
     expect(res.status).toBe(403);
     expect(writeUploadedArtifact).not.toHaveBeenCalled();
@@ -277,8 +276,8 @@ describe("POST /api/artifacts/upload", () => {
     });
     const res = await POST("hi", { filename: "a.txt" });
     expect(res.status).toBe(201);
-    const call = writeUploadedArtifact.mock.calls[0]?.[0] as Record<string, unknown>;
-    expect(call?.chatContextSource).toBeUndefined();
+    expect(writeUploadedArtifact).toHaveBeenCalledTimes(1);
+    expect(writeUploadedArtifact.mock.calls[0]![0]).not.toHaveProperty("chatContextSource");
   });
 
   it("upload lands session-user-owned + private, never organization-wide (#1885 C1 / D10, ruling 3)", async () => {
@@ -382,9 +381,9 @@ describe("POST /api/artifacts/upload", () => {
       },
     });
     const longId = "t".repeat(1000);
-    await POST("hi", { filename: "a.txt", chatThreadId: longId });
-    const call = writeUploadedArtifact.mock.calls[0]?.[0] as Record<string, unknown>;
-    expect(call?.chatContextSource).toBeUndefined();
+    expect((await POST("hi", { filename: "a.txt", chatThreadId: longId })).status).toBe(201);
+    expect(writeUploadedArtifact).toHaveBeenCalledTimes(1);
+    expect(writeUploadedArtifact.mock.calls[0]![0]).not.toHaveProperty("chatContextSource");
   });
 
   // ---------------------------------------------------------------------------

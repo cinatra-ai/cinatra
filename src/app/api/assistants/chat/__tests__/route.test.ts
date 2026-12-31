@@ -20,7 +20,6 @@ const requireActorContext = vi.fn();
 const isPlatformAdmin = vi.fn();
 const describeLlmRuntimeUnavailability = vi.fn();
 const runChatTurn = vi.fn();
-const readChatThreadOwnershipById = vi.fn();
 const isActorTeamMemberForChat = vi.fn();
 const createAssistantThread = vi.fn();
 const getAssistantThread = vi.fn();
@@ -80,7 +79,6 @@ vi.mock("@/lib/assistant-selector-audience", () => ({
   }),
 }));
 vi.mock("@/lib/chat-thread-store", () => ({
-  readChatThreadOwnershipById: (id: string) => readChatThreadOwnershipById(id),
   isActorTeamMemberForChat: (t: string, u: string) => isActorTeamMemberForChat(t, u),
 }));
 vi.mock("@/lib/assistant-thread-store", () => ({
@@ -147,7 +145,6 @@ beforeEach(() => {
   isPlatformAdmin.mockReturnValue(false);
   // cinatra#2094 F10: the guard now asks for the REASON (null = a runtime is available).
   describeLlmRuntimeUnavailability.mockResolvedValue(null);
-  readChatThreadOwnershipById.mockReturnValue(null);
   getAssistantThread.mockReturnValue(null);
   createAssistantThread.mockImplementation((input: Record<string, unknown>) => input);
   appendAssistantTurn.mockImplementation((input: Record<string, unknown>) => ({ id: "turn-1", ...input }));
@@ -230,7 +227,7 @@ describe("POST /api/assistants/chat — the assistant selector (cinatra#1823)", 
   });
 
   it("applies the SAME thread authorization regardless of selector: a cross-user personal thread 403s before any resolution", async () => {
-    readChatThreadOwnershipById.mockReturnValue({ ownerUserId: "someone-else", teamId: null });
+    getAssistantThread.mockReturnValue({ ownerUserId: "someone-else", teamId: null });
     const res = await POST(
       chatReq({ threadId: "th1", messages: [{ role: "user", content: "hi" }], assistant: "wordpress" }),
     );
@@ -277,7 +274,7 @@ describe("POST /api/assistants/chat — authorization", () => {
   });
 
   it("403s a cross-user personal thread and never binds a turn", async () => {
-    readChatThreadOwnershipById.mockReturnValue({ ownerUserId: "someone-else", teamId: null });
+    getAssistantThread.mockReturnValue({ ownerUserId: "someone-else", teamId: null });
     const res = await POST(chatReq({ threadId: "th1", messages: [] }));
     expect(res.status).toBe(403);
     expect(appendAssistantTurn).not.toHaveBeenCalled();
@@ -289,14 +286,6 @@ describe("POST /api/assistants/chat — authorization", () => {
     beforeEach(() => void isPlatformAdmin.mockReturnValue(true));
 
     it("403s the chat", async () => {
-      readChatThreadOwnershipById.mockReturnValue(theirs);
-      const res = await POST(chatReq({ threadId: "th1", messages: [] }));
-      expect(res.status).toBe(403);
-      expect(createAssistantThread).not.toHaveBeenCalled();
-      expect(appendAssistantTurn).not.toHaveBeenCalled();
-    });
-
-    it("403s a chat that appears between the two reads", async () => {
       getAssistantThread.mockReturnValue(theirs);
       const res = await POST(chatReq({ threadId: "th1", messages: [] }));
       expect(res.status).toBe(403);
@@ -315,7 +304,6 @@ describe("POST /api/assistants/chat — authorization", () => {
     });
 
     it("still starts a turn in a chat of a team", async () => {
-      readChatThreadOwnershipById.mockReturnValue({ ownerUserId: null, teamId: "team-9" });
       getAssistantThread.mockReturnValue({ id: "th1", ownerUserId: null, teamId: "team-9", orgId: null });
       const res = await POST(chatReq({ threadId: "th1", messages: [] }));
       expect(res.status).toBe(200);
@@ -325,25 +313,43 @@ describe("POST /api/assistants/chat — authorization", () => {
     });
   });
 
+  it.each([
+    ["its owner", { ownerUserId: "user-1", teamId: null }, false, { ok: true, mirrorOrgId: "org-1", needsStructuredRow: false }],
+    ["another person", { ownerUserId: "someone-else", teamId: null }, false, { ok: false, status: 403, error: "Forbidden" }],
+    ["an administrator, in the chat of another person", { ownerUserId: "someone-else", teamId: null }, true, { ok: false, status: 403, error: "Forbidden" }],
+    ["a person outside the team", { ownerUserId: null, teamId: "team-other" }, false, { ok: false, status: 403, error: "Forbidden" }],
+    ["a member of the team", { ownerUserId: null, teamId: "team-9" }, false, { ok: true, mirrorOrgId: null, needsStructuredRow: false }],
+    ["an administrator, in the chat of a team", { ownerUserId: null, teamId: "team-other" }, true, { ok: true, mirrorOrgId: null, needsStructuredRow: false }],
+    ["anyone, in a chat without owner and team", { ownerUserId: null, teamId: null }, false, { ok: true, mirrorOrgId: null, needsStructuredRow: false }],
+    ["anyone, in a chat that is not stored", null, false, { ok: true, mirrorOrgId: "org-1", needsStructuredRow: true }],
+  ])("answers %s on one read, with the chat it read", async (_who, thread, isAdmin, answer) => {
+    getAssistantThread.mockClear().mockReturnValue(thread);
+    isActorTeamMemberForChat.mockImplementation((team: string) => team === "team-9");
+    const { authorizeThreadForTurn } = await import("@/lib/assistant-runtime/ag-ui-stream-route");
+    expect(authorizeThreadForTurn({ threadId: "th1", callerId: "user-1", isAdmin, sessionOrgId: "org-1" }))
+      .toEqual(answer.ok ? { ...answer, thread } : answer);
+    expect(getAssistantThread).toHaveBeenCalledTimes(1);
+  });
+
   it("403s a team thread for a non-member", async () => {
-    readChatThreadOwnershipById.mockReturnValue({ ownerUserId: null, teamId: "team-9" });
+    getAssistantThread.mockReturnValue({ ownerUserId: null, teamId: "team-9" });
     isActorTeamMemberForChat.mockReturnValue(false);
     const res = await POST(chatReq({ threadId: "th1", messages: [] }));
     expect(res.status).toBe(403);
     expect(runChatTurn).not.toHaveBeenCalled();
   });
 
-  it("team member streams on a team thread; the structured row anchors org NULL", async () => {
-    readChatThreadOwnershipById.mockReturnValue({ ownerUserId: null, teamId: "team-9" });
+  it("team member streams on a team thread", async () => {
+    getAssistantThread.mockReturnValue({ id: "th1", ownerUserId: null, teamId: "team-9", orgId: null });
     isActorTeamMemberForChat.mockReturnValue(true);
-    getAssistantThread.mockReturnValue(null);
     const res = await POST(chatReq({ threadId: "th1", messages: [{ role: "user", content: "hi" }] }));
     expect(res.status).toBe(200);
     await readSse(res);
-    expect(createAssistantThread).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "th1", orgId: null }),
-    );
+    expect(isActorTeamMemberForChat).toHaveBeenCalledWith("team-9", "user-1");
+    expect(createAssistantThread).not.toHaveBeenCalled();
+    expect(appendAssistantTurn).toHaveBeenCalledTimes(1);
   });
+
 
   it("claims an absent thread for the caller with the session org anchor", async () => {
     const res = await POST(chatReq({ threadId: "th-new", messages: [{ role: "user", content: "hi" }] }));
@@ -415,7 +421,7 @@ describe("POST /api/assistants/chat — bound-provider unavailability (F10)", ()
 
   it("does NOT name the provider on a thread the caller may not use (403 first)", async () => {
     describeLlmRuntimeUnavailability.mockResolvedValue(reason);
-    readChatThreadOwnershipById.mockReturnValue({ ownerUserId: "someone-else", ownerOrgId: null });
+    getAssistantThread.mockReturnValue({ ownerUserId: "someone-else", ownerOrgId: null });
     const res = await POST(chatReq({ threadId: "th1", messages: [{ role: "user", content: "hi" }] }));
     expect(res.status).toBe(403);
     expect(JSON.stringify(await res.json())).not.toContain("anthropic");

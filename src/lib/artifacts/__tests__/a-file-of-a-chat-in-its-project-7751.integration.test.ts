@@ -41,6 +41,29 @@ vi.mock("@/lib/database", async (original) => {
     },
   };
 });
+// Every read of a chat row by its id, and what happens right after the check of who may send in the chat.
+const chatReads = vi.hoisted(() => ({ ids: [] as string[], afterCheck: null as null | (() => void) }));
+vi.mock("@/lib/assistant-runtime/ag-ui-stream-route", async (original) => {
+  const actual = await original<typeof import("@/lib/assistant-runtime/ag-ui-stream-route")>();
+  return {
+    ...actual,
+    authorizeThreadForTurn: (input: Parameters<typeof actual.authorizeThreadForTurn>[0]) => {
+      const answer = actual.authorizeThreadForTurn(input);
+      chatReads.afterCheck?.();
+      return answer;
+    },
+  };
+});
+vi.mock("@/lib/assistant-thread-store", async (original) => {
+  const actual = await original<typeof import("@/lib/assistant-thread-store")>();
+  return {
+    ...actual,
+    getAssistantThread: (id: string) => {
+      chatReads.ids.push(id);
+      return actual.getAssistantThread(id);
+    },
+  };
+});
 const PACKAGE = "@fixture/text-artifact";
 vi.mock("@cinatra-ai/extensions/required-in-prod", async (original) => ({
   ...(await original<Record<string, unknown>>()),
@@ -73,7 +96,7 @@ const rows = `
   INSERT INTO cinatra.assistant_threads (id, owner_user_id, org_id, team_id, project_id) VALUES
     ('personal', 'ada', 'org', NULL, 'project'), ('team', NULL, NULL, 'team', 'project'),
     ('personal-no-project', 'ada', 'org', NULL, NULL), ('team-no-project', NULL, NULL, 'team', NULL),
-    ('archived', 'ada', 'org', NULL, 'archived'), ('of-another-organization', 'ada', 'other org', NULL, 'of another organization');
+    ('of-nobody', NULL, NULL, NULL, 'project'), ('archived', 'ada', 'org', NULL, 'archived'), ('of-another-organization', 'ada', 'other org', NULL, 'of another organization');
 `;
 
 describe.skipIf(!enabled)("a file that is uploaded in a chat, on a real database", () => {
@@ -145,6 +168,8 @@ describe.skipIf(!enabled)("a file that is uploaded in a chat, on a real database
   beforeEach(async () => {
     signIn.widget = null;
     between.run = null;
+    chatReads.ids = [];
+    chatReads.afterCheck = null;
     await db.query(rows);
   });
 
@@ -204,6 +229,7 @@ describe.skipIf(!enabled)("a file that is uploaded in a chat, on a real database
     ["team", "tom", ["ada", "ben", "tom"]],
     ["team", "cyd", ["ada", "ben", "cyd"]],
     ["team", "wes", ["ada", "ben", "wes"]],
+    ["of-nobody", "cyd", ["ada", "ben", "cyd"]],
   ])("in the %s chat of a project, uploaded by %s: its owner and the members of the project open it", async (chat, person, may) => {
     const { status, artifactId, file } = await upload(person, chat);
     expect({ status, file }).toEqual({ status: 201, file: privateTo(person, "project") });
@@ -222,6 +248,7 @@ describe.skipIf(!enabled)("a file that is uploaded in a chat, on a real database
         activeAssistantHandle: null, taggedAssistantUserIds: [], slackMode: false, ownerUserId: "ada",
       }),
     }))).status).toBe(200);
+    expect((await db.query("SELECT title FROM cinatra.assistant_threads WHERE id = $1", [chat])).rows).toEqual([{ title: "Saved" }]);
     const { artifactId, file } = await upload("ada", chat);
     expect(file).toEqual(privateTo("ada", "project"));
     expect(await readers(artifactId)).toEqual(["ada", "ben"]);
@@ -242,6 +269,25 @@ describe.skipIf(!enabled)("a file that is uploaded in a chat, on a real database
     ["no chat", undefined],
   ])("in %s: the file is private", async (_name, chat) => {
     const { status, artifactId, file } = await upload("ada", chat);
+    expect({ status, file }).toEqual({ status: 201, file: privateTo("ada") });
+    expect(await readers(artifactId)).toEqual(["ada"]);
+  });
+
+  it("takes who may add the file and its place from one read of the chat", async () => {
+    expect((await upload("ada", "personal")).file).toEqual(privateTo("ada", "project"));
+    expect(chatReads.ids).toEqual(["personal"]);
+  });
+
+  it("another person saves a chat of a project under the id after the check: the file is private", async () => {
+    const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
+    chatReads.afterCheck = () => {
+      runPostgresQueriesSync({
+        connectionString: process.env.SUPABASE_DB_URL!,
+        queries: [{ text: "INSERT INTO cinatra.assistant_threads (id, owner_user_id, org_id, project_id) VALUES ('new', 'ben', 'org', 'project')", values: [] }],
+      });
+    };
+    const { status, artifactId, file } = await upload("ada", "new");
+    expect((await db.query("SELECT owner_user_id FROM cinatra.assistant_threads WHERE id = 'new'")).rows).toEqual([{ owner_user_id: "ben" }]);
     expect({ status, file }).toEqual({ status: 201, file: privateTo("ada") });
     expect(await readers(artifactId)).toEqual(["ada"]);
   });
@@ -284,25 +330,90 @@ describe.skipIf(!enabled)("a file that is uploaded in a chat, on a real database
 
   it("a project that is archived while the file is sent: refused, and no row is stored", async () => {
     const before = await rowsSoFar();
+    let sent = false;
+    let firstCommitted = false;
+    between.run = async () => void (firstCommitted = true);
     const body = new ReadableStream({
       async pull(stream) {
+        sent = true;
         await archive();
         stream.enqueue(new TextEncoder().encode(`notes ${randomUUID()}`));
         stream.close();
       },
     }, { highWaterMark: 0 });
     expect((await upload("ada", "personal", {}, body)).status).toBe(403);
+    expect({ sent, firstCommitted }).toEqual({ sent: true, firstCommitted: false });
     expect(await rowsSoFar()).toEqual(before);
   });
 
   it("a project that is archived between the two transactions of the write: refused, and no row is stored", async () => {
     const before = await rowsSoFar();
-    between.run = async () => void (await archive());
+    let first: unknown;
+    between.run = async () => {
+      first = await rowsSoFar();
+      await archive();
+    };
     expect((await upload("ada", "personal")).status).toBe(403);
+    expect(first).toEqual({ ...before, resources: `${Number(before.resources) + 1}`, blobs: `${Number(before.blobs) + 1}` });
     expect(await rowsSoFar()).toEqual(before);
   });
 
+  it("the same, when the rows cannot be removed: still refused as archived", async () => {
+    await db.query(`CREATE FUNCTION cinatra.keep_it() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'kept'; END $$;
+      CREATE TRIGGER keep_it BEFORE DELETE ON cinatra.resource FOR EACH ROW EXECUTE FUNCTION cinatra.keep_it()`);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      between.run = async () => void (await archive());
+      expect((await upload("ada", "personal")).status).toBe(403);
+      expect(logged).toHaveBeenCalledWith(expect.stringContaining("were not removed"), "kept");
+    } finally {
+      logged.mockRestore();
+      await db.query("DROP TRIGGER keep_it ON cinatra.resource; DROP FUNCTION cinatra.keep_it()");
+    }
+  });
+
+  it("each of the two transactions of the write locks the project until its commit", async () => {
+    // At the commit of each: does the transaction lock the row of the project?
+    await db.query(`CREATE TABLE cinatra.locked (by_table text, held boolean);
+      CREATE FUNCTION cinatra.note_lock() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        INSERT INTO cinatra.locked SELECT TG_TABLE_NAME, xmax::text = pg_current_xact_id()::text FROM cinatra.projects WHERE id = 'project';
+        RETURN NULL; END $$;
+      CREATE CONSTRAINT TRIGGER note_lock AFTER INSERT ON cinatra.artifact_blobs DEFERRABLE INITIALLY DEFERRED
+        FOR EACH ROW EXECUTE FUNCTION cinatra.note_lock();
+      CREATE CONSTRAINT TRIGGER note_lock AFTER INSERT ON cinatra.objects DEFERRABLE INITIALLY DEFERRED
+        FOR EACH ROW EXECUTE FUNCTION cinatra.note_lock()`);
+    try {
+      expect((await upload("ada", "personal")).status).toBe(201);
+      expect((await db.query("SELECT * FROM cinatra.locked")).rows).toEqual([
+        { by_table: "artifact_blobs", held: true }, { by_table: "objects", held: true },
+      ]);
+    } finally {
+      await db.query("DROP FUNCTION cinatra.note_lock() CASCADE; DROP TABLE cinatra.locked");
+    }
+  });
+
+  it("the check inside a write keeps the project from being archived until the commit", async () => {
+    const { projectWritableGuardQuery } = await import("@/lib/project-writable");
+    const guard = projectWritableGuardQuery("project");
+    const other = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+    await other.connect();
+    try {
+      await other.query("SET lock_timeout = '200ms'");
+      const archiveNow = () => other.query("UPDATE cinatra.projects SET archived_at = now() WHERE id = 'project'");
+      await db.query("BEGIN");
+      await db.query(guard.text, guard.values);
+      await expect(archiveNow()).rejects.toThrow(/lock timeout/);
+      await db.query("COMMIT");
+      await archiveNow();
+      await expect(db.query(guard.text, guard.values)).rejects.toThrow(/project-not-writable/);
+    } finally {
+      await db.query("ROLLBACK");
+      await other.end();
+    }
+  });
+
   it("the same, while another person uploads the same bytes: that file keeps its content", async () => {
+    const before = await rowsSoFar();
     const bytes = `notes ${randomUUID()}`;
     let other: Awaited<ReturnType<typeof upload>> | undefined;
     const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
@@ -313,11 +424,15 @@ describe.skipIf(!enabled)("a file that is uploaded in a chat, on a real database
     };
     expect((await upload("ada", "personal", {}, bytes)).status).toBe(403);
     expect(other).toMatchObject({ status: 201, file: privateTo("cyd") });
-    const { rows: content } = await db.query(
-      `SELECT b.id FROM cinatra.representation r JOIN cinatra.resource s ON s.id = r.resource_id
+    const { rows: content } = await db.query<{ storage_key: string }>(
+      `SELECT b.storage_key FROM cinatra.representation r JOIN cinatra.resource s ON s.id = r.resource_id
          JOIN cinatra.artifact_blobs b ON b.id = s.metadata->>'blobId' WHERE r.artifact_id = $1`, [other!.artifactId],
     );
     expect(content).toHaveLength(1);
+    expect(readFileSync(join(root, content[0]!.storage_key), "utf8")).toBe(bytes);
+    // Both uploads used the one resource row that the refused one had written.
+    const after = await rowsSoFar();
+    expect(after).toMatchObject({ resources: `${Number(before.resources) + 1}`, blobs: `${Number(before.blobs) + 1}` });
   });
 
   it("the chat window on another website gives a private file", async () => {

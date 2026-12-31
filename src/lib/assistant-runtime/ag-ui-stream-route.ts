@@ -10,13 +10,11 @@ import {
   freezeAssistantThreadAssignmentScopeIfAbsent,
   getAssistantThread,
   touchAssistantThread,
+  type AssistantThread,
   updateAssistantTurn,
   type ThreadContainer,
 } from "@/lib/assistant-thread-store";
-import {
-  isActorTeamMemberForChat,
-  readChatThreadOwnershipById,
-} from "@/lib/chat-thread-store";
+import { isActorTeamMemberForChat } from "@/lib/chat-thread-store";
 import { xaddRunEvent, expireRunStream } from "@cinatra-ai/a2a";
 import { subscribeToAgUiEventsWithId } from "@cinatra-ai/agent-ui-protocol/server";
 import type { AgUiEvent } from "@cinatra-ai/agent-ui-protocol";
@@ -78,7 +76,13 @@ function mayStartTurn(
 }
 
 export type ThreadAuthorization =
-  | { ok: true; mirrorOrgId: string | null; needsStructuredRow: boolean }
+  | {
+      ok: true;
+      mirrorOrgId: string | null;
+      needsStructuredRow: boolean;
+      /** The stored chat that was authorized, null when there is none yet. */
+      thread: AssistantThread | null;
+    }
   | { ok: false; status: number; error: string };
 
 /** Authorize the caller against the thread's PERSISTED ownership axes (the
@@ -93,52 +97,24 @@ export function authorizeThreadForTurn(params: {
 }): ThreadAuthorization {
   const { threadId, callerId, isAdmin, sessionOrgId } = params;
 
-  const legacy = readChatThreadOwnershipById(threadId);
-  if (legacy) {
-    if (legacy.ownerUserId) {
-      if (!mayStartTurn(legacy, callerId, isAdmin)) return { ok: false, ...FORBIDDEN };
-      return {
-        ok: true,
-        mirrorOrgId: sessionOrgId,
-        needsStructuredRow: getAssistantThread(threadId) === null,
-      };
-    }
-    if (legacy.teamId) {
-      if (!isAdmin && !isActorTeamMemberForChat(legacy.teamId, callerId)) {
-        return { ok: false, status: 403, error: "Forbidden" };
-      }
-      // Team threads keep the NULL org anchor (P2b mirror policy; the
-      // team→org anchoring decision is flagged on #1218 — set-once keeps it
-      // repairable).
-      return {
-        ok: true,
-        mirrorOrgId: null,
-        needsStructuredRow: getAssistantThread(threadId) === null,
-      };
-    }
-    // Legacy unowned thread — grandfathered writable (save-route parity).
-    return {
-      ok: true,
-      mirrorOrgId: null,
-      needsStructuredRow: getAssistantThread(threadId) === null,
-    };
-  }
+  // ONE read of the row: everything below is decided on it, and it is returned, so a
+  // caller that takes more from the chat takes it from the row that was authorized.
+  const thread = getAssistantThread(threadId);
 
-  // No legacy row. A structured row may exist (created by a previous turn on
-  // this wire before the client's unawaited legacy save landed, or a
-  // post-cutover thread): authorize against ITS owner axis. FAIL-CLOSED for
-  // an ownerless structured row (an administrator only) — this route always
-  // claims new rows with an owner, and the resume route denies ownerless
-  // structured rows to non-admins too (POST/GET policy symmetry).
-  const structured = getAssistantThread(threadId);
-  if (structured) {
-    if (!mayStartTurn(structured, callerId, isAdmin)) return { ok: false, ...FORBIDDEN };
-    return { ok: true, mirrorOrgId: sessionOrgId, needsStructuredRow: false };
-  }
+  // No row — a brand-new /chat-initiated personal thread; the caller claims it.
+  if (!thread) return { ok: true, mirrorOrgId: sessionOrgId, needsStructuredRow: true, thread };
 
-  // Absent everywhere — a brand-new /chat-initiated personal thread; the
-  // caller claims it.
-  return { ok: true, mirrorOrgId: sessionOrgId, needsStructuredRow: true };
+  if (thread.ownerUserId) {
+    if (!mayStartTurn(thread, callerId, isAdmin)) return { ok: false, ...FORBIDDEN };
+    return { ok: true, mirrorOrgId: sessionOrgId, needsStructuredRow: false, thread };
+  }
+  if (thread.teamId && !isAdmin && !isActorTeamMemberForChat(thread.teamId, callerId)) {
+    return { ok: false, status: 403, error: "Forbidden" };
+  }
+  // Team threads keep the NULL org anchor (P2b mirror policy; the team→org anchoring
+  // decision is flagged on #1218 — set-once keeps it repairable). A legacy unowned
+  // thread is grandfathered writable (save-route parity).
+  return { ok: true, mirrorOrgId: null, needsStructuredRow: false, thread };
 }
 
 /** Publish one AG-UI event to the durable log. FAIL-LOUD (unlike the
