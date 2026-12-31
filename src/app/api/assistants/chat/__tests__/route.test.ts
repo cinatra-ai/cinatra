@@ -20,6 +20,7 @@ const requireActorContext = vi.fn();
 const isPlatformAdmin = vi.fn();
 const describeLlmRuntimeUnavailability = vi.fn();
 const runChatTurn = vi.fn();
+const readChatThreadOwnershipById = vi.fn();
 const isActorTeamMemberForChat = vi.fn();
 const createAssistantThread = vi.fn();
 const getAssistantThread = vi.fn();
@@ -79,6 +80,8 @@ vi.mock("@/lib/assistant-selector-audience", () => ({
   }),
 }));
 vi.mock("@/lib/chat-thread-store", () => ({
+  // No longer read on this road: the tests below prove that it is not called.
+  readChatThreadOwnershipById: (id: string) => readChatThreadOwnershipById(id),
   isActorTeamMemberForChat: (t: string, u: string) => isActorTeamMemberForChat(t, u),
 }));
 vi.mock("@/lib/assistant-thread-store", () => ({
@@ -324,11 +327,13 @@ describe("POST /api/assistants/chat — authorization", () => {
     ["anyone, in a chat that is not stored", null, false, { ok: true, mirrorOrgId: "org-1", needsStructuredRow: true }],
   ])("answers %s on one read, with the chat it read", async (_who, thread, isAdmin, answer) => {
     getAssistantThread.mockClear().mockReturnValue(thread);
+    readChatThreadOwnershipById.mockClear();
     isActorTeamMemberForChat.mockImplementation((team: string) => team === "team-9");
     const { authorizeThreadForTurn } = await import("@/lib/assistant-runtime/ag-ui-stream-route");
     expect(authorizeThreadForTurn({ threadId: "th1", callerId: "user-1", isAdmin, sessionOrgId: "org-1" }))
       .toEqual(answer.ok ? { ...answer, thread } : answer);
     expect(getAssistantThread).toHaveBeenCalledTimes(1);
+    expect(readChatThreadOwnershipById).not.toHaveBeenCalled();
   });
 
   it("403s a team thread for a non-member", async () => {
@@ -349,7 +354,6 @@ describe("POST /api/assistants/chat — authorization", () => {
     expect(createAssistantThread).not.toHaveBeenCalled();
     expect(appendAssistantTurn).toHaveBeenCalledTimes(1);
   });
-
 
   it("claims an absent thread for the caller with the session org anchor", async () => {
     const res = await POST(chatReq({ threadId: "th-new", messages: [{ role: "user", content: "hi" }] }));
