@@ -12,12 +12,18 @@ const INTERVAL_MS = 100;
 // Matched main's valid sampled tree peak (18_367_098_880 bytes) plus 20%.
 // Keep the exact decimal-byte result; neither GB/GiB rounding nor HWM sums.
 const LIMIT_BYTES = 22_040_518_656;
-// Share of samples that may have a process entry the parser could not read. The
-// 32 nightly runs from 2026-11-29 to 2026-12-30 had at most 13 such entries in
-// 2824 samples (0.46%). 1% is about twice that, and in 99% of the samples, taken
-// about 100 ms apart, every process was read. A few such samples can hide memory
-// for a moment, but not a tree that stays at the limit.
-const UNREADABLE_SAMPLE_SHARE = 0.01;
+// One round is one call of sample(), in the teardown with the signal checks after
+// it. A round is affected when any process of the server tree, or one that cannot
+// be proven outside it, could not be read in it, unless the system proves it gone
+// (ENOENT, ESRCH, or its number belongs to another process) or its complete status
+// shows that it holds no memory. Every attempted round is in the denominator.
+// An unreadable record counts even when the process is gone a moment later: its
+// memory in that round is unknown.
+// The 32 nightly runs from 2026-11-29 to 2026-12-30 had at most 13 unreadable first
+// reads in 2824 rounds (0.46%). 1% is about twice that. A few such rounds can hide
+// memory for a moment, but not a tree that stays at the limit. A child that leaves
+// its group before it was first seen stays unseen, as the note at the top says.
+const AFFECTED_ROUNDS_PERCENT = 1;
 const LIFETIME_MS = 18 * 60_000; // readiness (5m) + walk step (12m) + cleanup
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const key = (p) => `${p.pid}:${p.start}`;
@@ -25,7 +31,7 @@ const REASON_CODES = new Set([...Object.keys(constants.errno), "parse-null", "sc
 
 /**
  * @typedef {{ pid: number, ppid: number, group: number, start: number, state: string }} ProcStatRow
- * @typedef {{ field: "layout" | "pid" | "state" | "ppid" | "group" | "start", text: string | null }} RejectedStatField
+ * @typedef {{ field: "layout" | "pid" | "state" | "ppid" | "group" | "start" | "memory", text: string | null }} RejectedStatField
  * @typedef {{ site: string, code: string, pid: number | null, owned: boolean | null, rejected?: RejectedStatField }} ReadErrorReason
  * @typedef {{
  *   samples: number,
@@ -36,7 +42,8 @@ const REASON_CODES = new Set([...Object.keys(constants.errno), "parse-null", "sc
  *   readErrors: number,
  *   outsideTreeReadErrors: number,
  *   unreadableProcessEntries: number,
- *   samplesWithUnreadableEntry: number,
+ *   rounds: number,
+ *   affectedRounds: number,
  *   readErrorReasons: ReadErrorReason[],
  *   omittedReadErrorReasons: number,
  *   exitRaces: number,
@@ -109,7 +116,7 @@ export function selectOwned(rows, group, known) {
 /** @returns {SamplerPeak} */
 export function createPeak() {
   return { samples: 0, firstSampleAtMs: null, lastSampleAtMs: null, maxSampleGapMs: 0, maxScanDurationMs: 0,
-    readErrors: 0, outsideTreeReadErrors: 0, unreadableProcessEntries: 0, samplesWithUnreadableEntry: 0, readErrorReasons: [], omittedReadErrorReasons: 0,
+    readErrors: 0, outsideTreeReadErrors: 0, unreadableProcessEntries: 0, rounds: 0, affectedRounds: 0, readErrorReasons: [], omittedReadErrorReasons: 0,
     exitRaces: 0, emptySamples: 0, sampledProcessTreePeakBytes: null, lowestRunnerMemAvailableBytes: null,
     largestObservedProcessHwmBytes: null, observedProcessHwmSumBytes: null, observedProcessCount: 0, highWaters: {} };
 }
@@ -124,6 +131,12 @@ function readError(peak, site, code, pid = null, owned = null, rejected = null) 
   else peak.readErrors++;
   if (peak.readErrorReasons.length < 128) peak.readErrorReasons.push(reason);
   else peak.omittedReadErrorReasons++;
+}
+
+/** An unreadable record of one process: a read error, tolerated in a few rounds. */
+function unreadableEntry(peak, site, pid, owned, rejected) {
+  readError(peak, site, "parse-null", pid, owned, rejected);
+  peak.unreadableProcessEntries++;
 }
 
 /** @param {number | null} [availableBytes] */
@@ -153,10 +166,10 @@ export function publicPeak(peak) {
 }
 
 export function readingUnderLimit(peak) {
-  // Only an unreadable process entry is tolerated, and only in a few samples.
+  // Only an unreadable process entry is tolerated, and only in a few rounds.
   // Every other read error leaves the run without a verdict.
   if (!peak.samples || peak.readErrors !== peak.unreadableProcessEntries) return null;
-  if (peak.samplesWithUnreadableEntry > peak.samples * UNREADABLE_SAMPLE_SHARE) return null;
+  if (peak.affectedRounds * 100 > peak.rounds * AFFECTED_ROUNDS_PERCENT) return null;
   // The observed sum is intentionally separate: it is NOT a simultaneous peak.
   return peak.sampledProcessTreePeakBytes < LIMIT_BYTES;
 }
@@ -279,18 +292,21 @@ export function readRows(peak, io = sampleIo, ownership = {}) {
       catch (error) { readError(peak, "stat-close", error.code, Number(name)); complete = false; }
     }
   }
-  let unreadableEntries = 0;
   for (const failure of failures) {
     const owned = errorOwnership(failure.recovered, rows, ownership);
-    readError(peak, "stat-scan", failure.code, failure.pid, owned, failure.rejected);
-    if (owned !== false) {
-      complete = false;
-      if (failure.code === "parse-null") unreadableEntries++;
-    }
+    if (owned !== false) complete = false;
+    if (owned !== false && failure.code === "parse-null") unreadableEntry(peak, "stat-scan", failure.pid, owned, failure.rejected);
+    else readError(peak, "stat-scan", failure.code, failure.pid, owned, failure.rejected);
   }
-  peak.unreadableProcessEntries += unreadableEntries;
-  if (unreadableEntries) peak.samplesWithUnreadableEntry++;
   return { rows, complete };
+}
+
+/**
+ * True only for a complete status record without any memory line: a process that
+ * has released its memory, or never had any. A cut-off record proves nothing.
+ */
+function holdsNoMemory(status) {
+  return /^State:\s+\S/m.test(status) && /^nonvoluntary_ctxt_switches:\s+\d+$/m.test(status) && status.endsWith("\n") && !/^Vm/m.test(status);
 }
 
 /**
@@ -302,6 +318,8 @@ export function readRows(peak, io = sampleIo, ownership = {}) {
  */
 export function sample(state, known, io = sampleIo) {
   const started = io.now();
+  const entriesBefore = state.peak.unreadableProcessEntries;
+  state.peak.rounds++;
   let inventory = { rows: [], complete: false };
   try {
     inventory = readRows(state.peak, io, { group: state.group, known });
@@ -313,11 +331,18 @@ export function sample(state, known, io = sampleIo) {
       try {
         const status = io.status(String(p.pid));
         site = "owned-stat";
-        const current = parseProcStat(io.stat(String(p.pid)));
-        if (!current || key(current) !== key(p)) { state.peak.exitRaces++; continue; }
+        const text = io.stat(String(p.pid));
+        const current = parseProcStat(text);
+        if (current?.pid !== p.pid) { unreadableEntry(state.peak, "owned-stat", p.pid, true, rejectedStatField(text)); continue; }
+        // The number belongs to another process now, so this one is gone.
+        if (key(current) !== key(p)) { state.peak.exitRaces++; continue; }
         const rss = /^VmRSS:\s+(\d+) kB$/m.exec(status);
         const hwm = /^VmHWM:\s+(\d+) kB$/m.exec(status);
-        if (!rss || !hwm) { state.peak.exitRaces++; continue; }
+        if (!rss || !hwm) {
+          if (holdsNoMemory(status)) state.peak.exitRaces++;
+          else unreadableEntry(state.peak, "owned-status", p.pid, true, { field: "memory", text: null });
+          continue;
+        }
         const rssBytes = Number(rss[1]) * 1024;
         const hwmBytes = Number(hwm[1]) * 1024;
         if (![rssBytes, hwmBytes].every(Number.isSafeInteger)) { readError(state.peak, "owned-status", "parse-null", p.pid, true); continue; }
@@ -335,6 +360,7 @@ export function sample(state, known, io = sampleIo) {
     } catch (error) { readError(state.peak, "meminfo", error.code); }
     recordPeak(state.peak, readings, io.now(), availableBytes);
   } catch (error) { readError(state.peak, "sample", error.code); }
+  if (state.peak.unreadableProcessEntries > entriesBefore) state.peak.affectedRounds++;
   state.peak.maxScanDurationMs = Math.max(state.peak.maxScanDurationMs, io.now() - started);
   state.known = [...known];
   return inventory;
@@ -381,7 +407,8 @@ function save(path, state) { writeFileSync(`${path}.new`, JSON.stringify(state))
 /** @returns {ProcStatRow | { rejected: RejectedStatField }} */
 const statOrRejection = (pid) => {
   const text = readFileSync(`/proc/${pid}/stat`, "utf8");
-  return parseProcStat(text) ?? { rejected: rejectedStatField(text) };
+  const current = parseProcStat(text);
+  return current?.pid === pid ? current : { rejected: rejectedStatField(text) };
 };
 /**
  * @param {{ group: number, known: string[], peak: SamplerPeak }} state
@@ -389,12 +416,11 @@ const statOrRejection = (pid) => {
  * @param {() => { rows: ProcStatRow[], complete: boolean }} [scan]
  */
 export function cleanupIo(state, io = { stat: statOrRejection, signal: (pid, signal) => process.kill(pid, signal) }, scan = () => sample(state, new Set(state.known))) {
-  // One round is a scan and the signal checks after it. It counts as one sample.
   let roundCounted = false;
   const read = () => {
-    const before = state.peak.samplesWithUnreadableEntry;
+    const before = state.peak.affectedRounds;
     const inventory = scan();
-    roundCounted = state.peak.samplesWithUnreadableEntry > before;
+    roundCounted = state.peak.affectedRounds > before;
     return inventory;
   };
   return { now: Date.now, sleep, excludePid: state.group, read, signal: (pid, signal) => {
@@ -409,9 +435,8 @@ export function cleanupIo(state, io = { stat: statOrRejection, signal: (pid, sig
     if (!current || "rejected" in current) {
       // The same unreadable entry as in a scan, and tolerated by the same share.
       // No signal is sent; the next round of the teardown tries again.
-      readError(state.peak, "signal-stat", "parse-null", pid, null, current?.rejected);
-      state.peak.unreadableProcessEntries++;
-      if (!roundCounted) state.peak.samplesWithUnreadableEntry++;
+      unreadableEntry(state.peak, "signal-stat", pid, null, current?.rejected);
+      if (!roundCounted) state.peak.affectedRounds++;
       roundCounted = true;
       return false;
     }

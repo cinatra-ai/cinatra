@@ -524,65 +524,144 @@ test("oversized descriptor data and descriptor-close failures remain explicit in
 // A complete kernel record: 50 fields after the command name and a line break.
 const fullStat = (pid: number, state: string, ppid: number, group: number, start: number | string = 9, name = "gone") =>
   `${pid} (${name}) ${state} ${ppid} ${group} ${Array(16).fill("0").join(" ")} ${start} ${Array(30).fill("0").join(" ")}\n`;
+const unreadableStat = (name: string) => fullStat(Number(name), "S", 1, -1);
+const readError = (code: string) => Object.assign(new Error("private"), { code });
+// A complete status record of a process that holds no memory.
+const noMemoryStatus = "Name:\tgone\nState:\tZ (zombie)\nThreads:\t1\nnonvoluntary_ctxt_switches:\t0\n";
 
-// One monitored run. In the first `unreadable` samples process 99 shows `entry`.
-const monitoredRun = (samples: number, unreadable: number, { entry = "99 (gone) S 1 -1", rssKb = 1000, code = "" } = {}) => {
-  const state = { group: 10, known: ["10:1", "11:2"], peak: createPeak() };
-  for (let i = 0; i < samples; i++) {
-    sample(state, new Set(state.known), leaseStatIo({
-      list: () => statRows.map((p) => String(p.pid)),
-      stat: (name) => {
-        if (name === "99" && i < unreadable) {
-          if (code) throw Object.assign(new Error("private"), { code });
-          return entry;
-        }
-        return statText(statRows.find((p) => String(p.pid) === name)!);
-      },
-      status: () => `VmRSS: ${rssKb} kB\nVmHWM: ${rssKb} kB\n`, meminfo: memoryRead, now: () => i * 100,
-    }));
-  }
+// Rounds of the real sampling loop. A fault answers for one read of one process
+// in one round (a text, or it throws); undefined leaves the good answer.
+type Fault = (name: string, round: number) => string | undefined;
+type Faults = { first?: Fault; retry?: Fault; reread?: Fault; status?: Fault; rssKb?: number; workers?: number[] };
+const newState = () => ({ group: 10, known: ["10:1", "11:2"], peak: createPeak() });
+const loopIo = (round: number, { first, retry, reread, status, rssKb = 1000, workers = [11] }: Faults = {}) => {
+  const rows = [row(1, 0, 1, 1), row(10, 1, 10, 1), ...workers.map((pid) => row(pid, 10, 10, pid - 9)), row(99, 1, 99, 9)];
+  const good = (name: string) => statText(rows.find((p) => String(p.pid) === name)!);
+  return {
+    list: () => rows.map((p) => String(p.pid)),
+    openStat: (name: string) => {
+      let reads = 0;
+      return { read: () => (reads++ === 0 ? first : retry ?? first)?.(name, round) ?? good(name), close: () => {} };
+    },
+    stat: (name: string) => reread?.(name, round) ?? good(name),
+    status: (name: string) => status?.(name, round) ?? `VmRSS: ${rssKb} kB\nVmHWM: ${rssKb} kB\n`,
+    meminfo: memoryRead, now: () => round * 100,
+  };
+};
+const runLoop = (rounds: number, faults: Faults = {}, state = newState()) => {
+  for (let round = 0; round < rounds; round++) sample(state, new Set(state.known), loopIo(round, faults));
   return state.peak;
 };
+/** The fault for one process in the first `count` rounds. */
+const inRounds = (count: number, pid: number, answer: (name: string) => string): Fault =>
+  (name, round) => Number(name) === pid && round < count ? answer(name) : undefined;
+const fails = (code: string) => () => { throw readError(code); };
 
-test("unreadable entries in at most one percent of the samples keep the verdict and stay in the record", () => {
-  const peak = monitoredRun(200, 2);
-  assert.equal(readingUnderLimit(peak), true);
-  const record = publicPeak(peak);
-  assert.equal(record.samples, 200);
+test("a round in which the only server process is unreadable is in both numbers of the share", () => {
+  for (const [rounds, verdict] of [[100, true], [99, null]] as const) {
+    const peak = runLoop(rounds, { first: inRounds(1, 11, unreadableStat) });
+    assert.equal(peak.rounds, rounds);
+    assert.equal(peak.samples, rounds - 1);
+    assert.equal(peak.affectedRounds, 1);
+    assert.equal(readingUnderLimit(peak), verdict);
+  }
+});
+
+test("affected rounds up to one percent keep the verdict and stay in the record", () => {
+  const record = publicPeak(runLoop(200, { first: inRounds(2, 99, unreadableStat) }));
   assert.equal(record.readErrors, 2);
   assert.equal(record.unreadableProcessEntries, 2);
-  assert.equal(record.samplesWithUnreadableEntry, 2);
-  assert.equal(readingUnderLimit(monitoredRun(200, 3)), null);
+  assert.equal(record.affectedRounds, 2);
+  assert.equal(record.rounds, 200);
+  assert.equal(readingUnderLimit(runLoop(200, { first: inRounds(2, 99, unreadableStat) })), true);
+  assert.equal(readingUnderLimit(runLoop(200, { first: inRounds(3, 99, unreadableStat) })), null);
 });
 
-test("a peak at or above the limit fails also when a few samples were unreadable", () => {
-  const limitKb = 22_040_518_656 / 1024;
-  assert.equal(readingUnderLimit(monitoredRun(200, 2, { rssKb: limitKb })), false);
-  assert.equal(readingUnderLimit(monitoredRun(200, 2, { rssKb: limitKb + 1 })), false);
-  assert.equal(readingUnderLimit(monitoredRun(200, 2, { rssKb: limitKb - 1 })), true);
+test("an unreadable second read of an owned process is an unreadable entry, not an exit", () => {
+  const workers = [11, 12];
+  const always = runLoop(100, { workers, reread: inRounds(100, 11, unreadableStat) });
+  assert.equal(always.samples, 100);
+  assert.equal(always.exitRaces, 0);
+  assert.equal(always.affectedRounds, 100);
+  assert.equal(readingUnderLimit(always), null);
+  const once = runLoop(100, { workers, reread: inRounds(1, 11, unreadableStat) });
+  assert.deepEqual(once.readErrorReasons, [{ site: "owned-stat", code: "parse-null", pid: 11, owned: true, rejected: { field: "group", text: "-1" } }]);
+  assert.equal(readingUnderLimit(once), true);
 });
 
-test("a run without samples and a run with mostly unreadable samples have no verdict", () => {
-  const none = createPeak();
-  readRows(none, leaseStatIo({ list: () => ["99"], stat: () => "99 (gone) S 1 -1" }), ownership());
-  assert.equal(none.samplesWithUnreadableEntry, 1);
-  assert.equal(none.samples, 0);
-  assert.equal(readingUnderLimit(none), null);
-  // Without any unreadable entry only the missing samples withhold the verdict.
-  const empty = createPeak();
-  recordPeak(empty, [], 1);
-  assert.equal(empty.samplesWithUnreadableEntry, 0);
+test("a process that is proven gone, or holds no memory, does not affect the round", () => {
+  const workers = [11, 12];
+  const all = (answer: (name: string) => string) => inRounds(100, 11, answer);
+  for (const [name, faults] of [
+    ["gone before its status", { status: all(fails("ENOENT")) }],
+    ["gone before its second stat", { reread: all(fails("ESRCH")) }],
+    ["number reused", { reread: all(() => statText(row(11, 1, 77, 500))) }],
+    ["complete status without memory", { status: all(() => noMemoryStatus) }],
+  ] as const) {
+    const peak = runLoop(100, { workers, ...faults });
+    assert.equal(peak.exitRaces, 100, name);
+    assert.equal(peak.readErrors, 0, name);
+    assert.equal(peak.affectedRounds, 0, name);
+    assert.equal(peak.rounds, 100, name);
+    assert.equal(readingUnderLimit(peak), true, name);
+  }
+});
+
+test("a status that is cut off before or inside its memory lines is an unreadable entry", () => {
+  for (const status of ["", "Name:\tgone\nState:\tR (running)\nTgid:\t11\n", noMemoryStatus.trimEnd(), "State:\tR\nVmHWM:\t10 kB\nVmRS"]) {
+    const faults = (count: number) => ({ workers: [11, 12], status: inRounds(count, 11, () => status) });
+    const peak = runLoop(100, faults(100));
+    assert.equal(peak.exitRaces, 0);
+    assert.equal(peak.affectedRounds, 100);
+    assert.deepEqual(peak.readErrorReasons[0], { site: "owned-status", code: "parse-null", pid: 11, owned: true, rejected: { field: "memory", text: null } });
+    assert.equal(readingUnderLimit(peak), null);
+    assert.equal(readingUnderLimit(runLoop(100, faults(1))), true);
+  }
+});
+
+test("a run without a surviving reading has no verdict", () => {
+  const unreadable = runLoop(100, { first: inRounds(100, 11, unreadableStat) });
+  assert.equal(unreadable.samples, 0);
+  assert.equal(unreadable.affectedRounds, 100);
+  assert.equal(readingUnderLimit(unreadable), null);
+  // Without any affected round only the missing readings withhold the verdict.
+  const empty = runLoop(100, { status: inRounds(100, 11, fails("ENOENT")) });
+  assert.equal(empty.affectedRounds, 0);
+  assert.equal(empty.rounds, 100);
   assert.equal(readingUnderLimit(empty), null);
-  const most = monitoredRun(200, 150);
-  assert.equal(most.samplesWithUnreadableEntry, 150);
-  assert.equal(readingUnderLimit(most), null);
 });
 
-test("one read error of another kind still leaves the run without a verdict", () => {
-  const peak = monitoredRun(1000, 1, { code: "EIO" });
-  assert.equal(peak.readErrors, 1);
-  assert.equal(peak.unreadableProcessEntries, 0);
-  assert.equal(readingUnderLimit(peak), null);
+test("one read error of another kind in any read leaves the run without a verdict", () => {
+  const broken = inRounds(1, 11, fails("EIO"));
+  for (const [name, faults] of [
+    ["first read", { first: broken, retry: () => undefined }],
+    ["retry of an unreadable first read", { first: inRounds(1, 11, unreadableStat), retry: broken }],
+    ["second read", { reread: broken }],
+    ["status", { status: broken }],
+  ] as const) {
+    const peak = runLoop(1000, { workers: [11, 12], ...faults });
+    assert.equal(peak.readErrors, 1, name);
+    assert.equal(peak.unreadableProcessEntries, 0, name);
+    assert.equal(peak.readErrorReasons[0].code, "EIO", name);
+    assert.equal("rejected" in peak.readErrorReasons[0], false, name);
+    assert.equal(readingUnderLimit(peak), null, name);
+  }
+});
+
+test("an unreadable first read counts even when the process is gone on the retry", () => {
+  const peak = runLoop(100, { first: inRounds(1, 99, unreadableStat), retry: inRounds(1, 99, fails("ESRCH")) });
+  assert.equal(peak.readErrorReasons[0].code, "parse-null");
+  assert.equal(peak.affectedRounds, 1);
+  assert.equal(readingUnderLimit(peak), true);
+});
+
+test("a peak at or above the limit fails also with one percent of the rounds affected", () => {
+  const limitKb = 22_040_518_656 / 1024;
+  for (const [rssKb, verdict] of [[limitKb, false], [limitKb + 1, false], [limitKb - 1, true]] as const) {
+    const peak = runLoop(100, { rssKb, first: inRounds(1, 99, unreadableStat) });
+    assert.equal(peak.affectedRounds, 1);
+    assert.equal(readingUnderLimit(peak), verdict);
+  }
 });
 
 test("an unreadable entry names the rejected field and never shows command text", () => {
@@ -599,58 +678,36 @@ test("an unreadable entry names the rejected field and never shows command text"
     ["99 (private-name", { field: "layout", text: null }],
     ["", { field: "layout", text: null }],
   ] as const) {
-    const peak = monitoredRun(1, 1, { entry });
+    const peak = runLoop(1, { first: inRounds(1, 99, () => entry) });
     assert.deepEqual(peak.readErrorReasons, [{ site: "stat-scan", code: "parse-null", pid: 99, owned: null, rejected }], entry);
     assert.equal(JSON.stringify(publicPeak(peak)).includes("private-name"), false);
   }
 });
 
-test("an unreadable entry during the teardown sends no signal and counts toward the same share", () => {
-  const rejected = { field: "group" as const, text: "-1" };
-  for (const [clean, verdict] of [[100, true], [99, null]] as const) {
-    const state = { group: 10, known: ["10:1", "11:2"], peak: monitoredRun(clean, 0) };
-    cleanupIo(state, { stat: () => ({ rejected }), signal: () => assert.fail("must not signal an unreadable process") }).signal(11, "SIGTERM");
-    assert.deepEqual(state.peak.readErrorReasons, [{ site: "signal-stat", code: "parse-null", pid: 11, owned: null, rejected }]);
-    assert.equal(state.peak.readErrors, 1);
+test("a teardown round with an unreadable first read, second read and signal check is one affected round", async () => {
+  for (const [clean, verdict] of [[97, true], [96, null]] as const) {
+    const state = newState();
+    runLoop(clean, {}, state);
+    let time = 0;
+    let round = 0;
+    let stopped = false;
+    const signals: [number, string][] = [];
+    const known = new Set(state.known);
+    const io = cleanupIo(state, {
+      stat: (pid) => round === 1 ? { rejected: { field: "group", text: "-1" } } : row(pid, 10, 10, pid - 9),
+      signal: (pid, signal) => { signals.push([pid, signal]); stopped = true; },
+    }, () => {
+      round++;
+      const bad = round === 1 ? { first: inRounds(1, 99, unreadableStat), reread: inRounds(1, 11, unreadableStat) } : {};
+      return sample(state, known, loopIo(0, { ...bad, workers: stopped ? [] : [11] }));
+    });
+    // Round 1 is unreadable in all three reads, round 2 sends, round 3 sees the end.
+    assert.equal(await stopOwned(10, known, { ...io, now: () => time, sleep: async (ms: number) => { time += ms; } }), true);
+    assert.deepEqual(signals, [[11, "SIGTERM"]]);
+    assert.equal(state.peak.unreadableProcessEntries, 3);
+    assert.equal(state.peak.affectedRounds, 1);
+    assert.equal(state.peak.rounds, clean + 3);
     assert.equal(readingUnderLimit(state.peak), verdict);
-  }
-});
-
-test("two unreadable entries in one sample count as one sample", () => {
-  const peak = createPeak();
-  readRows(peak, leaseStatIo({ list: () => ["98", "99"], stat: (name) => `${name} (gone) S 1 -1` }), ownership());
-  assert.equal(peak.unreadableProcessEntries, 2);
-  assert.equal(peak.samplesWithUnreadableEntry, 1);
-});
-
-test("a real read error on the retry of an unreadable entry leaves the run without a verdict", () => {
-  for (const [code, verdict] of [["EIO", null], ["ESRCH", true]] as const) {
-    const peak = monitoredRun(100, 0);
-    let reads = 0;
-    readRows(peak, { list: () => ["99"], openStat: () => ({
-      read: () => { if (reads++ === 0) return fullStat(99, "S", 1, -1); throw Object.assign(new Error("private"), { code }); },
-      close: () => {},
-    }) }, ownership());
-    assert.equal(peak.readErrors, 1, code);
-    assert.equal(peak.readErrorReasons[0].code, code === "EIO" ? "EIO" : "parse-null");
-    assert.equal(peak.unreadableProcessEntries, code === "EIO" ? 0 : 1);
-    assert.equal(readingUnderLimit(peak), verdict, code);
-  }
-});
-
-test("unreadable entries in the scan and the signal checks of one teardown round count as one sample", () => {
-  const rejected = { field: "group" as const, text: "-1" };
-  for (const scanUnreadable of [false, true]) {
-    const state = { group: 10, known: ["10:1", "11:2"], peak: monitoredRun(100, 0) };
-    const io = cleanupIo(state, { stat: () => ({ rejected }), signal: () => assert.fail("must not signal") }, () =>
-      readRows(state.peak, leaseStatIo({ list: () => ["99"], stat: () => scanUnreadable ? fullStat(99, "S", 1, -1) : statText(row(99, 1, 99, 9)) }), ownership()));
-    io.read(); io.signal(11, "SIGTERM"); io.signal(12, "SIGTERM");
-    assert.equal(state.peak.unreadableProcessEntries, scanUnreadable ? 3 : 2);
-    assert.equal(state.peak.samplesWithUnreadableEntry, 1);
-    assert.equal(readingUnderLimit(state.peak), true);
-    io.read(); io.signal(11, "SIGTERM");
-    assert.equal(state.peak.samplesWithUnreadableEntry, 2);
-    assert.equal(readingUnderLimit(state.peak), null);
   }
 });
 
@@ -674,4 +731,29 @@ test("a signal held back by an unreadable or failed identity check is tried agai
     assert.equal(await stopOwned(10, new Set(state.known), { ...io, now: () => time, sleep: async (ms: number) => { time += ms; } }), true);
     assert.deepEqual(signals, [[11, "SIGTERM", 100], [11, "SIGKILL", 5100]], failure);
   }
+});
+
+test("a teardown round is affected once by its signal checks alone, and any other error there withholds the verdict", () => {
+  const start = (stat: () => { rejected: { field: "group"; text: string } }) => {
+    const state = newState();
+    runLoop(99, {}, state);
+    const io = cleanupIo(state, { stat, signal: () => assert.fail("must not signal") }, () => sample(state, new Set(state.known), loopIo(0)));
+    io.read();
+    return { state, io };
+  };
+  const unreadable = start(() => ({ rejected: { field: "group", text: "-1" } }));
+  unreadable.io.signal(11, "SIGTERM");
+  unreadable.io.signal(12, "SIGTERM");
+  assert.equal(unreadable.state.peak.unreadableProcessEntries, 2);
+  assert.equal(unreadable.state.peak.affectedRounds, 1);
+  assert.equal(unreadable.state.peak.rounds, 100);
+  assert.equal(readingUnderLimit(unreadable.state.peak), true);
+  unreadable.io.read();
+  unreadable.io.signal(11, "SIGTERM");
+  assert.equal(unreadable.state.peak.affectedRounds, 2);
+  assert.equal(readingUnderLimit(unreadable.state.peak), null);
+  const broken = start(() => { throw readError("EIO"); });
+  broken.io.signal(11, "SIGTERM");
+  assert.equal(broken.state.peak.affectedRounds, 0);
+  assert.equal(readingUnderLimit(broken.state.peak), null);
 });
