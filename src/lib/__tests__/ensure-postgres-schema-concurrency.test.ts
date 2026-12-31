@@ -51,11 +51,12 @@ const SETUP = [
   'CREATE SCHEMA IF NOT EXISTS "cinatra"',
   expect.stringContaining('CREATE TABLE IF NOT EXISTS "cinatra"."schema_setup"'),
   expect.stringContaining("is not the record of the schema setup"),
-  expect.stringContaining("AS current"),
+  // The number of a table can be the same in another cluster, so both are part of the record.
+  expect.stringMatching(/to_regclass[^]*pg_control_system[^]* AS current/),
   "CREATE SCHEMA IF NOT EXISTS cinatra",
   "UPDATE t SET slug = id WHERE slug IS NULL",
   "UPDATE t SET a = 1",
-  expect.stringContaining('INSERT INTO "cinatra"."schema_setup"'),
+  expect.stringMatching(/^INSERT INTO "cinatra"\."schema_setup"[^]*to_regclass[^]*pg_control_system/),
 ];
 
 vi.mock("@/lib/postgres-sync", () => ({

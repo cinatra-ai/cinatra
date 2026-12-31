@@ -23,7 +23,7 @@ import { statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
-import { setupRecordCheck, setupRecordTable, type SchemaStatement } from "@/lib/agent-run-created-at-schema";
+import { setupRecordCheck, setupRecordTable, setupRecordValue, type SchemaStatement } from "@/lib/agent-run-created-at-schema";
 import { quoteIdent } from "@/lib/agent-assigned-context-schema";
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
@@ -144,7 +144,8 @@ function setSchemaInitDoneMarker(schema: string): void {
 // So the setup leaves the hash of its statements in a table of its own, and a new process
 // compares it with the hash of its own list. Any change of the list is another hash, and
 // the list runs. The table goes with a dropped schema, and it is no setting that a person or
-// another part of the product writes.
+// another part of the product writes. Its number is part of the hash: a record that was loaded
+// from a dump does not count (see `setupRecordValue`).
 //
 // THE LOCK OF THE SETUP IS HELD FROM THE QUESTION TO THE END OF THE WORK, on one connection:
 // nobody else's setup or migration comes between the two. AND EVERY PROGRAM THAT CHANGES THE
@@ -172,7 +173,7 @@ function questionQueries(schema: string, hash: string): SchemaStatement[] {
     { text: `CREATE TABLE IF NOT EXISTS ${setupRecordTable(schema)} (statements_hash text PRIMARY KEY)` },
     setupRecordCheck(schema),
     {
-      text: `SELECT EXISTS (SELECT 1 FROM ONLY ${setupRecordTable(schema)} WHERE statements_hash = $1)
+      text: `SELECT EXISTS (SELECT 1 FROM ONLY ${setupRecordTable(schema)} WHERE statements_hash = ${setupRecordValue(schema)})
         AND to_regclass('public.member_org_user_uniq') IS NOT NULL
         AND (SELECT count(*) FROM pg_attribute WHERE attrelid = to_regclass($3) AND attnotnull
              AND attname IN ('owner_scope', 'binding_scope', 'source_kind', 'skill_slug')) = 4
@@ -290,7 +291,7 @@ export function ensurePostgresSchema() {
       },
       ...question,
       ...setup.map(({ text, values, everyNewProcess }) => ({ text, values, ...(everyNewProcess ? {} : { skipWhen }) })),
-      { text: `INSERT INTO ${setupRecordTable(postgresSchema)} (statements_hash) VALUES ($1)`, values: [hash], skipWhen },
+      { text: `INSERT INTO ${setupRecordTable(postgresSchema)} (statements_hash) VALUES (${setupRecordValue(postgresSchema)})`, values: [hash], skipWhen },
     ],
   });
   const isCurrent = results[skipWhen.result]?.rows[0]?.current === true;

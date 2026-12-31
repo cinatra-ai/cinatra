@@ -73,8 +73,16 @@ export function everyNewProcess(statement: SchemaStatement): SchemaStatement {
   return { ...statement, everyNewProcess: true };
 }
 
-/** The record of the last whole setup of a schema: one row with the hash of its list. */
+/** The record of the last whole setup of a schema: one row with the hash of `setupRecordValue`. */
 export const setupRecordTable = (schemaName: string) => `"${schemaName.replaceAll('"', '""')}"."schema_setup"`;
+
+const setupRecordName = (schemaName: string) => `to_regclass('${setupRecordTable(schemaName).replaceAll("'", "''")}')`;
+
+/** What the record holds: the hash of the list (`$1`), of the number of the record's own table and
+ *  of the cluster. A dump that is loaded makes the table anew, here or in another cluster, so a
+ *  record that comes with it does not count, and what the load lost is made by the next start. */
+export const setupRecordValue = (schemaName: string) =>
+  `encode(sha256(convert_to($1::text || ' ' || ${setupRecordName(schemaName)}::oid || ' ' || (SELECT system_identifier FROM pg_control_system()), 'UTF8')), 'hex')`;
 
 /** Fails unless the relation of that name is the record: a plain table with this one column. Sent
  *  before anything reads or changes it, so what somebody else has under the name stays as it is.
@@ -84,7 +92,7 @@ export const setupRecordCheck = (schemaName: string): { text: string } => ({
   text: `SELECT CASE WHEN c.relkind = 'r' AND ARRAY['statements_hash text'] = ARRAY(
       SELECT a.attname || ' ' || a.atttypid::regtype FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped)
     THEN true ELSE (c.relname || ' is not the record of the schema setup')::boolean END AS is_record
-    FROM pg_class c WHERE c.oid = to_regclass('${setupRecordTable(schemaName).replaceAll("'", "''")}')`,
+    FROM pg_class c WHERE c.oid = ${setupRecordName(schemaName)}`,
 });
 
 /** Part of the list itself, before every other table: whoever runs the list, in whatever

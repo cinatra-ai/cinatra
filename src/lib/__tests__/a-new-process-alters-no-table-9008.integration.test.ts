@@ -202,6 +202,8 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
     await admin.query(`CREATE DATABASE "${database}"`);
     const own = new URL(DB_URL);
     own.pathname = `/${database}`;
+    // Would take the place of the name that each program gets here.
+    own.searchParams.delete("application_name");
     ownUrl = own.toString();
     process.env.SUPABASE_DB_URL = ownUrl;
     process.env.SUPABASE_SCHEMA = schema;
@@ -306,6 +308,21 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
     await startHere(longer);
     const sends = await startBehindTheLock(1, () => db.query(`UPDATE "${schema}".schema_setup SET statements_hash = $1`, [ofThisList]));
     expect(sends).toEqual([ROWS]);
+    await expectUpToDate();
+  });
+
+  // A dump that is loaded makes each table anew and puts its rows in; the load can lose an index
+  // and still be taken (scripts/upgrade/postgres-upgrade-major.sh leaves that to the next start).
+  it("a record that came with the rows of a dump does not count", async () => {
+    await startHere();
+    const [before] = await record();
+    const name = `"${schema}".schema_setup`;
+    await db.query(`CREATE TABLE "${schema}".x9008_loaded (LIKE ${name} INCLUDING ALL); INSERT INTO "${schema}".x9008_loaded TABLE ${name};
+      DROP TABLE ${name}; ALTER TABLE "${schema}".x9008_loaded RENAME TO schema_setup; DROP INDEX "${schema}".representation_resource_idx`);
+    expect(await record()).toEqual([before]);
+    expect(await start()).toEqual(LIST);
+    expect(await rows(`SELECT 1 WHERE to_regclass('"${schema}".representation_resource_idx') IS NOT NULL`)).toHaveLength(1);
+    expect(await record()).not.toEqual([before]);
     await expectUpToDate();
   });
 
