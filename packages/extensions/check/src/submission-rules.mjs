@@ -18,11 +18,14 @@
 //   nothing but that alphabet and `=` count, and `=` itself does not; a line can stand in quotes
 //   of its own, with one joining sign on each side of them, or behind one of the comment marks
 //   `#`, `//` and `*`. A written line end (`\n` or `\r`, with one backslash or two) ends a line
-//   as well, so a key in one text of a JSON file is read; blanks and written
-//   tabs in front of such a line do not count. What stands beside the opening or the
-//   closing words counts as a line. Every other line between the two is skipped.
-//   Without its closing words a key is reported when the first line behind the opening words
-//   that is neither blank nor a header (`Name: value`) holds those 40 signs by itself.
+//   as well, so a key in one text of a JSON file is read; blanks and written tabs
+//   in front of such a line do not count. What stands beside the opening or the closing words
+//   counts as a line. Every other line between the two is skipped.
+//   Without its closing words a key is reported only as bare lines of a file: the opening words
+//   stand alone on their line, behind them come blank lines and headers (`Name: value`) alone, and
+//   the next line holds those 40 signs and nothing else. No quote, written line end or comment
+//   mark is read for it. A bare value of 40 such signs in that place, as a commit id, is reported
+//   as well;
 //   A key is reported in a README and a test file as well, also when it is marked as an example;
 // - install scripts: `scripts.preinstall`, `install`, `postinstall` and
 //   `prepare` of every package.json, at any depth;
@@ -30,9 +33,9 @@
 //   program by the first bytes of the file, whatever it is called.
 // Nothing beyond these forms is found. Known and not read: a key whose slashes or line ends
 // are written in another way (`\/`, `\u000a`), a comment mark or quotes around a line inside a
-// text with written line ends, a key without its closing words whose first line
-// is shorter, a password in an address (`scheme://user:password@host`), and native build files
-// other than `binding.gyp`.
+// text with written line ends, a key without its closing words that stands in quotes, in a text
+// with written line ends or in a comment, or whose first line is shorter, a password in an address
+// (`scheme://user:password@host`), and native build files other than `binding.gyp`.
 //
 // A file is read in parts, so that no list of all its lines is held. A part ends at the
 // first line end behind 65,536 characters, and is read with at least 4,096 of what follows.
@@ -91,13 +94,10 @@ const LINE_END = /\r\n|[\r\n\u2028\u2029]/g;
 
 const KEY_OPENS = /-{5}BEGIN ((?:(?:(?!-{5}).)*? )?PRIVATE KEY(?: BLOCK)?)-{5}/g;
 const COMMENT_MARK = /^(?:#|\/\/|\*)\s*/;
-const QUOTE = /["'`]/;
-// A line that begins with a quote. In front of it stands at most one sign that joins it to the text before: a plus, a point
-// or a comma.
-const QUOTED = /^(?:[+.,]\s*)?["'`]/;
-// What stands behind the closing quote of such a line: at most one sign that joins it to the next. The next line can go on
-// with a key in quotes on the same condition.
-const JOINS = /^\s*[,+;.\\]?$/;
+// The text in a pair of the same quotes, without that quote in it. In front of the quotes stands at most one sign that joins it
+// to the text before: a plus, a point or a comma. Behind them stands at most one that joins it to the next: one of these, a
+// semicolon or a backslash.
+const QUOTED = /^(?:[+.,]\s*)?(?:"([^"]*)"|'([^']*)'|`([^`]*)`)\s*[,+;.\\]?$/;
 // A line end as a text in quotes writes it, also when that text stands in another one.
 const WRITTEN_LINE_END = /\\{1,2}[rn]/g;
 // Blanks in front of a line whose line end is written; a tab can be written too.
@@ -112,40 +112,6 @@ function behindLineEnd(text, from) {
   return LINE_END.exec(text) ? LINE_END.lastIndex : text.length;
 }
 
-/** The number of backslashes directly before a place. */
-function slashesBefore(text, at) {
-  let first = at;
-  while (text[first - 1] === "\\") first -= 1;
-  return at - first;
-}
-
-/** The quote at a place: its sign and the backslashes before it, one when its text stands in another text. */
-const quoteAt = (text, at) => ({ sign: text[at], slashes: slashesBefore(text, at) });
-
-/** The place of the quote that closes a text, else -1. A quote inside the text has other backslashes before it,
- * and an apostrophe in a word closes none. */
-function closingQuote(text, from, { sign, slashes }) {
-  for (let at = text.indexOf(sign, from); at !== -1; at = text.indexOf(sign, at + 1)) {
-    if (sign === "'" && /^\w'\w/.test(text.slice(at - 1, at + 2))) continue;
-    if (slashesBefore(text, at) % (2 * slashes + 2) === slashes) return at;
-  }
-  return -1;
-}
-
-/** The quotes of the texts that are open at the end of the start of a line: the outermost one, and the one that stands there
- * itself. An apostrophe in a word opens none. */
-function openQuotes(start) {
-  const found = QUOTE.test(start.at(-1) ?? "") ? [quoteAt(start, start.length - 1)] : [];
-  const quotes = /(?<!\w)'|["`]/g;
-  for (let open; (open = quotes.exec(start)); ) {
-    const quote = quoteAt(start, open.index);
-    const end = closingQuote(start, quotes.lastIndex, quote);
-    if (end === -1) return [quote, ...found];
-    quotes.lastIndex = end + 1;
-  }
-  return found;
-}
-
 /** The lines of a text whose line ends are written, each without the blanks around it. */
 function* writtenLines(text) {
   let from = 0;
@@ -156,21 +122,15 @@ function* writtenLines(text) {
   yield text.slice(from).replace(INDENT, "").trimEnd();
 }
 
-/** A line without the quotes around it and the joining signs beside them, else the line as it is. */
-function withoutQuotes(line) {
-  const from = QUOTED.exec(line)?.[0].length;
-  if (from === undefined) return line;
-  const end = closingQuote(line, from, { sign: line[from - 1], slashes: 0 });
-  return end !== -1 && JOINS.test(line.slice(end + 1)) ? line.slice(from, end) : line;
-}
-
 /** The lines of a text, each without at most one comment mark and one pair of quotes around it. A line that itself begins
  * with two slashes loses them. One at a time: a text can have very many. */
 function* linesOf(text) {
   for (let at = 0, end; at < text.length; at = end) {
     end = behindLineEnd(text, at);
     const line = text.slice(at, end).trim().replace(COMMENT_MARK, "");
-    if (line !== "") yield* writtenLines(withoutQuotes(line));
+    if (line === "") continue;
+    const quoted = QUOTED.exec(line);
+    yield* writtenLines(quoted ? (quoted[1] ?? quoted[2] ?? quoted[3]) : line);
   }
 }
 
@@ -190,23 +150,16 @@ function holdsKey(lines) {
   return false;
 }
 
-/** The lines behind opening words that have no closing words: those of their own text, up to the first quote that closes
- * it or the text around it, and the next ones when nothing but a joining sign stands behind that quote. */
-function* linesBehind(text, quotes) {
-  const end = behindLineEnd(text, 0);
-  const beside = text.slice(0, end).trim();
-  const ends = quotes.map((quote) => closingQuote(beside, 0, quote)).filter((at) => at !== -1);
-  const closes = Math.min(beside.length, ...ends);
-  yield* writtenLines(ends.length ? beside.slice(0, closes - slashesBefore(beside, closes)) : beside);
-  if (JOINS.test(beside.slice(closes + 1))) yield* linesOf(text.slice(end));
-}
-
-/** Whether a key begins here: its first line behind blank ones and headers is long enough by itself, up to any quote in it. */
-function beginsKey(text, quotes) {
-  for (const line of linesBehind(text, quotes)) {
-    if (line === "" || HEADER.test(line)) continue;
-    const at = line.search(QUOTE);
-    return holdsKey([at === -1 ? line : line.slice(0, at - slashesBefore(line, at))]);
+/** Whether a key without closing words begins at a place behind its opening words: nothing else stands on their line, and the
+ * first line behind blank ones and headers holds the text of a key and nothing else. No quote, written line end or comment
+ * mark is read here. The line is read whole, also when the next key opens in it. */
+function beginsKey(text, from, until) {
+  let at = behindLineEnd(text, from);
+  if (text.slice(from, at).trim() !== "") return false;
+  for (let end; at < until; at = end) {
+    end = behindLineEnd(text, at);
+    const line = text.slice(at, end).trim();
+    if (line !== "" && !HEADER.test(line)) return holdsKey([line]);
   }
   return false;
 }
@@ -217,16 +170,19 @@ function privateKeyLines(text, most) {
   const opens = text.matchAll(KEY_OPENS);
   let line = 1;
   let start = 0;
+  let last = 0;
   let next = behindLineEnd(text, 0);
   for (let open = opens.next().value, then; open && lines.length < most; open = then) {
     then = opens.next().value;
     const { 0: words, 1: type, index } = open;
     for (; next <= index; line += 1) [start, next] = [next, behindLineEnd(text, next)];
-    const key = text.slice(index + words.length, then?.index);
+    const from = index + words.length;
+    const key = text.slice(from, then?.index);
     const closes = key.indexOf(`-----END ${type}-----`);
-    if (closes === -1 ? beginsKey(key, openQuotes(text.slice(start, index))) : holdsKey(linesOf(key.slice(0, closes)))) lines.push(line);
-    // What stands before these words on the line is not read again for the next ones.
-    start = index + words.length;
+    // Without closing words the opening words stand alone on their line; no others stand before them on it.
+    const alone = () => last <= start && text.slice(start, index).trim() === "";
+    if (closes === -1 ? alone() && beginsKey(text, from, then?.index ?? text.length) : holdsKey(linesOf(key.slice(0, closes)))) lines.push(line);
+    last = from;
   }
   return lines;
 }

@@ -331,15 +331,10 @@ describe("private keys", () => {
     ["an encrypted key without its closing words", "a.pem", text(cut(ENCRYPTED)), text([...ENCRYPTED.slice(0, 4), "...", signs(40)])],
     ["a PGP private key block without its closing words", "a.asc", text(cut(PGP)), text(cut(keyBlock("PGP PUBLIC KEY BLOCK")))],
     ["a key with the closing words of another type", "a.pem", text([...cut(ENCRYPTED), LAST]), text([ENCRYPTED[0], "...", signs(40), LAST])],
-    ["a key without its closing words in a JSON file", "a.json", inJson(cut(keyBlock())), inJson([FIRST, "...", signs(40)])],
-    ["a key of one line without its closing words, up to its quote", "a.json", JSON.stringify({ key: text(cut(SHORT)), more: 1 }), JSON.stringify({ key: text([FIRST, signs(39)]), more: signs(40) })],
-    ["a key without its closing words in a comment", "a.py", cut(keyBlock()).map((line) => `# ${line}`).join("\n"), text([`# ${FIRST}`, "# is how it begins", `# ${signs(40)}`])],
-    ["a key without its closing words in a list of texts", "a.js", `[${cut(keyBlock()).map((line) => `"${line}",`).join("\n")}]`, text([`if (key.startsWith("${FIRST}")) {`, `  "${signs(40)}"`])],
     ["a key in texts that a plus joins in front", "a.js", joined(keyBlock(), "+", "\\n"), joined(short(), "+", "\\n")],
     ["a key in texts that a point joins in front", "a.php", joined(keyBlock(), ".", "\\n"), joined(short(), ".", "\\n")],
     ["a key in texts that a comma parts in front", "a.sql", joined(keyBlock(), ","), joined(short(), ",")],
     ["a key in joined texts, each with the line end in front of it", "a.js", joined(keyBlock().map((line) => `\\n${line}`), "+"), joined(short().map((line) => `\\n${line}`), "+")],
-    ["a key without its closing words in joined texts", "a.js", joined(cut(keyBlock()), "+", "\\n"), joined([FIRST, "...", signs(40)], "+", "\\n")],
   ])("are found in a package with %s, no output holds a part of it, and the same without a key is not reported", async (_what, path, key, none) => {
     const packed = (content) => [file("package.json", '{"name":"made-up"}'), file(path, `made up\n${content}\n`)];
     for (const [road, severity] of [["submission", "error"], ["install", "warning"]]) {
@@ -350,77 +345,74 @@ describe("private keys", () => {
     }
   });
 
-  // Written line ends: each line is trimmed like a line of the file, and one text ends at its own quote.
+  // Written line ends: each line is trimmed like a line of the file. Wrong code: the trim comes before the split.
   const within = (lines) => JSON.stringify({ key: lines.join("\n"), more: 1 });
   const nested = (value) => JSON.stringify({ all: JSON.stringify(value) });
   const OPENS = PGP[0];
   const HEADERS = ["Comment: Alice's backup", 'Comment: the "old" key', "Comment: a `made` up key", "Comment: C:\\"];
   const FORTY = [signs(40), signs(39)];
   it.each([
-    // Wrong code: the trim comes before the split.
     ...[" ", "    ", "\t", " \t\t"].flatMap((blank) => [
-      [`a whole key whose lines begin with ${JSON.stringify(blank)}`, ...FORTY.map((key) => within([FIRST, `${blank}${key} `, `${blank}${LAST}`]))],
+      [`lines that begin with ${JSON.stringify(blank)}`, ...FORTY.map((key) => within([FIRST, `${blank}${key} `, `${blank}${LAST}`]))],
       [`the same in a JSON text in a JSON file, with ${JSON.stringify(blank)}`, ...FORTY.map((key) => nested({ key: [FIRST, `${blank}${key}`, `${blank}${LAST}`].join("\r\n") }))],
-      [`an open key with a header, both behind ${JSON.stringify(blank)}`, ...FORTY.map((key) => within([FIRST, `${blank}X-Made: up`, blank, `${blank}${key}`]))],
     ]),
-    ["a quoted line with blanks inside its quotes", ...FORTY.map((key) => [FIRST, `"  ${key} ",`, LAST].join("\n"))],
-    // Wrong code: the backslash of the closing quote stays on the key.
-    ["an open key up to the end of a JSON text in a JSON file", ...FORTY.map((key) => nested({ key: `${FIRST}\n${key}` }))],
-    ["the same with the other line ends", ...FORTY.map((key) => nested({ key: `${FIRST}\r\n${key}`, more: signs(40) }))],
-    ["the same behind a line end in front of the opening words", ...FORTY.map((key) => nested({ key: `\n${OPENS}\n${HEADERS[0]}\n\n${key}` }))],
-    // Wrong code: any quote ends the text.
+    ["blanks inside the quotes of a line", ...FORTY.map((key) => [FIRST, `"  ${key} ",`, LAST].join("\n"))],
     ...HEADERS.flatMap((header) => [
-      [`an open key behind ${header} in a JSON file`, ...FORTY.map((key) => within([OPENS, header, "", key]))],
-      [`an open key behind ${header} in a JSON text in a JSON file`, ...FORTY.map((key) => nested({ key: [OPENS, header, "", key].join("\n") }))],
-      [`an open key behind other words and ${header}`, ...FORTY.map((key) => within([`Bob's "own" key: ${OPENS}`, header, "", key]))],
-      [`an open key behind ${header} in joined texts`, ...FORTY.map((key) => [OPENS, header, "", key].map((line) => `${JSON.stringify(`${line}\n`)} +`).join("\n"))],
-      [`a whole key behind ${header} in one quoted line`, ...FORTY.map((key) => [FIRST, JSON.stringify(`${header}\n${key}\n`), LAST].join("\n"))],
-      [`an open key behind ${header} without quotes`, ...FORTY.map((key) => `# Alice's KEY=${[OPENS, header, "", key].join("\\n")}`)],
+      [`${header} in a JSON file`, ...FORTY.map((key) => within([OPENS, header, "", key, PGP.at(-1)]))],
+      [`${header} in a JSON text in a JSON file`, ...FORTY.map((key) => nested({ key: [OPENS, header, "", key, PGP.at(-1)].join("\n") }))],
+      [`${header} and the key in one quoted line`, ...FORTY.map((key) => [FIRST, JSON.stringify(`${header}\n${key}\n`), LAST].join("\n"))],
+      [`${header} and the key at the end of one line in other quotes`, ...FORTY.map((key) => [FIRST, `${header.includes("'") ? '"' : "'"}${header}\\n${key}${header.includes("'") ? '"' : "'"},`, LAST].join("\n"))],
     ]),
-    ["an open key in single quotes, with double quotes in its header", ...FORTY.map((key) => `const key = '${[OPENS, HEADERS[1], "", key].join("\\n")}';`)],
-    ["an open key in single quotes, with a written apostrophe in its header", ...FORTY.map((key) => `const key = '${[OPENS, "Comment: Alice\\'s backup", "", key].join("\\n")}';`)],
-    ["a second open key on a line", ...FORTY.map((key) => JSON.stringify([FIRST, `made up ${OPENS}\n${HEADERS[0]}\n\n${key}`]))],
-  ])("are read as one text in %s, with 40 signs and not with 39", async (_what, key, none) => {
+  ])("are found with their closing words behind %s, with 40 signs and not with 39", async (_what, key, none) => {
     expect(await scan("a.txt", key)).toEqual([secret("a.txt", 1)]);
     expect(await scan("a.txt", none)).toEqual([]);
   });
 
-  // Wrong code: only the quote directly before the opening words ends the text, not that of the text around it.
-  const quotedLines = (lines, join) => lines.map((line) => `${JSON.stringify(line)}${join}`).join("\n");
+  // A key without its closing words is read as bare lines of a file, and in no other form.
   it.each([
-    ...['"""', "'''", "KEY='", 'KEY="', '{"key": "'].flatMap((before) => [
-      [`a list of texts in a JSON file, behind ${before}`, ...FORTY.map((key) => quotedLines([`K = ${before}${FIRST}\n`, `${key}\n`, `${before}\n`], ","))],
-      [`joined texts, behind ${before} and with a header`, ...FORTY.map((key) => quotedLines([`${before}${OPENS}\n${HEADERS[0]}\n`, "\n", `${key}${before.at(-1)}\n`], " +"))],
-      [`a list of texts behind ${before} with the closing words of another type`, ...FORTY.map((key) => quotedLines([`${before}${FIRST}\n`, `${key}\n`, ENCRYPTED.at(-1)], ","))],
-    ]),
-    ["joined texts in single quotes that hold a JSON text", ...FORTY.map((key) => `x = '{"key": "${FIRST}\\n' +\n'${key}"}';`)],
-  ])("are read on in the next line when the text around an inner quote ends, in %s", async (_what, key, none) => {
-    expect(await scan("a.txt", key)).toEqual([secret("a.txt", 1)]);
-    expect(await scan("a.txt", none)).toEqual([]);
+    ...HEADERS.map((header) => [`the header ${header}`, (key) => [OPENS, header, "", key]]),
+    ["blanks around each line", (key) => [`  ${FIRST}\t`, "  X-Made: up", " ", `\t${key} `]],
+    ["a header that opens a public key", (key) => [FIRST, `Comment: ${keyBlock("PUBLIC KEY")[0]}`, key]],
+    ["other text behind its first line", (key) => [FIRST, key, '", more: 1']],
+    ["the closing words of another type", (key) => [FIRST, key, ENCRYPTED.at(-1)]],
+    ["another key behind it", (key) => [FIRST, key, FIRST]],
+  ])("without closing words are found with %s, with 40 signs and not with 39", async (_what, lines) => {
+    for (const end of ["\n", "\r\n", "\r", "\u2028"]) {
+      expect(await scan("a.txt", ["made up", ...lines(signs(40))].join(end))).toEqual([secret("a.txt", 2)]);
+      expect(await scan("a.txt", ["made up", ...lines(signs(39))].join(end))).toEqual([]);
+    }
   });
-
-  // Wrong code: a header line runs over the end of its text.
   it.each([
-    ["a JSON file", JSON.stringify({ key: `${FIRST}\nVersion: 1`, more: `x\n${signs(40)}` })],
-    ["a JSON text in a JSON file", nested({ key: `${FIRST}\nVersion: 1`, more: `x\n${signs(40)}` })],
-    ["a JSON file, behind other words", JSON.stringify({ key: `Bob's key: ${FIRST}\nVersion: 1`, more: `x\n${signs(40)}` })],
-    ["a text that ends in a backslash", JSON.stringify({ key: `${FIRST}\nPath: C:\\`, more: `x\n${signs(40)}` })],
-    ["code that goes on", `if (x.startsWith("${FIRST}\\nVersion: 1")) {\n  "${signs(40)}"`],
-  ])("do not go on behind the end of a text with a header alone in %s", async (_what, text) => {
-    expect(await scan("a.txt", text)).toEqual([]);
+    // Fine work: the opening words are named, and a value that is no key stands behind them.
+    ["a word with an apostrophe behind 40 signs in a JSON file", within([FIRST, `${signs(40)}'s example`])],
+    ["another value of a JSON text in a JSON file", nested({ key: `\n${FIRST}\nVersion: 1`, more: `x\n${signs(40)}\n` })],
+    ["a template text of two lines that ends in a header", `if (x.startsWith(\`${FIRST}\nVersion: 1\`)) {\n  "${signs(40)}"`],
+    ["a template text that begins with the opening words on a line of their own", `const a = \`\n${FIRST}\nVersion: 1\`;\nconst b = "${signs(40)}";`],
+    ["another value of a JSON file", JSON.stringify({ key: `${FIRST}\nVersion: 1`, more: `x\n${signs(40)}` })],
+    ...[")) {", '" || x', '"], [', '": 1,', '"', '",', '\\n" +', " is the first line."].map((behind) => [`the opening words and ${behind}`, `"${FIRST}${behind}\n${signs(40)}`]),
+    ["the opening words with a word in front", `made up ${FIRST}\n${signs(40)}`],
+    ["the opening words with a word behind", `${FIRST} made up\n${signs(40)}`],
+    ["the opening words twice on a line", `${FIRST} ${FIRST}\n${signs(40)}`],
+    ["another line before the value", text([FIRST, "...", signs(40)])],
+    ["a sign behind the value", text([FIRST, `${signs(40)},`])],
+    ["40 signs in front of other opening words", `${FIRST}\n${signs(40)}${SHORT[0]}`],
+    // Stated limits: a key that is cut off in a text or a comment.
+    ["a key in a JSON file, a stated limit", inJson(cut(keyBlock()))],
+    ["a key in a JSON text in a JSON file, a stated limit", nested({ key: text(cut(SHORT)) })],
+    ["a key in a settings file, a stated limit", `KEY=${cut(keyBlock()).join("\\n")}`],
+    ["a key behind comment marks, a stated limit", text(cut(keyBlock()).map((line) => `# ${line}`))],
+    ["a key in a list of texts, a stated limit", text(cut(keyBlock()).map((line) => `"${line}",`))],
+    ["a key in joined texts, a stated limit", joined(cut(keyBlock()), "+", "\\n")],
+    ["a key in one text of code, a stated limit", text([`const key = \`${FIRST}`, ...REST.slice(0, -1)])],
+  ])("without closing words are not reported for %s", async (_what, content) => {
+    expect(await scan("a.txt", content)).toEqual([]);
+  });
+  it("without closing words are reported also for a bare value of 40 signs, such as a commit id, on the first line behind them: a stated limit", async () => {
+    expect(await scan("README.md", text(["It begins like this:", "", FIRST, "", "0123456789abcdef".repeat(3).slice(0, 40)]))).toEqual([secret("README.md", 3)]);
   });
 
   it("do not count behind comment marks or quotes inside a text with written line ends: a stated limit", async () => {
     for (const line of [`# ${signs(40)}`, `'${signs(40)}'`]) expect(await scan("a.txt", within([FIRST, line, LAST]))).toEqual([]);
-  });
-
-  it("without closing words are not looked for behind code that only names the opening words", async () => {
-    for (const behind of [")) {", "\" || x", "\"], [", "\": 1,", " is the first line."]) {
-      expect(await scan("a.js", [`"${FIRST}${behind}`, `"${signs(40)}",`].join("\n"))).toEqual([]);
-    }
-    for (const behind of ["\"", "\",", "\\n\" +", "\";"]) {
-      expect(await scan("a.js", [`"${FIRST}${behind}`, `"${signs(40)}",`].join("\n"))).toEqual([secret("a.js", 1)]);
-    }
   });
 
   it("are searched in one line with ten million written line ends, blanks or backslashes", async () => {
@@ -433,14 +425,13 @@ describe("private keys", () => {
     }
   }, 60_000);
 
-  it("are searched in one line with ten million signs in front of the opening words, and with very many opening words", async () => {
-    const [key, none] = FORTY.map((end) => [OPENS, HEADERS[0], "", end].join("\\n"));
-    for (const filler of ['"', "'", "\\", '\\"', "a' ", " "]) {
+  it("without closing words are searched behind ten million blanks, headers and opening words", async () => {
+    for (const filler of [" ", "\n", "A: b\n", " \t\n"]) {
       const long = filler.repeat(10_000_000 / filler.length);
-      expect(await scan("a.txt", `${long} KEY=${none}`)).toEqual([]);
-      expect(await scan("a.txt", `${long}\n"${key}"`)).toEqual([secret("a.txt", 2)]);
+      expect(await scan("a.txt", `${FIRST} \n${long}\n${signs(39)}`)).toEqual([]);
+      expect(await scan("a.txt", `${FIRST} \n${long}\n${signs(40)}`)).toEqual([secret("a.txt", 1)]);
     }
-    expect(await scan("a.txt", `"made up ${OPENS} `.repeat(200_000))).toEqual([]);
+    expect(await scan("a.txt", `${" ".repeat(5_000_000)}${`${FIRST} `.repeat(200_000)}\n${signs(40)}`)).toEqual([]);
   }, 60_000);
 
   it("are reported each on its line, beside a token and behind opening words alone, in a README and in a test file, also when they are marked as an example", async () => {
