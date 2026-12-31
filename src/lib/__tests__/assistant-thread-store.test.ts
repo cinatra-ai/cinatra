@@ -5,6 +5,11 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
 const runPostgresQueriesSync = vi.fn();
+const runPostgresQueriesAsync = vi.fn();
+vi.mock("@/lib/postgres-async", () => ({
+  getPostgresAsyncPool: vi.fn(),
+  runPostgresQueriesAsync: (...a: unknown[]) => runPostgresQueriesAsync(...a),
+}));
 
 vi.mock("@/lib/postgres-sync", () => ({
   runPostgresQueriesSync: (...a: unknown[]) => runPostgresQueriesSync(...a),
@@ -34,10 +39,10 @@ import {
   bindAssistantThread,
   readAssistantThreadBinding,
   threadBindingOf,
-  getAssistantThreadByIdInContainer,
   ensureThreadSlug,
   readAssistantTurnActivityByRunId,
 } from "../assistant-thread-store";
+import * as snapshot from "../assistant-thread-snapshot";
 import type { AssistantThread, AssistantTurn } from "../assistant-thread-store";
 
 describe("pure row mappers", () => {
@@ -1675,7 +1680,11 @@ describe("thread binding (AC#4)", () => {
 // addressable by its stable id, scoped to the EXACT container, before its
 // title-slug mints.
 describe("getAssistantThreadByIdInContainer (cinatra#2562)", () => {
-  beforeEach(() => runPostgresQueriesSync.mockReset());
+  beforeEach(() => runPostgresQueriesAsync.mockReset());
+
+  /** An awaited read since cinatra#9008. */
+  const byId = async (...args: Parameters<typeof snapshot.getAssistantThreadByIdInContainer>) =>
+    snapshot.getAssistantThreadByIdInContainer(...args);
 
   const UUID = "11111111-1111-1111-1111-111111111111";
   const row = (over: Record<string, unknown> = {}) => ({
@@ -1693,45 +1702,40 @@ describe("getAssistantThreadByIdInContainer (cinatra#2562)", () => {
     ...over,
   });
 
-  it("returns null for a non-UUID-shaped value WITHOUT hitting the DB", () => {
-    const t = getAssistantThreadByIdInContainer("@example/helper-assistant", null, "not-a-uuid");
-    expect(t).toBeNull();
-    expect(runPostgresQueriesSync).not.toHaveBeenCalled();
+  it("returns null for a non-UUID-shaped value WITHOUT hitting the DB", async () => {
+    await expect(byId("@example/helper-assistant", null, "not-a-uuid")).resolves.toBeNull();
+    expect(runPostgresQueriesAsync).not.toHaveBeenCalled();
   });
 
-  it("returns the thread when the id resolves inside the EXACT container", () => {
-    runPostgresQueriesSync.mockReturnValue([{ rows: [row()] }]);
-    const t = getAssistantThreadByIdInContainer("@example/helper-assistant", null, UUID);
-    expect(t?.id).toBe(UUID);
+  it("returns the thread when the id resolves inside the EXACT container", async () => {
+    runPostgresQueriesAsync.mockResolvedValue([{ rows: [row()] }]);
+    await expect(byId("@example/helper-assistant", null, UUID)).resolves.toMatchObject({ id: UUID });
   });
 
-  it("returns null when the thread belongs to a DIFFERENT assistant package", () => {
-    runPostgresQueriesSync.mockReturnValue([
+  it("returns null when the thread belongs to a DIFFERENT assistant package", async () => {
+    runPostgresQueriesAsync.mockResolvedValue([
       { rows: [row({ assistant_package: "@cinatra-ai/wordpress-assistant" })] },
     ]);
-    const t = getAssistantThreadByIdInContainer("@example/helper-assistant", null, UUID);
-    expect(t).toBeNull();
+    await expect(byId("@example/helper-assistant", null, UUID)).resolves.toBeNull();
   });
 
-  it("returns null when the thread belongs to a DIFFERENT instance", () => {
-    runPostgresQueriesSync.mockReturnValue([
+  it("returns null when the thread belongs to a DIFFERENT instance", async () => {
+    runPostgresQueriesAsync.mockResolvedValue([
       { rows: [row({ assistant_package: "@cinatra-ai/wordpress-assistant", instance_id: "site-9" })] },
     ]);
-    const t = getAssistantThreadByIdInContainer("@cinatra-ai/wordpress-assistant", "site-A", UUID);
-    expect(t).toBeNull();
+    await expect(byId("@cinatra-ai/wordpress-assistant", "site-A", UUID)).resolves.toBeNull();
   });
 
-  it("returns null when no thread carries the id", () => {
-    runPostgresQueriesSync.mockReturnValue([{ rows: [] }]);
-    const t = getAssistantThreadByIdInContainer("@example/helper-assistant", null, UUID);
-    expect(t).toBeNull();
+  it("returns null when no thread carries the id", async () => {
+    runPostgresQueriesAsync.mockResolvedValue([{ rows: [] }]);
+    await expect(byId("@example/helper-assistant", null, UUID)).resolves.toBeNull();
   });
 
-  it("matches an unbound (null/null) container exactly", () => {
-    runPostgresQueriesSync.mockReturnValue([
+  it("matches an unbound (null/null) container exactly", async () => {
+    runPostgresQueriesAsync.mockResolvedValue([
       { rows: [row({ assistant_package: null, instance_id: null })] },
     ]);
-    expect(getAssistantThreadByIdInContainer(null, null, UUID)?.id).toBe(UUID);
+    await expect(byId(null, null, UUID)).resolves.toMatchObject({ id: UUID });
   });
 });
 

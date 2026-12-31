@@ -20,9 +20,9 @@ import {
   getAssistantThreadByTeamId,
   renameAssistantThread,
   setAssistantThreadPauseParticipant,
-  listAssistantThreadSummariesForOwnerInOrg,
   type ThreadOwnership,
 } from "@/lib/assistant-thread-store";
+import { listAssistantThreadSummariesForOwnerInOrg } from "@/lib/assistant-thread-snapshot";
 import { betterAuthDb } from "@/lib/better-auth-db";
 import { sql } from "drizzle-orm";
 import { classifyMentions } from "./classify-mentions";
@@ -88,7 +88,8 @@ export async function fetchChatThreads(): Promise<ThreadSummary[]> {
   // (the ownerless-quarantine seam). Ordered createdAt DESC by the store op.
   // Fail-closed with an empty list when there is no active org.
   if (!activeOrgId) return [];
-  return listAssistantThreadSummariesForOwnerInOrg(activeOrgId, session.user.id, 200, { forOwner: true }).map((t) => ({
+  const threads = await listAssistantThreadSummariesForOwnerInOrg(activeOrgId, session.user.id, 200, { forOwner: true });
+  return threads.map((t) => ({
     id: t.id,
     title: t.title ?? "",
     createdAt: t.createdAt,

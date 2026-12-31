@@ -312,7 +312,7 @@ export function schemaIdent(): string {
 
 /** Canonical UUID shape (the `id` column's Postgres type, and the shape a
  *  title-slug must never take — see the allocator note above). */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * The `uniqueTail` passed to `allocateByAttempt`'s GUARANTEED-unique last
@@ -580,35 +580,6 @@ export function getAssistantThreadBySlug(
   return row ? mapAssistantThreadRow(row) : null;
 }
 
-/**
- * Resolve a thread by its durable id, scoped to the EXACT container
- * (assistantPackage, instanceId) — the /chat route guard's pre-slug fallback
- * (cinatra#2562): a thread is addressable by id before its title-slug mints,
- * so `pushChatUrl` builds `/chat/<vendor>/<slug>/[<instance>/]<id>` in that
- * window, and the guard tries this lookup FIRST (before the slug lookup —
- * see the allocator note above on why id-first is safe: no stored title_slug
- * is ever UUID-shaped, so this only ever matches a real id). Container-scoped
- * so an id belonging to a different assistant/instance never resolves as
- * though this route addressed it — mirrors {@link getAssistantThreadBySlug}'s
- * scoping. Returns null for a non-UUID-shaped value (checked before touching
- * the database — a non-UUID param would otherwise throw a Postgres "invalid
- * input syntax for type uuid" error), an absent thread, or a container
- * mismatch. No authorization beyond the container match — the caller applies
- * the actor's audience/thread-access policy exactly like the slug lookup.
- */
-export function getAssistantThreadByIdInContainer(
-  assistantPackage: string | null,
-  instanceId: string | null,
-  threadId: string,
-): AssistantThread | null {
-  if (!UUID_RE.test(threadId)) return null;
-  const thread = getAssistantThread(threadId);
-  if (!thread) return null;
-  if ((thread.assistantPackage ?? null) !== (assistantPackage ?? null)) return null;
-  if ((thread.instanceId ?? null) !== (instanceId ?? null)) return null;
-  return thread;
-}
-
 // ---------------------------------------------------------------------------
 // The IMPLICIT-DEFAULT container (cinatra#2642) — an UNBOUND thread's home.
 //
@@ -698,7 +669,7 @@ export function isImplicitDefaultThreadEligible(
  * Resolve an UNBOUND thread the ACTOR OWNS by its durable id, as though it sat
  * in the implicit-default container (cinatra#2642). READ-ONLY. Returns null for
  * a non-UUID-shaped value (checked before touching the database, exactly like
- * {@link getAssistantThreadByIdInContainer}), an absent row, or a row failing
+ * `getAssistantThreadByIdInContainer`), an absent row, or a row failing
  * {@link isImplicitDefaultThreadEligible}.
  */
 export function getOwnedUnboundAssistantThreadById(
@@ -1839,69 +1810,21 @@ export type AssistantThreadSummary = {
   updatedAt: string;
 };
 
-/** List the durable-content thread SUMMARIES owned by one user within one org
- *  (cinatra#1037 P5.6 PR2 CUTOVER) — the structured replacement for the flat
- *  /chat list's `readChatThreadsFromDatabase()` scan on the #134 org+owner
- *  audience seam (handleListAssistantThreads / users/[userId] / fetchChatThreads).
- *  Scoped in BOTH axes via the structured mirror's `org_id` + `owner_user_id`
- *  anchors (chat_threads carries neither): only rows the caller OWNS AND anchored
- *  to the acting org. A person's own thread that names a team is listed with
- *  `forOwner` only (cinatra#7807): where its org anchor is the acting org, or,
- *  without an anchor, where the team's organization is. The person's chat
- *  lists ask for that; the profile box does not. Excludes
- *  PRE-CUTOVER threads — a thread is listable iff it
- *  has >=1 legacy-mirror content turn (the SAME durable-content predicate as
- *  listAssistantThreadIdsWithDurableContent, applied as a correlated EXISTS so the
- *  scope + content gate + ordering are one indexed scan). Team threads
- *  (owner_user_id NULL, team_id set) never enter an owner-scoped list. Ordered
- *  createdAt DESC to match the PINNED legacy sidebar ordering (#1037 PR2). */
-export function listAssistantThreadSummariesForOwnerInOrg(
-  orgId: string,
-  ownerUserId: string,
-  limit = 200,
-  { forOwner = false }: { forOwner?: boolean } = {},
-): AssistantThreadSummary[] {
-  ensurePostgresSchema();
-  const schema = schemaIdent();
-  const prefix = RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX;
-  const [res] = runPostgresQueriesSync({
-    connectionString: getPostgresConnectionString(),
-    queries: [
-      {
-        text: `SELECT at.id, at.owner_user_id, at.team_id, at.origin, at.title, at.assistant_package, at.instance_id, at.title_slug, at.created_at, at.updated_at
-               FROM "${schema}"."assistant_threads" at
-               WHERE at.owner_user_id = $2
-                 AND ((at.org_id = $1 AND ($4::boolean OR at.team_id IS NULL))
-                      OR ($4::boolean AND at.org_id IS NULL AND at.team_id IN
-                          (SELECT t.id FROM public."team" t WHERE t."organizationId" = $1)))
-                 AND EXISTS (
-                   SELECT 1 FROM "${schema}"."assistant_turns" tt
-                   WHERE tt.thread_id = at.id
-                     AND tt.content IS NOT NULL
-                     AND tt.run_id IS NULL
-                     AND tt.id LIKE '${prefix}%'
-                 )
-               ORDER BY at.created_at DESC, at.id
-               LIMIT $3`,
-        values: [orgId, ownerUserId, limit, forOwner],
-      },
-    ],
-  });
-  return (res?.rows ?? []).map((r) => {
-    const row = r as Record<string, unknown>;
-    return {
-      id: String(row.id),
-      title: toStringOrNull(row.title),
-      ownerUserId: toStringOrNull(row.owner_user_id),
-      teamId: toStringOrNull(row.team_id),
-      origin: toOriginOrNull(row.origin),
-      assistantPackage: toStringOrNull(row.assistant_package),
-      instanceId: toStringOrNull(row.instance_id),
-      titleSlug: toStringOrNull(row.title_slug),
-      createdAt: toIso(row.created_at),
-      updatedAt: toIso(row.updated_at),
-    };
-  });
+/** An `assistant_threads` row as the summary the lists show. The lists themselves are
+ *  awaited reads and live in `assistant-thread-snapshot.ts` (cinatra#9008). */
+export function mapAssistantThreadSummaryRow(row: Record<string, unknown>): AssistantThreadSummary {
+  return {
+    id: String(row.id),
+    title: toStringOrNull(row.title),
+    ownerUserId: toStringOrNull(row.owner_user_id),
+    teamId: toStringOrNull(row.team_id),
+    origin: toOriginOrNull(row.origin),
+    assistantPackage: toStringOrNull(row.assistant_package),
+    instanceId: toStringOrNull(row.instance_id),
+    titleSlug: toStringOrNull(row.title_slug),
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+  };
 }
 
 // ---------------------------------------------------------------------------
