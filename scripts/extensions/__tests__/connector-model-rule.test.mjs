@@ -236,11 +236,9 @@ export const others = [import("@spark/sdk-colors"), import("zod"), import("./lib
     ["a dot after its host", "https://api.spark.example./v1"],
     ["backslashes for its slashes", "https:\\\\api.spark.example/v1"],
     ["no slashes", "https:api.spark.example/v1"],
-    ["a control character before it", "\\u0001https://api.spark.example/v1"],
+    ["a control character before it", "\u0001https://api.spark.example/v1"],
   ])("is refused with an address that has %s", (_what, address) => {
-    // As the source writes it: the line break and the backslashes are escapes of the string.
-    const written = address.includes("\n") ? address.replace("\n", "\\n") : address;
-    expect(beside(connector(`export const ask = () => fetch("${written}");\n`))).toEqual([HOST]);
+    expect(beside(connector(`export const ask = () => fetch(${JSON.stringify(address)});\n`))).toEqual([HOST]);
   });
 
   it("is refused with the provider's host with a dot after it", () => {
