@@ -64,6 +64,12 @@ function connectionErrors(server) {
   server.on("connection", (socket) => socket.on("error", (error) => codes.push(error.code)));
   return codes;
 }
+/** Watches `console` and the two output streams; the function gives what was written through them. */
+function printing() {
+  const names = ["error", "log", "warn", "info", "debug", "trace", "dir", "table"];
+  const spies = [...names.map((name) => vi.spyOn(console, name)), vi.spyOn(process.stdout, "write"), vi.spyOn(process.stderr, "write")];
+  return () => spies.flatMap((spy) => spy.mock.calls);
+}
 /** A run that only records what it was given. */
 function recorded() {
   const given = [];
@@ -340,7 +346,7 @@ describe("POST /check", () => {
     expect([server.requestTimeout, server.headersTimeout, server.connectionsCheckingInterval]).toEqual([REQUEST_TIME_LIMIT_MS, REQUEST_TIME_LIMIT_MS, TIMEOUT_CHECK_MS]);
   });
 
-  it("leaves a request with fewer bytes of body than declared its run until its time is up, then ends it with 408", async () => {
+  it("gives the run to a request with fewer bytes than declared, ends it with 408 once its time is up, and is then free", async () => {
     const { run, given } = recorded();
     const { port, logged, server } = await serve({ run, requestTimeMs: 10_000, checkEveryMs: 100 });
     const arrived = new Promise((done) => server.once("request", done));
@@ -447,7 +453,7 @@ describe("POST /check", () => {
     expect(given).toEqual(["abcd"]);
   });
 
-  it("takes only the first request of a connection, so that no run goes unheard", async () => {
+  it("takes only the first request of a connection, and runs nothing for the one behind it", async () => {
     const { run, given } = recorded();
     const { port, server } = await serve({ run });
     const reached = [];
@@ -662,7 +668,7 @@ describe("POST /check", () => {
     expect(given).toEqual(["abcd"]);
   });
 
-  it("keeps the one run for a client that declares a body and sends none, until its time is up", async () => {
+  it("gives the run to a client that declares a body and sends none, ends it with 408, and is then free", async () => {
     const { run, given } = recorded();
     const { port, server } = await serve({ run, requestTimeMs: 10_000, checkEveryMs: 100 });
     const arrived = new Promise((done) => server.once("checkContinue", done));
@@ -675,13 +681,13 @@ describe("POST /check", () => {
   }, 40_000);
 
   it.each(["could-not-run", "stopped-after-20-seconds"])("answers %s without findings, and logs the state without the reason", async (state) => {
-    const printed = ["error", "log", "warn", "info", "debug", "trace"].map((name) => vi.spyOn(console, name));
+    const printed = printing();
     const { port, logged } = await serve({ run: async () => ({ state, reason: `The check failed. ${KEY}` }) });
     expect(await ask(port, { body: small() })).toEqual(reply(200, { state, version }));
-    // And as it stands on the connection, byte for byte.
+    // And as it stands on the connection, without the date.
     expect(undated(await open(port, `${head("Content-Length: 1\r\n")}a`).answer)).toBe(wire(200, { state, version }));
     expect(logged).toEqual([`The run answered ${state}.`, `The run answered ${state}.`]);
-    expect(printed.flatMap((spy) => spy.mock.calls)).toEqual([]);
+    expect(printed()).toEqual([]);
   });
 
   const thrown = (kind, more) => Object.assign(new kind(KEY), more);
@@ -701,7 +707,7 @@ describe("POST /check", () => {
     ["no error at all", KEY, "Error"],
     ["nothing", null, "Error"],
   ])("answers 500 to %s, logs only its class and code, and goes on", async (_label, failure, logs) => {
-    const printed = ["error", "log", "warn", "info", "debug", "trace"].map((name) => vi.spyOn(console, name));
+    const printed = printing();
     let calls = 0;
     const { port, logged } = await serve({
       run: async () => {
@@ -713,7 +719,7 @@ describe("POST /check", () => {
     expect(await ask(port, { body: small() })).toEqual(reply(200, clean));
     expect(calls).toBe(2);
     expect(logged).toEqual([`The request failed: ${logs}`]);
-    expect(printed.flatMap((spy) => spy.mock.calls)).toEqual([]);
+    expect(printed()).toEqual([]);
   });
 });
 
@@ -811,7 +817,7 @@ describe("the service as a process", () => {
     }
   });
 
-  it("ends at once on SIGTERM also with a request under way, which gets no answer", async () => {
+  it("ends on SIGTERM without waiting for a request under way, which gets no answer", async () => {
     const child = spawn(process.execPath, [join(SERVICE, "server.mjs")], { env: { ...process.env, PORT: "0", HOST: LOOPBACK } });
     try {
       const port = await new Promise((done, failed) => {
@@ -825,8 +831,8 @@ describe("the service as a process", () => {
       const begun = performance.now();
       child.kill("SIGTERM");
       expect(await ended).toEqual([0, null]);
-      // Well before the time of the request, at which the connection would end by itself.
-      expect(performance.now() - begun).toBeLessThan(REQUEST_TIME_LIMIT_MS / 2);
+      // Far below the time of the request, at which the connection would end by itself.
+      expect(performance.now() - begun).toBeLessThan(5_000);
       expect(await socket.answer).toBe("HTTP/1.1 100 Continue\r\n\r\n");
     } finally {
       child.kill("SIGKILL");
