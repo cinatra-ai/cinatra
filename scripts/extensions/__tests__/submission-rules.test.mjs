@@ -317,6 +317,7 @@ describe("private keys", () => {
     ["quotes inside a text with written line ends", JSON.stringify({ key: [FIRST, `'${signs(40)}'`, LAST].join("\n") })],
     ["a line right behind one that itself ends in a backslash", JSON.stringify({ key: [FIRST, "Comment: C:\\", signs(40), LAST].join("\n") })],
     ["several quoted texts on one line", JSON.stringify([FIRST, signs(40), LAST])],
+    ["a line whose text begins with the opening words", `"${FIRST}\\n${signs(40)}" +\n"\\n${LAST}"`],
     ["a line whose text goes on into the closing words", `"${FIRST}\\n" +\n"${signs(40)}\\n${LAST}"`],
   ])("do not count with %s: a stated limit", async (_what, text) => {
     expect(await scan("a.txt", text)).toEqual([]);
@@ -337,7 +338,7 @@ describe("private keys", () => {
     ["a text of code", "src/a.ts", (lines) => `const key = '${lines.join("\\n")}\\n';`],
     ["a comment", "src/a.ts", (lines) => `// ${lines.join("\\n")}`],
     ["a text of code that goes on behind each line", "a.js", (lines) => `const key = "${lines.join("\\n\\\n")}";`],
-    ["a text of code with the whole key in one quoted line", "a.js", (lines) => `"${lines[0]}\\n" +\n  "${lines.slice(1, -1).join("\\n")}" +\n  "\\n${lines.at(-1)}"`],
+    ["a text of code with all lines between the words in one quoted text", "a.js", (lines) => `"${lines[0]}\\n" +\n  "${lines.slice(1, -1).join("\\n")}" +\n  "\\n${lines.at(-1)}"`],
     ["a text of code with a line end before each line", "a.js", (lines) => lines.map((line) => `"\\n${line}"`).join(" +\n")],
     ["written and real line ends", "a.txt", (lines) => lines.join("\\n\n")],
   ];
@@ -394,7 +395,7 @@ describe("private keys", () => {
     expect(await scan("a.json", JSON.stringify({ a: keyBlock().join("\n"), b: PGP.join("\n") }, null, 2))).toEqual([secret("a.json", 2), secret("a.json", 3)]);
   });
 
-  it("are searched in one line of ten million written line ends, blanks, backslashes or quotes, within the time of a test", async () => {
+  it("are searched in one line with ten million signs of written line ends, blanks, backslashes or quotes, within the time of a test", async () => {
     for (const filler of ["\\n", " ", "\\", "\\\\n ", '" ']) {
       const long = filler.repeat(10_000_000 / filler.length);
       expect(await scan("a.txt", `"${FIRST}${long}?\\n${signs(39)}\\n${LAST}"`)).toEqual([]);

@@ -19,7 +19,8 @@
 //   of its own or behind one of the comment marks `#`, `//` and `*`. A written line end ends a
 //   line too, as in a JSON file: `\n` or `\r`, with one backslash, or with two as in a JSON text
 //   inside a JSON file. Blanks around a line do not count. What stands beside the opening or the
-//   closing words counts as a line. Every other line between the two is skipped.
+//   closing words counts as a line, but not with a quote whose other one stands outside the
+//   words. Every other line between the two is skipped.
 //   A key is reported in a README and a test file as well, also when it is marked as an example;
 // - install scripts: `scripts.preinstall`, `install`, `postinstall` and
 //   `prepare` of every package.json, at any depth;
@@ -103,12 +104,8 @@ function behindLineEnd(text, from) {
   return LINE_END.exec(text) ? LINE_END.lastIndex : text.length;
 }
 
-/** The texts of a key in one line of a file: behind at most one comment mark, bare or in one pair of quotes, each up to a
- * written line end, and nothing else. A line that itself begins with two slashes loses them. */
-function* keyTexts(line) {
-  let text = line.trim().replace(COMMENT_MARK, "");
-  const quote = /^["'`]/.test(text) ? text.lastIndexOf(text[0]) : 0;
-  if (quote > 0 && BEHIND_QUOTES.test(text.slice(quote + 1))) text = text.slice(1, quote);
+/** The parts of a text between its written line ends, one at a time, so that no list of them is held. */
+function* writtenLines(text) {
   let from = 0;
   for (const { 0: end, index } of text.matchAll(WRITTEN_END)) {
     yield text.slice(from, index).trim();
@@ -117,12 +114,21 @@ function* keyTexts(line) {
   yield text.slice(from).trim();
 }
 
+/** What one line of a file holds behind at most one comment mark, bare or in one pair of quotes, parted at its written line
+ * ends. A line that itself begins with two slashes loses them. */
+function lineTexts(line) {
+  let text = line.trim().replace(COMMENT_MARK, "");
+  const quote = /^["'`]/.test(text) ? text.lastIndexOf(text[0]) : 0;
+  if (quote > 0 && BEHIND_QUOTES.test(text.slice(quote + 1))) text = text.slice(1, quote);
+  return text.includes("\\") ? writtenLines(text) : [text.trim()];
+}
+
 /** Whether the text between the opening and the closing words is that of a key. */
 function holdsKey(text) {
   let [signs, letter, digit] = [0, false, false];
   for (let at = 0, end; at < text.length; at = end) {
     end = behindLineEnd(text, at);
-    for (const part of keyTexts(text.slice(at, end))) {
+    for (const part of lineTexts(text.slice(at, end))) {
       if (!KEY_TEXT.test(part)) continue;
       for (const sign of part) {
         if (sign === "=") continue;
