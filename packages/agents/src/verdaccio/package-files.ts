@@ -406,6 +406,7 @@ function buildReadme(
 export function buildAgentPackageFiles(
   input: BuildAgentPackageInput,
   config: VerdaccioConfig,
+  license?: string,
 ): AgentPackageFiles {
   const title = input.title.trim() || input.template.name;
   const description = input.description?.trim() || input.template.description || null;
@@ -426,6 +427,7 @@ export function buildAgentPackageFiles(
   const manifest = parseAgentPackageManifest({
     name: packageName,
     version: input.semver,
+    ...(license !== undefined ? { license } : {}),
     description,
     keywords: ["cinatra", "cinatra-agent"],
     publishConfig: {
