@@ -5719,6 +5719,7 @@ async function handleAgentBuilderRegistryPublish(
     templateId?: string;
     semver?: string;
     changelog?: string;
+    licenseAcknowledged?: boolean;
   }>,
 ): Promise<unknown> {
   // (admin gate BEFORE resolvePublishDestination.
@@ -5733,7 +5734,7 @@ async function handleAgentBuilderRegistryPublish(
   const publisherOrgId = await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined).catch(() => null);
   if (publisherOrgId === null) return { error: "Active organization required." };
 
-  const { templateId, semver, changelog = "Initial release" } = request.input;
+  const { templateId, semver, changelog = "Initial release", licenseAcknowledged = false } = request.input;
   if (!templateId) return { error: "templateId is required." };
   if (!semver) return { error: "semver is required." };
 
@@ -5803,6 +5804,7 @@ async function handleAgentBuilderRegistryPublish(
       hasApprovalGates: publishMetadata.hasApprovalGates,
       // Legacy packument agentDependencies — flattened bare ranges (cinatra#1058).
       agentDependencies: buildPublishAgentDependencies(template.agentDependencies),
+      licenseAcknowledged,
     },
     registryPublishConfig,
     // cinatra#6400 — the checks a version must pass before it is recorded.
@@ -5810,10 +5812,14 @@ async function handleAgentBuilderRegistryPublish(
   ).catch((err: unknown) => {
     // cinatra#8339 — a key in a file of the package: nothing was sent. The answer
     // has the form of the other publish tools; every other failure is thrown on.
-    if (err instanceof Error && err.name === "PackageKeyRefusal") return { refusal: `Publish failed: ${err.message}` };
+    if (err instanceof Error && err.name === "PackageKeyRefusal") return { refusal: { error: `Publish failed: ${err.message}` } };
+    // cinatra#6986: the license refusals answer as on the other publish tools.
+    if (err instanceof LicenseDetectionRejectedError || err instanceof LicenseAcknowledgementRequiredError) {
+      return { refusal: { error: err.message, code: err.code } };
+    }
     throw err;
   });
-  if ("refusal" in result) return { error: result.refusal };
+  if ("refusal" in result) return result.refusal;
 
   // persist origin coordinates after successful publish.
   // single source of truth: scope comes from registryPublishConfig.packageScope,

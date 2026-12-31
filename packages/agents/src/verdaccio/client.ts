@@ -25,7 +25,12 @@ import path from "node:path";
 import * as pacoteImpl from "pacote";
 import { c as tarCreate } from "tar";
 import { requireVerdaccioToken, type VerdaccioConfig } from "./config";
-import { licenseEntryText } from "@cinatra-ai/extensions/license-detection";
+import {
+  detectSpdxLicense,
+  LicenseAcknowledgementRequiredError,
+  LicenseDetectionRejectedError,
+  licenseEntryText,
+} from "@cinatra-ai/extensions/license-detection";
 import { llmRequirementsFromFlow, UnreadableNeed } from "../../../extensions/check/src/llm-requirements.mjs";
 import { templateLicense } from "./template-license";
 import { placeInFolder } from "../../../extensions/check/src/package-files.mjs";
@@ -56,7 +61,10 @@ import {
 // off every locked route's static graph); only the erased type rides here.
 import type { ConsumedPrimitive } from "@cinatra-ai/sdk-extensions/consumes";
 
-export type PublishAgentPackageInput = BuildAgentPackageInput;
+export type PublishAgentPackageInput = BuildAgentPackageInput & {
+  /** The publisher acknowledged a copyleft license of the package (cinatra#6986). */
+  licenseAcknowledged?: boolean;
+};
 
 /**
  * Carry a source package.json's `cinatra.consumes` declarations into the
@@ -446,6 +454,11 @@ class PackageKeyRefusal extends Error {
   override name = "PackageKeyRefusal";
 }
 
+/** File names that differ only in letter case are one file on some systems. */
+function hasFileName(files: Record<string, unknown>, name: string): boolean {
+  return Object.keys(files).some((file) => file.toLowerCase() === name.toLowerCase());
+}
+
 /** The kinds of the literal keys in one packed file, one for each finding of the search that all tools share: over the flow, and over the lines of every other file. Null for a flow that cannot be read. */
 async function keyKindsInFile(name: string, text: string): Promise<string[] | null> {
   const { detectCredentialPattern, scanOasForLiteralSecrets } = await import("../validate-agent-json");
@@ -459,10 +472,16 @@ async function keyKindsInFile(name: string, text: string): Promise<string[] | nu
 }
 
 /** Throws a `PackageKeyRefusal` when that search finds a literal key in a packed file or the flow cannot be read. It names the file, the number of findings and their kinds, and holds no text of the package: a name in it can be a key too. */
-async function refuseKeysInPackedFiles(files: Record<string, string>): Promise<void> {
+async function refuseKeysInPackedFiles(files: Record<string, string>, licenseFiles: Record<string, Buffer> = {}): Promise<void> {
   const problems: string[] = [];
-  for (const [name, text] of Object.entries(files)) {
-    const kinds = await keyKindsInFile(name, text);
+  const searched = [
+    ...Object.entries(files).filter(([name]) => !hasFileName(licenseFiles, name)).map(([name, text]) => [name, name, text]),
+    // Its name comes from package.json, so a refusal does not repeat it. Without
+    // the zero bytes, the plain letters of a UTF-16 text are searched too.
+    ...Object.entries(licenseFiles).map(([name, bytes]) => [name, "a license file", bytes.toString("utf8").replaceAll("\0", "")]),
+  ];
+  for (const [file, name, text] of searched) {
+    const kinds = await keyKindsInFile(file, text);
     if (kinds === null) problems.push(`${name} could not be searched`);
     else if (kinds.length > 0) problems.push(`${name} has ${kinds.length} finding${kinds.length === 1 ? "" : "s"} (${[...new Set(kinds)].join(", ")})`);
   }
@@ -472,7 +491,12 @@ async function refuseKeysInPackedFiles(files: Record<string, string>): Promise<v
   );
 }
 
-/** Throws a `PackageKeyRefusal`, before the registry is written, when the search finds a literal key in a file of the package (cinatra#8339). */
+/**
+ * Throws, before the registry is written: a `PackageKeyRefusal` when the search
+ * finds a literal key in a file of the package (cinatra#8339), and the license
+ * refusals of the other publish roads for what the source folder of the package
+ * declares (cinatra#6986).
+ */
 export async function publishAgentPackage(
   input: PublishAgentPackageInput,
   config?: VerdaccioConfig,
@@ -495,27 +519,39 @@ export async function publishAgentPackage(
     };
   }
 
-  const license = await templateLicense(input.template.packageName);
-  if (license !== undefined) {
-    packageFiles = buildAgentPackageFiles(input, resolvedConfig, license);
-    // cinatra#8339: the files with the license are the ones packed, so they are searched too.
-    await refuseKeysInPackedFiles(packageFiles.files);
+  const declared = await templateLicense(input.template.packageName);
+  if (declared !== undefined) {
+    packageFiles = buildAgentPackageFiles(input, resolvedConfig, declared.license);
+    // cinatra#8339: these are the files that are packed, so they are searched too.
+    await refuseKeysInPackedFiles(packageFiles.files, declared.files);
   }
+  // A license file of the source folder stands in place of a generated file of the same name.
+  const packedFiles: Record<string, string | Buffer> = {
+    ...Object.fromEntries(Object.entries(packageFiles.files).filter(([name]) => !hasFileName(declared?.files ?? {}, name))),
+    ...declared?.files,
+  };
 
   const tempDir = await mkdtemp(path.join(tmpdir(), "cinatra-agent-publish-"));
 
   try {
     await Promise.all(
-      Object.entries(packageFiles.files).map(async ([fileName, contents]) => {
+      Object.entries(packedFiles).map(async ([fileName, contents]) => {
         const dest = path.join(tempDir, fileName);
         // File keys may be nested (e.g. "cinatra/oas.json"); ensure the parent
         // directory exists before writing. Top-level keys mkdir tempDir (a
         // no-op). readdir(tempDir) below returns "cinatra" as a top-level entry
         // and tar recurses into it, so the nested file is included.
         await mkdir(path.dirname(dest), { recursive: true });
-        await writeFile(dest, contents, "utf8");
+        await writeFile(dest, contents);
       }),
     );
+
+    // cinatra#6986: the rule of the other publish roads, over the folder that is packed.
+    if (declared !== undefined) {
+      const verdict = await detectSpdxLicense(tempDir);
+      if (verdict.tier === "reject") throw new LicenseDetectionRejectedError(verdict.reason, verdict.message);
+      if (verdict.tier === "copyleft" && !input.licenseAcknowledged) throw new LicenseAcknowledgementRequiredError(verdict.spdxId);
+    }
 
     // pacote.tarball() on a local dir requires Arborist in v21+ — use `tar` directly.
     // npm tarballs require all paths prefixed with "package/".
@@ -531,7 +567,8 @@ export async function publishAgentPackage(
     const entries = await readdir(tempDir);
     const tarballData: Buffer = await new Promise<Buffer>((resolve, reject) => {
       const chunks: Buffer[] = [];
-      tarCreate({ gzip: true, cwd: tempDir, prefix: "package" }, entries)
+      // The archiver reads a name that begins with "@" as an archive of its own.
+      tarCreate({ gzip: true, cwd: tempDir, prefix: "package" }, entries.map((entry) => (entry.startsWith("@") ? `./${entry}` : entry)))
         .on("data", (chunk: Buffer) => chunks.push(chunk))
         .on("end", () => resolve(Buffer.concat(chunks)))
         .on("error", (err: unknown) => reject(err));
@@ -585,6 +622,7 @@ export async function publishAgentPackage(
       ...(checkRefusal !== undefined ? { checkRefusal } : {}),
     };
   } catch (error) {
+    if (error instanceof LicenseDetectionRejectedError || error instanceof LicenseAcknowledgementRequiredError) throw error;
     const message = error instanceof Error ? redactToken(error.message, resolvedConfig.token) : "Verdaccio publish failed.";
     throw new Error(message);
   } finally {

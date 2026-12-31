@@ -41,9 +41,6 @@ vi.mock("@/lib/dev-extensions", () => ({ readEffectivePublishScopeOverride: vi.f
 import { publishAgentPackage } from "../verdaccio/client";
 
 const PKG = "@lantern-ns/lantern-courier-agent";
-const REFUSAL =
-  "This license cannot be published from a stored template yet. State an open-source SPDX identifier without copyleft terms, such as MIT.";
-
 type Sent = { versions: Record<string, { license?: unknown }>; _attachments: Record<string, { data: string }> };
 let server: Server;
 let registryUrl = "";
@@ -88,7 +85,7 @@ async function writeSource(manifest: Record<string, unknown>, files: Record<stri
   return dir;
 }
 
-function publish(packageName: string | null = PKG, extra: { license?: string } = {}) {
+function publish(packageName: string | null = PKG, extra: { license?: string; licenseAcknowledged?: boolean } = {}) {
   const template = {
     id: "tpl-lantern", orgId: "org-lantern", name: "Lantern courier agent", description: "Carries lantern notes.",
     sourceNl: "n/a", taskSpec: "n/a", type: "leaf", status: "draft", packageName, packageVersion: null,
@@ -125,14 +122,114 @@ async function refused(reason: RegExp) {
 }
 
 const PLAIN = ["README.md", "cinatra", "package.json"];
+const WITH_TEXT = ["LICENSE", ...PLAIN];
 
 describe("cinatra#6986: the license name of a package published from a stored template", () => {
-  it.each(["MIT", "Apache-2.0", "apache-2.0", "mIt AND (IsC OR bSd-3-cLaUsE)", "MIT OR Apache-2.0", "(MIT AND ISC) OR BSD-3-Clause", "BSD-2-Clause", "0BSD", "Unlicense"])("sends %s and no license file", async (license) => {
+  it.each([
+    "MIT", "Apache-2.0", "apache-2.0", "mIt AND (IsC OR bSd-3-cLaUsE)", "MIT OR Apache-2.0", "(MIT AND ISC) OR BSD-3-Clause",
+    "BSD-2-Clause", "0BSD", "Unlicense", "BUSL-1.1", "Acme Commercial License", "LicenseRef-Acme-Commercial", "EPL-2.0", "CDDL-1.0",
+    "MPL-1.1", "MIT OR EPL-2.0", "MIT OR Acme", "MIT OR GPL-3.0-only", "MIT OR (ISC AND MPL-2.0)", "MIT WITH Classpath-exception-2.0",
+    "MIT\u00a0OR\u00a0Apache-2.0", " ".repeat(300) + "MIT",
+  ])("sends %j unchanged, with the license file of the folder", async (license) => {
     await writeSource({ license }, { LICENSE: "Lantern terms." });
     await publish();
     const got = await received();
     expect([got.license, got.listed]).toEqual([license, license]);
+    expect(got.files).toEqual(WITH_TEXT);
+    expect(await readFile(path.join(got.dir, "LICENSE"), "utf8")).toBe("Lantern terms.");
+  });
+
+  it("sends the text of the old object form of the entry", async () => {
+    await writeSource({ license: { type: "BUSL-1.1", url: "https://example.com" } });
+    await publish();
+    const got = await received();
+    expect([got.license, got.listed]).toEqual(["BUSL-1.1", "BUSL-1.1"]);
     expect(got.files).toEqual(PLAIN);
+  });
+
+  const TERMS = Buffer.from("\u00a9 M\u00fcller, all rights reserved", "latin1");
+  it.each([
+    ["UNLICENSED", "LICENSE"],
+    ["UNLICENSED", "copying"],
+    ["SEE LICENSE IN EULA.txt", "EULA.txt"],
+    ["SEE LICENSE IN ./EULA.txt", "EULA.txt"],
+    ["SEE LICENSE IN README.md", "README.md"],
+    ["SEE LICENSE IN readme.MD", "readme.MD"],
+    ["SEE LICENSE IN @terms", "@terms"],
+    ["SEE LICENSE IN .terms", ".terms"],
+    ["SEE LICENSE IN __proto__.txt", "__proto__.txt"],
+  ])("packs the text of %j byte for byte from %s", async (license, file) => {
+    const dir = await writeSource({ license });
+    await writeFile(path.join(dir, file), TERMS);
+    await publish();
+    const got = await received();
+    expect(got.license).toBe(license);
+    expect(await readFile(path.join(got.dir, file))).toEqual(TERMS);
+    expect(got.files.filter((name) => name.toLowerCase() === file.toLowerCase())).toEqual([file]);
+    expect(got.files).toContain("package.json");
+    expect(got.files).toContain("cinatra");
+  });
+
+  async function refusedWith(reason: RegExp, code = "LICENSE_DETECTION_REJECTED") {
+    const error = await publish().then(() => null, (cause: Error & { code?: string }) => cause);
+    expect(sent).toEqual([]);
+    expect(error?.message).toMatch(reason);
+    expect(error?.code).toBe(code);
+  }
+
+  it.each<[string, Record<string, string>, RegExp]>([
+    ["UNLICENSED", {}, /holds no license text/],
+    ["UNLICENSED", { LICENSE: " \n" }, /holds no license text/],
+    ["SEE LICENSE IN EULA.txt", { LICENSE: "Terms." }, /"SEE LICENSE IN EULA\.txt".*holds no such file/],
+    ["SEE LICENSE IN EULA.txt", { "EULA.txt": "" }, /"SEE LICENSE IN EULA\.txt".*holds no such file/],
+    ["SEE LICENSE IN package.json", {}, /cannot hold the license text/],
+    ["SEE LICENSE IN .env", { ".env": "Terms." }, /cannot hold the license text/],
+    ["SEE LICENSE IN ../EULA.txt", {}, /is unclear/],
+    ["MIT OR UNLICENSED", { LICENSE: "Terms." }, /is unclear/],
+    ["x".repeat(256), {}, /longer than 255 bytes/],
+  ])("refuses %j with the files %j", async (license, files, reason) => {
+    await writeSource({ license }, files);
+    await refusedWith(reason);
+  });
+
+  it.each<[unknown]>([[{ toString: null }], [["MIT"]], [42], [true], ["   "]])("refuses the license %j, which names none", async (license) => {
+    await writeSource({ license });
+    await refusedWith(/does not name one license/);
+  });
+
+  it("does not take a link for the license text", async () => {
+    const dir = await writeSource({ license: "SEE LICENSE IN EULA.txt" });
+    await writeFile(path.join(work, "outside.txt"), "Outside terms.");
+    await symlink(path.join(work, "outside.txt"), path.join(dir, "EULA.txt"));
+    await refusedWith(/holds no such file/);
+  });
+
+  it.each(["GPL-3.0-only", "MPL-2.0", "MIT AND GPL-3.0-only"])("asks the acknowledgement for %s", async (license) => {
+    await writeSource({ license });
+    await refusedWith(/requires explicit acknowledgement/, "LICENSE_ACKNOWLEDGEMENT_REQUIRED");
+    await publish(PKG, { licenseAcknowledged: true });
+    expect((await received()).license).toBe(license);
+  });
+
+  const KEY = ["gh", "p_"].join("") + "Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1Hf5Jg0Pa";
+  it.each([
+    ["a license file", "LICENSE", Buffer.from(`Terms ${KEY}`)],
+    ["a UTF-16 license file", "LICENSE", Buffer.from(`\ufeffTerms ${KEY}`, "utf16le")],
+    ["a named license file", `${KEY}.txt`.slice(4), Buffer.from(`Terms ${KEY}`)],
+  ])("sends nothing with a key in %s, and names neither the key nor the file", async (_what, file, text) => {
+    const dir = await writeSource({ license: file === "LICENSE" ? "UNLICENSED" : "SEE LICENSE IN EULA.txt" });
+    await writeFile(path.join(dir, file === "LICENSE" ? file : "EULA.txt"), text);
+    const error = await publish().then(() => null, (cause: Error) => cause);
+    expect(error?.name).toBe("PackageKeyRefusal");
+    expect(error?.message).toMatch(/nothing was sent to the registry: a license file has 1 finding \(github-pat\)\./);
+    expect(error?.message).not.toContain(KEY.slice(4));
+    expect(asked).toEqual(["GET"]);
+    expect(sent).toEqual([]);
+  });
+
+  it("refuses a license file larger than 1 MiB", async () => {
+    await writeSource({ license: "MIT" }, { LICENSE: "x".repeat(1_048_577) });
+    await refused(/license file of .* is larger than 1 MiB/);
   });
 
   it.each([
@@ -203,32 +300,6 @@ describe("cinatra#6986: the license name of a package published from a stored te
     await rm(path.join(dir, "cinatra"), { recursive: true });
     await publish();
     expect((await received()).license).toBe("MIT");
-  });
-
-  it.each<[unknown]>([
-    ["BUSL-1.1"],
-    ["Acme Commercial License"],
-    ["SEE LICENSE IN LICENSE"],
-    ["UNLICENSED"],
-    ["GPL-3.0-only"],
-    ["MPL-2.0"],
-    ["MIT AND GPL-3.0-only"],
-    ["MIT OR GPL-3.0-only"],
-    ["MIT OR (ISC AND MPL-2.0)"],
-    ["EPL-2.0"],
-    ["CDDL-1.0"],
-    ["MPL-1.1"],
-    ["MIT OR EPL-2.0"],
-    ["MIT OR Acme"],
-    ["MIT WITH Classpath-exception-2.0"],
-    [" ".repeat(300) + "MIT"],
-    [{ type: "MIT" }],
-    [{ toString: null }],
-    [["MIT"]],
-    [42],
-  ])("refuses the license %j", async (license) => {
-    await writeSource({ license }, { LICENSE: "Lantern terms." });
-    await refused(new RegExp("^" + REFUSAL.replaceAll(".", "\\.") + "$"));
   });
 
   it.each(["lantern-ns", path.join("lantern-ns", "lantern-courier-agent")])("refuses a source folder with a link at %s", async (part) => {
