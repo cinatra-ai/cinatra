@@ -27,6 +27,7 @@ import { c as tarCreate } from "tar";
 import { requireVerdaccioToken, type VerdaccioConfig } from "./config";
 import { licenseEntryText } from "@cinatra-ai/extensions/license-detection";
 import { llmRequirementsFromFlow, UnreadableNeed } from "../../../extensions/check/src/llm-requirements.mjs";
+import { templateLicense } from "./template-license";
 import { placeInFolder } from "../../../extensions/check/src/package-files.mjs";
 import { createRedactingPacote, ensureConfig, registryScopedAuthOptions } from "@cinatra-ai/registries";
 
@@ -471,7 +472,7 @@ async function refuseKeysInPackedFiles(files: Record<string, string>): Promise<v
   );
 }
 
-/** Throws a `PackageKeyRefusal`, before the registry is asked or written, when the search finds a literal key in a file of the package (cinatra#8339). */
+/** Throws a `PackageKeyRefusal`, before the registry is written, when the search finds a literal key in a file of the package (cinatra#8339). */
 export async function publishAgentPackage(
   input: PublishAgentPackageInput,
   config?: VerdaccioConfig,
@@ -481,7 +482,7 @@ export async function publishAgentPackage(
   } = {},
 ): Promise<PublishAgentPackageResult> {
   const resolvedConfig = ensureConfig(config, "publishAgentPackage");
-  const packageFiles = buildAgentPackageFiles(input, resolvedConfig);
+  let packageFiles = buildAgentPackageFiles(input, resolvedConfig);
   await refuseKeysInPackedFiles(packageFiles.files);
 
   if (await isVersionPublished(resolvedConfig, packageFiles.packageName, packageFiles.packageVersion)) {
@@ -492,6 +493,13 @@ export async function publishAgentPackage(
       published: false,
       alreadyPublished: true,
     };
+  }
+
+  const license = await templateLicense(input.template.packageName);
+  if (license !== undefined) {
+    packageFiles = buildAgentPackageFiles(input, resolvedConfig, license);
+    // cinatra#8339: the files with the license are the ones packed, so they are searched too.
+    await refuseKeysInPackedFiles(packageFiles.files);
   }
 
   const tempDir = await mkdtemp(path.join(tmpdir(), "cinatra-agent-publish-"));

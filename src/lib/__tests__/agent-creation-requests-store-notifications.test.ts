@@ -39,6 +39,26 @@ vi.mock("@/lib/postgres-sync", () => ({
   ),
 }));
 
+// cinatra#8895 — the count of the limits has its own test, on Postgres; its transaction answers as the bridge does.
+vi.mock("@/lib/extension-submission-limits", () => ({
+  writeSubmission: (_author: unknown, write: (tx: unknown) => Promise<unknown>) =>
+    write({
+      query: async (text: string, values: unknown[]) => {
+        capturedQueries.push({ text, values });
+        return cannedResults.shift() ?? { rows: [], rowCount: 0 };
+      },
+    }),
+}));
+
+vi.mock("@/lib/db/pooled", () => ({
+  getPooledDb: () => ({
+    query: async (text: string, values: unknown[]) => {
+      capturedQueries.push({ text, values });
+      return cannedResults.shift() ?? { rows: [], rowCount: 0 };
+    },
+  }),
+}));
+
 vi.mock("@/lib/database", () => ({
   ensurePostgresSchema: vi.fn(),
   postgresSchema: "cinatra_test",
@@ -157,9 +177,9 @@ describe("decideAgentCreationRequestCas — atomic notification claim", () => {
 });
 
 describe("markAgentCreationRequestNotificationSent", () => {
-  it("merges sentAt into the EXACT claim being acknowledged (never replaces, never creates, never a later cycle's claim)", () => {
+  it("merges sentAt into the EXACT claim being acknowledged (never replaces, never creates, never a later cycle's claim)", async () => {
     cannedResults = [{ rows: [], rowCount: 1 }];
-    markAgentCreationRequestNotificationSent({
+    await markAgentCreationRequestNotificationSent({
       id: "req-1",
       orgId: "org-1",
       decision: "rejected",
@@ -185,12 +205,12 @@ describe("markAgentCreationRequestNotificationSent", () => {
 });
 
 describe("editRejectedRequest", () => {
-  it("resets notification_state so the next decision cycle notifies again", () => {
+  it("resets notification_state so the next decision cycle notifies again", async () => {
     cannedResults = [
       // readAgentCreationRequestById (pre-check)
       { rows: [dbRow()], rowCount: 1 },
       // UPDATE
-      { rows: [], rowCount: 1 },
+      { rows: [{ id: "req-1" }], rowCount: 1 },
       // readAgentCreationRequestById (returned row)
       {
         rows: [
@@ -206,27 +226,29 @@ describe("editRejectedRequest", () => {
         rowCount: 1,
       },
     ];
-    const row = editRejectedRequest({
+    const row = await editRejectedRequest({
       id: "req-1",
       orgId: "org-1",
       authorId: "user-author",
       basedOn: { snapshotHash: "hash-1", reviewReport: null },
       newSnapshot: { oas: {}, packageJson: {}, skillMd: null },
     });
-    const update = capturedQueries.find((q) => q.text.startsWith("UPDATE"));
+    const update = capturedQueries.find((q) => q.text.includes("SET proposal_snapshot"));
     expect(update).toBeDefined();
     expect(update!.text).toContain("notification_state = NULL");
-    expect(row.notificationState).toBeNull();
-    expect(row.status).toBe("proposed");
+    // What is given back is the row as it stands after the change.
+    expect(row).toMatchObject({ status: "proposed", snapshotHash: "hash-2", notificationState: null });
   });
 
-  it("is written only to the status, snapshot and review report it was based on", () => {
+  // Before cinatra#8895 the edit threw at the call; now its promise rejects.
+  // red-first-expect: The proposal changed since this edit began
+  it("is written only to the status, snapshot and review report it was based on", async () => {
     const edit = () =>
       editRejectedRequest({
         id: "req-1",
         orgId: "org-1",
         authorId: "user-author",
-        basedOn: { snapshotHash: "hash-0", reviewReport: { reviewRuns: ["r0"] } },
+        basedOn: { snapshotHash: "hash-0", reviewReport: { reviewId: "r0" } },
         newSnapshot: { oas: {}, packageJson: {}, skillMd: null },
       });
     // Pre-check, an UPDATE that finds no such row, and the row as it is now.
@@ -236,13 +258,13 @@ describe("editRejectedRequest", () => {
       { rows: [dbRow(now)], rowCount: 1 },
     ];
     cannedResults = missed({ snapshot_hash: "hash-1" });
-    expect(edit).toThrow(StaleProposalError);
-    const update = capturedQueries.find((q) => q.text.startsWith("UPDATE"))!;
+    await expect(edit()).rejects.toThrow(StaleProposalError);
+    const update = capturedQueries.find((q) => q.text.includes("SET proposal_snapshot"))!;
     expect(update.text).toMatch(
       /WHERE id = \$1 AND org_id = \$2\s+AND status = 'rejected' AND snapshot_hash = \$7 AND review_report IS NOT DISTINCT FROM \$8::jsonb/,
     );
-    expect(update.values.slice(6)).toEqual(["hash-0", JSON.stringify({ reviewRuns: ["r0"] })]);
+    expect(update.values.slice(6)).toEqual(["hash-0", JSON.stringify({ reviewId: "r0" })]);
     cannedResults = missed({ status: "approved" });
-    expect(edit).toThrow(/^The proposal changed since this edit began\. Nothing was saved\. Read the proposal again\.$/);
+    await expect(edit()).rejects.toThrow(/^The proposal changed since this edit began\. Nothing was saved\. Read the proposal again\.$/);
   });
 });

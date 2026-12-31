@@ -190,6 +190,31 @@ function buildRunnerLogger(log, label) {
 }
 
 /**
+ * Takes the record of the last schema setup away (src/lib/postgres-schema-init.ts) and gives it
+ * back. Called under the shared lock and before the runner starts, so that a run that is
+ * interrupted leaves no record and the next process runs the whole setup. The caller writes it
+ * again when no migration ran: the chain is asked at every start of the server.
+ *
+ * @param {{ query: (text: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> }} client
+ * @param {string} table  the quoted name of the record
+ * @returns {Promise<string[]>}
+ */
+async function takeSetupRecordAway(client, table) {
+  // Fails unless the relation of that name is the record, before a row is touched. The same check
+  // as `setupRecordCheck` in src/lib/agent-run-created-at-schema.ts.
+  const found = await client.query(
+    `SELECT CASE WHEN c.relkind = 'r' AND ARRAY['statements_hash ' || 'pg_catalog.text'::regtype::oid] = ARRAY(
+        SELECT a.attname || ' ' || a.atttypid FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped)
+      THEN true ELSE (c.relname || ' is not the record of the schema setup')::boolean END AS is_record
+      FROM pg_class c WHERE c.oid = to_regclass($1)`,
+    [table],
+  );
+  if (found.rows.length === 0) return [];
+  const { rows } = await client.query(`DELETE FROM ONLY ${table} WHERE statements_hash ~ '^[0-9a-f]{64}$' RETURNING statements_hash`);
+  return rows.map((row) => String(row.statements_hash));
+}
+
+/**
  * Run ONE source's migration chain against the shared ledger.
  *
  * @param {object} input
@@ -272,6 +297,9 @@ export async function runNamespacedMigrations({
       );
     }
 
+    const setupRecord = `${quoteIdent(schemaName)}.${quoteIdent("schema_setup")}`;
+    const setups = await takeSetupRecordAway(client, setupRecord);
+
     const ran = await runner({
       dbClient: client,
       dir: dirAbs,
@@ -291,6 +319,9 @@ export async function runNamespacedMigrations({
       verbose: false,
       logger: buildRunnerLogger(log, namespaceLabel(namespace)),
     });
+    if (ran.length === 0) {
+      for (const hash of setups) await client.query(`INSERT INTO ${setupRecord} (statements_hash) VALUES ($1)`, [hash]);
+    }
     return { ranNames: ran.map((m) => m.name), direction, faked: fake };
   } finally {
     // Ends the dedicated session: releases the advisory lock and discards the

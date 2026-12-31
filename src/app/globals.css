@@ -911,6 +911,11 @@ textarea:focus::placeholder {
 [data-slot="sheet-content"] {
   z-index: 76;
 }
+/* The menu of a phone is a side panel too, but the stock sidebar gives it its
+   own slot name, so the rules of a side panel name it beside `sheet-content`. */
+[data-slot="sidebar"][data-mobile="true"] {
+  z-index: 76;
+}
 
 /* Header band of the host. The app header stays bright and in reach while a
    panel is open: the scrim and a side panel start below it, in each pack. A
@@ -920,6 +925,10 @@ textarea:focus::placeholder {
   top: 4rem;
 }
 [data-slot="sheet-content"]:where([data-side="left"], [data-side="right"]) {
+  top: 4rem;
+  height: auto;
+}
+[data-slot="sidebar"][data-mobile="true"]:where([data-side="left"], [data-side="right"]) {
   top: 4rem;
   height: auto;
 }
