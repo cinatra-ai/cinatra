@@ -257,7 +257,7 @@ describe("the manifest schema and cinatra.llmRequirements (cinatra#7022)", () =>
   });
 
   // red-first-expect: to deeply equal
-  it("agrees with the type of the SDK on what an entry can be", () => {
+  it("takes and refuses the same structure as the type of the SDK in an entry written out in place", () => {
     const kept = [
       [{ preferredProvider: "gemini" }],
       [{ capabilityRequired: "native_mcp" }],
@@ -267,6 +267,13 @@ describe("the manifest schema and cinatra.llmRequirements (cinatra#7022)", () =>
     for (const entry of kept) expect(parse(entry)).toEqual(entry);
     for (const entry of dropped) expect(parse(entry)).toBeUndefined();
     expect([...kept, ...dropped].filter(acceptedBySdkType)).toEqual(kept);
+  }, 60_000);
+
+  // red-first-expect: to deeply equal
+  it("refuses a provider id in a wrong form, which is any text for the type of the SDK", () => {
+    const entries = ["Bad Provider", "{{ provider }}", "-gemini", "", "a".repeat(65)].map((preferredProvider) => [{ preferredProvider }]);
+    for (const entry of entries) expect(parse(entry)).toBeUndefined();
+    expect(entries.filter(acceptedBySdkType)).toEqual(entries);
   }, 60_000);
 });
 
