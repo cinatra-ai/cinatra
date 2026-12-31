@@ -601,7 +601,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `{{ ready ? {} : fallback }}`; a placeholder that never ends, and what follows it,
      is not. `flow.number-default-whole` (OAS-RUNTIME-003) reads each object with a
      title and a type. Limits: an ApiNode without a list of inputs is right by itself;
-     one written in place, or in a flow of another type than `Flow`, is not compared; a
+     one written in place, one in a flow that a step written in place in `nodes` holds,
+     and one in a flow of another type than `Flow` are not compared (a later stage); a
      title that stands twice in a list is not named. They warn for some flows that the
      flow service may take: an ApiNode that no flow lists in its `nodes`, a condition
      whose own texts hold a question mark and then a colon, a condition in a text that
