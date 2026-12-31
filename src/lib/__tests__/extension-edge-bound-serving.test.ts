@@ -23,7 +23,10 @@ import { TOMBSTONED_OBJECT_TYPE_ID_PREFIXES } from "@cinatra-ai/objects/namespac
 import {
   _resetExtensionMcpForTests,
   getEffectiveExtensionMcpTool,
+  listExtensionMcpTools,
   markEffectiveExtensionMcpTools,
+  registerExtensionMcpTool,
+  removeExtensionMcpToolsForPackage,
   unmarkEffectiveExtensionMcpToolCollisions,
 } from "@/lib/extension-mcp-registry";
 import {
@@ -43,6 +46,14 @@ const TARGET = "@x/target";
 const V = "0.1.4";
 
 type Row = Partial<InstalledExtension> & { id: string };
+
+type DefaultTool = { packageName: string; name: string; handler: (input: unknown) => unknown };
+
+/** A default tool as the registry lists it: a dispatch carries that object. */
+function registeredDefault({ packageName, name, handler }: DefaultTool): DefaultTool {
+  registerExtensionMcpTool(packageName, { name, handler } as unknown as Parameters<typeof registerExtensionMcpTool>[1]);
+  return listExtensionMcpTools().find((t) => t.name === name)!;
+}
 
 /** A fully-shaped resolved dependency edge (the canonical row type is strict). */
 function edgeTo(packageName: string, resolvedInstallId: string) {
@@ -427,9 +438,11 @@ describe("deriveDependentInstallIdForRun — top-level bootstrap", () => {
 describe("dispatchExtensionMcpToolEdgeBound — the serve chokepoint", () => {
   const globalHandler = vi.fn(async () => "GLOBAL");
   const versionedHandler = vi.fn(async () => "VERSIONED");
-  const tool = { packageName: TARGET, name: "do_thing", handler: globalHandler };
+  let tool: DefaultTool;
 
   beforeEach(() => {
+    _resetExtensionMcpForTests();
+    tool = registeredDefault({ packageName: TARGET, name: "do_thing", handler: globalHandler });
     globalHandler.mockClear();
     versionedHandler.mockClear();
   });
@@ -792,12 +805,13 @@ describe("extension-ctx identity with an EXACT installId (codex round-0 #1)", ()
 describe("dispatchPlannedExtensionMcpTool — plan-pinned dispatch (codex round-0 #3)", () => {
   const globalHandler = vi.fn(async () => ({ served: "global" }));
   const versionedHandler = vi.fn(async () => ({ served: "versioned" }));
+  let defaultTool: DefaultTool;
   beforeEach(() => {
+    _resetExtensionMcpForTests();
+    defaultTool = registeredDefault({ packageName: TARGET, name: "the_tool", handler: globalHandler });
     globalHandler.mockClear();
     versionedHandler.mockClear();
   });
-
-  const defaultTool = { packageName: TARGET, name: "the_tool", handler: globalHandler };
 
   function depsWith(decisionRows: { edges?: boolean; sib?: InstalledExtension }) {
     const dependent = row({
@@ -818,7 +832,7 @@ describe("dispatchPlannedExtensionMcpTool — plan-pinned dispatch (codex round-
       const write = vi.fn();
       const handler = vi.fn(() =>
         dispatchPlannedExtensionMcpTool({ expected: "default", tool: defaultTool }, {}, depsWith({})));
-      const tool = { ...defaultTool, handler };
+      const tool = registeredDefault({ ...defaultTool, handler });
       const sink = beginVersionKeyedRegistration(TARGET, V);
       sink.retainMcpTool(tool);
       sink.commit();
@@ -848,6 +862,45 @@ describe("dispatchPlannedExtensionMcpTool — plan-pinned dispatch (codex round-
     await expect(observeOutwardCall(write)(() => dispatchPlannedExtensionMcpTool(
       { expected: "default", tool: { ...defaultTool, handler } }, {}, deps))).rejects.toThrow("connection lost");
     expect(handler).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledOnce();
+  });
+
+  const dispatches = {
+    "live default": (tool: DefaultTool, deps: ResolveEdgeBoundExtensionDeps) =>
+      dispatchPlannedExtensionMcpTool({ expected: "default", tool }, {}, deps),
+    "in-process default": (tool: DefaultTool, deps: ResolveEdgeBoundExtensionDeps) =>
+      dispatchExtensionMcpToolEdgeBound(tool, {}, deps),
+  };
+  const changes = {
+    "taken out": () => void removeExtensionMcpToolsForPackage(TARGET),
+    "registered anew": () => void registeredDefault({ ...defaultTool, handler: versionedHandler }),
+  };
+  const lookedUpAgain = Object.keys(dispatches).flatMap((road) => Object.keys(changes).map((change) =>
+    [road, change] as [keyof typeof dispatches, keyof typeof changes]));
+
+  /** The lookup of an unpinned call whose tool changes while the lookup reads. */
+  function changedInTheLookup(change: keyof typeof changes): ResolveEdgeBoundExtensionDeps {
+    const deps = depsWith({ edges: false });
+    return { ...deps, readInstalledExtensionById: async (id: string) => {
+      const found = await deps.readInstalledExtensionById!(id);
+      changes[change]();
+      return found;
+    } };
+  }
+
+  it.each(lookedUpAgain)("the %s dispatch looks at the registration again right before the call (%s)", async (road, change) => {
+    const outcome = await dispatches[road](defaultTool, changedInTheLookup(change)).catch((err: unknown) => err);
+    expect(globalHandler).not.toHaveBeenCalled();
+    expect(versionedHandler).not.toHaveBeenCalled();
+    expect(outcome).toMatchObject({ name: "EdgeBoundMcpServeRefusal", code: "EDGE_BOUND_NOT_REGISTERED" });
+  });
+
+  // red-first-expect: observeOutwardCall is not a function
+  it.each(lookedUpAgain)("the %s dispatch records that refusal as one before the handler (%s)", async (road, change) => {
+    const { observeOutwardCall } = await import("@/lib/extension-mcp-registry");
+    const write = vi.fn();
+    await expect(observeOutwardCall(write)(() => dispatches[road](defaultTool, changedInTheLookup(change))))
+      .rejects.toMatchObject({ code: "EDGE_BOUND_NOT_REGISTERED" });
     expect(write).toHaveBeenCalledOnce();
   });
 

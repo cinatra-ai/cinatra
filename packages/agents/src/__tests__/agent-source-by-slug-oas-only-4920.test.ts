@@ -30,6 +30,7 @@ const {
   mockReadAgentTemplateById,
   mockCreateZipBuffer,
   identity,
+  access,
 } = vi.hoisted(() => ({
   // Every path read through node:fs/promises readFile, in order.
   readLog: [] as string[],
@@ -41,6 +42,8 @@ const {
   mockCreateZipBuffer: vi.fn(),
   // The operator's vendor directory; null = identity unset (first-party only).
   identity: { vendor: null as string | null, failure: null as Error | null },
+  // What the check for reading a source says: null = the caller may.
+  access: { refused: null as string | null },
 }));
 
 // Observe which definition file a handler really opens: record each readFile path.
@@ -189,9 +192,10 @@ vi.mock("@/lib/authz", () => ({
     reason = "denied";
   },
 }));
-// Who may export is decided elsewhere; here every agent may be read.
+// Who may export or read a source is decided elsewhere; here everyone may, unless a test says otherwise.
 vi.mock("../agent-version-access", () => ({
   readAgentAsCaller: async (_actor: unknown, id: string) => ({ done: await mockReadAgentTemplateById(id) }),
+  refusedSource: async () => access.refused,
 }));
 vi.mock("../auth-policy", () => ({
   enforceRunAccess: vi.fn(async () => undefined),
@@ -405,6 +409,23 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
   afterEach(async () => {
     process.chdir(originalCwd);
     await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  describe("a caller who may not have the source", () => {
+    afterEach(() => {
+      access.refused = null;
+    });
+
+    it.each([
+      ["agent_source_read", { error: "refused" }],
+      ["agent_source_validate", { valid: false, errors: ["refused"] }],
+    ])("gets the refusal from %s, and no file is read", async (name, refusal) => {
+      await putCanonical(FIRST_PARTY);
+      access.refused = "refused";
+      readLog.length = 0;
+      expect(await run(name, SLUG_INPUT)).toEqual(refusal);
+      expect(readLog).toEqual([]);
+    });
   });
 
   describe("agent_export takes the folder of the package the agent names", () => {
