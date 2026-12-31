@@ -1936,7 +1936,7 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
       ...authoredCatchFindings(document),
     ];
     const whereWritten = [
-      ...flowStructureFindings(document, LISTED_FLOW_FAULTS).map((f) => ({ ...f, message: cutText(f.message), location: cutText(f.location) })),
+      ...flowStructureFindings(document, LISTED_FLOW_FAULTS, LISTED_FLOW_TEXT).map((f) => ({ ...f, message: cutText(f.message), location: cutText(f.location) })),
       ...scanForCinatraLlmInSource(document),
       ...scanForToolboxIdsInSource(document),
       ...scanForStepToolDeclarations(document),

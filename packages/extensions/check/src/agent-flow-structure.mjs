@@ -76,12 +76,14 @@ export function flowStructureErrors(parsed) {
  * The faults in the build of the flow, each with its code and its place, in the
  * order they are read. Takes any document: a value of another type than expected
  * is left out. Of each code it gives the first `limit` faults, and then one that
- * counts the others.
+ * counts the others. A name, a value or a path in a sentence ends after `length`
+ * characters, and a path is built no further, so long names do not add up.
  * @param {Record<string, unknown>} parsed
  * @param {number} [limit]
+ * @param {number} [length]
  * @returns {FlowFinding[]}
  */
-export function flowStructureFindings(parsed, limit = Infinity) {
+export function flowStructureFindings(parsed, limit = Infinity, length = Infinity) {
   /** @type {FlowFinding[]} */
   const findings = [];
   /** @type {Map<string, number>} */
@@ -92,6 +94,8 @@ export function flowStructureFindings(parsed, limit = Infinity) {
     counts.set(code, count);
     return count <= limit;
   };
+  /** @type {(text: string | number) => string} */
+  const short = (text) => (String(text).length > length ? `${String(text).slice(0, length)}…` : String(text));
 
   // Legacy field rejection.
   for (const f of LEGACY_FIELDS) {
@@ -123,19 +127,20 @@ export function flowStructureFindings(parsed, limit = Infinity) {
   // Cinatra semantic — per-AgentNode checks
   let startNodes = 0;
   let endNodes = 0;
-  for (const [id, comp] of partsOf(parsed.$referenced_components)) {
+  for (const [name, comp] of partsOf(parsed.$referenced_components)) {
     if (!isPlainObject(comp)) continue;
     if (comp.component_type === "StartNode") startNodes += 1;
     if (comp.component_type === "EndNode") endNodes += 1;
     if (comp.component_type !== "AgentNode") continue;
     const c = isPlainObject(comp.metadata) ? comp.metadata.cinatra : undefined;
     if (!isPlainObject(c)) continue;
+    const id = short(name);
     const at = `$.$referenced_components.${id}.metadata.cinatra`;
     if (c.hitlOwnedBy !== undefined && c.hitlOwnedBy !== "childAgent" && c.hitlOwnedBy !== "self" && listed("agent_node_field_invalid")) {
       findings.push({
         code: "agent_node_field_invalid",
         severity: "blocker",
-        message: `AgentNode ${id}.metadata.cinatra.hitlOwnedBy must be "childAgent" or "self" (got ${shown(c.hitlOwnedBy)})`,
+        message: `AgentNode ${id}.metadata.cinatra.hitlOwnedBy must be "childAgent" or "self" (got ${short(shown(c.hitlOwnedBy))})`,
         location: `${at}.hitlOwnedBy`,
         source: "deterministic",
       });
@@ -178,6 +183,12 @@ export function flowStructureFindings(parsed, limit = Infinity) {
     for (let at = place; at; at = at.holder) keys.push(at.key);
     return keys.reverse();
   };
+  /** The path over these keys, each written by `part`. @type {(keys: Array<string | number>, part: (key: string | number, i: number) => string) => string} */
+  const pathOver = (keys, part) => {
+    let text = "";
+    for (let i = 0; i < keys.length && text.length <= length; i += 1) text += part(keys[i], i);
+    return short(text);
+  };
   // Each entry is one holder on the way to the present place, with its parts still to
   // read. A part that is no object leaves nothing behind, so a long list of numbers
   // costs no memory. `scope`: the components of the nearest flow that has its own.
@@ -197,8 +208,8 @@ export function flowStructureFindings(parsed, limit = Infinity) {
         findings.push({
           code: "component_ref_unresolved",
           severity: "blocker",
-          message: `unresolved $component_ref "${target}" at ${keys.join(".") || "<root>"} (not in local $referenced_components nor a known global id)`,
-          location: `$${keys.map((key) => (typeof key === "number" ? `[${key}]` : `.${key}`)).join("")}`,
+          message: `unresolved $component_ref "${short(target)}" at ${pathOver(keys, (key, i) => `${i ? "." : ""}${short(key)}`) || "<root>"} (not in local $referenced_components nor a known global id)`,
+          location: `$${pathOver(keys, (key) => (typeof key === "number" ? `[${key}]` : `.${short(key)}`))}`,
           source: "deterministic",
         });
       }
@@ -232,7 +243,7 @@ export function flowStructureFindings(parsed, limit = Infinity) {
       findings.push({
         code: "duplicate_node_reference",
         severity: "blocker",
-        message: `duplicate node reference in nodes array: ${id}`,
+        message: `duplicate node reference in nodes array: ${short(id)}`,
         location: `$.nodes[${i}]`,
         source: "deterministic",
       });

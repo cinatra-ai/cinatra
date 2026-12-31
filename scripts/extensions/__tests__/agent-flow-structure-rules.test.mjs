@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
 import { flowStructureErrors } from "../../../packages/extensions/check/src/agent-flow-structure.mjs";
+import { runExtensionCheck } from "../../../packages/extensions/check/src/run-check.mjs";
 import { runConformanceGate } from "../conformance-gate.mjs";
 import { validateOasAgentJson } from "../../../packages/agents/src/validate-agent-json";
 
@@ -246,6 +247,14 @@ describe("the build of an odd document", () => {
     const worker = new Worker(code, { eval: true, resourceLimits: { maxOldGenerationSizeMb: 256 } });
     expect(await new Promise((answer) => worker.once("message", answer).once("error", (err) => answer(err.code)))).toBe(count);
     await worker.terminate();
+  });
+
+  it("is read in the memory of a run when the way to many faults has many long names", async () => {
+    let samples = Array(105).fill(ref("gone"));
+    for (let i = 0; i < 1_500; i += 1) samples = { [`${"x".repeat(950)}\u5b57${i}`]: samples };
+    const { state, findings = [] } = await runExtensionCheck({ files: Object.entries(pack(flow({ metadata: { samples } }))).map(([path, text]) => ({ path, bytes: Buffer.from(text) })) });
+    // red-first-expect: to deeply equal
+    expect({ state, found: findings.filter((f) => f.rule === TARGET).length }).toEqual({ state: "checked", found: 101 });
   });
 
   it("is read when a wrong field of an agent step is nested very deeply", () => {
