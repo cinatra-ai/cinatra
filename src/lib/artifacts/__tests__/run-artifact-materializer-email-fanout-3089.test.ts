@@ -156,6 +156,9 @@ function bodyInput(m: (typeof MESSAGES)[number]) {
   };
 }
 
+/** The stored scope of a run of the organization (`agent_runs.obo_ceiling`). */
+const STORED_SCOPE = JSON.stringify([{ tier: "organization", id: "org-a" }]);
+
 beforeEach(() => {
   vi.clearAllMocks();
   // The pack that declares the body type holds the winning platform claim.
@@ -177,7 +180,7 @@ beforeEach(() => {
   poolQueryMock.mockImplementation(async (text: string) => {
     if (text.includes("SELECT template_id")) return { rows: [{ template_id: "tpl-1" }] };
     if (text.includes("owner_level")) return { rows: [{ owner_level: "organization", owner_id: "org-a" }] };
-    if (text.includes("project_id")) return { rows: [{ project_id: null }] };
+    if (text.includes("project_id")) return { rows: [{ project_id: null, obo_ceiling: STORED_SCOPE }] };
     return { rows: [] };
   });
   resolveBoundArtifactTargetMock.mockResolvedValue({
@@ -450,6 +453,25 @@ describe("cinatra#3089 — materializeFanoutMessageRevision on the ledgered writ
       representationRevisionId: "prefiled-rep-1",
     });
     expect(findFinalizedMidRunMaterializationMock).toHaveBeenCalledTimes(1);
+    expect(claimMaterializationMock).not.toHaveBeenCalled();
+    expect(createSemanticArtifactMock).not.toHaveBeenCalled();
+  });
+
+  it("B1b a message of a run without a stored scope is refused, also when a body of the same bytes is filed already (cinatra#7632)", async () => {
+    findFinalizedMidRunMaterializationMock.mockResolvedValue({
+      artifactId: "prefiled-1",
+      representationRevisionId: "prefiled-rep-1",
+    });
+    poolQueryMock.mockImplementation(async (text: string) => {
+      if (text.includes("owner_level")) return { rows: [{ owner_level: "organization", owner_id: "org-a" }] };
+      return { rows: text.includes("project_id") ? [{ project_id: null, obo_ceiling: null }] : [{ template_id: "tpl-1" }] };
+    });
+
+    expect(await materializeFanoutMessageRevision(bodyInput(MESSAGES[0]))).toEqual({
+      ok: false,
+      error: expect.stringContaining("outside the stored scope of the run"),
+    });
+    expect(recordFanoutReuseMaterializationMock).not.toHaveBeenCalled();
     expect(claimMaterializationMock).not.toHaveBeenCalled();
     expect(createSemanticArtifactMock).not.toHaveBeenCalled();
   });

@@ -144,6 +144,9 @@ async function loadListFiling(): Promise<ListFn> {
 
 let refuseTitle: string | null = null;
 
+/** The stored scope of a run of the organization (`agent_runs.obo_ceiling`). */
+const STORED_SCOPE = JSON.stringify([{ tier: "organization", id: "org-a" }]);
+
 beforeEach(() => {
   vi.clearAllMocks();
   __resetRunPackageBindingsCacheForTests();
@@ -152,7 +155,7 @@ beforeEach(() => {
   ledger.claims = [];
   ledger.next = 0;
   refuseTitle = null;
-  poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@example-co/note-agent" }] });
+  poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@example-co/note-agent", obo_ceiling: STORED_SCOPE }] });
   getAgentPackageMock.mockResolvedValue({
     manifest: { name: "@example-co/note-agent", cinatra: { produces: [{ extension: EXT }] } },
     payload: null,

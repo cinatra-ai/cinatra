@@ -327,6 +327,10 @@ beforeEach(async () => {
     if (sql.includes("package_name")) {
       return { rows: [{ package_name: "@tarnwick/agent", package_version: "1.0.0", has_artifact_bindings: false, artifact_bindings: null }] };
     }
+    // The scope stored with the run: its results are filed only inside it (cinatra#7632).
+    if (sql.includes("obo_ceiling")) {
+      return { rows: [{ project_id: null, obo_ceiling: JSON.stringify([{ tier: "organization", id: "org-up" }]) }] };
+    }
     return { rows: [] };
   });
   loadVerdaccioConfigForReadsSpy.mockImplementation(async () => {

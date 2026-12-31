@@ -228,10 +228,13 @@ function templateRow(opts: { persistedDeclaration: string | null; rowVersion?: s
     if (sql.includes("owner_level")) {
       return Promise.resolve({ rows: [{ owner_level: "organization", owner_id: "org-a" }] });
     }
-    if (sql.includes("project_id")) return Promise.resolve({ rows: [{ project_id: null }] });
+    if (sql.includes("project_id")) return Promise.resolve({ rows: [{ project_id: null, obo_ceiling: STORED_SCOPE }] });
     return Promise.resolve({ rows: [] });
   });
 }
+
+/** The stored scope of a run of the organization (`agent_runs.obo_ceiling`). */
+const STORED_SCOPE = JSON.stringify([{ tier: "organization", id: "org-a" }]);
 
 beforeEach(() => {
   vi.clearAllMocks();

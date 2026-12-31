@@ -1185,7 +1185,13 @@ function answerStatement(text: string, values: readonly unknown[] = []): { rows:
   if (sql.startsWith("SELECT org_id, package_version, template_id") && on("agent_runs")) {
     return answer(held("agent_runs").map((r) => ({ org_id: r.orgId, package_version: r.packageVersion, template_id: r.templateId })));
   }
-  if (sql.startsWith("SELECT project_id") && on("agent_runs")) return answer([{ project_id: null }]);
+  // The scope stored with a run of the organization: its results are filed only inside it (cinatra#7632).
+  if (sql.startsWith("SELECT project_id") && on("agent_runs")) {
+    return answer(held("agent_runs").map((r) => ({
+      project_id: null,
+      obo_ceiling: JSON.stringify([{ tier: "organization", id: r.orgId }]),
+    })));
+  }
   if (sql.startsWith("SELECT policy") && on("agent_run_outward_action_policies")) {
     return answer(held("agent_run_outward_action_policies").map((p) => ({ policy: p.policy })));
   }

@@ -159,11 +159,14 @@ const BASE_INPUT = {
   content: "# Hello",
 };
 
+/** The stored scope of a run of the organization (`agent_runs.obo_ceiling`). */
+const STORED_SCOPE = JSON.stringify([{ tier: "organization", id: "org-a" }]);
+
 beforeEach(() => {
   vi.clearAllMocks();
   installedRowsMock.mockResolvedValue([]);
   __resetRunPackageBindingsCacheForTests();
-  poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/agent" }] });
+  poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/agent", obo_ceiling: STORED_SCOPE }] });
   getAgentPackageMock.mockResolvedValue({
     manifest: {
       name: "@test/agent",
@@ -899,7 +902,7 @@ describe("cinatra#3035 — the image road's write facts come from one reading", 
   });
 
   it("reads nothing reviewed for a template with no package", async () => {
-    poolQueryMock.mockResolvedValue({ rows: [{ package_name: null }] });
+    poolQueryMock.mockResolvedValue({ rows: [{ package_name: null, obo_ceiling: STORED_SCOPE }] });
     const facts = await loadRunImageWriteFacts({
       ...IMAGE_WRITE,
       templateId: "tpl-1",
@@ -1039,7 +1042,9 @@ describe("cinatra#5559 - an uploaded agent's write is decided by its installed c
     return outcome.ok ? "" : outcome.error;
   }
 
+  let storedScope = STORED_SCOPE;
   beforeEach(async () => {
+    storedScope = STORED_SCOPE;
     root = await mkdtemp(path.join(tmpdir(), "uploaded-agent-5559-"));
     vi.stubEnv("CINATRA_EXTENSION_DATA_ROOT", root);
     await upload(reviewedFlow());
@@ -1047,7 +1052,7 @@ describe("cinatra#5559 - an uploaded agent's write is decided by its installed c
     poolQueryMock.mockImplementation(async (text: string) =>
       text.includes("agent_run_outward_action_policies")
         ? { rows: dispatched === null ? [] : [{ flow_sha256: dispatched }] }
-        : { rows: [{ package_name: AGENT }] },
+        : { rows: [{ package_name: AGENT, obo_ceiling: storedScope }] },
     );
     // What the registry answers for a package it never held.
     getAgentPackageMock.mockRejectedValue(Object.assign(new Error("404 Not Found"), { code: "E404" }));
@@ -1203,6 +1208,7 @@ describe("cinatra#5559 - an uploaded agent's write is decided by its installed c
     for (const [orgId, rows] of [["org-b", [orgB, ownFromRegistry]], ["org-a", [row, ownFromRegistry]]] as const) {
       installedRowsMock.mockResolvedValue([...rows]);
       getAgentPackageMock.mockClear();
+      storedScope = JSON.stringify([{ tier: "organization", id: orgId }]);
       expect(await materializeToolArtifact({ ...INPUT, orgId })).toMatchObject({ ok: true });
       expect(getAgentPackageMock).not.toHaveBeenCalled();
     }
@@ -1224,7 +1230,7 @@ describe("cinatra#5559 - an uploaded agent's write is decided by its installed c
 
   it("reads a registry install as before", async () => {
     installedRowsMock.mockResolvedValue([{ ...row, source: { type: "verdaccio", version: "1.2.3" } }]);
-    poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/agent" }] });
+    poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/agent", obo_ceiling: STORED_SCOPE }] });
     getAgentPackageMock.mockResolvedValue(withPayload(reviewedFlow()));
     expect(await materializeToolArtifact(BASE_INPUT)).toMatchObject({ ok: true });
     expect(getAgentPackageMock).toHaveBeenCalledTimes(1);

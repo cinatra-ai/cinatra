@@ -147,10 +147,13 @@ const BASE_INPUT = {
   >,
 };
 
+/** The stored scope of a run of the organization (`agent_runs.obo_ceiling`). */
+const STORED_SCOPE = JSON.stringify([{ tier: "organization", id: "org-a" }]);
+
 beforeEach(() => {
   vi.clearAllMocks();
   __resetRunPackageBindingsCacheForTests();
-  poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/idea-agent" }] });
+  poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/idea-agent", obo_ceiling: STORED_SCOPE }] });
   getAgentPackageMock.mockResolvedValue(ideaPackageFixture());
   resolveBoundArtifactTargetMock.mockResolvedValue({
     ok: true,

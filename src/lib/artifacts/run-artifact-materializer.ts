@@ -15,9 +15,10 @@ import {
   type SemanticArtifactProducesRef,
 } from "@cinatra-ai/agents/artifact-binding";
 import {
-  deriveOboCeilingChain,
   deriveScopeOwnership,
+  parseOboCeilingChain,
   resourceWithinCeiling,
+  scopeOwnershipFromCeilingChain,
   type ScopeDerivedOwnership,
 } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { resolveBoundArtifactTarget } from "./resolve-bound-artifact-type";
@@ -1050,18 +1051,28 @@ async function readRunBoundArtifactBindings(
 // visible far wider than the agent's own anchored reach. Now the row ownership
 // is derived from the run's LOCKED template anchor + org + (optional) project
 // launch, through the single shared derivation (`deriveScopeOwnership`) — the
-// sibling projection of the OBO ceiling chain. A run is by definition an
-// agent_run delegation, so this seam always derives from the anchor (no
-// delegation gate is needed here — unlike objects_save, which serves chat +
-// human callers too).
+// sibling projection of the OBO ceiling chain. The scope stored with the run
+// then bounds it (THE ONE RULE below).
 // ---------------------------------------------------------------------------
 export type RunScopeOwnership = ScopeDerivedOwnership & {
-  /** Set, with the error to answer, when a row with this ownership lies outside the
-   *  place of the run: an agent of one project in a run of another. No reader inside
-   *  that place could open the row, so its writers refuse it (cinatra#7632). */
+  /** Set, with the error to answer, when no row fits the stored scope of the run (THE
+   *  ONE RULE below). Its writers refuse the result before they store anything (cinatra#7632). */
   outsideRunPlace?: string;
 };
 
+/**
+ * THE ONE RULE of every writer of a run's results (cinatra#7632): a result is filed
+ * only inside the scope STORED with the run (`agent_runs.obo_ceiling`), wherever the
+ * run's row points now. A move of the run changes only its row, never that scope.
+ *
+ * The place of the agent is taken when the stored scope allows it. Otherwise the
+ * narrowest place that the scope names is taken: a run that another run started
+ * stores the narrower scope of both, and a moved run stores the project it was
+ * started in. So under a run of a project the result carries that project, as for an
+ * agent that is started in the project directly. When neither fits, the result is refused: a scope of two projects, of
+ * another organization, or none that can be read. A result that is private at the
+ * agent's own place is never opened to a team or a workspace this way; it is refused.
+ */
 export async function resolveRunScopeOwnership(input: {
   templateId: string;
   runId: string;
@@ -1075,48 +1086,41 @@ export async function resolveRunScopeOwnership(input: {
       [input.templateId],
     ),
     pool().query(
-      `SELECT project_id FROM "${s}"."agent_runs" WHERE id = $1 LIMIT 1`,
+      `SELECT project_id, obo_ceiling FROM "${s}"."agent_runs" WHERE id = $1 LIMIT 1`,
       [input.runId],
     ),
   ]);
   const tmpl = tmplRes.rows[0] as
     | { owner_level?: string | null; owner_id?: string | null }
     | undefined;
-  const run = runRes.rows[0] as { project_id?: string | null } | undefined;
-  const anchor = {
+  const run = runRes.rows[0] as { project_id?: string | null; obo_ceiling?: string | null } | undefined;
+  const project = run?.project_id ?? null;
+  const own = deriveScopeOwnership({
     ownerLevel: tmpl?.owner_level ?? null,
     ownerId: tmpl?.owner_id ?? null,
     orgId: input.orgId,
-    projectId: run?.project_id ?? null,
-  };
-  const derived = deriveScopeOwnership(anchor);
-  // The owner and the place come from the same anchor, and the row is asked with the
-  // check that the reads of a run ask.
-  if (
-    derived &&
-    !resourceWithinCeiling(
-      {
-        orgId: input.orgId,
-        owner: { tier: derived.ownerLevel, id: derived.ownerId },
-        projectId: derived.projectId,
-      },
-      deriveOboCeilingChain(anchor),
-    )
-  ) {
-    return { ...derived, outsideRunPlace: "the result lies outside the place of the run; nothing was stored" };
+    projectId: project,
+  });
+  const scope = parseOboCeilingChain(run?.obo_ceiling);
+  if (own && scope) {
+    const named = scopeOwnershipFromCeilingChain(scope, input.orgId);
+    const fits = [own, { ...named, projectId: named.projectId ?? project }].find(
+      (place) =>
+        (own.visibility !== "private" || place.visibility === "private") &&
+        resourceWithinCeiling(
+          { orgId: input.orgId, owner: { tier: place.ownerLevel, id: place.ownerId }, projectId: place.projectId },
+          scope,
+        ),
+    );
+    if (fits) return fits;
   }
-  // A corrupt partial anchor (known non-org owner tier with a missing id) fails
-  // closed at ceiling derivation and never reaches a successful terminal run,
-  // so `derived` is non-null here; the org-owned fallback preserves the
-  // never-throw materializer contract if a raw-SQL fixture violates that.
-  return (
-    derived ?? {
-      ownerLevel: "organization",
-      ownerId: input.orgId,
-      visibility: "organization",
-      projectId: null,
-    }
-  );
+  return {
+    ownerLevel: "organization",
+    ownerId: input.orgId,
+    visibility: "private",
+    projectId: null,
+    outsideRunPlace: "the result lies outside the stored scope of the run; nothing was stored",
+  };
 }
 
 async function* asUtf8Stream(s: string): AsyncIterable<Uint8Array> {
@@ -2158,6 +2162,8 @@ export async function materializeFanoutMessageRevision(input: {
       runId: input.runId,
       orgId: input.orgId,
     });
+    // Before the reuse of a mid-run body, which writes a ledger row of its own.
+    if (ownership.outsideRunPlace) return { ok: false, error: ownership.outsideRunPlace };
 
     // The pack that declares the type: the organisation's winning claim over it.
     const [{ readArtifactTypeClaimsForOrg }, { resolveClaimWinner }] = await Promise.all([

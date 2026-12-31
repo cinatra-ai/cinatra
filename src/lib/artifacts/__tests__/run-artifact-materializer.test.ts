@@ -186,10 +186,13 @@ const BASE_INPUT = {
   endNodeOutputs: { draft: "# Hello", title: "My Draft" } as Record<string, unknown>,
 };
 
+/** The stored scope of a run of the organization (`agent_runs.obo_ceiling`). */
+const STORED_SCOPE = JSON.stringify([{ tier: "organization", id: "org-a" }]);
+
 beforeEach(() => {
   vi.clearAllMocks();
   __resetRunPackageBindingsCacheForTests();
-  poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/agent" }] });
+  poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/agent", obo_ceiling: STORED_SCOPE }] });
   getAgentPackageMock.mockResolvedValue(packageFixture());
   listArtifactsMock.mockReturnValue([artifactDef()]);
   // Mirror the legacy `${extension}:artifact` lookup off the same fixture: the
@@ -230,10 +233,11 @@ describe("materializeRunArtifacts — scope-derived ownership (#1885 C1 / D10)",
     owner_level: string | null;
     owner_id: string | null;
     project_id?: string | null;
+    scope: Array<{ tier: string; id: string }>;
   }) {
     poolQueryMock.mockImplementation((sql: string) => {
       if (sql.includes("package_name")) {
-        return Promise.resolve({ rows: [{ package_name: "@test/agent" }] });
+        return Promise.resolve({ rows: [{ package_name: "@test/agent", obo_ceiling: STORED_SCOPE }] });
       }
       if (sql.includes("owner_level")) {
         return Promise.resolve({
@@ -241,14 +245,14 @@ describe("materializeRunArtifacts — scope-derived ownership (#1885 C1 / D10)",
         });
       }
       if (sql.includes("project_id")) {
-        return Promise.resolve({ rows: [{ project_id: anchor.project_id ?? null }] });
+        return Promise.resolve({ rows: [{ project_id: anchor.project_id ?? null, obo_ceiling: JSON.stringify(anchor.scope) }] });
       }
       return Promise.resolve({ rows: [] });
     });
   }
 
   it("team-anchored run → team-owned / team-visible row (was hard-coded organization)", async () => {
-    anchorMock({ owner_level: "team", owner_id: "team-9" });
+    anchorMock({ owner_level: "team", owner_id: "team-9", scope: [{ tier: "team", id: "team-9" }, { tier: "organization", id: "org-a" }] });
     await materializeRunArtifacts(BASE_INPUT);
     expect(createSemanticArtifactMock.mock.calls[0][0]).toMatchObject({
       ownerLevel: "team",
@@ -258,7 +262,7 @@ describe("materializeRunArtifacts — scope-derived ownership (#1885 C1 / D10)",
   });
 
   it("user-anchored run → user-owned / private row", async () => {
-    anchorMock({ owner_level: "user", owner_id: "u-7" });
+    anchorMock({ owner_level: "user", owner_id: "u-7", scope: [{ tier: "user", id: "u-7" }, { tier: "organization", id: "org-a" }] });
     await materializeRunArtifacts(BASE_INPUT);
     expect(createSemanticArtifactMock.mock.calls[0][0]).toMatchObject({
       ownerLevel: "user",
@@ -268,7 +272,7 @@ describe("materializeRunArtifacts — scope-derived ownership (#1885 C1 / D10)",
   });
 
   it("project-anchored run → organization-owned, PRIVATE, project-refined", async () => {
-    anchorMock({ owner_level: "project", owner_id: "proj-42" });
+    anchorMock({ owner_level: "project", owner_id: "proj-42", scope: [{ tier: "project", id: "proj-42" }, { tier: "organization", id: "org-a" }] });
     await materializeRunArtifacts(BASE_INPUT);
     expect(createSemanticArtifactMock.mock.calls[0][0]).toMatchObject({
       ownerLevel: "organization",
@@ -279,15 +283,20 @@ describe("materializeRunArtifacts — scope-derived ownership (#1885 C1 / D10)",
   });
 
   it("project-anchored run in another project: a failed outcome per binding, no claim, no write, no throw", async () => {
-    anchorMock({ owner_level: "project", owner_id: "proj-42", project_id: "proj-7" });
+    anchorMock({
+      owner_level: "project",
+      owner_id: "proj-42",
+      project_id: "proj-7",
+      scope: [{ tier: "project", id: "proj-42" }, { tier: "organization", id: "org-a" }, { tier: "project", id: "proj-7" }],
+    });
     const outcomes = await materializeRunArtifacts(BASE_INPUT);
-    expect(outcomes).toEqual([expect.objectContaining({ ok: false, error: expect.stringContaining("outside the place of the run") })]);
+    expect(outcomes).toEqual([expect.objectContaining({ ok: false, error: expect.stringContaining("outside the stored scope of the run") })]);
     expect(claimMaterializationMock).not.toHaveBeenCalled();
     expect(createSemanticArtifactMock).not.toHaveBeenCalled();
   });
 
   it("null anchor (pre-backfill) → organization-owned / org-visible (safe default, no throw)", async () => {
-    anchorMock({ owner_level: null, owner_id: null });
+    anchorMock({ owner_level: null, owner_id: null, scope: [{ tier: "organization", id: "org-a" }] });
     const outcomes = await materializeRunArtifacts(BASE_INPUT);
     expect(outcomes[0]).toMatchObject({ ok: true });
     expect(createSemanticArtifactMock.mock.calls[0][0]).toMatchObject({
@@ -407,7 +416,7 @@ describe("materializeRunArtifacts", () => {
     poolQueryMock.mockResolvedValue({ rows: [] });
     expect(await materializeRunArtifacts(BASE_INPUT)).toEqual([]);
 
-    poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/agent" }] });
+    poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/agent", obo_ceiling: STORED_SCOPE }] });
     getAgentPackageMock.mockResolvedValue(packageFixture({ binding: null }));
     expect(await materializeRunArtifacts(BASE_INPUT)).toEqual([]);
     expect(createSemanticArtifactMock).not.toHaveBeenCalled();
@@ -665,7 +674,7 @@ describe("materializeRunArtifacts", () => {
     it("a run whose package is locally known to declare NO bindings survives a registry outage (never calls the registry)", async () => {
       poolQueryMock.mockResolvedValue({
         rows: [
-          { package_name: "@test/agent", package_version: "1.2.3", has_artifact_bindings: false },
+          { package_name: "@test/agent", package_version: "1.2.3", has_artifact_bindings: false, obo_ceiling: STORED_SCOPE },
         ],
       });
       getAgentPackageMock.mockRejectedValue(new Error("registry unreachable"));
@@ -681,7 +690,7 @@ describe("materializeRunArtifacts", () => {
     it("a run whose package is locally known to declare bindings still fails closed on a registry outage", async () => {
       poolQueryMock.mockResolvedValue({
         rows: [
-          { package_name: "@test/agent", package_version: "1.2.3", has_artifact_bindings: true },
+          { package_name: "@test/agent", package_version: "1.2.3", has_artifact_bindings: true, obo_ceiling: STORED_SCOPE },
         ],
       });
       getAgentPackageMock.mockRejectedValue(new Error("registry unreachable"));
@@ -704,7 +713,7 @@ describe("materializeRunArtifacts", () => {
       // still declare a binding this run owes.
       poolQueryMock.mockResolvedValue({
         rows: [
-          { package_name: "@test/agent", package_version: "2.0.0", has_artifact_bindings: false },
+          { package_name: "@test/agent", package_version: "2.0.0", has_artifact_bindings: false, obo_ceiling: STORED_SCOPE },
         ],
       });
       const outcomes = await materializeRunArtifacts(BASE_INPUT);
@@ -717,7 +726,7 @@ describe("materializeRunArtifacts", () => {
     it("an UNPINNED run (no packageVersion) never trusts the template's current flag — always falls through", async () => {
       poolQueryMock.mockResolvedValue({
         rows: [
-          { package_name: "@test/agent", package_version: "1.2.3", has_artifact_bindings: false },
+          { package_name: "@test/agent", package_version: "1.2.3", has_artifact_bindings: false, obo_ceiling: STORED_SCOPE },
         ],
       });
       getAgentPackageMock.mockRejectedValue(new Error("registry unreachable"));
@@ -743,7 +752,7 @@ describe("materializeRunArtifacts", () => {
           });
         }
         return Promise.resolve({
-          rows: [{ package_name: "@test/agent", package_version: "1.0.0", has_artifact_bindings: false }],
+          rows: [{ package_name: "@test/agent", package_version: "1.0.0", has_artifact_bindings: false, obo_ceiling: STORED_SCOPE }],
         });
       });
     }
