@@ -573,32 +573,37 @@ export function skillPackageName(packageId: string): string | null {
 }
 
 /**
- * Whether a stored skill is the instance's own, a third party's, or written by
- * a person. The package name alone does not tell: a skill that a person made
- * from an installed one carries the package name of that one.
+ * The name of the package that an installed skill came with (null when none is
+ * known), or undefined for a skill that a person wrote. The package name of the
+ * row alone does not tell: a skill that a person made from an installed one
+ * carries the package name of that one.
  *
  * A skill that a person writes always gets an id that starts with `custom:`.
  * Any other id was given at an installation and names the package, and it stays
  * when a save files the skill under another package. With a `custom:` id,
  * installed is what an extension registered and what an agent package brought.
+ * An agent package's skill names its agent, also after it was shared.
  */
-export function skillOwnership(
-  skill: Pick<PersistedSkill, "id" | "packageId" | "packageName" | "agentId" | "level" | "isCustomSkill" | "sourcePath" | "source">,
-  instanceNamespace: string | null,
-): ExtensionOwnership {
-  const installedAs = (packageName: string | null) =>
-    extensionOwnership({ packageName, madeByPeople: false, instanceNamespace });
-  if (!skill.id.startsWith("custom:")) return installedAs(skillPackageName(skill.id.slice(0, skill.id.lastIndexOf(":"))));
+export function installedSkillPackageName(skill: StoredSkillOrigin): string | null | undefined {
+  if (!skill.id.startsWith("custom:")) return skillPackageName(skill.id.slice(0, skill.id.lastIndexOf(":")));
   // The agent names the package exactly. The name of the package row can be
   // another package's, because both share one shortened package id.
   const registeredName = skill.agentId ?? skill.packageName;
-  if (isExtensionRegisteredSkill(skill)) return installedAs(registeredName);
+  if (isExtensionRegisteredSkill(skill)) return registeredName;
   if (!skill.isCustomSkill) {
     const fromAgentPackage =
-      skill.level === "agent" || skill.sourcePath?.split(/[/\\]/).includes("~agents");
-    if (fromAgentPackage) return installedAs(registeredName);
+      skill.agentId || skill.level === "agent" || skill.sourcePath?.split(/[/\\]/).includes("~agents");
+    if (fromAgentPackage) return registeredName;
   }
-  return extensionOwnership({ packageName: null, madeByPeople: true, instanceNamespace });
+  return undefined;
+}
+
+type StoredSkillOrigin = Pick<PersistedSkill, "id" | "packageId" | "packageName" | "agentId" | "level" | "isCustomSkill" | "sourcePath" | "source">;
+
+/** Whether a stored skill is the instance's own, a third party's, or written by a person. */
+export function skillOwnership(skill: StoredSkillOrigin, instanceNamespace: string | null): ExtensionOwnership {
+  const packageName = installedSkillPackageName(skill);
+  return extensionOwnership({ packageName: packageName ?? null, madeByPeople: packageName === undefined, instanceNamespace });
 }
 
 export type OwnedSkillIds = {

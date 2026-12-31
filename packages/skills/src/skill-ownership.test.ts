@@ -34,6 +34,7 @@ describe("skillOwnership in the instance acme", () => {
     ["a skill of an own agent package", { level: "agent", agentId: "@acme/notes-agent", packageName: "@acme/notes-agent" }, "own"],
     ["a skill of another vendor's agent package", { level: "agent", agentId: "@other/notes-agent", packageName: "@other/notes-agent" }, "third-party"],
     ["the same after it was shared with a team", { level: "team", agentId: "@other/notes-agent", packageName: "@other/notes-agent", sourcePath: "/store/workspace/~agents/other/notes-agent/outline/SKILL.md" }, "third-party"],
+    ["the same after a save in another folder", { level: "team", agentId: "@other/notes-agent", packageName: "@acme/notes-agent", sourcePath: "/store/workspace/acme-notes-agent/outline/SKILL.md" }, "third-party"],
     ["a personal skill for another vendor's agent", { packageId: "custom:personal-skills", packageName: "Custom Skills", isCustomSkill: true, level: "personal", agentId: "@other/notes-agent" }, "made-by-people"],
     ["a personal skill that is shared", { packageId: "custom:personal-skills", packageName: "Custom Skills", isCustomSkill: true, level: "workspace", agentId: "@other/notes-agent" }, "made-by-people"],
     ["a team's skill made from another vendor's skill", { id: "custom:other-notes:mine", packageId: "custom:other-notes", packageName: "@other/notes", level: "team" }, "made-by-people"],

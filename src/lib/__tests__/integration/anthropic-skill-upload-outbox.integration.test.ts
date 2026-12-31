@@ -1070,8 +1070,8 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     }
 
     /** A skill that an extension brings, registered as at a start. */
-    async function fromExtension(vendor: string, slug: string) {
-      const dir = join(storePath, "source", "extensions", vendor, slug, "skills", "outline");
+    async function fromExtension(vendor: string, slug: string, root = "extensions") {
+      const dir = join(storePath, "source", root, vendor, slug, "skills", "outline");
       await writeFiles(dir, files);
       const { registerExtensionSkill } = await import("../../../../packages/skills/src/register-extension-skill");
       const start = () => registerExtensionSkill({
@@ -1092,8 +1092,12 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       const row = stored(id);
       const before = await filesOf(id);
       const revision = db.readSkillActiveRevisionFromDatabase(id);
+      const rule = await access(id);
+      const packages = db.readSkillCatalogFromDatabase().skillPackages;
       expect(await edit(id, platformRole)).toEqual(answer);
       expect(stored(id)).toEqual(row);
+      expect(await access(id)).toEqual(rule);
+      expect(db.readSkillCatalogFromDatabase().skillPackages).toEqual(packages);
       expect(await filesOf(id)).toEqual(before);
       expect(db.readSkillActiveRevisionFromDatabase(id)).toEqual(revision);
     }
@@ -1105,9 +1109,12 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
         skillId: "@other/outline-agent:agent-outline", packageName: "@other/outline-agent", agentId: "@other/outline-agent",
         skillMdPath: join(dir, "SKILL.md"),
       });
-      for (const { id } of [await fromGitHub("other/notes"), await fromExtension("other", "outlines"), agentSkill]) {
+      const repositorySkill = await fromGitHub("other/notes");
+      for (const { id } of [repositorySkill, await fromExtension("other", "outlines"), agentSkill]) {
         await expectUnchanged(id, otherVendor);
       }
+      // This rule comes from the package.
+      expect(await access(repositorySkill.id)).toMatchObject({ runListVisibility: ["team:group"] });
     }, 120_000);
 
     it("that is refused leaves a skill with an access rule of its own as it was", async () => {
@@ -1153,6 +1160,104 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
         expect(await edit(id)).toMatchObject({ id, content: text });
         expect(stored(id).content).toBe(text);
         expect(await readFile(String(stored(id).sourcePath), "utf8")).toBe(text);
+      }
+    }, 120_000);
+
+    it.each([["a team", "team:group"], ["its owner", "owner"]])("keeps an own agent's skill that is shared with %s a skill of that agent", async (_with, token) => {
+      const { upsertSkill, writeSkillAccessPolicy } = await store();
+      const agent = `@acme/shared-${token.split(":")[0]}-agent`;
+      const { id } = await upsertSkill({
+        type: "agent", packageName: agent, agentId: agent, name: "outline", content: delivered, prefillText: "-",
+        skillId: `custom:${agent.slice(1).replace("/", "-")}:outline`,
+      });
+      expect(await writeSkillAccessPolicy(id, { ...teamOnly, runListVisibility: [token] } as never)).toEqual({ ok: true });
+      const { accessPolicy, level } = stored(id);
+      expect(await edit(id)).toMatchObject({ id, content: text });
+      await sync();
+      expect(stored(id)).toMatchObject({ content: text, agentId: agent, accessPolicy, level });
+
+      // The same skill, read by an instance of another vendor.
+      await setNamespace("other");
+      const row = stored(id);
+      expect(await edit(id)).toEqual(otherVendor);
+      expect(stored(id)).toEqual(row);
+      expect(await readFile(String(row.sourcePath), "utf8")).toBe(text);
+    }, 120_000);
+
+    it.each([
+      ["extension", "acme/notes-extension/outline"],
+      ["private extension", "acme/notes-private-extension/outline"],
+      ["repository", "~github/acme/notes-repository/outline"],
+      ["private repository", "~github/acme/notes-private-repository/outline"],
+      ["agent", "~agents/acme/notes-agent/agent"],
+      ["shared agent", "~agents/acme/notes-shared-agent/shared-agent"],
+    ])("saves an own %s's skill in the folder of its own package", async (kind, folder) => {
+      const { registerPackageAgentSkill } = await import("../../../../packages/skills/src/register-extension-skill");
+      const slug = kind.replace(" ", "-");
+      const install = async (vendor: string, name: string) => {
+        if (kind.endsWith("repository")) {
+          const { id } = await fromGitHub(`${vendor}/${name}`);
+          if (kind === "private repository") await (await store()).writeSkillAccessPolicy(id, { ...teamOnly, runListVisibility: ["owner"] } as never);
+          return id;
+        }
+        const { id, dir } = await fromExtension(vendor, name);
+        if (kind === "private extension") await (await store()).writeSkillAccessPolicy(id, { ...teamOnly, runListVisibility: ["owner"] } as never);
+        if (kind.endsWith("extension")) return id;
+        const packageName = `@${vendor}/${name}`;
+        const agentSkill = await registerPackageAgentSkill({ skillId: `${packageName}:${slug}`, packageName, agentId: packageName, skillMdPath: join(dir, "SKILL.md") });
+        if (kind === "shared agent") await (await store()).writeSkillAccessPolicy(agentSkill.id, teamOnly as never);
+        return agentSkill.id;
+      };
+      // Both package names have the same short form, acme-notes-<slug>.
+      const theirs = await install("acme-notes", slug);
+      const ours = await install("acme", `notes-${slug}`);
+      await setNamespace("acme-notes");
+      expect(await edit(theirs)).toMatchObject({ content: text });
+      await writeFile(String(stored(theirs).sourcePath), delivered);
+      await sync();
+      const { content, sourcePath: theirPath } = stored(theirs);
+      await setNamespace("acme");
+      expect(await edit(ours)).toMatchObject({ content: text });
+      expect(await readFile(String(theirPath), "utf8")).toBe(delivered);
+      expect(stored(theirs)).toMatchObject({ content, sourcePath: theirPath });
+      expect(stored(ours).sourcePath).toBe(join(storePath, "workspace", folder, "SKILL.md"));
+      expect(await readFile(String(stored(ours).sourcePath), "utf8")).toBe(text);
+      if (kind.endsWith("agent")) expect(await filesOf(ours)).toEqual({ ...files, "SKILL.md": text });
+
+      // A rebuild of the catalog keeps the saved skill and its folder. It reads
+      // the skills of a repository from the repository's folder again.
+      if (kind.endsWith("repository")) return;
+      const { sourcePath } = stored(ours);
+      await sync();
+      expect(stored(ours)).toMatchObject({ content: text, sourcePath });
+    }, 120_000);
+
+    it("saves a skill that is alone in a folder with a short name there, beside its other files", async () => {
+      const { id } = await fromExtension("acme", "short", "mounted");
+      const { sourcePath } = stored(id);
+      expect(sourcePath).toBe(join(storePath, "workspace", "acme-short", "outline", "SKILL.md"));
+      expect(await edit(id)).toMatchObject({ content: text, sourcePath });
+      expect(await filesOf(id)).toEqual({ ...files, "SKILL.md": text });
+
+      // Another skill with the same file keeps it.
+      const { content } = stored(id);
+      const other = await (await store()).createSkillFromTemplate({ name: "Outline", packageName: "Acme short", content: delivered });
+      expect(other.sourcePath).toBe(sourcePath);
+      expect(await edit(id)).toMatchObject({ content, sourcePath: join(storePath, "workspace", "acme", "short", "outline", "SKILL.md") });
+      expect(await readFile(String(sourcePath), "utf8")).toBe(delivered);
+    }, 120_000);
+
+    it("keeps the level of an own skill that has no access rule, in the folder of its package", async () => {
+      const [extension, repository] = [await fromExtension("acme", "levels"), await fromGitHub("acme/levels")];
+      for (const [id, level, folder] of [
+        [extension.id, "personal", "acme/levels/outline"],
+        [repository.id, "personal", "~github/acme/levels/outline"],
+        [repository.id, "agent", "~agents/acme/levels/outline"],
+      ] as const) {
+        patchSkill(id, { level });
+        expect(await edit(id)).toMatchObject({ content: text, level });
+        expect(stored(id)).toMatchObject({ content: text, level, sourcePath: join(storePath, "workspace", folder, "SKILL.md") });
+        expect(stored(id).isCustomSkill).toBeFalsy();
       }
     }, 120_000);
 

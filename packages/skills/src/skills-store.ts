@@ -1131,7 +1131,7 @@ export async function upsertSkill(input: {
   bundleFiles?: readonly UpsertBundleFile[];
   // EXTENSION REGISTRATION (cinatra#2398): an extension package's co-located
   // skill, not a user-authored one. Passed ONLY by register-extension-skill.ts.
-  extensionRegistered?: boolean; ownerOnly?: boolean; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>; // guardWrite: called last before the write, under whose lock its statements run
+  extensionRegistered?: boolean; ownerOnly?: boolean; level?: SkillLevel; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>; // level: recorded in place of `type` when there is no access rule; guardWrite: called last before the write, under whose lock its statements run
 }): Promise<PersistedSkill> {
   const [unmoved, existingCatalog] = input.guardWrite ? [await readSkillCatalogUnmovedGuard(), await readSkillsCatalogSnapshot()] : [[], await readSkillsCatalog()]; // guarded: snapshot read after its token
   const updatedAt = new Date().toISOString();
@@ -1328,7 +1328,7 @@ export async function upsertSkill(input: {
     // Access-configuration preservation on an existing-skill upsert
     // (cinatra#1416, AC1/AC8) - carry the canonical accessPolicy + projected
     // (level, scope) forward so a metadata/markdown edit never narrows grants.
-    ...resolveUpsertAccessConfig(existingSkill, input.type, isPersonal, input.ownerUserId), ...(input.ownerOnly && !existingSkill ? OWNER_ONLY_SKILL_ACCESS : {}),
+    ...resolveUpsertAccessConfig(existingSkill, input.level ?? input.type, isPersonal, input.ownerUserId), ...(input.ownerOnly && !existingSkill ? OWNER_ONLY_SKILL_ACCESS : {}),
     basedOnSkillId: input.basedOnSkillId ?? existingSkill?.basedOnSkillId,
     basedOnSkillIds: input.basedOnSkillIds ?? existingSkill?.basedOnSkillIds,
     prefillText: input.prefillText ?? existingSkill?.prefillText,

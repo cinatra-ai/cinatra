@@ -1,3 +1,4 @@
+import path from "node:path";
 import { z } from "zod";
 import { decodeCursor, buildListPage } from "@/lib/mcp-pagination";
 import type { PrimitiveInvocationRequest } from "@cinatra-ai/mcp-client";
@@ -13,6 +14,8 @@ import {
   deleteCustomSkill,
   listCustomSkillsForAgent,
   resolveEffectiveSkillAccessPolicy,
+  getSkillStoreRootPath,
+  type PersistedSkill,
 } from "../skills-store";
 // Catalog read/rebuild split (cinatra#1364): list/lookup handlers use the PURE
 // snapshot read; the install/uninstall handlers trigger the EXPLICIT rebuild.
@@ -25,7 +28,7 @@ import {
   retryWhileSkillCatalogMoves,
 } from "../skill-packages";
 import { THIRD_PARTY_EXTENSION_UNCHANGED } from "@cinatra-ai/registries";
-import { skillOwnership } from "../agent-skill-assignability";
+import { installedSkillPackageName, skillOwnership } from "../agent-skill-assignability";
 import { readInstanceNamespaceForWrite } from "@/lib/instance-identity-store";
 // LOCAL_USER_ID stays out of production paths; dev-bypass fallback resolves
 // dynamically inside guarded blocks below.
@@ -323,6 +326,23 @@ export const skillMatchBatchCancelSchema = z.object({
 // `adaptAgentForMatching` + `adaptSkillForMatching` are shared by the inline,
 // batch, and admin re-evaluate paths so all compute the same SkillForMatching
 // shape, including `matchWhenRaw`.
+
+/**
+ * The folder for the saved text of an own installed skill: one of its package
+ * alone. A skill that is alone in a folder with a short package name stays
+ * there, because its other files are there too.
+ */
+function ownSkillFolder(skill: PersistedSkill, packageName: string, skills: readonly PersistedSkill[]): string {
+  const [tier, folder, slug, file, ...deeper] = path.relative(getSkillStoreRootPath(), skill.sourcePath ?? "").split(path.sep);
+  const inShortFolder =
+    tier === "workspace" && slug === skill.id.slice(skill.id.lastIndexOf(":") + 1) && file === "SKILL.md" && deeper.length === 0;
+  if (inShortFolder && !skill.agentId && !skills.some((other) => other.id !== skill.id && other.sourcePath === skill.sourcePath)) {
+    return folder!;
+  }
+  const own = packageName.replace(/^@/, "");
+  // No vendor name starts with "~". The folder of an agent has a vendor first.
+  return skill.id.startsWith("github:") && skill.level !== "agent" ? `~github/${own}` : own;
+}
 
 export function createSkillsPrimitiveHandlers() {
   return {
@@ -1031,10 +1051,23 @@ export function createSkillsPrimitiveHandlers() {
         const ownership = skillOwnership(existing, instance.namespace);
         if (ownership === "third-party") return { error: THIRD_PARTY_EXTENSION_UNCHANGED };
 
+        // An own skill stays an installed skill of the package that was checked. The
+        // row's package can be another one with the same short name. An agent's
+        // skill stays with its agent, and one of the level "personal" is not saved as
+        // a personal skill.
+        const ownPackage = ownership === "own" ? installedSkillPackageName(existing) : null;
+        const level = existing.level ?? "system";
         const updated = await upsertSkill({
           skillId: existing.id,
-          type: (existing.level ?? "system") as "system" | "team" | "organization" | "personal",
-          packageName: existing.packageName,
+          ...(ownPackage
+            ? {
+                type: existing.agentId ? "agent" : level === "personal" ? "workspace" : level,
+                level,
+                packageName: ownPackage.startsWith("@") ? ownPackage : existing.packageName,
+                storagePackagePath: ownSkillFolder(existing, ownPackage, catalog.skills),
+                agentId: existing.agentId,
+              }
+            : { type: level, packageName: existing.packageName }),
           name: existing.name,
           description: description ?? existing.description,
           content,
