@@ -160,7 +160,8 @@ const hashOfSetup = (setup: SchemaStatement[]) => createHash("sha256").update(JS
  *  and can be made anew, or after the setup: the triggers (this schema's), the index and the
  *  column that the setup puts on them have to be there too. Two kinds of work the
  *  list puts off while a row stands in the way: the NOT NULL of the skill packages and the
- *  validation of a foreign key. It runs again until they are done. */
+ *  validation of its five foreign keys. It runs again until they are done. A key of anybody
+ *  else is not asked about: the list never validates it, and an extension's stays that way. */
 function questionQueries(schema: string, hash: string): SchemaStatement[] {
   return [
     { text: `CREATE SCHEMA IF NOT EXISTS ${quoteIdent(schema)}` },
@@ -170,7 +171,8 @@ function questionQueries(schema: string, hash: string): SchemaStatement[] {
         AND to_regclass('public.member_org_user_uniq') IS NOT NULL
         AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass($3) AND attname = 'owner_scope' AND attnotnull)
         AND NOT EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_namespace own ON own.oid = c.connamespace
-             WHERE own.nspname = $2 AND c.contype = 'f' AND NOT c.convalidated)
+             WHERE own.nspname = $2 AND NOT c.convalidated AND c.conname IN ('agent_runs_template_id_fkey', 'agent_versions_template_id_fkey',
+               'agent_template_versions_template_id_fkey', 'agent_registry_entries_template_id_fkey', 'agent_forks_forked_template_id_fkey'))
         AND (to_regclass('public.session') IS NULL OR EXISTS (SELECT 1 FROM pg_attribute
              WHERE attrelid = to_regclass('public.session') AND attname = 'cinatra_db_created_at' AND NOT attisdropped))
         AND (SELECT count(*) FROM pg_trigger t

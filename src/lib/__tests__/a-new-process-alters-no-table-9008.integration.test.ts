@@ -333,6 +333,35 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
     await expectUpToDate();
   });
 
+  // The names are read from the list, so a key that it validates later on is asked about too.
+  it("each foreign key that the list validates is asked about", async () => {
+    await startHere();
+    const names = listOf(schema).flatMap(({ text }) => /VALIDATE CONSTRAINT (\w+_fkey)/.exec(text)?.[1] ?? []);
+    expect(names).toHaveLength(5);
+    const open = () => rows(`SELECT conname AS name FROM pg_constraint WHERE connamespace = '"${schema}"'::regnamespace AND contype = 'f' AND NOT convalidated`);
+    for (const name of names) {
+      const [key] = (await db.query(`SELECT conrelid::regclass::text AS of, pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE connamespace = '"${schema}"'::regnamespace AND conname = $1`, [name])).rows;
+      await db.query(`ALTER TABLE ${key.of} DROP CONSTRAINT ${name}, ADD CONSTRAINT ${name} ${key.def} NOT VALID`);
+      expect(await open(), name).toEqual([{ name }]);
+      expect(await start(), name).toEqual(LIST);
+      expect(await open(), name).toEqual([]);
+    }
+    await expectUpToDate();
+  }, 120_000);
+
+  // An extension's own table gets its key to the run in this form, and it stays so.
+  it("a foreign key of another table that nobody validates does not bring the list back", async () => {
+    await startHere();
+    await db.query(`CREATE TABLE "${schema}".x9008_rows (run_id text)`);
+    try {
+      await db.query(`ALTER TABLE "${schema}".x9008_rows ADD CONSTRAINT x9008_run_fkey FOREIGN KEY (run_id) REFERENCES "${schema}".agent_runs (id) ON DELETE CASCADE NOT VALID`);
+      expect(await start()).toEqual(ROWS);
+      await expectUpToDate();
+    } finally {
+      await db.query(`DROP TABLE "${schema}".x9008_rows`);
+    }
+  });
+
   // The name comes from the environment. It stands in the statements as a quoted identifier.
   it.each(["cinatra", "CREATE", "Cinatra_Upper", "x$ask$y", "x$forget$y"])(
     "a schema named %s is set up by the first process and only asked about by the second",
