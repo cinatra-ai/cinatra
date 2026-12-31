@@ -105,11 +105,13 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
   const previousPools = new Set(globalThis.__cinatraPooledDb?.values());
   const previousAgentPool = globalThis.__cinatraAgentBuilderPool;
   const previousAuthPool = globalThis.__cinatraBetterAuthPool;
+  const previousAuditPool = globalThis.__cinatraAuditPool;
   const roots: string[] = [];
 
   beforeAll(async () => {
     globalThis.__cinatraAgentBuilderPool = undefined;
     globalThis.__cinatraBetterAuthPool = undefined;
+    globalThis.__cinatraAuditPool = undefined;
     database = new Client({ connectionString: url });
     process.env.SUPABASE_SCHEMA = schema;
     await database.connect();
@@ -138,7 +140,8 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
       const shared = [...(globalThis.__cinatraPooledDb?.entries() ?? [])].filter(([, pool]) => !previousPools.has(pool));
       const { __resetPooledDbForTests } = await import("@/lib/db/pooled");
       await Promise.all([
-        globalThis.__cinatraAgentBuilderPool?.end(), globalThis.__cinatraBetterAuthPool?.end(), ...shared.map(([, pool]) => pool.end()),
+        globalThis.__cinatraAgentBuilderPool?.end(), globalThis.__cinatraBetterAuthPool?.end(), globalThis.__cinatraAuditPool?.end(),
+        ...shared.map(([, pool]) => pool.end()),
       ]);
       for (const [name] of shared) __resetPooledDbForTests(name);
       await database.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
@@ -149,6 +152,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
     } finally {
       globalThis.__cinatraAgentBuilderPool = previousAgentPool;
       globalThis.__cinatraBetterAuthPool = previousAuthPool;
+      globalThis.__cinatraAuditPool = previousAuditPool;
       globalThis.__cinatraPostgresSchemaInitialized = previousInit;
       if (previousSchema === undefined) delete process.env.SUPABASE_SCHEMA;
       else process.env.SUPABASE_SCHEMA = previousSchema;
@@ -213,6 +217,31 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
       }
       expect(disk.looks).toEqual([]);
     });
+  });
+
+  // The table takes no NUL, and its index on the name takes no long one.
+  it.each([
+    ["a NUL in it", "planner\u0000draft", "planner\\u0000draft"],
+    ["half of a character in it", "planner\ud800", "planner\\ud800"],
+    ["20000 characters", Array.from({ length: 556 }, randomUUID).join(""), null],
+  ])("a refusal for a name with %s stands in the audit table", async (_what, packageSlug, stored) => {
+    const { logAuditEvent } = await vi.importActual<typeof import("@/lib/authz")>("@/lib/authz");
+    audit.mockImplementation(logAuditEvent);
+    try {
+      for (const tool of tools) {
+        await database.query(`DELETE FROM "${schema}".audit_events`);
+        expect(await call(tool, "member", { packageSlug })).toEqual(missing(tool, packageSlug));
+        await audit.mock.results.at(-1)!.value;
+        const { rows } = await database.query(
+          `SELECT resource_type, resource_id, actor_principal_id, decision FROM "${schema}".audit_events`);
+        expect(rows).toEqual([{
+          resource_type: "agent_source", resource_id: stored ?? packageSlug.slice(0, 200),
+          actor_principal_id: users.member, decision: "denied",
+        }]);
+      }
+    } finally {
+      audit.mockReset();
+    }
   });
 
   it("agent_source_validate checks a text that is passed in for everyone", async () => {
