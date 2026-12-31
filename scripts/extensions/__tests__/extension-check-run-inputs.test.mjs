@@ -58,14 +58,25 @@ describe("what the tarball reader calls a damaged archive", () => {
   });
 
   it("is not an allocation that fails while it reads", async () => {
-    const input = gzipSync(Buffer.alloc(1024, 1));
+    const input = packed();
     const toString = Buffer.prototype.toString;
     const failure = new RangeError("Array buffer allocation failed");
     vi.spyOn(Buffer.prototype, "toString").mockImplementation(function (...args) {
-      if (this.length === 512 && this[0] === 1) throw failure;
+      // The header block of the one file.
+      if (this.length === 512 && this[0] === 0x70) throw failure;
       return toString.apply(this, args);
     });
     await expect(readPackageTarball(input)).rejects.toBe(failure);
+  });
+
+  it("is not a fault of the machine while a header block is checked", async () => {
+    const input = packed();
+    const failure = new RangeError("Array buffer allocation failed");
+    const decode = vi.spyOn(Header.prototype, "decode").mockImplementation(() => {
+      throw failure;
+    });
+    expect(await rejectionOf(readPackageTarball(input))).toBe(failure);
+    expect(decode).toHaveBeenCalledTimes(1);
   });
 
   // One file, so that the parser gets a header, gives an entry and reads content.
@@ -134,18 +145,50 @@ describe("what the tarball reader calls a damaged archive", () => {
     spoil(blocks[2]);
     return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]));
   }
-  // The modification time, written as a number in base 256.
-  const timeOf = (first) => (block) => block.fill(0xff, 136, 148).writeUInt8(first, 136);
+  // The modification time, written as a number in base 256, under a checksum that fits it.
+  const timeOf = (first) => (block) => {
+    block.fill(0xff, 136, 148).writeUInt8(first, 136);
+    block.fill(32, 148, 156);
+    block.write(`${block.reduce((sum, byte) => sum + byte, 0).toString(8).padStart(6, "0")}\0 `, 148);
+  };
   const damaged = "The gzip tar archive is damaged or incomplete.";
 
   it.each([
-    ["a number out of range", timeOf(0x80), "package/a.txt"],
-    ["a number in no known encoding", timeOf(0x81), "package/a.txt"],
-    ["a checksum that does not fit", (block) => block.write("c", 8), "package/c.txt"],
-  ])("is an archive with %s", async (_label, spoil, path) => {
+    ["a number out of range", timeOf(0x80)],
+    ["a number in no known encoding", timeOf(0x81)],
+    ["a checksum that does not fit", (block) => block.write("c", 8)],
+  ])("is an archive with %s, and no name of that block is quoted", async (_label, spoil) => {
     const error = await rejectionOf(readPackageTarball(spoiled(spoil)));
     expect(error).toBeInstanceOf(TarballError);
-    expect([error.code, error.message]).toEqual(["invalid-archive", `${damaged} (${JSON.stringify(path)})`]);
+    expect([error.code, error.message]).toEqual(["invalid-archive", damaged]);
+  });
+
+  // Text of a file must not come back as the name of an entry: a block is a header only if its checksum holds.
+  const SECRET = "zqXv9QkJ7wPz4TnB";
+  const textWith = (byte156, start = SECRET) => {
+    const text = Buffer.from(start.padEnd(600, " made-up words"));
+    text.write(byte156, 156);
+    return text;
+  };
+
+  it.each([
+    ["a letter that is no type", textWith("Q")],
+    ["the type of a file", textWith("0")],
+    ["the type of a folder", textWith("5")],
+    ["the type of an extended header", textWith("x", `PaxHeader/${SECRET}`)],
+  ])("is gzipped text whose byte 156 is %s", async (_label, text) => {
+    const error = await rejectionOf(readPackageTarball(gzipSync(text)));
+    expect([error.code, error.message]).toEqual(["invalid-archive", damaged]);
+  });
+
+  it("is a tarball whose size field is too small, so that content stands where a header is read", async () => {
+    const header = new Header({ path: "package/a.txt", type: "File", size: 1 });
+    header.encode();
+    const content = Buffer.alloc(1024);
+    textWith("Q", "a".repeat(512)).copy(content, 0, 0, 512);
+    textWith("Q").copy(content, 512, 0, 512);
+    const error = await rejectionOf(readPackageTarball(gzipSync(Buffer.concat([header.block, content, Buffer.alloc(1024)]))));
+    expect([error.code, error.message]).toEqual(["invalid-archive", damaged]);
   });
 
   it.each([

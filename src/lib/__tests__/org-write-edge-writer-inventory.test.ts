@@ -221,7 +221,9 @@ describe("newly registered stores — writer-set lockstep", () => {
       // Deliberately re-pinned.
       // cinatra#2815 S3: the set-once assignment-scope freeze adds the eleventh.
       // 11 -> 12 (cinatra#7807): renameAssistantThread's one title-only UPDATE.
-      "src/lib/assistant-thread-store.ts": 12,
+      // 12 -> 16 (cinatra#7877): the numbers of older messages; then the mark, the
+      // conversation and the answer of an outside assistant, in one statement.
+      "src/lib/assistant-thread-store.ts": 16,
       "src/lib/assistant-thread-dormant-content-purge.ts": 1,
       // cinatra#2823 S9j: the truncation tombstone's ONE statement — the whole
       // reason this module exists. A second org-axis statement here is a
@@ -317,6 +319,8 @@ describe("newly registered stores — writer-set lockstep", () => {
       .map((s) => s.name)
       .sort();
     expect(detected).toEqual([
+      // cinatra#7877: the answer of an outside assistant.
+      "answerWaitingMention",
       "appendAssistantTurn",
       "bindAssistantThread",
       // cinatra#2650 — the creation-seam container bind (registered below).

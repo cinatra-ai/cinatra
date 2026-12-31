@@ -394,6 +394,17 @@ export function resetInternalReadAuthzDropMetric(): void {
 // when neither is present so save-paths without an active run continue to work
 // unchanged.
 // ---------------------------------------------------------------------------
+/** Is this the own call of the person `userId`? */
+function isOwnCallOfPerson(userId: string, actor: PrimitiveActorContext): boolean {
+  if (getActorExt(actor).userId !== userId) return false;
+  const frame = mcpRequestContextStorage.getStore();
+  // A call between agents, and a caller the request names as another, are never the person's own.
+  if (actor.actorType === "a2a" || frame?.a2aActorContext || frame?.userIsCaller === false) return false;
+  // Outside a request, and inside an agent run, the actor is the person it names.
+  if (!frame || frame.runId || frame.runAttempt || frame.oboCeiling) return true;
+  return (frame.delegatedActor ?? frame.personOfCall)?.userId === userId;
+}
+
 function getActorExt(actor: PrimitiveActorContext) {
   const ext = actor as unknown as Record<string, unknown>;
   const ctx = mcpRequestContextStorage.getStore();
@@ -1836,6 +1847,11 @@ const OBJECTS_MEMORY_OWNERSHIP_REFUSED = "OBJECTS_MEMORY_OWNERSHIP_REFUSED" as c
  * Returns the ownership OVERRIDE to apply, with the owning principal filled in
  * from the actor. Refusals are terminal and cause-neutral.
  */
+/** A type whose record takes its owner from the caller: a save of it that names an owner is refused. */
+export function takesOwnerFromActor(typeId: string | undefined): boolean {
+  return typeId === MEMORY_CONCEPT_TYPE_ID;
+}
+
 function enforceMemoryOwnershipRequest(
   isMemoryWrite: boolean,
   input: { ownerLevel?: string; ownerId?: string; visibility?: string },
@@ -2289,7 +2305,7 @@ export function createObjectsPrimitiveHandlers() {
         (input.rawData ?? {}) as Record<string, unknown>,
       );
       const memoryOwnershipOverride = enforceMemoryOwnershipRequest(
-        input.typeHint === MEMORY_CONCEPT_TYPE_ID,
+        takesOwnerFromActor(input.typeHint),
         {
           ...(input.ownerLevel === undefined ? {} : { ownerLevel: input.ownerLevel }),
           ...(input.ownerId === undefined ? {} : { ownerId: input.ownerId }),
@@ -2368,8 +2384,12 @@ export function createObjectsPrimitiveHandlers() {
       // from OpenAI's relay which has no user session), skip the authz gate.
       // The orgId guard above already ensures we have an org context. This
       // mirrors the existing pattern at the top of objects_save.
+      // A call that carries a run's scope is always checked against it: the skip below is for a
+      // caller with neither a person nor a scope.
       const isTrustedDevModelCall =
-        process.env.A2A_DEV_BYPASS === "true" && !getActorExt(request.actor).userId;
+        process.env.A2A_DEV_BYPASS === "true" &&
+        !getActorExt(request.actor).userId &&
+        (request.actor as { oboCeiling?: unknown }).oboCeiling === undefined;
       const authorizeCreate = async () => {
         if (hasExplicitProjectBinding && explicitProjectId !== null) {
           await assertProjectWritable(
@@ -2672,6 +2692,16 @@ export function createObjectsPrimitiveHandlers() {
             code: OBJECTS_COLLISION_SCOPE_CHANGE_REJECTED,
             message:
               "this save resolves to an existing object; objects_save never changes an existing row's ownership or visibility",
+            retryable: false,
+            details: { objectId },
+          });
+        }
+        // A person's own record is written through this writer by that person's own call only,
+        // also where the save names no owner and the caller's role could update the row.
+        if (existingRow.ownerLevel === "user" && !isOwnCallOfPerson(existingRow.ownerId ?? "", request.actor)) {
+          throw new PrimitiveInvocationError({
+            code: OBJECTS_COLLISION_SCOPE_CHANGE_REJECTED,
+            message: "this save resolves to a person's own record, which only that person's own call writes",
             retryable: false,
             details: { objectId },
           });

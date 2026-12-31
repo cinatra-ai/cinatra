@@ -1,7 +1,7 @@
 import "server-only";
-import { eq } from "drizzle-orm";
+import { and, eq, getTableColumns, sql } from "drizzle-orm";
 import { db } from "./db";
-import { agentRunTriggers } from "./schema";
+import { agentRunTriggers, triggerScheduleInstallOutbox } from "./schema";
 
 // ---------------------------------------------------------------------------
 // trigger-store CRUD
@@ -47,9 +47,44 @@ export type CreateOrUpdateTriggerInput = {
   //   null      = explicitly clear (e.g. when re-arming an already-released trigger)
   //   Date      = explicitly set
   releasedAt?: Date | null;
+  /** Write only while this lease of the run's schedule installation is held; else `InstallLeaseLostError`. */
+  installLease?: string;
 };
 
-function deserialize(row: typeof agentRunTriggers.$inferSelect): TriggerRecord {
+/** This lease of the installation is not held (any more): another worker took it over, or it was closed. Nothing was written. */
+export class InstallLeaseLostError extends Error {
+  constructor(runId: string) {
+    super(`the lease of the schedule installation of run ${runId} is lost`);
+    this.name = "InstallLeaseLostError";
+  }
+}
+
+/**
+ * The row to insert, read from the installation that holds the lease: no lease, no row.
+ * It is one statement with the write, and it locks the installation until the write is
+ * done, so no other worker takes it over in between (cinatra#6981).
+ */
+function valuesUnderLease(values: Record<string, unknown>, runId: string, lease: string) {
+  const row = Object.fromEntries(
+    Object.entries(getTableColumns(agentRunTriggers)).map(([key, column]) => [
+      key,
+      sql`${sql.param(values[key] ?? null, column)}`.as(column.name),
+    ]),
+  );
+  return db
+    .select(row)
+    .from(triggerScheduleInstallOutbox)
+    .where(
+      and(
+        eq(triggerScheduleInstallOutbox.runId, runId),
+        eq(triggerScheduleInstallOutbox.leaseToken, lease),
+        eq(triggerScheduleInstallOutbox.status, "installing"),
+      ),
+    )
+    .for("update");
+}
+
+export function deserializeTrigger(row: typeof agentRunTriggers.$inferSelect): TriggerRecord {
   return {
     runId:          row.runId,
     triggerType:    row.triggerType as TriggerType,
@@ -122,21 +157,25 @@ export async function createOrUpdateRunTrigger(
     insertValues.releasedAt = null;
   }
 
-  const [row] = await db
-    .insert(agentRunTriggers)
-    .values(insertValues as typeof agentRunTriggers.$inferInsert)
+  const insert = db.insert(agentRunTriggers);
+  const { installLease } = input;
+  const [row] = await (installLease === undefined
+    ? insert.values(insertValues as typeof agentRunTriggers.$inferInsert)
+    : insert.select(valuesUnderLease(insertValues, input.runId, installLease) as never)
+  )
     .onConflictDoUpdate({
       target: agentRunTriggers.runId,
       set: setValues,
     })
     .returning();
 
+  if (!row && installLease !== undefined) throw new InstallLeaseLostError(input.runId);
   if (!row) {
     throw new Error(
       `createOrUpdateRunTrigger: no row returned for ${input.runId}`,
     );
   }
-  return deserialize(row);
+  return deserializeTrigger(row);
 }
 
 export async function readRunTriggerByRunId(
@@ -146,7 +185,20 @@ export async function readRunTriggerByRunId(
     .select()
     .from(agentRunTriggers)
     .where(eq(agentRunTriggers.runId, runId));
-  return row ? deserialize(row) : null;
+  return row ? deserializeTrigger(row) : null;
+}
+
+/**
+ * The time that counts for a schedule (cinatra#7957). A stored row can still hold the other field,
+ * which the scheduler does not read: a one-time start has no repetition, a repetition no start.
+ */
+export function effectiveScheduleTime(
+  trigger: Pick<TriggerRecord, "triggerType" | "scheduledAt" | "cronExpression">,
+): Pick<TriggerRecord, "scheduledAt" | "cronExpression"> {
+  return {
+    scheduledAt: trigger.triggerType === "scheduled" ? trigger.scheduledAt : null,
+    cronExpression: trigger.triggerType === "recurring" ? trigger.cronExpression : null,
+  };
 }
 
 export async function deleteRunTriggerByRunId(runId: string): Promise<void> {

@@ -64,6 +64,32 @@ it("reports whole names in order and accepts longer names", async () => {
   ]);
 });
 
+it("reports an address of each private range, and none right outside it (cinatra#8725)", async () => {
+  const { checkHygiene } = await rules();
+  const refuses = (...parts) => checkHygiene(() => `see http://${parts.join(".")}:8080/`, ["README.md"]).map((f) => f.rule);
+  /** The second parts from 0 to 255 for which an address that starts with `first` is refused. */
+  const range = (first) => Array.from({ length: 256 }, (_, n) => n).filter((n) => refuses(first, n, 0, 1).length > 0);
+  const between = (from, to) => Array.from({ length: to - from + 1 }, (_, n) => from + n);
+  expect(range(172)).toEqual(between(16, 31));
+  expect(range(100)).toEqual(between(64, 127));
+  expect(range(10)).toEqual(between(0, 255));
+  expect(range(192)).toEqual([168]);
+  expect(refuses(172, 31, 255, 255)).toEqual(["hygiene.internal-hostname-reference"]);
+  for (const other of [9, 11, 99, 101, 171, 173, 191, 193, 1172, 1100]) expect(range(other), other).toEqual([]);
+});
+
+it("reads an address between the signs of a text, and not as a part of a word or a number (cinatra#8725)", async () => {
+  const { checkHygiene } = await rules();
+  const refused = (text) => checkHygiene(() => text, ["README.md"]).map((f) => f.rule);
+  const names = [[10, 0, 0, 1], [172, 16, 0, 1], [192, 168, 0, 1], [100, 64, 0, 1], [10, 255, 255, 255], [172, 31, 255, 255], [192, 168, 255, 255], [100, 127, 255, 255], [10, 20, 30, 40], [172, 20, 30, 40], [192, 168, 30, 40], [100, 100, 30, 40]].map((parts) => parts.join("."));
+  for (const name of names) {
+    for (const text of [name, `_${name}_`, `__${name}__`, `*${name}*`, `(${name})`, `It is ${name}.`, `"Hosts:\\n${name}\\n"`, `\\r${name}`, `\\t${name}`, `\\u003c${name}\\u003E`, `\\u003C${name}`, `?next=http%3A%2F%2F${name}%2F`, `%20${name}`, `%3a${name}`, `me@${name}:80/a`]) {
+      expect(refused(text), text).toEqual(["hygiene.internal-hostname-reference"]);
+    }
+    for (const text of [`v${name}`, `V${name}`, `5${name}`, `version${name}`, `p${name}`, `15${name}`, `ab${name}`, `u003c${name}`, `\\d${name}`, `${name}a`, `${name}x`, `${name}X`, `${name}234`]) expect(refused(text), text).toEqual([]);
+  }
+});
+
 it("holds only the recorded connector finding and marks an unused entry stale", async () => {
   const { applyConnectorKnownFindingsFloor, staleKnownFinding } = await rules();
   const pkg = { name: "plum", cinatra: { kind: "connector" } };

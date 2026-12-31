@@ -1885,16 +1885,9 @@ Stated limits:
 - A schema object that reaches a call through a parameter, an import from another module or an
   object property is not followed; on main every `.table` receiver is a `const` of the same file.
 - A table name built at run time or passed through a variable (`pgTable(NAME, ...)`) is not read.
-- A table declared in raw SQL is not read: the `CREATE TABLE` statements in template literals of
-  core's schema modules (`src/lib/drizzle-store.ts`, `src/lib/*-schema.ts`) and of
-  `migrations/core/*.mjs`. They write the schema name as a substitution, and SQL text is not parsed
-  by a platform parser here. On main two vendor-named tables exist only there: `nango_connection`
-  (`src/lib/drizzle-store.ts`) and `anthropic_skill_reconcile_outbox`
-  (`src/lib/skill-lifecycle-schema.ts`).
+- A table declared in raw SQL is read by `vendor-name-in-raw-sql-table`.
 - A namespace import of drizzle (`import * as pg from "drizzle-orm/pg-core"`) is not read; main has
   none.
-
-Next stage: the `CREATE TABLE` statements in core's raw SQL, once a parser for them is in the gate.
 
 #### `vendor-short-name-in-core-job`
 
@@ -1972,8 +1965,6 @@ Stated limits:
   `export =`, `export import X = ...` and exported namespaces are not read.
 - This rule reads only the module's own exported names. Nested namespace declarations are
   outside its scope. `vendor-name-in-sdk-member` reads SDK type members.
-
-Next stage: the `CREATE TABLE` statements in core's raw SQL (see the table rule above).
 
 ### `brand-icon-import-in-core` (cinatra#4517)
 
@@ -2274,8 +2265,8 @@ comparison and the same limits:
 - file, folder, route, table, job and export names, and the imports of modules so named, carry the name
   as whole word parts
 - so do the positions of the next sections: SDK members, host service ids, package folders, module
-  imports, module constants, local functions, permitted values, call arguments, type unions and stack
-  files
+  imports, module constants, local functions, permitted values, call arguments, objects of a call, type
+  unions, tables in raw SQL and stack files
 - an address in core names it as a segment
 
 Stated limit: a plain name that is also an English word, such as `twenty`, is reported in these places
@@ -2454,8 +2445,56 @@ lists, and goes from both when it is removed.
 
 Unresolved addresses are outside the rule. The next stage covers the rows that are not read,
 `import.meta.resolve`, `new URL`, an address of `import(…)` in brackets, `declare module`,
-triple-slash references, JSDoc imports, imports past the first step, raw SQL table names, and the
-route entries that Next.js serves from a folder the walk skips.
+triple-slash references, JSDoc imports, imports past the first step, and the route entries that
+Next.js serves from a folder the walk skips.
+
+### `vendor-name-in-raw-sql-table` (cinatra#7326)
+
+Core declares no table after an outside vendor in raw SQL either. The rule uses the names and the
+whole word comparison of the positions above. It reads every string and every template, tagged ones
+and nested ones included, in two groups of files:
+
+- the product code under `src/` and `packages/<name>/src/`
+- the code files under `migrations/core/`
+
+The product walk leaves out tests, tooling, fixtures, declaration files and generated maps. Only the
+written form of a statement counts. Upper and lower case, line breaks and quotes around a name
+change nothing. `${…}` stands for a substitution.
+
+| Written form | Example | Result |
+| --- | --- | --- |
+| A new table with a column list | `CREATE TABLE IF NOT EXISTS "${schema}".quill_notes (id int)` | finding |
+| A new temporary or unlogged table | `CREATE TEMP TABLE quill_notes (id int)` | finding |
+| A new table with `AS` and a query, `PARTITION OF` or `ON COMMIT` | `CREATE TABLE quill_notes AS SELECT 1` | finding |
+| A new table with a substitution as its definition | `CREATE TABLE quill_notes ${columns}` | finding |
+| A new name for a table | `ALTER TABLE notes RENAME TO quill_notes` | finding |
+| A name from a plain string or a constant with one in the same file, alone or as the only argument of a call | `CREATE TABLE ${quoteIdent(TABLE)} (id int)` | finding |
+| A name from any other substitution | `CREATE TABLE ${names.notes} (id int)` | not read |
+| A statement in a comment, a body or a string of the SQL | `DO $$ BEGIN CREATE TABLE quill_notes (id int); END $$` | finding |
+| The vendor's name as a whole word beside a substitution | `CREATE TABLE quill_${kind} (id int)` | finding |
+| A substitution that touches the vendor's name | `CREATE TABLE quill${kind} (id int)` | none |
+| A longer word | `CREATE TABLE quilled_notes (id int)` | none |
+| The vendor's name in the schema, a column or a constraint only | `CREATE TABLE quill.notes (quill_id int)` | none |
+| A statement that only uses, changes or drops a table | `ALTER TABLE quill_notes ADD id int` | none |
+| A sentence about a table | `Create table quill first` | none |
+| A sentence with the form of a statement | `Create table quill (first)` | finding |
+| `CREATE FOREIGN TABLE`, `SELECT INTO`, or a substitution between `TABLE` and the name | `CREATE FOREIGN TABLE quill_notes (id int)` | not read |
+| A definition behind a comment, or `OF`, `USING` or `WITH` behind the name | `CREATE TABLE quill_notes USING heap AS SELECT 1` | not read |
+| A statement put together from separate texts | `"CREATE TABLE " + "quill_notes (id int)"` | not read |
+| Spaces around the dot behind a schema | `CREATE TABLE app . quill_notes (id int)` | not read |
+
+A constant or a plain string counts with its text in any part of a name. The nearest declaration of a
+name decides: a parameter, a `let` and an import are unknown parts, also beside a constant of the
+same name. A schema in such a text is left out as well; a dot inside quotes belongs to the table.
+Two known parts with an unknown one between them are compared apart from each other, and a word
+that touches an unknown part does not count.
+
+A place is `<file>::table <name>`, with the complete table name. A name counts once for each file, also
+when it carries several vendors; the message names them all, but an outside system only when no other
+vendor stands in the name.
+
+The next stage covers the rows that are not read, column, index, constraint, trigger, function, type,
+view and sequence names in raw SQL, and `.sql` files.
 
 ### `vendor-name-in-module-constant`
 
@@ -2537,7 +2576,8 @@ In the same product code roots, the gate reads the plain strings that core hands
 | `new QuotaError("quill")` | yes |
 | ``getSurface(`quill`)`` without a substitution | yes |
 | `text("quill_id")` and other names of tables, columns and indexes in the query builder | yes |
-| A string in a list or an object that is handed over | no |
+| A string in an object that is handed over | no, `vendor-name-in-call-object` reads it |
+| A string in a list that is handed over | no |
 | A template with a substitution, a joined string, or a name in place of the string | no |
 | A text with whitespace or a web link | no |
 | The address, the first argument, of `import("…")`, `require("…")` and `require.resolve("…")`, also written `module.require` | no, that is an import |
@@ -2550,6 +2590,114 @@ In the same product code roots, the gate reads the plain strings that core hands
 Parentheses, `as`, `satisfies`, `<T>` and `!` around a value or any part of the call change nothing.
 Each value gives one place per called name and file, with the whole word and ledger rules above.
 Control characters are left out of the recorded name.
+
+### `vendor-name-in-call-object` (cinatra#7326)
+
+In the same product code roots, the gate reads the property values in an object that is written directly
+as an argument of a call or of `new`, and in the objects written inside it. Only a value that is a plain
+string counts.
+
+| Written form | Example | Result |
+| --- | --- | --- |
+| A property value of the object | `connect({ provider: "quill" })` | finding |
+| The object in any position of the arguments, at any depth of the file | `connect(1, { provider: "quill" })` | finding |
+| A call of a member, also in a chain | `port?.connect?.({ provider: "quill" })` | finding |
+| An object handed to `new` | `new connect({ provider: "quill" })` | finding |
+| An object inside the object | `connect({ from: { provider: "quill" } })` | finding |
+| A template without a substitution | ``connect({ provider: `quill` })`` | finding |
+| The name as whole word parts, in any writing | `connect({ code: "quill-not-ready" })` | finding |
+| A longer word that only holds the letters | `connect({ provider: "quilling" })` | none |
+| A text with whitespace or a web link | `connect({ title: "Use quill" })` | none |
+| The name of a property | `connect({ quill: 1 })` | none |
+| An object that is not written in the call | `const a = { provider: "quill" }; connect(a)` | none |
+| A string in a function inside the object | `connect({ run() { return "quill"; } })` | none |
+| A string in a list, also in a list inside the object | `connect({ providers: ["quill"] })` | not read |
+| An object in a list | `connect([{ provider: "quill" }])` | not read |
+| An attribute of a component | `<Connect provider="quill" />` | not read |
+| A spread, a condition, a joined string or a template with a substitution as the value | `connect({ provider: on ? "quill" : "" })` | not read |
+
+Parentheses, `as`, `satisfies`, `<T>` and `!` around a value, an object or any part of the call change
+nothing. A call inside the object is read as a call of its own. Each value gives one place per called name
+and file, with the whole word and ledger rules above; the names of the properties are not part of it.
+
+The called name comes from what stands in front of the arguments. The table decides it for every kind of
+expression that the parser has:
+
+- A name, and the last part of a chain, are the called name. A key in brackets that is written as a string
+  or a number counts like such a part; any other key gives its text in brackets.
+- Parentheses, `as`, `satisfies`, `<T>` and `!` around the whole of it are left out.
+- Every other kind has its whole written text. Each run of comments, spaces and line breaks between two parts
+  of the code counts as one space, and control characters are left out. An edit of that text gives a new
+  place, as a new name does.
+- A function or a class that is called where it stands has the name `a call`: it has no name, and its text
+  would change the recorded place with every edit of its body.
+
+| Kind of the parser | Written in front of the arguments | Called name |
+| --- | --- | --- |
+| Identifier | `connect` | `connect` |
+| PropertyAccessExpression | `port?.connect` | `connect` |
+| ElementAccessExpression | `handlers["grant"]` | `grant` |
+| ElementAccessExpression | `handlers[0]` | `0` |
+| ElementAccessExpression | `handlers[key]` | `[key]` |
+| ParenthesizedExpression | `(connect)` | `connect` |
+| AsExpression | `(connect as Run)` | `connect` |
+| SatisfiesExpression | `(connect satisfies Run)` | `connect` |
+| TypeAssertionExpression | `(<Run>connect)` | `connect` |
+| NonNullExpression | `connect!` | `connect` |
+| CallExpression | `load(kind)` | `load(kind)` |
+| NewExpression | `(new Loader(kind))` | `new Loader(kind)` |
+| AwaitExpression | `(await load())` | `await load()` |
+| YieldExpression | `(yield load)` | `yield load` |
+| BinaryExpression | `(deps.load ?? load)` | `deps.load ?? load` |
+| ConditionalExpression | `(strict ? load : save)` | `strict ? load : save` |
+| ExpressionWithTypeArguments | `(load<Kind>)` | `load<Kind>` |
+| TaggedTemplateExpression | `` load`kind` `` | `` load`kind` `` |
+| SuperKeyword | `super` | `super` |
+| ImportKeyword | `import` | `import` |
+| ThisKeyword | `this` | `this` |
+| MetaProperty | `import.meta` | `import.meta` |
+| DeleteExpression | `(delete port.load)` | `delete port.load` |
+| TypeOfExpression | `(typeof load)` | `typeof load` |
+| VoidExpression | `(void load)` | `void load` |
+| PrefixUnaryExpression | `(!load)` | `!load` |
+| PostfixUnaryExpression | `(count++)` | `count++` |
+| ArrayLiteralExpression | `[load]` | `[load]` |
+| ObjectLiteralExpression | `({ load })` | `{ load }` |
+| TemplateExpression | `` `load${kind}` `` | `` `load${kind}` `` |
+| NoSubstitutionTemplateLiteral | `` `load` `` | `` `load` `` |
+| StringLiteral | `"load"` | `"load"` |
+| NumericLiteral | `1` | `1` |
+| BigIntLiteral | `1n` | `1n` |
+| RegularExpressionLiteral | `/load/` | `/load/` |
+| TrueKeyword | `true` | `true` |
+| FalseKeyword | `false` | `false` |
+| NullKeyword | `null` | `null` |
+| JsxElement | `(<Load></Load>)` | `<Load></Load>` |
+| JsxSelfClosingElement | `(<Load />)` | `<Load />` |
+| JsxFragment | `(<></>)` | `<></>` |
+| ArrowFunction | `(() => load())` | `a call` |
+| FunctionExpression | `(function () { load(); })` | `a call` |
+| ClassExpression | `(class {})` | `a call` |
+| PrivateIdentifier | never | none |
+| SpreadElement | never | none |
+| OmittedExpression | never | none |
+| CommaListExpression | never | none |
+| MissingDeclaration | never | none |
+| PartiallyEmittedExpression | never | none |
+
+Stated limits: calls with the same called name in one file share the place of a value. So `new`, type
+arguments and what stands in front of the last part of a chain tell no calls apart (`port.connect` and
+`other.connect`), and neither do two functions or classes that are called where they stand. The six kinds
+at the end of the table stand in front of arguments in no valid source: they stand only inside another
+expression or a list, or the compiler makes them itself.
+
+This rule looks at no other rule: a place that another rule also records stands in both lists, and goes from
+both when it is removed. Two recorded places name the origin of an imported agent and stay in core.
+
+The next stage covers lists, attributes of a component, a single string type outside a union, and the
+names of indexes, constraints and columns in raw SQL. Spreads, conditions, joined strings and templates
+with a substitution are stated limits, and so is an object behind a condition or a fallback, such as
+`connect(on ? { provider: "quill" } : {})`.
 
 ### Vendor names in stack files (cinatra#7328, stages 1 and 3–5)
 

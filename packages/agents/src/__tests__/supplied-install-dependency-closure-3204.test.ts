@@ -138,9 +138,10 @@ const canonical = vi.hoisted(() => ({
   readInstalledExtensionByIdentity: vi.fn(async () => null as Record<string, unknown> | null),
   listInstalledExtensions: vi.fn(async () => [] as Record<string, unknown>[]),
   readInstalledExtensionsByPackageNames: vi.fn(async (_names: string[]) => new Map<string, unknown[]>()),
+  readInstalledExtensionsByPackageName: vi.fn(async () => [] as Record<string, unknown>[]),
 }));
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
-  readInstalledExtensionsByPackageName: vi.fn(async () => []),
+  readInstalledExtensionsByPackageName: () => canonical.readInstalledExtensionsByPackageName(),
   readInstalledExtensionsByPackageNames: (names: string[]) => canonical.readInstalledExtensionsByPackageNames(names),
   readInstalledExtensionByIdentity: (...a: unknown[]) =>
     canonical.readInstalledExtensionByIdentity(...(a as [])),
@@ -157,8 +158,19 @@ const registry = vi.hoisted(() => ({
 }));
 vi.mock("@cinatra-ai/extensions", () => registry);
 
+/** The turns this upload took, what another server did before each, and what ran inside them. */
+const turns = vi.hoisted(() => ({ taken: 0, open: false, inside: [] as boolean[], whileWaiting: () => {} }));
 vi.mock("../materialize-agent-package", () => ({
-  withInstallLock: (_pkg: string, fn: () => Promise<unknown>) => fn(),
+  withInstallLock: async (_pkg: string, fn: () => Promise<unknown>) => {
+    turns.whileWaiting();
+    turns.taken += 1;
+    turns.open = true;
+    try {
+      return await fn();
+    } finally {
+      turns.open = false;
+    }
+  },
 }));
 
 const store = vi.hoisted(() => ({
@@ -166,6 +178,11 @@ const store = vi.hoisted(() => ({
   readInstalledAgentTemplates: vi.fn(async () => []),
 }));
 vi.mock("../store", () => store);
+/** The unfinished runs of the agent. */
+const runs = vi.hoisted(() => ({ unfinished: 0 }));
+vi.mock("../db", () => ({
+  db: { select: () => ({ from: () => ({ innerJoin: () => ({ where: async () => [{ count: runs.unfinished }] }) }) }) },
+}));
 
 // THE HANDLER SET: the saga dispatches through the extension registry, so the
 // handler set must be registered in the upload worker before any saga runs.
@@ -214,15 +231,22 @@ const TARGET = { level: "workspace", id: "org-1" } as const;
 const REPO_URL = "https://github.com/example/desk-research-agent";
 const PIN = { resolvedSha: "e".repeat(40), contentDigest: "a".repeat(64) };
 
+type Replace = { installedVersion: string; contentDigest: string };
+const INSTALLED = {
+  id: "iext-other", packageName: PACK, kind: "agent", status: "active", version: "1.1.0",
+  ownerLevel: "workspace", ownerId: "workspace", organizationId: null,
+  source: { type: "local", path: "other.tgz", contentDigest: "b".repeat(64) },
+};
+
 const ROADS = [
   {
     name: "the FILE road",
-    install: () => installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET }),
+    install: (replace?: Replace) => installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET, replace }),
   },
   {
     name: "the REPOSITORY road",
-    install: () =>
-      installSuppliedRepositoryAction({ repoUrl: REPO_URL, ref: "main", pin: PIN, accessTarget: TARGET }),
+    install: (replace?: Replace) =>
+      installSuppliedRepositoryAction({ repoUrl: REPO_URL, ref: "main", pin: PIN, accessTarget: TARGET, replace }),
   },
 ] as const;
 
@@ -231,6 +255,8 @@ beforeEach(() => {
   REGISTRY_CARRIES.clear();
   REGISTRY_KINDS.clear();
   boot.seenBySaga.length = 0;
+  runs.unfinished = 0;
+  Object.assign(turns, { taken: 0, open: false, inside: [], whileWaiting: () => {} });
   fixture.packageJson = manifestText(undefined);
   road.prepareSuppliedArchiveSnapshot.mockImplementation(async () => archivePrepared() as never);
   road.prepareSuppliedRepositoryArchiveSnapshot.mockImplementation(
@@ -242,6 +268,7 @@ beforeEach(() => {
     status: "active",
   } as never);
   canonical.listInstalledExtensions.mockResolvedValue([] as never);
+  canonical.readInstalledExtensionsByPackageName.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -287,6 +314,65 @@ describe.each(ROADS)("criterion 24 on $name", ({ install }) => {
     expect(batch.installExtensionWithDependencies.mock.invocationCallOrder[0]!).toBeLessThan(
       road.installSuppliedCandidate.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it("one turn covers the reading of the dependencies, their install and the uploaded package", async () => {
+    fixture.packageJson = manifestText([edge(SKILL_DEP, "skill", "^1.0.0"), edge(ARTIFACT_DEP, "artifact", "^2.0.0")]);
+    REGISTRY_CARRIES.set(SKILL_DEP, "1.2.0");
+    REGISTRY_CARRIES.set(ARTIFACT_DEP, "2.1.0");
+    const step = async () => {
+      turns.inside.push(turns.open);
+    };
+    canonical.listInstalledExtensions.mockImplementationOnce(async () => {
+      await step();
+      return [];
+    });
+    batch.installExtensionWithDependencies.mockImplementationOnce(step).mockImplementationOnce(step);
+    road.installSuppliedCandidate.mockImplementationOnce(async () => {
+      await step();
+      return undefined;
+    });
+
+    const result = await install();
+
+    expect(turns.inside).toEqual([true, true, true, true]);
+    expect(turns.taken).toBe(1);
+    expect(result.ok).toBe(true);
+  });
+
+  it("installs no dependency when another version of the package was installed while the upload waited", async () => {
+    fixture.packageJson = manifestText([edge(SKILL_DEP, "skill", "^1.0.0")]);
+    REGISTRY_CARRIES.set(SKILL_DEP, "1.2.0");
+    turns.whileWaiting = () => {
+      canonical.readInstalledExtensionsByPackageName.mockResolvedValue([INSTALLED]);
+    };
+
+    const result = await install();
+
+    expect(batch.installExtensionWithDependencies).not.toHaveBeenCalled();
+    expect(road.installSuppliedCandidate).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: false, stage: "replace" });
+  });
+
+  it.each([1, 0])("replaces no agent whose run started while the dependencies were installed (%i runs)", async (started) => {
+    fixture.packageJson = manifestText([edge(SKILL_DEP, "skill", "^1.0.0")]);
+    REGISTRY_CARRIES.set(SKILL_DEP, "1.2.0");
+    canonical.readInstalledExtensionsByPackageName.mockResolvedValue([INSTALLED]);
+    batch.installExtensionWithDependencies.mockImplementationOnce(async () => {
+      runs.unfinished = started;
+    });
+
+    const result = await install({ installedVersion: "1.1.0", contentDigest: PIN.contentDigest });
+
+    expect(batch.installExtensionWithDependencies).toHaveBeenCalledTimes(1);
+    expect(turns.taken).toBe(1);
+    if (started > 0) {
+      expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/^1 run of .* would be lost/) });
+      expect(road.installSuppliedCandidate).not.toHaveBeenCalled();
+    } else {
+      expect(result).toMatchObject({ ok: true, replacedVersion: "1.1.0" });
+      expect(road.installSuppliedCandidate).toHaveBeenCalledTimes(1);
+    }
   });
 
   it("T1b refuses the upload naming a dependency the registry does not carry, and writes nothing", async () => {

@@ -313,6 +313,24 @@ describe("driveGraphitiRebuild", () => {
   });
 });
 
+describe("the clearing phase and deleted rows (cinatra#5114)", () => {
+  // What the statement does to the rows is proven against a real database, in
+  // src/lib/__tests__/integration/graphiti-rebuild-deleted-row-5114.integration.test.ts.
+  it("leaves the jobs of a deleted row open, whatever their operation is", async () => {
+    const journal = { id: "j-1", group_id: "cinatra-org-org-1", org_id: "org-1", from_epoch: 1, to_epoch: 2, phase: "clearing", checkpoint: null, stats: null, reason: null, attempts: 0, last_error: null };
+    runPg.mockImplementation(
+      pgRouter([
+        [/count\(\*\)::int\s+AS\s+n/i, [{ rows: [{ n: 0 }] }]],
+        [/SELECT[\s\S]*FROM\s+"cinatra"\."graphiti_rebuild_journal"/i, [{ rows: [journal] }]],
+      ]),
+    );
+    await driveGraphitiRebuild();
+    const settle = runPg.mock.calls.map((c) => String(c[0].queries[0].text)).find((text) => text.includes("superseded by"));
+    expect(settle).toMatch(/NOT EXISTS \(\s*SELECT 1 FROM "cinatra"\."objects" om\s+WHERE om\.id = o\.object_id\s+AND \(om\.deleted_at IS NOT NULL OR /);
+    expect(settle).not.toMatch(/o\.operation/);
+  });
+});
+
 describe("processGraphitiProjectionCycle", () => {
   it("runs all three stages and returns a well-formed cycle result even when idle", async () => {
     runPg.mockReturnValue([{ rows: [], rowCount: 0 }]);

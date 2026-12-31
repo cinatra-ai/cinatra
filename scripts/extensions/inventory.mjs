@@ -18,7 +18,9 @@
 //   node scripts/extensions/inventory.mjs --check    # exit 1 on real drift (see decision table); exit 0 when no baseline yet
 //   node scripts/extensions/inventory.mjs --print     # print summary only, write nothing
 
-import { readFileSync, writeFileSync, readdirSync, statSync, existsSync, mkdirSync } from "node:fs";
+import { builtInConnectorDescriptors } from "./lib/built-in-connectors.mjs";
+import { CONNECTOR_DESCRIPTORS } from "../../packages/connectors-catalog/src/descriptors.mjs";
+import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync } from "node:fs";
 import { join, relative, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 // The HOST-SERVED module id, imported from its ONE definition (the client-bundle
@@ -80,12 +82,19 @@ export function stripComments(text) {
 // ---------------------------------------------------------------------------
 // 1. Connector tool-prefix catalog (agent -> connector inference source)
 // ---------------------------------------------------------------------------
-async function loadConnectorCatalog() {
-  const descMod = await import(
-    join(REPO_ROOT, "packages/connectors-catalog/src/descriptors.mjs")
-  );
+export function loadConnectorCatalog(entries) {
+  const records = entries.map(({ pkgPath, dir }) => {
+    const { name, cinatra } = readJson(pkgPath);
+    return {
+      packageName: name,
+      kind: cinatra?.kind,
+      hasSetupPage: existsSync(join(dir, "src/setup-page.tsx")),
+      uiSurface: cinatra?.uiSurface,
+      connectorConnectionDeclaration: cinatra,
+    };
+  });
   const prefixToPackage = [];
-  for (const d of descMod.CONNECTOR_DESCRIPTORS ?? []) {
+  for (const d of [...CONNECTOR_DESCRIPTORS, ...builtInConnectorDescriptors(records)]) {
     for (const prefix of d.mcpPrimitivePrefixes ?? []) {
       // A connector descriptor carries `packageId` (never `packageName`).
       if (prefix) prefixToPackage.push({ prefix, packageName: d.packageId });
@@ -95,7 +104,7 @@ async function loadConnectorCatalog() {
   prefixToPackage.sort((a, b) => b.prefix.length - a.prefix.length);
   return {
     prefixToPackage,
-    primitiveOverrides: deriveFacadePrimitiveOverrides(listExtensions()),
+    primitiveOverrides: deriveFacadePrimitiveOverrides(entries),
   };
 }
 
@@ -651,10 +660,6 @@ function partitionExtensionDirs() {
   return { declared, undeclared };
 }
 
-function listExtensions() {
-  return partitionExtensionDirs().declared;
-}
-
 // ---------------------------------------------------------------------------
 // 3. Host-side reference-site inventory
 // ---------------------------------------------------------------------------
@@ -776,8 +781,8 @@ export function dependencyRoleProblem(dep) {
 // 4. Build
 // ---------------------------------------------------------------------------
 export async function buildInventory() {
-  const catalog = await loadConnectorCatalog();
   const { declared: raw, undeclared: undeclaredExtensionDirs } = partitionExtensionDirs();
+  const catalog = loadConnectorCatalog(raw);
   const allNames = new Set(
     raw.map((e) => {
       try {

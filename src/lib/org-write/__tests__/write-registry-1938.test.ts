@@ -264,6 +264,7 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
       .sort();
     expect(ledger).toEqual([
       "addTeamMemberAction#1939",
+      "answerWaitingMention#1939",
       "appendAssistantTurn#1939",
       "assertSemanticType#1939",
       // cinatra#2650 — the creation-seam container bind joins the chat-thread

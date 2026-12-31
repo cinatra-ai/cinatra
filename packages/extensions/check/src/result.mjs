@@ -15,6 +15,22 @@ export const FIXES = Object.freeze({
   "install.lifecycle-script": "Delete the named install script from the listed package.json.",
   "install.machine-code": "Leave binding.gyp, .node files and compiled programs out of the package.",
   "secrets.key-in-package": "Delete the token or key from the reported line of the listed file and revoke it where it was issued.",
+  "check.package-unreadable": "Put a package.json that holds a JSON object at the root, correct every package.json and code file that does not parse, and flatten anything nested very deeply. The message names the cause.",
+
+  "archive.invalid-archive": "Pack the package again with npm pack and use the new archive as it is.",
+  "archive.extended-header": "Pack the package again with npm pack, with file and folder names that are short and in ASCII.",
+  "archive.no-files": "Add the files of the package, with its package.json, and pack it again with npm pack.",
+  "archive.unsafe-path": "Give every file and folder a relative path with plain names, without backslashes, drive letters, control characters or dot segments, and pack again with npm pack.",
+  "archive.name-not-ascii": "Rename the file or folder with ASCII characters only and pack again with npm pack.",
+  "archive.outside-package": "Keep every entry of the archive inside the folder package/, as npm pack does.",
+  "archive.path-too-deep": "Shorten the path to at most 64 parts and pack again with npm pack.",
+  "archive.path-conflict": "Give every entry a path of its own, not used twice and not both as a file and as a folder, and pack again with npm pack.",
+  "archive.too-many-entries": "Reduce the files and folders of the archive to at most 20,000 entries.",
+  "archive.entry-type": "Ship only regular files and folders, with real files in place of links and other special entries, and pack again with npm pack.",
+  "archive.file-too-large": "Shrink or leave out each file larger than 64 MiB and pack again with npm pack.",
+  "archive.total-too-large": "Reduce the files of the package to at most 128 MiB together and pack again with npm pack.",
+  "archive.expanded-too-large": "Keep the files of the package at 128 MiB together or less and pack it again with npm pack.",
+  "archive.input-too-large": "Reduce the package so that its compressed archive is at most 128 MiB.",
   "readme.section-contract": "Use 250–2500 bytes of Markdown with no HTML or frontmatter. Include only a # title, a plain paragraph, optional ## Works with (one or more bullets) and ## Capabilities (two or more bullets).",
 
   "assistant.chat-manifest-field": "Remove cinatra.views. In an agent, remove only the component key from each reported fieldRenderers entry. In a connector, skill or artifact, remove cinatra.fieldRenderers.",
@@ -36,6 +52,9 @@ export const FIXES = Object.freeze({
   "flow.environment-placeholder": "Keep only {{CINATRA_BASE_URL}} as an environment placeholder. Pass other values as flow inputs such as {{name}}. An input written in all capitals as {{NAME}} still counts as an environment placeholder.",
   "flow.catch-node-or-reserved-name": "Remove runtime catch nodes. To allow a step to fail, declare metadata.cinatra.optional on the step. Rename ids and component keys that start with cinatra_optional_.",
   "flow.model-step-data-as-text": "In cinatra/oas.json, write the data of the named step as an object instead of one text. Write the provider and the capability it needs in its cinatra_llm settings without a template. A template can stand in the other values.",
+  "flow.model-step-without-model": "In cinatra/oas.json, write the data of the named step as an object and add cinatra_llm to it, an object with the preferredProvider, the preferredModel and any capabilityRequired that metadata.cinatra.llm of the flow states.",
+  "flow.model-step-without-toolboxes": "In cinatra/oas.json, write the data of the named step as an object and add toolbox_ids to it, a list of the toolboxes that metadata.cinatra.toolboxes of the flow names.",
+  "flow.step-tools-invalid": "In cinatra/oas.json, keep metadata.cinatra.tools only on steps that call the model, as a list of different tool names in lower case without blanks, and give each of these steps its own id. Remove it from every other step.",
   "flow.model-step-not-read": "In cinatra/oas.json, move the named step into the $referenced_components at the top of the file and reference it with $component_ref.",
   "flow.visible-input-not-asked": "In cinatra/oas.json, put the start step in the $referenced_components at the top of the file, point start_node to it with $component_ref and list the named input in metadata.cinatra.required on that step. Or give the input a default in the inputs of both the flow and the start step.",
   "flow.review-targets-not-supplied": "In cinatra/oas.json, make the named review step an InputMessageNode in the $referenced_components at the top of the file and list it in the nodes of the flow with $component_ref. Declare its targets input in the inputs of both the flow and the start step in $referenced_components, or in the inputs of the review step with metadata.cinatra.surfaceGateInputs set to true on that step.",
@@ -122,6 +141,7 @@ export const FIXES = Object.freeze({
   "manifest.connector-fixed-scope": "In cinatra/config.json declare the fixed scope that the finding names, in access.scope.only and without access.scope.default.",
   "manifest.connector-start-file-missing": 'Name the start file of the connector in cinatra.serverEntry. Only a connector that comes with the image of the application declares cinatra.uiSurface "bundled-react" instead.',
   "manifest.connector-visibility": "Remove cinatra.visibility from package.json and declare the scope of the connector in cinatra/config.json.",
+  "manifest.skill-not-in-package": "Put the skill at skills/<name>/SKILL.md, and include the folder skills in the published files.",
   "manifest.connector-connection-fields": "Follow the stated format or omit the invalid field, including the whole category if necessary. For setup pages keep a valid settingsOwner such as person.",
   "manifest.connector-settings-owner-advisory": "Declare who owns the settings in cinatra.settingsOwner, for example person.",
   "manifest.webhooks-shape": "List one or more objects in cinatra.webhooks.hooks with distinct kebab-case ids, handler paths like ./src/post and factory identifiers.",
@@ -129,10 +149,10 @@ export const FIXES = Object.freeze({
   "manifest.artifact-extraneous-keys": "Remove the listed keys from the artifact’s cinatra object.",
   "manifest.artifact-sdk-abi-range-present": "Remove sdkAbiRange from the top level of the artifact’s cinatra object.",
   "manifest.artifact-descriptor-invalid": "Set cinatra.artifact.accepts to match the content, such as {\"file\":{\"mimeTypes\":[\"text/plain\"]}} or {\"dashboard\":true}. Remove unknown keys and repair or omit invalid optional sections such as objectTypes.",
-  "manifest.artifact-ui-shape": "Use an object with abiVersion 1, sdkAbiRange \"^2.26.0\" and a nonempty renderers map or registryItems list.",
+  "manifest.artifact-ui-shape": "Use an object with abiVersion 1, sdkAbiRange \"^2.27.0\" and a nonempty renderers map or registryItems list.",
   "manifest.artifact-ui-extraneous-key": "Remove the unexpected keys listed for cinatra.artifact.ui.",
   "manifest.artifact-ui-abi-version": "Set cinatra.artifact.ui.abiVersion to the number 1.",
-  "manifest.artifact-ui-sdk-abi-range": "Set cinatra.artifact.ui.sdkAbiRange to a range that includes the current SDK ABI, such as ^2.26.0.",
+  "manifest.artifact-ui-sdk-abi-range": "Set cinatra.artifact.ui.sdkAbiRange to a range that includes the current SDK ABI, such as ^2.27.0.",
   "manifest.artifact-ui-empty": "Add a nonempty registryItems list or a renderers map with at least one exported renderer.",
   "manifest.artifact-ui-renderers-empty": "Map a supported slot such as detail to an exported renderer with entry and propsApiVersion 1.",
   "manifest.artifact-ui-exports-invalid": "Keep only explicit subpaths at the top of exports and map each renderer directly to its file under its path without the .ts or .tsx suffix.",
@@ -210,8 +230,8 @@ function nonblank(value, otherwise) {
 function entry(finding) {
   const rule = nonblank(field(finding, "rule"), "unknown");
   const level = field(finding, "severity");
-  // This rule's file field is a key of path and specifier, not a file; its message names both.
-  const file = rule === "imports.sharing-panels-in-extension" ? undefined : field(finding, "file");
+  // This rule's file field is a key of path and specifier, not a file; its path stands in sourceFile.
+  const file = field(finding, rule === "imports.sharing-panels-in-extension" ? "sourceFile" : "file");
   const line = field(finding, "line");
   return {
     rule,

@@ -13,19 +13,19 @@
 //   under `__tests__`;
 // - private keys: the opening words of a private key, and in the same text behind them the
 //   closing words of the same type, before another private key opens. The type is any words
-//   that end in "PRIVATE KEY". Between the two stand 40 or more signs of the base64 alphabet,
-//   letters and digits among them. Only lines that hold nothing but that alphabet and `=`
-//   count, and `=` itself does not; a line can stand in quotes of its own or behind one of the
-//   comment marks `#`, `//` and `*`. What stands beside the opening or the closing words counts
-//   as a line. Every other line between the two is skipped. A key is reported in a README and
-//   a test file as well, also when it is marked as an example;
+//   that end in "PRIVATE KEY", or in "PRIVATE KEY BLOCK" as for PGP. Between the two stand 40
+//   or more signs of the base64 alphabet, letters and digits among them. Only lines that hold
+//   nothing but that alphabet and `=` count, and `=` itself does not; a line can stand in quotes
+//   of its own or behind one of the comment marks `#`, `//` and `*`. What stands beside the
+//   opening or the closing words counts as a line. Every other line between the two is skipped.
+//   A key is reported in a README and a test file as well, also when it is marked as an example;
 // - install scripts: `scripts.preinstall`, `install`, `postinstall` and
 //   `prepare` of every package.json, at any depth;
 // - machine code: `binding.gyp` and `*.node` by their names, and a compiled
 //   program by the first bytes of the file, whatever it is called.
-// Nothing beyond these forms is found. Known and not read: a PGP private key block, a key
-// in one text with written line ends (`\n`), a key without its closing words, a password in
-// an address (`scheme://user:password@host`), and native build files other than `binding.gyp`.
+// Nothing beyond these forms is found. Known and not read: a key in one text with
+// written line ends (`\n`), a key without its closing words, a password in an
+// address (`scheme://user:password@host`), and native build files other than `binding.gyp`.
 //
 // A file is read in parts, so that no list of all its lines is held. A part ends at the
 // first line end behind 65,536 characters, and is read with at least 4,096 of what follows.
@@ -54,6 +54,12 @@ import { recommendedRules } from "@secretlint/core/builtin";
 import { CODE_FILE_RE, isTestFile, ScannerError, SUBMISSION_RULES } from "./conformance-rules.mjs";
 import { isPlainPath } from "./list-limits.mjs";
 
+/** The search for tokens and keys failed: a fault of the check, not of the package. */
+export class SearchError extends ScannerError {}
+
+/** Where a package.json that is no JSON stands, beside its error: the error itself holds a sentence and a stack alone. */
+export const FAILED_AT = new WeakMap();
+
 const INSTALL_SCRIPTS = ["preinstall", "install", "postinstall", "prepare"];
 
 // The first four bytes of WebAssembly, ELF, Mach-O and Java class files.
@@ -79,7 +85,7 @@ const AHEAD = 4 * 1024;
 const MOST = 1000;
 const LINE_END = /\r\n|[\r\n\u2028\u2029]/g;
 
-const KEY_OPENS = /-{5}BEGIN ((?:(?:(?!-{5}).)*? )?PRIVATE KEY)-{5}/g;
+const KEY_OPENS = /-{5}BEGIN ((?:(?:(?!-{5}).)*? )?PRIVATE KEY(?: BLOCK)?)-{5}/g;
 const COMMENT_MARK = /^(?:#|\/\/|\*)\s*/;
 // The text in a pair of the same quotes, without the line ends written at its end. Behind the quotes stands at most one
 // sign that joins it to the next text: a comma, a plus, a semicolon, a point or a backslash.
@@ -172,9 +178,12 @@ function installScripts(name, bytes) {
   let scripts;
   try {
     scripts = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))?.scripts;
-  } catch {
-    // Bytes that are no UTF-8 end here too. The reason can quote the text, so it is left out.
-    throw new ScannerError(`${name} is no valid JSON; the check fails closed.`);
+  } catch (error) {
+    // Bytes that are no UTF-8 end here too. The reason can quote the text, so it is left out: only the line is kept.
+    const at = /\(line (\d+) column \d+\)$/.exec(error.message)?.[1];
+    const failed = new ScannerError(`${name} is no valid JSON; the check fails closed.`);
+    FAILED_AT.set(failed, { file: name, ...(at ? { line: Number(at) } : {}) });
+    throw failed;
   }
   return INSTALL_SCRIPTS.filter((script) => typeof scripts?.[script] === "string" && scripts[script].trim() !== "");
 }
@@ -208,7 +217,7 @@ export async function checkSubmissionFiles(files, { road = "submission" } = {}) 
       file = (await search(".npmrc", path, 1)).length ? `(${entry})` : path;
     } catch {
       // The reason can quote the text, so it is left out.
-      throw new ScannerError(`the search for tokens and keys failed in ${entry}; the check fails closed.`);
+      throw new SearchError(`the search for tokens and keys failed in ${entry}; the check fails closed.`);
     }
     const finding = (rule, detail, line) => (line === undefined ? { rule, file, severity, detail } : { rule, file, line, severity, detail });
     const say = (told) => found.push({ path, finding: told });

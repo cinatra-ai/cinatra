@@ -46,10 +46,13 @@ export default defineConfig({
     // re-anchor share the same isolation reasoning, the same real-Postgres
     // requirement, and the same `pnpm test:install-semantics` entry point.
     include: [
+      "src/lib/__tests__/integration/extension-uninstall-order.integration.test.ts",
       "src/lib/__tests__/install-semantics-write-path.integration.test.ts",
+      "src/lib/__tests__/install-semantics-agent-place.integration.test.ts",
       "src/lib/__tests__/install-semantics-connector-substrate.integration.test.ts",
       "src/lib/__tests__/install-semantics-lifecycle-row-identity.integration.test.ts",
       "src/lib/__tests__/install-semantics-reanchor.integration.test.ts",
+      "src/lib/__tests__/static-bundle-anchor-version.integration.test.ts",
       "src/lib/__tests__/integration/sign-in-use-host.integration.test.ts",
       "src/lib/__tests__/integration/agent-uninstall-records.integration.test.ts",
     ],

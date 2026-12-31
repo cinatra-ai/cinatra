@@ -19,7 +19,7 @@ import { getPostgresConnectionString, postgresSchema } from "@/lib/database";
 // server-only enforcement graph (authz, mcp-server) across the package
 // boundary. This module needs the schema solely to coerce a stored scalar
 // visibility field to a non-empty array on read.
-import { AgentAuthPolicySchema, type AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy-types";
+import { parseStoredAccessPolicy, type AgentAuthPolicy, type AgentInstallPlace } from "@cinatra-ai/agents/auth-policy-types";
 
 import type { ExtensionKind } from "./permissions-kind-hooks";
 
@@ -121,39 +121,10 @@ export async function readExtensionAccessPolicies(
   });
   type Row = { resource_id: string; policy: AgentAuthPolicy | string };
   for (const r of (result?.rows ?? []) as Row[]) {
-    let raw: unknown;
-    if (typeof r.policy === "string") {
-      try {
-        raw = JSON.parse(r.policy);
-      } catch {
-        raw = null;
-      }
-    } else {
-      raw = r.policy;
-    }
-    if (raw == null) continue;
-    // Multi-scope W1: coerce stored SCALAR visibility fields to non-empty
-    // arrays on read via the canonical schema (its z.union transform). Legacy
-    // rows persisted one token per field; without this a downstream `field[0]`
-    // read would index into the string. A schema-invalid row is treated as
-    // absent (fail-closed — the caller applies the kind's default).
-    const parsed = AgentAuthPolicySchema.safeParse(raw);
-    if (!parsed.success) continue;
-    // SEED-PROVENANCE MARKER (cinatra#3408). The connect-time grant seed
-    // (`registerSavedConnectionIdentity`) stores `seededDefault: true` inside
-    // the policy jsonb so a share surface can tell an UNTOUCHED seed from an
-    // explicit owner save. The canonical schema is a `z.object`, so its parse
-    // strips every key it does not name — the marker with them, which left no
-    // reader able to see an untouched seed (the Sharing tab's recommending
-    // connector drew no line and no pre-selected scope). Re-attach the marker
-    // the stored row actually carried, and ONLY that: never synthesized, only
-    // the literal `true`, so an explicitly saved policy (the save's own zod
-    // parse strips the marker durably) stays unmarked.
-    const seeded = (raw as { seededDefault?: unknown }).seededDefault === true;
-    const policy: AgentAuthPolicy & { seededDefault?: true } = seeded
-      ? { ...parsed.data, seededDefault: true }
-      : parsed.data;
-    out.set(r.resource_id, policy);
+    // Multi-scope W1: the schema turns a legacy one-token field into a list. A row it
+    // refuses is treated as absent (fail-closed: the caller applies the kind's default).
+    const policy = parseStoredAccessPolicy(r.policy);
+    if (policy) out.set(r.resource_id, policy);
   }
   return out;
 }
@@ -268,11 +239,12 @@ export async function writeExtensionInstallAccessAtomic(args: {
   policy: AgentAuthPolicy;
   installedByUserId: string | null;
   coOwners: Array<{ userId: string; grantedBy: string }>;
+  installedFor?: AgentInstallPlace;
 }): Promise<void> {
-  const { resourceKind, resourceId, policy, installedByUserId, coOwners } = args;
+  const { resourceKind, resourceId, policy, installedByUserId, coOwners, installedFor } = args;
   if (resourceKind === "agent_template") {
     const { writeAgentTemplateAccessPolicy } = await import("@cinatra-ai/agents/store");
-    return writeAgentTemplateAccessPolicy(resourceId, policy, postgresSchema, installedByUserId, coOwners);
+    return writeAgentTemplateAccessPolicy(resourceId, policy, postgresSchema, installedByUserId, coOwners, installedFor);
   }
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;

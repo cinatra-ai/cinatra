@@ -335,10 +335,12 @@ describe("reading a package tarball", () => {
     await refuses(archive(good, header("package/a", "File", 0, "package/ok")), "invalid-archive", "package/a");
   });
 
-  it("refuses a broken checksum", async () => {
+  it("refuses a broken checksum without the name of that block", async () => {
     const bad = header("package/bad");
     bad[100] ^= 1;
-    await refuses(archive(good, bad), "invalid-archive", "package/bad");
+    const error = await readPackageTarball(archive(good, bad)).then(() => null, (reason) => reason);
+    expect(error).toBeInstanceOf(TarballError);
+    expect([error.code, error.message]).toEqual(["invalid-archive", "The gzip tar archive is damaged or incomplete."]);
   });
 
   it("refuses a truncated file", async () => {

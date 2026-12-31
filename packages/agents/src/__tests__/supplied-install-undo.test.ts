@@ -180,7 +180,7 @@ const road = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/supplied-package-install", () => road);
 
-import { extensionRegistry } from "@cinatra-ai/extensions";
+import { extensionRegistry, setExtensionDataTeardownHook } from "@cinatra-ai/extensions";
 import { supersedeOrganizationRowsForWorkspaceInstall } from "@cinatra-ai/extensions/lifecycle-primitive";
 import { createAgentExtensionHandler } from "../extension-handler";
 import { installSuppliedArchiveAction } from "../supplied-install-actions";
@@ -231,6 +231,8 @@ beforeEach(() => {
   Object.assign(auth, { role: "admin", admitted: true, targetAllowed: true });
   extensionRegistry._resetForTesting();
   extensionRegistry.register(createAgentExtensionHandler());
+  // As in a server: without a hook an uninstall that deletes fails.
+  setExtensionDataTeardownHook(() => {});
   access.setExtensionInstallAccess.mockRejectedValue(new Error("access store down"));
   road.prepareSuppliedArchiveSnapshot.mockResolvedValue({ package: {} });
   road.candidateFromPreparedArchive.mockReturnValue({
@@ -517,6 +519,15 @@ describe("the undo module: each way an undo can end, and what it says is left", 
     expect(undoModule.incompleteUndoMessage("archived")).toBe(
       "The install could not be removed completely, so it was taken out of use. Files of the version you uploaded may still be on the server. If the package is on the archived extensions list, uninstall it there before retrying.",
     );
+  });
+
+  it("archived: the settings cannot be deleted, so the entry stays, archived; the agent and its files are gone", async () => {
+    setExtensionDataTeardownHook(() => ({ dataDeleted: false }));
+
+    expect(await installAndUndo("org-1")).toBe("archived");
+    expect(statuses()).toEqual({ "iext-new": "archived" });
+    expect(db.template).toBeNull();
+    expect(existsSync(agentDir())).toBe(false);
   });
 
   it("replaced-left: the install is gone, the installation it replaced is still archived", async () => {

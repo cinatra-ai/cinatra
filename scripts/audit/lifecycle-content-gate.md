@@ -20,7 +20,8 @@ excluded. Folders named `node_modules` are not read.
 
 - `packages/agents/src/` : files directly in it whose name starts with
   `publish-decision`, `review`, `agent-hitl`, `agentic-run`, `hitl`, `run`,
-  `verification`, `lifecycle`, `a2ui` or `schema-field`
+  `verification`, `lifecycle`, `a2ui`, `schema-field` or `orchestrator` (the stepper and
+  the panels of the run page)
 - `packages/agents/src/result-renderers/` (at any depth)
 - `packages/chat/src/` (at any depth)
 - `src/app/agents/**/review/` (at any depth)
@@ -224,9 +225,9 @@ recorded list below stands beside the check, a finding is refused, less what is 
 the package. Where the list is missing, the same findings are warnings, which say that core
 refuses them at the pin; only a name with two definitions is refused there too. Both checks read the list with one function, `readRecorded` of
 `packages/extensions/check/src/agent-flow-recorded.mjs`, so a list that is there and is not
-well formed is an error of both. Today the workflow of an agent's repository does not take
-the list along, so the author gets warnings there; next stage: one line in the file list of
-`.github/workflows/extension-conformance-gate-reusable.yml` turns them into refusals. A new exception is then recorded in core first, with
+well formed is an error of both. The workflow of an agent's repository takes the list along
+(`.github/workflows/extension-conformance-gate-reusable.yml`), so a new step of these kinds is
+refused there too. A new exception is recorded in core first, with
 `"ahead": true` (see "The recorded list").
 
 A recorded entry whose step is gone is no finding there, so an agent can be cured before
@@ -291,8 +292,6 @@ Not read, and so not caught:
   path, or a string in parentheses);
 - content read through another module than the four named, or through a
   re-export elsewhere, and a run result drawing handed on by another module;
-- a new list row, way back, pair or publish step without its item in an agent's repository,
-  which is a warning there until core pins that commit;
 - which part of an item a flow hands to a step: every way back to a review or
   publish step is refused, also one with a new revision, until it is recorded;
 - whether a recorded reason is true: a person reads it in the review;
@@ -304,8 +303,12 @@ Not read, and so not caught:
   agent files as several, and the steps of a second agent that a tool starts;
 - two different components of a file with one `id`, in two flows or agents: each is read as it
   stands in the file, but the runtime can run the first one in both places;
-- a step, a way back or a pair behind a place that passes unread (see "Forms of a
-  flow"; next stage);
+- lifecycle code in other files (next stage): `packages/agents/src/instance-screens.tsx`,
+  which mounts the run page and also holds the page of permissions, where a table can be
+  fine; and the files of `packages/agents/src/` whose name starts with `artifact-review`, of
+  which `artifact-review-gate-seam.ts` loads a content reader;
+- a value drawn as plain text without one of the elements above, as
+  `orchestrator-stepper-panel.tsx` does with a stored answer that is no text (next stage);
 - whether a publish step sends the item that its card shows, whether the flow fills
   the input of that row, and what other rows show beside it (next stage).
 

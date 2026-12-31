@@ -8,6 +8,7 @@ const required = {
   agent: { "cinatra/oas.json": {} },
   assistant: { [config]: JSON.parse(FIXES["manifest.agent-assistant-config-invalid"].match(/\{.*\}/)[0]) },
   connector: { [config]: { formatVersion: 1, access: { scope: { default: "user" } } } },
+  skill: { "skills/sample/SKILL.md": "# Sample\n" },
 };
 /** The fields that each agent has in its manifest. */
 const AGENT_FIELDS = { packageType: "agent", manifestVersion: 1, sourceTemplateId: "made-up", sourceVersionId: "made-up-1", sourceVersionNumber: 1, riskLevel: "low", hasApprovalGates: false, toolAccess: [], ownerOrgId: null };

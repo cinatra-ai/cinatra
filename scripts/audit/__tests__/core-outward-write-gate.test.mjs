@@ -30,7 +30,6 @@ const WRITERS = {
   invokeConnectorInstanceTool: "src/lib/connector-instance-invoker.ts",
   callConnectorInstanceMcpTool: "src/lib/connector-instance-mcp-transport.ts",
   sendPlatformEmail: "src/lib/email-system.ts",
-  sendEmailThroughSystem: "src/lib/email-system.ts",
   syncRunTriggerPmTask: "src/lib/pm-integration-providers.ts",
   deleteRunTriggerPmTask: "src/lib/pm-integration-providers.ts",
   pushSkillStoreToGitHub: "packages/skills/src/github.ts",
@@ -603,6 +602,18 @@ it("22 each written form of such a table is read", () => {
     [columns(`{ label: text("title").notNull(), due: text("due_date").default("a").notNull() }`)]: ["task table project_tasks"],
     [columns(`(c) => { return { title: c.text(), dueAt: c.text() }; }`)]: ["task table project_tasks"],
     [columns(`(c) => ({ title: c.text(), assigneeId: c.text() })`)]: ["task table project_tasks"],
+    // Given by an ordinary function expression.
+    [columns(`function (c) { return { title: c.text(), dueAt: c.text() }; }`)]: ["task table project_tasks"],
+    [columns(`function build(c) { const due = c.text("due_date"); return ({ label: c.text("title"), due: due, dueDate: due }); }`)]: ["task table project_tasks"],
+    // With a type behind the columns, behind what a function returns, or behind the function.
+    [columns(`{ title: text("title"), dueDate: text("due_date") } as const`)]: ["task table project_tasks"],
+    [columns(`{ title: text("title"), dueDate: text("due_date") } satisfies Record<string, unknown>`)]: ["task table project_tasks"],
+    [columns(`({ title: text("title"), dueDate: text("due_date") } as const) satisfies Record<string, unknown>`)]: ["task table project_tasks"],
+    [columns(`(c) => ({ title: c.text(), dueDate: c.text() } as const)`)]: ["task table project_tasks"],
+    [columns(`(c) => { return { title: c.text(), dueDate: c.text() } satisfies Record<string, unknown>; }`)]: ["task table project_tasks"],
+    [columns(`function (c) { return { title: c.text(), dueDate: c.text() } as const; }`)]: ["task table project_tasks"],
+    [columns(`((c) => ({ title: c.text(), dueDate: c.text() })) satisfies (c: any) => unknown`)]: ["task table project_tasks"],
+    [columns(`(function (c) { return { title: c.text(), dueDate: c.text() }; }) as any`)]: ["task table project_tasks"],
     [`import { pgTable, text } from "drizzle-orm/pg-core";\nexport const t = pgTable("tasks", { name: text("name"), startDate: text() });`]: ["task table tasks"],
     [`import { pgTable, text } from "drizzle-orm/pg-core";\nexport const t = pgTable("tasks" as const, { name: text("name"), startDate: text() });`]: ["task table tasks"],
     [`import { pgSchema } from "drizzle-orm/pg-core";\nexport const t = pgSchema("c").table("project_leases" as const, {});`]: ["table project_leases"],
@@ -621,8 +632,15 @@ export const teams = s.table("teams", { id: text("id"), name: text("name"), titl
 export const windows = s.table("windows", { startDate: text("start_date"), dueDate: text("due_date") });
 export const labels = s.table("labels", { nameOfTask: text("name_of_task"), dueDates: text("due_dates"), assigneeName: text("assignee_name") });
 export const window = { title: "Review", dueDate: "2027-01-01" };
+export const teams2 = s.table("teams2", { id: text("id"), title: text("title") } as const);
+export const teams3 = s.table("teams3", { id: text("id"), title: text("title") } satisfies Record<string, unknown>);
+export const teams4 = s.table("teams4", function (c) { const window = { title: "", dueDate: "" }; return { id: c.text(), title: c.text(), note: c.text(window.title) }; });
+export const teams5 = s.table("teams5", function (c) { return { id: c.text(), dueDate: c.text() }; }, () => [{ title: "", dueDate: "" }]);
 `;
   expect(found({ [FILE]: right, "src/lib/wrong.ts": TASK_TABLE })).toEqual(["src/lib/wrong.ts task table project_tasks"]);
+  // A declaration file makes no table, by drizzle or by SQL text.
+  const declared = { "src/types/drizzle.d.ts": TASK_TABLE, "src/types/sql.d.ts": "export declare const sql = `CREATE TABLE tasks (title text, due_date date)`;\n" };
+  expect(found({ ...declared, "src/lib/wrong.ts": TASK_TABLE })).toEqual(["src/lib/wrong.ts task table project_tasks"]);
   // The name of a column is a text; a variable that is given to the column is no name.
   expect(found({ [FILE]: columns(`{ label: text(title), due: text(dueDate) }`), "src/lib/wrong.ts": TASK_TABLE })).toEqual(["src/lib/wrong.ts task table project_tasks"]);
 }, 120_000);
@@ -651,8 +669,32 @@ it("24 each operation on tasks that core declares itself counts, in each written
     (name) => `export const t = { ["${name}"]: () => null };`,
     (name) => `export const t = { get ${name}() { return null; } };`,
     (name) => `export const t = (${name}: any) => ({ ${name} });`,
+    // A variable that holds a function.
+    (name) => `export const ${name} = async () => null;`,
+    (name) => `export const ${name} = function () { return null; };`,
+    (name) => `export let ${name}: (id: string) => null = () => null;`,
+    (name) => `export function f() { const ${name} = () => null; return ${name}(); }`,
+    (name) => `export const ${name} = (() => null) satisfies () => null;`,
+    (name) => `export function f() { for (let ${name} = () => null; ; ) return ${name}(); }`,
+    // One behind a fallback or a choice, on either side.
+    (name) => `export const f = (o: any) => { const ${name} = o.create ?? (async () => null); return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = o.create || function () { return null; }; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = (() => null) ?? o.create; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = (() => null) || o.create; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = o.on && (() => null); return ${name}; };`,
+    (name) => `export const f = (o: any) => { const ${name} = (o.seen(), () => null); return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = o.on ? () => null : o.create; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = o.on ? o.create : () => null; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = o.a ? o.create : (o.b ?? (() => null)) as any; return ${name}(); };`,
+    // One that is assigned later.
+    (name) => `export const f = () => { let ${name}; ${name} = () => null; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { let ${name} = o.create; ${name} ??= async () => null; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { let ${name} = o.create; ${name} ||= () => null; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { let ${name} = o.create; ${name} &&= () => null; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { let ${name}: any; (${name} as any) = o.on ? () => null : o.create; return ${name}(); };`,
+    (name) => `export const f = () => { let ${name}: any, other: any; ${name} = other = () => null; return [${name}, other]; };`,
   ]);
-  expect(places).toHaveLength(9 * 14);
+  expect(places).toHaveLength(9 * 35);
   expect(found(files).sort()).toEqual(places);
 }, 120_000);
 
@@ -691,9 +733,22 @@ it("25 each place that takes an operation out of an object counts; another name 
     // A parameter taken apart in a type or in a declaration without a body takes nothing.
     "export type F = ({ createWorkItem }: any) => void;",
     "export declare function f({ createWorkItem }: any): void;",
-    // Not read yet: a variable, also when it holds a function.
-    "export const createWorkItem = async () => null;",
-    "export const f = (opts: any) => { const createWorkItem = opts.create ?? (async () => null); return createWorkItem(); };",
+    // A variable that holds no function, or holds one only inside something else.
+    "export const createWorkItem = null, getWorkItem = { make: () => null }, listWorkItems = [() => null];",
+    "export declare const createWorkItem: () => Promise<void>;",
+    "export const f = (createWorkItem = () => null, { make: getWorkItem = () => null }: any = {}) => [createWorkItem, getWorkItem];",
+    "export const createItem = async () => null;",
+    // A function that only decides, or that the variable never gets.
+    "export const f = (o: any) => { const createWorkItem = (() => null) && o.list; return createWorkItem; };",
+    "export const f = (o: any) => { const createWorkItem = (() => null) ? o.a : o.b; return createWorkItem; };",
+    "export const f = (o: any) => { const createWorkItem = ((() => null), o.list); return createWorkItem; };",
+    "export const f = (o: any) => { const createWorkItem = o.a === (() => null); return createWorkItem; };",
+    // One assigned later that holds no function, and a comparison.
+    "export const f = (o: any) => { let createWorkItem; createWorkItem = o.a ?? null; createWorkItem = { make: () => null }; return createWorkItem; };",
+    "export const f = (o: any, createWorkItem: any) => createWorkItem === (() => null) || createWorkItem !== o.a;",
+    "export const f = (o: any) => { let createItem; createItem = () => o; return createItem; };",
+    // Not read yet: a function that a call makes.
+    "export const f = (wrap: any) => { const createWorkItem = wrap(async () => null); return createWorkItem(); };",
   ];
   const names = "const a = 1;\nexport const b = 2;\nexport default a;\n";
   expect(right.filter((source) => found({ "src/lib/names.ts": names, "src/lib/right.ts": `${source}\n` }).length)).toEqual([]);
@@ -919,10 +974,12 @@ const errorsIn = (files) => {
     .map((d) => `${d.file.fileName.slice(root.length)}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`);
 };
 /** The types for tasks the check finds in these files. */
-const typesIn = (files) => {
+const allTypesIn = (files) => {
   expect(errorsIn(files)).toEqual([]);
   return gate.scan(tree(files)).taskTypes?.sort();
 };
+/** Those with a name. The ones without a name are read in the tests 44 and 45. */
+const typesIn = (files) => allTypesIn(files).filter((found) => !found.includes(" type without a name "));
 /** Each source in a file of its own, `src/lib/form-<n>.ts`, beside a file with types and values to take from. */
 const PARTS = `import * as React from "react";
 export type Due = { dueDate: string };
@@ -1096,8 +1153,8 @@ const withUi = (files) => ({ ...Object.fromEntries(Object.entries(files).map(([f
 
 it("38 a type that takes in a part from an outside package is not read (a stated limit), and the same one with a part of core fails", () => {
   const forms = [
-    "export interface T extends React.AriaAttributes { title: string; dueDate: string }",
-    "export class T extends React.Component { title = ''; dueDate = ''; }",
+    "export interface T extends Dated { title: string }",
+    "class Held extends React.Component { dueDate = ''; } export class T extends Held { title = ''; }",
     // Through a name, an interface or a generic type.
     "export type T = Dated & { title: string };",
     "export interface T extends Later { title: string }",
@@ -1154,7 +1211,7 @@ it("38 a type that takes in a part from an outside package is not read (a stated
 }, 120_000);
 
 it("38 a type of an outside package that is given types is not read either, and one of TypeScript's own in its place is", () => {
-  const forms = (outside) => inFiles([`export interface T extends ${outside}<Due> { title: string; dueDate: string }`, `export type T = Pick<${outside}<{ id: string }>, 'id'> & Both;`]);
+  const forms = (outside) => inFiles([`interface Held extends ${outside}<Due> { dueDate: string } export interface T extends Held { title: string }`, `export type T = Pick<${outside}<{ id: string }>, 'id'> & Both;`]);
   const both = "src/lib/parts.ts type Both";
   expect(typesIn(forms("React.PropsWithChildren"))).toEqual([both]);
   expect(typesIn(forms("Partial"))).toEqual([0, 1].map((i) => `src/lib/form-${i}.ts type T`).concat(both));
@@ -1287,7 +1344,7 @@ it("43 a type that is itself made of a type parameter is not read (a stated limi
     ["export type T<X extends Both> = X;", "export type T<X extends Both> = Both;"],
     ["export function f<X>() { type T = X & Both; return {} as T; }", "export function f<X>() { type T = { more: X } & Both; return {} as T; }"],
     ["export type T<X> = { title: string; dueDate: string; (row: X): void };", "export type T<X> = { title: string; dueDate: string; (row: string): void; more: X };"],
-    ["export interface T<X> { title: string; dueDate: string; new (row: X): object }", "export interface T<X> { title: string; dueDate: string; new (row: string): object; more: X }"],
+    ["export interface T<X> extends Due { title: string; new (row: X): object }", "export interface T<X> extends Due { title: string; new (row: string): object; more: X }"],
     ["type Id<X> = X; export type T = Id<Both>;", "type Id<X> = Both; export type T = Id<Both>;"],
     ["type Keys<X extends string> = { [K in X]: string }; export type T = Keys<'title' | 'dueDate'>;", "type Keys<X extends string> = { [K in 'title' | 'dueDate']: string }; export type T = Keys<'title' | 'dueDate'>;"],
     ["export type T<X extends string> = Record<X, string> & Both;", "export type T<X extends string> = Record<'a', string> & Both;"],
@@ -1311,7 +1368,7 @@ it("43 a type that is itself made of a type parameter is not read (a stated limi
     ["type Of<X> = X extends { of: infer Y } ? Y : never; export type T = Of<{ of: Both }>;", "type Of<X> = { of: Both } extends { of: object } ? Both : never; export type T = Of<{ of: Both }>;"],
     ["type Held = { of: Both }; export type T = Held extends { of: infer X } ? X : never;", "type Held = { of: Both }; export type T = Held extends { of: object } ? Held['of'] : never;"],
     // A part from an outside package counts as in any other type.
-    ["class Base<X> extends React.Component { more?: X; } export class T extends Base<string> { title = ''; dueDate = ''; }", "class Base<X> { more?: X; } export class T extends Base<string> { title = ''; dueDate = ''; }"],
+    ["class Base<X> extends React.Component { more?: X; dueDate = ''; } export class T extends Base<string> { title = ''; }", "class Base<X> { more?: X; dueDate = ''; } export class T extends Base<string> { title = ''; }"],
     ["export type T<X> = Dated & { title: string; more: X };", "export type T<X> = Due & { title: string; more: X };"],
   ];
   const both = "src/lib/parts.ts type Both";
@@ -1332,4 +1389,139 @@ it("41 a member taken out with one computed key after another, out of what a `Re
   const both = "src/lib/parts.ts type Both";
   expect(typesIn(inFiles(forms.map(([computed]) => computed)))).toEqual([both]);
   expect(typesIn(inFiles(forms.map(([, written]) => written)))).toEqual([...forms.map((_, i) => `src/lib/form-${i}.ts type T`), both].sort());
+}, 120_000);
+
+it("44 a type for tasks without a name of its own fails, at each place, once", () => {
+  const forms = [
+    "export type Props = { id: string; tasks: { title: string; dueDate: string }[] };",
+    "export interface Props { task?: { title: string; dueDate: string } | null }",
+    "export function List({ tasks }: { tasks: { title: string; dueDate: string }[] }) { return tasks.length; }",
+    "export const save = async (task: { title: string; dueDate: string }) => task.title;",
+    "export async function load(): Promise<{ name: string; assignee: string }[]> { return []; }",
+    "export const tasks: { title: string; due_date?: string }[] = [];",
+    "export const read = (row: unknown) => (row as { title: string; dueDate: string }).title;",
+    "declare function useState<S>(first: S): [S, (next: S) => void]; export function View() { return useState<{ title: string; dueDate: string }[]>([]); }",
+    "export const byId = new Map<string, { title: string; dueDate: string }>();",
+    "export class Store { private rows: { title: string; dueDate: string }[] = []; count() { return this.rows.length; } }",
+    "export type Rows = Page<{ title: string; dueDate: string }>;",
+    "export function first<X>(row: { title: string; dueDate: string; more: X }) { return row.more; }",
+    // Put together from types of core.
+    "export const save = (task: Due & { title: string }) => task.title;",
+    "export const save = (task: { title: string } & { dueDate: string }) => task.title;",
+    "export const save = (task: ({ kind: 'note' } | { kind: 'task'; title: string }) & Due) => task.kind;",
+    "export const save = (task: { [K in 'title' | 'dueDate']: string }) => task.title;",
+    "export function save<X extends boolean>(task: X extends true ? { title: string; dueDate: string } : { note: string }) { return task; }",
+    // Each condition that names a type parameter, whatever stands in the other branch or around it.
+    "export type Result<X> = X extends true ? { title: string; dueDate: string } : { error: string };",
+    "export type Result<X> = (X extends true ? { title: string; dueDate: string } : never) & { id: string };",
+    "export type Result<X> = X extends 1 ? { error: string } : X extends 2 ? { id: string } : { title: string; dueDate: string };",
+    // One in another counts once.
+    "export type Props = { task: { title: string; dueDate: string; parent: { title: string; dueDate: string } } };",
+    // Beside a part that is not read, what stands in the braces counts by itself.
+    "export function Row(props: React.HTMLAttributes<HTMLElement> & { title: string; dueDate: string }) { return props.title; }",
+    "export type Row = React.HTMLAttributes<HTMLElement> & { title: string; dueDate: string };",
+    "export type Row<X extends { of: unknown }> = X['of'] & { title: string; dueDate: string };",
+    // A class without a name.
+    "export const Task = class { title = ''; dueDate = ''; };",
+    "export default class { title = ''; dueDate = ''; }",
+    "class Base { title = ''; } export const Task = class extends Base { dueDate = ''; };",
+  ];
+  const expected = forms.map((_, i) => `src/lib/form-${i}.ts type without a name in line 2`);
+  expect(allTypesIn(inFiles(forms)).filter((found) => !found.startsWith("src/lib/parts.ts"))).toEqual(expected.sort());
+  const r = check({ [FILE]: `\n${forms[2]}\n` });
+  expect(r.ok, text(r)).toBe(false);
+  expect(text(r)).toContain(`+ ${FILE} type without a name in line 2`);
+}, 120_000);
+
+it("45 other types without a name pass, and these forms are not read (stated limits)", () => {
+  const other = [
+    "export const save = (team: { id: string; name: string; status: string }) => team.name;",
+    "export const save = (at: { startDate: string; dueDate: string }) => at.dueDate;",
+    "export const save = (row: { title: string; dueDate?: never; assignee: (id: string) => void }) => row.title;",
+    "export const save = (row: { title: string } | { dueDate: string }) => row;",
+    "export const save = (row: { title: string; at: Due }) => row.title;",
+    // The whole says which members there are, not one part.
+    "export type Row = Due extends string ? { title: string; dueDate: string } : { id: string };",
+    "export const save = (row: { title: string; dueDate?: string } & { dueDate?: never }) => row.title;",
+    "export const save = (row: ({ title: string; dueDate?: string } | { title: string; id: string }) & { dueDate?: never }) => row.title;",
+    "export function save<X extends { dueDate?: string }>(row: X & { title: string; dueDate?: never }) { return row.title; }",
+    "export function save<X extends () => void>(row: { title: string; assignee: X }) { return row.title; }",
+    "export const Clock = class { static deadline = 1; name = 'clock'; };",
+  ];
+  const found = (files) => allTypesIn(files).filter((one) => !one.startsWith("src/lib/parts.ts"));
+  expect(found(inFiles(other))).toEqual([]);
+  // A condition that is decided counts as a whole: the first is no type for tasks, the second is one, with the same parts.
+  const decided = [
+    ["export const save = (row: Due extends string ? Due & { title: string } : { id: string }) => row;", "export const save = (row: Due extends object ? Due & { title: string } : { id: string }) => row;"],
+    ["export const save = (row: Due extends string ? { title: string; dueDate: string } : { id: string }) => row;", "export const save = (row: Due extends object ? { title: string; dueDate: string } : { id: string }) => row;"],
+    ["export const rows: (Due extends object ? { title: string; dueDate?: string } & { dueDate?: never } : never)[] = [];", "export const rows: (Due extends object ? { title: string; dueDate?: string } & { id?: never } : never)[] = [];"],
+    ["export const save = (row: (Due extends object ? { title: string; dueDate?: string } : never) & { dueDate?: never }) => row;", "export const save = (row: (Due extends object ? { title: string; dueDate?: string } : never) & { id?: never }) => row;"],
+  ];
+  expect(found(inFiles(decided.map(([other]) => other)))).toEqual([]);
+  expect(found(inFiles(decided.map(([, task]) => task)))).toEqual(decided.map((_, i) => `src/lib/form-${i}.ts type without a name in line 2`));
+  // The form that is not read, and the same one with that part written so that it is.
+  const limits = [
+    // Neither braces, `&` nor a condition.
+    ["export const save = (row: Record<'title' | 'dueDate', string>) => row.title;", "export const save = (row: Record<'title' | 'dueDate', string> & { id: string }) => row.title;"],
+    ["export const save = (row: Omit<import('./parts').Card['task'], 'id'>) => row.title;", "export const save = (row: Omit<import('./parts').Card['task'], 'id'> & { id: string }) => row.title;"],
+    // The braces hold no type for tasks by themselves, and the part beside them is not read.
+    ["export const save = (row: Dated & { title: string }) => row.title;", "export const save = (row: Due & { title: string }) => row.title;"],
+    ["export const save = (row: typeof due & { title: string }) => row.title;", "export const save = (row: Due & { title: string }) => row.title;"],
+    ["class Held extends React.Component { dueDate = ''; } export const Task = class extends Held { title = ''; };", "class Held { dueDate = ''; } export const Task = class extends Held { title = ''; };"],
+    // The type that TypeScript finds for a value.
+    ["export const value = { title: 'Review', dueDate: '2027-01-01' };", "export const value: { title: string; dueDate: string } = { title: 'Review', dueDate: '2027-01-01' };"],
+  ];
+  expect(found(inFiles(limits.map(([form]) => form)))).toEqual([]);
+  expect(found(inFiles(limits.map(([, read]) => read)))).toEqual(limits.map((_, i) => `src/lib/form-${i}.ts type without a name in line 2`));
+}, 120_000);
+
+it("46 an interface or a class whose own body writes a title and a planning field fails, whatever its base or its type parameters are", () => {
+  const named = [
+    "export interface T extends React.ComponentProps<'li'> { title: string; assignee: string }",
+    "export interface T extends Omit<React.HTMLAttributes<HTMLElement>, 'title'> { title: string; due_date?: string }",
+    "export interface T extends Dated { name: string; dueDate: string }",
+    "export interface T<X> extends React.DOMAttributes<X> { title: string; dueDate: string; body: X }",
+    "export interface T<X> { title: string; dueDate: string; new (row: X): object }",
+    "export class T extends React.Component { title = ''; dueDate = ''; }",
+    "export class T extends React.Component { constructor(readonly title: string, readonly dueDate: string) { super({}); } }",
+    "class Base<X> extends React.Component { more?: X; } export class T extends Base<string> { title = ''; dueDate = ''; }",
+    // The base is the type of a value.
+    "type Own = typeof due; export interface T extends Own { title: string; dueDate: string }",
+    "const make = () => class { id = ''; }; export class T extends make() { title = ''; dueDate = ''; }",
+  ];
+  const unnamed = [
+    "export const Task = class extends React.Component { title = ''; dueDate = ''; };",
+    "export default class extends React.Component { title = ''; dueDate = ''; }",
+  ];
+  const expected = [...named.map((_, i) => `src/lib/form-${i}.ts type T`), ...unnamed.map((_, i) => `src/lib/form-${named.length + i}.ts type without a name in line 2`)];
+  expect(allTypesIn(inFiles([...named, ...unnamed])).filter((found) => !found.startsWith("src/lib/parts.ts"))).toEqual(expected.sort());
+}, 120_000);
+
+it("46 a class without a name whose base is a parameter of the function around it is read by its own body", () => {
+  const files = inFiles([
+    "type Made = new (...given: any[]) => object; export const mix = <B extends Made>(Base: B) => class extends Base { title = ''; dueDate = ''; };",
+    "type Made = new (...given: any[]) => { dueDate: string }; export const mix = <B extends Made>(Base: B) => class extends Base { title = ''; };",
+  ]);
+  expect(() => gate.scan(tree(files))).not.toThrow();
+  expect(allTypesIn(files).filter((found) => !found.startsWith("src/lib/parts.ts"))).toEqual(["src/lib/form-0.ts type without a name in line 2"]);
+}, 120_000);
+
+it("47 beside such a base, a body that does not write both as a value passes", () => {
+  const forms = [
+    "export interface T extends React.AriaAttributes { title: string; status: string }",
+    "export interface T extends React.AriaAttributes { startDate: string; dueDate: string }",
+    // The base has the planning field: it is not added to what the body writes (a stated limit).
+    "export interface T extends Later { title: string }",
+    "class Held extends React.Component { title = ''; } export class T extends Held { dueDate = ''; }",
+    // The field is not known, never there, a function, static, made of a type parameter, or stands in what a member holds.
+    "export interface T extends React.AriaAttributes { title: React.ReactNode; dueDate: string }",
+    "interface Named extends React.AriaAttributes { name: string } export interface T extends Named { title: React.ReactNode; dueDate: string }",
+    "export interface T extends React.AriaAttributes { title: string; dueDate?: never }",
+    "export interface T extends React.AriaAttributes { title: string; assignee(id: string): void }",
+    "export interface T extends React.AriaAttributes { title: string; assignee: (id: string) => void }",
+    "export class T extends React.Component { static deadline = 1; title = ''; }",
+    "export interface T<X> extends React.DOMAttributes<X> { title: string; dueDate: X }",
+    "export interface T extends React.AriaAttributes { title: string; at: Due }",
+  ];
+  expect(allTypesIn(inFiles(forms)).filter((found) => !found.startsWith("src/lib/parts.ts"))).toEqual([]);
 }, 120_000);

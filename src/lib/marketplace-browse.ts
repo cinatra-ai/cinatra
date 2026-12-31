@@ -251,7 +251,8 @@ function toDetailView(
         : detail.name) || packageName,
     kindLabel,
     cost: detailPriceLabel(detail.commerceBadge),
-    license: detail.commerceBadge?.license ?? detail.license ?? null,
+    // The declared licence, whatever the price badge says.
+    license: detail.license,
     latestVersion: detail.latestVersion ?? null,
     freshnessAt: detail.freshnessAt ?? null,
     installCount: typeof detail.installCount === "number" ? detail.installCount : null,

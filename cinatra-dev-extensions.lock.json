@@ -15,7 +15,7 @@
     {
       "packageName": "@cinatra-ai/apollo-connector",
       "repo": "cinatra-ai/apollo-connector",
-      "resolvedSha": "e0a38b182fa91eaf8140db8fc66ca23f9de619ae"
+      "resolvedSha": "667887ad83654d2d053d87911bb0e39fe3c00554"
     },
     {
       "packageName": "@cinatra-ai/apollo-prospecting-agent",
@@ -185,7 +185,7 @@
     {
       "packageName": "@cinatra-ai/drupal-assistant-connector",
       "repo": "cinatra-ai/drupal-assistant-connector",
-      "resolvedSha": "603ca4b488a0109fd54c8c43ee8344b580a4a20b"
+      "resolvedSha": "e126f7dc1f3bb41f4528d8c4cd2f7e880cffec84"
     },
     {
       "packageName": "@cinatra-ai/drupal-mcp-connector",
@@ -410,7 +410,7 @@
     {
       "packageName": "@cinatra-ai/twenty-connector",
       "repo": "cinatra-ai/twenty-connector",
-      "resolvedSha": "01f0b596bf9beb560f06d3e88f7d38026ed41ad9"
+      "resolvedSha": "07a18a67b15bc3a337acf83ea12f0d22fc3e4071"
     },
     {
       "packageName": "@cinatra-ai/web-research-agent",
