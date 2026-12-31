@@ -84,6 +84,23 @@ function sameState(before: Map<string, unknown>, now: Map<string, unknown>): voi
   for (const [place, value] of before) expect(now.get(place), place).toBe(value);
 }
 
+/** The names that an input has of its own or by its class, without those that every object has. */
+function namesOf(input: object): Set<PropertyKey> {
+  const names = new Set<PropertyKey>(Reflect.ownKeys(input));
+  for (let from = Object.getPrototypeOf(input); from && from !== Object.prototype; from = Object.getPrototypeOf(from)) {
+    for (const key of Reflect.ownKeys(from)) if (key !== "constructor") names.add(key);
+  }
+  return names;
+}
+
+/** The function that core gives a call whose caller brings nothing. It is one for all calls. */
+async function functionOfCore(road: Road): Promise<unknown> {
+  let given: unknown;
+  const adapter = { provider: "test", defaultModel: "m-1", toolAnswerInput: FORMS, [road]: async (call: Input) => void (given = call.finishToolAnswer) };
+  await (meterLlmProviderAdapter(adapter as unknown as LlmProviderAdapter)[road] as (input: unknown) => Promise<unknown>)({});
+  return given;
+}
+
 /**
  * What the adapter is called with. Every call also checks here, while the adapter has the
  * input and once more after the call, that the input of the caller and all that it holds are
@@ -95,12 +112,16 @@ async function seenBy(road: Road | (typeof NO_TOOLS)[number], input: Input, tool
   const before = stateOf(input);
   const fields = Object.entries(Object.getOwnPropertyDescriptors(input)).filter(([key]) => !OF_CORE.includes(key));
   const hasFunction = toolAnswerInput !== undefined && (ROADS as readonly string[]).includes(road);
+  const ofCore = hasFunction ? await functionOfCore(road as Road) : undefined;
+  const names = namesOf(input);
   const check = (given: Input) => {
     // A fixed value, so that each read gives the function that is checked here.
     const finish = Object.getOwnPropertyDescriptor(given, "finishToolAnswer");
     expect(typeof finish?.value).toBe(hasFunction ? "function" : "undefined");
     expect(finish?.get).toBeUndefined();
     expect(given.finishToolAnswer).toBe(finish?.value);
+    // The very function of core, so nothing that the caller brought can be behind it.
+    expect(finish?.value).toBe(ofCore);
     if (hasFunction) {
       expectAnswersOfCore(finish!.value, plain(1));
       expectAnswersOfCore(finish!.value, { type: "shell", skills: [], execute: async () => [] });
@@ -111,7 +132,7 @@ async function seenBy(road: Road | (typeof NO_TOOLS)[number], input: Input, tool
     for (const [key, field] of fields) if ("value" in field) expect(given[key], key).toBe(field.value);
     // No field is new but the ones that core sets here, listed or not.
     const set = [...(hasFunction ? ["finishToolAnswer"] : []), ...(road === "stream" ? ["onUsageData"] : [])];
-    expect(Reflect.ownKeys(given).filter((key) => !(key in input) && !set.includes(String(key)))).toEqual([]);
+    expect(Reflect.ownKeys(given).filter((key) => !names.has(key) && !set.includes(String(key)))).toEqual([]);
     expect(Object.getPrototypeOf(given)).toBe(Object.getPrototypeOf(input));
     expect(Object.keys(given).filter((key) => !OF_CORE.includes(key))).toEqual(
       fields.filter(([, field]) => field.enumerable).map(([key]) => key),
@@ -276,15 +297,23 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     const given = await seenBy(road, input as unknown as Input, FORMS);
     expect(given.finishToolAnswer).toBeTypeOf("function");
     const before = stateOf(input);
+    const others = () =>
+      new Map(Object.entries(Object.getOwnPropertyDescriptors(given)).filter(([key]) => key !== "prompt" && key !== "tools")
+        .flatMap(([key, field]) => Object.entries(field).map(([part, value]) => [`${key} ${part}`, value] as const)));
+    const othersBefore = others();
     given.prompt = "changed";
     given.tools = [];
     sameState(before, stateOf(input));
+    sameState(othersBefore, others());
     expect(given.prompt).toBe("changed");
     expect(given.tools).toEqual([]);
     expect(input.prompt).toBe("from a private field");
     expect(input.tools).toHaveLength(1);
     // A connector that copies the call keeps the function and the caller's own fields.
-    expect({ ...given }).toMatchObject({ tools: [], reduced: [], finishToolAnswer: expect.any(Function) });
+    const { finishToolAnswer, reduced, onOwn } = { ...given };
+    expect(finishToolAnswer).toBe(given.finishToolAnswer);
+    expect(reduced).toBe(input.reduced);
+    expect(onOwn).toBe(input.onOwn);
   });
 
   it.each([
