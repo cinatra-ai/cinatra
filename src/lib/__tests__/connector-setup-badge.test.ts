@@ -10,13 +10,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ACTION_RESPONSE_TIMEOUT_MS } from "../../components/extensions/connector-connection-state";
 import { evaluateAgentRunReadiness } from "@/lib/agent-run-readiness";
 import { resolveAgentConfigurationNeeds } from "@/lib/configuration-needs.server";
 import {
   registerConnectorReadinessProbe,
   resolveConnectorBadgeState,
 } from "@/lib/connectors-registry.server";
+
+/** ACTION_RESPONSE_TIMEOUT_MS of the setup page. */
+const SETUP_PAGE_WAITS_MS = 45_000;
 
 const NEEDED = ["test-failing-connector", "test-no-probe-connector", "test-missing-connector"];
 
@@ -67,7 +69,7 @@ describe("resolveConnectorBadgeState (host badge data)", () => {
       registerConnectorReadinessProbe(pkg, () => new Promise(() => {}));
       const settled = vi.fn();
       void resolveConnectorBadgeState(pkg, { userId: "u-1" }).then(settled);
-      await vi.advanceTimersByTimeAsync(ACTION_RESPONSE_TIMEOUT_MS - 1);
+      await vi.advanceTimersByTimeAsync(SETUP_PAGE_WAITS_MS - 1);
       expect(settled).toHaveBeenCalledExactlyOnceWith({ connected: false, unknown: true });
     } finally {
       vi.useRealTimers();
