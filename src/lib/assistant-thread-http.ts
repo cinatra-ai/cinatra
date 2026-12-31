@@ -2,13 +2,16 @@ import "server-only";
 
 import { upsertChatThreadInDatabase } from "@/lib/database";
 import {
+  bindThreadContainerIfUnbound,
   reconstructThreadPayload,
   getAssistantThread,
+  type ThreadContainer,
 } from "@/lib/assistant-thread-store";
 import {
   listAssistantThreadSummariesForAdmin,
   listAssistantThreadSummariesForOwnerInOrg,
 } from "@/lib/assistant-thread-snapshot";
+import { resolveChatContainerForCurrentActor } from "@/lib/chat-route-resolver";
 import {
   isActorTeamMemberForChat,
   readChatThreadOwnershipById,
@@ -107,6 +110,9 @@ type ThreadSummary = {
   title: string;
   createdAt: string;
   updatedAt: string;
+  /** The assistant the chat belongs to: its address names it. */
+  assistantPackage: string | null;
+  instanceId: string | null;
 };
 
 type Caller = Parameters<typeof readNamedAssistantsForActor>[0];
@@ -192,6 +198,28 @@ async function namedAssistants(
   return { said, stands };
 }
 
+/**
+ * The home of a chat that has none yet: the assistant whose chat the save says it is in,
+ * looked up for this person as the turn does it (cinatra#7877). A turn gives a chat its
+ * home too, but a first message can be answered from outside, and then no turn comes.
+ * Null when the save says nothing, the chat has a home, or the person may not use that
+ * assistant. The chat is saved in every case.
+ */
+async function homeForNewChat(body: { id: string } & Record<string, unknown>): Promise<ThreadContainer | null> {
+  const place = body.chatContainer as { assistantPackage?: unknown; instanceId?: unknown } | null | undefined;
+  if (typeof place?.assistantPackage !== "string" || getAssistantThread(body.id)?.assistantPackage) return null;
+  try {
+    const home = await resolveChatContainerForCurrentActor({
+      assistantPackage: place.assistantPackage,
+      instanceId: typeof place.instanceId === "string" ? place.instanceId : null,
+    });
+    return home.ok ? home.container : null;
+  } catch (error) {
+    console.error("[assistant-threads] the assistant of the chat could not be read:", error);
+    return null;
+  }
+}
+
 /** POST /api/assistants/threads — upsert (save) a chat thread.
  *
  * Ownership axes are derived from the EXISTING persisted row (never from the
@@ -232,6 +260,7 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
     isAdmin,
   });
   const { said, stands } = await namedAssistants(body, { userId: callerId, activeOrgId: orgId, isPlatformAdmin: isAdmin });
+  const home = await homeForNewChat(body);
 
   // Authorization derives from the existing row, never the body. All that is awaited
   // is awaited above (`namedAssistants`).
@@ -285,6 +314,7 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
   const thread: { id: string } & Record<string, unknown> = { ...body, id: body.id };
   delete thread.ownerUserId;
   delete thread.teamId;
+  delete thread.chatContainer;
   if (ownerUserId) thread.ownerUserId = ownerUserId;
   if (teamId) thread.teamId = teamId;
 
@@ -305,6 +335,7 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
     creatorTeamIds: teamIds,
     ...(stands ? { stands } : {}),
   });
+  if (home) bindThreadContainerIfUnbound(body.id, home, { userId: callerId, orgId });
   return Response.json({ ok: true });
 }
 
@@ -578,6 +609,8 @@ export async function handleListAssistantThreads(): Promise<Response> {
     title: t.title ?? "",
     createdAt: t.createdAt,
     updatedAt: t.updatedAt,
+    assistantPackage: t.assistantPackage,
+    instanceId: t.instanceId,
   }));
 
   // Sidebar ordering PINNED createdAt DESC (cinatra#1037 PR2 hardening) — the

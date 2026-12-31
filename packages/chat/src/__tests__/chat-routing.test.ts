@@ -7,8 +7,6 @@ import {
   EXTERNAL_TAKEOVER_MS,
   countMentions,
   shouldEnterSlackModeOnSend,
-  applyExternalMentionsToMessages,
-  applyHostRuntimeMentionToMessages,
   attachRoutingMentionsToMessage,
   collectNewlyTaggedIds,
   resolveDispatchPlan,
@@ -51,17 +49,10 @@ describe("mention transforms", () => {
     const other: UiMessage = { id: "a0", role: "assistant", content: "prev" };
     // red-first-expect: to be undefined
     const m = mention();
-    const next = applyExternalMentionsToMessages([other, userMsg()], "u1", [m]);
+    const next = attachRoutingMentionsToMessage([other, userMsg()], "u1", { shouldCallLlm: false, externalMentions: [m] });
     expect(next[0]).toBe(other);
     expect(next[1].mentions).toEqual([m]);
     expect(next[1].mentionState).toBeUndefined();
-  });
-
-  it("attaches the host-runtime assistant mention without mentionState", () => {
-    const m = mention({ handle: "openai" });
-    const next = applyHostRuntimeMentionToMessages([userMsg()], "u1", m);
-    expect(next[0].mentions).toEqual([m]);
-    expect(next[0].mentionState).toBeUndefined();
   });
 
   it("writes with the names who sent the message", () => {
@@ -70,6 +61,15 @@ describe("mention transforms", () => {
     const routed = [{ externalMentions: [m] }, { hostRuntimeMention: m }].map((names) =>
       attachRoutingMentionsToMessage([userMsg()], "u1", { shouldCallLlm: false, askedBy: "bea", ...names })[0]);
     expect(routed.map((message) => message.askedBy)).toEqual([{ "au-1": "bea" }, { "au-1": "bea" }]);
+  });
+
+  it("writes the outside assistants and the one that answers in the chat together", () => {
+    // red-first-expect: to deeply equal
+    const [message] = attachRoutingMentionsToMessage([userMsg()], "u1", {
+      shouldCallLlm: true, askedBy: "bea", externalMentions: [mention()], hostRuntimeMention: mention({ handle: "openai", assistantUserId: "au-2" }),
+    });
+    expect(message.mentions?.map((m) => m.handle)).toEqual(["claude", "openai"]);
+    expect(message.askedBy).toEqual({ "au-1": "bea", "au-2": "bea" });
   });
 
   it("collects only non-empty assistantUserIds", () => {

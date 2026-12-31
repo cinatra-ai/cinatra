@@ -1,0 +1,120 @@
+// The routing action reads from the STORED chat whose chat it is (cinatra#7877), for a
+// person who may use it, and looks that assistant up among the ones this person may use.
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const getAssistantThread = vi.fn();
+const visible = vi.fn();
+let delivery = "host-runtime";
+
+vi.mock("server-only", () => ({}));
+vi.mock("@/lib/database", () => ({
+  upsertChatThreadInDatabase: vi.fn(),
+  deleteChatThreadFromDatabase: vi.fn(),
+  deleteAllChatThreadsFromDatabase: vi.fn(),
+}));
+vi.mock("@/lib/auth-session", () => ({
+  requireAuthSession: async () => ({ user: { id: "user-1" }, session: { activeOrganizationId: "org-1" } }),
+  requireActorContext: vi.fn(),
+  resolveOrgRoleForSession: vi.fn(),
+  resolveOrgRoleForUser: vi.fn(),
+  isPlatformAdmin: () => false,
+}));
+vi.mock("@/lib/authz/enforce", () => ({ canDo: vi.fn() }));
+// The access rule itself is the real one.
+vi.mock("@/lib/chat-thread-store", () => ({
+  readChatThreadOwnershipById: vi.fn(),
+  loadChatThreadForActorAccess: ({ threadId, actorUserId }: { threadId: string; actorUserId: string }) => {
+    const chat = getAssistantThread(threadId) as { ownerUserId: string | null; teamId: string | null } | null;
+    return chat && { ownerUserId: chat.ownerUserId, teamId: chat.teamId, isActorTeamMember: chat.teamId !== null && actorUserId === "user-1" };
+  },
+}));
+vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: {} }));
+vi.mock("@/lib/assistant-thread-store", () => ({
+  getAssistantThread: (id: string) => getAssistantThread(id),
+  getAssistantThreadByTeamId: vi.fn(),
+  setAssistantThreadPauseParticipant: vi.fn(),
+  listAssistantThreadSummariesForOwnerInOrg: vi.fn(),
+  reconstructThreadPayload: vi.fn(),
+  classifyThreadContainerBind: (thread: { assistantPackage: string | null }) =>
+    thread.assistantPackage ? "bound-elsewhere" : "bindable",
+}));
+vi.mock("../../../packages/chat/src/server-audience-resolver", () => ({
+  buildAudienceRoutingContext: async () => ({
+    resolver: {
+      byPackageRef: async (ref: string) => (visible() as { packageName: string }[]).find((a) => a.packageName === ref) ?? null,
+      byHandle: async () => null,
+    },
+    deliveryFor: () => delivery,
+    cinatraHostId: "id-host",
+  }),
+}));
+
+import { resolveMessageRouting } from "../../../packages/chat/src/actions";
+
+const OWN = { assistantUserId: "id-own", handle: "acme", packageName: "@acme/own-assistant" };
+const OTHER = { assistantUserId: "id-other", handle: "other", packageName: "@acme/other-assistant" };
+const asserted = (a: { packageName: string }) => ({ assistantPackage: a.packageName, instanceId: null });
+const stored = (assistantPackage: string | null) => ({
+  id: "th-1", ownerUserId: "user-1", orgId: "org-1", teamId: null, assistantPackage, instanceId: null,
+});
+
+beforeEach(() => {
+  delivery = "host-runtime";
+  getAssistantThread.mockReset().mockReturnValue(null);
+  visible.mockReset().mockReturnValue([OWN, OTHER]);
+});
+
+/** Who answers a message without a name. The person who asks is on every answer. */
+async function whoAnswers(place?: { packageName: string }) {
+  const { askedBy, ...answer } = await resolveMessageRouting("hi", "th-1", undefined, undefined, place && asserted(place));
+  expect(askedBy).toBe("user-1");
+  return answer;
+}
+const CINATRA = { shouldCallLlm: true, hostAssistantUserId: "id-host" };
+const own = (a: typeof OWN) => ({
+  shouldCallLlm: true, chatEndpoint: "/api/assistants/chat",
+  hostRuntimeMention: { handle: a.handle, assistantUserId: a.assistantUserId, offset: 0, length: 0 },
+});
+
+describe("who answers a message without a name", () => {
+  it("is the assistant that a new chat was opened with", async () => {
+    // red-first-expect: to deeply equal
+    expect(await whoAnswers(OWN)).toEqual(own(OWN));
+  });
+
+  it("is the stored assistant, although the page names another", async () => {
+    // red-first-expect: to deeply equal
+    getAssistantThread.mockReturnValue(stored(OWN.packageName));
+    expect(await whoAnswers(OTHER)).toEqual(own(OWN));
+  });
+
+  it.each([
+    ["a chat without an assistant of its own", stored(null), undefined],
+    ["a stored chat of Cinatra, although the page names another", stored("@cinatra-ai/cinatra-assistant"), OTHER],
+    ["the chat of a team, although the page names another", { ...stored(null), ownerUserId: null, teamId: "team-1" }, OTHER],
+  ])("is Cinatra in %s", async (_which, chat, place) => {
+    // red-first-pin: is Cinatra in
+    getAssistantThread.mockReturnValue(chat);
+    expect(await whoAnswers(place)).toEqual(CINATRA);
+  });
+
+  it("tells nothing about the chat of another person", async () => {
+    // red-first-pin: tells nothing about the chat of another person
+    getAssistantThread.mockReturnValue({ ...stored(OWN.packageName), ownerUserId: "user-2" });
+    expect(await whoAnswers()).toEqual(CINATRA);
+  });
+
+  it("is nobody when the stored assistant is not available, whatever the page names", async () => {
+    // red-first-expect: to deeply equal
+    getAssistantThread.mockReturnValue(stored(OWN.packageName));
+    visible.mockReturnValue([OTHER]);
+    expect(await whoAnswers(OTHER)).toEqual({ shouldCallLlm: true });
+  });
+
+  it("is Cinatra where the assistant of the chat answers through an outside service", async () => {
+    // red-first-pin: is Cinatra where the assistant of the chat answers through an outside service
+    delivery = "webhook";
+    getAssistantThread.mockReturnValue(stored(OWN.packageName));
+    expect(await whoAnswers()).toEqual(CINATRA);
+  });
+});

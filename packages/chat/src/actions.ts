@@ -14,17 +14,20 @@ import {
 import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
 import { loadChatThreadForActorAccess, readChatThreadOwnershipById } from "@/lib/chat-thread-store";
 import {
+  getAssistantThread,
   getAssistantThreadByTeamId,
   renameAssistantThread,
   setAssistantThreadPauseParticipant,
   type ThreadOwnership,
 } from "@/lib/assistant-thread-store";
+import { ownAssistantPackageOfChat } from "@/lib/chat-own-assistant";
 import { listAssistantThreadSummariesForOwnerInOrg } from "@/lib/assistant-thread-snapshot";
 import { betterAuthDb } from "@/lib/better-auth-db";
 import { sql } from "drizzle-orm";
 import { classifyMentions } from "./classify-mentions";
-import { buildAudienceRoutingContext } from "./server-audience-resolver";
-import { decideMessageRouting } from "./route-decision";
+import { buildAudienceRoutingContext, type AudienceRoutingContext } from "./server-audience-resolver";
+import { decideMessageRouting, type ChatOwnAssistant } from "./route-decision";
+import type { ChatTurnContainer } from "./chat-client-url";
 import type { MessageRoutingResult } from "./chat-routing";
 
 // THE SIDE EXTRACTION IS GONE (cinatra#2934, lifecycle-b W5c).
@@ -51,6 +54,9 @@ type ThreadSummary = {
   title: string;
   createdAt: string;
   updatedAt: string;
+  /** The assistant the chat belongs to: its address names it. */
+  assistantPackage: string | null;
+  instanceId: string | null;
 };
 
 export type TeamSummary = { id: string; name: string; orgName: string };
@@ -91,6 +97,8 @@ export async function fetchChatThreads(): Promise<ThreadSummary[]> {
     title: t.title ?? "",
     createdAt: t.createdAt,
     updatedAt: t.updatedAt,
+    assistantPackage: t.assistantPackage,
+    instanceId: t.instanceId,
   }));
 }
 
@@ -242,7 +250,9 @@ export async function renameChatThread(threadId: string, newTitle: string): Prom
  *     own principal (`hostRuntimeMention`);
  *   - a DECLARED webhook/mcp-poll assistant → persisted pending (`externalMentions`),
  *     the connector delivers out of band;
- *   - @cinatra / no mention → the host Cinatra reply;
+ *   - @cinatra → the host Cinatra reply;
+ *   - no assistant named → the assistant of the chat, read from the stored chat
+ *     (cinatra#7877): Cinatra, or the one the chat was opened with;
  *   - tagged participants (no explicit assistant mention) → broadcast;
  *   - a scoped ref that missed the registry (the canonical explicit
  *     agent-dispatch form) → the host reply streams, so the request reaches the
@@ -261,12 +271,15 @@ export async function resolveMessageRouting(
     pausedParticipants: string[];
     handleMap: Record<string, string>;
   },
+  /** The assistant whose chat the page is in. Counts only while none is stored. */
+  place?: ChatTurnContainer,
 ): Promise<MessageRoutingResult> {
   const session = await requireAuthSession();
   // ONE audience-scoped read: the classifier resolver, the delivery lookup, and
   // the Cinatra host principal, all built from the W1 registry reader filtered to
   // this actor's audience.
-  const { resolver, deliveryFor, cinatraHostId } = await buildAudienceRoutingContext();
+  const context = await buildAudienceRoutingContext();
+  const { resolver, deliveryFor, cinatraHostId } = context;
 
   // Phase 1+2: lex the message and classify each token against the audience
   // registry (an out-of-audience or unknown token never classifies as assistant).
@@ -274,7 +287,37 @@ export async function resolveMessageRouting(
 
   // Pure decision: declared assistants → planner-driven dispatch; @cinatra host
   // default + broadcast preserved byte-for-byte.
-  return { ...decideMessageRouting({ classified, deliveryFor, cinatraHostId, broadcastContext }), askedBy: session.user.id };
+  const ownAssistant = await ownAssistantOf(threadId, place ?? null, session, context);
+  return { ...decideMessageRouting({ classified, deliveryFor, cinatraHostId, broadcastContext, ownAssistant }), askedBy: session.user.id };
+}
+
+/**
+ * The assistant that a chat belongs to, among those that this person may use; null when it
+ * is Cinatra (cinatra#7877). The chat of somebody else tells nothing here, and its turn is
+ * refused. An assistant that answers through an outside service does not take Cinatra's
+ * place yet.
+ */
+async function ownAssistantOf(
+  threadId: string | null,
+  place: ChatTurnContainer | null,
+  session: Awaited<ReturnType<typeof requireAuthSession>>,
+  { resolver, deliveryFor }: AudienceRoutingContext,
+): Promise<ChatOwnAssistant | null> {
+  const mayUse = threadId ? (await chatOfThisPerson(threadId)) !== null : false;
+  const thread = threadId ? getAssistantThread(threadId) : null;
+  if (thread && !mayUse) return null;
+  const packageName = ownAssistantPackageOfChat({
+    thread,
+    place: place?.assistantPackage ?? null,
+    actor: {
+      userId: session.user.id,
+      orgId: (session.session as { activeOrganizationId?: string | null } | undefined)?.activeOrganizationId ?? null,
+    },
+  });
+  if (!packageName) return null;
+  const found = await resolver.byPackageRef(packageName);
+  if (!found) return { kind: "unavailable" };
+  return (deliveryFor(found) ?? "host-runtime") === "host-runtime" ? { kind: "assistant", ...found } : null;
 }
 
 /**

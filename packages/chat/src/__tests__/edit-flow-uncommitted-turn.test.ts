@@ -35,10 +35,6 @@ vi.mock("../actions", () => ({
   resolveMessageRouting: vi.fn(async () => ({ shouldCallLlm: true })),
 }));
 
-vi.mock("../chat-routing", () => ({
-  applyExternalMentionsToMessages: vi.fn((prev: unknown) => prev),
-}));
-
 import { editAndResend, type EditAndResendDeps } from "../message-edit-flow";
 import { createTurnStreamRegistry } from "../turn-stream-registry";
 import type { UiMessage as Message } from "../types";
@@ -78,6 +74,9 @@ function deps(over: Partial<EditAndResendDeps> = {}): EditAndResendDeps {
     taggedAssistantUserIds: [],
     pausedParticipants: [],
     assistantHandleMap: new Map(),
+    chatTurnContainer: () => ({ assistantPackage: "@cinatra-ai/cinatra-assistant", instanceId: null }),
+    showAsked: () => {},
+    waitForOutside: () => {},
     streamResponse: async () => {},
     ...over,
   };
