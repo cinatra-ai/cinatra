@@ -101,11 +101,13 @@ export function createCheckServer({ run = runExtensionCheck, log = console.error
     // Node has refused a length that is no number, and ends the body at this one.
     const length = request.headers["content-length"];
     if (length === undefined) return send(411, { error: "length-required" });
-    if (Number(length) > BODY_LIMIT_BYTES) return send(413, { error: "too-large" });
+    // One value: the limit bounds the very number that is allocated below.
+    const size = Number(length);
+    if (size > BODY_LIMIT_BYTES) return send(413, { error: "too-large" });
     if (busy) return send(503, { error: "busy" });
     busy = true;
     try {
-      const body = Buffer.alloc(Number(length));
+      const body = Buffer.alloc(size);
       let at = 0;
       // Throws where the request ends early: the client left, or its time was up.
       for await (const part of request) at += part.copy(body, at);
