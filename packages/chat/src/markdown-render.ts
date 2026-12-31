@@ -82,31 +82,18 @@ const TITLE = [`"(?:X[^"\\\\])*"`, `'(?:X[^'\\\\])*'`, String.raw`\((?:X[^()\\])
   .join("|")
   .replaceAll("X", String.raw`\\[\s\S]|${NO_BLANK_LINE}`);
 const TARGET = String.raw`(?:<(?:\\.|[^\n<>\\])*>|(?:${ADDRESS})+)(?:(?:[ \t]*\n)?[ \t]*(?<=\s)(?:${TITLE}))?`;
-const LINK_TARGET = String.raw`(?<=\])\(\s*${TARGET}\s*\)`;
-const LINK_TARGET_RE = new RegExp(LINK_TARGET, "g");
-const WEB_OR_MAIL = String.raw`(?:https?:\/\/|mailto:)`;
-// The target of a link or an image, the line of a reference, an address in <>.
-// A line such as `[1]: $$x$$` is a labelled formula: a reference counts only when
-// an address the renderer links (`safeHref`) follows.
-const KEPT_RE = new RegExp(
-  [
-    LINK_TARGET,
-    String.raw`^[ >]*\[[^\]\n]+\]:[ \t]*(?=<?(?:[/#?]|\.\.?\/|${WEB_OR_MAIL}))${TARGET}(?=[ \t]*$)`,
-    String.raw`(?<=<)${WEB_OR_MAIL}[^\s<>]*(?=>)`,
-  ].join("|"),
-  "gim",
-);
+const LINK_TARGET_RE = new RegExp(String.raw`(?<=\])\(\s*${TARGET}\s*\)`, "g");
 
 /**
- * Takes the targets of links out of the text, so that no step between here and
- * the markdown parser rewrites them. They are not prose: a `$$` in an address is
- * no formula, and a bullet in a title starts no list. `restore` puts them back
- * as they were written, wherever they stand.
+ * Takes the targets of written links, `(address)`, out of the text, so that no
+ * step between here and the markdown parser rewrites them. They are not prose: a
+ * `$$` in an address is no formula. `restore` puts them back as they were
+ * written, wherever they stand.
  */
 function keepLinkTargets(text: string) {
   const mark = unusedMark("KEEP", text);
   const kept: string[] = [];
-  const out = text.replace(KEPT_RE, (written) => {
+  const out = text.replace(LINK_TARGET_RE, (written) => {
     kept.push(written);
     // An inline formula is known by one of these characters: the mark shows
     // whether the part it stands for holds one.
@@ -126,8 +113,9 @@ function readTable(this: Tokenizer, src: string): Tokens.Table | undefined {
   if (raw === undefined) return undefined;
   const escaped = raw.replace(LINK_TARGET_RE, (target) => target.replace(/(?<!\\)\|/g, "\\|"));
   const token = Tokenizer.prototype.table.call(this, escaped);
-  // `raw` tells the parser how much of the text the table took.
-  return token && { ...token, raw };
+  // `raw` tells the parser how much of the text the table took: all of the match
+  // but the line breaks that the parser leaves out at its end.
+  return token && { ...token, raw: raw.slice(0, raw.length - (escaped.length - token.raw.length)) };
 }
 
 export function renderMarkdown(
@@ -158,7 +146,7 @@ export function renderMarkdown(
 
   // Pre-process math: replace $$...$$ and $...$ with placeholders before marked
   // parses, so marked does not interfere with $ or \ escaping inside LaTeX.
-  const { text: mathProcessed, placeholders: mathPlaceholders } = preprocessMath(
+  const { text: mathProcessed, math } = preprocessMath(
     kept.text,
     unusedMark("MATH", cleaned),
     kept.restore,
@@ -171,8 +159,8 @@ export function renderMarkdown(
 
   let html = md.parse(cleaned, { async: false }) as string;
 
-  // Restore math placeholders (KaTeX HTML) after marked processing.
-  html = restoreMath(html, mathPlaceholders);
+  // Put the formulas (KaTeX HTML) into the text after marked processing.
+  html = restoreMath(html, math);
 
   // Remove empty paragraphs.
   html = stripEmptyParagraphs(html);
