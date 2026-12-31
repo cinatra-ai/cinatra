@@ -45,7 +45,6 @@ import { listRows, readSteps, stepsWithoutItem } from "./agent-flow-steps.mjs";
 import { reviewTargetFindings } from "./agent-flow-review.mjs";
 import { builtInRules } from "./constants.mjs";
 import { UnreadableNeed, llmRequirementsFromFlow, sameNeeds, templateTextDataPlaces } from "./llm-requirements.mjs";
-import { PINNED_MODEL_FACTS } from "./model-provider-facts.mjs";
 
 /**
  * Does the declared SDK ABI range ADMIT the host ABI? (cinatra#5131)
@@ -2510,7 +2509,8 @@ export function connectorSkillFindings(pkg, files) {
 // dependencies; `import()` of a name that stands in a constant or is put together from parts;
 // a service id taken from a constant of the SDK (a value import of the SDK is
 // refused on the server entry's imports).
-// Also: a provider that core does not pin teaches nothing; an address that no provider writes in its own code cannot be learned (one
+// Also: a run without the parser package does not see a host written with percent-encoded letters;
+// a provider that core does not pin teaches nothing; an address that no provider writes in its own code cannot be learned (one
 // pinned provider has its address only inside its library); every address in
 // a provider's code counts as its host, also one that is no model's; an address
 // that is a setting; the model of a connected MCP client; instruction text in
@@ -2708,8 +2708,8 @@ export function screenFileFindings(pkg, files) {
 }
 
 /** The five rules, the two connector rules and the assistant rule over one package: its manifest, its regular files and their text. */
-export function checkMoreRoleRules(pkg, files, readText, stepReading) {
-  return [...connectorSkillFindings(pkg, files), ...connectorModelFindings(pkg, files, readText, PINNED_MODEL_FACTS), ...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files), ...assistantChatFindings(pkg, files, readText)];
+export function checkMoreRoleRules(pkg, files, readText, stepReading, modelFacts) {
+  return [...connectorSkillFindings(pkg, files), ...connectorModelFindings(pkg, files, readText, modelFacts), ...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files), ...assistantChatFindings(pkg, files, readText)];
 }
 
 // ---------------------------------------------------------------------------

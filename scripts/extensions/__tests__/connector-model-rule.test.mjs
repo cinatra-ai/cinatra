@@ -538,6 +538,11 @@ describe("the check of one package alone reads the list that ships with it", () 
     expect(() => found(connector(NONE, { more: { "src/ask.ts": "export const ask = (;\n" } }))).toThrow("src/ask.ts does not parse");
   });
 
+  it("is read by the check of an extension repository too", () => {
+    const code = `import Client from ${JSON.stringify(library)};\nexport default Client;\n`;
+    expect(repository(connector(NONE, { more: { "src/ask.ts": code } }))).toEqual([["src/ask.ts", `library ${library}`]]);
+  });
+
   it("refuses nothing that no pinned provider names", () => {
     expect(found(connector(SUMMARY + REQUEST))).toEqual([]);
   });

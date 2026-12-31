@@ -35,7 +35,7 @@ const COPIED = [
   "scripts/extensions/artifact-objecttypes-claims.mjs",
   "scripts/extensions/lib/conformance-rules.mjs",
   // The rules files of the package folder; a tree from before the folder holds none.
-  ...["conformance-rules", "agent-flow", "agent-flow-inputs", "agent-flow-review", "agent-flow-recorded", "agent-flow-steps", "assistant-declaration", "constants", "context-slots", "llm-requirements", "logo-content", "model-provider-facts", "package-files"]
+  ...["conformance-rules", "agent-flow", "agent-flow-inputs", "agent-flow-review", "agent-flow-recorded", "agent-flow-steps", "assistant-declaration", "constants", "context-slots", "llm-requirements", "logo-content", "package-files"]
     .map((name) => `packages/extensions/check/src/${name}.mjs`)
     .filter((rel) => existsSync(path.join(REPO_ROOT, rel))),
   ...(generatorSource.includes(path.basename(CONNECTION_FIELDS)) ? [CONNECTION_FIELDS] : []),
@@ -77,8 +77,7 @@ function scratchTree({ shortNames, setupPages = "export {};\n", undeclared = [] 
   for (const name of ["@example-org/sys-agent", KEPT, ...undeclared]) {
     write(root, `extensions/${name.slice(1)}/package.json`, JSON.stringify({ name, version: "0.1.0", cinatra: { kind: "agent" } }));
   }
-  // A copied generated file keeps its own text: the rules of the check import it.
-  for (const rel of GENERATED_MANIFEST_FILES) if (!COPIED.includes(rel)) write(root, rel, "export {};\n");
+  for (const rel of GENERATED_MANIFEST_FILES) write(root, rel, "export {};\n");
   write(root, "src/lib/generated/extensions.server.ts", `const a = "@example-org/sys-agent"; guardedExtensionImport(() => null);\n`);
   write(root, GENERATED_MANIFEST_FILES.find((p) => p.includes("__tests__")), `const rows = [{ map: "X" }];\n`);
   write(root, SETUP_PAGES, setupPages);
@@ -139,5 +138,18 @@ describe("assert-generated-maps-omit — the scope-free short-name file", () => 
     expect(failLines).toHaveLength(1);
     expect(failLines[0]).toContain(SETUP_PAGES);
     expect(failLines[0]).toContain('slug key "foo-agent"');
+  });
+});
+
+describe("the manifest generator when a file it writes is missing", () => {
+  const FACTS = "packages/extensions/check/src/model-provider-facts.mjs";
+
+  it("writes the list of the pinned model providers again", () => {
+    const root = scratchTree({ shortNames: {} });
+    rmSync(path.join(root, FACTS), { force: true });
+    for (const kind of ["dev", "required"]) write(root, `cinatra-${kind}-extensions.lock.json`, JSON.stringify({ packages: [] }));
+    const run = spawnSync(process.execPath, [path.join(root, GENERATOR)], { encoding: "utf8" });
+    expect(run.status, run.stderr).toBe(0);
+    expect(readFileSync(path.join(root, FACTS), "utf8")).toContain("export const PINNED_MODEL_FACTS");
   });
 });
