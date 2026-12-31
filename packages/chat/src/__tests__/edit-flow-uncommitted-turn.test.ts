@@ -74,7 +74,7 @@ function deps(over: Partial<EditAndResendDeps> = {}): EditAndResendDeps {
     threads: [{ id: "th1", title: "t", createdAt: "2026-08-01T00:00:00.000Z" }] as never,
     setActiveAssistantHandle: () => {},
     taggedAssistantUserIds: [],
-    tell: async () => {},
+    showAsked: () => {},
     waitForOutside: () => {},
     streamResponse: async () => {},
     ...over,
@@ -427,19 +427,17 @@ describe("an edited message that only an outside assistant answers", () => {
   it("is waited for, and the turn that takes over answers the edited message", async () => {
     // red-first-expect: to be called 1 times
     vi.mocked(resolveMessageRouting).mockResolvedValueOnce(OUTSIDE);
-    const told = Promise.resolve();
     const waitForOutside = vi.fn();
     const streamResponse = vi.fn(async () => {});
     const home = { assistantPackage: "@acme/own-assistant", instanceId: null };
-    await editAndResend(deps({ tell: () => told, waitForOutside, streamResponse, home }), "u2", "@other look again");
+    await editAndResend(deps({ waitForOutside, streamResponse, home }), "u2", "@other look again");
     expect(waitForOutside).toHaveBeenCalledTimes(1);
-    const [handle, messageId, since, takeOver] = waitForOutside.mock.calls[0];
-    expect(since).toBe(told);
+    const [handle, messageId, takeOver] = waitForOutside.mock.calls[0];
     expect([handle, (saved[0].messages as Message[]).at(-1)!.id]).toEqual(["other", messageId]);
     expect(streamResponse).not.toHaveBeenCalled();
     await takeOver();
     expect(streamResponse.mock.calls).toEqual([
-      [[...STALE_SNAPSHOT.slice(0, 2), expect.objectContaining({ id: messageId, content: "@other look again" })], "cinatra", undefined, undefined, undefined, messageId, undefined, undefined, home],
+      [[...STALE_SNAPSHOT.slice(0, 2), expect.objectContaining({ id: messageId, content: "@other look again" })], "cinatra", undefined, undefined, undefined, messageId, undefined, "th1", home],
     ]);
   });
 });

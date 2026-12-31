@@ -37,6 +37,8 @@ import { resolveBuiltInCinatraAssistantUserId } from "./mentions";
 export type AudienceRoutingContext = {
   resolver: AudienceScopedAssistantResolver;
   deliveryFor: AssistantDeliveryLookup;
+  /** Principal id to handle, of the assistants that this actor may see, and no other. */
+  handleById: ReadonlyMap<string, string>;
   /** The Cinatra host principal (host-reply attribution), or null pre-seed. */
   cinatraHostId: string | null;
 };
@@ -87,6 +89,7 @@ export async function buildAudienceRoutingContext(): Promise<AudienceRoutingCont
   const byHandle = new Map<string, AssistantRegistryEntry>();
   const byPackage = new Map<string, AssistantRegistryEntry>();
   const deliveryById = new Map<string, AssistantDeliveryKind>();
+  const handleById = new Map<string, string>();
 
   for (const e of entries) {
     const h = normalizeAssistantHandle(e.handle);
@@ -96,7 +99,9 @@ export async function buildAudienceRoutingContext(): Promise<AudienceRoutingCont
       if (na && !byHandle.has(na)) byHandle.set(na, e);
     }
     byPackage.set(e.packageName.toLowerCase(), e);
-    if (e.assistantUserId) deliveryById.set(e.assistantUserId, e.delivery);
+    if (!e.assistantUserId) continue;
+    deliveryById.set(e.assistantUserId, e.delivery);
+    handleById.set(e.assistantUserId, e.handle);
   }
 
   const resolver: AudienceScopedAssistantResolver = {
@@ -124,5 +129,5 @@ export async function buildAudienceRoutingContext(): Promise<AudienceRoutingCont
     entries.find((e) => e.isBuiltin)?.assistantUserId ||
     (await resolveBuiltInCinatraAssistantUserId());
 
-  return { resolver, deliveryFor, cinatraHostId: cinatraHostId || null };
+  return { resolver, deliveryFor, handleById, cinatraHostId: cinatraHostId || null };
 }

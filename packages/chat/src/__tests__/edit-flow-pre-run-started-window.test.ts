@@ -78,7 +78,7 @@ function deps(streams: TurnStreamRegistry, over: Partial<EditAndResendDeps> = {}
     threads: [{ id: "th1", title: "t", createdAt: "2026-08-01T00:00:00.000Z" }] as never,
     setActiveAssistantHandle: () => {},
     taggedAssistantUserIds: [],
-    tell: async () => {},
+    showAsked: () => {},
     waitForOutside: () => {},
     streamResponse: async () => {},
     ...over,
@@ -462,14 +462,15 @@ const OUTSIDE = {
 };
 
 describe("an edited message that names an assistant", () => {
-  it("takes it into the conversation and tells it", async () => {
+  it("shows whom it asked, and asks with the id it is stored under", async () => {
     // red-first-expect: to deeply equal
     vi.mocked(resolveMessageRouting).mockResolvedValueOnce(OUTSIDE);
-    const tell = vi.fn(async () => {});
+    const showAsked = vi.fn();
     let shown: Message[] = [];
     const setMessages: EditAndResendDeps["setMessages"] = (next) => { shown = typeof next === "function" ? next(shown) : next; };
-    await editAndResend(deps(createTurnStreamRegistry(), { tell, setMessages }), "u2", "@other look again");
+    await editAndResend(deps(createTurnStreamRegistry(), { showAsked, setMessages }), "u2", "@other look again");
     expect(shown.at(-1)).toMatchObject({ content: "@other look again" });
-    expect(tell.mock.calls).toEqual([[shown.at(-1)!.id, OUTSIDE]]);
+    expect(showAsked.mock.calls).toEqual([[shown.at(-1)!.id, OUTSIDE]]);
+    expect(vi.mocked(resolveMessageRouting).mock.calls.at(-1)?.[5]).toBe(shown.at(-1)!.id);
   });
 });

@@ -21,7 +21,6 @@
 // fallback.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { flushSync } from "react-dom";
 import { authClient } from "@/lib/auth-client";
 import { useMode } from "@cinatra-ai/sdk-ui/use-mode";
 import type { ThemeName } from "./syntax-highlight";
@@ -40,6 +39,7 @@ import {
 import {
   resolveMessageRouting,
   setAssistantPauseState,
+  wasAnsweredOutside,
 } from "./actions";
 // Chat prompt-window HITL drive.
 import {
@@ -292,7 +292,6 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   const { takeAttachments, startNewChat, handleAttachmentsSelected, refusalNoticeOf } =
     useChatAttachments(activeThreadIdRef);
   const [outsideWait] = useState(() => createOutsideWait(setPendingExternalHandle));
-  const tellingRef = useRef<{ saved?: Promise<void> } | null>(null); // set while `tell` has its save sent
   // Tracks whether the user has manually renamed the active thread — prevents auto-title from overriding.
   const titleUserEditedRef = useRef(false);
   const hasMessages = messages.length > 0;
@@ -561,7 +560,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // Persist thread on real conversational activity (debounced via hasActiveStream).
   useEffect(() => {
     if (!activeThreadId || messages.length === 0) return;
-    if (hasActiveStream && !tellingRef.current) return; // Wait until streaming finishes.
+    if (hasActiveStream) return; // Wait until streaming finishes.
     // Only this thread's own messages, and only after its load.
     if (onPage.of !== activeThreadId || loadedThreadIdRef.current !== activeThreadId) return;
     // Bail out if the messages are identical to what was loaded for this thread
@@ -593,8 +592,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     // A SAVE THAT LANDED releases the ledger's RUN half and adopts the baseline;
     // ISSUING one releases nothing (convergence round 4, finding 1) — a failed one wrote
     // no mirror row. Fenced on its OWN thread, like every resumed await here.
-    const saved = saveChatThreadInOrder(thread).then(() => { if (activeThreadIdRef.current !== thread.id) return; streams.noteSavedTranscript(messages); loadedFingerprintRef.current = fingerprintMessages(messages); }, () => {});
-    if (tellingRef.current) tellingRef.current.saved = saved;
+    saveChatThreadInOrder(thread).then(() => { if (activeThreadIdRef.current !== thread.id) return; streams.noteSavedTranscript(messages); loadedFingerprintRef.current = fingerprintMessages(messages); }, () => {});
     // Real activity: advance this thread's updatedAt in-place. The sidebar's
     // default "Activity" mode sorts by updatedAt desc, so this re-positions the
     // thread to the top without an explicit array reorder here.
@@ -762,17 +760,21 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   /** Whether the reader left the conversation of a message, in this page or for one built after it, or edited the message away. */
   const isGone = async (threadId: string | null, messageId: string) => (await isEditedAway(messageId)) || activeThreadIdRef.current !== threadId || openThreadId !== threadId;
 
-  /** Puts on a message who is told and who answers. Those who are told read it in the stored chat, so it is drawn and its
-   *  save goes out here, before any turn starts: no save goes out while one runs. Ends when that save ends (cinatra#7877). */
-  async function tell(threadId: string | null, messageId: string, routing: MessageRoutingResult) {
-    const attach = () => setMessages(threadId, (prev) => attachRoutingMentionsToMessage(prev, messageId, routing));
+  /** Shows on a message whom it asked, and who takes part from now on. The server has told the outside ones already. */
+  function showAsked(threadId: string | null, messageId: string, routing: MessageRoutingResult) {
     const ids = collectNewlyTaggedIds(routing.externalMentions);
-    if (ids.length === 0) return attach();
-    const telling: { saved?: Promise<void> } = (tellingRef.current = {});
-    flushSync(() => { setTaggedAssistantUserIds((prev) => Array.from(new Set([...prev, ...ids]))); attach(); });
-    tellingRef.current = null;
-    await telling.saved;
+    if (ids.length > 0) setTaggedAssistantUserIds((prev) => Array.from(new Set([...prev, ...ids])));
+    setMessages(threadId, (prev) => attachRoutingMentionsToMessage(prev, messageId, routing));
   }
+
+  /** Waits for an outside assistant. Cinatra takes over unless the server has its answer already; a question that fails
+   *  starts the turn all the same, which shows what is wrong. The reader can leave while the server is asked. */
+  const waitForOutside = (handle: string, threadId: string, messageId: string, takeOver: () => Promise<void>) =>
+    outsideWait.start(handle, async () => {
+      if (await isGone(threadId, messageId)) return false;
+      const answered = await wasAnsweredOutside(threadId, messageId).catch(() => false);
+      return !answered && !(await isGone(threadId, messageId));
+    }, takeOver);
 
   // EDIT AND RESEND — the flow lives in ./message-edit-flow (the truncation
   // intent, the intent save it waits for, the origin-thread guards, the routed
@@ -795,8 +797,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         threads,
         activeAssistantHandle,
         setActiveAssistantHandle,
-        taggedAssistantUserIds, tell: (id, routing) => tell(activeThreadId, id, routing),
-        waitForOutside: (handle, id, told, takeOver) => void outsideWait.start(handle, told, () => isGone(activeThreadId, id), takeOver),
+        taggedAssistantUserIds, showAsked: (id, routing) => showAsked(activeThreadId, id, routing),
+        waitForOutside: (handle, id, takeOver) => { if (activeThreadId) waitForOutside(handle, activeThreadId, id, takeOver); },
         userId, streamResponse, home: chatTurnContainer(activeThreadId),
       },
       messageId,
@@ -895,7 +897,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       // createdAt is immutable: prefer the summary, then the loaded thread's
       // createdAt, then now for a genuinely new thread (#283).
       const createdAt = threads.find((t) => t.id === threadId)?.createdAt ?? loadedThreadCreatedAtRef.current ?? now;
-      saved = saveChatThreadInOrder({ id: threadId, title, messages: currentMessages, createdAt, updatedAt: now, activeAssistantHandle, taggedAssistantUserIds, slackMode: isSlackMode, ownerUserId: userId } as Record<string, unknown> & { id: string }).catch((err) => console.error("[chat] saveChatThread failed:", err));
+      saved = saveChatThreadInOrder({ id: threadId, title, messages: currentMessages, createdAt, updatedAt: now, activeAssistantHandle, taggedAssistantUserIds, slackMode: isSlackMode, ownerUserId: userId } as Record<string, unknown> & { id: string }, { attempts: 2 }).catch((err) => console.error("[chat] saveChatThread failed:", err));
     }
 
     // -----------------------------------------------------------------------
@@ -973,20 +975,18 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     // Who answers is read from the stored conversation, so this message and those who take
     // part are stored first (cinatra#7877). A save that failed does not stop the message.
     await saved;
-    const routing = await resolveMessageRouting(trimmed, threadId, activeAssistantHandle, home, boundCardClaim !== null);
+    const routing = await resolveMessageRouting(trimmed, threadId, activeAssistantHandle, home, boundCardClaim !== null, userMessage.id);
     // The answer is for this message in this conversation only (cinatra#8188): the
     // reader may have opened another one, in this page or in one built after it, or
     // edited the message, meanwhile. The turns below name the conversation themselves.
-    const gone = () => isGone(threadId, userMessage.id);
-    if (await gone()) return;
+    if (await isGone(threadId, userMessage.id)) return;
     // First @mention opens directly in Slack mode (mirror the cold-load
     // suppression pattern — no "switching" animation).
     if (baseMessages.length === 0 && routing.externalMentions?.length) prevIsSlackModeRef.current = true;
     const nextActiveHandle = routing.activeHandle !== undefined ? (routing.activeHandle || undefined) : activeAssistantHandle;
     if (routing.activeHandle !== undefined) setActiveAssistantHandle(nextActiveHandle);
 
-    // Attach the routed mention chips (pending external, or in-band host-runtime).
-    const told = tell(threadId, userMessage.id, routing);
+    showAsked(threadId, userMessage.id, routing);
 
     const plan = resolveDispatchPlan(routing, nextActiveHandle);
 
@@ -997,7 +997,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
     if (plan.kind === "wait-external") {
       // Only external assistants are active — show waiting indicator.
-      void outsideWait.start(plan.handle, told, gone, () =>
+      waitForOutside(plan.handle, threadId, userMessage.id, () =>
         streamResponse(currentMessages, "cinatra", undefined, undefined, undefined, undefined, boundCardClaim ?? undefined, threadId, home).finally(settleTheClaimedCards));
       return;
     }

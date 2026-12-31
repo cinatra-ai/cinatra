@@ -81,12 +81,11 @@ export type EditAndResendDeps = {
   activeAssistantHandle?: string;
   setActiveAssistantHandle: (next: string | undefined) => void;
   taggedAssistantUserIds: string[];
-  /** Puts on the edited message who is told and who answers, and takes those who are told
-   *  into the conversation. Ends when they can read it in the stored chat. */
-  tell: (messageId: string, routing: MessageRoutingResult) => Promise<void>;
-  /** Waits for an outside assistant, from the end of `told` on; `takeOver` is the turn of
-   *  Cinatra when it stays silent. */
-  waitForOutside: (handle: string, messageId: string, told: Promise<void>, takeOver: () => Promise<void>) => void;
+  /** Shows on the edited message whom it asked, and who takes part from now on. The server
+   *  has told the outside ones before it said who answers. */
+  showAsked: (messageId: string, routing: MessageRoutingResult) => void;
+  /** Waits for an outside assistant; `takeOver` is the turn of Cinatra when it stays silent. */
+  waitForOutside: (handle: string, messageId: string, takeOver: () => Promise<void>) => void;
   userId?: string;
   /** Where the page is when the message is edited: the assistant whose chat it is in. */
   home?: ChatTurnContainer;
@@ -105,7 +104,7 @@ export type EditAndResendDeps = {
     assistant?: string,
     anchorMessageId?: string | null,
     boundCard?: undefined,
-    threadId?: undefined,
+    threadId?: string,
     home?: ChatTurnContainer,
   ) => Promise<void>;
 };
@@ -361,11 +360,11 @@ export async function editAndResend(
   let editDeclined = false;
 
   try {
-    const routing = await resolveMessageRouting(editedMessage.content, threadId, activeAssistantHandle, deps.home);
+    const routing = await resolveMessageRouting(editedMessage.content, threadId, activeAssistantHandle, deps.home, false, editedMessage.id);
     // THE SECOND SUSPENSION POINT, and the same rule. Routing is an await
     // too, so the switch can land here instead — and everything below it is
-    // the edit's: the assistant handle it resolved, the mentions it owes the
-    // connector poll, the turn it dispatches. None of that belongs to a
+    // the edit's: the assistant handle it resolved, the names it draws on the
+    // message, the turn it dispatches. None of that belongs to a
     // thread the user moved to meanwhile, and `streamResponse` would read
     // that thread off the LIVE ref. The same for a message that was edited again meanwhile.
     if ((await isEditedAway(editedMessage.id)) || !stillOnOriginThread()) return;
@@ -375,16 +374,15 @@ export async function editAndResend(
     editHandle = routing.hostRuntimeMention?.handle ?? nextHandle ?? activeAssistantHandle;
     editAuthorId = routing.hostRuntimeMention?.assistantUserId;
     editSelector = routing.hostRuntimeMention?.handle;
-    // The edited message carries who is told and who answers, as a sent one does: the
-    // connector polls the first, and the answer shows the name of the second.
-    const told = deps.tell(editedMessage.id, routing);
+    // The edited message carries whom it asked, as a sent one does: the answer shows the name.
+    deps.showAsked(editedMessage.id, routing);
     // No host reply and no in-band host-runtime target ⇒ nothing streams here.
     editDeclined = !routing.shouldCallLlm && !routing.hostRuntimeMention;
     // Only an outside assistant answers: it gets the same time as for a sent message.
     const plan = resolveDispatchPlan(routing, nextHandle);
     if (editDeclined && plan.kind === "wait-external") {
-      deps.waitForOutside(plan.handle, editedMessage.id, told, () =>
-        streamResponse(dispatchContext, "cinatra", undefined, undefined, undefined, editedMessage.id, undefined, undefined, deps.home));
+      deps.waitForOutside(plan.handle, editedMessage.id, () =>
+        streamResponse(dispatchContext, "cinatra", undefined, undefined, undefined, editedMessage.id, undefined, threadId ?? undefined, deps.home));
     }
   } catch {
     // Routing failed — proceed with current assistant context (legacy stream).

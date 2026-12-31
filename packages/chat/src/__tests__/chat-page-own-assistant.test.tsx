@@ -18,8 +18,10 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 const resolveMessageRouting = vi.fn();
+const wasAnsweredOutside = vi.fn();
 vi.mock("../actions", () => ({
   resolveMessageRouting: (...a: unknown[]) => resolveMessageRouting(...a),
+  wasAnsweredOutside: (...a: unknown[]) => wasAnsweredOutside(...a),
   setAssistantPauseState: vi.fn(async () => undefined),
 }));
 vi.mock("../../../agents/src/run-recommendation-actions", () => ({
@@ -166,7 +168,7 @@ let paused: string[] = [];
 /** The other assistants that take part in the conversation. */
 let tagged: string[] = [];
 /** What was saved. */
-const saves: { messages: { content: string; mentionState?: unknown }[] }[] = [];
+const saves: { messages: { content: string; mentions?: { assistantUserId: string }[]; mentionState?: unknown }[] }[] = [];
 /** What a save of the conversation waits for. */
 let beforeSave: ((saved: (typeof saves)[number]) => Promise<void> | undefined) | undefined;
 /** Something that is open until the test, or its end, settles it: an open save holds up every later one. */
@@ -258,6 +260,7 @@ beforeEach(() => {
   waiting = null;
   waitingRun = null;
   resolveMessageRouting.mockReset();
+  wasAnsweredOutside.mockReset().mockResolvedValue(false);
   realDecision(ACME);
 });
 
@@ -284,7 +287,7 @@ describe("the page in the chat of another assistant", () => {
     const view = await mount();
     await send(view, "what is new?");
     await waitFor(() => expect(drives).toHaveLength(1));
-    expect(resolveMessageRouting.mock.calls).toEqual([["what is new?", expect.any(String), undefined, CONTAINER, false]]);
+    expect(resolveMessageRouting.mock.calls).toEqual([["what is new?", expect.any(String), undefined, CONTAINER, false, expect.any(String)]]);
     expect(drives[0]).toMatchObject({ authorUserId: "id-acme", assistant: "acme", chatContainer: CONTAINER });
   });
 
@@ -344,50 +347,85 @@ describe("the page in the chat of another assistant", () => {
   });
 });
 
-describe("an outside assistant that is told", () => {
+describe("an outside assistant that is asked", () => {
   const BEFORE = [{ id: "u1", role: "user", content: "before", mentions: [mention("other")] }];
-  /** What the stored chat says about the last message, for the assistant that reads it there. */
-  const told = () => saves.at(-1)?.messages.at(-1);
+  const ALONE = { shouldCallLlm: false, activeHandle: "other", externalMentions: [mention("other")] };
+  const wait = () => act(async () => { await vi.advanceTimersByTimeAsync(EXTERNAL_TAKEOVER_MS + 100); });
 
+  // The server puts the mark on the stored message before it says who answers, so nothing that starts then
+  // hangs on a save of the page: the message is stored when it is asked, and no save of the page has a mark.
   it.each([
     ["a sent message, beside the assistant of the chat", ACME, send],
     ["a sent message, beside Cinatra", null, send],
     ["an edited message, beside the assistant of the chat", ACME, edit],
     ["an edited message, beside Cinatra", null, edit],
-  ] as const)("can read %s while the answer in the chat still runs, also when the reader has left", async (_what, own, say) => {
-    // red-first-expect: to match object
+  ] as const)("is told by the server on the stored message, and by no save of the page: %s", async (_what, own, say) => {
+    // red-first-expect: expected undefined to be
     tagged = ["id-other"];
     together = true;
     realDecision(own);
-    const running = held();
-    turnEnds = running.promise;
+    const decide = resolveMessageRouting.getMockImplementation()!;
+    let storedThen: unknown;
+    resolveMessageRouting.mockImplementation((...asked: unknown[]) => { storedThen = saves.at(-1)?.messages.at(-1); return decide(...asked); });
     const view = await mount(THREAD, BEFORE);
     await say(view, "what is new?");
     await waitFor(() => expect(drives).toHaveLength(1));
-    act(() => { window.dispatchEvent(new CustomEvent("cinatra:chat:new")); });
+    expect((storedThen as { id: string }).id).toBe(resolveMessageRouting.mock.calls.at(-1)?.[5]);
+    expect(storedThen).toMatchObject({ content: "what is new?" });
     await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
-    expect(told()).toMatchObject({ content: "what is new?", mentionState: { "id-other": "pending" } });
+    expect(saves.flatMap((save) => save.messages).filter((m) => m.mentionState !== undefined)).toEqual([]);
   });
 
-  it.each([["a sent", send, false], ["an edited", edit, true]] as const)("has its whole time from the moment it can read %s message", async (_what, say, others) => {
-    // red-first-expect: to have a length of
+  it.each([["a sent", send, false], ["an edited", edit, true]] as const)("has its whole time for %s message, then Cinatra answers when the server has no answer to that message", async (_what, say, others) => {
+    // red-first-expect: to deeply equal
     tagged = others ? ["id-other"] : [];
     together = others;
-    resolveMessageRouting.mockResolvedValue({ shouldCallLlm: false, activeHandle: "other", externalMentions: [mention("other")] });
-    const stored = held();
-    beforeSave = (body) => (body.messages.at(-1)?.mentionState ? stored.promise : undefined);
+    resolveMessageRouting.mockResolvedValue(ALONE);
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const view = await mount(THREAD, BEFORE);
     await say(view, "@other what is new?");
     await waitFor(() => expect(view.getByText(/Waiting for/)).toBeTruthy());
-    await act(async () => { await vi.advanceTimersByTimeAsync(EXTERNAL_TAKEOVER_MS + 1_000); });
-    expect(drives).toHaveLength(0);
-    await act(async () => { stored.resolve(); await vi.advanceTimersByTimeAsync(EXTERNAL_TAKEOVER_MS - 1_000); });
-    expect(drives).toHaveLength(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(EXTERNAL_TAKEOVER_MS - 1_500); });
+    expect([drives.length, wasAnsweredOutside.mock.calls.length]).toEqual([0, 0]);
     expect(view.getByText(/Waiting for/)).toBeTruthy();
-    await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(wasAnsweredOutside.mock.calls).toEqual([[THREAD, resolveMessageRouting.mock.calls.at(-1)?.[5]]]);
     expect(drives).toHaveLength(1);
     expect(view.queryByText(/Waiting for/)).toBeNull();
+  });
+
+  it.each([
+    ["it has answered meanwhile: no second answer", () => Promise.resolve(true), 0],
+    ["the server cannot be asked: the turn shows what is wrong", () => Promise.reject(new Error("offline")), 1],
+  ])("at the end of the wait %s, and the waiting line goes", async (_what, says, started) => {
+    // red-first-expect: to have a length of
+    resolveMessageRouting.mockResolvedValue(ALONE);
+    wasAnsweredOutside.mockImplementation(says);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const view = await mount(THREAD, BEFORE);
+    await send(view, "@other what is new?");
+    await waitFor(() => expect(view.getByText(/Waiting for/)).toBeTruthy());
+    await wait();
+    expect(drives).toHaveLength(started);
+    expect(view.queryByText(/Waiting for/)).toBeNull();
+  });
+
+  it.each([["leaves the chat", true], ["edits the message", false]])("no turn starts when the person %s while the server is asked for an answer", async (_what, leaves) => {
+    // red-first-expect: to be called 1 times
+    tagged = ["id-other"];
+    together = true;
+    resolveMessageRouting.mockResolvedValue(ALONE);
+    const said = held<boolean>();
+    wasAnsweredOutside.mockReturnValueOnce(said.promise);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const view = await mount(THREAD, BEFORE);
+    await send(view, "@other what is new?");
+    await wait();
+    expect(wasAnsweredOutside).toHaveBeenCalledTimes(1);
+    if (leaves) act(() => { window.dispatchEvent(new CustomEvent("cinatra:chat:new")); });
+    else await edit(view, "@other look again");
+    await act(async () => { said.resolve(false); await vi.advanceTimersByTimeAsync(100); });
+    expect(drives).toEqual([]);
   });
 });
 
@@ -458,9 +496,9 @@ describe("Cinatra goes on as before", () => {
   });
 
   it.each([
-    ["nobody", "what is new today?", { assistant: "acme", authorUserId: "id-acme" }, "acme", { "id-other": "pending" }],
+    ["nobody", "what is new today?", { assistant: "acme", authorUserId: "id-acme" }, "acme", ["id-other", "id-acme"]],
     ["Cinatra", "@cinatra what is new today?", { assistant: undefined }, "cinatra", undefined],
-  ] as const)("an edited message that names %s follows the rule where others take part: the others are told, and the answer shows who gave it", async (_whom, text, turn, shown, told) => {
+  ] as const)("an edited message that names %s follows the rule where others take part: it shows whom it asked, and the answer who gave it", async (_whom, text, turn, shown, asked) => {
     // red-first-expect: expected undefined to deeply equal
     tagged = ["id-other"];
     together = true;
@@ -474,7 +512,7 @@ describe("Cinatra goes on as before", () => {
     await waitFor(() => expect(view.getByText("Here is the news")).toBeTruthy());
     expect(shownNames(view)).toEqual([shown]);
     await waitFor(() => expect(saves.at(-1)!.messages.map((m) => m.content)).toEqual([text, "Here is the news"]));
-    expect(saves.at(-1)!.messages[0].mentionState).toEqual(told);
+    expect(saves.at(-1)!.messages[0].mentions?.map((m) => m.assistantUserId)).toEqual(asked);
   });
 
   it("an edited message goes to Cinatra when the question who answers fails, and the answer shows Cinatra", async () => {

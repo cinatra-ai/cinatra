@@ -28,7 +28,7 @@ const { session, stored, writes, listOf, teamChat, execute, query, reads, read }
   session: vi.fn(),
   stored: vi.fn(),
   teamChat: vi.fn(),
-  writes: { upsert: vi.fn(), delete: vi.fn(), deleteAll: vi.fn(), pause: vi.fn(), rename: vi.fn() },
+  writes: { upsert: vi.fn(), delete: vi.fn(), deleteAll: vi.fn(), pause: vi.fn(), rename: vi.fn(), tell: vi.fn() },
   listOf: vi.fn(),
   execute: vi.fn(),
   query: vi.fn(),
@@ -56,7 +56,6 @@ vi.mock("@/lib/auth-session", () => ({
 vi.mock("@/lib/authz/enforce", () => ({ canDo: read("canDo", () => false) }));
 vi.mock("@/lib/better-auth-db", () => ({
   betterAuthDb: { execute: read("execute", (q: unknown) => execute(q)) },
-  lookupAssistantHandlesByIds: read("lookupAssistantHandlesByIds", async () => new Map()),
 }));
 // The access rule and its membership query are the real ones; the rows are above.
 vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync: read("query", (q: unknown) => query(q)) }));
@@ -67,6 +66,7 @@ vi.mock("@/lib/assistant-thread-store", () => ({
   getAssistantThreadByTeamId: read("getAssistantThreadByTeamId", (id: string) => teamChat(id)),
   setAssistantThreadPauseParticipant: writes.pause,
   renameAssistantThread: writes.rename,
+  tellOutsideAssistants: writes.tell,
   listAssistantThreadSummariesForOwnerInOrg: read("listAssistantThreadSummariesForOwnerInOrg", (org: string, user: string) => listOf(org, user)),
   reconstructThreadPayload: read("reconstructThreadPayload", (id: string) => (stored(id) ? { id, title: "before", messages: [] } : null)),
 }));
@@ -75,6 +75,7 @@ vi.mock("../../../packages/chat/src/server-audience-resolver", () => ({
   buildAudienceRoutingContext: read("buildAudienceRoutingContext", async () => ({
     resolver: { byPackageRef: async () => null, byHandle: async () => null },
     deliveryFor: () => "host-runtime",
+    handleById: new Map(),
     cinatraHostId: "id-host",
   })),
 }));
@@ -93,6 +94,7 @@ const CALLS: (readonly [string, string, (id: string) => unknown[]])[] = [
   ...Object.entries(CHANGES).map(([title, { name, args }]) => [title, name, args] as const),
   ["deleteChatThread", "deleteChatThread", (id) => [id]],
   ["resolveMessageRouting", "resolveMessageRouting", (id) => ["hi", id]],
+  ["wasAnsweredOutside", "wasAnsweredOutside", (id) => [id, "m1"]],
 ];
 /** The actions for a person, without the id of a chat. */
 const FOR_A_PERSON: Record<string, unknown[]> = {

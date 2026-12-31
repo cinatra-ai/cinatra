@@ -675,8 +675,9 @@ export const mentionStateIs = (state: "pending" | "handled", message: string, as
  *      ceiling). run_id NULL, status 'completed', plus the durable per-turn
  *      `content` jsonb (PR1 EXPAND). ON CONFLICT (id) DO UPDATE SET content so a
  *      re-written message (edit/regenerate reusing the same id) refreshes its
- *      durable content. While the message stays the same question, a mark that says "handled"
- *      stays, or the outside assistant would be asked again. The identity metadata
+ *      durable content. While the message stays the same question, its stored marks
+ *      stay, and so do its mentions when the save has none: the server puts the marks on and
+ *      takes them off, and the copy of a page can lack them or be older. The identity metadata
  *      (role/created_at/attribution) is immutable and left as first inserted.
  *      The outside answers that the DELETE kept and the save does not contain get new
  *      numbers with it: they stand behind the saved messages, in the order they had.
@@ -753,14 +754,16 @@ SELECT id, thread_id, NULL, assistant_user_id, role, status, content,
        cardinality($2::text[]) + row_number() OVER (ORDER BY ordinal, created_at, id)::int - 1, created_at, updated_at
 FROM "${schema}"."assistant_turns"
 WHERE thread_id = $1 AND id LIKE '${LEGACY_MIRROR_TURN_ID_PREFIX}%' AND NOT (id = ANY($2::text[]))
-ON CONFLICT (id) DO UPDATE SET content = COALESCE((
+ON CONFLICT (id) DO UPDATE SET content = CASE
+         WHEN ${isSameQuestion('"assistant_turns".content', "EXCLUDED.content")} AND "assistant_turns".content ? 'mentions'
+         THEN jsonb_build_object('mentions', "assistant_turns".content->'mentions') ELSE '{}'::jsonb END || COALESCE((
          SELECT jsonb_set(EXCLUDED.content, '{mentionState}', CASE
            WHEN jsonb_typeof(EXCLUDED.content->'mentionState') = 'object' THEN EXCLUDED.content->'mentionState' ELSE '{}'::jsonb END
            || jsonb_object_agg(mark.key, mark.value))
          FROM jsonb_each(CASE
            WHEN ${isSameQuestion('"assistant_turns".content', "EXCLUDED.content")}
              AND jsonb_typeof("assistant_turns".content->'mentionState') = 'object' THEN "assistant_turns".content->'mentionState' ELSE '{}'::jsonb END) AS mark
-         WHERE mark.value = '"handled"'::jsonb), EXCLUDED.content), ordinal = EXCLUDED.ordinal, updated_at = now()`,
+         WHERE mark.value IN ('"pending"'::jsonb, '"handled"'::jsonb)), EXCLUDED.content), ordinal = EXCLUDED.ordinal, updated_at = now()`,
       values: [
         args.threadId,
         ids,

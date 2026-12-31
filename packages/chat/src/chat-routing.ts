@@ -4,7 +4,7 @@
 // Pure decision helpers extracted from sendMessage. The server-side routing
 // resolution itself stays in ./actions (resolveMessageRouting); this module
 // owns the CLIENT-side decisions around it: the cheap synchronous Slack-mode
-// entry check, the mention-state message transforms, and the dispatch plan
+// entry check, the names of those asked on a message, and the dispatch plan
 // derived from a routing result. Each of these is a pure function so the
 // contracts are unit-testable. `createOutsideWait` holds the page's one timer.
 
@@ -39,61 +39,19 @@ export function shouldEnterSlackModeOnSend(args: {
 }
 
 /**
- * Attach mentions + pending mentionState to the just-sent user message so
- * external assistants get polled. Pure (prev) => next transform.
- */
-export function applyExternalMentionsToMessages(
-  prev: UiMessage[],
-  userMessageId: string,
-  externalMentions: Mention[],
-): UiMessage[] {
-  const mentionState: Record<string, "pending" | "handled"> = {};
-  for (const m of externalMentions) mentionState[m.assistantUserId] = "pending";
-  return prev.map((m) =>
-    m.id === userMessageId ? { ...m, mentions: externalMentions, mentionState } : m,
-  );
-}
-
-/**
- * Attach the mention for a host-runtime assistant (a declared assistant whose
- * reply streams in-band, attributed to its own principal) so assistantHandleMap
- * resolves its handle → name. Pure (prev) => next transform.
- */
-export function applyHostRuntimeMentionToMessages(
-  prev: UiMessage[],
-  userMessageId: string,
-  hostRuntimeMention: Mention,
-): UiMessage[] {
-  return prev.map((m) =>
-    m.id === userMessageId ? { ...m, mentions: [hostRuntimeMention] } : m,
-  );
-}
-
-/**
- * Attach a routing result's mention chips to the user message: the pending
- * external (webhook/mcp-poll) mentions the connector polls, then the in-band
- * host-runtime assistant's mention. Both are present only in the chat of a
- * host-runtime assistant with other participants (cinatra#7877): the message
- * then carries them all, and only the external ones are pending. Pure transform —
- * shared by the send and edit paths.
+ * Put on the user message whom it asked, so the names of those who answer are known: the
+ * outside assistants, then the one that answers in the chat. The marks of the outside ones
+ * are the server's alone (cinatra#7877). Pure transform, for a sent and an edited message.
  */
 export function attachRoutingMentionsToMessage(
   prev: UiMessage[],
   userMessageId: string,
   routing: MessageRoutingResult,
 ): UiMessage[] {
-  let next = prev;
-  if (routing.externalMentions && routing.externalMentions.length > 0) {
-    next = applyExternalMentionsToMessages(next, userMessageId, routing.externalMentions);
-  }
   const host = routing.hostRuntimeMention;
-  if (!host) return next;
-  if (!routing.externalMentions?.length) {
-    return applyHostRuntimeMentionToMessages(next, userMessageId, host);
-  }
-  return next.map((m) =>
-    m.id === userMessageId ? { ...m, mentions: [...(m.mentions ?? []), host] } : m,
-  );
+  const mentions = [...(routing.externalMentions ?? []), ...(host ? [host] : [])];
+  if (mentions.length === 0) return prev;
+  return prev.map((m) => (m.id === userMessageId ? { ...m, mentions } : m));
 }
 
 /** Newly-tagged external assistant ids from a routing result's mentions. */
@@ -166,9 +124,7 @@ export function resolveDispatchPlan(
 
 /**
  * The one wait of a page for an outside assistant. `show` draws whom it waits for, or
- * null. The time runs from the end of `told`: before that the assistant cannot read the
- * message (cinatra#7877). When it stays silent and the message is not `gone`, Cinatra
- * takes over.
+ * null. When its time is up, `claim` asks whether the message is Cinatra's to answer.
  */
 export function createOutsideWait(show: (handle: string | null) => void) {
   let current: { timer?: ReturnType<typeof setTimeout> } | null = null;
@@ -180,20 +136,18 @@ export function createOutsideWait(show: (handle: string | null) => void) {
       show(null);
     },
     /** Begins a wait; it takes the place of an earlier one. */
-    async start(handle: string, told: Promise<void>, gone: () => Promise<boolean>, takeOver: () => Promise<void>): Promise<void> {
+    start(handle: string, claim: () => Promise<boolean>, takeOver: () => Promise<void>): void {
       clearTimeout(current?.timer);
       const wait: NonNullable<typeof current> = {};
       current = wait;
       show(handle);
-      await told;
-      if (current !== wait) return;
       wait.timer = setTimeout(async () => {
-        const left = await gone();
-        if (current !== wait) return;
-        current = null;
+        const claimed = await claim();
+        if (current !== wait) return; // an answer or another wait came while it was asked
         // The turn starts FIRST, so it is registered in the render that clears the
         // waiting line: no gap before the thinking indicator.
-        if (!left) void takeOver();
+        if (claimed) void takeOver();
+        current = null;
         show(null);
       }, EXTERNAL_TAKEOVER_MS);
     },

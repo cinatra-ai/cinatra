@@ -117,12 +117,12 @@ describe("other assistants take part in the chat", () => {
     expect(r.externalMentions).toBeUndefined();
   });
 
-  it("the message carries all of them, and only the outside ones are waited for", async () => {
+  it("the message carries all of them, and no mark: the server tells the outside ones", async () => {
     const message: UiMessage = { id: "u1", role: "user", content: "what is new?" };
     const r = await route("what is new?", { broadcastContext: participants(["id-own", "id-second"]) });
     const [sent] = attachRoutingMentionsToMessage([message], "u1", r);
     expect(sent.mentions?.map((m) => m.assistantUserId)).toEqual(["id-second", "id-own"]);
-    expect(sent.mentionState).toEqual({ "id-second": "pending" });
+    expect(sent).not.toHaveProperty("mentionState");
   });
 });
 

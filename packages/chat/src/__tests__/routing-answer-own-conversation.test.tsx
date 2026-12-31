@@ -17,8 +17,10 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 const resolveMessageRouting = vi.fn();
+const wasAnsweredOutside = vi.fn();
 vi.mock("../actions", () => ({
   resolveMessageRouting: (...a: unknown[]) => resolveMessageRouting(...a),
+  wasAnsweredOutside: (...a: unknown[]) => wasAnsweredOutside(...a),
   setAssistantPauseState: vi.fn(async () => undefined),
 }));
 vi.mock("../../../agents/src/run-recommendation-actions", () => ({
@@ -189,6 +191,7 @@ beforeEach(() => {
   stored = [];
   beforeSave = undefined;
   resolveMessageRouting.mockReset();
+  wasAnsweredOutside.mockReset().mockResolvedValue(false);
   resolveMessageRouting.mockResolvedValue(CINATRA);
 });
 
@@ -303,6 +306,26 @@ describe("the answer to who answers a message", () => {
       expect(turns.map((turn) => turn.threadId)).toEqual([THREAD]);
     },
   );
+
+  it("asks the server about the stored message when the page is built anew before it is known who answers, for an outside assistant too", async () => {
+    // red-first-expect: to deeply equal
+    let storedThen: unknown[] = [];
+    const asked = Promise.withResolvers<unknown>();
+    resolveMessageRouting.mockImplementationOnce(() => { storedThen = stored; return asked.promise; });
+    const view = await mount(true);
+    await send(view, "@acme what is new?");
+    view.unmount();
+    await mount(true);
+    asked.resolve(OUTSIDE);
+    await pass(100);
+    // The mark is on this stored message when the question returns: the page that is gone has nothing to save.
+    const { id } = storedThen.at(-1) as { id: string };
+    expect(resolveMessageRouting.mock.calls.map((call) => [call[1], call[5]])).toEqual([[THREAD, id]]);
+    expect(turns).toEqual([]);
+    await pass(EXTERNAL_TAKEOVER_MS + 100);
+    expect(wasAnsweredOutside.mock.calls).toEqual([[THREAD, id]]);
+    expect(turns.map((turn) => turn.threadId)).toEqual([THREAD]);
+  });
 
   it.each([["before it is known who answers", CINATRA], ["during the wait for an outside assistant", OUTSIDE]])(
     "starts no turn from a page that showed another conversation, when a new page is back in the first one %s", async (_when, who) => {

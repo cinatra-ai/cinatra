@@ -2,13 +2,13 @@
 // sendMessage). Pins the Slack-entry check, the mention transforms, and the
 // dispatch-plan derivation so the component wiring cannot drift.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   EXTERNAL_TAKEOVER_MS,
   countMentions,
+  createOutsideWait,
   shouldEnterSlackModeOnSend,
-  applyExternalMentionsToMessages,
-  applyHostRuntimeMentionToMessages,
+  attachRoutingMentionsToMessage,
   collectNewlyTaggedIds,
   resolveDispatchPlan,
 } from "../chat-routing";
@@ -46,20 +46,12 @@ describe("countMentions / shouldEnterSlackModeOnSend", () => {
 });
 
 describe("mention transforms", () => {
-  it("attaches mentions + pending mentionState to the sent user message only", () => {
+  it("puts whom it asked on the sent message only, and never a mark: that is the server's", () => {
     const other: UiMessage = { id: "a0", role: "assistant", content: "prev" };
-    const m = mention();
-    const next = applyExternalMentionsToMessages([other, userMsg()], "u1", [m]);
-    expect(next[0]).toBe(other);
-    expect(next[1].mentions).toEqual([m]);
-    expect(next[1].mentionState).toEqual({ "au-1": "pending" });
-  });
-
-  it("attaches the host-runtime assistant mention without mentionState", () => {
-    const m = mention({ handle: "openai" });
-    const next = applyHostRuntimeMentionToMessages([userMsg()], "u1", m);
-    expect(next[0].mentions).toEqual([m]);
-    expect(next[0].mentionState).toBeUndefined();
+    const [outside, host] = [mention(), mention({ handle: "openai", assistantUserId: "au-2" })];
+    const next = attachRoutingMentionsToMessage([other, userMsg()], "u1", { shouldCallLlm: true, externalMentions: [outside], hostRuntimeMention: host });
+    expect(next).toEqual([other, { ...userMsg(), mentions: [outside, host] }]);
+    expect(attachRoutingMentionsToMessage(next, "u1", { shouldCallLlm: true })).toBe(next);
   });
 
   it("collects only non-empty assistantUserIds", () => {
@@ -128,5 +120,24 @@ describe("resolveDispatchPlan", () => {
 
   it("keeps the 20s takeover window", () => {
     expect(EXTERNAL_TAKEOVER_MS).toBe(20_000);
+  });
+});
+
+describe("createOutsideWait", () => {
+  it.each([["an answer comes", 0], ["nothing comes", 1]])("while it asks whether Cinatra may answer, %s", async (what, turns) => {
+    // red-first-expect: to be called 0 times
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const show = vi.fn();
+    const takeOver = vi.fn(async () => {});
+    const may = Promise.withResolvers<boolean>();
+    const wait = createOutsideWait(show);
+    wait.start("acme", () => may.promise, takeOver);
+    await vi.advanceTimersByTimeAsync(EXTERNAL_TAKEOVER_MS);
+    if (what === "an answer comes") wait.end();
+    may.resolve(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(takeOver).toHaveBeenCalledTimes(turns);
+    expect(show.mock.calls).toEqual([["acme"], [null]]);
   });
 });

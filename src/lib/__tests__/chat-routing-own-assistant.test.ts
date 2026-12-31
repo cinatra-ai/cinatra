@@ -4,6 +4,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const getAssistantThread = vi.fn();
 const visible = vi.fn();
+const tellOutsideAssistants = vi.fn();
+/** The messages of the stored conversation. */
+let storedMessages: unknown[] = [];
 let delivery = "host-runtime";
 /** The homes that were stored for a chat, and those that this person may not use. */
 const bound: unknown[] = [];
@@ -38,7 +41,6 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ subscribeToAgUiEventsWi
 vi.mock("@/lib/better-auth-db", () => ({
   betterAuthDb: {},
   resolveAssistantHandles: vi.fn(),
-  lookupAssistantHandlesByIds: async (ids: string[]) => new Map(ids.map((id) => [id, id.replace("id-", "")])),
 }));
 vi.mock("@/lib/assistant-selector-audience", () => ({}));
 vi.mock("@/lib/chat-route-resolver", () => ({
@@ -52,7 +54,8 @@ vi.mock("@/lib/assistant-thread-store", async (importOriginal) => {
   getAssistantThreadByTeamId: vi.fn(),
   setAssistantThreadPauseParticipant: vi.fn(),
   listAssistantThreadSummariesForOwnerInOrg: vi.fn(),
-  reconstructThreadPayload: (id: string) => (id === "th-1" ? { id, taggedAssistantUserIds: storedParticipants, pausedParticipants: storedPause } : null),
+  tellOutsideAssistants: (call: unknown) => tellOutsideAssistants(call),
+  reconstructThreadPayload: (id: string) => (id === "th-1" ? { id, messages: storedMessages, taggedAssistantUserIds: storedParticipants, pausedParticipants: storedPause } : null),
   bindThreadContainerIfUnbound: (id: string, home: { assistantPackage: string; instanceId: string | null }, actor: { userId: string; orgId: string | null }) => {
     const chat = getAssistantThread(id);
     if (real.classifyThreadContainerBind(chat, home, actor) !== "bindable") return;
@@ -68,14 +71,18 @@ vi.mock("../../../packages/chat/src/server-audience-resolver", () => ({
       byHandle: async (handle: string) => (visible() as { handle: string }[]).find((a) => a.handle === handle) ?? null,
     },
     deliveryFor: () => delivery,
+    handleById: new Map((visible() as { assistantUserId: string; handle: string }[]).map((a) => [a.assistantUserId, a.handle])),
     cinatraHostId: "id-host",
   }),
 }));
 
-import { resolveMessageRouting } from "../../../packages/chat/src/actions";
+import { resolveMessageRouting, wasAnsweredOutside } from "../../../packages/chat/src/actions";
 
 const OWN = { assistantUserId: "id-own", handle: "acme", packageName: "@acme/own-assistant" };
 const OTHER = { assistantUserId: "id-other", handle: "other", packageName: "@acme/other-assistant" };
+const THIRD = { assistantUserId: "id-third", handle: "third", packageName: "@acme/third-assistant" };
+/** The answer when only an outside assistant was asked and it was not told. */
+const AT_ONCE = { shouldCallLlm: true, activeHandle: "cinatra", hostAssistantUserId: "id-host" };
 const asserted = (a: { packageName: string }) => ({ assistantPackage: a.packageName, instanceId: null });
 const stored = (assistantPackage: string | null, instanceId: string | null = null) => ({
   id: "th-1", ownerUserId: "user-1", orgId: "org-1", teamId: null, assistantPackage, instanceId,
@@ -83,7 +90,9 @@ const stored = (assistantPackage: string | null, instanceId: string | null = nul
 
 beforeEach(() => {
   getAssistantThread.mockReset().mockReturnValue(null);
-  visible.mockReset().mockReturnValue([OWN, OTHER]);
+  visible.mockReset().mockReturnValue([OWN, OTHER, THIRD]);
+  tellOutsideAssistants.mockReset().mockReturnValue(true);
+  storedMessages = [];
   delivery = "host-runtime";
   bound.length = 0;
   closed = [];
@@ -185,7 +194,7 @@ describe("who takes part and who is paused is read from the stored conversation"
     getAssistantThread.mockReturnValue(stored(null));
     storedParticipants = ["id-other"];
     storedPause = ["id-host"];
-    const r = await resolveMessageRouting("hi", "th-1");
+    const r = await resolveMessageRouting("hi", "th-1", undefined, undefined, false, "m1");
     expect(r.shouldCallLlm).toBe(false);
     expect(r.externalMentions?.map((m) => [m.assistantUserId, m.handle])).toEqual([["id-other", "other"]]);
   });
@@ -195,7 +204,7 @@ describe("who takes part and who is paused is read from the stored conversation"
     getAssistantThread.mockReturnValue(stored(OWN.packageName));
     storedParticipants = ["id-other", "id-third"];
     storedPause = ["id-other"];
-    const r = await resolveMessageRouting("hi", "th-1");
+    const r = await resolveMessageRouting("hi", "th-1", undefined, undefined, false, "m1");
     expect(r.hostRuntimeMention?.assistantUserId).toBe("id-own");
     expect(r.externalMentions?.map((m) => m.assistantUserId)).toEqual(["id-third"]);
   });
@@ -216,5 +225,72 @@ describe("a chat that this person may not read", () => {
       getAssistantThread.mockReturnValue({ ...stored(OTHER.packageName), ...over });
       expect(await resolveMessageRouting("hi", "th-1", undefined, home)).toEqual(absent);
     }
+  });
+});
+
+describe("an outside assistant is told by the server, before the page gets its answer", () => {
+  const ask = (text: string, messageId: string | undefined = "m1") => resolveMessageRouting(text, "th-1", undefined, undefined, false, messageId);
+  const told = () => tellOutsideAssistants.mock.calls.map(([call]) => call);
+
+  it("on the stored message, with everybody that it asks", async () => {
+    // red-first-expect: to deeply equal
+    getAssistantThread.mockReturnValue(stored(OWN.packageName));
+    storedParticipants = ["id-other", "id-own"];
+    const r = await ask("hi");
+    expect(told()).toEqual([{
+      threadId: "th-1", ownerUserId: "user-1", teamId: null, messageId: "m1", question: "hi", assistantUserIds: ["id-other"],
+      mentions: [expect.objectContaining({ assistantUserId: "id-other", handle: "other" }), expect.objectContaining({ assistantUserId: "id-own", handle: "acme" })],
+    }]);
+    expect(r.externalMentions?.map((m) => m.assistantUserId)).toEqual(["id-other"]);
+  });
+
+  it("only when this person may see it, whoever the stored conversation names", async () => {
+    // red-first-expect: to deeply equal
+    getAssistantThread.mockReturnValue(stored(null));
+    storedParticipants = ["id-hidden", "id-other"];
+    expect((await ask("hi")).externalMentions?.map((m) => m.assistantUserId)).toEqual(["id-other"]);
+    expect(told()).toEqual([expect.objectContaining({ assistantUserIds: ["id-other"] })]);
+    storedParticipants = ["id-hidden"];
+    expect(await ask("hi")).toEqual({ shouldCallLlm: true, isBroadcast: true, hostAssistantUserId: "id-host" });
+    expect(told()).toHaveLength(1);
+  });
+
+  it("and Cinatra answers at once when the message is not stored and only an outside one was asked", async () => {
+    // red-first-expect: to deeply equal
+    delivery = "webhook";
+    getAssistantThread.mockReturnValue(stored(null));
+    expect(await ask("@other hi")).toMatchObject({ shouldCallLlm: false, activeHandle: "other" });
+    tellOutsideAssistants.mockReturnValue(false);
+    expect(await ask("@other hi")).toEqual(AT_ONCE);
+    expect(await resolveMessageRouting("@other hi", "th-1")).toEqual(AT_ONCE);
+    getAssistantThread.mockReturnValue(null);
+    expect(await ask("@other hi")).toEqual(AT_ONCE);
+    expect(told()).toHaveLength(2);
+  });
+
+  it("and the assistant of the chat, or Cinatra, still answers when the others could not be told", async () => {
+    // red-first-expect: to deeply equal
+    tellOutsideAssistants.mockReturnValue(false);
+    storedParticipants = ["id-other"];
+    getAssistantThread.mockReturnValue(stored(OWN.packageName));
+    const own = await ask("hi");
+    expect([own.shouldCallLlm, own.hostRuntimeMention?.assistantUserId, own.externalMentions]).toEqual([true, "id-own", undefined]);
+    getAssistantThread.mockReturnValue(stored(null));
+    expect(await ask("hi")).toEqual({ shouldCallLlm: true, isBroadcast: true, hostAssistantUserId: "id-host" });
+    storedPause = ["id-host"];
+    expect(await ask("hi")).toMatchObject({ shouldCallLlm: false, isBroadcast: true });
+  });
+
+  it("and the page can ask whether one of them has answered a message, in a chat that this person may use", async () => {
+    // red-first-expect: is not a function
+    getAssistantThread.mockReturnValue(stored(null));
+    storedMessages = [
+      { id: "m0", role: "user" }, { id: "m1", role: "user", mentionState: { "id-other": "pending" } },
+      { id: "m2", role: "user", mentionState: { "id-other": "handled", "id-third": "pending" } },
+    ];
+    const answers = async () => [await wasAnsweredOutside("th-1", "m0"), await wasAnsweredOutside("th-1", "m1"), await wasAnsweredOutside("th-1", "m2"), await wasAnsweredOutside("th-1", "gone")];
+    expect(await answers()).toEqual([false, false, true, false]);
+    getAssistantThread.mockReturnValue({ ...stored(null), ownerUserId: "user-2" });
+    expect(await answers()).toEqual([false, false, false, false]);
   });
 });

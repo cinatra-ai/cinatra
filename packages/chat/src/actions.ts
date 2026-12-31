@@ -22,15 +22,16 @@ import {
   reconstructThreadPayload,
   renameAssistantThread,
   setAssistantThreadPauseParticipant,
+  tellOutsideAssistants,
   listAssistantThreadSummariesForOwnerInOrg,
   type ThreadOwnership,
 } from "@/lib/assistant-thread-store";
-import { betterAuthDb, lookupAssistantHandlesByIds } from "@/lib/better-auth-db";
+import { betterAuthDb } from "@/lib/better-auth-db";
 import { resolveChatContainerForCurrentActor } from "@/lib/chat-route-resolver";
 import { sql } from "drizzle-orm";
 import { classifyMentions } from "./classify-mentions";
 import { buildAudienceRoutingContext } from "./server-audience-resolver";
-import { decideMessageRouting, type RoutingBroadcastContext } from "./route-decision";
+import { decideMessageRouting, withoutOutside, type RoutingBroadcastContext } from "./route-decision";
 import { DEFAULT_ASSISTANT_PACKAGE } from "./chat-path-codec";
 import type { ChatTurnContainer } from "./chat-client-url";
 import type { MessageRoutingResult } from "./chat-routing";
@@ -270,8 +271,8 @@ export async function renameChatThread(threadId: string, newTitle: string): Prom
  * Routing outcomes (see `decideMessageRouting`):
  *   - a DECLARED host-runtime assistant → in-band AG-UI stream, attributed to its
  *     own principal (`hostRuntimeMention`);
- *   - a DECLARED webhook/mcp-poll assistant → persisted pending (`externalMentions`),
- *     the connector delivers out of band;
+ *   - a DECLARED webhook/mcp-poll assistant → told here, before this returns
+ *     (`externalMentions`), the connector delivers out of band;
  *   - @cinatra → the host Cinatra reply;
  *   - no assistant named → the assistant of the chat, read from the stored
  *     conversation (cinatra#7877): Cinatra, or the one the chat was opened with;
@@ -292,21 +293,23 @@ export async function resolveMessageRouting(
   place?: ChatTurnContainer,
   /** Whether the message is sent while a card waits in the conversation. */
   cardWaits = false,
+  /** The message that is asked about. An outside assistant is told on the stored one. */
+  messageId?: string,
 ): Promise<MessageRoutingResult> {
   await requireAuthSession();
   // ONE audience-scoped read: the classifier resolver, the delivery lookup, and
   // the Cinatra host principal, all built from the W1 registry reader filtered to
   // this actor's audience.
-  const { resolver, deliveryFor, cinatraHostId } = await buildAudienceRoutingContext();
+  const { resolver, deliveryFor, handleById, cinatraHostId } = await buildAudienceRoutingContext();
 
   // Phase 1+2: lex the message and classify each token against the audience
   // registry (an out-of-audience or unknown token never classifies as assistant).
   const classified = await classifyMentions(message, resolver);
-  const conversation = await readConversation(threadId, place);
+  const conversation = await readConversation(threadId, place, handleById);
 
   // Pure decision: declared assistants → planner-driven dispatch; @cinatra host
   // default + broadcast preserved byte-for-byte.
-  return decideMessageRouting({
+  const routing = decideMessageRouting({
     classified,
     deliveryFor,
     cinatraHostId,
@@ -314,6 +317,33 @@ export async function resolveMessageRouting(
     ownAssistant: conversation.ownPackage ? await resolver.byPackageRef(conversation.ownPackage) : null,
     cardWaits,
   });
+  const outside = routing.externalMentions ?? [];
+  if (outside.length === 0) return routing;
+  const { hostRuntimeMention: host } = routing;
+  // The outside assistants are told on the stored message, and only here: whatever the page
+  // does next, they can read it. A message that is not stored tells nobody.
+  const told =
+    conversation.chat &&
+    messageId &&
+    tellOutsideAssistants({
+      ...conversation.chat,
+      messageId,
+      question: message,
+      assistantUserIds: outside.map((m) => m.assistantUserId),
+      mentions: host ? [...outside, host] : outside,
+    });
+  return told ? routing : withoutOutside(routing, cinatraHostId);
+}
+
+/**
+ * Whether an outside assistant has answered a message. The page asks at the end of its
+ * wait, because it may not have read that answer yet: then Cinatra does not answer too.
+ */
+export async function wasAnsweredOutside(threadId: string, messageId: string): Promise<boolean> {
+  if (!(await chatOfThisPerson(threadId))) return false;
+  const { messages } = (reconstructThreadPayload(threadId) ?? {}) as { messages?: Record<string, unknown>[] };
+  const marks = messages?.find((m) => m.id === messageId)?.mentionState;
+  return Object.values(marks ?? {}).includes("handled");
 }
 
 /**
@@ -327,9 +357,16 @@ export async function resolveMessageRouting(
 async function readConversation(
   threadId: string | null,
   place: ChatTurnContainer | undefined,
-): Promise<{ broadcastContext: RoutingBroadcastContext; ownPackage: string | null }> {
+  handleById: ReadonlyMap<string, string>,
+): Promise<{
+  broadcastContext: RoutingBroadcastContext;
+  ownPackage: string | null;
+  /** The stored conversation and whose it is; null when there is none for this person. */
+  chat: ({ threadId: string } & ThreadOwnership) | null;
+}> {
   const session = await requireAuthSession();
-  const thread = threadId && (await chatOfThisPerson(threadId)) ? getAssistantThread(threadId) : null;
+  const checked = threadId ? await chatOfThisPerson(threadId) : null;
+  const thread = threadId && checked ? getAssistantThread(threadId) : null;
   const actor = {
     userId: session.user.id,
     orgId:
@@ -355,8 +392,11 @@ async function readConversation(
     broadcastContext: {
       taggedAssistantUserIds,
       pausedParticipants: idsOf(stored?.pausedParticipants),
-      handleMap: Object.fromEntries(await lookupAssistantHandlesByIds(taggedAssistantUserIds)),
+      // Who takes part comes from a save of the page: only the assistants that this person
+      // may see have a handle here, and one without a handle is not told.
+      handleMap: Object.fromEntries(handleById),
     },
+    chat: thread && checked ? { threadId: thread.id, ...checked } : null,
     ownPackage: home?.toLowerCase() === DEFAULT_ASSISTANT_PACKAGE.toLowerCase() ? null : home,
   };
 }

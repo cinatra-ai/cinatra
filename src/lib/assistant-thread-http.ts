@@ -11,6 +11,7 @@ import {
   isActorTeamMemberForChat,
   readChatThreadOwnershipById,
 } from "@/lib/chat-thread-store";
+import { readAssistantRegistryForActor, resolveAssistantAudienceContext } from "@/lib/assistant-registry-reader";
 import { readAssistantThreadPayloadForActor } from "@/lib/assistant-thread-read";
 import {
   getAuthSession,
@@ -103,6 +104,22 @@ type ThreadSummary = {
   updatedAt: string;
 };
 
+/** Whether a save names an assistant that does not take part yet and that its caller may
+ *  not see. */
+async function addsUnseenAssistant(
+  body: { id: string } & Record<string, unknown>,
+  caller: Parameters<typeof resolveAssistantAudienceContext>[0],
+): Promise<boolean> {
+  const idsOf = (list: unknown): unknown[] => (Array.isArray(list) ? list : []);
+  const named = idsOf(body.taggedAssistantUserIds);
+  if (named.length === 0) return false;
+  const stored = new Set(idsOf(reconstructThreadPayload(body.id)?.taggedAssistantUserIds));
+  const added = named.filter((id) => !stored.has(id));
+  if (added.length === 0) return false;
+  const visible = await readAssistantRegistryForActor(await resolveAssistantAudienceContext(caller));
+  return added.some((id) => typeof id !== "string" || !visible.some((entry) => entry.assistantUserId === id));
+}
+
 /** POST /api/assistants/threads — upsert (save) a chat thread.
  *
  * Ownership axes are derived from the EXISTING persisted row (never from the
@@ -164,6 +181,12 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
       ownerUserId = callerId;
       teamId = null;
     }
+  }
+
+  // Who takes part can be told every later message, so nobody is added here whom this
+  // caller may not see (cinatra#7877). Those who are stored already stay.
+  if (await addsUnseenAssistant(body, { userId: callerId, activeOrgId: orgId, isPlatformAdmin: isAdmin })) {
+    return Response.json({ error: "Assistant not found" }, { status: 404 });
   }
 
   // Persist with server-derived ownership axes overriding the body — any

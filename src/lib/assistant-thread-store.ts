@@ -3107,6 +3107,62 @@ export function scanPendingMentionsForAssistant(
   return items;
 }
 
+/**
+ * The only place that tells an outside assistant (cinatra#7877): the stored message gets
+ * the waiting mark of each, and each takes part from then on, in one statement. A mark
+ * that is there stays, so the same message told twice waits once, and one that was
+ * answered does not wait again. False when the message is not stored, or
+ * says something else.
+ */
+export function tellOutsideAssistants(
+  message: ThreadOwnership & { threadId: string; messageId: string; question: string; assistantUserIds: string[]; mentions: unknown[] },
+): boolean {
+  if (!message.question) return false; // asks nothing (`questionOf`)
+  ensurePostgresSchema();
+  const schema = schemaIdent();
+  const list = (value: string) => `CASE WHEN jsonb_typeof(${value}) = 'array' THEN ${value} ELSE '[]'::jsonb END`;
+  /** A list and what the other one adds to it. */
+  const joined = (have: string, more: string, same: string) =>
+    `(${list(have)}) || COALESCE((SELECT jsonb_agg(added.item) FROM jsonb_array_elements(${more}) AS added(item)
+          WHERE NOT (${list(have)}) @> jsonb_build_array(${same})), '[]'::jsonb)`;
+  const checked = [message.threadId, message.ownerUserId, message.teamId];
+  const results = runPostgresQueriesSync({
+    connectionString: getPostgresConnectionString(),
+    transaction: true,
+    queries: [
+      // The conversation is locked first, as a save of the page does.
+      { text: `SELECT 1 FROM "${schema}"."assistant_threads" WHERE ${STILL_AS_CHECKED} FOR NO KEY UPDATE`, values: checked },
+      {
+        text: `WITH thread AS (
+  SELECT id FROM "${schema}"."assistant_threads" WHERE ${STILL_AS_CHECKED}
+), asked AS (
+  UPDATE "${schema}"."assistant_turns" AS question
+  SET content = question.content || jsonb_build_object(
+        'mentionState', (SELECT jsonb_object_agg(told.id, 'pending') FROM jsonb_array_elements_text($6::jsonb) AS told(id))
+          || CASE WHEN jsonb_typeof(question.content->'mentionState') = 'object' THEN question.content->'mentionState' ELSE '{}'::jsonb END,
+        'mentions', ${joined("question.content->'mentions'", "$7::jsonb", "jsonb_build_object('assistantUserId', added.item->'assistantUserId')")}),
+      updated_at = now()
+  FROM thread
+  WHERE question.thread_id = thread.id AND question.id = $4 AND question.run_id IS NULL
+    AND ${isSameQuestion("question.content", "jsonb_build_object('role', 'user', 'content', $5::text)")}
+  RETURNING question.thread_id
+), taking_part AS (
+  UPDATE "${schema}"."assistant_threads" AS t
+  SET scalars = COALESCE(t.scalars, '{}'::jsonb) || jsonb_build_object('taggedAssistantUserIds',
+        ${joined("t.scalars->'taggedAssistantUserIds'", "$6::jsonb", "added.item")})
+  FROM asked WHERE t.id = asked.thread_id
+)
+SELECT 1 FROM asked`,
+        values: [
+          ...checked, buildLegacyMirrorTurnId(message.threadId, message.messageId), message.question,
+          JSON.stringify(message.assistantUserIds), JSON.stringify(message.mentions),
+        ],
+      },
+    ],
+  });
+  return results[1].rowCount === 1;
+}
+
 /** The answer of an outside assistant to a message that mentions it (cinatra#7877). */
 export type MentionAnswer = {
   threadId: string;

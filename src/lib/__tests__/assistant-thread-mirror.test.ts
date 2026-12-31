@@ -333,7 +333,7 @@ describe("buildAssistantTurnMirrorReconcileQueries", () => {
     // content + ordinal columns present, cast, and refreshed on a re-write
     // (edit/regenerate reusing the same message id).
     expect(ins.text).toContain("content");
-    expect(ins.text).toContain("ON CONFLICT (id) DO UPDATE SET content = COALESCE((");
+    expect(ins.text).toContain("ON CONFLICT (id) DO UPDATE SET content = CASE");
     expect(ins.text).toContain(", EXCLUDED.content), ordinal = EXCLUDED.ordinal, updated_at = now()");
     // Still never copies the raw legacy `payload` column name.
     for (const { text } of [ins]) {

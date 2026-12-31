@@ -306,6 +306,7 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
       "revokeConnectSiteRow#1939",
       "setAssistantThreadPauseParticipant#1939",
       "sweepExpiredAuthorizationCodes#1939",
+      "tellOutsideAssistants#1939",
       "touchAssistantThread#1939",
       "touchConnectSiteLastUsed#1939",
       "updateAssistantTurn#1939",
