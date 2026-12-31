@@ -486,8 +486,8 @@ it replaced, both measured on the wire rather than inferred:
 
 Measured for the migrated module against real `@modelcontextprotocol/server@2.0.0`
 peers, through a frame-recording proxy
-(`packages/agents/src/__tests__/external-mcp-caller-negotiation.test.ts`, which
-runs ungated in the normal suite — the peers are in-process, so no container and
+(`packages/agents/src/__tests__/external-mcp-caller-negotiation.test.ts`, which ran
+ungated in the normal suite until the module was removed — the peers are in-process, so no container and
 no network access are required):
 
 | Peer | Mode passed | Negotiated era | Revision | HTTP frames |

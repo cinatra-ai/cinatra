@@ -305,6 +305,7 @@ describe("cinatra#3493 — the supplied-install road materializes and mounts wha
     // it before the materializer and BEFORE any durable write (cinatra#6311).
     COMPILED.packageName = "blog-drafter";
 
+    // red-first-expect: to throw error matching
     await expect(suppliedInstall()).rejects.toThrow(/declares no package name of the form/);
 
     expect(createTemplate).not.toHaveBeenCalled();

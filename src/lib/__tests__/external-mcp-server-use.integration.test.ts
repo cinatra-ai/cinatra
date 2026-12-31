@@ -74,7 +74,7 @@ vi.mock("@/lib/fetch-with-timeout", async (original) => ({
   },
 }));
 
-// What an agent is compiled with is read from the server itself. This one never lists a tool.
+// A direct request through `undici` is recorded too and answers nothing, so none leaves the process.
 vi.mock("undici", async (original) => ({
   ...(await original<object>()),
   fetch: async (url: string | URL, init: RequestInit) => {
