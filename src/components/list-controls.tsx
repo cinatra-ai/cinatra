@@ -447,7 +447,7 @@ export function ListControls({
         onOpenChange={setColumnsModalOpen}
         maxWidth="max-w-5xl"
         showCloseButton={false}
-        className="flex max-h-[min(88vh,860px)] flex-col"
+        className="flex max-h-[min(88vh,860px,calc(100%-4rem-var(--banner-height,0px)))] flex-col"
       >
         <div className="flex items-center justify-between gap-4 border-b border-line pb-4">
                     <div>

@@ -493,7 +493,7 @@ function UploadDialogs() {
         open={dialog === "marketplace"}
         onOpenChange={(o) => (o ? null : closeDialog())}
       >
-        <DialogContent className="max-w-xl gap-0 p-0">
+        <DialogContent className="flex max-h-[calc(100%-4rem-var(--banner-height,0px)-2rem)] max-w-xl flex-col gap-0 p-0">
           {dialog === "marketplace" ? <MarketplaceTabPanel /> : null}
         </DialogContent>
       </Dialog>
@@ -734,13 +734,13 @@ function TypePickerPanel() {
                       }
                     >
                       {/* Rows at 13px (§Command menu). */}
-                      <span className="flex-1 font-sans text-row-title text-foreground">
+                      <span className="min-w-1/4 flex-1 font-sans text-row-title text-foreground">
                         {t.displayName}{" "}
                         <span className="font-mono text-badge-2xs text-muted-foreground">
                           {t.objectTypeId ?? t.extension}
                         </span>
                       </span>
-                      <span className="rounded border border-line bg-surface-muted px-1.5 py-0.5 text-badge-2xs text-muted-foreground">
+                      <span className="min-w-0 rounded border border-line bg-surface-muted px-1.5 py-0.5 text-badge-2xs text-muted-foreground">
                         {t.extensionLabel}
                       </span>
                     </CommandItem>
@@ -806,7 +806,7 @@ function SuggestedMeaningChips({
             size="sm"
             data-action="confirm-suggestion -> meaning-asserted"
             data-testid="artifacts-picker-suggestion"
-            className="h-auto gap-1.5 rounded-full border-dashed border-warning/60 bg-warning/10 px-2.5 py-1 text-xs font-semibold text-warning"
+            className="h-auto max-w-full gap-1.5 rounded-full border-dashed whitespace-normal border-warning/60 bg-warning/10 px-2.5 py-1 text-xs font-semibold text-warning"
             disabled={disabled}
             onClick={() => onConfirm(s.extension)}
           >
@@ -940,6 +940,7 @@ function MarketplaceTabPanel() {
 
   return (
     <div
+      className="flex min-h-0 flex-col"
       data-conformance-id="artifacts-marketplace-tab"
       data-field="name=manifest.displayName"
       data-action="install-type -> installed"
@@ -974,138 +975,140 @@ function MarketplaceTabPanel() {
           kind: artifact
         </span>
       </div>
-      {/* Context bar with a return-to-picker path (only when reached from it). */}
-      <div className="flex items-center gap-2 border-b border-line bg-surface px-3.5 py-2.5">
-        {marketplaceReach === "picker" ? (
-          <Button
-            type="button"
-            variant="link"
-            className="h-auto gap-1 p-0 text-badge-xs"
-            onClick={openPicker}
-            data-action="return-to-picker -> picker-open"
-            data-testid="artifacts-marketplace-back"
-          >
-            <ChevronLeft aria-hidden className="size-3" />
-            Back to picker
-          </Button>
-        ) : (
-          <span className="inline-flex items-center gap-1 text-badge-xs text-muted-foreground">
-            <ArrowLeft aria-hidden className="size-3" />
-            {marketplaceReach === "refusal" ? "browse artifact types" : ""}
-          </span>
-        )}
-        {contextName ? (
-          <span className="font-mono text-badge-2xs text-muted-foreground">
-            typing {contextName}
-          </span>
-        ) : null}
-        {/* Consume the server-provided refusal deep link (not a dead boolean):
-            an ADMIN-only escape hatch to the full marketplace, keyed by the
-            refused MIME (`?accepts=`). Admin-gated because the marketplace page
-            requires an admin session — a non-admin uses the inline tab + the
-            Request path instead. */}
-        {refusalMarketplaceHref && canInstall ? (
-          <Button
-            type="button"
-            variant="link"
-            className="ml-auto h-auto gap-1 p-0 text-badge-xs"
-            onClick={() => router.push(refusalMarketplaceHref)}
-            data-testid="artifacts-marketplace-open-full"
-          >
-            Open full marketplace
-            <ExternalLink aria-hidden className="size-3" />
-          </Button>
-        ) : null}
-      </div>
+      <div className="min-h-0 overflow-y-auto">
+        {/* Context bar with a return-to-picker path (only when reached from it). */}
+        <div className="flex items-center gap-2 border-b border-line bg-surface px-3.5 py-2.5">
+          {marketplaceReach === "picker" ? (
+            <Button
+              type="button"
+              variant="link"
+              className="h-auto gap-1 p-0 text-badge-xs"
+              onClick={openPicker}
+              data-action="return-to-picker -> picker-open"
+              data-testid="artifacts-marketplace-back"
+            >
+              <ChevronLeft aria-hidden className="size-3" />
+              Back to picker
+            </Button>
+          ) : (
+            <span className="inline-flex items-center gap-1 text-badge-xs text-muted-foreground">
+              <ArrowLeft aria-hidden className="size-3" />
+              {marketplaceReach === "refusal" ? "browse artifact types" : ""}
+            </span>
+          )}
+          {contextName ? (
+            <span className="min-w-0 font-mono text-badge-2xs text-muted-foreground">
+              typing {contextName}
+            </span>
+          ) : null}
+          {/* Consume the server-provided refusal deep link (not a dead boolean):
+              an ADMIN-only escape hatch to the full marketplace, keyed by the
+              refused MIME (`?accepts=`). Admin-gated because the marketplace page
+              requires an admin session — a non-admin uses the inline tab + the
+              Request path instead. */}
+          {refusalMarketplaceHref && canInstall ? (
+            <Button
+              type="button"
+              variant="link"
+              className="ml-auto h-auto gap-1 p-0 text-badge-xs"
+              onClick={() => router.push(refusalMarketplaceHref)}
+              data-testid="artifacts-marketplace-open-full"
+            >
+              Open full marketplace
+              <ExternalLink aria-hidden className="size-3" />
+            </Button>
+          ) : null}
+        </div>
 
-      <div className="max-h-[50vh] overflow-y-auto">
-        {error ? (
-          <p className="px-3.5 py-8 text-center text-xs text-destructive">
-            The marketplace catalog failed to load. Close and try again.
-          </p>
-        ) : packs === null ? (
-          <p className="px-3.5 py-8 text-center text-xs text-muted-foreground">
-            Loading the marketplace…
-          </p>
-        ) : !registryConnected ? (
-          <p className="px-3.5 py-8 text-center text-xs text-muted-foreground">
-            The extension registry isn&apos;t connected. Ask an admin to connect it, then
-            browse artifact types here.
-          </p>
-        ) : packs.length === 0 ? (
-          <p className="px-3.5 py-8 text-center text-xs text-muted-foreground">
-            No installable artifact types are available in the marketplace yet.
-          </p>
-        ) : (
-          <ul className="list-none">
-            {packs.map((pack, i) => {
-              const st = rowState[pack.packageName];
-              return (
-                <li
-                  key={pack.packageName}
-                  className={
-                    "flex items-center gap-3 px-3.5 py-3 " +
-                    (i === packs.length - 1 ? "" : "border-b border-line")
-                  }
-                  data-testid="artifacts-marketplace-pack"
-                >
-                  <span className="grid size-8 flex-none place-items-center rounded-lg bg-success/10 text-success">
-                    <FileText aria-hidden className="size-4" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <span className="font-sans text-sm font-semibold text-foreground">
-                      {pack.displayName}
+        <div className="max-h-[50vh] overflow-y-auto">
+          {error ? (
+            <p className="px-3.5 py-8 text-center text-xs text-destructive">
+              The marketplace catalog failed to load. Close and try again.
+            </p>
+          ) : packs === null ? (
+            <p className="px-3.5 py-8 text-center text-xs text-muted-foreground">
+              Loading the marketplace…
+            </p>
+          ) : !registryConnected ? (
+            <p className="px-3.5 py-8 text-center text-xs text-muted-foreground">
+              The extension registry isn&apos;t connected. Ask an admin to connect it, then
+              browse artifact types here.
+            </p>
+          ) : packs.length === 0 ? (
+            <p className="px-3.5 py-8 text-center text-xs text-muted-foreground">
+              No installable artifact types are available in the marketplace yet.
+            </p>
+          ) : (
+            <ul className="list-none">
+              {packs.map((pack, i) => {
+                const st = rowState[pack.packageName];
+                return (
+                  <li
+                    key={pack.packageName}
+                    className={
+                      "flex items-center gap-3 px-3.5 py-3 " +
+                      (i === packs.length - 1 ? "" : "border-b border-line")
+                    }
+                    data-testid="artifacts-marketplace-pack"
+                  >
+                    <span className="grid size-8 flex-none place-items-center rounded-lg bg-success/10 text-success">
+                      <FileText aria-hidden className="size-4" />
                     </span>
-                    <p className="mt-0.5 text-badge-xs text-muted-foreground">
-                      {canInstall
-                        ? (pack.description ?? `Installs ${pack.packageName}`)
-                        : "Needs a platform admin to install."}
-                    </p>
-                  </div>
-                  {st === "installing" ? (
-                    <span className="inline-flex flex-none items-center gap-1.5 rounded-full bg-primary/10 px-2 py-0.5 text-badge-xs font-medium text-primary">
-                      <span className="size-1.5 animate-pulse rounded-full bg-primary" />
-                      Installing
-                    </span>
-                  ) : st === "installed" ? (
-                    <span className="inline-flex flex-none items-center gap-1.5 rounded-full bg-success/10 px-2 py-0.5 text-badge-xs font-medium text-success">
-                      Installed
-                    </span>
-                  ) : st === "requested" ? (
-                    <span className="inline-flex flex-none items-center gap-1.5 rounded-full bg-warning/10 px-2 py-0.5 text-badge-xs font-medium text-warning">
-                      <span className="size-1.5 rounded-full bg-warning" />
-                      Request sent
-                    </span>
-                  ) : canInstall ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="flex-none"
-                      onClick={() => setScopeFor(pack)}
-                      data-testid="artifacts-marketplace-install"
-                    >
-                      Install
-                    </Button>
-                  ) : (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="flex-none"
-                      onClick={() => void doRequest(pack)}
-                      data-testid="artifacts-marketplace-request"
-                      data-conformance-id="artifacts-marketplace-request"
-                      data-action="request-install -> request-sent"
-                      data-field="name=manifest.displayName"
-                    >
-                      Request install
-                    </Button>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
+                    <div className="min-w-0 flex-1">
+                      <span className="font-sans text-sm font-semibold text-foreground">
+                        {pack.displayName}
+                      </span>
+                      <p className="mt-0.5 text-badge-xs text-muted-foreground">
+                        {canInstall
+                          ? (pack.description ?? `Installs ${pack.packageName}`)
+                          : "Needs a platform admin to install."}
+                      </p>
+                    </div>
+                    {st === "installing" ? (
+                      <span className="inline-flex flex-none items-center gap-1.5 rounded-full bg-primary/10 px-2 py-0.5 text-badge-xs font-medium text-primary">
+                        <span className="size-1.5 animate-pulse rounded-full bg-primary" />
+                        Installing
+                      </span>
+                    ) : st === "installed" ? (
+                      <span className="inline-flex flex-none items-center gap-1.5 rounded-full bg-success/10 px-2 py-0.5 text-badge-xs font-medium text-success">
+                        Installed
+                      </span>
+                    ) : st === "requested" ? (
+                      <span className="inline-flex flex-none items-center gap-1.5 rounded-full bg-warning/10 px-2 py-0.5 text-badge-xs font-medium text-warning">
+                        <span className="size-1.5 rounded-full bg-warning" />
+                        Request sent
+                      </span>
+                    ) : canInstall ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="flex-none"
+                        onClick={() => setScopeFor(pack)}
+                        data-testid="artifacts-marketplace-install"
+                      >
+                        Install
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="flex-none"
+                        onClick={() => void doRequest(pack)}
+                        data-testid="artifacts-marketplace-request"
+                        data-conformance-id="artifacts-marketplace-request"
+                        data-action="request-install -> request-sent"
+                        data-field="name=manifest.displayName"
+                      >
+                        Request install
+                      </Button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
       </div>
 
       {/* §VII install-scope dialog — a platform admin picks the visibility scope,

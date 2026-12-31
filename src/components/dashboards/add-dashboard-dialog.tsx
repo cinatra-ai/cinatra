@@ -134,7 +134,7 @@ export function AddDashboardDialog({
         // unbounded, so the popup must shrink to the viewport and scroll inside
         // itself rather than growing past the screen (§X: the add-to-scope
         // picker is a bounded panel; codex convergence added the height bound).
-        className="max-h-[85svh] max-w-[520px] overflow-y-auto"
+        className="max-h-[min(85svh,calc(100%-4rem-var(--banner-height,0px)))] max-w-[520px] overflow-y-auto"
         // On a NORMAL close Radix restores focus to the launching toolbar
         // button, which is right. On the Create hand-off the name prompt opens
         // in the same commit and autofocuses its field, so the restore would

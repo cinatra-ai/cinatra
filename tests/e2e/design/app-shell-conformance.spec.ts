@@ -31,13 +31,20 @@
  *      this guard asserts, at a wide 1920px viewport, that they sit at the edge
  *      gutters and NOT at the content-cap edges, so that regression fails red.
  *
+ *   4. The centre of a dialog (cinatra#7866). A dialog and an alert dialog stand
+ *      in the middle of the dimmed area: below the app bar and beside the
+ *      sidebar, open and folded, and on the full width of a phone.
+ *
  * Assertion-based (no pixel baselines) — pixel-diff + axe stay owned by
  * design-fixtures.spec.ts. Runs in the `design-fixtures-chromium` project of
  * tests/e2e/config/design.config.ts, which boots the app with
  * CINATRA_E2E_SETUP_BYPASS=true so the full shell (sidebar + app bar) renders
  * on the otherwise-static `/design-fixtures` route.
  */
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { test, expect, type Locator, type Page } from "@playwright/test";
+import { cn } from "../../../src/lib/utils";
 import { openInPack } from "./pack-state";
 
 // Graded in the retro pack before the suite switched to the default pack; it
@@ -336,4 +343,712 @@ test.describe("top-bar edge anchoring (cinatra#1284, reverses #1091)", () => {
     expect(header.left).toBeCloseTo(rowBox.left, 0);
     expect(header.right).toBeCloseTo(rowBox.right, 0);
   });
+});
+
+type Edges = { left: number; right: number; top: number; bottom: number };
+
+/** The laid-out box without the zoom of an opening dialog. */
+async function edges(target: Locator): Promise<Edges> {
+  return target.evaluate(async (el) => {
+    await Promise.allSettled(el.getAnimations().map((a) => a.finished));
+    const { left, right, top, bottom } = el.getBoundingClientRect();
+    return { left, right, top, bottom };
+  });
+}
+
+const middle = (from: number, to: number) => (from + to) / 2;
+
+/** The content part of the window, read from the app bar and the sidebar, not from the ground. */
+async function contentPart(page: Page): Promise<Edges> {
+  const bar = await edges(page.getByTestId("app-shell-topbar"));
+  const { width, height } = page.viewportSize()!;
+  const sidebar = page.locator('[data-slot="sidebar-container"]');
+  const left = (await sidebar.isVisible()) ? (await edges(sidebar)).right : 0;
+  return { left, right: width, top: bar.bottom, bottom: height };
+}
+
+/** Open a dialog; a click before hydration has no effect, so try again until it stands. */
+async function openDialog(page: Page, slot: string, act: () => Promise<void>): Promise<Locator> {
+  const dialog = page.locator(`[data-slot="${slot}-content"]`);
+  await expect(async () => {
+    if (!(await dialog.isVisible())) await act();
+    await expect(dialog).toBeVisible({ timeout: 1_500 });
+  }).toPass({ timeout: 20_000 });
+  return dialog;
+}
+
+/** Wait until the sidebar has the state and its edge stands still. */
+async function sidebarState(page: Page, state: "expanded" | "collapsed"): Promise<void> {
+  const sidebar = page.locator('[data-slot="sidebar"][data-state]');
+  await expect(async () => {
+    if ((await sidebar.getAttribute("data-state")) !== state) await page.keyboard.press("Control+b");
+    await expect(sidebar).toHaveAttribute("data-state", state, { timeout: 1_500 });
+  }).toPass({ timeout: 20_000 });
+  await edges(page.locator('[data-slot="sidebar-container"]'));
+}
+
+/** The ground covers the content part, and the dialog stands in the middle of it. */
+async function expectCentred(page: Page, slot: string, vertical = true): Promise<void> {
+  await expect(async () => {
+    const part = await contentPart(page);
+    const ground = await edges(page.locator(`[data-slot="${slot}-overlay"]`));
+    const dialog = await edges(page.locator(`[data-slot="${slot}-content"]`));
+    for (const edge of ["left", "right", "top", "bottom"] as const) {
+      expect(Math.abs(ground[edge] - part[edge]), `${edge} edge of the ground`).toBeLessThanOrEqual(1);
+    }
+    const across = middle(dialog.left, dialog.right) - middle(part.left, part.right);
+    expect(Math.abs(across), "the dialog's centre from left to right").toBeLessThanOrEqual(1);
+    if (vertical) {
+      const down = middle(dialog.top, dialog.bottom) - middle(part.top, part.bottom);
+      expect(Math.abs(down), "the dialog's centre from top to bottom").toBeLessThanOrEqual(1);
+    }
+  }).toPass({ timeout: 5_000 });
+}
+
+/**
+ * The dialogs with a height limit of their own, and that limit in a 900px high
+ * window. Each stands behind a sign-in or a connection, so its classes are read
+ * from its file and go on the fixture's dialog.
+ */
+const OWN_LIMITS = [
+  { file: "packages/mcp-server/src/components/mcp-client-manager.tsx", limit: 810 },
+  { file: "packages/mcp-server/src/components/mcp-check-result-modal.tsx", limit: 765 },
+  { file: "packages/sdk-ui/src/connector-settings-dialog.tsx", limit: 836 },
+  { file: "src/components/list-controls.tsx", limit: 792 },
+  { file: "src/components/dashboards/add-dashboard-dialog.tsx", limit: 765 },
+] as const;
+
+/**
+ * Give the open dialog the classes of the dialog in `file`, merged as the
+ * component merges them, and content of `height`.
+ */
+async function dressAs(dialog: Locator, file: string, height: number): Promise<void> {
+  const source = readFileSync(path.join(__dirname, "../../..", file), "utf8");
+  const classes = [...source.matchAll(/className="([^"]*max-h-\[[^"]*v?h[^"]*)"/g)].map((match) => match[1]);
+  expect(classes, `the dialog's classes in ${file}`).toHaveLength(1);
+  const merged = cn(await dialog.getAttribute("class"), classes[0]);
+  await dialog.evaluate(
+    (el, { className, content }) => {
+      el.setAttribute("class", className);
+      const block = document.createElement("div");
+      block.style.cssText = `height: ${content}px; flex: none;`;
+      el.append(block);
+    },
+    { className: merged, content: height },
+  );
+}
+
+const DIALOGS = [
+  { slot: "dialog", path: "/design-fixtures/conformance", trigger: '[data-wave-open="dialog"]' },
+  { slot: "alert-dialog", path: "/design-fixtures/conformance", trigger: '[data-wave-open="alert-dialog"]' },
+] as const;
+
+test.describe("a dialog stands in the middle of the dimmed area (cinatra#7866)", () => {
+  async function shell(page: Page, path: string): Promise<void> {
+    await page.goto(path, { waitUntil: "domcontentloaded" });
+    await expect(page.getByTestId("app-shell-topbar")).toBeVisible();
+  }
+
+  for (const { slot, path, trigger } of DIALOGS) {
+    for (const theme of ["cinatra", "dark"]) {
+      for (const pack of ["retro", "neutral"] as const) {
+        test.describe(`${slot}, ${theme}, ${pack}`, () => {
+          openInPack(test, pack);
+          test.beforeEach(async ({ page }) => {
+            await page.addInitScript((value) => window.localStorage.setItem("theme", value), theme);
+          });
+
+          test("beside the sidebar, open and folded, and it follows a change", async ({ page }) => {
+            await shell(page, path);
+            await openDialog(page, slot, () => page.locator(trigger).click());
+            await sidebarState(page, "expanded");
+            await expectCentred(page, slot);
+            await sidebarState(page, "collapsed");
+            await expectCentred(page, slot);
+            await sidebarState(page, "expanded");
+            await expectCentred(page, slot);
+          });
+
+          test("on a phone, on the full width below the app bar", async ({ page }) => {
+            await page.setViewportSize({ width: 390, height: 844 });
+            await shell(page, path);
+            await openDialog(page, slot, () => page.locator(trigger).click());
+            expect((await contentPart(page)).left).toBe(0);
+            await expectCentred(page, slot);
+          });
+        });
+      }
+    }
+
+    test(`${slot}: below the impersonation banner when that is on`, async ({ page }) => {
+      await shell(page, path);
+      await openDialog(page, slot, () => page.locator(trigger).click());
+      const before = await edges(page.locator(`[data-slot="${slot}-content"]`));
+      await page.evaluate(() => document.documentElement.style.setProperty("--banner-height", "40px"));
+      // The fixture page draws no banner, so the app bar keeps its place: the
+      // ground starts 40px lower and the dialog's centre moves by half of it.
+      await expect(async () => {
+        const ground = await edges(page.locator(`[data-slot="${slot}-overlay"]`));
+        const after = await edges(page.locator(`[data-slot="${slot}-content"]`));
+        expect(ground.top).toBeCloseTo(104, 0);
+        expect(middle(after.top, after.bottom)).toBeCloseTo(middle(ground.top, ground.bottom), 0);
+        expect(after.top - before.top).toBeCloseTo(20, 0);
+      }).toPass({ timeout: 5_000 });
+    });
+  }
+
+  test("a dialog of the auth library is centred too: it writes the same centre as top-[50%]", async ({ page }) => {
+    await shell(page, "/design-fixtures/conformance");
+    const dialog = await openDialog(page, "dialog", () => page.locator('[data-wave-open="dialog"]').click());
+    // The library's dialogs stand on signed-in pages only, so the fixture's
+    // dialog takes the library's own position classes.
+    await dialog.evaluate((el) => {
+      el.classList.remove("top-1/2", "left-1/2", "-translate-x-1/2", "-translate-y-1/2");
+      el.classList.add("top-[50%]", "left-[50%]", "translate-x-[-50%]", "translate-y-[-50%]");
+    });
+    await expectCentred(page, "dialog");
+  });
+
+  test("a dialog as wide as the area stays inside it while the sidebar folds and opens", async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 900 });
+    await shell(page, "/design-fixtures/marketplace-detail-modal");
+    await openDialog(page, "dialog", () =>
+      page.getByTestId("modal-fixture-populated").getByRole("button", { name: "More details" }).click(),
+    );
+    await sidebarState(page, "expanded");
+    await expectCentred(page, "dialog", false);
+    for (const state of ["collapsed", "expanded"] as const) {
+      // Read the boxes on each frame from the key press on, not only at rest.
+      const frames = page.evaluate(async () => {
+        const read = (slot: string) => document.querySelector(`[data-slot="${slot}"]`)!.getBoundingClientRect();
+        const seen: { left: number; right: number; width: number }[] = [];
+        const start = performance.now();
+        while (performance.now() - start < 1_500) {
+          await new Promise(requestAnimationFrame);
+          const [dialog, ground] = [read("dialog-content"), read("dialog-overlay")];
+          seen.push({ left: dialog.left - ground.left, right: ground.right - dialog.right, width: dialog.width });
+        }
+        return seen;
+      });
+      await page.keyboard.press("Control+b");
+      const seen = await frames;
+      await expect(page.locator('[data-slot="sidebar"][data-state]')).toHaveAttribute("data-state", state);
+      // The dialog moved between two widths, and no frame let it leave the area.
+      expect(new Set(seen.map(({ width }) => Math.round(width))).size).toBeGreaterThan(2);
+      expect(Math.min(...seen.map(({ right }) => right)), `${state}: free space on the right`).toBeGreaterThanOrEqual(14);
+      expect(Math.min(...seen.map(({ left }) => left)), `${state}: free space on the left`).toBeGreaterThanOrEqual(14);
+    }
+  });
+
+  for (const { slot, path, trigger } of DIALOGS) {
+    test(`${slot}: one that is higher than the area stays inside it and scrolls to its last button`, async ({ page }) => {
+      await page.setViewportSize({ width: 1280, height: 600 });
+      await shell(page, path);
+      const dialog = await openDialog(page, slot, () => page.locator(trigger).click());
+      await dialog.evaluate((el) => {
+        const tall = document.createElement("div");
+        tall.style.height = "700px";
+        const last = document.createElement("button");
+        last.textContent = "Last button";
+        el.append(tall, last);
+      });
+      await expectCentred(page, slot);
+      const part = await contentPart(page);
+      const box = await edges(dialog);
+      expect(box.top - part.top).toBeCloseTo(16, 0);
+      expect(part.bottom - box.bottom).toBeCloseTo(16, 0);
+      const last = dialog.getByRole("button", { name: "Last button" });
+      await dialog.hover();
+      await page.mouse.wheel(0, 2_000);
+      await expect(async () => {
+        const button = await edges(last);
+        expect(button.top).toBeGreaterThanOrEqual(box.top);
+        expect(button.bottom).toBeLessThanOrEqual(box.bottom);
+      }).toPass({ timeout: 5_000 });
+    });
+  }
+
+  test("a dialog without padding does not cut the focus ring of a button at its edge", async ({ page }) => {
+    await shell(page, "/design-fixtures/conformance");
+    const dialog = await openDialog(page, "dialog", () => page.locator('[data-wave-open="dialog"]').click());
+    // The classes of the marketplace dialog of the library upload and of its
+    // tab strip (src/components/artifacts/library-upload.tsx).
+    await dialog.evaluate((el) => {
+      const strip = document.createElement("div");
+      strip.className = "flex items-center gap-0 border-b border-line px-3.5";
+      const tab = el.querySelector('[data-slot="dialog-close"]')!.cloneNode() as HTMLElement;
+      tab.className = `${tab.className.replace(/(^|\s)absolute|top-4|right-4/g, "")} h-auto rounded-none border-0 py-2.5`;
+      tab.textContent = "Installed";
+      strip.append(tab);
+      el.prepend(strip);
+      el.classList.remove("p-6");
+      el.classList.add("max-w-xl", "gap-0", "p-0");
+    });
+    const tab = dialog.getByRole("button", { name: "Installed" });
+    await page.keyboard.press("Tab");
+    await expect(async () => {
+      if (!(await tab.evaluate((el) => el === document.activeElement))) await page.keyboard.press("Tab");
+      await expect(tab).toBeFocused({ timeout: 500 });
+    }).toPass({ timeout: 10_000 });
+    await expect(async () => {
+      const { ring, room } = await tab.evaluate((el) => {
+        // The largest spread of the ring's shadow, and the free space above
+        // the button up to the first box that cuts what stands out of it.
+        const spreads = [...getComputedStyle(el).boxShadow.matchAll(/0px 0px 0px ([\d.]+)px/g)].map((m) => Number(m[1]));
+        let room = Infinity;
+        for (let box = el.parentElement; box; box = box.parentElement) {
+          if (getComputedStyle(box).overflowY === "visible") continue;
+          room = el.getBoundingClientRect().top - box.getBoundingClientRect().top - box.clientTop;
+          break;
+        }
+        return { ring: Math.max(0, ...spreads), room };
+      });
+      expect(ring).toBeGreaterThan(0);
+      expect(room, "the space for the focus ring above the button").toBeGreaterThanOrEqual(ring);
+    }).toPass({ timeout: 5_000 });
+  });
+
+  for (const { file, limit } of OWN_LIMITS) {
+    const name = path.basename(file, ".tsx");
+
+    test(`${name}: with the banner on in a low window it ends inside the area`, async ({ page }) => {
+      await page.setViewportSize({ width: 1280, height: 600 });
+      await shell(page, "/design-fixtures/conformance");
+      const dialog = await openDialog(page, "dialog", () => page.locator('[data-wave-open="dialog"]').click());
+      await page.evaluate(() => document.documentElement.style.setProperty("--banner-height", "40px"));
+      await dressAs(dialog, file, 2_000);
+      const ground = await edges(page.locator('[data-slot="dialog-overlay"]'));
+      const box = await edges(dialog);
+      expect(ground.top).toBeCloseTo(104, 0);
+      expect(box.bottom, "the lower edge").toBeLessThanOrEqual(600.5);
+      expect(box.top, "the upper edge").toBeGreaterThanOrEqual(ground.top - 0.5);
+    });
+
+    // red-first-pin: where it fits it keeps its size
+    test(`${name}: where it fits it keeps its size`, async ({ page }) => {
+      await shell(page, "/design-fixtures/conformance");
+      const dialog = await openDialog(page, "dialog", () => page.locator('[data-wave-open="dialog"]').click());
+      await dressAs(dialog, file, 2_000);
+      const box = await edges(dialog);
+      expect(box.bottom - box.top).toBeCloseTo(limit, 0);
+    });
+  }
+
+  // The marketplace dialog of the library upload has no padding and does not
+  // scroll itself. Below its tab strip the context bar and the list share one
+  // scrolling area, so a bar of many lines takes no room from the list for good.
+  const UPLOAD = "src/components/artifacts/library-upload.tsx";
+  async function dressAsUpload(dialog: Locator, filename = "data.csv", refused = false): Promise<Locator> {
+    const source = readFileSync(path.join(__dirname, "../../..", UPLOAD), "utf8");
+    const only = (pattern: RegExp) => {
+      const found = [...source.matchAll(pattern)].map((match) => match[1]);
+      expect(found, `${pattern} in ${UPLOAD}`).toHaveLength(1);
+      return found[0];
+    };
+    // The panel and the scrolling area may be without a class or absent; the rest is fixed.
+    const panel = source.match(/<div\s+(?:className="([^"]*)"\s+)?data-conformance-id="artifacts-marketplace-tab"/);
+    expect(panel, `the marketplace panel in ${UPLOAD}`).not.toBeNull();
+    const button = cn(await dialog.getByRole("button").first().getAttribute("class"), "static");
+    const classes = {
+      filename,
+      refused,
+      panel: panel![1] ?? "",
+      area: source.match(/<div className="(min-h-0 [^"]*)">\s*\{\/\* Context bar/)?.[1] ?? "",
+      name: only(/<span className="([^"]*)">\s*typing \{contextName\}/g),
+      dialog: cn(await dialog.getAttribute("class"), only(/<DialogContent className="([^"]*\bp-0\b[^"]*)"/g)),
+      strip: only(/<div className="(flex items-center gap-0 border-b border-line px-3\.5)"/g),
+      tab: only(/className="(-mb-px h-auto [^"]*text-primary)"/g),
+      bar: only(/<div className="(flex items-center gap-2 border-b border-line bg-surface px-3\.5 py-2\.5)"/g),
+      full: cn(button, "w-auto", only(/className="(ml-auto h-auto [^"]*)"\s+onClick=\{\(\) => router\.push\(refusalMarketplaceHref\)/g)),
+      list: only(/<div className="(max-h-\[[^"]*overflow-y-auto)"/g),
+    };
+    await dialog.evaluate((el, given) => {
+      const box = (className: string, ...children: (Node | string)[]) => {
+        const div = document.createElement("div");
+        div.className = className;
+        div.append(...children);
+        return div;
+      };
+      const rows = box("");
+      rows.style.height = "2000px";
+      const list = box(given.list, rows);
+      list.dataset.testid = "upload-list";
+      const name = document.createElement("span");
+      name.className = given.name;
+      name.textContent = `typing ${given.filename}`;
+      const bar = box(given.bar, given.refused ? "browse artifact types" : "Back to picker", name);
+      if (given.refused) bar.append(box(given.full, "Open full marketplace"));
+      el.setAttribute("class", given.dialog);
+      el.replaceChildren(box(given.panel, box(given.strip, box(given.tab, "Marketplace")), box(given.area, bar, list)));
+    }, classes);
+    return dialog.getByTestId("upload-list");
+  }
+
+  const LOW_UPLOADS = [
+    { name: "a low window", width: 1280, height: 300, filename: "data.csv", refused: false },
+    { name: "a file name of several lines", width: 360, height: 420, filename: `${"abcdefghijklmnopqrstuv ".repeat(9)}data.csv`, refused: false },
+    { name: "a long refused file name", width: 320, height: 420, filename: `${"abcdefghij ".repeat(22)}x.pdf`, refused: true },
+  ] as const;
+  for (const { name, width, height, filename, refused } of LOW_UPLOADS) {
+    test(`library-upload: with the banner on, ${name} leaves it inside the area and its list in reach`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await shell(page, "/design-fixtures/conformance");
+      const dialog = await openDialog(page, "dialog", () => page.locator('[data-wave-open="dialog"]').click());
+      await page.evaluate(() => document.documentElement.style.setProperty("--banner-height", "40px"));
+      const list = await dressAsUpload(dialog, filename, refused);
+      const ground = await edges(page.locator('[data-slot="dialog-overlay"]'));
+      const box = await edges(dialog);
+      expect(ground.top).toBeCloseTo(104, 0);
+      expect(box.bottom, "the lower edge").toBeLessThanOrEqual(height + 0.5);
+      expect(box.top, "the upper edge").toBeGreaterThanOrEqual(ground.top - 0.5);
+      // Scroll as a person does, to the end of the area: the list shows there.
+      await list.evaluate((el) => {
+        el.parentElement!.scrollTop = el.parentElement!.scrollHeight;
+      });
+      const [area, rows] = [await edges(list.locator("..")), await edges(list)];
+      expect(area.bottom, "the area ends inside the dialog").toBeLessThanOrEqual(box.bottom + 0.5);
+      expect(rows.bottom, "the end of the list").toBeLessThanOrEqual(area.bottom + 0.5);
+      expect(Math.min(rows.bottom, area.bottom) - Math.max(rows.top, area.top), "the list in reach").toBeGreaterThan(100);
+    });
+  }
+
+  test("a long word stays in its column in a dialog that the sidebar makes narrower", async ({ page, baseURL }) => {
+    // The row of an artifact type in the marketplace dialog of the library upload.
+    const row = {
+      item: "flex items-center gap-3 px-3.5 py-3 ",
+      tile: "grid size-8 flex-none place-items-center rounded-lg bg-success/10 text-success",
+      column: "min-w-0 flex-1",
+      name: "font-sans text-sm font-semibold text-foreground",
+    };
+    const source = readFileSync(path.join(__dirname, "../../..", UPLOAD), "utf8");
+    for (const className of Object.values(row)) expect(source).toContain(`"${className}"`);
+    await page.context().addCookies([{ name: "cinatra-theme-pack", value: "retro", url: baseURL! }]);
+    await page.setViewportSize({ width: 768, height: 900 });
+    await shell(page, "/design-fixtures/conformance");
+    await sidebarState(page, "expanded");
+    const dialog = await openDialog(page, "dialog", () => page.locator('[data-wave-open="dialog"]').click());
+    await dressAsUpload(dialog);
+    const read = await dialog.evaluate((el, given) => {
+      const box = (tag: string, className: string, ...children: (Node | string)[]) => {
+        const part = document.createElement(tag);
+        part.className = className;
+        part.append(...children);
+        return part;
+      };
+      const name = box("span", given.name, "DocumentClassificationAndExtractionEngine");
+      const button = box("div", "flex-none", "");
+      button.style.cssText = "width: 112px; height: 32px;";
+      const line = box("div", given.item, box("span", given.tile), box("div", given.column, name), button);
+      el.querySelector('[data-testid="upload-list"]')!.replaceChildren(line);
+      const text = document.createRange();
+      text.selectNodeContents(name);
+      return {
+        width: el.getBoundingClientRect().width,
+        name: text.getBoundingClientRect().right,
+        button: button.getBoundingClientRect().left,
+      };
+    }, row);
+    expect(read.width).toBeCloseTo(480, 0);
+    expect(read.name, "the name ends before the button").toBeLessThanOrEqual(read.button);
+  });
+
+  test("a long word does not push the buttons out of a dialog that the sidebar makes narrower", async ({ page, baseURL }) => {
+    // The type picker of the library upload: its frame (the command dialog's
+    // classes and its own), its header, one row of its list, and its foot.
+    const frame = [
+      "top-1/3 translate-y-0 overflow-hidden rounded-3xl! p-0",
+      "top-1/2 -translate-y-1/2 rounded-[8px]! max-w-xl gap-0",
+    ];
+    const parts = {
+      header: "border-b border-line px-3.5 py-3 text-left",
+      body: "px-3.5 py-3",
+      foot: "mt-3.5 flex items-center justify-between gap-2.5",
+    };
+    const root = path.join(__dirname, "../../..");
+    const source = readFileSync(path.join(root, UPLOAD), "utf8");
+    expect(readFileSync(path.join(root, "src/components/ui/command.tsx"), "utf8")).toContain(`"${frame[0]}"`);
+    for (const className of [frame[1], ...Object.values(parts)]) expect(source).toContain(`className="${className}"`);
+    const column = source.match(/<span className="([^"]*\bflex-1 font-sans text-row-title[^"]*)">\s*\{t\.displayName\}/);
+    expect(column, "the name of a type in the picker").not.toBeNull();
+    await page.context().addCookies([{ name: "cinatra-theme-pack", value: "retro", url: baseURL! }]);
+    await page.setViewportSize({ width: 768, height: 900 });
+    await shell(page, "/design-fixtures/conformance");
+    await sidebarState(page, "expanded");
+    const dialog = await openDialog(page, "dialog", () => page.locator('[data-wave-open="dialog"]').click());
+    const className = cn(await dialog.getAttribute("class"), ...frame);
+    const read = await dialog.evaluate(
+      (el, given) => {
+        const box = (tag: string, name: string, ...children: (Node | string)[]) => {
+          const part = document.createElement(tag);
+          part.className = name;
+          part.append(...children);
+          return part;
+        };
+        const sized = (width: number) => {
+          const part = box("div", "flex-none");
+          part.style.cssText = `width: ${width}px; height: 32px;`;
+          return part;
+        };
+        const [confirm, label] = [sized(80), sized(60)];
+        const word = `${"a".repeat(65)}.csv`;
+        const text = box("p", "mt-0.5 text-xs text-muted-foreground", "Assert what ", box("b", "", word), " means.");
+        const row = box("div", "flex items-center gap-2.5 px-3 py-2.5", box("span", given.column, word), label);
+        el.setAttribute("class", given.className);
+        el.replaceChildren(
+          box("div", "", box("div", given.header, text), box("div", given.body, row, box("div", given.foot, sized(120), confirm))),
+        );
+        const edge = (part: Element) => part.getBoundingClientRect().right;
+        return { width: el.getBoundingClientRect().width, dialog: edge(el), confirm: edge(confirm), label: edge(label) };
+      },
+      { ...parts, className, column: column![1] },
+    );
+    expect(read.width).toBeCloseTo(480, 0);
+    expect.soft(read.confirm, "the last button ends inside the dialog").toBeLessThanOrEqual(read.dialog - 14);
+    expect.soft(read.label, "the label of the row ends inside the dialog").toBeLessThanOrEqual(read.dialog - 14);
+  });
+
+  test("a side panel and its ground start below the impersonation banner when that is on", async ({ page }) => {
+    await gotoShell(page);
+    const panel = page.locator('[data-slot="sheet-content"][data-side="right"]');
+    await expect(async () => {
+      if (!(await panel.isVisible())) await page.getByTestId("sheet-fixture-open").click();
+      await expect(panel).toBeVisible({ timeout: 1_500 });
+    }).toPass({ timeout: 20_000 });
+    await page.evaluate(() => document.documentElement.style.setProperty("--banner-height", "40px"));
+    await expect(async () => {
+      expect((await edges(page.locator('[data-slot="sheet-overlay"]'))).top, "the ground").toBeCloseTo(104, 0);
+      expect((await edges(panel)).top, "the panel").toBeCloseTo(104, 0);
+    }).toPass({ timeout: 5_000 });
+  });
+
+  test("the ground of the phone's sidebar starts below the impersonation banner when that is on", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await shell(page, "/design-fixtures/conformance");
+    const panel = page.locator('[data-mobile="true"]');
+    await expect(async () => {
+      if (!(await panel.isVisible())) await page.keyboard.press("Control+b");
+      await expect(panel).toBeVisible({ timeout: 1_500 });
+    }).toPass({ timeout: 20_000 });
+    await page.evaluate(() => document.documentElement.style.setProperty("--banner-height", "24px"));
+    await expect(async () => {
+      expect((await edges(page.locator('[data-slot="sheet-overlay"]'))).top).toBeCloseTo(88, 0);
+    }).toPass({ timeout: 5_000 });
+  });
+
+  test("a long version in the changelog of the marketplace detail stays inside", async ({ page }) => {
+    await page.setViewportSize({ width: 768, height: 900 });
+    await shell(page, "/design-fixtures/marketplace-detail-modal");
+    await sidebarState(page, "expanded");
+    const detail = await openDialog(page, "dialog", () =>
+      page.getByTestId("modal-fixture-populated").getByRole("button", { name: "More details" }).click(),
+    );
+    await detail.getByRole("tab", { name: "Changelog" }).click();
+    const version = detail.locator('[data-slot="marketplace-modal-changelog"] section span').first();
+    await expect(version).toBeVisible();
+    const read = await version.evaluate((el) => {
+      el.textContent = `1.2.3+${"0123456789abcdef".repeat(4)}`;
+      const text = document.createRange();
+      text.selectNodeContents(el);
+      const line = el.parentElement!.getBoundingClientRect();
+      return { text: text.getBoundingClientRect().right, box: el.getBoundingClientRect().right, line: line.right };
+    });
+    expect(read.box, "the badge").toBeLessThanOrEqual(read.line + 0.5);
+    expect(read.text, "its text").toBeLessThanOrEqual(read.line + 0.5);
+  });
+
+  // Rows of two texts in a dialog: a long word in one of them leaves the other
+  // readable, and both stay inside. The classes are read from the files.
+  const PAIRS = [
+    {
+      name: "the bar of a refused file",
+      file: UPLOAD,
+      row: /<div className="(flex items-center gap-2 border-b border-line bg-surface px-3\.5 py-2\.5)"/,
+      first: /<span className="([^"]*)">\s*typing \{contextName\}/,
+      second: null,
+      texts: [`typing ${"a".repeat(64)}.pdf`, ""],
+    },
+    {
+      name: "a type in the picker",
+      file: UPLOAD,
+      row: null,
+      first: /<span className="([^"]*\bflex-1 font-sans text-row-title[^"]*)">\s*\{t\.displayName\}/,
+      second: /<span className="([^"]*)">\s*\{t\.extensionLabel\}/,
+      texts: ["Spreadsheet", "w".repeat(60)],
+    },
+    {
+      name: "a line of the restore preview",
+      file: "src/components/data-safety/restore-modal.tsx",
+      row: /className="(flex items-start gap-2 text-foreground)"/,
+      first: /<span className="([^"]*)">\s*\{line\.objectType\}/,
+      second: /<span className="([^"]*)">\{line\.description\}/,
+      texts: [`@acme/records:${"a".repeat(65)}`, "The title changes to another value"],
+    },
+  ] as const;
+  for (const { name, file, row, first, second, texts } of PAIRS) {
+    test(`${name}: a long word leaves both sides readable`, async ({ page, baseURL }) => {
+      const source = readFileSync(path.join(__dirname, "../../..", file), "utf8");
+      const read = (pattern: RegExp) => {
+        const found = source.match(pattern)?.[1];
+        expect(found, `${pattern} in ${file}`).toBeDefined();
+        return found!;
+      };
+      const given = {
+        row: row ? read(row) : "flex items-center gap-2.5 px-3 py-2.5",
+        first: read(first),
+        second: second ? read(second) : null,
+        texts,
+      };
+      await page.context().addCookies([{ name: "cinatra-theme-pack", value: "retro", url: baseURL! }]);
+      await page.setViewportSize({ width: 768, height: 900 });
+      await shell(page, "/design-fixtures/conformance");
+      await sidebarState(page, "expanded");
+      const dialog = await openDialog(page, "dialog", () => page.locator('[data-wave-open="dialog"]').click());
+      const boxes = await dialog.evaluate((el, given) => {
+        const part = (className: string, text: string) => {
+          const span = document.createElement("span");
+          span.className = className;
+          span.textContent = text;
+          return span;
+        };
+        const line = document.createElement("div");
+        line.className = given.row;
+        const second = part(given.second ?? "flex-none", given.texts[1]);
+        // The admin's button beside the file name, by its width.
+        if (given.second === null) second.style.cssText = "width: 140px; height: 20px; margin-left: auto;";
+        line.append(part(given.first, given.texts[0]), second);
+        el.replaceChildren(line);
+        const { left, right } = el.getBoundingClientRect();
+        return {
+          left,
+          right,
+          parts: [...line.children].map((child) => {
+            const box = child.getBoundingClientRect();
+            const text = document.createRange();
+            text.selectNodeContents(child);
+            return { right: Math.max(box.right, text.getBoundingClientRect().right), width: box.width };
+          }),
+        };
+      }, given);
+      for (const [index, part] of boxes.parts.entries()) {
+        expect.soft(part.right, `part ${index + 1} ends inside the dialog`).toBeLessThanOrEqual(boxes.right);
+        expect.soft(part.width, `part ${index + 1} is readable`).toBeGreaterThan(80);
+      }
+    });
+  }
+
+  // On a phone whose browser shows its bars, `vh` counts the height without the
+  // bars, and a fixed box stands in the visible part. The body stands in for that
+  // part here: with a transform it is the box that a fixed box is placed in.
+  for (const file of [...OWN_LIMITS.map((entry) => entry.file), UPLOAD]) {
+    test(`${path.basename(file, ".tsx")}: on a phone with its browser bars on it ends in the visible part`, async ({ page }) => {
+      await page.setViewportSize({ width: 360, height: 656 });
+      await shell(page, "/design-fixtures/conformance");
+      const dialog = await openDialog(page, "dialog", () => page.locator('[data-wave-open="dialog"]').click());
+      await page.addStyleTag({
+        content: "html { --banner-height: 24px } body { transform: translateZ(0); height: 600px !important; min-height: 0 !important; overflow: hidden !important }",
+      });
+      if (file === UPLOAD) await dressAsUpload(dialog, `${"abcdefghijklmnopqrstuv ".repeat(16)}data.csv`);
+      else await dressAs(dialog, file, 2_000);
+      const [part, ground, box] = [
+        await edges(page.locator("body")),
+        await edges(page.locator('[data-slot="dialog-overlay"]')),
+        await edges(dialog),
+      ];
+      expect(part.bottom - part.top, "the visible part").toBeCloseTo(600, 0);
+      expect(ground.top - part.top).toBeCloseTo(88, 0);
+      expect(box.bottom - part.top, "the lower edge").toBeLessThanOrEqual(600.5);
+      expect(box.top, "the upper edge").toBeGreaterThanOrEqual(ground.top - 0.5);
+    });
+  }
+
+  // red-first-pin: library-upload: where it fits its list keeps its size
+  test("library-upload: where it fits its list keeps its size", async ({ page }) => {
+    await shell(page, "/design-fixtures/conformance");
+    const dialog = await openDialog(page, "dialog", () => page.locator('[data-wave-open="dialog"]').click());
+    const rows = await edges(await dressAsUpload(dialog));
+    expect(rows.bottom - rows.top).toBeCloseTo(450, 0);
+  });
+
+  test("a dialog with a height limit of its own keeps it", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await shell(page, "/design-fixtures/conformance");
+    const dialog = await openDialog(page, "dialog", () => page.locator('[data-wave-open="dialog"]').click());
+    const own = await dialog.evaluate((el) => {
+      el.classList.add("max-h-[90vh]");
+      const { maxHeight, overflowY } = getComputedStyle(el);
+      return { maxHeight, overflowY };
+    });
+    expect(own).toEqual({ maxHeight: "540px", overflowY: "visible" });
+  });
+
+  test("the command menu is centred beside the sidebar and keeps its own top edge", async ({ page }) => {
+    await shell(page, "/design-fixtures/conformance");
+    const menu = await openDialog(page, "dialog", () => page.keyboard.press("Control+k"));
+    await expectCentred(page, "dialog", false);
+    // One third of the window, as before the centre rule.
+    expect((await edges(menu)).top).toBeCloseTo(page.viewportSize()!.height / 3, 0);
+  });
+
+  test("the marketplace detail is centred beside the sidebar, keeps its own top edge, and is not wider than the area", async ({
+    page,
+  }) => {
+    await shell(page, "/design-fixtures/marketplace-detail-modal");
+    const detail = await openDialog(page, "dialog", () =>
+      page.getByTestId("modal-fixture-populated").getByRole("button", { name: "More details" }).click(),
+    );
+    await expectCentred(page, "dialog", false);
+    const wide = await edges(detail);
+    expect(wide.top).toBeCloseTo(80, 0);
+    expect(wide.right - wide.left).toBeCloseTo(720, 0);
+
+    // The area beside the open sidebar is now smaller than the dialog's 720px.
+    await page.setViewportSize({ width: 800, height: 900 });
+    await sidebarState(page, "expanded");
+    await expectCentred(page, "dialog", false);
+    const part = await contentPart(page);
+    const narrow = await edges(detail);
+    expect(narrow.top).toBeCloseTo(80, 0);
+    expect(narrow.left - part.left).toBeCloseTo(16, 0);
+    expect(part.right - narrow.right).toBeCloseTo(16, 0);
+  });
+
+  for (const pack of ["neutral", "retro"] as const) {
+    test(`${pack}: the marketplace detail lays out its content for its own width, and its name stays clear of the price`, async ({ page, baseURL }) => {
+      await page.context().addCookies([{ name: "cinatra-theme-pack", value: pack, url: baseURL! }]);
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await shell(page, "/design-fixtures/marketplace-detail-modal");
+      const detail = await openDialog(page, "dialog", () =>
+        page.getByTestId("modal-fixture-populated").getByRole("button", { name: "More details" }).click(),
+      );
+      for (const { window, state, beside, columns } of [
+        { window: 1280, state: "expanded", beside: true, columns: "row" },
+        { window: 1000, state: "expanded", beside: true, columns: "row" },
+        { window: 900, state: "expanded", beside: true, columns: "column" },
+        { window: 800, state: "expanded", beside: false, columns: "column" },
+        { window: 800, state: "collapsed", beside: true, columns: "row" },
+      ] as const) {
+        await page.setViewportSize({ width: window, height: 900 });
+        await sidebarState(page, state);
+        await edges(detail);
+        for (const name of ["Research Assistant", "WorkflowOrchestrator", "WorkflowOrchestrationManager"]) {
+          const at = `${name} at ${window}px, sidebar ${state}`;
+          const read = await detail.evaluate((el, value) => {
+            const heading = el.querySelector('[data-slot="marketplace-modal-name"]')!;
+            heading.textContent = value;
+            const text = document.createRange();
+            text.selectNodeContents(heading);
+            const [title, price] = [text, el.querySelector('[data-slot="marketplace-modal-price"]')!].map((part) => {
+              const { top, right, bottom, left } = part.getBoundingClientRect();
+              return { top, right, bottom, left };
+            });
+            return { title, price, columns: getComputedStyle(el.querySelector("dl")!.parentElement!).flexDirection };
+          }, name);
+          const clear = read.title.right <= read.price.left || read.title.bottom <= read.price.top;
+          expect(clear, `${at}: the name does not run into the price`).toBe(true);
+          expect(read.price.top < read.title.bottom, `${at}: the price beside the name`).toBe(beside);
+          expect(read.columns, `${at}: the facts beside the text`).toBe(columns);
+        }
+      }
+    });
+  }
 });

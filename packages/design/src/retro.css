@@ -61,6 +61,8 @@
      theme gives the stock shadcn scale. */
   [data-theme="retro"] {
     --retro-radius-scale: 1;
+    /* The 56px rail of the folded sidebar. */
+    --app-sidebar-width-icon: 3.5rem;
   }
   /* Table: the retro head cell is a mono kicker at 10px, uppercase, with a
      wide tracking. A class that a call site sets wins against each value. */
@@ -384,7 +386,7 @@
      style attribute of the wrapper, and only an important declaration wins
      against a style attribute. */
   [data-theme="retro"] [data-slot="sidebar-wrapper"] {
-    --sidebar-width-icon: 3.5rem !important;
+    --sidebar-width-icon: var(--app-sidebar-width-icon) !important;
   }
   /* Sidebar group label: the uppercase kicker, with the padding of the
      drawing (8px above, 4px below). */

@@ -81,6 +81,62 @@ const HEADER_BAND = [
 const BANNER = '[data-slot="sidebar-container"]:where([data-side])';
 
 /**
+ * The sidebar edge of the host: the state of the shell's sidebar sets the edge
+ * on the root, and the scrims start at it. That is geometry of the application,
+ * so it holds in each pack.
+ */
+const SIDEBAR_EDGE = (state: string) => `:root:has([data-slot="sidebar"][data-state="${state}"] + [data-slot="sidebar-inset"])`;
+const SCRIMS = '[data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"], [data-slot="sheet-overlay"]';
+
+/**
+ * The centre rules of the host: a dialog and an alert dialog stand in the
+ * middle of the ground. That is geometry of the application, so it holds in
+ * each pack. The vertical rule selects the class that centres a dialog on the
+ * window: `top-1/2` in the stock files, `top-[50%]` in the dialogs of the auth
+ * library. A dialog with its own top edge keeps it.
+ */
+const DIALOGS = '[data-slot="dialog-content"], [data-slot="alert-dialog-content"]';
+const DIALOGS_CENTRED = ["dialog", "alert-dialog"]
+  .map((name) => `[data-slot="${name}-content"]:is([class~="top-1/2"], [class~="top-[50%]"])`)
+  .join(", ");
+/**
+ * The same dialogs without a height limit of their own: they get the limit of
+ * the ground. A box that scrolls cuts what a child draws outside it, so a
+ * dialog with no padding, whose children touch its edge, is left out: a focus
+ * ring at its edge stays whole. One that clips by itself loses nothing.
+ */
+const DIALOGS_LIMITED = parts(DIALOGS_CENTRED)
+  .map((part) => `${part}:not([class*="max-h-"], [class~="p-0"]:not([class~="overflow-hidden"]))`)
+  .join(", ");
+
+/**
+ * What the host stylesheet gives the ground in one state of the window and the
+ * sidebar: its left edge, its width, and whether the edge moves. The edge
+ * moves only between two lengths: `auto` does not interpolate, so a change
+ * from or to it is drawn at once.
+ */
+function ground(screen: "wide" | "narrow", state: "expanded" | "collapsed") {
+  const css = read(HOST).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ");
+  const blocks = css.match(/@media \(width >= 48rem\) \{(?: [^{}]+\{[^{}]*\})+ \}/g) ?? [];
+  const block = blocks.find((text) => text.includes("--app-sidebar-edge:")) ?? "";
+  const applied = screen === "wide" ? css : css.replace(block, "");
+  const declarations = (selector: string): Record<string, string | undefined> =>
+    Object.fromEntries(
+      applied
+        .split(` ${selector} {`)
+        .slice(1)
+        .flatMap((rest) => rest.slice(0, rest.indexOf("}")).split(";"))
+        .map((line) => line.split(":").map((part) => part.trim())),
+    );
+  const values = declarations(SIDEBAR_EDGE(state));
+  const rule = declarations(SCRIMS);
+  const resolved = (value?: string) =>
+    value?.replace(/^var\((--[\w-]+), ([^()]+)\)$/, (_, name: string, fallback: string) => values[name] ?? fallback);
+  const left = resolved(rule.left);
+  return { left, width: resolved(rule.width), moves: rule.transition === "left 200ms linear" && left !== "auto" };
+}
+
+/**
  * The placement rules of the host: the sign-in form of the auth library
  * renders the link "Forgot your password?" in the label row, and the host
  * places the link below the field before the script moves it. Each rule
@@ -167,6 +223,7 @@ describe("a host rule outside a layer on a component slot", () => {
       if (REGIONS.some((region) => part.startsWith(`${region} `) || part.startsWith(`${region}\n`))) continue;
       if (part === BANNER) continue;
       if (part.includes(PLACED)) continue;
+      if (parts(DIALOGS_CENTRED).includes(part) || parts(DIALOGS_LIMITED).includes(part)) continue;
       if (LAYERS.includes(part) || HEADER_BAND.some((rule) => rule.split(/,\s*(?![^(]*\))/).includes(part))) continue;
       for (const slot of positive(part).matchAll(/\[data-slot=["']([a-z-]+)["']\]/g)) {
         // A ui file that the registry does not hold is a Cinatra file in
@@ -216,13 +273,18 @@ describe("a host rule outside a layer on a component slot", () => {
     expect(faults).toEqual([]);
   });
 
+  // red-first-expect: Object.is equality
   it("a header band rule of the host holds the top offset, the height of a panel, and nothing more", () => {
     const css = read(HOST).replace(/\/\*[\s\S]*?\*\//g, "");
     for (const rule of HEADER_BAND) {
       const at = css.indexOf(`\n${rule} {`);
       expect(at, `${HOST} holds no rule for ${rule}`).toBeGreaterThan(-1);
       const body = css.slice(css.indexOf("{", at) + 1, css.indexOf("}", at)).replace(/\s+/g, " ").trim();
-      expect(body, rule).toMatch(/^top: 4rem;( height: auto;)?$/);
+      expect(body, rule).toBe(
+        rule.includes("-overlay")
+          ? "top: calc(4rem + var(--banner-height, 0px));"
+          : "top: calc(4rem + var(--banner-height, 0px)); height: auto;",
+      );
     }
   });
 
@@ -235,6 +297,90 @@ describe("a host rule outside a layer on a component slot", () => {
       "top: var(--banner-height, 0px) !important; height: calc(100svh - var(--banner-height, 0px)) !important;",
     );
   });
+
+  // red-first-expect: holds no rule for
+  it("the sidebar edge rules of the host hold the edge and the width, and the ground takes its left edge, width and transition from one rule", () => {
+    const css = read(HOST).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ");
+    for (const [rule, body] of [
+      [SIDEBAR_EDGE("expanded"), "--app-sidebar-edge: var(--app-sidebar-width); --app-sidebar-ground-width: auto;"],
+      [SIDEBAR_EDGE("collapsed"), "--app-sidebar-edge: var(--app-sidebar-width-icon); --app-sidebar-ground-width: auto;"],
+      [
+        SCRIMS,
+        "left: var(--app-sidebar-edge, auto); width: var(--app-sidebar-ground-width, 100%); transition: left 200ms linear;",
+      ],
+    ]) {
+      expect(css, `${HOST} holds no rule for ${rule}`).toContain(` ${rule} { ${body} }`);
+    }
+  });
+
+  // The browser reading of the centre is in tests/e2e/design/app-shell-conformance.spec.ts.
+  // red-first-expect: holds no rule for
+  it("the centre rules of the host hold the centre, the width beside the sidebar and the height limit, and nothing more", () => {
+    const css = read(HOST).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ");
+    for (const [rule, body] of [
+      [DIALOGS, "left: calc(50% + var(--app-sidebar-edge, 0px) / 2); transition: left 200ms linear, width 200ms linear; overflow-wrap: break-word;"],
+      [DIALOGS_CENTRED, "top: calc(50% + (4rem + var(--banner-height, 0px)) / 2);"],
+      [DIALOGS_LIMITED, "max-height: calc(100% - 4rem - var(--banner-height, 0px) - 2rem); overflow-y: auto;"],
+      [
+        `@media (width >= 48rem) { :root:has([data-slot="sidebar"][data-state] + [data-slot="sidebar-inset"]) :is(${DIALOGS})`,
+        "width: calc(100% - var(--app-sidebar-edge) - 2rem);",
+      ],
+    ]) {
+      expect(css, `${HOST} holds no rule for ${rule}`).toContain(` ${rule} { ${body} }`);
+    }
+    // The stock files centre with the class that the vertical rule selects.
+    for (const file of ["dialog", "alert-dialog"]) {
+      expect(read(`${UI}/${file}.tsx`)).toMatch(/fixed top-1\/2 left-1\/2 [^"]*-translate-x-1\/2 -translate-y-1\/2/);
+    }
+    // The one dialog that is left out for its padding scrolls inside by itself.
+    const upload = read("src/components/artifacts/library-upload.tsx");
+    expect(upload).toMatch(/<DialogContent className="flex max-h-\[calc\(100%-4rem-var\(--banner-height,0px\)-2rem\)\] max-w-xl flex-col gap-0 p-0">\s*\{dialog === "marketplace" \? <MarketplaceTabPanel \/>/);
+    expect(upload).toContain('<div className="max-h-[50vh] overflow-y-auto">');
+    // The auth library draws its dialogs from its own file, in the same slot.
+    const library = "node_modules/@daveyplate/better-auth-ui/dist";
+    const drawn = readdirSync(path.join(ROOT, library))
+      .filter((name) => name.endsWith(".js"))
+      .map((name) => read(`${library}/${name}`))
+      .filter((source) => source.includes('"data-slot": "dialog-content"'));
+    expect(drawn.length).toBeGreaterThan(0);
+    for (const source of drawn) {
+      expect(source).toMatch(/fixed top-\[50%\] left-\[50%\] [^"]*translate-x-\[-50%\] translate-y-\[-50%\]/);
+    }
+  });
+
+  // red-first-expect: gives the widths no value on the root
+  it("the sidebar and the ground read the two widths from the root, and the two edge rules stand in the block for a wide screen", () => {
+    const css = read(HOST).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ");
+    const sidebar = read(`${UI}/sidebar.tsx`);
+    const stockWidth = (name: string) => sidebar.match(new RegExp(`const ${name} = "([^"]+)"`))?.[1];
+    expect(css, `${HOST} gives the widths no value on the root`).toContain(
+      `@layer base { :where(:root) { --app-sidebar-width: ${stockWidth("SIDEBAR_WIDTH")}; ` +
+        `--app-sidebar-width-icon: ${stockWidth("SIDEBAR_WIDTH_ICON")}; } }`,
+    );
+    expect(css, `${HOST} holds no block for a wide screen with the two edge rules`).toContain(
+      `@media (width >= 48rem) { ${SIDEBAR_EDGE("expanded")} { --app-sidebar-edge: var(--app-sidebar-width); ` +
+        `--app-sidebar-ground-width: auto; } ${SIDEBAR_EDGE("collapsed")} { ` +
+        `--app-sidebar-edge: var(--app-sidebar-width-icon); --app-sidebar-ground-width: auto; } }`,
+    );
+    const provider = read("src/components/app-shell.tsx").match(/<SidebarProvider\b[\s\S]*?<AppSidebar\b/)?.[0];
+    expect(provider).toContain('"--sidebar-width": "var(--app-sidebar-width)"');
+    expect(provider).toContain('"--sidebar-width-icon": "var(--app-sidebar-width-icon)"');
+  });
+
+  // One case for each state of the window and the sidebar. In a narrow window
+  // the stored state of the sidebar does not place the ground, and a change
+  // across the 48rem line goes from or to `auto`, so it is drawn at once.
+  it.each([
+    ["wide", "expanded", "var(--app-sidebar-width)", "auto", true],
+    ["wide", "collapsed", "var(--app-sidebar-width-icon)", "auto", true],
+    ["narrow", "expanded", "auto", "100%", false],
+    ["narrow", "collapsed", "auto", "100%", false],
+  ] as const)(
+    "in a %s window with the sidebar %s the ground has the left edge %s and the width %s, and the edge moves: %s",
+    (screen, state, left, width, moves) => {
+      expect(ground(screen, state)).toEqual({ left, width, moves });
+    },
+  );
 
   it("a placement rule of the host holds the display or the order, and nothing more", () => {
     const css = read(HOST).replace(/\/\*[\s\S]*?\*\//g, "");

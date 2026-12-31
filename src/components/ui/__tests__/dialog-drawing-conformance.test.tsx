@@ -106,7 +106,7 @@ describe('clause: "Overlay top: 4rem so it doesn\'t cover the navbar."', () => {
     // its top edge one navbar down, in each pack.
     expect(overlay.className).toContain("inset-0");
     const host = readFileSync(resolve(process.cwd(), "src/app/globals.css"), "utf8");
-    expect(host).toMatch(/\n\[data-slot="dialog-overlay"\]:where\(\[data-state\]\) \{\s*top: 4rem;\s*\}/);
+    expect(host).toMatch(/\n\[data-slot="dialog-overlay"\]:where\(\[data-state\]\) \{\s*top: calc\(4rem \+ var\(--banner-height, 0px\)\);\s*\}/);
   });
 });
 
