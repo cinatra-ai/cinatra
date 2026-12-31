@@ -340,8 +340,15 @@ function ownSkillFolder(skill: PersistedSkill, packageName: string, skills: read
     return folder!;
   }
   const own = packageName.replace(/^@/, "");
+  const origin = packageOrigin(skill, packageName);
   // No vendor name starts with "_".
-  return skill.id.startsWith("github:") ? `_github/${own}` : own;
+  return origin ? `_${origin}/${own}` : own;
+}
+
+/** Where the package came from, when the skill's id says so: `<origin>:<package>:<skill>`. */
+function packageOrigin(skill: PersistedSkill, packageName: string): string | undefined {
+  const end = skill.id.indexOf(`:${packageName}:`);
+  return end > 0 ? skill.id.slice(0, end) : undefined;
 }
 
 export function createSkillsPrimitiveHandlers() {
@@ -1057,7 +1064,7 @@ export function createSkillsPrimitiveHandlers() {
         // is saved as one, and none is saved as a personal skill.
         const ownPackage = ownership === "own" ? installedSkillPackageName(existing) : null;
         const level = existing.level ?? "system";
-        const ofAgent = Boolean(existing.agentId) || (level === "agent" && !existing.id.startsWith("github:"));
+        const ofAgent = Boolean(existing.agentId) || (level === "agent" && ownPackage && !packageOrigin(existing, ownPackage));
         const updated = await upsertSkill({
           skillId: existing.id,
           ...(ownPackage
