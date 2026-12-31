@@ -1,7 +1,8 @@
 /**
- * The line below the title of the page Installations is never cut (cinatra#8894): on a narrow
- * window it takes a second line. The page has one header with the list and one without a
- * configured instance; both are the real ones, the reads behind the list are doubles.
+ * The line below the title of the page Installations takes a second line where it needs one
+ * (cinatra#8894). This test reads the classes of the line and of the header around it; it
+ * measures no width. The page has one header with the list and one without a configured
+ * instance; both are the real ones, the reads behind the list are doubles.
  */
 import { isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -37,7 +38,7 @@ function headerOf(node: ReactNode): string | null {
 
 // red-first-expect: Cannot find package
 describe("the header of the page Installations", () => {
-  it.each(["with the list", "before the instance is configured"])("never cuts the line below its title: %s", async (state) => {
+  it.each(["with the list", "before the instance is configured"])("has no class that cuts the line below its title or keeps it on one line: %s", async (state) => {
     instance.identity = state === "with the list" ? { instanceNamespace: "vendora" } : null;
     const { default: InstallationsPage } = await import("@/app/configuration/extensions/installations/page");
     const { RegistryCatalogScreen } = await import("@cinatra-ai/extensions/screens");
@@ -45,8 +46,11 @@ describe("the header of the page Installations", () => {
     if (isValidElement(page) && page.type === RegistryCatalogScreen) page = await RegistryCatalogScreen({});
     const header = headerOf(page);
     expect(header).toMatch(/<h1[^>]*>Installations<\/h1>/);
-    const line = header!.match(/<p class="([^"]*)">Manage installed agents, skills, connectors, and artifacts\.<\/p>/);
-    expect(line?.[1]).toBeTruthy();
-    expect(line![1]).not.toMatch(/line-clamp|truncate/);
+    // The exact element: a class or a style more, or one fewer, is a change to read here.
+    expect(header!.match(/<p [^>]*>Manage installed agents[^<]*<\/p>/)?.[0]).toBe(
+      '<p class="mt-1 max-w-[64ch] text-sm text-pretty leading-[1.55] text-muted-foreground">' +
+        "Manage installed agents, skills, connectors, and artifacts.</p>",
+    );
+    expect(header).not.toMatch(/line-clamp|truncate|text-ellipsis|text-nowrap|whitespace-|overflow-|\bh-\d|max-h-|style=/);
   });
 });
