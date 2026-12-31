@@ -613,7 +613,7 @@ export function scan(repoRoot = REPO_ROOT) {
     const values = (symbol?.declarations ?? []).filter((d) => !ts.isTypeAliasDeclaration(d) && !ts.isInterfaceDeclaration(d)); // a type can have the same name
     return !values.length || values.some((d) => !(ts.isFunctionDeclaration(d) || ((ts.isVariableDeclaration(d) || ts.isParameter(d)) && ts.isIdentifier(d.name))) || (!wasSeen(seen, open, d) && declarationUnread(d, seen, open)));
   };
-  /** True for a member of an enum, and for a field of a class that is written as a text or a number: nothing else stands in its type. */
+  /** True for a member of an enum, and for a static field of a class that is written as a text or a number: nothing else stands in its type. */
   const isWrittenText = (d) => ts.isEnumMember(d) || (ts.isPropertyDeclaration(d) && !d.type && d.initializer !== undefined && ts.isLiteralExpression(d.initializer));
   /** `valueUnread` for a member taken out of a value: `a.b`, `a["b"]`, `a[KEY]` or `a[0]`. The type of a key says which members it can name. */
   const accessUnread = (node, seen, open) => {
@@ -629,8 +629,9 @@ export function scan(repoRoot = REPO_ROOT) {
     const indexed = checker.getIndexInfosOfType(from).map((info) => info.type);
     if (isMadeNarrower(name ?? node, [...members.filter(Boolean).map((m) => checker.getTypeOfSymbol(m)), ...indexed])) return true;
     if (inBrackets && keyUnread(node.argumentExpression, from)) return true;
-    if (members.length && members.every((m) => m?.declarations?.length && m.declarations.every(isWrittenText))) return false;
-    if (declared(checker.getSymbolAtLocation(object))?.flags & ts.SymbolFlags.Namespace) return members.some((m) => !m || symbolUnread(declared(m), seen, open));
+    const holder = declared(checker.getSymbolAtLocation(object))?.flags;
+    if (holder & (ts.SymbolFlags.Enum | ts.SymbolFlags.Class) && members.length && members.every((m) => m?.declarations?.length && m.declarations.every(isWrittenText))) return false;
+    if (holder & ts.SymbolFlags.Namespace) return members.some((m) => !m || symbolUnread(declared(m), seen, open));
     // An element of a list is taken as a whole.
     if (inBrackets && isList(from) && keyTypes.every((t) => t.flags & ts.TypeFlags.NumberLike)) return valueUnread(object, seen, open);
     if (!isKnown) return open || valueUnread(object, seen, true);

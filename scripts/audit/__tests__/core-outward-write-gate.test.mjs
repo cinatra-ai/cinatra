@@ -1655,7 +1655,7 @@ it("60 what chooses a function counts for `Parameters` and `ReturnType`, also wh
   expect(typesIn(inFiles(chosen))).toEqual(["src/lib/parts.ts type Both", ...chosen.map((_, i) => ["src/lib/form-", i, ".ts type T"].join(""))].sort());
 }, 240_000);
 
-it("61 a member of an enum and a field of a class that is a text are known, as a name and as a key", () => {
+it("61 a member of an enum and a static field of a class that is a text are known, as a name and as a key", () => {
   const names = "enum Field { Due = 'dueDate', Row = 'row' } class Names { static readonly due = 'dueDate'; static readonly row = 'row'; }";
   const held = "declare const held: { row: { dueDate: string } }; ";
   const forms = [
@@ -1668,6 +1668,9 @@ it("61 a member of an enum and a field of a class that is a text are known, as a
     ...["Field.Row", "Field['Row']", "Names.row"].map((key) => `${held} const taken = held[${key}]; ${LATER}`),
   ];
   expect(typesIn(inFiles(forms.map((form) => `${names} ${form}`)))).toEqual(["src/lib/parts.ts type Both", ...forms.map((_, i) => ["src/lib/form-", i, ".ts type T"].join(""))].sort());
+  // A field of an instance is known only as far as the instance is.
+  const picked = (key) => typesIn(inFiles([`class Role { readonly key = 'role' } class Deadline { readonly key = 'deadline' } declare const by: { role: Role; deadline: Deadline }; declare const key: ${key}; const one = by[key]; export type T = Record<typeof one.key | 'title', string>;`]));
+  expect(picked("('role' | 'deadline') & keyof React.HTMLAttributes<HTMLElement>")).toEqual(["src/lib/parts.ts type Both"]);
 }, 240_000);
 
 it("59 a value with `satisfies` is not read, unless `as const` stands before it, and a text that is put together counts by its parts", () => {
