@@ -144,6 +144,7 @@ describe("assert-generated-maps-omit — the scope-free short-name file", () => 
 
 describe("the manifest generator and the list of the pinned model providers", () => {
   const FACTS = "packages/extensions/check/src/model-provider-facts.mjs";
+  const DESCRIPTORS = "packages/connectors-catalog/src/descriptors.mjs";
   const PROVIDER = "@example-org/spark-connector";
   const COMMITTED = 'export const PINNED_MODEL_FACTS = { libraries: ["@spark/new-sdk"], hosts: [] };\n';
 
@@ -165,7 +166,9 @@ describe("the manifest generator and the list of the pinned model providers", ()
     write(root, "cinatra-required-extensions.lock.json", JSON.stringify({ packages: [] }));
     write(root, FACTS, COMMITTED);
     // No connector of core's catalogue is in this tree; with it, every full check would fail for that alone.
-    write(root, "packages/connectors-catalog/src/descriptors.mjs", "export const CONNECTOR_DESCRIPTORS = [];\n");
+    // Every other export of the real file stays: the generator may import more of them.
+    copyFileSync(path.join(root, DESCRIPTORS), path.join(root, path.dirname(DESCRIPTORS), "real-descriptors.mjs"));
+    write(root, DESCRIPTORS, 'export * from "./real-descriptors.mjs";\nexport const CONNECTOR_DESCRIPTORS = [];\n');
     const generate = (...args) => spawnSync(process.execPath, [path.join(root, GENERATOR), ...args], { encoding: "utf8" });
     return { root, head, generate, list: () => readFileSync(path.join(root, FACTS), "utf8") };
   }
