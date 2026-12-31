@@ -72,12 +72,13 @@ reads JSON with comments, including `tsconfig.json`.
 
 ## What counts
 
-The check looks for model ids as whole words in these texts. It does not read
-templates with substitutions. A tagged template whose written text differs from
-its cooked text counts only as a whole text.
+The check looks for model ids as whole words in these texts. A tagged template
+whose written text differs from its cooked text counts only as a whole text.
+CRLF line ends are read as LF.
 
 - String literals, including sentences, SQL, quoted keys and JSX attributes.
 - Templates without substitutions.
+- The fixed parts of a template with substitutions, as the table below says.
 - JSX text.
 - JSON keys and string values. JSON supplies model matches only.
 
@@ -93,8 +94,43 @@ Two occurrences in one sentence count twice. The report gives
 the line of each match, or the start of the piece if escapes change the text.
 The base and current files use the same rules.
 
-A skill name counts only as a whole string literal, a whole template
-without substitutions or a whole trimmed JSX text node. A quoted key counts.
+The TypeScript parser gives the fixed parts of a template with substitutions:
+the head, each middle and the tail. The check reads each part by itself, in an
+expression, a tagged template and a template type. An id at an edge where a
+substitution stands is no whole word, because the value can continue it. The
+same holds when only a point stands between them.
+
+| Text, with the declared id `example-5` | Outcome |
+|---|---|
+| Head: `` `Use example-5 or ${a}` `` | Reports the id. |
+| Middle: `` `${a} example-5 ${b}` `` | Reports the id. |
+| Tail: `` `${a}('example-5')` `` | Reports the id. |
+| Tagged template written as read: `` tag`Use example-5 or ${a}` `` | Reports the id. |
+| Template type: `` type X = `Use example-5 or ${string}` `` | Reports the id. |
+| Template inside a substitution: `` `${`Use example-5 or ${a}`}` `` | Reports the id. |
+| The edge without a substitution: `` `example-5 ${a}` ``, `` `${a} example-5` `` | Reports the id. |
+| The id in two parts of one template | Counts two, each with its line. |
+| A substitution touches the id: `` `example-5${a}` ``, `` `${a}example-5` ``, `` `${a}example-5${b}` `` | Ignores it. |
+| Only a point stands between them: `` `example-5.${a}` ``, `` `${a}.example-5` `` | Ignores it. |
+| Tagged template part written another way than read | Ignores it. |
+| An id of letters and digits alone in a part | Ignores it. |
+
+A skill name counts in two places:
+
+- as a whole string literal, a whole template without substitutions or a whole
+  trimmed JSX text node. A quoted key counts.
+- as a whole word in a fixed part of a template with substitutions
+  (cinatra#8333). The rules for words, edges, lines and tagged templates are the
+  same as for a model id in such a part.
+
+| Text, with the declared skill `example-page-writing` | Outcome |
+|---|---|
+| `"example-page-writing"` | Reports the name. |
+| `` `Use example-page-writing for ${a}` ``, `` `${a}:example-page-writing` ``, `` `skills/example-page-writing/${a}` `` | Reports the name. |
+| `"Use example-page-writing."`, `` `Use example-page-writing.` `` | Ignores it. |
+| `` `example-page-writing-extra ${a}` `` | Ignores it. |
+| A substitution touches the name, or only a point stands between them: `` `example-page-writing${a}` ``, `` `${a}.example-page-writing` `` | Ignores it. |
+| The name equals a background job of core | Ignores it. |
 
 The job module is `src/lib/background-jobs-names.ts`. The check copies it
 into an empty folder and loads it alone from that copy.
@@ -133,7 +169,8 @@ model and skill scan. Each unlisted match fails the check.
 | Original text | A file with its own wording | Passes when no line matches. |
 | Tests and fixtures | Excluded test and fixture files | Never opens them. |
 | Comment | Quoted text in a comment | Ignores it. |
-| Template with substitutions | Template text around substitutions | Ignores it. |
+| Template with substitutions | A fixed part (head, middle or tail) containing a complete line, also directly beside a substitution (cinatra#8333) | Reports the line at its place. |
+| Line cut by a substitution | A line that stands in two parts of a template, or in one part without its end | Ignores it. |
 | Line assembled at runtime | Parts of a line in separate literals | Leaves the parts separate and reports no match. |
 | Display name | `assistant.displayName` | Ignores it. |
 | Missing config | No `cinatra/config.json` | Adds no lines. |
@@ -141,7 +178,7 @@ model and skill scan. Each unlisted match fails the check.
 | Invalid JSON | Config that cannot be parsed as JSON | Fails the check. |
 | Invalid assistant | A present `assistant` that is null, an array or a primitive | Fails the check. |
 | Invalid persona | A missing, empty or non-string `assistant.persona` | Fails the check. |
-| Recorded count | A `persona` entry whose value is the trimmed line | Counts each containing literal once per line. Only the exact count passes. |
+| Recorded count | A `persona` entry whose value is the trimmed line | Counts each containing literal, or fixed part of a template, once per line. Only the exact count passes. |
 | New entry | A persona entry absent from the base list | Fails even when the pin moved and core already held the line. |
 | Dropped entry | The recorded file after the declaration disappears | Rejects removal while a literal still contains the line. |
 | Missing development checkout | A development-only pack without a checkout | Names the pack and skips it. |
@@ -151,7 +188,9 @@ model and skill scan. Each unlisted match fails the check.
 `core-declared-value-gate.recorded.json` records a count and an issue for
 each kind, file and value. For a tool, the value is its full name.
 
-The list must say `"stage": 3`. It may be empty.
+The list must say `"stage": 4`. It may be empty. The reading of skill names and
+persona lines in templates with substitutions found no place on main, so it
+came without a new stage.
 Every match needs an entry with the exact count.
 Lower the count as matches disappear. Remove an entry only when its last
 match leaves the file. This holds even if the pack or declaration goes away.
@@ -180,8 +219,8 @@ Higher counts and new tool or persona entries fail. A new model entry or a new
 skill entry needs all of the following.
 
 - The base file and both base locks must parse.
-- The same file must hold at least the recorded number of whole matches
-  at the base.
+- The same file must hold at least the recorded number of matches at the
+  base, read by the same rules.
 - The check must read every pinned pack. It names unread packs.
 - At least one pack must declare the value. Each declaring pack must be new
   to both locks or have a different `resolvedSha` from the base.
@@ -196,10 +235,12 @@ the base comparison.
 
 The check skips comments, regular expressions and unquoted property names.
 It does not assemble ids at run time, as in `"example-" + n` or
-`example-${n}`. It reads no part of a template with substitutions. An id made
-of letters and digits alone counts only as the whole piece after trimming.
-Skill names count only as a whole literal. Only persona lines also match inside
-longer text for that kind.
+`example-${n}`. In a template with substitutions it reads no id and no skill
+name that touches a substitution. An id made of letters and digits alone
+counts only as a whole text after trimming.
+Inside longer text without a substitution a skill name does not count. In a
+part of a template with a substitution it counts, also in a sentence.
+JSON files are read for model ids only.
 
 The tool check covers only inventory registrations. A place can also
 appear in the border ledger.
@@ -223,9 +264,3 @@ marked `passthrough`.
 
 A checkout holds only the pinned commit of a pack. For a moved pin the
 check therefore compares the two pins, not the two manifests.
-
-## Next stage
-
-- Read model ids in templates with substitutions, by their written text.
-- Check skill names in templates with substitutions.
-- Check persona lines in templates with substitutions.

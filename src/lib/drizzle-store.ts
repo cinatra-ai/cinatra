@@ -18,7 +18,7 @@ import { triggerSchemaQueries } from "@/lib/trigger-schema"; // cinatra#2569 —
 import { triggerScheduleProposalSchemaQueries } from "@/lib/trigger-schedule-proposal-schema"; // cinatra#2569 — the two NET-NEW proposal tables, born in their leaf
 import { assistantRegistrySchemaQueries, assistantPauseSchemaQueries } from "@/lib/assistant-registry-schema";
 import { orgWriteSchemaQueries } from "@/lib/org-write-schema";
-import { extensionUpdateReadModelSchemaQueries } from "@/lib/extension-update-read-model-schema"; import { connectorInstanceToolPolicySchemaQueries } from "@/lib/connector-instance-tool-policy-schema"; import { connectorInstanceServerSchemaQueries } from "@/lib/connector-instance-server-schema"; import { connectorInstancePendingCallSchemaQueries } from "@/lib/connector-instance-pending-call-schema"; import { connectorInstanceConfirmationPolicySchemaQueries } from "@/lib/connector-instance-confirmation-policy-schema"; import { connectorInstanceNativeInjectionSchemaQueries } from "@/lib/connector-instance-native-injection-schema"; import { reviewIslandGrantSchemaQueries } from "@/lib/review-island-grant-schema"; import { lentActionGrantSchemaQueries } from "@/lib/lent-action-grant-schema"; import { agentRunCreatedAtSchemaQueries, agentRunStartedBySchemaQueries, agentRunPauseClaimSchemaQueries, agentRunConnectorInstanceBindingSchemaQueries, agentRunPauseSendAliveSchemaQueries, agentRunExecutionSecondsLeftSchemaQueries, agentRunWaitingConversationSchemaQueries, agentRunOptionalStepFailureSchemaQueries, agentRunModelSchemaQueries } from "@/lib/agent-run-created-at-schema"; import { agentRunLifecycleMomentSchemaQueries } from "@/lib/agent-run-lifecycle-moment-schema"; import { memoryPromotionRequestSchemaQueries } from "@/lib/objects/memory-promotion-request-schema"; import { agentRunAssignmentScopeSchemaQueries, agentRunWriteConsentSchemaQueries } from "@/lib/assignment-scope"; import { agentAssignedContextSchemaQueries } from "@/lib/agent-assigned-context-schema"; import { agentTemplateRunGateSchemaQueries } from "@/lib/extension-grant-schema"; // cinatra#2754 — the island credential's NET-NEW single-use ledger, born in its leaf; the import RIDES this line because the file-size ratchet's ceiling may only shrink
+import { extensionUpdateReadModelSchemaQueries, extensionCreationRequestSchemaQueries } from "@/lib/extension-update-read-model-schema"; import { connectorInstanceToolPolicySchemaQueries } from "@/lib/connector-instance-tool-policy-schema"; import { connectorInstanceServerSchemaQueries } from "@/lib/connector-instance-server-schema"; import { connectorInstancePendingCallSchemaQueries } from "@/lib/connector-instance-pending-call-schema"; import { connectorInstanceConfirmationPolicySchemaQueries } from "@/lib/connector-instance-confirmation-policy-schema"; import { connectorInstanceNativeInjectionSchemaQueries } from "@/lib/connector-instance-native-injection-schema"; import { reviewIslandGrantSchemaQueries } from "@/lib/review-island-grant-schema"; import { lentActionGrantSchemaQueries } from "@/lib/lent-action-grant-schema"; import { agentRunCreatedAtSchemaQueries, agentRunStartedBySchemaQueries, agentRunPauseClaimSchemaQueries, agentRunConnectorInstanceBindingSchemaQueries, agentRunPauseSendAliveSchemaQueries, agentRunExecutionSecondsLeftSchemaQueries, agentRunWaitingConversationSchemaQueries, agentRunOptionalStepFailureSchemaQueries, agentRunModelSchemaQueries } from "@/lib/agent-run-created-at-schema"; import { agentRunLifecycleMomentSchemaQueries } from "@/lib/agent-run-lifecycle-moment-schema"; import { memoryPromotionRequestSchemaQueries } from "@/lib/objects/memory-promotion-request-schema"; import { agentRunAssignmentScopeSchemaQueries, agentRunWriteConsentSchemaQueries } from "@/lib/assignment-scope"; import { agentAssignedContextSchemaQueries } from "@/lib/agent-assigned-context-schema"; import { agentTemplateRunGateSchemaQueries } from "@/lib/extension-grant-schema"; // cinatra#2754 — the island credential's NET-NEW single-use ledger, born in its leaf; the import RIDES this line because the file-size ratchet's ceiling may only shrink
 import { skillLifecycleSchemaQueries, skillEfficacySchemaQueries, skillBundleSchemaQueries, skillUploadConsentSchemaQueries, agentAssignedSkillsSchemaQueries, skillMatchRunContextDdl } from "@/lib/skill-lifecycle-schema";
 import { chatCaptureSchemaQueries } from "@/lib/chat-capture-schema";
 import {
@@ -213,23 +213,6 @@ function addConstraintIfAbsentSql(schemaName: string, table: string, constraint:
             ADD CONSTRAINT ${constraint}
             ${ddl};
         END IF;`;
-}
-
-/**
- * cinatra#1456: the partial expression indexes on the email correlation keys in
- * `objects.data`, shared between the bootstrap DDL (buildCreateStoreSchemaQueries)
- * and the operator-upgrade migration (core__0062). Exported as data so the
- * migration + its contract test build the EXACT same DDL. `objects_data_contact_idx`
- * leads with connectorId because a provider-native contactId is only meaningful
- * within its connector (the contact view filters connectorId AND contactId).
- */
-export function buildEmailCorrelationIndexQueries(schemaName: string): QueryInput[] {
-  const t = `"${schemaName.replaceAll('"', '""')}"."objects"`;
-  return [
-    { text: `CREATE INDEX IF NOT EXISTS objects_data_thread_idx ON ${t} (org_id, (data->>'threadId')) WHERE data->>'threadId' IS NOT NULL` },
-    { text: `CREATE INDEX IF NOT EXISTS objects_data_campaign_idx ON ${t} (org_id, (data->>'campaignId')) WHERE data->>'campaignId' IS NOT NULL` },
-    { text: `CREATE INDEX IF NOT EXISTS objects_data_contact_idx ON ${t} (org_id, (data->>'connectorId'), (data->>'contactId')) WHERE data->>'contactId' IS NOT NULL` },
-  ];
 }
 
 export function buildCreateStoreSchemaQueries(schemaName: string): QueryInput[] {
@@ -518,8 +501,8 @@ END $$` },
       END $$;` },
 
     // Connection identity (cinatra#950/#951): one row per saved external
-    // connection, OWNED by its creator (owner_user_id NOT NULL by contract —
-    // the core__0014 backfill resolves legacy owners, aborting over NULL).
+    // connection, OWNED by its creator (owner_user_id NOT NULL by contract:
+    // a row without an owner is never written).
     // The legacy Nango blob (metadata 'connector_config:nango_connections')
     // stays the TOKEN VAULT; the GRANT is a per-connection row in the
     // polymorphic extension_access_policy (the _v3 bump above), never a
@@ -1032,16 +1015,6 @@ END $$` },
 END $$` },
     // Index must come after the migration block so model_name exists on old-schema tables
     { text: `CREATE UNIQUE INDEX IF NOT EXISTS model_pricing_provider_model_idx ON "${schemaName.replaceAll('"', '""')}"."model_pricing" (provider, model_name)` },
-    // Seed model_pricing with initial values (idempotent — ON CONFLICT DO NOTHING)
-    // TODO: ALL pricing values are LOW confidence — verify against current provider pricing pages
-    { text: `INSERT INTO "${schemaName.replaceAll('"', '""')}"."model_pricing" (id, provider, model_name, input_cost_per_million, output_cost_per_million, cache_read_per_million, source, updated_at)
-    VALUES
-      ('seed-openai-gpt5', 'openai', 'gpt-5', 2.50000000, 10.00000000, 1.25000000, 'litellm', now()),
-      ('seed-openai-gpt4o', 'openai', 'gpt-4o', 2.50000000, 10.00000000, 1.25000000, 'litellm', now()),
-      ('seed-openai-gpt4o-mini', 'openai', 'gpt-4o-mini', 0.15000000, 0.60000000, 0.07500000, 'litellm', now()),
-      ('seed-anthropic-sonnet', 'anthropic', 'claude-sonnet-4-5-20250929', 3.00000000, 15.00000000, 0.30000000, 'litellm', now()),
-      ('seed-anthropic-opus', 'anthropic', 'claude-opus-4', 15.00000000, 75.00000000, 1.50000000, 'litellm', now())
-    ON CONFLICT DO NOTHING` },
     // legacy_costs table for @cinatra-ai/metric-cost-api
     { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."legacy_costs" (
       id text PRIMARY KEY,
@@ -1341,30 +1314,12 @@ END $$`,
       excluded boolean NOT NULL DEFAULT false
     )` },
     { text: `CREATE INDEX IF NOT EXISTS agent_run_hitl_prompts_run_id_agent_idx ON "${schemaName.replaceAll('"', '""')}"."agent_run_hitl_prompts" (run_id, agent_id)` },
+    { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_run_hitl_prompts" ADD COLUMN IF NOT EXISTS answered_by text` },
     // submitted_values jsonb: structured renderer payload for HITL submission trail
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_run_hitl_prompts" ADD COLUMN IF NOT EXISTS submitted_values jsonb` },
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_run_hitl_prompts" ADD COLUMN IF NOT EXISTS schema_snapshot jsonb` },
     // Nullable server receipt: legacy captures remain unconfirmed, with no backfill.
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_run_hitl_prompts" ADD COLUMN IF NOT EXISTS dispatch_receipt jsonb` },
-    // agent_run_test_sends: per-action idempotency + crash ledger for the run-scoped
-    // test-delivery send primitive (#1625, DESIGN-V3 contract (4)). TWIN of
-    // migrations/core/core__0067 — the two DDLs MUST stay identical.
-    { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."agent_run_test_sends" (
-      id text PRIMARY KEY,
-      run_id text NOT NULL REFERENCES "${schemaName.replaceAll('"', '""')}"."agent_runs"(id) ON DELETE CASCADE,
-      submission_id text NOT NULL,
-      seq integer NOT NULL,
-      status text NOT NULL DEFAULT 'sending',
-      recipient_email text,
-      selected_draft_ids jsonb NOT NULL,
-      result_json jsonb,
-      claimed_at timestamptz NOT NULL DEFAULT now(),
-      lease_expires_at timestamptz NOT NULL,
-      created_at timestamptz NOT NULL DEFAULT now(),
-      updated_at timestamptz NOT NULL DEFAULT now()
-    )` },
-    { text: `CREATE UNIQUE INDEX IF NOT EXISTS agent_run_test_sends_run_id_submission_id_uniq ON "${schemaName.replaceAll('"', '""')}"."agent_run_test_sends" (run_id, submission_id)` },
-    { text: `CREATE INDEX IF NOT EXISTS agent_run_test_sends_run_id_idx ON "${schemaName.replaceAll('"', '""')}"."agent_run_test_sends" (run_id)` },
     // agent_run_output_derivations: transactional outbox for the produces-scoped
     // capture of an unbound agent run's final output (cinatra#1893, epic #1883
     // A5). ONE row per non-empty WayFlow terminal-success run, written ATOMICALLY
@@ -1400,7 +1355,7 @@ END $$`,
     // spread keeps them executed core-store DDL, so the schema-migration gate
     // still reads them; cinatra#2648 taught its classifier this exact shape.
     ...triggerSchemaQueries(schemaName),
-    ...triggerScheduleProposalSchemaQueries(schemaName), ...reviewIslandGrantSchemaQueries(schemaName), ...lentActionGrantSchemaQueries(schemaName), ...agentRunWriteConsentSchemaQueries(schemaName),...memoryPromotionRequestSchemaQueries(schemaName), // cinatra#1381 — memory row promotion's NET-NEW request ledger, born in its leaf beside its artifact sibling; additive-only, no numbered twin (a new table needs none). Rides this spread-only line for the same ratchet reason as the import: this module sits at its file-size ceiling, which may only ever shrink. // cinatra#2932 (lifecycle-b W5a) — the LENT-ACTION GRANT's NET-NEW single-use ledger: one row per grant the send minted, spent by one atomic DELETE at the tool call, so "consumed by its first use" is a fact about the world rather than a property of a signed string. Born in its leaf, additive-only, no numbered twin (a new table needs none). Rides this line for the same ratchet reason as the import. cinatra#2754 — one row per minted island address, spent once; rides this line for the same ratchet reason as the import
+    ...triggerScheduleProposalSchemaQueries(schemaName), ...reviewIslandGrantSchemaQueries(schemaName), ...lentActionGrantSchemaQueries(schemaName), ...agentRunWriteConsentSchemaQueries(schemaName),...memoryPromotionRequestSchemaQueries(schemaName), ...extensionCreationRequestSchemaQueries(schemaName), // cinatra#6304 — the NET-NEW proposal table of artifact types and skill packages made in the chat, born in its leaf; additive-only, rides this line for the same ratchet reason. // cinatra#1381 — memory row promotion's NET-NEW request ledger, born in its leaf beside its artifact sibling; additive-only, no numbered twin (a new table needs none). Rides this spread-only line for the same ratchet reason as the import: this module sits at its file-size ceiling, which may only ever shrink. // cinatra#2932 (lifecycle-b W5a) — the LENT-ACTION GRANT's NET-NEW single-use ledger: one row per grant the send minted, spent by one atomic DELETE at the tool call, so "consumed by its first use" is a fact about the world rather than a property of a signed string. Born in its leaf, additive-only, no numbered twin (a new table needs none). Rides this line for the same ratchet reason as the import. cinatra#2754 — one row per minted island address, spent once; rides this line for the same ratchet reason as the import
     // project_dispatch_attempts + project_leases: the dynamic-dispatch
     // primitive's dispatch-attempt ledger + project-level lease (cinatra#1032
     // deliverable 2). DDL lives in the projectDispatchSchemaQueries leaf
@@ -1429,31 +1384,6 @@ END $$`,
       PRIMARY KEY (run_id, node_id)
     )` },
     { text: `CREATE INDEX IF NOT EXISTS agent_run_trigger_waits_expected_release_at_idx ON "${schemaName.replaceAll('"', '""')}"."agent_run_trigger_waits" (expected_release_at) WHERE expected_release_at IS NOT NULL` },
-    // email_send_events: append-only ledger of every
-    // delivery attempt. Keyed by (org_id, recipient_email_normalized, ...)
-    // so recipient selection can filter out contacts emailed recently
-    // in any campaign. The caller supplies cooldownDays, defaulting to 30.
-    // Status enum: attempted (started), sent (delivered), skipped (filtered
-    // by cooldown or dev-mode redirect), failed (provider error), replied
-    // (reply received within cooldown window). idempotency_key UNIQUE
-    // prevents twin-fire writes from the send executor.
-    { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."email_send_events" (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      org_id text NOT NULL,
-      agent_package_name text NOT NULL,
-      agent_template_id text NOT NULL,
-      campaign_id text,
-      channel text NOT NULL DEFAULT 'email',
-      recipient_email_normalized text NOT NULL,
-      contact_id text,
-      run_id text NOT NULL REFERENCES "${schemaName.replaceAll('"', '""')}"."agent_runs"(id) ON DELETE CASCADE,
-      status text NOT NULL CHECK (status IN ('attempted','sent','skipped','failed','replied')),
-      provider_send_id text,
-      idempotency_key text UNIQUE,
-      created_at timestamptz NOT NULL DEFAULT now()
-    )` },
-    { text: `CREATE INDEX IF NOT EXISTS email_send_events_cooldown_lookup_idx ON "${schemaName.replaceAll('"', '""')}"."email_send_events" (org_id, recipient_email_normalized, created_at DESC)` },
-    { text: `CREATE INDEX IF NOT EXISTS email_send_events_run_id_idx ON "${schemaName.replaceAll('"', '""')}"."email_send_events" (run_id, created_at DESC)` },
     // agent_run_skills_used: per-run snapshot of which
     // skills were actually invoked. Snapshot at run start (skills_installed_
     // resolve_for_agent populates the row set with invocation_count=0); the
@@ -2129,14 +2059,6 @@ $body$` },
     // (WHERE … IS NOT NULL) keeps storage tight for non-agent rows.
     { text: `CREATE INDEX IF NOT EXISTS objects_run_id_idx ON "${schemaName.replaceAll('"', '""')}"."objects" (run_id) WHERE run_id IS NOT NULL` },
     { text: `CREATE INDEX IF NOT EXISTS objects_agent_id_idx ON "${schemaName.replaceAll('"', '""')}"."objects" (agent_id) WHERE agent_id IS NOT NULL` },
-    // cinatra#1456: partial expression indexes on the email correlation keys in
-    // the JSONB `data` column, backing the indexed thread / campaign / contact
-    // lookups (listObjectsByFilter dataEquals).
-    // Partial (WHERE key IS NOT NULL) → only correlation-carrying rows enter, so
-    // each index is tiny + selective. Mirrored onto the operator upgrade path by
-    // migrations/core/core__0062_email-correlation-data-indexes.mjs (core__0050
-    // convention: bootstrap ledger-fakes the migration on a fresh install).
-    ...buildEmailCorrelationIndexQueries(schemaName),
     // Postgres-primary projection metadata + outbox.
     // The version column is required by the version-guard SQL in the projector
     // the 5 graphiti_* columns are the projection state machine the
@@ -2254,6 +2176,7 @@ $body$` },
     // agentAuthPolicy on agent_templates: template-level default policy (JSON-as-text; nullable = use DEFAULT_AGENT_AUTH_POLICY).
     // authPolicy on agent_runs: per-run override (JSON-as-text; nullable = use template's agentAuthPolicy or DEFAULT_AGENT_AUTH_POLICY).
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_templates" ADD COLUMN IF NOT EXISTS agent_auth_policy text` },
+    { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_templates" ADD COLUMN IF NOT EXISTS installed_for jsonb` },
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS auth_policy text` },
     // Interaction axis (#1037 P1): agent_kind ('assistant'|'executor', default 'executor', ORTHOGONAL to `type`) + typed assistant_config sidecar; invariant CHECKs (assistant⇒config, executor⇒none). Shape + write-time twin in src/lib/assistant-config.ts; transformational half in migration core__0019.
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_templates" ADD COLUMN IF NOT EXISTS agent_kind text NOT NULL DEFAULT 'executor', ADD COLUMN IF NOT EXISTS assistant_config text` },
@@ -4123,15 +4046,15 @@ END $$` },
     )` },
     { text: `CREATE INDEX IF NOT EXISTS webhook_secret_bindings_site_idx ON "${schemaName.replaceAll('"', '""')}"."webhook_secret_bindings" (site_id)` },
     { text: `CREATE UNIQUE INDEX IF NOT EXISTS webhook_secret_bindings_active_uniq ON "${schemaName.replaceAll('"', '""')}"."webhook_secret_bindings" (vendor, slug, hook, site_id) WHERE revoked_at IS NULL` },
-    // webhook_outbound_dead_letter: the DURABLE dead-letter record for the
-    // host-owned OUTBOUND delivery engine (cinatra#341). The
-    // WEBHOOK_OUTBOUND_DELIVERY dispatcher arm writes one row on a `permanent`
-    // classification OR exhausted `attempts` on a `retryable` result — the
-    // durability the pre-#341 fire-and-forget assistant-webhook path lacked.
-    // payload_digest is a sha256 hex (NEVER the raw payload/secret); target_url
-    // is stored origin+pathname only (query + userinfo stripped). The UNIQUE
-    // (event_kind, message_id) index makes the writer's ON CONFLICT DO NOTHING
-    // insert idempotent. Migration parity: core__0010.
+    // webhook_outbound_dead_letter: the record of failed deliveries of the
+    // outgoing webhook job (cinatra#341). The job and the writer of this table
+    // are gone, so nothing writes or reads it. The table goes in a later change
+    // with its own migration (cinatra#7960).
+    // payload_digest is a sha256 hex (never the raw payload or secret);
+    // target_url is stored origin and path only.
+    // The UNIQUE (event_kind, message_id) index kept a repeated write from
+    // adding a second row.
+    // Migration parity: core__0010.
     { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."webhook_outbound_dead_letter" (
       id             bigserial PRIMARY KEY,
       event_kind     text NOT NULL,

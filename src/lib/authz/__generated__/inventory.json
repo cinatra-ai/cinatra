@@ -143,6 +143,11 @@
       "road": "mcp"
     },
     {
+      "primitiveName": "agent_run_trigger_list",
+      "file": "packages/agents/src/mcp/schemas.ts",
+      "road": "mcp"
+    },
+    {
       "primitiveName": "agent_run_trigger_set",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp"
@@ -151,6 +156,11 @@
       "primitiveName": "agent_run_update",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp"
+    },
+    {
+      "primitiveName": "agent_runs_start_later",
+      "file": "src/app/api/agents/passthrough/route.ts",
+      "road": "passthrough"
     },
     {
       "primitiveName": "agent_runs_stop",
@@ -273,6 +283,26 @@
       "road": "passthrough"
     },
     {
+      "primitiveName": "artifact_creation_request_edit",
+      "file": "packages/agents/src/mcp/extension-creation-request-handlers.ts",
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "artifact_creation_request_get",
+      "file": "packages/agents/src/mcp/extension-creation-request-handlers.ts",
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "artifact_creation_request_list",
+      "file": "packages/agents/src/mcp/extension-creation-request-handlers.ts",
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "artifact_creation_request_propose",
+      "file": "packages/agents/src/mcp/extension-creation-request-handlers.ts",
+      "road": "mcp"
+    },
+    {
       "primitiveName": "artifact_extension_get",
       "file": "src/lib/artifacts/mcp.ts",
       "road": "mcp"
@@ -385,11 +415,6 @@
     {
       "primitiveName": "assistant_thread_list",
       "file": "src/lib/assistant-mcp.ts",
-      "road": "mcp"
-    },
-    {
-      "primitiveName": "blog_post_update",
-      "file": "src/lib/blog/mcp/registry.ts",
       "road": "mcp"
     },
     {
@@ -865,6 +890,26 @@
     {
       "primitiveName": "schedule_proposal_render",
       "file": "src/lib/lifecycle/schedule-proposal-mcp.ts",
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "skill_creation_request_edit",
+      "file": "packages/agents/src/mcp/extension-creation-request-handlers.ts",
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "skill_creation_request_get",
+      "file": "packages/agents/src/mcp/extension-creation-request-handlers.ts",
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "skill_creation_request_list",
+      "file": "packages/agents/src/mcp/extension-creation-request-handlers.ts",
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "skill_creation_request_propose",
+      "file": "packages/agents/src/mcp/extension-creation-request-handlers.ts",
       "road": "mcp"
     },
     {

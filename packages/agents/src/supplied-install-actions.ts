@@ -32,6 +32,7 @@
 // ---------------------------------------------------------------------------
 
 import { requireAdminSession } from "@/lib/auth-session";
+import { agentInstallPlace } from "./auth-policy-types";
 import {
   accessTargetToInstallPolicyForKind,
   InstallAccessTargetSchema,
@@ -47,6 +48,7 @@ import type {
   SuppliedReplacementQuestion,
 } from "./supplied-install-replacement";
 import type { SuppliedPackageKind } from "@cinatra-ai/extension-types";
+import type { NotInstalledDependencies } from "@cinatra-ai/extensions/manifest-dependencies";
 import { adminFacingSuppliedInstallRefusal } from "./supplied-install-refusal-copy";
 import type { ReloadResult } from "./wayflow-reload-client";
 import { runtimeMountFailureReason } from "./wayflow-preflight";
@@ -107,7 +109,7 @@ export type SuppliedPackagePreview = {
 };
 
 export type SuppliedInstallResult =
-  | {
+  | NotInstalledDependencies & {
       ok: true;
       kind: SuppliedPackageKind;
       packageName: string;
@@ -647,13 +649,6 @@ async function installAtScope(
     orgId: scope.orgId,
   };
 
-  // The package's declared pack dependencies, BEFORE anything of the package
-  // itself is written (cinatra#3204 criterion 24): a dependency the registry
-  // does not carry refuses the upload here, and the missing ones the registry
-  // does carry are installed through the store's own road first.
-  const dependencyRefusal = await installMissingPackDependencies(scope, candidate, actor);
-  if (dependencyRefusal) return dependencyRefusal;
-
   const { installSuppliedCandidate } = await import("@/lib/supplied-package-install");
   const { readInstalledExtensionByIdentity } = await import(
     "@cinatra-ai/extensions/canonical-store"
@@ -670,7 +665,22 @@ async function installAtScope(
   const isSkill = candidate.kind === "skill";
 
   const installUnderLock = async (): Promise<SuppliedInstallResult> => {
-    // Decided again now that no other install can come between.
+    // Decided again now that no other install can come between, before a dependency is
+    // written.
+    const early = await decide();
+    if (early.answer === "refuse") return { ok: false, error: early.error };
+    if (early.answer === "ask") return askToReplace(candidate.packageName, early.question);
+
+    // The package's declared pack dependencies, BEFORE anything of the package
+    // itself is written (cinatra#3204 criterion 24): a dependency the registry
+    // does not carry refuses the upload here, and the missing ones the registry
+    // does carry are installed through the store's own road first. They share the
+    // package's turn, so no other install can change one before the package has it.
+    const dependencyRefusal = await installMissingPackDependencies(scope, candidate, actor);
+    if (dependencyRefusal) return dependencyRefusal;
+
+    // And once more: a run of the agent can start while its dependencies are installed,
+    // because a run takes no turn. Replacing the agent would lose it.
     const now = await decide();
     if (now.answer === "refuse") return { ok: false, error: now.error };
     if (now.answer === "ask") return askToReplace(candidate.packageName, now.question);
@@ -891,6 +901,7 @@ async function installAtScope(
         kind: accessKind,
         resourceId,
         ...(policy ? { policy } : {}),
+        ...(accessKind === "agent_template" ? { installedFor: agentInstallPlace(scope.target) } : {}),
         installedByUserId: session.user?.id ?? null,
       });
     } catch (accessErr) {
@@ -961,6 +972,7 @@ async function installAtScope(
       }
     }
 
+    const { readNotInstalledDependencies } = await import("@cinatra-ai/extensions/manifest-dependencies");
     return {
       ok: true,
       kind: candidate.kind,
@@ -970,6 +982,11 @@ async function installAtScope(
       ...(replacedVersion ? { replacedVersion } : {}),
       ...(uploadConsent ? { uploadConsent } : {}),
       ...(warnings.length > 0 ? { warnings } : {}),
+      ...(await readNotInstalledDependencies(
+        candidate.packageName,
+        () => JSON.parse(candidate.packageJson ?? "null") as unknown,
+        scope.rowOwnership,
+      )),
     };
   };
 
@@ -1251,8 +1268,8 @@ async function resolveArchiveTarget(
   repoUrl: string,
   ref?: string,
 ): Promise<{ host: string; owner: string; repo: string; ref: string | null; archiveUrl: string }> {
-  const { gitHubArchiveZipUrl, parseGitHubArchiveLink } = await import("@cinatra-ai/skills");
-  const link = parseGitHubArchiveLink(repoUrl);
+  const { repositoryArchiveZipUrl, parseRepositoryArchiveLink } = await import("@cinatra-ai/skills");
+  const link = parseRepositoryArchiveLink(repoUrl);
   if (!link) {
     throw new Error(
       "That is not a github.com repository link. Paste the repository page, a branch, a release page " +
@@ -1262,14 +1279,14 @@ async function resolveArchiveTarget(
   const override = ref?.trim();
   // A ref typed by hand is a branch, a tag or a commit and the screen cannot
   // tell which — the archive endpoint accepts all three under the bare ref, so
-  // that is what is asked for. `parseGitHubArchiveLink` re-checks it: a ref it
+  // that is what is asked for. `parseRepositoryArchiveLink` re-checks it: a ref it
   // will not splice into a path comes back as a refusal here, not as a 404
   // three steps later.
   const typedRef = override
     ? override.split("/").map(encodeURIComponent).join("/")
     : null;
   const reparsed = typedRef
-    ? parseGitHubArchiveLink(`https://${link.host}/${link.owner}/${link.repo}/tree/${typedRef}`)
+    ? parseRepositoryArchiveLink(`https://${link.host}/${link.owner}/${link.repo}/tree/${typedRef}`)
     : link;
   // A TYPED REF NAMES A REF, NEVER ANOTHER REPOSITORY. The re-parse runs through
   // a URL, and a URL normalizes its own path: a typed "../../evil" would resolve
@@ -1294,7 +1311,7 @@ async function resolveArchiveTarget(
     owner: resolved.owner,
     repo: resolved.repo,
     ref: resolved.ref,
-    archiveUrl: gitHubArchiveZipUrl(resolved),
+    archiveUrl: repositoryArchiveZipUrl(resolved),
   };
 }
 

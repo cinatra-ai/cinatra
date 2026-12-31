@@ -214,10 +214,10 @@ describe("the live pill's label", () => {
 // four ids is pinned on the resolving side, in
 // `packages/skills/src/graded-skill-packages-declare-their-vendor.test.ts`.
 //
-// This arm closes the loop on the drawing side: fed the id and the vendor those
+// This arm closes the loop on the drawing side: fed a made-up id and the vendor those
 // four now resolve to, the pill draws the by-clause the drawing asks for.
 describe("a graded package that now declares a vendor", () => {
-  const GRADED_SKILL_ID = "@cinatra-ai/blog-writing-skill:blog-writing";
+  const GRADED_SKILL_ID = "@example/article-writing-skill:blog-writing";
   const GRADED_SKILL_NAME = "Blog Writing Skill";
   const GRADED_VENDOR = "Cinatra";
 

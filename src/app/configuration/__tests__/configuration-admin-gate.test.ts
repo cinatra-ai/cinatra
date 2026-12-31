@@ -3,7 +3,7 @@
  *
  * The epic's rule in one line: **every route under `/configuration` requires the
  * platform-admin session.** This file is the enumerated fixture that holds it —
- * all 33 page routes and all 6 route-handler methods, named one by one.
+ * all 34 page routes and all 6 route-handler methods, named one by one.
  *
  * Two properties are asserted together, and the pairing is the point:
  *
@@ -70,7 +70,7 @@ type RouteEntry = {
 };
 
 /**
- * All 33 page routes, keyed by their path under `src/app/configuration`.
+ * All 34 page routes, keyed by their path under `src/app/configuration`.
  * The entries cinatra#2700 changed are marked SWEPT.
  */
 const PAGE_ROUTES: Record<string, RouteEntry> = {
@@ -135,6 +135,10 @@ const PAGE_ROUTES: Record<string, RouteEntry> = {
     gateFile: "packages/extensions/src/screens/extension-settings-screen.tsx",
     gate: "requireAdminSession",
     note: "the route renders ExtensionSettingsScreen, which gates itself",
+  },
+  "extensions/submissions/page.tsx": {
+    gateFile: "src/app/configuration/extensions/submissions/page.tsx",
+    gate: "requireAdminSession",
   },
   "extensions/upload/page.tsx": {
     gateFile: "src/app/configuration/extensions/upload/page.tsx",
@@ -321,8 +325,8 @@ describe("cinatra#2700 — the /configuration route table is complete", () => {
     expect(discovered.handlers.sort()).toEqual(Object.keys(ROUTE_HANDLERS).sort());
   });
 
-  it("covers the 33 page routes and the 6 handler methods of the table", () => {
-    expect(Object.keys(PAGE_ROUTES)).toHaveLength(33);
+  it("covers the 34 page routes and the 6 handler methods of the table", () => {
+    expect(Object.keys(PAGE_ROUTES)).toHaveLength(34);
     const methodCount = Object.values(ROUTE_HANDLERS).reduce(
       (total, handler) => total + handler.methods.length,
       0,
@@ -392,11 +396,6 @@ const ACTION_EXCEPTIONS: Record<string, string> = {
     "gated in the shared decide helper's primitive (not_admin refusal)",
   "src/app/configuration/agents/approvals/[id]/actions.ts::rejectAgentCreationRequest":
     "gated in the shared decide helper's primitive (not_admin refusal)",
-  // The whole body is `redirect("/configuration/llm")` — retired stubs kept for
-  // their signature. There is no effect to guard, and the destination is gated.
-  "src/app/campaigns/actions.ts::saveAnthropicPromptCachingAction": "no-op redirect stub",
-  "src/app/campaigns/actions.ts::setDefaultClaudeModelAction": "no-op redirect stub",
-  "src/app/campaigns/actions.ts::setAnthropicMcpModeAction": "no-op redirect stub",
   // Surface is `/connectors/...`, not `/configuration` — out of the epic's
   // scope, and each carries its own connector-manage authorization.
   "src/app/campaigns/actions.ts::saveNangoConnectionAction": "connector surface, gated in the connector",
@@ -425,6 +424,7 @@ const ACTION_MODULES = [
   "src/app/configuration/network/actions.ts",
   "src/app/configuration/permissions/actions.ts",
   "src/app/configuration/skills/actions.ts",
+  "src/app/configuration/telemetry/actions.ts",
 ];
 
 /**
@@ -472,7 +472,7 @@ describe("cinatra#2700 — the action sweep: every /configuration server action 
     for (const [key, reason] of Object.entries(ACTION_EXCEPTIONS)) {
       expect(reason.length, `${key} needs a reason`).toBeGreaterThan(10);
     }
-    expect(Object.keys(ACTION_EXCEPTIONS)).toHaveLength(9);
+    expect(Object.keys(ACTION_EXCEPTIONS)).toHaveLength(6);
   });
 
   it("names every `use server` module in the segment — a NEW action file fails until it is listed", () => {

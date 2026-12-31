@@ -9,7 +9,7 @@ import { identityClaimMockFrom } from "./helpers/identity-claim-mock";
  * `lifecycleConfig` at all, so EVERY install that goes through the loader / ZIP
  * path (dev-boot git-file scan, the hot-reload watcher, `cinatra setup`, the
  * `data/downloads` system-agent path, the UI/MCP ZIP import) left the column
- * NULL — even for `@cinatra-ai/wordpress-agent@0.1.6`, whose pinned manifest
+ * NULL — even for an agent package whose pinned manifest
  * declares `cinatra.lifecycle.repairCapable: true`. `resolveRepairCapable` reads
  * that NULL as not-repair-capable, so a reviewer's changes-request routed
  * `human_escalation` and the repair round-trip never started.
@@ -32,7 +32,7 @@ import { join } from "node:path";
 
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
-const PKG = "@cinatra-ai/wordpress-agent";
+const PKG = "@example/site-notes-agent";
 
 vi.mock("next/navigation", () => ({
   redirect: () => {

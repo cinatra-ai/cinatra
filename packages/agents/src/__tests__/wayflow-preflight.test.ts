@@ -130,7 +130,7 @@ describe("preflightWayflowAgent", () => {
 
   it("returns OK when the agent-card endpoint returns 200", async () => {
     const fetchImpl = vi.fn(async () => ({ status: 200 }));
-    const result = await preflightWayflowAgent("@cinatra-ai/email-test-delivery-agent", {
+    const result = await preflightWayflowAgent("@example/test-mail-agent", {
       fetchImpl,
     });
     expect(result).toEqual({ code: "OK" });
@@ -161,7 +161,7 @@ describe("preflightWayflowAgent", () => {
       throw new Error("connect ECONNREFUSED 127.0.0.1:3010");
     });
 
-    const result = await preflightWayflowAgent("@cinatra-ai/email-test-delivery-agent", {
+    const result = await preflightWayflowAgent("@example/test-mail-agent", {
       fetchImpl,
     });
 
@@ -181,7 +181,7 @@ describe("preflightWayflowAgent", () => {
         }),
     );
 
-    const result = await preflightWayflowAgent("@cinatra-ai/email-test-delivery-agent", {
+    const result = await preflightWayflowAgent("@example/test-mail-agent", {
       fetchImpl,
       timeoutMs: 50,
     });
@@ -193,7 +193,7 @@ describe("preflightWayflowAgent", () => {
     delete process.env.WAYFLOW_BASE_URL;
     const fetchImpl = vi.fn();
 
-    const result = await preflightWayflowAgent("@cinatra-ai/email-test-delivery-agent", {
+    const result = await preflightWayflowAgent("@example/test-mail-agent", {
       fetchImpl,
     });
 
@@ -201,7 +201,7 @@ describe("preflightWayflowAgent", () => {
     if (result.code !== "WAYFLOW_NOT_CONFIGURED") return;
     expect(result.reason).toContain("WAYFLOW_BASE_URL");
     expect(result.error).toContain("WayFlow is not configured");
-    expect(result.error).toContain("@cinatra-ai/email-test-delivery-agent");
+    expect(result.error).toContain("@example/test-mail-agent");
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -227,7 +227,7 @@ describe("preflightWayflowAgent", () => {
       () => new Promise<{ status: number }>(() => undefined),
     );
 
-    const result = await preflightWayflowAgent("@cinatra-ai/email-test-delivery-agent", {
+    const result = await preflightWayflowAgent("@example/test-mail-agent", {
       fetchImpl,
       timeoutMs: 25,
     });

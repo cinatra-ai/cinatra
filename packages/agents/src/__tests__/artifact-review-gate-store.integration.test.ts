@@ -325,6 +325,32 @@ afterAll(async () => {
     expect(state.status).toBe("pending");
   });
 
+  it("TICKED ROWS: a list of 200 rows is continued without three of them; a key of no row stores nothing (cinatra#7947)", async () => {
+    const { runId, reviewTaskId } = freshGateIds();
+    const list: Target = { artifactId: `art-${randomUUID()}`, representationRevisionId: "rev-2" };
+    const keys = Array.from({ length: 200 }, (_, i) => `row-${i + 1}`);
+    const kept = keys.filter((key) => !["row-3", "row-14", "row-15"].includes(key));
+    const { gateId } = await gateStore.emitArtifactReviewGate({ runId, orgId: ORG, reviewTaskId, targets: [list] });
+    const go = (rows: string[]) =>
+      submitReviewDecisionCore(
+        {
+          ...mkDecision({ runId, reviewTaskId, disposition: "approve", targets: [list] }),
+          tickedRows: { representationRevisionId: "rev-2", rows },
+        },
+        { ...makeDecidePorts(), readItemRowKeys: async () => keys },
+      );
+
+    const before = await readDecisionRows(gateId);
+    expect(await go([...kept, "row-201"])).toMatchObject({ ok: false, error: { kind: "row-not-in-item" } });
+    expect(await readDecisionRows(gateId)).toEqual(before);
+
+    expect(await go(kept)).toMatchObject({ ok: true, idempotent: false });
+    expect(await go([...kept].reverse())).toMatchObject({ ok: true, idempotent: true });
+    expect(await go(keys)).toMatchObject({ ok: false, error: { kind: "gate-conflict" } });
+    expect(await gateStore.readGateAuditRows(gateId)).toMatchObject([{ ...list, disposition: "approve", tickedRows: kept }]);
+    expect(kept).toHaveLength(197);
+  });
+
   it("OPEN READ: an artifact reads as under review only while a gate of its organization is open on it", async () => {
     const { runId, reviewTaskId } = freshGateIds();
     const artifactId = `art-${randomUUID()}`;
@@ -957,7 +983,7 @@ afterAll(async () => {
     const { runId, reviewTaskId } = freshGateIds();
     const art = `art-${randomUUID()}`;
     const targets = [{ artifactId: art, representationRevisionId: "rev-1" }];
-    await gateStore.emitArtifactReviewGate({ runId, orgId: ORG, reviewTaskId, targets });
+    const { gateId } = await gateStore.emitArtifactReviewGate({ runId, orgId: ORG, reviewTaskId, targets });
 
     const auditRow = {
       artifactId: art,
@@ -1000,7 +1026,26 @@ afterAll(async () => {
       }),
     ).rejects.toThrow(/disagrees with the plan disposition/);
 
-    // Neither attempt touched the gate.
+    const before = await readDecisionRows(gateId);
+    for (const disposition of ["comment", "reject"] as const) {
+      await expect(
+        gateStore.commitReviewDecision({
+          runId,
+          reviewTaskId,
+          disposition,
+          terminal: disposition !== "comment",
+          fingerprint: `fp-${randomUUID()}`,
+          comment: "a note",
+          decidedBy: "user-V-reviewer",
+          auditRows: [{ ...auditRow, disposition, tickedRows: ["row-1"] }],
+          dispositionOps: [],
+          resumeIntent: null,
+          suggestionPlan: null,
+        }),
+      ).rejects.toThrow(/audit row tickedRows require "approve"/);
+      expect(await readDecisionRows(gateId)).toEqual(before);
+    }
+
     const gate = await gateStore.readReviewGate(runId, reviewTaskId);
     expect(gate?.status).toBe("pending");
     expect(gate?.resolvedBy).toBeNull();
@@ -1083,6 +1128,50 @@ afterAll(async () => {
       awaiting: false,
       parkedOnProducedReview: false,
     });
+  });
+
+  // cinatra#7954: read against the real tables, a completed run whose last decision was "Allow" says that it ended
+  // after its review, and still names the review for the rail.
+  it("SLOT: a completed run says that it ended after Allow", async () => {
+    const { runId, reviewTaskId } = freshGateIds();
+    const templateId = `tmpl-${randomUUID()}`;
+    await store.createAgentTemplate({
+      id: templateId,
+      name: "Allow end test",
+      sourceNl: "test",
+      compiledPlan: [],
+      inputSchema: {},
+      approvalPolicy: { steps: [] },
+      packageName: `@test/${templateId}`,
+      orgId: ORG,
+    });
+    await store.createAgentRun(
+      { id: runId, templateId, inputParams: {}, orgId: ORG, runBy: RUN_OWNER },
+      { orgId: ORG, can: () => true },
+    );
+    await client!.query(`UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET status = 'completed' WHERE id = $1`, [runId]);
+    await gateStore.emitArtifactReviewGate({
+      runId, orgId: ORG, reviewTaskId,
+      targets: [{ artifactId: `art-${randomUUID()}`, representationRevisionId: "rev-1" }],
+    });
+    await client!.query(
+      `UPDATE "${q(TEST_SCHEMA)}"."artifact_review_gates"
+          SET status = 'resolved', disposition = 'approve', fingerprint = 'fp-end-test',
+              resolved_at = now(), resolved_by = 'user-end-test'
+        WHERE run_id = $1`,
+      [runId],
+    );
+    const plain = { reviewTaskId, awaiting: false, parkedOnProducedReview: false };
+    expect(await gateStore.readRunReviewSlot(runId)).toMatchObject(plain);
+    await client!.query(
+      `INSERT INTO "${q(TEST_SCHEMA)}"."agent_run_publish_decisions"
+         (id, run_id, node_id, gate_task_id, status, surfaced_values, decided_by, decided_at, created_at, expires_at)
+       SELECT $2, run_id, 'publish', 'publish-gate', 'released', '{}', 'user-end-test', now(),
+              created_at + interval '1 second', 'infinity'
+         FROM "${q(TEST_SCHEMA)}"."artifact_review_gates" WHERE run_id = $1`,
+      [runId, randomUUID()],
+    );
+    expect(await gateStore.readRunReviewSlot(runId)).toMatchObject({ ...plain, endedAfterAllow: true });
   });
 
   // A RUN CAN OWE A SECOND REVIEW. The first gate is decided, the run produces

@@ -271,6 +271,19 @@ describe("an installed agent stores no access setting, and its install scope dec
     expect(await othersOnARun(row, who[0]!)).toEqual([]);
   });
 
+  it("writes the place chosen for an install, on a new agent and on an installed one (cinatra#7661)", async () => {
+    const installedFor = { level: "team", id: TEAM } as const;
+    const input = { packageName: PKG, orgId: ORG, ownerLevel: "team", ownerId: TEAM, creatorId: "installer" } as const;
+    await installAgentFromPackage({ ...input, installedFor } as never);
+    readTemplate.mockResolvedValue({ id: "tpl", status: "published" });
+    await installAgentFromPackage({ ...input, installedFor } as never);
+    await installAgentFromPackage(input as never);
+    readTemplate.mockResolvedValue(null);
+    const written = updateTemplate.mock.calls.map((call) => (call[1] as { installedFor?: unknown }).installedFor);
+    // An install that names no place leaves the stored one.
+    expect(written).toEqual([installedFor, installedFor, undefined]);
+  });
+
   it("derives organization scope from the claimant on an authenticated import", async () => {
     await expectOrganizationImport({
       redirect: false,

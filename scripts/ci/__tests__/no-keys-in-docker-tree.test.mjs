@@ -35,10 +35,10 @@ import {
 import { containsKeyShapedValue, findKeyShapedMatches } from "../../lib/key-shaped-values.mjs";
 import {
   GRAPHITI_NO_LLM_SENTINEL,
-  HOSTED_EMBEDDER_MODEL,
   LOCAL_EMBEDDER_API_URL,
   LOCAL_EMBEDDER_MODEL,
   LOCAL_EMBEDDER_PLACEHOLDER_KEY,
+  buildGraphitiEnv,
 } from "../../gen-graphiti-env.mjs";
 
 const GATE = fileURLToPath(new URL("../no-keys-in-docker-tree.mjs", import.meta.url));
@@ -108,12 +108,17 @@ describe("the key shape itself", () => {
       LOCAL_EMBEDDER_PLACEHOLDER_KEY,
       LOCAL_EMBEDDER_API_URL,
       LOCAL_EMBEDDER_MODEL,
-      HOSTED_EMBEDDER_MODEL,
       "https://api.openai.com/v1",
       "# the sk- prefix in prose is not a key",
     ]) {
       expect(containsKeyShapedValue(sample), sample).toBe(false);
     }
+  });
+
+  it("finds an OpenAI key in the extraction settings only, never in the embedder's", () => {
+    const { env } = buildGraphitiEnv(FAKE_OPENAI_KEY, "openai");
+    const carrying = Object.keys(env).filter((name) => containsKeyShapedValue(env[name]));
+    expect(carrying.sort()).toEqual(["LLM__PROVIDERS__OPENAI__API_KEY", "OPENAI_API_KEY"]);
   });
 
   it("reports the SHAPE and never the matched text", () => {

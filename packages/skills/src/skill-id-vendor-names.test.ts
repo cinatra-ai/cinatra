@@ -20,15 +20,15 @@ import {
 } from "./extension-skill-resolver";
 
 /**
- * A descriptor as the filesystem scan produces one, for a REAL shipped package:
- * `@cinatra-ai/blog-writing-skill`, whose real slug is `blog-writing`, so the id
- * this maps is the id the platform actually mints for it.
+ * A descriptor as the filesystem scan produces one. The slug (`blog-writing`)
+ * differs from the package name, so the id this maps is the one the platform
+ * mints from both.
  */
 function descriptor(over: Partial<SkillExtensionDescriptor> = {}): SkillExtensionDescriptor {
   return {
-    pkgDir: "/extensions/cinatra-ai/blog-writing-skill",
-    pkgName: "@cinatra-ai/blog-writing-skill",
-    pkgDirName: "blog-writing-skill",
+    pkgDir: "/extensions/example/article-writing-skill",
+    pkgName: "@example/article-writing-skill",
+    pkgDirName: "article-writing-skill",
     kind: "skill",
     displayName: "Blog Writing Skill",
     vendorName: "Northstar",
@@ -40,7 +40,7 @@ function descriptor(over: Partial<SkillExtensionDescriptor> = {}): SkillExtensio
   };
 }
 
-const REAL_ID = "@cinatra-ai/blog-writing-skill:blog-writing";
+const REAL_ID = "@example/article-writing-skill:blog-writing";
 
 describe("buildSkillIdVendorNames", () => {
   it("maps a real package's skill id to its self-declared vendor identity", () => {

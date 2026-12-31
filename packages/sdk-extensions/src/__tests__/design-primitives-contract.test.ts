@@ -124,7 +124,7 @@ describe("the externals allowlist admits the id", () => {
     expect(
       checkClientBundleExternals({
         externals: ["react", "react/jsx-runtime", HOST_DESIGN_PRIMITIVES_MODULE],
-        inputBasePackages: ["@cinatra-ai/json-artifact"],
+        inputBasePackages: ["@example/structured-note-artifact"],
       }),
     ).toBeNull();
   });

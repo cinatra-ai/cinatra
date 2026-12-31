@@ -488,11 +488,9 @@ export function buildMirrorAssignmentScopeSnapshotText(args: {
  *     ownership-transition operation is the only way an established owner/team
  *     axis changes (there is none today — thread ownership is immutable
  *     per-thread in this model);
- *   - project_id (cinatra#1037 P5.6 PR2 CUTOVER) mirrors the payload's projectId
- *     wholesale on every write — it is a MUTABLE SCOPE (a thread moves between
- *     projects; the MCP chat_thread_update project-move that once drove this is
- *     retired in the final teardown), the SAME source + overwrite semantics as the
- *     (now product-callerless) buildChatThreadUpsertQuery's chat_threads.project_id;
+ *   - project_id is a MUTABLE SCOPE: a payload that names a project moves the
+ *     thread there, and a payload that names none leaves it where it is
+ *     (cinatra#7751). The chat page's own save names none;
  *   - created_at is immutable post-INSERT; updated_at mirrors the payload
  *     (falling back to now()) so activity ordering matches the legacy table;
  *   - assignment_scope_snapshot (cinatra#2815 S3) is written ON INSERT ONLY and
@@ -516,7 +514,7 @@ export function buildAssistantThreadMirrorUpsertQuery(args: {
    *  extension). SET-ONCE on conflict (authz axis, never wholesale-cleared). */
   teamId: string | null;
   /** Durable thread-level render-state scalars (extractThreadScalarsFromThread);
-   *  null → the column is NULL. Mirrored WHOLESALE (matches project_id). */
+   *  null → the column is NULL. Mirrored WHOLESALE. */
   scalars: Record<string, unknown> | null;
   title: string | null;
   createdAt: string | null;
@@ -534,8 +532,8 @@ ON CONFLICT (id) DO UPDATE SET
   owner_user_id = COALESCE(assistant_threads.owner_user_id, EXCLUDED.owner_user_id),
   -- org tenancy anchor is SET-ONCE: never reassign an established org
   org_id        = COALESCE(assistant_threads.org_id, EXCLUDED.org_id),
-  -- project scope is a MUTABLE projection (thread moves between projects)
-  project_id    = EXCLUDED.project_id,
+  -- project scope is MUTABLE: a named project moves the thread, none keeps its own
+  project_id    = COALESCE(EXCLUDED.project_id, assistant_threads.project_id),
   -- team ownership axis is SET-ONCE: an omitting writer can never NULL a team
   -- thread's ownership (codex-converged — team_id is authz, not a projection)
   team_id       = COALESCE(assistant_threads.team_id, EXCLUDED.team_id),
@@ -634,6 +632,18 @@ export function extractRemovedRunIdsFromThread(
 }
 
 /**
+ * SQL: whether two messages (jsonb) are the same question: a user says both and their text
+ * is the same. An id alone can come back for another one (cinatra#7877).
+ */
+export const isSameQuestion = (stored: string, other: string): string =>
+  `${stored}->>'role' = 'user' AND ${other}->>'role' = 'user' AND ${stored}->'content' = ${other}->'content'`;
+
+/** SQL: whether the mention of one assistant on a message (jsonb) has this state. A mark
+ *  that is no object holds no state. */
+export const mentionStateIs = (state: "pending" | "handled", message: string, assistantUserId: string): string =>
+  `${message}->'mentionState'->${assistantUserId} = '"${state}"'::jsonb`;
+
+/**
  * Build the assistant_turns mirror reconcile queries for one thread write:
  *   0. SUPERSEDE the run-bound turns this save ASSERTS it removed — the rows the
  *      DELETE cannot touch and the reload would otherwise fold back in
@@ -645,14 +655,24 @@ export function extractRemovedRunIdsFromThread(
  *      [delete, insert] pair it always was.
  *   1. DELETE mirror-namespace rows for messages no longer in the payload
  *      (edit/regenerate truncation). Scoped by `id LIKE 'legacy:%'` so a
- *      legacy write can NEVER delete a runtime-minted turn row.
+ *      legacy write can NEVER delete a runtime-minted turn row. THE ANSWER OF AN
+ *      OUTSIDE ASSISTANT STAYS (cinatra#7877): it is stored while the page may be
+ *      writing a reply, so a page's copy can lack it. It is known by the question it
+ *      names (`answerTo`) and by its author, whose mention on that question is "handled",
+ *      and stays while the save keeps the question. A save that names it as removed and does not hold it removes it.
+ *      What a save holds stays, whatever it names: an edit can name a reply that it keeps.
+ *      Role and author are read from the message itself: the columns keep what was first
+ *      stored under an id.
  *   2. Constant-parameter multi-row INSERT (parallel unnest arrays — no
  *      per-message parameters, so long histories cannot hit the parameter
  *      ceiling). run_id NULL, status 'completed', plus the durable per-turn
  *      `content` jsonb (PR1 EXPAND). ON CONFLICT (id) DO UPDATE SET content so a
  *      re-written message (edit/regenerate reusing the same id) refreshes its
- *      durable content; the identity metadata (role/created_at/attribution) is
- *      immutable and left as first inserted.
+ *      durable content. While the message stays the same question, a mark that says "handled"
+ *      stays, or the outside assistant would be asked again. The identity metadata
+ *      (role/created_at/attribution) is immutable and left as first inserted.
+ *      The outside answers that the DELETE kept and the save does not contain get new
+ *      numbers with it: they stand behind the saved messages, in the order they had.
  * Returns [delete] / [delete, insert], with the supersede PREPENDED when — and
  * only when — the save carried an explicit truncation intent.
  */
@@ -685,6 +705,7 @@ export function buildAssistantTurnMirrorReconcileQueries(args: {
     buildLegacyMirrorTurnId(args.threadId, messageId),
   );
   const assertedRemovedRunIds = args.removedRunIds ?? [];
+  const questions = args.turns.filter((t) => t.role === "user");
   const queries: Array<{ text: string; values: unknown[] }> = [
     ...(assertedRemovedIds.length > 0 || assertedRemovedRunIds.length > 0
       ? [
@@ -703,8 +724,15 @@ export function buildAssistantTurnMirrorReconcileQueries(args: {
       text: `DELETE FROM "${schema}"."assistant_turns"
 WHERE thread_id = $1
   AND id LIKE '${LEGACY_MIRROR_TURN_ID_PREFIX}%'
-  AND NOT (id = ANY($2::text[]))`,
-      values: [args.threadId, ids],
+  AND NOT (id = ANY($2::text[]))
+  AND (id = ANY($3::text[]) OR content->>'role' IS DISTINCT FROM 'assistant' OR content->>'authorUserId' IS NULL OR NOT EXISTS (
+    SELECT 1 FROM "${schema}"."assistant_turns" AS asked
+    JOIN unnest($4::text[], $5::text[]) AS saved(id, content) ON saved.id = asked.id
+    WHERE asked.thread_id = $1 AND asked.run_id IS NULL AND ${isSameQuestion("asked.content", "saved.content::jsonb")}
+      AND asked.content->>'id' = "assistant_turns".content->>'answerTo'
+      AND ${mentionStateIs("handled", "asked.content", `("assistant_turns".content->>'authorUserId')`)}
+  ))`,
+      values: [args.threadId, ids, assertedRemovedIds, questions.map((t) => t.id), questions.map((t) => t.content)],
     },
   ];
   if (args.turns.length > 0) {
@@ -713,7 +741,19 @@ WHERE thread_id = $1
 SELECT t.id, $1, NULL, t.assistant_user_id, t.role, 'completed', t.content::jsonb, t.ordinal::int,
        COALESCE(t.created_at::timestamptz, now()), COALESCE(t.created_at::timestamptz, now())
 FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::int[]) AS t(id, assistant_user_id, role, created_at, content, ordinal)
-ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content, ordinal = EXCLUDED.ordinal, updated_at = now()`,
+UNION ALL
+SELECT id, thread_id, NULL, assistant_user_id, role, status, content,
+       cardinality($2::text[]) + row_number() OVER (ORDER BY ordinal, created_at, id)::int - 1, created_at, updated_at
+FROM "${schema}"."assistant_turns"
+WHERE thread_id = $1 AND id LIKE '${LEGACY_MIRROR_TURN_ID_PREFIX}%' AND NOT (id = ANY($2::text[]))
+ON CONFLICT (id) DO UPDATE SET content = COALESCE((
+         SELECT jsonb_set(EXCLUDED.content, '{mentionState}', CASE
+           WHEN jsonb_typeof(EXCLUDED.content->'mentionState') = 'object' THEN EXCLUDED.content->'mentionState' ELSE '{}'::jsonb END
+           || jsonb_object_agg(mark.key, mark.value))
+         FROM jsonb_each(CASE
+           WHEN ${isSameQuestion('"assistant_turns".content', "EXCLUDED.content")}
+             AND jsonb_typeof("assistant_turns".content->'mentionState') = 'object' THEN "assistant_turns".content->'mentionState' ELSE '{}'::jsonb END) AS mark
+         WHERE mark.value = '"handled"'::jsonb), EXCLUDED.content), ordinal = EXCLUDED.ordinal, updated_at = now()`,
       values: [
         args.threadId,
         ids,
@@ -766,23 +806,25 @@ ON CONFLICT (thread_id, participant_id) DO NOTHING`,
   return queries;
 }
 
+/** The thread is still whose it was when the caller checked it (cinatra#7807); absent or
+ *  changed, it is not found and nothing is written. $1 thread, $2 owner, $3 team. */
+export const STILL_AS_CHECKED = `id = $1 AND owner_user_id IS NOT DISTINCT FROM $2::text AND team_id IS NOT DISTINCT FROM $3::text`;
+
 /**
- * AUTHORITATIVE single-thread structured delete (cinatra#1037 P5.6 PR2 CUTOVER
- * step 4): removes the structured row (and its assistant_turns via FK cascade)
- * UNCONDITIONALLY by id. The prior EXISTS(chat_threads) guard is GONE — a
- * post-cutover thread has NO chat_threads row, so the guard would have made the
- * delete a silent no-op. The legacy chat_threads DELETE that runs alongside this
- * in deleteChatThreadFromDatabase is now pure best-effort cleanup.
+ * AUTHORITATIVE single-thread structured delete: removes the structured row, and its
+ * assistant_turns via FK cascade, while the thread is still whose it was when the caller
+ * checked it. It never asks for a chat_threads row: a thread has none since the cutover.
  */
 export function buildAssistantThreadMirrorDeleteQuery(
   schemaName: string,
   threadId: string,
+  checked: { ownerUserId: string | null; teamId: string | null },
 ): { text: string; values: unknown[] } {
   const schema = schemaName.replaceAll('"', '""');
   return {
     text: `DELETE FROM "${schema}"."assistant_threads"
-WHERE id = $1`,
-    values: [threadId],
+WHERE ${STILL_AS_CHECKED}`,
+    values: [threadId, checked.ownerUserId, checked.teamId],
   };
 }
 

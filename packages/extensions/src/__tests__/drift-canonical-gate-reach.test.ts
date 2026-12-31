@@ -72,6 +72,9 @@ const ALLOWED_FILES = [
   // recordExtensionConnectorConnectionDeclaration's re-validation and the change
   // signal that follows each write. Never a real write.
   "packages/extensions/src/__tests__/record-connector-connection-declaration.test.ts",
+  // Assistant-declaration writer test (cinatra#1927) — the same fixture class.
+  // Never a real write.
+  "packages/extensions/src/__tests__/record-assistant-declaration.test.ts",
   // Teardown-cleanup test — mocks the canonical-store writers (incl.
   // _internalUpdateInstalledExtensionStatus) + builds fixture rows with a
   // `status` field; references the direct-writer symbols, like the test above.
@@ -207,6 +210,11 @@ describe("canonical lifecycle status reachability guard", () => {
         // migration statements (raw UPDATE by design). Confined to its own
         // per-test schema.
         "src/lib/__tests__/integration/extension-source-git-kind-core0146.integration.test.ts",
+        // Sign-in removal check (cinatra#4526): its FIXTURE stores a connection
+        // declaration that is no object with a raw UPDATE on purpose — the
+        // primitive writes objects only — and proves that the reader refuses it.
+        // Confined to its own per-test schema; no status is written.
+        "src/lib/__tests__/integration/sign-in-use-host.integration.test.ts",
         // The same migration's shape test reads the statement text only; it
         // runs no SQL.
         "src/lib/__tests__/migration-extension-source-git-core0146.test.ts",

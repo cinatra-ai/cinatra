@@ -75,22 +75,22 @@ const KIND_LABEL: Record<string, string> = {
  * renders this form with no `harness` prop at all, so the defaults below are
  * what the product runs.
  */
-export type UploadGitHubFormHarness = {
+export type UploadRepositoryFormHarness = {
   /** The mount opens already resolved on this preview. */
   initialPreview?: SuppliedPackagePreview;
   previewPackage?: typeof previewSuppliedRepositoryAction;
   installPackage?: typeof installSuppliedRepositoryAction;
 };
 
-export type ImportPackageFromGitHubFormProps = {
+export type ImportPackageFromRepositoryFormProps = {
   installScope: UploadInstallScopeContext;
-  harness?: UploadGitHubFormHarness;
+  harness?: UploadRepositoryFormHarness;
 };
 
-export function ImportPackageFromGitHubForm({
+export function ImportPackageFromRepositoryForm({
   installScope,
   harness,
-}: ImportPackageFromGitHubFormProps) {
+}: ImportPackageFromRepositoryFormProps) {
   const router = useRouter();
   // The kind's own listing, recorded by a completed install (see the note
   // on `installAction` below).

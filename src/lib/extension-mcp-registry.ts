@@ -15,6 +15,8 @@ import "server-only";
 // per-process singleton, anchored on a namespaced+versioned `Symbol.for(...)` key
 // (same pattern as the email/social connector registries).
 
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import { z } from "zod";
 import type { HostMcpToolRegistration, DelegatedChatToolClass } from "@cinatra-ai/sdk-extensions";
 import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
@@ -47,6 +49,11 @@ export type RegisteredExtensionMcpTool = HostMcpToolRegistration & {
    * the delegated-chat perimeter. That is the correct fail-closed reading — a
    * primitive whose version the host cannot state is a primitive the host
    * cannot have reviewed.
+   *
+   * It is `null` too for the copy of a package that is part of the image
+   * (cinatra#6880), also when that copy carries a loaded identity: this field
+   * names an INSTALLED version, and an install of the same version can be
+   * loaded beside the copy. The version of the copy is its identity's.
    */
   resolvedVersion: string | null;
   /**
@@ -429,7 +436,18 @@ export type CapturedHostPrimitive = {
   planned: PlannedPrimitive;
   /** The registration's input schema as it wrote it: this map checks no call against it itself (cinatra#3745). */
   inputSchema?: unknown;
+  /** The registration's MCP markings as it wrote them (cinatra#6470). */
+  markings?: unknown;
 };
+
+/** A registration's markings as it wrote them; undefined when it states none. */
+function readMarkings(config: unknown): unknown {
+  try {
+    return (config as { annotations?: unknown } | null | undefined)?.annotations;
+  } catch {
+    return { unreadable: true }; // never read as no markings
+  }
+}
 
 /** A registration's input schema as it wrote it; undefined when it states none or cannot be read. */
 function readInputSchema(config: unknown): unknown {
@@ -528,6 +546,14 @@ export function buildReplayedExtensionToolConfig(
                 ? provenance.dispatchTarget
                 : {
                     ...provenance.dispatchTarget,
+                    // cinatra#6880: the image's copy of a package has no installed
+                    // version; its target names the version of the identity the
+                    // loader stamped, which the outward check compares. The
+                    // provenance above stays unresolved, so no admission that an
+                    // install of that version recorded ever covers this copy.
+                    ...(provenance.resolvedVersion === null && registration.loadedIdentity
+                      ? { version: registration.loadedIdentity.version }
+                      : {}),
                     ...(registration.loadedIdentity ? { loadedIdentity: registration.loadedIdentity } : {}),
                     ...(typeof registration.handler === "function" ? { registration } : {}),
                   } }
@@ -583,7 +609,7 @@ export function createSelfPrimitiveRecordingServer(
       // which package at which version owns it.
       const planned = recorder.record(name, config);
       recorder.markRegistered(planned);
-      handlers.set(name, { handler, planned, inputSchema: readInputSchema(config) });
+      handlers.set(name, { handler, planned, inputSchema: readInputSchema(config), markings: readMarkings(config) });
       return undefined as never;
     },
     registerResource: () => undefined as never,
@@ -599,3 +625,52 @@ export const HOST_SELF_PRIMITIVE_IDENTITY: HostPrimitiveIdentity = {
   packageName: HOST_PRIMITIVE_OWNER_PACKAGE,
   version: HOST_PRIMITIVE_RELEASE_VERSION,
 };
+
+// ---------------------------------------------------------------------------
+// WHAT STOPPED A CALL BEFORE ITS HANDLER (cinatra#7272). One admitted outward call is watched from here: a refusal
+// raised before the tool's handler was entered is recorded, so the item of that call may go out after a retry.
+// ---------------------------------------------------------------------------
+export type OutcomeWriter = () => Promise<void>;
+export type ObserveCall = <T>(invoke: () => T | Promise<T>) => Promise<T>;
+
+// Boot and route bundles must see the same registration check.
+type Check = { refused: boolean; entered: boolean };
+const key = Symbol.for("@cinatra-ai/host:outward-registration-als/v1");
+const shared = globalThis as typeof globalThis & { [key]?: AsyncLocalStorage<Check | undefined> };
+const registration = shared[key] ??= new AsyncLocalStorage<Check | undefined>();
+
+export function refuseRegistration(error: Error): never {
+  const check = registration.getStore();
+  if (check && !check.entered) check.refused = true;
+  throw error;
+}
+
+/** Runs the tool's handler outside the check, and ends the check of its call: what the handler calls and throws, and
+ *  what happens while its answer is written down, never counts as a refusal before it ran. */
+export function runRegisteredHandler<T>(invoke: () => T | Promise<T>): Promise<T> {
+  const check = registration.getStore();
+  if (check) check.entered = true;
+  return registration.run(undefined, async () => invoke());
+}
+
+export async function recordPreDispatchRefusal(write: OutcomeWriter | undefined) {
+  try {
+    await write?.();
+  } catch {
+    console.warn("[publish-decision] Could not record the pre-dispatch refusal.");
+  }
+}
+
+/** Runs one admitted call. Only a refusal raised before the tool's handler was entered is recorded; whatever happens
+ *  from the handler on, also inside a call the handler makes, leaves the use counted. */
+export function observeOutwardCall(write: OutcomeWriter): ObserveCall {
+  return async (invoke) => {
+    const check: Check = { refused: false, entered: false };
+    try {
+      return await registration.run(check, invoke);
+    } catch (error) {
+      if (check.refused) await recordPreDispatchRefusal(write);
+      throw error;
+    }
+  };
+}

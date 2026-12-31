@@ -34,6 +34,7 @@ import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
 // "org" case, so malformed input could otherwise widen access rather
 // than fail closed.
 import { AgentAuthPolicySchema, isExactlyOwner } from "@cinatra-ai/agents/auth-policy";
+import { templateAdmitsRunCoOwners } from "@cinatra-ai/agents/auth-policy-types";
 
 import {
   type ExtensionKind,
@@ -731,14 +732,19 @@ export async function addExtensionCoOwner(
     const run = await readAgentRunById(resourceId);
     if (run?.templateId) {
       const parentPolicy = await readExtensionAccessPolicy("agent_template", run.templateId);
-      const parentList = parentPolicy?.runListVisibility ?? (["owner"] as const);
-      if (isExactlyOwner(parentList)) {
+      if (!templateAdmitsRunCoOwners(parentPolicy)) {
         return { ok: false, error: "scope_exceeds_parent" };
       }
     }
   }
 
-  await addExtensionCoOwnerStore(kind, resourceId, targetUserId, userId);
+  if (kind === "agent_run") {
+    const { addRunOwner } = await import("@cinatra-ai/agents/store");
+    const added = await addRunOwner(resourceId, targetUserId, userId);
+    if (!added.ok) return added;
+  } else {
+    await addExtensionCoOwnerStore(kind, resourceId, targetUserId, userId);
+  }
 
   // Mirror to the kind-specific co-owner projection.
   try {
@@ -775,7 +781,13 @@ export async function removeExtensionCoOwner(
     return { ok: false, error: editDeniedError(kind) };
   }
 
-  await removeExtensionCoOwnerStore(kind, resourceId, targetUserId);
+  if (kind === "agent_run") {
+    const { removeRunOwner } = await import("@cinatra-ai/agents/store");
+    const removed = await removeRunOwner(resourceId, targetUserId, userId);
+    if (!removed.ok) return removed;
+  } else {
+    await removeExtensionCoOwnerStore(kind, resourceId, targetUserId);
+  }
 
   // Mirror to the kind-specific co-owner projection.
   try {

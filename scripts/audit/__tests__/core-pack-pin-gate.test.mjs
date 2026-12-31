@@ -34,7 +34,7 @@ import {
   readGeneratedFileRule,
   staleCountsExcusingAbsentPins,
 } from "../../extensions/generated-readings.mjs";
-import { fixtureGit, makeFloorRepo } from "./floor-base-fixture.mjs";
+import { dropContentAtBase, fixtureGit, makeFloorRepo } from "./floor-base-fixture.mjs";
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 const DEMO = "@example-org/demo-agent";
@@ -260,7 +260,6 @@ describe("the list: per file, a count per pinned package", () => {
     expect(JSON.parse(readFileSync(join(root, BASELINE_REL), "utf8"))).not.toHaveProperty("reasons");
   });
 
-  // red-first-expect: expected true to be false
   it("fails a reason for a file the committed list does not hold", () => {
     const other = `${T}other.test.ts`;
     const reasons = { "It reads the pack.": [other] };
@@ -343,6 +342,14 @@ describe("the list: per file, a count per pinned package", () => {
       const r = runGate({ root: repo({ [PIN_TEST]: PIN_SRC }, { [GATE_REL]: "// check", [BASELINE_REL]: held }), env });
       expect(r.ok).toBe(true);
       expect(r.lines.join("\n")).toMatch(/introducing change/);
+    });
+
+    it("fails closed when the base holds the list and cannot read it, also without the check", () => {
+      const root = repo({ [PIN_TEST]: PIN_SRC, [BASELINE_REL]: floor({}) }, { [GATE_REL]: "// check", [BASELINE_REL]: held });
+      dropContentAtBase(root, BASELINE_REL);
+      const r = runGate({ root, env });
+      expect(r.ok).toBe(false);
+      expect(r.lines.join("\n")).toContain(`${BASELINE_REL} cannot be read on the base`);
     });
 
     it("fails closed when the base holds the check but not its list, or does not resolve", () => {

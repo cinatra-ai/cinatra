@@ -5,10 +5,6 @@
 //
 // The file intentionally stays at `src/app/campaigns/actions.ts` so existing
 // importers across src/ and packages/ continue to work without path churn.
-//
-// The OpenAI save/clear actions are connector-owned; this file wraps the
-// impls resolved from the openai `llm-provider-surface` capability at
-// invocation time so existing callers keep working.
 
 import { redirect } from "next/navigation";
 import { z } from "zod";
@@ -22,7 +18,7 @@ import {
   requireLlmProviderSurface,
 } from "@/lib/llm-provider-surfaces";
 import { requireAuthSession, requireAdminSession, isPlatformAdmin, resolveOrgRoleForSession, getActorContext } from "@/lib/auth-session";
-import { updateDefaultLlmProvider } from "@/lib/admin/default-llm-provider-mutation";
+import { DefaultLlmProviderNotActiveError, updateDefaultLlmProvider } from "@/lib/admin/default-llm-provider-mutation";
 // S3 (cinatra#2388): every global default-provider writer routes through the
 // provider-commit machine's Administration transition.
 import {
@@ -30,7 +26,7 @@ import {
   transitionDefaultProviderViaAdministration,
 } from "@/lib/setup-provider-commit";
 import { buildKnownDefaultCapableProviders } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
-import type { LlmProvider } from "@cinatra-ai/agents/llm-provider-policy";
+import { allowedModelIdsFor, type LlmProvider } from "@cinatra-ai/agents/llm-provider-policy";
 import {
   getExternalMcpServerByIdFresh,
   insertExternalMcpServerStrict,
@@ -42,6 +38,8 @@ import {
   type ExternalMcpServerScope,
 } from "@/lib/external-mcp-registry";
 import {
+  changedAddressNeedsKey,
+  changedAddressNeedsKeyMessage,
   deleteExternalMcpServerRowWithIdentities,
   keylessIdentityCollisionAtCreate,
   keylessIdentityCollisionMessage,
@@ -52,40 +50,27 @@ import { getConnectorSetupHref } from "@/lib/connectors-registry.server";
 import { randomUUID } from "node:crypto";
 import { saveEmailSystemDevelopmentSettings } from "@/lib/email-system";
 import { saveDevExtensionsSettings } from "@/lib/dev-extensions";
-import { clearAllProviderLogEntries, saveAnthropicLoggingSettings } from "@/lib/logging";
-import { saveMcpLoggingSettings } from "@/lib/mcp-logging";
+import { clearAllProviderLogEntries } from "@/lib/logging";
 import { createNotification } from "@/lib/notifications";
 import {
   importNangoConnection,
   ensureNangoIntegration,
   saveNangoConnectionAction as _saveNangoConnectionAction,
 } from "@/lib/nango-system";
-// The WordPress instance save resolves the CONNECTOR-owned relocated client
-// lazily (cinatra#975 Wave 3 — the vendor client is gone from core).
-// FAIL-LOUD: an admin save with the connector absent throws a descriptive
-// error (surfaced by the form wrapper) instead of silently dropping the row.
-import { requireWordPressInstanceAdmin } from "@/lib/connector-client-providers";
 import {
   writeDefaultImageProviderToDatabase,
   writeAgentCreationLlmProviderToDatabase,
   writeAgentCreationModelToDatabase,
   isAgentCreationPinActive,
 } from "@/lib/database";
-import { updateOpenAIPromptCaching } from "@/lib/openai-connection-store";
 
-// The OpenAI save/clear actions are connector-owned impls resolved
-// from the openai surface's `actions` member at INVOCATION time (the
-// connector's register(ctx) builds them on the same gated action cores its
-// "use server" exports wrap — permission gating identical). Re-exports are
-// not allowed in "use server" files (Turbopack constraint) so we use async
-// wrapper functions either way; the wrappers below are the stable action
-// references client forms bind.
 // The connector's Nango action is reached through the `@/lib/nango` shim (it
 // re-exports the connector index), so core never names the extension directly.
 // The setup-wizard completion-cache invalidation that used to live here is
 // gone: S3 (cinatra#2388) removed the cache — completion is re-derived freshly
 // on every read.
 
+// The form binds this wrapper, which resolves the connector action at call time.
 export async function saveOpenAIConnectionAction(formData: FormData) {
   // Raised from the connector's own `manage` authorization to the PLATFORM-ADMIN
   // gate (cinatra#2700, epic #2699): the surface this action serves is
@@ -99,14 +84,6 @@ export async function saveOpenAIConnectionAction(formData: FormData) {
   const save = requireLlmProviderSurface("openai").actions?.saveConnection;
   if (!save) throw new Error("The OpenAI connector exposes no save-connection action.");
   await save(formData);
-}
-
-export async function clearOpenAIConnectionAction() {
-  // Platform-admin, for the same reason as the save above (cinatra#2700).
-  await requireAdminSession();
-  const clear = requireLlmProviderSurface("openai").actions?.clearConnection;
-  if (!clear) throw new Error("The OpenAI connector exposes no clear-connection action.");
-  await clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -127,90 +104,11 @@ export async function deleteCampaignAction(_formData: FormData) {
 }
 
 // ---------------------------------------------------------------------------
-// OpenAI prompt-caching
-// ---------------------------------------------------------------------------
-
-export async function saveOpenAIPromptCachingAction(formData: FormData) {
-  // Platform-admin gate (cinatra#2700, epic #2699): this action serves a
-  // `/configuration` surface, and server actions never pass through the
-  // segment layout — so the gate is stated here, before any effect.
-  await requireAdminSession();
-  const enabled = formData.get("enabled") === "on" || formData.get("enabled") === "true";
-  await updateOpenAIPromptCaching(enabled);
-  redirect("/configuration/llm");
-}
-
-// ---------------------------------------------------------------------------
 // Nango
 // ---------------------------------------------------------------------------
 
 export async function saveNangoConnectionAction(formData: FormData) {
   return _saveNangoConnectionAction(formData);
-}
-
-// ---------------------------------------------------------------------------
-// Anthropic
-// ---------------------------------------------------------------------------
-
-const anthropicConnectorSchema = z.object({
-  apiKey: z.string().optional(),
-});
-
-export async function saveAnthropicConnectionAction(formData: FormData) {
-  // Platform-admin gate (cinatra#2700, epic #2699): this action serves a
-  // `/configuration` surface, and server actions never pass through the
-  // segment layout — so the gate is stated here, before any effect.
-  await requireAdminSession();
-  const parsed = anthropicConnectorSchema.parse({
-    apiKey: formData.get("apiKey") ?? undefined,
-  });
-  try {
-    const save = requireLlmProviderSurface("anthropic").saveAPISettings;
-    if (!save) throw new Error("The Anthropic connector exposes no API-settings writer.");
-    await save({ apiKey: parsed.apiKey });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Unable to save the Anthropic API connection.";
-    throw new Error(message);
-  }
-}
-
-export async function clearAnthropicConnectionAction() {
-  // Platform-admin gate (cinatra#2700, epic #2699): this action serves a
-  // `/configuration` surface, and server actions never pass through the
-  // segment layout — so the gate is stated here, before any effect.
-  await requireAdminSession();
-  await requireLlmProviderSurface("anthropic").clearAPISettings?.();
-  redirect("/configuration/llm/initial-setup");
-}
-
-// `saveAnthropicSettingsAction` lives in the connector
-// (extensions/cinatra-ai/anthropic-connector/src/actions.ts) and is gated with
-// `requireExtensionAction("@cinatra-ai/anthropic-connector", "manage")`. The
-// connector settings form binds the connector-owned action directly; no host
-// wrapper is needed.
-
-// saveAnthropicPromptCachingAction / setDefaultClaudeModelAction /
-// setAnthropicMcpModeAction referenced optional fields on
-// saveAnthropicAPISettings (defaultModel / promptCachingEnabled / mcpMode)
-// that are not exposed by the mcp-client-connector API. Provide stubs
-// that preserve the public signature; the underlying persistence layer only
-// owns apiKey today.
-//
-// The cinatra#2700 sweep deliberately left these three UNGATED: each has no
-// effect whatsoever — the whole body is a redirect to `/configuration/llm`,
-// which is itself admin-gated now, so a non-admin invoking one directly is
-// refused at the destination and nothing happens on the way there. A gate here
-// would guard a no-op.
-export async function saveAnthropicPromptCachingAction(_formData: FormData) {
-  redirect("/configuration/llm");
-}
-
-export async function setDefaultClaudeModelAction(_formData: FormData) {
-  redirect("/configuration/llm");
-}
-
-export async function setAnthropicMcpModeAction(_formData: FormData) {
-  redirect("/configuration/llm");
 }
 
 // ---------------------------------------------------------------------------
@@ -248,6 +146,9 @@ export async function setDefaultLlmProviderAction(formData: FormData) {
       // 500 error page.
       redirect("/configuration/llm?error=provider-change-conflict");
     }
+    if (err instanceof DefaultLlmProviderNotActiveError) {
+      redirect("/configuration/llm?error=provider-not-active");
+    }
     throw err;
   }
   redirect("/configuration/llm");
@@ -263,17 +164,6 @@ export async function setDefaultImageProviderAction(formData: FormData) {
   writeDefaultImageProviderToDatabase(provider);
   redirect("/configuration/llm");
 }
-
-// Explicit OpenAI allow-list for the agent-creation per-purpose override. Kept
-// aligned with the gpt-5 family that `packages/agents/src/agent-creation-review.ts`
-// actually runs. Anthropic uses the connector's `CLAUDE_MODELS` allow-list.
-const AGENT_CREATION_OPENAI_MODELS = [
-  "gpt-5.5",
-  "gpt-5.4",
-  "gpt-5.4-mini",
-  "gpt-5",
-  "gpt-5-mini",
-] as const;
 
 export async function setDefaultProvidersAction(formData: FormData) {
   // This action writes workspace-wide LLM provider/model config and the Anthropic
@@ -320,20 +210,15 @@ export async function setDefaultProvidersAction(formData: FormData) {
       : null;
   if (isAgentCreationPinActive() && validAgentCreationProvider) {
     writeAgentCreationLlmProviderToDatabase(validAgentCreationProvider);
-    // Validate the model against an explicit per-provider allow-list, not
-    // "any non-Claude string", so a crafted POST cannot persist a bogus or
-    // cross-provider model id. The OpenAI list is the agent-creation-relevant
-    // gpt-5 family.
+    // Validate the model against the models the chosen provider's active
+    // connector declares (cinatra#5115), so a crafted POST cannot persist a
+    // bogus or cross-provider model id.
     //
     // Also: if the submitted model is absent/invalid for the chosen provider,
     // CLEAR the stored model rather than leaving a stale value from a previous
     // provider — otherwise switching provider could persist a mismatched
     // (provider, model) pair.
-    const allowed: readonly string[] =
-      validAgentCreationProvider === "anthropic"
-        ? claudeModels
-        : AGENT_CREATION_OPENAI_MODELS;
-    if (agentCreationModel && allowed.includes(agentCreationModel)) {
+    if (agentCreationModel && allowedModelIdsFor(validAgentCreationProvider)?.includes(agentCreationModel)) {
       writeAgentCreationModelToDatabase(agentCreationModel);
     } else {
       // Empty string = "use the provider's adapter default"; never a stale
@@ -356,45 +241,6 @@ export async function setDefaultProvidersAction(formData: FormData) {
 // ---------------------------------------------------------------------------
 // WordPress
 // ---------------------------------------------------------------------------
-
-const wordpressSchema = z.object({
-  id: z.string().optional(),
-  siteUrl: z.string().min(1),
-  username: z.string().min(1),
-  applicationPassword: z.string().min(1),
-  // Optional vendor-scoped blog-connector binding. When the form field is absent
-  // or empty, the save path inherits the existing instance's value (see
-  // `saveWordPressInstance`); pass an explicit value ("default" / a named site
-  // connector id) to switch the binding.
-  blogConnectorId: z.string().optional(),
-});
-
-export async function saveWordPressInstanceAction(formData: FormData) {
-  // Admin gate + identity capture in one step. The configuring admin's
-  // {orgId, runBy} is persisted as the install→org binding (cinatra#274) so a
-  // host-initiated content-editor write for THIS install executes as the
-  // admin's org/user instead of the single-tenant default.
-  const session = await requireAdminSession();
-  const orgId = session.session?.activeOrganizationId?.trim() || undefined;
-  const runBy = session.user.id?.trim() || undefined;
-  const parsed = wordpressSchema.parse({
-    id: (formData.get("id") as string | null) ?? undefined,
-    siteUrl: formData.get("siteUrl"),
-    username: formData.get("username"),
-    applicationPassword: formData.get("applicationPassword"),
-    blogConnectorId: (formData.get("blogConnectorId") as string | null) ?? undefined,
-  });
-  await requireWordPressInstanceAdmin().saveWordPressInstance({
-    id: parsed.id?.trim() || randomUUID(),
-    siteUrl: parsed.siteUrl,
-    username: parsed.username,
-    applicationPassword: parsed.applicationPassword,
-    blogConnectorId: parsed.blogConnectorId,
-    orgId,
-    runBy,
-  });
-  redirect("/configuration/llm");
-}
 
 // `deleteWordPressInstanceAction` lives in the wordpress connector
 // (manage-gated) — the dispatch-route settings page imports it from
@@ -471,8 +317,10 @@ export async function createExternalMcpServerAction(formData: FormData) {
   let preservedUserId: string | null | undefined;
   // This form carries no API-key field, so it must never DECIDE anything about
   // the row's key: an edit preserves the connection the row already stores
-  // (cinatra#3485). Writing null here dropped a stored key on a label or URL
-  // edit and left the credential behind with nothing pointing at it.
+  // (cinatra#3485). Writing null here dropped a stored key on a label edit and
+  // left the credential behind with nothing pointing at it. An edit that changes
+  // the address of a server with a key is refused: the key has to be given
+  // again (cinatra#8258).
   let preservedNangoConnectionId: string | null | undefined;
   if (requestedId) {
     const existing = getExternalMcpServerByIdFresh(requestedId);
@@ -509,6 +357,9 @@ export async function createExternalMcpServerAction(formData: FormData) {
         // seventh round). The connector setup handler has always required
         // platform standing here, and these actions reach the same rows.
         await requireAdminSession();
+      }
+      if (changedAddressNeedsKey(existing, parsed.serverUrl)) {
+        throw new Error(changedAddressNeedsKeyMessage(existing));
       }
       // The compare-and-write guard is the WITNESSED existing scope+owner AND
       // its current connection (cinatra#3485): this write now carries that
@@ -663,40 +514,6 @@ export async function deleteExternalMcpServerAction(formData: FormData) {
 // ---------------------------------------------------------------------------
 // Development logging
 // ---------------------------------------------------------------------------
-
-export async function saveDevelopmentLoggingAction(formData: FormData) {
-  // Platform-admin gate (cinatra#2700, epic #2699): this action serves a
-  // `/configuration` surface, and server actions never pass through the
-  // segment layout — so the gate is stated here, before any effect.
-  await requireAdminSession();
-  const anthropicLoggingEnabled =
-    formData.get("anthropicLoggingEnabled") === "on" ||
-    formData.get("anthropicLoggingEnabled") === "true";
-  const openAiLoggingEnabled =
-    formData.get("openAiLoggingEnabled") === "on" ||
-    formData.get("openAiLoggingEnabled") === "true";
-  const mcpLoggingEnabled =
-    formData.get("mcpLoggingEnabled") === "on" ||
-    formData.get("mcpLoggingEnabled") === "true";
-  const geminiLoggingEnabled =
-    formData.get("geminiLoggingEnabled") === "on" ||
-    formData.get("geminiLoggingEnabled") === "true";
-  const apolloLoggingEnabled =
-    formData.get("apolloLoggingEnabled") === "on" ||
-    formData.get("apolloLoggingEnabled") === "true";
-
-  // Connector logging writers resolve from the live surfaces; an absent
-  // connector's toggle is skipped (its row is not rendered on the telemetry
-  // page either — degraded symmetrically).
-  await Promise.all([
-    saveAnthropicLoggingSettings(anthropicLoggingEnabled),
-    getLlmProviderSurface("openai")?.saveLoggingSettings?.(openAiLoggingEnabled),
-    saveMcpLoggingSettings({ serverEnabled: mcpLoggingEnabled, clientEnabled: mcpLoggingEnabled }),
-    getLlmProviderSurface("gemini")?.saveLoggingSettings?.(geminiLoggingEnabled),
-    getLlmProviderSurface("apollo")?.saveLoggingSettings?.(apolloLoggingEnabled),
-  ]);
-  redirect("/configuration/development");
-}
 
 export async function clearDevelopmentLogEntriesAction() {
   // Platform-admin gate (cinatra#2700, epic #2699): this action serves a

@@ -46,7 +46,7 @@ const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 const HAS_REAL_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
 const TEST_SCHEMA = "cinatra_test_pub_ledger_1450";
 const ORG = "org-pub-1450";
-const DEST = { connector: "@cinatra-ai/linkedin-connector", account: "acct-1", ref: null };
+const DEST = { connector: "@example/social-note-connector", account: "acct-1", ref: null };
 
 let uniq = 0;
 const nextId = (p: string) => `${p}-${Date.now()}-${uniq++}`;

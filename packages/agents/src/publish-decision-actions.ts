@@ -5,6 +5,8 @@ import "server-only";
 // its own (cinatra#6437: a decision waits for a person without end). Every resume road refuses a
 // run whose newest decision is not released.
 
+import { isDeepStrictEqual } from "node:util";
+
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { verifyGateNodeClaim } from "@/lib/agent-run-token";
@@ -25,12 +27,17 @@ import {
   readDispatchedPublishRows,
   readLatestDecisionForRun,
   readOpenDecisionForRun,
+  readPublishItemVersions,
   readRunBoundGraph,
   withRunRowLock,
   type PublishDecisionRow,
   type PublishDecisionStatus,
   type PublishReleaseBasis,
 } from "./publish-decision-store";
+import { publishRowKind, publishTargetsAt, type PublishItemVersions } from "./publish-decision-card";
+import { readShownItemVersions } from "./publish-item-versions";
+import { normalizeReviewTargets } from "@/lib/artifacts/artifact-review-target";
+import { publishItemVersionsKey } from "@/lib/lifecycle/lifecycle-card-ref";
 import {
   readAgentRunById,
   readAgentTemplateById,
@@ -47,6 +54,7 @@ import {
   CARD_NOT_ANSWERED,
   cardItemsAdmittedByEarlierReviews,
   itemsReviewedElsewhere,
+  releaserMayReadCard,
   reviewSeam,
   reviewsOfAttempt,
   via,
@@ -434,7 +442,36 @@ export type PublishDecisionAnswer =
 /** `decisionId` (the publish card, cinatra#4758): the decision row the answer was given on. Given, the decision write
  *  lands only on that row, and only while it is the run's newest decision, of its current attempt, still parked: one
  *  guarded write (the store's `decide`), so an answer to an earlier gate never lands on a newer one. */
-type DecideInput = { runId: string; actorContext: PrimitiveActorContext; roleHints?: ActorRoleHints; decisionId?: string };
+type DecideInput = {
+  runId: string;
+  actorContext: PrimitiveActorContext;
+  roleHints?: ActorRoleHints;
+  decisionId?: string;
+  /** cinatra#7468: on an Allow, the revisions each shown items row stood for (publishItemVersionsKey), by declared input. */
+  shownVersions?: Readonly<Record<string, string>>;
+};
+/**
+ * cinatra#7468: does each artifacts row of the card stand at the revisions the person was shown? A row the answer names
+ * must stand at exactly those; a row it does not name must stand at its recorded revisions. A value that is no target
+ * list is refused by the items check itself.
+ */
+function answeredAsShown(
+  declared: NonNullable<PublishDecisionRow["declaredRows"]>,
+  surfacedValues: PublishDecisionRow["surfacedValues"],
+  standing: PublishItemVersions,
+  shown: Readonly<Record<string, string>>,
+): boolean {
+  const own = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+  return declared.every((row) => {
+    if (publishRowKind(row) !== "artifacts" || !own(surfacedValues, row.input)) return true;
+    const targets = normalizeReviewTargets(surfacedValues[row.input]);
+    if (!targets.ok) return true;
+    const at = publishTargetsAt(targets.targets, standing);
+    return own(shown, row.input)
+      ? shown[row.input] === publishItemVersionsKey(at)
+      : at.every((t, i) => t.representationRevisionId === targets.targets[i]!.representationRevisionId);
+  });
+}
 /** The decision an answer writes, and the store's guard for an answer that names its row. */
 const answerTarget = (runId: string, open: PublishDecisionRow, decisionId: string | undefined) =>
   decisionId === undefined ? { id: open.id, guard: {} } : { id: decisionId, guard: { ofRun: runId, newestOnly: true } };
@@ -593,8 +630,8 @@ const PUBLISH_RESUME_TEXT = "[Publish approved]";
  * must hold a WayFlow context of an internal template. Its decision is the open (parked) one, or else a released one (a
  * resume that failed before its send). The run's pause is claimed first (claimPause, cinatra#4245, the claim every
  * resume road takes, bound to the decision's gate task; the run stays pending_approval): only the claim holder releases or resumes, so a run that is not
- * waiting (another resume holds it, or it went on or ended) gets no release ({ ok: true, resumed: false } when its
- * newest decision is released, else publish_decision_not_open). Under the claim, the run must still wait at the
+ * waiting (another resume holds it, or it went on or ended) gets no release ({ ok: true, resumed: false } when this
+ * same decision is still the newest one and released, else publish_decision_not_open). Under the claim, the run must still wait at the
  * decision's own gate task (pauseIsDecisionGate: the run row, and the latest-task key when present; a released decision
  * is claimed at the pause generation its release recorded and read by releasedAtPause, or, released by older code, needs
  * the key), and the review fence of the decision's attempt must still hold (reviewFenceHolds, read again here: else the
@@ -618,8 +655,9 @@ const PUBLISH_RESUME_TEXT = "[Publish approved]";
  * cinatra#5203: in the same transaction, before the parked -> released write, every artifacts row the card declares
  * must have its items shown (publishDecisionItemsShown, the island's own answer); else the claim is given back, the
  * decision stays parked and the answer is publish_decision_items_not_shown. An Allow again of an already released
- * decision writes no release; it gets the same refusal when one of the card's items was written again (cinatra#7341),
- * and the decision stays released.
+ * decision writes no release; it gets the same refusal when one of the card's items was written again (cinatra#7341)
+ * or when the person who repeats it may not read the items, also when the run is not waiting. The decision stays
+ * released.
  */
 export async function approvePublishDecision(input: DecideInput): Promise<PublishApproveAnswer> {
   return approveWith(enforcePublishDecisionAccess, input);
@@ -650,6 +688,11 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
   // cinatra#3745: the decision this Publish releases or resumes, named in the resume message.
   let releasedDecisionId: string;
   let claim: Extract<Awaited<ReturnType<typeof claimPause>>, { kind: "claimed" }>;
+  // An Allow that resumes nothing tells the person so only when that person may read the decision's items.
+  const answerNotResumed = async ({ declaredRows: declared, surfacedValues }: Pick<PublishDecisionRow, "declaredRows" | "surfacedValues">): Promise<PublishApproveAnswer> =>
+    Array.isArray(declared) && (await releaserMayReadCard(run.id, run.orgId, { card: async () => ({ declared, surfacedValues }), releaser: deciderId }))
+      ? { ok: true, resumed: false }
+      : { ok: false, code: PUBLISH_DECISION_ITEMS_NOT_SHOWN, message: PUBLISH_DECISION_ITEMS_NOT_SHOWN_TEXT };
   const giveBack = () => releasePauseClaim({ runId: run.id, orgId: run.orgId, token: claim.token }, authority).catch(() =>
     moveRun(run.id, "pending_approval", "failed", { error: `${PUBLISH_RESUME_FAILED}: the run could not be put back`, completedAt: new Date() }, authority));
   try {
@@ -662,6 +705,9 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
     if (!target || (!open && target.status !== "released")) return { ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: target?.status ?? null };
     // An answer that names its row is never applied to another gate: a newer open decision, or another released one.
     if (input.decisionId !== undefined && target.id !== input.decisionId) return { ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: null };
+    // cinatra#6469: the card of a stop for held calls cannot show them yet, so nothing is let through. Answered before the
+    // pause is claimed: this road would end a run whose graph cannot be read, and the run has to go on waiting.
+    if (target.heldCallsLeg !== undefined) return { ok: false, code: PUBLISH_DECISION_ITEMS_NOT_SHOWN, message: PUBLISH_DECISION_ITEMS_NOT_SHOWN_TEXT };
     releasedDecisionId = target.id;
     // claimPause refuses a generation that cannot be read.
     // The claim is bound to the decision's own gate task as well as to a generation: it lands only while the run waits
@@ -675,7 +721,9 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
     );
     if (claimed.kind === "refused") {
       const latest = await readLatestDecisionForRun(run.id);
-      return latest?.status === "released" ? { ok: true, resumed: false } : { ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: latest?.status ?? null };
+      // Another decision may have become the newest one since the first read: its items and its status answer nothing here.
+      if (latest?.id !== target.id) return { ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: null };
+      return latest.status === "released" ? await answerNotResumed(latest) : { ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: latest.status };
     }
     claim = claimed;
     const answerOn = open ? answerTarget(run.id, open, input.decisionId) : null;
@@ -693,7 +741,7 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
       }
       if (!atGate) {
         await giveBack();
-        return { ok: true, resumed: false };
+        return await answerNotResumed(target);
       }
       // cinatra#4762: the graph the run is bound to execute is checked as the first dispatch checks it, before any
       // release. A run first dispatched before that check keeps the graph it bound then, and no resume road selects a
@@ -710,6 +758,10 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
         const latest = await readLatestDecisionForRun(run.id);
         return { ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: latest?.status ?? null };
       }
+      const shown = input.shownVersions ?? {};
+      const asRecorded = !Array.isArray(target.declaredRows) || answeredAsShown(target.declaredRows, target.surfacedValues, {}, shown);
+      // cinatra#7468: an open decision moves to corrected revisions only where the step's call would go through with them.
+      const sendable = asRecorded || !open ? {} : await readShownItemVersions(run.orgId, target);
       // cinatra#4762: the review fence is read again under the claim, and the release is written in the SAME transaction
       // as that read, under the run row's lock (withRunRowLock): no output of the run is in flight while it runs, so an
       // output of the attempt begun after the park is either committed and seen here (and refuses the Publish) or begins
@@ -722,35 +774,38 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
         if (locked?.resetGeneration !== generation || (target.runGeneration ?? generation) !== generation) return null;
         const declared = target.declaredRows;
         if (!Array.isArray(declared)) return ITEMS_NOT_SHOWN;
+        const card = async () => ({ declared, surfacedValues: target.surfacedValues });
+        if (!(await releaserMayReadCard(run.id, run.orgId, { card, releaser: deciderId }))) return ITEMS_NOT_SHOWN;
         await lockDecisionArtifacts(tx, target);
-        // cinatra#5649: which rule of the fence holds for the card this Allow answers, with the person who answers it;
-        // a decision released before keeps the basis it recorded.
+        // Access was checked above. Only the reviews and the revisions remain to be checked.
+        const reviews: CardItems = { card, releaser: CARD_NOT_ANSWERED };
         const basis = await reviewFenceBasis({
           runId: run.id, orgId: run.orgId, generation, executor: tx, releaseBasis: target.releaseBasis ?? null,
-          items: {
-            releaser: deciderId,
-            card: async () => ({ declared, surfacedValues: target.surfacedValues }),
-          },
+          items: reviews,
         });
         if (basis === null) return null;
+        // cinatra#7468: an item a person corrected stands at the corrected revision. The Allow lands on the revisions the
+        // card showed and on no other. They are read, under the revision writers' locks, only when the card named others
+        // than the recorded ones; a recorded one that was replaced since is refused by the items check below.
+        // An open decision stands there only when they are the ones just found sendable.
+        const latest = asRecorded ? {} : await readPublishItemVersions(run.orgId, target, tx);
+        const standing = !open || isDeepStrictEqual(latest, sendable) ? latest : {};
+        if (!answeredAsShown(declared, target.surfacedValues, standing, shown)) return ITEMS_NOT_SHOWN;
         if (!answerOn) {
-          const current = await decisionRevisionsCurrent(run.orgId, target, tx);
+          const current = await decisionRevisionsCurrent(run.orgId, target, tx, standing);
           if (!current) return ITEMS_NOT_SHOWN;
           return { outcome: "won" as const };
         }
         // Check the recorded rows with the same rules as the island.
+        let admitted: ReturnType<typeof cardItemsAdmittedByEarlierReviews> | undefined;
         const items = await publishDecisionItemsShown({
           run: { id: run.id, orgId: run.orgId },
           decision: target,
           declared,
           executor: tx,
-          // Recheck the items as the decider under the same review basis as the fence.
-          elsewhere: () => cardItemsAdmittedByEarlierReviews({
-            runId: run.id, orgId: run.orgId, generation, executor: tx, requiredReview: basis,
-            items: {
-              releaser: deciderId,
-              card: async () => ({ declared, surfacedValues: target.surfacedValues }),
-            },
+          versions: standing,
+          elsewhere: () => admitted ??= cardItemsAdmittedByEarlierReviews({
+            runId: run.id, orgId: run.orgId, generation, executor: tx, requiredReview: basis, items: reviews,
           }),
         });
         if (!items.shown) return ITEMS_NOT_SHOWN;
@@ -758,7 +813,8 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
         // items approved in an earlier run records that basis in the same write too (a release that names none is one
         // on the run's own review, the fence's other rule).
         return decide(answerOn.id, { from: "parked", to: "released", actor: deciderId, pauseGeneration: claim.generation,
-          ...(basis === "earlier_reviews" ? { releaseBasis: basis } : {}), ...answerOn.guard }, tx);
+          ...(basis === "earlier_reviews" ? { releaseBasis: basis } : {}),
+          ...(Object.keys(standing).length > 0 ? { releasedItems: standing } : {}), ...answerOn.guard }, tx);
       });
       if (answer === null) {
         await giveBack();
@@ -1114,6 +1170,19 @@ export async function releasedPublishAwaitsResume(
 }
 
 /**
+ * cinatra#6469: does the run wait at the publish decision its current attempt met last? It does while that decision is
+ * not released, and also after its release until the run went on from that pause; a release of which this cannot be told
+ * counts as waiting. `executor`: the transaction to read in. A read error propagates.
+ */
+export async function runWaitsAtPublishDecision(
+  run: Pick<AgentRunRecord, "id" | "status" | "a2aTaskId" | "pauseGeneration">,
+  executor?: Parameters<typeof readLatestDecisionForRun>[2],
+): Promise<boolean> {
+  const latest = await readLatestDecisionForRun(run.id, undefined, executor);
+  return latest !== null && (latest.status !== "released" || (await releasedPublishAwaitsResume(run, latest)) !== false);
+}
+
+/**
  * The call-site check of the model bridge and the passthrough road (A6): may this call of `run` go on? `verifiedStepId`
  * is the step the runtime signed for the call, or undefined when the call carries no verified step.
  *   - cinatra#5983: a call under a decision is served only while the run is `running`, read under the run row's lock in
@@ -1166,15 +1235,12 @@ export async function publishCallAllowed(
         if (current.runGeneration != null && current.runGeneration !== locked.resetGeneration) return false;
         const declared = current.declaredRows;
         if (!Array.isArray(declared)) return false;
+        const card = async () => ({ declared, surfacedValues: current.surfacedValues });
+        if (!(await releaserMayReadCard(run.id, locked.orgId, { card, releaser: current.decidedBy }))) return false;
         if (!(await reviewFenceHolds({
           runId: run.id, orgId: locked.orgId, generation: current.runGeneration ?? locked.resetGeneration, executor: tx,
-          // cinatra#5649: the released card this call is made under, the person who released it, and the basis its
-          // release recorded (a card released on earlier reviews stays on that rule).
           releaseBasis: current.releaseBasis ?? null,
-          items: {
-            releaser: current.decidedBy,
-            card: async () => ({ declared, surfacedValues: current.surfacedValues }),
-          },
+          items: { card, releaser: CARD_NOT_ANSWERED },
         }))) return false;
         return claimPublishCall(current.id, tx);
       });

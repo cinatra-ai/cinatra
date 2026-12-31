@@ -16,8 +16,8 @@ import type {
 } from "@/lib/extension-boot-reconcile";
 import { classifyActivationFailure } from "@/lib/extension-activation-failure-class";
 
-const PKG = "@cinatra-ai/google-appointment-schedules-connector";
-const OTHER = "@cinatra-ai/some-other-connector";
+const PKG = "@example/booking-slots-connector";
+const OTHER = "@example/some-other-connector";
 
 /** Rows the injected canonical store returns. */
 let storeRows: ReconcilableRow[] = [];

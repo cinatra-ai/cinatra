@@ -218,3 +218,60 @@ describe("a wide json value tree scrolls inside its own container", () => {
     for (const row of rowsOf(drawTree())) expect(row.style.minWidth).toBe("100%");
   });
 });
+
+// NEVER AN EMPTY PANEL (cinatra#3150). A pinned document is drawn as the value
+// tree, and a revision without content as the display's own named floor
+// sentence. All of the text stands inside the element that names the drawing.
+// Nothing here says that the text is readable on its ground, in light or in
+// dark: jsdom does not resolve the `var()` colours, so only a picture from a
+// browser shows that.
+//
+// red-first-pin: draws every key and value of the document inside the value tree
+// red-first-pin: draws its own sentence inside the named floor
+describe("a pinned json target draws its document or a named floor, never an empty panel", () => {
+  const SMALL_DOCUMENT = JSON.stringify({ title: "Quarterly summary", count: 3, done: false, notes: null });
+
+  /** The display in its slot, and the elements that name each of the two drawings. */
+  function draw(content: ArtifactRendererProps["content"]) {
+    const slot = document.createElement("div");
+    slot.innerHTML = renderToStaticMarkup(Detail({ ...props(), content }));
+    document.body.replaceChildren(slot);
+    return {
+      slot,
+      trees: [...slot.querySelectorAll("[data-json-tree]")],
+      floors: [...slot.querySelectorAll("[data-json-detail-floor]")],
+    };
+  }
+
+  it("draws every key and value of the document inside the value tree, and no floor", () => {
+    const { slot, trees, floors } = draw({
+      kind: "text",
+      channelVersion: ARTIFACT_CONTENT_CHANNEL_VERSION,
+      representationRevisionId: REVISION_ID,
+      text: SMALL_DOCUMENT,
+      encoding: "utf-8",
+      byteLength: SMALL_DOCUMENT.length,
+      projectedByteLength: SMALL_DOCUMENT.length,
+      cap: ARTIFACT_CONTENT_CHANNEL_CAPS_MIRROR.text,
+      truncated: false,
+    });
+    expect(floors).toHaveLength(0);
+    expect(trees).toHaveLength(1);
+    const lines = [...trees[0]!.querySelectorAll("[data-json-value]")].map((value) => value.parentElement!.textContent);
+    expect(lines).toEqual(['title: "Quarterly summary"', "count: 3", "done: false", "notes: null"]);
+    expect(slot.textContent, "no text stands outside the tree").toBe(trees[0]!.textContent);
+  });
+
+  it("draws its own sentence inside the named floor when the revision carries no content, and no tree", () => {
+    const { slot, trees, floors } = draw({
+      kind: "none",
+      channelVersion: ARTIFACT_CONTENT_CHANNEL_VERSION,
+      representationRevisionId: REVISION_ID,
+      reason: "absent",
+    });
+    expect(trees).toHaveLength(0);
+    expect(floors).toHaveLength(1);
+    expect(floors[0]!.textContent).toBe("No content is available to show for the revision being viewed.");
+    expect(slot.textContent, "no text stands outside the floor").toBe(floors[0]!.textContent);
+  });
+});

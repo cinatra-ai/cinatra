@@ -32,7 +32,7 @@ function entry(over: Partial<AssistantRegistryEntry> & { packageName: string }):
 }
 
 const CINATRA = entry({
-  packageName: "@cinatra-ai/cinatra-assistant",
+  packageName: "@example/helper-assistant",
   displayName: "Cinatra",
   // Ruled shape (owner ruling 2026-07-23 (groganz)): the built-in's ONE tag is its
   // resolving handle `cinatra` (@cinatra), with no builtin alias.
@@ -55,11 +55,11 @@ describe("buildAssistantsDirectory (AC#4)", () => {
     };
     const rows = await buildAssistantsDirectory(deps);
     expect(rows.map((r) => r.packageName)).toEqual([
-      "@cinatra-ai/cinatra-assistant", // builtin sorts first
+      "@example/helper-assistant", // builtin sorts first
       "@cinatra-ai/wordpress-assistant",
     ]);
     const cin = rows[0];
-    expect(cin.localChatHref).toBe("/chat/cinatra-ai/cinatra-assistant");
+    expect(cin.localChatHref).toBe("/chat/example/helper-assistant");
     expect(cin.remoteCapable).toBe(false);
     expect(cin.remoteInstances).toEqual([]);
     expect(cin.handle).toBe("cinatra");

@@ -32,7 +32,6 @@ import { Client } from "pg";
 import {
   producedEventId,
   type ArtifactProducedEvent,
-  type ProducedEventEmitter,
 } from "@/lib/lifecycle/lifecycle-produced-event";
 import { autoReviewTaskId } from "@/lib/lifecycle/lifecycle-orchestration";
 import { LIFECYCLE_REVIEW_ORCHESTRATION_ENV } from "@/lib/lifecycle/lifecycle-activation";
@@ -66,7 +65,6 @@ const q = (s: string) => s.replaceAll('"', '""');
 const ORG = "org-5959";
 const MEMBER_USER = "user-5959-member";
 const MANIFEST_REPAIR_CAPABLE = JSON.stringify({ repairCapable: true });
-const CMS_SNAPSHOT_EMITTER: ProducedEventEmitter = "object_cms_snapshot_capture";
 const CMS_SNAPSHOT_TYPE = "@cinatra-ai/objects:cms-content-snapshot";
 const CMS_FIELDS_MIME = "application/vnd.cinatra.cms-fields+json";
 
@@ -185,7 +183,7 @@ async function driveToRunningRepairRun(): Promise<{ repairId: string; repairRunI
     `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs" (id, template_id, org_id, run_by, input_params) VALUES ($1,$2,$3,$4,'{}')`,
     [producerRunId, templateId, ORG, MEMBER_USER],
   );
-  const base = producedEvent({ producerRunId, emitter: CMS_SNAPSHOT_EMITTER });
+  const base = producedEvent({ producerRunId });
   await pool(`INSERT INTO "${q(TEST_SCHEMA)}"."objects" (id, type, data, org_id) VALUES ($1, $2, '{}'::jsonb, $3)`, [
     base.artifactId,
     CMS_SNAPSHOT_TYPE,

@@ -43,7 +43,7 @@ const row = (status: string) => ({ id: "d1", orgId: "org-1", runId: "run-1", nod
 const TX = "the run-row lock's transaction";
 const APPROVED_REVIEW = { id: "gate-1", status: "resolved", disposition: "approve", createdAt: new Date("2026-11-01T00:00:00Z"),
   runGeneration: 0, fingerprint: "e".repeat(64), resolvedBy: "user-reviewer", successorGateId: null };
-const reviewSeam = { listReviews: vi.fn(), hasPendingProducedReview: vi.fn() };
+const reviewSeam = { listReviewsOfRevisions: vi.fn(), releaserMayReadArtifacts: vi.fn(), listReviews: vi.fn(), hasPendingProducedReview: vi.fn() };
 const seamSlot = globalThis as { __cinatraArtifactReviewGateSeam?: unknown };
 const previousSeam = seamSlot.__cinatraArtifactReviewGateSeam;
 beforeAll(() => { seamSlot.__cinatraArtifactReviewGateSeam = reviewSeam; });
@@ -90,6 +90,23 @@ describe("a verified step the template lists as publishing", () => {
       fn(TX, { orgId: "org-1", resetGeneration: 1, status: "running" }));
     expect(await publishCallAllowed(RUN, "publish", ENDED)).toBe(true);
     expect(decisions.readDecisionForRunNode).toHaveBeenCalledWith("run-1", "publish", TX);
+  });
+
+  it("refuses a failed read or malformed row before claiming the call", async () => {
+    const released = { ...row("released"), decidedBy: "user-a",
+      declaredRows: [{ kind: "artifacts", input: "items", label: "Items" }] };
+    decisions.readDecisionForRunNode.mockResolvedValue({ ...released,
+      surfacedValues: { items: [{ artifactId: "a", representationRevisionId: "r" }] } });
+    reviewSeam.releaserMayReadArtifacts.mockRejectedValueOnce(new Error("read failed"));
+    // red-first-expect: A failed item read prevents the call
+    expect(await publishCallAllowed(RUN, "publish", ENDED), "A failed item read prevents the call").toBe(false);
+    expect(reviewSeam.releaserMayReadArtifacts).toHaveBeenCalledWith({
+      orgId: "org-1", runId: "run-1", userId: "user-a", artifactIds: ["a"],
+    });
+    reviewSeam.releaserMayReadArtifacts.mockResolvedValue(true);
+    decisions.readDecisionForRunNode.mockResolvedValue({ ...released, surfacedValues: { items: [{}] } });
+    expect(await publishCallAllowed(RUN, "publish", ENDED)).toBe(false);
+    expect(decisions.claimPublishCall).not.toHaveBeenCalled();
   });
 
   it("refuses a released decision without recorded rows before claiming the call", async () => {

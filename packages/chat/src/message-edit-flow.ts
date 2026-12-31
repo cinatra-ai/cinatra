@@ -21,6 +21,13 @@ import { applyExternalMentionsToMessages } from "./chat-routing";
 import { buildTruncationIntent, buildRemovedRunIntent } from "./truncation-intent";
 import type { UiMessage as Message, UiThreadSummary as ThreadSummary, Mention } from "./types";
 
+/** The messages that an edit removes, from the moment it is submitted: they stay in
+ *  the list until the edit is saved. Outside the page, which can be built anew. */
+const editedAway = new Set<string>();
+
+/** Whether an edit removes this message (cinatra#8188). */
+export const isEditedAway = (messageId: string) => editedAway.has(messageId);
+
 /** Everything the flow reads from the page, handed in explicitly so the slice
  *  stays testable without mounting the page. */
 export type EditAndResendDeps = {
@@ -133,6 +140,7 @@ export async function editAndResend(
   // (`buildTruncationIntent`, `./turn-stream-registry`).
   const removedMessageIds = buildTruncationIntent(messages, idx, deps.removableTurnIds());
   const removedIdSet = new Set(removedMessageIds);
+  removedIdSet.forEach((id) => editedAway.add(id));
   // THE PRE-`RUN_STARTED` HOLD. The page registers a turn BEFORE it dispatches
   // and learns the server's name for it only at `RUN_STARTED`, and Slack mode is
   // exactly the mode that lets a reader edit while a turn streams. An edit

@@ -29,7 +29,7 @@ import {
 
 const row: InstalledExtension = {
   id: "ext-1",
-  packageName: "@cinatra-ai/github-connector",
+  packageName: "@example/code-host-connector",
   ownerLevel: "platform",
   ownerId: null,
   organizationId: null,
@@ -38,7 +38,7 @@ const row: InstalledExtension = {
   source: {
     type: "verdaccio",
     registryUrl: "http://localhost:4873",
-    packageName: "@cinatra-ai/github-connector",
+    packageName: "@example/code-host-connector",
     version: "1.0.0",
     integrity: "sha512-x",
   },
