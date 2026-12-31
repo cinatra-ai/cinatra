@@ -26,8 +26,27 @@ function step(driverName, action) {
   return ["actions", action, "run"].reduce(property, driver.initializer).getText(contract);
 }
 
+// The schedule card assigns its cancel step inside the driver of its surface.
+function scheduleStep(action) {
+  let found;
+  const visit = (node) => {
+    if (
+      ts.isBinaryExpression(node) && ts.isElementAccessExpression(node.left)
+      && node.left.argumentExpression.text === action && ts.isObjectLiteralExpression(node.right)
+    ) found = property(node.right, "run");
+    ts.forEachChild(node, visit);
+  };
+  visit(contract);
+  if (!found) throw new Error(`The actual schedule step ${action} is missing`);
+  return found.getText(contract);
+}
+
 const wanted = [
   "clickUntil",
+  "pressScheduleUntil",
+  "scheduleCard",
+  "scheduleFloor",
+  "decisionRoads",
   "waitForControlHydration",
   "expectCardRestored",
   "assertInstallMoreNavigates",
@@ -46,6 +65,8 @@ const compiled = ts.transpileModule([
   `const cancelInstall = ${step("INSTALL_PANEL_DRIVER", "cancel-install")};`,
   `const submitInstall = ${step("INSTALL_PANEL_DRIVER", "submit-install")};`,
   `const selectScope = ${step("CONNECTOR_SHARING_DRIVER", "select-scope")};`,
+  `const openPicker = ${step("INSTALL_PANEL_DRIVER", "open-picker")};`,
+  `const cancelSchedule = ${scheduleStep("cancel-schedule")};`,
 ].join("\n"), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
 }).outputText;
@@ -54,9 +75,10 @@ const FACE = '[data-testid="extension-install-panel"]';
 const instantiate = new Function(
   "expect", "openInstallPanel", "INSTALL_PANEL_FACE", "HYDRATION_TIMEOUT_MS",
   "typeNamePairPattern", "CONNECTOR_SHARING_INITIAL_SCOPE_LABEL", "CONNECTOR_SHARING_SELECTED_SCOPE_LABEL",
+  "CONFORMANCE_INSTALL_PANEL_DEFAULT_LABEL",
   `${compiled}
   return {
-    closePanel, cancelInstall, submitInstall, selectScope,
+    closePanel, cancelInstall, submitInstall, selectScope, openPicker, cancelSchedule,
     installMore: (page, cta) => assertInstallMoreNavigates(page, cta),
     floor: (action, root) => ratifiedFloorActions()[action].run({}, root),
   };`,
@@ -93,11 +115,17 @@ function browser({ hydratedAt = 0, lost = 0 } = {}) {
         async toBeVisible() { check(actual.shown?.() !== false, "not visible"); },
         async toBeHidden() { check(actual.shown?.() !== true, "shown before the step"); },
         async toBeDisabled() {},
+        async toBeEnabled() {},
+        async toContainText() {},
+        async toHaveClass() {},
         async toHaveRole() {},
         async toHaveText(value) { check(actual.text() === value, `the text is not ${value}`); },
         async toHaveAttribute(name, value) { check((actual.attribute?.(name) ?? value) === value, `${name} is not ${value}`); },
         async toHaveCount(count) { check((actual.count?.() ?? count) === count, `the count is not ${count}`); },
         toBe(value) { if (actual !== value) throw new Error(`${actual} is not ${value}`); },
+        toEqual(value) { expect(actual).toEqual(value); },
+        toMatchObject(value) { expect(actual).toMatchObject(value); },
+        toBeLessThanOrEqual(value) { expect(actual).toBeLessThanOrEqual(value); },
       };
     }
     return {
@@ -127,7 +155,7 @@ function browser({ hydratedAt = 0, lost = 0 } = {}) {
     },
   });
   const run = (name, face, ...args) => instantiate(
-    browserExpect, async () => face, FACE, 90_000, (label) => label, "initial", "selected",
+    browserExpect, async () => face, FACE, 90_000, (label) => label, "initial", "selected", "default",
   )[name](...args);
   return { clicks, control, run, now: () => elapsed };
 }
@@ -207,6 +235,139 @@ function sharingPicker({ lost = 0 } = {}) {
   const root = { locator: () => ({ first: () => trigger }) };
   return { picks, scope: () => scope, step: () => sim.run("selectScope", null, page, root) };
 }
+
+// The install panel's scope picker: a press on its trigger opens the list, and
+// a press on the open trigger closes it. The rows show `rowsAfter` after the
+// list opened.
+function installPicker({ lost = 0, rowsAfter = 0, startsOpen = false, opensAfterFirstReading = false } = {}) {
+  const sim = browser({ lost });
+  let openedAt = startsOpen ? 0 : null;
+  let readings = 0;
+  const open = () => openedAt !== null;
+  const expanded = () => {
+    const value = String(open());
+    readings += 1;
+    if (opensAfterFirstReading && readings === 1) openedAt = sim.now();
+    return value;
+  };
+  const trigger = sim.control(() => { openedAt = open() ? null : sim.now(); }, {
+    attribute: (name) => (name === "aria-expanded" ? expanded() : undefined),
+    async getAttribute(name) { return name === "aria-expanded" ? expanded() : null; },
+  });
+  const row = { shown: () => open() && sim.now() >= openedAt + rowsAfter };
+  const page = { getByRole: () => ({ first: () => row, filter: () => row }) };
+  const face = { locator: () => ({ getByRole: () => trigger }) };
+  return { ...sim, open, step: () => sim.run("openPicker", face, page, {}) };
+}
+
+// The floor of a recurring schedule: its cancel button opens the confirm
+// dialog, "Keep schedule" closes it. `unanswered` names the presses of the
+// cancel button, counted from one, that have no effect.
+function scheduleCancel({ unanswered = () => false } = {}) {
+  const sim = browser();
+  let open = false;
+  let cancelled = false;
+  const presses = { cancel: 0, keep: 0, confirm: 0 };
+  const cancel = sim.control(() => {
+    presses.cancel += 1;
+    if (!unanswered(presses.cancel)) open = true;
+  });
+  const keep = sim.control(() => { presses.keep += 1; open = false; });
+  const confirm = sim.control(() => { presses.confirm += 1; open = false; cancelled = true; });
+  const dialog = {
+    shown: () => open,
+    count: () => (open ? 1 : 0),
+    attribute: (name) => ({ "data-slot": "alert-dialog-content", "aria-modal": "true" })[name],
+    async evaluate() {
+      return {
+        radius: "8px", padding: "24px", gap: "16px", border: "1px", titleSize: "18px", titleWeight: "600",
+        descriptionSize: "14px", width: 420, title: "Stop this recurring schedule?",
+        description: "No further runs will start from it. The runs it has already started are not affected, and this run is not changed. The schedule stays here, and you will not be able to change it afterwards.",
+        buttons: ["Keep schedule", "Cancel schedule"],
+      };
+    },
+    getByRole: (_role, { name }) => (name === "Keep schedule" ? keep : confirm),
+  };
+  const roads = {
+    count: () => (cancelled ? 1 : 0),
+    attribute: (name) => (name === "data-harness-road" ? "cancel" : "none"),
+  };
+  const floor = { locator: () => cancel, count: () => (cancelled ? 0 : 1) };
+  const nodes = {
+    '[data-conformance-id="schedule-proposal-floor"]': floor,
+    '[data-conformance-id="schedule-cancel-confirm"]': { count: () => 0 },
+    '[data-conformance-id="schedule-option-rows"]': {},
+    '[data-readonly-field="recurring-hour"]': { text: () => "Hour: 09" },
+    '[data-readonly-field="recurring-minute"]': { text: () => "00 Minute" },
+    'button, input, [role="combobox"]': { count: () => 0, async all() { return []; } },
+  };
+  const card = { locator: (selector) => nodes[selector], getByText: () => ({}) };
+  const root = {
+    locator: (selector) => (selector === '[data-conformance-id="schedule-proposal-card"]' ? card : roads),
+  };
+  const page = {
+    getByRole: () => dialog,
+    locator: () => ({ async evaluate() { return { top: "64px", background: [0, 0, 0, 128] }; } }),
+    async evaluate() { return "retro"; },
+  };
+  return { presses, cancelled: () => cancelled, step: () => sim.run("cancelSchedule", null, page, root) };
+}
+
+describe("the second opening of the schedule cancel dialog", () => {
+  // The first press of the step opens the dialog; the second is the reopening.
+  it("presses again when the first reopening press has no effect", async () => {
+    const h = scheduleCancel({ unanswered: (press) => press === 2 });
+    await expect(h.step()).resolves.toBeUndefined();
+    expect(h.presses).toEqual({ cancel: 3, keep: 1, confirm: 1 });
+    expect(h.cancelled()).toBe(true);
+  });
+
+  it("fails without a confirm when no press opens the dialog again", async () => {
+    const h = scheduleCancel({ unanswered: (press) => press > 1 });
+    await expect(h.step()).rejects.toThrow("not visible");
+    expect(h.presses.cancel).toBeGreaterThan(2);
+    expect(h.presses.confirm).toBe(0);
+  });
+});
+
+describe("the picker step of the install panel", () => {
+  it("opens the picker again when the first press has no effect", async () => {
+    const h = installPicker({ lost: 1 });
+    await expect(h.step()).resolves.toBeUndefined();
+    expect(h.clicks.ready).toBe(2);
+    expect(h.open()).toBe(true);
+  });
+
+  // A second press would close the list the first one opened.
+  it("does not press the open picker again while its rows are late", async () => {
+    const h = installPicker({ rowsAfter: 12_000 });
+    await expect(h.step()).resolves.toBeUndefined();
+    expect(h.clicks.ready).toBe(1);
+    expect(h.open()).toBe(true);
+  });
+
+  it("fails when no press opens the picker", async () => {
+    const h = installPicker({ lost: Infinity });
+    await expect(h.step()).rejects.toThrow("not visible");
+    expect(h.clicks.ready).toBeGreaterThan(1);
+    expect(h.open()).toBe(false);
+  });
+
+  it("does not press a picker that is open before the step", async () => {
+    const h = installPicker({ startsOpen: true });
+    await expect(h.step()).rejects.toThrow("aria-expanded is not false");
+    expect(h.clicks.ready).toBe(0);
+    expect(h.open()).toBe(true);
+  });
+
+  // An open list that no press brought would otherwise pass the step.
+  it("presses although the picker opens by itself after the first reading", async () => {
+    const h = installPicker({ opensAfterFirstReading: true });
+    await expect(h.step()).resolves.toBeUndefined();
+    expect(h.clicks.ready).toBe(2);
+    expect(h.open()).toBe(true);
+  });
+});
 
 describe("the dismiss steps of the install panel", () => {
   it.each(["closePanel", "cancelInstall"])("%s clicks again when the first click has no effect", async (name) => {
