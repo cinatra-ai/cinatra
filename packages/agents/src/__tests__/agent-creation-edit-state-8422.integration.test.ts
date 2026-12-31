@@ -1,11 +1,12 @@
 // cinatra#8422 — an edit is written only to the request it was based on, on Postgres:
 // what happens to the request while the edit is in review stays as it is.
 import { randomUUID } from "node:crypto";
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
-const hooks = vi.hoisted(() => ({ duringReview: null as null | (() => Promise<void>), beforeUpdate: null as null | (() => Promise<void>) }));
+const hooks = vi.hoisted(() => ({ ran: 0, duringReview: null as null | (() => Promise<void>), beforeUpdate: null as null | (() => Promise<void>) }));
 vi.mock("../agent-creation-review", () => ({
   handleAgentCreationReview: vi.fn(async () => {
+    hooks.ran++;
     const run = hooks.duringReview;
     hooks.duringReview = null;
     await run?.();
@@ -78,7 +79,13 @@ const checks = async () => {
 const reviewId = (id: string) => (readAgentCreationRequestById(id, ORG)!.reviewReport as { reviewId: string }).reviewId;
 
 describe.skipIf(!process.env.CINATRA_TEST_DB_URL)("an edit and what happens to its request meanwhile", () => {
-  beforeEach(() => Object.assign(hooks, { duringReview: null, beforeUpdate: null }));
+  let counted = 0;
+  beforeEach(async () => {
+    Object.assign(hooks, { ran: 0, duringReview: null, beforeUpdate: null });
+    counted = await checks();
+  });
+  // In every test here: a review that ran was counted, and one that was counted ran once.
+  afterEach(async () => expect(hooks.ran, "reviews that ran, against reviews that were counted").toBe((await checks()) - counted));
 
   it("control: two edits one after the other are both saved, and each counts as a check", async () => {
     const id = await rejected();

@@ -222,6 +222,9 @@ import {
 } from "@cinatra-ai/registries";
 import { InMemoryExtensionUpdateReadModelStore } from "@cinatra-ai/registries/src/update-read-model";
 import { createNotificationForRecipient } from "@cinatra-ai/notifications/server";
+import { eachCheckRunsOnce } from "./each-check-runs-once";
+
+eachCheckRunsOnce(limitsMock.startSubmissionCheck, reviewMock.handleAgentCreationReview);
 
 // ---------------------------------------------------------------------------
 // The local registry, served in this process.
@@ -579,7 +582,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
     const out = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
     const id = out.structuredContent!.request!.id as string;
     await decide(state.rows.get(id)!, "reject", admin);
-    reviewMock.handleAgentCreationReview.mockClear();
+    const reviews = reviewMock.handleAgentCreationReview.mock.calls.length;
 
     const sameVersion = (await handleAgentCreationRequestEdit(call("agent_creation_request_edit", {
       id, oas: lanternFlow("lantern-notes-agent-v2"),
@@ -593,7 +596,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
     }, author))) as Answer;
 
     expect(edited.structuredContent?.buildError).toBeUndefined();
-    expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(2);
+    expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(reviews + 2);
     const row = state.rows.get(id)!;
     expect(row.packageVersion).toBe("0.2.0");
     expect(row.publishResult).toMatchObject({

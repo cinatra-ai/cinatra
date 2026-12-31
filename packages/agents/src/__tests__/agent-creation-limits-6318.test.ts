@@ -90,6 +90,9 @@ import {
   handleAgentCreationRequestEdit,
   handleAgentCreationRequestDecide,
 } from "../mcp/agent-creation-request-handlers";
+import { eachCheckRunsOnce } from "./each-check-runs-once";
+
+eachCheckRunsOnce(limitsMock.startSubmissionCheck, reviewMock.handleAgentCreationReview);
 
 type Answer = {
   error?: string;

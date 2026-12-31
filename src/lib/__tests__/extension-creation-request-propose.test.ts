@@ -14,7 +14,7 @@
 
 import { readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { coreDelegatedChatAdmittedNames } from "@cinatra-ai/mcp-server/core-delegated-chat-surface";
 import { manifestRuleValues } from "@/lib/extension-kind-role-install-gate";
@@ -60,11 +60,12 @@ const NAMES = ["artifact", "skill"].flatMap((k) => ["propose", "edit", "list", "
 
 let rows: Row[];
 /** The checks counted (cinatra#8895); `refuse` stands for a limit reached at the start of a check, `full` for one reached at the write. */
-const limits = vi.hoisted(() => ({ checks: [] as unknown[], fileChecks: 0, refuse: null as null | Record<string, unknown>, full: null as null | Record<string, unknown> }));
+const limits = vi.hoisted(() => ({ checks: [] as unknown[], fileChecks: 0, allowed: 0, refuse: null as null | Record<string, unknown>, full: null as null | Record<string, unknown> }));
 vi.mock("@/lib/extension-submission-limits", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/extension-submission-limits")>()),
   startSubmissionCheck: async (input: unknown) => {
     limits.checks.push(input);
+    if (!limits.refuse) limits.allowed++;
     return limits.refuse;
   },
 }));
@@ -151,10 +152,13 @@ async function loadHandlers(): Promise<Record<string, Handler>> {
   return mod!.createExtensionCreationRequestHandlers!({ store });
 }
 
+// cinatra#8895 — in every test here: a file check that ran was counted, and one that was counted ran once.
+afterEach(() => expect(limits.fileChecks, "file checks that ran, against those that were counted").toBe(limits.allowed));
 beforeEach(() => {
   sql.respond = null;
   limits.checks.length = 0;
   limits.fileChecks = 0;
+  limits.allowed = 0;
   limits.refuse = null;
   limits.full = null;
   rows = [];

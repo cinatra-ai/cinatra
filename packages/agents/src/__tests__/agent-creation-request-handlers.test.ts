@@ -32,9 +32,10 @@ const storeMock = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/agent-creation-requests-store", () => storeMock);
 // cinatra#8895 — the limits on submissions have their own test, on Postgres.
-vi.mock("@/lib/extension-submission-limits", () => ({
+const limitsMock = vi.hoisted(() => ({
   startSubmissionCheck: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
 }));
+vi.mock("@/lib/extension-submission-limits", () => limitsMock);
 
 const auditMock = vi.hoisted(() => ({ logAuditEventStrict: vi.fn(async () => ({ id: "audit-1" })) }));
 vi.mock("@/lib/authz/audit", () => auditMock);
@@ -212,6 +213,10 @@ import {
   handleAgentCreationRequestGet,
   handleAgentCreationRequestRetryPublish,
 } from "../mcp/agent-creation-request-handlers";
+import { handleAgentCreationReview } from "../agent-creation-review";
+import { eachCheckRunsOnce } from "./each-check-runs-once";
+
+eachCheckRunsOnce(limitsMock.startSubmissionCheck, vi.mocked(handleAgentCreationReview));
 
 function req(name: string, input: Record<string, unknown>, actor: Record<string, unknown>) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
