@@ -41,6 +41,8 @@ export default defineConfig({
     // Real pg round trips per assertion, plus a schema build in beforeAll.
     testTimeout: 120_000,
     hookTimeout: 180_000,
+    // The shared `public` tables, once, before the first file starts (cinatra#9021).
+    globalSetup: [path.join(__dirname, "2696.global-setup.ts")],
     // The INSTALL-SEMANTICS tier — extended per slice, never forked: S2's write
     // path, S3's connector substrate, S4's row-identity lifecycle and S5's §V
     // re-anchor share the same isolation reasoning, the same real-Postgres
