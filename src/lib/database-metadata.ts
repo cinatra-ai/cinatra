@@ -23,8 +23,9 @@ import {
 // ---------------------------------------------------------------------------
 // Core-store key/value metadata primitives (extracted from database.ts, #303).
 //
-// These are the low-level synchronous readers/writers over the single-row
-// `metadata` table. They remain on the synchronous Postgres bridge
+// These are the low-level readers/writers over the single-row `metadata` table.
+// A request that must not stop the server reads with the awaited
+// `readMetadataValuesAsync` (cinatra#9008). The synchronous ones remain on the synchronous Postgres bridge
 // (`runPostgresQueriesSync`) deliberately: this is BOOT-TIME / settings state
 // (startup dataset, connector/agent config, LLM provider pins) read on cold
 // paths, NOT a per-request hot store — see the #303 sync-bridge inventory

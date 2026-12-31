@@ -56,7 +56,7 @@
 //      production dep, enforces the implicit-default gate. The production dep
 //      additionally performs a BEST-EFFORT, idempotent repair that makes the
 //      implicit binding explicit; resolution NEVER depends on that write
-//      succeeding (see assistant-thread-store.ts's implicit-default section).
+//      succeeding (see `repairImplicitDefaultThreadBinding` in assistant-thread-snapshot.ts).
 //
 // The guard LOGIC is dependency-injected (registry read / instance auth / thread
 // lookup are the DATA sources), so the whole decision is unit-testable without a

@@ -63,7 +63,11 @@ beforeEach(() => {
 });
 
 describe("listNotificationsForUser", () => {
-  // The synchronous runner stops the whole server, so the list never calls it.
+  // The synchronous runner stops the whole server, so the list never calls it. It
+  // answers with no rows here, so that a call shows in what the cases expect.
+  beforeEach(() => {
+    runQueriesMock.mockReturnValue([{ rows: [] }]);
+  });
   afterEach(() => {
     expect(runQueriesMock).not.toHaveBeenCalled();
   });
@@ -97,6 +101,7 @@ describe("listNotificationsForUser", () => {
       },
     ]);
     const records = await listNotificationsForUser("u-1");
+    expect(runAsyncMock).toHaveBeenCalledTimes(1);
     expect(records).toHaveLength(1);
     expect(records[0]).toMatchObject({
       id: "n-1",

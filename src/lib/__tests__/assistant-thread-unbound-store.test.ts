@@ -255,7 +255,7 @@ describe("repairImplicitDefaultThreadBinding", () => {
 
   it("takes NO destination package — it can only ever write the default one", async () => {
     runPostgresQueriesAsync.mockReturnValue([{ rows: [], rowCount: 1 }]);
-    await reads.repairImplicitDefaultThreadBinding(THREAD_ID, ACTOR);
+    expect(await outcome(() => reads.repairImplicitDefaultThreadBinding(THREAD_ID, ACTOR))).toBe(true);
     const call = runPostgresQueriesAsync.mock.calls[0][0] as {
       queries: Array<{ text: string; values: unknown[] }>;
     };
