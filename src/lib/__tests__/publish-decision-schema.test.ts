@@ -109,6 +109,7 @@ describe("agent_run_publish_decisions — DDL parity", () => {
       { name: "release_basis", notNull: false },
       { name: "first_call_at", notNull: false },
       { name: "released_items", notNull: false },
+      { name: "held_calls_leg", notNull: false },
     ]);
     const indexes = config.indexes.map((i) => ({ name: i.config.name, unique: i.config.unique }));
     expect(indexes).toEqual([
@@ -162,7 +163,7 @@ describe("agent_run_publish_decisions.declared_rows — DDL parity (core__0133)"
   // red-first-expect: to be 'ALTER TABLE
   it("the bootstrap leaf adds the column, idempotently, once, after the table and its indexes, with the schema quoted", () => {
     const leaf = publishDecisionSchemaQueries('we"ird').map((q) => q.text);
-    expect(leaf.at(-7)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS declared_rows text');
+    expect(leaf.at(-8)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS declared_rows text');
     const all = buildCreateStoreSchemaQueries("cinatra").map((q) => q.text);
     expect(all.filter((t) => /agent_run_publish_decisions.* ADD COLUMN IF NOT EXISTS declared_rows text/.test(t))).toHaveLength(1);
   });
@@ -226,10 +227,10 @@ describe("agent_run_publish_decisions.run_generation, agent_runs.reset_generatio
   // red-first-expect: to be 'ALTER TABLE
   it("the bootstrap adds each column, idempotently, exactly once, with the schema quoted", () => {
     const leaf = publishDecisionSchemaQueries('we"ird').map((q) => q.text);
-    expect(leaf.at(-6)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS run_generation integer');
+    expect(leaf.at(-7)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS run_generation integer');
     // cinatra#4762 (core__0135): the publishing calls in flight, before core__0138's release basis (cinatra#5649) and
     // core__0141's first call time (cinatra#5983).
-    expect(leaf.at(-4)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS calls_in_flight integer');
+    expect(leaf.at(-5)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS calls_in_flight integer');
     const all = buildCreateStoreSchemaQueries('we"ird').map((q) => q.text);
     expect(all.filter((t) => t.includes("superseded_at") && t.includes("agent_run_publish_decisions"))).toEqual([]);
     expect(all.filter((t) => /agent_run_publish_decisions.* ADD COLUMN IF NOT EXISTS run_generation/.test(t))).toHaveLength(1);
@@ -286,7 +287,7 @@ describe("agent_run_publish_decisions.released_pause_generation — DDL parity (
     const leaf = publishDecisionSchemaQueries('we"ird').map((q) => q.text);
     // core__0135 (cinatra#4762) adds calls_in_flight after it, core__0138 (cinatra#5649) release_basis and core__0141
     // (cinatra#5983) first_call_at.
-    expect(leaf.at(-5)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS released_pause_generation bigint');
+    expect(leaf.at(-6)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS released_pause_generation bigint');
     const all = buildCreateStoreSchemaQueries("cinatra").map((q) => q.text);
     expect(all.filter((t) => t.includes("released_pause_generation"))).toHaveLength(1);
   });
@@ -343,7 +344,7 @@ describe("agent_run_publish_decisions.release_basis — DDL parity (core__0138)"
   // red-first-expect: to be 'ALTER TABLE
   it("the bootstrap leaf adds the column before core__0141's, idempotently, exactly once, with the schema quoted", () => {
     const leaf = publishDecisionSchemaQueries('we"ird').map((q) => q.text);
-    expect(leaf.at(-3)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS release_basis text');
+    expect(leaf.at(-4)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS release_basis text');
     const all = buildCreateStoreSchemaQueries("cinatra").map((q) => q.text);
     expect(all.filter((t) => t.includes("release_basis"))).toHaveLength(1);
   });
@@ -399,7 +400,7 @@ describe("agent_run_publish_decisions.first_call_at — DDL parity (core__0141)"
   // red-first-expect: to be 'ALTER TABLE
   it("the bootstrap leaf adds the column before core__0166's, idempotently, exactly once, with the schema quoted", () => {
     const leaf = publishDecisionSchemaQueries('we"ird').map((q) => q.text);
-    expect(leaf.at(-2)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS first_call_at timestamptz');
+    expect(leaf.at(-3)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS first_call_at timestamptz');
     const all = buildCreateStoreSchemaQueries("cinatra").map((q) => q.text);
     expect(all.filter((t) => t.includes("first_call_at"))).toHaveLength(1);
   });
@@ -458,9 +459,9 @@ describe("agent_run_publish_decisions.released_items — DDL parity (core__0166)
   };
 
   // red-first-expect: to be 'ALTER TABLE
-  it("the bootstrap leaf adds the column last, idempotently, exactly once, with the schema quoted", () => {
+  it("the bootstrap leaf adds the column before held_calls_leg, idempotently, exactly once, with the schema quoted", () => {
     const leaf = publishDecisionSchemaQueries('we"ird').map((q) => q.text);
-    expect(leaf.at(-1)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS released_items text');
+    expect(leaf.at(-2)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS released_items text');
     const all = buildCreateStoreSchemaQueries("cinatra").map((q) => q.text);
     expect(all.filter((t) => t.includes("released_items"))).toHaveLength(1);
   });
@@ -498,5 +499,22 @@ describe("agent_run_publish_decisions.released_items — DDL parity (core__0166)
   it("the Drizzle column is nullable text with no default", () => {
     const column = getTableConfig(agentRunPublishDecisions).columns.find((c) => c.name === "released_items");
     expect(column).toMatchObject({ notNull: false, hasDefault: false, columnType: "PgText" });
+  });
+});
+
+// cinatra#6469: the leg of the run at a stop for held calls. A new nullable column needs no numbered migration
+// (migrations/README.md, "When a migration artifact is required"), so it has none.
+describe("agent_run_publish_decisions.held_calls_leg", () => {
+  // red-first-expect: to be 'ALTER TABLE
+  it("the bootstrap leaf adds the column last, idempotently, exactly once, with the schema quoted", () => {
+    const leaf = publishDecisionSchemaQueries('we"ird').map((q) => q.text);
+    expect(leaf.at(-1)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS held_calls_leg integer');
+    expect(buildCreateStoreSchemaQueries("cinatra").filter((q) => q.text.includes("held_calls_leg"))).toHaveLength(1);
+  });
+
+  // red-first-expect: expected undefined to match object
+  it("the Drizzle column is a nullable integer with no default", () => {
+    const column = getTableConfig(agentRunPublishDecisions).columns.find((c) => c.name === "held_calls_leg");
+    expect(column).toMatchObject({ notNull: false, hasDefault: false, columnType: "PgInteger" });
   });
 });

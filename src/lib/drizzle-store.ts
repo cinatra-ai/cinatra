@@ -1314,6 +1314,7 @@ END $$`,
       excluded boolean NOT NULL DEFAULT false
     )` },
     { text: `CREATE INDEX IF NOT EXISTS agent_run_hitl_prompts_run_id_agent_idx ON "${schemaName.replaceAll('"', '""')}"."agent_run_hitl_prompts" (run_id, agent_id)` },
+    { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_run_hitl_prompts" ADD COLUMN IF NOT EXISTS answered_by text` },
     // submitted_values jsonb: structured renderer payload for HITL submission trail
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_run_hitl_prompts" ADD COLUMN IF NOT EXISTS submitted_values jsonb` },
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_run_hitl_prompts" ADD COLUMN IF NOT EXISTS schema_snapshot jsonb` },
@@ -4045,15 +4046,15 @@ END $$` },
     )` },
     { text: `CREATE INDEX IF NOT EXISTS webhook_secret_bindings_site_idx ON "${schemaName.replaceAll('"', '""')}"."webhook_secret_bindings" (site_id)` },
     { text: `CREATE UNIQUE INDEX IF NOT EXISTS webhook_secret_bindings_active_uniq ON "${schemaName.replaceAll('"', '""')}"."webhook_secret_bindings" (vendor, slug, hook, site_id) WHERE revoked_at IS NULL` },
-    // webhook_outbound_dead_letter: the DURABLE dead-letter record for the
-    // host-owned OUTBOUND delivery engine (cinatra#341). The
-    // WEBHOOK_OUTBOUND_DELIVERY dispatcher arm writes one row on a `permanent`
-    // classification OR exhausted `attempts` on a `retryable` result — the
-    // durability the pre-#341 fire-and-forget assistant-webhook path lacked.
-    // payload_digest is a sha256 hex (NEVER the raw payload/secret); target_url
-    // is stored origin+pathname only (query + userinfo stripped). The UNIQUE
-    // (event_kind, message_id) index makes the writer's ON CONFLICT DO NOTHING
-    // insert idempotent. Migration parity: core__0010.
+    // webhook_outbound_dead_letter: the record of failed deliveries of the
+    // outgoing webhook job (cinatra#341). The job and the writer of this table
+    // are gone, so nothing writes or reads it. The table goes in a later change
+    // with its own migration (cinatra#7960).
+    // payload_digest is a sha256 hex (never the raw payload or secret);
+    // target_url is stored origin and path only.
+    // The UNIQUE (event_kind, message_id) index kept a repeated write from
+    // adding a second row.
+    // Migration parity: core__0010.
     { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."webhook_outbound_dead_letter" (
       id             bigserial PRIMARY KEY,
       event_kind     text NOT NULL,

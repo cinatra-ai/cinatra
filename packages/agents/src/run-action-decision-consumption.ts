@@ -55,7 +55,7 @@
 // `enforceMcpBoundary` still refuses every outward call on a run frame. The
 // guarded invocation that calls it before the effect is a later part.
 // ---------------------------------------------------------------------------
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { OUTWARD_BELONGS_TO_ARGUMENT } from "@cinatra-ai/mcp-server/capability-plan";
@@ -277,7 +277,7 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
   // precision. All of them are locked.
   const rows = (await tx.select().from(agentRunPublishDecisions)
     .where(and(eq(agentRunPublishDecisions.runId, runId), eq(agentRunPublishDecisions.nodeId, decisionNodeId),
-      CURRENT_ATTEMPT))
+      isNull(agentRunPublishDecisions.heldCallsLeg), CURRENT_ATTEMPT))
     .orderBy(desc(agentRunPublishDecisions.createdAt), desc(agentRunPublishDecisions.id))
     .for("update")).filter((r) => r.runId === runId && r.nodeId === decisionNodeId);
   // The decision of the call's own visit: the one it names, else the node's only one. A named decision that is not
@@ -968,7 +968,7 @@ export async function readRunDecisionItemsUsed(input: { orgId: string; runId: st
   if (!fieldValid(stepId)) return refuse("run_decision_step_invalid");
   const d = agentRunPublishDecisions;
   const [stored] = await executor.select().from(d)
-    .where(and(eq(d.runId, runId), eq(d.nodeId, stepId), eq(d.status, "released"), CURRENT_ATTEMPT))
+    .where(and(eq(d.runId, runId), eq(d.nodeId, stepId), isNull(d.heldCallsLeg), eq(d.status, "released"), CURRENT_ATTEMPT))
     .orderBy(desc(d.createdAt), desc(d.id))
     .limit(1);
   if (!stored) return refuse("run_decision_not_released");

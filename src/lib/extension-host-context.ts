@@ -2837,7 +2837,8 @@ export async function consumeOutwardRunAction(checked: CheckedOutwardRunAction):
 /**
  * cinatra#6459: an outward call made by a package job that was queued from an agent run is admitted only on the
  * person's decision the job carries: the decision of the run's visit when the job was queued, still of the run's
- * current attempt, of the job's organisation, and released by a person. Throws `job_decision_missing` when the job
+ * current attempt, of the job's organisation, and released by a person; the decision of a stop for held calls
+ * (cinatra#6469) is no such decision. Throws `job_decision_missing` when the job
  * carries none, `job_decision_not_released` when the decision is not such a decision, and
  * `action_person_decision_unavailable` when it cannot be read.
  */
@@ -2851,7 +2852,7 @@ export async function assertJobCarriedDecision(agentRun: {
   } catch {
     throw new OutwardActionRefusal("action_person_decision_unavailable");
   }
-  if (!row || row.status !== "released" || row.orgId !== agentRun.orgId || !row.decidedBy) {
+  if (!row || row.status !== "released" || row.orgId !== agentRun.orgId || !row.decidedBy || row.heldCallsLeg !== undefined) {
     throw new OutwardActionRefusal("job_decision_not_released");
   }
 }

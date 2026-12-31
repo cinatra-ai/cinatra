@@ -1503,16 +1503,6 @@
       "reason": "The repair declaration of the blog pipeline names the role of a blog post. cinatra#4865 moves it out of core."
     },
     {
-      "rule": "single-family-field-name-in-core",
-      "key": "packages/agents/src/hitl-gate-submit.ts::listName",
-      "reason": "No pinned agent declares the final list review screen; its removal is the next step, and whoever lands second drops this entry."
-    },
-    {
-      "rule": "single-family-field-name-in-core",
-      "key": "packages/agents/src/hitl-gate-submit.ts::memberCount",
-      "reason": "No pinned agent declares the final list review screen; its removal is the next step, and whoever lands second drops this entry."
-    },
-    {
       "rule": "unbounded-host-service-member",
       "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostConnectorConfigService: read < T > ( connectorId : string , fallback : T ) : T",
       "reason": "The connector configuration service reads a value by a free connector ID string and accepts a fallback of a caller-chosen generic type. It stood in the SDK when this rule landed (cinatra#7329). cinatra#5346 removes it."
@@ -1581,16 +1571,6 @@
       "rule": "unbounded-port-member",
       "key": "packages/sdk-extensions/src/host-context.ts::settings.set",
       "reason": "The settings port stores a value of a caller-chosen generic type under a free key string. It stood in the SDK when this rule landed. cinatra#5346 removes it."
-    },
-    {
-      "rule": "unused-step-kind",
-      "key": "packages/agents/src/register-default-renderers.ts::final-list-review",
-      "reason": "No pinned agent declares this kind any more; its screen and submit handling stay until a later change removes them. cinatra#5849."
-    },
-    {
-      "rule": "unused-step-kind",
-      "key": "packages/agents/src/register-default-renderers.ts::scrape-schema-review",
-      "reason": "No pinned agent declares this kind any more; its screen and submit handling stay until a later change removes them. cinatra#5849."
     },
     {
       "rule": "unused-step-kind",
@@ -3076,11 +3056,6 @@
       "rule": "vendor-name-in-module-constant",
       "key": "src/app/api/nango/connect/session/route.ts::constant NANGO_UNREACHABLE_CAUSE_CODES carries nango",
       "reason": "A constant named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
-      "key": "src/app/campaigns/actions.ts::constant AGENT_CREATION_OPENAI_MODELS carries openai",
-      "reason": "A model list of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
     },
     {
       "rule": "vendor-name-in-module-constant",
@@ -4899,22 +4874,7 @@
     },
     {
       "rule": "vendor-short-name-decision-in-core",
-      "key": "src/app/campaigns/actions.ts::anthropic vs validAgentCreationProvider (comparison)",
-      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "vendor-short-name-decision-in-core",
       "key": "src/app/campaigns/actions.ts::openai vs agentCreationProvider (comparison)",
-      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "vendor-short-name-decision-in-core",
-      "key": "src/app/configuration/llm/_default-llm-select.tsx::anthropic vs acInitialProvider (comparison)",
-      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "vendor-short-name-decision-in-core",
-      "key": "src/app/configuration/llm/_default-llm-select.tsx::anthropic vs acProvider (comparison)",
       "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
     },
     {
@@ -5051,11 +5011,6 @@
       "rule": "vendor-short-name-decision-in-core-code",
       "key": "src/lib/knowledge-graph-indexing.ts::openai vs stored (comparison)",
       "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "vendor-short-name-decision-in-core-screen",
-      "key": "src/app/configuration/llm/_default-llm-select.tsx::anthropic vs v (comparison)",
-      "reason": "A core screen branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
     },
     {
       "rule": "vendor-short-name-decision-in-core-screen",

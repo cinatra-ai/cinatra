@@ -7,7 +7,7 @@ import type {
 } from "@cinatra-ai/org-write-kernel";
 import { db } from "./db";
 import { agentRuns } from "./schema";
-import { RunTransitionError } from "./run-status";
+import { RunTransitionError, type AgentRunStatus } from "./run-status";
 import {
   guardedRunWrite,
   AgentRunOrgWriteAuthorityError,
@@ -57,7 +57,9 @@ export async function resumeRunFromSetupApproval(
   runId: string,
   inputParamsMerge: SQL | null,
   authority: OrgWriteAuthority | undefined,
-  opts?: { db?: OrgWriteDb<OrgWriteTx> },
+  /** `readAt` (cinatra#6469): the wait the approval was read for. The run is stale at another wait, when the number of the
+   *  wait could not be read, and while it waits for the review of its output or at a publish decision. */
+  opts: { readAt: { pauseGeneration: number | undefined }; db?: OrgWriteDb<OrgWriteTx> },
 ): Promise<void> {
   // Fail-closed, mirroring transitionRunStatus: the org (lock + CAS scope) is
   // the authority's org; a missing authority refuses at the seam before any tx.
@@ -65,9 +67,27 @@ export async function resumeRunFromSetupApproval(
   const orgId = authority.orgId;
   await guardedRunWrite(
     authority,
-    { orgId, runId, capability: "run.execute", db: opts?.db },
+    { orgId, runId, capability: "run.execute", db: opts.db },
     async (guardedTx) => {
       const dtx = guardedTx as unknown as typeof db;
+      const stale = () => new RunTransitionError({ code: "stale_from_status", runId, from: "pending_approval", to: "queued" });
+      // cinatra#6469: under the run row's lock, which a park for a review and the insert of a publish decision wait for. Each
+      // is either stored before this read, or comes after this write and finds the run queued. A run that waits for the
+      // review of its output keeps the mark of that wait: it owes its end to that review.
+      const [run] = await dtx
+        .select({ id: agentRuns.id, status: agentRuns.status, a2aTaskId: agentRuns.a2aTaskId, pauseGeneration: agentRuns.pauseGeneration,
+          producedReviewPark: agentRuns.producedReviewPark, stepResults: agentRuns.stepResults })
+        .from(agentRuns)
+        .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId)))
+        .for("update");
+      const readAt = opts.readAt.pauseGeneration;
+      if (!run || readAt === undefined || run.pauseGeneration !== readAt) throw stale();
+      const { isParkedOnProducedReview } = await import("./run-produced-review-hold");
+      const { publishHoldFault, runWaitsAtPublishDecision } = await import("./publish-decision-actions");
+      const waitsElsewhere = isParkedOnProducedReview(run)
+        || await runWaitsAtPublishDecision({ ...run, status: run.status as AgentRunStatus }, dtx)
+          .catch((err: unknown) => { throw publishHoldFault(err); });
+      if (waitsElsewhere) throw stale();
       // ONE atomic CAS (#76): merge the approved value(s) into inputParams (when
       // present) AND flip the status back to "queued", so the re-enqueued run is
       // not skipped. Postgres evaluates the self-referential JSONB merge against
@@ -104,12 +124,7 @@ export async function resumeRunFromSetupApproval(
       if (casResult.length !== 1) {
         // Rolls back the guarded tx (fail-closed: stale `from` or mismatched
         // org). The caller never enqueues the resume job.
-        throw new RunTransitionError({
-          code: "stale_from_status",
-          runId,
-          from: "pending_approval",
-          to: "queued",
-        });
+        throw stale();
       }
     },
   );

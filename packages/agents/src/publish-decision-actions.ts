@@ -705,6 +705,9 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
     if (!target || (!open && target.status !== "released")) return { ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: target?.status ?? null };
     // An answer that names its row is never applied to another gate: a newer open decision, or another released one.
     if (input.decisionId !== undefined && target.id !== input.decisionId) return { ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: null };
+    // cinatra#6469: the card of a stop for held calls cannot show them yet, so nothing is let through. Answered before the
+    // pause is claimed: this road would end a run whose graph cannot be read, and the run has to go on waiting.
+    if (target.heldCallsLeg !== undefined) return { ok: false, code: PUBLISH_DECISION_ITEMS_NOT_SHOWN, message: PUBLISH_DECISION_ITEMS_NOT_SHOWN_TEXT };
     releasedDecisionId = target.id;
     // claimPause refuses a generation that cannot be read.
     // The claim is bound to the decision's own gate task as well as to a generation: it lands only while the run waits
@@ -1164,6 +1167,19 @@ export async function releasedPublishAwaitsResume(
   }
   if (latest === null) return null;
   return pauseIsDecisionGate(run, decision.gateTaskId, latest, "released");
+}
+
+/**
+ * cinatra#6469: does the run wait at the publish decision its current attempt met last? It does while that decision is
+ * not released, and also after its release until the run went on from that pause; a release of which this cannot be told
+ * counts as waiting. `executor`: the transaction to read in. A read error propagates.
+ */
+export async function runWaitsAtPublishDecision(
+  run: Pick<AgentRunRecord, "id" | "status" | "a2aTaskId" | "pauseGeneration">,
+  executor?: Parameters<typeof readLatestDecisionForRun>[2],
+): Promise<boolean> {
+  const latest = await readLatestDecisionForRun(run.id, undefined, executor);
+  return latest !== null && (latest.status !== "released" || (await releasedPublishAwaitsResume(run, latest)) !== false);
 }
 
 /**
