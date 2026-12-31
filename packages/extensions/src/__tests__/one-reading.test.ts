@@ -7,11 +7,11 @@ vi.mock("server-only", () => ({}));
 // What was said, and on which connection: the pool itself or the one a transaction takes.
 const statements: string[] = [];
 let reads = 0;
-const said = (on: string) => async (query: string | { text: string }) => {
+const said = (on: string) => async (query: string | { text: string }, params: unknown[] = []) => {
   const text = typeof query === "string" ? query : query.text;
   statements.push(`${on} ${text}`);
-  // The first read finds a row, so that its edges are read too.
-  const rows = text.startsWith("select") && ++reads === 1 ? [Array.from({ length: 60 }, () => null)] : [];
+  // Only the read of the asked id finds a row, so that its edges are read too.
+  const rows = text.startsWith("select") && ++reads === 1 && params.includes("iext_one") ? [Array.from({ length: 60 }, () => null)] : [];
   return { rows, rowCount: rows.length };
 };
 // The store takes a transaction connection from anything it knows as a pool, which it tells by the name.

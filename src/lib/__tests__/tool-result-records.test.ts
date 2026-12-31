@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-const saved: Array<{ typeHint: string; rawData: unknown }> = [];
+const saved: Array<{ typeHint: string; rawData: unknown; savedBy?: unknown; admittedType?: string }> = [];
 /** Every save asked for, refused ones too. */
 const asked: unknown[] = [];
 const actors: Array<Record<string, unknown>> = [];
@@ -14,15 +14,20 @@ let installed: Array<Record<string, unknown>> = [];
 let afterSave: (() => void) | null = null;
 /** The store refuses a record with this key. */
 let refusedKey: string | null = null;
+/** The type of each definition the save was run under. */
+const admittedTypes: string[] = [];
 vi.mock("@cinatra-ai/objects", () => ({
-  withAdmittedDefinition: (_admitted: unknown, save: () => unknown) => save(),
+  withAdmittedDefinition: (admittedType: { definition: { type: string } }, save: () => unknown) => {
+    admittedTypes.push(admittedType.definition.type);
+    return save();
+  },
   createSessionObjectsClient: (actor: Record<string, unknown>) => {
     actors.push(actor);
     return {
       save: async (input: { typeHint: string; rawData: unknown }) => {
         asked.push(input.rawData);
         if ((input.rawData as { key?: string }).key === refusedKey) throw new Error("save failed");
-        saved.push(input);
+        saved.push({ ...input, savedBy: actor.principalId, admittedType: admittedTypes.at(-1) });
         afterSave?.();
         afterSave = null;
         return { objectId: "o-1" };
@@ -51,7 +56,8 @@ vi.mock("@/lib/auth-session", () => ({
     membershipReads.push(args);
     const failure = membershipFailures.shift();
     if (failure) throw failure;
-    return { orgRole: membership, projectGrants: [], teamIds: [] };
+    const member = args[1] === "org-1" && ["user-1", "user-2"].includes(args[0] as string);
+    return { orgRole: member ? membership : undefined, projectGrants: [], teamIds: [] };
   },
   getActorContext: async () => undefined,
 }));
@@ -71,7 +77,8 @@ vi.mock("@/lib/generated/extensions.server", () => ({
   GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: {},
 }));
 vi.mock("@/lib/objects/artifact-claim-store", () => ({
-  readArtifactTypeClaimsForOrg: () => [
+  readArtifactTypeClaimsForOrg: (org: string) => org !== "org-1" ? [] : [
+    { objectTypeId: "@example/record:draft", extensionPackage: "@example/records", organizationId: null, claimKind: "dedicated" },
     {
       objectTypeId: "@example/record:sent",
       extensionPackage: "@example/records",
@@ -80,9 +87,9 @@ vi.mock("@/lib/objects/artifact-claim-store", () => ({
     },
   ],
 }));
-let admitted = true;
 vi.mock("@cinatra-ai/objects/claims", () => ({
-  resolveClaimWinner: () => (admitted ? { extensionPackage: "@example/records" } : null),
+  resolveClaimWinner: (claims: Array<{ objectTypeId: string }>, question: { objectTypeId: string }) =>
+    claims.find((claim) => claim.objectTypeId === question.objectTypeId) ?? null,
 }));
 
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
@@ -97,6 +104,8 @@ import { beginVersionKeyedRegistration } from "@/lib/extension-version-keyed-ser
 
 const RECORDS = { typeId: "@example/record:sent", resultField: "record" };
 const RECORD = { key: "k-1", subject: "Hello" };
+
+const UNCLAIMED = "@example/record:note";
 
 const DEPENDENCIES = [{ packageName: "@example/records", kind: "artifact" }];
 const row = (over: Record<string, unknown> = {}) => ({
@@ -114,6 +123,11 @@ const anchor = (over: Record<string, unknown> = {}) =>
   row({ id: "iext-image", source: staticBundleAnchorSource("@example/connector", "1.0.0"), ...over });
 const LOADED = { resolvedVersion: "1.0.0", installId: "iext-1", declaredDependencies: DEPENDENCIES };
 
+/** The whole of one save: the record, its owner, its type, who saved it and what was admitted. */
+const stored = (rawData: unknown, userId = "user-1") => ({
+  ownerLevel: "user", ownerId: userId, visibility: "private", typeHint: RECORDS.typeId, rawData, projectId: null,
+  savedBy: userId, admittedType: RECORDS.typeId,
+});
 /** What the real reading of the actor hands the objects store. */
 const envelope = () => actorContextToObjectsEnvelope(actors[0] as never);
 
@@ -130,15 +144,18 @@ function register(records: unknown, result: unknown, options: Record<string, unk
 const inFrame = <T,>(frame: Record<string, unknown>, run: () => T) =>
   mcpRequestContextStorage.run(frame as never, run);
 /** A call of a person in their own session. */
-const FRAME = { orgId: "org-1", userId: "user-1", personOfCall: { userId: "user-1", organizationId: "org-1" } };
+const FRAME = { orgId: "org-frame", userId: "frame-user", personOfCall: { userId: "user-1", organizationId: "org-1" } };
 /** A call of a chat turn of that person. */
-const CHAT = { orgId: "org-1", userId: "user-1", delegatedActor: { delegation: "chat", userId: "user-1", orgId: "org-1" } };
+const CHAT = { orgId: "org-frame", userId: "frame-user", delegatedActor: { delegation: "chat", userId: "user-1", orgId: "org-1" } };
 
 /** The package that defines the type in this process. */
 function defineType(packageName: string) {
   objectTypeRegistry.removeByPackage("@example/records");
   objectTypeRegistry.removeByPackage("@example/other");
-  objectTypeRegistry.register({ type: RECORDS.typeId, identityKey: (data: { key?: string }) => data.key ?? null } as never, packageName);
+  // Beside the named type: one that is claimed too, and one that no claim names.
+  for (const type of ["@example/record:draft", RECORDS.typeId, UNCLAIMED]) {
+    objectTypeRegistry.register({ type, identityKey: (data: { key?: string }) => data.key ?? null } as never, packageName);
+  }
 }
 
 beforeEach(() => {
@@ -150,8 +167,8 @@ beforeEach(() => {
   saved.length = 0;
   actors.length = 0;
   asked.length = 0;
+  admittedTypes.length = 0;
   refusedKey = null;
-  admitted = true;
   installed = [row()];
   membership = "member";
   vi.spyOn(console, "warn").mockImplementation(() => {}).mockClear();
@@ -163,18 +180,17 @@ describe("the records a tool's result states", () => {
     const handler = register(RECORDS, result);
     await expect(inFrame(FRAME, () => handler({}))).resolves.toBe(result);
     expect(result).toEqual({ ok: true, record: { key: "k-1", subject: "Hello" } });
-    expect(saved).toEqual([{ ownerLevel: "user", ownerId: "user-1", visibility: "private", typeHint: RECORDS.typeId, rawData: RECORD, projectId: null }]);
+    expect(saved).toEqual([stored(RECORD)]);
     // What the objects store is told: the person, so the record is theirs and private.
     expect(envelope()).toMatchObject({ actorType: "human", userId: "user-1", orgId: "org-1", roles: ["member"] });
   });
 
   it("binds the record to no project", async () => {
     await inFrame(FRAME, () => register(RECORDS, { record: RECORD })({}));
-    expect(saved).toEqual([expect.objectContaining({ projectId: null })]);
+    expect(saved).toEqual([stored(RECORD)]);
     // A project the frame names opens nothing to that project.
     await inFrame({ ...FRAME, projectContext: { projectId: "project-9" } }, () => register(RECORDS, { record: RECORD })({}));
-    expect(saved).toHaveLength(2);
-    expect(saved.at(-1)).toMatchObject({ projectId: null });
+    expect(saved).toEqual([stored(RECORD), stored(RECORD)]);
   });
 
   it("refuses at registration a tool that states records and is marked read-only", () => {
@@ -187,13 +203,19 @@ describe("the records a tool's result states", () => {
   it("stores the record of a chat turn as its person's", async () => {
     await inFrame(CHAT, () => register(RECORDS, { record: RECORD })({}));
     expect(envelope()).toMatchObject({ actorType: "human", userId: "user-1", orgId: "org-1" });
-    expect(saved).toEqual([{ ownerLevel: "user", ownerId: "user-1", visibility: "private", typeHint: RECORDS.typeId, rawData: RECORD, projectId: null }]);
+    expect(saved).toEqual([stored(RECORD)]);
+  });
+
+  it("stores the record of whoever calls as that person's own", async () => {
+    const frame = { orgId: "org-frame", userId: "frame-user", personOfCall: { userId: "user-2", organizationId: "org-1" } };
+    await inFrame(frame, () => register(RECORDS, { record: RECORD })({}));
+    expect(saved).toEqual([stored(RECORD, "user-2")]);
   });
 
   it("stores every item of a list", async () => {
     const handler = register(RECORDS, { record: [RECORD, { key: "k-2" }] });
     await inFrame(FRAME, () => handler({}));
-    expect(saved.map((s) => s.rawData)).toEqual([RECORD, { key: "k-2" }]);
+    expect(saved).toEqual([stored(RECORD), stored({ key: "k-2" })]);
   });
 
   it("stores nothing when the result has no such field, and says nothing", async () => {
@@ -241,11 +263,12 @@ describe("the records a tool's result states", () => {
   it("saves with the role of the membership, not the one the request carries", async () => {
     await inFrame({ ...FRAME, orgRole: "org_admin", platformRole: "member" }, () => register(RECORDS, { record: RECORD })({}));
     expect(envelope()).toMatchObject({ roles: ["member"] });
+    expect(saved).toEqual([stored(RECORD)]);
   });
 
   it("says once how many entries of a list are no record, and stores the others", async () => {
     await inFrame(FRAME, () => register(RECORDS, { record: [RECORD, "x", null] })({}));
-    expect(saved.map((s) => s.rawData)).toEqual([RECORD]);
+    expect(saved).toEqual([stored(RECORD)]);
     expect(vi.mocked(console.warn).mock.calls).toEqual([[expect.stringContaining("2 of its entries are no record")]]);
   });
 
@@ -261,7 +284,7 @@ describe("the records a tool's result states", () => {
   it("stores when the image declares a dependency that the record does not hold yet", async () => {
     installed = [anchor({ dependencies: [] })];
     await inFrame(FRAME, () => register(RECORDS, { record: RECORD }, { imageCode: true })({}));
-    expect(saved).toHaveLength(1);
+    expect(saved).toEqual([stored(RECORD)]);
   });
 
   it.each([
@@ -273,7 +296,7 @@ describe("the records a tool's result states", () => {
     const ctx = createExtensionHostContext("@example/connector", ["mcp"], undefined, identity);
     ctx.mcp.registerTool({ name: "example_send", handler: async () => ({ record: RECORD }), records: RECORDS } as never);
     await inFrame(FRAME, () => extensionMcpRegistry.listAll()[0]!.handler({}));
-    expect(saved).toHaveLength(1);
+    expect(saved).toEqual([stored(RECORD)]);
   });
 
   it.each([
@@ -297,7 +320,7 @@ describe("the records a tool's result states", () => {
   it("asks the image anchor for code of the host image, not another row", async () => {
     installed = [row({ dependencies: [] }), anchor({ status: "locked" })];
     await inFrame(FRAME, () => register(RECORDS, { record: RECORD }, { imageCode: true })({}));
-    expect(saved).toHaveLength(1);
+    expect(saved).toEqual([stored(RECORD)]);
   });
 
   it.each([
@@ -306,7 +329,7 @@ describe("the records a tool's result states", () => {
   ])("stores nothing more when %s between two records", async (_name, change, said) => {
     afterSave = change;
     const answer = await inFrame(FRAME, () => register(RECORDS, { record: [RECORD, { key: "k-2" }] })({}));
-    expect(saved.map((s) => s.rawData)).toEqual([RECORD]);
+    expect(saved).toEqual([stored(RECORD)]);
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(said));
     // The call itself stays a success.
     expect(answer).toEqual({ record: [RECORD, { key: "k-2" }] });
@@ -323,31 +346,31 @@ describe("the records a tool's result states", () => {
   it("a lookup that fails for one record does not drop the ones after it", async () => {
     membershipFailures.push(new Error("the database is busy"));
     await inFrame(FRAME, () => register(RECORDS, { record: [RECORD, { key: "k-2" }] })({}));
-    expect(saved.map((s) => s.rawData)).toEqual([{ key: "k-2" }]);
+    expect(saved).toEqual([stored({ key: "k-2" })]);
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("the database is busy"));
   });
 
   it.each([
     ["stores for the version the source names, though the column is behind", "2.0.0", 1],
     ["stores nothing for the earlier version that the column still names", "1.0.0", 0],
-  ])("after an update in place, %s", async (_name, registered, stored) => {
+  ])("after an update in place, %s", async (_name, registered, count) => {
     installed = [row({ version: "1.0.0", source: { type: "verdaccio", version: "2.0.0" } })];
     const options = { resolvedVersion: registered, installId: "iext-1", declaredDependencies: DEPENDENCIES };
     await inFrame(FRAME, () => register(RECORDS, { record: RECORD }, options)({}));
-    expect(saved).toHaveLength(stored);
+    expect(saved).toEqual(count ? [stored(RECORD)] : []);
   });
 
   it.each(["local", "git"])("stores for an install from a %s source, which names no version", async (type) => {
     // The column holds its floor; the loader hands the registration no version.
     installed = [row({ version: "0.0.0", source: { type } })];
     await inFrame(FRAME, () => register(RECORDS, { record: RECORD }, { resolvedVersion: null, installId: "iext-1", declaredDependencies: DEPENDENCIES })({}));
-    expect(saved).toHaveLength(1);
+    expect(saved).toEqual([stored(RECORD)]);
   });
 
   it("a refused record does not drop the ones after it", async () => {
     refusedKey = "k-1";
     await inFrame(FRAME, () => register(RECORDS, { record: [RECORD, { key: "k-2" }] })({}));
-    expect(saved.map((s) => s.rawData)).toEqual([{ key: "k-2" }]);
+    expect(saved).toEqual([stored({ key: "k-2" })]);
   });
 
   it("a side-by-side version cannot register a tool that states records", () => {
@@ -359,8 +382,7 @@ describe("the records a tool's result states", () => {
   });
 
   it("stores nothing of a type no declared artifact dependency owns, and says why", async () => {
-    admitted = false;
-    const handler = register(RECORDS, { record: RECORD });
+    const handler = register({ ...RECORDS, typeId: UNCLAIMED }, { record: RECORD });
     await inFrame(FRAME, () => handler({}));
     expect(saved).toEqual([]);
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("declares no artifact dependency"));
@@ -372,8 +394,8 @@ describe("the records a tool's result states", () => {
   ])("an install %s stores %s record(s)", async (_name, organizationId, count) => {
     installed = [row({ organizationId })];
     await inFrame(FRAME, () => register(RECORDS, { record: RECORD })({}));
-    expect(saved).toHaveLength(count as number);
-    expect(console.warn).toHaveBeenCalledTimes(1 - (count as number));
+    expect(saved).toEqual(count ? [stored(RECORD)] : []);
+    expect(vi.mocked(console.warn).mock.calls).toEqual(count ? [] : [[expect.stringContaining("no live install record")]]);
   });
 
   it("stores nothing of a type that another package defines here", async () => {
@@ -420,14 +442,14 @@ describe("the records a tool's result states", () => {
 
   it("stores no record without an identity, and the others", async () => {
     await inFrame(FRAME, () => register(RECORDS, { record: [{ subject: "none" }, RECORD] })({}));
-    expect(asked).toEqual([RECORD]);
+    expect(saved).toEqual([stored(RECORD)]);
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("no identity"));
   });
 
   it("stores the record of an answer that the transport takes as a success despite its mark", async () => {
     const answer = { isError: true, content: [{ type: "text", text: "" }], record: RECORD };
     await inFrame(FRAME, () => register(RECORDS, answer)({}));
-    expect(asked).toEqual([RECORD]);
+    expect(saved).toEqual([stored(RECORD)]);
   });
 
   it("a failed save does not fail the call", async () => {

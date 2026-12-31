@@ -33,8 +33,8 @@ vi.mock("@/lib/database", async (importOriginal) => {
 /** The install records the host reads. */
 let installed: Array<Record<string, unknown>> = [];
 vi.mock("../../../../packages/objects/src/classifier", () => ({
-  classifyObject: async (rawData: Record<string, unknown>) => ({
-    type: "@example/records:sent", confidence: 0.9, isNewType: false, normalizedData: { ...rawData },
+  classifyObject: async (rawData: Record<string, unknown>, typeHint?: string) => ({
+    type: typeHint ?? "@example/records:none", confidence: 0.9, isNewType: false, normalizedData: { ...rawData },
     inferredTypeName: null, inferredCategory: null, canonicalKeys: null,
   }),
 }));
@@ -49,7 +49,11 @@ vi.mock("@/lib/objects/claim-activation-gate", () => ({
 vi.mock("@/lib/objects/draftable-lock-gate", () => ({ assertDraftableWriteAllowed: async () => {} }));
 vi.mock("@/lib/auth-session", () => ({
   resolveOrgRoleForUser: async () => "member",
-  resolveActorGrantsForUserInOrg: async () => ({ orgRole: "member", projectGrants: [], teamIds: [] }),
+  resolveActorGrantsForUserInOrg: async (userId: string, orgId: string) => ({
+    orgRole: orgId === "org-1" && ["user-1", "user-2"].includes(userId) ? "member" : undefined,
+    projectGrants: [],
+    teamIds: [],
+  }),
   getActorContext: async () => undefined,
 }));
 
@@ -66,7 +70,8 @@ vi.mock("@/lib/generated/extensions.server", () => ({
   GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: {},
 }));
 vi.mock("@/lib/objects/artifact-claim-store", () => ({
-  readArtifactTypeClaimsForOrg: () => [
+  readArtifactTypeClaimsForOrg: (org: string) => org !== "org-1" ? [] : [
+    { objectTypeId: "@example/records:draft", extensionPackage: "@example/records", organizationId: null, claimKind: "dedicated" },
     {
       objectTypeId: "@example/records:sent",
       extensionPackage: "@example/records",
@@ -75,10 +80,10 @@ vi.mock("@/lib/objects/artifact-claim-store", () => ({
     },
   ],
 }));
-const admitted = true;
 vi.mock("@cinatra-ai/objects/claims", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  resolveClaimWinner: () => (admitted ? { extensionPackage: "@example/records" } : null),
+  resolveClaimWinner: (claims: Array<{ objectTypeId: string }>, asked: { objectTypeId: string }) =>
+    claims.find((claim) => claim.objectTypeId === asked.objectTypeId) ?? null,
 }));
 
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
@@ -105,7 +110,7 @@ async function call(userId: string) {
     records: { typeId: TYPE, resultField: "record" },
   } as never, { resolvedVersion: "1.0.0", installId: "iext-1", declaredDependencies: [{ packageName: "@example/records", kind: "artifact" }] });
   const handler = extensionMcpRegistry.listAll()[0]!.handler;
-  await mcpRequestContextStorage.run({ orgId: "org-1", userId, personOfCall: person(userId) } as never, () => handler({}));
+  await mcpRequestContextStorage.run({ orgId: "org-frame", userId: "frame-user", personOfCall: person(userId) } as never, () => handler({}));
 }
 /** The read by id, as a member of the organisation asks it. */
 const read = (userId: string, objectId: string) =>
@@ -180,9 +185,9 @@ describe.skipIf(!HAS_REAL_DB)("a record of a tool's result (real database)", () 
   it("is read by its person and shown to no second person of the organisation", async () => {
     await call("user-1");
     expect(console.warn).not.toHaveBeenCalled();
-    const stored = await client.query('SELECT id, owner_level, owner_id, visibility FROM "' + SCHEMA + '".objects');
-    expect(stored.rows.map((r) => [r.owner_level, r.owner_id, r.visibility])).toEqual([["user", "user-1", "private"]]);
-    expect((await read("user-1", stored.rows[0].id)).object).toBeTruthy();
+    const stored = await client.query('SELECT id, type, created_by, owner_level, owner_id, visibility FROM "' + SCHEMA + '".objects');
+    expect(stored.rows.map((r) => [r.type, r.created_by, r.owner_level, r.owner_id, r.visibility])).toEqual([[TYPE, "user-1", "user", "user-1", "private"]]);
+    expect((await read("user-1", stored.rows[0].id)).object).toMatchObject({ id: stored.rows[0].id, type: TYPE });
     expect((await read("user-2", stored.rows[0].id)).object).toBeNull();
   });
 
@@ -193,9 +198,9 @@ describe.skipIf(!HAS_REAL_DB)("a record of a tool's result (real database)", () 
     note = "second";
     await call("user-1");
     expect(console.warn).not.toHaveBeenCalled();
-    const rows = await client.query("SELECT source, run_id, agent_id, package_version, agent_spec_version, data->>'note' AS note FROM " + table);
+    const rows = await client.query("SELECT type, created_by, owner_id, source, run_id, agent_id, package_version, agent_spec_version, data->>'note' AS note FROM " + table);
     expect(rows.rows).toEqual([
-      { source: "agent", run_id: "run-1", agent_id: "agent-1", package_version: "1.2.3", agent_spec_version: "4", note: "second" },
+      { type: TYPE, created_by: "user-1", owner_id: "user-1", source: "agent", run_id: "run-1", agent_id: "agent-1", package_version: "1.2.3", agent_spec_version: "4", note: "second" },
     ]);
   });
 });
