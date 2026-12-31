@@ -188,4 +188,19 @@ describe("installAgentFromPackage — the role rules on the registry-extract roa
     expect(res.templateId).toBe("tpl-fresh");
     expect(materialize).toHaveBeenCalled();
   });
+
+  // cinatra#7013: what refuses nothing is a warning in the result and in the log.
+  it("installs an extracted agent that states no SDK version, and returns and logs the warning", async () => {
+    await shipManifest({ kind: "agent" });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const res = await installAgentFromPackage({ packageName: "@cinatra-ai/release-announcement-agent" });
+      expect(res.templateId).toBe("tpl-fresh");
+      // red-first-expect: expected undefined to match object
+      expect(res.checkWarnings).toMatchObject({ state: "checked", warnings: expect.arrayContaining([expect.objectContaining({ rule: "manifest.sdk-abi-range-missing", severity: "warning" })]) });
+      expect(warn.mock.calls.map(([line]) => line)).toContain("[extension-check] @cinatra-ai/release-announcement-agent@1.0.0: warning [manifest.sdk-abi-range-missing] package.json");
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });

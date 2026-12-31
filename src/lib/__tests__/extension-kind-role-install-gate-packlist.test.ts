@@ -161,9 +161,9 @@ describe("install road: no process (cinatra#7010)", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: "@example-org/made-up-agent", isLiveDigest: () => false });
-      const lines = warn.mock.calls.map((call) => call.join(" "));
+      const lines = warn.mock.calls.map((call) => call.join(" ")).filter((line) => line.includes("[files."));
       expect(lines).toEqual([
-        `[kind-role-rules] ${dir}: [files.unsafe-path] Use a relative path with nonempty parts separated by forward slashes, no "." or ".." parts, no leading drive letter, and no backslashes or control characters.`,
+        "[extension-check] @example-org/made-up-agent@1.0.0: warning [files.unsafe-path]",
       ]);
     } finally {
       warn.mockRestore();
@@ -193,7 +193,7 @@ describe("a name that differs from an expected one only in capitals (cinatra#701
       enforceKindRoleRulesInertly({}, { storeDir: storeDir(storeFiles), packageName: "@example-org/made-up-agent", isLiveDigest: () => false, wholeTree });
     for (const wholeTree of [false, true]) {
       await expect(install({ ...files, [spelled]: "{}" }, wholeTree)).rejects.toThrow(`[manifest.file-name-case] ${spelled}: "${spelled}" differs only in capitals from "${exact}"`);
-      await expect(install(files, wholeTree)).resolves.toBeUndefined();
+      await expect(install(files, wholeTree)).resolves.toMatchObject({ state: "checked" });
     }
   });
 
