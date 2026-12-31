@@ -172,7 +172,7 @@ function questionQueries(schema: string, hash: string): SchemaStatement[] {
     { text: `CREATE TABLE IF NOT EXISTS ${setupRecordTable(schema)} (statements_hash text PRIMARY KEY)` },
     setupRecordCheck(schema),
     {
-      text: `SELECT EXISTS (SELECT 1 FROM ${setupRecordTable(schema)} WHERE statements_hash = $1)
+      text: `SELECT EXISTS (SELECT 1 FROM ONLY ${setupRecordTable(schema)} WHERE statements_hash = $1)
         AND to_regclass('public.member_org_user_uniq') IS NOT NULL
         AND (SELECT count(*) FROM pg_attribute WHERE attrelid = to_regclass($3) AND attnotnull
              AND attname IN ('owner_scope', 'binding_scope', 'source_kind', 'skill_slug')) = 4

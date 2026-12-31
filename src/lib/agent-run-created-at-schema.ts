@@ -94,7 +94,7 @@ export function setupRecordSchemaQueries(schemaName: string): { text: string }[]
   return [
     { text: `CREATE TABLE IF NOT EXISTS "${s}"."schema_setup" (statements_hash text PRIMARY KEY)` },
     setupRecordCheck(schemaName),
-    { text: `DELETE FROM "${s}"."schema_setup" WHERE statements_hash ~ '^[0-9a-f]{64}$'` },
+    { text: `DELETE FROM ONLY "${s}"."schema_setup" WHERE statements_hash ~ '^[0-9a-f]{64}$'` },
   ];
 }
 

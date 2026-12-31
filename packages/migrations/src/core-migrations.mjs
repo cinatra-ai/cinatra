@@ -210,7 +210,7 @@ async function takeSetupRecordAway(client, table) {
     [table],
   );
   if (found.rows.length === 0) return [];
-  const { rows } = await client.query(`DELETE FROM ${table} WHERE statements_hash ~ '^[0-9a-f]{64}$' RETURNING statements_hash`);
+  const { rows } = await client.query(`DELETE FROM ONLY ${table} WHERE statements_hash ~ '^[0-9a-f]{64}$' RETURNING statements_hash`);
   return rows.map((row) => String(row.statements_hash));
 }
 

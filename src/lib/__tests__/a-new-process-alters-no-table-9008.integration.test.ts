@@ -433,6 +433,13 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
       await expectUpToDate();
     });
 
+    it("the list touches nothing but the record until the record is gone", () => {
+      const [makesSchema, ...next] = listOf(schema).map(({ text }) => text);
+      expect(makesSchema).toMatch(/^CREATE SCHEMA IF NOT EXISTS/);
+      const gone = next.findIndex((text) => text.startsWith("DELETE FROM"));
+      expect(next.slice(0, gone + 1).filter((text) => !text.includes(`"${schema}"."schema_setup"`))).toEqual([]);
+    });
+
     it("a migration that runs without a transaction, and one that has nothing to do keeps the record", async () => {
       await withMigrations(["SELECT count(*) FROM skill_packages", "SELECT 1"], async (interrupted, migrate) => {
         await startHere();
@@ -510,6 +517,26 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
         await expect(migrate()).rejects.toThrow(refusal);
         expect(await rows(`SELECT 1 FROM ${holds}`)).toHaveLength(1);
       });
+    });
+
+    // PostgreSQL reads and deletes the rows of such a table together with those of the record.
+    it("a table that inherits from the record is no part of it", async () => {
+      await startHere();
+      const [hash] = await record();
+      const own = () => rows(`SELECT note FROM ${kept}`);
+      try {
+        await db.query(`DELETE FROM ${name}`);
+        await db.query(`CREATE TABLE ${kept} (note text) INHERITS (${name})`);
+        await db.query(`INSERT INTO ${kept} VALUES ('${hash}', 'kept')`);
+        expect(await start()).toEqual(LIST);
+        expect(await own()).toEqual([{ note: "kept" }]);
+        expect((await run(BOOTSTRAP).end).code).toBe(0);
+        expect(await own()).toEqual([{ note: "kept" }]);
+        await withMigrations(["SELECT 1"], (migrate) => migrate());
+        expect(await own()).toEqual([{ note: "kept" }]);
+      } finally {
+        await db.query(`DROP TABLE IF EXISTS ${kept}`);
+      }
     });
 
     it("a row that is no hash stays", async () => {
