@@ -151,7 +151,7 @@ function setSchemaInitDoneMarker(schema: string): void {
 // SCHEMA UNDER THAT LOCK TAKES THE RECORD AWAY BEFORE ITS FIRST CHANGE: one that is
 // interrupted leaves none, and the next process runs the list. The list does it itself (see
 // `setupRecordSchemaQueries`), so each program that runs the list does, and the migration
-// runner does it before the first migration that is due (packages/migrations).
+// runner does it before it starts, and writes it again when no migration ran (packages/migrations).
 //
 // The question locks no table of the product: an open transaction or a waiting `ALTER TABLE`
 // does not hold it up. A change made by hand under the same hash is not noticed.

@@ -331,16 +331,20 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
     await expectUpToDate();
   });
 
-  // The old key is renamed by the first repair that every new process sends. The other setup
-  // waits behind the process and gets the lock when the process gives it up.
+  // The old key is renamed by the first repair that every new process sends, and the last one
+  // writes the marker. The other setup waits behind the process and gets the lock when the
+  // process gives it up.
   it("nothing comes between the question of a process and its work, also no setup that then fails", async () => {
     await startHere();
     const old = () => rows(`SELECT key FROM "${schema}".metadata WHERE key = 'source_config:content-blog'`);
     const index = () => rows(`SELECT 1 WHERE to_regclass('"${schema}".representation_resource_idx') IS NOT NULL`);
     await db.query(`DELETE FROM "${schema}".metadata WHERE key = 'source_config:asset-blog'`);
     await db.query(`INSERT INTO "${schema}".metadata (key, value) VALUES ('source_config:content-blog', '{}')`);
+    await db.query(`DELETE FROM "${schema}".assistant_cutover_marker`);
+    expect(listOf(schema).filter((one) => one.everyNewProcess).at(-1)!.text).toContain("assistant_cutover_marker");
     const second = new Client({ connectionString: ownUrl });
     let leftToDo: unknown[] | undefined;
+    let written: unknown[] | undefined;
     try {
       await second.connect();
       await db.query(`SELECT pg_advisory_lock(${LOCK})`);
@@ -351,6 +355,7 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
       await db.query(`SELECT pg_advisory_unlock(${LOCK})`);
       await itsTurn;
       leftToDo = (await second.query(`SELECT key FROM "${schema}".metadata WHERE key = 'source_config:content-blog'`)).rows;
+      written = (await second.query(`SELECT id FROM "${schema}".assistant_cutover_marker`)).rows;
       for (const { text, values } of listOf(schema).slice(0, 4)) await second.query(text, values);
       await second.query(`DROP INDEX "${schema}".representation_resource_idx`);
       await second.end();
@@ -359,6 +364,7 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
       await second.end().catch(() => {});
     }
     expect(leftToDo).toEqual([]);
+    expect(written).toEqual([{ id: true }]);
     expect(await old()).toEqual([]);
     expect(await index()).toHaveLength(0);
     expect(await record()).toEqual([]);
@@ -412,7 +418,7 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
           path.join(rootDir, "migrations/core/core__0001_x9008.mjs"),
           `export const up = (pgm) => { pgm.noTransaction(); pgm.sql('CREATE TABLE x9008_new (a int)'); pgm.sql('${second}'); };\n`,
         );
-        return () => runCoreMigrations({ connectionString: ownUrl, schemaName: schema, rootDir, log: () => {} });
+        return (direction: "up" | "down" = "up") => runCoreMigrations({ connectionString: ownUrl, schemaName: schema, rootDir, direction, log: () => {} });
       };
       try {
         await startHere();
@@ -430,11 +436,31 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
 
         expect((await migrate()).ranNames).toEqual([]);
         await expectUpToDate();
+        await db.query(`DELETE FROM "${schema}".pgmigrations`);
+        expect((await migrate("down")).ranNames).toEqual([]);
+        await expectUpToDate();
       } finally {
         for (const rootDir of roots) rmSync(rootDir, { recursive: true, force: true });
         await db.query(`DROP TABLE IF EXISTS "${schema}".x9008_new, "${schema}".pgmigrations`);
       }
     });
+  });
+
+  it("a table of the same name that is not the record is refused and keeps its rows", async () => {
+    await startHere();
+    const { runCoreMigrations } = await import("../../../packages/migrations/src/core-migrations.mjs");
+    await db.query(`DROP TABLE "${schema}".schema_setup`);
+    await db.query(`CREATE TABLE "${schema}".schema_setup AS SELECT 'kept' AS note`);
+    try {
+      const refusal = 'column "statements_hash" does not exist';
+      await expect(startHere()).rejects.toThrow(refusal);
+      const { code, said } = await run(["--import", "tsx", "scripts/schema-bootstrap.mts"]).end;
+      expect({ code, said }).toEqual({ code: 1, said: expect.stringContaining(refusal) });
+      await expect(runCoreMigrations({ connectionString: ownUrl, schemaName: schema, rootDir: root, log: () => {} })).rejects.toThrow(refusal);
+      expect(await rows(`SELECT note FROM "${schema}".schema_setup`)).toEqual([{ note: "kept" }]);
+    } finally {
+      await db.query(`DROP TABLE "${schema}".schema_setup`);
+    }
   });
 
   // The names are read from the list, so a key that it validates later on is asked about too.

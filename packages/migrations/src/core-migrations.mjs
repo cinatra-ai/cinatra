@@ -190,24 +190,21 @@ function buildRunnerLogger(log, label) {
 }
 
 /**
- * Takes the record of the last schema setup away (src/lib/postgres-schema-init.ts) when this
- * run is going to change the schema, so that a run that is interrupted leaves none and the next
- * process runs the whole setup. Called under the shared lock and before the runner starts. A
- * run with nothing due keeps the record: the chain is asked at every start of the server.
+ * Takes the record of the last schema setup away (src/lib/postgres-schema-init.ts) and gives it
+ * back. Called under the shared lock and before the runner starts, so that a run that is
+ * interrupted leaves no record and the next process runs the whole setup. The caller writes it
+ * again when no migration ran: the chain is asked at every start of the server.
  *
  * @param {{ query: (text: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> }} client
- * @param {string} schemaName
- * @param {string[]} files       the migration files of this source
- * @param {"up"|"down"} direction
+ * @param {string} table  the quoted name of the record
+ * @returns {Promise<string[]>}
  */
-async function takeSetupRecordAway(client, schemaName, files, direction) {
-  if (direction === "up") {
-    const ledger = `${quoteIdent(schemaName)}.${quoteIdent(CORE_MIGRATIONS_TABLE)}`;
-    const exists = await client.query("SELECT to_regclass($1) AS t", [ledger]);
-    const ran = new Set(exists.rows[0]?.t ? (await client.query(`SELECT name FROM ${ledger}`)).rows.map((r) => r.name) : []);
-    if (files.every((file) => ran.has(path.basename(file, ".mjs")))) return;
-  }
-  await client.query(`DROP TABLE IF EXISTS ${quoteIdent(schemaName)}.${quoteIdent("schema_setup")}`);
+async function takeSetupRecordAway(client, table) {
+  const exists = await client.query("SELECT to_regclass($1) AS t", [table]);
+  if (!exists.rows[0]?.t) return [];
+  // A table of another shape has no such column: the statement fails and deletes nothing.
+  const { rows } = await client.query(`DELETE FROM ${table} WHERE statements_hash IS NOT NULL RETURNING statements_hash`);
+  return rows.map((row) => String(row.statements_hash));
 }
 
 /**
@@ -250,7 +247,7 @@ export async function runNamespacedMigrations({
     throw new Error(`[migrations] unsupported direction "${direction}"`);
   }
 
-  const files = await validateNamespacedMigrationsDir(dirAbs, { namespace, allowSymlinks, missingDirHint });
+  await validateNamespacedMigrationsDir(dirAbs, { namespace, allowSymlinks, missingDirHint });
 
   const { default: pg } = await import("pg");
   const { runner } = await import("node-pg-migrate");
@@ -293,7 +290,8 @@ export async function runNamespacedMigrations({
       );
     }
 
-    if (!fake) await takeSetupRecordAway(client, schemaName, files, direction);
+    const setupRecord = `${quoteIdent(schemaName)}.${quoteIdent("schema_setup")}`;
+    const setups = await takeSetupRecordAway(client, setupRecord);
 
     const ran = await runner({
       dbClient: client,
@@ -314,6 +312,9 @@ export async function runNamespacedMigrations({
       verbose: false,
       logger: buildRunnerLogger(log, namespaceLabel(namespace)),
     });
+    if (ran.length === 0) {
+      for (const hash of setups) await client.query(`INSERT INTO ${setupRecord} (statements_hash) VALUES ($1)`, [hash]);
+    }
     return { ranNames: ran.map((m) => m.name), direction, faked: fake };
   } finally {
     // Ends the dedicated session: releases the advisory lock and discards the
