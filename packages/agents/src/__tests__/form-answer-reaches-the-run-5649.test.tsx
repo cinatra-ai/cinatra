@@ -36,6 +36,7 @@ const flow = vi.hoisted(() => ({
     status: { state: "completed" },
     contextId: "ctx-1",
   })),
+  record: vi.fn(async (_row: { submittedValues?: Record<string, unknown> | null }) => "captured-prompt"),
   claim: vi.fn(async () => ({ kind: "claimed", token: "tok", generation: 1, expiresAt: new Date(0) })),
 }));
 const gateRow = vi.hoisted(() => ({
@@ -92,7 +93,7 @@ vi.mock("../store", () => ({
 }));
 vi.mock("../agent-run-hitl-prompts", () => ({
   readDurableHitlGateForContinue: async () => gateRow.current,
-  captureHitlPromptForContinue: async () => "captured-prompt",
+  captureHitlPromptForContinue: flow.record,
   recordSuccessfulContinue: async () => {},
   continueBindingDigest: () => "",
   continueGateDigest: () => "",
@@ -171,19 +172,32 @@ vi.mock("../run-name-actions", () => ({
 vi.mock("../use-runtime-field-renderer-bindings", () => ({
   useRuntimeFieldRendererBindings: () => ({ bindings: {}, loading: false }),
 }));
-vi.mock("../agent-hitl-screen-actions", () => ({
-  getAgentHitlScreenStateAction: async () => ({
-    state: "asking",
-    runId: RUN.id,
-    screenRef: "screen-1",
-    gate: {
-      reviewTaskId: "wayflow-task-1",
-      xRenderer: gateRow.current!.xRenderer,
-      inputSchema: gateRow.current!.inputSchema,
-      currentValues: gateRow.current!.values,
-      fieldName: undefined,
-    },
-  }),
+const screenState = vi.hoisted(() => () => ({
+  state: "asking" as const,
+  runId: "run-1",
+  screenRef: "screen-1",
+  gate: {
+    reviewTaskId: "wayflow-task-1",
+    xRenderer: gateRow.current!.xRenderer,
+    inputSchema: gateRow.current!.inputSchema,
+    currentValues: gateRow.current!.values,
+    fieldName: undefined,
+  },
+}));
+vi.mock("../agent-hitl-screen-actions", () => ({ getAgentHitlScreenStateAction: async () => screenState() }));
+// The route of the card on a website is the real one, down to the approve core. Who asks is stood in for.
+vi.mock("../agent-hitl-screen-core", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  agentHitlScreenStateForRun: async () => screenState(),
+}));
+vi.mock("../auth-policy", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  enforceRunAccess: async () => undefined,
+}));
+vi.mock("@/lib/lifecycle/widget-lifecycle-actor", () => ({ WIDGET_HITL_SCREEN_SUBMIT_GRANT: {} }));
+vi.mock("@/lib/lifecycle/recommendation-hold-widget-branch", () => ({
+  resolveWidgetRecommendationCaller: async () => ({ claims: { userId: "user-1" }, actorCtx: { actor: { userId: "user-1" } } }),
+  widgetSessionOwnsRun: () => true,
 }));
 
 import { Button } from "@/components/ui/button";
@@ -198,6 +212,7 @@ import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { OrchestratorStepperPanel } from "../orchestrator-stepper-panel";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 import { requireAnswerToPausedGate } from "../review-task-actions";
+import { POST as websiteSubmitRoute } from "../../../../src/app/api/lifecycle-views/hitl-screen/submit/route";
 
 const MARKER = "[Approved by operator]";
 /** A binding whose component this build does not hold: its form is drawn instead. */
@@ -741,5 +756,74 @@ describe("the server never turns a missing answer into an approval", () => {
     const gate = await import("../hitl-gate-submit");
     expect(() => gate.readApproveOutcome({ ok: false, answerMissing: true })).toThrow(/no answer arrived.*still open/);
     expect(gate.gateSubmitFailureText(new gate.GateAnswerMissingError())).toBe(gate.GATE_ANSWER_MISSING_TEXT);
+  });
+});
+
+// cinatra#8711: a question whose one field is a text named `userResponse`, the name of the text the run goes on with.
+const NAMED_LIKE_THE_TEXT = { type: "object", properties: { userResponse: text }, required: ["userResponse"] };
+const recorded = () => flow.record.mock.calls[0]?.[0]?.submittedValues;
+const submitOnWebsite = (values: unknown) =>
+  websiteSubmitRoute(new Request("https://app.example/submit", { method: "POST", body: JSON.stringify({ runId: RUN.id, reviewTaskId: TASK, values }) }));
+/** The card in a chat window on a website: it asks and answers through the app's own routes. */
+const ON_WEBSITE: [string, () => void] = [
+  "card on a website",
+  () => {
+    vi.stubGlobal("fetch", async (path: string, init: RequestInit) =>
+      path.endsWith("/submit") ? websiteSubmitRoute(new Request(`https://app.example${path}`, init)) : Response.json(screenState()));
+    render(
+      <LifecycleCardSurfaceProvider host="site_widget" auth={{ headers: () => ({}), credentials: "omit" }} frame={{ assistant: "a", instanceId: "i" }}>
+        <AgentHitlScreenCard runId={RUN.id} wireRef="wire-1" />
+      </LifecycleCardSurfaceProvider>,
+    );
+  },
+];
+
+describe.each([...SURFACES, ON_WEBSITE])("%s: one text field named userResponse is recorded as it was typed", (_name, draw) => {
+  it.each(["anna@example.com", "42", '{"a":1}', '{"userResponse":"x"}', '{"text":"","attachments":[]}', " two\nlines "].flatMap((typed) => [[typed, true], [typed, false]] as const))(
+    "%j, required: %s",
+    async (typed, required) => {
+      ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, required ? NAMED_LIKE_THE_TEXT : { ...NAMED_LIKE_THE_TEXT, required: [] });
+      draw();
+      // A one-line box holds no line break.
+      await fill({ userResponse: typed });
+      const stands = document.querySelector<HTMLInputElement>("#field-userResponse")!.value;
+      await pressContinue();
+      expect(sentText()).toBe(stands);
+      expect(recorded()).toEqual({ userResponse: stands });
+    },
+  );
+});
+
+describe("a question that needs an answer refuses a press without one", () => {
+  const COUNT = { type: "object", properties: { count: { type: "number" } }, required: ["count"] };
+  const STAMP = { approved: true, approvedAt: "2026-12-17T00:00:00.000Z" };
+  const NAMED = { ...STAMP, userResponseFieldName: "userResponse" };
+  const nothingHappened = () => {
+    expect(flow.claim).not.toHaveBeenCalled();
+    expect(flow.sendTask).not.toHaveBeenCalled();
+    expect(flow.record).not.toHaveBeenCalled();
+  };
+  it.each<[string, unknown, unknown]>([
+    ["no text", NAMED_LIKE_THE_TEXT, NAMED],
+    ["an empty text", NAMED_LIKE_THE_TEXT, { ...NAMED, userResponse: "" }],
+    ["a blank text", NAMED_LIKE_THE_TEXT, { ...NAMED, userResponse: " \n" }],
+    ["the approval marker", NAMED_LIKE_THE_TEXT, { ...NAMED, userResponse: MARKER }],
+    ["a number that JSON cannot hold, as it arrives", COUNT, JSON.parse(JSON.stringify({ ...STAMP, count: Infinity }))],
+  ])("%s", async (_what, schema, values) => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, schema);
+    expect(await approveReviewTask(TASK, values)).toEqual({ ok: false, answerMissing: true });
+    nothingHappened();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const answer = await submitOnWebsite(values);
+    expect(await answer.json()).toEqual({ outcome: { ok: false, error: "This question could not be answered from here." } });
+    expect(warn.mock.calls.flat().join(" ")).toContain(GATE_ANSWER_MISSING_TEXT);
+    warn.mockRestore();
+    nothingHappened();
+  });
+
+  it("a number that JSON cannot hold, before it is sent", async () => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, COUNT);
+    expect(await approveReviewTask(TASK, { ...STAMP, count: Infinity })).toEqual({ ok: false, answerMissing: true });
+    nothingHappened();
   });
 });
