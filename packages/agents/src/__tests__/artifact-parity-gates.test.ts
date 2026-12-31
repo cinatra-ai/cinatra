@@ -9,6 +9,7 @@
 
 import { describe, it, expect, vi } from "vitest";
 
+import { runLintPolicyScan } from "../validate-agent-json";
 import { scanOasForArtifactParityFindings } from "../validate-oas-runtime-invariants";
 import {
   evaluateProducesMaterializationContract,
@@ -110,6 +111,17 @@ function codes(findings: Array<{ code: string }>): string[] {
 }
 
 describe("scanOasForArtifactParityFindings — ratchet (Layer 3 is advisory)", () => {
+  it("gives a very large number of findings, and the fixed rule check with it (cinatra#7021)", () => {
+    const flow = flowWithWriteNode();
+    const writer = (flow.$referenced_components as Record<string, Record<string, unknown>>).writer;
+    const names = Array.from({ length: 200_000 }, (_, i) => `x${i}`);
+    writer.data = { tool: "objects_save", input: names.map((name) => `{{ ${name} }}`) };
+    writer.inputs = names.map((title) => ({ title, type: "string" }));
+    // red-first-expect: Maximum call stack size exceeded
+    expect(scanOasForArtifactParityFindings(flow).filter((f) => f.code === "OAS-RUNTIME-010").length).toBe(200_000);
+    expect(runLintPolicyScan(flow, null).filter((f) => f.code === "OAS-RUNTIME-010").length).toBe(200_000);
+  }, 60_000);
+
   it("emits ONLY warnings and ZERO blockers for an un-migrated produces shape", () => {
     const findings = scanOasForArtifactParityFindings(unmigratedOas(), {
       produces: [ARTIFACT],

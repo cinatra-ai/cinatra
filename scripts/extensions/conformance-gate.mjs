@@ -872,7 +872,8 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // cinatra#3828: an agent ships no program file, declared or not.
     findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, published)));
     // cinatra#7020: what an installation refuses in the agent's flow document, as warnings.
-    findings.push(...agentFlowFindings(pkg, regularFiles, readText, rules));
+    // One by one: a flow can hold more findings than a call takes arguments.
+    for (const found of agentFlowFindings(pkg, regularFiles, readText, rules)) findings.push(found);
     // cinatra#7909: one item gets one review and one publish card, and the card shows the item.
     findings.push(...flowStepFindings(pkg, regularFiles, readText, recordedFlowSteps()));
   } catch (err) {

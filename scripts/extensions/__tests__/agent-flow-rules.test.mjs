@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
+import { checkExtensionFiles, partitionAgainstBaseline } from "../../../packages/extensions/check/src/index.mjs";
 import { inferPlaceholderSet } from "../../../packages/extensions/check/src/agent-flow-graph.mjs";
 import { runConformanceGate } from "../conformance-gate.mjs";
 import { validateOasAgentJson } from "../../../packages/agents/src/validate-agent-json";
@@ -436,9 +436,15 @@ describe("what the flow service does not load or run is a warning of the check",
 
   it("takes as space in the tags of a raw block what Python takes, and nothing else", () => {
     const passes = (text) => scanOasForRuntimeInvariantFindings(sending({ more: { description: text } })).length === 0;
-    const spaces = [...PYTHON_SPACE, 0x200b, 0xfeff].map((code) => String.fromCharCode(code));
+    const block = (at, c) => {
+      const space = [" ", " ", " ", " "].with(at, c);
+      return `{%${space[0]}raw${space[1]}%}{{ a ? b : c }}{%${space[2]}endraw${space[3]}%}`;
+    };
+    const codes = [...PYTHON_SPACE, 0x200b, 0xfeff];
+    // Each of the four places alone; the other three hold a plain space.
+    const taken = [0, 1, 2, 3].map((at) => codes.filter((code) => passes(block(at, String.fromCharCode(code)))));
     // red-first-expect: to deeply equal
-    expect(spaces.map((c) => passes(`{%${c}raw${c}%}{{ a ? b : c }}{%${c}endraw${c}%}`))).toEqual([...PYTHON_SPACE.map(() => true), false, false]);
+    expect(taken).toEqual([PYTHON_SPACE, PYTHON_SPACE, PYTHON_SPACE, PYTHON_SPACE]);
   });
 
   it("a condition of another language in a key", () => {
@@ -484,11 +490,34 @@ describe("what the flow service does not load or run is a warning of the check",
     ["calls of a flow with a long id", { more: { id: "x".repeat(20_000) }, components: Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`call${i}`, step({ id: `call${i}`, name: `call${i}`, data: { run: "{{\n agent_run_id }}" }, inputs: [] })])) }, INPUTS, 500],
   ])("names the place of each fault in a short text: %s", (_, parts, rule, count) => {
     const oas = sending(parts);
+    const longest = (findings) => Math.max(...findings.map((f) => JSON.stringify(f).length));
+    // red-first-expect: to be less than
+    expect(longest(scanOasForRuntimeInvariantFindings(oas))).toBeLessThan(4_000);
     const found = both(oas).filter((f) => f.rule === rule);
     expect(found).toHaveLength(count);
-    // red-first-expect: to be less than
-    expect(Math.max(...[...found, ...scanOasForRuntimeInvariantFindings(oas)].map((f) => JSON.stringify(f).length))).toBeLessThan(4_000);
+    expect(longest(found)).toBeLessThan(4_000);
   });
+
+  it.each([
+    ["conditions", { more: { metadata: Array.from({ length: 200_000 }, () => ({ "{{ a ? b : c }}": 1 })) } }, CONDITION],
+    ["numbers", { more: { metadata: Array.from({ length: 200_000 }, () => input("share", { type: "number", default: 1 })) } }, NUMBER],
+  ])("the check, the gate and the validation of a written agent give a very large number of findings: %s", (_, parts, rule) => {
+    const oas = sending(parts);
+    const code = Object.keys(LOADED).find((key) => LOADED[key] === rule);
+    // red-first-expect: Maximum call stack size exceeded
+    expect(validateOasAgentJson(oas).filter((text) => text.startsWith(code)).length).toBe(200_000);
+    expect(ofLoaded(fromList(pack(oas))).length).toBe(200_000);
+    expect(ofLoaded(fromGate(pack(oas))).length).toBe(200_000);
+  }, 120_000);
+
+  it("parts a very large number of warnings from the errors in a short time", () => {
+    const warnings = Array.from({ length: 200_000 }, () => ({ rule: CONDITION, file: "cinatra/oas.json", severity: "advisory", detail: "" }));
+    const began = performance.now();
+    const { advisory, blocking } = partitionAgainstBaseline("@example-org/made-up-agent", warnings, {}, false, "list.json");
+    expect([advisory.length, blocking]).toEqual([200_000, []]);
+    // red-first-expect: to be less than
+    expect(performance.now() - began).toBeLessThan(2_000);
+  }, 60_000);
 
   it("reads a long text with many openings to its end", () => {
     const text = `${"{{".repeat(1_000_000)}}}${NOTE}`;
