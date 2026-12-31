@@ -245,7 +245,8 @@ export const others = [import("@spark/sdk-colors"), import("zod"), import("./lib
     };
     const BROKEN = { "src/broken.ts": "export const x = ;\n" };
 
-    // red-first-pin: is read for what it asks when every file parses
+    // red-first-pin: a connector that declares a model provider is read for what it asks when every file parses
+    // red-first-pin: a connector that declares none is read for what it asks when every file parses
     it("is read for what it asks when every file parses", () => {
       expect(check(NONE, { "src/other.ts": NONE })).toEqual([]);
       expect(check(SUMMARY + REQUEST, { "src/other.ts": NONE })).toEqual(asks);
@@ -690,7 +691,8 @@ describe.each([
     expect(refused(connector(code(names.library, names.host)))).toEqual([["src/index.ts", `${kind} ${names[kind]}`]]);
   });
 
-  // red-first-pin: passes with a sentence that begins with an address of a listed host, also one whose first part ends in a blank
+  // red-first-pin: read by the check of a list of files passes with a sentence that begins with an address of a listed host
+  // red-first-pin: read by the check of an extension repository passes with a sentence that begins with an address of a listed host
   it("passes with a sentence that begins with an address of a listed host, also one whose first part ends in a blank", () => {
     const { host } = names;
     const template = "export const help = (d: string) => `https://" + host + "/help ${d}`;\n";
