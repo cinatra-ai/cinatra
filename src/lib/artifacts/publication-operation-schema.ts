@@ -165,6 +165,12 @@ export function publishDecisionSchemaQueries(schemaName: string): { text: string
       // migrations/core/core__0166.
       text: `ALTER TABLE "${q}"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS released_items text`,
     },
+    {
+      // held_calls_leg (cinatra#6469): the leg of the run that stopped for the calls an AI step left for a person, set
+      // only on the decision of such a stop. NULLABLE, no default, no backfill: null = the decision of a publishing
+      // step. A new nullable column rides this DDL alone, with no numbered migration (migrations/README.md).
+      text: `ALTER TABLE "${q}"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS held_calls_leg integer`,
+    },
   ];
 }
 

@@ -6,7 +6,8 @@
  * `X-Cinatra-Step-Attestation: s1:<expiry>:<hex>`, the hex being HMAC-SHA256
  * with the runtime's dedicated key over `s1\n<contextId>\n<nodeId>\n<expiry>`.
  * A gate claim is `{ node, attestation: "g1:<hex>" }` over
- * `g1\n<contextId>\n<taskId>\n<nodeId>`. Each verifier answers the verified
+ * `g1\n<contextId>\n<taskId>\n<nodeId>`. The runtime's own stop for held calls has
+ * the same claim in the form `h1` (cinatra#6469). Each verifier answers the verified
  * node id or null. A source-bound pair (`s2`) also signs the execution attempt
  * the task was sent under and the three digests of the executing source, sent
  * in their own headers; its verifier answers the frozen step, attempt and
@@ -39,6 +40,7 @@ type GateVerifyInput = {
   contextId: string | null | undefined;
   taskId: string | null | undefined;
   claim: unknown;
+  form?: "g1" | "h1";
 };
 
 type SourceVerifyInput = {
@@ -56,6 +58,7 @@ type SourceVerifyInput = {
 const api = runToken as unknown as {
   verifyRunStepAttestation: (input: StepVerifyInput) => string | null;
   verifyGateNodeClaim: (input: GateVerifyInput) => string | null;
+  gateNodeClaimForm: (claim: unknown) => "g1" | "h1" | null;
   verifySourceBoundRunStep?: (input: SourceVerifyInput) => Record<string, string> | null;
   RUN_STEP_NODE_HEADER: string;
   RUN_STEP_ATTESTATION_HEADER: string;
@@ -221,6 +224,62 @@ describe("recorded pause step verification", () => {
     }
     expect(api.verifyGateNodeClaim({ key: undefined, contextId: CTX, taskId: TASK, claim })).toBeNull();
     expect(api.verifyGateNodeClaim({ key: KEY, contextId: CTX, taskId: "", claim })).toBeNull();
+  });
+});
+
+// The format of the runtime's own stop, on fixed bytes: the hex of each line comes from
+//   printf 'h1\nctx-run-1\ntask-gate-1\nstep-node-1' | openssl dgst -sha256 -hmac 'step-attest-key-under-test'
+// so a change of the material, the key or the digest shows here and not only in both halves of a round trip.
+describe("the stop for held calls (h1, cinatra#6469)", () => {
+  const H1 = "2ed3fe93f365086fdcb65bd11828145e03fb447bd205cb68a25955ed406d868e";
+  const G1 = "612b404120dc0dd07283db2703d0db46b655f564598b91fc5bc8b733e966b0d4";
+  const verify = (attestation: unknown, form?: "g1" | "h1", over: Partial<GateVerifyInput> & { node?: string } = {}) => {
+    const { node = NODE, ...input } = over;
+    return api.verifyGateNodeClaim({ key: KEY, contextId: CTX, taskId: TASK, claim: { node, attestation }, form, ...input });
+  };
+
+  // red-first-expect: expected null to be 'step-node-1'
+  it("a claim of the form h1 answers its node for exactly its own bytes", () => {
+    expect(verify(`h1:${H1}`, "h1")).toBe(NODE);
+    // A name outside ASCII is signed as UTF-8.
+    expect(verify("h1:9f2aa98eac09a83d8d348cbb05931e867047efd00ab409a3b42fd0f0389f91ce", "h1", { node: "sch\u00f6ner Schritt" })).toBe("sch\u00f6ner Schritt");
+    for (const over of [{ key: OTHER_KEY }, { contextId: "ctx-run-2" }, { taskId: "task-gate-2" }, { node: "step-node-2" }, { key: undefined }, { contextId: null }, { taskId: "" }]) {
+      expect(verify(`h1:${H1}`, "h1", over)).toBeNull();
+    }
+  });
+
+  // red-first-expect: expected 'step-node-1' to be null
+  it("a signature of the form g1 is never a stop for held calls", () => {
+    expect(verify(`g1:${G1}`)).toBe(NODE);
+    expect(verify(`g1:${G1}`, "h1")).toBeNull();
+    expect(verify(`h1:${G1}`, "h1")).toBeNull();
+    expect(verify(`h1:${G1}`)).toBeNull();
+  });
+
+  // red-first-pin: a stop for held calls is never a pause at a step
+  it("a stop for held calls is never a pause at a step", () => {
+    for (const form of [undefined, "g1"] as const) {
+      expect(verify(`h1:${H1}`, form)).toBeNull();
+      expect(verify(`g1:${H1}`, form)).toBeNull();
+    }
+    expect(verify(`g1:${H1}`, "h1")).toBeNull();
+  });
+
+  // red-first-pin: a stop whose signature is cut, empty or too long is not verified
+  it("a stop whose signature is cut, empty or too long is not verified", () => {
+    for (const attestation of [`h1:${H1.slice(0, -1)}`, `h1:${H1.slice(0, 8)}`, "h1:", "h1", "", `h1:${H1}0`, `h1:${H1}${H1}`, `h1:${H1}${"0".repeat(100_000)}`, `h1:${H1}\n`, ` h1:${H1}`, `h1:h1:${H1}`]) {
+      expect(verify(attestation, "h1")).toBeNull();
+    }
+  });
+
+  // red-first-expect: api.gateNodeClaimForm is not a function
+  it("the form is read from the attestation alone, whatever the signature and the other fields are", () => {
+    for (const attestation of [`h1:${H1}`, "h1:", "h1", "h1:wrong", `H1:${H1}`, ` h1:${H1}`, [`h1:${H1}`], [["h1"]], Array.from({ length: 20_000 }).reduce((inner) => [inner], "h1:")]) {
+      for (const rest of [{ node: NODE }, {}, { node: "" }, { node: 42 }, { node: "g1:" }]) expect(api.gateNodeClaimForm({ ...rest, attestation })).toBe("h1");
+    }
+    for (const attestation of [`g1:${G1}`, "g1:", "g1"]) expect(api.gateNodeClaimForm({ node: "h1", attestation })).toBe("g1");
+    for (const attestation of ["", "h", "made-up h1:", `s1:1:${H1}`, 0, 42, false, true, null, undefined, {}, [], [{ attestation: `h1:${H1}` }]]) expect(api.gateNodeClaimForm({ node: "h1", attestation })).toBeNull();
+    for (const claim of [null, undefined, `h1:${H1}`, 42, [], {}]) expect(api.gateNodeClaimForm(claim)).toBeNull();
   });
 });
 

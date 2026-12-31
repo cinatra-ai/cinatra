@@ -5,14 +5,18 @@ import "server-only";
 // its own (cinatra#6437: a decision waits for a person without end). Every resume road refuses a
 // run whose newest decision is not released.
 
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
-import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
+import { rowsOf, type OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
+import { sql } from "drizzle-orm";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { verifyGateNodeClaim } from "@/lib/agent-run-token";
 import { AuthzError } from "@/lib/authz/errors";
 import { sessionAuthorityFromResolvedRole } from "@/lib/org-write/authority";
+import { orgWriteLeaseSchemaName } from "@/lib/org-write/schema-name";
 import type { ActorRoleHints } from "./auth-policy";
+import type { db } from "./db";
 import {
   claimPublishCall,
   decide,
@@ -29,6 +33,7 @@ import {
   readOpenDecisionForRun,
   readPublishItemVersions,
   readRunBoundGraph,
+  reportComesAfterStop,
   withRunRowLock,
   type PublishDecisionRow,
   type PublishDecisionStatus,
@@ -43,6 +48,7 @@ import {
   readAgentTemplateById,
   readRunCoOwners,
   transitionRunStatus,
+  updateAgentRunA2AContextId,
   type AgentRunRecord,
   type AgentRunStatus,
 } from "./store";
@@ -1306,4 +1312,150 @@ export async function sweepPublishDecisions(opts: {
     if (await stopHeldRun(run.id, held, opts.authorityFor(run.orgId))) summary.stopped += 1;
   });
   return summary;
+}
+
+// The stop of a run for the calls an AI step left waiting for a person (cinatra#6468, cinatra#6469), told by the answer to
+// the run's first dispatch. The flow runtime does not stop there yet, so no run comes here today.
+
+/**
+ * The ids of the calls that wait after the AI step `stepId` of the run's present attempt, in the order they were made.
+ * `tx` holds the lock of the run row, so no call can be left between this reading and its commit.
+ */
+async function waitingCallIdsInTx(tx: Pick<typeof db, "execute">, step: { runId: string; orgId: string; stepId: string }): Promise<string[]> {
+  const schema = sql.identifier(orgWriteLeaseSchemaName());
+  const answer = await tx.execute(sql`
+    SELECT c.id FROM ${schema}.connector_instance_pending_call c
+      JOIN ${schema}.agent_runs r ON r.id = c.run_id AND r.org_id = c.org_id
+     WHERE c.run_id = ${step.runId} AND c.org_id = ${step.orgId} AND c.run_step_id = ${step.stepId} AND c.status = 'pending'
+       AND c.run_generation = r.reset_generation AND c.run_attempt_id = r.execution_attempt_id
+     ORDER BY c.created_at, c.id`);
+  return (rowsOf(answer) as Array<{ id: string }>).map((row) => row.id);
+}
+
+/** Why a stop is not recorded. Thrown inside the move of the run, it rolls the move back. */
+class StopRefused extends Error {
+  constructor(readonly code: "late" | "no_waiting_call" | "too_many_calls" | "unverified_claim") {
+    super(code);
+    this.name = "StopRefused";
+  }
+}
+const STOP_FAILURE: Partial<Record<StopRefused["code"], string>> = {
+  no_waiting_call: "held_calls_missing: the calls this step left for a person could not be found",
+  unverified_claim: `${PUBLISH_GATE_UNVERIFIED}: the stop for held calls could not be verified`,
+};
+
+/** A report of a stop that is neither recorded nor the end of the run. Nobody may end the run without a look at the stop. */
+export class StopReportNotEndedError extends Error {
+  constructor(cause: unknown, message = "the stop of a run for held calls could be neither recorded nor ended") {
+    super(message, { cause });
+    this.name = "StopReportNotEndedError";
+  }
+}
+
+/** The move found the run elsewhere (another report or act was first, or a retry set it back), or found its stop recorded. */
+const stopChangesNothing = (err: unknown): boolean =>
+  err instanceof StopRefused ? err.code === "late" : (err as { code?: unknown } | null)?.code === "stale_from_status";
+
+/**
+ * The step id a stop's decision is found under, whatever its length: the decision store takes an id of 256 characters, the
+ * run's source proof signs a step of 512. The one place that builds it. The step itself stands in the decision's values.
+ */
+const heldCallsDecisionNode = (stepId: string) => `held_calls:${createHash("sha256").update(stepId, "utf8").digest("hex")}`;
+
+/** The answer to the first dispatch, raw: every field of it can be missing or malformed. */
+type StopReport = { id: unknown; contextId?: unknown; status?: { state?: unknown } };
+
+/** Whom the report names, once its claim is verified; null for every other report. All three are texts then: the signature
+ *  is over the task, the conversation and the step, and `verifyGateNodeClaim` takes no other value for one of them. */
+function readStopReport({ id, contextId, status }: StopReport, claim: unknown): { taskId: string; contextId: string; stepId: string } | null {
+  // The runtime waits at its stop: no other state of the task is one, whatever is signed.
+  if (status?.state !== "input-required") return null;
+  const named = { taskId: id as string, contextId: contextId as string };
+  const stepId = verifyGateNodeClaim({ key: process.env.CINATRA_CONTEXT_ATTEST_KEY, ...named, claim, form: "h1" });
+  return stepId === null ? null : { ...named, stepId };
+}
+
+/**
+ * cinatra#6469: the runtime says, by an `h1` claim (src/lib/agent-run-token.ts), that the run stands at its stop after the
+ * AI step `claim.node`. ONE transaction moves the run to pending_approval, reads the calls of that step that wait,
+ * records the decision that names exactly those calls, and names the task and the conversation of the stop on the run's
+ * row. The move locks the run row, and a call is only left under a share lock on a `running` run: a call of the step that
+ * still waits is in the decision, and one that comes later is refused. What each call would write stands in its own
+ * record only, so the decision has no card rows.
+ *
+ * The two Redis keys that name the gate the run waits at are written inside that transaction, before the commit. The run
+ * leaves this stop only after the commit, so what a later stop writes there comes after it. A key that cannot be written
+ * rolls the stop back. Then, or when the commit itself fails, a key can name a task the run does not wait at: the next
+ * pause overwrites the one for the latest task, and the other is only read for its own.
+ *
+ * A stop that cannot be recorded ends the run as failed. Both moves land only while the run stands as the report found
+ * it, at the same attempt and leg, with no stop of this leg or of a later one recorded; any other report changes nothing. A fault
+ * in the end itself is a StopReportNotEndedError. So is a stop with more calls than its decision can name: it leaves nothing
+ * written, and it does not end the run either, for that end would cancel the calls.
+ */
+export async function tellStopForHeldCalls(args: {
+  run: AgentRunRecord;
+  fromStatus: Parameters<typeof transitionRunStatus>[1];
+  task: StopReport;
+  /** What the pause claims, raw: any part of it can be missing or wrong. */
+  claim: unknown;
+  attemptGeneration: number;
+  /** The leg this dispatch started. */
+  leg: number;
+  authority: OrgWriteAuthority;
+  /** Tells the run's log the error it ended with. */
+  announceFailed: (error: string) => Promise<void>;
+}): Promise<void> {
+  const { run, fromStatus, task, claim, attemptGeneration, leg, authority } = args;
+  // Kept beside the throw: when the connection breaks as the move is rolled back, the driver's error comes in its place.
+  let refusal: { by?: StopRefused } = {};
+  const refuse = (code: StopRefused["code"]) => (refusal.by = new StopRefused(code));
+  const refuseIfLate = async (tx: typeof db) => {
+    if (await reportComesAfterStop(run.id, leg, tx)) throw refuse("late");
+  };
+  try {
+    const { rememberLatestWayflowGateTask, rememberWayflowGateNodeClaim } = await import("@cinatra-ai/a2a");
+    const report = readStopReport(task, claim);
+    if (!report) throw refuse("unverified_claim");
+    const { taskId, contextId, stepId } = report;
+    await transitionRunStatus(run.id, fromStatus, "pending_approval", {
+      attemptGeneration,
+      pauseTaskId: taskId,
+      inTransaction: async (tx) => {
+        await refuseIfLate(tx);
+        const heldCallIds = await waitingCallIdsInTx(tx, { runId: run.id, orgId: run.orgId, stepId });
+        if (heldCallIds.length === 0) throw refuse("no_waiting_call");
+        const surfacedValues = { stepId, heldCallIds };
+        if (Buffer.byteLength(JSON.stringify(surfacedValues), "utf8") > PUBLISH_SURFACED_VALUES_MAX_BYTES) throw refuse("too_many_calls");
+        const { inserted } = await insertParkedDecision({
+          orgId: run.orgId, runId: run.id, nodeId: heldCallsDecisionNode(stepId), gateTaskId: taskId,
+          // The conversation stands on the run's row, written below: its column has no limit, the decision's takes 256 characters.
+          a2aContextId: null, surfacedValues, heldCallsLeg: leg, attemptGeneration,
+        }, tx);
+        if (!inserted) throw new Error("a decision of another leg stands at this step and task");
+        // Always written: another answer may have named another conversation since this run was read. The resume reads it here.
+        await updateAgentRunA2AContextId(run.id, contextId, tx);
+        await rememberLatestWayflowGateTask(run.id, taskId);
+        await rememberWayflowGateNodeClaim(run.id, taskId, claim as { node: string; attestation: string }); // verified above
+      },
+    }, authority);
+  } catch (thrown) {
+    const err = refusal.by ?? thrown;
+    if (stopChangesNothing(err)) return;
+    if (err instanceof StopRefused && err.code === "too_many_calls") {
+      console.warn(`[held-calls] run=${run.id}: more calls wait than one decision can name; the stop is not recorded, and the run and its calls stay as they are`);
+      throw new StopReportNotEndedError(err, "the stop of a run for held calls has more calls than its decision can name; nothing was written, and the calls still wait");
+    }
+    if (!(err instanceof StopRefused)) console.warn(`[held-calls] run=${run.id} task=${task.id}: the stop could not be recorded (${err instanceof Error ? err.name : typeof err})`);
+    const error = (err instanceof StopRefused && STOP_FAILURE[err.code]) || PUBLISH_DECISION_UNRECORDED_TEXT;
+    refusal = {};
+    try {
+      await transitionRunStatus(run.id, fromStatus, "failed",
+        { error, completedAt: new Date(), attemptGeneration, endParkedDecisions: true, inTransaction: refuseIfLate }, authority);
+    } catch (fault) {
+      if (stopChangesNothing(refusal.by ?? fault)) return;
+      throw new StopReportNotEndedError(fault);
+    }
+    await args.announceFailed(error);
+  }
 }
