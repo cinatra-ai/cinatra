@@ -2,6 +2,7 @@
  * Four cards of the Configuration page lead to the submissions (cinatra#8894;
  * design: app-extensions, section IX). The links of the other cards stay.
  */
+import { JSDOM } from "jsdom";
 import { createElement, type ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -17,13 +18,11 @@ const SUBMISSIONS = "/configuration/extensions/submissions";
 
 async function linksByCard(): Promise<Record<string, [string, string][]>> {
   const { default: ConfigurationPage } = await import("../page");
-  const cards = renderToStaticMarkup(await ConfigurationPage()).split('data-slot="card"').slice(1);
+  const cards = new JSDOM(renderToStaticMarkup(await ConfigurationPage())).window.document.querySelectorAll('[data-slot="card"]');
   return Object.fromEntries(
-    cards.map((card) => [
-      card.match(/data-slot="card-title"[^>]*>([^<]+)</)![1],
-      [...card.split('data-slot="card-content"')[1].matchAll(/<a [^>]*href="([^"]+)"[^>]*>(.*?)<\/a>/g)].map(
-        (m): [string, string] => [m[2].replace(/<svg.*?<\/svg>|<[^>]+>/g, ""), m[1]],
-      ),
+    [...cards].map((card) => [
+      card.querySelector('[data-slot="card-title"]')!.textContent,
+      [...card.querySelectorAll('[data-slot="card-content"] a')].map((a): [string, string] => [a.textContent, a.getAttribute("href")!]),
     ]),
   );
 }

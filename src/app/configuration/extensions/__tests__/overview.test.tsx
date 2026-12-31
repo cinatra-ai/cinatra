@@ -2,6 +2,7 @@
  * The page Extensions is an overview of two cards (cinatra#8894).
  * The session is a double; the page, its cards and the kind list are the real ones.
  */
+import { JSDOM } from "jsdom";
 import { createElement, type ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -26,8 +27,8 @@ async function open() {
 }
 /** The links of one card, in order: the button first, then the list below it. */
 function links(html: string, card: string): [string, string][] {
-  const part = html.split(`data-conformance-id="extensions-overview-${card}"`)[1].split('data-slot="card"')[0];
-  return [...part.matchAll(/<a [^>]*href="([^"]+)"[^>]*>(.*?)<\/a>/g)].map((m) => [m[2].replace(/<[^>]+>/g, ""), m[1]]);
+  const found = new JSDOM(html).window.document.querySelectorAll(`[data-conformance-id="extensions-overview-${card}"] a`);
+  return [...found].map((a) => [a.textContent, a.getAttribute("href")!]);
 }
 
 afterEach(() => {
