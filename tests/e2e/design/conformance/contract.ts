@@ -1362,6 +1362,23 @@ async function clickUntil(
 }
 
 /**
+ * Open a select and pick `option` until `reacted` observes the outcome. A pick
+ * can have no effect and still close the list, so each try opens a closed list
+ * again; picking the same view twice changes nothing.
+ */
+async function pickUntil(
+  trigger: Locator,
+  option: Locator,
+  reacted: () => Promise<void>,
+): Promise<void> {
+  await expect(async () => {
+    if (!(await option.isVisible())) await trigger.click({ timeout: 5_000 });
+    await option.click({ timeout: 5_000 });
+    await reacted();
+  }).toPass({ timeout: 30_000 });
+}
+
+/**
  * Retry a hydration-sensitive click-and-type until `reacted` observes the
  * outcome. A keystroke that lands before the island hydrates is dropped and
  * React re-renders the controlled input back to its state value, so the whole
@@ -1482,13 +1499,9 @@ const INSTALLED_EXTENSIONS_FILTER_DRIVER: SurfaceDriver = {
         const trigger = root.getByRole("combobox", {
           name: "Filter installed extensions by state",
         });
-        await clickUntil(trigger, async () => {
-          await expect(page.getByRole("option", { name: "Archived" })).toBeVisible({
-            timeout: 5_000,
-          });
+        await pickUntil(trigger, page.getByRole("option", { name: "Archived" }), async () => {
+          await expect(page).toHaveURL(/tab=archived/, { timeout: 10_000 });
         });
-        await page.getByRole("option", { name: "Archived" }).click();
-        await expect(page).toHaveURL(/tab=archived/);
         const list = page.locator(
           '[data-surface-id="installed-extensions-list"][data-variant="populated"]',
         );
@@ -1547,8 +1560,9 @@ const INSTALLED_EXTENSIONS_STATUS_VIEWS_DRIVER: SurfaceDriver = {
 
     // §3.3 / §3.5 — Locked is its own dedicated view: only the locked row(s),
     // excluded from the default Active view proven above.
-    await page.getByRole("option", { name: "Locked" }).click();
-    await expect(page).toHaveURL(/tab=locked/);
+    await pickUntil(trigger, page.getByRole("option", { name: "Locked" }), async () => {
+      await expect(page).toHaveURL(/tab=locked/, { timeout: 10_000 });
+    });
     await expect(list).toHaveAttribute("data-tab", "locked");
     await expect(list.locator(INSTALLED_LIST_SELECTOR)).toHaveCount(
       SEEDED_INSTALLED_LOCKED_COUNT,
@@ -1557,11 +1571,9 @@ const INSTALLED_EXTENSIONS_STATUS_VIEWS_DRIVER: SurfaceDriver = {
     // §3.3 / §3.4 — All is the union of Active + Locked + Archived; every row
     // appears exactly once (the seeded partition invariant, mirrored in
     // src/app/design-fixtures/conformance/__tests__/seed-partition.test.ts).
-    await clickUntil(trigger, async () => {
-      await expect(page.getByRole("option", { name: "All" })).toBeVisible({ timeout: 5_000 });
+    await pickUntil(trigger, page.getByRole("option", { name: "All" }), async () => {
+      await expect(page).toHaveURL(/tab=all/, { timeout: 10_000 });
     });
-    await page.getByRole("option", { name: "All" }).click();
-    await expect(page).toHaveURL(/tab=all/);
     await expect(list).toHaveAttribute("data-tab", "all");
     await expect(list.locator(INSTALLED_LIST_SELECTOR)).toHaveCount(SEEDED_INSTALLED_ALL_COUNT);
     expect(
@@ -4135,9 +4147,15 @@ const NOTIFICATIONS_LIST_DRIVER: SurfaceDriver = {
     "page-prev": {
       outcome: "paged",
       run: async (_page, root) => {
-        // Advance to page 2 first so "Previous" is enabled.
-        await root.locator('[data-action="page-next -> paged"]').click();
-        await clickUntil(root.locator('[data-action="page-prev -> paged"]'), async () => {
+        // Advance to page 2 first so "Previous" is enabled. A first click can
+        // have no effect, so click "Next" until "Prev" is enabled. Page 2 is
+        // the last page, where "Next" is disabled: the long wait keeps a slow
+        // page from getting a second click.
+        const prev = root.locator('[data-action="page-prev -> paged"]');
+        await clickUntil(root.locator('[data-action="page-next -> paged"]'), async () => {
+          await expect(prev).toBeEnabled({ timeout: 5_000 });
+        });
+        await clickUntil(prev, async () => {
           await expect(root).toHaveAttribute("data-outcome", "paged", { timeout: 2_000 });
         });
       },
