@@ -25,7 +25,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.27.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.28.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -215,6 +215,10 @@ The ABI is semantic-versioned independently of the npm package version (see
   runs the read, decides once more and only then returns what was read. A call
   that the person makes is answered, only for a key that the asking connector
   alone declares. A call of an agent run is refused (cinatra#7169).
+- **`2.28.0`** — added the optional `finishToolAnswer` on the input of `generate`
+  and `stream` of an LLM adapter. The host sets it for an adapter that states
+  `toolAnswerInput`. The adapter hands over the tool it ran and the result, and
+  sends the parts it gets (cinatra#7758).
 
 ### ABI-evolution policy
 

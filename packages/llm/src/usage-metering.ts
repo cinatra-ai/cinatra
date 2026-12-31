@@ -50,6 +50,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { emitUsageEvent } from "@cinatra-ai/metric-usage-api";
 import type { LlmUsageOperation } from "@cinatra-ai/metric-usage-api";
+import { withFinishToolAnswer } from "./finish-tool-answer";
 import type {
   LlmImageResponse,
   LlmImageUsage,
@@ -442,8 +443,9 @@ export function meterLlmProviderAdapter(
     if (typeof prop === "string" && RESPONSE_METHODS.has(prop)) {
       return remember(prop, value, async (input: AdapterCallInput): Promise<LlmResponse> => {
         const attribution = getUsageAttribution();
+        // The other two response methods take no tools.
         const response = (await Reflect.apply(value, target, [
-          input,
+          prop === "generate" ? withFinishToolAnswer(target, input) : input,
         ])) as LlmResponse;
         if (response?.usage) {
           emitLlmUsage({
@@ -489,7 +491,7 @@ export function meterLlmProviderAdapter(
           callerOnUsageData?.(usage);
         };
         return Reflect.apply(value, target, [
-          { ...input, onUsageData },
+          { ...withFinishToolAnswer(target, input), onUsageData },
         ]) as Promise<void>;
       });
     }
