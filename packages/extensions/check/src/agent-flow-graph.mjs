@@ -51,6 +51,8 @@ const APINODE_PLACEHOLDER_SOURCES = [
  * - `startHidden`: the StartNode's `metadata.cinatra.hidden` — the fields the
  *   compiler marks `x-hidden` and the setup form never renders
  *   (`oas-compiler.ts` step 7).
+ * - `endNode.outputTitles`: the outputs and the inputs of the end step. pyagentspec takes
+ *   the two as one list, and each needs a source.
  * - `url` of an ApiNode: null when absent/non-string — passthrough-route detection.
  * - `placeholderSourceText`: every text in which pyagentspec looks for the ApiNode's
  *   placeholders, as it stands, with a NUL between two texts.
@@ -177,6 +179,10 @@ export function extractFlow(raw, around = null) {
     ? raw.data_flow_connections
     : [];
   const dfes = dfesRaw
+    .map((entry) => {
+      const name = nameOf(entry);
+      return name === null ? entry : componentOf(components, name)?.component;
+    })
     .filter(isPlainObject)
     .filter(
       (e) => e.component_type === "DataFlowEdge",
@@ -202,7 +208,7 @@ export function extractFlow(raw, around = null) {
     startHidden,
     endNodeRef,
     endNode: endNode && {
-      outputTitles: outputTitlesOf(endNode) ?? [],
+      outputTitles: [...new Set([...titlesOf(endNode.outputs), ...titlesOf(endNode.inputs)])],
       defaultedOutputs: new Set([...extractDefaultedTitles(endNode.inputs), ...extractDefaultedTitles(endNode.outputs)]),
     },
     apiNodes,
@@ -279,7 +285,6 @@ function becomesPluginGate(node) {
  */
 const DEFAULT_OUTPUTS = new Map([
   ["StartNode", (node) => titlesOf(node.inputs)],
-  ["EndNode", (node) => titlesOf(node.inputs)],
   ["ApiNode", () => ["response"]],
   ["LlmNode", () => ["generated_text"]],
   ["InputMessageNode", (node) => [becomesPluginGate(node) ? "user_provided_input" : "user_input"]],
@@ -368,7 +373,7 @@ export function flowInputsOf(flow) {
 function outputTitlesOf(node) {
   if (!Array.isArray(node.outputs)) return DEFAULT_OUTPUTS.get(node.component_type)?.(node);
   const declared = titlesOf(node.outputs);
-  if (node.component_type !== "StartNode" || !isPythonTruthy(node.inputs)) return declared;
+  if (node.component_type !== "StartNode" || !Array.isArray(node.inputs)) return declared;
   const inputs = new Set(titlesOf(node.inputs));
   return declared.filter((title) => inputs.has(title));
 }

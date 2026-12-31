@@ -486,6 +486,7 @@ describe("what the flow service does not load or run is a warning of the check",
     ["with the output only", { outputs: FILLED_BY_PLATFORM }, true],
     ["with an empty list of outputs", { inputs: FILLED_BY_PLATFORM, outputs: [] }, false],
     ["with another output", { inputs: FILLED_BY_PLATFORM, outputs: [input("other")] }, false],
+    ["with an empty list of inputs", { inputs: [], outputs: FILLED_BY_PLATFORM }, false],
     ["with an output that is no input", { inputs: [input("topic")], outputs: [input("topic"), ...FILLED_BY_PLATFORM] }, false],
   ])("a run id and an output without an edge from a start step %s", (_, form, given) => {
     const start = { component_type: "StartNode", id: "start", name: "start", ...form };
@@ -515,14 +516,28 @@ describe("what the flow service does not load or run is a warning of the check",
     expect(seen(both(bare(sending({ edges: [RUN_EDGE, edge("call", "text", "end", "answer")] }))))).toEqual([[OUTPUT, at("end")]]);
   });
 
-  it("an end step without outputs has its inputs as outputs, and one with an empty list has none", () => {
+  it("an end step needs a source for each input and each output, whichever it declares", () => {
     const end = (more) => ({ end: { component_type: "EndNode", id: "end", name: "end", inputs: [input("answer")], ...more } });
     const edges = [RUN_EDGE, edge("call", "text", "end", "answer")];
     // red-first-expect: expected [] to deeply equal
     expect(seen(both(sending({ components: end({}), edges })))).toEqual([[OUTPUT, at("end")]]);
     expect(seen(both(sending({ components: end({ outputs: null }), edges })))).toEqual([[OUTPUT, at("end")]]);
     expect(both(sending({ components: end({}) }))).toEqual([]);
-    expect(both(sending({ components: end({ outputs: [] }), edges: [RUN_EDGE] }))).toEqual([]);
+    expect(seen(both(sending({ components: end({ outputs: [] }), edges: [RUN_EDGE] })))).toEqual([[OUTPUT, at("end")]]);
+    expect(seen(both(sending({ components: end({ inputs: [], outputs: [input("answer")] }), edges })))).toEqual([[OUTPUT, at("end")]]);
+  });
+
+  it("reads the data edges that stand in the components, of the flow or of one around it", () => {
+    const names = ["run", "give"].map((name) => ({ $component_ref: name }));
+    const edges = (run, output) => ({ run: edge("start", run, "call", "agent_run_id"), give: edge("call", output, "end", "answer") });
+    const own = (run, output) => sending({ edges: names, components: edges(run, output) });
+    const around = (run, output) => sending({ components: { ...inside(sending({ edges: names })), ...edges(run, output) } });
+    // red-first-expect: to deeply equal []
+    expect(both(own("cinatra_run_id", "body"))).toEqual([]);
+    expect(both(around("cinatra_run_id", "body"))).toEqual([]);
+    expect(seen(both(own("typo", "text")))).toEqual([[RUN, at("call")], [OUTPUT, at("end")]]);
+    expect(seen(both(around("typo", "text")))).toEqual([[RUN, at("call", "sub")], [OUTPUT, at("end", "sub")]]);
+    expect(seen(both(sending({ edges: ["run", "gone", { $component_ref: "call" }], components: edges("cinatra_run_id", "body") })))).toEqual([[OUTPUT, at("end")]]);
   });
 
   it("reads the end step that the flow lists, not an unused one before it", () => {
