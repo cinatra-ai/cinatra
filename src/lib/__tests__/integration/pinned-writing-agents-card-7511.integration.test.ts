@@ -413,7 +413,7 @@ type Part = {
   template?: string; output_values?: Record<string, string>; data?: unknown; subflow?: unknown; metadata?: unknown;
 };
 type Flow = {
-  component_type?: string; start_node?: unknown; nodes?: unknown[];
+  component_type?: string; inputs?: Port[]; start_node?: unknown; nodes?: unknown[];
   $referenced_components: Record<string, Part>; data_flow_connections?: unknown[];
 };
 type Edge = { source: Part; output: string; destination: Part; input: string };
@@ -511,19 +511,24 @@ function made(flow: Flow, part: Part, output: string, words: string): unknown {
   }
   const sample = SAMPLE_READS[passedCall(part)?.tool ?? ""]?.(words);
   if (sample && output in sample) return sample[output];
-  const declared = partOf(flow, flow.start_node).inputs?.find(p => p.title === output)?.default;
   // A step's outputs as the product reads them: its own list, and for a step that holds a flow without one, that flow's.
-  const own = part.component_type === "FlowNode" && !Array.isArray(part.outputs)
-    ? partOf(flow, part.subflow).outputs : part.outputs;
-  const port = (own?.length ? own : part.inputs)?.find(p => p.title === output);
+  const holds = part.component_type === "FlowNode";
+  const own = holds && !Array.isArray(part.outputs) ? partOf(flow, part.subflow).outputs : part.outputs;
+  const port = (holds || own?.length ? own : part.inputs)?.find(p => p.title === output);
   const type = declaredType(port?.type);
   // A read that answered reports no error: the empty value of the type it declares.
-  if (output === "error") return type === "string" ? "" : type === "array" ? [] : {};
-  if (declared !== undefined && declared !== null && declared !== "") return declared;
+  if (output === "error") return EMPTY.has(type) ? EMPTY.get(type) : {};
+  // The start of a run takes what the flow itself writes as a default, an empty one too, as the compiler reads it; the
+  // copy on the start step does not decide. The host fills the run's own id.
+  const written = part.component_type === "StartNode" && output !== "cinatra_run_id"
+    ? flow.inputs?.find(p => p.title === output) : undefined;
+  if (written && "default" in written) return written.default;
   if (!port) throw unread("an output the step does not declare");
   if (!type || type === "string") return "42";
   return sampleOf(port, words);
 }
+
+const EMPTY = new Map<unknown, unknown>([["string", ""], ["array", []], ["boolean", false], ["integer", 0], ["number", 0]]);
 
 /** A sample of a declaration; a text, and a field that names no type, is the sample words. */
 function sampleOf(schema: Schema, words: string): unknown {
@@ -871,26 +876,51 @@ it("files what the product's own reading of the call files: a list whole, one na
 
 it("samples an answer by the type its output declares", () => {
   const flow = madeUpFlow({
-    start: { component_type: "StartNode", inputs: [{ title: "limit", default: 5 }] },
     read: { ...passing("note_read"), outputs: [
       { title: "count", type: "integer" }, { title: "open", type: "boolean" }, { title: "key", type: "string" },
       { title: "page", type: "object", json_schema: { properties: { size: { type: "number" }, tags: { type: "array" },
         meta: { type: "object", properties: { on: { type: "boolean" } } }, name: {} } } },
       // Members written at the top, and types that may be null.
       { title: "top", type: ["object", "null"], properties: { size: { type: ["integer", "null"] },
-        meta: { type: ["object", "null"], json_schema: { properties: { name: { type: "string" } } } } } },
-      { title: "error", type: "string" }, { title: "limit", type: "integer" }] },
+        meta: { type: ["object", "null"], json_schema: { properties: { name: { type: "string" } } } } } }] },
     held: { component_type: "FlowNode", subflow: "inner", outputs: [{ title: "own", type: "integer" }] },
     bare: { component_type: "FlowNode", subflow: "inner" },
+    none: { component_type: "FlowNode", subflow: "inner", outputs: [], inputs: [{ title: "own", type: "integer" }] },
     inner: { component_type: "Flow", outputs: [{ title: "own", type: "boolean" }] },
   });
   const read = (output: string, step = "read") => made(flow, flow.$referenced_components[step]!, output, "w");
-  expect(["count", "open", "key", "limit"].map(output => read(output))).toEqual([42, true, "42", 5]);
+  expect(["count", "open", "key"].map(output => read(output))).toEqual([42, true, "42"]);
   expect(read("page")).toEqual({ size: 42, tags: [], meta: { on: true }, name: "w" });
   expect(read("top")).toEqual({ size: 42, meta: { name: "w" } });
-  expect(read("error")).toBe("");
-  expect(read("error", "held")).toEqual({});
   expect([read("own", "held"), read("own", "bare")]).toEqual([42, true]);
+  expect(() => read("own", "none")).toThrow("an output the step does not declare");
+});
+
+it("gives an output named error the empty value of its type", () => {
+  const types = ["string", "array", "boolean", ["boolean", "null"], "integer", "number", "object", undefined];
+  const flow = madeUpFlow(Object.fromEntries(types.map((type, i) =>
+    [`read-${i}`, { ...passing("note_read"), outputs: [{ title: "error", type: type as string }] }])));
+  expect(types.map((_, i) => made(flow, flow.$referenced_components[`read-${i}`]!, "error", "w")))
+    .toEqual(["", [], false, false, 0, 0, {}, {}]);
+  // A step that declares none answers an empty object.
+  expect(made(flow, flow.$referenced_components.start!, "error", "w")).toEqual({});
+});
+
+it("takes the written default of a flow input from the flow, for the start of a run", () => {
+  const flow = madeUpFlow({
+    start: { component_type: "StartNode", inputs: [{ title: "mode", type: "string" },
+      { title: "limit", type: "integer" }, { title: "note", type: "string" },
+      { title: "drift", type: "string", default: "on the start step only" }, { title: "cinatra_run_id", type: "string" }] },
+    read: { ...passing("note_read"), outputs: [{ title: "mode", type: "string" }] },
+  });
+  flow.inputs = [{ title: "mode", type: "string", default: "draft" }, { title: "limit", type: "integer", default: 5 },
+    { title: "note", type: "string", default: "" }, { title: "drift", type: "string" },
+    { title: "cinatra_run_id", type: "string", default: "" }];
+  const at = (step: string, output: string) => made(flow, flow.$referenced_components[step]!, output, "w");
+  expect(["mode", "limit", "note", "drift", "cinatra_run_id"].map(output => at("start", output)))
+    .toEqual(["draft", 5, "", "42", "42"]);
+  // A later step answers for itself, whatever a flow input of the same name holds.
+  expect(at("read", "mode")).toBe("42");
 });
 
 it("keeps the ordinary item of an items row that no filing step fills, beside a filed one", () => {
