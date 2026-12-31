@@ -339,6 +339,8 @@ RETURNING started_at + interval '24 hours' AS room_at`,
     const send = [await ready(first, "user-fennel"), await ready(second, "user-fennel")];
     await sql(`DELETE FROM "${schema}"."extension_submission_check" WHERE org_id = $1`, [org]);
     await setLimits({ checksPerPersonIn24Hours: 1 });
+    let ran = 0;
+    hooks.duringCheck = async () => void ran++;
     const held = await holdOrganization();
     const answers = Promise.all(send.map((go) => go()));
     try {
@@ -348,7 +350,7 @@ RETURNING started_at + interval '24 hours' AS room_at`,
       await held.release();
     }
     expect((await answers).map((a) => a.limit).filter(Boolean)).toEqual(["checksPerPersonIn24Hours"]);
-    expect([await checkCount(), await openCount()]).toEqual([1, 1]);
+    expect([ran, await checkCount(), await openCount()]).toEqual([1, 1, 1]);
   });
 
   it.each(WRITERS)("the check and the submission are written in the transaction that holds the lock: %s", async (writer) => {
@@ -370,6 +372,8 @@ RETURNING started_at + interval '24 hours' AS room_at`,
       const next = await ready(second, "user-moss");
       await setLimits({ openInOrganization: 1 });
       const before = await checkCount();
+      let ran = 0;
+      hooks.duringCheck = async () => void ran++;
       const row = await hold(`SELECT 1 FROM ${tableOf(kind)} WHERE id = $1 FOR UPDATE`, [id]);
       let answered = 0;
       const answers: Promise<Answer>[] = [];
@@ -396,7 +400,7 @@ RETURNING started_at + interval '24 hours' AS room_at`,
         await row.release();
       }
       expect((await Promise.all(answers)).map((a) => a.limit)).toEqual([undefined, "openInOrganization"]);
-      expect([await openCount(), (await checkCount()) - before]).toEqual([1, 1]);
+      expect([await openCount(), ran, (await checkCount()) - before]).toEqual([1, 1, 1]);
     },
   );
 

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import "server-only";
 
 import { z } from "zod";
@@ -386,7 +387,7 @@ export async function handleAgentCreationRequestPropose(
     packageName: input.packageName,
     packageVersion: input.packageVersion,
     proposalSnapshot: snapshot,
-    reviewReport: withReviewTime(reviewReport),
+    reviewReport: withReviewId(reviewReport),
   });
   if ("code" in saved) return saved;
   // cinatra#6332 — the proposal is published to the local registry now, not
@@ -586,7 +587,7 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
       authorId: userId,
       basedOn: cur,
       newSnapshot,
-      newReviewReport: withReviewTime(editReviewReport),
+      newReviewReport: withReviewId(editReviewReport),
       packageVersion: editedVersion as string,
     });
     if ("code" in row) return row;
@@ -702,12 +703,12 @@ function proposalTextRefusal(input: {
 }
 
 /**
- * The review report to save, with the time of its review: two reviews of the
- * same content are two reports, so an edit sees that the request changed (cinatra#8422).
+ * The review report to save, with an id of its review: two reviews of the same
+ * content are two reports, so an edit sees that the request changed (cinatra#8422).
  */
-function withReviewTime(report: unknown): Record<string, unknown> {
+function withReviewId(report: unknown): Record<string, unknown> {
   const base = report && typeof report === "object" && !Array.isArray(report) ? report : { review: report ?? null };
-  return { ...(base as Record<string, unknown>), reviewedAt: new Date().toISOString() };
+  return { ...(base as Record<string, unknown>), reviewId: randomUUID() };
 }
 
 // ---------------------------------------------------------------------------

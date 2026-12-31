@@ -237,7 +237,7 @@ describe("editRejectedRequest", () => {
         id: "req-1",
         orgId: "org-1",
         authorId: "user-author",
-        basedOn: { snapshotHash: "hash-0", reviewReport: { reviewedAt: "r0" } },
+        basedOn: { snapshotHash: "hash-0", reviewReport: { reviewId: "r0" } },
         newSnapshot: { oas: {}, packageJson: {}, skillMd: null },
       });
     // Pre-check, an UPDATE that finds no such row, and the row as it is now.
@@ -252,7 +252,7 @@ describe("editRejectedRequest", () => {
     expect(update.text).toMatch(
       /WHERE id = \$1 AND org_id = \$2\s+AND status = 'rejected' AND snapshot_hash = \$7 AND review_report IS NOT DISTINCT FROM \$8::jsonb/,
     );
-    expect(update.values.slice(6)).toEqual(["hash-0", JSON.stringify({ reviewedAt: "r0" })]);
+    expect(update.values.slice(6)).toEqual(["hash-0", JSON.stringify({ reviewId: "r0" })]);
     cannedResults = missed({ status: "approved" });
     await expect(edit()).rejects.toThrow(/^The proposal changed since this edit began\. Nothing was saved\. Read the proposal again\.$/);
   });

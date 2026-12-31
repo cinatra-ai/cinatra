@@ -1,7 +1,7 @@
 // cinatra#8422 — an edit is written only to the request it was based on, on Postgres:
 // what happens to the request while the edit is in review stays as it is.
 import { randomUUID } from "node:crypto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const hooks = vi.hoisted(() => ({ duringReview: null as null | (() => Promise<void>), beforeUpdate: null as null | (() => Promise<void>) }));
 vi.mock("../agent-creation-review", () => ({
@@ -52,7 +52,7 @@ async function rejected() {
   const row = written(await createAgentCreationRequest({
     orgId: ORG, authorId: AUTHOR, packageSlug: slug, packageName: `@quarry/${slug}`, packageVersion: "0.1.0",
     proposalSnapshot: { oas, packageJson: { name: `@quarry/${slug}`, version: "0.1.0", license: "MIT" }, skillMd: null },
-    reviewReport: { ok: true, blockers: [], reviewedAt: "2026-01-01T00:00:00.000Z" },
+    reviewReport: { ok: true, blockers: [], reviewId: "first" },
   }));
   reject(row.id);
   return row.id;
@@ -75,7 +75,7 @@ const checks = async () => {
   );
   return rows[0]!.n;
 };
-const reviewedAt = (id: string) => (readAgentCreationRequestById(id, ORG)!.reviewReport as { reviewedAt: string }).reviewedAt;
+const reviewId = (id: string) => (readAgentCreationRequestById(id, ORG)!.reviewReport as { reviewId: string }).reviewId;
 
 describe.skipIf(!process.env.CINATRA_TEST_DB_URL)("an edit and what happens to its request meanwhile", () => {
   beforeEach(() => Object.assign(hooks, { duringReview: null, beforeUpdate: null }));
@@ -99,10 +99,10 @@ describe.skipIf(!process.env.CINATRA_TEST_DB_URL)("an edit and what happens to i
     hooks.duringReview = async () => {
       await edit(id, "0.2.0");
       reject(id);
-      between = reviewedAt(id);
+      between = reviewId(id);
     };
     const answer = await edit(id, "0.3.0");
-    expect(reviewedAt(id)).toBe(between);
+    expect(reviewId(id)).toBe(between);
     expect(await checks()).toBe(before + 2);
     expect(readAgentCreationRequestById(id, ORG)).toMatchObject({ status: "rejected", packageVersion: "0.2.0" });
     expect(answer).toEqual({ error: CHANGED });
@@ -120,7 +120,9 @@ describe.skipIf(!process.env.CINATRA_TEST_DB_URL)("an edit and what happens to i
 
   it("the same holds when the other edit filed the same content again and its review found the same", async () => {
     const id = await rejected();
-    // The report the late edit is based on comes from a review too: only its time tells it from the next one.
+    // The report the late edit is based on comes from a review too, at the same moment as the next one.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    onTestFinished(() => void vi.useRealTimers());
     await edit(id, "0.1.0");
     reject(id);
     const { proposalSnapshot, snapshotHash } = readAgentCreationRequestById(id, ORG)!;
