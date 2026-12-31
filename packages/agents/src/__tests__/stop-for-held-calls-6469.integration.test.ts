@@ -1,0 +1,816 @@
+/**
+ * cinatra#6469: core records the stop the runtime reports for calls an AI step left to a person, against a real Postgres
+ * and Redis: what is recorded, what is refused, what comes late, and the pauses that are no such stop. The calls are
+ * written by the store itself (cinatra#6468). Every run has a production that is not looked at yet, and the drain that
+ * would open its review is registered: a report that is refused or late may not touch either.
+ *
+ * DB-gated: self-skips unless a real SUPABASE_DB_URL is provided. Run with a Redis of its own in REDIS_URL and:
+ *   CINATRA_TEST_DB_URL=postgres://postgres:postgres@localhost:5634/postgres \
+ *     pnpm --filter @cinatra-ai/agents test:integration stop-for-held-calls-6469
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createHash, createHmac, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { Client } from "pg";
+
+import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+import type { AgentRunRecord } from "../store";
+import { endPublishDecisionSuite } from "./__fixtures__/publish-decision-suite-teardown";
+
+const ORG = "org-6469";
+const USER = "user-6469";
+
+vi.mock("../run-wait-notifier", async (orig) => ({
+  ...(await orig<typeof import("../run-wait-notifier")>()),
+  dispatchRunWaitTransition: vi.fn(async () => undefined),
+}));
+vi.mock("@/lib/auth-session", async (orig) => ({
+  ...(await orig<typeof import("@/lib/auth-session")>()),
+  resolveOrgRoleForUser: vi.fn(async () => "org_owner"),
+}));
+// The real module, with only the access decision replaced.
+vi.mock("../auth-policy", async (orig) => ({
+  ...(await orig<typeof import("../auth-policy")>()),
+  enforceRunAccess: vi.fn(async () => undefined),
+}));
+
+const TEST_SCHEMA = "cinatra_test_held_stop_6469";
+const DB_URL = process.env.SUPABASE_DB_URL ?? "";
+const PRIOR_SCHEMA = process.env.SUPABASE_SCHEMA;
+const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
+const T = (table: string) => `"${TEST_SCHEMA}"."${table}"`;
+const AUTHORITY = { orgId: ORG, can: () => true } as never;
+const KEY = "attest-key-6469";
+/** What the decision of a stop after a step is found under, computed here once more. */
+const decisionNode = (step: string) => `held_calls:${createHash("sha256").update(step).digest("hex")}`;
+/** The AI step of the made-up flow. */
+const STEP = "call_llm_bridge";
+const SOURCE = readFileSync(join(__dirname, "fixtures", "synthetic-gemini-agent.json"), "utf-8");
+const OWNER = { kind: "extension", packageName: "@acme/made-up-connector", version: "1.2.0", name: "record_update" };
+
+let calls: typeof import("@/lib/connector-instance-pending-call-store");
+let serde: typeof import("../agent-run-serde");
+let store: typeof import("../store");
+let decisions: typeof import("../publish-decision-store");
+let transition: typeof import("../run-transition");
+let a2a: typeof import("@cinatra-ai/a2a");
+let gate: typeof import("../publish-decision-actions");
+let log: typeof import("@cinatra-ai/agent-ui-protocol/server");
+let execution: typeof import("../execution");
+let hold: typeof import("../run-produced-review-hold");
+let jobs: typeof import("@/lib/background-jobs");
+let dbMod: typeof import("../db");
+let admin: Client;
+/** The drain the boot registers (src/lib/boot/phases/system-loops.ts): the one that opens the review of a run's work. */
+const drain = vi.fn<(input: { orgId: string; runId: string; limit?: number }) => Promise<unknown>>();
+
+/** `retries`: how often the run was set back; missing is never. */
+type Seeded = { runId: string; contextId: string; attemptId: string; /** Its first attempt. */ first: string; retries?: number };
+
+/** A run that runs under its first attempt, its flow bound to that attempt as the first dispatch binds it. */
+async function seedRun(contextId = `ctx-${randomUUID()}`): Promise<Seeded> {
+  const attemptId = `attempt-${randomUUID()}`;
+  const run = { runId: `run-${randomUUID()}`, contextId, attemptId, first: attemptId };
+  await admin.query(
+    `INSERT INTO ${T("agent_runs")} (id, template_id, org_id, status, input_params, run_by, execution_attempt_id, a2a_context_id, execution_leg)
+     VALUES ($1, $2, $3, 'running', '{}', $4, $5, $6, 1)`,
+    [run.runId, `tpl-${randomUUID()}`, ORG, USER, run.attemptId, run.contextId]);
+  await serde.bindRunStepToolPolicy({ orgId: ORG, runId: run.runId, executionAttemptId: run.attemptId,
+    policy: serde.createRunStepToolPolicy({ contextId: run.contextId, rawSource: SOURCE }), authority: AUTHORITY });
+  return run;
+}
+
+/** The step's AI call leaves one write waiting, as core's tool server leaves it. */
+async function leaveCall(run: Seeded, over: { stepId?: string; n?: number } = {}): Promise<string> {
+  const parked = await calls.parkRunToolCall({
+    visit: { orgId: ORG, runId: run.runId, generation: run.retries ?? 0, attemptId: run.attemptId, stepId: over.stepId ?? STEP, stepCallId: "visit-1" },
+    toolName: "record_update", args: { n: over.n ?? 1 }, owner: OWNER, userId: USER,
+  });
+  if (parked.outcome !== "parked") throw new Error(`not parked: ${parked.outcome}`);
+  return parked.id;
+}
+
+const PERSON = { actorType: "human", source: "ui", userId: USER } as never;
+const taskOf = (run: Seeded) => `task-${run.runId}`;
+
+/** `attempt`: the one the runtime signs, null for a signature over no attempt. `sent`: the attempt the dispatch named, in place of the run's.
+ *  `resumed`: the answer belongs to no first dispatch. `says`: the attestation in place of the one the runtime signs. `bent`: what is done to the whole answer. */
+type Stop = { resumed?: boolean; /** The count of retries at the dispatch, in place of the run's. */ retries?: number; /** The run as its dispatch read it. */ row?: AgentRunRecord; leg?: number; key?: string; step?: string; task?: string; context?: string; attempt?: string | null; sent?: string; says?: string; state?: string; bent?: (task: Report, run: Seeded) => void };
+/** The answer of the runtime, for a test that takes a part of it away or changes it. */
+type Report = { id?: unknown; contextId?: unknown; status: { state?: string; message?: unknown }; history?: Array<{ role?: string; parts: unknown[]; metadata?: Record<string, unknown> & { cinatra_gate_node?: unknown } }> };
+
+/** The signature of `form` for a pause of the run. */
+function signed(run: Seeded, over: Stop = {}, form = "h1"): string {
+  const attempt = form === "g1" || over.attempt === null ? "" : `\n${over.attempt ?? run.attemptId}`;
+  return `${form}:${createHmac("sha256", over.key ?? KEY).update(`${form}\n${over.context ?? run.contextId}\n${over.task ?? taskOf(run)}\n${over.step ?? STEP}${attempt}`).digest("hex")}`;
+}
+/** What the runtime says at its own stop: the AI step it stands behind, signed as h1. */
+const claimOf = (run: Seeded, over: Stop = {}) => ({ node: over.step ?? STEP, attestation: over.says ?? signed(run, over) });
+
+/** The runtime stops after the AI step and answers the first dispatch with that task and the claim it signs. */
+async function stopAfterStep(run: Seeded, over: Stop = {}): Promise<void> {
+  const report = {
+    id: over.task ?? taskOf(run), contextId: over.context ?? run.contextId,
+    status: { state: over.state ?? "input-required", message: { parts: [] } }, metadata: {},
+    history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: claimOf(run, over) } }],
+  };
+  over.bent?.(report as Report, run);
+  const retries = over.retries ?? run.retries ?? 0;
+  await execution.handleFirstDispatchTaskState({
+    runId: run.runId, authority: AUTHORITY, fromStatus: "running", leg: "leg" in over ? over.leg : 1, attemptGeneration: over.resumed ? undefined : retries,
+    attemptId: "sent" in over ? over.sent : over.retries === undefined ? run.attemptId : run.first,
+    run: { ...(over.row ?? (await store.readAgentRunById(run.runId))!), resetGeneration: retries },
+    task: report as never,
+  });
+}
+
+/** The two places that name the gate task the run waits at: its row and the latest-task key. */
+const gateTaskOf = async (run: Seeded) =>
+  [(await one(`SELECT a2a_task_id AS task FROM ${T("agent_runs")} WHERE id = $1`, [run.runId]))?.task, await a2a.resolveLatestWayflowGateTaskId(run.runId)];
+
+/** All that names the stop the run waits at: that task, the conversation, and the claim kept for its task. */
+const stopOf = async (run: Seeded) => [...await gateTaskOf(run),
+  (await one(`SELECT a2a_context_id AS context FROM ${T("agent_runs")} WHERE id = $1`, [run.runId]))?.context, await a2a.resolveWayflowGateNodeClaim(run.runId, taskOf(run))];
+
+/** When the end of the run's leg was recorded: never by a stop, for it does not store the outputs of the finished steps. */
+const legEndOf = async (run: Seeded) =>
+  (await one(`SELECT execution_leg_ended_at AS at FROM ${T("agent_runs")} WHERE id = $1`, [run.runId]))?.at as Date | null;
+
+const one = async (text: string, values: unknown[]) => (await admin.query(text, values)).rows[0] as Record<string, unknown> | undefined;
+const runRow = (run: Seeded) => one(`SELECT status, error FROM ${T("agent_runs")} WHERE id = $1`, [run.runId]);
+const callRow = (id: string) => one(`SELECT status, args FROM ${T("connector_instance_pending_call")} WHERE id = $1`, [id]);
+const decisionsOf = async (run: Seeded) =>
+  (await admin.query(`SELECT * FROM ${T("agent_run_publish_decisions")} WHERE run_id = $1 ORDER BY created_at, id`, [run.runId])).rows as Array<Record<string, unknown>>;
+
+beforeAll(async () => {
+  if (!HAS_DB) return;
+  process.env.SUPABASE_SCHEMA = TEST_SCHEMA;
+  vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", KEY);
+  admin = new Client({ connectionString: DB_URL });
+  await admin.connect();
+  await admin.query(`DROP SCHEMA IF EXISTS "${TEST_SCHEMA}" CASCADE`);
+  await admin.query(`CREATE SCHEMA "${TEST_SCHEMA}"`);
+  const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
+  const { replayStoreSchema } = await import("@/lib/test-support/store-schema-replay");
+  await replayStoreSchema(admin, buildCreateStoreSchemaQueries(TEST_SCHEMA), { additionalHeads: ["DO $$ "] });
+  (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized = true;
+  await admin.query(`INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now()) ON CONFLICT (id) DO NOTHING`, [ORG]);
+  calls = await import("@/lib/connector-instance-pending-call-store");
+  serde = await import("../agent-run-serde");
+  store = await import("../store");
+  decisions = await import("../publish-decision-store");
+  transition = await import("../run-transition");
+  a2a = await import("@cinatra-ai/a2a");
+  gate = await import("../publish-decision-actions");
+  log = await import("@cinatra-ai/agent-ui-protocol/server");
+  execution = await import("../execution");
+  hold = await import("../run-produced-review-hold");
+  jobs = await import("@/lib/background-jobs");
+  dbMod = await import("../db");
+  const orchestration = await import("../lifecycle-review-orchestration-store");
+  drain.mockImplementation((input) => orchestration.drainProducedProductionForRun(input) as Promise<never>);
+  (globalThis as { __cinatraLifecycleReviewRunner?: unknown }).__cinatraLifecycleReviewRunner =
+    { drainProducedProductionForRun: (input: never) => drain(input), withProducedProductionLock: orchestration.withProducedProductionLock };
+}, 120_000);
+
+/** The ends as failed that the log of a run was told. A run that ended without one shows as running on every later load. */
+const failedEndsOf = (run: Seeded) => vi.mocked(log.publishAgUiEvent).mock.calls.filter(([id, event]) => id === run.runId && event.type === "RUN_ERROR").length;
+beforeEach(() => {
+  if (!HAS_DB) return;
+  vi.spyOn(log, "publishAgUiEvent");
+  vi.spyOn(a2a, "expireRunStream").mockResolvedValue(undefined as never);
+  vi.spyOn(jobs, "enqueueBackgroundJob").mockResolvedValue(undefined as never);
+  vi.spyOn(hold, "holdRunForProducedReview");
+});
+// A double that a test did not use up is not left to the next one.
+afterEach(() => {
+  if (HAS_DB) {
+    // Recording a stop, refusing one and finding one late never ask for a review.
+    expect(hold.holdRunForProducedReview).not.toHaveBeenCalled();
+    expect(drain).not.toHaveBeenCalled();
+  }
+  vi.restoreAllMocks();
+});
+
+afterAll(async () => {
+  if (!HAS_DB) return;
+  vi.unstubAllEnvs();
+  delete (globalThis as { __cinatraLifecycleReviewRunner?: unknown }).__cinatraLifecycleReviewRunner;
+  await endPublishDecisionSuite({
+    pool: dbMod?.agentBuilderPool, admin, dropSchemaSql: `DROP SCHEMA IF EXISTS "${TEST_SCHEMA}" CASCADE`, priorSchema: PRIOR_SCHEMA,
+  });
+});
+
+const setRun = (run: Seeded, set: string) => admin.query(`UPDATE ${T("agent_runs")} SET ${set} WHERE id = $1`, [run.runId]);
+const callsOf = async (run: Seeded) => (await admin.query(`SELECT * FROM ${T("connector_instance_pending_call")} WHERE run_id = $1 ORDER BY id`, [run.runId])).rows;
+/** What the run produced, and the reviews of it. */
+const workOf = async (run: Seeded) => [(await admin.query(`SELECT * FROM ${T("artifact_produced_outbox")} WHERE producer_run_id = $1`, [run.runId])).rows,
+  (await admin.query(`SELECT * FROM ${T("artifact_review_gates")} WHERE run_id = $1`, [run.runId])).rows];
+/** All that is stored of the run, the claim kept for the task of a late report too, and what its log was told of its end. */
+const all = async (run: Seeded) => ({ row: await one(`SELECT * FROM ${T("agent_runs")} WHERE id = $1`, [run.runId]), decisions: await decisionsOf(run), calls: await callsOf(run), work: await workOf(run),
+  keys: [...await stopOf(run), await a2a.resolveWayflowGateNodeClaim(run.runId, "another-task")], failedEnds: failedEndsOf(run),
+  jobs: vi.mocked(jobs.enqueueBackgroundJob).mock.calls.filter((call) => JSON.stringify(call).includes(run.runId)).length, streamsEnded: vi.mocked(a2a.expireRunStream).mock.calls.filter(([id]) => id === run.runId).length });
+const withoutLatestTask = ({ keys: [onRow, , ...rest], ...stored }: Awaited<ReturnType<typeof all>>) => ({ ...stored, keys: [onRow, ...rest] });
+/** The run produced something, and it is not decided yet whether that needs a review. */
+const producedJustNow = (run: Seeded) => admin.query(
+  `INSERT INTO ${T("artifact_produced_outbox")} (event_id, org_id, artifact_id, representation_revision_id, event_kind, emitter, producer_run_id, origin_kind, destination_class, continuation_mode, status)
+   VALUES ($1, $2, $3, $4, 'artifact_produced', 'createSemanticArtifact', $5, 'agent_produced', 'none', 'async_effects_gated', 'pending')`,
+  [`ev-${randomUUID()}`, ORG, `art-${randomUUID()}`, `rev-${randomUUID()}`, run.runId]);
+
+const UNVERIFIED = /: its claim could not be verified$/;
+const UNWRITTEN = /: it could not be written$/;
+/** The report is refused: its job is told why, and nothing that is stored of the run changes. */
+async function refused(run: Seeded, over: Stop, why: RegExp): Promise<void> {
+  const stood = await all(run);
+  expect(stood.row?.status).toBe("running");
+  await expect(stopAfterStep(run, over)).rejects.toMatchObject({ name: "StopNotRecordedError", message: expect.stringMatching(why) });
+  expect(await all(run)).toEqual(stood);
+}
+/** `at` stands in for the next move of a run, and is given the real one. */
+function atTheMove(at: (move: () => Promise<void>) => Promise<void>): void {
+  const { transitionRunStatus } = transition;
+  vi.spyOn(transition, "transitionRunStatus").mockImplementationOnce((...args) => at(() => transitionRunStatus(...args)));
+}
+
+const waits = async (run: Seeded) => { await leaveCall(run); await stopAfterStep(run); };
+/** A person allowed the calls, and the run went on. */
+const allowed = async (run: Seeded) => {
+  await admin.query(`UPDATE ${T("agent_run_publish_decisions")} SET status = 'released', decided_by = $2, decided_at = now() WHERE run_id = $1 AND held_calls_leg IS NOT NULL`, [run.runId, USER]);
+  await admin.query(`UPDATE ${T("connector_instance_pending_call")} SET status = 'executing' WHERE run_id = $1`, [run.runId]);
+  await setRun(run, "status = 'running', execution_leg = execution_leg + 1, execution_leg_ended_at = NULL");
+};
+const answered = async (run: Seeded) => { await waits(run); await allowed(run); };
+/** A stop after the answered one, as the answer to a resume will leave it: no report of the first dispatch tells it. */
+const waitsLater = async (run: Seeded) => {
+  await answered(run);
+  const [id, task] = [await leaveCall(run, { stepId: "other_step" }), `later-${run.runId}`];
+  await setRun(run, `status = 'pending_approval', a2a_task_id = '${task}'`);
+  await decisions.insertParkedDecision({ orgId: ORG, runId: run.runId, nodeId: decisionNode("other_step"), gateTaskId: task, a2aContextId: run.contextId,
+    surfacedValues: { heldCallIds: [id] }, heldCallsLeg: 2, attemptGeneration: 0 });
+  await a2a.rememberLatestWayflowGateTask(run.runId, task);
+};
+/** The run runs in its next leg, under another attempt. */
+const nextLeg = async (run: Seeded) => {
+  run.attemptId = `attempt-${randomUUID()}`;
+  await setRun(run, `status = 'running', execution_leg = execution_leg + 1, execution_leg_ended_at = NULL, execution_attempt_id = '${run.attemptId}'`);
+  await serde.bindRunStepToolPolicy({ orgId: ORG, runId: run.runId, executionAttemptId: run.attemptId,
+    policy: serde.createRunStepToolPolicy({ contextId: run.contextId, rawSource: SOURCE }), authority: AUTHORITY });
+};
+/** The run is in a later leg, in the same count of retries, and its stop of the leg before has ended unanswered. */
+const inALaterLeg = async (run: Seeded) => {
+  await waits(run);
+  await admin.query(`UPDATE ${T("agent_run_publish_decisions")} SET status = 'run_ended', decided_at = now() WHERE run_id = $1`, [run.runId]);
+  await admin.query(`UPDATE ${T("connector_instance_pending_call")} SET status = 'cancelled', args = NULL WHERE run_id = $1`, [run.runId]);
+  await nextLeg(run);
+};
+/** The run failed, and a person set it back to start again. */
+const setBack = async (run: Seeded) => {
+  await store.transitionRunStatus(run.runId, "running", "failed", { error: "timed out" }, AUTHORITY);
+  await store.transitionRunStatus(run.runId, "failed", "pending_input", { resetGeneration: 0 }, AUTHORITY);
+};
+
+describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a person", () => {
+  it("is recorded in one piece: the run waits, and its decision names exactly the calls that wait after the step", async () => {
+    const run = await seedRun();
+    await producedJustNow(run);
+    const ids = [await leaveCall(run, { n: 1 }), await leaveCall(run, { n: 2 })];
+    await leaveCall(run, { stepId: "other_step" });
+    // Three more calls of the same step: one that was answered, one of an attempt before a retry, one of another attempt.
+    for (const [n, set] of [[3, "status = 'executed', args = NULL"], [4, "run_generation = run_generation - 1"], [5, "run_attempt_id = 'another'"]] as const) {
+      await admin.query(`UPDATE ${T("connector_instance_pending_call")} SET ${set} WHERE id = $1`, [await leaveCall(run, { n })]);
+    }
+    const [calls, work] = [await callsOf(run), await workOf(run)];
+    await stopAfterStep(run);
+    expect(await runRow(run)).toEqual({ status: "pending_approval", error: null });
+    const [decision, ...more] = await decisionsOf(run);
+    expect(more).toEqual([]);
+    expect(decision).toMatchObject({ status: "parked", node_id: decisionNode(STEP), gate_task_id: taskOf(run), a2a_context_id: null, declared_rows: null, held_calls_leg: 1 });
+    expect(JSON.parse(decision!.surfaced_values as string)).toEqual({ stepId: STEP, heldCallIds: ids });
+    expect(await stopOf(run)).toEqual([taskOf(run), taskOf(run), run.contextId, claimOf(run)]);
+    expect([await callsOf(run), await workOf(run), await legEndOf(run)]).toEqual([calls, work, null]);
+    // Nothing but the answer to that decision lets the run go on.
+    await expect(gate.assertNoOpenPublishDecision(run.runId)).rejects.toMatchObject({ code: gate.PUBLISH_DECISION_REQUIRED });
+  });
+
+  it.each([0, undefined])("is recorded for the leg 0 of the run, when the dispatch names the leg %j", async (leg) => {
+    const run = await seedRun();
+    await leaveCall(run);
+    await setRun(run, "execution_leg = 0");
+    await stopAfterStep(run, { leg });
+    expect([(await runRow(run))?.status, (await decisionsOf(run)).map((row) => row.held_calls_leg)]).toEqual(["pending_approval", [0]]);
+  });
+
+  // The state the run is in when the report comes, by the acts that lead there. A retry gives the run another count of
+  // retries, and a resume another leg.
+  const STATES: Array<[string, (run: Seeded) => Promise<unknown>]> = [
+    ["waits at this stop", waits],
+    ["runs on after this stop was answered", answered],
+    ["runs on after this stop, and another call waits", async (run) => { await answered(run); await leaveCall(run, { n: 2 }); }],
+    ["waits at a later stop", waitsLater],
+    ["runs on after a later stop was answered too", async (run) => { await waitsLater(run); await allowed(run); }],
+    ["is in the next leg, with no stop recorded, and a call waits", async (run) => { await setRun(run, "execution_leg = 2"); await leaveCall(run); }],
+    ["is in the next leg, and its stop ended unanswered", async (run) => { await inALaterLeg(run); await leaveCall(run, { n: 2 }); }],
+    ["was set back by a retry and waits to start", (run) => setBack(run)],
+    ["was set back by a retry and runs again", async (run) => {
+      // At the same leg and with a call that waits: only the count of retries tells the report from one of this attempt.
+      await setBack(run);
+      run.retries = 1;
+      await nextLeg(run);
+      await setRun(run, "execution_leg = 1");
+      await leaveCall(run);
+    }],
+    ["was deleted", (run) => admin.query(`DELETE FROM ${T("agent_runs")} WHERE id = $1`, [run.runId])],
+    ["was stopped by a person", async (run) => { await leaveCall(run); await store.transitionRunStatus(run.runId, "running", "stopped", { completedAt: new Date() }, AUTHORITY); }],
+    ["was stopped by the answer Do not allow", async (run) => { await waits(run); await gate.declinePublishDecision({ runId: run.runId, actorContext: PERSON }); }],
+    ["has completed", async (run) => { await leaveCall(run); await setRun(run, "status = 'completed', completed_at = now()"); }],
+    ["waits at a pause of its author's", async (run) => { await leaveCall(run); await setRun(run, "status = 'pending_approval'"); }],
+  ];
+  const REPORTS: Array<[string, Stop]> = [
+    ["the right one", {}], ["at another task", { task: "another-task" }], ["with an empty signature", { says: "h1:" }], ["signed with another key", { key: "another key" }],
+    ["of another conversation", { context: "another-context" }], ["signed for another attempt", { attempt: "another-attempt" }], ["of a step no call waits after", { step: "a_step_without_calls" }],
+  ];
+  it.each(STATES.flatMap(([state, reach]) => REPORTS.map(([report, over]) => [state, report, reach, over] as const)))(
+    "a report that comes late changes nothing and is no error. The run %s; the report is %s", async (_state, _report, reach, over) => {
+      const run = await seedRun();
+      await producedJustNow(run);
+      const row = (await store.readAgentRunById(run.runId))!;
+      await reach(run);
+      const stood = await all(run);
+      await stopAfterStep(run, { ...over, row, retries: 0, attempt: over.attempt ?? run.first });
+      expect(await all(run)).toEqual(stood);
+    });
+  it.each(REPORTS)("a report the run stands ready for is recorded only when it is the right one. The report is %s", async (report, over) => {
+    const run = await seedRun();
+    await producedJustNow(run);
+    await leaveCall(run);
+    if (report === "the right one" || report === "at another task") {
+      await stopAfterStep(run, over);
+      expect([(await runRow(run))?.status, (await decisionsOf(run)).map((row) => [row.status, row.gate_task_id])]).toEqual(["pending_approval", [["parked", over.task ?? taskOf(run)]]]);
+    } else await refused(run, over, report === "of a step no call waits after" ? /: no call of its step waits$/ : UNVERIFIED);
+  });
+
+  it("the drain of these tests is a real one: asked for a review of the same run, it does change what is stored", async () => {
+    const run = await seedRun();
+    await producedJustNow(run);
+    const stood = await workOf(run);
+    await hold.holdRunForProducedReview({ runId: run.runId, orgId: ORG, fromStatus: "running", stepResults: [], withheld: { status: "failed", error: "made up" }, attemptGeneration: 0 }, AUTHORITY);
+    expect(drain).toHaveBeenCalledTimes(1);
+    expect(await workOf(run)).not.toEqual(stood);
+    drain.mockClear();
+    vi.mocked(hold.holdRunForProducedReview).mockClear();
+  });
+
+  // Every value the stop writes, around the limit of the store it is written to and at the widest its source gives. The
+  // run's source proof signs a step and a conversation of up to 512 characters; the runtime's task id is a UUID.
+  const wide = (length: number) => "x".repeat(length);
+  it.each<[string, Stop, refusal?: RegExp]>([
+    ["the task: empty", { task: "" }, UNVERIFIED],
+    ["the task: 256 characters", { task: wide(256) }],
+    ["the task: 257 characters, as no runtime gives", { task: wide(257) }, UNWRITTEN],
+    ["the task: with a zero byte", { task: "task\0" }, UNWRITTEN],
+    ["the task: with a line feed", { task: "task\n1" }, UNVERIFIED],
+    ["the step: with a line feed", { step: "step\n1" }, UNVERIFIED],
+    ["the step: with a carriage return", { step: "step\r1" }, UNVERIFIED],
+    ["the step: with half of a pair of surrogates", { step: "step\ud800" }, UNVERIFIED],
+    ["the conversation: with a line feed", { context: "conversation\n1" }, UNVERIFIED],
+    ["the conversation: 256 characters", { context: wide(256) }],
+    ["the conversation: 257 characters", { context: wide(257) }],
+    ["the conversation: 512 characters", { context: wide(512) }],
+    ...[245, 246, 256, 257, 512].map((length): [string, Stop] => [`the step: ${length} characters`, { step: wide(length) }]),
+    ["the step: 512 characters that JSON writes as six each", { step: "\u0001".repeat(512) }],
+    ["the step: 512 characters of three bytes each", { step: "\u20ac".repeat(512) }],
+    ["the step: with a zero byte", { step: "step\0" }, UNWRITTEN],
+    ["the signature: empty", { says: "h1:" }, UNVERIFIED],
+    ["the signature: cut off at its form", { says: "h1" }, UNVERIFIED],
+    ["the signature: no hexadecimal digits", { says: `h1:${"x".repeat(64)}` }, UNVERIFIED],
+  ])("a value of the stop. %s", async (_name, over, refusal) => {
+    const run = await seedRun(over.context);
+    const callId = await leaveCall(run, over.step && !over.step.includes("\0") ? { stepId: over.step } : {});
+    if (refusal) return refused(run, over, refusal);
+    await stopAfterStep(run, over);
+    const [task, context, step] = [over.task ?? taskOf(run), over.context ?? run.contextId, over.step ?? STEP];
+    expect((await decisionsOf(run)).map((decision) => [decision.status, decision.node_id, decision.gate_task_id, decision.a2a_context_id, JSON.parse(decision.surfaced_values as string), decision.held_calls_leg]))
+      .toEqual([["parked", decisionNode(step), task, null, { stepId: step, heldCallIds: [callId] }, 1]]);
+    expect([(await runRow(run))?.status, (await callRow(callId))?.status, (await stopOf(run)).slice(0, 3)]).toEqual(["pending_approval", "pending", [task, task, context]]);
+    expect(await a2a.resolveWayflowGateNodeClaim(run.runId, task)).toEqual(claimOf(run, over));
+  });
+
+  it.each([["with a short name", STEP], ["with a long name outside ASCII", "\u20ac".repeat(512)]] as const)("a stop behind a step %s names as many calls as its decision can hold; one more is refused, and all of them go on waiting", async (_name, step) => {
+    const run = await seedRun();
+    await producedJustNow(run);
+    const first = await leaveCall(run, { stepId: step });
+    // An id takes its own length, two quotes and a comma, and the last has no comma.
+    const most = Math.floor((decisions.PUBLISH_DECISION_MAX_SURFACED_BYTES + 1 - Buffer.byteLength(JSON.stringify({ stepId: step, heldCallIds: [] }))) / (first.length + 3));
+    await admin.query(`INSERT INTO ${T("connector_instance_pending_call")}
+      SELECT (jsonb_populate_record(c, jsonb_build_object('id', 'cipc_' || md5(c.run_id || n), 'args_hash', n::text))).* FROM ${T("connector_instance_pending_call")} c, generate_series(1, $2::int) n WHERE id = $1`, [first, most]);
+    await refused(run, { step }, /: more calls wait than its decision can name$/);
+    // One call fewer, and the same report stops the run.
+    await admin.query(`DELETE FROM ${T("connector_instance_pending_call")} WHERE id = $1`, [first]);
+    await stopAfterStep(run, { step });
+    expect((await runRow(run))?.status).toBe("pending_approval");
+    expect((JSON.parse((await decisionsOf(run))[0]!.surfaced_values as string) as { heldCallIds: string[] }).heldCallIds).toHaveLength(most);
+  });
+
+  // The author chooses the name of a step, never the form of its signature. A call of the step waits all the while.
+  it.each([STEP, decisionNode(STEP), "h1", "cinatra_held_calls_gate__write"])("a pause at a step its author called %s is no stop, signed or not: the run waits at it, with no decision, and the end of its leg is recorded", async (step) => {
+    for (const says of [(run: Seeded) => signed(run, { step }, "g1"), () => `g1:${"0".repeat(64)}`, () => "g1:", () => ""]) {
+      const run = await seedRun();
+      const id = await leaveCall(run, { stepId: step });
+      await stopAfterStep(run, { step, says: says(run) });
+      expect(await runRow(run)).toEqual({ status: "pending_approval", error: null });
+      expect([await decisionsOf(run), await gateTaskOf(run), failedEndsOf(run), await legEndOf(run)]).toEqual([[], [taskOf(run), taskOf(run)], 0, expect.any(Date)]);
+      expect((await callRow(id))?.status).toBe("pending");
+    }
+  });
+
+  it("an h1 signature is only good for its own form, step, task, conversation and attempt", async () => {
+    for (const says of [
+      (run: Seeded) => signed(run, {}, "g1").replace("g1:", "h1:"), (run: Seeded) => signed(run, { step: "other_step" }), (run: Seeded) => signed(run, { task: "another-task" }),
+      (run: Seeded) => signed(run, { context: "another-context" }), (run: Seeded) => signed(run, { attempt: "another-attempt" }), (run: Seeded) => signed(run, { attempt: null }), (run: Seeded) => signed(run).slice(0, -1), (run: Seeded) => `${signed(run)}0`,
+    ]) {
+      const run = await seedRun();
+      await leaveCall(run);
+      await refused(run, { says: says(run) }, UNVERIFIED);
+    }
+  });
+
+  // What a report names, against what was dispatched. The signature is the right one for what the report names, unless a
+  // row says otherwise. The other run stands at the same step and has a call.
+  type Of = { run: Seeded; other: Seeded };
+  it.each<[string, (of: Of) => Stop, refusal?: RegExp]>([
+    ["the conversation and the attempt: those of this dispatch", () => ({})],
+    ["the conversation: that of another run", ({ other }) => ({ context: other.contextId }), UNVERIFIED],
+    ["the conversation: another one than the signed one, which is right", () => ({ bent: (task) => { task.contextId = "ctx-of-no-run"; } }), UNVERIFIED],
+    ["the conversation: missing, and the signed one is right", () => ({ bent: (task) => { delete task.contextId; } }), UNVERIFIED],
+    ["the attempt: that of another run", ({ other }) => ({ attempt: other.attemptId }), UNVERIFIED],
+    ["the attempt: the signature is over none", () => ({ attempt: null }), UNVERIFIED],
+    ["the attempt: the dispatch named none", () => ({ sent: undefined }), UNVERIFIED],
+    ["the attempt: the dispatch named an empty one, and it is signed", () => ({ sent: "", attempt: "" }), UNVERIFIED],
+    ["the task: another one than the signed one", ({ other }) => ({ bent: (task) => { task.id = taskOf(other); } }), UNVERIFIED],
+    ["the step: another one than the signed one", () => ({ bent: (task) => { claimIn(task).node = "other_step"; } }), UNVERIFIED],
+  ])("a report is a stop only of the dispatch whose conversation and attempt it is signed for, with the task and the step that are signed. %s", async (_name, says, refusal) => {
+    const [run, other] = [await seedRun(), await seedRun()];
+    const id = await leaveCall(run);
+    await leaveCall(other);
+    const stood = await all(other);
+    if (refusal) await refused(run, says({ run, other }), refusal);
+    else {
+      await stopAfterStep(run, says({ run, other }));
+      expect([(await runRow(run))?.status, (await decisionsOf(run)).map((row) => JSON.parse(row.surfaced_values as string)), await stopOf(run)]).toEqual(["pending_approval", [{ stepId: STEP, heldCallIds: [id] }], [taskOf(run), taskOf(run), run.contextId, claimOf(run)]]);
+    }
+    expect(await all(other)).toEqual(stood);
+    expect(await a2a.resolveWayflowGateNodeClaim(run.runId, taskOf(other))).toBeNull();
+  });
+
+  it.each<[string, (first: string) => Stop, stops?: true]>([
+    ["signed for the first attempt", (first) => ({ attempt: first })],
+    ["signed for no attempt", () => ({ attempt: null })],
+    ["signed for the second attempt", () => ({}), true],
+  ])("the answer to the second attempt of a run, in the conversation both attempts share, at the same step: %s", async (_name, says, stops) => {
+    const run = await seedRun();
+    await leaveCall(run);
+    await setBack(run);
+    run.retries = 1;
+    await nextLeg(run);
+    const id = await leaveCall(run);
+    if (!stops) return refused(run, { leg: 2, ...says(run.first) }, UNVERIFIED);
+    await stopAfterStep(run, { leg: 2 });
+    expect((await one(`SELECT reset_generation AS n FROM ${T("agent_runs")} WHERE id = $1`, [run.runId]))?.n).toBe(1);
+    expect([(await runRow(run))?.status, (await decisionsOf(run)).map((row) => JSON.parse(row.surfaced_values as string)), await stopOf(run)])
+      .toEqual(["pending_approval", [{ stepId: STEP, heldCallIds: [id] }], [taskOf(run), taskOf(run), run.contextId, claimOf(run)]]);
+  });
+
+  it.each([null, ""])("a report is no stop of a run whose record has no conversation (%j), with the conversation of its start, an empty one or none", async (none) => {
+    for (const named of [{}, { context: "" }, { bent: (task: Report) => put(task, "contextId", null) }, { bent: (task: Report) => put(task, "contextId", undefined) }] as Stop[]) {
+      const run = await seedRun();
+      await leaveCall(run);
+      await setRun(run, `a2a_context_id = ${none === null ? "NULL" : "''"}`);
+      await refused(run, named, UNVERIFIED);
+    }
+  });
+
+  // Every field of the report that a reading of it takes, each with every value that a loose reading (`||`, `??`, a test for
+  // truth, a conversion to text) would mix up. What says h1 is recorded or refused: it is never an ordinary pause.
+  type Claim = { node?: unknown; attestation?: unknown };
+  const claimIn = (task: Report) => task.history![0]!.metadata!.cinatra_gate_node as Claim;
+  /** Puts `value` at `field`; a missing one is not there at all. */
+  const put = (on: object, field: string, value: unknown) => { if (value === undefined) delete (on as Record<string, unknown>)[field]; else (on as Record<string, unknown>)[field] = value; };
+  const LEFT_OUT: Array<[string, unknown]> = [["missing", undefined], ["null", null], ["an empty text", ""]];
+  const FALSE_OR_ZERO: Array<[string, unknown]> = [["false", false], ["zero", 0]];
+  const NO_TEXT: Array<[string, unknown]> = [...FALSE_OR_ZERO, ["true", true], ["a number", 42], ["an object", {}], ["an empty list", []]];
+  type Bend = (task: Report, run: Seeded) => void;
+  const rows = (field: string, values: Array<[string, unknown]>, bend: (value: unknown) => Bend) => values.map(([name, value]): [string, Bend] => [`${field}: ${name}`, bend(value)]);
+  /** The claim is signed for the text the value turns into, so only the look at the value itself refuses it. */
+  const signedAs = (over: Stop): Bend => (task, run) => { claimIn(task).attestation = signed(run, over); };
+  const both = (...bends: Bend[]): Bend => (task, run) => bends.forEach((bend) => bend(task, run));
+  const REFUSED: Array<[string, Bend]> = [
+    ...rows("the step", [...LEFT_OUT, ...NO_TEXT, ["a list with its name", [STEP]]], (value) => both((task) => put(claimIn(task), "node", value), signedAs({ step: String(value) }))),
+    ...rows("the id of the task", [...LEFT_OUT, ...NO_TEXT, ["a list with an id", ["task"]]], (value) => both((task) => put(task, "id", value), signedAs({ task: String(value) }))),
+    ...rows("the state of the task", [...LEFT_OUT, ...NO_TEXT, ["completed", "completed"], ["working", "working"], ["in capitals", "INPUT-REQUIRED"], ["a list with it", ["input-required"]]], (value) => (task) => put(task.status, "state", value)),
+    // Signed for the conversation that was sent: no value that differs from it is taken, and none that is left out.
+    ...rows("the conversation", [...LEFT_OUT, ...NO_TEXT], (value) => (task) => put(task, "contextId", value)),
+    ["the conversation: a blank", (task) => { task.contextId = " "; }],
+    ["the conversation: a list with the one that was sent, and its text is signed", (task, run) => { task.contextId = [run.contextId]; }],
+    ...rows("the role of its message", [...LEFT_OUT, ...NO_TEXT, ["the user", "user"], ["in capitals", "AGENT"], ["a list with it", ["agent"]]], (value) => (task) => put(task.history![0]!, "role", value)),
+    ...rows("the history, and the claim is on the message of the status", [...LEFT_OUT, ...NO_TEXT], (value) => (task) => { task.status.message = task.history!.pop(); put(task, "history", value); }),
+    ...rows("the status", [...LEFT_OUT, ...NO_TEXT, ["a text", "input-required"]], (value) => (task) => put(task, "status", value)),
+    ["the claim is on the message of the status, and the last message has none", (task) => { task.status.message = task.history!.pop(); task.history!.push({ role: "agent", parts: [] }); }],
+    ["the claim is on the message of the status, and the last message has a pause of the other form", (task, run) => { task.status.message = task.history!.pop(); task.history!.push({ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: STEP, attestation: signed(run, {}, "g1") } } }); }],
+    ["the attestation: a list that begins with it", (task) => { claimIn(task).attestation = [claimIn(task).attestation, "g1:"]; }],
+    ["the claim is on a message before the last one", (task) => { task.history!.push({ role: "agent", parts: [] }); }],
+    ["the last message has a pause of the other form, rightly signed", (task, run) => { task.history!.push({ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: STEP, attestation: signed(run, {}, "g1") } } }); }],
+    ["the form: in capitals", (task) => { claimIn(task).attestation = String(claimIn(task).attestation).replace("h1", "H1"); }],
+    ["the form: a blank before it", (task) => { claimIn(task).attestation = ` ${claimIn(task).attestation}`; }],
+    ["the attestation: a list with it", (task) => { claimIn(task).attestation = [claimIn(task).attestation]; }],
+    ["the signature: a line feed after it", (task) => { claimIn(task).attestation = `${claimIn(task).attestation}\n`; }],
+  ];
+  it.each(REFUSED)("a report that says h1 is never an ordinary pause. %s: it is refused", async (_name, bent) => {
+    const run = await seedRun();
+    await leaveCall(run);
+    await refused(run, { bent }, UNVERIFIED);
+  });
+
+  // The other side: what may stand beside a right claim, or be left out, without a word on the stop.
+  it.each<[string, Bend]>([
+    ...rows("the message of the status", [...LEFT_OUT, ...NO_TEXT], (value) => (task) => put(task.status, "message", value)),
+    ...rows("a further entry of the history", [["null", null], ["an empty text", ""], ...NO_TEXT], (value) => (task) => { task.history!.push(value as never); }),
+    ["a message with a pause of the other form stands before it", (task, run) => { task.history!.unshift({ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: STEP, attestation: signed(run, {}, "g1") } } }); }],
+    ["a message of the user stands after it", (task) => { task.history!.push({ role: "user", parts: [] }); }],
+    ["its message is one of the assistant", (task) => { task.history![0]!.role = "assistant"; }],
+    ["its status has the message too", (task) => { task.status.message = task.history![0]; }],
+  ])("the stop is known by the last message of the agent. %s: the run stops", async (_name, bent) => {
+    const run = await seedRun();
+    const id = await leaveCall(run);
+    await stopAfterStep(run, { bent });
+    expect([await runRow(run), (await decisionsOf(run)).map((row) => [row.status, JSON.parse(row.surfaced_values as string)]), await stopOf(run)])
+      .toEqual([{ status: "pending_approval", error: null }, [["parked", { stepId: STEP, heldCallIds: [id] }]], [taskOf(run), taskOf(run), run.contextId, claimOf(run)]]);
+  });
+
+  it.each([undefined, "", " ", "another key"])("a report that says h1 is never an ordinary pause. The key here is %j: it is refused", async (key) => {
+    const run = await seedRun();
+    await leaveCall(run);
+    vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", key);
+    try {
+      // Signed with the right key, and with the blank one where that is the key here.
+      await refused(run, {}, UNVERIFIED);
+      if (key?.trim() === "") await refused(run, { key }, UNVERIFIED);
+    } finally {
+      vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", KEY);
+    }
+  });
+
+  it.each<[string, Bend]>([
+    ["it has no history", (task) => { delete task.history; }],
+    ["its history is null", (task) => { task.history = null as never; }],
+    ...rows("the metadata of its message", [...LEFT_OUT, ...NO_TEXT], (value) => (task) => put(task.history![0]!, "metadata", value)),
+    ...rows("its claim", [...LEFT_OUT, ...NO_TEXT, ["a text", "h1:"]], (value) => (task) => put(task.history![0]!.metadata!, "cinatra_gate_node", value)),
+    ["the metadata of its message: a list with them", (task) => { put(task.history![0]!, "metadata", [task.history![0]!.metadata]); }],
+    ["its claim: a list with it", (task) => { put(task.history![0]!.metadata!, "cinatra_gate_node", [claimIn(task)]); }],
+    ...rows("the attestation of its claim", [...LEFT_OUT, ...NO_TEXT], (value) => (task) => put(claimIn(task), "attestation", value)),
+    ["the attestation of its claim: a list in a list", (task) => { claimIn(task).attestation = [[claimIn(task).attestation]]; }],
+    ["the attestation of its claim: a list that begins with another value", (task) => { claimIn(task).attestation = [null, claimIn(task).attestation]; }],
+    ["only the step is called h1", (task) => { task.history![0]!.metadata!.cinatra_gate_node = { node: "h1:", attestation: "" }; }],
+  ])("a report that says no form is an ordinary pause, as before. %s: the run waits, with no decision", async (_name, bent) => {
+    const run = await seedRun();
+    const id = await leaveCall(run);
+    await stopAfterStep(run, { bent });
+    expect([await runRow(run), await decisionsOf(run), (await callRow(id))?.status, failedEndsOf(run)]).toEqual([{ status: "pending_approval", error: null }, [], "pending", 0]);
+  });
+
+  /** The decision of a publishing step that has the name of the decision of a stop, answered. What it shows is its author's. */
+  const published = async (run: Seeded, values: Record<string, unknown>, rows: Array<{ label: string; input: string }> | null) => {
+    await decisions.insertParkedDecision({ orgId: ORG, runId: run.runId, nodeId: decisionNode(STEP), gateTaskId: `sent-${run.runId}`, a2aContextId: run.contextId,
+      surfacedValues: values, declaredRows: rows, attemptGeneration: 0 });
+    await admin.query(`UPDATE ${T("agent_run_publish_decisions")} SET status = 'released', decided_by = $2, decided_at = now() WHERE run_id = $1`, [run.runId, USER]);
+  };
+  it.each<[string, Record<string, unknown>, Array<{ label: string; input: string }> | null]>([
+    ["shows a later leg", { leg: 99 }, [{ label: "Leg", input: "leg" }]], ["holds a later leg and calls, with no rows recorded", { leg: 99, heldCallIds: ["made-up"] }, null],
+  ])("a publishing decision that %s is no stop: the report after it is recorded, and a wrong one is refused", async (_name, values, rows) => {
+    const [run, wrong] = [await seedRun(), await seedRun()];
+    const id = await leaveCall(run);
+    await leaveCall(wrong);
+    await published(run, values, rows);
+    await published(wrong, values, rows);
+    await stopAfterStep(run);
+    expect((await runRow(run))?.status).toBe("pending_approval");
+    expect((await decisionsOf(run)).map((row) => [row.status, JSON.parse(row.surfaced_values as string), row.held_calls_leg])).toEqual([["released", values, null], ["parked", { stepId: STEP, heldCallIds: [id] }, 1]]);
+    await refused(wrong, { says: "h1:" }, UNVERIFIED);
+  });
+
+  it("an answer with the claim of the stop that names no count of retries, as no answer but a first dispatch's does, is no stop yet: it goes the ordinary way, with no decision", async () => {
+    const run = await seedRun();
+    await leaveCall(run);
+    await stopAfterStep(run, { resumed: true });
+    expect([(await runRow(run))?.status, await decisionsOf(run)]).toEqual(["pending_approval", []]);
+  });
+
+  it("the decision that is written last is the newest, also when the transaction of the stop began before the other decision", async () => {
+    const run = await seedRun();
+    await leaveCall(run);
+    await whileTheRunIsLocked(run, "UPDATE", [() => stopAfterStep(run)], async () => {}, async (holder) => {
+      await holder.query(`INSERT INTO ${T("agent_run_publish_decisions")} (id, org_id, run_id, node_id, gate_task_id, status, surfaced_values, run_generation, expires_at, created_at)
+        VALUES ($1, $2, $3, 'made_up', $4, 'parked', '{}', 0, 'infinity', clock_timestamp())`, [randomUUID(), ORG, run.runId, `another-${run.runId}`]);
+    });
+    expect((await decisionsOf(run)).map((decision) => decision.node_id)).toEqual(["made_up", decisionNode(STEP)]);
+    expect((await decisions.readOpenDecisionForRun(run.runId))?.gateTaskId).toBe(taskOf(run));
+  });
+
+  it("names the conversation of its report on its row, also when another answer named another one since the dispatch", async () => {
+    const run = await seedRun();
+    await leaveCall(run);
+    let named: unknown;
+    atTheMove(async (move) => { await setRun(run, "a2a_context_id = 'another-context'"); named = (await stopOf(run))[2]; return move(); });
+    await stopAfterStep(run);
+    expect(named).toBe("another-context");
+    expect((await stopOf(run))[2]).toBe(run.contextId);
+  });
+
+  /**
+   * Starts `reports` while another session holds the run row by `lock`, waits until Postgres shows that many sessions
+   * waiting for that session, does `before` in it and commits. The move of the stop is the first write of a report.
+   */
+  async function whileTheRunIsLocked(run: Seeded, lock: "UPDATE" | "SHARE", reports: Array<() => Promise<void>>, before: (holder: Client) => Promise<void> = async () => {}, whileTheyWait: (holder: Client) => Promise<void> = async () => {}) {
+    const holder = new Client({ connectionString: DB_URL });
+    await holder.connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query(`SELECT id FROM ${T("agent_runs")} WHERE id = $1 AND status = 'running' FOR ${lock}`, [run.runId]);
+      await before(holder);
+      const running = Promise.all(reports.map((report) => report()));
+      const { pid } = (await holder.query("SELECT pg_backend_pid() AS pid")).rows[0] as { pid: number };
+      // The second waiter queues behind the first one, so the sessions are followed along the chain of blockers.
+      await vi.waitFor(async () => {
+        const { rows } = await admin.query(
+          `WITH RECURSIVE waiting AS (
+             SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid))
+             UNION SELECT a.pid FROM pg_stat_activity a JOIN waiting w ON w.pid = ANY(pg_blocking_pids(a.pid)) WHERE a.wait_event_type = 'Lock')
+           SELECT pid FROM waiting`, [pid]);
+        expect(rows).toHaveLength(reports.length);
+      }, { timeout: 20_000, interval: 20 });
+      await whileTheyWait(holder);
+      await holder.query("COMMIT");
+      await running;
+    } finally {
+      await holder.end();
+    }
+  }
+
+  it("names a call that is being left while the run stops, and takes none after it", async () => {
+    const run = await seedRun();
+    const first = await leaveCall(run);
+    // The store leaves a call under a share lock on the running run. This one is written but not committed yet.
+    await whileTheRunIsLocked(run, "SHARE", [() => stopAfterStep(run)], async (holder) => {
+      await holder.query(`INSERT INTO ${T("connector_instance_pending_call")}
+        SELECT (jsonb_populate_record(c, jsonb_build_object('id', c.id || '-2', 'args_hash', 'another'))).* FROM ${T("connector_instance_pending_call")} c WHERE id = $1`, [first]);
+    });
+    const [decision] = await decisionsOf(run);
+    expect((JSON.parse(decision!.surfaced_values as string) as { heldCallIds: string[] }).heldCallIds.sort()).toEqual([first, `${first}-2`]);
+    await expect(leaveCall(run, { n: 3 })).rejects.toThrow("not parked: run_not_running");
+  });
+
+  it("stops once when two reports of its stop are at the move at the same time", async () => {
+    const run = await seedRun();
+    const id = await leaveCall(run);
+    await whileTheRunIsLocked(run, "UPDATE", [() => stopAfterStep(run), () => stopAfterStep(run)]);
+    expect(await runRow(run)).toMatchObject({ status: "pending_approval", error: null });
+    expect((await decisionsOf(run)).map((row) => [row.status, row.surfaced_values, row.held_calls_leg])).toEqual([["parked", JSON.stringify({ stepId: STEP, heldCallIds: [id] }), 1]]);
+    expect(await callRow(id)).toMatchObject({ status: "pending" });
+  });
+
+  // The report has begun and stands right before its move; then another one is recorded, a person acts or a retry sets the run back.
+  it.each(STATES.flatMap(([state, reach]) => (["moves", "breaks"] as const).map((then) => [state, then, reach] as const)))(
+    "a report changes nothing and is no error when, right before its move, the run %s. The report then %s", async (_state, then, reach) => {
+      const run = await seedRun();
+      await producedJustNow(run);
+      let stood: unknown;
+      atTheMove(async (move) => {
+        await reach(run);
+        stood = await all(run);
+        if (then === "breaks") throw new Error("connection lost");
+        return move();
+      });
+      await stopAfterStep(run);
+      expect(stood).toBeDefined();
+      expect(await all(run)).toEqual(stood);
+    });
+
+  it.each<[string, Stop, atMove: string, refusal: RegExp | null]>([
+    ["it is right, and the connection is lost at its move", {}, "breaks", UNWRITTEN],
+    ["no call of its step waits, and the connection is lost as the move is rolled back", { step: "a_step_without_calls" }, "breaks after", /: no call of its step waits$/],
+  ])("a report that is not recorded leaves the run as it stands, and fails the job: %s", async (_name, over, atMove, refusal) => {
+    const run = await seedRun();
+    await producedJustNow(run);
+    await leaveCall(run);
+    atTheMove((move) => atMove === "breaks" ? Promise.reject(new Error("connection lost")) : move().catch(() => { throw new Error("connection lost"); }));
+    await refused(run, over, refusal!);
+  });
+
+  it("a late report changes nothing and is no error, also when the connection is lost as its move is rolled back", async () => {
+    const run = await seedRun();
+    await producedJustNow(run);
+    await answered(run);
+    const stood = await all(run);
+    atTheMove((move) => move().catch(() => { throw new Error("connection lost"); }));
+    await stopAfterStep(run);
+    expect(await all(run)).toEqual(stood);
+  });
+
+  it.each<[string, () => unknown]>([
+    ["where the run is", () => vi.spyOn(store, "readAgentRunById").mockRejectedValueOnce(new Error("connection lost"))],
+    ["whether a stop is recorded", () => vi.spyOn(decisions, "reportComesAfterStop").mockRejectedValueOnce(new Error("connection lost"))],
+  ])("fails the job when a report is refused and it cannot be read %s", async (_name, breaks) => {
+    const run = await seedRun();
+    await answered(run);
+    await setRun(run, "execution_leg = 1");
+    const row = (await store.readAgentRunById(run.runId))!;
+    const stood = await all(run);
+    breaks();
+    await expect(stopAfterStep(run, { says: "h1:", row })).rejects.toBeInstanceOf(gate.StopNotRecordedError);
+    expect(await all(run)).toEqual(stood);
+    // It was a late one: as soon as that can be read, it is no error.
+    await stopAfterStep(run, { says: "h1:", row });
+    expect(await all(run)).toEqual(stood);
+  });
+
+  it.each(["rememberLatestWayflowGateTask", "rememberWayflowGateNodeClaim"] as const)("is not recorded when %s cannot write its key: nothing is stored of it but the latest-task key, when that was written before", async (key) => {
+    const run = await seedRun();
+    await producedJustNow(run);
+    await leaveCall(run);
+    const stood = await all(run);
+    vi.spyOn(a2a, key).mockRejectedValueOnce(new Error("redis is down"));
+    await expect(stopAfterStep(run)).rejects.toMatchObject({ name: "StopNotRecordedError", message: expect.stringMatching(UNWRITTEN) });
+    // The key that was written before the other one failed is overwritten by the next pause; all else is as it was.
+    const written = key === "rememberWayflowGateNodeClaim" ? taskOf(run) : null;
+    expect(await a2a.resolveLatestWayflowGateTaskId(run.runId)).toBe(written);
+    expect(withoutLatestTask(await all(run))).toEqual(withoutLatestTask(stood));
+    // The same report again, and the run stops.
+    await stopAfterStep(run);
+    expect(await stopOf(run)).toEqual([taskOf(run), taskOf(run), run.contextId, claimOf(run)]);
+  });
+
+  it("is not recorded when its decision cannot be written", async () => {
+    const run = await seedRun();
+    await producedJustNow(run);
+    await leaveCall(run);
+    await admin.query(`ALTER TABLE ${T("agent_run_publish_decisions")} ADD CONSTRAINT refuse_6469 CHECK (run_id <> '${run.runId}') NOT VALID`);
+    try {
+      await refused(run, {}, UNWRITTEN);
+    } finally {
+      await admin.query(`ALTER TABLE ${T("agent_run_publish_decisions")} DROP CONSTRAINT refuse_6469`);
+    }
+  });
+
+  it("is not recorded when the commit itself fails: only the two keys are left, for its own task, and the same report then stops the run", async () => {
+    const run = await seedRun();
+    await producedJustNow(run);
+    await leaveCall(run);
+    const stood = await all(run);
+    await admin.query(`CREATE FUNCTION ${T("refuse_commit_6469")}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused at the commit'; END $$`);
+    await admin.query(`CREATE CONSTRAINT TRIGGER refuse_commit_6469 AFTER INSERT ON ${T("agent_run_publish_decisions")} DEFERRABLE INITIALLY DEFERRED
+      FOR EACH ROW WHEN (NEW.run_id = '${run.runId}') EXECUTE FUNCTION ${T("refuse_commit_6469")}()`);
+    try {
+      await expect(stopAfterStep(run)).rejects.toMatchObject({ name: "StopNotRecordedError", message: expect.stringMatching(UNWRITTEN) });
+    } finally {
+      await admin.query(`DROP FUNCTION ${T("refuse_commit_6469")}() CASCADE`);
+    }
+    expect(await all(run)).toEqual({ ...stood, keys: [null, taskOf(run), run.contextId, claimOf(run), null] });
+    await stopAfterStep(run);
+    expect([(await runRow(run))?.status, (await decisionsOf(run)).map((row) => row.status)]).toEqual(["pending_approval", ["parked"]]);
+  });
+
+  it("in a later leg than its ended stop, the run stops for the calls of that leg, but not at the task of the old decision", async () => {
+    const run = await seedRun();
+    await inALaterLeg(run);
+    const id = await leaveCall(run, { n: 2 });
+    await refused(run, { leg: 2 }, UNWRITTEN);
+    await stopAfterStep(run, { leg: 2, task: `again-${run.runId}` });
+    expect((await runRow(run))?.status).toBe("pending_approval");
+    expect((await decisionsOf(run)).map((decision) => [decision.status, decision.surfaced_values && JSON.parse(decision.surfaced_values as string), decision.held_calls_leg])).toContainEqual(["parked", { stepId: STEP, heldCallIds: [id] }, 2]);
+    expect((await gateTaskOf(run))[0]).toBe(`again-${run.runId}`);
+  });
+
+  it("a report is late once a stop of its leg or of a later one is recorded, or the run is in another leg; not before, and not for a stop of an earlier leg", async () => {
+    const run = await seedRun();
+    const late = async () => [await decisions.reportComesAfterStop(run.runId, 1), await decisions.reportComesAfterStop(run.runId, 2)];
+    expect(await late()).toEqual([false, true]);
+    await waits(run);
+    expect(await late()).toEqual([true, true]);
+    await setRun(run, "execution_leg = 2");
+    expect(await late()).toEqual([true, false]);
+    // The run at leg 1 again, with only the stop of leg 2: the stop alone makes the report of leg 1 late.
+    await setRun(run, "execution_leg = 1");
+    await admin.query(`UPDATE ${T("agent_run_publish_decisions")} SET held_calls_leg = 2 WHERE run_id = $1`, [run.runId]);
+    expect(await late()).toEqual([true, true]);
+  });
+
+  it("ends as stopped on Do not allow: who, when and the note are kept, and its calls are cancelled and hold no arguments any more", async () => {
+    const run = await seedRun();
+    const ids = [await leaveCall(run, { n: 1 }), await leaveCall(run, { n: 2 })];
+    await stopAfterStep(run);
+    expect(await gate.declinePublishDecision({ runId: run.runId, note: "Not these.", actorContext: PERSON })).toEqual({ ok: true, runStopped: true });
+    expect(await runRow(run)).toMatchObject({ status: "stopped" });
+    expect((await decisionsOf(run))[0]).toMatchObject({ status: "declined", decided_by: USER, decided_at: expect.any(Date), decision_note: "Not these." });
+    for (const id of ids) expect(await callRow(id)).toEqual({ status: "cancelled", args: null });
+  });
+});

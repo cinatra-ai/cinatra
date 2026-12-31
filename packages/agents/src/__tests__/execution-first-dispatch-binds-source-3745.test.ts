@@ -764,6 +764,44 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     expect(recordLegEnded).not.toHaveBeenCalled();
   });
 
+  // red-first-expect: recordStopForHeldCalls
+  it("a stop for held calls that is not recorded leaves the run as it is, and the job fails", async () => {
+    // cinatra#6469. The worker's own catch would end the run.
+    const heldCalls = await import("../publish-decision-actions");
+    const told = vi.spyOn(heldCalls, "recordStopForHeldCalls").mockRejectedValueOnce(new heldCalls.StopNotRecordedError(RUN_ID, new Error("connection lost")));
+    sendTask.mockResolvedValueOnce({ id: "task-1", contextId: "ctx-1", kind: "task", status: { state: "input-required" },
+      history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: "write", attestation: "h1:made-up" } } }] } as never);
+    await expect(runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-6469")).rejects.toBeInstanceOf(heldCalls.StopNotRecordedError);
+    expect(told).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ claim: { node: "write", attestation: "h1:made-up" } }));
+    const moves = vi.mocked(storeMock.transitionRunStatus as unknown as (...a: unknown[]) => unknown).mock.calls;
+    expect(moves.filter((c) => c[2] === "failed")).toEqual([]);
+    expect(recordLegEnded).not.toHaveBeenCalled();
+    told.mockRestore();
+  });
+
+  // red-first-expect: recordStopForHeldCalls
+  it.each([null, "ctx-stored"])("a stop for held calls is recorded from the answer as it came, and with the conversation, the leg and the attempt of this dispatch. The run has the conversation %j before it", async (stored) => {
+    const heldCalls = await import("../publish-decision-actions");
+    const told = vi.spyOn(heldCalls, "recordStopForHeldCalls").mockResolvedValueOnce(undefined);
+    // Each reading of the run gives another attempt: only the one the message was sent with is the right one.
+    let reading = 0;
+    storeMock.readAgentRunById.mockImplementation(async () => makeRun({ a2aContextId: stored, resetGeneration: 3, executionAttemptId: `attempt-${++reading}` }));
+    const answer = { id: "task-1", contextId: "ctx-named", kind: "task", status: { state: "input-required" },
+      history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: "write", attestation: "h1:made-up" } } }] };
+    const asSent = structuredClone(answer);
+    sendTask.mockResolvedValueOnce(answer as never);
+    await runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-6469-context");
+    expect(told).toHaveBeenCalledTimes(1);
+    const { contextId: sent, metadata } = (sendTask.mock.calls.at(-1)![0] as { message: { contextId: string; metadata: Record<string, unknown> } }).message;
+    expect(sent).toMatch(stored ?? /./);
+    const attemptId = metadata.__cinatra_execution_attempt__;
+    expect(attemptId).toMatch(/^attempt-[2-9]/);
+    // The report is held against that conversation and that attempt. With another leg or count of retries the stop would count as late.
+    expect(told.mock.calls[0]![0]).toMatchObject({ run: { a2aContextId: sent }, claim: { node: "write", attestation: "h1:made-up" }, leg: 7, attemptGeneration: 3, attemptId });
+    expect(told.mock.calls[0]![0].task).toEqual(asSent);
+    told.mockRestore();
+  });
+
   // red-first-pin: a second delivery of the dispatch job finds the run running and starts no second handler
   it("a second delivery of the dispatch job finds the run running and starts no second handler", async () => {
     // A stalled job taken by another worker, or a retry: the run already left `queued` under the first delivery.
