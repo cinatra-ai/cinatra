@@ -782,3 +782,78 @@ describe("driveAssistantChatTurn", () => {
     for (const m of f.messages) expect(m.error).toBeUndefined();
   });
 });
+
+// ---------------------------------------------------------------------------
+// The stream of a turn closes before its first event (cinatra#7964)
+// ---------------------------------------------------------------------------
+
+describe("a turn whose stream gives no event", () => {
+  const failed = "Chat request failed.";
+  const named = { "X-Cinatra-Run-Id": "r1" };
+  const frames = turnFrames();
+  const stream = (some: ReturnType<typeof turnFrames>, headers: Record<string, string> = {}) =>
+    () => new Response(sseBody(some), { status: 200, headers });
+  const onlyKeepalive = () => new Response(new Blob([": keepalive\n\n"]), { status: 200, headers: named });
+  const breaks = () => new Response(new ReadableStream({ pull: (body) => body.error(new TypeError("network error")) }), { status: 200, headers: named });
+  const noNetwork = () => { throw new TypeError("Failed to fetch"); };
+  const ended = { id: "2-0", event: { type: "RUN_ERROR", threadId: "th1", runId: "r1", message: "The assistant failed." } as AgUiEvent };
+
+  /** The replies of the server in their order; `asks` is each request that the page made. */
+  const CASES: Array<{
+    name: string; replies: Array<() => Response>; options?: Record<string, unknown>; stops?: boolean;
+    asks: string[]; shows: string; error?: string;
+  }> = [
+    { name: "the log has the whole answer", replies: [stream([], named), stream(frames)], asks: ["turn", "log r1"], shows: "Hello" },
+    { name: "only comments came", replies: [onlyKeepalive, stream(frames)], asks: ["turn", "log r1"], shows: "Hello" },
+    { name: "the log says that the answer failed", replies: [stream([], named), stream([frames[0], ended])], asks: ["turn", "log r1"], shows: "", error: "The assistant failed." },
+    { name: "the log has a part and no end", replies: [stream([], named), stream(frames.slice(0, 3))], asks: ["turn", "log r1"], shows: "Hello", error: failed },
+    { name: "the log is gone", replies: [stream([], named), stream([])], asks: ["turn", "log r1"], shows: "", error: failed },
+    { name: "the server does not let this person read it", replies: [stream([], named), () => new Response("Not Found", { status: 404 })], asks: ["turn", "log r1"], shows: "", error: failed },
+    { name: "no network for the log: the turn is not asked again", replies: [stream([], named), noNetwork], asks: ["turn", "log r1"], shows: "", error: failed },
+    { name: "a proxy took the header away", replies: [stream([])], asks: ["turn"], shows: "", error: failed },
+    {
+      name: "the window on a public site: its keys do not go to the log", replies: [stream([], named), () => new Response("Unauthorized", { status: 401 })],
+      options: { authHeaders: () => ({ Authorization: "Bearer cit" }), credentialsMode: "omit" },
+      asks: ["turn omit Bearer cit", "log r1 omit"], shows: "", error: failed,
+    },
+    { name: "several assistants, the whole answer", replies: [stream([], named), stream(frames)], options: { slack: true }, asks: ["turn", "log r1"], shows: "Hello" },
+    { name: "several assistants, no header", replies: [stream([])], options: { slack: true }, asks: ["turn"], shows: "", error: failed },
+    { name: "the person stops while the log is read", replies: [stream([], named), stream([])], stops: true, asks: ["turn", "log r1"], shows: "" },
+    // As before.
+    { name: "as before: one event, then the log", replies: [stream(frames.slice(0, 1), named), stream(frames)], asks: ["turn", "log r1"], shows: "Hello" },
+    { name: "as before: a part, and the log cannot be read", replies: [stream(frames.slice(0, 3), named), noNetwork], asks: ["turn", "log r1"], shows: "Hello" },
+    { name: "as before: the connection breaks before an event, and the turn is asked again", replies: [breaks, stream(frames)], asks: ["turn", "turn"], shows: "Hello" },
+    { name: "as before: the turn did not reach the server", replies: [noNetwork, stream(frames)], asks: ["turn", "turn"], shows: "Hello" },
+  ];
+
+  it("shows the answer from its log or an error, and never an empty message", async () => {
+    vi.useFakeTimers();
+    try {
+      const found: unknown[] = [];
+      for (const { name, replies, options, stops } of CASES) {
+        const stop = new AbortController();
+        const asks: string[] = [];
+        globalThis.fetch = (async (url: string, init: RequestInit) => {
+          const log = /^\/api\/assistants\/runs\/(.+)\/stream$/.exec(url);
+          const keys = new Headers(init.headers).get("Authorization");
+          asks.push([log ? `log ${log[1]}` : "turn", ...(init.credentials === "omit" ? ["omit"] : []), ...(keys ? [keys] : [])].join(" "));
+          if (log && stops) stop.abort();
+          init.signal?.throwIfAborted();
+          return replies[asks.length - 1]();
+        }) as typeof fetch;
+        const page = fakePort();
+        const turn = driveAssistantChatTurn({
+          threadId: "th1", assistantId: "a1", messages: [], slack: false, signal: stop.signal, ui: page.port, ...options,
+        });
+        await vi.advanceTimersByTimeAsync(3000);
+        await turn;
+        const [message, ...more] = page.messages;
+        expect(more).toEqual([]);
+        found.push({ name, asks, shows: message?.content ?? "no message", ...(message?.error ? { error: message.error } : {}) });
+      }
+      expect(found).toEqual(CASES.map(({ name, asks, shows, error }) => ({ name, asks, shows, ...(error ? { error } : {}) })));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

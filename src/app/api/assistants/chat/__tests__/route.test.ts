@@ -122,6 +122,7 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
   },
 }));
 
+import { streamAssistantTurn } from "@cinatra-ai/chat/ag-ui-chat-client";
 import { POST } from "../route";
 
 function sessionFor(userId: string, orgId: string | null) {
@@ -456,6 +457,23 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
       content: expect.objectContaining({ format: "assistant-turn-v1", role: "assistant", content: "Hi there" }),
     });
     expect(expireRunStream).toHaveBeenCalledTimes(1);
+  });
+
+  it("names its run in a header, and the page reads the log of that run when no event reached it", async () => {
+    const asks: string[] = [];
+    let log = "";
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (asks.push(url) > 1) return new Response(log);
+      const res = await POST(chatReq({ threadId: "th1", messages: [{ role: "user", content: "hi" }] }));
+      log = await readSse(res);
+      return new Response("", { status: res.status, headers: res.headers }); // Its body is lost on the way.
+    });
+    const { message, status } = await streamAssistantTurn({
+      threadId: "th1", messages: [], signal: new AbortController().signal, onState: () => {},
+    }).finally(() => vi.unstubAllGlobals());
+    const { runId } = appendAssistantTurn.mock.calls[0][0];
+    expect(asks).toEqual(["/api/assistants/chat", `/api/assistants/runs/${runId}/stream`]);
+    expect([message.content, status]).toEqual(["Hi there", "finished"]);
   });
 
   it("a done-less runtime return still terminates with exactly one RUN_FINISHED", async () => {

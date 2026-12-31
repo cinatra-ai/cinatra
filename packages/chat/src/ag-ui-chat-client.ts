@@ -318,6 +318,11 @@ async function foldSseBody(
 
 const GENERIC_TURN_REJECTION = "Chat request failed.";
 
+/** The server's name for the run, on its response to a turn (cinatra#7964). The same literal
+ *  as in the host's `ag-ui-stream-route.ts`, which this module cannot import; a test of the
+ *  route reads it with this client. */
+const RUN_ID_HEADER = "X-Cinatra-Run-Id";
+
 /**
  * The ONE rejection code whose server-supplied reason this client will render.
  *
@@ -404,6 +409,7 @@ export async function streamAssistantTurn(
   const resumeHeaders = options.resumeAuthHeaders?.() ?? {};
 
   let state = initialConversationState();
+  let anyEvent = false;
   const emit = (event: AgUiEvent, next: ConversationViewState): void => {
     options.onState(next);
     options.onEvent?.(event, next);
@@ -454,6 +460,7 @@ export async function streamAssistantTurn(
 
   try {
     state = await foldSseBody(response.body, state, (event, next) => {
+      anyEvent = true;
       state = next;
       emit(event, next);
     });
@@ -470,6 +477,16 @@ export async function streamAssistantTurn(
       !options.signal.aborted
     ) {
       return await resumeOnce(state.runId).catch(() => state);
+    }
+    // NO EVENT AT ALL (cinatra#7964). The server took the turn, so the page does not ask
+    // again: it reads the log of the run that the response names. There is nothing to fall
+    // back to here, so a reading without an end is an error and never an empty answer.
+    if (!anyEvent && !options.signal.aborted) {
+      const runId = response.headers.get(RUN_ID_HEADER);
+      const read = runId ? await resumeOnce(runId).catch(() => null) : null;
+      options.signal.throwIfAborted();
+      if (read?.status !== "finished" && read?.status !== "error") throw new Error(GENERIC_TURN_REJECTION);
+      return read;
     }
     return state;
   } catch (err) {
