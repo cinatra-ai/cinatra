@@ -2618,13 +2618,20 @@ string counts.
 
 Parentheses, `as`, `satisfies`, `<T>` and `!` around a value, an object or any part of the call change
 nothing. A call inside the object is read as a call of its own. Each value gives one place per called name
-and file, with the whole word and ledger rules above; the names of the properties are not part of it. This
+and file, with the whole word and ledger rules above; the names of the properties are not part of it.
+
+The called name is the last part of a chain, without what stands in front of it. `port["connect"](…)` has
+the name `connect`, `(deps.load ?? loadPinned)(…)` and a condition have both names (`load or loadPinned`),
+and `createRule(kind)(…)` has `createRule()`. A call whose name is not written, such as `handlers[key](…)`,
+`super(…)` or a function called where it stands, has the name `a call`, so such calls in one file share a
+place. This
 rule looks at no other rule: a place that another rule also records stands in both lists, and goes from
 both when it is removed. Two recorded places name the origin of an imported agent and stay in core.
 
 The next stage covers lists, attributes of a component, a single string type outside a union, and the
 names of indexes, constraints and columns in raw SQL. Spreads, conditions, joined strings and templates
-with a substitution are stated limits.
+with a substitution are stated limits, and so is an object behind a condition or a fallback, such as
+`connect(on ? { provider: "quill" } : {})`.
 
 ### Vendor names in stack files (cinatra#7328, stages 1 and 3–5)
 

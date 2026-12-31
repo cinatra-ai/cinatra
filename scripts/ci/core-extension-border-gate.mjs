@@ -6772,29 +6772,44 @@ function objectValues(node) {
   return n.properties.filter(ts.isPropertyAssignment).flatMap((p) => [p.initializer, ...objectValues(p.initializer)]);
 }
 
+/** The name of what is called, for the place of an object: the last part of a chain, also in brackets
+ *  with a written key, both names of a choice, `name()` for the result of a call, else `a call`. */
+function objectCallName(node) {
+  const n = unwrap(node);
+  if (ts.isIdentifier(n)) return n.text;
+  if (ts.isPropertyAccessExpression(n)) return n.name.text;
+  if (ts.isElementAccessExpression(n)) return plainStringValue(n.argumentExpression) ?? "a call";
+  if (ts.isConditionalExpression(n)) return `${objectCallName(n.whenTrue)} or ${objectCallName(n.whenFalse)}`;
+  if (ts.isBinaryExpression(n)) return `${objectCallName(n.left)} or ${objectCallName(n.right)}`;
+  return ts.isCallExpression(n) ? `${objectCallName(n.expression)}()` : "a call";
+}
+
 /** One finding per called name and plain string in an object that is written as an argument, for calls
  *  and `new`. */
 function callObjectFindings(file, sf, combined, baselineKeys) {
-  const out = [];
-  const seen = new Set();
+  const values = [];
   const visit = (n) => {
     if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
-      for (const node of (n.arguments ?? []).flatMap(objectValues)) {
-        const value = nameValue(node);
-        if (value === null) continue;
-        const label = `object value ${value.replace(/\p{Cc}/gu, "")} of ${calledName(n)}`;
-        if (seen.has(label)) continue;
-        seen.add(label);
-        const names = positionMatches(value, combined);
-        if (names.length) out.push(positionFinding({
-          rule: VENDOR_CALL_OBJECT_RULE, file, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
-          label, message: "core hands a call an object with a value named after an outside vendor",
-        }, names, combined, baselineKeys));
-      }
+      for (const node of (n.arguments ?? []).flatMap(objectValues)) values.push({ node, call: n });
     }
     ts.forEachChild(n, visit);
   };
   visit(sf);
+  const out = [];
+  const seen = new Set();
+  // In the order of the file, so that a place points to its first line.
+  for (const { node, call } of values.sort((a, b) => a.node.pos - b.node.pos)) {
+    const value = nameValue(node);
+    if (value === null) continue;
+    const label = `object value ${value} of ${objectCallName(call.expression)}`.replace(/\p{Cc}/gu, "");
+    if (seen.has(label)) continue;
+    seen.add(label);
+    const names = positionMatches(value, combined);
+    if (names.length) out.push(positionFinding({
+      rule: VENDOR_CALL_OBJECT_RULE, file, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+      label, message: "core hands a call an object with a value named after an outside vendor",
+    }, names, combined, baselineKeys));
+  }
   return out;
 }
 

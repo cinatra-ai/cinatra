@@ -81,7 +81,7 @@ describe("vendor names in an object that core hands to a call", () => {
       place("quill"),
     ],
     "A call of a member, also in a chain": [
-      ['port?.connect?.({ provider: "quill" })', 'port.connect({ provider: "quill" })', 'a.b().connect({ provider: "quill" })', 'require("./parts").connect({ provider: "quill" })', 'z.object({}).connect({ provider: "quill" })'],
+      ['port?.connect?.({ provider: "quill" })', 'port.connect({ provider: "quill" })', 'a.b().connect({ provider: "quill" })', 'require("./parts").connect({ provider: "quill" })', 'z.object({}).connect({ provider: "quill" })', 'port["connect"]({ provider: "quill" })', 'port?.[`connect`]?.({ provider: "quill" })'],
       place("quill"),
     ],
     "An object handed to `new`": [['new connect({ provider: "quill" })', 'throw new connect("local", { provider: "quill" })'], place("quill")],
@@ -155,6 +155,29 @@ describe("vendor names in an object that core hands to a call", () => {
     expect(scan(text).findings.map((f) => [f.line, f.detail])).toEqual([
       [2, place("quill")], [6, place("quill", "stop")], [7, place("quill-a", "a call")],
     ]);
+  });
+
+  // The forms of a called name that the product hands objects to, and one other call of the same form.
+  it.each([
+    ["a member in brackets", 'handlers["grant"]', "grant", 'handlers["revoke"]', "revoke"],
+    ["a member with a fallback", "(deps.load ?? loadPinned)", "load or loadPinned", "(deps.save ?? savePinned)", "save or savePinned"],
+    ["a member with a fallback behind ||", "(deps.load || loadPinned)", "load or loadPinned", "(deps.load || loadOther)", "load or loadOther"],
+    ["a condition", "(strict ? logStrict : log)", "logStrict or log", "(strict ? saveStrict : save)", "saveStrict or save"],
+    ["the result of a call", "createRule(kind)", "createRule()", "createList(kind)", "createList()"],
+  ])("keeps two calls of %s apart: a record of the first does not admit the second", (_form, first, name, second, other) => {
+    const [one, two] = [first, second].map((called) => `${called}({ provider: "quill" });`);
+    const entries = [{ rule: RULE, key: `${FILE}::${place("quill", name)}`, reason: "A place recorded in the fixture." }];
+    expect(scan(one, { entries })).toMatchObject({ violations: [], stale: [] });
+    expect(scan(one + two, { entries })).toMatchObject({ violations: [place("quill", other)], stale: [] });
+  });
+
+  it("names a call `a call` when its name is not written", () => {
+    expect(details('handlers[key]({ provider: "quill" }); (() => 1)({ provider: "quill-next" })')).toEqual([place("quill", "a call"), place("quill-next", "a call")]);
+  });
+
+  it("points to the first of two equal places when it stands in a call inside the object", () => {
+    const text = 'connect({\n  from: connect({ provider: "quill" }),\n  provider: "quill",\n});';
+    expect(scan(text).findings.map((f) => [f.line, f.detail])).toEqual([[2, place("quill")]]);
   });
 
   it("uses the names a provider and a connection key declare", () => {
