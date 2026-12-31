@@ -215,9 +215,16 @@ read. The product judges the manifest, not this check.
 
 ### Which texts are read
 
-Files ending in `.tsx`, from the same folders and with the same exclusions as the source scan.
+Files ending in `.tsx` or `.ts`, from the same folders and with the same exclusions as the source
+scan. In a `.ts` file only the quoted string of a key in an object literal is read.
 
 - The plain text between JSX tags or braces, but not in `<style>` and `<script>`.
+- A string or a template in the braces of a JSX child (`<p>{"..."}</p>`), but not in `<style>` and
+  `<script>`, and in the braces of a JSX attribute with one of the names below (`label={"..."}`).
+  It is read when it is the whole expression or a branch of a condition: both results of
+  `a ? b : c`, the right side of `a && b`, both sides of `a || b` and `a ?? b`, one inside the other
+  too, with or without parentheses. The part that is tested is not read. Of a template with `${...}` each
+  fixed part is read by itself.
 - A quoted string that is the whole value of a JSX attribute (`label="..."`) or of a key in an
   object literal (`label: "..."`) with one of these names: `title`, `subtitle`, `heading`,
   `label`, `description`, `placeholder`, `hint`, `tooltip`, `caption`, `blurb`, `badge`,
@@ -230,11 +237,12 @@ are not read:
 
 - a run of characters without a space that holds `://` or `@`: an address, a handle, a package
   name or an email address. A path without these signs, such as `/campaign`, is text;
-- a run that touches a `{...}`, because the braces can hold more of the word: `campaign{ending}`,
-  `@{scope}/campaign`. JSX drops a line break beside braces, so a run on the line before or after
-  touches them too, unless another space, such as a no-break space, stands between. `{" "}` is a space and touches nothing;
+- a run that touches a `{...}` or a `${...}` with no space or line break between, because the braces can hold
+  more of the word: `campaign{ending}`, `@{scope}/campaign`, `` `${prefix}campaign` ``. So it is on the inner side too: in
+  `<p>pre{"campaign"}</p>` the string touches the text. A run on the line before or after braces is read.
+  A string or template of white space alone in braces, such as `{" "}`, is a space and touches nothing;
 - a run that holds anything written like an entity, `&`, a name or number and `;`, such as `voyage&rsquo;s`.
-  In JSX text and attributes six of them are a space: `&nbsp;`, `&#160;`, `&#xA0;`, `&ensp;`, `&emsp;`
+  In JSX text and in a quoted attribute six of them are a space: `&nbsp;`, `&#160;`, `&#xA0;`, `&ensp;`, `&emsp;`
   and `&thinsp;`.
 
 A tag ends a run.
@@ -245,7 +253,8 @@ A word counts in upper and lower case, only in the form that was declared, and o
 word: a letter of any script, a digit or an underscore beside it, or an accent behind it, continues it. Between
 the words of a phrase stands white space or one hyphen. Where two words overlap, the one that
 starts first counts, and of two that start together the longer. The report and the recorded list
-name the declared word in lower case.
+name the declared word in lower case. A text with escapes, such as `\n` in a
+template, is reported at the line where it starts.
 
 ### General words
 
@@ -273,7 +282,7 @@ anything for it.
 
 ### Next stage
 
-Not read yet (cinatra#8997):
+Not read:
 
 - Other forms of a word: the plural of a declared singular and the singular of a declared plural; a
   name without its last "Artifacts" or "Records", so "Drupal Artifacts" does not give "Drupal"
@@ -286,21 +295,24 @@ Not read yet (cinatra#8997):
   a digit, or with `ID`; and `Id` keys deeper in a schema.
 - Spellings on the screen: a phrase with another dash in it; a word or phrase with an invisible sign
   in it.
-- Texts in `.tsx` files: strings and templates in braces, also `label={"..."}`; templates and
-  strings joined with `+` as a value; the branches of conditions, `&&`, `||` and `??`; a run that
-  touches braces, also braces that hold only a comment; a run that holds an entity; a phrase over two texts, over an element or
-  over an entity that is no space; strings in lists; texts that come from a variable, a default value or a function
-  call; a text under an attribute or key with another name, such as an error code; a value in
-  parentheses or with `as` or `satisfies`; a computed key; a class field; an assignment.
-- Other places: texts in `.ts` files, prompts, and strings that are arguments of a call, such as a
-  toast, an error or a tool registration. An object in such a call is read by the names above.
+- Texts in `.tsx` files: strings joined with `+`; a string or a condition inside a `${...}`; a run that
+  touches braces with no space or line break between, also braces that hold only a comment; a run that
+  holds an entity; a phrase over two texts, over an element or over an entity that is no space; strings in
+  lists; texts that come from a variable, a default value or a function call; a text under an attribute or
+  key with another name, such as an error code; a value with `as` or `satisfies`.
+- Values of a key in `.tsx` and `.ts` files that are no plain quoted string: a template, a condition, a value
+  in parentheses; a computed key; a class field; an assignment.
+- Other places: files with another ending, such as `.mts` or `.js`; other texts in `.ts` files; prompts, except
+  under a key named above; and strings that are arguments of a call, such as a toast, an error or a tool
+  registration. An object in such a call is read by the names above.
 
 ## The recorded list
 
 `core-declared-value-gate.recorded.json` records a count and an issue for
 each kind, file and value. For a tool, the value is its full name.
 
-The list must say `"stage": 5`. It may be empty. Stage 5 added the family words. The
+The list must say `"stage": 6`. It may be empty. Stage 5 added the family words. Stage 6 reads
+them in braces, on the lines beside braces and in `.ts` files. The
 reading of skill names and persona lines in templates with substitutions found no place on
 main, so it came without a new stage.
 Every match needs an entry with the exact count.
