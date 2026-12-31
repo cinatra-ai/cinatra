@@ -4,6 +4,7 @@
 // separation: a publish ref never decodes as a gate ref (so the gate loader can never be handed it) and a gate ref, a
 // schedule ref and a schedule-form ref never decode as a publish ref. Red first: at C1's head none of these exports
 // exist, so this file fails at its import.
+// red-first-expect: is not a function
 import { describe, expect, it } from "vitest";
 
 process.env.BETTER_AUTH_SECRET ??= "test-secret-for-lifecycle-refs";
@@ -18,9 +19,10 @@ import {
   encodeScheduleFormRef,
   encodeScheduleRunRef,
   publishDecisionIslandSubjectKey,
+  publishItemVersionsKey,
 } from "../lifecycle-card-ref";
 
-const ROW = { runId: "run-1", decisionId: "dec-1", input: "reviewTargets" };
+const ROW = { runId: "run-1", decisionId: "dec-1", input: "reviewTargets", versions: "shown-revisions" };
 
 describe("the publish-decision island ref", () => {
   it("round-trips the run, the decision and the input, and is opaque", () => {
@@ -28,6 +30,17 @@ describe("the publish-decision island ref", () => {
     expect(ref).toMatch(/^[A-Za-z0-9_-]+$/);
     expect(decodePublishDecisionIslandRef(ref)).toEqual(ROW);
     for (const value of Object.values(ROW)) expect(ref).not.toContain(value);
+  });
+
+  it("carries the revisions the row stands for, and another revision or order gives another ref (cinatra#7468)", () => {
+    const items = [{ artifactId: "a1", representationRevisionId: "r1" }, { artifactId: "a2", representationRevisionId: "r2" }];
+    const versions = publishItemVersionsKey(items);
+    expect(publishItemVersionsKey(items.map((t) => ({ ...t })))).toBe(versions);
+    expect(publishItemVersionsKey([items[0]!, { artifactId: "a2", representationRevisionId: "r3" }])).not.toBe(versions);
+    expect(publishItemVersionsKey([items[1]!, items[0]!])).not.toBe(versions);
+    const ref = encodePublishDecisionIslandRef({ ...ROW, versions })!;
+    expect(decodePublishDecisionIslandRef(ref)).toEqual({ ...ROW, versions });
+    expect(ref).not.toBe(encodePublishDecisionIslandRef(ROW));
   });
 
   it("is not a gate ref, and no other family is a publish ref", () => {
@@ -48,6 +61,9 @@ describe("the publish-decision island ref", () => {
     expect(encodePublishDecisionIslandRef({ ...ROW, runId: "" })).toBeNull();
     expect(encodePublishDecisionIslandRef({ ...ROW, decisionId: "d".repeat(129) })).toBeNull();
     expect(encodePublishDecisionIslandRef({ ...ROW, input: "" })).toBeNull();
+    // A ref always names the revisions its frame draws (cinatra#7468).
+    expect(encodePublishDecisionIslandRef({ ...ROW, versions: "" })).toBeNull();
+    expect(encodePublishDecisionIslandRef({ runId: "run-1", decisionId: "dec-1", input: "page" } as never)).toBeNull();
     const ref = encodePublishDecisionIslandRef(ROW)!;
     const flipped = `${ref.slice(0, 20)}${ref[20] === "A" ? "B" : "A"}${ref.slice(21)}`;
     expect(decodePublishDecisionIslandRef(flipped)).toBeNull();
