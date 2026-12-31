@@ -163,7 +163,7 @@ export async function listNotifications(): Promise<AppNotification[]> {
  * Keyset-paginated, session-free notifications read for the unified
  * `/notifications` feed (cinatra#1555). Walks the FULL history newest-first
  * (`created_at DESC, id DESC`) a page at a time via a stable seek boundary —
- * unlike {@link listNotificationsForUserId}, which returns the fixed 200-newest
+ * unlike {@link listNotifications}, which returns the fixed 200-newest
  * window. `before` resumes from a prior page; `limit` is clamped server-side to
  * `[1, 200]`. Consumed by the notifications+approvals union merge, which
  * translates its `(createdAt, sourceKey, id)` union cursor into the notification

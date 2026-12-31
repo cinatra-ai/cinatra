@@ -218,30 +218,32 @@ export async function resolveChatRoute(
       route.instance == null &&
       canonicalPackageName.toLowerCase() === DEFAULT_ASSISTANT_PACKAGE.toLowerCase();
 
-    threadId = await deps.resolveThreadIdById(
-      canonicalPackageName,
-      route.instance ?? null,
-      route.titleSlug,
-    );
+    const { titleSlug } = route;
+    const byIdInContainer = () =>
+      deps.resolveThreadIdById(canonicalPackageName, route.instance ?? null, titleSlug);
+    const bySlugInContainer = () =>
+      deps.resolveThreadIdBySlug(canonicalPackageName, route.instance ?? null, titleSlug);
+
+    // Between a miss in the container and the miss of its unbound twin, another request
+    // for the same chat can record the default assistant on it: the chat was then still
+    // unbound for the first and is already bound for the second. So the container is
+    // asked once more after the twin (cinatra#9008).
+    threadId = await byIdInContainer();
     if (!threadId && implicitDefaultRoute) {
       // An UNBOUND thread the actor OWNS, addressed by its id. BEFORE the slug
       // lookup so #2589's id-precedence rule survives intact: a (legacy)
       // UUID-shaped title_slug in this container must never shadow the thread
       // whose actual id that segment is.
-      threadId = (await deps.resolveUnboundThreadIdById?.(route.titleSlug)) ?? null;
+      threadId = (await deps.resolveUnboundThreadIdById?.(titleSlug)) ?? (await byIdInContainer());
     }
     if (!threadId) {
       // No thread owns this segment as its id — fall back to a title-slug match.
-      threadId = await deps.resolveThreadIdBySlug(
-        canonicalPackageName,
-        route.instance ?? null,
-        route.titleSlug,
-      );
+      threadId = await bySlugInContainer();
     }
     if (!threadId && implicitDefaultRoute) {
       // LAST: an UNBOUND thread the actor OWNS, addressed by its title_slug.
       // Last by design — an EXPLICIT binding always beats the implicit alias.
-      threadId = (await deps.resolveUnboundThreadIdBySlug?.(route.titleSlug)) ?? null;
+      threadId = (await deps.resolveUnboundThreadIdBySlug?.(titleSlug)) ?? (await bySlugInContainer());
     }
     if (!threadId) return NOT_FOUND; // no such thread in this container → 404-hide
   }
