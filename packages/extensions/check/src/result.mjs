@@ -1,3 +1,5 @@
+import { IMPORT_STEP_FIXES } from "./import-findings.mjs";
+
 // These declarations are checked even on packages that must omit them.
 const viewFix = (action) => `Remove cinatra.views from agents and assistants. Elsewhere ${action}`;
 const providerFix = (action) => `Remove cinatra.llmProvider from artifacts. Elsewhere ${action}`;
@@ -5,6 +7,7 @@ const uiFix = (action) => `In a connector or artifact, remove the stray cinatra/
 
 // Some rules report several faults. Their detail names the affected field or file.
 export const FIXES = Object.freeze({
+  ...IMPORT_STEP_FIXES,
   "files.too-many-entries": "Reduce the package to at most 20,000 files.",
   "files.file-too-large": "Shrink each oversized file to at most 64 MiB or omit it if unused.",
   "files.total-too-large": "Reduce the combined size of the files to at most 128 MiB.",
