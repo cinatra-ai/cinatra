@@ -959,7 +959,8 @@ async function main() {
       process.exit(2);
     }
     for (const line of result.lines) (result.ok ? console.log : console.error)(line);
-    process.exit(result.ok ? 0 : 1);
+    process.exitCode = result.ok ? 0 : 1;
+    return;
   }
   if (!args.package) {
     console.error("usage: node conformance-gate.mjs --package <dir> [--sdk-root <dir>] [--json] [--strict] | --list-against-base");
@@ -981,7 +982,8 @@ async function main() {
   } else {
     printHumanReport(result);
   }
-  process.exit(result.conform ? 0 : 1);
+  // No process.exit: it would drop the output that a pipe has not taken yet.
+  process.exitCode = result.conform ? 0 : 1;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

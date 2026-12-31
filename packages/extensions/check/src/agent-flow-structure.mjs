@@ -28,6 +28,20 @@ const LEGACY_CINATRA_FIELDS = [
 const KNOWN_GLOBAL_IDS = new Set();
 
 /**
+ * A value as JSON text, for a sentence.
+ * @param {unknown} value
+ * @returns {string}
+ */
+function shown(value) {
+  try {
+    return JSON.stringify(value);
+  } catch (err) {
+    if (err instanceof RangeError) return "a value nested too deeply to show";
+    throw err;
+  }
+}
+
+/**
  * The faults in the build of the flow, as sentences, in the order they are read.
  * @param {Record<string, unknown>} parsed
  * @returns {string[]}
@@ -89,7 +103,7 @@ export function flowStructureFindings(parsed) {
       findings.push({
         code: "agent_node_field_invalid",
         severity: "blocker",
-        message: `AgentNode ${id}.metadata.cinatra.hitlOwnedBy must be "childAgent" or "self" (got ${JSON.stringify(c.hitlOwnedBy)})`,
+        message: `AgentNode ${id}.metadata.cinatra.hitlOwnedBy must be "childAgent" or "self" (got ${shown(c.hitlOwnedBy)})`,
         location: `${at}.hitlOwnedBy`,
         source: "deterministic",
       });

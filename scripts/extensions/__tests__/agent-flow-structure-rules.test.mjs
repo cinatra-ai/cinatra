@@ -3,6 +3,7 @@
 // roads on which an agent is written refuse the flow.
 
 import { afterEach, describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -126,14 +127,17 @@ const fromList = (files) => {
   expect(findings.map((f) => f.rule)).not.toContain("check.package-unreadable");
   return ofBuild(findings);
 };
-function fromGate(files) {
+function folderOf(files) {
   const root = mkdtempSync(join(tmpdir(), "agent-flow-structure-"));
   roots.push(root);
   for (const [rel, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, rel)), { recursive: true });
     writeFileSync(join(root, rel), text);
   }
-  const result = runConformanceGate({ packageDir: root, sdkRoot: REPO_ROOT, baseline: {} });
+  return root;
+}
+function fromGate(files) {
+  const result = runConformanceGate({ packageDir: folderOf(files), sdkRoot: REPO_ROOT, baseline: {} });
   expect(result.infra, result.message).toBe(false);
   expect({ blocking: result.blocking, conform: result.conform }).toEqual({ blocking: [], conform: true });
   return ofBuild(result.advisory);
@@ -177,6 +181,17 @@ describe("a fault in the build of a flow is a warning of the check", () => {
     expect(fromGate(files).filter((f) => f.rule === TWICE).length).toEqual(149_999);
   });
 
+  it("on the command line, which prints each warning when there are very many", () => {
+    const root = folderOf(pack(flow({ nodes: [ref("start"), ...Array(150_000).fill(ref("end"))] })));
+    const run = (...more) => spawnSync(process.execPath, [join(REPO_ROOT, "scripts/extensions/conformance-gate.mjs"), "--package", root, ...more], { encoding: "utf8", maxBuffer: 2 ** 28 });
+    const printed = run();
+    // red-first-expect: to deeply equal
+    expect({ status: printed.status, warnings: printed.stdout.split(`WARN  [${TWICE}]`).length - 1, last: printed.stdout.trimEnd().split("\n").at(-1) }).toEqual({ status: 0, warnings: 149_999, last: "  conform" });
+    const asJson = run("--json");
+    expect(asJson.status).toBe(0);
+    expect(JSON.parse(asJson.stdout).advisory).toHaveLength(149_999);
+  });
+
   it("nothing for a package of another kind", () => {
     expect(fromList(pack({}, "skill"))).toEqual([]);
   });
@@ -196,6 +211,14 @@ describe("the build of an odd document", () => {
     // red-first-expect: to not throw an error but
     expect(() => flowStructureErrors(oas)).not.toThrow();
     expect(flowStructureErrors(oas)).toEqual([expect.stringContaining('unresolved $component_ref "gone" at held.')]);
+  });
+
+  it("is read when a wrong field of an agent step is nested very deeply", () => {
+    let held = 0;
+    for (let i = 0; i < 50_000; i += 1) held = [held];
+    // red-first-expect: to not throw an error but
+    expect(() => flowStructureErrors(asking({ hitlOwnedBy: held }))).not.toThrow();
+    expect(flowStructureErrors(asking({ hitlOwnedBy: held }))).toEqual(['AgentNode ask.metadata.cinatra.hitlOwnedBy must be "childAgent" or "self" (got a value nested too deeply to show)']);
   });
 
   it("is still refused where an agent is written when two steps stand in place", () => {
