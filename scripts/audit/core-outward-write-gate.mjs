@@ -57,9 +57,7 @@ export const WRITERS = Object.freeze({
   syncRunTriggerPmTask: "src/lib/pm-integration-providers.ts",
   deleteRunTriggerPmTask: "src/lib/pm-integration-providers.ts",
   pushSkillStoreToGitHub: "packages/skills/src/github.ts",
-  deliverOutbound: "packages/webhooks/src/outbound.ts",
   googleApiFetch: "packages/google-oauth-connection/src/index.ts",
-  deliverMentionWebhook: "src/lib/assistant-webhook.ts",
 });
 
 /** The connector contracts that can write: their types, their capability ids and the functions that hand out a client. */

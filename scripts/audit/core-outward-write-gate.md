@@ -21,8 +21,8 @@ table for tasks, the fields of a type for them and the operations on them, and b
 contracts. In a `.d.ts` file it reads all of this but the tables. TypeScript resolves each import with the paths of `tsconfig.json` and the installed
 workspace packages.
 
-- **Writers** (`WRITERS`): twelve functions of core that write outside or queue such a
-  write, the finished publishing functions of the blog among them. They count by value.
+- **Writers** (`WRITERS`): seven functions of core that write outside or queue such a
+  write. They count by value.
   A type-only import or export is no use, wherever on its way the name became a type.
 - **Contracts** (`CONTRACTS`): the connector contracts that can write, with their types, their
   capability ids and the functions that hand out a client, and the two services of the host that

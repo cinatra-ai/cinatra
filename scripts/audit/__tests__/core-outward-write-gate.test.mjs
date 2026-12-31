@@ -33,9 +33,7 @@ const WRITERS = {
   syncRunTriggerPmTask: "src/lib/pm-integration-providers.ts",
   deleteRunTriggerPmTask: "src/lib/pm-integration-providers.ts",
   pushSkillStoreToGitHub: "packages/skills/src/github.ts",
-  deliverOutbound: "packages/webhooks/src/outbound.ts",
   googleApiFetch: "packages/google-oauth-connection/src/index.ts",
-  deliverMentionWebhook: "src/lib/assistant-webhook.ts",
 };
 const CONTRACTS = {
   EmailConnector: `${SDK}/email-connector-contract.ts`,
@@ -84,8 +82,6 @@ const PATHS = {
   "@/*": ["./src/*"],
   "@cinatra-ai/skills": ["./packages/skills/src/index.ts"],
   "@cinatra-ai/google-oauth-connection": ["./packages/google-oauth-connection/src/index.ts"],
-  "@cinatra-ai/webhooks": ["./packages/webhooks/src/index.ts"],
-  "@cinatra-ai/webhooks/outbound": ["./packages/webhooks/src/outbound.ts"],
   "@cinatra-ai/sdk-extensions": ["./packages/sdk-extensions/src/index.ts"],
   "@cinatra-ai/sdk-extensions/project-template-contract": ["./packages/sdk-extensions/src/project-template-contract.ts"],
   "@cinatra-ai/sdk-extensions/email-contract": ["./packages/sdk-extensions/src/email-connector-contract.ts"],
@@ -94,16 +90,14 @@ const PATHS = {
 const OPTIONS = ts.parseConfigFileTextToJson("tsconfig.json", readFileSync(new URL("../../../tsconfig.json", import.meta.url), "utf8")).config.compilerOptions;
 const PROJECT_TYPES = { "pm-work-store-contract.ts": ["PmWorkItem", "PmWorkStore"], "project-template-contract.ts": ["ApprovalGate", "ProjectTemplate"] };
 const PASSES_ON = [
-  { file: "packages/webhooks/src/index.ts", imports: ["deliverOutbound"], kind: "agent call", reason: "The package passes its own function on." },
   { file: "packages/skills/src/index.ts", imports: ["getRepositoryClient", "pushSkillStoreToGitHub"], kind: "core function", reason: "The package passes its own functions on." },
 ];
 
 function coreFiles(extra = {}, list = {}) {
   const files = {
     "tsconfig.json": JSON.stringify({ compilerOptions: { ...OPTIONS, paths: PATHS } }),
-    "packages/webhooks/src/index.ts": `export { deliverOutbound } from "./outbound";\nexport const verifyInbound = 1;\n`,
     // A harmless function beside the writer; the writer itself is added below.
-    "packages/webhooks/src/outbound.ts": `export const describe = 1;\n`,
+    "packages/google-oauth-connection/src/index.ts": `export const describe = 1;\n`,
     "packages/skills/src/index.ts": `export * from "./github";\nexport const skillName = 1;\n`,
     // The admin client of a connected site: two of its members change the site.
     [`${SDK}/host-connector-services-contract.ts`]: `type Site = { siteUrl: string };\nexport type HostWordPressMcpService = {\n  readInstanceById(id: string): Site | null;\n  webhookSubscriptions: {\n    list(site: Site): Promise<string[]>;\n    register(site: Site, subscription: { target_url: string }): Promise<string>;\n    remove(site: Site, id: string): Promise<void>;\n  };\n};\n`,
@@ -152,66 +146,66 @@ it("1 a file imports a writer by value, also under another name or over another 
   expect(found({
     "src/lib/a.ts": `export { sendPlatformEmail as mail } from "@/lib/email-system";\n`,
     "src/lib/b.ts": `import { mail } from "./a";\nexport const f = () => mail(1);\n`,
-    "src/lib/c.ts": `export * from "@cinatra-ai/webhooks/outbound";\n`,
-  })).toEqual(["src/lib/a.ts sendPlatformEmail", "src/lib/b.ts sendPlatformEmail", "src/lib/c.ts deliverOutbound"]);
+    "src/lib/c.ts": `export * from "@cinatra-ai/google-oauth-connection";\n`,
+  })).toEqual(["src/lib/a.ts sendPlatformEmail", "src/lib/b.ts sendPlatformEmail", "src/lib/c.ts googleApiFetch"]);
 }, 120_000);
 
 it("2 a file takes the file of a writer or a contract as a whole", () => {
   const forms = {
-    a: `import * as hooks from "@cinatra-ai/webhooks/outbound";\nexport const f = hooks.deliverOutbound;`,
-    b: `export const f = () => import("@cinatra-ai/webhooks/outbound").then((hooks) => hooks.deliverOutbound({}));`,
-    b2: `export const f = () => (import("@cinatra-ai/webhooks/outbound") as Promise<typeof import("@cinatra-ai/webhooks/outbound")>).then((hooks) => hooks.deliverOutbound({}));`,
-    c: `export const f = async () => { const { ...rest } = await import("@cinatra-ai/webhooks/outbound"); return rest; };`,
-    d: `export const f = () => require("@cinatra-ai/webhooks/outbound");`,
-    e: `import hooks = require("@cinatra-ai/webhooks/outbound");\nexport const f = hooks;`,
-    f: `export * as hooks from "@cinatra-ai/webhooks/outbound";`,
+    a: `import * as hooks from "@cinatra-ai/google-oauth-connection";\nexport const f = hooks.googleApiFetch;`,
+    b: `export const f = () => import("@cinatra-ai/google-oauth-connection").then((hooks) => hooks.googleApiFetch({}));`,
+    b2: `export const f = () => (import("@cinatra-ai/google-oauth-connection") as Promise<typeof import("@cinatra-ai/google-oauth-connection")>).then((hooks) => hooks.googleApiFetch({}));`,
+    c: `export const f = async () => { const { ...rest } = await import("@cinatra-ai/google-oauth-connection"); return rest; };`,
+    d: `export const f = () => require("@cinatra-ai/google-oauth-connection");`,
+    e: `import hooks = require("@cinatra-ai/google-oauth-connection");\nexport const f = hooks;`,
+    f: `export * as hooks from "@cinatra-ai/google-oauth-connection";`,
   };
   const files = Object.fromEntries(Object.entries(forms).map(([k, source]) => [`src/lib/${k}.ts`, source]));
-  expect(found(files)).toEqual(Object.keys(forms).map((k) => `src/lib/${k}.ts * from packages/webhooks/src/outbound.ts`));
+  expect(found(files)).toEqual(Object.keys(forms).map((k) => `src/lib/${k}.ts * from packages/google-oauth-connection/src/index.ts`));
   expect(found({ [FILE]: `import type * as mail from "@cinatra-ai/sdk-extensions/email-contract";\nexport type M = mail.EmailConnector;\n` })).toEqual([`${FILE} * from ${CONTRACTS.EmailConnector}`]);
 }, 120_000);
 
 it("2 a file that names what it takes is judged by that, also over a file in between", () => {
   expect(found({
-    "src/lib/a.ts": `export const f = async () => { const { deliverOutbound: send } = await import("@cinatra-ai/webhooks/outbound"); await send({}); };`,
-    "src/lib/b.ts": `export const f = () => { const { deliverOutbound } = require("@cinatra-ai/webhooks") as { deliverOutbound: () => void }; deliverOutbound(); };`,
-    "src/lib/c.ts": `const deliverOutbound = () => 1;\nexport const f = async () => { const { verifyInbound } = await import("@cinatra-ai/webhooks"); return [verifyInbound, deliverOutbound()]; };`,
-    "src/lib/d.ts": `import { verifyInbound } from "@cinatra-ai/webhooks";\nconst deliverOutbound = () => 1;\nexport const f = [verifyInbound, deliverOutbound()];`,
-    "src/lib/e.ts": `import type * as hooks from "@cinatra-ai/webhooks";\nexport type V = typeof hooks.verifyInbound;`,
+    "src/lib/a.ts": `export const f = async () => { const { googleApiFetch: send } = await import("@cinatra-ai/google-oauth-connection"); await send({}); };`,
+    "src/lib/b.ts": `export const f = () => { const { pushSkillStoreToGitHub } = require("@cinatra-ai/skills") as { pushSkillStoreToGitHub: () => void }; pushSkillStoreToGitHub(); };`,
+    "src/lib/c.ts": `const pushSkillStoreToGitHub = () => 1;\nexport const f = async () => { const { skillName } = await import("@cinatra-ai/skills"); return [skillName, pushSkillStoreToGitHub()]; };`,
+    "src/lib/d.ts": `import { skillName } from "@cinatra-ai/skills";\nconst pushSkillStoreToGitHub = () => 1;\nexport const f = [skillName, pushSkillStoreToGitHub()];`,
+    "src/lib/e.ts": `import type * as hooks from "@cinatra-ai/skills";\nexport type V = typeof hooks.skillName;`,
     "src/lib/f.ts": `export const f = async () => (await import("@cinatra-ai/skills")).pushSkillStoreToGitHub(1);`,
     "src/lib/g.ts": `export const f = async () => (await import("@/lib/own/mail")).address;`,
     "src/lib/own/mail.ts": `export { sendPlatformEmail } from "@/lib/email-system";\nexport const address = 1;`,
-  })).toEqual(["src/lib/a.ts deliverOutbound", "src/lib/b.ts deliverOutbound", "src/lib/f.ts pushSkillStoreToGitHub", "src/lib/own/mail.ts sendPlatformEmail"]);
+  })).toEqual(["src/lib/a.ts googleApiFetch", "src/lib/b.ts pushSkillStoreToGitHub", "src/lib/f.ts pushSkillStoreToGitHub", "src/lib/own/mail.ts sendPlatformEmail"]);
 }, 120_000);
 
 it("2 a name taken in then() or from Promise.all is read, over a file in between and from the file itself", () => {
   expect(found({
     "src/lib/own/other.ts": `export const other = 1;`,
     "src/lib/a.ts": `export const f = () => import("@cinatra-ai/skills").then(({ pushSkillStoreToGitHub: push }) => push(1));`,
-    "src/lib/b.ts": `export const f = async () => { const [{ other }, { deliverOutbound }] = await Promise.all([import("./own/other"), import("@cinatra-ai/webhooks")]); return deliverOutbound(other); };`,
+    "src/lib/b.ts": `export const f = async () => { const [{ other }, { pushSkillStoreToGitHub }] = await Promise.all([import("./own/other"), import("@cinatra-ai/skills")]); return pushSkillStoreToGitHub(other); };`,
     "src/lib/c.ts": `export const f = () => import("@/lib/email-system").then(function ({ sendPlatformEmail }) { return sendPlatformEmail(1); });`,
     // Harmless functions of the same files, and the writer's name at another place of the list.
-    "src/lib/d.ts": `export const f = () => import("@cinatra-ai/webhooks/outbound").then(({ describe }) => describe);`,
-    "src/lib/e.ts": `export const f = async () => { const [{ describe }, { other }] = await Promise.all([import("@cinatra-ai/webhooks/outbound"), import("./own/other")]); return [describe, other]; };`,
-    "src/lib/g.ts": `export const f = async () => { const [{ verifyInbound }, { deliverOutbound }] = await Promise.all([import("@cinatra-ai/webhooks"), import("./own/hooks")]); return [verifyInbound, deliverOutbound]; };`,
-    "src/lib/own/hooks.ts": `export const deliverOutbound = 1;`,
-  })).toEqual(["src/lib/a.ts pushSkillStoreToGitHub", "src/lib/b.ts deliverOutbound", "src/lib/c.ts sendPlatformEmail"]);
+    "src/lib/d.ts": `export const f = () => import("@cinatra-ai/google-oauth-connection").then(({ describe }) => describe);`,
+    "src/lib/e.ts": `export const f = async () => { const [{ describe }, { other }] = await Promise.all([import("@cinatra-ai/google-oauth-connection"), import("./own/other")]); return [describe, other]; };`,
+    "src/lib/g.ts": `export const f = async () => { const [{ skillName }, { pushSkillStoreToGitHub }] = await Promise.all([import("@cinatra-ai/skills"), import("./own/hooks")]); return [skillName, pushSkillStoreToGitHub]; };`,
+    "src/lib/own/hooks.ts": `export const pushSkillStoreToGitHub = 1;`,
+  })).toEqual(["src/lib/a.ts pushSkillStoreToGitHub", "src/lib/b.ts pushSkillStoreToGitHub", "src/lib/c.ts sendPlatformEmail"]);
 }, 120_000);
 
 it("2 a name taken by an assignment is read", () => {
   expect(found({
     "src/lib/a.ts": `export const f = async () => { let push; ({ pushSkillStoreToGitHub: push } = await import("@cinatra-ai/skills")); return push(1); };`,
-    "src/lib/b.ts": `export const f = async () => { let deliverOutbound; ({ deliverOutbound } = await import("@cinatra-ai/webhooks")); return deliverOutbound(1); };`,
-    "src/lib/c.ts": `export const f = async () => { let describe; ({ describe } = await import("@cinatra-ai/webhooks/outbound")); return describe; };`,
-    "src/lib/d.ts": `export const f = async () => { let rest; ({ ...rest } = await import("@cinatra-ai/webhooks/outbound")); return rest; };`,
-  })).toEqual(["src/lib/a.ts pushSkillStoreToGitHub", "src/lib/b.ts deliverOutbound", "src/lib/d.ts * from packages/webhooks/src/outbound.ts"]);
+    "src/lib/b.ts": `export const f = async () => { let pushSkillStoreToGitHub; ({ pushSkillStoreToGitHub } = await import("@cinatra-ai/skills")); return pushSkillStoreToGitHub(1); };`,
+    "src/lib/c.ts": `export const f = async () => { let describe; ({ describe } = await import("@cinatra-ai/google-oauth-connection")); return describe; };`,
+    "src/lib/d.ts": `export const f = async () => { let rest; ({ ...rest } = await import("@cinatra-ai/google-oauth-connection")); return rest; };`,
+  })).toEqual(["src/lib/a.ts pushSkillStoreToGitHub", "src/lib/b.ts pushSkillStoreToGitHub", "src/lib/d.ts * from packages/google-oauth-connection/src/index.ts"]);
 }, 120_000);
 
 it("2 a file in between that is taken as a whole is not followed (a stated limit)", () => {
   expect(found({
-    "src/lib/a.ts": `import * as hooks from "@cinatra-ai/webhooks";\nexport const f = hooks.verifyInbound;`,
+    "src/lib/a.ts": `import * as hooks from "@cinatra-ai/skills";\nexport const f = hooks.skillName;`,
     "src/lib/b.ts": `export const f = async () => { const skills = await import("@cinatra-ai/skills"); return skills.skillName; };`,
-    "src/lib/c.ts": `export * from "@cinatra-ai/webhooks";\n`,
+    "src/lib/c.ts": `export * from "@cinatra-ai/skills";\n`,
   })).toEqual([]);
 }, 120_000);
 
@@ -299,9 +293,9 @@ it("6 against the base branch a new recorded import fails, a removed one passes"
 }, 120_000);
 
 it("7 a watched name that is no longer in its file fails", () => {
-  const r = check({ "packages/webhooks/src/outbound.ts": "export const x = 1;\n" });
+  const r = check({ "packages/google-oauth-connection/src/index.ts": "export const x = 1;\n" });
   expect(r.ok).toBe(false);
-  expect(text(r)).toContain("no longer declares `deliverOutbound`");
+  expect(text(r)).toContain("no longer declares `googleApiFetch`");
   const template = check({ "packages/sdk-extensions/src/project-template-contract.ts": "const x = 1;\n" });
   expect(template.ok).toBe(false);
   expect(text(template)).toContain("no longer declares a contract");
