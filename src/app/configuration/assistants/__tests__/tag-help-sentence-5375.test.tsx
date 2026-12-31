@@ -24,6 +24,7 @@ const EXAMPLE_ASSISTANT = {
   isExtensionOwned: true,
   installStatus: "active",
   delivery: "inline",
+  deliveryReady: true,
   preferredTag: null,
   preferredTagState: "none",
   aliases: [],
