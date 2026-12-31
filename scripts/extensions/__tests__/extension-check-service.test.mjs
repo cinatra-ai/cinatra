@@ -1,7 +1,7 @@
 // The extension check as an HTTP service (cinatra#3828), over real HTTP on the loopback address.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { request } from "node:http";
 import { connect } from "node:net";
@@ -54,6 +54,12 @@ const head = (more, path = "/check", method = "POST") => `${method} ${path} HTTP
 const status = (text) => Number(/^HTTP\/1\.1 (\d{3}) /.exec(text)?.[1]);
 const CLOSED = /\r\nconnection: close\r\n/i;
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+/** The code of each error a connection of `server` ends with: what the platform refused it for. */
+function connectionErrors(server) {
+  const codes = [];
+  server.on("connection", (socket) => socket.on("error", (error) => codes.push(error.code)));
+  return codes;
+}
 /** A run that only records what it was given. */
 function recorded() {
   const given = [];
@@ -167,15 +173,16 @@ describe("POST /check", () => {
   });
 
   it.each([
-    ["413 to a declared length of one byte more", () => head(`Content-Length: ${BODY_LIMIT_BYTES + 1}\r\n`), 413],
-    ["411 to a body without a declared length", () => head("Transfer-Encoding: chunked\r\n"), 411],
-    ["411 to no length at all", () => head(""), 411],
-  ])("answers %s before any of the body is sent, and closes", async (_label, sent, expected) => {
+    ["413 to a declared length of one byte more", () => head(`Content-Length: ${BODY_LIMIT_BYTES + 1}\r\n`), 413, "too-large"],
+    ["411 to a body without a declared length", () => head("Transfer-Encoding: chunked\r\n"), 411, "length-required"],
+    ["411 to no length at all", () => head(""), 411, "length-required"],
+  ])("answers %s before any of the body is sent, and closes", async (_label, sent, expected, error) => {
     const { run, given } = recorded();
     const { port } = await serve({ run });
     const text = await open(port, sent()).answer;
     expect(status(text)).toBe(expected);
     expect(text).toMatch(CLOSED);
+    expect(text.endsWith(JSON.stringify({ error }))).toBe(true);
     expect(given).toEqual([]);
   });
 
@@ -192,26 +199,31 @@ describe("POST /check", () => {
 
   // The platform refuses these before the service sees a request.
   it.each([
-    ["a length of -1", "Content-Length: -1\r\n", "abcd"],
-    ["a length of 1e3", "Content-Length: 1e3\r\n", "abcd"],
-    ["a length of 0x10", "Content-Length: 0x10\r\n", "abcd"],
-    ["a length of +4", "Content-Length: +4\r\n", "abcd"],
-    ["two lengths that differ", "Content-Length: 4\r\nContent-Length: 5\r\n", "abcd"],
-    ["two lengths that agree", "Content-Length: 4\r\nContent-Length: 4\r\n", "abcd"],
-    ["a length, then a transfer encoding", "Content-Length: 4\r\nTransfer-Encoding: chunked\r\n", "0\r\n\r\n"],
-    ["a transfer encoding, then a length", "Transfer-Encoding: chunked\r\nContent-Length: 4\r\n", "0\r\n\r\n"],
-  ])("answers %s with 400 and runs nothing", async (_label, headers, sent) => {
+    ["a length of -1", "Content-Length: -1\r\n", "abcd", "HPE_INVALID_CONTENT_LENGTH"],
+    ["a length of 1e3", "Content-Length: 1e3\r\n", "abcd", "HPE_INVALID_CONTENT_LENGTH"],
+    ["a length of 0x10", "Content-Length: 0x10\r\n", "abcd", "HPE_INVALID_CONTENT_LENGTH"],
+    ["a length of +4", "Content-Length: +4\r\n", "abcd", "HPE_INVALID_CONTENT_LENGTH"],
+    ["two lengths that differ", "Content-Length: 4\r\nContent-Length: 5\r\n", "abcd", "HPE_UNEXPECTED_CONTENT_LENGTH"],
+    ["two lengths that agree", "Content-Length: 4\r\nContent-Length: 4\r\n", "abcd", "HPE_UNEXPECTED_CONTENT_LENGTH"],
+    ["a length, then a transfer encoding", "Content-Length: 4\r\nTransfer-Encoding: chunked\r\n", "0\r\n\r\n", "HPE_INVALID_TRANSFER_ENCODING"],
+    ["a transfer encoding, then a length", "Transfer-Encoding: chunked\r\nContent-Length: 4\r\n", "0\r\n\r\n", "HPE_INVALID_CONTENT_LENGTH"],
+  ])("answers %s with 400 and runs nothing", async (_label, headers, sent, refusal) => {
     const { run, given } = recorded();
-    const { port, logged } = await serve({ run });
+    const { port, logged, server } = await serve({ run });
+    const refused = connectionErrors(server);
     expect(status(await open(port, `${head(headers)}${sent}`).answer)).toBe(400);
+    expect(refused).toEqual([refusal]);
     expect([given, logged]).toEqual([[], []]);
   });
 
   it("gives the run no byte beyond the declared length, though surplus that is no request gets 400 in place of the findings", async () => {
     const { run, given } = recorded();
-    const { port } = await serve({ run });
+    const { port, server } = await serve({ run });
+    const refused = connectionErrors(server);
     const text = await open(port, `${head("Content-Length: 4\r\n")}abcdEXTRA`).answer;
     expect(status(text)).toBe(400);
+    // What follows the body is read as the next request, and it is none.
+    expect(refused).toEqual(["HPE_INVALID_METHOD"]);
     expect(text.split("HTTP/1.1 ")).toHaveLength(2);
     expect(given).toEqual(["abcd"]);
     expect((await ask(port, { body: small() })).status).toBe(200);
@@ -229,18 +241,20 @@ describe("POST /check", () => {
     await gone;
     expect([given, logged]).toEqual([[], []]);
     expect((await ask(port, { body: small() })).status).toBe(200);
+    expect(given).toEqual([small().toString("latin1")]);
   });
 
   it("answers 500 where the buffer for the body cannot be made, though the body is not all there", async () => {
     const { run, given } = recorded();
     const { port, logged } = await serve({ run });
     const alloc = Buffer.alloc;
-    vi.spyOn(Buffer, "alloc").mockImplementation((size, ...rest) => {
+    const made = vi.spyOn(Buffer, "alloc").mockImplementation((size, ...rest) => {
       if (size === 4321) throw new RangeError("no room");
       return alloc(size, ...rest);
     });
     const text = await open(port, `${head("Content-Length: 4321\r\n")}ab`).answer;
     expect(status(text)).toBe(500);
+    expect(made).toHaveBeenCalledWith(4321);
     expect([given, logged]).toEqual([[], ["The request failed: RangeError"]]);
     expect((await ask(port, { body: small() })).status).toBe(200);
   });
@@ -270,6 +284,7 @@ describe("POST /check", () => {
     expect(status(await socket.answer)).toBe(408);
     expect([given, logged]).toEqual([[], []]);
     expect((await ask(port, { body: small() })).status).toBe(200);
+    expect(given).toEqual([small().toString("latin1")]);
   }, 20_000);
 
   it("does not end a run that takes longer than the time of the request", async () => {
@@ -308,19 +323,39 @@ describe("POST /check", () => {
   const KEY = "made-up-key-0000";
 
   const worker = (code) => new URL(`data:text/javascript,${encodeURIComponent(code)}`);
+  const supervised = (limits) => (input) => superviseRun(input, limits);
+  // A heap flag of the process replaces the limit of the worker, so this run has a
+  // process of its own, with no flag. The worker keeps a fixed amount and then
+  // ends: without the limit it would end without an answer.
+  const withoutFlags = (heapMb, code) => () =>
+    new Promise((done, failed) => {
+      const supervisor = new URL("../../../packages/extensions/check/src/run-supervisor.mjs", import.meta.url).href;
+      const script = `const { superviseRun } = await import(${JSON.stringify(supervisor)});
+        console.log(JSON.stringify(await superviseRun({ files: [] }, { timeoutMs: 60000, heapMb: ${heapMb}, worker: new URL(${JSON.stringify(worker(code).href)}) })));`;
+      execFile(process.execPath, ["--input-type=module", "-e", script], { env: { ...process.env, NODE_OPTIONS: "" }, timeout: 80_000 }, (error, stdout) => (error ? failed(error) : done(JSON.parse(stdout))));
+    });
+  const EATS = "const kept = []; while (kept.length < 768) kept.push(new Array(131072).fill(kept.length));";
+
   it.each([
-    ["its time is up", "stopped-after-20-seconds", { timeoutMs: 1, heapMb: 512 }],
-    ["the worker ends without an answer", "could-not-run", { timeoutMs: 20_000, heapMb: 512, worker: worker("process.exit(1)") }],
-    ["the worker fails", "could-not-run", { timeoutMs: 20_000, heapMb: 512, worker: worker("throw new Error('made-up')") }],
-    ["the worker goes over its heap limit", "could-not-run", { timeoutMs: 20_000, heapMb: 16, worker: worker("const all = []; for (;;) all.push(new Array(10_000).fill({}));") }],
-  ])("gives a run whose %s no findings, and takes the next request", async (_label, state, limits) => {
-    let calls = 0;
-    const { port, logged } = await serve({ run: (input) => (calls++ === 0 ? superviseRun(input, limits) : runExtensionCheck(input)) });
+    ["its time is up", "stopped-after-20-seconds", supervised({ timeoutMs: 500, heapMb: 512, worker: worker("setInterval(() => {}, 1000)") }), "The check did not finish within 0.5 seconds."],
+    ["the worker ends without an answer", "could-not-run", supervised({ timeoutMs: 20_000, heapMb: 512, worker: worker("process.exit(1)") }), "The check ended without an answer."],
+    ["the worker fails", "could-not-run", supervised({ timeoutMs: 20_000, heapMb: 512, worker: worker("throw new Error('made-up')") }), "The check failed. made-up"],
+    ["the worker goes over its heap limit", "could-not-run", withoutFlags(32, EATS), expect.stringMatching(/^The check ran out of memory\. /)],
+  ])("gives a run whose %s no findings, and takes the next request", async (_label, state, first, reason) => {
+    const results = [];
+    const { port, logged } = await serve({
+      run: async (input) => {
+        const result = await (results.length === 0 ? first(input) : runExtensionCheck(input));
+        results.push(result);
+        return result;
+      },
+    });
     const answer = await ask(port, { body: small() });
+    expect(results).toEqual([{ state, reason }]);
     expect([answer.status, answer.body]).toEqual([200, { state, version }]);
     expect((await ask(port, { body: small() })).body).toEqual(clean);
     expect(logged).toEqual([`The run answered ${state}.`]);
-  });
+  }, 90_000);
 
   it("keeps the run of a client that left, and takes the next request after it", async () => {
     const { run, started } = heldRun();
