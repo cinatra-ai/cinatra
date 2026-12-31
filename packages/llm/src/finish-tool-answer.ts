@@ -61,6 +61,6 @@ export function withFinishToolAnswer<I extends { finishToolAnswer?: LlmFinishToo
   input: I,
 ): I {
   const ofCore = adapter.toolAnswerInput ? finishToolAnswer : undefined;
-  if (!ofCore && input.finishToolAnswer === undefined) return input;
+  if (!ofCore && !("finishToolAnswer" in input)) return input;
   return withCallFields<I>(input, { finishToolAnswer: ofCore } as Partial<I>);
 }

@@ -108,7 +108,7 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     expect(given.signal).toBe(signal);
     // The call gains the function, on the stream road beside the usage report, and nothing else.
     const added = road === "stream" ? { onUsageData: expect.any(Function) } : {};
-    expect(given).toEqual({ tools, signal, model: "m-2", maxSteps: 3, finishToolAnswer: expect.any(Function), ...added });
+    expect(given).toStrictEqual({ tools, signal, model: "m-2", maxSteps: 3, finishToolAnswer: expect.any(Function), ...added });
     // The input of the caller stays as it was: it may go to another adapter next.
     expect(Object.keys(input)).toEqual(["tools", "signal", "model", "maxSteps"]);
     expect(await answerOf(road, ofClass)).toEqual({ answer: [{ type: "text", text: '{"done":true}' }], message: [] });
@@ -214,14 +214,14 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     const given = await seenBy(road, input, undefined);
     if (road === "generate") expect(given).toBe(input);
     // The stream road has always added its usage report, and adds nothing else.
-    else expect(given).toEqual({ tools, model: "m-2", system: "Be brief", onUsageData: expect.any(Function) });
+    else expect(given).toStrictEqual({ tools, model: "m-2", system: "Be brief", onUsageData: expect.any(Function) });
     expect("finishToolAnswer" in given).toBe(false);
     expect(given.tools).toBe(tools);
     expect(given.tools).toHaveLength(1);
     // The one tool in the list is still the tool of the caller, and nothing in it or in the
     // input has changed: what is compared shares no object with them.
     expect(given.tools[0]).toBe(tool);
-    expect(input).toEqual({ tools: [{ ...plain(1), execute }], model: "m-2", system: "Be brief" });
+    expect(input).toStrictEqual({ tools: [{ ...plain(1), execute }], model: "m-2", system: "Be brief" });
     expect((given.tools[0] as { execute: unknown }).execute).toBe(execute);
     expect(await execute({})).toBe("x".repeat(9_000));
     expect(Object.keys(input)).toEqual(["tools", "model", "system"]);
@@ -238,13 +238,18 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     if (!forms) expect(given.finishToolAnswer).toBeUndefined();
     else expect(given.finishToolAnswer!(given.tools[0], 1)).toEqual({ answer: [{ type: "text", text: "1" }], message: [] });
     expect(input.finishToolAnswer).toBe(brought);
+    // Also not one that a getter gives only at a later read.
+    let reads = 0;
+    const late = { tools: [plain(1)], get finishToolAnswer() { return ++reads === 1 ? undefined : brought; } };
+    const givenLate = await seenBy(road, late, forms);
+    expect([givenLate.finishToolAnswer, givenLate.finishToolAnswer]).not.toContain(brought);
   });
 });
 
 it.each(NO_TOOLS)("%s takes no tools and gets the input of the caller", async (method) => {
   const input = { system: "Be brief", model: "m-2" } as unknown as Input;
   expect(await seenBy(method, input, FORMS)).toBe(input);
-  expect(input).toEqual({ system: "Be brief", model: "m-2" });
+  expect(input).toStrictEqual({ system: "Be brief", model: "m-2" });
 });
 
 it("the usage report of a stream runs the report of the caller on the input of the caller", async () => {
