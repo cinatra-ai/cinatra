@@ -1182,11 +1182,6 @@
     ],
     [
       "exports",
-      "packages/objects/src/automap/dispatcher.ts",
-      "decideDispatch"
-    ],
-    [
-      "exports",
       "packages/objects/src/claims.ts",
       "effectiveMutableBy"
     ],
@@ -1204,16 +1199,6 @@
       "exports",
       "packages/objects/src/classifier-signals.ts",
       "stripChatMessagesForClassifier"
-    ],
-    [
-      "exports",
-      "packages/objects/src/compose.ts",
-      "canCompose"
-    ],
-    [
-      "exports",
-      "packages/objects/src/compose.ts",
-      "findCompositionMatches"
     ],
     [
       "exports",
@@ -1252,11 +1237,6 @@
     ],
     [
       "exports",
-      "packages/objects/src/graphiti-client.ts",
-      "getEpisodeEntities"
-    ],
-    [
-      "exports",
       "packages/objects/src/graphiti-projection-policy.ts",
       "deriveEntitledMemoryLanes"
     ],
@@ -1273,17 +1253,7 @@
     [
       "exports",
       "packages/objects/src/mcp/handlers.ts",
-      "getInternalReadAuthzDropMetric"
-    ],
-    [
-      "exports",
-      "packages/objects/src/mcp/handlers.ts",
       "handlers"
-    ],
-    [
-      "exports",
-      "packages/objects/src/mcp/handlers.ts",
-      "onInternalReadAuthzDrop"
     ],
     [
       "exports",
@@ -1299,66 +1269,6 @@
       "exports",
       "packages/objects/src/renderer-types.ts",
       "hasReactRenderers"
-    ],
-    [
-      "exports",
-      "packages/objects/src/semantic-manifest.ts",
-      "semanticProducesSchema"
-    ],
-    [
-      "exports",
-      "packages/objects/src/sync-adapters/config-store.ts",
-      "readActiveObjectSyncAdapterConfigs"
-    ],
-    [
-      "exports",
-      "packages/objects/src/sync-adapters/config-store.ts",
-      "readAllObjectSyncAdapterConfigs"
-    ],
-    [
-      "exports",
-      "packages/objects/src/sync-adapters/config-store.ts",
-      "upsertObjectSyncAdapterConfig"
-    ],
-    [
-      "exports",
-      "packages/objects/src/taxonomy.ts",
-      "ARTIFACT_STATUSES"
-    ],
-    [
-      "exports",
-      "packages/objects/src/taxonomy.ts",
-      "OBJECT_CATEGORIES"
-    ],
-    [
-      "exports",
-      "packages/objects/src/taxonomy.ts",
-      "OBJECT_RBAC_RESOURCE_TYPES"
-    ],
-    [
-      "exports",
-      "packages/objects/src/taxonomy.ts",
-      "UI_FAMILIES"
-    ],
-    [
-      "exports",
-      "packages/objects/src/taxonomy.ts",
-      "WRAPPER_PRIMITIVES"
-    ],
-    [
-      "exports",
-      "packages/objects/src/taxonomy.ts",
-      "assertDomainNamespacedTypeId"
-    ],
-    [
-      "exports",
-      "packages/objects/src/taxonomy.ts",
-      "isKnownObjectTypeId"
-    ],
-    [
-      "exports",
-      "packages/objects/src/taxonomy.ts",
-      "uiFamilyForTypeId"
     ],
     [
       "exports",
@@ -3153,22 +3063,12 @@
     [
       "exports",
       "src/lib/static-bundle-lifecycle.ts",
-      "declaredConnectionKeys"
-    ],
-    [
-      "exports",
-      "src/lib/static-bundle-lifecycle.ts",
       "isInstalledConnectorViewLoaded"
     ],
     [
       "exports",
       "src/lib/static-bundle-lifecycle.ts",
       "listInstalledConnectors"
-    ],
-    [
-      "exports",
-      "src/lib/static-bundle-lifecycle.ts",
-      "readInstalledConnector"
     ],
     [
       "exports",
@@ -3622,6 +3522,11 @@
     ],
     [
       "types",
+      "packages/agents/src/regenerate-segment.ts",
+      "RegenerateEntry"
+    ],
+    [
+      "types",
       "packages/artifacts/src/artifact-version.ts",
       "ArtifactVersion"
     ],
@@ -3639,21 +3544,6 @@
       "types",
       "packages/mcp-server/src/runtime-server.ts",
       "NavigationTarget"
-    ],
-    [
-      "types",
-      "packages/objects/src/integration/register-types.ts",
-      "MemoryConceptEnvelope"
-    ],
-    [
-      "types",
-      "packages/objects/src/mcp/client/deterministic-client.ts",
-      "DeterministicObjectsClient"
-    ],
-    [
-      "types",
-      "packages/objects/src/types.ts",
-      "ArtifactCapabilities"
     ],
     [
       "types",
