@@ -304,7 +304,7 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
       }
     });
 
-    const save = (title: string, files: string[], orgId = org) => (id: string) =>
+    const save = (title: string, files: string[], orgId: string) => (id: string) =>
       database.upsertChatThreadInDatabase(
         {
           id, title, createdAt: at, updatedAt: at, pausedParticipants: [`${title} paused`], ownerUserId: idOf("owner"),
@@ -315,12 +315,12 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
         },
         { orgId, assistantMirrorOrgId: org, actorUserId: idOf("owner") },
       );
-    /** Every writer that takes more than one lock of a chat, and one of each that takes a single row. */
+    /** Ten writers of one chat. */
     const WRITERS: Record<string, (id: string) => unknown> = {
       "a delete": (id) => database.deleteChatThreadFromDatabase(id, mine()),
       "a delete of all own chats": () => database.deleteAllChatThreadsFromDatabase(idOf("owner")),
-      "a save that adds a pin": save("adds", ["first", "second"]),
-      "a save that takes the pins away": save("takes away", []),
+      "a save that adds a pin": save("adds", ["first", "second"], org),
+      "a save that takes the pins away": save("takes away", [], org),
       "a save in another organization": save("elsewhere", ["second"], otherOrg),
       "a save without an organization": (id) =>
         database.upsertChatThreadInDatabase({
@@ -334,28 +334,52 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
         store.answerWaitingMention({ threadId: id, messageId: "question", question: store.questionOf({ role: "user", content: "a question" })!, assistantUserId: "helper", text: "an answer", orgId: org }),
     };
 
+    /** The two deletes, each with the number of its statement that takes the chat. */
+    const TAKES_THE_CHAT: Record<string, number> = { "a delete": 4, "a delete of all own chats": 3 };
+    /** The foreign key refuses a message for a chat that is gone. */
+    const REFUSED = "23503 assistant_turns_thread_id_fkey";
+    /**
+     * How the second writer ends when it starts behind this many statements of the first one. A new
+     * turn is refused when a delete has the chat by then. Everything else is committed, a writer that
+     * finds the chat gone included: a save stores it again, the others change no row.
+     */
+    const endOfSecond = (first: string, second: string, behind: number) =>
+      second === "a new turn" && first in TAKES_THE_CHAT && behind >= TAKES_THE_CHAT[first] ? REFUSED : "committed";
+
     /** What a writer sends for this chat. */
     function statementsOf(writer: string | ((id: string) => unknown), id: string): Statement[] {
       const kept: Statement[] = (between.kept = []);
+      let error: unknown = null;
       try {
         (typeof writer === "string" ? WRITERS[writer] : writer)(id);
-      } catch {
-        // A writer that asks for the row it has written finds none here.
+      } catch (thrown) {
+        error = thrown;
       } finally {
         between.kept = null;
       }
+      // Nothing is sent here, so the new turn does not get its own row back.
+      expect(error).toEqual(writer === "a new turn" ? new Error("appendAssistantTurn: insert returned no row") : null);
       expect(kept.length).toBeGreaterThan(0);
       return kept;
     }
 
-    /** A chat with these pinned files, and `elsewhere` in the other organization. A row of the old table is left of it. */
-    async function start(files: string[], elsewhere = ["first"]): Promise<string> {
+    /** The pinned files of a chat in the one organization and in the other. */
+    type Pinned = { here: string[]; elsewhere: string[] };
+    const ONE_EACH: Pinned = { here: ["first"], elsewhere: ["first"] };
+    const NO_PIN: Pinned = { here: [], elsewhere: [] };
+
+    /** A chat with exactly these pins, and a row of the old table that is left of it. */
+    async function start(pinned: Pinned): Promise<string> {
       for (const table of ["assistant_threads", "artifact_refs", "chat_threads"]) await db.query(`DELETE FROM "${schema}".${table}`);
       const id = randomUUID();
-      for (const before of [save("before", files), save("before", elsewhere, otherOrg)]) {
+      for (const before of [save("before", pinned.here, org), save("before", pinned.elsewhere, otherOrg)]) {
         for (const { text, values } of statementsOf(before, id)) await db.query(text, values);
       }
       await db.query(`INSERT INTO "${schema}".chat_threads (id, payload) VALUES ($1, '{}')`, [id]);
+      const rows = await rowsOf(id);
+      expect(Object.fromEntries(Object.entries(rows).map(([table, all]) => [table, all.length]))).toEqual({
+        thread: 1, turns: 1, paused: 1, pins: pinned.here.length + pinned.elsewhere.length, leftover: 1,
+      });
       return id;
     }
 
@@ -396,10 +420,9 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
           await this.take(this.left.length);
           await this.client.query("COMMIT");
           return "committed";
-        })().catch(async (error: { code?: string }) => {
-          await this.client.query("ROLLBACK");
-          return String(error.code);
-        }).finally(() => { this.done = true; });
+        })().catch((error: { code?: string; constraint?: string; message: string }) =>
+          [error.code ?? error.message, error.constraint].filter(Boolean).join(" "),
+        ).finally(() => { this.done = true; });
         await vi.waitFor(async () => {
           const { n } = (await db.query("SELECT cardinality(pg_blocking_pids($1)) AS n", [this.pid])).rows[0];
           expect(this.done || n > 0).toBe(true);
@@ -413,72 +436,82 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
       }
     }
 
-    /** What the writers leave when each one waits for the one before it. */
-    const ends = new Map<string, Promise<unknown>>();
-    function inTurn(writers: string[], files: string[]) {
-      const key = JSON.stringify([writers, files]);
-      if (!ends.has(key)) ends.set(key, runInTurn(writers, files));
-      return ends.get(key);
+    /** The rows that the writers leave when each one waits for the one before it. */
+    const ends = new Map<string, Promise<Record<string, unknown[]>>>();
+    function inTurn(writers: string[], pinned: Pinned) {
+      const key = JSON.stringify([writers, pinned]);
+      if (!ends.has(key)) ends.set(key, runInTurn(writers, pinned));
+      return ends.get(key)!;
     }
-    async function runInTurn(writers: string[], files: string[]) {
-      const id = await start(files);
-      const results: Record<string, unknown> = {};
-      for (const writer of writers) {
+    async function runInTurn(writers: string[], pinned: Pinned) {
+      const id = await start(pinned);
+      for (const [place, writer] of writers.entries()) {
         const session = await Session.open(statementsOf(writer, id));
         await session.finish();
-        results[writer] = await session.result();
+        const before = writers[place - 1];
+        expect(await session.result()).toBe(before ? endOfSecond(before, writer, Infinity) : "committed");
       }
-      return { results, rows: await end(id) };
+      return end(id);
     }
     const orders = (all: string[]): string[][] =>
       all.length < 2 ? [all] : all.flatMap((one, i) => orders(all.filter((_, j) => j !== i)).map((rest) => [one, ...rest]));
 
-    /** It takes no lock of a chat, and only tests call it: beside a save it ends, but not always as if in turn. */
-    const NOT_IN_TURN = "a delete of all own chats";
+    /** Runs the two with the second one behind each statement of the first, and hands over the rows. */
+    async function besideEachOther(first: string, second: string, pinned: Pinned, check: (rows: Record<string, unknown[]>, behind: number) => void) {
+      const length = statementsOf(first, randomUUID()).length;
+      for (let behind = 1; behind <= length; behind++) {
+        const id = await start(pinned);
+        const one = await Session.open(statementsOf(first, id));
+        const two = await Session.open(statementsOf(second, id));
+        await one.take(behind);
+        await two.finish();
+        await one.finish();
+        expect({ behind, first: await one.result(), second: await two.result() }).toEqual({
+          behind, first: "committed", second: endOfSecond(first, second, behind),
+        });
+        check(await end(id), behind);
+      }
+    }
+
+    const ALL = "a delete of all own chats";
     const names = Object.keys(WRITERS);
     const pairs = names.flatMap((first) => names.filter((second) => second !== first).map((second) => [first, second] as const));
-    it.each(pairs)("%s and %s: both end, and as if one had waited for the other", async (first, second) => {
-      const allowed = [await inTurn([first, second], ["first"]), await inTurn([second, first], ["first"])];
-      const length = statementsOf(first, randomUUID()).length;
-      // The second one starts behind every statement of the first one.
-      for (let at = 1; at <= length; at++) {
-        const id = await start(["first"]);
-        const one = await Session.open(statementsOf(first, id));
-        const two = await Session.open(statementsOf(second, id));
-        await one.take(at);
-        await two.finish();
-        await one.finish();
-        const results = { [first]: await one.result(), [second]: await two.result() };
-        expect(Object.values(results)).not.toContain("40P01");
-        if (first !== NOT_IN_TURN && second !== NOT_IN_TURN) expect(allowed).toContainEqual({ results, rows: await end(id) });
-      }
+    /** The saves behind which a delete of all own chats is not serial, each with the statement from which it finds the chat and deletes it. */
+    const KNOWN_FAULT: Record<string, number> = { "a save that adds a pin": 5, "a save in another organization": 3 };
+    const isKnownFault = ([first, second]: readonly [string, string]) => second === ALL && first in KNOWN_FAULT;
+
+    it.each(pairs.filter((pair) => !isKnownFault(pair)))("%s and %s: as if one had waited for the other", async (first, second) => {
+      const allowed = [await inTurn([first, second], ONE_EACH), await inTurn([second, first], ONE_EACH)];
+      await besideEachOther(first, second, ONE_EACH, (rows) => expect(allowed).toContainEqual(rows));
     });
 
-    it.each([["a delete", NOT_IN_TURN], [NOT_IN_TURN, "a delete"]])("%s and %s of a chat without a pin: both end", async (first, second) => {
-      const length = statementsOf(first, randomUUID()).length;
-      for (let at = 1; at <= length; at++) {
-        const id = await start([], []);
-        const one = await Session.open(statementsOf(first, id));
-        const two = await Session.open(statementsOf(second, id));
-        await one.take(at);
-        await two.finish();
-        await one.finish();
-        expect([await one.result(), await two.result()]).toEqual(["committed", "committed"]);
-        expect(await rowsOf(id)).toEqual(NOTHING);
-      }
+    // The delete of all own chats takes no lock of a chat. It misses the pin that the save adds, and it can take
+    // an older pin that the save counts on. A repair of it turns these two red: they then belong to the pairs above.
+    it.each(Object.entries(KNOWN_FAULT))("known fault, older than this change (cinatra#9031): delete-all behind a save is not serial: %s", async (first, goneFrom) => {
+      const saved = await inTurn([ALL, first], ONE_EACH);
+      await besideEachOther(first, ALL, ONE_EACH, (rows, behind) => {
+        // The save adds the pin of the second file. The pin of the first file was there before it.
+        const pins = saved.pins.filter((pin) => behind === 1 || String(pin).includes('"artifact_id":"second"'));
+        expect(pins).toHaveLength(behind === 1 ? saved.pins.length : 1);
+        expect({ behind, rows }).toEqual({ behind, rows: { ...(behind < goneFrom ? saved : NOTHING), pins } });
+      });
     });
 
-    it("a delete, a save that adds a pin and a save that takes it away: all three end", async () => {
-      // red-first-expect: to not include '40P01'
+    it.each([["a delete", ALL], [ALL, "a delete"]])("%s and %s of a chat without a pin: nothing is left", async (first, second) => {
+      await besideEachOther(first, second, NO_PIN, (rows) => expect(rows).toEqual(NOTHING));
+    });
+
+    it("a delete, a save that adds pins and a save that takes them away: as if each had waited", async () => {
+      // red-first-expect: to deeply equal
       const all = ["a delete", "a save that adds a pin", "a save that takes the pins away"];
       const allowed: unknown[] = [];
-      for (const order of orders(all)) allowed.push(await inTurn(order, []));
+      for (const order of orders(all)) allowed.push(await inTurn(order, NO_PIN));
       const length = statementsOf(all[0], randomUUID()).length;
       // Each save starts behind every statement of the delete, the one that adds first.
       for (let adds = 1; adds <= length; adds++) {
         for (let takes = adds; takes <= length; takes++) {
           // No pin is there at first, so the delete finds none before the save adds them.
-          const id = await start([]);
+          const id = await start(NO_PIN);
           const [deleting, adding, taking] = [
             await Session.open(statementsOf(all[0], id)), await Session.open(statementsOf(all[1], id)), await Session.open(statementsOf(all[2], id)),
           ];
@@ -487,16 +520,17 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
           await deleting.take(takes - adds);
           await taking.finish();
           await deleting.finish();
-          const results = { [all[0]]: await deleting.result(), [all[1]]: await adding.result(), [all[2]]: await taking.result() };
-          expect(Object.values(results)).not.toContain("40P01");
-          expect(allowed).toContainEqual({ results, rows: await end(id) });
+          expect({ adds, takes, ends: [await deleting.result(), await adding.result(), await taking.result()] }).toEqual({
+            adds, takes, ends: ["committed", "committed", "committed"],
+          });
+          expect(allowed).toContainEqual(await end(id));
         }
       }
     });
 
     it("a delete holds the chat before the first row of it is gone", async () => {
       // red-first-expect: instead of rejecting
-      const id = await start(["first"]);
+      const id = await start(ONE_EACH);
       const statements = statementsOf("a delete", id);
       const deleting = await Session.open(statements);
       await deleting.take(statements.findIndex(({ text }) => /^delete/i.test(text)));
@@ -509,7 +543,7 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
       } finally {
         await other.end();
         await deleting.finish();
-        await deleting.result();
+        expect(await deleting.result()).toBe("committed");
       }
       expect(await rowsOf(id)).toEqual(NOTHING);
     });
