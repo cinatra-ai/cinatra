@@ -290,7 +290,6 @@ export function scanAgentRunIdPropagation(flow) {
   for (const edge of flow.dfes) {
     if (edge.destinationInput === "agent_run_id") addTo(runIdEdges, edge.destinationNodeRef, edge);
   }
-  const brokenEdge = brokenEdgeReaderOf(flow);
   // A call gets its values from the edges of the flow that lists it, so it is judged there.
   for (const node of listedCallsOf(flow)) {
     const runId = runIdOf(node);
@@ -363,21 +362,16 @@ export function scanAgentRunIdPropagation(flow) {
       continue;
     }
 
-    // Step 3: the DFE source must be a real StartNode-declared input,
-    // either `cinatra_run_id` (canonical) or `agent_run_id` (legacy).
-    let satisfied = false;
-    for (const e of dfeInto) {
-      if (e.sourceNodeRef !== flow.startNodeRef) continue;
-      const src = e.sourceOutput;
-      if (
+    // Step 3: the source of each DFE must be a real StartNode-declared input,
+    // either `cinatra_run_id` (canonical) or `agent_run_id` (legacy). The value of
+    // the last edge is the one the step gets, so a sound one repairs no other.
+    const satisfied = dfeInto.every(
+      ({ sourceNodeRef, sourceOutput: src }) =>
+        sourceNodeRef === flow.startNodeRef &&
         (src === "cinatra_run_id" || src === "agent_run_id") &&
         startOutputs.has(src) &&
-        flowInputs.has(src)
-      ) {
-        satisfied = true;
-        break;
-      }
-    }
+        flowInputs.has(src),
+    );
     if (!satisfied) {
       findings.push({
         code: "OAS-RUNTIME-004",
@@ -390,24 +384,6 @@ export function scanAgentRunIdPropagation(flow) {
           `"agent_run_id" (legacy variant), and that name must appear in BOTH ` +
           `the Flow root inputs[] AND the StartNode inputs[] (and its outputs[], where it declares them), ` +
           `with the StartNode in the nodes[] of the flow. ${lists}`,
-        location: `$referenced_components.${node.id} (Flow "${flow.flowId}")`,
-        source: "deterministic",
-      });
-      continue;
-    }
-
-    // Step 4: each further edge must name an output that its source has.
-    const broken = dfeInto.find((edge) => brokenEdge(edge));
-    if (broken) {
-      const { why, cure } = /** @type {{ why: string, cure: string }} */ (brokenEdge(broken));
-      findings.push({
-        code: "OAS-RUNTIME-004",
-        severity: "blocker",
-        message:
-          `A DataFlowEdge into "agent_run_id" of ApiNode "${node.id}" sources it from ` +
-          `output "${broken.sourceOutput}" of "${broken.sourceNodeRef}", but ${why}. ` +
-          `pyagentspec's Flow loader will reject this at mount, also when the input has ` +
-          `a default or another edge. ${cure} See docs/developing-agents.md.`,
         location: `$referenced_components.${node.id} (Flow "${flow.flowId}")`,
         source: "deterministic",
       });

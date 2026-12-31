@@ -601,9 +601,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      that the flow lists in its `nodes`, also when they stand with a flow around it,
      `flow.output-without-source` (OAS-RUNTIME-005) the first end node in the order of
      the flow's `nodes`, also when it stands with a flow around it, else the first of its own. A start step gives a value only when the flow lists it and it
-     has that output. The last two also
-     look whether each edge into a run id or an output, one with a default too, names a step that the flow lists in its
-     `nodes`, and an output that this step has: one of those it declares, or, when it
+     has that output. Each edge into a run id must
+     give the run from the start step, also when the input has a default. The last rule also
+     looks whether each edge into an output, one with a default too, names a step that the flow lists in its
+     `nodes`, no end step, and an output that this step has: one of those it declares, or, when it
      has no `outputs`, the inputs of a start step or the output that the flow service
      gives an ApiNode, InputMessageNode or LlmNode. It takes the edge as good when a step
      without `outputs` has them from the flow, the agent or the tool it holds, or is of
@@ -612,7 +613,9 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      braces or a quoted brace, as in `{{ ready ? {} : fallback }}`; a placeholder that
      never ends, and what follows it, is not. They judge as
      those roads do. So they do not read a flow or a step written in place elsewhere, a flow of
-     another type than `Flow`, nor a second end node, and they warn for some flows that the flow service may take: an
+     another type than `Flow`, nor a second end node. They do not judge whether the source of an
+     edge runs before the step that takes the value, whether the types at both ends of an edge
+     fit, nor whether a list of inputs or outputs has one title twice. They warn for some flows that the flow service may take: an
      output or a run id from a start step that is written in place, a condition whose own texts hold a question mark and then a colon, a
      condition in a text that no step fills in, such as a description, a flow without any
      data edge, which the flow service connects by the names, a step whose `agent_run_id`

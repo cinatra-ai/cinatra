@@ -377,7 +377,6 @@ const OUTPUTS_OF_STEPS = [
   ["a start step without outputs has its inputs", { component_type: "StartNode", inputs: [input("topic")] }, "topic", ["answer"]],
   ["a start step with outputs and no inputs has these", { component_type: "StartNode", outputs: [input("tone")] }, "tone", ["topic"]],
   ["a start step has no output that is not an input too", { component_type: "StartNode", inputs: [input("topic")], outputs: [input("topic"), input("tone")] }, "topic", ["tone"]],
-  ["an end step without outputs has its inputs", { component_type: "EndNode", inputs: [input("topic")] }, "topic", ["answer"]],
   ["a call without outputs has one", { component_type: "ApiNode" }, "response", ["body"]],
   ["a call whose outputs are null has the same one", { component_type: "ApiNode", outputs: null }, "response", ["body"]],
   ["a call with an empty list has none", { component_type: "ApiNode", outputs: [] }, null, ["response"]],
@@ -407,6 +406,8 @@ const NO_STEP_OF_THE_FLOW = [
   ["a flow that the nodes list too", withSteps({ helper: { ...helper, outputs: [input("answer")] } }, { edges: [RUN_EDGE, edge("helper", "answer", "end", "answer")] }), '"helper" is not a step'],
   ["an agent", withSteps({ helper: { component_type: "Agent", id: "helper", outputs: [input("answer")] } }, { edges: [RUN_EDGE, edge("helper", "answer", "end", "answer")] }), '"helper" is not a step'],
   ["a component without a type", withSteps({ helper: { id: "helper", outputs: [input("answer")] } }, { edges: [RUN_EDGE, edge("helper", "answer", "end", "answer")] }), '"helper" is not a step'],
+  ["another end step", withSteps({ other: { component_type: "EndNode", id: "other", outputs: [input("answer")] } }, { edges: [RUN_EDGE, edge("other", "answer", "end", "answer")] }), '"other" is an end step, which gives no value to another step'],
+  ["the end step itself", sending({ edges: [RUN_EDGE, edge("end", "answer", "end", "answer")] }), '"end" is an end step, which gives no value to another step'],
   ["a step that the flow does not list", sending({ components: { other: step({ id: "other", outputs: [input("answer")] }) }, edges: [RUN_EDGE, edge("other", "answer", "end", "answer")] }), 'the flow does not list "other" in its nodes[]'],
 ];
 NO_STEP_OF_THE_FLOW[0][1].$referenced_components.helper = { ...helper, outputs: [input("answer")] };
@@ -535,26 +536,16 @@ describe("what the flow service does not load or run is a warning of the check",
   });
 
   it.each([
-    ["an input with a default", [input("agent_run_id", { default: "" })], []],
-    ["an input with a sound edge too", [input("agent_run_id")], [RUN_EDGE]],
-    ["an input with a default and a sound edge too", [input("agent_run_id", { default: "" })], [RUN_EDGE]],
-  ])("an edge from nowhere into the run id: %s", (_, inputs, sound) => {
-    const oas = (more) => sending({ call: { inputs }, edges: [...sound, ...more, edge("call", "body", "end", "answer")] });
-    for (const [from, output, why] of [["start", "typo", '"start" has no output of that name'], ["gone", "body", 'the flow has no component "gone"']]) {
-      const found = both(oas([edge(from, output, "call", "agent_run_id")]));
-      // red-first-expect: expected [] to deeply equal
-      expect(seen(found)).toEqual([[RUN, at("call")]]);
-      if (sound.length > 0) expect(found[0].detail).toContain(`sources it from output "${output}" of "${from}", but ${why}. `);
-    }
-    if (sound.length > 0) expect(both(oas([edge("call", "body", "call", "agent_run_id")]))).toEqual([]);
-  });
-
-  it("an edge that gives another value as the run id, with a default and without", () => {
+    ["an input", {}],
+    ["an input with a default", { default: "" }],
+  ])("each edge into the run id must give the run: %s", (_, more) => {
     const inputs = [...FILLED_BY_PLATFORM, input("topic")];
-    for (const more of [{}, { default: "" }]) {
+    const oas = (...edges) => sending({ inputs, call: { inputs: [input("agent_run_id", more)] }, edges: [...edges, edge("call", "body", "end", "answer")] });
+    for (const wrong of [edge("start", "topic", "call", "agent_run_id"), edge("start", "typo", "call", "agent_run_id"), edge("gone", "body", "call", "agent_run_id"), edge("call", "body", "call", "agent_run_id")]) {
       // red-first-expect: expected [] to deeply equal
-      expect(seen(both(sending({ inputs, call: { inputs: [input("agent_run_id", more)] }, edges: [edge("start", "topic", "call", "agent_run_id"), edge("call", "body", "end", "answer")] })))).toEqual([[RUN, at("call")]]);
+      for (const edges of [[wrong], [RUN_EDGE, wrong], [wrong, RUN_EDGE]]) expect(seen(both(oas(...edges)))).toEqual([[RUN, at("call")]]);
     }
+    expect(both(oas(RUN_EDGE, RUN_EDGE))).toEqual([]);
   });
 
   it("an output with a default needs no edge, and an edge from nowhere into it is still named", () => {

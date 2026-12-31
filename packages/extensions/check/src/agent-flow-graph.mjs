@@ -291,7 +291,7 @@ const DEFAULT_OUTPUTS = new Map([
  * What the source of a data edge is. `outputs` is absent when the step does not say
  * them itself. A step that declares a list of outputs has these and no other, an
  * empty list too.
- * @typedef {{ kind: "missing" | "no-step" | "not-listed" } | { kind: "step", outputs?: Set<string> }} EdgeSource
+ * @typedef {{ kind: "missing" | "no-step" | "not-listed" | "end-step" } | { kind: "step", outputs?: Set<string> }} EdgeSource
  */
 
 /**
@@ -307,13 +307,15 @@ function edgeSourceOf(flow, name) {
   // The name of every type of step ends so, and that of no other component.
   if (typeof node.component_type !== "string" || !node.component_type.endsWith("Node")) return { kind: "no-step" };
   if (flow.listedNodes && !flow.listedNodes.has(name)) return { kind: "not-listed" };
+  // The flow is over when it runs, so no step gets a value from it.
+  if (node.component_type === "EndNode") return { kind: "end-step" };
   const outputs = outputTitlesOf(node);
   return outputs ? { kind: "step", outputs: new Set(outputs) } : { kind: "step" };
 }
 
 /**
  * A reader of the data edges of this flow. For an edge whose source does not give the
- * output that it names, it says why; pyagentspec refuses the whole flow for one such
+ * output that it names, it says why; the flow service does not load a flow with one such
  * edge, also when the input has a default or another edge. Undefined for a sound edge,
  * and for one whose source is written in place.
  * @param {FlowComponent} flow
@@ -341,6 +343,7 @@ export function brokenEdgeReaderOf(flow) {
       missing: `the flow has no component "${name}"`,
       "no-step": `"${name}" is not a step`,
       "not-listed": `the flow does not list "${name}" in its nodes[]`,
+      "end-step": `"${name}" is an end step, which gives no value to another step`,
     }[source.kind];
     return { why, cure: `Point source_node at a step in the nodes[] of the flow that produces the value.` };
   };
