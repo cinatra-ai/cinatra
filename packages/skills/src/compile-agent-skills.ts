@@ -331,6 +331,8 @@ export async function compileAndRegisterAgentSkillsForRepo(input: {
           description: skillDesc,
           content: skillContent,
           skillId,
+          // A file of its own: not the one of an installed agent, whose name the repository only claims. No package name has a dot.
+          storagePackagePath: `repository.import/${slugifyForId(dirSlug)}`,
           prefillText: "-",
         });
         result.registered.push(upserted.id);

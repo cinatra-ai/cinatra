@@ -1411,16 +1411,27 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       await expectRefused(other, alsoOf(id));
     }, 120_000);
 
-    it("changes nothing when a repository brought the folder of an installed agent, whichever is edited", async () => {
+    it("keeps the skill of an installed agent and the one that a repository brings under the same names apart", async () => {
       const agentId = "@acme/repository-agent";
       await (await agentWriters(agentId, "outline")).install();
-      const { upsertSkill } = await store();
-      // The import of a repository names a skill by the folder of the agent there.
-      const { id: other } = await upsertSkill({ type: "agent", agentId, packageName: agentId, name: "Outline", description: "", content: delivered, skillId: "custom:repository-agent:outline", prefillText: "-" });
+      const { compileAndRegisterAgentSkillsForRepo } = await import("../../../../packages/skills/src/compile-agent-skills");
+      const repoRoot = join(storePath, "source/repository");
+      const brought = delivered + "From the repository.\n";
+      // Two folders of the repository name the same package.
+      for (const folder of ["repository-agent", "copied-agent"]) {
+        await writeFiles(join(repoRoot, "agents", folder), { "package.json": JSON.stringify({ name: agentId }), "skills/outline/SKILL.md": brought + folder });
+      }
+      const load = () => compileAndRegisterAgentSkillsForRepo({ repoRoot });
+      const others = ["custom:repository-agent:outline", "custom:copied-agent:outline"];
+      expect(await load()).toEqual({ registered: expect.arrayContaining(others), skipped: [] });
       const id = `${agentId}:outline`;
-      expect(stored(other).sourcePath).toBe(stored(id).sourcePath);
-      await expectRefused(id, alsoOf(other));
-      await expectRefused(other, alsoOf(id));
+      const texts = async () => Promise.all([id, ...others].map((at) => readFile(stored(at).sourcePath, "utf8")));
+      expect(await texts()).toEqual([delivered, brought + "repository-agent", brought + "copied-agent"]);
+      for (const one of [id, ...others]) expect(await edit(one)).toMatchObject({ id: one, content: text });
+      expect(await texts()).toEqual([text, text, text]);
+      await load();
+      expect(await texts()).toEqual([text, brought + "repository-agent", brought + "copied-agent"]);
+      expect(stored(id)).toMatchObject({ content: text, agentId });
     }, 120_000);
 
     // Each row is written behind the catalog that the application has read, as a writer does that does not move its marker.

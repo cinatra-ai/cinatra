@@ -40,7 +40,7 @@ The `~` prefix namespaces user-managed and platform-managed directories away fro
 
 ### `type:"agent"` skillSlug derivation
 
-When `type` is `"agent"`, `upsertSkill` uses `skillId.split(":").pop()` to derive `skillSlug` instead of stripping the `packageId` prefix. This is necessary because the skill ID is `<scoped npm name>:<skill-folder>` (`deriveSkillRegistration`), or `custom:<dir-slug>:<skill-slug>` for an agent of an imported skill repository, so the `packageId` prefix does not match. The installer, `agent_source_compile` and the development start all use the first form: the skills of one agent have one ID and one file, whichever of them wrote last. Do not pass a `skillId` where the last `:` segment is not the intended slug.
+When `type` is `"agent"`, `upsertSkill` uses `skillId.split(":").pop()` to derive `skillSlug` instead of stripping the `packageId` prefix. This is necessary because the skill ID is `<scoped npm name>:<skill-folder>` (`deriveSkillRegistration`), or `custom:<dir-slug>:<skill-slug>` for an agent of an imported skill repository (its files lie under `~agents/repository.import/<dir-slug>/`), so the `packageId` prefix does not match. The installer, `agent_source_compile` and the development start all use the first form: the skills of one agent have one ID and one file, whichever of them wrote last. Do not pass a `skillId` where the last `:` segment is not the intended slug.
 
 ### Deprecated functions
 
