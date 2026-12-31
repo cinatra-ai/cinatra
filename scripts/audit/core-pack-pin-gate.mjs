@@ -4,7 +4,10 @@
 //
 // THE RULE IS LEXICAL. Every git-tracked core test or JSON fixture (under
 // `src/`, `packages/` or `docker/`, in a test or fixture directory or named
-// `*.test.*`, `*.spec.*` or `*.fixture.*`) is read for its strings: a
+// `*.test.*`, `*.spec.*` or `*.fixture.*`, or with a name that ends in
+// `fixture` or `fixtures`, alone or followed by `data`, in upper or lower case
+// and whatever stands before it, such as `fixtures.ts`, `cardFixtures.ts` or
+// `card-fixture-data.ts`) is read for its strings: a
 // TypeScript/JavaScript file through the TypeScript parser (string literals
 // and the cooked text of template parts; comments are dropped), a JSON fixture
 // parsed (every string value and every key). A string is a finding when it
@@ -91,7 +94,7 @@ export function isCoreTestPath(rel) {
   const parts = rel.split("/");
   const base = parts[parts.length - 1];
   if (!CORE_ROOTS.includes(parts[0]) || !/\.(?:[cm]?[jt]sx?|json)$/.test(base) || base.endsWith(".d.ts")) return false;
-  return parts.slice(0, -1).some((p) => TEST_DIRS.has(p)) || /\.(?:test|spec)\.[^.]+$/.test(base) || /\.fixture\./.test(base);
+  return parts.slice(0, -1).some((p) => TEST_DIRS.has(p)) || /\.(?:test|spec)\.[^.]+$/.test(base) || /\.fixture\./.test(base) || /fixtures?(?:[-_. ]?data)?\.[^.]+$/i.test(base);
 }
 
 /**

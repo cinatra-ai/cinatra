@@ -23,9 +23,9 @@ const DESCRIPTORS: Record<string, { packageId: string; slug: string; displayName
     slug: "social-note-connector",
     displayName: "NoteBoard",
   },
-  "note-login-connector": {
-    packageId: "@example/note-login-connector",
-    slug: "note-login-connector",
+  "social-note-login-connector": {
+    packageId: "@example/social-note-login-connector",
+    slug: "social-note-login-connector",
     displayName: "NoteBoard Login",
   },
   "contact-source-connector": {
@@ -94,13 +94,13 @@ describe("resolveAgentConfigurationNeeds — human-readable connector name", () 
     connectedPackageIds.clear();
     const summary = await resolveAgentConfigurationNeeds(
       agent("@example/list-keeper-agent", [
-        dep({ packageName: "@example/note-login-connector" }),
+        dep({ packageName: "@example/social-note-login-connector" }),
       ]),
       { userId: null },
     );
 
     const need = summary.needs.find(
-      (n) => n.packageName === "@example/note-login-connector",
+      (n) => n.packageName === "@example/social-note-login-connector",
     );
     expect(need).toBeDefined();
     expect(need!.displayName).toBe("NoteBoard Login");
@@ -125,7 +125,7 @@ describe("resolveAgentConfigurationNeeds — scope narrowing", () => {
     const summary = await resolveAgentConfigurationNeeds(
       {
         kind: "connector",
-        packageName: "@example/note-login-connector",
+        packageName: "@example/social-note-login-connector",
         dependencies: [dep({ packageName: "@example/feed-post-connector" })],
       },
       { userId: null },
@@ -139,7 +139,7 @@ describe("resolveAgentConfigurationNeeds — scope narrowing", () => {
     connectedPackageIds.clear();
     const summary = await resolveAgentConfigurationNeeds(
       agent("@example/list-keeper-agent", [
-        dep({ packageName: "@example/note-login-connector", requirement: "optional" }),
+        dep({ packageName: "@example/social-note-login-connector", requirement: "optional" }),
         dep({ packageName: "@example/mystery-connector", edgeType: "peer" }),
       ]),
       { userId: null },
@@ -153,12 +153,12 @@ describe("resolveAgentConfigurationNeeds — scope narrowing", () => {
     const summary = await resolveAgentConfigurationNeeds(
       agent("@example/list-keeper-agent", [
         dep({ packageName: "@cinatra-ai/some-skill", kind: "skill" }),
-        dep({ packageName: "@example/note-login-connector" }),
+        dep({ packageName: "@example/social-note-login-connector" }),
       ]),
       { userId: null },
     );
     expect(summary.needs.map((n) => n.packageName)).toEqual([
-      "@example/note-login-connector",
+      "@example/social-note-login-connector",
     ]);
   });
 });
@@ -209,7 +209,7 @@ describe("resolveAgentConfigurationNeeds — per-connector-authoritative (direct
   });
 
   it("does NOT descend into a facade's transitive base/oauth deps (they are not the agent's direct edges)", async () => {
-    // note-login-connector is social-note-connector's OWN required base, NOT a
+    // social-note-login-connector is social-note-connector's OWN required base, NOT a
     // direct edge of the agent. The agent card keys on the direct facade only —
     // descending into the probe-less base would leave it perpetually not-ready.
     connectedPackageIds.clear(); // nothing connected
@@ -221,7 +221,7 @@ describe("resolveAgentConfigurationNeeds — per-connector-authoritative (direct
     );
     expect(summary.needs.map((n) => n.packageName)).toEqual(["@example/social-note-connector"]);
     expect(summary.needs.map((n) => n.packageName)).not.toContain(
-      "@example/note-login-connector",
+      "@example/social-note-login-connector",
     );
   });
 });
@@ -234,11 +234,11 @@ describe("resolveConfigurationNeedsForAgents — keyed map for the card grid", (
         {
           packageName: "@example/list-keeper-agent",
           kind: "agent",
-          dependencies: [dep({ packageName: "@example/note-login-connector" })],
+          dependencies: [dep({ packageName: "@example/social-note-login-connector" })],
         },
         // a connector row — never keyed (out of scope)
         {
-          packageName: "@example/note-login-connector",
+          packageName: "@example/social-note-login-connector",
           kind: "connector",
           dependencies: [],
         },

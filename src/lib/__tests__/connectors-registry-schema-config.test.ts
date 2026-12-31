@@ -122,6 +122,10 @@ describe("schema-config connectors are listable without a setup-page loader", ()
       const entry = getConnectorRegistryEntryBySlug("example-form-connector");
       expect(entry).toBeDefined();
       expect(entry?.loadSetupPage).toBeNull();
+      // It has no loader in the generated map, unlike FORM: listing keeps it all the same.
+      const listed = listConnectorRegistryEntries().find((e) => e.slug === "example-form-connector");
+      expect(listed, "the connector without a loader is listed").toBeDefined();
+      expect(listed?.loadSetupPage).toBeNull();
       expect(() => assertSetupPagesParityWithCatalog(slugRequiresSetupPageLoader)).not.toThrow();
     } finally {
       if (published === undefined) delete host[key];
