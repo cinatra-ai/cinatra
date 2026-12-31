@@ -83,6 +83,16 @@ const openCount = async () =>
     )[0].n,
   );
 const checkCount = async () => (await sql(`SELECT count(*)::int AS n FROM "${schema}"."extension_submission_check" WHERE org_id = $1`, [org]))[0].n as number;
+/** Send what a limit refuses: no automatic check runs and none is counted. */
+async function refusedAtOnce<T>(send: () => Promise<T>): Promise<T> {
+  const before = await checkCount();
+  let ran = 0;
+  hooks.duringCheck = async () => void ran++;
+  const answer = await send();
+  hooks.duringCheck = null;
+  expect([ran, await checkCount()], "checks that ran, checks that are counted").toEqual([0, before]);
+  return answer;
+}
 const rejectAll = async () => {
   for (const kind of ["agent", "skill"] as const) await sql(`UPDATE ${tableOf(kind)} SET status = 'rejected' WHERE org_id = $1`, [org]);
 };
@@ -108,7 +118,6 @@ async function hold(text: string, values: unknown[]) {
   await session.query(text, values);
   const pid = Number((await session.query("SELECT pg_backend_pid() AS pid")).rows[0].pid);
   return {
-    pid,
     /** How many sessions wait for this one. */
     waiting: async () => (await sql("SELECT count(*)::int AS n FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))", [pid]))[0].n as number,
     release: async () => {
@@ -124,6 +133,24 @@ describe.skipIf(!url)("cinatra#8895 — the limits on submissions of every kind"
   beforeAll(async () => {
     ensurePostgresSchema();
     pool = new Pool({ connectionString: url });
+    // Each check and each submission that is written: does the session that writes it hold the lock of the organization?
+    await sql(`
+CREATE TABLE "${schema}"."write_seen" (id serial, org_id text, written text, locked boolean);
+CREATE FUNCTION "${schema}"."see_write"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+  INSERT INTO "${schema}"."write_seen" (org_id, written, locked) VALUES (NEW.org_id, TG_TABLE_NAME, EXISTS (
+    SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND pid = pg_backend_pid()
+      AND objid = (hashtext(NEW.org_id)::bigint & 4294967295)::oid));
+  RETURN NEW;
+END $$;
+CREATE TRIGGER see_new BEFORE INSERT ON "${schema}"."extension_submission_check" FOR EACH ROW EXECUTE FUNCTION "${schema}"."see_write"();
+${(["agent", "skill"] as const)
+  .map(
+    (kind) => `
+CREATE TRIGGER see_new BEFORE INSERT ON ${tableOf(kind)} FOR EACH ROW EXECUTE FUNCTION "${schema}"."see_write"();
+CREATE TRIGGER see_changed BEFORE UPDATE ON ${tableOf(kind)} FOR EACH ROW
+  WHEN (OLD.status <> 'proposed' AND NEW.status = 'proposed') EXECUTE FUNCTION "${schema}"."see_write"();`,
+  )
+  .join("")}`);
   });
   afterAll(async () => {
     await sql(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
@@ -157,7 +184,7 @@ describe.skipIf(!url)("cinatra#8895 — the limits on submissions of every kind"
     await setLimits({ openPerPerson: 3 });
     for (const kind of KINDS) expect((await submit(kind)).code, kind).toBeUndefined();
     for (const kind of KINDS) {
-      expect(await submit(kind), kind).toEqual({
+      expect(await refusedAtOnce(() => submit(kind)), kind).toEqual({
         code: "extension_submission_limit_reached", limit: "openPerPerson", max: 3,
         error:
           'The limit "Open submissions per person" is reached: one person can have at most 3 submissions waiting for a decision at ' +
@@ -206,7 +233,7 @@ describe.skipIf(!url)("cinatra#8895 — the limits on submissions of every kind"
     await setLimits({ openInOrganization: 3 });
     for (const [i, kind] of KINDS.entries()) expect((await submit(kind, `user-${i}`)).code, kind).toBeUndefined();
     for (const kind of KINDS) {
-      expect(await submit(kind), kind).toEqual({
+      expect(await refusedAtOnce(() => submit(kind)), kind).toEqual({
         code: "extension_submission_limit_reached", limit: "openInOrganization", max: 3,
         error:
           'The limit "Open submissions in the organization" is reached: all people together can have at most 3 submissions waiting for ' +
@@ -235,7 +262,7 @@ RETURNING started_at + interval '24 hours' AS room_at`,
       [org],
     );
     for (const kind of KINDS) {
-      const answer = await submit(kind);
+      const answer = await refusedAtOnce(() => submit(kind));
       expect(answer, kind).toMatchObject({ code: "extension_submission_limit_reached", limit: "checksPerPersonIn24Hours", max: 5 });
       expect(answer.error).toBe(
         'The limit "Automatic checks per person in 24 hours" is reached: one person can run at most 5 checks in 24 hours, and every ' +
@@ -245,10 +272,10 @@ RETURNING started_at + interval '24 hours' AS room_at`,
       expect(answer.retryAfter).toBe(new Date(Math.ceil(room_at.getTime() / 60_000) * 60_000).toISOString());
     }
     const [agent] = await sql(`SELECT id FROM "${schema}"."agent_creation_request" WHERE org_id = $1`, [org]);
-    const edit = (await handleAgentCreationRequestEdit(
-      request("agent_creation_request_edit", { id: agent.id, packageVersion: "0.2.0" }, "user-fennel"),
-    )) as Answer;
-    expect(edit.limit).toBe("checksPerPersonIn24Hours");
+    for (const [kind, rejected] of [["agent", agent.id], ["skill", id]] as const) {
+      await rejectAll();
+      expect((await refusedAtOnce(() => change(kind, rejected))).limit, `changed ${kind}`).toBe("checksPerPersonIn24Hours");
+    }
     // Another person has room, and the same person has in another organization.
     expect((await submit("agent", "user-moss")).code, "another person").toBeUndefined();
     const here = org;
@@ -261,7 +288,9 @@ RETURNING started_at + interval '24 hours' AS room_at`,
 WHERE id = (SELECT id FROM "${schema}"."extension_submission_check" WHERE org_id = $1 AND author_id = 'user-fennel' ORDER BY started_at LIMIT 1)`,
       [org],
     );
+    const kept = await checkCount();
     expect((await submit("skill")).code).toBeUndefined();
+    expect(await checkCount(), "the old one is deleted, the new one is stored").toBe(kept);
     expect((await submit("skill")).limit).toBe("checksPerPersonIn24Hours");
   });
 
@@ -311,23 +340,15 @@ WHERE id = (SELECT id FROM "${schema}"."extension_submission_check" WHERE org_id
     expect([await checkCount(), await openCount()]).toEqual([1, 1]);
   });
 
-  it.each(WRITERS)("the session that writes is the one that counted and holds the lock: %s", async (writer) => {
+  it.each(WRITERS)("the check and the submission are written in the transaction that holds the lock: %s", async (writer) => {
     const send = await ready(writer, "user-fennel");
-    // Reads pass, writes wait.
-    const table = await hold(`LOCK TABLE ${tableOf(writer.split(" ")[1] as Kind)} IN SHARE MODE`, []);
-    const answer = send();
-    try {
-      await vi.waitFor(async () => expect(await table.waiting()).toBe(1), soon);
-      const [{ n }] = await sql(
-        `SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND granted AND $1::int = ANY(pg_blocking_pids(pid))
-           AND objid = (hashtext($2)::bigint & 4294967295)::oid`,
-        [table.pid, org],
-      );
-      expect(n).toBe(1);
-    } finally {
-      await table.release();
-    }
-    expect((await answer).code).toBeUndefined();
+    await sql(`DELETE FROM "${schema}"."write_seen" WHERE org_id = $1`, [org]);
+    expect((await send()).code).toBeUndefined();
+    const table = writer.endsWith("agent") ? "agent_creation_request" : "extension_creation_request";
+    expect(await sql(`SELECT written, locked FROM "${schema}"."write_seen" WHERE org_id = $1 ORDER BY id`, [org])).toEqual([
+      { written: "extension_submission_check", locked: true },
+      { written: table, locked: true },
+    ]);
   });
 
   it.each(KINDS.flatMap((kind) => WRITERS.map((second) => [kind, second] as const)))(

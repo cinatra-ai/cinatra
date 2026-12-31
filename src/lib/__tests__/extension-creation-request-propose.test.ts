@@ -60,7 +60,7 @@ const NAMES = ["artifact", "skill"].flatMap((k) => ["propose", "edit", "list", "
 
 let rows: Row[];
 /** The checks counted (cinatra#8895); `refuse` stands for a limit reached at the start of a check, `full` for one reached at the write. */
-const limits = vi.hoisted(() => ({ checks: [] as unknown[], refuse: null as null | Record<string, unknown>, full: null as null | Record<string, unknown> }));
+const limits = vi.hoisted(() => ({ checks: [] as unknown[], fileChecks: 0, refuse: null as null | Record<string, unknown>, full: null as null | Record<string, unknown> }));
 vi.mock("@/lib/extension-submission-limits", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/extension-submission-limits")>()),
   startSubmissionCheck: async (input: unknown) => {
@@ -68,6 +68,15 @@ vi.mock("@/lib/extension-submission-limits", async (importOriginal) => ({
     return limits.refuse;
   },
 }));
+/** The real file check, counted. */
+vi.mock("@/lib/extension-creation-request-files", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/extension-creation-request-files")>();
+  const checkProposedFiles: typeof actual.checkProposedFiles = (...input) => {
+    limits.fileChecks++;
+    return actual.checkProposedFiles(...input);
+  };
+  return { ...actual, checkProposedFiles };
+});
 let handlers: Record<string, Handler>;
 
 /** A delegated chat member, as the tool server's actor envelope carries one. */
@@ -145,6 +154,7 @@ async function loadHandlers(): Promise<Record<string, Handler>> {
 beforeEach(() => {
   sql.respond = null;
   limits.checks.length = 0;
+  limits.fileChecks = 0;
   limits.refuse = null;
   limits.full = null;
   rows = [];
@@ -478,6 +488,7 @@ describe("cinatra#6304 — each proposal counts its check (cinatra#8895) and the
     rows[0]!.status = "rejected";
     await call("skill_creation_request_edit", { id: rows[0]!.id, files: skillFiles() });
     expect(limits.checks).toEqual(["skill", "artifact", "skill"].map((kind) => ({ orgId: "org-example", authorId: "user-member", kind })));
+    expect(limits.fileChecks).toBe(3);
     expect(rows.map((r) => r.status)).toEqual(["proposed", "proposed"]);
   });
 
@@ -490,6 +501,7 @@ describe("cinatra#6304 — each proposal counts its check (cinatra#8895) and the
     const proposed = await call("skill_creation_request_propose", { files: [] }, admin).catch(String);
     const edited = await call("skill_creation_request_edit", { id: "seed-1", files: [] }).catch(String);
     expect([proposed, edited]).toEqual([limits.refuse, limits.refuse]);
+    expect(limits.fileChecks).toBe(0);
     expect(rows.map((r) => r.status)).toEqual(["rejected"]);
   });
 
