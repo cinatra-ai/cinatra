@@ -105,6 +105,7 @@ function handlerCall(
 }
 
 async function* oneTerminalEvent() {
+  yield { id: "1-0", event: { type: "RUN_STARTED", threadId: "th1", runId: RUN } };
   yield { id: "9-0", event: { type: "RUN_FINISHED", threadId: "th1", runId: RUN } };
 }
 

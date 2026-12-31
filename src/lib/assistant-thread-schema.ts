@@ -41,6 +41,13 @@ function addConstraintIfAbsentSql(schemaName: string, table: string, constraintN
         END IF;`;
 }
 
+/** How much longer the lease of an answer is that goes on without its page (cinatra#7964).
+ *  It is renewed as often as the others, so without this time it says the same as theirs. */
+export const LONGER_WHEN_LEFT_MS = 580_000;
+export const LONGER_WHEN_LEFT = `CASE WHEN end_reason = 'left' THEN ${LONGER_WHEN_LEFT_MS} ELSE 0 END * interval '1 millisecond'`;
+/** No server renews this answer any more. Null for a turn that never had a lease. */
+export const LEASE_OVER = `lease_expires_at - ${LONGER_WHEN_LEFT} < clock_timestamp()`;
+
 /** Bootstrap DDL for `assistant_threads` (the structured thread) + `assistant_turns`
  * (one AG-UI run in a thread): the two tables, the thread FK (ON DELETE CASCADE),
  * the status/role CHECK invariants, and the org / per-thread read indexes. Spread
@@ -237,6 +244,26 @@ export function assistantThreadSchemaQueries(schemaName: string): { text: string
     // (cinatra#1216 S2). PARTIAL: legacy-mirror rows carry run_id NULL and
     // dominate the table — only runtime-minted turn rows enter the index.
     { text: `CREATE INDEX IF NOT EXISTS assistant_turns_run_id_idx ON "${s}"."assistant_turns" (run_id) WHERE run_id IS NOT NULL` },
+    // THE SERVER OWNS THE ANSWER (cinatra#7964). The start-up half of the
+    // migration `server-owned-answers`, which says what each column is for. The
+    // indexes cover only rows with a value in one of the new columns, so answers
+    // that an ended server left on `running` cannot make them fail.
+    { text: `ALTER TABLE "${s}"."assistant_turns"
+      ADD COLUMN IF NOT EXISTS message_id text,
+      ADD COLUMN IF NOT EXISTS prompt_message_id text,
+      ADD COLUMN IF NOT EXISTS answer_slot text,
+      ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz,
+      ADD COLUMN IF NOT EXISTS stop_requested_at timestamptz,
+      ADD COLUMN IF NOT EXISTS end_reason text` },
+    { text: `DO $$
+      BEGIN
+        ${addConstraintIfAbsentSql(schemaName, "assistant_turns", "assistant_turns_end_reason_check", `CHECK (end_reason IS NULL OR end_reason IN ('done', 'stopped', 'error', 'lost', 'left'))`)}
+      END $$` },
+    { text: `CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_one_running_answer_uniq ON "${s}"."assistant_turns" (thread_id, answer_slot) WHERE status = 'running' AND answer_slot IS NOT NULL` },
+    { text: `CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_answer_message_uniq ON "${s}"."assistant_turns" (thread_id, message_id) WHERE run_id IS NOT NULL AND message_id IS NOT NULL AND end_reason IS DISTINCT FROM 'lost'` },
+    { text: `CREATE INDEX IF NOT EXISTS assistant_turns_message_idx ON "${s}"."assistant_turns" (thread_id, message_id) WHERE message_id IS NOT NULL` },
+    // Who reads a running answer: the start-up half of the migration `answer-readers`.
+    { text: `ALTER TABLE "${s}"."assistant_turns" ADD COLUMN IF NOT EXISTS read_by jsonb` },
     // `assistant_thread_pause_state` (cinatra#1037 P5.6 PR1 EXPAND, core__0061):
     // structured pause/resume storage — one row per (thread, paused participant),
     // presence == paused, resume deletes the row. Post-cutover this is the

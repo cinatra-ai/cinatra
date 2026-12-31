@@ -119,6 +119,8 @@ export type AssistantTurn = {
   status: AssistantTurnStatus;
   /** Durable per-turn message content (PR1 EXPAND); null when contentless. */
   content: AssistantTurnContent | null;
+  /** Somebody stopped it, so its text can be cut. Only {@link listAssistantTurns} reads it. */
+  stopped?: true;
   createdAt: string;
   updatedAt: string;
 };
@@ -258,6 +260,7 @@ export function mapAssistantTurnRow(row: Record<string, unknown>): AssistantTurn
     // jsonb is already parsed to a JS value by the pg driver. Keep only a plain
     // object (the column CHECK enforces this at rest; the mapper stays total).
     content: toContentOrNull(row.content),
+    ...(row.stopped === true ? { stopped: true } : {}),
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
   };
@@ -1275,7 +1278,9 @@ export const RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX = "legacy:";
 
 /** Append a turn (one AG-UI run) to a thread; returns the persisted record. The
  *  FK guarantees the thread exists. Does not touch the durable event log.
- *  Fail-loud rejects explicit ids in the reserved legacy-mirror namespace. */
+ *  Fail-loud rejects explicit ids in the reserved legacy-mirror namespace.
+ *  @internal Only tests write a turn this way now: an answer gets its turn together
+ *  with its place in the conversation (cinatra#7964). */
 export function appendAssistantTurn(input: AppendAssistantTurnInput): AssistantTurn {
   ensurePostgresSchema();
   if (input.id?.startsWith(RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX)) {
@@ -1626,7 +1631,8 @@ export function listAssistantTurns(threadId: string): AssistantTurn[] {
     connectionString: getPostgresConnectionString(),
     queries: [
       {
-        text: `SELECT id, thread_id, run_id, assistant_user_id, role, status, content, created_at, updated_at
+        text: `SELECT id, thread_id, run_id, assistant_user_id, role, status, content, created_at, updated_at,
+                      status = 'completed' AND stop_requested_at IS NOT NULL AS stopped
                FROM "${schema}"."assistant_turns"
                WHERE thread_id = $1
                ORDER BY created_at, id`,

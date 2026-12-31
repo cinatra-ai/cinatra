@@ -238,9 +238,15 @@ describe("broker-auth happy path — builds the WidgetPrincipal and drives the s
     // The producer is captured; invoke it to inspect the runAssistantTurn args.
     const producer = streamAgUiChatTurn.mock.calls[0][0].runProducer;
     const send = vi.fn();
-    await producer(send, undefined);
+    const [beforeTool, beforeModel] = [async () => {}, async () => {}];
+    const stop = new AbortController().signal;
+    await producer(send, stop, undefined, beforeTool, beforeModel);
     expect(runAssistantTurn).toHaveBeenCalledTimes(1);
     const [cfg, args] = runAssistantTurn.mock.calls[0];
+    // Its model and its tools ask first whether the answer still has its place (cinatra#7964).
+    expect(args.beforeTool).toBe(beforeTool);
+    expect(args.beforeModel).toBe(beforeModel);
+    expect(args.stopSignal).toBe(stop);
     expect(cfg).toEqual({ systemSkillId: "@cinatra-ai/chat:wordpress-authoring-core" });
     expect(args.platformRole).toBe("member");
     expect(args.userId).toBe("user-7");

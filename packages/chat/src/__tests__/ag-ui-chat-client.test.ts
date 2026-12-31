@@ -659,6 +659,52 @@ describe("driveAssistantChatTurn", () => {
     expect(f.messages[0].error).toBe(reason);
   });
 
+  it("names the message of the answer, and the retry names the same one (cinatra#7964)", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi
+        .fn()
+        .mockRejectedValueOnce(new TypeError("network"))
+        .mockImplementation(async () => new Response(sseBody(turnFrames()), { status: 200 }));
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+      const drive = driveAssistantChatTurn({
+        threadId: "th1",
+        assistantId: "a1",
+        promptMessageId: "p1",
+        messages: [{ role: "user", content: "hi" }],
+        slack: false,
+        signal: new AbortController().signal,
+        ui: fakePort().port,
+      });
+      await vi.runAllTimersAsync();
+      await drive;
+      const asked = fetchMock.mock.calls.map(([, init]) => JSON.parse((init as RequestInit).body as string).answer);
+      expect(asked).toEqual([
+        { messageId: "a1", promptMessageId: "p1" },
+        { messageId: "a1", promptMessageId: "p1" },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows the general error when another answer runs in the conversation (cinatra#7964)", async () => {
+    const fetchMock = vi.fn(async () =>
+      Response.json({ code: "answer-running", error: "Another answer is still running.", runId: "r9" }, { status: 409 }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const f = fakePort();
+    await driveAssistantChatTurn({
+      threadId: "th1",
+      assistantId: "a1",
+      messages: [],
+      slack: false,
+      signal: new AbortController().signal,
+      ui: f.port,
+    });
+    expect(f.messages[0].error).toBe("Chat request failed.");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("Slack mode surfaces a caught error as an error bubble in finally", async () => {
     globalThis.fetch = vi.fn(async () => new Response("boom", { status: 500 })) as unknown as typeof fetch;
     const f = fakePort();

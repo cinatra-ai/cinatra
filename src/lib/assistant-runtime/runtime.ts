@@ -60,6 +60,7 @@ import {
   issueTurnLentActionGrant,
   type TurnBoundCard,
 } from "@/lib/lifecycle/bound-card-binding";
+import { askBeforeTools } from "./ask-before-tools";
 import type { TurnSkillDeliveryRow } from "./skill-delivery-record";
 // CONTRACT.md section 5.2 ("One source"): the turn's tool assembly, the one
 // function this turn calls and the later tool-manifest report is to call.
@@ -226,6 +227,14 @@ export type RunChatTurnArgs = {
    *  promptly instead of running to completion with nobody listening. It is only
    *  handed to the adapter, and not every adapter passes it on while it streams. */
   signal?: AbortSignal;
+  /** Asked before each tool that core runs itself. It rejects when this answer has
+   *  to end, and the tool does not start (cinatra#7964). Pass it exactly when
+   *  `turnIdentity.runId` is the run of an answer row: the token for the tools that
+   *  the provider calls then names that run. */
+  beforeTool?: () => Promise<void>;
+  /** Asked once, when all is ready and directly before the model is asked. It rejects when
+   *  this answer has to end, and then no model is asked (cinatra#7964). */
+  beforeModel?: () => Promise<void>;
   /** Aborted by a person's Stop of this answer (cinatra#7836, see
    *  `openTurnStop`). The runtime then ends the turn itself, with every
    *  provider: no further model step and no further tool that core runs. A tool
@@ -919,6 +928,7 @@ export async function runAssistantTurn(
   // USER against the pinned instance, floored to `member`. `null` = the
   // cookie-session `@cinatra` chat path, byte-identical to before.
   const widgetPrincipal = args.widgetPrincipal ?? null;
+  const answerRunId = args.beforeTool ? args.turnIdentity.runId : undefined;
 
   // Scripted-test-provider short-circuit for the public-site widget path
   // (cinatra#1919 AC3). The deterministic WP/Drupal Playwright UAT app carries
@@ -1065,6 +1075,7 @@ export async function runAssistantTurn(
       orgId: sessionOrgId,
       platformRole,
       assistant: runtimeConfig.assistant,
+      turnRunId: answerRunId,
       onDispatched: (resultText) => dispatchedResults.add(resultText),
     });
     await runScriptedChatAssistantTurn({
@@ -1377,7 +1388,7 @@ export async function runAssistantTurn(
           actor: chatActor,
           catalogState,
           lentActionGrant: turnBoundCard.grant,
-          actorToken: mintTurnActorToken(() => issueChatMcpActorToken(chatActor)),
+          actorToken: mintTurnActorToken(() => issueChatMcpActorToken(chatActor, { turnRunId: answerRunId })),
         };
       }
       resume = { kind: "self_mcp_admitted", admission };
@@ -1738,11 +1749,15 @@ export async function runAssistantTurn(
     conversationOnlyNotice,
   };
 
+  const offered = { tools, binding: chatExecutionObserver.binding };
+  const asking = args.beforeTool ? askBeforeTools(args.beforeTool, offered) : offered;
+
   try {
+    await args.beforeModel?.();
     await stream({
       provider: adapter.provider,
       actorContext,
-      ...chatExecutionObserver.binding,
+      ...asking.binding,
       // An explicit `model` pref overrides the connection default; absent, the
       // field is omitted so the call is byte-identical to the legacy chat.
       ...(modelPrefs.model ? { model: modelPrefs.model } : {}),
@@ -1761,7 +1776,7 @@ export async function runAssistantTurn(
           ? { attachments: m.attachments }
           : {}),
       })),
-      tools,
+      tools: asking.tools,
       // Per-message attachments flow through `messages[].attachments`;
       // stream resolves each user turn independently. Only the
       // resolver ports cross here.
