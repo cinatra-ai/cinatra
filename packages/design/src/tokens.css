@@ -545,7 +545,7 @@
      default pack holds no Cinatra brand colour (cinatra#5902): each of these
      names takes a shadcn value or reads a standard name. The chosen row
      (`--indigo-ink`) and its ink read the action colour; the rating stars are
-     the foreground ink and a neutral stop; the attention digit reads the
+     the muted ink and a neutral stop; the attention digit reads the
      raised ground, so it is white on the light destructive fill and dark on
      the dark one; `--brand-navy` is the dark ink on the white logo tile in
      BOTH modes, and `--logo-tile` stays white in both modes, so a connector
@@ -553,7 +553,7 @@
      `src/lib/theme/__tests__/default-pack-no-brand-colour.test.ts` holds the
      rule. */
   --indigo-ink: var(--primary);
-  --rating-star: var(--foreground);
+  --rating-star: var(--muted-foreground);
   --rating-star-muted: oklch(0.87 0 0);
   --attention-foreground: var(--surface-strong);
   --indigo-ink-foreground: var(--primary-foreground);
@@ -673,7 +673,7 @@
      default pack holds no Cinatra brand colour (cinatra#5902): each of these
      names takes a shadcn value or reads a standard name. The chosen row
      (`--indigo-ink`) and its ink read the action colour; the rating stars are
-     the foreground ink and a neutral stop; the attention digit reads the
+     the muted ink and a neutral stop; the attention digit reads the
      raised ground, so it is white on the light destructive fill and dark on
      the dark one; `--brand-navy` is the dark ink on the white logo tile in
      BOTH modes, and `--logo-tile` stays white in both modes, so a connector
@@ -681,7 +681,7 @@
      `src/lib/theme/__tests__/default-pack-no-brand-colour.test.ts` holds the
      rule. */
   --indigo-ink: var(--primary);
-  --rating-star: var(--foreground);
+  --rating-star: var(--muted-foreground);
   --rating-star-muted: oklch(0.371 0 0);
   --attention-foreground: var(--surface-strong);
   --indigo-ink-foreground: var(--primary-foreground);

@@ -10,3 +10,10 @@ export type CoreRecordKind = (typeof CORE_RECORD_KINDS)[number];
 export function artifactTypeOfCoreRecord(kind: CoreRecordKind): string | undefined {
   return GENERATED_CORE_RECORD_TYPES[kind];
 }
+
+/** The kind of core record the rows of this artifact type stand for, or null for
+ *  a type that declares none (cinatra#8061). The same bindings, read by type. */
+export function coreRecordKindOfType(objectType: string | null | undefined): string | null {
+  const declared = Object.entries(GENERATED_CORE_RECORD_TYPES).find(([, type]) => type === objectType);
+  return declared ? declared[0] : null;
+}

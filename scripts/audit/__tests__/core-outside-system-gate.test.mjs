@@ -54,7 +54,7 @@ function coreTree({
     [ALLOW_REL]: { categories: CATEGORIES, dependencies: allowDeps, [ENDPOINT_FILES]: endpointFiles, "project-tooling-calls": tooling, "install-scripts": installScripts },
     [RECORDED_REL]: {
       dependencies: recordedDeps, [HOST_STAGE]: hostStage, [HOST_RULE]: recordedHosts,
-      "connected-address-path-stage": 6, "connected-address-path": recordedPaths, [SCRIPT_RULE]: recordedScripts, [SHELL_RULE]: recordedShell,
+      "connected-address-path-stage": 8, "connected-address-path": recordedPaths, [SCRIPT_RULE]: recordedScripts, [SHELL_RULE]: recordedShell,
     },
     ...code,
   };
@@ -859,7 +859,7 @@ describe("connected-address-path", () => {
   });
 
   it.each([
-    "let p = '/kites/view'",
+    "let p = '/kites' + '/view'",
     "const p = '/kites' + '/view'",
     "function get() { return '/kites/view' } const p = get()",
   ])("does not follow a path binding in %s", (setup) => {

@@ -24,10 +24,10 @@ vi.mock("@cinatra-ai/connectors-catalog/descriptors.mjs", async (importOriginal)
   const real = await importOriginal<typeof import("@cinatra-ai/connectors-catalog/descriptors.mjs")>();
   return {
     ...real,
-    getConnectorDescriptorBySlug: (slug: string) =>
-      NEEDED.includes(slug)
-        ? { packageId: `@test/${slug}`, slug, displayName: slug }
-        : real.getConnectorDescriptorBySlug(slug),
+    getConnectorDescriptorByPackageId: (packageId: string) => {
+      const slug = NEEDED.find((name) => packageId === `@test/${name}`);
+      return slug ? { packageId, slug, displayName: slug } : real.getConnectorDescriptorByPackageId(packageId);
+    },
   };
 });
 
@@ -71,7 +71,7 @@ describe("resolveConnectorBadgeState (host badge data)", () => {
   });
 });
 
-it("a check that fails is unknown and does not refuse the start -6981", async () => {
+it("only a connection known to be missing refuses the start -6981", async () => {
   registerConnectorReadinessProbe("@test/test-failing-connector", async () => {
     throw new Error("status read blew up");
   });
@@ -93,12 +93,11 @@ it("a check that fails is unknown and does not refuse the start -6981", async ()
   expect(summary.needs.map((n) => [n.packageName, n.unknown])).toEqual([
     ["@test/test-failing-connector", true],
     ["@test/test-missing-connector", undefined],
-    ["@test/test-no-probe-connector", undefined],
+    ["@test/test-no-probe-connector", true],
   ]);
   const refusal = evaluateAgentRunReadiness({ agentIdentifier: "@test/some-agent", summary });
   expect(refusal?.unconfiguredConnectors.map((c) => c.packageName)).toEqual([
     "@test/test-missing-connector",
-    "@test/test-no-probe-connector",
   ]);
   expect(refusal?.error).not.toContain("test-failing-connector");
 });
@@ -148,7 +147,6 @@ describe("dispatch route: no top-right badge", () => {
   });
 
   it("names no status card component in the source of the route", () => {
-    // red-first-expect: the route names no status card component
     // The route test covers what is drawn; this reads the route's text only.
     const named = ["ConnectorStatusProbeCard", "ConnectionStatusCard", "ConnectionsStatusCard"].filter((card) => ROUTE_SRC.includes(card));
     expect(named, "the route names no status card component").toEqual([]);

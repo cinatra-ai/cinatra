@@ -2364,8 +2364,13 @@ async function handleAgentBuilderImport(
     // Delegate to importAgentTemplate with redirect: false (MCP handlers must not trigger Next.js redirects) and requireRuntimeMount: false
     // (cinatra#3493: this primitive RESTORES a draft and neither registers nor publishes anything, so it keeps its previous contract on an
     // instance with no agent runtime configured, while the screen’s supplied-install road requires the mount). The upsert-by-packageName path is handled inside importAgentTemplate.
+    // Because it writes no runtime files, it refuses an installed package (cinatra#7738).
     const { importAgentTemplate } = await import("../import-export-actions");
-    const result = await importAgentTemplate(zipBase64, name ?? undefined, { redirect: false, requireRuntimeMount: false });
+    const result = await importAgentTemplate(zipBase64, name ?? undefined, {
+      redirect: false,
+      requireRuntimeMount: false,
+      refuseInstalledPackage: true,
+    });
 
     return {
       templateId: result.templateId,
@@ -3017,8 +3022,10 @@ async function handleAgentBuilderGitWriteFiles(
   const packageJsonPath = join(agentRoot, "package.json");
   const skillMdPath = join(agentRoot, "skills", packageSlug, "SKILL.md");
 
+  let isNewPackage = false;
   try {
-    await mkdir(agentRoot, { recursive: true });
+    // mkdir names the first folder it made, and nothing when the package was there.
+    isNewPackage = (await mkdir(agentRoot, { recursive: true })) !== undefined;
     // cinatra/ dir kept — oas.json (written by handleAgentBuilderGitWrite) needs it.
     await mkdir(join(agentRoot, "cinatra"), { recursive: true }); // INNER pkg dir (oas.json) — not vendor
     await writeFile(packageJsonPath, JSON.stringify(parsedPackageJson, null, 2) + "\n", "utf8");
@@ -3028,8 +3035,8 @@ async function handleAgentBuilderGitWriteFiles(
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    // Best-effort cleanup so a failed write doesn't leave a partial directory behind.
-    await rm(agentRoot, { recursive: true, force: true }).catch(() => {});
+    // Best-effort cleanup of a new package. A package that existed before is never removed.
+    if (isNewPackage) await rm(agentRoot, { recursive: true, force: true }).catch(() => {});
     return { error: `Failed to write files: ${message}` };
   }
 
@@ -4581,8 +4588,9 @@ async function handleArtifactSourceWrite(
   const packageJsonPath = join(pkgRoot, "package.json");
   const skillMdPath = join(pkgRoot, "skills", packageSlug, "SKILL.md");
 
+  let isNewPackage = false;
   try {
-    await mkdir(pkgRoot, { recursive: true });
+    isNewPackage = (await mkdir(pkgRoot, { recursive: true })) !== undefined;
     await writeFile(packageJsonPath, JSON.stringify(parsedPackageJson, null, 2) + "\n", "utf8");
     if (typeof skillMd === "string" && skillMd.length > 0) {
       await mkdir(join(pkgRoot, "skills", packageSlug), { recursive: true });
@@ -4590,7 +4598,7 @@ async function handleArtifactSourceWrite(
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    await rm(pkgRoot, { recursive: true, force: true }).catch(() => {});
+    if (isNewPackage) await rm(pkgRoot, { recursive: true, force: true }).catch(() => {});
     return { error: `Failed to write files: ${message}` };
   }
 
@@ -4937,14 +4945,15 @@ async function handleSkillSourceWrite(
   const packageJsonPath = join(pkgRoot, "package.json");
   const skillMdPath = join(pkgRoot, "skills", skillSlug, "SKILL.md");
 
+  let isNewPackage = false;
   try {
-    await mkdir(pkgRoot, { recursive: true });
+    isNewPackage = (await mkdir(pkgRoot, { recursive: true })) !== undefined;
     await mkdir(join(pkgRoot, "skills", skillSlug), { recursive: true });
     await writeFile(packageJsonPath, JSON.stringify(parsedPackageJson, null, 2) + "\n", "utf8");
     await writeFile(skillMdPath, skillMd, "utf8");
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    await rm(pkgRoot, { recursive: true, force: true }).catch(() => {});
+    if (isNewPackage) await rm(pkgRoot, { recursive: true, force: true }).catch(() => {});
     return { error: `Failed to write files: ${message}` };
   }
 
@@ -5740,7 +5749,13 @@ async function handleAgentBuilderRegistryPublish(
     registryPublishConfig,
     // cinatra#6400 — the checks a version must pass before it is recorded.
     { checkPackageDir: (await import("./agent-source-review-checks")).ownRegistryRecordRefusal },
-);
+  ).catch((err: unknown) => {
+    // cinatra#8339 — a key in a file of the package: nothing was sent. The answer
+    // has the form of the other publish tools; every other failure is thrown on.
+    if (err instanceof Error && err.name === "PackageKeyRefusal") return { refusal: `Publish failed: ${err.message}` };
+    throw err;
+  });
+  if ("refusal" in result) return { error: result.refusal };
 
   // persist origin coordinates after successful publish.
   // single source of truth: scope comes from registryPublishConfig.packageScope,

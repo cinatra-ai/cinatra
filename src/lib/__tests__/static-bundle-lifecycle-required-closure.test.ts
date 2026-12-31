@@ -36,6 +36,7 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
 vi.mock("@cinatra-ai/extensions/lifecycle-primitive", () => ({
   installExtensionManifest: (...args: unknown[]) => installExtensionManifest(...args),
   sourceSwitchExtension: (...args: unknown[]) => sourceSwitchExtension(...args),
+  followSourceVersion: vi.fn(async () => ({})),
   // cinatra#951: the access-declaration cache writer (not asserted here).
   recordExtensionAccessDeclaration: async () => ({}),
   recordExtensionConnectorConnectionDeclaration: async () => ({}),

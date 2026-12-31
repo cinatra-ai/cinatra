@@ -327,9 +327,9 @@
 //   WHAT THIS STAGE READS: what requiredOnlyTree() records at run time, a
 // test that reads the signal THROUGH THE ONE READER. The test
 // scripts/ci/__tests__/required-only-signal-readers.test.mjs requires each
-// listed file to be one the ROOT suite runs, by the root suite's own file
-// list (listedReadersNotRun: `vitest list --filesOnly` with the root suite's
-// command); a listed file it does not run fails as "listed, but no
+// listed file to be one the ROOT suite or a ROOT INTEGRATION TIER runs, by
+// their own file lists (listedReadersNotRun: `vitest list --filesOnly` with
+// their commands); a listed file none of them runs fails as "listed, but no
 // required-only suite runs it", so no list entry is an exception that no run
 // ever judges (each shard judges the files its own passes ran, and every file
 // of the suite runs in exactly one shard). --check refuses a list that is not
@@ -443,7 +443,7 @@
 // scripts/ci/__tests__/required-only-tiers-not-yet-run.test.mjs takes them from scripts/audit/ci-pinned-tests-exist.mjs and fails on one that this run does not cover and scripts/ci/required-only-tiers-not-yet-run.list.json does not name (cinatra#5528).
 //
 // LIMITS, NEXT STAGE (not built). A record in an integration list would need its full-tree proof in a job with a database; no such job runs the proof today, and adding one is a workflow change (next stage).
-// The readers list takes only files of the root suite: a reader in another suite (agents, packages, root-integration-files; none today) is refused until the check reads that suite's file list (next stage, cinatra#5525).
+// The readers list takes only files of the root suite and of the root integration tiers: a reader in another suite (agents, packages, root-integration-files; none today) is refused until the check reads that suite's file list (next stage, cinatra#5525).
 // The single root integration test files a workflow runs (the suite root-integration-files) are not compared with the workflow's steps by any test: the list is written by hand from "Extension-anchor lifecycle DB tests" (next stage, cinatra#5528). The tiers a workflow runs are compared with this run by the test named above.
 // The integration suite of packages/a2a is not run here yet (next stage,
 // cinatra#5528). Before it can join: (1) packages/a2a/vitest.integration.config.ts
@@ -2172,14 +2172,27 @@ export async function derive({ root = REPO_ROOT, files } = {}) {
 }
 
 /**
- * The files of `signalReaders` and `machinery` that the root suite does not
- * run, by the root suite's own file list (suiteFiles: `vitest list
- * --filesOnly` with its command): "listed, but no required-only suite runs it".
+ * The files of `signalReaders` and `machinery` that neither the root suite nor
+ * a root integration tier runs, by their own file lists (suiteFiles: `vitest
+ * list --filesOnly` with their commands): "listed, but no required-only suite
+ * runs it".
  */
 export function listedReadersNotRun(root = REPO_ROOT) {
   const { readers, machinery } = parseReadersList(readFileSync(join(root, READERS_LIST_REL), "utf8"));
-  const runs = new Set(suiteFiles(root, suiteOf("root")));
-  return [...Object.keys(readers), ...Object.keys(machinery)].filter((f) => !runs.has(f)).sort();
+  const without = (files, suite) => {
+    const runs = new Set(suiteFiles(root, suite));
+    return files.filter((f) => !runs.has(f));
+  };
+  let left = without([...Object.keys(readers), ...Object.keys(machinery)], suiteOf("root"));
+  // The tiers of the root integration list, one after the other, only while a file is left.
+  const tiers = suiteOf("root-integration");
+  if (left.length && existsSync(join(root, tiers.list))) {
+    for (const member of Object.keys(parseGroupList(readFileSync(join(root, tiers.list), "utf8"), tiers.key))) {
+      if (!left.length) break;
+      left = without(left, packageSuite(tiers, member));
+    }
+  }
+  return left.sort();
 }
 
 /** The suite's test files (repository-relative), as vitest lists them with the suite's own command. */
