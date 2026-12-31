@@ -142,6 +142,8 @@ export const FIXES = Object.freeze({
   "manifest.connector-start-file-missing": 'Name the start file of the connector in cinatra.serverEntry. Only a connector that comes with the image of the application declares cinatra.uiSurface "bundled-react" instead.',
   "manifest.connector-visibility": "Remove cinatra.visibility from package.json and declare the scope of the connector in cinatra/config.json.",
   "manifest.skill-not-in-package": "Put the skill at skills/<name>/SKILL.md, and include the folder skills in the published files.",
+  "manifest.skill-more-than-one": "Keep one skill in the package. Publish each other skill as an extension of its own and name it in cinatra.dependencies where it is needed.",
+  "manifest.skill-file-at-another-place": "Take the reported SKILL.md out of the package, or give it another name if the skill refers to it. The one skill of the package stands at skills/<name>/SKILL.md.",
   "manifest.connector-connection-fields": "Follow the stated format or omit the invalid field, including the whole category if necessary. For setup pages keep a valid settingsOwner such as person.",
   "manifest.connector-settings-owner-advisory": "Declare who owns the settings in cinatra.settingsOwner, for example person.",
   "manifest.webhooks-shape": "List one or more objects in cinatra.webhooks.hooks with distinct kebab-case ids, handler paths like ./src/post and factory identifiers.",

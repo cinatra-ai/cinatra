@@ -1831,6 +1831,8 @@ refuses another one for a connector.
 | a connector without `cinatra.serverEntry` that does not declare `cinatra.uiSurface: "bundled-react"` | `manifest.connector-start-file-missing` |
 | a connector with `cinatra.visibility`, whatever its value | `manifest.connector-visibility` |
 | a package of kind `skill` that ships no file `skills/<name>/SKILL.md` | `manifest.skill-not-in-package` |
+| a package of kind `skill` that ships more than one file `skills/<name>/SKILL.md` | `manifest.skill-more-than-one` |
+| in a package of kind `skill`, each `SKILL.md` that is not at `skills/<name>/SKILL.md` | `manifest.skill-file-at-another-place` |
 | the retired field `cinatra.migrations` | `manifest.migrations-retired` |
 | in a connector or a skill, a `cinatra.migrationsDir` that is no path below the package, that has a backslash, that names no folder with a shipped file, or whose folder holds a visible entry that is no migration of this package (`ext_<scope>_<name>__NNNN_<description>.mjs`, each number once) | `manifest.migrations-folder-invalid` |
 
@@ -1841,10 +1843,14 @@ and once in `packages/extensions/check/src/`, compared by a test. A link in the 
 seen: the list of the shipped files holds none.
 
 The skill of a skill package is looked up by the paths of the shipped files, in a repository
-those that npm publishes. Its content, a second skill and a `SKILL.md` at another place are not
-judged; an installation refuses these with its own reading of the packaging. It also does not enter
-a folder named `dist`, `build`, `coverage`, `node_modules`, `.next`, `.turbo` or `.git`, so it does
-not find a skill with such a name, and the check does.
+those that npm publishes. The installation, core's CI gate for skills and the check find it with one
+function (`packages/extensions/check/src/skill-folders.mjs`). None of them enters a folder named
+`dist`, `build`, `coverage`, `node_modules`, `.next`, `.turbo` or `.git`: a skill with such a name
+counts as missing, and a `SKILL.md` in such a folder is not reported. The content of the file, the
+name of its folder, `cinatra.skillRole` and the form of the package name are not judged; an
+installation refuses these with its own reading of the packaging. A second skill, or a
+`SKILL.md` at another place, that a repository holds and does not publish is not reported, and an
+installation from that repository refuses it.
 
 A connector without a start file runs only from the image of the application. An uploaded
 package and a repository are refused without one, also with `"bundled-react"`; the check
