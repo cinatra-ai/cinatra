@@ -259,9 +259,15 @@ export function verifyGateNodeClaim(input: {
   return hexEquals(match[2]!, expected) ? node : null;
 }
 
-/** Whether a pause claims to be the stop for held calls. It says nothing about the signature: verify the claim. */
-export function claimsStopForHeldCalls(claim: { attestation: string } | null): boolean {
-  return claim?.attestation.startsWith("h1") === true;
+/**
+ * The form a pause's claim says it has, `g1` or `h1`, or null when it says neither. Read from the raw claim and from its
+ * attestation alone, before any other field is looked at, so a claim that says `h1` but is incomplete is still known as
+ * one. It is generous (case, blanks in front, nothing behind) and proves nothing: verify the claim.
+ */
+export function gateNodeClaimForm(claim: unknown): "g1" | "h1" | null {
+  const attestation = claim && typeof claim === "object" ? (claim as { attestation?: unknown }).attestation : null;
+  const said = typeof attestation === "string" ? /^\s*(g1|h1)/i.exec(attestation) : null;
+  return said ? (said[1]!.toLowerCase() as "g1" | "h1") : null;
 }
 
 // cinatra#3745: the s2 pair binds the step to the source of the assistant that

@@ -58,7 +58,7 @@ type SourceVerifyInput = {
 const api = runToken as unknown as {
   verifyRunStepAttestation: (input: StepVerifyInput) => string | null;
   verifyGateNodeClaim: (input: GateVerifyInput) => string | null;
-  claimsStopForHeldCalls: (claim: { attestation: string } | null) => boolean;
+  gateNodeClaimForm: (claim: unknown) => "g1" | "h1" | null;
   verifySourceBoundRunStep?: (input: SourceVerifyInput) => Record<string, string> | null;
   RUN_STEP_NODE_HEADER: string;
   RUN_STEP_ATTESTATION_HEADER: string;
@@ -272,12 +272,14 @@ describe("the stop for held calls (h1, cinatra#6469)", () => {
     }
   });
 
-  // red-first-expect: api.claimsStopForHeldCalls is not a function
-  it("a claim says it is the stop by its form alone, whatever its signature and its node", () => {
-    for (const attestation of [`h1:${H1}`, "h1:", "h1", "h1:wrong"]) expect(api.claimsStopForHeldCalls({ attestation })).toBe(true);
-    for (const attestation of [`g1:${G1}`, "g1:", "", "h", `s1:1:${H1}`]) expect(api.claimsStopForHeldCalls({ attestation })).toBe(false);
-    expect(api.claimsStopForHeldCalls({ node: "h1", attestation: `g1:${G1}` } as never)).toBe(false);
-    expect(api.claimsStopForHeldCalls(null)).toBe(false);
+  // red-first-expect: api.gateNodeClaimForm is not a function
+  it("the form is read from the attestation alone, whatever the signature and the other fields are", () => {
+    for (const attestation of [`h1:${H1}`, "h1:", "h1", "h1:wrong", `H1:${H1}`, ` h1:${H1}`]) {
+      for (const rest of [{ node: NODE }, {}, { node: "" }, { node: 42 }, { node: "g1:" }]) expect(api.gateNodeClaimForm({ ...rest, attestation })).toBe("h1");
+    }
+    for (const attestation of [`g1:${G1}`, "g1:", "g1"]) expect(api.gateNodeClaimForm({ node: "h1", attestation })).toBe("g1");
+    for (const attestation of ["", "h", "made-up h1:", `s1:1:${H1}`, 42, null, undefined, [`h1:${H1}`]]) expect(api.gateNodeClaimForm({ node: "h1", attestation })).toBeNull();
+    for (const claim of [null, undefined, `h1:${H1}`, 42, [], {}]) expect(api.gateNodeClaimForm(claim)).toBeNull();
   });
 });
 

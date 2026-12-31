@@ -109,8 +109,10 @@ const LONGEST_STEP = "s".repeat(256 - decisionNode("").length);
 const PERSON = { actorType: "human", source: "ui", userId: USER } as never;
 const taskOf = (run: Seeded) => `task-${run.runId}`;
 
-/** `resumed`: the answer belongs to no first dispatch. `says`: the attestation in place of the one the runtime signs. */
-type Stop = { resumed?: boolean; leg?: number; key?: string; step?: string; task?: string; context?: string; names?: string | null; ofRun?: Partial<AgentRunRecord>; says?: string; state?: string };
+/** `resumed`: the answer belongs to no first dispatch. `says`: the attestation in place of the one the runtime signs. `bent`: what is done to the whole answer. */
+type Stop = { resumed?: boolean; leg?: number; key?: string; step?: string; task?: string; context?: string; names?: string | null; ofRun?: Partial<AgentRunRecord>; says?: string; state?: string; bent?: (task: Report, run: Seeded) => void };
+/** The answer of the runtime, for a test that takes a part of it away or changes it. */
+type Report = { id?: unknown; contextId?: unknown; status: { state?: string; message?: unknown }; history?: Array<{ role?: string; parts: unknown[]; metadata?: Record<string, unknown> & { cinatra_gate_node?: unknown } }> };
 
 /** The signature of `form` for a pause of the run. */
 function signed(run: Seeded, over: Stop = {}, form = "h1"): string {
@@ -121,14 +123,16 @@ const claimOf = (run: Seeded, over: Stop = {}) => ({ node: over.step ?? STEP, at
 
 /** The runtime stops after the AI step and answers the first dispatch with that task and the claim it signs. */
 async function stopAfterStep(run: Seeded, over: Stop = {}): Promise<void> {
+  const report = {
+    id: over.task ?? taskOf(run), contextId: over.names === undefined ? over.context ?? run.contextId : over.names ?? undefined,
+    status: { state: over.state ?? "input-required", message: { parts: [] } }, metadata: {},
+    history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: claimOf(run, over) } }],
+  };
+  over.bent?.(report as Report, run);
   await execution.handleFirstDispatchTaskState({
     runId: run.runId, authority: AUTHORITY, fromStatus: "running", leg: over.leg ?? 1, attemptGeneration: over.resumed ? undefined : 0,
     run: { ...(await store.readAgentRunById(run.runId))!, resetGeneration: 0, ...over.ofRun },
-    task: {
-      id: over.task ?? taskOf(run), contextId: over.names === undefined ? over.context ?? run.contextId : over.names ?? undefined,
-      status: { state: over.state ?? "input-required", message: { parts: [] } }, metadata: {},
-      history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: claimOf(run, over) } }],
-    } as never,
+    task: report as never,
   });
 }
 
@@ -287,8 +291,8 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
       surfacedValues: { heldCallIds: [id] }, heldCallsLeg: 2, attemptGeneration: 0 });
     await a2a.rememberLatestWayflowGateTask(run.runId, task);
   };
-  /** All that is stored of the run, and what its log was told of its end. */
-  const all = async (run: Seeded) => [await one(`SELECT * FROM ${T("agent_runs")} WHERE id = $1`, [run.runId]), await decisionsOf(run), await stopOf(run), failedEndsOf(run),
+  /** All that is stored of the run, the claim kept for the task of a late report too, and what its log was told of its end. */
+  const all = async (run: Seeded) => [await a2a.resolveWayflowGateNodeClaim(run.runId, "another-task"), await one(`SELECT * FROM ${T("agent_runs")} WHERE id = $1`, [run.runId]), await decisionsOf(run), await stopOf(run), failedEndsOf(run),
     (await admin.query(`SELECT * FROM ${T("connector_instance_pending_call")} WHERE run_id = $1 ORDER BY id`, [run.runId])).rows];
   const waitsLater = async (run: Seeded) => {
     await answered(run);
@@ -355,6 +359,77 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     }
   });
 
+  const claimIn = (task: Report) => task.history![0]!.metadata!.cinatra_gate_node as { node?: unknown; attestation: unknown };
+  // Every part of the report that a reading of the claim can miss or drop. What says h1 is verified or fails: it is never a pause.
+  it.each<[string, (task: Report, run: Seeded) => void]>([
+    ["the step is missing", (task) => { delete claimIn(task).node; }],
+    ["the step is empty, and signed so", (task, run) => { task.history![0]!.metadata!.cinatra_gate_node = claimOf(run, { step: "" }); }],
+    ["the step is null", (task) => { claimIn(task).node = null; }],
+    ["the step is a number, and signed as its text", (task, run) => { task.history![0]!.metadata!.cinatra_gate_node = { ...claimOf(run, { step: "42" }), node: 42 }; }],
+    ["the form is in capitals", (task) => { claimIn(task).attestation = String(claimIn(task).attestation).replace("h1", "H1"); }],
+    ["a blank stands before the form", (task) => { claimIn(task).attestation = ` ${claimIn(task).attestation}`; }],
+    ["a line feed stands after the signature", (task) => { claimIn(task).attestation = `${claimIn(task).attestation}\n`; }],
+    ["the task has no id", (task) => { delete task.id; }],
+    ["the id of the task is a number, and signed as its text", (task, run) => { task.id = 42; task.history![0]!.metadata!.cinatra_gate_node = claimOf(run, { task: "42" }); }],
+    ["the conversation is a number, and signed as its text", (task, run) => { task.contextId = 42; task.history![0]!.metadata!.cinatra_gate_node = claimOf(run, { context: "42" }); }],
+    ["the task is completed", (task) => { task.status.state = "completed"; }],
+    ["the task still works", (task) => { task.status.state = "working"; }],
+    ["the task names no state", (task) => { delete task.status.state; }],
+    ["the claim stands on the message of its status only", (task) => { task.status.message = task.history!.pop(); }],
+    ["its history is no list, and the claim stands on the message of its status", (task) => { task.status.message = task.history!.pop(); task.history = {} as never; }],
+    ["the claim stands on a message before the last one", (task) => { task.history!.push({ role: "agent", parts: [] }); }],
+    ["the last message has a pause of the other form, rightly signed", (task, run) => { task.history!.push({ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: STEP, attestation: signed(run, {}, "g1") } } }); }],
+    ["its message names no role", (task) => { delete task.history![0]!.role; }],
+    ["its message is one of the user", (task) => { task.history![0]!.role = "user"; }],
+  ])("a report that says h1 is never an ordinary pause. %s: the run ends as failed, and its call with it", async (_name, bent) => {
+    const run = await seedRun();
+    const id = await leaveCall(run);
+    await stopAfterStep(run, { bent });
+    expect(await runRow(run)).toEqual({ status: "failed", error: expect.stringMatching(/^publish_gate_unverified: /) });
+    expect([await decisionsOf(run), await callRow(id), await gateTaskOf(run), await a2a.resolveWayflowGateNodeClaim(run.runId, taskOf(run)), failedEndsOf(run)])
+      .toEqual([[], { status: "cancelled", args: null }, [null, null], null, 1]);
+  });
+
+  it.each<[string, (task: Report, run: Seeded) => void]>([
+    ["a message with a pause of the other form stands before it", (task, run) => { task.history!.unshift({ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: STEP, attestation: signed(run, {}, "g1") } } }); }],
+    ["a message of the user stands after it", (task) => { task.history!.push({ role: "user", parts: [] }); }],
+    ["its message is one of the assistant", (task) => { task.history![0]!.role = "assistant"; }],
+    ["its status has the message too", (task) => { task.status.message = task.history![0]; }],
+    ["its status has no message", (task) => { delete task.status.message; }],
+  ])("the stop is known by the last message of the agent. %s: the run stops", async (_name, bent) => {
+    const run = await seedRun();
+    const id = await leaveCall(run);
+    await stopAfterStep(run, { bent });
+    expect([await runRow(run), (await decisionsOf(run)).map((row) => [row.status, JSON.parse(row.surfaced_values as string)]), await stopOf(run)])
+      .toEqual([{ status: "pending_approval", error: null }, [["parked", { heldCallIds: [id] }]], [taskOf(run), taskOf(run), run.contextId, claimOf(run)]]);
+  });
+
+  it.each([undefined, "", "another key"])("a report that says h1 is never an ordinary pause. The key here is %j: the run ends as failed", async (key) => {
+    const run = await seedRun();
+    const id = await leaveCall(run);
+    vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", key);
+    try {
+      await stopAfterStep(run);
+    } finally {
+      vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", KEY);
+    }
+    expect([await runRow(run), await decisionsOf(run), (await callRow(id))?.status]).toEqual([{ status: "failed", error: expect.stringMatching(/^publish_gate_unverified: /) }, [], "cancelled"]);
+  });
+
+  it.each<[string, (task: Report) => void]>([
+    ["it has no history", (task) => { delete task.history; }],
+    ["its message has no metadata", (task) => { delete task.history![0]!.metadata; }],
+    ["its message has no claim", (task) => { delete task.history![0]!.metadata!.cinatra_gate_node; }],
+    ["its claim has no attestation", (task) => { delete (claimIn(task) as { attestation?: unknown }).attestation; }],
+    ["its attestation is no text", (task) => { claimIn(task).attestation = [claimIn(task).attestation]; }],
+    ["only the step is called h1", (task) => { task.history![0]!.metadata!.cinatra_gate_node = { node: "h1:", attestation: "" }; }],
+  ])("a report that says no form is an ordinary pause, as before. %s: the run waits, with no decision", async (_name, bent) => {
+    const run = await seedRun();
+    const id = await leaveCall(run);
+    await stopAfterStep(run, { bent });
+    expect([await runRow(run), await decisionsOf(run), (await callRow(id))?.status, failedEndsOf(run)]).toEqual([{ status: "pending_approval", error: null }, [], "pending", 0]);
+  });
+
   const NAMED_ALIKE = decisionNode(STEP);
   it("its decision is never found as the one of a publishing step, also when its author gave that step the same name", async () => {
     const run = await seedRun();
@@ -397,13 +472,12 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     expect(await decisionsOf(run)).toEqual([]);
   });
 
-  it.each<[string, Stop, string]>([["does not say that the run waits", { state: "completed" }, "completed"], ["belongs to no first dispatch", { resumed: true }, "pending_approval"]])(
-    "an answer with the claim of the stop that %s is no stop: it goes its own way, with no decision", async (_name, over, status) => {
-      const run = await seedRun();
-      await leaveCall(run);
-      await stopAfterStep(run, over);
-      expect([(await runRow(run))?.status, await decisionsOf(run)]).toEqual([status, []]);
-    });
+  it("an answer with the claim of the stop that belongs to no first dispatch is no stop yet: it goes its own way, with no decision", async () => {
+    const run = await seedRun();
+    await leaveCall(run);
+    await stopAfterStep(run, { resumed: true });
+    expect([(await runRow(run))?.status, await decisionsOf(run)]).toEqual(["pending_approval", []]);
+  });
 
   it("the decision that is written last is the newest, also when the transaction of the stop began before the other decision", async () => {
     const run = await seedRun();

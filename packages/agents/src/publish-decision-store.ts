@@ -141,7 +141,7 @@ function deserialize(row: StoredRow): PublishDecisionRow {
   // The count of publishing calls in flight is the call check's own state (claimPublishCall), never part of the record.
   // The release basis is read as one of its two values (checked above); a row read without the column carries none.
   // cinatra#5983: the first call's time is not part of the record either: nothing reads it yet.
-  // cinatra#6469: nor is the leg of a stop for held calls: only reportComesAfterStop asks for it, in its own read.
+  // cinatra#6469: nor is the leg of a stop for held calls: only conditions of a query ask for it.
   const { callsInFlight: _inFlight, releaseBasis: _basis, firstCallAt: _firstCall, heldCallsLeg: _leg, ...record } = row;
   // cinatra#6437: a stored `infinity` (no expiry) reads as an invalid Date from the driver; it is answered as null.
   const expiresAt = record.expiresAt instanceof Date && Number.isFinite(record.expiresAt.getTime()) ? record.expiresAt : null;

@@ -36,7 +36,7 @@ class StopRefused extends Error {
 }
 const FAILURE: Partial<Record<StopRefused["code"], string>> = {
   no_waiting_call: "held_calls_missing: the calls this step left for a person could not be found",
-  unverified_claim: "publish_gate_unverified: the pause carries no verified step claim",
+  unverified_claim: "publish_gate_unverified: the stop for held calls could not be verified",
 };
 const NOT_RECORDED = "publish_decision_unrecorded: the publish decision could not be recorded";
 
@@ -66,15 +66,15 @@ const changesNothing = (err: unknown): boolean =>
  * pause overwrites the one for the latest task, and the other is only read for its own.
  *
  * A stop that cannot be recorded ends the run as failed. Both moves land only while the run stands as the report found
- * it, at the same attempt and leg, with no stop of this leg recorded; a late or repeated report changes nothing. A fault
+ * it, at the same attempt and leg, with no stop of this leg recorded; any other report changes nothing. A fault
  * in the end itself is a StopReportNotEndedError.
  */
 export async function tellStopForHeldCalls(args: {
   run: AgentRunRecord;
   fromStatus: Parameters<typeof transitionRunStatus>[1];
-  task: { id: string; contextId?: string | null };
-  /** What the pause claims, as the answer carries it. The signature may be wrong. */
-  claim: { node: string; attestation: string };
+  task: { id: string; contextId?: string | null; status?: { state?: unknown } };
+  /** What the pause claims, raw: any part of it can be missing or wrong. */
+  claim: unknown;
   attemptGeneration: number;
   /** The leg this dispatch started. */
   leg: number;
@@ -89,7 +89,8 @@ export async function tellStopForHeldCalls(args: {
   try {
     const contextId = task.contextId || run.a2aContextId;
     const stepId = verifyGateNodeClaim({ key: process.env.CINATRA_CONTEXT_ATTEST_KEY, contextId, taskId: task.id, claim, form: "h1" });
-    if (stepId === null) throw new StopRefused("unverified_claim");
+    // The runtime waits at its stop: no other state of the task is one, whatever is signed.
+    if (stepId === null || task.status?.state !== "input-required") throw new StopRefused("unverified_claim");
     await transitionRunStatus(run.id, fromStatus, "pending_approval", {
       attemptGeneration,
       pauseTaskId: task.id,
@@ -106,7 +107,7 @@ export async function tellStopForHeldCalls(args: {
         // Always written: another answer may have named another conversation since this run was read. The resume reads it here.
         if (contextId) await updateAgentRunA2AContextId(run.id, contextId, tx);
         await rememberLatestWayflowGateTask(run.id, task.id);
-        await rememberWayflowGateNodeClaim(run.id, task.id, claim);
+        await rememberWayflowGateNodeClaim(run.id, task.id, claim as { node: string; attestation: string }); // verified above
       },
     }, authority);
   } catch (err) {

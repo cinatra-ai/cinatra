@@ -791,7 +791,8 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     const sent = (sendTask.mock.calls.at(-1)![0] as { message: { contextId: string } }).message.contextId;
     expect(sent).toMatch(/./);
     expect(told).toHaveBeenCalledTimes(1);
-    expect(told.mock.calls[0]![0]).toMatchObject({ run: { a2aContextId: sent }, task: { id: "task-1" } });
+    // The leg and the attempt of this dispatch go with it: with others the stop would count as late.
+    expect(told.mock.calls[0]![0]).toMatchObject({ run: { a2aContextId: sent }, task: { id: "task-1" }, leg: 7, attemptGeneration: 0 });
     expect(told.mock.calls[0]![0].task.contextId).toBeUndefined();
     told.mockRestore();
   });

@@ -633,7 +633,7 @@ import {
   mintRunToken,
   CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY,
   refusedAnswerReason,
-  claimsStopForHeldCalls,
+  gateNodeClaimForm,
   verifyGateNodeClaim,
 } from "@/lib/agent-run-token";
 import { assertNoOpenPublishDecision, holdRunAtPublishGate } from "./publish-decision-actions";
@@ -835,6 +835,16 @@ export const CINATRA_GATE_NODE_CARRIER_PREFIX = "cinatra-gate-node-";
 
 type GateNodeHistoryMessage = HistoryMessage & { metadata?: unknown };
 
+const lastAgentMessage = (history: ReadonlyArray<GateNodeHistoryMessage>) =>
+  history.slice().reverse().find((m) => m?.role === "agent" || m?.role === "assistant");
+
+/** What stands under the claim's key on a message, unread and unchecked. */
+function rawGateNodeClaim(message: GateNodeHistoryMessage | undefined): unknown {
+  const metadata = message?.metadata;
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return undefined;
+  return (metadata as Record<string, unknown>)[CINATRA_GATE_NODE_METADATA_KEY];
+}
+
 /**
  * Read the pause claim from the LAST agent message of `history`. Answers
  * `{ node, attestation }` (both non-empty strings) or null for any other
@@ -844,13 +854,7 @@ export function extractCinatraGateNodeClaim(
   history: ReadonlyArray<GateNodeHistoryMessage> | undefined,
 ): { node: string; attestation: string } | null {
   if (!history || history.length === 0) return null;
-  const lastAgent = history
-    .slice()
-    .reverse()
-    .find((m) => m?.role === "agent" || m?.role === "assistant");
-  const metadata = lastAgent?.metadata;
-  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return null;
-  const claim = (metadata as Record<string, unknown>)[CINATRA_GATE_NODE_METADATA_KEY];
+  const claim = rawGateNodeClaim(lastAgentMessage(history));
   if (!claim || typeof claim !== "object" || Array.isArray(claim)) return null;
   const { node, attestation } = claim as { node?: unknown; attestation?: unknown };
   if (typeof node !== "string" || node.length === 0) return null;
@@ -2419,11 +2423,14 @@ export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateA
   // cinatra#6469: the runtime says that the run stands at its stop for held calls. Only a first dispatch names the
   // generation of its attempt; every other answer goes the way below. The outputs of the finished steps are not stored
   // here yet, so the leg stays open, as behind any work that is not stored.
+  // The form of the claim decides alone: a task that says h1 on any message of its list or status is verified or ends the run as failed,
+  // whatever its state and its other fields are. Verified is the claim of the last agent message, where the runtime puts it.
   const { runId, run, fromStatus, task, authority, attemptGeneration } = args;
-  const claim = attemptGeneration !== undefined && task.status?.state === "input-required"
-    ? extractCinatraGateNodeClaim((task as { history?: ReadonlyArray<GateNodeHistoryMessage> }).history) : null;
-  if (attemptGeneration !== undefined && claim && claimsStopForHeldCalls(claim)) {
-    await tellStopForHeldCalls({ run, fromStatus, task, claim, attemptGeneration, leg: args.leg ?? run.executionLeg ?? 0, authority,
+  const told = task as { history?: unknown; status?: { message?: unknown } };
+  const history = Array.isArray(told.history) ? told.history as ReadonlyArray<GateNodeHistoryMessage> : [];
+  if (attemptGeneration !== undefined && [...history, told.status?.message as GateNodeHistoryMessage | undefined]
+    .some((message) => gateNodeClaimForm(rawGateNodeClaim(message)) === "h1")) {
+    await tellStopForHeldCalls({ run, fromStatus, task, claim: rawGateNodeClaim(lastAgentMessage(history)), attemptGeneration, leg: args.leg ?? run.executionLeg ?? 0, authority,
       announceFailed: (error) => announceFailedEnd({ runId, error, attemptGeneration }) });
     return;
   }
