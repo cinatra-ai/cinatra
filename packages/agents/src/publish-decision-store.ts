@@ -623,11 +623,12 @@ export async function readOpenDecisionForRun(runId: string): Promise<PublishDeci
 
 /** The newest decision of the run's current attempt, whatever its status: the one a resume of the run must read.
  *  `orEarlierAttempt`: when the current attempt has none, the newest decision of an earlier attempt instead (`current`
- *  false), in the same read, so a caller also learns whether the run ever met a publish gate. */
-export async function readLatestDecisionForRun(runId: string, opts?: { orEarlierAttempt?: boolean }): Promise<(PublishDecisionRow & { current: boolean }) | null> {
+ *  false), in the same read, so a caller also learns whether the run ever met a publish gate. `executor`: the transaction
+ *  to read in. */
+export async function readLatestDecisionForRun(runId: string, opts?: { orEarlierAttempt?: boolean }, executor: Pick<typeof db, "select"> = db): Promise<(PublishDecisionRow & { current: boolean }) | null> {
   const d = agentRunPublishDecisions;
   const anyAttempt = opts?.orEarlierAttempt === true;
-  const [row] = await db
+  const [row] = await executor
     .select({ ...getTableColumns(d), current: CURRENT_ATTEMPT })
     .from(d)
     .where(and(eq(d.runId, requireText(runId, "runId")), anyAttempt ? undefined : CURRENT_ATTEMPT))
