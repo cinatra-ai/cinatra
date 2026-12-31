@@ -867,11 +867,12 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
         })
       : null;
   const own = ownPackage ? await findVisibleAssistantByPackage(ownPackage, caller) : null;
+  const answersHere = own?.delivery === "host-runtime" ? own : null;
   // Gone for this person, or paused in this chat: nobody answers in its place.
-  if (ownPackage && (!own || listPausedParticipants(threadId).includes(own.assistantUserId ?? ""))) {
+  const away = answersHere ? listPausedParticipants(threadId).includes(answersHere.assistantUserId ?? "") : !own;
+  if (ownPackage && away) {
     return Response.json({ error: "Assistant not found" }, { status: 404 });
   }
-  const answersHere = own?.delivery === "host-runtime" ? own : null;
   if (named === CINATRA_SELECTOR || (named === undefined && !answersHere)) {
     runProducer = (send, signal, turnIdentity) =>
       runChatTurn({

@@ -431,9 +431,10 @@ describe("the assistant that answers a turn", () => {
       expect(appendAssistantTurn).not.toHaveBeenCalled();
     });
 
-  it("is Cinatra in the chat of an assistant that answers through an outside service", async () => {
+  it.each([["", []], [", also while that one is paused", ["au-own"]]])("is Cinatra in the chat of an assistant that answers through an outside service%s", async (_when, arePaused) => {
     // red-first-pin: is Cinatra in the chat of an assistant that answers through an outside service
     stored({ assistantPackage: LOCAL });
+    paused = arePaused;
     readVisibleRegistry.mockResolvedValue([builtin, { ...own, delivery: "webhook" }]);
     await run(turn);
     expect(answered()).toEqual(["cinatra"]);

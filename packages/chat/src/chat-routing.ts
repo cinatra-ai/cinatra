@@ -5,7 +5,7 @@
 // resolution itself stays in ./actions (resolveMessageRouting); this module
 // owns the CLIENT-side decisions around it: the cheap synchronous Slack-mode
 // entry check, the mention-state message transforms, and the dispatch plan
-// derived from a routing result. All logic is moved unchanged; each helper is
+// derived from a routing result. Each helper is
 // a pure function so the contracts are unit-testable.
 
 import type { Mention } from "./types";
