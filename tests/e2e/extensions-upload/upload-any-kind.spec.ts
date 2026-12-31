@@ -697,7 +697,8 @@ for (const palette of PALETTES) {
         // lives at /configuration/extensions/upload, so a prefix match would
         // have let the ARTIFACT kind "arrive" at its own listing without ever
         // leaving the form — a green cell for a navigation that never happened.
-        await page.waitForURL(new RegExp(`${observable}/?(?:[?#].*)?$`), { timeout: 60_000 });
+        // Only the skills catalog is opened with a query: the search for the package.
+        await page.waitForURL(new RegExp(kind === "skill" ? `${observable}/?(?:[?#].*)?$` : `${observable}/?$`), { timeout: 60_000 });
         await applyPalette(page, palette);
         // The package itself is on the surface that kind is listed on. The
         // agents listing titles a card with the flow's OWN declared name and
