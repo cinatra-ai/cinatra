@@ -38,6 +38,16 @@ function unreadableSentence(message) {
 const withoutQuotedText = (finding) =>
   finding.detail.startsWith(NO_JSON) ? { ...finding, detail: `not valid JSON${atLine(jsonLine(finding.detail))}.` } : finding;
 
+// A run judges a submission, and there a model need that package.json does not
+// state as the flow does refuses the package. The install and CI keep these as
+// advice (cinatra#3828).
+const REFUSED_IN_A_RUN = new Set([
+  "manifest.agent-llm-requirements-missing",
+  "manifest.agent-llm-requirements-differs",
+  "manifest.agent-llm-requirements-malformed",
+]);
+const asInARun = (finding) => (REFUSED_IN_A_RUN.has(finding.rule) ? { ...finding, severity: "error" } : finding);
+
 /** A list in another form is a fault of the caller, and is not read as other bytes. */
 function requireFileList(files) {
   if (!Array.isArray(files)) throw new TypeError("The files must be given as a list.");
@@ -56,7 +66,7 @@ function requireFileList(files) {
  * three functions of the check in a test: a fault of one of them is thrown on.
  */
 export async function findingsOf(input, checks) {
-  return (await ruleFindings(input, checks)).map(withoutQuotedText);
+  return (await ruleFindings(input, checks)).map(withoutQuotedText).map(asInARun);
 }
 
 async function ruleFindings({ bytes, files }, checks = {}) {
