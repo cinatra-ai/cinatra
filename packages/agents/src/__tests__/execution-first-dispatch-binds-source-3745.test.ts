@@ -780,19 +780,23 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
   });
 
   // red-first-expect: tellStopForHeldCalls
-  it("a stop for held calls is told with the answer as it came, and with the conversation, the leg and the attempt of this dispatch", async () => {
+  it.each([null, "ctx-stored"])("a stop for held calls is told with the answer as it came, and with the conversation, the leg and the attempt of this dispatch. The run has the conversation %j before it", async (stored) => {
     const heldCalls = await import("../publish-decision-actions");
     const told = vi.spyOn(heldCalls, "tellStopForHeldCalls").mockResolvedValueOnce(undefined);
-    storeMock.readAgentRunById.mockResolvedValue(makeRun());
+    // Each reading of the run gives another attempt: only the one the message was sent with is the right one.
+    let reading = 0;
+    storeMock.readAgentRunById.mockImplementation(async () => makeRun({ a2aContextId: stored, resetGeneration: 3, executionAttemptId: `attempt-${++reading}` }));
     const answer = { id: "task-1", contextId: "ctx-named", kind: "task", status: { state: "input-required" },
       history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: "write", attestation: "h1:made-up" } } }] };
     sendTask.mockResolvedValueOnce(answer as never);
     await runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-6469-context");
     expect(told).toHaveBeenCalledTimes(1);
-    const sent = (sendTask.mock.calls.at(-1)![0] as { message: { contextId: string } }).message.contextId;
-    expect(sent).toMatch(/./);
-    // The report is held against that conversation. With another leg or attempt the stop would count as late.
-    expect(told.mock.calls[0]![0]).toMatchObject({ run: { a2aContextId: sent }, task: answer, claim: { node: "write", attestation: "h1:made-up" }, leg: 7, attemptGeneration: 0 });
+    const { contextId: sent, metadata } = (sendTask.mock.calls.at(-1)![0] as { message: { contextId: string; metadata: Record<string, unknown> } }).message;
+    expect(sent).toMatch(stored ?? /./);
+    const attemptId = metadata.__cinatra_execution_attempt__;
+    expect(attemptId).toMatch(/^attempt-[2-9]/);
+    // The report is held against that conversation and that attempt. With another leg or count of retries the stop would count as late.
+    expect(told.mock.calls[0]![0]).toMatchObject({ run: { a2aContextId: sent }, task: answer, claim: { node: "write", attestation: "h1:made-up" }, leg: 7, attemptGeneration: 3, attemptId });
     told.mockRestore();
   });
 

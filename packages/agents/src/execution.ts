@@ -2417,8 +2417,9 @@ export function runAnswerText(
  * started (its `onLegStarted`). Besides that caller only `handleResumedLegTaskState` below uses
  * this function, for the resume roads that record; every other road calls `handleWayflowTaskState` itself and records nothing. When `leg` is present, the answer is final and the handler
  * RETURNS, this records that the leg ended (`recordExecutionLegEnded`); a throw records nothing.
+ * `attemptId` is the execution attempt the dispatch named to the runtime (cinatra#6469): a stop for held calls is signed for it.
  */
-export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateArgs & { leg?: number; mayRecordEnd?: () => boolean }): Promise<void> {
+export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateArgs & { leg?: number; attemptId?: string; mayRecordEnd?: () => boolean }): Promise<void> {
   // cinatra#6469: the runtime says that the run stands at its stop for held calls. Only a first dispatch names the
   // generation of its attempt; every other answer goes the way below. The outputs of the finished steps are not stored
   // here yet, so the leg stays open, as behind any work that is not stored.
@@ -2429,7 +2430,7 @@ export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateA
   const history = Array.isArray(told.history) ? told.history as ReadonlyArray<GateNodeHistoryMessage> : [];
   if (attemptGeneration !== undefined && [...history, told.status?.message as GateNodeHistoryMessage | undefined]
     .some((message) => gateNodeClaimForm(rawGateNodeClaim(message)) === "h1")) {
-    await tellStopForHeldCalls({ run, fromStatus, task, claim: rawGateNodeClaim(lastAgentMessage(history)), attemptGeneration, leg: args.leg ?? run.executionLeg ?? 0, authority,
+    await tellStopForHeldCalls({ run, fromStatus, task, claim: rawGateNodeClaim(lastAgentMessage(history)), attemptGeneration, attemptId: args.attemptId, leg: args.leg ?? run.executionLeg ?? 0, authority,
       announceFailed: (error) => announceFailedEnd({ runId, error, attemptGeneration }) });
     return;
   }
@@ -5764,10 +5765,11 @@ async function runAgentBuilderExecutionJobInner(
       // fromStatus is the literal "running" — NOT run.status — because the
       // in-memory run object loaded at line 137 still has the stale "queued"
       // status (the DB row was just moved to "running" by the CAS at line 760).
-      // `run` was read before the context above was made. The answer need not name its context (cinatra#6469): what the
-      // runtime signed at a pause is then checked against the one that was sent.
+      // `run` was read before the context above was made and before this attempt began, so both are named here (cinatra#6469).
+      // The answer to a pause need not name its context: what the runtime signed is then checked against the one that was
+      // sent. A stop for held calls has to name it, and is signed for this attempt.
       await handleFirstDispatchTaskState({ runId, run: { ...run, a2aContextId: dispatchContextId }, fromStatus: "running", task, authority: executionAuthority, leg: dispatchLeg,
-        attemptGeneration: run.resetGeneration ?? 0,
+        attemptGeneration: run.resetGeneration ?? 0, attemptId: currentDispatchRun.executionAttemptId,
         reviewWaiver: { executionAttemptId: currentDispatchRun.executionAttemptId } });
     } catch (err) {
       // #562: a bare `TypeError: fetch failed` from the sendTask transport

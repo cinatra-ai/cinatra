@@ -11,7 +11,7 @@ import { isDeepStrictEqual } from "node:util";
 import { rowsOf, type OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import { sql } from "drizzle-orm";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
-import { verifyGateNodeClaim } from "@/lib/agent-run-token";
+import { verifyGateNodeClaim, verifyHeldCallsStopClaim } from "@/lib/agent-run-token";
 import { AuthzError } from "@/lib/authz/errors";
 import { sessionAuthorityFromResolvedRole } from "@/lib/org-write/authority";
 import { orgWriteLeaseSchemaName } from "@/lib/org-write/schema-name";
@@ -1365,15 +1365,17 @@ const heldCallsDecisionNode = (stepId: string) => `held_calls:${createHash("sha2
 /** The answer to the first dispatch, raw: every field of it can be missing or malformed. */
 type StopReport = { id: unknown; contextId?: unknown; status?: { state?: unknown } };
 
+/** What core sent with the dispatch the report is the answer to. A retry keeps the conversation of the run and starts another attempt. */
+type SentWithDispatch = { contextId: string | null | undefined; attemptId: string | null | undefined };
+
 /** Whom the report names, once its claim is verified; null for every other report. It has to name the conversation that was
- *  sent with this dispatch: only that ties a report to the run, for the signature of another run's report is right too.
- *  All three are texts then: `verifyGateNodeClaim` takes no other value for the task, the conversation or the step. */
-function readStopReport({ id, contextId, status }: StopReport, claim: unknown, sentContextId: string | null | undefined): { taskId: string; contextId: string; stepId: string } | null {
+ *  sent and be signed for it and for the attempt that was sent. The task and the step are taken as they are signed: core
+ *  knows no task before this answer, and it looks for the waiting calls of the step itself. */
+function readStopReport({ id, contextId, status }: StopReport, claim: unknown, sent: SentWithDispatch): { taskId: string; contextId: string; stepId: string } | null {
   // The runtime waits at its stop: no other state of the task is one, whatever is signed.
-  if (status?.state !== "input-required" || !sentContextId || contextId !== sentContextId) return null;
-  const named = { taskId: id as string, contextId: sentContextId };
-  const stepId = verifyGateNodeClaim({ key: process.env.CINATRA_CONTEXT_ATTEST_KEY, ...named, claim, form: "h1" });
-  return stepId === null ? null : { ...named, stepId };
+  if (status?.state !== "input-required" || !sent.contextId || contextId !== sent.contextId) return null;
+  const stepId = verifyHeldCallsStopClaim({ key: process.env.CINATRA_CONTEXT_ATTEST_KEY, ...sent, taskId: id, claim });
+  return stepId === null ? null : { taskId: id as string, contextId: sent.contextId, stepId }; // a verified task is a text
 }
 
 /**
@@ -1395,12 +1397,15 @@ function readStopReport({ id, contextId, status }: StopReport, claim: unknown, s
  * written, and it does not end the run either, for that end would cancel the calls.
  */
 export async function tellStopForHeldCalls(args: {
+  /** The run, with the conversation this dispatch was sent in. */
   run: AgentRunRecord;
   fromStatus: Parameters<typeof transitionRunStatus>[1];
   task: StopReport;
   /** What the pause claims, raw: any part of it can be missing or wrong. */
   claim: unknown;
   attemptGeneration: number;
+  /** The execution attempt this dispatch named to the runtime. */
+  attemptId: string | null | undefined;
   /** The leg this dispatch started. */
   leg: number;
   authority: OrgWriteAuthority;
@@ -1416,7 +1421,7 @@ export async function tellStopForHeldCalls(args: {
   };
   try {
     const { rememberLatestWayflowGateTask, rememberWayflowGateNodeClaim } = await import("@cinatra-ai/a2a");
-    const report = readStopReport(task, claim, run.a2aContextId);
+    const report = readStopReport(task, claim, { contextId: run.a2aContextId, attemptId: args.attemptId });
     if (!report) throw refuse("unverified_claim");
     const { taskId, contextId, stepId } = report;
     await transitionRunStatus(run.id, fromStatus, "pending_approval", {

@@ -145,19 +145,22 @@ export async function verifyRunToken(
 // the id of that AI STEP as `node` and another form of signature:
 //
 //   { "node": "<nodeId>", "attestation": "h1:<hex>" }
-//   hex = HMAC-SHA256(key, "h1\n<contextId>\n<taskId>\n<nodeId>"), 64 characters
+//   hex = HMAC-SHA256(key, "h1\n<contextId>\n<taskId>\n<nodeId>\n<attemptId>"), 64 characters
 //
-// The key and the material are UTF-8, the material's four parts are joined by one line feed (0x0A) each, and
-// nothing follows the node id. Only this form says that the runtime itself stopped the
-// run: a pause at a step of the author is signed `g1` or not at all, whatever the step
-// is called. No runtime signs `h1` yet.
+// <attemptId> is the execution attempt the task's own message named
+// (CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY), as in the `s2` pair. The key and the material
+// are UTF-8. "h1" and the four parts are joined by one line feed (0x0A) each, no part has
+// a line feed or a carriage return, and nothing follows the attempt. Only this form says
+// that the runtime itself stopped the run: a pause at a step of the author is signed `g1`
+// or not at all, whatever the step is called. No runtime signs `h1` today.
 //
 // The version prefixes (`s1`, `s2`, `g1`, `h1`) are distinct from the context-resolution
 // pair's (`v1`, `v2`), so material signed for one purpose never verifies for
-// another. The model never holds, sees or chooses the step: only these three
+// another. The model never holds, sees or chooses the step: only these
 // verifiers turn a signed value into a step id. The `s1` and `g1` verifiers
 // answer the verified node id or null, and a null is "no step": the caller
-// serves the call as it does without a step. The `s2` verifier answers the
+// serves the call as it does without a step. The `h1` verifier answers the id of
+// the AI step or null, and a null is no stop: the run ends as failed. The `s2` verifier answers the
 // signed step and digests or null; each route states what a null means for a
 // call that carries source headers.
 // ---------------------------------------------------------------------------
@@ -177,10 +180,16 @@ const RUN_STEP_ATTESTATION_SKEW_MS = 60_000;
 const RUN_STEP_ATTESTATION_MAX_FUTURE_MS = 600_000;
 
 const RUN_STEP_ATTESTATION_PATTERN = /^s1:([0-9]+):([0-9a-fA-F]+)$/;
-const GATE_NODE_CLAIM_PATTERN = /^(g1|h1):([0-9a-fA-F]+)$/;
+const GATE_NODE_CLAIM_PATTERN = /^g1:([0-9a-fA-F]+)$/;
+const HELD_CALLS_STOP_PATTERN = /^h1:([0-9a-fA-F]+)$/;
 
 function nonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
+}
+
+/** A text that can be one part of a material whose parts are joined by line feeds. */
+function oneLine(value: unknown): value is string {
+  return nonEmptyString(value) && !/[\r\n]/.test(value);
 }
 
 function hmacHex(key: string, material: string): string {
@@ -233,20 +242,18 @@ export function verifyRunStepAttestation(input: {
 }
 
 /**
- * Verify a recorded pause claim `{ node, attestation: "<form>:<hex>" }` for the
+ * Verify a recorded pause claim `{ node, attestation: "g1:<hex>" }` for the
  * gate task it was recorded for. Answers the verified node id, or null for a
- * missing key, context id or task id, a claim of any other shape or form, or a
- * signature that does not verify over (contextId, taskId, node). `form` is `g1`,
- * a pause at a step, unless the caller asks for `h1`, the stop for held calls.
+ * missing key, context id or task id, a claim of any other shape, or a
+ * signature that does not verify over (contextId, taskId, node).
  */
 export function verifyGateNodeClaim(input: {
   key: string | null | undefined;
   contextId: string | null | undefined;
   taskId: string | null | undefined;
   claim: unknown;
-  form?: "g1" | "h1";
 }): string | null {
-  const { key, contextId, taskId, claim, form = "g1" } = input;
+  const { key, contextId, taskId, claim } = input;
   if (!nonEmptyString(key) || !nonEmptyString(contextId) || !nonEmptyString(taskId)) {
     return null;
   }
@@ -254,15 +261,39 @@ export function verifyGateNodeClaim(input: {
   const { node, attestation } = claim as { node?: unknown; attestation?: unknown };
   if (!nonEmptyString(node) || !nonEmptyString(attestation)) return null;
   const match = GATE_NODE_CLAIM_PATTERN.exec(attestation);
-  if (!match || match[1] !== form) return null;
-  const expected = hmacHex(key, `${form}\n${contextId}\n${taskId}\n${node}`);
-  return hexEquals(match[2]!, expected) ? node : null;
+  if (!match) return null;
+  const expected = hmacHex(key, `g1\n${contextId}\n${taskId}\n${node}`);
+  return hexEquals(match[1]!, expected) ? node : null;
+}
+
+/**
+ * Verify the claim of the stop for held calls (`h1`, the format above). Answers the verified id of the AI step, or null.
+ * The conversation and the attempt are the ones core sent with the dispatch this is the answer to; the task is the one
+ * the answer names. A missing key, a part that is no text, is empty or has a line break, a claim of any other shape or
+ * form, and a signature over other parts are null. A `g1` signature is never one, and `verifyGateNodeClaim` takes no `h1`.
+ */
+export function verifyHeldCallsStopClaim(input: {
+  key: string | null | undefined;
+  contextId: unknown;
+  taskId: unknown;
+  attemptId: unknown;
+  claim: unknown;
+}): string | null {
+  const { key, contextId, taskId, attemptId, claim } = input;
+  if (!nonEmptyString(key) || !oneLine(contextId) || !oneLine(taskId) || !oneLine(attemptId)) return null;
+  if (!claim || typeof claim !== "object" || Array.isArray(claim)) return null;
+  const { node, attestation } = claim as { node?: unknown; attestation?: unknown };
+  if (!oneLine(node) || !nonEmptyString(attestation)) return null;
+  const match = HELD_CALLS_STOP_PATTERN.exec(attestation);
+  if (!match) return null;
+  return hexEquals(match[1]!, hmacHex(key, `h1\n${contextId}\n${taskId}\n${node}\n${attemptId}`)) ? node : null;
 }
 
 /**
  * The form a pause's claim says it has, `g1` or `h1`, or null when it says neither. Read from the raw claim and from its
  * attestation alone, before any other field is looked at, so a claim that says `h1` but is incomplete is still known as
- * one. It is generous (case, blanks in front, nothing behind, a list by its first entry when that is a text) and proves nothing: verify the claim.
+ * one. It is generous (case, blanks in front, anything or nothing behind, a list by its first entry when that is a text)
+ * and proves nothing: verify the claim.
  */
 export function gateNodeClaimForm(claim: unknown): "g1" | "h1" | null {
   const attestation = claim && typeof claim === "object" ? (claim as { attestation?: unknown }).attestation : null;
