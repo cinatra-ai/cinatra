@@ -1,7 +1,9 @@
-// The rule about the visible inputs of an agent's flow (cinatra#3759), and the
-// three readings of a flow document it needs. The app's compile and install
-// roads, the CI gate and the check of a file list read it from here
-// (cinatra#7020). Each function takes parsed values and reads nothing else.
+// The two rules about the inputs of an agent's flow, and the readings of a flow
+// document they need. The app's compile and install roads, the CI gate and the
+// check of a file list read the rule about the visible inputs from here
+// (cinatra#3759, cinatra#7020). The rule about the hidden inputs
+// (OAS-RUNTIME-014) is run by the app's authoring roads (cinatra#7021). Each
+// function takes its values from the caller and reads nothing else.
 
 /**
  * @param {unknown} value
@@ -92,6 +94,76 @@ export function visibleInputFindings(document, flowLabel) {
       severity: "blocker",
       message: `${flowLabel}: visible Flow input "${title}" has no default and is not declared required in the StartNode's metadata.cinatra.required. Setup cannot ask for it as a required field. Declare it required or give the Flow and StartNode input an explicit default before installing.`,
       location: `inputs[] "${title}" (Flow "${flowId}")`,
+      source: "deterministic",
+    });
+  }
+  return findings;
+}
+
+/**
+ * A HIDDEN input is satisfiable at dispatch through exactly three doors:
+ *   (a) it declares a `default` — the runtime accepts a start message without
+ *       it and substitutes the default;
+ *   (b) the PLATFORM writes it unprompted — the shared set in
+ *       `scripts/extensions/platform-supplied-flow-inputs.mjs`, which is the
+ *       same constant `buildWayflowInitialMessagePayload` keys its writes off;
+ *   (c) a KNOWN CALLER always pre-supplies it, recorded as a bounded
+ *       per-(package, input) exemption in that same module.
+ *
+ * `metadata.cinatra.required` is deliberately NOT a door. Naming a hidden input
+ * required does not get it collected — `execution.ts`'s `pendingFields` drops
+ * every `x-hidden` field before it checks presence, and neither the `agent_run`
+ * tool nor the published agent tools enforce a template's required list — so
+ * honouring it here would silence the check without making the run satisfiable.
+ *
+ * A hidden input through none of these is dead on arrival: the package installs,
+ * arms a schedule, the tick fires, a child run is created, and the runtime
+ * refuses the conversation naming an input nobody was ever shown. Catch it
+ * here, where the message can name the agent and the field.
+ *
+ * The FLOW's own `inputs` is the authoritative descriptor: pyagentspec starts
+ * the conversation from it, so a default there — not on the StartNode copy the
+ * host compiler reads — is what makes the runtime accept an omission.
+ *
+ * The exemptions name packages, so the caller reads them and says for a title
+ * whether it is exempt. Only the root flow is read: give no other.
+ * @param {{ flowId: string, flowInputTitles: string[], flowInputDefaults: Set<string>, startHidden: string[] }} flow
+ * @param {string} agentLabel
+ * @param {(title: string) => boolean} isExempt
+ * @returns {import("./agent-flow.mjs").FlowFinding[]}
+ */
+export function unsatisfiableHiddenInputFindings(flow, agentLabel, isExempt) {
+  /** @type {import("./agent-flow.mjs").FlowFinding[]} */
+  const findings = [];
+  for (const title of flow.startHidden) {
+    if (!flow.flowInputTitles.includes(title)) continue;
+    if (flow.flowInputDefaults.has(title)) continue;
+    if (PLATFORM_FILLED_INPUTS.includes(title)) continue;
+    if (isExempt(title)) continue;
+    findings.push({
+      code: "OAS-RUNTIME-014",
+      severity: "blocker",
+      message:
+        `${agentLabel}: hidden Flow input "${title}" can never be supplied ` +
+        `at run time. It is in the StartNode's metadata.cinatra.hidden (so no ` +
+        `operator is ever shown it), the Flow declares it with no "default" ` +
+        `(so the runtime demands it in the start message anyway), and it is ` +
+        `not one of the inputs the platform writes unprompted ` +
+        `(${PLATFORM_FILLED_INPUTS.join(", ")}). A run of this agent ` +
+        `arms, fires, reaches the runtime and is refused there with ` +
+        `\`Cannot start conversation because of missing inputs ` +
+        `"${title}"\`, before any model call. Fix with ONE of: (a) give the ` +
+        `Flow input a "default" — \`"default": ""\` is the shape every other ` +
+        `bundled runtime agent uses for its hidden inputs (mirror it onto the ` +
+        `StartNode descriptor, whose inputs and outputs pyagentspec requires to ` +
+        `stay equal); (b) drop it from the Flow inputs[] if nothing consumes ` +
+        `it; (c) if one specific caller always pre-supplies it on the run, ` +
+        `record that as a bounded exemption in ` +
+        `scripts/extensions/platform-supplied-flow-inputs.mjs. Naming it in ` +
+        `metadata.cinatra.required does NOT work: the setup loop drops every ` +
+        `hidden field whether or not it is required. See ` +
+        `docs/developing-agents.md.`,
+      location: `inputs[] "${title}" (Flow "${flow.flowId}")`,
       source: "deterministic",
     });
   }

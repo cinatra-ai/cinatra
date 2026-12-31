@@ -369,6 +369,7 @@ import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
 import { brandIconSource, installedFontAwesomeBrands } from "./lib/brand-icon-packages.mjs";
 import { connectorDeclaredNames, scanAddressShortNames } from "./lib/address-short-names.mjs";
 import { scanRoleNames } from "./lib/role-names.mjs";
+import { rawSqlTables } from "./lib/raw-sql-table-names.mjs";
 import { isPathData } from "./lib/svg-path-data.mjs";
 import { Document, LineCounter, isAlias, isMap, isScalar, isSeq, parse as parseYaml, parseAllDocuments } from "yaml";
 
@@ -6512,6 +6513,7 @@ export const VENDOR_MODULE_CONSTANT_RULE = "vendor-name-in-module-constant";
 export const VENDOR_LOCAL_FUNCTION_RULE = "vendor-name-in-local-function";
 export const VENDOR_PERMITTED_VALUE_RULE = "vendor-name-in-permitted-value";
 export const VENDOR_CALL_ARGUMENT_RULE = "vendor-name-in-call-argument";
+export const VENDOR_RAW_SQL_TABLE_RULE = "vendor-name-in-raw-sql-table";
 export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
 
 // A part that holds a dot is quoted, so two dotted keys never read alike.
@@ -6519,11 +6521,12 @@ const keyPart = (name) => (/[."]/.test(name) ? JSON.stringify(name) : name);
 
 /** `value`: `name` is the whole value of a string, the one form an ordinary word is read in. `own`: the
  *  word parts of the file that uses the name; what they carry goes before the name a place stays with
- *  is chosen, so no name the caller drops can hide another one. */
+ *  is chosen, so no name the caller drops can hide another one. A name with unknown parts is given as the
+ *  list of its known pieces; no vendor name is joined over two of them. */
 function positionMatches(name, combined, { value = false, own = [] } = {}) {
-  const parts = nameWordParts(name);
+  const pieces = [name].flat().map(nameWordParts);
   const matches = [...combined.keys()].filter((short) => !carriesShortName(own, short) &&
-    (combined.get(short).ordinaryWord ? value && name === short : carriesShortName(parts, short)));
+    (combined.get(short).ordinaryWord ? value && name === short : pieces.some((parts) => carriesShortName(parts, short))));
   // A place that also carries another vendor name stays with that name.
   const others = matches.filter((short) => !combined.get(short).outsideSystem);
   return others.length ? others : matches;
@@ -6578,6 +6581,30 @@ function moduleConstantFindings(file, sf, combined, baselineKeys) {
     if (value !== null) add(`value of constant ${name}`, value, { value: true });
   }
   return out;
+}
+
+/** One finding for each table that raw SQL in the file declares after an outside vendor. The place is the
+ *  table; the message says which vendors its name carries. */
+function rawSqlTableFindings(file, text, combined) {
+  const sf = /\btable\b/i.test(text) ? parseLiteralRuleFile(file, text) : null;
+  if (!sf) return [];
+  // The text of a name's own declaration in the file: a constant with a plain string. Any other one is unknown.
+  const constantValue = (name) => {
+    const decl = declarationsOfName(name, nameCheckerOf(sf)).find(ts.isVariableDeclaration);
+    return decl && (ts.getCombinedNodeFlags(decl) & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const ? plainStringValue(decl.initializer) : null;
+  };
+  // A constant or a plain string, alone or as the only argument of a call such as `quoteIdent(TABLE)`.
+  const valueOf = (expression) => {
+    const outer = unwrap(expression);
+    const e = ts.isCallExpression(outer) && outer.arguments.length === 1 ? unwrap(outer.arguments[0]) : outer;
+    return ts.isIdentifier(e) ? constantValue(e) : plainStringValue(e);
+  };
+  return rawSqlTables(sf, valueOf).flatMap(({ name, known, line }) => {
+    const names = positionMatches(known, combined).sort();
+    if (!names.length) return [];
+    const message = `core declares a table after an outside vendor (${names.join(", ")})`;
+    return [filedByName(finding(VENDOR_RAW_SQL_TABLE_RULE, file, line, `table ${name}`, message), names[0], combined.get(names[0]))];
+  });
 }
 
 /** Is this the value of a variable that holds a function? A function as written, one inside
@@ -7207,6 +7234,8 @@ export const KNOWN_RULES = new Set([
   "vendor-name-in-docker-lock-file",
   // cinatra#7997: a table row that gives a pinned extension a picture.
   "extension-picture-table-in-core",
+  // cinatra#7326: a table that raw SQL declares.
+  "vendor-name-in-raw-sql-table",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -7607,6 +7636,7 @@ export function scanRepository({
           positions.push(...typeUnionFindings(file, text, combined, shortNames, baseline.keys));
           if (!DECLARATION_FILE_RE.test(file)) importsByFile.set(file, vendorImportsOf(file, text, compilerOptions));
           positions.push(...vendorCodePositions(file, text, combined, baseline.keys));
+          positions.push(...rawSqlTableFindings(file, text, combined));
         }
         const read = (names, readTags) => {
           const input = { file, text, vendors: names, portNames, shortNames, readTags };
@@ -7706,6 +7736,9 @@ export function scanRepository({
   for (const { file, json } of outsideRootsFiles(repoRoot)) {
     const text = readFileSync(join(repoRoot, file), "utf8");
     findings.push(...scanOutsideRootsFile({ file, text, json, packs, workspacePackages, declaredTypeIds: typeIds }));
+    if (vendors && combined.size && file.startsWith(`${OUTSIDE_ROOTS_MIGRATIONS_DIR}/`)) {
+      positions.push(...rawSqlTableFindings(file, text, combined));
+    }
   }
   // cinatra#5360, stage 2: the build config manifest and the migration ledger fragments.
   for (const file of manifestJsonFiles(repoRoot)) {

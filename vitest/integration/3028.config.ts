@@ -15,7 +15,7 @@ import * as path from "node:path";
 // stubbed store would agree with whatever the code said.
 //
 // The root config deliberately EXCLUDES `**/*.integration.test.ts`; this one
-// includes the two files listed below. Point it at a scratch Postgres:
+// includes the files listed below. Point it at a scratch Postgres:
 //   SUPABASE_DB_URL='<your scratch-database DSN>' pnpm test:lifecycle-c-w4
 // The suite self-skips without one, so any OTHER config that picks it up keeps
 // the ordinary skip. Mirrors the #3027 tier's shape and reasoning.
@@ -45,6 +45,9 @@ export default defineConfig({
       // cinatra#7341: the key of a list member in the materialization ledger. It builds
       // and drops a schema of its own.
       "src/lib/__tests__/integration/artifact-member-key-7341.integration.test.ts",
+      // cinatra#5114: which jobs a rebuild of the knowledge graph settles. It builds and
+      // drops a schema of its own.
+      "src/lib/__tests__/integration/graphiti-rebuild-deleted-row-5114.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {

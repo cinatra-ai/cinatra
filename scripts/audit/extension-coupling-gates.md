@@ -471,8 +471,11 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      (`checkMoreRoleRules`), the three for a HITL declaration, a primitive copy
      and a screen file (cinatra#5421, cinatra#3828), and the `extension_tool`
      step rule, which at install reads only the agent's definition file, the one
-     flow the compiler reads. The UI dependency rule is not yet at install
-     (cinatra#5107).
+     flow the compiler reads.
+     All of these run through one function of the check package,
+     `packageFindings`, which `checkExtensionFiles` calls too (cinatra#7013).
+     The rules that refuse no install stand in one list,
+     `RULES_THAT_ONLY_WARN_AT_INSTALL` in that file, each with its reason.
    - The step screen component rule (`roles.step-screen-component-declared`,
      cinatra#5649, `stepScreenComponentFindings`) is the seventh kind role rule.
      An agent's step is never drawn by a screen component an extension ships:

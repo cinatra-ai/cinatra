@@ -19,6 +19,7 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
 vi.mock("@cinatra-ai/extensions/lifecycle-primitive", () => ({
   onInstalledExtensionChanged: () => () => undefined,
   installExtensionManifest: async () => ({}),
+  followSourceVersion: async () => ({}),
   sourceSwitchExtension: async () => ({}),
   recordExtensionAccessDeclaration: async () => ({}),
   recordExtensionConnectorConnectionDeclaration: async (id: string, declaration: unknown) => {

@@ -1511,6 +1511,11 @@ export function wasOutwardHoldReleaseStarted(release: object): boolean {
   return startedReleases.has(release);
 }
 
+/** Is this the call of a confirmed held call, of a chat or of a run, or a step inside its release? */
+export function isInOutwardHoldRelease(): boolean {
+  return releaseStorage.getStore() !== undefined;
+}
+
 /**
  * Use up the release in scope for this call. Returns the released pending-call
  * id when the call is exactly the released one and the release is unused;

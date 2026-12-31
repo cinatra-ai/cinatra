@@ -105,6 +105,9 @@ vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
   readExtensionInstalledBy: async () => null,
 }));
 
+/** What the connector does with its own object while core reads who owns the key. */
+const meanwhile = vi.hoisted(() => ({ whileTheOwnerIsRead: () => {} }));
+
 // --- the connector's install record: its DECLARED CEILING, as the W1
 // registration cache carries it, and the connection key its manifest declares
 // (cinatra#5317: the owner of a key is read from the installed connectors)
@@ -129,8 +132,10 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => {
   return {
     readInstalledExtensionsByPackageName: async (packageName: string) =>
       packageName === CONNECTOR_PACKAGE ? [installRecord()] : [],
-    listInstalledExtensions: async (f: { kind?: string } = {}) =>
-      !f.kind || f.kind === "connector" ? [installRecord()] : [],
+    listInstalledExtensions: async (f: { kind?: string } = {}) => {
+      if (f.kind === "connector") meanwhile.whileTheOwnerIsRead();
+      return !f.kind || f.kind === "connector" ? [installRecord()] : [];
+    },
   };
 });
 
@@ -205,6 +210,8 @@ vi.mock("@/components/extensions/connector-sharing-panels", async (importOrigina
 
 /** The pointer records the fake gateway persisted (the pre-#3460 behaviour). */
 const savedPointerRecords: Array<{ connectorKey: string; connectionId: string }> = [];
+/** The same saves with everything the gateway was handed. */
+const savedArguments: unknown[] = [];
 
 /** A stand-in for the nango gateway's published surface. Only the members this
  * road touches are implemented. */
@@ -218,7 +225,9 @@ function fakeNangoSystemSurface() {
     saveNangoConnectionRecord: async (
       connectorKey: string,
       record: { connectionId: string; providerConfigKey: string },
+      options?: object,
     ) => {
+      savedArguments.push(structuredClone([connectorKey, record, options]));
       savedPointerRecords.push({ connectorKey, connectionId: record.connectionId });
     },
   };
@@ -353,6 +362,8 @@ describe("a ceiling connector's own save road registers the connection identity 
     identitySeq = 0;
     identityStoreFails = false;
     auth.mode = "session";
+    savedArguments.length = 0;
+    meanwhile.whileTheOwnerIsRead = () => {};
     __resetCapabilityRegistry();
     registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, {
       packageName: NANGO_GATEWAY,
@@ -505,6 +516,34 @@ describe("a ceiling connector's own save road registers the connection identity 
     expect(policy?.runListVisibility).not.toContain("workspace");
     expect(policy?.runDataVisibility).not.toContain("workspace");
     expect(policy?.runExecuteVisibility).not.toContain("workspace");
+  });
+
+  it.each([
+    ["the record", "right after the call"], ["the record", "while the owner is read"],
+    ["the options", "right after the call"], ["the options", "while the owner is read"],
+  ])("a connection saved as the person's own stays their own where the scope of %s changes %s", async (place, moment) => {
+    const ctx = createExtensionHostContext(CONNECTOR_PACKAGE, ["capabilities"], {}, { imageCode: true });
+    const surface = ctx.capabilities.resolveProviders(NANGO_SYSTEM_CAPABILITY)[0]?.impl as unknown as ReturnType<typeof fakeNangoSystemSurface>;
+    const record = { connectionId: CONNECTION_ID, providerConfigKey: "anthropic" };
+    const options = {};
+    const carrier: { scope?: string } = place === "the record" ? record : options;
+    carrier.scope = "user";
+    const change = () => {
+      carrier.scope = "app";
+      record.connectionId = "another-connection";
+    };
+    if (moment === "while the owner is read") meanwhile.whileTheOwnerIsRead = change;
+    const saving = surface.saveNangoConnectionRecord(CONNECTOR_KEY, record, options);
+    if (moment === "right after the call") change();
+    await saving;
+
+    const stored = { connectionId: CONNECTION_ID, providerConfigKey: "anthropic" };
+    expect(savedArguments).toEqual([
+      place === "the record" ? [CONNECTOR_KEY, { ...stored, scope: "user" }, {}] : [CONNECTOR_KEY, stored, { scope: "user" }],
+    ]);
+    expect(identityRows.map((row) => row.connectionId)).toEqual([CONNECTION_ID]);
+    const policy = seededPolicyForTheSavedConnection();
+    expect([policy?.runListVisibility, policy?.runDataVisibility, policy?.runExecuteVisibility]).toEqual([["owner"], ["owner"], ["owner"]]);
   });
 
   it("a record-carried APP scope still seeds the workspace grant", async () => {
