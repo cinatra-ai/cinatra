@@ -181,7 +181,7 @@ function questionQueries(schema: string, hash: string): SchemaStatement[] {
              JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace shared ON shared.oid = c.relnamespace
              JOIN pg_proc f ON f.oid = t.tgfoid JOIN pg_namespace own ON own.oid = f.pronamespace
              WHERE shared.nspname = 'public' AND own.nspname = $2
-               AND t.tgname IN ('user_slug_move_trg', 'team_slug_move_trg', 'org_slug_move_trg')) = 3 AS current`,
+               AND (c.relname, t.tgname) IN (('user', 'user_slug_move_trg'), ('team', 'team_slug_move_trg'), ('organization', 'org_slug_move_trg'))) = 3 AS current`,
       values: [hash, schema, `${quoteIdent(schema)}."skill_packages"`],
     },
   ];

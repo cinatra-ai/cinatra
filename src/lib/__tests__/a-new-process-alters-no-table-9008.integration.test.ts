@@ -362,6 +362,21 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
     }
   });
 
+  it("a trigger of the setup on another table counts neither for nor against it", async () => {
+    await startHere();
+    await db.query(`CREATE TABLE public.x9008_archive (LIKE public."user")`);
+    try {
+      await db.query(`CREATE TRIGGER user_slug_move_trg AFTER UPDATE ON public.x9008_archive FOR EACH ROW EXECUTE FUNCTION "${schema}".enqueue_user_slug_move()`);
+      expect(await start()).toEqual(ROWS);
+      await db.query(`DROP TRIGGER user_slug_move_trg ON public."user"`);
+      expect(await start()).toEqual(LIST);
+      expect(await start()).toEqual(ROWS);
+    } finally {
+      await db.query(`DROP TABLE public.x9008_archive`);
+    }
+    await expectUpToDate();
+  });
+
   // The name comes from the environment. It stands in the statements as a quoted identifier.
   it.each(["cinatra", "CREATE", "Cinatra_Upper", "x$ask$y", "x$forget$y"])(
     "a schema named %s is set up by the first process and only asked about by the second",
