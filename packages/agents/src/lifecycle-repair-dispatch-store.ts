@@ -95,6 +95,7 @@ import { RunTransitionError, TERMINAL_RUN_STATUSES, runExecutionIsOver, type Age
 import { REPAIR_ENDED_NOTICE_NONE, REPAIR_ENDED_NOTICE_OWED } from "./run-wait-notifier";
 import { stopRunRespectingPauseClaim } from "./run-resume-under-claim";
 
+import { storedRunPlace } from "./agent-run-serde";
 import type { OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
 
 import type { ChangesRequestedRequest, RepairFinding } from "@/lib/lifecycle/lifecycle-repair";
@@ -756,6 +757,8 @@ async function resolveProducingTemplate(producerRunId: string | null, orgId: str
     .select({
       templateId: agentRuns.templateId,
       oboCeiling: agentRuns.oboCeiling,
+      parentRunId: agentRuns.parentRunId,
+      startedByRunId: agentRuns.startedByRunId,
       runBy: agentRuns.runBy,
       inputParams: agentRuns.inputParams,
     })
@@ -773,14 +776,10 @@ async function resolveProducingTemplate(producerRunId: string | null, orgId: str
     .where(eq(agentTemplates.id, run.templateId))
     .limit(1);
   if (!tmpl) return null;
-  let parentOboCeiling: OboCeilingChain | null = null;
-  if (run.oboCeiling) {
-    try {
-      parentOboCeiling = JSON.parse(run.oboCeiling) as OboCeilingChain;
-    } catch {
-      parentOboCeiling = null;
-    }
-  }
+  // The repair run stays in the place of the producer. A producer without a
+  // readable place starts none.
+  const parentOboCeiling = storedRunPlace(run);
+  if (!parentOboCeiling) return null;
   let originatingInputParams: Record<string, unknown> = {};
   if (run.inputParams) {
     try {

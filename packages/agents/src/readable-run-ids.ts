@@ -2,10 +2,9 @@ import "server-only";
 
 import { and, desc, eq, inArray } from "drizzle-orm";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
-import { parseOboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { resolveOrgRoleForUser } from "@/lib/auth-session";
 import { AuthzError } from "@/lib/authz";
-import { deserializeRun, parseAuthPolicySafe } from "./agent-run-serde";
+import { deserializeRun, parseAuthPolicySafe, storedRunPlace } from "./agent-run-serde";
 import { enforceRunAccess, type ActorRoleHints } from "./auth-policy";
 import { db } from "./db";
 import { withRunAccess } from "./run-access";
@@ -34,6 +33,8 @@ async function decideRuns(
       runBy: agentRuns.runBy,
       authPolicy: agentRuns.authPolicy,
       oboCeiling: agentRuns.oboCeiling,
+      parentRunId: agentRuns.parentRunId,
+      startedByRunId: agentRuns.startedByRunId,
       agentAuthPolicy: agentTemplates.agentAuthPolicy,
     })
     .from(agentRuns)
@@ -52,7 +53,7 @@ async function decideRuns(
 
   const mayRead = async ({ agentAuthPolicy, ...row }: (typeof candidates)[number], coOwner: boolean): Promise<boolean> => {
     const run = await withRunAccess(
-      { ...row, authPolicy: parseAuthPolicySafe(row.authPolicy), oboCeiling: parseOboCeilingChain(row.oboCeiling) },
+      { ...row, authPolicy: parseAuthPolicySafe(row.authPolicy), oboCeiling: storedRunPlace(row) },
       { agentAuthPolicy: parseAuthPolicySafe(agentAuthPolicy) },
       userId && coOwner ? [{ userId }] : [],
     );

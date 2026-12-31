@@ -54,6 +54,12 @@ describe("the frame of a released held call", () => {
     expect(h.orgRole).toHaveBeenCalledWith("org-1", "user-1");
   });
 
+  it("is there for the agent of a team that a personal run started (cinatra#7659)", async () => {
+    const oboCeiling = [{ tier: "user", id: "user-1", within: [{ tier: "team", id: "team-1" }] }, { tier: "organization", id: "org-1" }];
+    h.run = { ...run(), oboCeiling };
+    expect(await buildHeldRunCallFrame(row())).toMatchObject({ runId: "run-1", oboCeiling, delegatedActor: { oboCeiling } });
+  });
+
   it("names no organization role when it cannot be read", async () => {
     h.orgRole.mockRejectedValue(new Error("no database"));
     const frame = await buildHeldRunCallFrame(row());

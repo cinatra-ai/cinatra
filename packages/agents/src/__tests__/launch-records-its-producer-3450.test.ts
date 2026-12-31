@@ -218,6 +218,15 @@ describe("the attestation a reader of a child run gets", () => {
     expect(record.launchProducer).toBe("run_page_create_and_trigger");
   });
 
+  it("a started run whose stored place does not say within which places it is reads as a run without a place (cinatra#7659)", () => {
+    const place = (extra: object) => [{ tier: "user", id: "person-1", ...extra }, { tier: "organization", id: ORG_ID }];
+    const read = (parent: object, stored: object) => deserializeRun(row({ ...parent, oboCeiling: JSON.stringify(stored) })).oboCeiling;
+    expect(read({ parentRunId: "run-above" }, place({}))).toBeNull();
+    expect(read({ startedByRunId: "run-above" }, place({}))).toBeNull();
+    expect(read({ startedByRunId: "run-above" }, place({ within: [] }))).toEqual(place({ within: [] }));
+    expect(read({}, place({}))).toEqual(place({}));
+  });
+
   it("surfaces it AS STORED — a run nobody recorded a start for reads null", () => {
     // No inference and no backfill: a row that predates the column reads null,
     // which is the honest record of a start nobody wrote down.

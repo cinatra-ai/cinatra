@@ -286,8 +286,9 @@ function installRunTable(): void {
     return hit ? { ...hit } : null;
   }) as never);
   runRowMock.readAgentRunRowForOrgWriteAuthority.mockImplementation(async (id: string) => {
-    const hit = rows.find((r) => r.id === id) as (Row & { oboCeiling?: unknown }) | undefined;
-    return hit ? { orgId: hit.orgId, status: hit.status, oboCeiling: hit.oboCeiling ?? null } : null;
+    const hit = rows.find((r) => r.id === id) as (Row & { oboCeiling?: unknown; parentRunId?: string | null; startedByRunId?: string | null }) | undefined;
+    return hit ? { orgId: hit.orgId, status: hit.status, oboCeiling: hit.oboCeiling ?? null,
+      parentRunId: hit.parentRunId ?? null, startedByRunId: hit.startedByRunId ?? null } : null;
   });
 }
 
@@ -621,19 +622,18 @@ describe("a run started by another run is never wider than that run", () => {
     expect(storeMock.createAgentRun).not.toHaveBeenCalled();
   });
 
-  it("a starting run with no ceiling recorded: nothing to compose, the child keeps its own agent's ceiling", async () => {
-    (rows[0] as { oboCeiling?: unknown }).oboCeiling = null;
-    const child = await run({}, { frame: { verifiedRunScopeId: STARTER } });
-    expect(child).toMatchObject({ status: "queued" });
-    expect(createdWith()).toEqual([null]);
-    expect(minted.get(String(child.runId))).toEqual([ORG]);
-    // A frame that carries its own ceiling still narrows the child.
-    const framed = await run({}, { frame: signedFrame(), oboCeiling: TEAM_A });
-    expect(framed).toMatchObject({ status: "queued" });
-    expect(createdWith()[1]).toEqual(TEAM_A);
+  it("a starting run that was started itself and does not say within which places starts nothing (cinatra#7659)", async () => {
+    const own = [{ tier: "team", id: "team-a" }, ORG];
+    for (const parent of [{ startedByRunId: "run-above" }, { parentRunId: "run-above" }]) {
+      Object.assign(rows[0]!, { startedByRunId: null, parentRunId: null, ...parent, oboCeiling: JSON.stringify(own) });
+      expect(await run({}, { frame: signedFrame() })).toMatchObject({ error: expect.stringContaining("not a valid chain") });
+    }
+    expect(storeMock.createAgentRun).not.toHaveBeenCalled();
+    Object.assign(rows[0]!, { oboCeiling: JSON.stringify([{ ...own[0], within: [] }, ORG]) });
+    expect(await run({}, { frame: signedFrame() })).toMatchObject({ status: "queued" });
   });
 
-  it.each(["not json", "", "[]", "null", JSON.stringify({ tier: "team", id: "team-a" }), JSON.stringify([{ tier: "galaxy", id: "x" }])])(
+  it.each([null, "not json", "", "[]", "null", JSON.stringify({ tier: "team", id: "team-a" }), JSON.stringify([{ tier: "galaxy", id: "x" }])])(
     "a starting run whose stored ceiling %j is not a valid chain starts nothing",
     async (stored) => {
       (rows[0] as { oboCeiling?: unknown }).oboCeiling = stored;
@@ -718,5 +718,9 @@ describe("the start key helpers", () => {
     expect(key([org, team("a"), org])).toBe(base);
     for (const other of [[team("b"), org], [org], null]) expect(key(other)).not.toBe(base);
     expect(key(undefined)).toBe(key(null));
+    // The runs above count too: one person, started under two teams, has two keys.
+    const person = (...within: Array<ReturnType<typeof team>>) => [{ tier: "user", id: "u", within } as const, org];
+    expect(key(person(team("a"), team("b")))).toBe(key(person(team("b"), team("a"))));
+    expect(new Set([person(), person(team("a")), person(team("b")), person(team("a"), team("b"))].map(key)).size).toBe(4);
   });
 });

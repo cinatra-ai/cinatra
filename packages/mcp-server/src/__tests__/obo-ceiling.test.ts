@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   deriveOboCeilingChain,
   oboCeilingContains,
+  runPlaceHoldsAgent,
   resourceWithinCeiling,
   composeOboCeilingChain,
   OboCeilingCompositionError,
@@ -256,6 +257,59 @@ describe("oboCeilingContains", () => {
     expect(oboCeilingContains(persisted, recomputed)).toBe(false);
   });
 
+  it("a narrowed place contains only what is narrowed at least as far (cinatra#7659)", () => {
+    const place = (within?: OboCeilingChain): OboCeilingChain => [
+      { tier: "user", id: "u1", ...(within ? { within } : {}) },
+      { tier: "organization", id: ORG },
+    ];
+    const teamOne = { tier: "team" as const, id: "t1" };
+    const teamTwo = { tier: "team" as const, id: "t2" };
+    const workspace = { tier: "workspace" as const, id: "w1" };
+    // [the run that is asked about, the place that asks, admitted]
+    const table: Array<[OboCeilingChain, OboCeilingChain, boolean]> = [
+      [place(), place([teamOne]), false],
+      [place([]), place([teamOne]), false],
+      [place([teamTwo]), place([teamOne]), false],
+      [place([teamOne]), place([teamOne, workspace]), false],
+      [place([teamOne]), place([teamOne]), true],
+      [place([workspace, teamOne]), place([teamOne]), true],
+      [place([teamOne]), place(), true],
+      [place([]), place(), true],
+      [place(), place([]), true],
+    ];
+    for (const [run, asking, admitted] of table) {
+      expect([run, asking, oboCeilingContains(run, asking)]).toEqual([run, asking, admitted]);
+    }
+  });
+
+  it("the stored place of a run holds its agent's own place, also where the run was narrowed from it (cinatra#7659)", () => {
+    const team: OboCeilingChain = [{ tier: "team", id: "t1" }, { tier: "organization", id: ORG }];
+    const started: OboCeilingChain = [{ tier: "user", id: "u1", within: [{ tier: "team", id: "t1" }] }, { tier: "organization", id: ORG }];
+    const workspace: OboCeilingChain = [{ tier: "workspace", id: "w1" }, { tier: "organization", id: ORG }];
+    const twice: OboCeilingChain = [{ tier: "user", id: "u1", within: [{ tier: "team", id: "t1" }, { tier: "workspace", id: "w1" }] }, { tier: "organization", id: ORG }];
+    // [the stored place, the place of the agent, may the run act]
+    const table: Array<[OboCeilingChain | null, OboCeilingChain, boolean]> = [
+      [team, team, true],
+      [started, team, true],
+      [started, [{ tier: "user", id: "u1" }, { tier: "organization", id: ORG }], true],
+      [started, [{ tier: "team", id: "t2" }, { tier: "organization", id: ORG }], false],
+      [twice, team, true],
+      [twice, workspace, true],
+      [[{ tier: "team", id: "t1", within: [{ tier: "workspace", id: "w1" }] }, { tier: "organization", id: ORG }], workspace, true],
+      [started, workspace, false],
+      [started, [...team, { tier: "project", id: "p1" }], false],
+      [started, [{ tier: "team", id: "t1" }, { tier: "organization", id: "org-other" }], false],
+      [[{ tier: "user", id: "u1", within: [] }, { tier: "organization", id: ORG }], team, false],
+      [null, team, false],
+      [[], team, false],
+    ];
+    for (const [stored, agent, acts] of table) {
+      expect([stored, agent, runPlaceHoldsAgent(stored, agent)]).toEqual([stored, agent, acts]);
+    }
+    // Between two runs such a wider place is no way in: a run of the team does not see this personal run.
+    expect(oboCeilingContains(started, team)).toBe(false);
+  });
+
   it("null / empty persisted → not contained (fail closed)", () => {
     expect(oboCeilingContains(null, recomputed)).toBe(false);
     expect(oboCeilingContains([], recomputed)).toBe(false);
@@ -454,7 +508,7 @@ describe("composeOboCeilingChain — child = child anchor ∪ parent chain", () 
     const result = composeOboCeilingChain(parent, child, [
       { narrower: { tier: "user", id: "u1" }, wider: { tier: "team", id: "t1" } },
     ]);
-    expectChainMembers(result, [{ tier: "user", id: "u1" }, orgFloor]);
+    expectChainMembers(result, [{ tier: "user", id: "u1", within: [{ tier: "team", id: "t1" }] }, orgFloor]);
     if (!result.ok) return;
     // A user-U row in the org is WITHIN the collapsed chain (previously denied).
     expect(
@@ -480,7 +534,7 @@ describe("composeOboCeilingChain — child = child anchor ∪ parent chain", () 
     const result = composeOboCeilingChain(parent, child, [
       { narrower: { tier: "user", id: "u1" }, wider: { tier: "team", id: "t1" } },
     ]);
-    expectChainMembers(result, [{ tier: "user", id: "u1" }, orgFloor]);
+    expectChainMembers(result, [{ tier: "user", id: "u1", within: [{ tier: "team", id: "t1" }] }, orgFloor]);
   });
 
   it("MIXED workspace+team with a verified fact (team T ∈ workspace W) → collapse to team T", () => {
@@ -489,7 +543,7 @@ describe("composeOboCeilingChain — child = child anchor ∪ parent chain", () 
     const result = composeOboCeilingChain(parent, child, [
       { narrower: { tier: "team", id: "t1" }, wider: { tier: "workspace", id: "w1" } },
     ]);
-    expectChainMembers(result, [{ tier: "team", id: "t1" }, orgFloor]);
+    expectChainMembers(result, [{ tier: "team", id: "t1", within: [{ tier: "workspace", id: "w1" }] }, orgFloor]);
   });
 
   it("MIXED owner tiers keep the org floor + project when collapsing (parent project P, mixed owners)", () => {
@@ -504,7 +558,7 @@ describe("composeOboCeilingChain — child = child anchor ∪ parent chain", () 
       { narrower: { tier: "user", id: "u1" }, wider: { tier: "team", id: "t1" } },
     ]);
     expectChainMembers(result, [
-      { tier: "user", id: "u1" },
+      { tier: "user", id: "u1", within: [{ tier: "team", id: "t1" }] },
       { tier: "project", id: "p1" },
       orgFloor,
     ]);
@@ -592,7 +646,7 @@ describe("composeOboCeilingChain — child = child anchor ∪ parent chain", () 
     // Owner axis collapsed to user u1; team t1 dropped (subsumed under the fact).
     expect(grand.chain).toEqual(
       expect.arrayContaining([
-        { tier: "user", id: "u1" },
+        { tier: "user", id: "u1", within: [{ tier: "team", id: "t1" }] },
         { tier: "project", id: "pj" },
         orgFloor,
       ]),
@@ -619,7 +673,18 @@ describe("composeOboCeilingChain — child = child anchor ∪ parent chain", () 
         { narrower: { tier: "team", id: "t1" }, wider: { tier: "workspace", id: "w1" } },
       ],
     );
-    expectChainMembers(result, [{ tier: "user", id: "u1" }, orgFloor]);
+    expectChainMembers(result, [
+      { tier: "user", id: "u1", within: [{ tier: "team", id: "t1" }, { tier: "workspace", id: "w1" }] },
+      orgFloor,
+    ]);
+  });
+
+  it("the places a run was narrowed from are kept when the next one has the same place, and a damaged one is no chain (cinatra#7659)", () => {
+    const parent: OboCeilingChain = [{ tier: "user", id: "u1", within: [{ tier: "team", id: "t1" }] }, orgFloor];
+    const again = composeOboCeilingChain(parent, [{ tier: "user", id: "u1" }, orgFloor]);
+    expectChainMembers(again, parent);
+    expect(parseOboCeilingChain(JSON.stringify(parent))).toEqual(parent);
+    expect(parseOboCeilingChain(JSON.stringify([{ tier: "user", id: "u1", within: [{ tier: "team" }] }, orgFloor]))).toBeNull();
   });
 
   it("MIXED owner tiers, INCOMPLETE facts (no single global-narrowest) → fail closed", () => {

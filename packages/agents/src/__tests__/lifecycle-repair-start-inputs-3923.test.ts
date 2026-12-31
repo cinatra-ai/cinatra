@@ -241,7 +241,7 @@ function arrangeProducer(input: unknown, overrides: Record<string, unknown> = {}
   const row = pendingRepair();
   const template: Record<string, unknown> = { id: "template-producing", packageName: "@any-vendor/repair-producer" };
   if (lifecycleConfig !== undefined) template.lifecycleConfig = lifecycleConfig;
-  ports.producer = { templateId: "template-producing", runBy: "human-origin", oboCeiling: null,
+  ports.producer = { templateId: "template-producing", runBy: "human-origin", oboCeiling: JSON.stringify([{ tier: "organization", id: "repair-org" }]),
     inputParams: typeof input === "string" ? input : JSON.stringify(input), ...overrides };
   ports.reads = [[row], [ports.producer], [template], [],
     // cinatra#6007: the end of a repair whose requester lost access reads the
@@ -365,7 +365,7 @@ describe("repair start inputs satisfy the actual producing root contracts", () =
       await dispatchPendingProducerRepairs();
       const created = ports.created[0].input;
       expect(created).toMatchObject({ orgId: "repair-org", runBy: "human-origin", templateId: "template-producing",
-        parentRunId: "producer-original", parentOboCeiling: null, idempotencyKey: "lifecycle-repair:repair-current" });
+        parentRunId: "producer-original", parentOboCeiling: [{ tier: "organization", id: "repair-org" }], idempotencyKey: "lifecycle-repair:repair-current" });
       expect(inputParams()[name]).toBe(FINDINGS_TEXT);
       expect(inputParams().lifecycleRepairRequest).toEqual(deliveredRequest());
     }
@@ -395,7 +395,7 @@ describe("repair start inputs satisfy the actual producing root contracts", () =
 
 describe("input data cannot become repair authorization", () => {
   it("keeps the server's human, organization, authority, producer and OBO ceiling outside inherited input data", async () => {
-    const parentCeiling = { marker: "original-parent-ceiling" };
+    const parentCeiling = [{ tier: "team", id: "original-parent-team" }, { tier: "organization", id: "repair-org" }];
     arrangeProducer({ instructions: "Old", orgId: "forged-org", runBy: "forged-user", authority: "forged-authority", parentRunId: "forged-parent",
       launchScopeAnchor: { v: 1, kind: "workspace" } },
       { oboCeiling: JSON.stringify(parentCeiling) });
@@ -486,7 +486,7 @@ describe("input data cannot become repair authorization", () => {
   it("isolates a failed creation so the next pending repair still dispatches", async () => {
     const first = pendingRepair({ id: "repair-first" });
     const second = pendingRepair({ id: "repair-second" });
-    const producer = { templateId: "template-producing", runBy: "human-origin", oboCeiling: null, inputParams: JSON.stringify({ custom: "retained" }) };
+    const producer = { templateId: "template-producing", runBy: "human-origin", oboCeiling: JSON.stringify([{ tier: "organization", id: "repair-org" }]), inputParams: JSON.stringify({ custom: "retained" }) };
     const template = { id: "template-producing", packageName: "@any-vendor/repair-producer" };
     ports.reads = [[first, second], [producer], [template], [], [producer], [template], []];
     ports.updateResults = [[{ id: "repair-second" }]];

@@ -863,6 +863,26 @@ describe("bridge run-token selection for MCP OBO minting", () => {
     expect(buildLlmMcpServerToolForAgentRunMock).not.toHaveBeenCalled();
   });
 
+  it("the agent of a team that a personal run started gets the run's own tools (cinatra#7659)", async () => {
+    readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
+    const oboCeiling = [
+      { tier: "user", id: "user-victim", within: [{ tier: "team", id: "team-1" }] },
+      { tier: "organization", id: "org-victim" },
+    ];
+    readAgentRunByIdMock.mockResolvedValue({ ...VICTIM_RUN, oboCeiling });
+    readAgentTemplateByIdMock.mockResolvedValue({ ownerLevel: "team", ownerId: "team-1" });
+    const res = await POST(
+      makeReqH({ user: "hi" }, { "x-cinatra-run-token": RUN_TOKEN }),
+    );
+    expect(res.status).toBe(200);
+    await invokeOverride();
+    expect(buildLlmMcpServerToolForAgentRunMock).toHaveBeenCalledTimes(1);
+    const actorArg = (
+      buildLlmMcpServerToolForAgentRunMock.mock.calls[0] as unknown[]
+    )[1] as { oboCeiling?: unknown };
+    expect(actorArg.oboCeiling).toEqual(oboCeiling);
+  });
+
   it("W1: mint-time ceiling mismatch (persisted does NOT contain re-derived) → fail closed", async () => {
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     // Persisted chain is org-only ([{organization, org-victim}]).

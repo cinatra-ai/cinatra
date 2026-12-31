@@ -23,7 +23,7 @@ import "server-only";
 //      with a healthy read.
 //   3. RE-DERIVE the run's OBO ceiling chain from its LOCKED template anchor +
 //      org + project launch, and compare it against the PERSISTED dispatch
-//      chain by CONTAINMENT (`oboCeilingContains`: persisted ⊇ re-derived —
+//      chain by CONTAINMENT (`runPlaceHoldsAgent`: persisted ⊇ re-derived —
 //      superset OK, because a composed child chain legitimately carries parent
 //      elements the mint path cannot re-derive). A MISMATCH, a MISSING
 //      persisted chain on `surface: "agent_run"`, or a corrupt anchor is a HARD
@@ -58,7 +58,7 @@ import {
 } from "@cinatra-ai/execution-plane/voucher";
 import {
   deriveOboCeilingChain,
-  oboCeilingContains,
+  runPlaceHoldsAgent,
   type OboCeilingChain,
 } from "@cinatra-ai/mcp-server/obo-ceiling";
 import {
@@ -393,7 +393,7 @@ export function createCommandVoucherMinter(
           { livenessDegraded },
         );
       }
-      if (!oboCeilingContains(run.oboCeiling, recomputed)) {
+      if (!runPlaceHoldsAgent(run.oboCeiling, recomputed)) {
         return deny(
           "obo_ceiling_mismatch",
           "the run's persisted OBO ceiling chain does not contain its freshly re-derived chain; no voucher is issued (fail-closed)",

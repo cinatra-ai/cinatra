@@ -108,8 +108,8 @@ async function seedTemplate(packageName: string, lifecycleConfig: string | null)
 async function seedRun(templateId: string): Promise<string> {
   const runId = `run-${randomUUID()}`;
   await pool(
-    `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs" (id, template_id, org_id, run_by, input_params)
-     VALUES ($1,$2,$3,$4,'{}')`,
+    `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs" (id, template_id, org_id, run_by, input_params, obo_ceiling)
+     VALUES ($1,$2,$3,$4,'{}', json_build_array(json_build_object('tier','organization','id',$3::text))::text)`,
     [runId, templateId, ORG, MEMBER_USER],
   );
   return runId;

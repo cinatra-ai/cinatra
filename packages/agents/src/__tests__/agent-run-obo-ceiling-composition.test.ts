@@ -52,7 +52,7 @@ vi.mock("../db", () => ({
 }));
 
 // Import AFTER vi.mock so the db mock is installed first.
-import { deriveRunOboCeilingJson } from "../agent-run-serde";
+import { deriveRunOboCeilingJson, storedRunPlace } from "../agent-run-serde";
 import {
   publishOwnerContainmentResolver,
   type OwnerContainmentResolver,
@@ -112,7 +112,7 @@ describe("deriveRunOboCeilingJson — child-run composition (W5)", () => {
     // child anchor (team t1 + org) UNION parent (project parent-pj + org), deduped.
     expect(chain).toEqual(
       expect.arrayContaining([
-        { tier: "team", id: "t1" },
+        { tier: "team", id: "t1", within: [] },
         { tier: "organization", id: ORG },
         { tier: "project", id: "parent-pj" },
       ]),
@@ -208,7 +208,7 @@ describe("deriveRunOboCeilingJson — child-run composition (W5)", () => {
     const chain = parse(json)!;
     expect(chain).toEqual(
       expect.arrayContaining([
-        { tier: "user", id: "u1" },
+        { tier: "user", id: "u1", within: [{ tier: "team", id: "t1" }] },
         { tier: "organization", id: ORG },
       ]),
     );
@@ -248,7 +248,7 @@ describe("deriveRunOboCeilingJson — child-run composition (W5)", () => {
       expect(resolver).toHaveBeenCalledOnce();
       expect(chain).toEqual(
         expect.arrayContaining([
-          { tier: "user", id: "u1" },
+          { tier: "user", id: "u1", within: [{ tier: "team", id: "t1" }] },
           { tier: "organization", id: ORG },
         ]),
       );
@@ -326,11 +326,43 @@ describe("deriveRunOboCeilingJson — child-run composition (W5)", () => {
     // child (user u1 + org + project pl) UNION parent (user u1 + org) → deduped.
     expect(chain).toEqual(
       expect.arrayContaining([
-        { tier: "user", id: "u1" },
+        { tier: "user", id: "u1", within: [] },
         { tier: "organization", id: ORG },
         { tier: "project", id: "pl" },
       ]),
     );
     expect(chain).toHaveLength(3);
+  });
+
+  it("a started run with a person or a team as its place says within which places it is, so a stored one that does not is no place (cinatra#7659)", async () => {
+    const floor = { tier: "organization" as const, id: ORG };
+    const started = { parentRunId: null, startedByRunId: "run-above" };
+    const top = { parentRunId: null, startedByRunId: null };
+    // The place of the agent, and the place of the run that starts it.
+    const table: Array<[string, string, OboCeilingChain]> = [
+      ["user", "u1", [{ tier: "team", id: "t1" }, floor]],
+      ["user", "u1", [floor]],
+      ["user", "u1", [{ tier: "project", id: "p1" }, floor]],
+      ["team", "t1", [{ tier: "team", id: "t1" }, floor]],
+      ["organization", ORG, [{ tier: "team", id: "t1" }, floor]],
+      ["organization", ORG, [floor]],
+    ];
+    for (const [ownerLevel, ownerId, parentOboCeiling] of table) {
+      queryState.rows = [{ ownerLevel, ownerId }];
+      const oboCeiling = await deriveRunOboCeilingJson({
+        templateId: "tmpl-child", orgId: ORG, projectId: null, parentOboCeiling,
+        ownerContainments: [{ narrower: { tier: "user", id: "u1" }, wider: { tier: "team", id: "t1" } }],
+      });
+      const chain = parse(oboCeiling)!;
+      expect(storedRunPlace({ ...started, oboCeiling })).toEqual(chain);
+      expect(storedRunPlace({ parentRunId: "run-above", startedByRunId: null, oboCeiling })).toEqual(chain);
+      // The same row without that statement: no place for a started run, a full one for a run at the top.
+      const bare = chain.map(({ tier, id }) => ({ tier, id }));
+      const unsaid = JSON.stringify(bare);
+      const opensMore = bare.some(({ tier }) => tier === "user" || tier === "team");
+      expect(storedRunPlace({ ...started, oboCeiling: unsaid })).toEqual(opensMore ? null : bare);
+      expect(storedRunPlace({ parentRunId: "run-above", startedByRunId: null, oboCeiling: unsaid })).toEqual(opensMore ? null : bare);
+      expect(storedRunPlace({ ...top, oboCeiling: unsaid })).toEqual(bare);
+    }
   });
 });

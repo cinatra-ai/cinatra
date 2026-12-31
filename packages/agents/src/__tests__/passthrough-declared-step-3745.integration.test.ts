@@ -126,8 +126,8 @@ let realReadingRight: import("../artifact-review-gate-seam").ArtifactReviewGateS
 type Run = { id: string; ctx: string; attempt: string };
 async function seedRun(flow = FLOW): Promise<Run> {
   const run = { id: `run-${randomUUID()}`, ctx: `ctx-${randomUUID()}`, attempt: randomUUID() };
-  await admin.query(`INSERT INTO ${S}."agent_runs" (id, template_id, org_id, status, input_params, run_by, execution_attempt_id, a2a_context_id, execution_deadline_at)
-    VALUES ($1, 'tpl-3745-step', $2, 'running', '{}', $3, $4, $5, now() + interval '1 hour')`, [run.id, ORG, USER, run.attempt, run.ctx]);
+  await admin.query(`INSERT INTO ${S}."agent_runs" (id, template_id, org_id, status, input_params, run_by, execution_attempt_id, a2a_context_id, execution_deadline_at, obo_ceiling)
+    VALUES ($1, 'tpl-3745-step', $2, 'running', '{}', $3, $4, $5, now() + interval '1 hour', json_build_array(json_build_object('tier','organization','id',$2::text))::text)`, [run.id, ORG, USER, run.attempt, run.ctx]);
   await serde.bindRunStepToolPolicy({ orgId: ORG, runId: run.id, executionAttemptId: run.attempt, authority: AUTHORITY,
     policy: serde.createRunStepToolPolicy({ contextId: run.ctx, rawSource: flow }) });
   // The review a person approved earlier in this attempt: every external write needs one (cinatra#4762).
