@@ -1368,7 +1368,7 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     // Same family/axis as its siblings above: same table, same nullable org
     // axis, same 1939 exemption. It writes exactly ONE column pair on a row
     // whose ownership + org are re-asserted in the statement's WHERE clause.
-    module: "src/lib/assistant-thread-store.ts",
+    module: "src/lib/assistant-thread-snapshot.ts",
     exportName: "repairImplicitDefaultThreadBinding",
     capability: "content.write",
     orgIdExtractor: "thread row's org_id (binding repair, re-asserted in the UPDATE predicate)",

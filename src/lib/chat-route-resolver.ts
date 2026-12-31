@@ -409,8 +409,8 @@ async function resolveThreadIdBySlugForContainer(
   instanceId: string | null,
   titleSlug: string,
 ): Promise<string | null> {
-  const { getAssistantThreadBySlug } = await import("@/lib/assistant-thread-store");
-  return getAssistantThreadBySlug(packageName, instanceId, titleSlug)?.id ?? null;
+  const { getAssistantThreadBySlug } = await import("@/lib/assistant-thread-snapshot");
+  return (await getAssistantThreadBySlug(packageName, instanceId, titleSlug))?.id ?? null;
 }
 
 /** Container-scoped thread id → thread id (cinatra#2562's pre-slug fallback). */
@@ -451,11 +451,11 @@ async function resolveUnboundThreadIdByIdForCurrentActor(
   const actor = await currentUnboundThreadActor();
   if (!actor) return null;
   const { getOwnedUnboundAssistantThreadById, repairImplicitDefaultThreadBinding } = await import(
-    "@/lib/assistant-thread-store"
+    "@/lib/assistant-thread-snapshot"
   );
-  const thread = getOwnedUnboundAssistantThreadById(threadId, actor);
+  const thread = await getOwnedUnboundAssistantThreadById(threadId, actor);
   if (!thread) return null;
-  repairImplicitDefaultThreadBinding(thread.id, actor);
+  await repairImplicitDefaultThreadBinding(thread.id, actor);
   return thread.id;
 }
 
@@ -466,11 +466,11 @@ async function resolveUnboundThreadIdBySlugForCurrentActor(
   const actor = await currentUnboundThreadActor();
   if (!actor) return null;
   const { getOwnedUnboundAssistantThreadBySlug, repairImplicitDefaultThreadBinding } = await import(
-    "@/lib/assistant-thread-store"
+    "@/lib/assistant-thread-snapshot"
   );
-  const thread = getOwnedUnboundAssistantThreadBySlug(titleSlug, actor);
+  const thread = await getOwnedUnboundAssistantThreadBySlug(titleSlug, actor);
   if (!thread) return null;
-  repairImplicitDefaultThreadBinding(thread.id, actor);
+  await repairImplicitDefaultThreadBinding(thread.id, actor);
   return thread.id;
 }
 
@@ -548,7 +548,7 @@ export async function chatThreadOpenedFor(
 ): Promise<string | null> {
   const { readUserIsPlatformAdminStrict } = await import("@/lib/better-auth-db");
   const { getOwnedUnboundAssistantThreadById, getOwnedUnboundAssistantThreadBySlug } = await import(
-    "@/lib/assistant-thread-store"
+    "@/lib/assistant-thread-snapshot"
   );
   const resolution = await resolveChatRoute(path.split("/").slice(2), {
     readVisibleRegistry: async () =>
@@ -561,9 +561,9 @@ export async function chatThreadOpenedFor(
     resolveThreadIdBySlug: resolveThreadIdBySlugForContainer,
     resolveThreadIdById: resolveThreadIdByIdForContainer,
     resolveUnboundThreadIdById: async (threadId) =>
-      getOwnedUnboundAssistantThreadById(threadId, actor)?.id ?? null,
+      (await getOwnedUnboundAssistantThreadById(threadId, actor))?.id ?? null,
     resolveUnboundThreadIdBySlug: async (titleSlug) =>
-      getOwnedUnboundAssistantThreadBySlug(titleSlug, actor)?.id ?? null,
+      (await getOwnedUnboundAssistantThreadBySlug(titleSlug, actor))?.id ?? null,
   });
   return resolution.kind === "resolved" ? resolution.threadId : null;
 }

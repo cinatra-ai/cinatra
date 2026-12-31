@@ -25,12 +25,17 @@ import type { NotificationsHostAdapters } from "@cinatra-ai/notifications/server
 const runQueriesMock =
   vi.fn<NotificationsHostAdapters["runPostgresQueriesSync"]>();
 
+/** The awaited runner of the list (cinatra#9008). */
+const runAsyncMock =
+  vi.fn<NonNullable<NotificationsHostAdapters["runPostgresQueriesAsync"]>>();
+
 function registerAdapter(): void {
   setNotificationsHostAdapters({
     getPostgresConnectionString: () => "postgres://stub",
     ensurePostgresSchema: vi.fn(),
     postgresSchema: "cinatra_test",
     runPostgresQueriesSync: runQueriesMock,
+    runPostgresQueriesAsync: runAsyncMock,
     // Not exercised by service.ts, but required by the adapter contract.
     getAuthSession: async () => null,
     buildActorContext: async () => {
@@ -53,21 +58,23 @@ function lastValues(): unknown[] {
 
 beforeEach(() => {
   runQueriesMock.mockReset();
+  runAsyncMock.mockReset();
   registerAdapter();
 });
 
 describe("listNotificationsForUser", () => {
+  // The synchronous runner stops the whole server, so the list never calls it.
   afterEach(() => {
-    runQueriesMock.mockReset();
-  });
-
-  it("returns [] when userId is empty", () => {
-    expect(listNotificationsForUser("")).toEqual([]);
     expect(runQueriesMock).not.toHaveBeenCalled();
   });
 
-  it("issues a scoped SELECT and maps rows to NotificationRecord", () => {
-    runQueriesMock.mockReturnValueOnce([
+  it("returns [] when userId is empty", async () => {
+    expect(await listNotificationsForUser("")).toEqual([]);
+    expect(runAsyncMock).not.toHaveBeenCalled();
+  });
+
+  it("issues a scoped SELECT and maps rows to NotificationRecord", async () => {
+    runAsyncMock.mockResolvedValueOnce([
       {
         rows: [
           {
@@ -89,7 +96,7 @@ describe("listNotificationsForUser", () => {
         ],
       },
     ]);
-    const records = listNotificationsForUser("u-1");
+    const records = await listNotificationsForUser("u-1");
     expect(records).toHaveLength(1);
     expect(records[0]).toMatchObject({
       id: "n-1",
@@ -103,15 +110,16 @@ describe("listNotificationsForUser", () => {
     });
     expect(records[0]!.createdAt).toBe("2026-01-01T00:00:00.000Z");
     expect(records[0]!.readAt).toBeUndefined();
-    expect(lastSql()).toContain("WHERE user_id = $1");
-    expect(lastValues()).toEqual(["u-1", 200]);
+    const query = runAsyncMock.mock.lastCall![0].queries[0]!;
+    expect(query.text).toContain("WHERE user_id = $1");
+    expect(query.values).toEqual(["u-1", 200]);
   });
 
-  it("drops rows missing id or user_id (defensive)", () => {
-    runQueriesMock.mockReturnValueOnce([
+  it("drops rows missing id or user_id (defensive)", async () => {
+    runAsyncMock.mockResolvedValueOnce([
       { rows: [{ id: null, user_id: "u-1" }, { id: "n-2", user_id: null }] },
     ]);
-    expect(listNotificationsForUser("u-1")).toEqual([]);
+    expect(await listNotificationsForUser("u-1")).toEqual([]);
   });
 });
 

@@ -56,6 +56,25 @@ export function readMetadataValueInternal<T>(key: string, fallback: T): T {
   return safeParseJson(row.value, fallback);
 }
 
+/** The parsed values of several keys with one awaited query, for a request that must not
+ *  stop the server (cinatra#9008). A key without a row, or with a value that is not JSON,
+ *  is absent from the answer. */
+export async function readMetadataValuesAsync(keys: string[]): Promise<Map<string, unknown>> {
+  ensurePostgresSchema();
+  const { runPostgresQueriesAsync } = await import("@/lib/postgres-async");
+  const table = `"${postgresSchema.replaceAll('"', '""')}"."metadata"`;
+  const [result] = await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    queries: [{ text: `SELECT key, value FROM ${table} WHERE key = ANY($1::text[])`, values: [keys] }],
+  });
+  const values = new Map<string, unknown>();
+  for (const row of (result?.rows ?? []) as Array<{ key: string; value?: string }>) {
+    const value = row.value ? safeParseJson<unknown>(row.value, undefined) : undefined;
+    if (value !== undefined) values.set(row.key, value);
+  }
+  return values;
+}
+
 export function writeMetadataValueInternal(key: string, value: unknown) {
   ensurePostgresSchema();
   runPostgresQueriesSync({

@@ -155,22 +155,8 @@ async function resolveCurrentUserId(): Promise<string | undefined> {
 export async function listNotifications(): Promise<AppNotification[]> {
   const userId = await resolveCurrentUserId();
   if (!userId) return [];
-  const records = listNotificationsForUser(userId);
+  const records = await listNotificationsForUser(userId);
   return records.map(toAppNotification);
-}
-
-/**
- * Session-free variant for callers that have ALREADY resolved the session
- * (e.g. a page that called `requireAuthSession()`). Avoids a redundant
- * second `getAuthSession()` better-auth round-trip + enrichment pass on the
- * same request.
- *
- * Synchronous: `listNotificationsForUser` (from `@cinatra-ai/notifications/server`)
- * runs a single sync pg query.
- */
-export function listNotificationsForUserId(userId: string): AppNotification[] {
-  if (!userId) return [];
-  return listNotificationsForUser(userId).map(toAppNotification);
 }
 
 /**
