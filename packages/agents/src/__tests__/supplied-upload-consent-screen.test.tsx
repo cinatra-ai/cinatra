@@ -1,3 +1,4 @@
+// red-first-expect: Unable to find an element by: [data-testid="supplied-upload-consent"]
 // red-first-expect: Element type is invalid
 // @vitest-environment jsdom
 /**
@@ -43,7 +44,15 @@ const actions = vi.hoisted(() => ({
   installSuppliedRepositoryAction: vi.fn(),
   previewSuppliedRepositoryAction: vi.fn(),
 }));
-vi.mock("../supplied-install-actions", () => actions);
+vi.mock("../supplied-install-server-actions", () => actions);
+
+// The File tab posts the ZIP to the upload route (cinatra#7230). This stands in
+// for it and hands the choices of the request to the mock the tests read.
+vi.stubGlobal("fetch", async (_address: string, init: RequestInit) => {
+  const header = (init.headers as Record<string, string>)["x-extension-install"]!;
+  const upload = actions.installSuppliedArchiveAction as unknown as (choices: unknown) => Promise<unknown>;
+  return Response.json(await upload(JSON.parse(decodeURIComponent(header))));
+});
 
 const toastState = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn(), warning: vi.fn() }));
 vi.mock("@/lib/cinatra-toast", () => ({ toast: toastState }));

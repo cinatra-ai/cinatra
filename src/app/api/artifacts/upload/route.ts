@@ -1,4 +1,5 @@
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
+import { isAllowedOrigin } from "@/lib/allowed-origin";
 import { maySendInStoredThread } from "@/lib/assistant-runtime/ag-ui-stream-route";
 import { getAssistantThread } from "@/lib/assistant-thread-store";
 import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
@@ -34,19 +35,6 @@ export const runtime = "nodejs";
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 const TOO_LARGE = `The file is larger than the ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB limit.`;
-
-function isAllowedOrigin(request: Request): boolean {
-  const origin = request.headers.get("origin");
-  if (!origin) return true; // same-origin / non-CORS form post
-  try {
-    const allowed = new URL(
-      process.env.BETTER_AUTH_URL ?? "http://localhost:3000",
-    );
-    return new URL(origin).origin === allowed.origin;
-  } catch {
-    return false;
-  }
-}
 
 async function* webStreamToAsyncIterable(
   rs: ReadableStream<Uint8Array>,

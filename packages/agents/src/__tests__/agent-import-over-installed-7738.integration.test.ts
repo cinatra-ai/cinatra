@@ -17,6 +17,7 @@ import path from "node:path";
 import { Client } from "pg";
 import { SDK_EXTENSIONS_ABI_VERSION } from "@cinatra-ai/sdk-extensions";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+import { installThroughRoute } from "./upload-route-harness";
 
 const DB_URL = process.env.SUPABASE_DB_URL;
 const HAS_DB = typeof DB_URL === "string" && DB_URL.length > 0 && !isPlaceholderDbUrl(DB_URL);
@@ -234,7 +235,7 @@ describe.skipIf(!HAS_DB)("agent_import over an installed agent (real DB and stor
   it("refuses an archive over an installed agent: template, record and files stay; an archived record stays archived", async () => {
     const packageName = `@${VENDOR}/installed-${RUN}-agent`;
     const actions = await import("../supplied-install-actions");
-    const uploaded = await actions.installSuppliedArchiveAction({
+    const uploaded = await installThroughRoute({
       zipBase64: await archive(packageName, "Installed"),
       accessTarget: { level: "organization", id: ORG },
     });

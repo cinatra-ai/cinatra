@@ -1,3 +1,4 @@
+// red-first-expect: Cannot find package '@/app/api/extensions/upload/route'
 /**
  * THE UNDO OF AN UPLOAD INSTALL WHOSE ACCESS WRITE FAILED (cinatra#5596).
  *
@@ -51,6 +52,10 @@ vi.mock("@/lib/auth-session", () => ({
     if (!auth.admitted) throw new Error("NEXT_REDIRECT:/not-authorized");
     return { user: { id: "u1", role: auth.role }, session: { activeOrganizationId: "org-1" } };
   }),
+  // What the upload route reads; nobody who is not admitted has a session.
+  getAuthSession: vi.fn(async () =>
+    auth.admitted ? { user: { id: "u1", role: auth.role }, session: { activeOrganizationId: "org-1" } } : null,
+  ),
   buildCanDoOptsFromSession: vi.fn(async () => ({})),
   isPlatformAdmin: (s: { user: { role: string } }) => s.user.role.split(",").includes("admin"),
 }));
@@ -183,7 +188,7 @@ vi.mock("@/lib/supplied-package-install", () => road);
 import { extensionRegistry, setExtensionDataTeardownHook } from "@cinatra-ai/extensions";
 import { supersedeOrganizationRowsForWorkspaceInstall } from "@cinatra-ai/extensions/lifecycle-primitive";
 import { createAgentExtensionHandler } from "../extension-handler";
-import { installSuppliedArchiveAction } from "../supplied-install-actions";
+import { installThroughRoute } from "./upload-route-harness";
 
 const ZIP = Buffer.from("zip").toString("base64");
 const ORGANIZATION = { level: "organization", id: "org-1" } as const;
@@ -216,7 +221,7 @@ function placeFiles() {
 }
 
 const install = (accessTarget: typeof ORGANIZATION | typeof WORKSPACE) =>
-  installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget });
+  installThroughRoute({ zipBase64: ZIP, accessTarget });
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -412,7 +417,13 @@ describe("the undo gives nobody more than the install they may make", () => {
     db.template = null;
     auth.role = "user";
 
-    const result = await install(ORGANIZATION);
+    // The install function itself: the route refuses a session without the role
+    // before it is reached, and this is about what the undo may do.
+    const { installSuppliedArchive } = await import("../supplied-install-actions");
+    const result = await installSuppliedArchive({
+      archive: new Uint8Array(Buffer.from(ZIP, "base64")),
+      accessTarget: ORGANIZATION,
+    });
 
     // Refused by the lifecycle checks, so only this install's own row is
     // archived; the package-wide removal did not run.
