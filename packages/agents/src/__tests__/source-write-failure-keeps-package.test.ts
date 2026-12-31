@@ -14,30 +14,68 @@ const { mockReadInstanceIdentity, disk } = vi.hoisted(() => ({
     base: "",
     /** The folder for temporary files. The name of a write in one of its folders starts with "(copies)". */
     tmp: "",
-    /** The writes that fail, each as "<name of the file>#<which write to it, from 1>". */
+    /** The writes that fail, each as "<name of the file>#<which write to it, from 1>". Or "<name>#sync": the disk refuses the text only at the end. */
     failing: [] as string[],
     /** Every write that was tried, in the same form. */
     tried: [] as string[],
-    /** What another program does just before a write, by the name of that write. */
+    /** What another program does just before a write, by the name of that write, or before and after the file is opened: "<name>#open", "<name>#opened". */
     meanwhile: {} as Record<string, () => Promise<void>>,
+    /** The files that are open. */
+    open: new Set<unknown>(),
   },
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:fs/promises")>();
+  const nameOf = (at: string) =>
+    at.startsWith(`${disk.tmp}/`) ? path.relative(disk.tmp, at).replace(/^[^/]+/, "(copies)") : path.relative(disk.base, at);
+  const full = () => new Error("ENOSPC: no space left on device");
+  /** Notes a write and answers whether it fails. */
+  const fails = async (name: string) => {
+    const write = `${name}#${disk.tried.filter((other) => other.startsWith(`${name}#`)).length + 1}`;
+    disk.tried.push(write);
+    await disk.meanwhile[write]?.();
+    return disk.failing.includes(write);
+  };
   return {
     ...original,
     writeFile: async (...args: Parameters<typeof original.writeFile>) => {
-      const at = String(args[0]);
-      const isCopy = at.startsWith(`${disk.tmp}/`);
-      const name = isCopy ? path.relative(disk.tmp, at).replace(/^[^/]+/, "(copies)") : path.relative(disk.base, at);
-      const write = `${name}#${disk.tried.filter((other) => other.startsWith(`${name}#`)).length + 1}`;
-      disk.tried.push(write);
-      await disk.meanwhile[write]?.();
-      if (!disk.failing.includes(write)) return original.writeFile(...args);
+      if (!(await fails(nameOf(String(args[0]))))) return original.writeFile(...args);
       // A full disk takes the first part of the text.
       await original.writeFile(args[0], String(args[1]).slice(0, 5));
-      throw new Error("ENOSPC: no space left on device");
+      throw full();
+    },
+    // The same for a write through an open file. The system takes at most 20 bytes at once.
+    open: async (...args: Parameters<typeof original.open>) => {
+      const name = nameOf(String(args[0]));
+      await disk.meanwhile[`${name}#open`]?.();
+      const file = await original.open(...args);
+      await disk.meanwhile[`${name}#opened`]?.();
+      disk.open.add(file);
+      const own: Record<string, unknown> = {
+        write: async (bytes: Buffer, from: number, length: number, position: number) => {
+          if (position !== 0 || !(await fails(name))) return file.write(bytes, from, Math.min(length, 20), position);
+          await file.write(bytes, from, 5, position);
+          throw full();
+        },
+        sync: async () => {
+          if (disk.failing.includes(`${name}#sync`)) {
+            disk.failing = [];
+            throw full();
+          }
+          return file.sync();
+        },
+        close: async () => {
+          disk.open.delete(file);
+          return file.close();
+        },
+      };
+      return new Proxy(file, {
+        get: (target, key) => {
+          const value = own[String(key)] ?? Reflect.get(target, key, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
     },
   };
 });
@@ -190,6 +228,13 @@ async function everything() {
   return found;
 }
 
+/** What another program does: a file of its own in the place of the skill file. */
+async function replaceSkillFile() {
+  const own = path.join(vendorRoot, "own.md");
+  await fs.appendFile(own, "The skill of someone else.");
+  await fs.rename(own, path.join(root, SKILL_FILE));
+}
+
 /** The writes that went into the package itself. */
 const writesInPackage = () => disk.tried.filter((write) => write.startsWith(`${SLUG}/`));
 
@@ -199,11 +244,13 @@ beforeEach(async () => {
   root = path.join(vendorRoot, SLUG);
   tmpFolder = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "source-write-tmp-")));
   vi.stubEnv("TMPDIR", tmpFolder);
-  Object.assign(disk, { base: vendorRoot, tmp: tmpFolder, failing: [], tried: [], meanwhile: {} });
+  Object.assign(disk, { base: vendorRoot, tmp: tmpFolder, failing: [], tried: [], meanwhile: {}, open: new Set() });
   originalCwd = process.cwd();
   process.chdir(tmpRoot);
 });
 afterEach(async () => {
+  // Catches: a file that stays open, in every test.
+  expect(disk.open.size).toBe(0);
   process.chdir(originalCwd);
   vi.unstubAllEnvs();
   await fs.rm(path.dirname(vendorRoot), { recursive: true, force: true });
@@ -233,16 +280,22 @@ describe("a source tool that fails while it writes", () => {
   });
 
   // Catches: a skill folder that stays when only the package file was there before, and a
-  // package file that is put back while the part of the new skill file still fills the disk.
+  // package file that is put back while the part of the new skill file still fills the disk:
+  // it does as long as it has a name or is open.
   it.each(WITH_A_SKILL_FILE)("%s puts the package file back when there was no skill file", async (name) => {
     await existingPackage(root, { ...README, [PACKAGE_FILE]: EARLIER[PACKAGE_FILE] });
     const before = await everything();
     let whenPutBack: string[] = [];
-    disk.meanwhile[`${SLUG}/${PACKAGE_FILE}#2`] = async () => void (whenPutBack = Object.keys(await everything()));
+    let openThen = 0;
+    disk.meanwhile[`${SLUG}/${PACKAGE_FILE}#2`] = async () => {
+      whenPutBack = Object.keys(await everything());
+      openThen = disk.open.size;
+    };
     expect(await call(name, [`${SLUG}/${SKILL_FILE}#1`])).toEqual(FULL);
     expect(await everything()).toEqual(before);
     expect(whenPutBack).toContain(`${SLUG}/${PACKAGE_FILE}`);
     expect(whenPutBack).not.toContain(`${SLUG}/${SKILL_FILE}`);
+    expect(openThen).toBe(1);
   });
 
   // Catches: no clean-up at all, and a clean-up that also takes the package beside it.
@@ -359,7 +412,57 @@ describe("a source tool that fails while it writes", () => {
     const before = await everything();
     delete before[`${SLUG}/${SKILL_FILE}`];
     disk.meanwhile[`${SLUG}/${PACKAGE_FILE}#1`] = () => fs.rm(path.join(root, SKILL_FILE));
-    expect(await call(name)).toEqual({ error: expect.stringMatching(/^Failed to write files: ENOENT[^.]*'[^']*SKILL\.md'$/) });
+    expect(await call(name)).toEqual({ error: `Failed to write files: ${SKILL_FILE} is no longer the file that was opened` });
+    expect(await everything()).toEqual(before);
+  });
+
+  // Catches: a write, a way back or an answer that goes by the name of the file and not by the file that was opened.
+  it.each(WITH_A_SKILL_FILE.flatMap((name) => [`${SLUG}/${SKILL_FILE}#1`, "no write"].map((failing) => [name, failing])))(
+    "%s keeps a skill file that someone else puts in the place of the opened one when %s fails",
+    async (name, failing) => {
+      await existingPackage(root);
+      const before = await everything();
+      disk.meanwhile[`${SLUG}/${SKILL_FILE}#1`] = () => replaceSkillFile();
+      expect(await call(name, [failing])).toEqual(failing === "no write" ? { error: `Failed to write files: ${SKILL_FILE} is no longer the file that was opened` } : FULL);
+      expect(await everything()).toEqual({ ...before, [`${SLUG}/${SKILL_FILE}`]: "The skill of someone else." });
+    },
+  );
+
+  // Catches: a removal of whatever stands at the name of the file that this call made.
+  it.each(WITH_A_SKILL_FILE)("%s keeps a skill file that someone else puts in the place of the new one, and names it", async (name) => {
+    await existingPackage(root, { ...README, [`skills/${SLUG}/notes.md`]: "Notes." });
+    const before = await everything();
+    disk.meanwhile[`${SLUG}/${SKILL_FILE}#1`] = () => replaceSkillFile();
+    expect(await call(name, [`${SLUG}/${SKILL_FILE}#1`])).toEqual({
+      error: `${FULL.error}. The package could not be put back completely: ${SKILL_FILE} (another file is there now)`,
+    });
+    expect(await everything()).toEqual({ ...before, [`${SLUG}/${SKILL_FILE}`]: "The skill of someone else." });
+  });
+
+  // Catches: an earlier text that is read before the file is opened, and a file that is opened again to write it.
+  const MOMENTS = [`${SLUG}/${SKILL_FILE}#open`, `(copies)/${SKILL_FILE}#1`];
+  it.each(WITH_A_SKILL_FILE.flatMap((name) => MOMENTS.map((moment) => [name, moment])))("%s leaves a file as it was that someone else puts there before %s", async (name, moment) => {
+    await existingPackage(root);
+    const before = await everything();
+    disk.meanwhile[moment] = () => replaceSkillFile();
+    expect(await call(name, [`${SLUG}/${SKILL_FILE}#1`])).toEqual(FULL);
+    expect(await everything()).toEqual({ ...before, [`${SLUG}/${SKILL_FILE}`]: "The skill of someone else." });
+  });
+
+  // Catches: an earlier text that is read by the name of the file after it was opened.
+  it.each(WITH_A_SKILL_FILE)("%s copies the text of the file that it opened", async (name) => {
+    await existingPackage(root);
+    disk.meanwhile[`${SLUG}/${SKILL_FILE}#opened`] = () => replaceSkillFile();
+    const { error } = (await call(name, [`${SLUG}/${SKILL_FILE}#1`, `${SLUG}/${SKILL_FILE}#2`])) as { error: string };
+    const copies = /The earlier files are in (\S+)$/.exec(error)?.[1] ?? "(no folder named)";
+    expect(await fs.readFile(path.join(copies, SKILL_FILE), "latin1")).toBe(EARLIER[SKILL_FILE]);
+  });
+
+  // Catches: a text that counts as written before the disk has taken it.
+  it.each(EACH_FILE)("%s leaves an existing package as it was when the disk refuses %s only at the end", async (name, file) => {
+    await existingPackage(root);
+    const before = await everything();
+    expect(await call(name, [`${SLUG}/${file}#sync`])).toEqual(FULL);
     expect(await everything()).toEqual(before);
   });
 
@@ -455,14 +558,15 @@ describe("a source tool that refuses before it writes", () => {
 
 describe("a source tool that writes an existing package", () => {
   // Catches: a new file in the place of the earlier one (its mode and its other name are
-  // lost), and copies that stay after a write that worked.
+  // lost), the end of a longer earlier text, and copies that stay after a write that worked.
   // red-first-pin: skill_source_write writes into the same files and leaves no copy
   // red-first-pin: artifact_source_write writes into the same files and leaves no copy
   // red-first-pin: agent_source_write_files (agent) writes into the same files and leaves no copy
   // red-first-pin: agent_source_write_files (skill) writes into the same files and leaves no copy
   // red-first-pin: agent_source_write_files (artifact) writes into the same files and leaves no copy
   it.each(NAMES)("%s writes into the same files and leaves no copy", async (name) => {
-    await existingPackage(root, { ...EARLIER, "cinatra/oas.json": "{}" });
+    const long = { [PACKAGE_FILE]: `{ "version": "${"1".repeat(2000)}" }`, [SKILL_FILE]: "The earlier skill. ".repeat(100) };
+    await existingPackage(root, { ...OTHER_FILES, ...long, "cinatra/oas.json": "{}" });
     await fs.chmod(path.join(root, PACKAGE_FILE), 0o600);
     await fs.link(path.join(root, PACKAGE_FILE), path.join(vendorRoot, "other-name.json"));
     const before = await everything();

@@ -1,29 +1,53 @@
-import { lstat, mkdir, mkdtemp, open, readFile, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, mkdir, mkdtemp, open, rm, rmdir, stat, writeFile, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 // All files of a package, or none (cinatra#8416).
 //
 // The texts are written into the files themselves, never renamed into their place, so a
-// file keeps its mode, its owner and its other names. A copy of the earlier files is kept
-// until the write is done or undone.
+// file keeps its mode, its owner and its other names. Each file is opened once and stays
+// open until the write is done or undone: it is read, written and put back through the open
+// file, never again by its name, where another program can put another file meanwhile. A
+// copy of the earlier files is kept until then too.
 
 /** One file of the package. `path` starts at the folder of the package. */
 type PackageFile = { path: string; text: string };
 
-type ManagedFile = PackageFile & { at: string; earlier: Buffer | null };
+/** `file` is the open file, and null as long as there is none. */
+type ManagedFile = PackageFile & { at: string; file: FileHandle | null; earlier: Buffer | null };
+type OpenedFile = ManagedFile & { file: FileHandle };
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-/** The bytes of the file, or null when there is none. Refuses all that is not a regular file, a link too. */
-async function readEarlier(at: string, name: string): Promise<Buffer | null> {
-  const entry = await lstat(at).catch((err: NodeJS.ErrnoException) => {
+/** Opens the file that is there, or answers null when there is none. Refuses a link and a folder. */
+async function openEarlier(at: string, name: string): Promise<FileHandle | null> {
+  try {
+    return await open(at, constants.O_RDWR | constants.O_NOFOLLOW);
+  } catch (err) {
+    const { code } = err as NodeJS.ErrnoException;
+    if (code === "ENOENT") return null;
+    if (code === "ELOOP" || code === "EISDIR") throw new Error(`${name} is not a regular file`);
+    throw err;
+  }
+}
+
+/** Gives the open file exactly these bytes, and ends when the disk has taken them. */
+async function writeWhole(file: FileHandle, bytes: Buffer): Promise<void> {
+  await file.truncate(0);
+  for (let at = 0; at < bytes.length; ) at += (await file.write(bytes, at, bytes.length - at, at)).bytesWritten;
+  await file.sync();
+}
+
+/** What stands at the name of the opened file now. The file is open, so no other file can have its number. */
+async function whatIsThere({ at, file }: OpenedFile): Promise<"this file" | "another file" | "nothing"> {
+  const own = await file.stat({ bigint: true });
+  const there = await lstat(at, { bigint: true }).catch((err: NodeJS.ErrnoException) => {
     if (err.code === "ENOENT") return null;
     throw err;
   });
-  if (!entry) return null;
-  if (!entry.isFile()) throw new Error(`${name} is not a regular file`);
-  return readFile(at);
+  if (!there) return "nothing";
+  return there.ino === own.ino && there.dev === own.dev ? "this file" : "another file";
 }
 
 /** Makes the folder `name` of the package, one level after the other, and notes in `made` each one that was not there. */
@@ -69,9 +93,14 @@ async function removeCopies(copies: string | null): Promise<void> {
   });
 }
 
-/** Puts one file back that this call began to write. One without an earlier text was made by this call. */
-async function putFileBack({ at, earlier }: ManagedFile): Promise<void> {
-  await (earlier === null ? rm(at, { force: true }) : writeFile(at, earlier));
+/** Puts the earlier text back, or removes the file when this call made it. Another file at its name stays. */
+async function putFileBack(opened: OpenedFile): Promise<void> {
+  if (opened.earlier) return writeWhole(opened.file, opened.earlier);
+  const there = await whatIsThere(opened);
+  if (there === "another file") throw new Error("another file is there now");
+  if (there === "this file") await rm(opened.at);
+  // Its space is free only when it is closed too.
+  await opened.file.close();
 }
 
 /**
@@ -84,25 +113,31 @@ async function putFileBack({ at, earlier }: ManagedFile): Promise<void> {
  */
 export async function writePackageFiles(root: string, files: PackageFile[], folders: string[] = []): Promise<void> {
   const made: string[] = [];
-  const begun: ManagedFile[] = [];
+  const opened: FileHandle[] = [];
+  const begun: OpenedFile[] = [];
   let copies: string | null = null;
   await mkdir(path.dirname(root), { recursive: true });
   try {
     // The folders come first: a link can lead to a file only when they are there.
     for (const folder of [...folders, ...files.map((file) => path.dirname(file.path))]) await makeFolder(root, folder, made);
     const managed: ManagedFile[] = [];
-    for (const file of files) {
-      const at = path.join(root, file.path);
-      managed.push({ ...file, at, earlier: await readEarlier(at, file.path) });
+    for (const { path: name, text } of files) {
+      const at = path.join(root, name);
+      const file = await openEarlier(at, name);
+      if (file) opened.push(file);
+      if (file && !(await file.stat()).isFile()) throw new Error(`${name} is not a regular file`);
+      managed.push({ path: name, text, at, file, earlier: file && (await file.readFile()) });
     }
     copies = await copyEarlier(managed);
-    for (const file of managed) {
-      // Makes a file that was not there and fails when it is there by now ("wx"), or opens the
-      // one that was and fails when it is gone or read-only ("r+"). Only then is it ours to undo.
-      const opened = await open(file.at, file.earlier === null ? "wx" : "r+");
-      begun.push(file);
-      await opened.close();
-      await writeFile(file.at, file.text, "utf8");
+    for (const entry of managed) {
+      // "wx" makes the file, and fails when one is there by now.
+      const file = entry.file ?? (await open(entry.at, "wx"));
+      if (!entry.file) opened.push(file);
+      begun.push({ ...entry, file });
+      await writeWhole(file, Buffer.from(entry.text, "utf8"));
+    }
+    for (const file of begun) {
+      if ((await whatIsThere(file)) !== "this file") throw new Error(`${file.path} is no longer the file that was opened`);
     }
   } catch (err) {
     const left: string[] = [];
@@ -121,6 +156,9 @@ export async function writePackageFiles(root: string, files: PackageFile[], fold
     }
     const where = copies === null ? "" : `. The earlier files are in ${copies}`;
     throw new Error(`${messageOf(err)}. The package could not be put back completely: ${left.join("; ")}${where}`);
+  } finally {
+    // Every text is on the disk by now, and closing a file again does nothing.
+    for (const file of opened) await file.close().catch(() => undefined);
   }
   await removeCopies(copies);
 }
