@@ -1,7 +1,8 @@
-# Extension model ids, skill names, tool prefixes and personas in core
+# Extension model ids, skill names, tool prefixes, personas and family words in core
 
 Core must not repeat an extension model id, skill name or persona line. It must not
-register a tool whose name starts with an extension's prefix.
+register a tool whose name starts with an extension's prefix. A text on a core screen
+must not name the things of one extension family (cinatra#8997).
 The root test suite runs this check (cinatra#7327).
 
 ```sh
@@ -183,14 +184,97 @@ model and skill scan. Each unlisted match fails the check.
 | Dropped entry | The recorded file after the declaration disappears | Rejects removal while a literal still contains the line. |
 | Missing development checkout | A development-only pack without a checkout | Names the pack and skips it. |
 
+## Family words
+
+A family word names a kind of record that an artifact extension brings, such as a
+campaign. Core's screens speak about core's own things and leave these words to the
+extensions.
+
+### Where the words come from
+
+The check reads the pinned `package.json` of each pack whose `cinatra.kind` is `artifact`
+and that `cinatra-dev-extensions.lock.json` pins. A pack of the required lock gives no word:
+those packs name kinds of content, such as an image or a PDF, that every installation has.
+
+| Source | Example | Word |
+|---|---|---|
+| `cinatra.displayName` without a last "Artifact(s)" or "Record(s)" | `Blog Post` | blog post |
+| The record name in `cinatra.artifact.objectTypes[].type` | `@vendor/pack:sent-email` | sent email |
+| The noun of each `<noun>Id` property in the `schema` of such an entry, at any depth | `campaignId` | campaign |
+
+A package name gives no word. An extension may have any name, so words from names cannot be
+the border (cinatra#5060). A pack fails the check when its `displayName` is no string, its
+`artifact` no object, its `objectTypes` no list or a `type` there not of this form.
+
+### Which texts are read
+
+Files ending in `.tsx`, from the same folders and with the same exclusions as the source scan.
+
+- The text between JSX tags, and a string or template in braces there. Not in `<style>` and
+  `<script>`.
+- The value of a JSX attribute, or of a key in an object literal, with one of these names:
+  `title`, `subtitle`, `heading`, `label`, `description`, `placeholder`, `hint`, `tooltip`,
+  `caption`, `blurb`, `badge`, `message`, `text`, `body`, `error`, `alt`, `aria-label`,
+  `aria-description`, `aria-roledescription`, `aria-placeholder`, `aria-valuetext`, or a name
+  that ends in `Title`, `Label`, `Description`, `Placeholder`, `Message` or `Text`.
+
+In each of these places the check reads string literals, templates, strings joined with `+`,
+both branches of a condition, the right side of `&&` and both sides of `||` and `??`. Text that
+stands together is read as one: a phrase split over joined strings counts, and so does the
+ending in `` `${n} campaign${n === 1 ? "" : "s"}` ``.
+
+A word counts in any letter case, in the singular and in the plural, and only as a whole word:
+a letter, a digit or an underscore beside it continues it. The words of a phrase may stand
+apart by spaces, line breaks or hyphens. A run of characters with `://` or `@` in it is an
+address or a package name and is not read. When two words cover one place, the longer counts.
+The report names the declared word.
+
+### General words
+
+Some declared words are also words of core or of ordinary English. They pass, in the
+singular and in the plural. The list stands with its reasons in
+`scripts/audit/lib/family-words.mjs` (`GENERAL_WORDS`). It only permits words. A pack never
+has to be added to it or to declare anything for it.
+
+| Word | Reason |
+|---|---|
+| artifact | core keeps artifacts of every type and has a page for them |
+| run | core runs agents and shows each run |
+| connector | a kind of extension that core installs and lists |
+| account | the account a person signs in with |
+| thread | a conversation in core's chat |
+| audit | core's own audit log |
+| profile | the profile of a person or a vendor |
+| destination | the destination class in core's review policy |
+| recipient | who receives an invitation or an email that core sends |
+| email | a person's address, and the email that core sends |
+| created by run | core records which run made an item |
+| latest representation revision | core's own record of the versions of an item |
+| external | ordinary English |
+| body | ordinary English for the main part of a text |
+| contract | ordinary English for an agreed form between two programs |
+| screenshot | ordinary English for a picture of a screen |
+| guide | ordinary English for instructions |
+| post (singular only) | also a verb and an HTTP method |
+| contact (singular only) | also a verb, as in "Contact your administrator" |
+| company (singular only) | ordinary English, as in "Company name" |
+
+### Limits of this stage
+
+Not read: texts in `.ts` files, tool descriptions and prompts, arguments of toast and error
+calls, texts that reach the screen through a variable, a default value or a function call,
+and strings in lists. A verb that looks like a plural, as in "Posts the result" or "Contacts
+the server", is refused: write it another way. A bare word that only a package name carries, such as "blog",
+"podcast", "marketing" or "WordPress", is not a family word, for the reason above.
+
 ## The recorded list
 
 `core-declared-value-gate.recorded.json` records a count and an issue for
 each kind, file and value. For a tool, the value is its full name.
 
-The list must say `"stage": 4`. It may be empty. The reading of skill names and
-persona lines in templates with substitutions found no place on main, so it
-came without a new stage.
+The list must say `"stage": 5`. It may be empty. Stage 5 added the family words. The
+reading of skill names and persona lines in templates with substitutions found no place on
+main, so it came without a new stage.
 Every match needs an entry with the exact count.
 Lower the count as matches disappear. Remove an entry only when its last
 match leaves the file. This holds even if the pack or declaration goes away.
@@ -215,8 +299,8 @@ If the list grew against the base, the base moved and the branch left the
 list untouched, the check compares growth with the merge base. A merge
 group run always compares with its own base commit.
 
-Higher counts and new tool or persona entries fail. A new model entry or a new
-skill entry needs all of the following.
+Higher counts and new tool or persona entries fail. A new model, skill or family
+word entry needs all of the following.
 
 - The base file and both base locks must parse.
 - The same file must hold at least the recorded number of matches at the

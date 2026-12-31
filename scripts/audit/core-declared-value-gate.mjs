@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Core repeats no extension model id, skill name, tool prefix or persona line (cinatra#7327).
+// Core repeats no extension model id, skill name, tool prefix or persona line (cinatra#7327),
+// and its screens name no extension family (cinatra#8997).
 // See core-declared-value-gate.md for scope and the recorded list.
 
 import { execFileSync } from "node:child_process";
@@ -15,6 +16,7 @@ import {
 } from "../ci/core-extension-border-gate.mjs";
 import { LOCK_FILES, packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
 import { declaredPersonaLines, personaMatcher } from "./lib/declared-personas.mjs";
+import { declaredFamilyWords, familyReader } from "./lib/family-words.mjs";
 import { compareFloorWithBase, readBaseFloor, readFileAtBase } from "./lib/floor-base-guard.mjs";
 import { declaredPrefixes } from "./step-tools-provided-gate.mjs";
 
@@ -23,7 +25,7 @@ export const RECORDED_REL = "scripts/audit/core-declared-value-gate.recorded.jso
 export const GATE_REL = "scripts/audit/core-declared-value-gate.mjs";
 const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
 const TAG = "[core-declared-value]";
-const STAGE = 4;
+const STAGE = 5;
 const keyOf = ({ kind, file, value }) => `${kind} :: ${file} :: ${value}`;
 const nonempty = (s) => typeof s === "string" && s.length > 0;
 const nonblank = (s) => nonempty(s) && s.trim() !== "";
@@ -74,6 +76,7 @@ function declarations(root, jobs) {
   const skills = new Map();
   const prefixes = new Map();
   const personas = new Map();
+  const families = new Map();
   const notRead = [];
   for (const { name, sha } of pinned) {
     if (!existsSync(join(root, "extensions", name.slice(1)))) {
@@ -113,8 +116,9 @@ function declarations(root, jobs) {
     }
     for (const prefix of declaredPrefixes(name, pkg) ?? []) add(prefixes, prefix, "mcpPrimitivePrefixes");
     for (const line of declaredPersonaLines(dir, sha, files, rel)) add(personas, line, "assistant.persona");
+    if (!required.has(name)) for (const word of declaredFamilyWords(name, c)) add(families, word, "artifact");
   }
-  return { models, skills, prefixes, personas, packsRead: pinned.length - notRead.length, notRead, pinned };
+  return { models, skills, prefixes, personas, families, packsRead: pinned.length - notRead.length, notRead, pinned };
 }
 
 export async function scan(root, entries = []) {
@@ -216,7 +220,7 @@ function skillReader(skills, entries, jobs) {
 
 function scanFiles(root, entries, declared) {
   const matchingPersonas = personaMatcher(declared.personas, entries);
-  const { models, skills, prefixes, packsRead, jobs } = declared;
+  const { models, skills, prefixes, families, packsRead, jobs } = declared;
   const recorded = new Set(entries.map(keyOf));
   const recordedFiles = new Set(entries.map((e) => e.file));
   const found = new Map();
@@ -244,17 +248,20 @@ function scanFiles(root, entries, declared) {
   const excluded = new Set(["fixtures", "test-support", "mocks", "e2e"]);
   const readModels = modelReader(models, entries);
   const readSkills = skillReader(skills, entries, jobs);
+  const readFamilies = familyReader(families, onlyRecorded(entries, "family word", families));
   const accept = (name) => isProductFile(name) || name.endsWith(".json");
   const files = PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(root, dir), [], root, accept))
     .map((path) => relative(root, path).split(sep).join("/"))
     .filter((file) => !file.split("/").some((part) => excluded.has(part))
       && !DECLARATION_FILE_RE.test(file) && !FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file));
   for (const file of files) {
-    const pieces = fixedTextPieces({ file, text: read(root, file) });
+    const text = read(root, file);
+    const pieces = fixedTextPieces({ file, text });
     for (const { value, line } of readModels(file, pieces)) {
       add("model id", file, value, line, models.get(value));
     }
     if (file.endsWith(".json")) continue;
+    for (const { value, line } of readFamilies(file, text)) add("family word", file, value, line, families.get(value));
     const whole = pieces.filter((piece) => !piece.part);
     for (const { value, line } of readSkills(file, pieces)) add("skill name", file, value, line, skills.get(value));
     for (const piece of pieces) {
@@ -271,12 +278,12 @@ function scanFiles(root, entries, declared) {
     for (const { value, owners } of rows) add("tool prefix", file, value, 1, owners);
   }
   const items = [...found.values()].sort((a, b) => keyOf(a).localeCompare(keyOf(b)));
-  const counts = { filesRead: files.length, packsRead, modelIds: models.size, skillNames: skills.size, prefixes: prefixes.size };
+  const counts = { filesRead: files.length, packsRead, modelIds: models.size, skillNames: skills.size, prefixes: prefixes.size, familyWords: families.size };
   return { ...declared, items, counts };
 }
 
 export function dataProblems(doc) {
-  const kinds = ["model id", "tool prefix", "skill name", "persona"];
+  const kinds = ["model id", "tool prefix", "skill name", "persona", "family word"];
   if (doc?.stage !== STAGE) return [`stage must be ${STAGE}`];
   if (!Array.isArray(doc?.entries)) return ["the list has no entries array"];
   const problems = [];
@@ -316,7 +323,7 @@ function stoodAtBase({ repoRoot, ref }, { kind, file, value, count }, readers) {
   const r = readFileAtBase(repoRoot, ref, file);
   if (!r.ok) return false;
   try {
-    const matches = readers[kind](file, fixedTextPieces({ file, text: r.text }));
+    const matches = readers[kind](file, kind === "family word" ? r.text : fixedTextPieces({ file, text: r.text }));
     return [...matches].filter((t) => t.value === value).length >= count;
   } catch {
     return false;
@@ -350,7 +357,9 @@ export function recordedGrowth(base, head, found, lines, jobs) {
   const readers = {
     "model id": modelReader(found.models, entries),
     "skill name": skillReader(found.skills, entries, found.jobs),
+    "family word": familyReader(found.families, onlyRecorded(entries, "family word", found.families)),
   };
+  const owners = { "model id": found.models, "skill name": found.skills, "family word": found.families };
   function admitted(e) {
     if (e.kind === "skill name") {
       if (!jobs) {
@@ -364,7 +373,7 @@ export function recordedGrowth(base, head, found, lines, jobs) {
       lines.push(`${TAG} ${keyOf(e)}: check out the unread packs: ${found.notRead.join(", ")}`);
       return false;
     }
-    const names = (e.kind === "model id" ? found.models : found.skills).get(e.value);
+    const names = owners[e.kind].get(e.value);
     if (!names?.size) return false;
     moved ??= movedPins(base, found.pinned);
     return [...names].every((name) => moved.has(name));
@@ -453,7 +462,7 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {})
     const counts = { ...found.counts, items: found.items.length, recorded: recorded.entries.length };
     lines.push(
       `${TAG} ${ok ? "OK" : "FAILED"} — files read ${counts.filesRead}; packs read ${counts.packsRead}; ` +
-      `model ids ${counts.modelIds}, skill names ${counts.skillNames}, prefixes ${counts.prefixes}; ` +
+      `model ids ${counts.modelIds}, skill names ${counts.skillNames}, prefixes ${counts.prefixes}, family words ${counts.familyWords}; ` +
       `items ${counts.items}; recorded ${counts.recorded}. See ${GATE_REL} (cinatra#7327).`,
     );
     return { ok, lines, counts, notRead: found.notRead };
