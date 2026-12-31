@@ -91,19 +91,20 @@ export function DetailModalConformanceFixture() {
   );
 }
 
-/** No surface of its own: the drawn surface is the mount above. */
+/** Opens on the Reviews tab. No surface of its own: the drawn surface is the mount above. */
 export function DetailModalWithReviewsFixture() {
   return (
     <div data-fixture="extension-detail-modal-reviews" className="w-40">
-      <DetailModal detail={DETAIL_WITH_REVIEWS} />
+      <DetailModal detail={DETAIL_WITH_REVIEWS} defaultTab="reviews" />
     </div>
   );
 }
 
-function DetailModal({ detail }: { detail: MarketplaceDetailView }) {
+function DetailModal({ detail, defaultTab }: { detail: MarketplaceDetailView; defaultTab?: "reviews" }) {
   return (
     <MarketplaceDetailModal
       card={CARD}
+      defaultTab={defaultTab}
       loadDetail={async (): Promise<MarketplaceDetailLoadResult> => ({ ok: true, detail })}
     />
   );
