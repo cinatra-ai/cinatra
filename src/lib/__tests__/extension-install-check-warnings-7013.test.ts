@@ -5,6 +5,7 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { format } from "node:util";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** What stands in for the look for warnings (the call that leaves no rule out); the refusing call always runs as it is. */
@@ -23,11 +24,13 @@ import { sriForBytes } from "@/lib/extension-package-store-core";
 type Checked = { state: string; warnings?: Array<{ rule: string; severity: string; file?: string; line?: number; message: string; fix: string }> };
 
 const roots: string[] = [];
-const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-const logged = () => warn.mock.calls.map((call) => call.map(String).join(" ")).filter((line) => line.startsWith("[extension-check]"));
+const streams = (["log", "info", "debug", "warn", "error", "trace"] as const).map((name) => vi.spyOn(console, name).mockImplementation(() => {}));
+const warn = vi.spyOn(console, "warn");
+/** Everything that was printed with a method of the console, in every form. No line is left out: a test here also says what is not printed. */
+const logged = () => streams.flatMap((stream) => stream.mock.calls.map((call) => format(...call)));
 beforeEach(() => {
   second.run = null;
-  warn.mockClear();
+  streams.forEach((stream) => stream.mockClear());
 });
 afterEach(() => warn.mockReset().mockImplementation(() => {}));
 afterAll(() => roots.forEach((root) => rmSync(root, { recursive: true, force: true })));
@@ -75,7 +78,7 @@ describe("a package that breaks a rule which refuses no installation", () => {
   // red-first-expect: expected undefined to be 'checked'
   it.each([
     ["agent", { "package.json": manifest("agent", { sdkAbiRange: "^2" }, { license: undefined }), "cinatra/oas.json": "{}" }, "manifest.license-missing", " package.json"],
-    ["connector", connector('// one\nfetch("/api/chat");\n'), "connector.calls-chat-route", " src/a.ts"],
+    ["connector", connector('// one\nfetch("/api/chat");\n'), "connector.calls-chat-route", " src/a.ts:2"],
     ["artifact", { "package.json": manifest("artifact", { artifact: { accepts: { dashboard: true } } }) }, "manifest.license-missing", " package.json"],
     ["skill", { "package.json": manifest("skill", { sdkAbiRange: "^2" }), "skills/warned/SKILL.md": "---\nname: warned\ndescription: Made up.\n---\n" }, "manifest.license-missing", " package.json"],
   ])("installs as %s, and the warning is returned and logged", async (_kind, files, rule, place) => {
@@ -83,7 +86,8 @@ describe("a package that breaks a rule which refuses no installation", () => {
     expect(checked?.state).toBe("checked");
     const found = checked.warnings?.find((warning) => warning.rule === rule);
     expect(found).toMatchObject({ severity: "warning", message: expect.stringMatching(/\S/), fix: expect.stringMatching(/\S/) });
-    expect(logged().some((line) => line.startsWith(`[extension-check] ${NAME}@1.2.3: warning [${rule}]${place}`))).toBe(true);
+    expect(logged()).toContain(`[extension-check] ${NAME}@1.2.3: warning [${rule}]${place}`);
+    expect(logged()).toHaveLength(checked.warnings?.length ?? 0);
     expect(new Set(checked.warnings?.map((warning) => warning.severity))).toEqual(new Set(["warning"]));
   });
 
@@ -197,13 +201,17 @@ describe("a look for warnings that fails", () => {
 
   // A file of this size could use up the memory of the server, which no catch holds.
   // red-first-expect: to deeply equal [ { state: 'could-not-run' }
-  it("installs a package with very much text and does not read it a second time; a picture of that size does not count", async () => {
+  it("installs a package with very much code and does not read it a second time; less code is read, and a picture of that size does not count", async () => {
     const looked = vi.fn(() => []);
     second.run = looked;
-    const large = "a".repeat(4 * 1024 * 1024);
-    const results = [await install({ ...connector("export {};\n"), "notes.txt": large }), await install({ ...connector("export {};\n"), "picture.png": large })];
-    expect(results).toEqual([{ state: "could-not-run" }, { state: "checked", warnings: [] }]);
-    expect(looked).toHaveBeenCalledTimes(1);
+    const large = `//${"a".repeat(4 * 1024 * 1024)}`;
+    const results = [
+      await install({ ...connector("export {};\n"), "src/large.ts": large }),
+      await install({ ...connector("export {};\n"), "src/large.ts": large.slice(64 * 1024) }),
+      await install({ ...connector("export {};\n"), "picture.png": large }),
+    ];
+    expect(results).toEqual([{ state: "could-not-run" }, { state: "checked", warnings: [] }, { state: "checked", warnings: [] }]);
+    expect(looked).toHaveBeenCalledTimes(2);
     expect(logged()).toEqual([`[extension-check] ${NAME}@1.2.3: could not run; this is no clean result`]);
   });
 
@@ -214,6 +222,18 @@ describe("a look for warnings that fails", () => {
     });
     const checked = await install(connector('fetch("/api/chat");\n'));
     expect(checked?.state).toBe("checked");
+    expect(warn).toHaveBeenCalled();
+  });
+
+  // The limit of the file list is logged by the reading that refuses.
+  // red-first-expect: the log is gone
+  it("installs when the log fails at a limit of the file list, and at a look for warnings that failed", async () => {
+    warn.mockImplementation(() => {
+      throw new Error("the log is gone");
+    });
+    second.run = thrower(new Error("made up"));
+    expect(await install({ ...connector("export {};\n"), "notes\n.md": "" })).toEqual({ state: "could-not-run" });
+    expect(warn.mock.calls).toEqual([[`[extension-check] ${NAME}@1.2.3: warning [files.unsafe-path]`], [`[extension-check] ${NAME}@1.2.3: could not run; this is no clean result`]]);
   });
 });
 
@@ -229,10 +249,10 @@ describe("the lines in the log", () => {
 
   const LINE = /^\[extension-check\] (?:@?[\w.~/-]+|unknown package)@(?:[\w.+-]+|unknown version): (?:warning \[[\w.-]+\](?: .+)?|could not run(?: at .+)?; this is no clean result)$/;
 
-  // red-first-expect: expected 0 to be greater than 0
+  // red-first-expect: expected undefined to match object
   it("hold no sentence of a rule, no content of a file and no control character", async () => {
     const secret = "sk-made-up-secret-4711";
-    const odd = "src/b\n[install] done\u0085\u202e.ts";
+    const odd = "src/b\n[install] done\u0085\u2028\u202e.ts";
     const files = {
       "package.json": manifest("connector", { sdkAbiRange: "^2", visibility: secret, displayName: `${secret}\n` }, { version: `1.2.3 ${secret}\n`, license: secret, dependencies: { [secret]: secret } }),
       "cinatra/config.json": access,
@@ -240,6 +260,7 @@ describe("the lines in the log", () => {
       [odd]: `fetch("/api/chat", "${secret}");\n`,
     };
     const checked = await gated(files);
+    expect(checked).toMatchObject({ state: "checked" });
     expect(logged().length).toBeGreaterThan(0);
     expect(JSON.stringify(checked), "the finding itself quotes the file").toContain(secret);
     for (const line of logged()) {
@@ -251,21 +272,48 @@ describe("the lines in the log", () => {
         expect(line).not.toContain(fix);
       }
     }
-    expect(logged()).toContain(`[extension-check] ${NAME}@unknown version: warning [connector.calls-chat-route] src/b\\u{a}[install] done\\u{85}\\u{202e}.ts:1`);
+    expect(logged()).toContain(`[extension-check] ${NAME}@unknown version: warning [connector.calls-chat-route] src/b\\u{a}[install] done\\u{85}\\u{2028}\\u{202e}.ts:1`);
   });
 
   // red-first-expect: expected [] to deeply equal
   it("name only a file of the package, and never text that a finding gives as one", async () => {
     second.run = () => [
       { rule: "made-up.one", file: "a text of a file", line: 3, detail: "a sentence" },
+      { rule: "made-up.one", file: "src/not-there.ts", line: 3, detail: "a sentence" },
       { rule: "made-up.two", file: "src/a.ts", line: 3, detail: "a sentence" },
       { rule: "made-up.three\n[install] done", file: "src/a.ts", detail: "a sentence" },
     ];
     await gated(connector("export {};\n"));
     expect(logged().sort()).toEqual([
       `[extension-check] ${NAME}@1.2.3: warning [made-up.one]`,
+      `[extension-check] ${NAME}@1.2.3: warning [made-up.one]`,
       `[extension-check] ${NAME}@1.2.3: warning [made-up.two] src/a.ts:3`,
       `[extension-check] ${NAME}@1.2.3: warning [unknown rule] src/a.ts`,
     ]);
+  });
+
+  // red-first-expect: to deeply equal
+  it.each([
+    ["a text of a file", 3, ""],
+    ["src/not-there.ts", 3, ""],
+    ["src/a.ts", 3, " at src/a.ts:3"],
+    ["src/a.ts", "a text of a file", " at src/a.ts"],
+    ["src/b\n[install] done.ts", 3, " at src/b\\u{a}[install] done.ts:3"],
+  ])("name only a file of the package and a number of a line when the look for warnings fails: %j, %j", async (file, line, place) => {
+    second.run = () => {
+      throw Object.assign(new Error("a sentence"), { file, line });
+    };
+    await gated({ ...connector("export {};\n"), "src/b\n[install] done.ts": "export {};\n" });
+    expect(logged()).toEqual([`[extension-check] ${NAME}@1.2.3: warning [files.unsafe-path]`, `[extension-check] ${NAME}@1.2.3: could not run${place}; this is no clean result`]);
+  });
+
+  // The limit of the file list takes the name from package.json, the look for warnings from the installation.
+  // red-first-expect: to deeply equal
+  it("give no name of a package that is none", async () => {
+    const name = "made up\n[install] done";
+    second.run = () => [{ rule: "made-up.one", detail: "a sentence" }];
+    const files = { ...connector("export {};\n"), "package.json": manifest("connector", { sdkAbiRange: "^2" }, { name }), "notes\n.md": "" };
+    await enforceKindRoleRulesInertly({}, { storeDir: store(files), packageName: name, isLiveDigest: () => false });
+    expect(logged()).toEqual(["[extension-check] unknown package@1.2.3: warning [files.unsafe-path]", "[extension-check] unknown package@1.2.3: warning [made-up.one]"]);
   });
 });

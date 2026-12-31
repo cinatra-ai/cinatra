@@ -5,6 +5,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
+import { format } from "node:util";
 
 import { enforceKindRoleRulesInertly, readKindRoleFindingsFromStore } from "@/lib/extension-kind-role-install-gate";
 
@@ -158,15 +159,16 @@ describe("install road: no process (cinatra#7010)", () => {
 
   it("warns about a file list beyond the limits, refuses nothing and prints no file name", async () => {
     const dir = storeDir({ "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "notes\n[install] success.md": "" });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const streams = (["log", "info", "debug", "warn", "error", "trace"] as const).map((name) => vi.spyOn(console, name).mockImplementation(() => {}));
     try {
-      await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: "@example-org/made-up-agent", isLiveDigest: () => false });
-      const lines = warn.mock.calls.map((call) => call.join(" ")).filter((line) => line.includes("[files."));
-      expect(lines).toEqual([
-        "[extension-check] @example-org/made-up-agent@1.0.0: warning [files.unsafe-path]",
-      ]);
+      const checked = await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: "@example-org/made-up-agent", isLiveDigest: () => false });
+      const printed = streams.flatMap((stream) => stream.mock.calls.map((call) => format(...call)));
+      // No part of the name, in no line of any method of the console. Only then the one line that is expected.
+      for (const line of printed) expect(line).not.toMatch(/notes|success|\n/);
+      expect(printed.filter((line) => line.includes("files."))).toEqual(["[extension-check] @example-org/made-up-agent@1.0.0: warning [files.unsafe-path]"]);
+      expect(checked).toMatchObject({ state: "checked", warnings: expect.arrayContaining([expect.objectContaining({ rule: "files.unsafe-path" })]) });
     } finally {
-      warn.mockRestore();
+      streams.forEach((stream) => stream.mockRestore());
     }
   });
 
@@ -189,11 +191,11 @@ describe("a name that differs from an expected one only in capitals (cinatra#701
     ["cinatra/Agent.json", "cinatra/agent.json"],
   ])("refuses an agent with a valid assistant beside %s", async (spelled, exact) => {
     const files = { "package.json": JSON.stringify(agent()), "cinatra/config.json": assistant };
-    const install = (storeFiles: Record<string, string>, wholeTree: boolean) =>
+    const gate = (storeFiles: Record<string, string>, wholeTree: boolean) =>
       enforceKindRoleRulesInertly({}, { storeDir: storeDir(storeFiles), packageName: "@example-org/made-up-agent", isLiveDigest: () => false, wholeTree });
     for (const wholeTree of [false, true]) {
-      await expect(install({ ...files, [spelled]: "{}" }, wholeTree)).rejects.toThrow(`[manifest.file-name-case] ${spelled}: "${spelled}" differs only in capitals from "${exact}"`);
-      await expect(install(files, wholeTree)).resolves.toMatchObject({ state: "checked" });
+      await expect(gate({ ...files, [spelled]: "{}" }, wholeTree)).rejects.toThrow(`[manifest.file-name-case] ${spelled}: "${spelled}" differs only in capitals from "${exact}"`);
+      await expect(gate(files, wholeTree)).resolves.toMatchObject({ state: "checked" });
     }
   });
 
