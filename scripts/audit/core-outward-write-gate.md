@@ -106,7 +106,7 @@ Both stand only under `recorded`, and a further place of the same name in a file
   as it is (`z.object({ ...DUE_FIELD, title: z.string() })`, `z.object(TASK_FIELDS)`). A name of a field can be put together from a written-out text (`[DUE]`). Of a list that is
   one of several (`wide ? A : B`, `A ?? B`, `wide && A`), each is read by itself; the condition adds no field. Of several choices in one list every combination counts. A spread from an outside package adds no field and hides none that core writes beside it. A
   list with a type of zod's own (`satisfies z.ZodRawShape`), or one that names no field (`Record<string, z.ZodTypeAny>`), is read by the value that a variable (`const A = { ... }`) or a member
-  (`{ due: { ... } }`, taken as `FIELDS.due`) is declared with. What
+  (`{ due: { ... } }`, taken as `FIELDS.due` or `FIELDS["due"]`, whatever type `FIELDS` has) is declared with. What
   a field holds is not asked, so one that is never there (`dueDate: z.never()`) counts too. A nested schema counts only by its own fields, and one inside a schema
   for tasks is not counted again. The failure names it as `schema in line <n>`. It cannot be put on the list either.
 
@@ -313,8 +313,8 @@ item and `wrap(async () => ...)` a function, and both are a call that takes in a
 - Of a zod schema only its own list of fields is read. Fields that another schema gives or that are added later are not: `.extend`, `.safeExtend`, `.merge`,
   `z.intersection`, and `...other.shape`. `.pick`, `.omit` and `.partial` are not followed either: the schema they start from counts as it stands. Core uses
   none of these. Neither is a list whose type names no field when a function gives it, when it is
-  assigned later, has no value in core, is a member without a value of its own (`{ due }`), or is taken as `FIELDS["due"]`, out of a pattern (`const { due } = FIELDS`), out of a class or
-  as the default of a file. Nor is a function that is taken out of zod (`const { object } = z`), `zod.z.object`, a `z` that a file of core passes on, a list of fields that is
+  assigned later, has no value in core, is a member without a value of its own (`{ due }`), is the default of a parameter, stands in a dictionary
+  that takes it in by a spread, or is taken out of a pattern (`const { due } = FIELDS`), out of a class or as the default of a file. Nor is a function that is taken out of zod (`const { object } = z`), `zod.z.object`, a `z` that a file of core passes on, a list of fields that is
   given to something else than these three calls (`{ inputSchema: TASK_FIELDS }`), nor a JSON Schema that is written out (`{ type: "object", properties: { ... } }`),
   which core does write. No other schema library is used in core.
 - A type that is itself made of a type parameter is not read, also when another type gives it later: `X & { ... }`,

@@ -2163,6 +2163,13 @@ it("63 a zod schema that lists a title or a name and a planning field fails, for
     "const own: z.ZodRawShape = { title: z.string(), dueDate: z.string() }; export const s = z.object(own);",
     "const own: Record<string, z.ZodTypeAny> = { title: z.string(), dueDate: z.string() }; export const s = z.object({ ...own });",
     "const own = Object.freeze({ title: z.string(), dueDate: z.string() } satisfies z.ZodRawShape); export const s = z.object(own);",
+    // The type of a dictionary hides none of the lists in it.
+    "const lists: Record<string, z.ZodRawShape> = { due: { dueDate: z.string() } }; export const s = z.object({ title: z.string(), ...lists.due });",
+    "const lists: { due: z.ZodRawShape } = { due: { dueDate: z.string() } }; export const s = z.object({ title: z.string(), ...lists['due'] });",
+    "const lists = Object.freeze({ due: { dueDate: z.string() } satisfies z.ZodRawShape }); export const s = z.object({ title: z.string(), ...lists.due });",
+    "const lists: Record<string, Record<string, z.ZodRawShape>> = { of: { due: { dueDate: z.string() } } }; export const s = z.object({ title: z.string(), ...lists.of.due });",
+    "const lists: Record<string, z.ZodRawShape> = { due: { dueDate: z.string() } }; const again = lists; const due = again.due; export const s = z.object({ title: z.string(), ...due });",
+    "export const s = z.object({ title: z.string(), ...FIELDS['due'] });",
     // Each choice counts, also beside such a part.
     "declare const wide: boolean; export const s = z.object({ ...OUTSIDE, title: z.string(), ...(wide ? DUE_FIELD : { id: z.string() }) });",
     "declare const wide: boolean; export const s = z.object({ ...OUTSIDE, title: z.string(), ...(wide && DUE_FIELD) });",
@@ -2207,6 +2214,7 @@ it("64 other schemas pass, and a nested one counts only for its own fields", () 
     "declare const wide: boolean; export const s = z.object({ ...OUTSIDE, ...(wide ? { title: z.string() } : DUE_FIELD) });",
     "declare const wide: boolean; const own = (wide ? { title: z.string() } : { dueDate: z.string() }) satisfies z.ZodRawShape; export const s = z.object(own);",
     "declare const wide: boolean; const list = wide ? { title: z.string() } : { dueDate: z.string() }; export const s = z.object(list); export const t = z.object({ ...list });",
+    "const lists: Record<string, z.ZodRawShape> = { due: { dueDate: z.string() }, other: { id: z.string() } }; export const s = z.object({ title: z.string(), ...lists.other });",
     // A condition is no list of fields, whatever its own members are.
     "export const make = (more?: { deadline: number }) => z.object({ title: z.string(), ...(more && { note: z.string() }) });",
     "export const make = (more?: { name: string }) => z.object({ ...OUTSIDE, dueDate: z.string(), ...(more ? { note: z.string() } : {}) });",
@@ -2226,7 +2234,8 @@ it("65 these forms of a schema are not read (stated limits)", () => {
     "const make = () => ({ ...OUTSIDE, title: z.string(), dueDate: z.string() }); export const s = z.object(make());",
     "const due = { dueDate: z.string() } satisfies z.ZodRawShape; const held = { due }; export const s = z.object({ title: z.string(), ...held.due });",
     "const { due } = FIELDS; export const s = z.object({ title: z.string(), ...due });",
-    "export const s = z.object({ title: z.string(), ...FIELDS['due'] });",
+    "export const make = (own: z.ZodRawShape = DUE_FIELD) => z.object({ title: z.string(), ...own });",
+    "const lists: Record<string, z.ZodRawShape> = { ...FIELDS }; export const s = z.object({ title: z.string(), ...lists.due });",
     "let own: z.ZodRawShape; own = { title: z.string(), dueDate: z.string() }; export const s = z.object(own);",
     "declare const own: Record<'title' | 'dueDate', z.ZodTypeAny>; export const s = z.object(own);",
     "export const tool = { type: 'object', properties: { title: { type: 'string' }, dueDate: { type: 'string' } } };",

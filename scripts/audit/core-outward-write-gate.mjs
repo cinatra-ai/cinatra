@@ -788,11 +788,29 @@ export function scan(repoRoot = REPO_ROOT) {
     if (ts.isBinaryExpression(value) && LAST.includes(value.operatorToken.kind)) { // of `A && B` only B can be the list
       return [...(EITHER.includes(value.operatorToken.kind) ? [value.left] : []), value.right].flatMap((way) => fieldNames(way, seen));
     }
-    if (ts.isCallExpression(value) && isFreeze(value.expression) && value.arguments.length) return fieldNames(value.arguments[0], seen);
-    if (!ts.isIdentifier(value) && !ts.isPropertyAccessExpression(value)) return [];
-    const at = declared(checker.getSymbolAtLocation(value))?.valueDeclaration;
-    const isHeld = at && (ts.isPropertyAssignment(at) || (ts.isVariableDeclaration(at) && ts.isIdentifier(at.name)));
-    return isHeld && at.initializer && !seen.includes(at) ? fieldNames(at.initializer, [...seen, at]) : [];
+    const held = heldValue(value, seen);
+    return held ? fieldNames(held, [...seen, value]) : [];
+  };
+  /**
+   * What a frozen value, a name or a member stands for: the value it is declared with. The type of a dictionary can hide its
+   * members (`Record<string, z.ZodRawShape>`, `Object.freeze`): then the member is looked for in the braces of the dictionary.
+   */
+  const heldValue = (node, seen) => {
+    const value = ts.skipOuterExpressions(node);
+    if (seen.includes(value)) return undefined;
+    if (ts.isCallExpression(value)) return isFreeze(value.expression) ? value.arguments[0] : undefined;
+    const key = ts.isElementAccessExpression(value) ? stringText(value.argumentExpression) : ts.isPropertyAccessExpression(value) ? value.name.text : undefined;
+    if (key === undefined && !ts.isIdentifier(value)) return undefined;
+    const at = declared(checker.getSymbolAtLocation(ts.isElementAccessExpression(value) ? value.argumentExpression : value))?.valueDeclaration;
+    if (at && (ts.isPropertyAssignment(at) || (ts.isVariableDeclaration(at) && ts.isIdentifier(at.name))) && at.initializer) return at.initializer;
+    const passed = [...seen, value];
+    let holder = key === undefined ? undefined : value.expression;
+    while (holder && !ts.isObjectLiteralExpression(ts.skipOuterExpressions(holder))) {
+      const next = heldValue(holder, passed);
+      passed.push(ts.skipOuterExpressions(holder));
+      holder = next;
+    }
+    return holder && ts.skipOuterExpressions(holder).properties.findLast((p) => ts.isPropertyAssignment(p) && nameText(p.name) === key)?.initializer;
   };
   /** True for a schema for tasks. What a field holds is not asked: a nested schema counts by its own fields. */
   const isTaskSchemaAt = (n) => isSchemaCall(n) && n.arguments.length > 0 && fieldNames(n.arguments[0]).some(forTasks);
