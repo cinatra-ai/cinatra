@@ -52,7 +52,7 @@ vi.mock("@/lib/better-auth-db", () => ({
 const reviewMock = vi.hoisted(() => ({ handleAgentCreationReview: vi.fn() }));
 vi.mock("../agent-creation-review", () => reviewMock);
 // The first thing the build of a proposal does is to read the saved review report with this
-// function, and in a propose or an edit nothing else calls it: its calls are the builds that started.
+// function, and in an edit or a propose without an access target nothing else calls it: its calls are the builds that started.
 const buildStarted = vi.hoisted(() => vi.fn());
 vi.mock("../review-merge", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../review-merge")>();

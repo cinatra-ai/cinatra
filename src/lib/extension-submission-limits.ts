@@ -71,7 +71,12 @@ export type SubmissionLimitRefusal = {
 
 /** The limits a stored setting holds. A value that is no limit is an error, never "no limit". */
 export function submissionLimitsOf(stored: string | null): SubmissionLimits {
-  const setting: unknown = stored === null ? {} : JSON.parse(stored);
+  let setting: unknown = null;
+  try {
+    setting = stored === null ? {} : JSON.parse(stored);
+  } catch {
+    // Not JSON: no setting, so the error below.
+  }
   if (typeof setting !== "object" || setting === null || Array.isArray(setting)) {
     throw new Error("The stored limits on submissions cannot be read.");
   }

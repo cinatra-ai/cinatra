@@ -108,6 +108,7 @@ async function hold(text: string, values: unknown[]) {
   await session.query(text, values);
   const pid = Number((await session.query("SELECT pg_backend_pid() AS pid")).rows[0].pid);
   return {
+    pid,
     /** How many sessions wait for this one. */
     waiting: async () => (await sql("SELECT count(*)::int AS n FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))", [pid]))[0].n as number,
     release: async () => {
@@ -226,6 +227,13 @@ describe.skipIf(!url)("cinatra#8895 — the limits on submissions of every kind"
     await rejectAll();
     const [{ id }] = await sql(`SELECT id FROM "${schema}"."extension_creation_request" WHERE org_id = $1 AND kind = 'skill'`, [org]);
     expect(((await other.skill_creation_request_edit!(request("", { id, files: [] }, "user-fennel"))) as Answer).error).toBeUndefined();
+    // The first check began three hours before the others; there is room again when that one is 24 hours old.
+    const [{ room_at }] = await sql(
+      `UPDATE "${schema}"."extension_submission_check" SET started_at = started_at - interval '3 hours'
+WHERE id = (SELECT id FROM "${schema}"."extension_submission_check" WHERE org_id = $1 ORDER BY started_at LIMIT 1)
+RETURNING started_at + interval '24 hours' AS room_at`,
+      [org],
+    );
     for (const kind of KINDS) {
       const answer = await submit(kind);
       expect(answer, kind).toMatchObject({ code: "extension_submission_limit_reached", limit: "checksPerPersonIn24Hours", max: 5 });
@@ -233,7 +241,8 @@ describe.skipIf(!url)("cinatra#8895 — the limits on submissions of every kind"
         'The limit "Automatic checks per person in 24 hours" is reached: one person can run at most 5 checks in 24 hours, and every ' +
           `submission and every change runs one. Send this again after ${answer.retryAfter!.slice(0, 16).replace("T", " ")} UTC. An administrator can change this limit.`,
       );
-      expect(Date.parse(answer.retryAfter!) - Date.now()).toBeGreaterThan(23 * 3_600_000);
+      // The next whole minute, never one before there is room.
+      expect(answer.retryAfter).toBe(new Date(Math.ceil(room_at.getTime() / 60_000) * 60_000).toISOString());
     }
     const [agent] = await sql(`SELECT id FROM "${schema}"."agent_creation_request" WHERE org_id = $1`, [org]);
     const edit = (await handleAgentCreationRequestEdit(
@@ -302,6 +311,25 @@ WHERE id = (SELECT id FROM "${schema}"."extension_submission_check" WHERE org_id
     expect([await checkCount(), await openCount()]).toEqual([1, 1]);
   });
 
+  it.each(WRITERS)("the session that writes is the one that counted and holds the lock: %s", async (writer) => {
+    const send = await ready(writer, "user-fennel");
+    // Reads pass, writes wait.
+    const table = await hold(`LOCK TABLE ${tableOf(writer.split(" ")[1] as Kind)} IN SHARE MODE`, []);
+    const answer = send();
+    try {
+      await vi.waitFor(async () => expect(await table.waiting()).toBe(1), soon);
+      const [{ n }] = await sql(
+        `SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND granted AND $1::int = ANY(pg_blocking_pids(pid))
+           AND objid = (hashtext($2)::bigint & 4294967295)::oid`,
+        [table.pid, org],
+      );
+      expect(n).toBe(1);
+    } finally {
+      await table.release();
+    }
+    expect((await answer).code).toBeUndefined();
+  });
+
   it.each(KINDS.flatMap((kind) => WRITERS.map((second) => [kind, second] as const)))(
     "a changed %s whose write waits for its row keeps the count closed until it is saved: %s",
     async (kind, second) => {
@@ -360,9 +388,9 @@ WHERE id = (SELECT id FROM "${schema}"."extension_submission_check" WHERE org_id
   });
 
   it("a stored limit that cannot be read is an error, never no limit", async () => {
-    for (const value of ['{"openPerPerson":0}', '{"openPerPerson":"5"}', '{"openPerPerson":2.5}', "[]"]) {
+    for (const value of ["{", '{"openPerPerson":0}', '{"openPerPerson":"5"}', '{"openPerPerson":2.5}', "[]"]) {
       await sql(`INSERT INTO "${schema}"."metadata" (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [SETTING, value]);
-      await expect(submit("skill"), value).rejects.toThrow(/cannot be read/);
+      await expect(submit("skill"), value).rejects.toThrow(/^The stored limit(s on submissions| "Open submissions per person") cannot be read\.$/);
     }
     expect(await openCount()).toBe(0);
     await setLimits({ openPerPerson: null } as never);

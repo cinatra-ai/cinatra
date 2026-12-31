@@ -33,18 +33,18 @@ vi.mock("../../../packages/agents/src/mcp/handlers", () => ({
 // The Postgres store's queries are recorded, not run, so their scoping can be read.
 // A test may give the rows a query answers (`respond`); otherwise it answers none.
 const sql = vi.hoisted(() => ({
-  calls: [] as { text: string; values: unknown[] }[],
+  calls: [] as { text: string; values: unknown[]; by: "pool" | "transaction" }[],
   respond: null as null | ((text: string, values: unknown[]) => unknown[] | undefined),
-  query: async (text: string, values: unknown[] = []) => {
-    sql.calls.push({ text, values });
+  query: (by: "pool" | "transaction") => async (text: string, values: unknown[] = []) => {
+    sql.calls.push({ text, values, by });
     // Nothing waits for a decision unless a test says so.
     return { rows: sql.respond?.(text, values) ?? (text.includes("AS open_submissions") ? [{ own: 0, everyone: 0 }] : []) };
   },
 }));
 vi.mock("@/lib/db/pooled", () => ({
   getPooledDb: () => ({
-    query: sql.query,
-    connect: async () => ({ query: sql.query, release: () => {} }),
+    query: sql.query("pool"),
+    connect: async () => ({ query: sql.query("transaction"), release: () => {} }),
   }),
 }));
 
@@ -350,6 +350,7 @@ describe("cinatra#6304 — the file set of a proposal is untrusted input (securi
       expect.stringMatching(/^BEGIN/), expect.stringContaining("pg_advisory_xact_lock"), expect.stringContaining('"metadata"'),
       expect.stringContaining("AS open_submissions"), edit!.text, "COMMIT",
     ]);
+    expect(write.map((c) => c.by)).toEqual(Array(6).fill("transaction"));
     expect(write[1]!.values).toEqual(["org-example"]);
   });
 
@@ -367,6 +368,7 @@ describe("cinatra#6304 — the file set of a proposal is untrusted input (securi
       expect.stringMatching(/^BEGIN/), expect.stringContaining("pg_advisory_xact_lock"), expect.stringContaining('"metadata"'),
       expect.stringContaining("AS open_submissions"), expect.stringMatching(/^INSERT INTO /), "COMMIT",
     ]);
+    expect(sql.calls.map((c) => c.by)).toEqual(Array(6).fill("transaction"));
     expect(sql.calls[4]!.values.slice(1, 4)).toEqual(["org-example", "user-member", "skill"]);
 
     sql.respond = (text) =>
