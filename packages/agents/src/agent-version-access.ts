@@ -161,8 +161,8 @@ export async function refusedSource(
 ): Promise<string | null> {
   const orgId = actor?.orgId;
   if (orgId && !actor.oboCeiling && await readVersionsInOneState((tx) => isRecordedPlatformAdmin(actor, tx))) return null;
-  // The caller chose the name. It is escaped and cut, so that the audit table takes any.
-  const resourceId = JSON.stringify(packageSlug).slice(1, -1).slice(0, 200);
+  // The caller chose the name. It is cut at 200 characters and escaped, so that the audit table takes any.
+  const resourceId = JSON.stringify(Array.from(packageSlug).slice(0, 200).join("")).slice(1, -1);
   recordRefusal(actor, { resourceType: "agent_source", resourceId, operation: "read" });
   return orgId ? missing : NO_ORGANIZATION;
 }

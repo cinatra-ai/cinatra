@@ -182,7 +182,8 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
       expect(audit).not.toHaveBeenCalled();
     });
 
-    it("tells a platform administrator what is wrong with the file", async () => {
+    it("tells a platform administrator what is wrong with the name or the file", async () => {
+      expect(JSON.stringify(await call(tool, "platformAdmin", { packageSlug: "../planner" }))).toContain("must not contain path separators");
       expect(await call(tool, "platformAdmin", { packageSlug: "planner" })).toEqual(missing(tool, "planner"));
       await put("acme-tools/planner/cinatra/oas.json", "{");
       expect(JSON.stringify(await call(tool, "platformAdmin", { packageSlug: "planner" }))).toContain("not valid JSON");
@@ -207,7 +208,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
       ["an administrator without an organization", "platformAdmin", { orgId: undefined }, noOrganization],
     ] as const)("tells %s the same for every name, records it and looks at nothing on disk", async (_who, person, extra, answer) => {
       await seed();
-      for (const packageSlug of ["planner", "draft", "nothing-here"]) {
+      for (const packageSlug of ["planner", "draft", "nothing-here", "../planner", "planner..draft"]) {
         audit.mockClear();
         expect(await call(tool, person, { packageSlug }, extra)).toEqual(answer ?? missing(tool, packageSlug));
         expect(audit.mock.calls).toEqual([[expect.objectContaining({
@@ -223,6 +224,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
   it.each([
     ["a NUL in it", "planner\u0000draft", "planner\\u0000draft"],
     ["half of a character in it", "planner\ud800", "planner\\ud800"],
+    ["its 200th character outside the basic plane", `${"a".repeat(199)}\u{1F600}rest`, `${"a".repeat(199)}\u{1F600}`],
     ["20000 characters", Array.from({ length: 556 }, randomUUID).join(""), null],
   ])("a refusal for a name with %s stands in the audit table", async (_what, packageSlug, stored) => {
     const { logAuditEvent } = await vi.importActual<typeof import("@/lib/authz")>("@/lib/authz");

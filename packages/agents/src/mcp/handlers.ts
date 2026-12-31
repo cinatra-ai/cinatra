@@ -2603,14 +2603,14 @@ async function handleAgentBuilderGitRead(
   if (!packageSlug || typeof packageSlug !== "string") {
     return { error: "packageSlug is required." };
   }
-  // Path traversal guard
-  if (packageSlug.includes("..") || packageSlug.includes("/") || packageSlug.includes("\\")) {
-    return { error: "packageSlug must not contain path separators or '..'." };
-  }
   const missing = `Agent file not found: extensions/<instance namespace>/${packageSlug}/cinatra/oas.json`;
   const { refusedSource } = await import("../agent-version-access");
   const refused = await refusedSource(request.actor as PrimitiveActorContext, packageSlug, missing);
   if (refused) return { error: refused };
+  // Path traversal guard
+  if (packageSlug.includes("..") || packageSlug.includes("/") || packageSlug.includes("\\")) {
+    return { error: "packageSlug must not contain path separators or '..'." };
+  }
   const resolved = resolveAgentOasPathForRead(packageSlug);
   if (resolved && "error" in resolved) return { error: resolved.error };
   if (!resolved) return { error: missing };
@@ -3068,13 +3068,13 @@ async function handleAgentBuilderGitValidate(
   // (which is a frequent failure mode — the LLM forgets `content` and
   // sends only `packageSlug`, getting "content is required").
   if (!content && typeof packageSlug === "string" && packageSlug.length > 0) {
-    if (packageSlug.includes("..") || packageSlug.includes("/") || packageSlug.includes("\\")) {
-      return { valid: false, errors: ["packageSlug must not contain path separators or '..'."] };
-    }
     const missing = `Agent file not found for slug "${packageSlug}". Use agent_source_write first, or pass content directly.`;
     const { refusedSource } = await import("../agent-version-access");
     const refused = await refusedSource(request.actor as PrimitiveActorContext, packageSlug, missing);
     if (refused) return { valid: false, errors: [refused] };
+    if (packageSlug.includes("..") || packageSlug.includes("/") || packageSlug.includes("\\")) {
+      return { valid: false, errors: ["packageSlug must not contain path separators or '..'."] };
+    }
     const resolved = resolveAgentOasPathForRead(packageSlug);
     if (resolved && "error" in resolved) return { valid: false, errors: [resolved.error] };
     if (!resolved) return { valid: false, errors: [missing] };
