@@ -56,6 +56,11 @@ vi.mock("@/lib/chat-thread-store", () => ({
   isActorTeamMemberForChat: () => false,
   readChatThreadOwnershipById: () => null,
 }));
+const readAssistantRegistryForActor = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/assistant-registry-reader", () => ({
+  resolveAssistantAudienceContext: async (caller: unknown) => caller,
+  readAssistantRegistryForActor,
+}));
 vi.mock("@/lib/database", () => ({
   upsertChatThreadInDatabase: (...a: unknown[]) => upsertChatThreadInDatabase(...a),
 }));
@@ -522,6 +527,20 @@ describe("the reconstruct assembles widget-written turns", () => {
     // The two prefixes are the same string on both sides of the seam — the
     // writer's namespace and the reader's filter cannot drift apart.
     expect(LEGACY_MIRROR_TURN_ID_PREFIX).toBe(RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX);
+  });
+
+  it("the marks are the server's: for whom a message names, this person may see, and is told outside", async () => {
+    // red-first-expect: to deeply equal
+    const { handleSaveAssistantThreadForWidget } = await import("@/lib/assistant-thread-http");
+    getAssistantThread.mockReturnValue(OWN_ROW);
+    readAssistantRegistryForActor.mockResolvedValue([{ assistantUserId: "seen", delivery: "mcp-poll" }]);
+    const says = (id: string, mentionState: object, ...names: string[]) =>
+      ({ id, role: "user", content: "hi", mentions: names.map((assistantUserId) => ({ assistantUserId })), mentionState });
+    const messages = [says("m1", { seen: "pending", hidden: "pending" }), says("m2", { hidden: "pending" }, "seen", "hidden"), says("m3", { seen: "handled" }, "seen")];
+    expect((await handleSaveAssistantThreadForWidget(post({ ...TRANSCRIPT, messages }), PRINCIPAL)).status).toBe(200);
+    expect(readAssistantRegistryForActor.mock.calls).toEqual([[{ userId: PRINCIPAL.userId, activeOrgId: PRINCIPAL.orgId, isPlatformAdmin: false }]]);
+    expect(upsertChatThreadInDatabase.mock.calls.map(([thread]) => (thread.messages as { mentionState?: unknown }[]).map((m) => m.mentionState)))
+      .toEqual([[undefined, { seen: "pending" }, { seen: "handled" }]]);
   });
 
   it("NEGATIVE CONTROL: a thread with no reconstructable turns still 404s", async () => {

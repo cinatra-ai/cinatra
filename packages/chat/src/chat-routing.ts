@@ -39,18 +39,16 @@ export function shouldEnterSlackModeOnSend(args: {
 }
 
 /**
- * Attach mentions + pending mentionState to the just-sent user message so
- * external assistants get polled. Pure (prev) => next transform.
+ * Write on the just-sent user message whom it asks. The next save brings the names, and
+ * the server marks the message for them (cinatra#7877). Pure (prev) => next transform.
  */
 export function applyExternalMentionsToMessages(
   prev: UiMessage[],
   userMessageId: string,
   externalMentions: Mention[],
 ): UiMessage[] {
-  const mentionState: Record<string, "pending" | "handled"> = {};
-  for (const m of externalMentions) mentionState[m.assistantUserId] = "pending";
   return prev.map((m) =>
-    m.id === userMessageId ? { ...m, mentions: externalMentions, mentionState } : m,
+    m.id === userMessageId ? { ...m, mentions: externalMentions } : m,
   );
 }
 
@@ -70,7 +68,7 @@ export function applyHostRuntimeMentionToMessages(
 }
 
 /**
- * Attach a routing result's mention chips to the user message: the pending
+ * Attach a routing result's mention chips to the user message: the
  * external (webhook/mcp-poll) mentions the connector polls, then the in-band
  * host-runtime assistant's mention. These are mutually exclusive in practice (the
  * routing decision returns at most one), so order is immaterial. Pure transform —

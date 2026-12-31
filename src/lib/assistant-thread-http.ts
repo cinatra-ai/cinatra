@@ -11,6 +11,7 @@ import {
   isActorTeamMemberForChat,
   readChatThreadOwnershipById,
 } from "@/lib/chat-thread-store";
+import { readAssistantRegistryForActor, resolveAssistantAudienceContext } from "@/lib/assistant-registry-reader";
 import { readAssistantThreadPayloadForActor } from "@/lib/assistant-thread-read";
 import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
 import {
@@ -104,6 +105,60 @@ type ThreadSummary = {
   updatedAt: string;
 };
 
+type SavedMessage = { role?: unknown; content?: unknown; mentions?: unknown; mentionState?: unknown };
+
+/** Whom a user message with a text names (`Mention`). */
+function namedIn(message: SavedMessage | null): string[] {
+  if (message?.role !== "user" || typeof message.content !== "string" || message.content === "" || !Array.isArray(message.mentions)) return [];
+  return message.mentions.map((mention) => mention?.assistantUserId).filter((id) => typeof id === "string" && id !== "");
+}
+
+/**
+ * What a save says about assistants, as the server lets it stand (cinatra#7877).
+ *
+ * THE MARKS. A save brings names and no marks. A message waits for each assistant that it
+ * names, that this caller may see, and that is told by webhook or by poll; the upsert keeps
+ * a mark that is stored already. A copy that says "handled" was read after the answer: it does
+ * not ask again, and it settles a mark that waits, as before.
+ *
+ * WHO TAKES PART is told later messages: those that take part already, and those that this
+ * caller may see. Others are left out.
+ *
+ * When it cannot be read whom the caller may see, nobody is added and the chat is still
+ * saved: the next save brings the names again.
+ */
+async function namedAssistants(
+  thread: { id: string } & Record<string, unknown>,
+  caller: Parameters<typeof resolveAssistantAudienceContext>[0],
+): Promise<Record<string, unknown>> {
+  const messages: (SavedMessage | null)[] = Array.isArray(thread.messages) ? thread.messages : [];
+  const tagged: unknown[] | null = Array.isArray(thread.taggedAssistantUserIds) ? thread.taggedAssistantUserIds : null;
+  const persisted = tagged && tagged.length > 0 ? reconstructThreadPayload(thread.id)?.taggedAssistantUserIds : undefined;
+  const takesPart = new Set<unknown>(Array.isArray(persisted) ? persisted : []);
+  const outside = new Set<string>();
+  if (messages.some((message) => namedIn(message).length > 0) || tagged?.some((id) => !takesPart.has(id))) {
+    try {
+      for (const { assistantUserId, delivery } of await readAssistantRegistryForActor(await resolveAssistantAudienceContext(caller))) {
+        if (!assistantUserId) continue;
+        takesPart.add(assistantUserId);
+        if (delivery === "webhook" || delivery === "mcp-poll") outside.add(assistantUserId);
+      }
+    } catch (error) {
+      console.error("[assistant-threads] the assistants of the caller could not be read:", error);
+    }
+  }
+  const marked = messages.map((message) => {
+    if (typeof message !== "object" || message === null) return message;
+    const copy = message.mentionState as Record<string, unknown> | null | undefined;
+    const marks = namedIn(message).filter((id) => outside.has(id)).map((id) => [id, copy?.[id] === "handled" ? "handled" : "pending"]);
+    return { ...message, mentionState: marks.length > 0 ? Object.fromEntries(marks) : undefined };
+  });
+  return {
+    ...(Array.isArray(thread.messages) ? { messages: marked } : {}),
+    ...(tagged ? { taggedAssistantUserIds: tagged.filter((id) => takesPart.has(id)) } : {}),
+  };
+}
+
 /** POST /api/assistants/threads — upsert (save) a chat thread.
  *
  * Ownership axes are derived from the EXISTING persisted row (never from the
@@ -176,6 +231,7 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
   delete thread.teamId;
   if (ownerUserId) thread.ownerUserId = ownerUserId;
   if (teamId) thread.teamId = teamId;
+  Object.assign(thread, await namedAssistants(thread, { userId: callerId, activeOrgId: orgId, isPlatformAdmin: isAdmin }));
 
   // ONE membership read, for TWO answers this save owes (cinatra#2815 S3): the
   // read grants that decide whether the body's project is reachable, and the
@@ -338,9 +394,9 @@ export async function handleSaveAssistantThreadForWidget(
 
   // OMISSION IS A MUTATION HERE, so the fields this caller does not own are
   // CARRIED FORWARD rather than left out (codex round 1). The mirror upsert
-  // writes `scalars` WHOLESALE from the payload, so a body that simply omitted
-  // them would erase the thread's `/chat` render state (the tagged assistants,
-  // the Slack mode) on every widget turn. The project is stated as it is stored;
+  // writes `scalars` WHOLESALE from the payload (but for the tagged assistants, which
+  // only grow), so a body that simply omitted them would erase the thread's `/chat`
+  // render state (the Slack mode) on every widget turn. The project is stated as it is stored;
   // the upsert keeps it for a payload that names none. The values come from the
   // PERSISTED row, never from the request: the caller cannot set them and
   // cannot clear them.
@@ -413,6 +469,8 @@ export async function handleSaveAssistantThreadForWidget(
         }
       : {}),
   };
+
+  Object.assign(thread, await namedAssistants(thread, { userId: principal.userId, activeOrgId: principal.orgId, isPlatformAdmin: false }));
 
   // BOTH orgs are the TOKEN's org: the pin-sync scope and the structured
   // mirror's set-once anchor. The anchor already equals this value (the check

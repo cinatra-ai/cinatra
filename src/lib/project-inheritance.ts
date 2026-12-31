@@ -373,7 +373,7 @@ export function extractPausedParticipantsFromThread(
  * Only present, well-typed fields are captured (defensive against payload drift);
  * returns null when NONE are present so the column stays NULL for a plain thread.
  * The full-snapshot /chat POST always carries the current values, so the mirror's
- * wholesale-overwrite keeps the column a lockstep twin of the payload.
+ * overwrite keeps the column a lockstep twin of the payload; the tagged set only grows.
  */
 export function extractThreadScalarsFromThread(
   thread: Record<string, unknown>,
@@ -514,7 +514,7 @@ export function buildAssistantThreadMirrorUpsertQuery(args: {
    *  extension). SET-ONCE on conflict (authz axis, never wholesale-cleared). */
   teamId: string | null;
   /** Durable thread-level render-state scalars (extractThreadScalarsFromThread);
-   *  null → the column is NULL. Mirrored WHOLESALE. */
+   *  null → the column is NULL. Mirrored WHOLESALE but for who takes part. */
   scalars: Record<string, unknown> | null;
   title: string | null;
   createdAt: string | null;
@@ -542,8 +542,15 @@ ON CONFLICT (id) DO UPDATE SET
   -- origin — an assistant-native thread that a legacy write ever touches keeps
   -- its provenance, so the delete-all legacy-scope can never mis-erase it.
   origin        = COALESCE(assistant_threads.origin, EXCLUDED.origin),
-  -- durable render-state scalars mirror the payload wholesale (lockstep twin)
-  scalars       = EXCLUDED.scalars,
+  -- durable render-state scalars mirror the payload wholesale (lockstep twin), except
+  -- who takes part: nobody leaves a conversation, so a save from an older copy of the
+  -- page only adds to them (cinatra#7877)
+  scalars       = CASE WHEN jsonb_typeof(assistant_threads.scalars->'taggedAssistantUserIds') = 'array' THEN
+      COALESCE(EXCLUDED.scalars, '{}'::jsonb) || jsonb_build_object('taggedAssistantUserIds',
+        (assistant_threads.scalars->'taggedAssistantUserIds') || COALESCE((
+          SELECT jsonb_agg(added.id) FROM jsonb_array_elements(EXCLUDED.scalars->'taggedAssistantUserIds') AS added(id)
+          WHERE NOT (assistant_threads.scalars->'taggedAssistantUserIds') @> jsonb_build_array(added.id)), '[]'::jsonb))
+    ELSE EXCLUDED.scalars END,
   title         = EXCLUDED.title,
   -- created_at is immutable post-INSERT
   updated_at    = EXCLUDED.updated_at`,
@@ -668,8 +675,9 @@ export const mentionStateIs = (state: "pending" | "handled", message: string, as
  *      ceiling). run_id NULL, status 'completed', plus the durable per-turn
  *      `content` jsonb (PR1 EXPAND). ON CONFLICT (id) DO UPDATE SET content so a
  *      re-written message (edit/regenerate reusing the same id) refreshes its
- *      durable content. While the message stays the same question, a mark that says "handled"
- *      stays, or the outside assistant would be asked again. The identity metadata
+ *      durable content. While the message stays the same question, its stored marks stay:
+ *      the save's own (`namedAssistants` in assistant-thread-http.ts) add to them or say "handled", and
+ *      the stored names stay when the save has none. The identity metadata
  *      (role/created_at/attribution) is immutable and left as first inserted.
  *      The outside answers that the DELETE kept and the save does not contain get new
  *      numbers with it: they stand behind the saved messages, in the order they had.
@@ -746,14 +754,17 @@ SELECT id, thread_id, NULL, assistant_user_id, role, status, content,
        cardinality($2::text[]) + row_number() OVER (ORDER BY ordinal, created_at, id)::int - 1, created_at, updated_at
 FROM "${schema}"."assistant_turns"
 WHERE thread_id = $1 AND id LIKE '${LEGACY_MIRROR_TURN_ID_PREFIX}%' AND NOT (id = ANY($2::text[]))
-ON CONFLICT (id) DO UPDATE SET content = COALESCE((
-         SELECT jsonb_set(EXCLUDED.content, '{mentionState}', CASE
-           WHEN jsonb_typeof(EXCLUDED.content->'mentionState') = 'object' THEN EXCLUDED.content->'mentionState' ELSE '{}'::jsonb END
-           || jsonb_object_agg(mark.key, mark.value))
-         FROM jsonb_each(CASE
-           WHEN ${isSameQuestion('"assistant_turns".content', "EXCLUDED.content")}
-             AND jsonb_typeof("assistant_turns".content->'mentionState') = 'object' THEN "assistant_turns".content->'mentionState' ELSE '{}'::jsonb END) AS mark
-         WHERE mark.value = '"handled"'::jsonb), EXCLUDED.content), ordinal = EXCLUDED.ordinal, updated_at = now()`,
+ON CONFLICT (id) DO UPDATE SET content = CASE
+         WHEN ${isSameQuestion('"assistant_turns".content', "EXCLUDED.content")} THEN jsonb_strip_nulls(jsonb_build_object('mentions', "assistant_turns".content->'mentions')) || EXCLUDED.content || COALESCE((
+           SELECT jsonb_build_object('mentionState', CASE
+             WHEN jsonb_typeof(EXCLUDED.content->'mentionState') = 'object' THEN EXCLUDED.content->'mentionState' ELSE '{}'::jsonb END
+             || jsonb_object_agg(mark.key, mark.value))
+           FROM jsonb_each(CASE
+             WHEN jsonb_typeof("assistant_turns".content->'mentionState') = 'object' THEN "assistant_turns".content->'mentionState' ELSE '{}'::jsonb END) AS mark
+           WHERE mark.value = '"handled"'::jsonb
+             OR (mark.value = '"pending"'::jsonb AND EXCLUDED.content->'mentionState'->mark.key IS DISTINCT FROM '"handled"'::jsonb)
+           HAVING count(*) > 0), '{}'::jsonb)
+         ELSE EXCLUDED.content END, ordinal = EXCLUDED.ordinal, updated_at = now()`,
       values: [
         args.threadId,
         ids,
