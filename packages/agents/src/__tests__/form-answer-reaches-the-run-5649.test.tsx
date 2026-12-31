@@ -42,7 +42,7 @@ const flow = vi.hoisted(() => ({
 const gateRow = vi.hoisted(() => ({
   current: null as null | { xRenderer: string; inputSchema: unknown; values: unknown; materializedAt: string },
 }));
-// The run's latest interrupt, which the server reads when no gate row was written (requireAnswerToPausedGate).
+// The run's latest interrupt, which the server reads when no gate row was written (readPausedQuestion).
 const interrupt = vi.hoisted(() => ({
   current: null as null | { xRenderer: string; schema: Record<string, unknown>; values: Record<string, unknown>; reviewTaskId: string },
 }));
@@ -764,7 +764,7 @@ const NAMED_LIKE_THE_TEXT = { type: "object", properties: { userResponse: text }
 const recorded = () => flow.record.mock.calls[0]?.[0]?.submittedValues;
 const submitOnWebsite = (values: unknown) =>
   websiteSubmitRoute(new Request("https://app.example/submit", { method: "POST", body: JSON.stringify({ runId: RUN.id, reviewTaskId: TASK, values }) }));
-/** The card in a chat window on a website: it asks and answers through the app's own routes. */
+/** The card in a chat window on a website: it answers through the app's own route; what it asks is stood in for. */
 const ON_WEBSITE: [string, () => void] = [
   "card on a website",
   () => {
@@ -784,9 +784,9 @@ describe.each([...SURFACES, ON_WEBSITE])("%s: one text field named userResponse 
     async (typed, required) => {
       ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, required ? NAMED_LIKE_THE_TEXT : { ...NAMED_LIKE_THE_TEXT, required: [] });
       draw();
-      // A one-line box holds no line break.
       await fill({ userResponse: typed });
-      const stands = document.querySelector<HTMLInputElement>("#field-userResponse")!.value;
+      // A one-line box holds no line break; everything else is the text as it was typed.
+      const stands = typed.replace("\n", "");
       await pressContinue();
       expect(sentText()).toBe(stands);
       expect(recorded()).toEqual({ userResponse: stands });
@@ -805,22 +805,23 @@ describe.each([...SURFACES, ON_WEBSITE])("%s: one text field named userResponse 
   });
 });
 
-describe("a question that needs an answer refuses a press without one", () => {
+describe("the server's answer to values that hold no answer", () => {
   const COUNT = { type: "object", properties: { count: { type: "number" } }, required: ["count"] };
   const STAMP = { approved: true, approvedAt: "2026-12-17T00:00:00.000Z" };
-  const NAMED = { ...STAMP, userResponseFieldName: "userResponse" };
+  const named = { userResponseFieldName: "userResponse" };
+  /** Values without an answer, each with and without the name that the form sends. */
+  const EMPTY = [["no text", {}], ["an empty text", { userResponse: "" }], ["a blank text", { userResponse: " \n" }], ["the approval marker", { userResponse: MARKER }]].flatMap(
+    ([what, values]) => [[`${what}, named`, { ...STAMP, ...(values as object), ...named }], [`${what}, not named`, { ...STAMP, ...(values as object) }]] as Array<[string, unknown]>,
+  );
   const nothingHappened = () => {
     expect(flow.claim).not.toHaveBeenCalled();
     expect(flow.sendTask).not.toHaveBeenCalled();
     expect(flow.record).not.toHaveBeenCalled();
   };
   it.each<[string, unknown, unknown]>([
-    ["no text", NAMED_LIKE_THE_TEXT, NAMED],
-    ["an empty text", NAMED_LIKE_THE_TEXT, { ...NAMED, userResponse: "" }],
-    ["a blank text", NAMED_LIKE_THE_TEXT, { ...NAMED, userResponse: " \n" }],
-    ["the approval marker", NAMED_LIKE_THE_TEXT, { ...NAMED, userResponse: MARKER }],
+    ...EMPTY.map(([what, values]): [string, unknown, unknown] => [what, NAMED_LIKE_THE_TEXT, values]),
     ["a number that JSON cannot hold, as it arrives", COUNT, JSON.parse(JSON.stringify({ ...STAMP, count: Infinity }))],
-  ])("%s", async (_what, schema, values) => {
+  ])("a question that needs an answer refuses them, in the app and on a website: %s", async (_what, schema, values) => {
     ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, schema);
     expect(await approveReviewTask(TASK, values)).toEqual({ ok: false, answerMissing: true });
     nothingHappened();
@@ -832,7 +833,18 @@ describe("a question that needs an answer refuses a press without one", () => {
     nothingHappened();
   });
 
-  it("a number that JSON cannot hold, before it is sent", async () => {
+  it.each(EMPTY)("where the text may stay empty, the run is told that nothing was filled in: %s", async (_what, values) => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, { ...NAMED_LIKE_THE_TEXT, required: [] });
+    for (const answer of [() => approveReviewTask(TASK, values), () => submitOnWebsite(values)]) {
+      flow.sendTask.mockClear();
+      flow.record.mockClear();
+      await answer();
+      expect(sentText()).toBe("{}");
+      expect(recorded()).toEqual({});
+    }
+  });
+
+  it("a question that needs an answer refuses a number that JSON cannot hold, as the action is given it", async () => {
     ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, COUNT);
     expect(await approveReviewTask(TASK, { ...STAMP, count: Infinity })).toEqual({ ok: false, answerMissing: true });
     nothingHappened();

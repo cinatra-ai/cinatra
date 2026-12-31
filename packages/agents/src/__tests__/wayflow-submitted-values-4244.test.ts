@@ -90,7 +90,8 @@ describe("a question whose one field is a text named userResponse (cinatra#8711)
     }
   });
 
-  it.each<[string, { schema: unknown; xRenderer: string } | null]>([
+  /** Questions that are not that one. */
+  const OTHERS: Array<[string, { schema: unknown; xRenderer: string } | null]> = [
     ["a second field", form(asks({ userResponse: text, note: text }))],
     ["a hidden second field", form(asks({ userResponse: text, step: { type: "string", "x-hidden": true } }))],
     ["a read-only second field", form(asks({ userResponse: text, fact: { type: "string", readOnly: true } }))],
@@ -100,14 +101,23 @@ describe("a question whose one field is a text named userResponse (cinatra#8711)
     ["a list of values", form(asks({ userResponse: { type: "string", enum: ["42", "7"] } }))],
     ["a declared decision", form(asks({ userResponse: { type: "string", oneOf: [{ const: "42" }] } }))],
     ["a number", form(asks({ userResponse: { type: "number" } }))],
+    ["a boolean", form(asks({ userResponse: { type: "boolean" } }))],
     ["a list", form(asks({ userResponse: { type: "array", items: text } }))],
+    ["fields that cannot be read", form({ type: "object", properties: "userResponse" })],
     ["another name", form(asks({ address: text }))],
     ["no field", form(asks({}))],
     ["a component that the gate names", form(SOLE, "@cinatra-test/pack-agent:own")],
     ["a component that the schema names", { schema: { ...SOLE, "x-renderer": "@cinatra-test/pack-agent:own" }, xRenderer: "" }],
     ["a drawing hint", form({ ...SOLE, [GATE_DRAWING_HINT]: "card-list" })],
     ["no stored question", null],
-  ])("any other question records what it recorded before, named or not: %s", async (_what, question) => {
+  ];
+  /** What the run is sent and what is recorded: the server's two steps in their order. */
+  const answered = async (values: Record<string, unknown>, question: { schema: unknown; xRenderer: string }) => {
+    const sent = requireGivenAnswer(question.schema, values, question.xRenderer) as { userResponse?: unknown };
+    return { sent: sent.userResponse, recorded: (await reader())(sent, question) };
+  };
+
+  it.each(OTHERS)("another question records what it recorded before, named or not: %s", async (_what, question) => {
     const read = await reader();
     // The values, and what main recorded of them. A key `userResponseFieldName` is kept like any other: it can be a field.
     for (const [values, recorded] of [
@@ -157,33 +167,45 @@ describe("a question whose one field is a text named userResponse (cinatra#8711)
     expect(read({ ...STAMP, other: "42", userResponse: "42", userResponseFieldName: "other" }, form(SOLE))).toEqual({ other: "42" });
   });
 
-  it("the server's own {} drops the name only for that question", () => {
+  it("the server's own {} drops the name on that question, and keeps it on another form", () => {
     const optional = (schema: unknown, values: Record<string, unknown>) => requireGivenAnswer(schema, values, SCHEMA_FIELD_FALLBACK_RENDERER_ID);
     expect(optional(SOLE, { ...STAMP, ...NAMED })).toEqual({ ...STAMP, userResponse: "{}" });
     expect(optional(SOLE, { ...STAMP, userResponseFieldName: "other" })).toEqual({ ...STAMP, userResponseFieldName: "other", userResponse: "{}" });
-    expect(optional(asks({ note: text }), { ...STAMP, ...NAMED })).toEqual({ ...STAMP, ...NAMED, userResponse: "{}" });
+    for (const properties of [{ note: text }, { userResponse: text, note: text }, { userResponse: { type: "number" } }]) {
+      expect(optional(asks(properties), { ...STAMP, ...NAMED })).toEqual({ ...STAMP, ...NAMED, userResponse: "{}" });
+    }
   });
 
-  it("that question records what it recorded before: without a name, with files, and without words", async () => {
-    const read = await reader();
+  it.each<[string, string, Record<string, unknown> | null]>([
+    ["a text", "Warm.", { ...STAMP }],
+    ["a number", "42", null],
+    ["a JSON object", '{"a":1}', { a: 1 }],
+    ["a JSON object with the field's name", '{"userResponse":"x"}', { userResponse: "x" }],
+  ])("a text that the sender does not name is sent as it is and recorded as before: %s", async (_what, userResponse, recorded) => {
+    expect(await answered({ ...STAMP, userResponse }, form(SOLE))).toEqual({ sent: userResponse, recorded });
+  });
+
+  it.each([[true], [false]])("a text with files packed around it is recorded with its files, as before (named: %s)", async (named) => {
     const file = { artifactId: "a", representationRevisionId: "r", digest: "sha256:0", mime: "text/plain", originKind: "upload" };
     const packed = wrapUserResponseWithAttachments("42", [file as never]);
     expect(packed.wrapped).toBe(true);
-    expect(read({ ...STAMP, userResponse: packed.userResponse, ...NAMED }, form(SOLE))).toEqual(JSON.parse(packed.userResponse));
-    for (const userResponse of TEXTS) expect(read({ ...STAMP, userResponse }, form(SOLE))).toEqual(read({ ...STAMP, userResponse }));
-    for (const values of [{ ...STAMP }, { ...STAMP, userResponse: " " }, { ...STAMP, userResponse: "[Approved by operator]" }, { ...STAMP, userResponse: "{}" }]) {
-      expect(read({ ...values }, form(SOLE))).toEqual(read({ ...values }));
-    }
+    expect(await answered({ ...STAMP, userResponse: packed.userResponse, ...(named ? NAMED : {}) }, form(SOLE))).toEqual({
+      sent: packed.userResponse,
+      recorded: { text: "42", attachments: [file] },
+    });
   });
 
-  it("a form that may stay empty is recorded as empty, named or not", async () => {
-    const read = await reader();
-    for (const values of [{ ...STAMP }, { ...STAMP, userResponse: " " }, { ...STAMP, userResponse: "[Approved by operator]" }]) {
-      const sent = requireGivenAnswer(SOLE, { ...values, ...NAMED }, SCHEMA_FIELD_FALLBACK_RENDERER_ID);
-      expect((sent as { userResponse?: unknown }).userResponse).toBe("{}");
-      expect(read(sent, form(SOLE))).toEqual({});
-    }
-  });
+  it.each<[string, Record<string, unknown>]>([
+    ["no text", {}],
+    ["an empty text", { userResponse: "" }],
+    ["a blank text", { userResponse: " " }],
+    ["the approval marker", { userResponse: "[Approved by operator]" }],
+  ].flatMap(([what, values]) => [[`${what}, named`, { ...(values as object), ...NAMED }], [`${what}, not named`, values]] as Array<[string, Record<string, unknown>]>))(
+    "a form that may stay empty is sent and recorded as empty, never as an approval: %s",
+    async (_what, values) => {
+      expect(await answered({ ...STAMP, ...values }, form(SOLE))).toEqual({ sent: "{}", recorded: {} });
+    },
+  );
 
   it("a typed text that only looks like packed files is that text", async () => {
     const read = await reader();
@@ -192,34 +214,47 @@ describe("a question whose one field is a text named userResponse (cinatra#8711)
     }
   });
 
-  it("words that a surface builds itself are not named, and are recorded as before", async () => {
-    const read = await reader();
-    for (const value of [{ userResponse: "Warm." }, "Warm."]) {
-      const { payload } = buildChatGateSubmitPayload({ reviewTaskId: "wayflow-1", value, buffered: {}, pendingAttachments: [] });
-      const sent = carryGateAnswer({ reviewTaskId: "wayflow-1", schema: SOLE, payload });
-      expect(sent).toBe(payload);
-      expect(read(sent, form(SOLE))).toEqual(read(payload));
-    }
-    const rejected = { approved: false, approvedAt: STAMP.approvedAt, userResponse: "[Rejected by operator]" };
-    expect(carryGateAnswer({ reviewTaskId: "wayflow-1", schema: SOLE, payload: rejected })).toBe(rejected);
-    expect(read(rejected, form(SOLE))).toEqual({ approved: false, approvedAt: STAMP.approvedAt });
+  it.each<[string, string | Record<string, unknown>, string, Record<string, unknown> | null]>([
+    ["a text under the field's name", { userResponse: "Warm." }, '{"userResponse":"Warm."}', { userResponse: "Warm." }],
+    ["a text that is JSON under the field's name", { userResponse: "42" }, '{"userResponse":"42"}', { userResponse: "42" }],
+    ["a text alone", "Warm.", '"Warm."', null],
+  ])("an answer that the conversation fills in is built without a name, and is recorded as before: %s", async (_what, value, words, recorded) => {
+    const { payload } = buildChatGateSubmitPayload({ reviewTaskId: "wayflow-1", value, buffered: {}, pendingAttachments: [] });
+    const sent = carryGateAnswer({ reviewTaskId: "wayflow-1", schema: SOLE, payload });
+    expect(sent).toBe(payload);
+    expect(sent).toHaveProperty("userResponse", words);
+    expect(sent).not.toHaveProperty("userResponseFieldName");
+    expect((await reader())(sent, form(SOLE))).toEqual(recorded);
   });
 
-  it("the form's press names the text there, and every other payload stays as it is", () => {
-    const send = (schema: unknown, payload: unknown, reviewTaskId = "wayflow-1") => nameTypedText({ reviewTaskId, schema, xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID }, payload);
-    // A component that only the gate names keeps its words unnamed.
-    expect(nameTypedText({ reviewTaskId: "wayflow-1", schema: SOLE, xRenderer: "@cinatra-test/pack-agent:own" }, { userResponse: "42" })).toEqual({ userResponse: "42" });
+  it("a rejection without a name gets none on its way to the server, and is recorded as before", async () => {
+    const rejected = { approved: false, approvedAt: STAMP.approvedAt, userResponse: "[Rejected by operator]" };
+    expect(carryGateAnswer({ reviewTaskId: "wayflow-1", schema: SOLE, payload: rejected })).toBe(rejected);
+    expect((await reader())(rejected, form(SOLE))).toEqual({ approved: false, approvedAt: STAMP.approvedAt });
+  });
+
+  it("the form's press names the text of that question, once", () => {
+    const gate = { reviewTaskId: "wayflow-1", ...form(SOLE) };
+    for (const userResponse of TEXTS) {
+      const named = nameTypedText(gate, { ...STAMP, userResponse });
+      expect(named).toEqual({ ...STAMP, userResponse, ...NAMED });
+      expect(nameTypedText(gate, named)).toEqual(named);
+    }
+  });
+
+  it.each(OTHERS.flatMap(([what, question]) => (question ? [[what, question] as const] : [])))("the form's press names nothing on another question: %s", (_what, question) => {
     const typed = { ...STAMP, userResponse: "42" };
-    expect(send(SOLE, typed)).toEqual({ ...typed, ...NAMED });
-    expect(send(SOLE, send(SOLE, typed))).toEqual({ ...typed, ...NAMED });
-    for (const [schema, payload, task] of [
-      [asks({ userResponse: text, note: text }), typed],
-      [asks({ address: text }), typed],
-      [asks({ userResponse: { type: "number" } }), typed],
-      [SOLE, { ...STAMP, userResponse: "[Approved by operator]" }],
-      [SOLE, { ...STAMP, approvalNote: "n" }],
-      [SOLE, typed, "setup-1"],
-    ] as Array<[unknown, unknown, string?]>) expect(send(schema, payload, task)).toBe(payload);
+    expect(nameTypedText({ reviewTaskId: "wayflow-1", ...question }, typed)).toBe(typed);
+  });
+
+  it.each<[string, unknown, string]>([
+    ["the approval marker", { ...STAMP, userResponse: "[Approved by operator]" }, "wayflow-1"],
+    ["a blank text", { ...STAMP, userResponse: " " }, "wayflow-1"],
+    ["a note only", { ...STAMP, approvalNote: "n" }, "wayflow-1"],
+    ["a value that is no object", "42", "wayflow-1"],
+    ["a setup question", { ...STAMP, userResponse: "42" }, "setup-1"],
+  ])("the form's press names nothing where no text answers a question of the run: %s", (_what, payload, reviewTaskId) => {
+    expect(nameTypedText({ reviewTaskId, ...form(SOLE) }, payload)).toBe(payload);
   });
 });
 
