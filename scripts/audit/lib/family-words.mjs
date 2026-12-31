@@ -22,7 +22,6 @@ export const GENERAL_WORDS = [
   { word: "contact", reason: "also a verb, as in \"Contact your administrator\"" },
   { word: "company", reason: "ordinary English, as in \"Company name\"" },
 ];
-const GENERAL = new Set(GENERAL_WORDS.map(({ word }) => word));
 
 /** Attributes and object keys whose text a person reads or hears. */
 export const TEXT_NAMES = [
@@ -34,7 +33,18 @@ export const TEXT_NAME_ENDINGS = ["Title", "Label", "Description", "Placeholder"
 
 const isTextName = (name) => TEXT_NAMES.includes(name) || TEXT_NAME_ENDINGS.some((end) => name.endsWith(end));
 const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
-const plain = (text) => text.split(/[\s_-]+/u).filter(Boolean).join(" ").toLowerCase();
+
+/** The words of a text, each with its place. This is the only comparison: names, general words and
+ *  screen texts all pass through it. It evens out upper and lower case, and an accent written as a
+ *  sign of its own. */
+const wordsOf = (text) => [...text.matchAll(/[\p{L}\p{Nd}_][\p{L}\p{M}\p{Nd}_]*/gu)].map((match) => (
+  { word: match[0].toLowerCase().normalize("NFC"), at: match.index, end: match.index + match[0].length }));
+const keyOf = (words) => words.map(({ word }) => word).join(" ");
+/** The letters and digits of a word as a person counts them. */
+const lengthOf = (key) => [...key].filter((sign) => /[\p{L}\p{Nd}]/u.test(sign)).length;
+
+/** Words of letters and digits with white space or one hyphen between them, as in a text. */
+const NAME = /^\s*[\p{L}\p{M}\p{Nd}]+(?:(?:\s+|-)[\p{L}\p{M}\p{Nd}]+)*\s*$/u;
 
 /** The family words an artifact pack declares, as they stand. A pack of another kind declares none.
  *  A name in a form that is not listed here gives no word; the documentation names those forms. */
@@ -45,17 +55,18 @@ export function declaredFamilyWords(name, cinatra) {
   if (!isObject(artifact)) throw new Error(`${name}: cinatra.artifact must be an object`);
   const types = artifact.objectTypes ?? [];
   if (!Array.isArray(types)) throw new Error(`${name}: artifact.objectTypes must be a list`);
-  const names = /^[\p{L}\p{Nd}\s-]+$/u.test(displayName) ? [displayName] : [];
+  const names = NAME.test(displayName) ? [displayName] : [];
   for (const entry of types) {
     const record = /^@[^/]+\/[^:]+:(.+)$/u.exec(typeof entry?.type === "string" ? entry.type : "")?.[1];
     if (!record) throw new Error(`${name}: artifact.objectTypes needs entries with a type like @vendor/name:record`);
-    if (/^[\p{Ll}\p{Nd}_-]+$/u.test(record)) names.push(record);
+    if (/^[\p{Ll}\p{Nd}_-]+$/u.test(record)) names.push(record.replaceAll("_", " "));
     for (const property of Object.keys(isObject(entry.schema?.properties) ? entry.schema.properties : {})) {
-      const noun = /^(\p{Ll}+)Id$/u.exec(property)?.[1];
+      const noun = /^((?:\p{Ll}\p{M}*)+)Id$/u.exec(property)?.[1];
       if (noun) names.push(noun);
     }
   }
-  return [...new Set(names.map(plain))].filter((word) => word.length > 2 && !GENERAL.has(word));
+  const general = new Set(GENERAL_WORDS.map(({ word }) => keyOf(wordsOf(word))));
+  return [...new Set(names.map((shown) => keyOf(wordsOf(shown))))].filter((word) => lengthOf(word) > 2 && !general.has(word));
 }
 
 /** A character that no word holds. It stands where a `{...}` touches a text. */
@@ -101,21 +112,29 @@ const withoutAddresses = (text) => text
   .replace(/\S*(?::\/\/|@)\S*/gu, (run) => VALUE.repeat(run.length))
   .replace(/&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);/giu, (entity) => VALUE.repeat(entity.length));
 
-const escaped = (word) => word.replace(/[$()*+.?[\\\]^{|}]/gu, "\\$&");
-
 /** Every place of a family word in the screen texts of a file. `recorded` gives, for a file, the
  *  recorded words that no pack declares any more. */
 export function familyReader(words, recorded) {
   return function* (file, source) {
     if (!file.endsWith(".tsx")) return;
-    const all = [...new Set([...words.keys(), ...(recorded.get(file) ?? [])])].sort((a, b) => b.length - a.length);
-    if (!all.length) return;
-    const forms = all.map((word) => word.split(" ").map(escaped).join("(?:\\s+|-)"));
-    const re = new RegExp(`(?<![\\p{L}\\p{Nd}_])(?:${forms.join("|")})(?![\\p{L}\\p{Nd}_])`, "giu");
+    const wanted = new Set([...words.keys(), ...(recorded.get(file) ?? [])]);
+    if (!wanted.size) return;
+    const longest = Math.max(...[...wanted].map((word) => word.split(" ").length));
     const sf = parseSource(file, source);
-    for (const { text, at } of screenTexts(sf)) {
-      for (const match of withoutAddresses(text).matchAll(re)) {
-        yield { value: plain(match[0]), line: sf.getLineAndCharacterOfPosition(Math.min(at + match.index, source.length)).line + 1 };
+    for (const { text: whole, at } of screenTexts(sf)) {
+      const text = withoutAddresses(whole);
+      const read = wordsOf(text);
+      for (let first = 0; first < read.length; first++) {
+        // The words that stand together from here on, then the longest of them that is wanted.
+        let last = first;
+        while (last + 1 < read.length && last - first + 1 < longest && /^(?:\s+|-)$/u.test(text.slice(read[last].end, read[last + 1].at))) last++;
+        while (last >= first && !wanted.has(keyOf(read.slice(first, last + 1)))) last--;
+        if (last < first) continue;
+        yield {
+          value: keyOf(read.slice(first, last + 1)),
+          line: sf.getLineAndCharacterOfPosition(Math.min(at + read[first].at, source.length)).line + 1,
+        };
+        first = last;
       }
     }
   };

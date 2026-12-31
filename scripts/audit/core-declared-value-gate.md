@@ -198,13 +198,14 @@ those packs name kinds of content, such as an image or a PDF, that every install
 
 | Source | Read when | Example | Word |
 |---|---|---|---|
-| `cinatra.displayName`, whole | it holds nothing but letters, digits, spaces and hyphens | `Blog Post` | blog post |
+| `cinatra.displayName`, whole | it holds nothing but letters with their accents and digits, with white space or one hyphen between the words | `Blog Post` | blog post |
 | The record name in `cinatra.artifact.objectTypes[].type`, whole | it holds nothing but small letters, digits, `-` and `_` | `@vendor/pack:sent-email` | sent email |
 | A key of the top-level `properties` in the `schema` of such an entry | it is small letters and then `Id` | `campaignId` | campaign |
 
 Spaces, `-` and `_` separate the words of a name. A name of another form gives no word, and
-neither does a word or phrase of one or two characters. Nothing is added to a name and nothing is
-taken from it: "Voyage Records" gives "voyage records" and not "voyage".
+neither does a word or phrase of one or two letters and digits. An accent or another combining
+sign is no letter of its own, and a letter outside the basic plane, such as "𠮷", is one. Nothing is
+added to a name and nothing is taken from it: "Voyage Records" gives "voyage records" and not "voyage".
 
 A package name gives no word. An extension may have any name, so words from names cannot be
 the border (cinatra#5060). A pack fails the check when its `displayName` is no string, its
@@ -230,16 +231,22 @@ are not read:
 - a run that touches a `{...}`, because the braces can hold more of the word: `campaign{ending}`,
   `@{scope}/campaign`. JSX drops a line break beside braces, so a run on the line before or after
   touches them too. `{" "}` is a space and touches nothing;
-- an entity, such as `&nbsp;` or `&copy;`. No phrase reaches over it.
+- an entity, such as `&nbsp;` or `&copy;`. No phrase reaches over it, and it ends a word, also when it
+  stands for a letter.
 
 A tag ends a run.
 
 ### When a word counts
 
-A word counts in any letter case, only in the form that was declared, and only as a whole word: a
-letter, a digit or an underscore beside it continues it. Between the words of a phrase stands
+Names and texts are compared in one way: in Unicode lower case, and with an accent the same
+whether it is part of the letter ("é") or a sign of its own ("e" and U+0301). So "İlan" is found as
+"İlan" and "İLAN", and "Café" in both spellings. A letter without its accent is another letter.
+
+A word counts only in the form that was declared, and only as a whole word: a letter, an accent, a
+digit or an underscore beside it continues it. Between the words of a phrase stands
 white space or one hyphen. Where two words overlap, the one that starts first counts, and of two
-that start together the longer. The report names the declared word.
+that start together the longer. The report and the
+recorded list name the declared word in lower case.
 
 ### General words
 
@@ -271,9 +278,11 @@ Not read yet (cinatra#8997):
 
 - Words: the plural of a declared singular and the singular of a declared plural; a name without
   its last "Artifacts" or "Records", so "Drupal Artifacts" does not give "Drupal" (cinatra#9019);
-  a display name with another sign, such as "A/B Test"; a record name with a capital letter or
+  a display name with another sign, such as "A/B Test" or "Shell - Log"; a record name with a capital letter or
   another sign; an `Id` property of several words (`shellLogId`, `shell_log_id`), with a digit or
-  with `ID`; an `Id` property deeper in a schema.
+  with `ID`; an `Id` property deeper in a schema or with letters that have no case.
+- Spellings: a phrase with another dash in it; a word or phrase with an invisible sign in it; letters that lower case keeps apart, such as "ß" and "SS" or "İ" and "i"; a word inside
+  a longer run in a script that puts no space between words.
 - Texts in `.tsx` files: strings and templates in braces, also `label={"..."}`; templates and
   strings joined with `+` as a value; the branches of conditions, `&&`, `||` and `??`; a run that
   touches braces, also braces that hold only a comment; a phrase over two texts, over an element or

@@ -632,7 +632,7 @@ describe("family words", () => {
       ["Voyage", ["voyage"]], ["Shell Log", ["shell log"]], ["Shell-Log", ["shell log"]], ["  Shell   Log ", ["shell log"]],
       ["Web2 Log", ["web2 log"]], ["Größe", ["größe"]], ["CRM Records", ["crm records"]], ["Voyage-Records", ["voyage records"]],
       ["Gasps", ["gasps"]], ["News", ["news"]],
-      ["A/B Test", []], ["Captain's Voyage", []], ["Voyage (draft)", []], ["Voyage_Log", []], ["AB", []], ["Run", []], ["", []], [" - ", []],
+      ["A/B Test", []], ["Captain's Voyage", []], ["Voyage (draft)", []], ["Voyage_Log", []], ["Shell - Log", []], ["Shell--Log", []], ["-Voyage", []], ["AB", []], ["Run", []], ["", []], [" - ", []],
     ])("display name %j", async (displayName, words) => expect(await declared({ displayName })).toEqual(words));
 
     it.each([
@@ -642,6 +642,7 @@ describe("family words", () => {
 
     it.each([
       ["voyageId", ["voyage"]],
+      ["\u00e9coleId", ["\u00e9cole"]], ["e\u0301coleId", ["\u00e9cole"]], ["航海日Id", []],
       ["shellLogId", []], ["VoyageId", []], ["CRMId", []], ["voyageID", []], ["voyage_id", []], ["voyage2Id", []], ["voyage", []],
       ["id", []], ["Id", []], ["abId", []], ["runId", []],
     ])("property %s", async (name, words) => expect(await declared(record("run", { properties: { [name]: {} } }))).toEqual(words));
@@ -670,8 +671,55 @@ describe("family words", () => {
     });
   });
 
+  describe("one comparison for every spelling", () => {
+    const pack = (displayName) => ({ cinatra: { kind: "artifact", displayName } });
+    const show = (words) => `const x = <p>Open ${words} now</p>;`;
+
+    // The declared name, texts that hold it, and texts that do not.
+    it.each([
+      ["ASCII", "Voyage", ["voyage", "Voyage"], ["voyages"]],
+      ["upper case", "CRM", ["CRM", "crm"], ["CRMs"]],
+      ["mixed case", "LinkedIn", ["LinkedIn", "LINKEDIN"], ["Linked in"]],
+      ["a letter whose lower case is longer", "\u0130lan", ["\u0130lan", "\u0130LAN", "I\u0307lan"], ["ilan", "Ilan"]],
+      ["letters with no case", "航海日誌", ["航海日誌"], ["航海日", "この航海日誌を"]],
+      ["one sign for an accent", "Caf\u00e9", ["Caf\u00e9", "CAF\u00c9", "Cafe\u0301", "CAFE\u0301"], ["Cafe"]],
+      ["an accent apart", "Cafe\u0301", ["Cafe\u0301", "CAFE\u0301", "Caf\u00e9", "CAF\u00c9"], ["Cafe"]],
+      ["an accent that has no single sign", "Vox\u0301", ["vox\u0301", "VOX\u0301"], ["vox"]],
+      ["vowel signs", "हिन्दी", ["हिन्दी"], ["हिन्द"]],
+      ["a letter outside the basic plane", "𠮷野家", ["𠮷野家"], ["𠮷野", "𠮷野家家"]],
+      ["cased letters outside the basic plane", "𐐀𐐁𐐂", ["𐐀𐐁𐐂", "𐐨𐐩𐐪"], ["𐐀𐐁"]],
+      ["sharp s", "Größe", ["Größe", "größe"], ["GRÖSSE", "Grösse"]],
+      ["a hyphen", "Shell-Log", ["shell-log", "Shell log"], ["shell/log", "shelllog"]],
+      ["a digit", "Web2", ["Web2", "WEB2"], ["web 2", "web"]],
+    ])("%s", async (_, displayName, held, other) => {
+      for (const words of held) await refuses(screen(show(words), pack(displayName)), `family word :: ${SCREEN} :: `);
+      for (const words of other) await passes(screen(show(words), pack(displayName)));
+    });
+
+    // Two characters are exempt and three are not, each read in its own spelling.
+    it.each([
+      ["ASCII", "Vo", "Voy"],
+      ["upper case", "CR", "CRM"],
+      ["mixed case", "Li", "LiN"],
+      ["a letter whose lower case is longer", "\u0130l", "\u0130la"],
+      ["letters with no case", "航海", "航海日"],
+      ["one sign for an accent", "\u00e9b", "\u00e9b\u00e9"],
+      ["accents apart", "e\u0301x\u0301", "e\u0301x\u0301o\u0301"],
+      ["vowel signs", "कि", "किताब"],
+      ["letters outside the basic plane", "𠮷野", "𠮷野家"],
+      ["a hyphen", "A-B", "A-BC"],
+      ["a digit", "W2", "W2B"],
+    ])("the length of %s", async (_, short, long) => {
+      await passes(screen(show(short), pack(short)));
+      await refuses(screen(show(long), pack(long)), `family word :: ${SCREEN} :: `);
+    });
+
+    it("counts a place with a longer lower case on its own line", () =>
+      refuses(screen("const x = <p>\n  \u0130\u0130\u0130\n  \u0130lan\n</p>;", pack("\u0130lan")), ` at ${SCREEN}:3 (${PACK})`));
+  });
+
   describe("the texts of a screen", () => {
-    const words = ["voyage", "shell log", "voyage log", "copy"];
+    const words = ["voyage", "shell log", "voyage log", "copy", "log book"];
     /** The places of the words in one `.tsx` text, as "word:line". */
     const found = async (source) => {
       const { familyReader } = await import("../lib/family-words.mjs");
@@ -697,6 +745,9 @@ describe("family words", () => {
       ["a word away from the braces", "const x = <p>voyage box{n}box voyage</p>;", ["voyage:1", "voyage:1"]],
       ["a word beside an entity", "const x = <p>voyage&rsquo;s</p>;", ["voyage:1"]],
       ["a word beside an address", "const x = <p>voyage me@example.com voyage</p>;", ["voyage:1", "voyage:1"]],
+      ["a word after an emoji", "const x = <p>\u26a0\ufe0fVoyage, \u2709\ufe0fShell log, voyage\u2714\ufe0f</p>;", ["voyage:1", "shell log:1", "voyage:1"]],
+      ["the first of two words that overlap", "const x = <p>A voyage log book</p>;", ["voyage log:1"]],
+      ["the shorter word when the longer one does not go on", "const x = <p>A voyage logger, a shell voyage log</p>;", ["voyage:1", "voyage log:1"]],
       ["the longer of two words at one start", "const x = <p>A voyage log of a voyage</p>;", ["voyage log:1", "voyage:1"]],
     ])("reads %s", async (_, source, places) => expect(await found(source)).toEqual(places));
 
@@ -715,6 +766,7 @@ describe("family words", () => {
       ["a run beside a comment in braces", "const x = <p>voyage{/* a */}</p>;"],
       ["an entity", "const x = <p>&copy; 2026</p>;"],
       ["a phrase over an entity", "const x = <p>Shell&nbsp;log</p>;"],
+      ["a phrase over another sign", "const x = <p>Shell - log, shell--log, shell, log, shell\u2011log, shell\u2013log</p>;"],
       ["a phrase over an address", "const x = <p>Shell @example/pack log, shell https://example.com log</p>;"],
       ["a phrase over braces", 'const x = <p>Shell {n} log, shell{" "}log</p>;'],
       ["a phrase over an element", "const x = <p>Shell <br /> log</p>;"],
