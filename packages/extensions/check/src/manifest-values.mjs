@@ -131,6 +131,17 @@ const visibilityFindings = ({ cinatra }) =>
     ? [found(RULES.visibility, `cinatra.visibility is ${JSON.stringify(cinatra.visibility)}, and nothing reads it. The scope of a connector stands in ${CONFIG} alone. Take the field out.`)]
     : [];
 
+/**
+ * A package of kind skill ships a skill: one of its files is exactly `skills/<name>/SKILL.md`
+ * ("not-exactly-one-bundle", scripts/audit/_lib/skill-packaging-verdict.mjs, by the folders that
+ * src/lib/skill-packaging-install-gate.ts takes for a skill). Only the paths are read. A second
+ * skill, a SKILL.md at another place and the content of the file are not judged.
+ */
+const skillFindings = ({ name, cinatra: { kind } }, shipped) =>
+  kind !== "skill" || shipped.some((path) => /^skills\/[^/]+\/SKILL\.md$/.test(path))
+    ? []
+    : [found(RULES.skill, `${isFilledText(name) ? name : "the package"}: a kind:"skill" extension must ship exactly one skill bundle (found 0). No file of the package is skills/<name>/SKILL.md. Put the skill there, and publish the folder skills.`)];
+
 /** The retired field for migrations (`src/lib/extension-migration-host.ts`). */
 const retiredFindings = ({ cinatra: { kind, migrations } }) =>
   migrations === undefined || kind === "artifact" ? [] : [found(RULES.migrationsRetired, "cinatra.migrations is a retired field, and an installation refuses it with any value. Take it out.")];
@@ -173,6 +184,7 @@ export function manifestValueFindings(pkg, readText, { connectorAccessScopes, pr
     ...fixedScopeFindings(pkg, readText, connectorAccessScopes, protectedConnectorSlugs),
     ...startFileFindings(pkg),
     ...visibilityFindings(pkg),
+    ...skillFindings(pkg, shipped),
     ...retiredFindings(pkg),
     ...migrationsFolderFindings(pkg, shipped),
   ];

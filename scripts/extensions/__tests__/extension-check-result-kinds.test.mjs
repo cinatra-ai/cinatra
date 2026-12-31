@@ -21,7 +21,7 @@ const capabilities = "\n\n## Capabilities\n\n- Read\n- Write";
 /** The fields that each agent has in its manifest. */
 const AGENT_FIELDS = { packageType: "agent", manifestVersion: 1, sourceTemplateId: "made-up", sourceVersionId: "made-up-1", sourceVersionNumber: 1, riskLevel: "low", hasApprovalGates: false, toolAccess: [], ownerOrgId: null };
 const bases = {
-  skill: [{ kind: "skill", sdkAbiRange: "^2" }, {}],
+  skill: [{ kind: "skill", sdkAbiRange: "^2" }, { "skills/sample/SKILL.md": "# Sample\n" }],
   agent: [{ ...AGENT_FIELDS, kind: "agent", sdkAbiRange: "^2" }, { [oas]: {} }],
   connector: [{ kind: "connector", sdkAbiRange: "^2", serverEntry: "./register.mjs" }, { [config]: access, "register.mjs": "export const register = () => {};\n" }],
   artifact: [{ kind: "artifact", artifact: { accepts: { dashboard: true } } }, {}],

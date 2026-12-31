@@ -32,6 +32,8 @@ const storeMock = vi.hoisted(() => ({
   transitionRunStatus: vi.fn(),
 }));
 vi.mock("../store", () => storeMock);
+/** The rows a case's list holds unless it names its own. */
+const QUILLS = vi.hoisted(() => [{ id: "q1", title: "Quill one" }, { id: "q2", title: "Quill two" }]);
 vi.mock("../run-pause-claim", async () => ({
   ...(await import("./pause-claim-test-fake")).pauseClaimFake,
   PauseClaimReleaseError: class extends Error {},
@@ -41,8 +43,9 @@ vi.mock("../agent-run-hitl-prompts", () => ({
     runId,
     reviewTaskId,
     xRenderer: "@example/quill-flow:list",
-    inputSchema: { type: "object" },
-    values: gate.values,
+    // The record of a pause whose list the screen showed: it marks the signed message, which holds the rows.
+    inputSchema: { type: "object", "x-gate-signed-choice-node": "pick-quills" },
+    values: { ...gate.values, output: JSON.stringify({ quills: gate.values.quills ?? QUILLS }) },
     materializedAt: new Date(0).toISOString(),
   }),
   captureHitlPromptForContinue: async () => "captured-prompt",
@@ -241,6 +244,9 @@ describe("the approval road checks an answer against the paused step's declared 
 
   it("with rows not known here, checks the count only", async () => {
     useStep({ selection: "one", minSelected: 1 });
+    // Rows are not known here when the pause has no record.
+    gate.absent = true;
+    gate.node = "pick-quills";
     await approveReviewTaskInternal("wayflow-task-5290", "reader-a", answer([{ id: "q9", title: "Quill nine" }]));
     expect(sendTask).toHaveBeenCalledTimes(1);
   });

@@ -1,3 +1,4 @@
+import { updateConnectorConfigInDatabase } from "@/lib/connector-config-update";
 import { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
 
 const SKILL_AUTOSAVE_CONFIG_KEY = "skill_autosave";
@@ -18,10 +19,12 @@ const DEFAULT_CONFIG: SkillAutosaveConfig = {
 };
 
 export function readSkillAutosaveConfig(): SkillAutosaveConfig {
-  const stored = readConnectorConfigFromDatabase<Partial<SkillAutosaveConfig>>(
-    SKILL_AUTOSAVE_CONFIG_KEY,
-    {},
+  return withDefaults(
+    readConnectorConfigFromDatabase<Partial<SkillAutosaveConfig>>(SKILL_AUTOSAVE_CONFIG_KEY, {}),
   );
+}
+
+function withDefaults(stored: Partial<SkillAutosaveConfig>): SkillAutosaveConfig {
   return {
     enabled: stored.enabled ?? DEFAULT_CONFIG.enabled,
     userCanConfigure: stored.userCanConfigure ?? DEFAULT_CONFIG.userCanConfigure,
@@ -30,12 +33,11 @@ export function readSkillAutosaveConfig(): SkillAutosaveConfig {
 }
 
 export function writeSkillAutosaveConfig(value: Partial<SkillAutosaveConfig>): SkillAutosaveConfig {
-  const current = readSkillAutosaveConfig();
-  const merged: SkillAutosaveConfig = {
-    ...current,
-    ...value,
-  };
-  writeConnectorConfigToDatabase(SKILL_AUTOSAVE_CONFIG_KEY, merged);
+  let merged = withDefaults(value);
+  updateConnectorConfigInDatabase(SKILL_AUTOSAVE_CONFIG_KEY, (stored) => {
+    merged = { ...withDefaults(stored), ...value };
+    return merged;
+  });
   // Return the persisted config so callers (the save action → form) can re-sync
   // their rendered state to the authoritative saved values (cinatra#808).
   return merged;

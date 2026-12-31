@@ -42,23 +42,24 @@ export function wireExtensionDataTeardownHook(): void {
   // Codex finding 4): the DB deletes are AWAITED (were fire-and-forget) and each
   // half is ISOLATED so a throwing delete never short-circuits the env-layer
   // reference drop (both idempotent). Fires ONLY on HARD removal (the hook
-  // contract guarantees this — never archive); best-effort (a throw is logged,
-  // the committed removal never aborts).
+  // contract guarantees this — never archive). A failed half is logged; one
+  // that leaves a setting or secret behind is also reported to the caller.
   setExtensionDataTeardownHook(async (
     packageName: string,
     context?: ExtensionDataTeardownContext,
   ) => {
-    const isolate = (label: string, p: () => Promise<unknown> | unknown): Promise<void> =>
+    const isolate = (label: string, p: () => Promise<unknown> | unknown): Promise<boolean> =>
       Promise.resolve()
         .then(p)
-        .then(() => undefined)
-        .catch((e) =>
+        .then(() => true)
+        .catch((e) => {
           console.warn(
             `[teardown] ${label} failed for ${packageName} (idempotent; retried next fire):`,
             e,
-          ),
-        );
-    await Promise.all([
+          );
+          return false;
+        });
+    const [settings, secrets, fixtures] = await Promise.all([
       // Physically delete the package's org-scoped settings + secrets + dev-
       // fixture provenance across all orgs. These prefixes map 1:1 to the keys
       // the host writes: `ext:<pkg>:<orgId>:<key>` (settings) /
@@ -100,6 +101,7 @@ export function wireExtensionDataTeardownHook(): void {
         });
       }),
     ]);
+    return { dataDeleted: settings && secrets && fixtures };
   });
 }
 

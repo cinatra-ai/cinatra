@@ -30,7 +30,9 @@ import { dispatchPlannedExtensionMcpTool, wrapExtensionToolResult } from "@/lib/
 //
 // UNRESTRICTED callers keep the captured wrapper untouched: their reach is not
 // version-bound in the first place, so re-pointing them at a stricter dispatch
-// would refuse calls that are legitimately served across an edge change.
+// would refuse calls that are legitimately served across an edge change. A call
+// that a person confirmed takes this dispatch too: it says when the handler
+// starts, after every check of the serving version (cinatra#6324).
 // ---------------------------------------------------------------------------
 
 /**
@@ -38,12 +40,13 @@ import { dispatchPlannedExtensionMcpTool, wrapExtensionToolResult } from "@/lib/
  * refusing rather than crossing versions. Returns the same MCP envelope the
  * captured wrapper returns, so the caller's result handling is unchanged.
  * `beforeHandler` is asked right before the handler runs, after the last wait: it
- * throws when the call may not start any more (cinatra#6470).
+ * throws when the call may not start any more (cinatra#6470). It hears `false`
+ * when the handler will not be run because the registration is gone (cinatra#6324).
  */
 export async function dispatchAuthorizedExtensionPrimitive(
   target: PrimitiveDispatchTarget,
   input: unknown,
-  beforeHandler?: () => void,
+  beforeHandler?: (stillRegistered?: boolean) => void,
 ): Promise<unknown> {
   // cinatra#3745: WHAT IS AUTHORIZED IS WHAT RUNS. The target carries the
   // registration object whose declaration was planned (and, for an extension,
@@ -104,7 +107,13 @@ export async function dispatchAuthorizedExtensionPrimitive(
         "across versions",
     );
   }
-  const raw = await dispatchPlannedExtensionMcpTool({ expected: "default", tool, beforeHandler }, input);
+  // The serving reads the edge before it runs the handler, so the registry is asked again after that last wait.
+  const atTheHandler = () => {
+    const listed = listExtensionMcpTools().includes(tool);
+    beforeHandler?.(listed); // a refusal of the caller's own comes first
+    if (!listed) throw new Error(`[mcp] "${target.name}" of ${target.packageName} is no longer the registered default`);
+  };
+  const raw = await dispatchPlannedExtensionMcpTool({ expected: "default", tool, beforeHandler: atTheHandler }, input);
   return wrapExtensionToolResult(raw);
 }
 

@@ -18,6 +18,8 @@ function buildActorFromRequestCtx(): Record<string, unknown> {
   // Transport-resolved org-membership role — coherent with the
   // userId/orgId stamped from the same request-context frame above.
   if (ctx?.orgRole) actor.orgRole = ctx.orgRole;
+  // The limits of a calling agent run, which bound every reading of a run.
+  if (ctx?.oboCeiling) actor.oboCeiling = ctx.oboCeiling;
   return actor;
 }
 
@@ -34,7 +36,7 @@ function buildActorFromRequestCtx(): Record<string, unknown> {
 const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny; annotations: McpToolMarkings }> = {
   trigger_config_get: {
     description:
-      "Read the current trigger configuration for an agent run (returns null if no trigger is set).",
+      "Read the current trigger configuration of an agent run you may read (returns null if no trigger is set).",
     inputSchema: runIdSchema,
     annotations: { title: "Read a run's trigger", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },

@@ -476,6 +476,12 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `packageFindings`, which `checkExtensionFiles` calls too (cinatra#7013).
      The rules that refuse no install stand in one list,
      `RULES_THAT_ONLY_WARN_AT_INSTALL` in that file, each with its reason.
+     A package that nothing refuses is read again with every rule; the rules
+     about a finished package judge no repository and no uploaded archive. What
+     that finds is returned as warnings (`checkWarnings`). A reading that fails,
+     and one that would open more than 4 MiB of files, are returned as
+     `could-not-run`. None of it stops an installation. Nothing reads
+     or logs `checkWarnings` yet; that is a later step of cinatra#7013.
    - The step screen component rule (`roles.step-screen-component-declared`,
      cinatra#5649, `stepScreenComponentFindings`) is the seventh kind role rule.
      An agent's step is never drawn by a screen component an extension ships:
@@ -574,7 +580,15 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      warnings too: `manifest.agent-llm-requirements-missing` and
      `manifest.agent-llm-requirements-differs`. `flow.model-step-data-as-text`, a
      warning as well, names each model step whose `data` is a text with `{{`, `{%`
-     or `{#`, since a need stated there is not read.
+     or `{#`, since a need stated there is not read. Three more warnings (cinatra#7021)
+     name what no installation refuses, only the roads on which an agent is written
+     (`agent-flow-model-steps.mjs`): `flow.model-step-without-model` (OAS-RUNTIME-006)
+     and `flow.model-step-without-toolboxes` (OAS-RUNTIME-007) read the `data` of each
+     model step when the flow states a model or toolboxes for the whole agent;
+     `flow.step-tools-invalid` (OAS-RUNTIME-015) reads `metadata.cinatra.tools` of
+     each component, one written in place in `nodes` too. A model step written in
+     place is left to `flow.model-step-not-read`. None of these rules reads a model
+     step of a flow written in place under `flows` or `context_providers`.
    - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):
      `flow.publish-list-row`, `flow.step-reached-again`, `flow.two-steps-of-one-kind`,
      `flow.publish-step-without-item` and `flow.name-defined-twice`. They read every `cinatra/*.json` whose root is
@@ -1785,6 +1799,7 @@ refuses another one for a connector.
 | a connector whose scope the SDK fixes (`PROTECTED_CONNECTOR_SLUGS`), with another scope in `cinatra/config.json` or with that scope as a default | `manifest.connector-fixed-scope` |
 | a connector without `cinatra.serverEntry` that does not declare `cinatra.uiSurface: "bundled-react"` | `manifest.connector-start-file-missing` |
 | a connector with `cinatra.visibility`, whatever its value | `manifest.connector-visibility` |
+| a package of kind `skill` that ships no file `skills/<name>/SKILL.md` | `manifest.skill-not-in-package` |
 | the retired field `cinatra.migrations` | `manifest.migrations-retired` |
 | in a connector or a skill, a `cinatra.migrationsDir` that is no path below the package, that has a backslash, that names no folder with a shipped file, or whose folder holds a visible entry that is no migration of this package (`ext_<scope>_<name>__NNNN_<description>.mjs`, each number once) | `manifest.migrations-folder-invalid` |
 
@@ -1793,6 +1808,12 @@ their content, and only the first problem is named. The names are read with one 
 installation and the runner use too: `migration-files.mjs`, once in `packages/migrations/src/`
 and once in `packages/extensions/check/src/`, compared by a test. A link in the folder is not
 seen: the list of the shipped files holds none.
+
+The skill of a skill package is looked up by the paths of the shipped files, in a repository
+those that npm publishes. Its content, a second skill and a `SKILL.md` at another place are not
+judged; an installation refuses these with its own reading of the packaging. It also does not enter
+a folder named `dist`, `build`, `coverage`, `node_modules`, `.next`, `.turbo` or `.git`, so it does
+not find a skill with such a name, and the check does.
 
 A connector without a start file runs only from the image of the application. An uploaded
 package and a repository are refused without one, also with `"bundled-react"`; the check
@@ -1894,8 +1915,7 @@ the SDK no longer exports them. The rule stays: an extension must never draw
 Sharing, and it reads files and forms the general import rules do not. This
 rule reads ONLY imports of TWO fixed specifiers, in the files and forms listed
 below. Other host-internal `@/` imports are read by `imports.core-internal`, in
-the package's published source files only (its walk skips `dist/`, `build/`,
-`.next/`, `coverage/` and `node_modules/`).
+the package's published source files only.
 
 - **The two fixed specifiers** (`SHARING_PANELS_SPECIFIERS`): the SDK path
   the panels had, `@cinatra-ai/sdk-ui/connector-sharing-panels`, which no SDK
@@ -1933,9 +1953,6 @@ the package's published source files only (its walk skips `dist/`, `build/`,
   specifier built at run time or written with escape sequences; a relative
   path into `node_modules`.
 - **Next stage.**
-  - Host-internal `@/` imports in a package's published build output:
-    `imports.core-internal` (`scripts/extensions/conformance-gate.mjs`, the
-    `SKIP_DIRS` walk) skips `dist/` and `build/`.
   - Bundled dependency code under a package's `node_modules/`
     (`uiImportFiles` in `scripts/extensions/conformance-gate.mjs` does not
     enter it), while installation requires runtime dependencies to be bundled
@@ -1971,12 +1988,15 @@ not match is not read.
 - **The start file:** the text that `exports` gives for `cinatra.serverEntry`;
   of an object its `default`, else its first text; without an entry there, the
   path that `serverEntry` itself names.
-- **The files** of the import, file system and environment rules: those with the
-  ending `.ts`, `.tsx`, `.mts`, `.cts`, `.mjs`, `.cjs`, `.js` or `.jsx` under a
-  name in `files` of `package.json`, or under `src/` and `cinatra/` when `files`
-  is missing or empty. A name is compared as it is written, without a slash at
-  its end; an entry with `!` leaves out what lies under its name. Folders named
-  `dist`, `build`, `.next`, `coverage`, `node_modules` and `.git` are not entered.
+- **The files** of the import, file system, environment and connector border
+  rules: those that npm publishes, with the ending `.ts`, `.tsx`, `.mts`, `.cts`,
+  `.mjs`, `.cjs`, `.js` or `.jsx`. The list is npm's own, taken from the archive of
+  an `npm pack` (`resolvePacklist`), so it follows `files` with its
+  patterns, `.npmignore`, `main` and `bin`, and a built folder such as `dist/` is
+  read when it is published. The check of one package and the reading over all
+  pinned connectors use the same list. Without a list from npm neither passes.
+  A file that npm leaves out is not read; an installation from the repository can
+  still hold it.
 
 **Not read today; the next change of these rules reads them**
 
@@ -1995,10 +2015,11 @@ not match is not read.
   `./boot.cjs` can give `boot.mjs`, and `./boot.service` is looked up as `boot`.
 - The conditions of `exports` in the order of the loader (`import`, `default`,
   `require`).
-- In `files`: a name with `./` or `/` before it (`./src`), a pattern
-  (`src/**/*.ts`), the order of the entries, and the empty list. The next change
-  takes the list of files that npm publishes, which also reads `.npmignore` and
-  the files of `main` and `bin`.
+- npm's list in four further places: the rule on ports, which follows the start
+  file; the three rules on a display entry that is not published, which compare the
+  names in `files` as they are written; the model rule and the program files of an
+  agent, which read `files` themselves because no npm runs at an installation; and
+  the endings by which a test file is known.
 
 These are reported today although nothing is wrong, and the next change stops it:
 a text in quotes, in a template or between tags that mentions an import, `ctx.name`
@@ -2021,13 +2042,13 @@ file of ports; and a re-export into a folder that is not entered.
 - `process["env"]`, `const { env } = process`, `process` under another name,
   `env` from `node:process`, and `import.meta.env`.
 - `process.getBuiltinModule("fs")`, and packages that read files for the caller.
-- A published source file beside `src/` and `cinatra/` when `files` is missing;
-  a file with another ending, such as `.vue`; a file in a linked folder.
+- A file with another ending, such as `.vue`; a file in a linked folder.
 
 Reported although nothing is wrong, without a stage yet: a `ctx` of another kind in
 the start file or in a file it exports from, such as the second parameter of a
 callback; `env` of another object that is named `process`; a type that names
-`process.env` or the file system; and a subpath with `dist/` that a package declares.
+`process.env` or the file system; a subpath with `dist/` that a package declares; and
+`process.env` in a library that is bundled into a published file.
 
 ## An agent asks a person through a surface of catalogue components (cinatra#5850)
 

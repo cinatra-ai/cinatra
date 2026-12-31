@@ -10,14 +10,20 @@ vi.mock("server-only", () => ({}));
 // Mark ONE real catalog connector (tailscale) as schema-config in the static
 // manifest, and keep another (github) as bundled-react. The registry reads
 // `uiSurface` from this manifest to decide whether a loader is required.
-// github (not openai/gemini) is the bundled-react fixture: the LLM cluster
-// (openai 0.1.6; anthropic/gemini/apollo 0.1.4; apify 0.1.4) converted to
-// schema-config, so the real generated setup-pages map no longer carries their
-// loaders — the parity assertion below reads that real map, so the
-// bundled-react fixture must be a connector that genuinely still ships a React
-// setup page.
-vi.mock("@/lib/generated/extensions.server", () => ({
+// github is the bundled-react fixture because it genuinely still ships a React
+// setup page: the parity assertion below reads the real generated map of page
+// loaders. All other connectors are read as the build recorded them.
+vi.mock("@/lib/generated/extensions.server", async (importOriginal) => ({
   STATIC_EXTENSION_MANIFEST: {
+    ...(await importOriginal<typeof import("@/lib/generated/extensions.server")>()).STATIC_EXTENSION_MANIFEST,
+    "@example/example-form-connector": {
+      packageName: "@example/example-form-connector",
+      uiSurface: "schema-config",
+      configSchema: {
+        fields: [{ kind: "secret", key: "apiKey", label: "API key" }],
+      },
+      requestedHostPorts: ["ui", "secrets"],
+    },
     "@cinatra-ai/tailscale-connector": {
       packageName: "@cinatra-ai/tailscale-connector",
       uiSurface: "schema-config",
@@ -32,34 +38,6 @@ vi.mock("@/lib/generated/extensions.server", () => ({
       configSchema: null,
       requestedHostPorts: [],
     },
-    // The real catalog's schema-config conversions (openai 0.1.6; anthropic,
-    // gemini, apollo 0.1.4; apify 0.1.4; mcp-server 0.1.1 — dropped its React
-    // setup-page at pin 5c26c73c; google-appointment-schedules 0.1.0 — born
-    // schema-config with the cinatra#2367 extraction): mirror them here so the
-    // parity assertion (which iterates the REAL catalog + REAL generated map)
-    // sees them exempt from needing a loader, matching the regenerated
-    // setup-pages map that does not carry their loaders.
-    ...Object.fromEntries(
-      [
-        "@cinatra-ai/openai-connector",
-        "@cinatra-ai/anthropic-connector",
-        "@cinatra-ai/gemini-connector",
-        "@cinatra-ai/apollo-connector",
-        "@cinatra-ai/apify-connector",
-        "@cinatra-ai/mcp-server-connector",
-        "@cinatra-ai/google-appointment-schedules-connector",
-      ].map((packageName) => [
-        packageName,
-        {
-          packageName,
-          uiSurface: "schema-config",
-          configSchema: {
-            fields: [{ kind: "secret", key: "apiKey", label: "API key" }],
-          },
-          requestedHostPorts: ["ui", "secrets"],
-        },
-      ]),
-    ),
   },
 }));
 
@@ -110,6 +88,26 @@ describe("schema-config connectors are listable without a setup-page loader", ()
     expect(tailscale?.loadSetupPage).toBeNull();
     // The loaderless schema-config connector does not break listing the rest.
     expect(entries.length).toBeGreaterThan(1);
+  });
+
+  it("registers a schema-config connector that the build publishes without a hand entry", () => {
+    // red-first-expect: expected undefined to be defined
+    const host = globalThis as Record<symbol, unknown>;
+    const key = Symbol.for("cinatra.built-in-connector-descriptors");
+    const published = host[key] as unknown[] | undefined;
+    host[key] = [...(published ?? []), {
+      packageId: "@example/example-form-connector", slug: "example-form-connector", displayName: "Example form",
+      setupSubroute: "setup", mcpPrimitivePrefixes: [],
+    }];
+    try {
+      const entry = getConnectorRegistryEntryBySlug("example-form-connector");
+      expect(entry).toBeDefined();
+      expect(entry?.loadSetupPage).toBeNull();
+      expect(() => assertSetupPagesParityWithCatalog(slugRequiresSetupPageLoader)).not.toThrow();
+    } finally {
+      if (published === undefined) delete host[key];
+      else host[key] = published;
+    }
   });
 
   it("setup-page parity is satisfied when the schema-config connector is exempt", () => {

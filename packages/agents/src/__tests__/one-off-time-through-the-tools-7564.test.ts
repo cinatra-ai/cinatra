@@ -53,7 +53,18 @@ vi.mock("@/lib/agent-run-enqueue", () => ({}));
 vi.mock("../recommendation-hold", () => ({}));
 vi.mock("../lifecycle-coordinator", () => ({}));
 vi.mock("../trigger-gate", () => ({}));
-vi.mock("@cinatra-ai/agents", () => import("../trigger-service"));
+vi.mock("@cinatra-ai/agents", async () => ({
+  ...(await import("../trigger-service")),
+  handleAgentRunTriggerGet: async (request: Parameters<typeof handleAgentRunTriggerGet>[0]) =>
+    (await import("../mcp/handlers")).handleAgentRunTriggerGet(request),
+}));
+// Both getters read the schedule in the statement that decides who may read the run.
+vi.mock("../readable-run-ids", () => ({
+  readReadableRuns: async ({ runId: id }: { runId: string }) => {
+    const row = await readRunTriggerByRunId(id);
+    return { items: [{ id }], total: 1, hidden: [], schedules: new Map(row ? [[id, row]] : []) };
+  },
+}));
 vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: () => null }));
 vi.mock("../agent-creation-review", () => ({ REVIEWER_LANE_PACKAGES: [] }));
 vi.mock("@/lib/primitive-handlers", () => ({}));
@@ -68,7 +79,7 @@ vi.mock("@cinatra-ai/skills", () => ({}));
 vi.mock("@cinatra-ai/objects", () => ({}));
 
 const runId = "run-7564";
-const actor = { actorType: "human", source: "mcp", userId: "owner" } as const;
+const actor = { actorType: "human", source: "mcp", userId: "owner", orgId: "org", platformRole: "member" } as const;
 const mode = "deterministic" as const;
 const instant = "2026-07-14T09:30:15.123Z";
 const berlin = "Europe/Berlin";
