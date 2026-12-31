@@ -158,7 +158,8 @@ const hashOfSetup = (setup: SchemaStatement[]) => createHash("sha256").update(JS
 /** Whether the last whole setup of this schema was this list: the last statement answers in
  *  `current`. The tables of the sign-in library are shared by every schema of the database
  *  and can be made anew, or after the setup: the triggers (this schema's), the index and the
- *  column that the setup puts on them have to be there too. */
+ *  column that the setup puts on them have to be there too. The list puts the NOT NULL of the
+ *  skill packages off while a row lacks a value; it runs again until they are set. */
 function questionQueries(schema: string, hash: string): SchemaStatement[] {
   return [
     { text: `CREATE SCHEMA IF NOT EXISTS ${quoteIdent(schema)}` },
@@ -166,6 +167,7 @@ function questionQueries(schema: string, hash: string): SchemaStatement[] {
     {
       text: `SELECT EXISTS (SELECT 1 FROM ${recordTable(schema)} WHERE statements_hash = $1)
         AND to_regclass('public.member_org_user_uniq') IS NOT NULL
+        AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass($3) AND attname = 'owner_scope' AND attnotnull)
         AND (to_regclass('public.session') IS NULL OR EXISTS (SELECT 1 FROM pg_attribute
              WHERE attrelid = to_regclass('public.session') AND attname = 'cinatra_db_created_at' AND NOT attisdropped))
         AND (SELECT count(*) FROM pg_trigger t
@@ -173,7 +175,7 @@ function questionQueries(schema: string, hash: string): SchemaStatement[] {
              JOIN pg_proc f ON f.oid = t.tgfoid JOIN pg_namespace own ON own.oid = f.pronamespace
              WHERE shared.nspname = 'public' AND own.nspname = $2
                AND t.tgname IN ('user_slug_move_trg', 'team_slug_move_trg', 'org_slug_move_trg')) = 3 AS current`,
-      values: [hash, schema],
+      values: [hash, schema, `${quoteIdent(schema)}."skill_packages"`],
     },
   ];
 }

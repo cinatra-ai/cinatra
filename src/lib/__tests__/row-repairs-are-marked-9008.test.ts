@@ -15,45 +15,49 @@ const marked = all.filter((statement) => statement.everyNewProcess).map(({ text 
 const unmarked = all.filter((statement) => !statement.everyNewProcess).map(({ text }) => text);
 
 // One piece of SQL: a comment, a literal, a quoted name, the start of a dollar quote, a word, a sign.
-const PIECE = /--[^\n]*|\/\*|[eE]'(?:\\[\s\S]|''|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*"|\$(?:[A-Za-z_]\w*)?\$|[A-Za-z_][\w$]*|[\s\S]/y;
+const PIECE = /--[^\n]*|'(?:''|[^'])*'|"(?:""|[^"])*"|\$(?:[A-Za-z_]\w*)?\$|[A-Za-z_][\w$]*|[\s\S]/y;
+const UNREADABLE = "a form that this file does not read";
 
 /** The single statements of a text, each without its comments and with '' for a literal. The
  *  body of a block or of a function is read the same way and stands in braces; only the body
- *  of a trigger function is left out: it runs when a row changes, not because the setup sent it. */
+ *  of a trigger function is left out: it runs when a row changes, not because the setup sent it.
+ *
+ *  This is no full reader of SQL. It knows the forms that the list uses, and a text with any
+ *  other one (a block comment, an escape string, a body that is not in dollar quotes, a sign
+ *  outside ASCII, a carriage return) is UNREADABLE and fails both checks below. */
 function statementsOf(sql: string): string[] {
   const found: string[] = [""];
   for (let at = 0; at < sql.length; ) {
     PIECE.lastIndex = at;
-    let piece = PIECE.exec(sql)![0];
-    let literal: string | undefined;
-    if (piece === "/*") {
-      // Block comments can stand in each other.
-      let end = at + 2;
-      for (let depth = 1; depth > 0 && end < sql.length; end += 1) {
-        const two = sql.slice(end, end + 2);
-        if (two === "/*" || two === "*/") {
-          depth += two === "/*" ? 1 : -1;
-          end += 1;
-        }
-      }
-      piece = sql.slice(at, end);
-    } else if (/^\$.*\$$/.test(piece)) {
-      const end = sql.indexOf(piece, at + piece.length);
-      literal = sql.slice(at + piece.length, end < 0 ? undefined : end);
-      piece = end < 0 ? sql.slice(at) : sql.slice(at, end + piece.length);
-    } else if (/^[eE]?'/.test(piece) && piece.length > 1) {
-      literal = piece.slice(piece.indexOf("'") + 1, -1).replaceAll("''", "'");
-    }
-    at += piece.length;
+    const piece = PIECE.exec(sql)![0];
     const before = found.at(-1)!.trimStart();
-    if (piece === ";") found.push("");
-    else if (literal !== undefined) {
-      const isBody = /^do\b/i.test(before) || (/^create\s+(or\s+replace\s+)?(function|procedure)\b/i.test(before) && /\bas\s*$/i.test(before));
-      found[found.length - 1] += !isBody ? "''" : /\breturns\s+trigger\b/i.test(before) ? "{}" : `{ ${statementsOf(literal).join(" ; ")} }`;
-    } else found[found.length - 1] += /^(--|\/\*)/.test(piece) ? " " : piece;
+    at += piece.length;
+    if (piece.startsWith("--")) {
+      if (piece.includes("\r")) return [UNREADABLE];
+      found[found.length - 1] += " ";
+    } else if (piece === ";") {
+      found.push("");
+    } else if (/^\$.*\$$/.test(piece)) {
+      const end = sql.indexOf(piece, at);
+      if (end < 0) return [UNREADABLE];
+      const isBody = /^do\s*$/i.test(before) || (isFunction(before) && /\bas\s*$/i.test(before));
+      const body = isBody && !/\breturns\s+trigger\b/i.test(before) ? statementsOf(sql.slice(at, end)) : [];
+      if (body.includes(UNREADABLE)) return [UNREADABLE];
+      found[found.length - 1] += isBody ? `{ ${body.join(" ; ")} }` : "''";
+      at = end + piece.length;
+    } else if (piece.length > 1 && piece.startsWith("'")) {
+      if (/\b(e|b|x|n|u&)$/i.test(before)) return [UNREADABLE];
+      found[found.length - 1] += "''";
+    } else {
+      if (/^['"$\\]$|^[^\x20-\x7e\n\t]$/.test(piece) || (piece === "*" && before.endsWith("/"))) return [UNREADABLE];
+      found[found.length - 1] += piece;
+    }
   }
-  return found.map((statement) => statement.trim()).filter(Boolean);
+  const statements = found.map((statement) => statement.trim()).filter(Boolean);
+  // A block or a function whose body was not found is not read either.
+  return statements.some((one) => (/^do\b/i.test(one) || isFunction(one)) && !one.includes("{")) ? [UNREADABLE] : statements;
 }
+const isFunction = (sql: string) => /^create\s+(or\s+replace\s+)?(function|procedure)\b/i.test(sql);
 
 /** One of its statements changes rows, runs a function or a text, or is no DDL (a call, for one). */
 const mayChangeRows = (text: string) =>
@@ -64,7 +68,7 @@ const mayChangeRows = (text: string) =>
       !/^(create|alter|drop|comment|do)\b/i.test(sql),
   );
 const changesSchema = (text: string) =>
-  statementsOf(text).some((sql) => /\b(alter|create|drop|truncate|reindex|execute|comment\s+on|lock\s+table)\b/i.test(sql));
+  statementsOf(text).some((sql) => sql === UNREADABLE || /\b(alter|create|drop|truncate|reindex|execute|comment\s+on|lock\s+table)\b/i.test(sql));
 
 /** The statements of a list that may change rows: also one that names, wherever it does, a
  *  function of the list that changes them. */
@@ -141,7 +145,7 @@ describe("the statements of the setup that every new process sends", () => {
     "delete from t",
     "\n  Insert\n  Into t VALUES (1)",
     "-- a repair\nUPDATE t SET a = 1",
-    "/* a repair */ UPDATE ONLY t SET a = 1",
+    "UPDATE ONLY t SET a = 1",
     "WITH old AS (SELECT 1) DELETE FROM t USING old",
     "with gone as (delete from t returning id) select count(*) from gone",
     "MERGE INTO t USING s ON true WHEN MATCHED THEN DELETE",
@@ -156,10 +160,28 @@ describe("the statements of the setup that every new process sends", () => {
     'ALTER TABLE "a--b" ADD COLUMN a text; DELETE FROM t',
     "COMMENT ON TABLE t IS E'it\\'s -- old'; DELETE FROM t",
     "COMMENT ON TABLE t IS $c$ -- $c$; DELETE FROM t",
-    "DO 'BEGIN DELETE FROM t; END'",
     "CREATE FUNCTION repair_rows() RETURNS void LANGUAGE plpgsql AS $$ BEGIN DELETE FROM t; END $$",
   ])("a row change is seen as %j", (text) => {
     expect(mayChangeRows(text)).toBe(true);
+  });
+
+  it.each([
+    "CREATE TABLE t (a int) /* old */",
+    "CREATE TABLE t (a int); -- note\rDELETE FROM t",
+    "CREATE TABLE t (a int);\rDELETE FROM t",
+    "DO 'BEGIN DELETE FROM t; END'",
+    "DO E'BEGIN -- repair\\n DELETE FROM t; END'",
+    "DO LANGUAGE plpgsql $$ BEGIN DELETE FROM t; END $$",
+    "CREATE FUNCTION f() RETURNS void LANGUAGE sql AS 'DELETE '\n'FROM t'",
+    "CREATE FUNCTION f() RETURNS void LANGUAGE sql BEGIN ATOMIC SELECT 1; END",
+    "COMMENT ON TABLE t IS E'it\\'s -- old'",
+    "COMMENT ON TABLE t IS U&'\\0027'",
+    "ALTER TABLE t ADD CHECK (a <> $é$--$é$)",
+    "ALTER TABLE t ADD CHECK (a <> $x$ open)",
+    "ALTER TABLE é$x$ ADD COLUMN a text",
+  ])("a text with a form that is not read passes neither check: %j", (text) => {
+    expect(mayChangeRows(text)).toBe(true);
+    expect(changesSchema(text)).toBe(true);
   });
 
   it.each([
@@ -167,7 +189,6 @@ describe("the statements of the setup that every new process sends", () => {
     "ALTER TABLE t ADD FOREIGN KEY (a) REFERENCES s (a) ON UPDATE CASCADE ON DELETE SET NULL",
     "create or replace function f() returns trigger language plpgsql as $body$ begin delete from t; end $body$",
     "CREATE TABLE t (a text) -- UPDATE t SET a = 1",
-    "/* an /* old */ UPDATE t */ DROP TABLE t; ",
     "ALTER TABLE t ADD CHECK (a IN ('update', 'delete from'))",
     "DO $$ BEGIN RAISE NOTICE $m$--$m$; ALTER TABLE t ADD COLUMN a text; END $$",
   ])("a change of the schema alone is not taken for one: %j", (text) => {
