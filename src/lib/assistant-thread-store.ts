@@ -24,7 +24,7 @@ import { randomUUID } from "node:crypto";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
-import { buildLegacyMirrorTurnId, isSameQuestion, mentionStateIs } from "@/lib/project-inheritance";
+import { buildLegacyMirrorTurnId, isSameQuestion, mentionStateIs, STILL_AS_CHECKED } from "@/lib/project-inheritance";
 // The PURE title-slug allocator core (cinatra#1878 W3, AC#2). Zero-dep leaf —
 // keeps this sync store sync (reaches no async-root import); the container-scoped
 // atomic mint below drives it against the `assistant_threads_container_slug_uniq`
@@ -1706,10 +1706,6 @@ export function listPausedParticipants(threadId: string): string[] {
 
 /** Whose a thread is: what a caller read when it decided that a person may use it. */
 export type ThreadOwnership = Pick<AssistantThread, "ownerUserId" | "teamId">;
-
-/** The thread is still whose it was when the caller checked it (cinatra#7807); absent or
- *  changed, it is not found and nothing is written. $1 thread, $2 owner, $3 team. */
-const STILL_AS_CHECKED = `id = $1 AND owner_user_id IS NOT DISTINCT FROM $2::text AND team_id IS NOT DISTINCT FROM $3::text`;
 
 /** Give a thread another title. The title alone is written: not the messages, and not
  *  updated_at, so a rename never moves the thread in the sidebar (#283). */
