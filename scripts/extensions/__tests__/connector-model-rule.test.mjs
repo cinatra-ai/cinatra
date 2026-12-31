@@ -9,8 +9,7 @@ import { describe, expect, it } from "vitest";
 import { runConformanceGate } from "../conformance-gate.mjs";
 import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
 import * as rules from "../../../packages/extensions/check/src/conformance-rules.mjs";
-import { pinnedPacks, readPinnedPack } from "../../audit/lib/assert-extensions-cloned.mjs";
-import { pinnedExtensionsNotOnDisk } from "../../audit/lib/tool-names-stale-entries.mjs";
+import { packIsThere, pinnedPacks, readPinnedPack } from "../../audit/lib/assert-extensions-cloned.mjs";
 import { optionalPackages, requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -448,14 +447,13 @@ describe.each([
 });
 
 /**
- * Every pinned extension of the tree at `base`, read from its pinned commit, never from its working tree. One that is
- * not on disk or does not hold that commit fails the test. Only an optional one may be absent, and only in the run with
- * only the required extensions.
+ * Every pinned extension of the tree at `base`, read from its pinned commit, never from its working tree. One that does
+ * not hold that commit fails the test. Only an optional one may be absent, and only in the run with only the required
+ * extensions; it is absent when neither its checkout nor a manifest is there, so a deleted manifest leaves nothing out.
  */
 function pinnedExtensions(base = root, requiredOnly = requiredOnlyTree(), read = readPinnedPack) {
   const packs = pinnedPacks(base);
-  const names = packs.map((pack) => pack.name);
-  const missing = pinnedExtensionsNotOnDisk(base, names);
+  const missing = packs.map((pack) => pack.name).filter((name) => !packIsThere(base, name));
   const mayBeAbsent = requiredOnly ? optionalPackages(base) : [];
   expect(missing.filter((name) => !mayBeAbsent.includes(name)), "Missing pinned extensions").toEqual([]);
   return packs.filter((pack) => !missing.includes(pack.name)).map((pack) => read(base, pack));
@@ -494,19 +492,18 @@ describe("the pinned extensions", () => {
     }
   });
 
-  it("are read from their pinned commits: an edit on disk is not read, and a checkout one revision behind fails", () => {
-    // red-first-expect: read is not a function
+  /** A tree with one pinned provider, a git checkout whose commit names `@spark/sdk`. */
+  function providerTree(name, run) {
     const base = mkdtempSync(join(tmpdir(), "connector-model-tree-"));
     try {
-      const dir = join(base, "extensions", REQUIRED.slice(1));
+      const dir = join(base, "extensions", name.slice(1));
       const git = (...args) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-      const provider = (library) => writeFileSync(join(dir, "package.json"), JSON.stringify({ name: REQUIRED, dependencies: { [library]: "1" }, cinatra: { kind: "connector", llmProvider, serverExternalPackages: [library] } }));
+      const provider = (library) => writeFileSync(join(dir, "package.json"), JSON.stringify({ name, dependencies: { [library]: "1" }, cinatra: { kind: "connector", llmProvider, serverExternalPackages: [library] } }));
       const pin = (sha) => {
-        writeFileSync(join(base, "cinatra-required-extensions.lock.json"), JSON.stringify({ packages: [{ packageName: REQUIRED, resolvedSha: sha }] }));
-        writeFileSync(join(base, "cinatra-dev-extensions.lock.json"), JSON.stringify({ packages: [] }));
-        writeFileSync(join(base, "package.json"), JSON.stringify({ cinatra: { extensions: [`${REQUIRED}@1.0.0`], devExtensions: {} } }));
+        const lock = (kind) => JSON.stringify({ packages: (name === REQUIRED) === (kind === "required") ? [{ packageName: name, resolvedSha: sha }] : [] });
+        for (const kind of ["required", "dev"]) writeFileSync(join(base, `cinatra-${kind}-extensions.lock.json`), lock(kind));
+        writeFileSync(join(base, "package.json"), JSON.stringify({ cinatra: { extensions: [`${REQUIRED}@1.0.0`], devExtensions: name === OPTIONAL ? { [OPTIONAL]: "https://example.invalid/x.git" } : {} } }));
       };
-      const libraries = () => pinnedExtensions(base, false).flatMap(({ pkg, files, readText }) => rules.modelFactsOf(pkg, files, readText).libraries);
       mkdirSync(dir, { recursive: true });
       git("init", "-q");
       provider("@spark/sdk");
@@ -514,14 +511,48 @@ describe("the pinned extensions", () => {
       git("commit", "-qm", "one");
       const head = git("rev-parse", "HEAD");
       pin(head);
-      provider("@edited/sdk");
-      expect(libraries()).toEqual(["@spark/sdk"]);
-      const next = "b".repeat(40);
-      pin(next);
-      expect(libraries).toThrow(`does not contain the pinned commit ${next} of ${REQUIRED}; the checkout is at ${head}`);
+      run({ dir, head, pin, provider, libraries: (requiredOnly) => pinnedExtensions(base, requiredOnly).flatMap(({ pkg, files, readText }) => rules.modelFactsOf(pkg, files, readText).libraries) });
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
+  }
+
+  describe.each([
+    ["with all of them", false, REQUIRED],
+    ["with only the required ones, for an optional one that is there", true, OPTIONAL],
+  ])("in the run %s", (_run, requiredOnly, name) => {
+    it("the pinned commit is read, not an edit on disk", () => {
+      // red-first-expect: is not a function
+      providerTree(name, ({ provider, libraries }) => {
+        provider("@edited/sdk");
+        expect(libraries(requiredOnly)).toEqual(["@spark/sdk"]);
+      });
+    });
+
+    it("the pinned commit is read when the manifest on disk is deleted", () => {
+      // red-first-expect: is not a function
+      providerTree(name, ({ dir, libraries }) => {
+        rmSync(join(dir, "package.json"));
+        expect(libraries(requiredOnly)).toEqual(["@spark/sdk"]);
+      });
+    });
+
+    it("a checkout one revision behind fails", () => {
+      // red-first-expect: to throw error including
+      providerTree(name, ({ head, pin, libraries }) => {
+        const next = "b".repeat(40);
+        pin(next);
+        expect(() => libraries(requiredOnly)).toThrow(`does not contain the pinned commit ${next} of ${name}; the checkout is at ${head}`);
+      });
+    });
+
+    it("a folder that is no git checkout fails", () => {
+      // red-first-expect: to throw error including
+      providerTree(name, ({ dir, libraries }) => {
+        rmSync(join(dir, ".git"), { recursive: true });
+        expect(() => libraries(requiredOnly)).toThrow("is not a git checkout of its own");
+      });
+    });
   });
 
   /** What the rule says of packages that stand together: what each declared provider names is refused without its declaration, and the findings. */

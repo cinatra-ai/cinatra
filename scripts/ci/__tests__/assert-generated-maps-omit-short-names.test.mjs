@@ -164,6 +164,8 @@ describe("the manifest generator and the list of the pinned model providers", ()
     write(root, "cinatra-dev-extensions.lock.json", JSON.stringify({ packages: [{ packageName: PROVIDER, resolvedSha: pinned ?? head }] }));
     write(root, "cinatra-required-extensions.lock.json", JSON.stringify({ packages: [] }));
     write(root, FACTS, COMMITTED);
+    // No connector of core's catalogue is in this tree; with it, every full check would fail for that alone.
+    write(root, "packages/connectors-catalog/src/descriptors.mjs", "export const CONNECTOR_DESCRIPTORS = [];\n");
     const generate = (...args) => spawnSync(process.execPath, [path.join(root, GENERATOR), ...args], { encoding: "utf8" });
     return { root, head, generate, list: () => readFileSync(path.join(root, FACTS), "utf8") };
   }
@@ -175,6 +177,9 @@ describe("the manifest generator and the list of the pinned model providers", ()
     const run = generate();
     expect(run.status, run.stderr).toBe(0);
     expect(list()).toContain('libraries: Object.freeze(["@spark/sdk"])');
+    // The tests below need this: the full check passes in such a tree, so there it fails for the list only.
+    const check = generate("--check");
+    expect(check.status, check.stderr).toBe(0);
   });
 
   it("keeps the committed list when the provider is one revision behind, says so, and fails the check", () => {
@@ -189,8 +194,19 @@ describe("the manifest generator and the list of the pinned model providers", ()
     const check = generate("--check");
     expect(check.stderr).toContain(sentence);
     expect(check.status).toBe(1);
-    // Nothing on disk and nothing to write: an error, not a tree without the list.
-    rmSync(path.join(root, FACTS), { force: true });
-    expect(generate().status).toBe(1);
+    const self = generate("--check", "--self");
+    expect(self.stderr).toContain(`NOT CHECKED ${FACTS}`);
+    expect(self.status, self.stderr).toBe(0);
+  });
+
+  it.each([["the write"], ["the full check", "--check"], ["the check of the image build", "--check", "--self"]])("fails in %s when the list is not on disk and cannot be written", (_mode, ...args) => {
+    // red-first-expect: does not contain the pinned commit
+    const { root, generate } = providerTree("b".repeat(40));
+    expect(generate().stderr).toContain("does not contain the pinned commit");
+    rmSync(path.join(root, FACTS));
+    const run = generate(...args);
+    expect(run.status, run.stderr).toBe(1);
+    expect(run.stderr).toContain(FACTS);
+    expect(existsSync(path.join(root, FACTS))).toBe(false);
   });
 });

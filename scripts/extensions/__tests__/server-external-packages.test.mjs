@@ -217,6 +217,9 @@ describe("the list of what the pinned model providers name (cinatra#7999)", () =
       writeFileSync(join(dirOf(SPARK), "src/more.ts"), 'export const B = "https://untracked.example";\n');
       pin({ [SPARK]: pinned }, {});
       const text = emit();
+      // A deleted manifest changes nothing: it is read from the commit too.
+      rmSync(join(dirOf(SPARK), "package.json"));
+      expect(emit()).toBe(text);
       expect(text).toContain('libraries: Object.freeze(["@spark/new-sdk"])');
       expect(text).toContain('hosts: Object.freeze(["new.spark.example"])');
     });

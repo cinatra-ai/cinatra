@@ -3709,7 +3709,8 @@ async function main() {
   ];
   // Where the pinned commits cannot be read (the image, a tree with only some
   // packages) the list on disk stays as it is. The full `--check` then fails;
-  // `--check --self`, which the image runs, only says that it was not checked.
+  // `--check --self`, which the image runs, says that its content was not checked.
+  // The extension check imports the file, so without it on disk the write and both checks fail.
   let factsRefused = null;
   try {
     files.push([OUT_MODEL_PROVIDER_FACTS, emitModelProviderFacts()]);
@@ -3750,8 +3751,9 @@ async function main() {
     const mode = self ? "self" : "canonical";
     let drift = false;
     if (factsRefused) {
-      console.error(`[extension-manifest] ${self ? "NOT CHECKED" : "NOT VERIFIED"} ${factsRefused}`);
-      drift = !self;
+      const absent = !existsSync(OUT_MODEL_PROVIDER_FACTS);
+      console.error(`[extension-manifest] ${absent ? "MISSING, and it cannot be written here:" : self ? "NOT CHECKED" : "NOT VERIFIED"} ${factsRefused}`);
+      drift = absent || !self;
     }
     for (const [path, content] of files) {
       if (!existsSync(path)) {

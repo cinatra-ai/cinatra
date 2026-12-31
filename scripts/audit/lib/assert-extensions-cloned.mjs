@@ -127,11 +127,17 @@ const gitIn = (dir, args, what, encoding = "utf8") =>
     },
   );
 
+/** Whether anything of `name` is there to be read: its git checkout, also without its manifest on disk, or a folder with a manifest (then `packCheckout` refuses it). */
+export function packIsThere(root, name) {
+  const dir = join(root, `extensions/${name.slice(1)}`);
+  return existsSync(join(dir, ".git")) || existsSync(join(dir, "package.json"));
+}
+
 /** The git checkout of `name` (`extensions/<scope>/<name>`), holding `sha` as a commit. */
 export function packCheckout(root, name, sha) {
   const rel = `extensions/${name.slice(1)}`;
   const dir = join(root, rel);
-  if (!existsSync(join(dir, "package.json")) && !existsSync(join(dir, ".git"))) throw new ScannerError(`the pinned pack ${name} is not checked out at ${rel}`);
+  if (!packIsThere(root, name)) throw new ScannerError(`the pinned pack ${name} is not checked out at ${rel}`);
   const notCheckout = `${rel} is not a git checkout of its own (CI materialises each pack with clone-extensions, i.e. \`node scripts/ci/sync-dev-extensions.mjs --pinned --shallow\`: a depth-1 git checkout at the pinned commit)`;
   if (!existsSync(join(dir, ".git"))) throw new ScannerError(notCheckout);
   const top = gitIn(dir, ["rev-parse", "--show-toplevel"], `${rel}: git rev-parse failed`).trim();

@@ -2394,7 +2394,8 @@ describe("cinatra#4920 — the checker loads from the reusable workflow's sparse
 // cinatra#5331: the UI imports role rule needs the TypeScript parser. Both
 // workflows that run the checker install it at the version core's own install
 // resolves; without it an agent, a skill or a workflow fails closed (exit 2)
-// and a connector does so only for a file that names a model service (cinatra#7999).
+// and a connector does so only for a start file or a file that names a model
+// service (cinatra#7999).
 describe("cinatra#5331 — the parser the UI imports rule reads with", () => {
   const SCREEN = 'import React from "react";\nexport const V = () => <div />;\n';
   const fixture = (kind, more = {}) =>
