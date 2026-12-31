@@ -9,7 +9,7 @@
 // stands in scripts/audit/extension-coupling-gates.md, "The rules over the source text of a package".
 
 import { posix } from "node:path";
-import { CTX_NON_PORT_KEYS, SOURCE_RULES, candidateFile } from "./conformance-rules.mjs";
+import { CTX_NON_PORT_KEYS, SOURCE_RULES, candidateFile, declaredServerEntry } from "./conformance-rules.mjs";
 
 // ---------------------------------------------------------------------------
 // 1. Imports — only public SDK entrypoints, no core-internal/deep-dist/
@@ -134,40 +134,36 @@ export function importFindings(pkg, relFiles, readCode, rules) {
 
 const CTX_ACCESS_RE = /\bctx\.([A-Za-z_$][\w$]*)/g;
 
+// The endings the release build (esbuild, scripts/extensions/build-server-entry.mjs) puts after a
+// name, in its order, and the source endings it reads for a name that ends like a built file.
+const BUILD_ENDINGS = [".tsx", ".ts", ".jsx", ".js"];
+const SOURCE_ENDINGS = { ".js": [".ts", ".tsx"], ".jsx": [".ts", ".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
+
 /**
- * Resolve `cinatra.serverEntry` (an exports-map key, e.g. "./register") to
- * the on-disk file it points at, the same resolution
- * `runtime-loader.resolveDeclaredServerEntry` performs host-side. Returns
- * null when it can't be resolved (reported as a separate, distinct finding
- * by the caller — a dangling serverEntry is itself a real problem, but not
- * this check's job to report twice).
+ * The file of the package that the path `name` stands for, as the release build finds it: the file
+ * itself, the name with an ending, the source of a built name, the index file of a folder. After
+ * these the other endings of source code (`candidateFile`). Null when there is none.
+ */
+function namedFile(tree, name) {
+  const ending = posix.extname(name);
+  const candidates = [
+    name,
+    ...BUILD_ENDINGS.map((e) => `${name}${e}`),
+    ...(SOURCE_ENDINGS[ending] ?? []).map((e) => `${name.slice(0, -ending.length)}${e}`),
+    ...BUILD_ENDINGS.map((e) => `${name}/index${e}`),
+  ];
+  return candidates.find((c) => tree.isFile(c)) ?? candidateFile(tree, name);
+}
+
+/**
+ * The start file of `cinatra.serverEntry` as the loader takes it (`declaredServerEntry`): the target
+ * of its `exports` key, from a map of conditions the value of `import`, else `default`, else
+ * `require`; without that key the path itself. Null where the loader takes none, which
+ * `manifest.server-entry-unresolved` reports.
  */
 function resolveServerEntryFile(tree, pkg) {
-  const entry = pkg?.cinatra?.serverEntry;
-  if (typeof entry !== "string") return null;
-  const target = pkg.exports?.[entry];
-  if (typeof target === "string") {
-    const rel = target.replace(/^\.\//, "");
-    return tree.isFile(rel) ? rel : candidateFile(tree, rel.replace(/\.[^./]+$/, ""));
-  }
-  // `target` can also be a CONDITIONAL exports subtree ({types, default, ...})
-  // rather than a bare string — resolveDeclaredServerEntry's host-side
-  // authority handles the full conditions algorithm; this is a lighter mirror
-  // that just takes the conditional entry's "default" (or first string value)
-  // as the best-effort target.
-  if (target && typeof target === "object") {
-    const candidate = target.default ?? Object.values(target).find((v) => typeof v === "string");
-    if (typeof candidate === "string") {
-      const rel = candidate.replace(/^\.\//, "");
-      if (tree.isFile(rel)) return rel;
-    }
-  }
-  // Literal-fallback: `serverEntry` not found in (or package has no)
-  // `exports` — treat it as a direct relative path (with a source extension
-  // guessed), the same fallback the host's `resolveDeclaredServerEntry`
-  // applies when an extension omits an exports map entirely.
-  const literal = entry.replace(/^\.\//, "");
-  return candidateFile(tree, literal);
+  const rel = declaredServerEntry(pkg)?.rel;
+  return rel ? namedFile(tree, rel) : null;
 }
 
 /**
@@ -200,7 +196,7 @@ export function contextPortFindings(tree, pkg, readCode, rules) {
   const filesToScan = [entryFile];
   const entryText = readCode(entryFile);
   for (const m of entryText.matchAll(LOCAL_REEXPORT_RE)) {
-    const resolved = candidateFile(tree, posix.join(posix.dirname(entryFile), m[1]).replace(/\.[^./]+$/, ""));
+    const resolved = namedFile(tree, posix.join(posix.dirname(entryFile), m[1]));
     if (resolved && !filesToScan.includes(resolved)) filesToScan.push(resolved);
   }
 
