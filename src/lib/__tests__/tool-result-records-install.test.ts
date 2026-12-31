@@ -89,7 +89,9 @@ describe("the records a tool states, at install", () => {
     ["a declaration without a result field", "unreadable", { records: { typeId: GOOD.typeId } }, /must name a .typeId. and a .resultField./],
   ])("refuses %s before anything is recorded", async (_title, name, declaration, why) => {
     const { run, durable } = await install(name, declaration);
-    await expect(run).rejects.toThrow(why);
+    // Read as a value, so that a failure here is an assertion of the test itself.
+    const outcome = await run.then(() => "installed", (error: Error) => error.message);
+    expect(outcome).toMatch(why);
     expect(durable).toEqual([]);
   });
 
@@ -101,7 +103,7 @@ describe("the records a tool states, at install", () => {
         packageName: made.packageName, orgId: null, storeDir: mat.storeDir, storeRoot: made.storeRoot,
         integrity: mat.integrity, contentHash: mat.contentHash, approvedPorts: ["mcp"], nonDefaultVersion,
       });
-    await expect(probe(false)).resolves.toMatchObject({ ok: true });
-    await expect(probe(true)).resolves.toMatchObject({ ok: false, reason: expect.stringContaining("only the default version") });
+    expect(await probe(false)).toMatchObject({ ok: true });
+    expect(await probe(true)).toMatchObject({ ok: false, reason: expect.stringContaining("only the default version") });
   });
 });
