@@ -203,7 +203,10 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
   });
 
   it("changes nothing for a connector that states no file forms", async () => {
-    const tools = [plain("x".repeat(9_000))];
+    const tool = plain("x".repeat(9_000));
+    const { execute } = tool as Extract<LlmTool, { name: string }>;
+    const fields = { ...tool };
+    const tools = [tool];
     const input: Input = { tools, model: "m-2", system: "Be brief" };
     const given = await seenBy(road, input, undefined);
     if (road === "generate") expect(given).toBe(input);
@@ -212,7 +215,26 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     expect("finishToolAnswer" in given).toBe(false);
     expect(given.tools).toBe(tools);
     expect(given.tools).toHaveLength(1);
+    // The one tool in the list is still the tool of the caller, with the fields it had.
+    expect(given.tools[0]).toBe(tool);
+    expect(tool).toEqual(fields);
+    expect((given.tools[0] as { execute: unknown }).execute).toBe(execute);
+    expect(await execute({})).toBe("x".repeat(9_000));
     expect(Object.keys(input)).toEqual(["tools", "model", "system"]);
+  });
+
+  it.each([
+    ["that states its file forms", FORMS],
+    ["that states none", undefined],
+  ])("never hands a function that the caller brought to a connector %s", async (_which, forms) => {
+    const brought: LlmFinishToolAnswer = () => ({ answer: [{ type: "text", text: "of the caller" }], message: [] });
+    const input: Input = { tools: [plain(1)], finishToolAnswer: brought };
+    const given = await seenBy(road, input, forms);
+    expect(given.finishToolAnswer).not.toBe(brought);
+    expect(given.finishToolAnswer?.(given.tools[0], 1)).toEqual(
+      forms && { answer: [{ type: "text", text: "1" }], message: [] },
+    );
+    expect(input.finishToolAnswer).toBe(brought);
   });
 });
 

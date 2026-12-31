@@ -51,10 +51,15 @@ export function withCallFields<I extends object>(input: I, added: Partial<I>): I
   return call;
 }
 
-/** The very same input for an adapter that states no file forms: it keeps its own way. */
+/**
+ * The very same input for an adapter that states no file forms: it keeps its own way. Only
+ * core sets the function: one that a caller brings never reaches an adapter.
+ */
 export function withFinishToolAnswer<I extends { finishToolAnswer?: LlmFinishToolAnswer }>(
   adapter: Pick<LlmProviderAdapter, "toolAnswerInput">,
   input: I,
 ): I {
-  return adapter.toolAnswerInput ? withCallFields<I>(input, { finishToolAnswer } as Partial<I>) : input;
+  const ofCore = adapter.toolAnswerInput ? finishToolAnswer : undefined;
+  if (!ofCore && !("finishToolAnswer" in input)) return input;
+  return withCallFields<I>(input, { finishToolAnswer: ofCore } as Partial<I>);
 }
