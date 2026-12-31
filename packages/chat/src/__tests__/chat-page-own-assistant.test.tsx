@@ -360,7 +360,7 @@ describe("an outside assistant that is asked", () => {
     ["an edited message, beside the assistant of the chat", ACME, edit],
     ["an edited message, beside Cinatra", null, edit],
   ] as const)("is told by the server on the stored message, and by no save of the page: %s", async (_what, own, say) => {
-    // red-first-expect: expected undefined to be
+    // red-first-expect: expected undefined to match object
     tagged = ["id-other"];
     together = true;
     realDecision(own);
@@ -370,8 +370,8 @@ describe("an outside assistant that is asked", () => {
     const view = await mount(THREAD, BEFORE);
     await say(view, "what is new?");
     await waitFor(() => expect(drives).toHaveLength(1));
-    expect((storedThen as { id: string }).id).toBe(resolveMessageRouting.mock.calls.at(-1)?.[5]);
     expect(storedThen).toMatchObject({ content: "what is new?" });
+    expect((storedThen as { id: string }).id).toBe(resolveMessageRouting.mock.calls.at(-1)?.[5]);
     await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
     expect(saves.flatMap((save) => save.messages).filter((m) => m.mentionState !== undefined)).toEqual([]);
   });

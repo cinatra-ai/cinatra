@@ -125,7 +125,7 @@ describe("resolveDispatchPlan", () => {
 
 describe("createOutsideWait", () => {
   it.each([["an answer comes", 0], ["nothing comes", 1]])("while it asks whether Cinatra may answer, %s", async (what, turns) => {
-    // red-first-expect: to be called 0 times
+    // red-first-expect: is not a function
     vi.useFakeTimers();
     onTestFinished(() => void vi.useRealTimers());
     const show = vi.fn();
