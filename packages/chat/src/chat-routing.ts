@@ -5,8 +5,8 @@
 // resolution itself stays in ./actions (resolveMessageRouting); this module
 // owns the CLIENT-side decisions around it: the cheap synchronous Slack-mode
 // entry check, the mention-state message transforms, and the dispatch plan
-// derived from a routing result. All logic is moved unchanged; each helper is
-// a pure function so the contracts are unit-testable.
+// derived from a routing result. Each of these is a pure function so the
+// contracts are unit-testable. `createOutsideWait` holds the page's one timer.
 
 import type { Mention } from "./types";
 import type { UiMessage } from "./types";
@@ -162,4 +162,40 @@ export function resolveDispatchPlan(
   // shouldCallLlm=false + isBroadcast=true is covered by the first branch;
   // this fall-through cannot be reached but keeps the function total.
   return { kind: "none" };
+}
+
+/**
+ * The one wait of a page for an outside assistant. `show` draws whom it waits for, or
+ * null. The time runs from the end of `told`: before that the assistant cannot read the
+ * message (cinatra#7877). When it stays silent and the message is not `gone`, Cinatra
+ * takes over.
+ */
+export function createOutsideWait(show: (handle: string | null) => void) {
+  let current: { timer?: ReturnType<typeof setTimeout> } | null = null;
+  return {
+    /** An answer came. */
+    end(): void {
+      clearTimeout(current?.timer);
+      current = null;
+      show(null);
+    },
+    /** Begins a wait; it takes the place of an earlier one. */
+    async start(handle: string, told: Promise<void>, gone: () => Promise<boolean>, takeOver: () => Promise<void>): Promise<void> {
+      clearTimeout(current?.timer);
+      const wait: NonNullable<typeof current> = {};
+      current = wait;
+      show(handle);
+      await told;
+      if (current !== wait) return;
+      wait.timer = setTimeout(async () => {
+        const left = await gone();
+        if (current !== wait) return;
+        current = null;
+        // The turn starts FIRST, so it is registered in the render that clears the
+        // waiting line: no gap before the thinking indicator.
+        if (!left) void takeOver();
+        show(null);
+      }, EXTERNAL_TAKEOVER_MS);
+    },
+  };
 }

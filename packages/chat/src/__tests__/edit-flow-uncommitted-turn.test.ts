@@ -74,7 +74,7 @@ function deps(over: Partial<EditAndResendDeps> = {}): EditAndResendDeps {
     threads: [{ id: "th1", title: "t", createdAt: "2026-08-01T00:00:00.000Z" }] as never,
     setActiveAssistantHandle: () => {},
     taggedAssistantUserIds: [],
-    addParticipants: () => {},
+    tell: async () => {},
     waitForOutside: () => {},
     streamResponse: async () => {},
     ...over,
@@ -362,18 +362,79 @@ describe("a message that is edited twice", () => {
     await one;
     expect(asked).toEqual(["first text"]);
   });
+
+  it.each([
+    ["is known", "fails", ["first text"]],
+    ["fails", "fails", ["first text"]],
+    ["is known", "lands", ["last text"]],
+    ["fails", "lands", ["last text"]],
+  ])("when the answer to who answers the first text %s while the second edit is being saved, and that save %s", async (answer, save, expected) => {
+    // red-first-expect: to deeply equal
+    const first = Promise.withResolvers<{ shouldCallLlm: boolean }>();
+    vi.mocked(resolveMessageRouting).mockReturnValueOnce(first.promise);
+    const asked: string[] = [];
+    let shown = STALE_SNAPSHOT;
+    const page = (): EditAndResendDeps => deps({
+      messages: shown,
+      currentMessages: () => shown,
+      setMessages: (next) => { shown = typeof next === "function" ? next(shown) : next; },
+      streamResponse: async (context) => { asked.push(context.at(-1)!.content); },
+    });
+    const one = editAndResend(page(), "u2", "first text");
+    await vi.waitFor(() => expect(shown.at(-1)!.content).toBe("first text"));
+    const second = Promise.withResolvers<void>();
+    vi.mocked(saveChatThreadInOrder).mockReturnValueOnce(second.promise);
+    const two = editAndResend(page(), shown.at(-1)!.id, "last text");
+    if (answer === "fails") first.reject(new Error("offline"));
+    else first.resolve({ shouldCallLlm: true });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(asked).toEqual([]);
+    if (save === "fails") second.reject(new Error("offline"));
+    else second.resolve();
+    await Promise.all([one, two]);
+    expect(asked).toEqual(expected);
+  });
+
+  it("stays edited away for a third edit when the second one could not be saved", async () => {
+    // red-first-expect: to deeply equal
+    const first = Promise.withResolvers<{ shouldCallLlm: boolean }>();
+    vi.mocked(resolveMessageRouting).mockReturnValueOnce(first.promise);
+    const asked: string[] = [];
+    let shown = STALE_SNAPSHOT;
+    const page = (): EditAndResendDeps => deps({
+      messages: shown,
+      currentMessages: () => shown,
+      setMessages: (next) => { shown = typeof next === "function" ? next(shown) : next; },
+      streamResponse: async (context) => { asked.push(context.at(-1)!.content); },
+    });
+    const one = editAndResend(page(), "u2", "first text");
+    await vi.waitFor(() => expect(shown.at(-1)!.content).toBe("first text"));
+    const second = Promise.withResolvers<void>();
+    const third = Promise.withResolvers<void>();
+    vi.mocked(saveChatThreadInOrder).mockReturnValueOnce(second.promise).mockReturnValueOnce(third.promise);
+    const again = [editAndResend(page(), shown.at(-1)!.id, "second text"), editAndResend(page(), shown.at(-1)!.id, "third text")];
+    second.reject(new Error("offline"));
+    await again[0];
+    first.resolve({ shouldCallLlm: true });
+    await new Promise((r) => setTimeout(r, 0));
+    third.resolve();
+    await Promise.all([one, ...again]);
+    expect(asked).toEqual(["third text"]);
+  });
 });
 
 describe("an edited message that only an outside assistant answers", () => {
   it("is waited for, and the turn that takes over answers the edited message", async () => {
     // red-first-expect: to be called 1 times
     vi.mocked(resolveMessageRouting).mockResolvedValueOnce(OUTSIDE);
+    const told = Promise.resolve();
     const waitForOutside = vi.fn();
     const streamResponse = vi.fn(async () => {});
     const home = { assistantPackage: "@acme/own-assistant", instanceId: null };
-    await editAndResend(deps({ waitForOutside, streamResponse, home }), "u2", "@other look again");
+    await editAndResend(deps({ tell: () => told, waitForOutside, streamResponse, home }), "u2", "@other look again");
     expect(waitForOutside).toHaveBeenCalledTimes(1);
-    const [handle, messageId, takeOver] = waitForOutside.mock.calls[0];
+    const [handle, messageId, since, takeOver] = waitForOutside.mock.calls[0];
+    expect(since).toBe(told);
     expect([handle, (saved[0].messages as Message[]).at(-1)!.id]).toEqual(["other", messageId]);
     expect(streamResponse).not.toHaveBeenCalled();
     await takeOver();

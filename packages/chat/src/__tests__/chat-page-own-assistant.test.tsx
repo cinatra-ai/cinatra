@@ -97,11 +97,14 @@ type Drive = { slack?: boolean; ui: { updateMessages: (next: (prev: unknown[]) =
 const drives: Drive[] = [];
 /** What a turn answers, when it does. */
 let answer = "";
+/** What the end of a turn waits for. */
+let turnEnds: Promise<void> | undefined;
 vi.mock("../ag-ui-chat-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../ag-ui-chat-client")>()),
   ensureAssistantChatWireNegotiated: vi.fn(async () => true),
   driveAssistantChatTurn: vi.fn(async (req: Drive) => {
     drives.push(req);
+    await turnEnds;
     if (answer) req.ui.updateMessages((prev) => [...prev, { id: "a-new", role: "assistant", content: answer, authorUserId: req.authorUserId }]);
   }),
 }));
@@ -165,7 +168,14 @@ let tagged: string[] = [];
 /** What was saved. */
 const saves: { messages: { content: string; mentionState?: unknown }[] }[] = [];
 /** What a save of the conversation waits for. */
-let beforeSave: (() => Promise<void>) | undefined;
+let beforeSave: ((saved: (typeof saves)[number]) => Promise<void> | undefined) | undefined;
+/** Something that is open until the test, or its end, settles it: an open save holds up every later one. */
+const open: (() => void)[] = [];
+function held<T = void>() {
+  const it = Promise.withResolvers<T>();
+  open.push(() => it.resolve(undefined as T));
+  return it;
+}
 /** Whether the page shows the conversation in the layout with several participants. */
 let together = false;
 
@@ -188,8 +198,9 @@ async function mount(threadId?: string, messages: unknown[] = []) {
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const u = String(url);
     if (u === "/api/assistants/threads" && init?.method === "POST") {
-      await beforeSave?.();
-      saves.push(JSON.parse(String(init.body)));
+      const body = JSON.parse(String(init.body));
+      await beforeSave?.(body);
+      saves.push(body);
       return new Response("{}");
     }
     if (u === "/api/assistants/threads") return new Response(JSON.stringify([SUMMARY]));
@@ -227,10 +238,19 @@ async function send(view: ReturnType<typeof render>, text: string) {
   });
 }
 
+async function edit(view: ReturnType<typeof render>, text: string) {
+  fireEvent.click((await waitFor(() => view.getAllByTitle("Edit message"))).at(-1)!);
+  const draft = await waitFor(() => view.container.querySelector("textarea") ?? Promise.reject(new Error("no field")));
+  fireEvent.change(draft, { target: { value: text } });
+  fireEvent.keyDown(draft, { key: "Enter" });
+  await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
+}
+
 beforeEach(() => {
   drives.length = 0;
   saves.length = 0;
   answer = "";
+  turnEnds = undefined;
   paused = [];
   tagged = [];
   together = false;
@@ -241,8 +261,9 @@ beforeEach(() => {
   realDecision(ACME);
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers();
+  await act(async () => { open.splice(0).forEach((settle) => settle()); await new Promise((r) => setTimeout(r, 20)); });
   cleanup();
   vi.unstubAllGlobals();
 });
@@ -323,6 +344,69 @@ describe("the page in the chat of another assistant", () => {
   });
 });
 
+describe("an outside assistant that is told", () => {
+  const BEFORE = [{ id: "u1", role: "user", content: "before", mentions: [mention("other")] }];
+  /** What the stored chat says about the last message, for the assistant that reads it there. */
+  const told = () => saves.at(-1)?.messages.at(-1);
+
+  it.each([
+    ["a sent message, beside the assistant of the chat", ACME, send],
+    ["a sent message, beside Cinatra", null, send],
+    ["an edited message, beside the assistant of the chat", ACME, edit],
+    ["an edited message, beside Cinatra", null, edit],
+  ] as const)("can read %s while the answer in the chat still runs, also when the reader has left", async (_what, own, say) => {
+    // red-first-expect: to match object
+    tagged = ["id-other"];
+    together = true;
+    realDecision(own);
+    const running = held();
+    turnEnds = running.promise;
+    const view = await mount(THREAD, BEFORE);
+    await say(view, "what is new?");
+    await waitFor(() => expect(drives).toHaveLength(1));
+    act(() => { window.dispatchEvent(new CustomEvent("cinatra:chat:new")); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(told()).toMatchObject({ content: "what is new?", mentionState: { "id-other": "pending" } });
+  });
+
+  it.each([["a sent", send, false], ["an edited", edit, true]] as const)("has its whole time from the moment it can read %s message", async (_what, say, others) => {
+    // red-first-expect: to have a length of
+    tagged = others ? ["id-other"] : [];
+    together = others;
+    resolveMessageRouting.mockResolvedValue({ shouldCallLlm: false, activeHandle: "other", externalMentions: [mention("other")] });
+    const stored = held();
+    beforeSave = (body) => (body.messages.at(-1)?.mentionState ? stored.promise : undefined);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const view = await mount(THREAD, BEFORE);
+    await say(view, "@other what is new?");
+    await waitFor(() => expect(view.getByText(/Waiting for/)).toBeTruthy());
+    await act(async () => { await vi.advanceTimersByTimeAsync(EXTERNAL_TAKEOVER_MS + 1_000); });
+    expect(drives).toHaveLength(0);
+    await act(async () => { stored.resolve(); await vi.advanceTimersByTimeAsync(EXTERNAL_TAKEOVER_MS - 1_000); });
+    expect(drives).toHaveLength(0);
+    expect(view.getByText(/Waiting for/)).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+    expect(drives).toHaveLength(1);
+    expect(view.queryByText(/Waiting for/)).toBeNull();
+  });
+});
+
+it.each([["could not be saved", true], ["was saved", false]])("a sent message whose edit was still being saved when it was known who answers: the edit %s", async (_how, fails) => {
+  // red-first-expect: to deeply equal
+  const first = Promise.withResolvers<unknown>();
+  resolveMessageRouting.mockReturnValueOnce(first.promise);
+  const save = held();
+  beforeSave = (body) => (body.messages.at(-1)?.content === "last text" ? save.promise : undefined);
+  const view = await mount(THREAD, [{ id: "u1", role: "user", content: "before" }]);
+  await send(view, "first text");
+  await waitFor(() => expect(resolveMessageRouting).toHaveBeenCalledTimes(1));
+  await edit(view, "last text");
+  await act(async () => { first.resolve({ shouldCallLlm: true }); await new Promise((r) => setTimeout(r, 20)); });
+  expect(drives).toHaveLength(0);
+  await act(async () => { if (fails) save.reject(new Error("offline")); else save.resolve(); await new Promise((r) => setTimeout(r, 100)); });
+  expect(drives.map((d) => (d as unknown as { messages: { content: string }[] }).messages.at(-1)!.content)).toEqual([fails ? "first text" : "last text"]);
+});
+
 /** The names that stand at the answers. */
 const shownNames = (view: ReturnType<typeof render>) =>
   view.queryAllByText(/^(acme|cinatra|other)$/i).map((e) => e.textContent?.toLowerCase());
@@ -336,14 +420,6 @@ const ofCinatra = () => {
 };
 
 describe("Cinatra goes on as before", () => {
-  async function edit(view: ReturnType<typeof render>, text: string) {
-    fireEvent.click((await waitFor(() => view.getAllByTitle("Edit message"))).at(-1)!);
-    const draft = await waitFor(() => view.container.querySelector("textarea") ?? Promise.reject(new Error("no field")));
-    fireEvent.change(draft, { target: { value: text } });
-    fireEvent.keyDown(draft, { key: "Enter" });
-    await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
-  }
-
   it.each([["nobody is paused", []], ["everybody is paused", ["id-acme", "id-host"]]])("after a thing was created, and nobody is asked who answers: %s", async (_when, arePaused) => {
     // red-first-expect: to match object
     paused = arePaused;
