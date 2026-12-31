@@ -322,6 +322,11 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
       "a save that adds a pin": save("adds", ["first", "second"]),
       "a save that takes the pins away": save("takes away", []),
       "a save in another organization": save("elsewhere", ["second"], otherOrg),
+      "a save without an organization": (id) =>
+        database.upsertChatThreadInDatabase({
+          id, title: "of a team", createdAt: at, updatedAt: at, ownerUserId: idOf("owner"),
+          messages: [{ id: "question", role: "user", content: "another question", createdAt: at }],
+        }),
       "a rename": (id) => store.renameAssistantThread(id, "renamed", mine()),
       "a pause": (id) => store.setAssistantThreadPauseParticipant(id, "somebody", true, mine()),
       "a new turn": (id) => store.appendAssistantTurn({ threadId: id, runId: "a run" }),
@@ -343,13 +348,14 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
       return kept;
     }
 
-    /** A chat with one pinned file in the other organization, and these files in the one. */
-    async function start(files: string[]): Promise<string> {
+    /** A chat with these pinned files, and `elsewhere` in the other organization. A row of the old table is left of it. */
+    async function start(files: string[], elsewhere = ["first"]): Promise<string> {
       for (const table of ["assistant_threads", "artifact_refs", "chat_threads"]) await db.query(`DELETE FROM "${schema}".${table}`);
       const id = randomUUID();
-      for (const before of [save("before", files), save("before", ["first"], otherOrg)]) {
+      for (const before of [save("before", files), save("before", elsewhere, otherOrg)]) {
         for (const { text, values } of statementsOf(before, id)) await db.query(text, values);
       }
+      await db.query(`INSERT INTO "${schema}".chat_threads (id, payload) VALUES ($1, '{}')`, [id]);
       return id;
     }
 
@@ -436,6 +442,20 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
         const results = { [first]: await one.result(), [second]: await two.result() };
         expect(Object.values(results)).not.toContain("40P01");
         if (first !== NOT_IN_TURN && second !== NOT_IN_TURN) expect(allowed).toContainEqual({ results, rows: await end(id) });
+      }
+    });
+
+    it.each([["a delete", NOT_IN_TURN], [NOT_IN_TURN, "a delete"]])("%s and %s of a chat without a pin: both end", async (first, second) => {
+      const length = statementsOf(first, randomUUID()).length;
+      for (let at = 1; at <= length; at++) {
+        const id = await start([], []);
+        const one = await Session.open(statementsOf(first, id));
+        const two = await Session.open(statementsOf(second, id));
+        await one.take(at);
+        await two.finish();
+        await one.finish();
+        expect([await one.result(), await two.result()]).toEqual(["committed", "committed"]);
+        expect(await rowsOf(id)).toEqual(NOTHING);
       }
     });
 
