@@ -411,6 +411,17 @@ describe("the findings of an answer", () => {
     expect(sent[499]).toEqual(leftOut(severity, findings.length - 499));
   });
 
+  it("leave out one that does not fit and list the ones behind it", async () => {
+    const huge = finding("error", "x".repeat(ANSWER_FINDINGS_BYTES));
+    const behind = [finding("error", "e"), finding("warning", "w")];
+    expect((await answerTo([huge, ...behind])).body.findings).toEqual([...behind, leftOut("error", 1)]);
+  });
+
+  it.each(["error", "warning"])("name none as listed where the only %s does not fit", async (severity) => {
+    const fix = "Run the extension check on the package to read them, correct them and submit it again.";
+    expect((await answerTo([finding(severity, "x".repeat(ANSWER_FINDINGS_BYTES))])).body.findings).toEqual([{ ...leftOut(severity, 1), fix }]);
+  });
+
   it("stay below 1 MiB", async () => {
     const long = "\u00e9".repeat(5000);
     const answer = await answerTo(Array.from({ length: 200 }, () => finding("error", long)));

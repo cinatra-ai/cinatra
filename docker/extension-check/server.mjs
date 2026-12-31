@@ -5,7 +5,7 @@
 //                  state is not "checked".
 //   GET  /version  { number, digest } of the check.
 //
-// One run at a time: a second request is answered 503 while one is read or
+// One run at a time: a second POST /check is answered 503 while one is read or
 // checked. The run has its own time and memory limits (run-check.mjs).
 //
 // An answer of the service given before the body has been read to its end closes
@@ -15,7 +15,7 @@
 // keeps both folders at their places in the repository and installs the lock
 // file of this folder at their common root, where both find the libraries.
 //
-// Logged: the state of a run that could not check, and for a failed request the
+// Logged: the port at the start, the state of a run that could not check, and for a failed request the
 // class of the error and its code. No message of an error: it can quote a file of
 // a package, and that file can hold a key.
 
@@ -57,7 +57,7 @@ const errorClass = (error) => {
 const sendable = (finding) =>
   Object.fromEntries(Object.entries({ file: "", ...finding }).map(([key, value]) => [key, typeof value === "string" ? value.toWellFormed() : value]));
 
-/** All findings, or, over a limit, the errors first, as many as fit, and how many are left out. */
+/** All findings, or, over a limit, the errors first, each that still fits, and how many are left out. */
 function bounded(findings) {
   const all = findings.map(sendable);
   const size = (finding) => Buffer.byteLength(JSON.stringify(finding)) + 1;
@@ -66,17 +66,21 @@ function bounded(findings) {
   const kept = [];
   let bytes = 0;
   for (const finding of ordered) {
+    if (kept.length === ANSWER_FINDINGS_LIMIT - 1) break;
+    // One that does not fit is left out; a smaller one behind it can still fit.
+    if (bytes + size(finding) > ANSWER_FINDINGS_BYTES) continue;
     bytes += size(finding);
-    if (kept.length === ANSWER_FINDINGS_LIMIT - 1 || bytes > ANSWER_FINDINGS_BYTES) break;
     kept.push(finding);
   }
+  const errors = (list) => list.filter((finding) => finding.severity === "error").length;
   return [...kept, {
     rule: "check.findings-left-out",
-    // Errors stand first: the first one left out is an error if any of them is.
-    severity: ordered[kept.length].severity,
+    severity: errors(ordered) > errors(kept) ? "error" : "warning",
     file: "",
     message: `Findings left out of this answer: ${ordered.length - kept.length}.`,
-    fix: "Correct the listed findings and submit the package again.",
+    fix: kept.length
+      ? "Correct the listed findings and submit the package again."
+      : "Run the extension check on the package to read them, correct them and submit it again.",
   }];
 }
 
