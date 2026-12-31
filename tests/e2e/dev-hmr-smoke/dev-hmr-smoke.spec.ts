@@ -126,10 +126,21 @@ async function setupTabVisible(page: Page): Promise<boolean> {
 /** Visit one surface and assert the floor. Returns a failure string or null. */
 async function checkSurface(page: Page, route: string, navigationTimeout: number): Promise<string | null> {
   let response: Response | null = null;
+  // Right after the edit, goto can end at the visited page and still return no
+  // response, although the page's document was answered. The status is then read
+  // from the answer to that document, as the browser received it.
+  let documentAnswer: Response | null = null;
+  const keepDocumentAnswer = (answer: Response) => {
+    if (answer.request().resourceType() !== "document") return;
+    if (new URL(answer.url()).pathname === route) documentAnswer = answer;
+  };
+  page.on("response", keepDocumentAnswer);
   try {
-    response = await page.goto(route, { waitUntil: "domcontentloaded", timeout: navigationTimeout });
+    response = (await page.goto(route, { waitUntil: "domcontentloaded", timeout: navigationTimeout })) ?? documentAnswer;
   } catch (err) {
     return `navigation threw (${(err as Error).message})`;
+  } finally {
+    page.off("response", keepDocumentAnswer);
   }
   return visitProblem({
     route,

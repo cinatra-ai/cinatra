@@ -88,15 +88,18 @@ describe("the decision on one browser visit", () => {
     ...over,
   });
 
+  // red-first-expect: is not a function
   it("passes a setup page that answers at its address and shows its Setup tab", async () => {
     expect(await visitProblem(setupVisit())).toBeNull();
     expect(await visitProblem(setupVisit({ status: 204, finalUrl: () => at(`${setupRoute}?tab=setup#top`) }))).toBeNull();
   });
 
+  // red-first-expect: is not a function
   it("passes a page without a setup form when it answers at its address", async () => {
     expect(await visitProblem({ route: "/agents", status: 200, finalUrl: () => at("/agents"), errorMarker: async () => null })).toBeNull();
   });
 
+  // red-first-expect: is not a function
   it.each([0, 199, 304, 404, 500])("fails on the answer %i without reading the page", async (status) => {
     const errorMarker = vi.fn(async () => null);
     const setupTabVisible = vi.fn(async () => true);
@@ -105,11 +108,13 @@ describe("the decision on one browser visit", () => {
     expect(setupTabVisible).not.toHaveBeenCalled();
   });
 
+  // red-first-expect: is not a function
   it("fails when the visit ends at the marketplace", async () => {
     expect(await visitProblem(setupVisit({ finalUrl: () => at("/configuration/marketplace?q=%40example%2Fa") })))
       .toBe("ended at /configuration/marketplace instead of the visited address");
   });
 
+  // red-first-expect: is not a function
   it("fails when the page moves on after its answer", async () => {
     let url = at("/agents");
     const errorMarker = async () => { url = at("/sign-in"); return null; };
@@ -117,11 +122,13 @@ describe("the decision on one browser visit", () => {
       .toBe("ended at /sign-in instead of the visited address");
   });
 
+  // red-first-expect: is not a function
   it("fails when a setup page shows no Setup tab", async () => {
     expect(await visitProblem(setupVisit({ setupTabVisible: async () => false })))
       .toBe('no visible tab named "Setup" on the setup page');
   });
 
+  // red-first-expect: is not a function
   it("names an error marker before it looks for the tab", async () => {
     const setupTabVisible = vi.fn(async () => false);
     expect(await visitProblem(setupVisit({ errorMarker: async () => "Build Error", setupTabVisible })))
