@@ -1228,6 +1228,8 @@ it("39 a type that takes in the type of a value that is not written out is not r
     ["const own = getDue();", "typeof own & { title: string }", "Due & { title: string }"],
     // The function that a class gives has a part from outside in what is taken.
     ["class Held { get run(): (row: typeof dated) => void { return () => {}; } }", "Parameters<Held['run']>[0] & { title: string }", "Parameters<(row: Due) => void>[0] & { title: string }"],
+    // A key from outside: the check does not know which member it names.
+    ["declare const held: { [id: string]: Due; other: Due & { id: string } }; declare const key: NonNullable<React.AriaAttributes['aria-sort']>; const own = held[key];", "typeof own & { title: string }", "typeof own & { title: string }", "declare const held: { [id: string]: Due; other: Due & { id: string } }; declare const key: 'none' | 'other'; const own = held[key];"],
     // A `freeze` that is not TypeScript's own gives back what it likes.
     ["declare const box: { freeze(row: Due): Dated }; const own = box.freeze(due);", "typeof own & { title: string }", "Due & { title: string }"],
     // A value that gets its type later, a static field, a member of a function.
@@ -1790,6 +1792,7 @@ it("41 a member taken out with one computed key after another, out of what a `Re
   forms.push("type Props = { row: { of: Dated }; other: { of: Later } }; export type T = { [K in keyof Props]: Props[K] }['row']['of'] & { title: string };");
   forms.push("export type T = { dueDate: Due }[keyof Dated & 'dueDate'] & { title: string };");
   forms.push(`const held = { dueDate: due }; declare const key: keyof Dated & 'dueDate'; const taken = held[key]; ${LATER}`);
+  forms.push(`interface Slots extends Dated { 0: string; 1: string } declare const list: Due[]; declare const key: keyof Slots & number; const taken = list[key]; ${LATER}`);
   // Each member that the key names counts.
   forms.push("type Props = { row: { of: Due; more: Dated } }; export type T = Props['row'][keyof Props['row']] & { title: string };");
   expectReadByPart(forms);

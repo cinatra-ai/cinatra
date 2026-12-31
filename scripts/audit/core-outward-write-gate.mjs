@@ -599,11 +599,11 @@ export function scan(repoRoot = REPO_ROOT) {
     const indexed = checker.getIndexInfosOfType(from).map((info) => info.type);
     if (isMadeNarrower(name ?? node, [...members.filter(Boolean).map((m) => checker.getTypeOfSymbol(m)), ...indexed])) return true;
     if (declared(checker.getSymbolAtLocation(object))?.flags & ts.SymbolFlags.Namespace) return members.some((m) => !m || symbolUnread(declared(m), seen, open));
+    // Which texts or numbers a key can be is known only when nothing from outside stands in it.
+    if (keyTypes.some((t) => t.isStringLiteral() || t.isNumberLiteral() || t.flags & ts.TypeFlags.Any) && valueUnread(node.argumentExpression, unseen(), false)) return true;
     // An element of a list is taken as a whole.
     if (inBrackets && isList(from) && keyTypes.every((t) => t.flags & ts.TypeFlags.NumberLike)) return valueUnread(object, seen, open);
     if (!isKnown) return open || valueUnread(object, seen, true);
-    // Which texts a key can be is known only when nothing from outside stands in it.
-    if (keyTypes.some((t) => t.isStringLiteral() || t.isNumberLiteral()) && valueUnread(node.argumentExpression, unseen(), false)) return true;
     return keys.some((key) => memberUnread(object, key, seen, open));
   };
   /** `hasUnread` for the member that a written key takes out of a type, or a name out of a value. */
