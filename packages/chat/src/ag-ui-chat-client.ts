@@ -409,6 +409,8 @@ export async function streamAssistantTurn(
     options.onEvent?.(event, next);
   };
 
+  if (newChatProjects.has(options.threadId)) await firstSaveOfNewChat(options.threadId, options.signal);
+
   const response = await fetch(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...brokerHeaders },
@@ -963,6 +965,40 @@ export function extractAgentName(text: string): string | null {
 export const CHAT_THREAD_SAVE_TIMEOUT_MS = 30_000;
 
 /**
+ * The project a new chat was opened in, by the id of the chat (cinatra#7070).
+ *
+ * The request that stores a new chat records its scopes for good, and only a save
+ * names the project. So every save names it until one is accepted, and the turns
+ * of the chat wait for that. After it no save names the project: a save that does
+ * moves the chat there, and is refused once the person may no longer read it.
+ */
+const newChatProjects = new Map<string, { projectId: string; stored: Promise<void>; noteStored: () => void }>();
+
+export function openNewChatInProject(threadId: string, projectId: string): void {
+  let noteStored = () => {};
+  const stored = new Promise<void>((resolve) => { noteStored = resolve; });
+  newChatProjects.set(threadId, { projectId, stored, noteStored });
+}
+
+/**
+ * Waits for the first accepted save, or for the end of all saves that were issued
+ * before this turn. They are sent one after the other, and each try ends at the
+ * latest after `CHAT_THREAD_SAVE_TIMEOUT_MS`; the person can stop the wait. Without an
+ * accepted save the turn fails as a refused one does; the next message saves the
+ * chat again.
+ */
+async function firstSaveOfNewChat(threadId: string, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  await Promise.race([
+    newChatProjects.get(threadId)?.stored,
+    chatThreadSaveChains.get(threadId),
+    new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true })),
+  ]);
+  signal.throwIfAborted();
+  if (newChatProjects.has(threadId)) throw new Error(GENERIC_TURN_REJECTION);
+}
+
+/**
  * POST one whole-transcript thread save.
  *
  * A NON-OK RESPONSE IS A FAILURE, and it says so (cinatra#2823 S9j).
@@ -996,11 +1032,16 @@ export async function saveChatThreadViaFetch(
     const res = await fetch("/api/assistants/threads", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(thread),
+      body: JSON.stringify({ projectId: newChatProjects.get(thread.id)?.projectId, ...thread }),
       signal: bound.signal,
     });
     if (!res.ok) {
       throw new Error(`saveChatThread: POST /api/assistants/threads returned ${res.status}`);
+    }
+    // The sign-in page that an ended session is sent on to stores nothing.
+    if (!res.redirected) {
+      newChatProjects.get(thread.id)?.noteStored();
+      newChatProjects.delete(thread.id);
     }
   } finally {
     clearTimeout(expire);

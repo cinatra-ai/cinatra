@@ -60,6 +60,7 @@ import type { ChatPageProps } from "./chat-page-props";
 import { editAndResend as runEditAndResend, isEditedAway } from "./message-edit-flow";
 import { createTurnStreamRegistry, type TurnStreamToken } from "./turn-stream-registry";
 import {
+  openNewChatInProject,
   saveChatThreadInOrder,
   fetchThreadList,
   fetchThreadById,
@@ -139,7 +140,7 @@ import { ConversationColumn, CHAT_THREAD_HOST } from "./conversation-column";
  *  that another one replaced still ends what it began (cinatra#8188). */
 let openThreadId: string | null = null;
 
-export function ChatPage({ initialThreadId, initialThreadName, initialAssistantPackage, initialInstanceId, remoteChat, userId, initialMention, initialMode, initialPrompt, widgets = EMPTY_WIDGETS, widgetManifests = EMPTY_WIDGET_MANIFESTS, chatViews = EMPTY_CHAT_VIEWS }: ChatPageProps = {}) {
+export function ChatPage({ initialProjectId, initialThreadId, initialThreadName, initialAssistantPackage, initialInstanceId, remoteChat, userId, initialMention, initialMode, initialPrompt, widgets = EMPTY_WIDGETS, widgetManifests = EMPTY_WIDGET_MANIFESTS, chatViews = EMPTY_CHAT_VIEWS }: ChatPageProps = {}) {
   // The code highlight follows the MODE, never the palette's name (cinatra#4727).
   const mode = useMode();
   const theme: ThemeName = mode === "dark" ? "github-dark" : "github-light";
@@ -157,7 +158,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // Emit the active thread's name so AppShell can show it in the breadcrumb
   // (cinatra#4453; the order of its sources is in ./thread-crumb-name).
   const startThreadNameRead = useThreadCrumbName({ activeThreadId, threads, setThreads, initialThreadId, initialThreadName });
-  const { pushChatUrl, pushNewChatUrl, restoreActiveThread, adoptThreadBinding, newThreadSummary, chatTurnContainer } =
+  const { pushChatUrl, pushNewChatUrl, restoreActiveThread, adoptThreadBinding, newThreadSummary, chatTurnContainer, isUnderProject } =
     useChatUrlSync(threads, initialAssistantPackage, initialInstanceId);
   // Streaming registry: one AbortController per in-flight streamResponse call.
   // Replaces the single boolean flag so N concurrent streams can coexist.
@@ -822,6 +823,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       setActiveThreadId(threadId);
       // Seed the new thread with this mount's binding; slug arrives next refetch.
       setThreads((prev) => [newThreadSummary(threadId!, title, now), ...prev]);
+      if (initialProjectId && isUnderProject(initialProjectId)) openNewChatInProject(threadId, initialProjectId);
       pushChatUrl(threadId);
     }
 

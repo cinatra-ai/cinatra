@@ -72,7 +72,7 @@ import type { ProjectGrant } from "@/lib/authz/actor-context";
  * dropped: a save that quietly discarded the project would look accepted and
  * leave the person with a conversation that is not in the project they named.
  */
-async function refuseUnreachableThreadProject(input: {
+export async function refuseUnreachableThreadProject(input: {
   projectId: string | null;
   orgId: string | null;
   projectGrants: ProjectGrant[];
