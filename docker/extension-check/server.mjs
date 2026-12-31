@@ -9,7 +9,7 @@
 // acceptable length is answered 503. The run has its own limits (run-check.mjs). A request that does not
 // arrive in time is ended by Node's request and header timeouts. Each answer of
 // the service closes the connection, and of the requests of one connection only
-// the first that reaches the service is taken.
+// the first is taken.
 //
 // Node drops no header here (no limit on their number; the one on their bytes
 // stays), and a client that sent "Expect: 100-continue" is asked for its body
@@ -23,8 +23,8 @@
 // file of this folder at their common root, where both find the libraries.
 //
 // Logged: the port at the start, the state of a run that could not check, an answer
-// of a run that could not be sent, and for a failed request the class of the error
-// and its code. No message of an error: it can quote a file of
+// of a run that could not be sent, a PORT it cannot start with, and for a failed
+// request the class of the error and its code. No message of an error: it can quote a file of
 // a package, and that file can hold a key.
 
 import { readdirSync, readFileSync, realpathSync } from "node:fs";
@@ -105,7 +105,8 @@ export function createCheckServer({ run = runExtensionCheck, log = console.error
   const times = { requestTimeout: requestTimeMs, headersTimeout: requestTimeMs, connectionsCheckingInterval: checkEveryMs };
   const taken = new WeakSet();
   // `asks`: the client sends its body only when told to.
-  const answer = async (request, response, asks) => {
+  // `unmet`: it expects what the service does not offer.
+  const answer = async (request, response, asks, unmet) => {
     const send = (status, body) => {
       const text = JSON.stringify(body);
       response.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), connection: "close" });
@@ -116,6 +117,7 @@ export function createCheckServer({ run = runExtensionCheck, log = console.error
     // only when answers wait.
     if (taken.has(request.socket)) return send(503, { error: "busy" });
     taken.add(request.socket);
+    if (unmet) return send(417, { error: "expectation-failed" });
     if (request.url === "/version" && request.method === "GET") return send(200, version);
     if (request.url !== "/check" || request.method !== "POST") return send(404, { error: "not-found" });
     // Node has refused a length that is no number, and ends the body at this one.
@@ -149,6 +151,8 @@ export function createCheckServer({ run = runExtensionCheck, log = console.error
   const server = createServer(times, (request, response) => answer(request, response, false));
   // With no listener here, Node asks for the body before the service has seen the request.
   server.on("checkContinue", (request, response) => answer(request, response, true));
+  // Node's own 417 keeps the connection: one request every few seconds would keep it for ever.
+  server.on("checkExpectation", (request, response) => answer(request, response, false, true));
   // Else Node refuses a request of more than 1,000 headers, or drops the ones behind.
   server.maxHeadersCount = 0;
   server.maxConnections = CONNECTION_LIMIT;
@@ -158,8 +162,14 @@ export function createCheckServer({ run = runExtensionCheck, log = console.error
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  // Set but no port number, also when empty, which would read as 0 (any free port): no start.
+  const port = process.env.PORT ?? "8080";
+  if (!/^\d{1,5}$/.test(port) || Number(port) > 65_535) {
+    console.error("The extension check does not start: PORT is no port number.");
+    process.exit(1);
+  }
   const server = createCheckServer();
-  server.listen(Number(process.env.PORT ?? 8080), process.env.HOST, () => console.log(`The extension check listens on port ${server.address().port}.`));
+  server.listen(Number(port), process.env.HOST, () => console.log(`The extension check listens on port ${server.address().port}.`));
   // As the first process of a container, Node ends on a signal only when told to.
   for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => process.exit(0));
 }

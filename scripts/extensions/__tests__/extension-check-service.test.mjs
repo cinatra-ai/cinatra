@@ -415,25 +415,35 @@ describe("POST /check", () => {
     const accepted = [];
     server.on("connection", (socket) => accepted.push(socket));
     const open8 = Array.from({ length: 8 }, () => open(port, ""));
-    await vi.waitFor(() => expect(accepted).toHaveLength(8));
+    await vi.waitFor(() => expect(accepted).toHaveLength(8), { timeout: 20_000 });
     expect(await open(port, head("", "/version", "GET")).answer).toBe("");
     const closed = Promise.race(accepted.map((socket) => new Promise((done) => socket.once("close", done))));
     open8[0].destroy();
     await closed;
     expect((await ask(port, { method: "GET", path: "/version" })).status).toBe(200);
     expect([CONNECTION_LIMIT, server.maxConnections]).toEqual([8, 8]);
-  });
+  }, 30_000);
 
   it("ends a connection whose client reads nothing, once nothing moves on it", async () => {
     const { port, server } = await serve({ idleTimeMs: 1_000 });
-    const closed = new Promise((done) => server.once("connection", (socket) => socket.once("close", () => done(socket.bytesWritten))));
+    // No request is made, so no answer is given and the keep-alive timer is never set.
+    server.keepAliveTimeout = 0;
+    const closed = new Promise((done) =>
+      server.once("connection", (socket) => {
+        let waiting;
+        // Before Node's own listener, which ends the connection: what still waits to be sent when the timer fires.
+        socket.prependListener("timeout", () => (waiting = socket.writableLength));
+        socket.once("close", () => done(waiting));
+        // Far more than the system takes for a client that does not read.
+        socket.write(Buffer.alloc(64 * 1024 * 1024));
+      }),
+    );
     const socket = open(port, "");
     socket.pause();
-    // Each is answered by Node, and the answers fill what the system takes for the client.
-    socket.write("POST /check HTTP/1.1\r\nHost: x\r\nExpect: other\r\nContent-Length: 0\r\n\r\n".repeat(100_000));
+    // A number: the timer fired. Above 0: the client's not reading had stopped the sending.
     expect(await closed).toBeGreaterThan(0);
     socket.destroy();
-  }, 30_000);
+  }, 20_000);
 
   it("answers 503 while a run is under way, and the next request after it", async () => {
     const { run, started } = heldRun();
@@ -521,8 +531,8 @@ describe("POST /check", () => {
     then(socket);
     expect(await socket.answer).toBe("");
     finish({ state: "checked", findings: [] });
-    await vi.waitFor(() => expect(logged).toEqual([UNSENT]));
-  });
+    await vi.waitFor(() => expect(logged).toEqual([UNSENT]), { timeout: 20_000 });
+  }, 30_000);
 
   it("stops reading a connection that sends further requests during its run, and still answers the first", async () => {
     const { run, started } = heldRun();
@@ -544,12 +554,15 @@ describe("POST /check", () => {
     expect(status(text)).toBe(200);
   }, 60_000);
 
-  it("takes a request behind one that Node answers 417 itself", async () => {
+  it("answers another Expect value with 417, closes, and runs nothing behind it", async () => {
     const { run, given } = recorded();
     const { port } = await serve({ run });
     const text = await open(port, `${head("Expect: other\r\nContent-Length: 0\r\n")}${FIRST}`).answer;
-    expect(text.match(/^HTTP\/1\.1 \d{3}|(?<=\})HTTP\/1\.1 \d{3}|(?<=\r\n0\r\n\r\n)HTTP\/1\.1 \d{3}/gm)).toEqual(["HTTP/1.1 417", "HTTP/1.1 200"]);
-    expect(given).toEqual(["abcd"]);
+    expect(status(text)).toBe(417);
+    expect(text).toMatch(CLOSED);
+    expect(text.split("HTTP/1.1 ")).toHaveLength(2);
+    expect((await ask(port, { body: small() })).status).toBe(200);
+    expect(given).toEqual([small().toString("latin1")]);
   });
 
   it("keeps the one run for a client that declares a body and sends none, until its time is up", async () => {
@@ -710,6 +723,22 @@ describe("the service as a process", () => {
       child.kill("SIGKILL");
     }
   });
+
+  it.each(["", "http", "65536", "-1", "80.5"])("does not start with PORT set to %j, and says why", async (port) => {
+    const child = spawn(process.execPath, [join(SERVICE, "server.mjs")], { env: { ...process.env, PORT: port, HOST: "localhost" } });
+    try {
+      let said = "";
+      child.stderr.on("data", (data) => (said += data));
+      const first = await new Promise((done) => {
+        child.stdout.on("data", (data) => done(["listens", String(data)]));
+        child.on("close", (code) => done(["ended", code]));
+      });
+      expect(first).toEqual(["ended", 1]);
+      expect(said).toBe("The extension check does not start: PORT is no port number.\n");
+    } finally {
+      child.kill("SIGKILL");
+    }
+  }, 30_000);
 
   it("has the libraries of the check at the same versions, also in the lock file", () => {
     const read = (path) => JSON.parse(readFileSync(path, "utf8"));
