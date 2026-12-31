@@ -202,6 +202,7 @@ describe("enqueueBackgroundJob auto-attribution cascade", () => {
       {},
       { skipWorker: true, jobId: "test-no-attribution" },
     );
+    expect(queueAddMock.mock.calls[0]?.[0]).toBe("model-price-list-sync");
     expect(lastPayload()?.__actorContext).toBeUndefined();
   });
 

@@ -32,7 +32,6 @@ vi.mock("../../../packages/metric-cost-api/src/store", () => ({
 import { __resetCapabilityRegistry, registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
 import { setCapabilityProviderChoice } from "@/lib/pm-work-store-selection";
 import { triggerPriceListSyncAction } from "../../../packages/metric-cost-api/src/actions";
-import { runPriceListSyncJob, runPriceListSync } from "../../../packages/metric-cost-api/src/price-list-sync";
 
 const CAPABILITY = "model-price-list";
 const PROVIDER_A = "@fixture-org/prices-alpha";
@@ -44,9 +43,13 @@ const download = vi.fn();
 function install(packageName: string, answer: () => unknown): void {
   registerCapabilityProvider(CAPABILITY, { packageName, impl: { readPriceList: async () => answer() } });
 }
+let runPriceListSync: typeof import("../../../packages/metric-cost-api/src/price-list-sync").runPriceListSync;
+let runPriceListSyncJob: typeof import("../../../packages/metric-cost-api/src/price-list-sync").runPriceListSyncJob;
 const written = (): Row[] => store.upsert.mock.calls.flatMap(([rows]) => rows as Row[]);
 
-beforeEach(() => {
+beforeEach(async () => {
+  // red-first-expect: Cannot find module
+  ({ runPriceListSync, runPriceListSyncJob } = await import("../../../packages/metric-cost-api/src/price-list-sync"));
   __resetCapabilityRegistry();
   config.clear();
   store.upsert.mockReset().mockImplementation(async (rows: Row[]) => ({ inserted: rows.length, updated: 0 }));

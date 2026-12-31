@@ -181,6 +181,7 @@ describe("row 6 negative control — the stripped job is refused by the DISPATCH
     // a shared module singleton, and this control needs no mutation of it —
     // the unprotected path is `handler.handle(...)`, the last line of
     // dispatchRegisteredJob, reached here directly.
+    // red-first-expect: Cannot read properties of undefined (reading 'authority')
     const real: JobHandler = BACKGROUND_JOB_REGISTRY[
       "model-price-list-sync" as keyof typeof BACKGROUND_JOB_REGISTRY
     ];

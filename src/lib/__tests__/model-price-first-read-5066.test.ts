@@ -102,7 +102,6 @@ import { BACKGROUND_JOB_NAMES, MODEL_PRICE_LIST_SYNC_LOOP_JOB_ID } from "@/lib/b
 import { BACKGROUND_JOB_REGISTRY } from "@/lib/background-jobs-registry";
 import { systemLoopPhases } from "@/lib/boot/phases/system-loops";
 import { __resetCapabilityRegistry, registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
-import { runPriceListSync } from "../../../packages/metric-cost-api/src/price-list-sync";
 
 const WEEK = 7 * 24 * 60 * 60 * 1000;
 const MINUTE = 60_000;
@@ -201,6 +200,8 @@ describe("the first read of the price list on a new instance", () => {
   });
 
   it("does not record a list when every price was entered by hand", async () => {
+    // red-first-expect: Cannot find module
+    const { runPriceListSync } = await import("../../../packages/metric-cost-api/src/price-list-sync");
     installProvider();
     h.table = [manualRow()];
     expect(await boot()).toEqual(jobDue(MINUTE));
@@ -213,6 +214,7 @@ describe("the first read of the price list on a new instance", () => {
   });
 
   it("a list that would only set stored prices to zero writes nothing and no record", async () => {
+    const { runPriceListSync } = await import("../../../packages/metric-cost-api/src/price-list-sync");
     installProvider();
     readPriceList.mockResolvedValue([{ ...provided, inputPerMillion: 0, outputPerMillion: 0 }]);
     h.table = [storedRow()];
@@ -223,6 +225,7 @@ describe("the first read of the price list on a new instance", () => {
   });
 
   it("a list with one new price beside one entered by hand counts the new one and is recorded", async () => {
+    const { runPriceListSync } = await import("../../../packages/metric-cost-api/src/price-list-sync");
     installProvider();
     readPriceList.mockResolvedValue([provided, { ...provided, model: "acme-new" }]);
     h.table = [manualRow()];
@@ -285,6 +288,7 @@ describe("the first read of the price list on a new instance", () => {
   });
 
   it("stores the prices even when the record cannot be written", async () => {
+    const { runPriceListSync } = await import("../../../packages/metric-cost-api/src/price-list-sync");
     const down = new Error("database is down");
     installProvider();
     h.writeValue.mockImplementation(() => {

@@ -26,6 +26,7 @@ import { BACKGROUND_JOB_NAMES } from "@/lib/background-jobs-names";
 // snapshot test) — any real registry entry works for this proof; this one is
 // picked because it is a simple no-org-write job with no payload
 // side effects relevant to the assertion.
+// red-first-expect: Cannot read properties of undefined (reading 'authority')
 const REAL_JOB_NAME = BACKGROUND_JOB_NAMES.MODEL_PRICE_LIST_SYNC;
 
 // A SECOND, untouched real job — the positive control proving the mutation

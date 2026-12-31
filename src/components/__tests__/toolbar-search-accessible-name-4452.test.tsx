@@ -42,7 +42,7 @@ vi.mock("@/lib/marketplace-detail-actions", () => ({
 }));
 vi.mock("../../../packages/metric-cost-api/src/actions", () => ({
   upsertModelPricingAction: vi.fn(),
-  triggerPriceListSyncAction: vi.fn(),
+  triggerLiteLlmSyncAction: vi.fn(),
 }));
 
 // Imported by path, like the sibling suites: these screens are not published
