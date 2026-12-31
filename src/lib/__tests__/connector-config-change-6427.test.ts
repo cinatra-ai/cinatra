@@ -32,6 +32,15 @@ beforeEach(async () => {
   vi.mocked(forgetCachedConnectorConfig).mockClear();
 });
 
+describe("changeConnectorConfigWithRecord — a kept write", () => {
+  it("drops this process's cached setting, so the next check reads the new one", () => {
+    run.mockReturnValue([{ rows: [{ written: 1 }] }]);
+    change();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(forgetCachedConnectorConfig).toHaveBeenCalledWith("agent_creation");
+  });
+});
+
 describe("changeConnectorConfigWithRecord — an error of the write", () => {
   it.each([
     ["Timed out while executing Postgres query.", undefined],

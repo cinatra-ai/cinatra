@@ -106,6 +106,39 @@ describe("the form of the proposal limits", () => {
     expect(onPage()).toEqual(kept ? ["9", "90"] : ["12", "90"]);
   });
 
+  it("a refused save names the reason the server gave", async () => {
+    const Form = await loadForm();
+    expect(Form, "the form exists").toBeTypeOf("function");
+    if (!Form) return;
+    h.save.mockResolvedValue(REFUSED);
+    await show(Form, [5, 60]);
+    await submit();
+    expect(h.notify.mock.calls).toEqual([[{ title: "Proposal limits not saved", body: REFUSED.error, kind: "error" }]]);
+  });
+
+  it("a redirect that answers a save is given on to the router, without a notice", async () => {
+    const Form = await loadForm();
+    expect(Form, "the form exists").toBeTypeOf("function");
+    if (!Form) return;
+    const redirect = Object.assign(new Error("redirect"), { digest: "NEXT_REDIRECT;replace;/sign-in;307;" });
+    h.save.mockRejectedValue(redirect);
+    // The router follows a redirect that reaches the window as an error.
+    const reported: unknown[] = [];
+    const listen = (event: ErrorEvent) => {
+      event.preventDefault();
+      reported.push(event.error);
+    };
+    window.addEventListener("error", listen);
+    try {
+      await show(Form, [5, 60]);
+      await submit();
+    } finally {
+      window.removeEventListener("error", listen);
+    }
+    expect(reported).toEqual([redirect]);
+    expect(h.notify).not.toHaveBeenCalled();
+  });
+
   it("a kept save leaves the fields alone while a later save runs, so its refusal keeps what was typed", async () => {
     const Form = await loadForm();
     expect(Form, "the form exists").toBeTypeOf("function");

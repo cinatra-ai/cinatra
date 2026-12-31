@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 // cinatra#6427 — the administrator's page for the limits on agent proposals.
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -44,8 +45,17 @@ describe("the page of the proposal limits", () => {
   it("shows the stored limits in the form, each with its meaning, default and highest value", async () => {
     read.mockReturnValue({ limits: values(61), defaults: values(5), ceilings: values(9000) });
     const out = await html();
-    for (const value of [61, 62, 63, 64]) expect(out).toContain(`value="${value}"`);
-    for (const label of ["one", "two", "three", "four"]) expect(out).toContain(`Label ${label}</label>`);
+    const page = new DOMParser().parseFromString(out, "text/html");
+    const fields = [...page.querySelectorAll<HTMLLabelElement>("form label")].map((label) => {
+      const field = page.getElementById(label.htmlFor) as HTMLInputElement;
+      return [label.textContent, field.name, field.value, field.max];
+    });
+    expect(fields).toEqual([
+      ["Label one", "maxOpenProposalsPerAuthor", "61", "9000"],
+      ["Label two", "maxOpenProposalsPerOrganization", "62", "9001"],
+      ["Label three", "maxReviewsPerAuthorPerWindow", "63", "9002"],
+      ["Label four", "reviewWindowMinutes", "64", "9003"],
+    ]);
     for (const sentence of [
       "The most one person may have waiting for a decision. Default 5, at most 9000.",
       "The most the organization may have waiting for a decision. Default 6, at most 9001.",
