@@ -87,25 +87,30 @@ describe("the names of a message that is edited in place (cinatra#7877)", () => 
   const NAMED = { ...msg("u2", "user"), mentions: [name("unmarked"), name("waits"), name("answered")],
     mentionState: { waits: "pending", answered: "handled" }, askedBy: { unmarked: "bea", waits: "bea", answered: "bea" } } as UiMessage;
 
-  it.each([
-    ["another text asks no assistant that the old text did not reach", "something else", { ...NAMED.askedBy, unmarked: null }],
-    ["the same text asks as before", NAMED.content, NAMED.askedBy],
-  ])("%s", (_what, text, askedBy) => {
-    // red-first-expect: to deeply equal
-    const { result } = mountTurns([msg("u1", "user"), msg("a1", "assistant"), NAMED]);
+  /** The first of the messages after an edit that gives it this text. */
+  function edited(message: UiMessage, text: string): UiMessage {
+    const { result } = mountTurns([message]);
     act(() => {
       result.current.onEditAndResend("u2", text);
     });
-    expect(result.current.messages[2]).toEqual({ ...NAMED, content: text, askedBy });
+    return result.current.messages[0];
+  }
+
+  it("another text asks no assistant that the old text did not reach", () => {
+    // red-first-expect: to deeply equal
+    expect(edited(NAMED, "something else")).toEqual({ ...NAMED, content: "something else", askedBy: { ...NAMED.askedBy, unmarked: null } });
   });
 
-  it.each([["is none", "poll"], ["has entries that are no names", [null, {}, { assistantUserId: 1 }]]])("a list of names that %s does not stop the edit", (_what, mentions) => {
-    // red-first-pin: does not stop the edit
-    const { result } = mountTurns([{ ...msg("u2", "user"), mentions } as unknown as UiMessage]);
-    act(() => {
-      result.current.onEditAndResend("u2", "something else");
-    });
-    expect(result.current.messages[0]).toMatchObject({ content: "something else", mentions });
+  it("the same text asks as before", () => {
+    // red-first-pin: the same text asks as before
+    expect(edited(NAMED, NAMED.content)).toEqual(NAMED);
+  });
+
+  it("a list that is none, or has entries that are no names, does not stop the edit", () => {
+    // red-first-pin: or has entries that are no names
+    for (const mentions of ["poll", [null, {}, { assistantUserId: 1 }]]) {
+      expect(edited({ ...msg("u2", "user"), mentions } as unknown as UiMessage, "something else")).toMatchObject({ content: "something else", mentions });
+    }
   });
 });
 

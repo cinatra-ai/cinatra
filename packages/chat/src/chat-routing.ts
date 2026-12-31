@@ -40,17 +40,23 @@ export function shouldEnterSlackModeOnSend(args: {
 
 /**
  * Write on the just-sent user message whom it asks. The next save brings the names, and
- * the server marks the message for them (cinatra#7877). Pure (prev) => next transform.
+ * the server marks the message for them (cinatra#7877). `askedBy` is the person who sent
+ * it: the page keeps that too, for the case that somebody else is signed in at a later
+ * save. Pure (prev) => next transform.
  */
 export function applyExternalMentionsToMessages(
   prev: UiMessage[],
   userMessageId: string,
   externalMentions: Mention[],
+  askedBy?: string,
 ): UiMessage[] {
   return prev.map((m) =>
-    m.id === userMessageId ? { ...m, mentions: externalMentions } : m,
+    m.id === userMessageId ? { ...m, mentions: externalMentions, ...askedByOf(externalMentions, askedBy) } : m,
   );
 }
+
+const askedByOf = (mentions: Mention[], askedBy?: string): Pick<UiMessage, "askedBy"> =>
+  askedBy ? { askedBy: Object.fromEntries(mentions.map((mention) => [mention.assistantUserId, askedBy])) } : {};
 
 /**
  * Attach the mention for a host-runtime assistant (a declared assistant whose
@@ -61,9 +67,10 @@ export function applyHostRuntimeMentionToMessages(
   prev: UiMessage[],
   userMessageId: string,
   hostRuntimeMention: Mention,
+  askedBy?: string,
 ): UiMessage[] {
   return prev.map((m) =>
-    m.id === userMessageId ? { ...m, mentions: [hostRuntimeMention] } : m,
+    m.id === userMessageId ? { ...m, mentions: [hostRuntimeMention], ...askedByOf([hostRuntimeMention], askedBy) } : m,
   );
 }
 
@@ -81,10 +88,10 @@ export function attachRoutingMentionsToMessage(
 ): UiMessage[] {
   let next = prev;
   if (routing.externalMentions && routing.externalMentions.length > 0) {
-    next = applyExternalMentionsToMessages(next, userMessageId, routing.externalMentions);
+    next = applyExternalMentionsToMessages(next, userMessageId, routing.externalMentions, routing.askedBy);
   }
   if (routing.hostRuntimeMention) {
-    next = applyHostRuntimeMentionToMessages(next, userMessageId, routing.hostRuntimeMention);
+    next = applyHostRuntimeMentionToMessages(next, userMessageId, routing.hostRuntimeMention, routing.askedBy);
   }
   return next;
 }
@@ -99,6 +106,8 @@ export function collectNewlyTaggedIds(externalMentions: Mention[] | undefined): 
 /** Shape of the routing result this seam consumes (see actions.ts). */
 export type MessageRoutingResult = {
   shouldCallLlm: boolean;
+  /** The person for whom this was answered, as the session says. */
+  askedBy?: string;
   activeHandle?: string;
   externalMentions?: Mention[];
   isBroadcast?: boolean;

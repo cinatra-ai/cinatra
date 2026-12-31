@@ -9,6 +9,7 @@ import {
   shouldEnterSlackModeOnSend,
   applyExternalMentionsToMessages,
   applyHostRuntimeMentionToMessages,
+  attachRoutingMentionsToMessage,
   collectNewlyTaggedIds,
   resolveDispatchPlan,
 } from "../chat-routing";
@@ -61,6 +62,14 @@ describe("mention transforms", () => {
     const next = applyHostRuntimeMentionToMessages([userMsg()], "u1", m);
     expect(next[0].mentions).toEqual([m]);
     expect(next[0].mentionState).toBeUndefined();
+  });
+
+  it("writes with the names who sent the message", () => {
+    // red-first-expect: to deeply equal
+    const m = mention();
+    const routed = [{ externalMentions: [m] }, { hostRuntimeMention: m }].map((names) =>
+      attachRoutingMentionsToMessage([userMsg()], "u1", { shouldCallLlm: false, askedBy: "bea", ...names })[0]);
+    expect(routed.map((message) => message.askedBy)).toEqual([{ "au-1": "bea" }, { "au-1": "bea" }]);
   });
 
   it("collects only non-empty assistantUserIds", () => {

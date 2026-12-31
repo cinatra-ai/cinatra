@@ -349,30 +349,34 @@ describe.skipIf(!enabled)("whom a save marks and adds, when that changes as it i
     // red-first-pin: says for each name who asked
     const names = (...ids: string[]) => ids.map((assistantUserId) => ({ handle: "x", assistantUserId, offset: 0, length: 0 }));
     const first: Message = { ...named("workspace"), mentions: names("workspace", "admin", "unknown") };
-    const saves: ReadonlyArray<readonly [string, Message, string?]> = [
-      ["a new message", first],
-      ["its copy without names", { ...first, mentions: undefined }],
-      ["its copy with one name more", { ...first, mentions: names("workspace", "admin", "unknown", "team") }],
-      ["its copy that another person asked", { ...first, askedBy: { workspace: "cy" } }],
-      ["another text", { ...first, content: "and now?", askedBy: { workspace: "cy", admin: null } }],
-      ["another text while the assistant is paused", { ...first, content: "and then?", askedBy: "x" }, pause],
-      ["a new message without names", { ...first, id: "u2", mentions: undefined }],
-      ["the names of that message", { ...first, id: "u2" }],
-      ["a message without a text", { ...first, id: "u4", content: "" }],
-      ["a message whose text is none", { ...first, id: "u5", content: null as unknown as string }],
-      ["a message with a mark", { ...first, id: "u3", askedBy: null, mentionState: { workspace: "handled", team: "handled" } }],
+    const ALL = { workspace: "bea", admin: "bea", unknown: "bea" };
+    const saves: ReadonlyArray<readonly [string, Message, Record<string, string | null>, string?]> = [
+      ["a new message", first, ALL],
+      ["its copy without names", { ...first, mentions: undefined }, ALL],
+      ["its copy with one name more", { ...first, mentions: names("workspace", "admin", "unknown", "team") }, { ...ALL, team: "bea" }],
+      ["its copy that another person asked", { ...first, askedBy: { workspace: "cy" } }, { ...ALL, team: "bea" }],
+      ["another text", { ...first, content: "and now?", askedBy: { workspace: "cy", admin: null } }, { ...ALL, workspace: null, admin: null }],
+      ["another text while the assistant is paused", { ...first, content: "and then?", askedBy: "x" }, ALL, pause],
+      ["a new message without names", { ...first, id: "u2", mentions: undefined }, {}],
+      ["the names of that message", { ...first, id: "u2" }, ALL],
+      ["a message without a text", { ...first, id: "u4", content: "" }, ALL],
+      ["a message whose text is none", { ...first, id: "u5", content: null as unknown as string }, ALL],
+      ["a message with a mark", { ...first, id: "u3", askedBy: null, mentionState: { workspace: "handled", team: "handled" } }, ALL],
     ];
-    for (const [what, message, change] of saves) {
+    for (const [what, message, askedBy, change] of saves) {
       await save(route, [HELLO, message], ["workspace"], change ? [change] : []);
       const [{ rows }, page, widget] = await Promise.all([
         db.query("SELECT content FROM cinatra.assistant_turns WHERE thread_id = 'chat' ORDER BY ordinal"),
         http.handleGetAssistantThreadById("chat").then((r) => r.json() as Promise<{ messages: Message[] }>),
         http.handleGetAssistantThreadByIdForWidget("chat", { userId: "bea", orgId: "studio" }).then((r) => r.json() as Promise<{ messages: Message[] }>),
       ]);
-      const withoutAsker = (messages: Message[]) => messages.flatMap((m) => (Array.isArray(m.mentions) ? (m.mentions as Array<{ assistantUserId: string }>) : [])
-        .map((name) => name.assistantUserId).filter((id) => (m.askedBy as Record<string, unknown> | undefined)?.[id] === undefined));
-      const all = [rows.map((row) => row.content as Message), page.messages, widget.messages];
-      expect([what, ...all.map((messages) => [messages.length, withoutAsker(messages)])]).toEqual([what, [2, []], [2, []], [2, []]]);
+      const asked = [rows.map((row) => row.content as Message), page.messages, widget.messages].map((messages) => ({
+        messages: messages.map((m) => m.id),
+        names: ((messages[1].mentions ?? []) as Array<{ assistantUserId: string }>).map((name) => name.assistantUserId).sort(),
+        askedBy: messages[1].askedBy ?? {},
+      }));
+      const expected = { messages: ["u0", message.id], names: Object.keys(askedBy).sort(), askedBy };
+      expect([what, ...asked]).toEqual([what, expected, expected, expected]);
     }
     await db.query(resume);
     await save(route, [HELLO, named("workspace")], ["workspace"]);

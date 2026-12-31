@@ -132,8 +132,8 @@ function namedIn(message: SavedMessage | null): string[] {
  * person makes the message wait for that assistant: in a chat of several people nobody else's
  * rights count. The server writes it; what is stored first stays (the upsert). When a copy
  * brings back a message that is gone, a name that somebody else brought is asked by nobody
- * (`null`). A name without `askedBy` is one that this caller's page has just written: a copy
- * of a stored message has it for each name.
+ * (`null`). A name without `askedBy` counts as this caller's: a copy of a stored message has
+ * it for each name, and the page writes it with the names of a new message.
  *
  * WHO TAKES PART is told later messages. A save adds those that this caller may see and
  * passes on no other one. Those that are stored stay, by the upsert.
