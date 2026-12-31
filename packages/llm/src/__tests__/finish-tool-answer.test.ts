@@ -11,7 +11,8 @@
 // red-first-pin: for stream without file forms neither reads nor changes a frozen tool before the connector has the tools
 // red-first-pin: for stream without file forms neither reads nor changes a search before the connector has the tools
 // red-first-pin: for stream without file forms neither reads nor changes a shell before the connector has the tools
-// red-first-pin: for generate hands over a getter of the input's own, which runs at each read and not before, without file forms
+// red-first-pin: for generate runs a getter at each read and not before, on the input: of the input's own, without file forms
+// red-first-pin: for generate runs a getter at each read and not before, on the input: of the input's class, without file forms
 // red-first-pin: generateWithFileInput takes no tools and gets the input of the caller
 // red-first-pin: generateFromMediaFile takes no tools and gets the input of the caller
 import { describe, expect, it, vi } from "vitest";
@@ -312,26 +313,32 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
   });
 
   it.each([
-    ["with file forms", FORMS],
-    ["without file forms", undefined],
-  ])("hands over a getter of the input's own, which runs at each read and not before, %s", async (_forms, forms) => {
+    ["of the input's own, with file forms", true, FORMS],
+    ["of the input's own, without file forms", true, undefined],
+    ["of the input's class, with file forms", false, FORMS],
+    ["of the input's class, without file forms", false, undefined],
+  ])("runs a getter at each read and not before, on the input: %s", async (_which, isOwn, forms) => {
     let reads = 0;
-    const input = { tools: [plain(1)], get prompt(): string { return `read ${reads += 1} on ${this === input ? "the input" : "another object"}`; } };
-    const readsBefore: number[] = [];
+    const prompt = { get(this: unknown) { return `read ${reads += 1} on ${this === input ? "the input" : "another object"}`; }, enumerable: isOwn, configurable: true };
+    const input: object = isOwn
+      ? Object.defineProperties({ tools: [plain(1)] }, { prompt })
+      : Object.assign(Object.create(Object.defineProperties({}, { prompt })), { tools: [plain(1)] });
+    let calls = 0;
     const adapter = {
       provider: "test",
       defaultModel: "m-1",
       toolAnswerInput: forms,
       [road]: async (given: Input) => {
-        readsBefore.push(reads);
+        calls += 1;
+        expect(reads).toBe(0);
         expect(given.prompt).toBe("read 1 on the input");
         expect(given.prompt).toBe("read 2 on the input");
-        expect(Object.keys(given)).toContain("prompt");
+        expect(Object.keys(given).includes("prompt")).toBe(isOwn);
         expect(typeof given.finishToolAnswer).toBe(forms ? "function" : "undefined");
       },
     };
     await (meterLlmProviderAdapter(adapter as unknown as LlmProviderAdapter)[road] as (input: unknown) => Promise<unknown>)(input);
-    expect(readsBefore).toEqual([0]);
+    expect(calls).toBe(1);
   });
 
   it("hands over a field of the input's own that is named constructor", async () => {
@@ -341,15 +348,17 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     expect(given.constructor).toBe("of the caller");
   });
 
-  it("keeps what a connector writes with the call, also over a getter and on a frozen input", async () => {
-    const input = Object.freeze(new InputOfClass([plain(1)]));
-    const given = await seenBy(road, input as unknown as Input, FORMS);
+  it.each<[string, () => object, string[]]>([
+    ["of a class", () => new InputOfClass([plain(1)]), ["reduced", "onOwn", "tools"]],
+    ["with an own getter", () => ({ tools: [plain(1)], get prompt() { return "from a private field"; }, model: "m-2" }), ["prompt", "model", "tools"]],
+  ])("keeps what a connector writes with the call, on a frozen input %s", async (_which, make, listed) => {
+    const input = Object.freeze(make()) as Input;
+    const given = await seenBy(road, input, FORMS);
     expect(given.finishToolAnswer).toBeTypeOf("function");
     const before = stateOf(input);
     // Each write changes the one field on the call, and nothing else on the call or the input.
     for (const [key, value] of [["prompt", "changed"], ["tools", []]] as const) {
-      // All that the call holds or gives apart from this field: its prototype, each field with
-      // its flags, and what a read gives, an error included.
+      // All that the call holds or gives apart from this field.
       const others = () => {
         const all = new Map<string, unknown>([
           ["prototype", Object.getPrototypeOf(given)],
@@ -357,7 +366,7 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
         ]);
         for (const name of Reflect.ownKeys(given)) {
           if (name === key) continue;
-          for (const [part, is] of Object.entries(Reflect.getOwnPropertyDescriptor(given, name)!)) all.set(`${String(name)} ${part}`, is);
+          for (const [place, is] of stateOf(Reflect.getOwnPropertyDescriptor(given, name)!)) all.set(`${String(name)} ${place}`, is);
           for (const [place, is] of stateOf([readOf(given, name)])) all.set(`${String(name)} read ${place}`, is);
         }
         return all;
@@ -376,12 +385,12 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     expect(given.tools).toEqual([]);
     expect(input.prompt).toBe("from a private field");
     expect(input.tools).toHaveLength(1);
-    // A connector that copies the call keeps the function and the caller's own fields.
-    const { finishToolAnswer, reduced, onOwn, tools } = { ...given };
-    expect(tools).toBe(given.tools);
-    expect(finishToolAnswer).toBe(given.finishToolAnswer);
-    expect(reduced).toBe(input.reduced);
-    expect(onOwn).toBe(input.onOwn);
+    // A connector that copies the call keeps the function and each field that is listed.
+    const copy: Record<string, unknown> = { ...given };
+    for (const name of ["finishToolAnswer", ...listed]) {
+      expect(Object.keys(copy)).toContain(name);
+      expect(copy[name], name).toBe(given[name]);
+    }
   });
 
   it.each([
@@ -519,9 +528,10 @@ it.each([
   };
   // The connector reports while it streams.
   await seenBy("stream", input as unknown as Input, forms, (given) => {
-    const report = given.onUsageData as undefined | ((usage: unknown) => void);
-    expect(report).toBeTypeOf("function");
     steps.forEach((usage, at) => {
+      // Read for each step, as a connector may do.
+      const report = given.onUsageData as undefined | ((usage: unknown) => void);
+      expect(report).toBeTypeOf("function");
       expect(() => report!(usage)).not.toThrow();
       // The caller has it at once, not only when the stream has ended.
       areReported(at + 1);
