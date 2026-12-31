@@ -53,7 +53,6 @@ function open(port, sent) {
 const head = (more, path = "/check", method = "POST") => `${method} ${path} HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\n${more}\r\n`;
 const status = (text) => Number(/^HTTP\/1\.1 (\d{3}) /.exec(text)?.[1]);
 const CLOSED = /\r\nconnection: close\r\n/i;
-const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 /** The code of each error a connection of `server` ends with: what the platform refused it for. */
 function connectionErrors(server) {
   const codes = [];
@@ -176,6 +175,7 @@ describe("POST /check", () => {
     ["413 to a declared length of one byte more", () => head(`Content-Length: ${BODY_LIMIT_BYTES + 1}\r\n`), 413, "too-large"],
     ["411 to a body without a declared length", () => head("Transfer-Encoding: chunked\r\n"), 411, "length-required"],
     ["411 to no length at all", () => head(""), 411, "length-required"],
+    ["411 to another transfer encoding", () => head("Transfer-Encoding: gzip\r\n"), 411, "length-required"],
   ])("answers %s before any of the body is sent, and closes", async (_label, sent, expected, error) => {
     const { run, given } = recorded();
     const { port } = await serve({ run });
@@ -188,9 +188,19 @@ describe("POST /check", () => {
 
   it("gives the run the declared bytes, also when they come in several pieces", async () => {
     const { run, given } = recorded();
-    const { port } = await serve({ run });
+    const { port, server } = await serve({ run });
+    const received = new Promise((done) =>
+      server.prependListener("request", (request) => {
+        const push = request.push.bind(request);
+        request.push = (part, encoding) => {
+          const more = push(part, encoding);
+          done();
+          return more;
+        };
+      }),
+    );
     const socket = open(port, `${head("Content-Length: 4\r\n")}ab`);
-    await pause(50);
+    await received;
     expect([socket.received(), given]).toEqual(["", []]);
     socket.write("cd");
     expect(status(await socket.answer)).toBe(200);
@@ -276,21 +286,29 @@ describe("POST /check", () => {
     ["no end of its headers", () => "POST /check HTTP/1.1\r\nHost: x\r\n"],
   ])("leaves a request with %s until its time is up, then ends it with 408 and runs nothing", async (_label, sent) => {
     const { run, given } = recorded();
-    // Looked at 3 seconds before the time is up, so that a loaded machine does not turn it.
-    const { port, logged } = await serve({ run, requestTimeMs: 4_000, checkEveryMs: 100 });
-    const socket = open(port, sent());
-    await pause(1_000);
-    expect([socket.received(), socket.destroyed]).toEqual(["", false]);
-    expect(status(await socket.answer)).toBe(408);
+    const { port, logged } = await serve({ run, requestTimeMs: 1_000, checkEveryMs: 100 });
+    const begun = performance.now();
+    expect(status(await open(port, sent()).answer)).toBe(408);
+    // Not before the time: a loaded machine can only make this longer.
+    expect(performance.now() - begun).toBeGreaterThanOrEqual(1_000);
     expect([given, logged]).toEqual([[], []]);
     expect((await ask(port, { body: small() })).status).toBe(200);
     expect(given).toEqual([small().toString("latin1")]);
   }, 20_000);
 
   it("does not end a run that takes longer than the time of the request", async () => {
-    // 2 seconds for the request to arrive; the run ends 1.5 seconds after that time.
-    const { port } = await serve({ run: async () => (await pause(3_500), { state: "checked", findings: [] }), requestTimeMs: 2_000, checkEveryMs: 100 });
+    // The run waits for the 408 of a request begun after it: then the time of its own has passed too.
+    let later;
+    const { port } = await serve({
+      run: async () => {
+        later = status(await open(port, "POST /check HTTP/1.1\r\nHost: x\r\n").answer);
+        return { state: "checked", findings: [] };
+      },
+      requestTimeMs: 2_000,
+      checkEveryMs: 100,
+    });
     expect((await ask(port, { body: small() })).body).toEqual(clean);
+    expect(later).toBe(408);
   }, 20_000);
 
   it.each([
@@ -302,6 +320,86 @@ describe("POST /check", () => {
     const text = await open(port, sent()).answer;
     expect(status(text)).toBe(expected);
     expect(text).toMatch(CLOSED);
+  });
+
+  const MANY = "X:a\r\n".repeat(2_100);
+  it.each([
+    ["checks a request", 4, 200, ["abcd"]],
+    ["answers 413 to an oversized length", BODY_LIMIT_BYTES + 1, 413, []],
+  ])("%s behind 2,100 headers", async (_label, length, expected, runs) => {
+    const { run, given } = recorded();
+    const { port } = await serve({ run });
+    const text = await open(port, `${head(`${MANY}Content-Length: ${length}\r\n`)}${expected === 200 ? "abcd" : ""}`).answer;
+    expect(status(text)).toBe(expected);
+    expect(given).toEqual(runs);
+  });
+
+  it("leaves headers over 16 KiB to Node, which answers 431", async () => {
+    const { run, given } = recorded();
+    const { port, server } = await serve({ run });
+    const refused = connectionErrors(server);
+    expect(status(await open(port, head(`X: ${"a".repeat(17_000)}\r\nContent-Length: 4\r\n`)).answer)).toBe(431);
+    expect([refused, given]).toEqual([["HPE_HEADER_OVERFLOW"], []]);
+  });
+
+  const EXPECT = "Expect: 100-continue\r\n";
+  it.each([
+    ["413", `Content-Length: ${16 * 1024 * 1024 + 1}\r\n`, 413],
+    ["411", "", 411],
+  ])("answers %s to a client that waits to be asked for its body, without asking for it", async (_label, headers, expected) => {
+    const { port } = await serve({ run: recorded().run });
+    const text = await open(port, head(`${EXPECT}${headers}`)).answer;
+    expect(status(text)).toBe(expected);
+    expect(text).not.toContain("100 Continue");
+  });
+
+  it("answers 503 to a client that waits to be asked for its body, without asking for it", async () => {
+    const { run, started } = heldRun();
+    const { port } = await serve({ run });
+    const first = ask(port, { body: small() });
+    const finish = await started();
+    const text = await open(port, head(`${EXPECT}Content-Length: 4\r\n`)).answer;
+    expect(status(text)).toBe(503);
+    expect(text).not.toContain("100 Continue");
+    finish({ state: "checked", findings: [] });
+    await first;
+  });
+
+  it("asks for the body of a request that passed, and checks it", async () => {
+    const { run, given } = recorded();
+    const { port } = await serve({ run });
+    const socket = open(port, head(`${EXPECT}Content-Length: 4\r\n`));
+    await new Promise((done) => socket.once("data", done));
+    expect([socket.received(), given]).toEqual(["HTTP/1.1 100 Continue\r\n\r\n", []]);
+    socket.write("abcd");
+    expect(await socket.answer).toContain("HTTP/1.1 200 ");
+    expect(given).toEqual(["abcd"]);
+  });
+
+  it("takes only the first request of a connection, so that no run goes unheard", async () => {
+    const { run, given } = recorded();
+    const { port } = await serve({ run });
+    const text = await open(port, `${head("", "/nope", "GET")}${head("Content-Length: 4\r\n")}abcd`).answer;
+    expect(status(text)).toBe(404);
+    expect((await ask(port, { body: small() })).status).toBe(200);
+    expect(given).toEqual([small().toString("latin1")]);
+  });
+
+  it.each([
+    ["a request of HTTP/1.0 without Host", "POST /check HTTP/1.0\r\nContent-Length: 4\r\n\r\n"],
+    ["a request that asks for an upgrade", head("Upgrade: websocket\r\nContent-Length: 4\r\n").replace("Connection: keep-alive", "Connection: upgrade")],
+  ])("checks %s as any other", async (_label, sent) => {
+    const { run, given } = recorded();
+    const { port } = await serve({ run });
+    expect(status(await open(port, `${sent}abcd`).answer)).toBe(200);
+    expect(given).toEqual(["abcd"]);
+  });
+
+  it("answers a PUT with a body as not found, and runs nothing", async () => {
+    const { run, given } = recorded();
+    const { port } = await serve({ run });
+    expect(status(await open(port, `${head("Content-Length: 4\r\n", "/check", "PUT")}abcd`).answer)).toBe(404);
+    expect(given).toEqual([]);
   });
 
   it("answers 503 while a run is under way, and the next request after it", async () => {
