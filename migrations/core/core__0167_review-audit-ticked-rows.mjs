@@ -1,4 +1,4 @@
-// core__0164 — the rows a person left ticked in the review of a list, on the audit
+// core__0167 — the rows a person left ticked in the review of a list, on the audit
 // entry of the decision (cinatra#7947). Operator-upgrade twin of the fresh-install
 // bootstrap DDL (the gate-store extension lines in
 // src/lib/artifacts/artifact-review-gate-schema.ts), shipped in the SAME change
@@ -21,8 +21,7 @@
 //
 // DOWN drops the column and the ticks it holds. The other audit columns stay.
 //
-// SEQ 0164: the lowest sequence that no open change holds above 0163, the last of the
-// reviewed changes that land first (2026-12-29).
+// SEQ 0167: the next free sequence above 0166, the highest on main (2026-12-31).
 
 /** Idempotent DDL mirroring the bootstrap leaf — safe to run after it. */
 export const reviewAuditTickedRowsDdlSql = `ALTER TABLE artifact_review_audit ADD COLUMN IF NOT EXISTS ticked_rows jsonb`;
