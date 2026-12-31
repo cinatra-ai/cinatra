@@ -1,6 +1,7 @@
 import { defineConfig } from "vitest/config";
 import * as path from "node:path";
 import rootConfig from "../../vitest.config";
+import { isPlaceholderDbUrl } from "../../vitest.placeholder-db-url";
 
 // cinatra#7511 — the confirmation card of every pinned writing agent against a
 // real database. The root config excludes `**/*.integration.test.ts`; this one
@@ -9,7 +10,7 @@ import rootConfig from "../../vitest.config";
 //   SUPABASE_DB_URL='<your scratch-database DSN>' pnpm test:pinned-writing-agents-card
 // CI runs it chained to `test:lifecycle-c-w4`, in a job that has the pinned packs
 // and a Postgres service.
-if (!process.env.SUPABASE_DB_URL) {
+if (!process.env.SUPABASE_DB_URL || isPlaceholderDbUrl(process.env.SUPABASE_DB_URL)) {
   throw new Error("vitest/integration/7511.config.ts: SUPABASE_DB_URL is required, without a database no card is opened.");
 }
 

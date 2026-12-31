@@ -59,6 +59,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { readOutwardStatement, readPrimitiveProvenance } from "@cinatra-ai/mcp-server/capability-plan";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 import { CONDITIONS } from "../helpers/served-connector-tool-statements";
+import { shapeArtifactMaterializeInput } from "@/app/api/agents/passthrough/artifact-materialize-shaper";
 import { endPublishDecisionSuite } from "../../../../packages/agents/src/__tests__/__fixtures__/publish-decision-suite-teardown";
 import type { PublishRowsMap } from "../../../../packages/agents/src/publish-decision-card";
 
@@ -282,7 +283,7 @@ async function writableTextForm() {
 }
 
 type Item = { artifactId: string; representationRevisionId: string };
-type Page = { title: string; content: string; objectType: string; declaredMime: string };
+type Page = { content: string; objectType: string; declaredMime: string };
 
 /** One item of one run for each entry, each approved in a review of its own, since a review pins one revision: the
  * entry's page, or an ordinary text item. */
@@ -538,8 +539,8 @@ function filed(t: Pick<Trial, "flow" | "rows" | "nodeId">, words: string): (Page
   const flow = t.flow as Flow;
   const feeding = (to: Part, input: string): Edge | undefined => {
     const edges = edgesInto(flow, to).filter(edge => edge.input === input);
-    if (new Set(edges.map(edge => edge.source)).size > 1) {
-      throw new Error(`${nameOf(to)}.${input} is fed by two steps, which this test cannot read`);
+    if (edges.some(edge => edge.source !== edges[0]!.source || edge.output !== edges[0]!.output)) {
+      throw new Error(`${nameOf(to)}.${input} is fed by two outputs, which this test cannot read`);
     }
     return edges[0];
   };
@@ -576,17 +577,14 @@ function filed(t: Pick<Trial, "flow" | "rows" | "nodeId">, words: string): (Page
     const input = call.input ?? {};
     const written = String(input.content ?? "").replace(/\{#[\s\S]*?#\}/g, "").trim();
     const member = /^\{\{\s*(\w+)\s*\|\s*tojson\s*\}\}$/.exec(written)?.[1];
-    if (!member || input.memberContentField) {
+    if (!member || input.memberContentField || input.memberTitleField || !input.objectTypeId) {
       throw new Error(`${nameOf(source)} files in a form this test cannot read`);
     }
-    const given = handed(flow, source, words);
-    // A list of pages files its first member; one page as an object files itself under the step's title.
-    const content = given[member] as { title: string; content: string }[] | object | undefined;
-    const first = Array.isArray(content) ? content[0]
-      : content && { title: String(given.pageTitle), content: JSON.stringify(content) };
-    if (!first) throw new Error(`${t.nodeId}: the flow's check step files nothing for the sample words`);
-    return { title: first.title, content: first.content,
-      objectType: String(input.objectTypeId), declaredMime: String(input.declaredMime) };
+    // The product's own reading of the call says what is filed: the whole JSON text of the value, a list too, or the
+    // one field the call names. The title is not read back, so a fixed one stands for it.
+    const shaped = shapeArtifactMaterializeInput(
+      { ...input, title: "filed", content: JSON.stringify(handed(flow, source, words)[member]) });
+    return { content: shaped.content, objectType: String(shaped.objectTypeId), declaredMime: shaped.declaredMime };
   });
   return pages.length ? pages : [undefined];
 }
@@ -599,9 +597,12 @@ function gateValues(t: Trial, items: Item[], pages: (Page | undefined)[], config
   const { values, args } = inputs(t, items, config);
   const rowed = new Set((t.rows[t.nodeId] ?? []).map(r => r.input));
   const shown = pages.some(page => !!page);
+  // An items row that no filing step fills keeps its ordinary item, whatever a check program makes for it.
+  const bare = new Set((t.rows[t.nodeId] ?? []).filter(r => r.kind === "artifacts")
+    .filter((_, i) => !pages[i]).map(r => r.input));
   const checked = (edge: Edge) => Number(edge.source.component_type === "PluginExtractNode");
   for (const edge of [...edgesInto(flow, partOf(flow, t.nodeId))].sort((a, b) => checked(a) - checked(b))) {
-    if (!rowed.has(edge.input) || (shown && checked(edge))) {
+    if (!rowed.has(edge.input) || (shown && checked(edge) && !bare.has(edge.input))) {
       values[edge.input] = made(flow, edge.source, edge.output, words);
     }
   }
@@ -730,12 +731,17 @@ const passing = (tool: string, input: Record<string, unknown> = {}) =>
 const template = (text: string, given?: string): Part =>
   ({ component_type: "PluginTemplateNode", template: text, inputs: [{ title: "x", default: given }] });
 
+/** What every made-up filing step names; the product refuses a call without these. */
+const NOTE_TYPE = "@made-up/note-artifacts:note";
+const FILING = { extension: "@made-up/note-artifacts", objectTypeId: NOTE_TYPE, declaredMime: "text/plain",
+  node_id: "file", title: "{{ pageTitle }}" };
+
 /** A made-up step that files a page in the given form and hands a read's answer on to an input no row shows. */
 function madeUpFiling(input: Record<string, string>, words = '{"title": {{ x | tojson | tojson }}}') {
   const flow = madeUpFlow({
     read: { ...passing("note_read"), outputs: [{ title: "binding", type: "object", json_schema: { properties: { id: {} } } }] },
     form: { ...template(words, "a"), outputs: [{ title: "output" }] },
-    file: { ...passing("artifact_materialize", { objectTypeId: "note", declaredMime: "text/plain", ...input }),
+    file: { ...passing("artifact_materialize", { ...FILING, ...input }),
       outputs: [{ title: "items", type: "array" }] },
     publish: passing("note_send"),
   }, [["file", "items", "publish", "items"], ["read", "binding", "publish", "binding"], ["form", "output", "file", "page"]]);
@@ -761,9 +767,9 @@ it("hands an input without a row what the flow feeds it on a step with text rows
 it("reads the filed item of every items row, each for itself", () => {
   const made = madeUpFiling({ content: "{{ page | tojson }}" });
   const refs = made.flow.$referenced_components;
-  const filing = (id: string, content: string) => ({ ...passing("artifact_materialize",
-    { objectTypeId: id, declaredMime: "text/plain", content }), id, outputs: [{ title: "items", type: "array" }] });
-  refs.second = filing("second", "{{ page | tojson }}");
+  const filing = (objectTypeId: string, content: string) => ({ ...passing("artifact_materialize",
+    { ...FILING, objectTypeId, content }), id: "second", outputs: [{ title: "items", type: "array" }] });
+  refs.second = filing(`${NOTE_TYPE}-two`, "{{ page | tojson }}");
   refs.other = { ...template('{"title": {{ x | tojson }}}', "b"), id: "other" };
   const ref = (id: string) => ({ $component_ref: id });
   made.flow.data_flow_connections!.push(
@@ -772,13 +778,18 @@ it("reads the filed item of every items row, each for itself", () => {
   (made.rows.publish as unknown[]).push({ kind: "artifacts", input: "more" });
   // The filed words are the input the filing step was handed, so two rows show two pages.
   const [first, second] = filed(made, "w");
-  expect([first?.objectType, second?.objectType]).toEqual(["note", "second"]);
+  expect([first?.objectType, second?.objectType]).toEqual([NOTE_TYPE, `${NOTE_TYPE}-two`]);
   expect(first?.content).not.toBe(second?.content);
-  refs.second = filing("second", "{{ page }}");
+  refs.second = filing(`${NOTE_TYPE}-two`, "{{ page }}");
   expect(() => filed(made, "w")).toThrow("second files in a form this test cannot read");
   made.flow.data_flow_connections!.push(
     { source_node: ref("file"), source_output: "items", destination_node: ref("publish"), destination_input: "more" });
-  expect(() => filed(made, "w")).toThrow("publish.more is fed by two steps");
+  expect(() => filed(made, "w")).toThrow("publish.more is fed by two outputs");
+  // Two outputs of one step are two roads as well.
+  const twice = madeUpFiling({ content: "{{ page | tojson }}" });
+  twice.flow.data_flow_connections!.push(
+    { source_node: ref("file"), source_output: "other", destination_node: ref("publish"), destination_input: "items" });
+  expect(() => filed(twice, "w")).toThrow("publish.items is fed by two outputs");
 });
 
 it("runs every program of a check step above a publishing step", () => {
@@ -797,16 +808,54 @@ it("hands an input without a row what the flow feeds it, and fails on a filing f
   const known = madeUpFiling({ content: "{# hint #}{{ page | tojson }}" });
   expect(valuesAt(known).binding).toEqual({ id: "w" });
   for (const input of [{ content: "{{ page }}" }, { content: "{{ page.members | tojson }}" },
-    { content: "{{ page | tojson }}", memberContentField: "body" }] as Record<string, string>[]) {
+    { content: "{{ page | tojson }}", memberContentField: "body" },
+    { content: "{{ page | tojson }}", memberTitleField: "body" },
+    { content: "{{ page | tojson }}", objectTypeId: "" }] as Record<string, string>[]) {
     expect(() => filed(madeUpFiling(input), "w")).toThrow("files in a form this test cannot read");
   }
+});
+
+it("files what the product's own reading of the call files: a list whole, one named field alone", () => {
+  const filedFrom = (input: Record<string, string>) => {
+    const flow = madeUpFlow({
+      form: template("{}"),
+      check: { component_type: "PluginExtractNode", inputs: [{ title: "text" }],
+        output_values: { list: '[{content: "first"}, {body: "second"}]', page: '{body: "Words"}' } },
+      file: passing("artifact_materialize", { ...FILING, ...input }),
+      publish: passing("note_send"),
+    }, [["form", "output", "check", "text"], ["check", "list", "file", "list"], ["check", "page", "file", "page"],
+      ["file", "items", "publish", "items"]]);
+    const rows = { publish: [{ kind: "artifacts", input: "items" }] } as unknown as PublishRowsMap;
+    return filed({ flow, rows, nodeId: "publish" }, "w")[0]?.content;
+  };
+  expect(filedFrom({ content: "{{ list | tojson }}" })).toBe('[{"content":"first"},{"body":"second"}]');
+  expect(filedFrom({ content: "{{ page | tojson }}" })).toBe('{"body":"Words"}');
+  expect(filedFrom({ content: "{{ page | tojson }}", contentJsonField: "body" })).toBe("Words");
+  expect(() => filedFrom({ content: "{{ page | tojson }}", contentJsonField: "gone" })).toThrow("did not resolve");
+  expect(() => filedFrom({ content: "{{ gone | tojson }}" })).toThrow("input.content must be a string");
+});
+
+it("keeps the ordinary item of an items row that no filing step fills, beside a filed one", () => {
+  const made = madeUpFiling({ content: "{{ page | tojson }}" });
+  made.flow.$referenced_components.check = { component_type: "PluginExtractNode", id: "check",
+    inputs: [{ title: "text" }], output_values: { none: "[]", words: '"checked"' } };
+  const ref = (id: string) => ({ $component_ref: id });
+  made.flow.data_flow_connections!.push(
+    { source_node: ref("form"), source_output: "output", destination_node: ref("check"), destination_input: "text" },
+    { source_node: ref("check"), source_output: "none", destination_node: ref("publish"), destination_input: "bare" },
+    { source_node: ref("check"), source_output: "words", destination_node: ref("publish"), destination_input: "title" });
+  (made.rows.publish as unknown[]).push({ kind: "artifacts", input: "bare" }, { kind: "text", input: "title" });
+  const items = [{ artifactId: "a", representationRevisionId: "a-1" }, { artifactId: "b", representationRevisionId: "b-1" }];
+  const trial = { ...made, gate: { inputs: [{ title: "items" }, { title: "bare" }, { title: "title" }] } } as unknown as Trial;
+  const { values } = gateValues(trial, items, filed(made, "w"), { outward: {} }, "w");
+  expect([values.bare, values.title]).toEqual([[items[1]], "checked"]);
 });
 
 it("reads a filing step whose data is written as a text, and fails on a text that is no object", () => {
   const known = madeUpFiling({ content: "{{ page | tojson }}" });
   const file = known.flow.$referenced_components.file!;
   file.data = JSON.stringify(file.data);
-  expect(filed(known, "w")[0]?.objectType).toBe("note");
+  expect(filed(known, "w")[0]?.objectType).toBe(NOTE_TYPE);
   file.data = "{{ payload }}";
   expect(() => filed(known, "w")).toThrow("file holds data this test cannot read");
 });
@@ -815,8 +864,7 @@ it("follows a read back to the filing step only where the read gives that one it
   const item = { artifactId: "{{ id }}", representationRevisionId: "{{ rev }}" };
   const read = (input: object, more: object = { result_input_passthrough: true },
     revision: [string, string] = ["file", "representationRevisionId"], id: [string, string] = ["file", "artifactId"]) => {
-    const file = passing("artifact_materialize", { objectTypeId: "note", declaredMime: "text/plain",
-      content: "{{ page | tojson }}" });
+    const file = passing("artifact_materialize", { ...FILING, content: "{{ page | tojson }}" });
     const flow = madeUpFlow({
       form: template('{"title": {{ x | tojson }}}', "a"),
       file,
@@ -829,7 +877,7 @@ it("follows a read back to the filing step only where the read gives that one it
     const rows = { publish: [{ kind: "artifacts", input: "items" }] } as unknown as PublishRowsMap;
     return () => filed({ flow, rows, nodeId: "publish" }, "w")[0]?.objectType;
   };
-  expect(read({ artifactId: "{{ id }}", list: [item] })()).toBe("note");
+  expect(read({ artifactId: "{{ id }}", list: [item] })()).toBe(NOTE_TYPE);
   for (const wrong of [read({ artifactId: "{{ id }}", list: [] }), read({ artifactId: "{{ id }}", list: [item, item] }),
     read({ artifactId: "{{ id }}" }), read({ artifactId: "{{ rev }}", list: [item] }),
     read({ artifactId: "{{ id }}", list: [{ ...item, representationRevisionId: "made up" }] }),
