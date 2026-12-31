@@ -36,7 +36,7 @@ export function cssRules(...files: string[]): CssRule[] {
       visit(child, within, parents.length > 0 ? nested : own);
     }
   };
-  for (const file of files) visit(postcss.parse(readFileSync(path.join(import.meta.dirname, "..", file), "utf8")), [], []);
+  for (const file of files) visit(postcss.parse(readFileSync(path.join(import.meta.dirname, "../../..", file), "utf8")), [], []);
   return rules;
 }
 

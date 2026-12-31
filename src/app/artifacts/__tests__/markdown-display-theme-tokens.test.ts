@@ -31,7 +31,7 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { cssRules, holdsFor } from "../../../../tests/css-rules";
+import { cssRules, holdsFor } from "../../__tests__/css-rules";
 
 /** The stylesheet as the app composes it: the one token source
  *  (the design package, cinatra#4726), the retro stylesheet, then the host's
@@ -130,17 +130,19 @@ describe("the control ground the Code view's editor has to answer", () => {
     // cinatra#5927 the scope also names the retro pack: the default pack
     // shows the ground of the stock shadcn field. Since cinatra#5875 the rule
     // is a HOST rule of the retro stylesheet, still outside every layer.
-    const editor = document.body.appendChild(document.createElement("textarea"));
-    const groundsIn = (pack: string, mode: string) => {
+    document.body.innerHTML = '<textarea></textarea><div data-mode="light"><textarea></textarea></div>';
+    const [editor, inLightFrame] = [...document.querySelectorAll("textarea")];
+    const groundsIn = (pack: string, mode: string, element = editor!) => {
       document.documentElement.setAttribute("data-theme", pack);
       document.documentElement.setAttribute("data-mode", mode);
-      return cssRules("packages/design/src/retro.css").filter((rule) => rule.declarations.has("background") && holdsFor(rule, editor));
+      return cssRules("packages/design/src/retro.css").filter((rule) => rule.declarations.has("background") && holdsFor(rule, element));
     };
     const [ground, ...others] = groundsIn("retro", "light");
     expect(ground?.declarations.get("background")).toBe("var(--surface-strong)");
     expect(ground!.within, "the control ground moved into a cascade layer").toEqual([]);
     expect(others).toEqual([]);
     expect(groundsIn("retro", "dark")).toEqual([]);
+    expect(groundsIn("retro", "dark", inLightFrame), "a light frame in a dark document").toEqual([ground]);
     expect(groundsIn("neutral", "light")).toEqual([]);
   });
 

@@ -13,7 +13,7 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { cssRules, holdsFor, type CssRule } from "../../../../../tests/css-rules";
+import { cssRules, holdsFor, type CssRule } from "../../../__tests__/css-rules";
 import { islandBodyClassName, islandEmptyClassName, type IslandColorScheme } from "../island-color-scheme";
 
 const TOKENS = cssRules("packages/design/src/fonts.css", "packages/design/src/tokens.css", "packages/design/src/theme.css");
@@ -72,7 +72,6 @@ describe("the palette follows the frame's mode", () => {
 
   // A custom property that the wrapper does not declare is inherited from the
   // document with the value of the document's mode.
-  // red-first-pin: a dark frame declares every token whose value depends on the mode of the document
   it.each(PACKS)("%s: a dark frame declares every token whose value depends on the mode of the document", (pack) => {
     const tokensOf = (rules: CssRule[]) => rules.flatMap((rule) => [...rule.declarations]).filter(([name]) => name.startsWith("--"));
     const rules = [...TOKENS, ...RETRO, ...HOST];

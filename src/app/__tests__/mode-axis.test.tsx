@@ -20,7 +20,7 @@ import { ThemeProvider, useTheme } from "next-themes";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { cssRules, holdsFor } from "../../../tests/css-rules";
+import { cssRules, holdsFor } from "./css-rules";
 import * as modeModule from "../../lib/mode";
 import {
   MODE_STORAGE_KEY,
@@ -290,7 +290,7 @@ describe("the dark variant reads the mode", () => {
     const m = /@custom-variant\s+dark\s+\(([^;]*)\)\s*;/.exec(css);
     expect(m, "no `@custom-variant dark` in globals.css").not.toBeNull();
     // The variant is a selector with `&` for the element: ask the DOM what it matches.
-    const variant = m![1]!.replace("&", "p");
+    const variant = m![1]!.replaceAll("&", "p");
     const matched = (around: string) => {
       const holder = document.createElement("div");
       holder.innerHTML = around;
@@ -412,13 +412,14 @@ describe("the structure of a pack is a token or a rule of the retro stylesheet, 
       root().setAttribute("data-theme", "retro");
       root().setAttribute("data-mode", mode);
       document.body.innerHTML = inside;
-      const element = document.body.firstElementChild!;
+      const element = document.body.querySelector("h2, h3, .sidebar-brand")!;
       return retro.filter((rule) => holdsFor(rule, element)).flatMap((rule) => rule.declarations.get("font-family") ?? []);
     };
     try {
       for (const inside of ["<h2></h2>", "<h3></h3>", '<span class="sidebar-brand"></span>']) {
         expect(faces(inside, "light"), inside).toEqual(["var(--font-display)"]);
         expect(faces(inside, "dark"), inside).toEqual([]);
+        expect(faces(`<div data-mode="light">${inside}</div>`, "dark"), `${inside} in a light frame`).toEqual(["var(--font-display)"]);
       }
     } finally {
       root().removeAttribute("data-theme");
