@@ -1655,6 +1655,21 @@ it("60 what chooses a function counts for `Parameters` and `ReturnType`, also wh
   expect(typesIn(inFiles(chosen))).toEqual(["src/lib/parts.ts type Both", ...chosen.map((_, i) => ["src/lib/form-", i, ".ts type T"].join(""))].sort());
 }, 240_000);
 
+it("61 a member of an enum and a field of a class that is a text are known, as a name and as a key", () => {
+  const names = "enum Field { Due = 'dueDate', Row = 'row' } class Names { static readonly due = 'dueDate'; static readonly row = 'row'; }";
+  const held = "declare const held: { row: { dueDate: string } }; ";
+  const forms = [
+    ...["Field.Due", "Names.due"].flatMap((name) => [
+      `export interface T { title: string; [${name}]: string }`,
+      `export type T = { title: string; [${name}]: string };`,
+      `interface Row { [${name}]: string } export type T = Row & { title: string };`,
+      `const row = { title: '', [${name}]: '' }; export type T = typeof row;`,
+    ]),
+    ...["Field.Row", "Field['Row']", "Names.row"].map((key) => `${held} const taken = held[${key}]; ${LATER}`),
+  ];
+  expect(typesIn(inFiles(forms.map((form) => `${names} ${form}`)))).toEqual(["src/lib/parts.ts type Both", ...forms.map((_, i) => ["src/lib/form-", i, ".ts type T"].join(""))].sort());
+}, 240_000);
+
 it("59 a value with `satisfies` is not read, unless `as const` stands before it, and a text that is put together counts by its parts", () => {
   const button = "React.ButtonHTMLAttributes<HTMLButtonElement>['type']";
   const at = `const at = { row: 'button', deep: { row: 'button' } } satisfies { row: ${button}; deep: { row: ${button} } };`;
@@ -1679,6 +1694,9 @@ it("59 a value with `satisfies` is not read, unless `as const` stands before it,
     `${at} ${fields} export type T = Record<keyof Pick<Fields, keyof Fields & typeof at.row>, string> & { title: string };`,
     // What a function or a call gives is not fixed by the `as const` around it.
     "const own = { args: () => [{ text: '' }, { dueDate: '' }] } as const satisfies { args: () => Parameters<React.Reducer<{ text: string }, { dueDate: string }>> }; export type T = ReturnType<typeof own.args>[0] & { title: string };",
+    "const own = { args: Object.freeze([{ text: '' }, { dueDate: '' }]) } as const satisfies { args: Readonly<Parameters<React.Reducer<{ text: string }, { dueDate: string }>>> }; const taken = own.args[0]; export type T = typeof taken & { title: string };",
+    // A number that is not known, as the key of a dictionary.
+    `const at = { one: 1 } satisfies { one: React.AriaAttributes['aria-colindex'] }; declare const held: Record<number, { dueDate: string }>; const taken = held[at.one]; ${taken}`,
     // The places of a list.
     `const args = [{ text: '' }, { dueDate: '' }] satisfies Parameters<React.Reducer<{ text: string }, { dueDate: string }>>; const taken = args[0]; ${taken}`,
     "const args = [{ text: '' }, { dueDate: '' }] satisfies Parameters<React.Reducer<{ text: string }, { dueDate: string }>>; export type T = (typeof args)[0] & { title: string };",
@@ -1877,6 +1895,10 @@ it("41 a member taken out with one computed key after another, out of what a `Re
     `${field} interface Row { [field]: string } export type T = Record<keyof Row | 'title', string>;`,
   );
   forms.push("declare const field: keyof Dated & 'dueDate'; const row = { title: '', [field]: '' }; export type T = typeof row;");
+  forms.push(
+    `${field} const row = { [field]: '' }; export type T = Record<keyof typeof row | 'title', string>;`,
+    "export type T = Record<keyof Dated & 'dueDate', Due>['dueDate'] & { title: string };",
+  );
   // Each member that the key names counts.
   forms.push("type Props = { row: { of: Due; more: Dated } }; export type T = Props['row'][keyof Props['row']] & { title: string };");
   expectReadByPart(forms);

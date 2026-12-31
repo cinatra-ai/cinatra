@@ -126,7 +126,9 @@ all of its parts are read.
 The type behind `satisfies` says whether a text in the value stays that text and whether a list has fixed places. So a value with `satisfies` is
 not read, unless `as const` stands before it and no function or call in it. Each part of a template counts
 where its text can stay what is put together: with `as const`, as a key in brackets, or in what is given to a call (`Object.freeze`). As the value
-of a name, a member or a list, or as what an arrow function gives, it is any `string`. A key that takes a member out is no known key when it is such a value, or one that is not written out.
+of a name, a member or a list, or as what an arrow function gives, it is any `string`. A key that takes a member out is no known key when it is
+such a value, or one that is not written out; only a number that takes an element out of a list without fixed places may be any. A name of a member that is put together from such
+a value (`[KEY]: string`, with `const { KEY } = NAMES`) is not known either, also in a written type; a member of an enum and a field of a class that is written as a text are.
 
 A field of a class without a written type (`row = { ... }`) is read by its value in the same way when it is taken out (`Props["row"]`).
 The value itself is no type: it counts where a type is made of it.
@@ -238,6 +240,7 @@ Each row is one test with the same number.
 | 54 | the same for each way a key is given: a declared member, an index signature alone or beside members, a dictionary in another one, in a member or in a list | passes / fails |
 | 59 | a value with `satisfies`, taken as a key, by its place in a list or by its names, or a template with an outside part as a key / with `as const` before `satisfies`, or with known parts | passes / fails |
 | 60 | `Parameters` or `ReturnType` of a function that a condition or `Extract` chooses by a type from an outside package / of core | passes / fails |
+| 61 | the name of a member, or a key, that is a member of an enum or a field of a class written as a text | fails |
 
 ## Forms left out on purpose
 
