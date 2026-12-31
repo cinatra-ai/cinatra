@@ -351,7 +351,7 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
   });
 
   it.each([
-    { what: "a table of the sign-in library that was made anew", change: `DROP TRIGGER user_slug_move_trg ON public."user"` },
+    { what: "a table of the sign-in library without its trigger", change: `DROP TRIGGER user_slug_move_trg ON public."user"` },
     { what: "a membership table without its index", change: `DROP INDEX public.member_org_user_uniq` },
     { what: "a session table that came after the setup", change: `ALTER TABLE public."session" DROP COLUMN cinatra_db_created_at` },
     ...["owner_scope", "binding_scope", "source_kind", "skill_slug"].map((column) => ({
@@ -371,6 +371,24 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
     expect(await rows(`SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'session' AND column_name = 'cinatra_db_created_at'`)).toHaveLength(1);
     expect(await rows(`SELECT 1 FROM information_schema.columns WHERE table_schema = '${schema}' AND table_name = 'skill_packages' AND column_name IN ('owner_scope', 'binding_scope', 'source_kind', 'skill_slug') AND is_nullable = 'NO'`)).toHaveLength(4);
     expect(await rows(`SELECT convalidated FROM pg_constraint WHERE conrelid = '"${schema}".agent_versions'::regclass AND conname = 'agent_versions_template_id_fkey'`)).toEqual([{ convalidated: true }]);
+    await expectUpToDate();
+  });
+
+  // `DROP ... CASCADE` takes the foreign keys of the product to the table away, not only its triggers.
+  it.each(["user", "team", "organization"])("the table %s of the sign-in library that was made anew gets back all that the setup put on it", async (table) => {
+    await startHere();
+    const put = async () => ({
+      keys: await rows(`SELECT conrelid::regclass::text AS of, conname AS name, pg_get_constraintdef(oid) AS def FROM pg_constraint
+        WHERE contype = 'f' AND confrelid = 'public."${table}"'::regclass AND connamespace = '"${schema}"'::regnamespace ORDER BY 1, 2`),
+      triggers: await rows(`SELECT pg_get_triggerdef(oid) AS def FROM pg_trigger WHERE tgrelid = 'public."${table}"'::regclass AND NOT tgisinternal ORDER BY 1`),
+    });
+    const before = await put();
+    expect(before.triggers).toHaveLength(1);
+    expect(before.keys).not.toEqual([]);
+    await db.query(`CREATE TABLE public.x9008_anew (LIKE public."${table}" INCLUDING ALL); DROP TABLE public."${table}" CASCADE; ALTER TABLE public.x9008_anew RENAME TO "${table}"`);
+    expect(await put()).toEqual({ keys: [], triggers: [] });
+    expect(await start()).toEqual(LIST);
+    expect(await put()).toEqual(before);
     await expectUpToDate();
   });
 
@@ -534,6 +552,20 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
         await expect(migrate()).rejects.toThrow(refusal);
         expect(await rows(`SELECT 1 FROM ${holds}`)).toHaveLength(1);
       });
+    });
+
+    // The same table with the same hash in it, which counts until the column comes.
+    it("the record itself is refused when it gets a second column", async () => {
+      await startHere();
+      const held = await record();
+      await db.query(`ALTER TABLE ${name} ADD COLUMN note text DEFAULT 'kept'`);
+      try {
+        await expect(startHere()).rejects.toThrow("schema_setup is not the record of the schema setup");
+        expect(await record()).toEqual(held);
+      } finally {
+        await db.query(`ALTER TABLE ${name} DROP COLUMN note`);
+      }
+      await expectUpToDate();
     });
 
     // PostgreSQL reads and deletes the rows of such a table together with those of the record.
