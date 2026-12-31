@@ -387,6 +387,7 @@ describe("extractTarballHardened — shared hardened extraction", () => {
     ).rejects.toThrow(/more than 3 entries/);
   });
 
+  // red-first-expect: promise resolved "undefined" instead of rejecting
   it("refuses an archive that unpacks to more than 1000 times its size", async () => {
     // 20 MiB of one byte compresses past the default limit of the tar library.
     const bytes = await makeTarball("ext", "1.0.0", { "zeros.bin": "\0".repeat(20 * 1024 * 1024) });
