@@ -14,15 +14,13 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 /** What stands in for the look for warnings (the call that leaves no rule out); the refusing call always runs as it is. */
 // The entry of a package at which the file system fails, by the function that reads it.
 const broken = vi.hoisted(() => ({ lstat: "", readdir: "" }));
-vi.mock("node:fs/promises", async (importOriginal) => {
-  const real = await importOriginal<typeof import("node:fs/promises")>();
-  const failing = (name: "lstat" | "readdir") => async (...args: [string, { withFileTypes?: boolean }?]) => {
-    // Where the file system gives no types, a listing with types looks at each entry by itself and fails with it.
-    if (name === "readdir" && args[1]?.withFileTypes) for (const entry of await real.readdir(args[0])) await changed.lstat(join(args[0], entry));
+vi.mock("node:fs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs")>();
+  const failing = (name: "lstat" | "readdir") => (...args: unknown[]) => {
     if (broken[name] && String(args[0]).endsWith(broken[name])) throw Object.assign(new Error("made-up failure"), { code: "EIO", path: args[0] });
-    return (real[name] as (...args: unknown[]) => unknown)(...args);
+    return (real[`${name}Sync`] as (...args: unknown[]) => unknown)(...args);
   };
-  const changed = { ...real, lstat: failing("lstat"), readdir: failing("readdir") };
+  const changed = { ...real, lstatSync: failing("lstat"), readdirSync: failing("readdir") };
   return { ...changed, default: changed };
 });
 const second = vi.hoisted(() => ({ run: null as null | ((tree: { readText: (path: string) => string }) => unknown) }));
@@ -34,35 +32,29 @@ vi.mock("../../../packages/extensions/check/src/index.mjs", async (importOrigina
   return { ...real, packageFindings };
 });
 // A thread has modules of its own, so what a test puts in place of the rules runs here. Each other test starts the real thread.
-const thread = vi.hoisted(() => ({ limit: null as null | number, code: null as null | string, given: {} as { timeoutMs?: number; resourceLimits?: unknown } }));
+const thread = vi.hoisted(() => ({ limit: null as null | number, code: null as null | string, started: 0, given: {} as { timeoutMs?: number; resourceLimits?: unknown } }));
 vi.mock("node:worker_threads", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:worker_threads")>();
-  const { EventEmitter } = await import("node:events");
-  class Here extends EventEmitter {
-    constructor({ workerData }: { workerData: never }) {
-      super();
-      void import("../extension-install-check-reading.mjs").then(({ readInstalledPackage }) => this.emit("message", structuredClone(readInstalledPackage(workerData))));
-    }
-    terminate() {}
-  }
+  const inPlace = (await import("./helpers/reading-in-place")).withReadingInPlace(real);
   function Worker(file: URL, options: never) {
     thread.given.resourceLimits = (options as { resourceLimits?: unknown }).resourceLimits;
-    if (second.run) return new Here(options);
+    thread.started += 1;
+    if (second.run || broken.lstat || broken.readdir) return new inPlace.Worker(file, options);
     return new real.Worker(thread.code === null ? file : new URL(`data:text/javascript,${encodeURIComponent(thread.code)}`), options);
   }
   return { ...real, Worker, default: { ...real, Worker } };
 });
 vi.mock("../../../packages/extensions/check/src/supervise.mjs", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../../packages/extensions/check/src/supervise.mjs")>();
-  return { ...real, superviseThread: ((prepare, { timeoutMs }) => {
-    thread.given.timeoutMs = timeoutMs;
-    return real.superviseThread(prepare, { timeoutMs: thread.limit ?? timeoutMs });
+  return { ...real, superviseThread: ((prepare, options) => {
+    thread.given.timeoutMs = options.timeoutMs;
+    return real.superviseThread(prepare, { ...options, timeoutMs: thread.limit ?? options.timeoutMs });
   }) as typeof real.superviseThread };
 });
 
 import { installExtensionFromRegistry, installExtensionFromSuppliedSnapshot, makeTestInstallPipelineDeps } from "@/lib/extension-install-pipeline";
 import { makeDefaultSuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline-deps";
-import { enforceKindRoleRulesInertly, installCheckWarnings, KindRoleRuleError, RULES_THAT_ONLY_WARN_AT_INSTALL } from "@/lib/extension-kind-role-install-gate";
+import { enforceKindRoleRulesInertly, KindRoleRuleError, RULES_THAT_ONLY_WARN_AT_INSTALL } from "@/lib/extension-kind-role-install-gate";
 import { materializePackageToStore } from "@/lib/extension-package-store";
 import { sriForBytes } from "@/lib/extension-package-store-core";
 import { captureOutput } from "./helpers/captured-output";
@@ -74,7 +66,7 @@ type Manifest = { name: string; version: string; license?: string; cinatra: Reco
 const root = mkdtempSync(join(tmpdir(), "check-warnings-"));
 beforeEach(() => {
   second.run = null;
-  Object.assign(thread, { limit: null, code: null, given: {} });
+  Object.assign(thread, { limit: null, code: null, started: 0, given: {} });
   Object.assign(broken, { lstat: "", readdir: "" });
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -165,6 +157,92 @@ describe("a rule that refuses for some names only", () => {
   it("does not refuse for an import that differs from a file in capitals, and the warning is in the result", async () => {
     const files = testPackage("connector-good", { "register.mjs": 'import "./Helper.mjs";\nexport function register() {}\n', "helper.mjs": "export {};\n" }, (manifest) => void (manifest.cinatra.serverEntry = "./register.mjs"));
     expect(await install(files)).toMatchObject({ state: "checked", warnings: [{ rule: "manifest.file-name-case", severity: "warning", file: "helper.mjs" }] });
+  });
+});
+
+// A thread that has said that nothing refuses the package, and one that has not.
+const REFUSES_NOTHING = 'import { parentPort } from "node:worker_threads";\nparentPort.postMessage({ part: { refusals: [], files: [] } });\n';
+const USES_UP_ITS_MEMORY = "const kept = [];\nfor (;;) kept.push(new Array(1e6).fill(0.5));";
+const ROADS: Array<[string, boolean | "repository"]> = [["the registry", false], ["an uploaded archive", true], ["a repository", "repository"]];
+
+describe("a package that was not read to the end", () => {
+  /** What the installation throws. Nothing of it was begun, and only the folder that it placed is removed. */
+  async function refusal(supplied: boolean | "repository" = false): Promise<unknown> {
+    const { attempt, calls } = await run(testPackage("connector-good"), supplied);
+    const thrown = await attempt.then(() => "it installed", (error: unknown) => (error as Error).message);
+    expect(calls).toEqual(thrown === "it installed" ? { begun: 1, finalized: 1, removed: 0 } : { begun: 0, finalized: 0, removed: 1 });
+    return thrown;
+  }
+
+  // red-first-expect: expected 'it installed' to be
+  it.each(ROADS)("is not installed from %s when its reading is stopped", async (_road, supplied) => {
+    Object.assign(thread, { limit: 200, code: "for (;;);" });
+    expect(await refusal(supplied)).toBe("refusing to install @example-org/made-up-connector: the check of its files did not end within 20 seconds.");
+  });
+
+  // red-first-expect: expected 'it installed' to be
+  it("is not installed when the real reading is stopped", async () => {
+    thread.limit = 1;
+    expect(await refusal()).toBe("refusing to install @example-org/made-up-connector: the check of its files did not end within 20 seconds.");
+  });
+
+  // red-first-expect: expected 'it installed' to be
+  it.each([
+    ["ends without an answer", "", "did not load"],
+    ["does not load", "import 'made-up:module';", "did not load"],
+    ["uses up its memory", USES_UP_ITS_MEMORY, "ran out of memory"],
+  ])("is not installed when its thread %s", async (_what, code, why) => {
+    thread.code = code;
+    expect(await refusal()).toBe(`refusing to install @example-org/made-up-connector: the check of its files ${why}.`);
+  }, 30_000);
+});
+
+describe("an installed version, when a newer one was not read to the end", () => {
+  // The update of a package and a second version beside the first both come through this pipeline, each with a journal row of its own.
+  // red-first-expect: expected 'it installed' to contain
+  it.each([
+    ["the update", undefined],
+    ["the second version", "sbs:@example-org/made-up-connector@0.2.0:(global)"],
+  ])("stays as it is: %s", async (_what, installOpId) => {
+    const storeRoot = mkdtempSync(join(root, "store-"));
+    const written: string[] = [];
+    const place = async (version: string) => {
+      const bytes = await pack(testPackage("connector-good", {}, (manifest) => void (manifest.version = version)));
+      const integrity = sriForBytes(bytes);
+      const deps = {
+        ...makeTestInstallPipelineDeps(),
+        resolveIntegrity: async () => ({ integrity, registryUrl: "https://registry.cinatra.ai" }),
+        materialize: (input: Parameters<typeof materializePackageToStore>[0]) => materializePackageToStore(input, { fetchTarball: async () => ({ bytes, integrity }) }),
+        gcStoreDir: async (storeDir: string) => rmSync(storeDir, { recursive: true }),
+        beginInstallOp: async () => void written.push(`begin ${version}`),
+        recordProvenance: async () => void written.push(`provenance ${version}`),
+        finalizeInstallOp: async () => void written.push(`finalize ${version}`),
+      };
+      return installExtensionFromRegistry({ packageName: "@example-org/made-up-connector", version, orgId: null, storeRoot, ...(installOpId ? { installOpId } : {}) }, deps);
+    };
+    const listed = () => readdirSync(storeRoot, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && !entry.name.endsWith(".tgz")).map((entry) => join(entry.parentPath, entry.name)).sort();
+    expect((await place("0.1.0")).installed).toBe(true);
+    const [filesBefore, writtenBefore] = [listed(), [...written]];
+    expect(filesBefore.length).toBeGreaterThan(0);
+
+    Object.assign(thread, { limit: 200, code: "for (;;);" });
+    expect(await place("0.2.0").then(() => "it installed", (error: unknown) => (error as Error).message)).toContain("did not end within 20 seconds");
+    expect({ files: listed(), written }).toEqual({ files: filesBefore, written: writtenBefore });
+  });
+});
+
+describe("the two readings of a package", () => {
+  // red-first-pin: start one thread
+  it("start one thread", async () => {
+    await install(testPackage("connector-good"));
+    expect(thread.started).toBe(1);
+  });
+
+  // red-first-expect: to be 1
+  it("start one thread also for a package that is refused", async () => {
+    const { attempt } = await run(testPackage("agent-bad"));
+    expect(await attempt.then(() => null, (thrown: unknown) => thrown)).toBeInstanceOf(KindRoleRuleError);
+    expect(thread.started).toBe(1);
   });
 });
 
@@ -283,7 +361,7 @@ describe("the server log", () => {
   // Outside `src/` and not published: only the second look parses it. Another file of a connector that does not parse refuses the package (cinatra#7999).
   const unread = () =>
     testPackage("connector-good", { "tools/a.mjs": 'export {};\nfetch("/api/chat"' }, (manifest) => void Object.assign(manifest, { files: ["src", "cinatra"] }));
-  const roads: Array<[string, boolean | "repository"]> = [["the registry", false], ["an uploaded archive", true], ["a repository", "repository"]];
+  const roads = ROADS;
 
   // red-first-pin: has no line for a package without warnings from the registry
   // red-first-pin: has no line for a package without warnings from an uploaded archive
@@ -339,21 +417,15 @@ describe("the server log", () => {
   // red-first-expect: expected [] to deeply equal
   it.each(roads)("says that the look could not run, with the file it stopped at, for a package from %s", async (_road, supplied) => {
     expect(await install(unread(), supplied)).toEqual({ state: "could-not-run" });
-    expect(output.ofTheCheck()).toEqual([`${LINE}could not run at tools/a.mjs:2; this is no clean result`]);
+    expect(output.ofTheCheck()).toEqual([`${LINE}could not run (failed) at tools/a.mjs:2; this is no clean result`]);
   });
 
   // The thread answers nothing for as long as it runs. It is ended, and the installation goes on.
   // red-first-expect: to deeply equal { state: 'stopped-after-20-seconds' }
   it.each(roads)("says that the look was stopped, and installs the package from %s", async (_road, supplied) => {
-    Object.assign(thread, { limit: 200, code: "for (;;);" });
+    Object.assign(thread, { limit: 500, code: `${REFUSES_NOTHING}for (;;);` });
     expect(await install(testPackage("connector-good", {}, unlicensed), supplied)).toEqual({ state: "stopped-after-20-seconds" });
     expect(output.ofTheCheck()).toEqual([`${LINE}stopped after 20 seconds; this is no clean result`]);
-  });
-
-  // red-first-expect: to deeply equal { state: 'stopped-after-20-seconds' }
-  it("ends the real reading when its time is up", async () => {
-    thread.limit = 1;
-    expect(await install(testPackage("connector-good"))).toEqual({ state: "stopped-after-20-seconds" });
   });
 
   // red-first-expect: expected {} to deeply equal
@@ -364,15 +436,15 @@ describe("the server log", () => {
 
   // red-first-expect: to deeply equal { state: 'could-not-run' }
   it.each([
-    ["ends without an answer", ""],
-    ["fails", 'throw new Error("a text of a file");'],
-    ["does not load", "import 'made-up:module';"],
-  ])("says that the look could not run when its thread %s", async (_what, code) => {
-    thread.code = code;
+    ["ends without an answer", "", "failed"],
+    ["fails", 'throw new Error("a text of a file");', "failed"],
+    ["uses up its memory", USES_UP_ITS_MEMORY, "out of memory"],
+  ])("says that the look could not run when its thread %s, and why in a fixed word", async (_what, code, why) => {
+    thread.code = REFUSES_NOTHING + code;
     expect(await install(testPackage("connector-good"))).toEqual({ state: "could-not-run" });
-    expect(output.ofTheCheck()).toEqual([`${LINE}could not run; this is no clean result`]);
+    expect(output.ofTheCheck()).toEqual([`${LINE}could not run (${why}); this is no clean result`]);
     expect(output.all()).not.toContain("a text of a file");
-  });
+  }, 30_000);
 
   // Only the reading that refuses knows which steps of a flow are calls. Without that, this data reads as one.
   // red-first-pin: does not read the steps of a flow a second time
@@ -397,7 +469,7 @@ describe("the server log", () => {
     ["package.json", "package.json", testPackage("connector-good", {}, (manifest) => void ((manifest as Record<string, unknown>).description = big))],
   ])("names the file with which the look became too large: %s", async (_what, path, files) => {
     expect(await install(files)).toEqual({ state: "could-not-run" });
-    expect(output.ofTheCheck()).toEqual([`${LINE}could not run at ${path}; this is no clean result`]);
+    expect(output.ofTheCheck()).toEqual([`${LINE}could not run (failed) at ${path}; this is no clean result`]);
   });
 
   // red-first-expect: expected [] to deeply equal
@@ -410,7 +482,7 @@ describe("the server log", () => {
       }
     };
     expect(await install(testPackage("connector-good", { "src/a.mjs": big }))).toEqual({ state: "could-not-run" });
-    expect(output.ofTheCheck()).toEqual([`${LINE}could not run at src/a.mjs; this is no clean result`]);
+    expect(output.ofTheCheck()).toEqual([`${LINE}could not run (failed) at src/a.mjs; this is no clean result`]);
   });
 
   // red-first-expect: expected [] to deeply equal
@@ -420,42 +492,32 @@ describe("the server log", () => {
       return [tree.readText(path)];
     };
     expect(await gated(testPackage("connector-good", { "src/a.mjs": "export {};\n", LICENSE: "made up\n" }))).toEqual({ state: "could-not-run" });
-    expect(output.ofTheCheck()).toEqual([`${LINE}could not run at ${path}; this is no clean result`]);
+    expect(output.ofTheCheck()).toEqual([`${LINE}could not run (failed) at ${path}; this is no clean result`]);
   });
 
-  // The look reads package.json by itself, before every other file.
-  // red-first-expect: expected [] to deeply equal
-  it.each([
-    ["is not there", () => {}],
-    ["cannot be read", (path: string) => mkdirSync(path)],
-    ["does not parse", (path: string) => writeFileSync(path, "{")],
-  ])("names package.json when it %s", async (_what, make) => {
-    const storeDir = mkdtempSync(join(root, "bare-"));
-    make(join(storeDir, "package.json"));
-    expect(await installCheckWarnings({ storeDir, packageName: NAME, packageVersion: "0.1.0" })).toEqual({ state: "could-not-run" });
-    expect(output.ofTheCheck()).toEqual([`${LINE}could not run at package.json; this is no clean result`]);
+  // The rules that refuse have nothing to read there, and the skill packaging verdict refuses such a package before.
+  // red-first-expect: to deeply equal [ Array(1) ]
+  it("names package.json when it is not there", async () => {
+    expect(await gated({})).toEqual({ state: "could-not-run" });
+    expect(output.ofTheCheck()).toEqual([`${LINE}could not run (failed) at package.json; this is no clean result`]);
   });
 
-  // red-first-expect: expected [] to deeply equal
+  // red-first-expect: expected 'it passed' to be 'EIO'
   it.each([
-    ["file", { lstat: "/src/a.mjs" }, "src/a.mjs"],
-    ["folder", { readdir: "/src" }, "src"],
-    ["folder of the package", { readdir: "/listed" }, "."],
-  ])("names the %s that cannot be listed", async (_what, at, path) => {
-    const storeDir = join(mkdtempSync(join(root, "listed-")), "listed");
-    mkdirSync(join(storeDir, "src"), { recursive: true });
-    writeFileSync(join(storeDir, "package.json"), "{}");
-    writeFileSync(join(storeDir, "src/a.mjs"), "");
+    ["file", { lstat: "/src/a.mjs" }],
+    ["folder", { readdir: "/src" }],
+  ])("refuses a package with a %s that cannot be listed", async (_what, at) => {
     Object.assign(broken, at);
-    expect(await installCheckWarnings({ storeDir, packageName: NAME, packageVersion: "0.1.0" })).toEqual({ state: "could-not-run" });
-    expect(output.ofTheCheck()).toEqual([`${LINE}could not run at ${path}; this is no clean result`]);
+    const thrown = await gated(testPackage("connector-good", { "src/a.mjs": "" })).then(() => "it passed", (error: unknown) => (error as Error & { code?: string }).code);
+    expect(thrown).toBe("EIO");
+    expect(output.ofTheCheck()).toEqual([]);
   });
 
   // red-first-expect: expected [] to deeply equal
   it("names the file that is nested too deep for the parser", async () => {
     const nested = `fetch("/api/chat"); ${"(".repeat(10_000)}1${")".repeat(10_000)};`;
     expect(await install(testPackage("connector-good", { "tools/a.mjs": nested }, (manifest) => void Object.assign(manifest, { files: ["src", "cinatra"] })))).toEqual({ state: "could-not-run" });
-    expect(output.ofTheCheck()).toEqual([`${LINE}could not run at tools/a.mjs; this is no clean result`]);
+    expect(output.ofTheCheck()).toEqual([`${LINE}could not run (failed) at tools/a.mjs; this is no clean result`]);
   });
 
   // red-first-expect: expected [] to deeply equal
@@ -515,7 +577,7 @@ describe("the server log", () => {
       throw failure;
     };
     expect(await gated(testPackage("connector-good"))).toEqual({ state: "could-not-run" });
-    expect(output.lines()).toEqual([`${LINE}could not run${place}; this is no clean result`]);
+    expect(output.lines()).toEqual([`${LINE}could not run (failed)${place}; this is no clean result`]);
   });
 
   // red-first-expect: expected [] to deeply equal

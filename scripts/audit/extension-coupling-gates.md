@@ -482,23 +482,32 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `packageFindings`, which `checkExtensionFiles` calls too (cinatra#7013).
      The rules that refuse no install stand in one list,
      `RULES_THAT_ONLY_WARN_AT_INSTALL` in that file, each with its reason.
-     A package that nothing refuses is read again with every rule; the rules
+     Both readings of a package run in one thread
+     (`src/lib/extension-install-check-worker.mjs`) that is ended after 20 seconds
+     and has 512 MB. The first one runs the rules that refuse. When it is not at its
+     end by then, or the thread fails before, the installation is refused with one
+     sentence: a package that was not read is not installed. A package that nothing
+     refuses is read again there with every rule; the rules
      about a finished package judge no repository and no uploaded archive. What
-     that finds is returned as warnings (`checkWarnings`). A reading that fails,
+     that finds is returned as warnings (`checkWarnings`). A second reading that fails,
      and one that would open more than 4 MiB of files, are returned as
-     `could-not-run`. The rules run in a thread of their own
-     (`src/lib/extension-install-check-worker.mjs`), which is ended after 20
-     seconds; that is returned as `stopped-after-20-seconds`. None of these
-     answers stops an installation. When that
+     `could-not-run`; one that is stopped is returned as
+     `stopped-after-20-seconds`. None of these answers stops an installation. When that
      reading ends, the server log has one line for each warning, with the package
      name and version, the rule id and, where the warning names a file of the
      package, that file (a warning about the limits of the file list has none, and
-     is written for a refused package too), one for `could-not-run`, with the
-     file or the folder it stopped at where the failure says it, and one for a
-     reading that was stopped. A line says what the check found: it
-     stands also when a later step refuses the package. The sentence of a rule,
-     which can quote a file of the package, is only in the result. No screen shows
+     is written for a refused package too), one for `could-not-run`, with why
+     (`out of memory` or `failed`) and the file or the folder it stopped at where the
+     failure says it, and one for a reading that was stopped. A line says what the
+     check found: it stands also when a later step refuses the package. The sentence of
+     a rule, which can quote a file of the package, is only in the result. No screen shows
      `checkWarnings` yet.
+     Installations run one at a time (`withGlobalExtensionLifecycleLock`), so they have
+     one such thread together. Reinstall reads the new package before it removes the
+     installed one (`src/lib/extension-reinstall-check.ts`), and the installation that
+     follows does not read the same content again. A proposed package
+     (`src/lib/extension-creation-request-files.ts`) is read the same way: one proposal
+     at a time in a server process, and one that waits 60 seconds is refused.
    - The step screen component rule (`roles.step-screen-component-declared`,
      cinatra#5649, `stepScreenComponentFindings`) is the seventh kind role rule.
      An agent's step is never drawn by a screen component an extension ships:

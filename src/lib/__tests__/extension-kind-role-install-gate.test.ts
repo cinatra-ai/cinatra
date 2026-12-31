@@ -687,7 +687,9 @@ describe("install road × the manifest rules of the conformance check (cinatra#5
   });
 });
 
-// The installation reads a list of made-up names here, so that a new pin changes no result.
+// The installation reads a list of made-up names here, so that a new pin changes no result. The thread of the
+// reading has modules of its own, so the reading runs in this process.
+vi.mock("node:worker_threads", async (importOriginal) => (await import("./helpers/reading-in-place")).withReadingInPlace(await importOriginal<typeof import("node:worker_threads")>()));
 vi.mock("../../../packages/extensions/check/src/model-provider-facts.mjs", () => ({
   PINNED_MODEL_FACTS: { libraries: ["@spark/sdk"], hosts: ["api.spark.example"] },
 }));
