@@ -60,6 +60,7 @@ const APINODE_PLACEHOLDER_SOURCES = [
  *   flowId: string,
  *   flowInputTitles: string[],
  *   flowInputDefaults: Set<string>,
+ *   flowInputsDeclared: boolean,
  *   startNodeRef: string,
  *   startHidden: string[],
  *   endNodeRef: string,
@@ -196,6 +197,7 @@ export function extractFlow(raw, around = null) {
     flowId,
     flowInputTitles,
     flowInputDefaults,
+    flowInputsDeclared: Array.isArray(raw.inputs),
     startNodeRef,
     startHidden,
     endNodeRef,
@@ -345,13 +347,27 @@ export function brokenEdgeReaderOf(flow) {
 }
 
 /**
+ * The inputs of this flow; a flow that declares none has those of its start step.
+ * @param {FlowComponent} flow
+ * @returns {Set<string>}
+ */
+export function flowInputsOf(flow) {
+  return flow.flowInputsDeclared ? new Set(flow.flowInputTitles) : startOutputsOf(flow);
+}
+
+/**
  * The outputs of a step: those it declares, else those its type has by default;
- * undefined when it does not say them itself.
+ * undefined when it does not say them itself. The outputs of a start step are its
+ * inputs: pyagentspec refuses one that declares two different lists.
  * @param {Record<string, unknown>} node
  * @returns {string[] | undefined}
  */
 function outputTitlesOf(node) {
-  return Array.isArray(node.outputs) ? titlesOf(node.outputs) : DEFAULT_OUTPUTS.get(node.component_type)?.(node);
+  if (!Array.isArray(node.outputs)) return DEFAULT_OUTPUTS.get(node.component_type)?.(node);
+  const declared = titlesOf(node.outputs);
+  if (node.component_type !== "StartNode" || !isPythonTruthy(node.inputs)) return declared;
+  const inputs = new Set(titlesOf(node.inputs));
+  return declared.filter((title) => inputs.has(title));
 }
 
 /**

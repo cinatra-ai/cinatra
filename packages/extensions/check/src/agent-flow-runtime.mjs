@@ -6,7 +6,7 @@
 // (cinatra#7021).
 
 import { gateLabel } from "./agent-flow.mjs";
-import { brokenEdgeReaderOf, GATE_INPUT_TITLE_RE, inferPlaceholderSet, isPlainObject, isPythonTruthy, listedCallsOf, startOutputsOf, walkComponentObjects } from "./agent-flow-graph.mjs";
+import { brokenEdgeReaderOf, flowInputsOf, GATE_INPUT_TITLE_RE, inferPlaceholderSet, isPlainObject, isPythonTruthy, listedCallsOf, startOutputsOf, walkComponentObjects } from "./agent-flow-graph.mjs";
 
 /** @typedef {import("./agent-flow.mjs").FlowFinding} FlowFinding */
 /** @typedef {import("./agent-flow-graph.mjs").FlowComponent} FlowComponent */
@@ -63,7 +63,8 @@ function findJsTernaryPlaceholder(text) {
  * where Jinja does: at the first `}}` outside a quoted text and outside braces that are
  * still open. Jinja has no `?` outside a quoted text, so a valid template is never
  * found here. A placeholder that never ends gives nothing. A character is read at
- * most three times: once more for each of the two quote signs without a partner.
+ * most four times: once more for each of the three quote signs without a partner. The
+ * backtick is one of the other language only.
  * @param {string} text
  * @returns {string | null}
  */
@@ -81,7 +82,7 @@ function findTernaryAroundBraces(text) {
     for (; ; i++) {
       if (i >= text.length) return null;
       const c = text[i];
-      if ((c === "'" || c === '"') && !alone.has(c)) {
+      if ((c === "'" || c === '"' || c === "`") && !alone.has(c)) {
         const end = endOfQuoted(text, i);
         if (end === -1) alone.add(c);
         else i = end;
@@ -281,7 +282,7 @@ export function scanAgentRunIdPropagation(flow) {
   /** @type {FlowFinding[]} */
   const findings = [];
   const startOutputs = startOutputsOf(flow);
-  const flowInputs = new Set(flow.flowInputTitles);
+  const flowInputs = flowInputsOf(flow);
   // The lists stand in the finding of each step, so they are written once and kept short.
   const lists = `Flow inputs: [${shortList(flowInputs)}]. StartNode outputs: [${shortList(startOutputs)}].`;
   /** @type {Map<string, FlowComponent["dfes"]>} */
@@ -338,7 +339,7 @@ export function scanAgentRunIdPropagation(flow) {
     // value, in which case pyagentspec accepts a missing DFE and uses the
     // default at runtime. (Many agents declare `"default": ""` defensively;
     // this is runtime-valid and the canonical auditor-agent pattern.)
-    // An edge that is there must still name an output that its source has.
+    // An edge that is there is judged as one into an input without a default.
     const hasInputDefault =
       node.inputsExplicit && node.inputDefaults.has("agent_run_id");
     const dfeInto = runIdEdges.get(node.id) ?? [];
@@ -364,7 +365,7 @@ export function scanAgentRunIdPropagation(flow) {
 
     // Step 3: the DFE source must be a real StartNode-declared input,
     // either `cinatra_run_id` (canonical) or `agent_run_id` (legacy).
-    let satisfied = hasInputDefault;
+    let satisfied = false;
     for (const e of dfeInto) {
       if (e.sourceNodeRef !== flow.startNodeRef) continue;
       const src = e.sourceOutput;
@@ -427,7 +428,7 @@ export function scanEndNodeOutputSources(flow) {
   /** @type {FlowFinding[]} */
   const findings = [];
   if (!flow.endNode) return findings;
-  const flowInputTitles = new Set(flow.flowInputTitles);
+  const flowInputs = flowInputsOf(flow);
   const startOutputs = startOutputsOf(flow);
 
   /** @type {Map<string, FlowComponent["dfes"]>} */
@@ -463,7 +464,7 @@ export function scanEndNodeOutputSources(flow) {
     // (b) Same-named Flow input that trickles through StartNode (start.X → end.X
     // requires StartNode to declare it; the pyagentspec graph tolerates the
     // missing explicit edge in many cases as the loader auto-binds names).
-    if (flowInputTitles.has(output) && startOutputs.has(output)) continue;
+    if (flowInputs.has(output) && startOutputs.has(output)) continue;
     findings.push({
       code: "OAS-RUNTIME-005",
       severity: "blocker",
