@@ -72,9 +72,9 @@ afterAll(async () => {
 beforeEach(() => vi.clearAllMocks());
 
 /** Installs the served agent, shows that it is installed, and gives what the look for warnings answered. */
-async function install() {
+async function install(asked = served.manifest.name) {
   const { name: packageName, version: packageVersion } = served.manifest;
-  const result = await installAgentFromPackage({ packageName, packageVersion }, { registryUrl, packageScope: "@example-org", token: "made-up", uiUrl: null });
+  const result = await installAgentFromPackage({ packageName: asked, packageVersion }, { registryUrl, packageScope: "@example-org", token: "made-up", uiUrl: null });
   expect(result).toMatchObject({ templateId: "tpl-fresh", packageName, packageVersion });
   expect(materialize).toHaveBeenCalledTimes(1);
   expect(createLocal).toHaveBeenCalledTimes(1);
@@ -113,6 +113,13 @@ describe("the direct install of an agent from the registry (cinatra#7013)", () =
     it("has the warning about an agent without a license", async () => {
       serve({}, (manifest) => void delete manifest.license);
       await install();
+      expect(output.ofTheCheck()).toEqual([line("warning [manifest.license-missing] package.json")]);
+    });
+
+    // red-first-expect: expected [] to deeply equal
+    it("names the agent that is installed, also where another name was asked for", async () => {
+      serve({}, (manifest) => void delete manifest.license);
+      await install("@example-org/another-agent");
       expect(output.ofTheCheck()).toEqual([line("warning [manifest.license-missing] package.json")]);
     });
 

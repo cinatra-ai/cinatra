@@ -28,9 +28,8 @@ import { makeHandler, makeRef } from "./__mocks__/extension-handler";
 
 // The startup sets the hook, so the pipeline can log through another copy of the module than the
 // dispatcher, which has loaded its own above.
-const load = () => import("../non-finalized-row").then((module) => ({ logWhenInstalled: (log: () => void) => log(), ...module }));
 vi.resetModules();
-const { logWhenInstalled } = await load();
+const { logWhenInstalled = (log: () => void) => log() } = await import("../non-finalized-row");
 
 const actor: Actor = { actorType: "system", userId: "u1", source: "worker", orgId: "org-1", orgRole: "org_admin" };
 const installed = { finalized: true, activated: true };
