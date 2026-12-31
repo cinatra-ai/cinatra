@@ -752,19 +752,12 @@ function recordedFlowSteps() {
 }
 
 /**
- * The text of a published file, or null for a file that is no text. A file without a zero byte is read as UTF-8. One
- * with a zero byte is text when it is UTF-16: it begins with the byte order mark, or, without one, every zero byte
- * stands on the same side of the pairs, as the empty half of a letter does.
+ * The text of a published file. A file with a zero byte is no UTF-8 text; it can be UTF-16, with or without a byte order
+ * mark, so it is read in both byte orders. The wrong order, and any other file, gives signs that name nothing.
  */
 function publishedText(bytes) {
   if (!bytes.includes(0)) return bytes.toString("utf8");
-  if (bytes.length < 2) return null;
-  const zeroIn = [false, false];
-  for (let at = bytes.indexOf(0); at !== -1 && !(zeroIn[0] && zeroIn[1]); at = bytes.indexOf(0, at + 1)) zeroIn[at % 2] = true;
-  const mark = bytes.readUInt16BE(0);
-  if (mark === 0xfffe || (mark !== 0xfeff && !zeroIn[0])) return new TextDecoder("utf-16le").decode(bytes);
-  if (mark === 0xfeff || !zeroIn[1]) return new TextDecoder("utf-16be").decode(bytes);
-  return null;
+  return ["utf-16le", "utf-16be"].map((order) => new TextDecoder(order).decode(bytes)).join("\n");
 }
 
 export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseline: givenBaseline }) {
@@ -789,14 +782,13 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   const inScope = scopedFiles(allFiles, pkg);
   const inScopeSource = inScope.filter(isSourceFile);
   // cinatra#7012: the private name and internal host rules read the files npm publishes,
-  // whatever their ending. A file that is no text is not read (`publishedText`). Without npm's
+  // whatever their ending (`publishedText`). Without npm's
   // list they read nothing, and `checkPacklist` fails the package.
   // npm's list for this run: made once, here, and handed on. The next run makes its own.
   const packlist = resolvePacklist(packageDir);
   const publishedTexts = new Map();
   for (const rel of packlist.files ?? []) {
-    const text = publishedText(readFileSync(join(packageDir, rel)));
-    if (text !== null) publishedTexts.set(rel, text);
+    publishedTexts.set(rel, publishedText(readFileSync(join(packageDir, rel))));
   }
   // cinatra#5331: every regular file of the package tree (`uiImportFiles`), read
   // by the UI imports rule, the sharing panels rule and the setup page files rule.

@@ -77,38 +77,39 @@ it("reports an address of each private range, and none right outside it (cinatra
   expect(range(10)).toEqual(between(0, 255));
   expect(range(192)).toEqual([168]);
   expect(refuses(172, 31, 255, 255)).toEqual(["hygiene.internal-hostname-reference"]);
-  expect([...range(1172), ...range(1100)]).toEqual([]);
+  for (const other of [9, 11, 99, 101, 171, 173, 191, 193, 1172, 1100]) expect(range(other), other).toEqual([]);
 });
 
 it("reads an address and the internal host name between the signs of a text, and not as a part of a word or a number (cinatra#8725)", async () => {
   const { checkHygiene } = await rules();
   const refused = (text) => checkHygiene(() => text, ["README.md"]).map((f) => f.rule);
   const names = [[10, 0, 0, 1], [172, 16, 0, 1], [192, 168, 0, 1], [100, 64, 0, 1]].map((parts) => parts.join("."));
-  for (const name of [...names, "made-up.internal.cinatra.ai"]) {
-    for (const text of [name, `_${name}_`, `__${name}__`, `*${name}*`, `(${name})`, `It is ${name}.`]) {
+  for (const name of [...names, "made-up.internal.cinatra.ai", "internal.cinatra.ai"]) {
+    for (const text of [name, `_${name}_`, `__${name}__`, `*${name}*`, `(${name})`, `It is ${name}.`, `"Hosts:\\n${name}\\n"`, `?next=http%3A%2F%2F${name}%2F`, `me@${name}:80/a`]) {
       expect(refused(text), text).toEqual(["hygiene.internal-hostname-reference"]);
     }
-    expect(refused(`${name}x`), name).toEqual([]);
+    for (const text of [`${name}x`, `${name}X`]) expect(refused(text), text).toEqual([]);
   }
-  for (const name of names) for (const text of [`v${name}`, `5${name}`, `${name}234`]) expect(refused(text), text).toEqual([]);
+  for (const name of names) for (const text of [`v${name}`, `V${name}`, `5${name}`, `${name}234`]) expect(refused(text), text).toEqual([]);
+  for (const text of ["myinternal.cinatra.ai", "my-internal.cinatra.ai"]) expect(refused(text), text).toEqual([]);
 });
 
-it("reads the internal host name and a private repository name in capitals too (cinatra#8725)", async () => {
+it("reads the internal host name in capitals, and a private repository name in capitals and in emphasis (cinatra#8725)", async () => {
   const { checkHygiene } = await rules();
   const refused = (text) => checkHygiene(() => text, ["README.md"]).map((f) => f.rule);
   for (const text of ["MADE-UP.INTERNAL.CINATRA.AI", "_made-up.Internal.Cinatra.ai_"]) expect(refused(text), text).toEqual(["hygiene.internal-hostname-reference"]);
   for (const slug of PRIVATE_ORG_REPO_SLUGS) {
-    expect(refused(`see ${slug.toUpperCase()}.`), slug).toEqual(["hygiene.private-repo-reference"]);
-    expect(refused(`see ${slug.toUpperCase()}-PRIMITIVES.`), slug).toEqual([]);
+    for (const text of [slug.toUpperCase(), `_${slug}_`, `__${slug}__`, `_${slug}.git_`]) expect(refused(`see ${text}.`), text).toEqual(["hygiene.private-repo-reference"]);
+    for (const text of [`${slug.toUpperCase()}-PRIMITIVES`, `${slug}_tools`, `${slug}__tools`]) expect(refused(`see ${text}.`), text).toEqual([]);
   }
 });
 
-it("reads a published text in UTF-16, with and without a mark, and no file that is no text (cinatra#8725)", async () => {
+it("reads a published text in UTF-16, with and without a mark, and another file with a zero byte not as UTF-8 (cinatra#8725)", async () => {
   const { runConformanceGate } = await import("../conformance-gate.mjs");
   const dir = mkdtempSync(join(tmpdir(), "published-texts-"));
   try {
     const address = [172, 16, 0, 1].join(".");
-    const [marked, plain] = ["\uFEFF\u0100 ", ""].map((start) => Buffer.from(`${start}see ${address}`, "utf16le"));
+    const [marked, plain] = ["\uFEFF", "\u2500 "].map((start) => Buffer.from(`${start}see ${address}`, "utf16le"));
     const swapped = (bytes) => Buffer.from(bytes).swap16();
     const files = { "le-mark.md": marked, "le.md": plain, "be-mark.md": swapped(marked), "be.md": swapped(plain), "utf8.md": Buffer.from(address),
       "clean.md": Buffer.from("\uFEFFsee nothing", "utf16le"), "image.bin": Buffer.concat([Buffer.from([1, 0, 0, 0, 7]), Buffer.from(address)]), "zero.bin": Buffer.from([0]) };
@@ -198,7 +199,7 @@ function escapeRegExp(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-const REPO_NAME_CHAR = "[A-Za-z0-9_-]";
+const REPO_NAME_CHAR = "_*[A-Za-z0-9-]";
 const PRIVATE_REPO_NAME_MATCHERS = PRIVATE_ORG_REPO_SLUGS.map((slug) => ({
   slug,
   re: new RegExp(`${escapeRegExp(slug)}(?!${REPO_NAME_CHAR})(?!\\.(?!git(?!${REPO_NAME_CHAR}))${REPO_NAME_CHAR})`),
