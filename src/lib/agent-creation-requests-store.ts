@@ -7,7 +7,7 @@ import {
   ensurePostgresSchema,
   postgresSchema,
 } from "@/lib/database";
-import { takePlaceSql } from "@/lib/extension-submission-limits";
+import { writeSubmission, type SubmissionLimitRefusal } from "@/lib/extension-submission-limits";
 
 // ---------------------------------------------------------------------------
 // agent_creation_request store.
@@ -169,9 +169,8 @@ function rowToRecord(row: Row): AgentCreationRequestRow {
   };
 }
 
-/** Store a new proposal in the place its check holds (cinatra#8895); null, and nothing is written, when the place is gone. */
-export function createAgentCreationRequest(input: {
-  placeId: string;
+/** Store a new proposal, counted in the same transaction (cinatra#8895): the limit when one is reached, and nothing is written. */
+export async function createAgentCreationRequest(input: {
   orgId: string;
   authorId: string;
   packageSlug: string;
@@ -180,37 +179,33 @@ export function createAgentCreationRequest(input: {
   proposalSnapshot: AgentCreationRequestSnapshot;
   reviewReport?: unknown;
   resolvedApproverIds?: string[];
-}): AgentCreationRequestRow | null {
+}): Promise<AgentCreationRequestRow | SubmissionLimitRefusal> {
   ensurePostgresSchema();
   const schema = q();
   const id = randomUUID();
   const snapshotHash = computeSnapshotHash(input.proposalSnapshot);
-  const [created] = runPostgresQueriesSync({
-    connectionString: conn(),
-    queries: [
-      {
-        text: `WITH place AS (${takePlaceSql("$11")})
-INSERT INTO "${schema}"."agent_creation_request" (
+  const refused = await writeSubmission(input, async (tx) => {
+    await tx.query(
+      `INSERT INTO "${schema}"."agent_creation_request" (
   id, org_id, author_id, package_slug, package_name, package_version,
   status, proposal_snapshot, review_report, snapshot_hash, resolved_approver_ids
-) SELECT $1, $2, $3, $4, $5, $6, 'proposed', $7::jsonb, $8::jsonb, $9, $10::jsonb FROM place`,
-        values: [
-          id,
-          input.orgId,
-          input.authorId,
-          input.packageSlug,
-          input.packageName,
-          input.packageVersion,
-          JSON.stringify(input.proposalSnapshot),
-          input.reviewReport ? JSON.stringify(input.reviewReport) : null,
-          snapshotHash,
-          input.resolvedApproverIds ? JSON.stringify(input.resolvedApproverIds) : null,
-          input.placeId,
-        ],
-      },
-    ],
+) VALUES ($1, $2, $3, $4, $5, $6, 'proposed', $7, $8, $9, $10)`,
+      [
+        id,
+        input.orgId,
+        input.authorId,
+        input.packageSlug,
+        input.packageName,
+        input.packageVersion,
+        JSON.stringify(input.proposalSnapshot),
+        input.reviewReport ? JSON.stringify(input.reviewReport) : null,
+        snapshotHash,
+        input.resolvedApproverIds ? JSON.stringify(input.resolvedApproverIds) : null,
+      ],
+    );
+    return null;
   });
-  if ((created?.rowCount ?? 0) !== 1) return null;
+  if (refused) return refused;
   return readAgentCreationRequestById(id, input.orgId)!;
 }
 
@@ -272,10 +267,9 @@ LIMIT ${limitParam}`,
 /** Author-edit a rejected request — re-snapshot, re-hash, transition back to
  *  proposed (reopenable). Allowed only when current status is `rejected`. The
  *  UPDATE names what the edit replaces, `basedOn`: it lands only when the row
- *  is rejected and still holds that snapshot and that review report, and only
- *  in the place the edit's check holds (cinatra#8895); null when that is gone. */
-export function editRejectedRequest(input: {
-  placeId: string;
+ *  is rejected and still holds that snapshot and that review report. It is
+ *  counted in the same transaction (cinatra#8895): the limit when one is reached. */
+export async function editRejectedRequest(input: {
   id: string;
   orgId: string;
   authorId: string;
@@ -284,7 +278,7 @@ export function editRejectedRequest(input: {
   newSnapshot: AgentCreationRequestSnapshot;
   newReviewReport?: unknown;
   packageVersion?: string;
-}): AgentCreationRequestRow | null {
+}): Promise<AgentCreationRequestRow | SubmissionLimitRefusal> {
   const cur = readAgentCreationRequestById(input.id, input.orgId);
   if (!cur) throw new AgentCreationRequestNotFoundError(input.id);
   // The edit read a rejected request, so another status means that it changed since.
@@ -301,12 +295,9 @@ export function editRejectedRequest(input: {
   ensurePostgresSchema();
   const schema = q();
   const newHash = computeSnapshotHash(input.newSnapshot);
-  const [updated] = runPostgresQueriesSync({
-    connectionString: conn(),
-    queries: [
-      {
-        text: `WITH place AS (${takePlaceSql("$9")}), edited AS (
-UPDATE "${schema}"."agent_creation_request"
+  const answer = await writeSubmission(input, async (tx) => {
+    const { rows } = await tx.query(
+      `UPDATE "${schema}"."agent_creation_request"
 SET proposal_snapshot = $3,
     review_report = $4,
     snapshot_hash = $5,
@@ -320,27 +311,24 @@ SET proposal_snapshot = $3,
     updated_at = now()
 WHERE id = $1 AND org_id = $2
   AND status = 'rejected' AND snapshot_hash = $7 AND review_report IS NOT DISTINCT FROM $8::jsonb
-  AND EXISTS (SELECT 1 FROM place) RETURNING id)
-SELECT (SELECT count(*) FROM place)::int AS places, (SELECT count(*) FROM edited)::int AS edits`,
-        values: [
-          input.id,
-          input.orgId,
-          JSON.stringify(input.newSnapshot),
-          input.newReviewReport ? JSON.stringify(input.newReviewReport) : null,
-          newHash,
-          input.packageVersion ?? null,
-          input.basedOn.snapshotHash,
-          input.basedOn.reviewReport ? JSON.stringify(input.basedOn.reviewReport) : null,
-          input.placeId,
-        ],
-      },
-    ],
+RETURNING id`,
+      [
+        input.id,
+        input.orgId,
+        JSON.stringify(input.newSnapshot),
+        input.newReviewReport ? JSON.stringify(input.newReviewReport) : null,
+        newHash,
+        input.packageVersion ?? null,
+        input.basedOn.snapshotHash,
+        input.basedOn.reviewReport ? JSON.stringify(input.basedOn.reviewReport) : null,
+      ],
+    );
+    return rows.length === 1;
   });
+  if (typeof answer === "object") return answer;
   const now = readAgentCreationRequestById(input.id, input.orgId);
   if (!now) throw new AgentCreationRequestNotFoundError(input.id);
-  const landed = updated?.rows?.[0] as { places: number; edits: number } | undefined;
-  if (landed?.edits === 1) return now;
-  if (landed?.places === 0) return null;
+  if (answer) return now;
   throw changed(now.status);
 }
 

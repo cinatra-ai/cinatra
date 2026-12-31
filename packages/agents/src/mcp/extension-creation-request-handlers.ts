@@ -7,6 +7,7 @@ import type {
   ProposedFile,
 } from "@/lib/extension-creation-request-store";
 import type { ProposalFilesVerdict } from "@/lib/extension-creation-request-files";
+import type { SubmissionLimitRefusal } from "@/lib/extension-submission-limits";
 import { buildListPage, decodeCursor } from "@/lib/mcp-pagination";
 import semver from "semver";
 import { z } from "zod";
@@ -30,9 +31,9 @@ import type { ToolMeta } from "./schemas";
 // issue of the epic); the stored report stays empty until then.
 //
 // Limits (cinatra#8895, src/lib/extension-submission-limits.ts): propose and
-// edit each run one automatic check, the file check. Before it they reserve that
-// check, which counts the submissions of every kind, agents included, and
-// refuses by name; the write takes the reserved place.
+// edit each run one automatic check, the file check, which is counted before it
+// runs. The write counts the submissions of every kind, agents included, in its
+// own transaction and answers with the limit that is reached.
 // The list pages in the standard MCP list form (src/lib/mcp-pagination.ts):
 // the answer carries `total` and, while rows remain, the next page's token.
 // ---------------------------------------------------------------------------
@@ -164,8 +165,7 @@ export type ExtensionCreationRequestStore = {
     packageName: string;
     packageVersion: string;
     files: ProposedFile[];
-    placeId: string;
-  }): Promise<ExtensionCreationRequestRow | null>;
+  }): Promise<ExtensionCreationRequestRow | SubmissionLimitRefusal>;
   readById(id: string, orgId: string, kind: ExtensionCreationRequestKind): Promise<ExtensionCreationRequestRow | null>;
   list(input: {
     orgId: string;
@@ -183,8 +183,7 @@ export type ExtensionCreationRequestStore = {
     packageName: string;
     packageVersion: string;
     files: ProposedFile[];
-    placeId: string;
-  }): Promise<ExtensionCreationRequestRow | null>;
+  }): Promise<ExtensionCreationRequestRow | SubmissionLimitRefusal | null>;
 };
 
 export type ExtensionCreationRequestDeps = {
@@ -235,26 +234,18 @@ type KindHandlers = { propose: Handler; edit: Handler; list: Handler; get: Handl
 function handlersFor(kind: ExtensionCreationRequestKind, deps: ExtensionCreationRequestDeps): KindHandlers {
   const store = async () => deps.store ?? (await defaultStore());
   const checkFiles = deps.checkFiles ?? defaultCheckFiles;
-  // The file check, counted before it runs. Without a package to write the place is given back.
+  // The file check, counted before it runs, and then the write.
   const countedCheck = async (
     kind: ExtensionCreationRequestKind,
     who: { userId: string; orgId: string },
     files: ProposedFile[],
-    save: (verdict: Extract<ProposalFilesVerdict, { ok: true }>, placeId: string) => Promise<unknown>,
+    save: (verdict: Extract<ProposalFilesVerdict, { ok: true }>) => Promise<unknown>,
   ): Promise<unknown> => {
-    const { reserveSubmissionCheck, endSubmissionPlace } = await import("@/lib/extension-submission-limits");
-    const reserved = await reserveSubmissionCheck({ orgId: who.orgId, authorId: who.userId, kind });
-    if ("code" in reserved) return reserved;
-    let answered = false;
-    try {
-      const verdict = await checkFiles(kind, files);
-      if (!verdict.ok) return refused(kind, verdict);
-      const answer = await save(verdict, reserved.placeId);
-      answered = true;
-      return answer;
-    } finally {
-      if (!answered) await endSubmissionPlace(reserved.placeId);
-    }
+    const { startSubmissionCheck } = await import("@/lib/extension-submission-limits");
+    const reached = await startSubmissionCheck({ orgId: who.orgId, authorId: who.userId, kind });
+    if (reached) return reached;
+    const verdict = await checkFiles(kind, files);
+    return verdict.ok ? save(verdict) : refused(kind, verdict);
   };
   const notFound = (id: string) => ({ error: `${kind}_creation_request '${id}' not found` });
 
@@ -264,7 +255,7 @@ function handlersFor(kind: ExtensionCreationRequestKind, deps: ExtensionCreation
       const who = identity(req.actor);
       if ("error" in who) return who;
       const s = await store();
-      return countedCheck(kind, who, input.files, async (verdict, placeId) => {
+      return countedCheck(kind, who, input.files, async (verdict) => {
         const row = await s.create({
           orgId: who.orgId,
           authorId: who.userId,
@@ -272,10 +263,8 @@ function handlersFor(kind: ExtensionCreationRequestKind, deps: ExtensionCreation
           packageName: verdict.packageName,
           packageVersion: verdict.packageVersion,
           files: input.files,
-          placeId,
         });
-        if (!row) return (await import("@/lib/extension-submission-limits")).SUBMISSION_CHECK_TOO_LONG;
-        return { request: row };
+        return "code" in row ? row : { request: row };
       });
     },
     edit: async (req) => {
@@ -287,8 +276,8 @@ function handlersFor(kind: ExtensionCreationRequestKind, deps: ExtensionCreation
       if (!cur) return notFound(input.id);
       if (cur.authorId !== who.userId) return { error: "only the original author may edit a rejected request" };
       if (cur.status !== "rejected") return { error: `only a rejected request can be edited; this one is '${cur.status}'` };
-      // The edit reopens the proposal, so it takes a place too.
-      return countedCheck(kind, who, input.files, async (verdict, placeId) => {
+      // The edit reopens the proposal, so it is counted too.
+      return countedCheck(kind, who, input.files, async (verdict) => {
         const row = await s.editRejected({
           id: input.id,
           orgId: who.orgId,
@@ -297,10 +286,9 @@ function handlersFor(kind: ExtensionCreationRequestKind, deps: ExtensionCreation
           packageName: verdict.packageName,
           packageVersion: verdict.packageVersion,
           files: input.files,
-          placeId,
         });
-        if (row) return { request: row };
-        return { error: "Nothing was saved: the request changed meanwhile, or its automatic check took too long. Read it again, then send it again." };
+        if (row) return "code" in row ? row : { request: row };
+        return { error: "Nothing was saved: the request changed meanwhile. Read it again, then send it again." };
       });
     },
     list: async (req) => {

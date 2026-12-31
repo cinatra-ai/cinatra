@@ -35,13 +35,16 @@ vi.mock("../../../packages/agents/src/mcp/handlers", () => ({
 const sql = vi.hoisted(() => ({
   calls: [] as { text: string; values: unknown[] }[],
   respond: null as null | ((text: string, values: unknown[]) => unknown[] | undefined),
+  query: async (text: string, values: unknown[] = []) => {
+    sql.calls.push({ text, values });
+    // Nothing waits for a decision unless a test says so.
+    return { rows: sql.respond?.(text, values) ?? (text.includes("AS open_submissions") ? [{ own: 0, everyone: 0 }] : []) };
+  },
 }));
 vi.mock("@/lib/db/pooled", () => ({
   getPooledDb: () => ({
-    query: async (text: string, values: unknown[]) => {
-      sql.calls.push({ text, values });
-      return { rows: sql.respond?.(text, values) ?? [] };
-    },
+    query: sql.query,
+    connect: async () => ({ query: sql.query, release: () => {} }),
   }),
 }));
 
@@ -56,20 +59,14 @@ type Handler = (req: { primitiveName: string; input: unknown; actor: Record<stri
 const NAMES = ["artifact", "skill"].flatMap((k) => ["propose", "edit", "list", "get"].map((v) => `${k}_creation_request_${v}`));
 
 let rows: Row[];
-/** The places reserved for a check and not taken by a write (cinatra#8895); `refuse` stands for a reached limit. */
-const limits = vi.hoisted(() => ({ places: new Set<string>(), reserved: [] as unknown[], refuse: null as null | Record<string, unknown> }));
-const { places } = limits;
-let writeFails = false;
+/** The checks counted (cinatra#8895); `refuse` stands for a limit reached at the start of a check, `full` for one reached at the write. */
+const limits = vi.hoisted(() => ({ checks: [] as unknown[], refuse: null as null | Record<string, unknown>, full: null as null | Record<string, unknown> }));
 vi.mock("@/lib/extension-submission-limits", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/extension-submission-limits")>()),
-  reserveSubmissionCheck: async (input: unknown) => {
-    limits.reserved.push(input);
-    if (limits.refuse) return limits.refuse;
-    const placeId = `place-${limits.reserved.length}`;
-    limits.places.add(placeId);
-    return { placeId };
+  startSubmissionCheck: async (input: unknown) => {
+    limits.checks.push(input);
+    return limits.refuse;
   },
-  endSubmissionPlace: async (placeId: string) => void limits.places.delete(placeId),
 }));
 let handlers: Record<string, Handler>;
 
@@ -123,11 +120,9 @@ async function loadHandlers(): Promise<Record<string, Handler>> {
   }
   expect(mod?.createExtensionCreationRequestHandlers, "the proposal tools of artifact types and skill packages").toBeTypeOf("function");
   const store = {
-    create: async (input: Row & { placeId: string }) => {
-      if (writeFails) throw new Error("the connection was lost");
-      const { placeId, ...rest } = input;
-      if (!places.delete(placeId)) return null;
-      const row = { ...rest, id: `req-${rows.length + 1}`, status: "proposed" } as Row;
+    create: async (input: Row) => {
+      if (limits.full) return limits.full;
+      const row = { ...input, id: `req-${rows.length + 1}`, status: "proposed" } as Row;
       rows.push(row);
       return row;
     },
@@ -136,10 +131,10 @@ async function loadHandlers(): Promise<Record<string, Handler>> {
       const all = rows.filter((r) => r.orgId === q.orgId && r.kind === q.kind && (!q.authorId || r.authorId === q.authorId)).reverse();
       return { rows: all.slice(q.offset, q.offset + q.limit), total: all.length };
     },
-    editRejected: async (input: Row & { placeId: string }) => {
-      if (writeFails) throw new Error("the connection was lost");
+    editRejected: async (input: Row) => {
+      if (limits.full) return limits.full;
       const row = rows.find((r) => r.id === input.id && r.status === "rejected" && r.authorId === input.authorId);
-      if (!places.delete(input.placeId) || !row) return null;
+      if (!row) return null;
       Object.assign(row, { files: input.files, status: "proposed" });
       return row;
     },
@@ -149,9 +144,9 @@ async function loadHandlers(): Promise<Record<string, Handler>> {
 
 beforeEach(() => {
   sql.respond = null;
-  places.clear();
-  limits.reserved.length = 0;
+  limits.checks.length = 0;
   limits.refuse = null;
+  limits.full = null;
   rows = [];
   handlers = {};
   liveTools.created = 0;
@@ -336,9 +331,10 @@ describe("cinatra#6304 — the file set of a proposal is untrusted input (securi
     await store!.readExtensionCreationRequestById!("req-1", "org-example", "skill");
     await store!.listExtensionCreationRequests!({ orgId: "org-example", kind: "artifact", authorId: "user-member", limit: 20, offset: 40 });
     await store!.editRejectedExtensionCreationRequest!({
-      id: "req-1", orgId: "org-example", kind: "skill", authorId: "user-member", packageName: "@example/x", packageVersion: "0.1.0", files: [], placeId: "place-1",
+      id: "req-1", orgId: "org-example", kind: "skill", authorId: "user-member", packageName: "@example/x", packageVersion: "0.1.0", files: [],
     });
-    const [read, list, listCount, edit] = sql.calls;
+    const [read, list, listCount, ...write] = sql.calls;
+    const edit = write.at(-2);
     expect(read!.text).toMatch(/WHERE id = \$1 AND org_id = \$2 AND kind = \$3$/);
     expect(read!.values).toEqual(["req-1", "org-example", "skill"]);
     expect(list!.text).toMatch(/WHERE org_id = \$1 AND kind = \$2 AND author_id = \$3 /);
@@ -349,24 +345,34 @@ describe("cinatra#6304 — the file set of a proposal is untrusted input (securi
     expect(listCount!.text).toMatch(/^SELECT count\(\*\) AS count FROM .* WHERE org_id = \$1 AND kind = \$2 AND author_id = \$3$/);
     expect(edit!.text).toMatch(/WHERE id = \$1 AND org_id = \$2 AND kind = \$3 AND author_id = \$4 AND status = 'rejected'/);
     expect(edit!.values.slice(0, 4)).toEqual(["req-1", "org-example", "skill", "user-member"]);
-    // Reopening takes the place its check holds, in the same statement.
-    expect(edit!.text).toMatch(/^WITH place AS \(UPDATE .*"extension_submission_check" SET running_until = NULL WHERE id = \$10 AND running_until > /);
-    expect(edit!.text).toMatch(/AND EXISTS \(SELECT 1 FROM place\)/);
-    expect(edit!.values.slice(9)).toEqual(["place-1"]);
+    // Reopening is counted in the transaction that writes, under the lock of the organization.
+    expect(write.map((c) => c.text)).toEqual([
+      expect.stringMatching(/^BEGIN/), expect.stringContaining("pg_advisory_xact_lock"), expect.stringContaining('"metadata"'),
+      expect.stringContaining("AS open_submissions"), edit!.text, "COMMIT",
+    ]);
+    expect(write[1]!.values).toEqual(["org-example"]);
   });
 
-  it("the Postgres store writes a new proposal only in the place its check holds, in the same statement", async () => {
-    sql.calls = [];
+  it("the Postgres store writes a new proposal in the transaction that counted, and not at all over a limit", async () => {
     const store = (await import("@/lib/extension-creation-request-store")) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
-    const created = await store.createExtensionCreationRequest!({
-      orgId: "org-example", authorId: "user-member", kind: "skill", packageName: "@example/x", packageVersion: "0.1.0", files: [], placeId: "place-1",
-    });
-    // The recording pool returns no row: the place is gone, nothing was written.
-    expect(created).toBeNull();
-    const [insert] = sql.calls;
-    expect(insert!.text).toMatch(/^WITH place AS \(UPDATE .*"extension_submission_check" SET running_until = NULL WHERE id = \$10 AND running_until > .*\)\nINSERT INTO .*\nSELECT .* FROM place\n/);
-    expect(insert!.values.slice(1, 4)).toEqual(["org-example", "user-member", "skill"]);
-    expect(insert!.values.slice(9)).toEqual(["place-1"]);
+    const create = () => {
+      sql.calls = [];
+      return store.createExtensionCreationRequest!({
+        orgId: "org-example", authorId: "user-member", kind: "skill", packageName: "@example/x", packageVersion: "0.1.0", files: [],
+      });
+    };
+    sql.respond = (text, values) => (text.startsWith("INSERT INTO") ? [{ id: values[0], org_id: values[1], status: "proposed" }] : undefined);
+    expect(await create()).toMatchObject({ orgId: "org-example", status: "proposed" });
+    expect(sql.calls.map((c) => c.text)).toEqual([
+      expect.stringMatching(/^BEGIN/), expect.stringContaining("pg_advisory_xact_lock"), expect.stringContaining('"metadata"'),
+      expect.stringContaining("AS open_submissions"), expect.stringMatching(/^INSERT INTO /), "COMMIT",
+    ]);
+    expect(sql.calls[4]!.values.slice(1, 4)).toEqual(["org-example", "user-member", "skill"]);
+
+    sql.respond = (text) =>
+      text.includes('"metadata"') ? [{ value: '{"openPerPerson":2}' }] : text.includes("AS open_submissions") ? [{ own: 2, everyone: 2 }] : undefined;
+    expect(await create()).toMatchObject({ code: "extension_submission_limit_reached", limit: "openPerPerson", max: 2 });
+    expect(sql.calls.some((c) => c.text.startsWith("INSERT INTO"))).toBe(false);
   });
 });
 
@@ -455,7 +461,7 @@ describe("cinatra#6304 — the proposed package.json cannot make npm read outsid
   });
 });
 
-describe("cinatra#6304 — each proposal reserves its check (cinatra#8895) and the list pages (first review of #6501)", () => {
+describe("cinatra#6304 — each proposal counts its check (cinatra#8895) and the list pages (first review of #6501)", () => {
   /** A stored proposal of `kind`, written straight into the stand-in store. */
   const seed = (n: number, over: Partial<Row>) => {
     for (let i = 0; i < n; i++) {
@@ -463,15 +469,14 @@ describe("cinatra#6304 — each proposal reserves its check (cinatra#8895) and t
     }
   };
 
-  it("propose and edit reserve one check of their kind, and a stored proposal takes the place", async () => {
+  it("propose and edit count one check of their kind each", async () => {
     handlers = await loadHandlers();
     await call("skill_creation_request_propose", { files: skillFiles() });
     await call("artifact_creation_request_propose", { files: artifactFiles() });
     rows[0]!.status = "rejected";
     await call("skill_creation_request_edit", { id: rows[0]!.id, files: skillFiles() });
-    expect(limits.reserved).toEqual(["skill", "artifact", "skill"].map((kind) => ({ orgId: "org-example", authorId: "user-member", kind })));
+    expect(limits.checks).toEqual(["skill", "artifact", "skill"].map((kind) => ({ orgId: "org-example", authorId: "user-member", kind })));
     expect(rows.map((r) => r.status)).toEqual(["proposed", "proposed"]);
-    expect(places.size).toBe(0);
   });
 
   it("a reached limit refuses both, an administrator's too, before the file check and any write", async () => {
@@ -486,35 +491,19 @@ describe("cinatra#6304 — each proposal reserves its check (cinatra#8895) and t
     expect(rows.map((r) => r.status)).toEqual(["rejected"]);
   });
 
-  it("a write that throws gives the place back", async () => {
+  it("a limit reached while the file check ran is the answer of the write, and a request that changed meanwhile is told", async () => {
     handlers = await loadHandlers();
     seed(1, { status: "rejected" });
-    writeFails = true;
-    try {
-      await expect(call("skill_creation_request_propose", { files: skillFiles() })).rejects.toThrow("the connection was lost");
-      await expect(call("skill_creation_request_edit", { id: "seed-1", files: skillFiles() })).rejects.toThrow("the connection was lost");
-    } finally {
-      writeFails = false;
-    }
-    expect([limits.reserved.length, places.size]).toEqual([2, 0]);
-  });
-
-  it("a refused package gives its place back, and a lost place stores nothing", async () => {
-    handlers = await loadHandlers();
-    expect((await call("skill_creation_request_propose", { files: [] })).code).toBe("proposal_refused");
-    expect([limits.reserved.length, places.size]).toEqual([1, 0]);
-    seed(1, { status: "rejected" });
-    const lose = vi.spyOn(places, "delete").mockReturnValue(false);
-    const proposed = await call("skill_creation_request_propose", { files: skillFiles() });
-    const edited = await call("skill_creation_request_edit", { id: "seed-1", files: skillFiles() });
-    lose.mockRestore();
-    expect(proposed).toEqual({
-      code: "extension_submission_check_too_long",
-      error: "Nothing was saved, because the automatic check took too long. Send this again.",
-    });
-    expect(edited).toEqual({
-      error: "Nothing was saved: the request changed meanwhile, or its automatic check took too long. Read it again, then send it again.",
-    });
+    limits.full = { code: "extension_submission_limit_reached", limit: "openInOrganization", max: 5, error: "reached" };
+    const proposed = await call("skill_creation_request_propose", { files: skillFiles() }).catch(String);
+    const edited = await call("skill_creation_request_edit", { id: "seed-1", files: skillFiles() }).catch(String);
+    expect([proposed, edited]).toEqual([limits.full, limits.full]);
+    expect(limits.checks).toHaveLength(2);
+    limits.full = null;
+    const find = vi.spyOn(rows, "find").mockReturnValueOnce(rows[0]).mockReturnValueOnce(undefined);
+    const changed = await call("skill_creation_request_edit", { id: "seed-1", files: skillFiles() });
+    find.mockRestore();
+    expect(changed).toEqual({ error: "Nothing was saved: the request changed meanwhile. Read it again, then send it again." });
     expect(rows.map((r) => r.status)).toEqual(["rejected"]);
   });
 

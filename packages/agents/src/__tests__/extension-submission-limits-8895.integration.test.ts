@@ -1,6 +1,6 @@
 // cinatra#8895 — the three limits on submissions, on Postgres and through the tools the chat calls:
-// an agent, a skill and an artifact type count together, an empty limit is no limit, and two calls
-// at the same moment never pass a limit that has room for one.
+// an agent, a skill and an artifact type count together, an empty limit is no limit, and no two
+// writers that add to a count ever pass a limit that has room for one, however long one of them waits.
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -61,21 +61,58 @@ async function submit(kind: Kind, userId = "user-fennel"): Promise<Answer> {
     }, userId),
   )) as Answer;
 }
+/** Change a rejected submission, which sends it for approval again. */
+async function change(kind: Kind, id: string, userId = "user-fennel"): Promise<Answer> {
+  if (kind !== "agent") return (await other[`${kind}_creation_request_edit`]!(request("", { id, files: [] }, userId))) as Answer;
+  return (await handleAgentCreationRequestEdit(request("agent_creation_request_edit", { id, packageVersion: "0.2.0" }, userId))) as Answer;
+}
+const tableOf = (kind: Kind) => `"${schema}"."${kind === "agent" ? "agent" : "extension"}_creation_request"`;
 const openCount = async () =>
   Number(
     (
       await sql(
-        `SELECT (SELECT count(*) FROM "${schema}"."agent_creation_request" WHERE org_id = $1 AND status = 'proposed')
-           + (SELECT count(*) FROM "${schema}"."extension_creation_request" WHERE org_id = $1 AND status = 'proposed') AS n`,
+        `SELECT (SELECT count(*) FROM ${tableOf("agent")} WHERE org_id = $1 AND status = 'proposed')
+           + (SELECT count(*) FROM ${tableOf("skill")} WHERE org_id = $1 AND status = 'proposed') AS n`,
         [org],
       )
     )[0].n,
   );
+const checkCount = async () => (await sql(`SELECT count(*)::int AS n FROM "${schema}"."extension_submission_check" WHERE org_id = $1`, [org]))[0].n as number;
 const rejectAll = async () => {
-  for (const table of ["agent_creation_request", "extension_creation_request"]) {
-    await sql(`UPDATE "${schema}"."${table}" SET status = 'rejected' WHERE org_id = $1`, [org]);
-  }
+  for (const kind of ["agent", "skill"] as const) await sql(`UPDATE ${tableOf(kind)} SET status = 'rejected' WHERE org_id = $1`, [org]);
 };
+
+/** Everything that adds to a count: a new submission and a change of a rejected one, of every kind. */
+const WRITERS = KINDS.flatMap((kind) => [`new ${kind}`, `changed ${kind}`] as const);
+type Writer = (typeof WRITERS)[number];
+/** Make the writer ready; what it returns sends it. */
+async function ready(writer: Writer, userId: string): Promise<() => Promise<Answer>> {
+  const [act, kind] = writer.split(" ") as ["new" | "changed", Kind];
+  if (act === "new") return () => submit(kind, userId);
+  expect((await submit(kind, userId)).code).toBeUndefined();
+  const [{ id }] = await sql(`UPDATE ${tableOf(kind)} SET status = 'rejected' WHERE org_id = $1 AND author_id = $2 AND status = 'proposed' RETURNING id`, [
+    org,
+    userId,
+  ]);
+  return () => change(kind, id, userId);
+}
+/** Hold what `text` locks in a session of its own. */
+async function hold(text: string, values: unknown[]) {
+  const session = await pool.connect();
+  await session.query("BEGIN");
+  await session.query(text, values);
+  const pid = Number((await session.query("SELECT pg_backend_pid() AS pid")).rows[0].pid);
+  return {
+    /** How many sessions wait for this one. */
+    waiting: async () => (await sql("SELECT count(*)::int AS n FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))", [pid]))[0].n as number,
+    release: async () => {
+      await session.query("COMMIT");
+      session.release();
+    },
+  };
+}
+const holdOrganization = () => hold("SELECT pg_advisory_xact_lock(hashtext('cinatra-extension-submissions'), hashtext($1))", [org]);
+const soon = { timeout: 10_000, interval: 20 };
 
 describe.skipIf(!url)("cinatra#8895 — the limits on submissions of every kind", () => {
   beforeAll(async () => {
@@ -95,9 +132,21 @@ describe.skipIf(!url)("cinatra#8895 — the limits on submissions of every kind"
     await sql(`DELETE FROM "${schema}"."metadata" WHERE key = $1`, [SETTING]);
   });
 
-  it("a new instance has no limit: more pass than any limit there was", async () => {
-    for (let i = 0; i < 27; i++) expect((await submit(KINDS[i % 3]!)).code, `submission ${i + 1}`).toBeUndefined();
-    expect(await openCount()).toBe(27);
+  // Each limit there was before, alone: 5 open of a kind for one person, 25 open of a kind in the
+  // organization, 10 reviews of agents for one person in a time window.
+  it.each(KINDS)("a new instance has no limit on what one person has open: %s", async (kind) => {
+    for (let i = 1; i <= 6; i++) expect((await submit(kind)).code, `submission ${i}`).toBeUndefined();
+    expect(await openCount()).toBe(6);
+  });
+  it.each(KINDS)("a new instance has no limit on what the organization has open: %s", async (kind) => {
+    for (let i = 1; i <= 26; i++) expect((await submit(kind, `user-${i}`)).code, `submission ${i}`).toBeUndefined();
+    expect(await openCount()).toBe(26);
+  });
+  it.each(KINDS)("a new instance has no limit on the checks of one person: %s", async (kind) => {
+    hooks.blockers = [{ source: "rule-check", severity: "blocker", code: "made_up", message: "refused" }];
+    const refused = kind === "agent" ? "review_blocked" : "proposal_refused";
+    for (let i = 1; i <= 11; i++) expect((await submit(kind)).code, `check ${i}`).toBe(refused);
+    expect(await openCount()).toBe(0);
   });
 
   it("open submissions per person: the three kinds count together, and the next one is refused with the sentence", async () => {
@@ -166,78 +215,107 @@ WHERE id = (SELECT id FROM "${schema}"."extension_submission_check" WHERE org_id
     expect((await submit("skill")).limit).toBe("checksPerPersonIn24Hours");
   });
 
-  const pairs: Array<[Kind, Kind]> = [["agent", "agent"], ["agent", "skill"], ["skill", "artifact"], ["artifact", "artifact"]];
-  const oneRoom: Limits[] = [{ openPerPerson: 1 }, { openInOrganization: 1 }, { checksPerPersonIn24Hours: 1 }];
-  it.each(pairs.flatMap((pair) => oneRoom.map((limits) => [...pair, limits] as const)))(
-    "two at the same moment, %s and %s, with room for one: %o",
-    async (first, second, limits) => {
-      await setLimits(limits);
-      for (let round = 0; round < 5; round++) {
-        org = `org-${randomUUID()}`;
-        // A passed check goes on only when the other call has its answer or is in its check too.
-        let reached = 0;
-        let open!: () => void;
-        const both = new Promise<void>((resolve) => (open = resolve));
-        const arrive = () => void (++reached === 2 && open());
-        hooks.duringCheck = async () => {
-          arrive();
-          await both;
-        };
-        const send = async (kind: Kind) => {
-          const answer = await submit(kind);
-          if (answer.code) arrive();
-          return answer;
-        };
-        const answers = await Promise.all([send(first), send(second)]);
-        expect(answers.map((a) => a.limit).filter(Boolean)).toEqual(Object.keys(limits));
-        expect(await openCount()).toBe(1);
+  const pairs = WRITERS.flatMap((first, i) => WRITERS.slice(i).map((second) => [first, second] as const));
+
+  it.each(pairs.flatMap(([first, second]) => (["openPerPerson", "openInOrganization"] as const).map((limit) => ({ first, second, limit }))))(
+    "both checked and then written at the same moment, with room for one: $first, $second, $limit",
+    async ({ first, second, limit }) => {
+      const users = limit === "openPerPerson" ? ["user-fennel", "user-fennel"] : ["user-fennel", "user-moss"];
+      const send = [await ready(first, users[0]!), await ready(second, users[1]!)];
+      await setLimits({ [limit]: 1 });
+      // Both have started, so both had room; then both reach their write while another session holds the lock.
+      let started = 0;
+      let open!: () => void;
+      const both = new Promise<void>((resolve) => (open = resolve));
+      const locked = both.then(holdOrganization);
+      hooks.duringCheck = async () => {
+        if (++started === 2) open();
+        await locked;
+      };
+      const answers = Promise.all(send.map((go) => go()));
+      const held = await locked;
+      try {
+        await vi.waitFor(async () => expect(await held.waiting()).toBe(2), soon);
+        expect(await openCount()).toBe(0);
+      } finally {
+        await held.release();
       }
+      expect((await answers).map((a) => a.limit).filter(Boolean)).toEqual([limit]);
+      expect(await openCount()).toBe(1);
     },
   );
 
-  it("two at the same moment while another process holds the lock both wait, and one passes", async () => {
-    await setLimits({ openInOrganization: 1 });
-    const holder = await pool.connect();
-    await holder.query("BEGIN");
-    await holder.query("SELECT pg_advisory_xact_lock(hashtext('cinatra-extension-submissions'), hashtext($1))", [org]);
-    let done = 0;
-    const calls = [submit("skill"), submit("artifact")].map((call) => call.finally(() => done++));
-    await vi.waitFor(async () => {
-      const [{ n }] = await sql("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted");
-      expect(n).toBeGreaterThanOrEqual(2);
-    });
-    expect(done).toBe(0);
-    await holder.query("COMMIT");
-    holder.release();
-    expect((await Promise.all(calls)).filter((a) => a.limit === "openInOrganization")).toHaveLength(1);
-    expect(await openCount()).toBe(1);
-  });
-
-  it("a check without a submission gives its place back at once", async () => {
-    await setLimits({ openPerPerson: 1 });
-    for (const kind of KINDS) {
-      hooks.blockers = [{ source: "rule-check", severity: "blocker", code: "made_up", message: "refused" }];
-      expect((await submit(kind)).error, kind).toBeDefined();
-      hooks.blockers = [];
-      hooks.duringCheck = async () => {
-        throw new Error("the check broke");
-      };
-      if (kind !== "agent") await expect(submit(kind)).rejects.toThrow("the check broke");
-      hooks.duringCheck = null;
+  it.each(pairs)("both started at the same moment, with room for one check: %s, %s", async (first, second) => {
+    const send = [await ready(first, "user-fennel"), await ready(second, "user-fennel")];
+    await sql(`DELETE FROM "${schema}"."extension_submission_check" WHERE org_id = $1`, [org]);
+    await setLimits({ checksPerPersonIn24Hours: 1 });
+    const held = await holdOrganization();
+    const answers = Promise.all(send.map((go) => go()));
+    try {
+      await vi.waitFor(async () => expect(await held.waiting()).toBe(2), soon);
+      expect(await checkCount()).toBe(0);
+    } finally {
+      await held.release();
     }
-    expect((await submit("agent")).code).toBeUndefined();
+    expect((await answers).map((a) => a.limit).filter(Boolean)).toEqual(["checksPerPersonIn24Hours"]);
+    expect([await checkCount(), await openCount()]).toEqual([1, 1]);
   });
 
-  it.each(KINDS)("a check that outlives its place stores nothing: %s", async (kind) => {
+  it.each(KINDS.flatMap((kind) => WRITERS.map((second) => [kind, second] as const)))(
+    "a changed %s whose write waits for its row keeps the count closed until it is saved: %s",
+    async (kind, second) => {
+      const first = await ready(`changed ${kind}`, "user-fennel");
+      const [{ id }] = await sql(`SELECT id FROM ${tableOf(kind)} WHERE org_id = $1`, [org]);
+      const next = await ready(second, "user-moss");
+      await setLimits({ openInOrganization: 1 });
+      const row = await hold(`SELECT 1 FROM ${tableOf(kind)} WHERE id = $1 FOR UPDATE`, [id]);
+      let answered = 0;
+      const answers: Promise<Answer>[] = [];
+      try {
+        answers.push(first().finally(() => answered++));
+        await vi.waitFor(async () => expect(await row.waiting()).toBe(1), soon);
+        answers.push(next().finally(() => answered++));
+        // The second waits for the first, whatever time that takes; it is not counted beside it.
+        await vi.waitFor(
+          async () =>
+            expect(
+              (
+                await sql(
+                  `SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+                     AND objid = (hashtext($1)::bigint & 4294967295)::oid`,
+                  [org],
+                )
+              )[0].n,
+            ).toBe(1),
+          soon,
+        );
+        expect(answered).toBe(0);
+      } finally {
+        await row.release();
+      }
+      expect((await Promise.all(answers)).map((a) => a.limit)).toEqual([undefined, "openInOrganization"]);
+      expect(await openCount()).toBe(1);
+    },
+  );
+
+  it.each(KINDS)("a check that breaks is counted and stores nothing: %s", async (kind) => {
     await setLimits({ openPerPerson: 1 });
+    const send = await ready(`changed ${kind}`, "user-fennel");
+    const before = await checkCount();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     hooks.duringCheck = async () => {
-      await sql(`UPDATE "${schema}"."extension_submission_check" SET running_until = clock_timestamp() - interval '1 hour' WHERE org_id = $1`, [org]);
+      throw new Error("the check broke");
     };
-    expect(await submit(kind)).toEqual({
-      code: "extension_submission_check_too_long",
-      error: "Nothing was saved, because the automatic check took too long. Send this again.",
-    });
-    expect(await openCount()).toBe(0);
+    const answers = [await submit(kind).catch(String), await send().catch(String)];
+    log.mockRestore();
+    expect(answers).toEqual(
+      kind === "agent"
+        ? [expect.objectContaining({ code: "review_report_missing" }), expect.objectContaining({ code: "review_report_missing" })]
+        : ["Error: the check broke", "Error: the check broke"],
+    );
+    expect([await openCount(), (await checkCount()) - before]).toEqual([0, 2]);
+    hooks.duringCheck = null;
+    expect((await submit(kind)).code).toBeUndefined();
   });
 
   it("a stored limit that cannot be read is an error, never no limit", async () => {

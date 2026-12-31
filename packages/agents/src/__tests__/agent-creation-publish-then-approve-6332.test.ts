@@ -95,12 +95,9 @@ vi.mock("@/lib/agent-creation-requests-store", () => storeMock);
 
 vi.mock("@/lib/authz/audit", () => ({ logAuditEventStrict: vi.fn(async () => ({ id: "audit" })) }));
 // cinatra#8895 — the limits on submissions have their own test, on Postgres.
-const placesMock = vi.hoisted(() => ({
-  reserveSubmissionCheck: vi.fn(async (): Promise<Record<string, unknown>> => ({ placeId: "place-1" })),
-  endSubmissionPlace: vi.fn(async () => {}),
-  SUBMISSION_CHECK_TOO_LONG: { code: "extension_submission_check_too_long", error: "too long" },
+vi.mock("@/lib/extension-submission-limits", () => ({
+  startSubmissionCheck: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
 }));
-vi.mock("@/lib/extension-submission-limits", () => placesMock);
 vi.mock("@/lib/database", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/database")>()),
   readConnectorConfigFromDatabase: vi.fn(() => state.config),
@@ -516,8 +513,6 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
     expect(registry.puts).toEqual([]);
     expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
-    // Each refused filing gave back the place its check held (cinatra#8895).
-    expect(placesMock.endSubmissionPlace).toHaveBeenCalledTimes(2);
   });
 
   it("a proposal with warnings and review-agent advice only is filed and published", async () => {
@@ -553,7 +548,6 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(state.rows.get(id)!.status).toBe("rejected");
     expect(Object.keys(packument("@fixture-ns/lantern-notes-agent")!.versions)).toEqual(["0.1.0"]);
     expect(createNotificationForRecipient).not.toHaveBeenCalled();
-    expect(placesMock.endSubmissionPlace).toHaveBeenCalledTimes(1);
 
     reviewWith({});
     const edited = await edit("0.2.0");

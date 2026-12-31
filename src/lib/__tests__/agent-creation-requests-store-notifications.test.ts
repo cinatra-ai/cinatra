@@ -39,6 +39,17 @@ vi.mock("@/lib/postgres-sync", () => ({
   ),
 }));
 
+// cinatra#8895 — the count of the limits has its own test, on Postgres; its transaction answers as the bridge does.
+vi.mock("@/lib/extension-submission-limits", () => ({
+  writeSubmission: (_author: unknown, write: (tx: unknown) => Promise<unknown>) =>
+    write({
+      query: async (text: string, values: unknown[]) => {
+        capturedQueries.push({ text, values });
+        return cannedResults.shift() ?? { rows: [], rowCount: 0 };
+      },
+    }),
+}));
+
 vi.mock("@/lib/database", () => ({
   ensurePostgresSchema: vi.fn(),
   postgresSchema: "cinatra_test",
@@ -185,12 +196,12 @@ describe("markAgentCreationRequestNotificationSent", () => {
 });
 
 describe("editRejectedRequest", () => {
-  it("resets notification_state so the next decision cycle notifies again", () => {
+  it("resets notification_state so the next decision cycle notifies again", async () => {
     cannedResults = [
       // readAgentCreationRequestById (pre-check)
       { rows: [dbRow()], rowCount: 1 },
       // UPDATE
-      { rows: [{ places: 1, edits: 1 }], rowCount: 1 },
+      { rows: [{ id: "req-1" }], rowCount: 1 },
       // readAgentCreationRequestById (returned row)
       {
         rows: [
@@ -206,8 +217,7 @@ describe("editRejectedRequest", () => {
         rowCount: 1,
       },
     ];
-    const row = editRejectedRequest({
-      placeId: "place-1",
+    const row = await editRejectedRequest({
       id: "req-1",
       orgId: "org-1",
       authorId: "user-author",
@@ -217,15 +227,13 @@ describe("editRejectedRequest", () => {
     const update = capturedQueries.find((q) => q.text.includes("SET proposal_snapshot"));
     expect(update).toBeDefined();
     expect(update!.text).toContain("notification_state = NULL");
-    expect(row!.notificationState).toBeNull();
-    expect(row!.status).toBe("proposed");
+    expect(row).toMatchObject({ notificationState: null, status: "proposed" });
   });
 
-  it("is written only to the status, snapshot and review report it was based on", () => {
+  it("is written only to the status, snapshot and review report it was based on", async () => {
     const edit = () =>
       editRejectedRequest({
-        placeId: "place-1",
-        id: "req-1",
+          id: "req-1",
         orgId: "org-1",
         authorId: "user-author",
         basedOn: { snapshotHash: "hash-0", reviewReport: { reviewedAt: "r0" } },
@@ -234,17 +242,17 @@ describe("editRejectedRequest", () => {
     // Pre-check, an UPDATE that finds no such row, and the row as it is now.
     const missed = (now: Record<string, unknown>) => [
       { rows: [dbRow()], rowCount: 1 },
-      { rows: [{ places: 1, edits: 0 }], rowCount: 1 },
+      { rows: [], rowCount: 0 },
       { rows: [dbRow(now)], rowCount: 1 },
     ];
     cannedResults = missed({ snapshot_hash: "hash-1" });
-    expect(edit).toThrow(StaleProposalError);
+    await expect(edit()).rejects.toThrow(StaleProposalError);
     const update = capturedQueries.find((q) => q.text.includes("SET proposal_snapshot"))!;
     expect(update.text).toMatch(
       /WHERE id = \$1 AND org_id = \$2\s+AND status = 'rejected' AND snapshot_hash = \$7 AND review_report IS NOT DISTINCT FROM \$8::jsonb/,
     );
-    expect(update.values.slice(6)).toEqual(["hash-0", JSON.stringify({ reviewedAt: "r0" }), "place-1"]);
+    expect(update.values.slice(6)).toEqual(["hash-0", JSON.stringify({ reviewedAt: "r0" })]);
     cannedResults = missed({ status: "approved" });
-    expect(edit).toThrow(/^The proposal changed since this edit began\. Nothing was saved\. Read the proposal again\.$/);
+    await expect(edit()).rejects.toThrow(/^The proposal changed since this edit began\. Nothing was saved\. Read the proposal again\.$/);
   });
 });

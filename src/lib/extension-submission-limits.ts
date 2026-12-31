@@ -12,19 +12,31 @@ import { getPooledDb } from "@/lib/db/pooled";
 //
 // A limit that is not set is no limit, and none is set on a new instance.
 //
-// Every submission, and every change of a rejected one, runs one automatic
-// check: the fixed rules, and for an agent also the reviewer agents. It calls
-// `reserveSubmissionCheck` before that check. The call counts and writes one
-// row of `extension_submission_check` under a database lock per organization,
-// so of two calls that run at the same moment, in any process, only as many
-// pass as there is room for. The row
-//   - counts as a check of its author for 24 hours, whatever becomes of it;
-//   - holds a place among the open submissions while the check runs. The write
-//     of the submission takes the place in its own statement (`takePlaceSql`),
-//     so the submission is counted at every moment, and once. Without a write
-//     the place is given back (`endSubmissionPlace`), or it ends by itself after
-//     PLACE_MINUTES when the process stopped. A submission is never written
-//     without its place.
+// Whatever counts or adds does both in ONE transaction, under ONE database lock
+// per organization, held until the commit (`underLock`). A person is counted
+// within the organization, so that lock covers all three limits. Of two calls at
+// the same moment, in any process, the second counts what the first committed.
+//
+//   writer                                          the lock
+//   ----------------------------------------------  ------------------------------
+//   the start of a check, of every kind             taken: counts the submissions
+//     (`startSubmissionCheck`)                      and the checks, adds a check
+//   a new agent, skill or artifact type             taken: counts the submissions,
+//     (`writeSubmission`)                           adds one
+//   a changed rejected one, of every kind           taken: the same
+//     (`writeSubmission`)
+//   an approval, a rejection                        not taken: they only take a
+//                                                   submission away, so a count
+//                                                   beside them is never too low
+//   the publish after an approval, the record of a  not taken: they change no
+//     built package or of a sent notification       count
+//   a withdrawal, a deletion of a request           there is none
+//   an install, archive or removal of an extension  changes no request
+//
+// The automatic check itself (the fixed rules, and for an agent the reviewer
+// agents) runs between the two transactions and holds no lock and no place. When
+// it starts, a reached limit saves the person the wait; the count that decides is
+// the one of the write. A check stays counted for 24 hours whatever becomes of it.
 // ---------------------------------------------------------------------------
 
 export type SubmissionKind = "agent" | "artifact" | "skill";
@@ -45,20 +57,10 @@ export const SUBMISSION_LIMIT_LABELS: Record<keyof SubmissionLimits, string> = {
 /** The stored setting, a connector-config row of the instance. */
 export const SUBMISSION_LIMITS_METADATA_KEY = "connector_config:extension_submissions";
 
-const PLACE_MINUTES = 30;
-/** A place counts this much longer than a write may take it, so a write at its last moment is counted. */
-const PLACE_GRACE = "interval '1 minute'";
-
 const schema = (process.env.SUPABASE_SCHEMA?.trim() || "cinatra").replaceAll('"', '""');
 const CHECKS = `"${schema}"."extension_submission_check"`;
 
 const pool = () => getPooledDb({ name: "extension-submission-limits" });
-
-/** The answer when a check ran longer than its place was held. */
-export const SUBMISSION_CHECK_TOO_LONG = {
-  code: "extension_submission_check_too_long",
-  error: "Nothing was saved, because the automatic check took too long. Send this again.",
-} as const;
 
 export type SubmissionLimitRefusal = {
   code: "extension_submission_limit_reached";
@@ -114,24 +116,21 @@ function refusal(limit: keyof SubmissionLimits, max: number, retryAt?: Date): Su
   };
 }
 
-/**
- * Count this automatic check and hold a place for its submission, or refuse by
- * the limit that is reached. Every person is bound, an administrator included.
- */
-export async function reserveSubmissionCheck(input: {
-  orgId: string;
-  authorId: string;
-  kind: SubmissionKind;
-}): Promise<{ placeId: string } | SubmissionLimitRefusal> {
-  const { orgId, authorId, kind } = input;
+type Author = { orgId: string; authorId: string };
+type Rows = { rows: Array<Record<string, unknown>> };
+/** The open transaction, for the statements of a write. */
+export type SubmissionTransaction = { query: (text: string, values?: unknown[]) => Promise<Rows> };
+
+/** Run `work` in one transaction that holds the lock of the organization until its commit. */
+async function underLock<T>(orgId: string, work: (tx: SubmissionTransaction) => Promise<T>): Promise<T> {
   const client = await pool().connect();
   let failed: Error | undefined;
   try {
-    await client.query("BEGIN");
-    // Each statement below reads what is committed when it starts, so it sees
-    // everything the holder of the lock before this one wrote.
+    // Each statement then reads what is committed when it starts, so what follows
+    // the lock sees everything its holder before this one wrote.
+    await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
     await client.query("SELECT pg_advisory_xact_lock(hashtext('cinatra-extension-submissions'), hashtext($1))", [orgId]);
-    const answer = await countAndReserve(client, orgId, authorId, kind);
+    const answer = await work(client);
     await client.query("COMMIT");
     return answer;
   } catch (error) {
@@ -143,80 +142,71 @@ export async function reserveSubmissionCheck(input: {
   }
 }
 
-type Client = { query: (text: string, values: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> };
+async function readLimits(tx: SubmissionTransaction): Promise<SubmissionLimits> {
+  const { rows } = await tx.query(`SELECT value FROM "${schema}"."metadata" WHERE key = $1`, [SUBMISSION_LIMITS_METADATA_KEY]);
+  return submissionLimitsOf((rows[0]?.value as string | undefined) ?? null);
+}
 
-async function countAndReserve(
-  client: Client,
-  orgId: string,
-  authorId: string,
-  kind: SubmissionKind,
-): Promise<{ placeId: string } | SubmissionLimitRefusal> {
-  const setting = await client.query(`SELECT value FROM "${schema}"."metadata" WHERE key = $1`, [SUBMISSION_LIMITS_METADATA_KEY]);
-  const limits = submissionLimitsOf((setting.rows[0]?.value as string | undefined) ?? null);
-
-  // What no limit reads any more: checks older than 24 hours that hold no place.
-  await client.query(
-    `DELETE FROM ${CHECKS} WHERE org_id = $1 AND started_at <= clock_timestamp() - interval '24 hours'
-  AND (running_until IS NULL OR running_until <= clock_timestamp() - ${PLACE_GRACE})`,
-    [orgId],
-  );
-
-  const open = await client.query(
+/** The refusal when no further submission of this person may wait for a decision. */
+async function openRefusal(tx: SubmissionTransaction, limits: SubmissionLimits, { orgId, authorId }: Author): Promise<SubmissionLimitRefusal | null> {
+  const { rows } = await tx.query(
     `SELECT count(*) FILTER (WHERE author_id = $2)::int AS own, count(*)::int AS everyone FROM (
   SELECT author_id FROM "${schema}"."agent_creation_request" WHERE org_id = $1 AND status = 'proposed'
   UNION ALL
   SELECT author_id FROM "${schema}"."extension_creation_request" WHERE org_id = $1 AND status = 'proposed'
-  UNION ALL
-  SELECT author_id FROM ${CHECKS} WHERE org_id = $1 AND running_until > clock_timestamp() - ${PLACE_GRACE}
 ) AS open_submissions`,
     [orgId, authorId],
   );
-  const { own, everyone } = open.rows[0] as { own: number; everyone: number };
+  const { own, everyone } = rows[0] as { own: number; everyone: number };
   if (limits.openPerPerson !== null && own >= limits.openPerPerson) return refusal("openPerPerson", limits.openPerPerson);
   if (limits.openInOrganization !== null && everyone >= limits.openInOrganization) {
     return refusal("openInOrganization", limits.openInOrganization);
   }
+  return null;
+}
 
-  if (limits.checksPerPersonIn24Hours !== null) {
-    // The check that has to leave the 24 hours before there is room again.
-    const last = await client.query(
-      `SELECT started_at + interval '24 hours' AS room_at FROM ${CHECKS}
+/**
+ * Count the automatic check that is about to run, or answer with the limit that
+ * is reached. Every person is bound, an administrator included.
+ */
+export function startSubmissionCheck({ kind, ...author }: Author & { kind: SubmissionKind }): Promise<SubmissionLimitRefusal | null> {
+  return underLock(author.orgId, async (tx) => {
+    const limits = await readLimits(tx);
+    const full = await openRefusal(tx, limits, author);
+    if (full) return full;
+
+    if (limits.checksPerPersonIn24Hours !== null) {
+      // The check that has to leave the 24 hours before there is room again.
+      const last = await tx.query(
+        `SELECT started_at + interval '24 hours' AS room_at FROM ${CHECKS}
 WHERE org_id = $1 AND author_id = $2 AND started_at > clock_timestamp() - interval '24 hours'
 ORDER BY started_at DESC OFFSET $3 LIMIT 1`,
-      [orgId, authorId, limits.checksPerPersonIn24Hours - 1],
-    );
-    if (last.rows[0]) {
-      // The sentence names a whole minute, so the next one is named.
-      const roomAt = (last.rows[0].room_at as Date).getTime();
-      return refusal("checksPerPersonIn24Hours", limits.checksPerPersonIn24Hours, new Date(Math.ceil(roomAt / 60_000) * 60_000));
+        [author.orgId, author.authorId, limits.checksPerPersonIn24Hours - 1],
+      );
+      if (last.rows[0]) {
+        // The sentence names a whole minute, so the next one is named.
+        const roomAt = (last.rows[0].room_at as Date).getTime();
+        return refusal("checksPerPersonIn24Hours", limits.checksPerPersonIn24Hours, new Date(Math.ceil(roomAt / 60_000) * 60_000));
+      }
     }
-  }
 
-  const placeId = randomUUID();
-  await client.query(
-    `INSERT INTO ${CHECKS} (id, org_id, author_id, kind, started_at, running_until)
-VALUES ($1, $2, $3, $4, clock_timestamp(), clock_timestamp() + interval '${PLACE_MINUTES} minutes')`,
-    [placeId, orgId, authorId, kind],
-  );
-  return { placeId };
+    // What no limit reads any more.
+    await tx.query(`DELETE FROM ${CHECKS} WHERE org_id = $1 AND started_at <= clock_timestamp() - interval '24 hours'`, [author.orgId]);
+    await tx.query(`INSERT INTO ${CHECKS} (id, org_id, author_id, kind, started_at) VALUES ($1, $2, $3, $4, clock_timestamp())`, [
+      randomUUID(),
+      author.orgId,
+      author.authorId,
+      kind,
+    ]);
+    return null;
+  });
 }
 
 /**
- * The part of a write that takes the place of its check: it returns a row while
- * the place is held, and gives the place back. `param` is the place's id.
+ * Add one submission that waits for a decision: `write` runs in the transaction
+ * that counted, or not at all when a limit is reached. Every statement that sets
+ * a request to `proposed` goes through here.
  */
-export function takePlaceSql(param: string): string {
-  return `UPDATE ${CHECKS} SET running_until = NULL WHERE id = ${param} AND running_until > clock_timestamp() RETURNING id`;
-}
-
-/**
- * Give the place back when nothing was written; the check stays counted. A
- * failure here never hides the answer of the submission: the place then ends by itself.
- */
-export async function endSubmissionPlace(placeId: string): Promise<void> {
-  try {
-    await pool().query(`UPDATE ${CHECKS} SET running_until = NULL WHERE id = $1`, [placeId]);
-  } catch (error) {
-    console.error("[extension-submissions] a place was not given back:", error instanceof Error ? error.message : String(error));
-  }
+export function writeSubmission<T>(author: Author, write: (tx: SubmissionTransaction) => Promise<T>): Promise<T | SubmissionLimitRefusal> {
+  return underLock(author.orgId, async (tx) => (await openRefusal(tx, await readLimits(tx), author)) ?? (await write(tx)));
 }

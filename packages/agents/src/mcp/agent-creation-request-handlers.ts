@@ -22,7 +22,7 @@ import {
   readConnectorConfigFromDatabase,
   readMetadataValueFromDatabase,
 } from "@/lib/database";
-import { SUBMISSION_CHECK_TOO_LONG, endSubmissionPlace, reserveSubmissionCheck } from "@/lib/extension-submission-limits";
+import { startSubmissionCheck } from "@/lib/extension-submission-limits";
 import { countOtherPlatformAdmins, readUserIsPlatformAdmin } from "@/lib/better-auth-db";
 import { logAuditEventStrict } from "@/lib/authz/audit";
 import {
@@ -339,8 +339,8 @@ export async function handleAgentCreationRequestPropose(
   }
 
   // cinatra#8895 — everything that refuses without a check ran above.
-  const reserved = await reserveSubmissionCheck({ orgId, authorId: userId, kind: "agent" });
-  if ("code" in reserved) return reserved;
+  const reached = await startSubmissionCheck({ orgId, authorId: userId, kind: "agent" });
+  if (reached) return reached;
 
   // Run the existing agent_creation_review primitive
   // on the proposed OAS + package.json + SKILL.md so admins see blockers /
@@ -368,39 +368,27 @@ export async function handleAgentCreationRequestPropose(
     } as any, "agent", { readInstalledAgentFlow: installedAgentFlowReader(orgId) })) as Record<string, unknown>;
     reviewReport = { ...reviewResult, ...(collisionWarning ? { collisionWarning } : {}) };
   } catch (err) {
-    // Non-fatal — admins can still decide on the proposal; surface the failure.
-    reviewReport = {
-      ...(collisionWarning ? { collisionWarning } : {}),
-      reviewError: err instanceof Error ? err.message : String(err),
-    };
+    console.error("[agent_creation_request] the review of a proposal did not finish:", err);
+    reviewReport = { reviewError: err instanceof Error ? err.message : String(err) };
   }
 
-  // cinatra#6341 — a blocker of the fixed rule check: nothing is saved, no
-  // administrator is asked and nothing is published; the author gets the
-  // blockers. Warnings and the review agents' advice still file.
+  // cinatra#6341 — a blocker of the fixed rule check, or a review that did not
+  // finish (cinatra#8895: no approval accepts such a request): nothing is saved,
+  // no administrator is asked and nothing is published; the author gets the
+  // reason. Warnings and the review agents' advice still file.
   const blocked = reviewFilingRefusal(reviewReport, "proposal");
-  if (blocked) {
-    await endSubmissionPlace(reserved.placeId);
-    return { ...blocked };
-  }
+  if (blocked) return { ...blocked };
 
-  let saved: AgentCreationRequestRow | null;
-  try {
-    saved = createAgentCreationRequest({
-      placeId: reserved.placeId,
-      orgId,
-      authorId: userId,
-      packageSlug: input.packageSlug,
-      packageName: input.packageName,
-      packageVersion: input.packageVersion,
-      proposalSnapshot: snapshot,
-      reviewReport: withReviewTime(reviewReport),
-    });
-  } catch (err) {
-    await endSubmissionPlace(reserved.placeId);
-    throw err;
-  }
-  if (!saved) return SUBMISSION_CHECK_TOO_LONG;
+  const saved = await createAgentCreationRequest({
+    orgId,
+    authorId: userId,
+    packageSlug: input.packageSlug,
+    packageName: input.packageName,
+    packageVersion: input.packageVersion,
+    proposalSnapshot: snapshot,
+    reviewReport: withReviewTime(reviewReport),
+  });
+  if ("code" in saved) return saved;
   // cinatra#6332 — the proposal is published to the local registry now, not
   // installed; a build error is answered here, before an admin decides. (The
   // instant grant below publishes it before its approval is recorded.)
@@ -563,8 +551,8 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
   if (editUpdate && "error" in editUpdate) return editUpdate;
   if (editUpdate) newSnapshot.updateOf = recordedUpdateOf(editUpdate.update);
   // cinatra#8895 — everything that refuses without a check ran above.
-  const reserved = await reserveSubmissionCheck({ orgId, authorId: userId, kind: "agent" });
-  if ("code" in reserved) return reserved;
+  const reached = await startSubmissionCheck({ orgId, authorId: userId, kind: "agent" });
+  if (reached) return reached;
   // Rerun review on the edited snapshot (review-report generation also applies to edit).
   let editReviewReport: unknown | undefined;
   try {
@@ -584,19 +572,15 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
       mode: "deterministic",
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any, "agent", { readInstalledAgentFlow: installedAgentFlowReader(orgId) })) as unknown;
-  } catch {
-    editReviewReport = { reviewError: "edit-time review failed; admin should decide based on the snapshot." };
+  } catch (err) {
+    console.error("[agent_creation_request] the review of an edit did not finish:", err);
+    editReviewReport = { reviewError: err instanceof Error ? err.message : String(err) };
   }
   // cinatra#6341 — as at propose: the request stays rejected and nothing is published.
   const editBlocked = reviewFilingRefusal(editReviewReport, "edit");
-  if (editBlocked) {
-    await endSubmissionPlace(reserved.placeId);
-    return { ...editBlocked };
-  }
-  let row: AgentCreationRequestRow | null = null;
+  if (editBlocked) return { ...editBlocked };
   try {
-    row = editRejectedRequest({
-      placeId: reserved.placeId,
+    const row = await editRejectedRequest({
       id: input.id,
       orgId,
       authorId: userId,
@@ -605,13 +589,12 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
       newReviewReport: withReviewTime(editReviewReport),
       packageVersion: editedVersion as string,
     });
-    if (!row) return SUBMISSION_CHECK_TOO_LONG;
+    if ("code" in row) return row;
     // cinatra#6332 — an edited proposal is published as a new version.
     const built = await publishProposalPackage({ request: row, actor: req.actor, orgId });
     if ("error" in built) return toEnvelope(row, { buildError: refusalFor(built, isPlatformAdminActor(req.actor)) });
     return toEnvelope({ ...row, publishResult: built.proposalPackage });
   } catch (err) {
-    if (!row) await endSubmissionPlace(reserved.placeId);
     if (err instanceof InvalidStateTransitionError || err instanceof StaleProposalError) {
       return { error: err.message };
     }
@@ -667,9 +650,9 @@ function readAllowSelfApproval(): boolean {
 // cinatra#6318 — bounds of a proposal's text. The limits on how many submissions
 // may be open and how many checks a person may run hold for every kind together
 // (cinatra#8895, src/lib/extension-submission-limits.ts). The propose and edit
-// handlers reserve the check after everything that refuses without one, and
-// before the creation review, any build and any write. An administrator's
-// decision is never limited: it is what frees a place.
+// handlers start the check after everything that refuses without one, and before
+// the creation review, any build and any write. An administrator's decision is
+// never limited.
 // ---------------------------------------------------------------------------
 
 const PROPOSAL_TEXT_INVALID = "proposal_text_invalid" as const;

@@ -2,7 +2,7 @@ import "server-only";
 
 import { randomUUID, createHash } from "node:crypto";
 import { getPooledDb } from "@/lib/db/pooled";
-import { takePlaceSql } from "@/lib/extension-submission-limits";
+import { writeSubmission, type SubmissionLimitRefusal } from "@/lib/extension-submission-limits";
 
 // ---------------------------------------------------------------------------
 // extension_creation_request store (cinatra#6304).
@@ -96,8 +96,8 @@ export function computeFilesHash(files: ProposedFile[]): string {
 }
 
 /**
- * Store a new proposal in the place its check holds (cinatra#8895). When the
- * place is gone nothing is written and the answer is null.
+ * Store a new proposal, counted in the same transaction (cinatra#8895): the
+ * answer is the limit when one is reached, and nothing is written.
  */
 export async function createExtensionCreationRequest(input: {
   orgId: string;
@@ -107,27 +107,26 @@ export async function createExtensionCreationRequest(input: {
   packageVersion: string;
   files: ProposedFile[];
   reviewReport?: unknown;
-  placeId: string;
-}): Promise<ExtensionCreationRequestRow | null> {
-  const { rows } = await pool().query<Row>(
-    `WITH place AS (${takePlaceSql("$10")})
-INSERT INTO ${TABLE} (id, org_id, author_id, kind, package_name, package_version, status, files, snapshot_hash, review_report)
-SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, 'proposed', $7::jsonb, $8::text, $9::jsonb FROM place
+}): Promise<ExtensionCreationRequestRow | SubmissionLimitRefusal> {
+  return writeSubmission(input, async (tx) => {
+    const { rows } = await tx.query(
+      `INSERT INTO ${TABLE} (id, org_id, author_id, kind, package_name, package_version, status, files, snapshot_hash, review_report)
+VALUES ($1, $2, $3, $4, $5, $6, 'proposed', $7, $8, $9)
 RETURNING *`,
-    [
-      randomUUID(),
-      input.orgId,
-      input.authorId,
-      input.kind,
-      input.packageName,
-      input.packageVersion,
-      JSON.stringify(input.files),
-      computeFilesHash(input.files),
-      input.reviewReport === undefined ? null : JSON.stringify(input.reviewReport),
-      input.placeId,
-    ],
-  );
-  return rows[0] ? toRecord(rows[0]) : null;
+      [
+        randomUUID(),
+        input.orgId,
+        input.authorId,
+        input.kind,
+        input.packageName,
+        input.packageVersion,
+        JSON.stringify(input.files),
+        computeFilesHash(input.files),
+        input.reviewReport === undefined ? null : JSON.stringify(input.reviewReport),
+      ],
+    );
+    return toRecord(rows[0] as Row);
+  });
 }
 
 export async function readExtensionCreationRequestById(
@@ -181,8 +180,8 @@ export async function listExtensionCreationRequests(input: {
 /**
  * The author replaces the files of a REJECTED proposal; it goes back to
  * `proposed` with a fresh hash and its decision fields cleared. Returns null
- * when no rejected row of this author, organization and kind has that id, or
- * when the place the edit's check held is gone (cinatra#8895).
+ * when no rejected row of this author, organization and kind has that id, and
+ * the limit when one is reached (cinatra#8895).
  */
 export async function editRejectedExtensionCreationRequest(input: {
   id: string;
@@ -193,28 +192,26 @@ export async function editRejectedExtensionCreationRequest(input: {
   packageVersion: string;
   files: ProposedFile[];
   reviewReport?: unknown;
-  placeId: string;
-}): Promise<ExtensionCreationRequestRow | null> {
-  const { rows } = await pool().query<Row>(
-    `WITH place AS (${takePlaceSql("$10")})
-UPDATE ${TABLE}
+}): Promise<ExtensionCreationRequestRow | SubmissionLimitRefusal | null> {
+  return writeSubmission(input, async (tx) => {
+    const { rows } = await tx.query(
+      `UPDATE ${TABLE}
 SET files = $5, snapshot_hash = $6, package_name = $7, package_version = $8, review_report = $9,
     status = 'proposed', decided_by = NULL, decided_at = NULL, rejection_reason = NULL, updated_at = now()
 WHERE id = $1 AND org_id = $2 AND kind = $3 AND author_id = $4 AND status = 'rejected'
-  AND EXISTS (SELECT 1 FROM place)
 RETURNING *`,
-    [
-      input.id,
-      input.orgId,
-      input.kind,
-      input.authorId,
-      JSON.stringify(input.files),
-      computeFilesHash(input.files),
-      input.packageName,
-      input.packageVersion,
-      input.reviewReport === undefined ? null : JSON.stringify(input.reviewReport),
-      input.placeId,
-    ],
-  );
-  return rows[0] ? toRecord(rows[0]) : null;
+      [
+        input.id,
+        input.orgId,
+        input.kind,
+        input.authorId,
+        JSON.stringify(input.files),
+        computeFilesHash(input.files),
+        input.packageName,
+        input.packageVersion,
+        input.reviewReport === undefined ? null : JSON.stringify(input.reviewReport),
+      ],
+    );
+    return rows[0] ? toRecord(rows[0] as Row) : null;
+  });
 }

@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const hooks = vi.hoisted(() => ({ duringReview: null as null | (() => Promise<void>), beforeUpdate: null as null | (() => void) }));
+const hooks = vi.hoisted(() => ({ duringReview: null as null | (() => Promise<void>), beforeUpdate: null as null | (() => Promise<void>) }));
 vi.mock("../agent-creation-review", () => ({
   handleAgentCreationReview: vi.fn(async () => {
     const run = hooks.duringReview;
@@ -12,19 +12,16 @@ vi.mock("../agent-creation-review", () => ({
     return { ok: true, blockers: [], warnings: [], suggestions: [], findings: [], ranAdvisoryAgents: [] };
   }),
 }));
-vi.mock("@/lib/postgres-sync", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/postgres-sync")>();
-  return {
-    ...actual,
-    runPostgresQueriesSync: (input: Parameters<typeof actual.runPostgresQueriesSync>[0]) => {
-      if (hooks.beforeUpdate && input.queries.some((q) => /UPDATE[\s\S]*SET proposal_snapshot/.test(q.text))) {
-        const run = hooks.beforeUpdate;
-        hooks.beforeUpdate = null;
-        run();
-      }
-      return actual.runPostgresQueriesSync(input);
-    },
+// The write of an edit begins here, after the edit has read that the request is rejected.
+vi.mock("@/lib/extension-submission-limits", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/extension-submission-limits")>();
+  const writeSubmission: typeof actual.writeSubmission = async (author, write) => {
+    const run = hooks.beforeUpdate;
+    hooks.beforeUpdate = null;
+    await run?.();
+    return actual.writeSubmission(author, write);
   };
+  return { ...actual, writeSubmission };
 });
 
 import {
@@ -34,7 +31,7 @@ import {
   readAgentCreationRequestById,
 } from "@/lib/agent-creation-requests-store";
 import { getPooledDb } from "@/lib/db/pooled";
-import { reserveSubmissionCheck } from "@/lib/extension-submission-limits";
+import type { SubmissionLimitRefusal } from "@/lib/extension-submission-limits";
 import { handleAgentCreationRequestEdit } from "../mcp/agent-creation-request-handlers";
 
 const ORG = `org-${randomUUID()}`;
@@ -45,20 +42,18 @@ const CHANGED =
 const CHANGED_AND_CLOSED = "The proposal changed since this edit began. Nothing was saved. Read the proposal again.";
 const oas = { agentspec_version: "26.1.0", component_type: "Flow", name: "tide notes" };
 
-/** The place a write takes (cinatra#8895). */
-async function place(): Promise<string> {
-  const reserved = await reserveSubmissionCheck({ orgId: ORG, authorId: AUTHOR, kind: "agent" });
-  if ("code" in reserved) throw new Error(reserved.error);
-  return reserved.placeId;
+/** What the store wrote; no limit is set here (cinatra#8895). */
+function written<T extends object>(answer: T | SubmissionLimitRefusal): T {
+  if ("limit" in answer) throw new Error(answer.error);
+  return answer as T;
 }
 async function rejected() {
   const slug = `tide-${randomUUID().slice(0, 8)}`;
-  const row = createAgentCreationRequest({
-    placeId: await place(),
+  const row = written(await createAgentCreationRequest({
     orgId: ORG, authorId: AUTHOR, packageSlug: slug, packageName: `@quarry/${slug}`, packageVersion: "0.1.0",
     proposalSnapshot: { oas, packageJson: { name: `@quarry/${slug}`, version: "0.1.0", license: "MIT" }, skillMd: null },
     reviewReport: { ok: true, blockers: [], reviewedAt: "2026-01-01T00:00:00.000Z" },
-  })!;
+  }));
   reject(row.id);
   return row.id;
 }
@@ -137,13 +132,11 @@ describe.skipIf(!process.env.CINATRA_TEST_DB_URL)("an edit and what happens to i
 
   it("a request that was edited and approved between the edit's check and its write stays approved", async () => {
     const id = await rejected();
-    const placeId = await place();
     const before = await checks();
     // The edit has checked that the request is rejected; another edit and an approval land before it writes.
-    hooks.beforeUpdate = () => {
+    hooks.beforeUpdate = async () => {
       const cur = readAgentCreationRequestById(id, ORG)!;
-      editRejectedRequest({
-        placeId,
+      await editRejectedRequest({
         id, orgId: ORG, authorId: AUTHOR, basedOn: cur, newSnapshot: cur.proposalSnapshot, newReviewReport: cur.reviewReport, packageVersion: "0.2.0",
       });
       decide(id, "approve");

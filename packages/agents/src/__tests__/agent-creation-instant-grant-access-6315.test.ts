@@ -27,9 +27,7 @@ const storeMock = vi.hoisted(() => ({
 vi.mock("@/lib/agent-creation-requests-store", () => storeMock);
 // cinatra#8895 — the limits on submissions have their own test, on Postgres.
 vi.mock("@/lib/extension-submission-limits", () => ({
-  reserveSubmissionCheck: vi.fn(async (): Promise<Record<string, unknown>> => ({ placeId: "place-1" })),
-  endSubmissionPlace: vi.fn(async () => {}),
-  SUBMISSION_CHECK_TOO_LONG: { code: "extension_submission_check_too_long", error: "too long" },
+  startSubmissionCheck: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
 }));
 
 const auditMock = vi.hoisted(() => ({ logAuditEventStrict: vi.fn(async () => ({ id: "audit-1" })) }));
@@ -415,13 +413,13 @@ describe("an administrator's proposal outside the chat (cinatra#6315)", () => {
     expectNothingApproved();
   });
 
-  it("with an access scope and no review report: stays proposed", async () => {
+  it("with an access scope and a review that breaks: nothing is saved (cinatra#8895)", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     vi.mocked(handleAgentCreationReview).mockRejectedValueOnce(new Error("review lane failed"));
-    storeMock.createAgentCreationRequest.mockImplementationOnce((input: Record<string, unknown>) => ({
-      ...ROW, reviewReport: input.reviewReport,
-    }));
     const out = await propose({ ...SAMPLE_INPUT, accessTarget: ORG_TARGET });
-    expect(out).toMatchObject({ code: "review_report_missing", requestId: "req-1", instantGrant: true });
+    log.mockRestore();
+    expect(out).toMatchObject({ code: "review_report_missing" });
+    expect(storeMock.createAgentCreationRequest).not.toHaveBeenCalled();
     expectNothingApproved();
   });
 

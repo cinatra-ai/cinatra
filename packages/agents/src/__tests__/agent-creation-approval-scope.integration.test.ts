@@ -36,6 +36,7 @@
  * Skips without a real DB, like every other *.integration.test.ts here.
  */
 import { describe, it, expect, afterAll, afterEach, beforeAll, vi } from "vitest";
+import type { SubmissionLimitRefusal } from "@/lib/extension-submission-limits";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -385,12 +386,10 @@ function smallestAgent(slug: string): Record<string, unknown> {
   };
 }
 
-/** The place a proposal is stored in (cinatra#8895). */
-async function place(): Promise<string> {
-  const { reserveSubmissionCheck } = await import("@/lib/extension-submission-limits");
-  const reserved = await reserveSubmissionCheck({ orgId: ORG_ID, authorId: AUTHOR_ID, kind: "agent" });
-  if ("code" in reserved) throw new Error(reserved.error);
-  return reserved.placeId;
+/** What the store wrote; no limit is set here (cinatra#8895). */
+function written<T extends object>(answer: T | SubmissionLimitRefusal): T {
+  if ("limit" in answer) throw new Error(answer.error);
+  return answer as T;
 }
 
 /** Propose through the REAL request store, then approve through the REAL
@@ -400,8 +399,7 @@ async function proposeThenApprove(proposedScope: string) {
   const packageName = `${proposedScope}/${slug}`;
   proposedNameBySlug.set(slug, packageName);
   const { createAgentCreationRequest } = await import("@/lib/agent-creation-requests-store");
-  const row = createAgentCreationRequest({
-    placeId: await place(),
+  const row = written(await createAgentCreationRequest({
     orgId: ORG_ID,
     authorId: AUTHOR_ID,
     packageSlug: slug,
@@ -418,7 +416,7 @@ async function proposeThenApprove(proposedScope: string) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any,
     reviewReport: CLEAN_REVIEW_REPORT,
-  })!;
+  }));
 
   const { handleAgentCreationRequestDecide } = await import(
     "../mcp/agent-creation-request-handlers"
@@ -508,13 +506,12 @@ describe.skipIf(!hasDb)("cinatra#2597 — approve resolves the PUBLISHED templat
   it("an approval of a rejected request stores no access", async () => {
     const { createAgentCreationRequest, decideAgentCreationRequestCas } = await import("@/lib/agent-creation-requests-store");
     const slug = `uat2597-${randomUUID().slice(0, 8)}`;
-    const row = createAgentCreationRequest({
-      placeId: await place(),
+    const row = written(await createAgentCreationRequest({
       orgId: ORG_ID, authorId: AUTHOR_ID, packageSlug: slug, packageName: `${PROPOSED_SCOPE}/${slug}`, packageVersion: "0.1.0",
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       proposalSnapshot: { oas: smallestAgent(slug), packageJson: { name: `${PROPOSED_SCOPE}/${slug}`, version: "0.1.0" }, skillMd: null } as any,
       reviewReport: CLEAN_REVIEW_REPORT,
-    })!;
+    }));
     decideAgentCreationRequestCas({
       id: row.id, orgId: ORG_ID, decidedBy: ADMIN_ID, decision: "reject", reason: "needs work", expectedSnapshotHash: row.snapshotHash,
     });
@@ -526,13 +523,12 @@ describe.skipIf(!hasDb)("cinatra#2597 — approve resolves the PUBLISHED templat
     const { createAgentCreationRequest, decideAgentCreationRequestCas, readAgentCreationRequestById, StaleProposalError } =
       await import("@/lib/agent-creation-requests-store");
     const slug = `uat2597-${randomUUID().slice(0, 8)}`;
-    const row = createAgentCreationRequest({
-      placeId: await place(),
+    const row = written(await createAgentCreationRequest({
       orgId: ORG_ID, authorId: AUTHOR_ID, packageSlug: slug, packageName: `${PROPOSED_SCOPE}/${slug}`, packageVersion: "0.1.0",
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       proposalSnapshot: { oas: smallestAgent(slug), packageJson: { name: `${PROPOSED_SCOPE}/${slug}`, version: "0.1.0" }, skillMd: null } as any,
       reviewReport: CLEAN_REVIEW_REPORT,
-    })!;
+    }));
     // The rejection holds the row and commits on the server two seconds later: the store's own query stops this
     // process while it waits for the row.
     const other = new Client({ connectionString: dbUrl });
@@ -593,8 +589,7 @@ describe.skipIf(!hasDb)("cinatra#2597 — approve resolves the PUBLISHED templat
     // the rewrite lands on the canonical name the foreign org already owns.
     proposedNameBySlug.set(squattedSlug, `${PROPOSED_SCOPE}/${squattedSlug}`);
     const { createAgentCreationRequest } = await import("@/lib/agent-creation-requests-store");
-    const row = createAgentCreationRequest({
-      placeId: await place(),
+    const row = written(await createAgentCreationRequest({
       orgId: ORG_ID,
       authorId: AUTHOR_ID,
       packageSlug: squattedSlug,
@@ -610,7 +605,7 @@ describe.skipIf(!hasDb)("cinatra#2597 — approve resolves the PUBLISHED templat
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
       } as any,
       reviewReport: CLEAN_REVIEW_REPORT,
-    })!;
+    }));
 
     const { handleAgentCreationRequestDecide } = await import(
       "../mcp/agent-creation-request-handlers"
@@ -903,8 +898,7 @@ describe.skipIf(!hasDb)("cinatra#6317 — a chat-created agent is updated, archi
     const { slug, version, description } = input;
     const packageName = `@${INSTANCE_VENDOR}/${slug}`;
     const { createAgentCreationRequest } = await import("@/lib/agent-creation-requests-store");
-    return createAgentCreationRequest({
-      placeId: await place(),
+    return written(await createAgentCreationRequest({
       orgId: ORG_ID,
       authorId: input.author ?? AUTHOR_ID,
       packageSlug: slug,
@@ -921,7 +915,7 @@ describe.skipIf(!hasDb)("cinatra#6317 — a chat-created agent is updated, archi
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
       } as any,
       reviewReport: CLEAN_REVIEW_REPORT,
-    })!;
+    }));
   }
 
   async function approve(row: { id: string; snapshotHash: string }) {

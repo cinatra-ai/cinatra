@@ -1,17 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // cinatra#6318, cinatra#8895 — what the agent proposals ask of the limits on
-// submissions: the check is reserved after everything that refuses without one,
+// submissions: the check is counted after everything that refuses without one,
 // and before the review (whose reviewer agents are the model calls), any build
 // and any write. An administrator is bound too, and a decision never asks. The
 // counting itself is tested on Postgres (extension-submission-limits-8895.integration.test.ts).
 
-const placesMock = vi.hoisted(() => ({
-  reserveSubmissionCheck: vi.fn(async (): Promise<Record<string, unknown>> => ({ placeId: "place-1" })),
-  endSubmissionPlace: vi.fn(async () => {}),
-  SUBMISSION_CHECK_TOO_LONG: { code: "extension_submission_check_too_long", error: "too long" },
+const limitsMock = vi.hoisted(() => ({
+  startSubmissionCheck: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
 }));
-vi.mock("@/lib/extension-submission-limits", () => placesMock);
+vi.mock("@/lib/extension-submission-limits", () => limitsMock);
 
 const h = vi.hoisted(() => ({
   rows: [] as Array<Record<string, unknown>>,
@@ -120,7 +118,7 @@ describe("agent proposals and the limits on submissions", () => {
       createdAt: "2020-01-01T00:00:00.000Z",
       ...fields,
     });
-    reviewMock.handleAgentCreationReview.mockImplementation(async () => ({ ok: true, findings: [] }));
+    reviewMock.handleAgentCreationReview.mockImplementation(async () => ({ ok: true, blockers: [], findings: [] }));
     storeMock.createAgentCreationRequest.mockImplementation((input: Record<string, unknown>) =>
       row({ ...input, id: "req-new", snapshotHash: "hash-of-snapshot" }),
     );
@@ -131,7 +129,7 @@ describe("agent proposals and the limits on submissions", () => {
 
   it("a reached limit refuses a proposal and an edit, an administrator's too, before the review, any build and any write", async () => {
     const reached = { code: "extension_submission_limit_reached", limit: "openPerPerson", max: 1, error: "reached" };
-    placesMock.reserveSubmissionCheck.mockResolvedValueOnce(reached).mockResolvedValueOnce(reached).mockResolvedValueOnce(reached);
+    limitsMock.startSubmissionCheck.mockResolvedValueOnce(reached).mockResolvedValueOnce(reached).mockResolvedValueOnce(reached);
     storeMock.readAgentCreationRequestById.mockReturnValue({
       ...row({ id: "req-ember", status: "rejected" }),
       packageSlug: "tide-notes",
@@ -149,7 +147,7 @@ describe("agent proposals and the limits on submissions", () => {
     ];
 
     expect(answers).toEqual([reached, reached, reached]);
-    expect(placesMock.reserveSubmissionCheck.mock.calls).toEqual(
+    expect(limitsMock.startSubmissionCheck.mock.calls).toEqual(
       Array.from({ length: 3 }, () => [{ orgId: "org-quarry", authorId: "user-fennel", kind: "agent" }]),
     );
     expect(reviewMock.handleAgentCreationReview).not.toHaveBeenCalled();
@@ -158,15 +156,56 @@ describe("agent proposals and the limits on submissions", () => {
     expect(storeMock.editRejectedRequest).not.toHaveBeenCalled();
   });
 
-  it("a write that throws after the review gives the place back", async () => {
-    storeMock.createAgentCreationRequest.mockImplementationOnce(() => {
-      throw new Error("invalid input syntax for type json");
+  it("a limit that is reached while the review ran is the answer of the write: nothing is built", async () => {
+    const reached = { code: "extension_submission_limit_reached", limit: "openPerPerson", max: 1, error: "reached" };
+    storeMock.createAgentCreationRequest.mockReturnValueOnce(reached);
+    storeMock.editRejectedRequest.mockReturnValueOnce(reached);
+    storeMock.readAgentCreationRequestById.mockReturnValue({
+      ...row({ id: "req-ember", status: "rejected" }),
+      packageSlug: "tide-notes",
+      proposalSnapshot: { oas: proposal.oas, packageJson: proposal.packageJson, skillMd: null },
     });
 
-    await expect(
-      handleAgentCreationRequestPropose(call("agent_creation_request_propose", proposal, member)),
-    ).rejects.toThrow(/invalid input syntax/);
-    expect(placesMock.endSubmissionPlace).toHaveBeenCalledWith("place-1");
+    expect([
+      await handleAgentCreationRequestPropose(call("agent_creation_request_propose", proposal, member)),
+      await handleAgentCreationRequestEdit(
+        call("agent_creation_request_edit", { id: "req-ember", packageVersion: "0.1.1" }, member),
+      ),
+    ]).toEqual([reached, reached]);
+    expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(2);
+    expect(builderMock.createAgentBuilderPrimitiveHandlers).not.toHaveBeenCalled();
+  });
+
+  it("a review that breaks refuses the proposal and the edit: no approval would accept them (cinatra#8895)", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    reviewMock.handleAgentCreationReview.mockRejectedValue(new Error("socket hang up"));
+    storeMock.readAgentCreationRequestById.mockReturnValue({
+      ...row({ id: "req-ember", status: "rejected" }),
+      packageSlug: "tide-notes",
+      proposalSnapshot: { oas: proposal.oas, packageJson: proposal.packageJson, skillMd: null },
+    });
+
+    const answers = [
+      await handleAgentCreationRequestPropose(call("agent_creation_request_propose", proposal, member)),
+      await handleAgentCreationRequestEdit(
+        call("agent_creation_request_edit", { id: "req-ember", packageVersion: "0.1.1" }, member),
+      ),
+    ];
+    log.mockRestore();
+
+    expect(answers).toEqual([
+      {
+        code: "review_report_missing",
+        error: "This agent was not sent for approval, because its automatic check did not finish. Send it again.",
+      },
+      {
+        code: "review_report_missing",
+        error:
+          "This edit was not sent for approval, because its automatic check did not finish; the request stays rejected. Send the edit again.",
+      },
+    ]);
+    expect(storeMock.createAgentCreationRequest).not.toHaveBeenCalled();
+    expect(storeMock.editRejectedRequest).not.toHaveBeenCalled();
   });
 
   it("an edit of a request that is not rejected is refused before its review runs", async () => {
@@ -257,7 +296,7 @@ describe("agent proposals and the limits on submissions", () => {
     )) as Answer;
 
     expect([rejected.code, approved.code]).not.toContain("extension_submission_limit_reached");
-    expect(placesMock.reserveSubmissionCheck).not.toHaveBeenCalled();
+    expect(limitsMock.startSubmissionCheck).not.toHaveBeenCalled();
     expect(storeMock.decideAgentCreationRequestCas).toHaveBeenCalledTimes(2);
     expect(storeMock.decideAgentCreationRequestCas.mock.calls.map((c) => (c[0] as { decision: string }).decision)).toEqual([
       "reject",
@@ -265,7 +304,7 @@ describe("agent proposals and the limits on submissions", () => {
     ]);
   });
 
-  it("a repeated mismatched version is refused each time and reserves no check; a valid proposal then passes", async () => {
+  it("a repeated mismatched version is refused each time and counts no check; a valid proposal then passes", async () => {
     const mismatched = { ...proposal, packageVersion: "0.3.0" };
 
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -279,12 +318,12 @@ describe("agent proposals and the limits on submissions", () => {
     )) as Answer;
 
     expect(valid.code).toBeUndefined();
-    expect(placesMock.reserveSubmissionCheck).toHaveBeenCalledTimes(1);
+    expect(limitsMock.startSubmissionCheck).toHaveBeenCalledTimes(1);
     expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(1);
     expect(storeMock.createAgentCreationRequest).toHaveBeenCalledTimes(1);
   });
 
-  it("an edit with a version that is not exact is refused each time and reserves no check; a valid edit then passes", async () => {
+  it("an edit with a version that is not exact is refused each time and counts no check; a valid edit then passes", async () => {
     const rejected = row({ id: "req-ember", status: "rejected", reviewReport: null });
     h.rows = [rejected];
     storeMock.readAgentCreationRequestById.mockReturnValue({
@@ -304,7 +343,7 @@ describe("agent proposals and the limits on submissions", () => {
     )) as Answer;
 
     expect(valid.code).toBeUndefined();
-    expect(placesMock.reserveSubmissionCheck).toHaveBeenCalledTimes(1);
+    expect(limitsMock.startSubmissionCheck).toHaveBeenCalledTimes(1);
     expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(1);
     expect(storeMock.editRejectedRequest).toHaveBeenCalledTimes(1);
   });
