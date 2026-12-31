@@ -203,8 +203,8 @@ async function takeSetupRecordAway(client, table) {
   // Fails unless the relation of that name is the record, before a row is touched. The same check
   // as `setupRecordCheck` in src/lib/agent-run-created-at-schema.ts.
   const found = await client.query(
-    `SELECT CASE WHEN c.relkind = 'r' AND ARRAY['statements_hash text'] = ARRAY(
-        SELECT a.attname || ' ' || a.atttypid::regtype FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped)
+    `SELECT CASE WHEN c.relkind = 'r' AND ARRAY['statements_hash ' || 'pg_catalog.text'::regtype::oid] = ARRAY(
+        SELECT a.attname || ' ' || a.atttypid FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped)
       THEN true ELSE (c.relname || ' is not the record of the schema setup')::boolean END AS is_record
       FROM pg_class c WHERE c.oid = to_regclass($1)`,
     [table],

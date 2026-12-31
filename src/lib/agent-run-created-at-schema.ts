@@ -89,8 +89,8 @@ export const setupRecordValue = (schemaName: string) =>
  *  The database raises the text as an error, because it is no boolean. The migration runner has a
  *  copy (packages/migrations/src/core-migrations.mjs). */
 export const setupRecordCheck = (schemaName: string): { text: string } => ({
-  text: `SELECT CASE WHEN c.relkind = 'r' AND ARRAY['statements_hash text'] = ARRAY(
-      SELECT a.attname || ' ' || a.atttypid::regtype FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped)
+  text: `SELECT CASE WHEN c.relkind = 'r' AND ARRAY['statements_hash ' || 'pg_catalog.text'::regtype::oid] = ARRAY(
+      SELECT a.attname || ' ' || a.atttypid FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped)
     THEN true ELSE (c.relname || ' is not the record of the schema setup')::boolean END AS is_record
     FROM pg_class c WHERE c.oid = ${setupRecordName(schemaName)}`,
 });

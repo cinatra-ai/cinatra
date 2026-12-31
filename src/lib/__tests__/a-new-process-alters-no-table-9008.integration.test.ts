@@ -554,6 +554,20 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
       });
     });
 
+    it("the record is taken for what it is in a database that writes every name with quotes", async () => {
+      await startHere();
+      await db.query(`ALTER DATABASE ${database} SET quote_all_identifiers = on`);
+      try {
+        expect(await start()).toEqual(ROWS);
+        expect((await run(BOOTSTRAP).end).code).toBe(0);
+        await withMigrations(["SELECT 1"], async (migrate) => expect((await migrate()).ranNames).toHaveLength(1));
+        expect(await start()).toEqual(LIST);
+        await expectUpToDate();
+      } finally {
+        await db.query(`ALTER DATABASE ${database} RESET quote_all_identifiers`);
+      }
+    });
+
     // The same table with the same hash in it, which counts until the column comes.
     it("the record itself is refused when it gets a second column", async () => {
       await startHere();
