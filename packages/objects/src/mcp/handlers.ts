@@ -2826,11 +2826,12 @@ export function createObjectsPrimitiveHandlers() {
             ? { parentId: existingRow?.parentId ?? null, parentType: existingRow?.parentType ?? null }
             : { parentId: input.parentId ?? null, parentType: null }),
           data: dataForWrite,
-          createdBy: actorExt.userId,
           orgId,
-          // An exact save that writes a record again keeps where it came from, as objects_update does.
-          ...(input.exactType && existingRow
+          // An exact save that writes a record again keeps where it came from, unless the call is
+          // itself made in a run or by an agent: then that one is recorded.
+          ...(input.exactType && existingRow && !actorExt.runId && !actorExt.agentId
             ? {
+                createdBy: existingRow.createdBy,
                 source: existingRow.source ?? null,
                 runId: existingRow.runId ?? null,
                 agentId: existingRow.agentId ?? null,
@@ -2838,6 +2839,7 @@ export function createObjectsPrimitiveHandlers() {
                 agentSpecVersion: existingRow.agentSpecVersion ?? null,
               }
             : {
+                createdBy: actorExt.userId,
                 source: actorExt.storedSource ?? null,
                 runId: actorExt.runId,
                 agentId: actorExt.agentId,

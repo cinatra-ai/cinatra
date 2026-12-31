@@ -96,6 +96,8 @@ export const objectsSaveSchema = z.object({
   ifAbsent: z.boolean().optional(),
   // SAVE AS THE NAMED TYPE OR NOT AT ALL. With `exactType: true` a `typeHint` that
   // is not registered is refused: no model is asked to find a type for the data.
+  // A record that exists keeps the parent the call does not name and, where the
+  // call is made in no run and by no agent, the run, agent, source and versions.
   exactType: z.boolean().optional(),
 }).strict();
 

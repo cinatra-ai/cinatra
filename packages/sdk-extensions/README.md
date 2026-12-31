@@ -219,7 +219,7 @@ The ABI is semantic-versioned independently of the npm package version (see
   `resultField`): after a successful call the host stores what the result holds
   as records of a type an artifact dependency owns. Only a type with a record
   identity is stored: its manifest names it with `x-cinatra-identity` in the
-  type's schema. An unreadable declaration
+  type's schema; the named fields are non-empty strings. An unreadable declaration
   refuses the registration; a type no artifact dependency owns is refused at the
   save, with a logged reason, and the call succeeds. Additive optional field.
 

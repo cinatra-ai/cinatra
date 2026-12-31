@@ -266,6 +266,23 @@ describe("the records of a tool's result, saved", () => {
     expect([...store.values()].map((row) => [row.parentId, row.parentType])).toEqual([["parent-1", "@example/record:list"]]);
   });
 
+  it("records the run of a later exact save that is made in a run", async () => {
+    await call("user-1");
+    Object.assign([...store.values()][0]!, { runId: "run-a", agentId: "agent-a" });
+    await mcpRequestContextStorage.run({ orgId: "org-1", userId: "user-1", runId: "run-b" } as never, () =>
+      createObjectsPrimitiveHandlers()["objects_save"]({
+        primitiveName: "objects_save",
+        input: { typeHint: TYPE, exactType: true, rawData: { key: "k-1", note: "second" } },
+        actor: actorContextToObjectsEnvelope({
+          principalType: "HumanUser", principalId: "user-1", organizationId: "org-1", orgRole: "member",
+          authSource: "worker", policyVersion: "v1",
+        } as never),
+        mode: "agentic",
+      } as never),
+    );
+    expect([...store.values()].map((row) => [row.runId, row.agentId ?? null])).toEqual([["run-b", null]]);
+  });
+
   it.each([true, false])("stores no record that the type's schema does not accept (dedicated claim: %s)", async (claimed) => {
     dedicated = claimed;
     note = undefined as never;
