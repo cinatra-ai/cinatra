@@ -7,9 +7,13 @@
 // code; cinatra#7021).
 
 import { isPlainObject } from "./agent-flow-graph.mjs";
-import { forEachRunStep, isModelBridgeApiNode } from "./agent-flow.mjs";
+import { forEachNestedObject, forEachRunStep, isModelBridgeApiNode } from "./agent-flow.mjs";
+import { HOLDING_KEYS } from "./context-slots.mjs";
 
 /** @typedef {import("./agent-flow.mjs").FlowFinding} FlowFinding */
+
+/** Every key under which the runtime takes a component. */
+const COMPONENT_KEYS = Object.freeze(["$referenced_components", ...HOLDING_KEYS]);
 
 /**
  * @typedef {{ kind: "undeclared" }
@@ -265,46 +269,24 @@ export function scanForStepToolDeclarations(parsed) {
     }
   });
 
-  // (b) the key on a node that is not a model-bridge step. The top-level
-  // document is not a step and is left as it is read elsewhere.
-  /**
-   * @param {unknown} node
-   * @param {string} path
-   * @param {boolean} isRoot
-   */
-  function walkOtherNodes(node, path, isRoot) {
-    if (!isPlainObject(node)) return;
-    if (!isRoot && !isModelBridgeApiNode(node) && carriesStepToolKey(node)) {
-      findings.push({
-        code: "OAS-RUNTIME-015",
-        severity: "blocker",
-        message:
-          `Node "${stepLabel(node)}" at ${path} carries metadata.cinatra.tools; the ` +
-          `key is read on model-bridge steps only (an ApiNode whose url targets ` +
-          `/api/llm-bridge). Declare the tools on the model-bridge step that uses them.`,
-        location: path,
-        source: "deterministic",
-      });
-    }
-    const refs = node.$referenced_components;
-    if (isPlainObject(refs)) {
-      for (const [k, v] of Object.entries(refs)) {
-        walkOtherNodes(v, `${path}.$referenced_components.${k}`, false);
-      }
-    }
-    if (isPlainObject(node.subflow)) {
-      walkOtherNodes(node.subflow, `${path}.subflow`, false);
-    }
-    if (node.component_type === "ParallelFlowNode" && Array.isArray(node.subflows)) {
-      node.subflows.forEach((inlineFlow, index) => {
-        walkOtherNodes(inlineFlow, `${path}.subflows[${index}]`, false);
-      });
-    }
-    if (node.component_type === "PluginCatchExceptionNode" && isPlainObject(node.flow)) {
-      walkOtherNodes(node.flow, `${path}.flow`, false);
-    }
-  }
-  walkOtherNodes(parsed, "$", true);
+  // (b) the key on a component that is not a model-bridge step, wherever a flow holds
+  // components, written in place too. The top-level document is not a step and is left
+  // as it is read elsewhere. A model-bridge step that no run reads is left to
+  // OAS-RUNTIME-016. Neither that rule nor the others here read a model-bridge step
+  // of a flow written in place under `flows` or `context_providers`.
+  forEachNestedObject(parsed, (node, path) => {
+    if (node === parsed || isModelBridgeApiNode(node) || !carriesStepToolKey(node)) return;
+    findings.push({
+      code: "OAS-RUNTIME-015",
+      severity: "blocker",
+      message:
+        `Node "${stepLabel(node)}" at ${path} carries metadata.cinatra.tools; the ` +
+        `key is read on model-bridge steps only (an ApiNode whose url targets ` +
+        `/api/llm-bridge). Declare the tools on the model-bridge step that uses them.`,
+      location: path,
+      source: "deterministic",
+    });
+  }, COMPONENT_KEYS);
 
   // (c) model-bridge steps that share an id while one of them declares: a
   // declaration is read by the step's id, so each such step needs its own.

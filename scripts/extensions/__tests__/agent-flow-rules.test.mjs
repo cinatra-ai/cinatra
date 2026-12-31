@@ -229,6 +229,11 @@ const WRITTEN_CASES = [
   ["a model step without both, in a flow inside the flow", stating({ ...LLM, ...BOXES }, { inner: { component_type: "FlowNode", id: "inner", subflow: { component_type: "Flow", id: "sub", nodes: [{ $component_ref: "deep" }], $referenced_components: { deep: model() } } } }), [[NO_MODEL, `${REFS}.inner.subflow.$referenced_components.deep`], [NO_BOXES, `${REFS}.inner.subflow.$referenced_components.deep`]]],
   ["a tool list that is a text", flow({ call: model(tools("web_search")) }), [[TOOLS, `${REFS}.call`]]],
   ["a tool list on a step that calls no model", flow({ call: step(tools(["web_search"])) }), [[TOOLS, `${REFS}.call`]]],
+  ["a tool list on a step written in place that calls no model", flow({}, { nodes: [{ $component_ref: "start" }, step(tools(["web_search"])), { $component_ref: "end" }] }), [[TOOLS, "$.nodes[1]"]]],
+  ["a tool list on a step written in place in a flow inside the flow", flow({ inner: { component_type: "FlowNode", id: "inner", subflow: { component_type: "Flow", id: "sub", nodes: [step(tools(["web_search"]))] } } }), [[TOOLS, `${REFS}.inner.subflow.nodes[0]`]]],
+  ["a tool list on an agent written in place in its step", flow({ ask: { component_type: "AgentNode", id: "ask", agent: { component_type: "Agent", id: "helper", ...tools(["web_search"]) } } }), [[TOOLS, `${REFS}.ask.agent`]]],
+  ["a tool list on a step in place in one of the flows that run side by side", flow({ both: { component_type: "ExtendedParallelFlowNode", id: "both", flows: [{ component_type: "Flow", id: "side", nodes: [step(tools(["web_search"]))] }] } }), [[TOOLS, `${REFS}.both.flows[0].nodes[0]`]]],
+  ["a tool list on a step in place in the flow of a context provider", flow({ inner: { component_type: "FlowNode", id: "inner", subflow: { component_type: "ExtendedFlow", id: "sub", nodes: [], context_providers: [{ component_type: "PluginFlowContextProvider", id: "given", flow: { component_type: "Flow", id: "side", nodes: [step(tools(["web_search"]))] } }] } } }), [[TOOLS, `${REFS}.inner.subflow.context_providers[0].flow.nodes[0]`]]],
   ["two model steps with one id, one with a tool list", flow({ call: model(tools(["web_search"])), other: model() }), [[TOOLS, `${REFS}.call`]]],
   ["steps whose name is no text", stating({ ...LLM, ...BOXES }, { call: model({ id: undefined, name: ODD, ...tools("web_search") }), other: step({ id: undefined, name: ODD, ...tools([]) }) }), [[NO_MODEL, `${REFS}.call`], [NO_BOXES, `${REFS}.call`], [TOOLS, `${REFS}.call`], [TOOLS, `${REFS}.other`]]],
 ];
@@ -237,6 +242,7 @@ const WRITTEN_WELL = [
   ["a model step of a flow that states no model and no toolbox", stating({ toolboxes: [] }, { call: model() })],
   ["a step that calls another address", stating({ ...LLM, ...BOXES }, { call: step() })],
   ["tool lists of two model steps with their own ids, one empty", flow({ call: model(tools(["web_search", "seed"])), other: model({ id: "read", ...tools([]) }) })],
+  ["a step written in place without a tool list", flow({}, { nodes: [{ $component_ref: "start" }, step(), { $component_ref: "end" }] })],
   ["an object in a payload that looks like a step with a tool list", flow({ call: step({ data: { held: step(tools("web_search")) } }) })],
 ];
 const ofWritten = (findings) => findings.filter((f) => Object.values(WRITTEN).includes(f.rule));
@@ -265,6 +271,15 @@ describe("what is refused only where an agent is written is a warning of the che
   it.each(WRITTEN_WELL)("nothing for %s", (_, oas) => {
     expect(ofWritten(fromList(pack(oas)))).toEqual([]);
     expect(ofWritten(fromGate(pack(oas)))).toEqual([]);
+  });
+
+  it("leaves a model step written in place to the rule that no run reads it, and judges it once it is moved", () => {
+    const faulty = model(tools("web_search"));
+    const inPlace = stating({ ...LLM, ...BOXES }, {}, { nodes: [{ $component_ref: "start" }, faulty, { $component_ref: "end" }] });
+    expect(seen(fromList(pack(inPlace)))).toEqual([[MODEL, "$.nodes[1]"]]);
+    const moved = stating({ ...LLM, ...BOXES }, { write: faulty }, { nodes: [{ $component_ref: "start" }, { $component_ref: "write" }, { $component_ref: "end" }] });
+    // red-first-expect: expected [] to deeply equal
+    expect(seen(fromList(pack(moved)))).toEqual([[NO_MODEL, `${REFS}.write`], [NO_BOXES, `${REFS}.write`], [TOOLS, `${REFS}.write`]]);
   });
 
   it("nothing for a package of another kind", () => {
