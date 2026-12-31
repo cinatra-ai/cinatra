@@ -26,13 +26,37 @@ import { isIP } from "node:net";
 import { lookup as dnsLookupCb } from "node:dns";
 import { Agent, buildConnector } from "undici";
 
+/** Stable marker so a connect-time block is recognizable through `err.cause`.
+ *  @internal Read by `isEgressBlock` below. */
+export const EGRESS_BLOCKED = Symbol.for("cinatra.egress.blocked");
+
 /** Thrown (or set as a fetch error `cause`) when a target is denied by policy. */
 export class EgressBlockedError extends Error {
   readonly code = "CINATRA_EGRESS_BLOCKED";
+  readonly [EGRESS_BLOCKED] = true as const;
   constructor(reason: string) {
     super(`egress blocked: ${reason}`);
     this.name = "EgressBlockedError";
   }
+}
+
+/** True if `err` (or anything on its `cause` chain) is an egress block.
+ *  @internal Only tests ask it. */
+export function isEgressBlock(err: unknown): boolean {
+  let cur: unknown = err;
+  for (let depth = 0; cur != null && depth < 8; depth++) {
+    if (typeof cur === "object" && (cur as Record<PropertyKey, unknown>)[EGRESS_BLOCKED]) {
+      return true;
+    }
+    if (
+      typeof cur === "object" &&
+      (cur as { code?: unknown }).code === "CINATRA_EGRESS_BLOCKED"
+    ) {
+      return true;
+    }
+    cur = typeof cur === "object" ? (cur as { cause?: unknown }).cause : undefined;
+  }
+  return false;
 }
 
 /** One resolved address, in the shape `dns.lookup(host, { all: true })` returns. */
