@@ -54,6 +54,7 @@ const RUNS = {
 };
 const TRIGGERS = {
   agent_run_trigger_get: reads("Read an agent run's trigger"),
+  agent_run_trigger_list: reads("List the schedules of agent runs"),
   agent_run_trigger_set: writes("Set an agent run's trigger", "destructiveHint", "openWorldHint"),
   agent_run_trigger_delete: writes("Delete an agent run's trigger", "destructiveHint", "idempotentHint", "openWorldHint"),
 };
@@ -76,7 +77,7 @@ describe("the markings of core's agent run and trigger tools", () => {
 
   it("a core tool's chat class and the rest of its plan, apart from onlyReads, are the same with and without the markings", () => {
     const names = Object.keys({ ...RUNS, ...TRIGGERS });
-    expect(names).toHaveLength(14);
+    expect(names).toHaveLength(15);
     const host = { packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION };
     for (const name of names) {
       const config = seen.get(name);

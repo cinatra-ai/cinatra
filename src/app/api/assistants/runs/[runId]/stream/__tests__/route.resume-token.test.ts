@@ -16,8 +16,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 const getAuthSession = vi.fn();
 const isPlatformAdmin = vi.fn();
 const findAssistantTurnByRunId = vi.fn();
-const getAssistantThread = vi.fn();
-const loadChatThreadForActorAccess = vi.fn();
+const readRunChatAccess = vi.fn();
 const subscribeToAgUiEventsWithId = vi.fn();
 
 const parentLiveness = vi.fn((_jti: unknown) => "live" as "live" | "dead" | "unknown");
@@ -35,10 +34,8 @@ vi.mock("@/lib/auth-session", () => ({
 }));
 vi.mock("@/lib/assistant-thread-store", () => ({
   findAssistantTurnByRunId: (id: string) => findAssistantTurnByRunId(id),
-  getAssistantThread: (id: string) => getAssistantThread(id),
-}));
-vi.mock("@/lib/chat-thread-store", () => ({
-  loadChatThreadForActorAccess: (i: unknown) => loadChatThreadForActorAccess(i),
+  // red-first-expect: No "getAssistantThread" export
+  readRunChatAccess: (runId: string, actorUserId: string) => readRunChatAccess(runId, actorUserId),
 }));
 const isWidgetBrokerSessionLive = vi.fn();
 // cinatra#2575 (epic #2564 S8b) — the resume seam now re-probes the widget
@@ -117,8 +114,7 @@ beforeEach(() => {
   getAuthSession.mockResolvedValue(null);
   isPlatformAdmin.mockReturnValue(false);
   findAssistantTurnByRunId.mockReturnValue({ id: "turn-1", threadId: "th1", runId: RUN });
-  getAssistantThread.mockReturnValue(null);
-  loadChatThreadForActorAccess.mockReturnValue(null);
+  readRunChatAccess.mockReturnValue(null);
   subscribeToAgUiEventsWithId.mockImplementation(oneTerminalEvent);
 });
 
@@ -285,8 +281,7 @@ describe("resume seam — run-binding + missing credential REJECT", () => {
 describe("resume seam — session mode unchanged + precedence", () => {
   it("still authorizes the in-app session owner (byte-unchanged path)", async () => {
     getAuthSession.mockResolvedValue({ user: { id: "user-1" }, session: {} });
-    loadChatThreadForActorAccess.mockReturnValue({
-      payload: {},
+    readRunChatAccess.mockReturnValue({
       ownerUserId: "user-1",
       teamId: null,
       isActorTeamMember: false,
@@ -297,8 +292,7 @@ describe("resume seam — session mode unchanged + precedence", () => {
 
   it("takes the SESSION path when a session exists even if an Authorization header rides along", async () => {
     getAuthSession.mockResolvedValue({ user: { id: "user-1" }, session: {} });
-    loadChatThreadForActorAccess.mockReturnValue({
-      payload: {},
+    readRunChatAccess.mockReturnValue({
       ownerUserId: "user-1",
       teamId: null,
       isActorTeamMember: false,
