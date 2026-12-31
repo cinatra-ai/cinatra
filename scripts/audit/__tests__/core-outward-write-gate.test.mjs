@@ -1328,7 +1328,7 @@ it("55 each written form of a value is read: beside a type for tasks in a list, 
     // What stands around a value.
     "(1)", "1 as const", "1 as number", "<number>1", "1 as const satisfies number", "held!",
     // Lists, objects and functions.
-    "{ ['a']: 1 }", "{ [KEY]: 1 }", "`a${Math.random()}`",
+    "{ ['a']: 1 }", "{ [KEY]: 1 }", "`a${KEY}` as const", "`a${Math.random()}`",
     "[1]", "[...[1]]", "...[1]", "{ id: 1 }", "{ ...held }", "() => 1", "() => undefined", "function (id: string): number { return id.length; }",
     "Object.freeze([1])", "Object.freeze<number[]>([1])",
     // Names and members.
@@ -1448,6 +1448,11 @@ it("52 a member taken with a key that is not known, or out of a class field or a
     "import * as parts from './parts'; const taken = parts.dated;",
     "import * as parts from './parts'; const taken = parts['dated'];",
   ].map((value) => `${value} ${LATER}`));
+  // A key with an outside part on a module names one of the values that TypeScript does not know here.
+  const fields = { "src/lib/fields.ts": "export const role = { text: '' }; export const deadline = { dueDate: '' };" };
+  const byKey = (key) => typesIn({ ...inFiles([`import * as fields from "./fields"; declare const key: ${key}; const taken = fields[key]; ${LATER}`]), ...fields });
+  expect(byKey("keyof React.HTMLAttributes<HTMLElement> & ('role' | 'deadline')")).toEqual(["src/lib/parts.ts type Both"]);
+  expect(byKey("'role' | 'deadline'")).toEqual(["src/lib/form-0.ts type T", "src/lib/parts.ts type Both"]);
 }, 120_000);
 
 it("54 a member is read by what gives its key: a declared member, an index signature, or a dictionary in another one", () => {
@@ -1650,7 +1655,7 @@ it("60 what chooses a function counts for `Parameters` and `ReturnType`, also wh
   expect(typesIn(inFiles(chosen))).toEqual(["src/lib/parts.ts type Both", ...chosen.map((_, i) => ["src/lib/form-", i, ".ts type T"].join(""))].sort());
 }, 240_000);
 
-it("59 a value with `satisfies` and a text that is put together with `as const` are not read, unless `as const` stands before `satisfies`", () => {
+it("59 a value with `satisfies` is not read, unless `as const` stands before it, and a text that is put together counts by its parts", () => {
   const button = "React.ButtonHTMLAttributes<HTMLButtonElement>['type']";
   const at = `const at = { row: 'button', deep: { row: 'button' } } satisfies { row: ${button}; deep: { row: ${button} } };`;
   const held = "declare const held: { [key: string]: { text: string } | { dueDate: string }; button: { text: string }; butbutton: { text: string }; butsubmit: { text: string }; butreset: { text: string } };";
@@ -1664,6 +1669,7 @@ it("59 a value with `satisfies` and a text that is put together with `as const` 
     `${at} ${held} const AT = \`\${at.row}\` as const; const taken = held[AT]; ${taken}`,
     `${at} ${held} const AT = \`but\${at.row}\` as const; const taken = held[AT]; ${taken}`,
     `${held} declare const kind: NonNullable<${button}>; const AT = \`but\${kind}\` as const; const taken = held[AT]; ${taken}`,
+    `${held} declare const kind: NonNullable<${button}>; const frozen = Object.freeze({ key: \`but\${kind}\` }); const taken = held[frozen.key]; ${taken}`,
     `${at} ${fields} export type T = Pick<Fields, keyof Fields & typeof at.row> & { title: string };`,
     `${at} ${fields} type Kind = typeof at.row; export type T = Omit<Fields, Exclude<keyof Fields, Kind>> & { title: string };`,
     `const at = { one: 1 } satisfies { one: React.AriaAttributes['aria-colindex'] }; declare const held: [{ text: string }, { dueDate: string }]; const taken = held[at.one]; ${taken}`,
@@ -1679,6 +1685,9 @@ it("59 a value with `satisfies` and a text that is put together with `as const` 
   ];
   expect(typesIn(inFiles(outside))).toEqual(["src/lib/parts.ts type Both"]);
   const own = [
+    // Each part of the text is known.
+    `declare const by: { button: { dueDate: string } }; const END = 'ton'; const AT = \`but\${END}\` as const; const taken = by[AT]; ${taken}`,
+    `declare const by: { button: { dueDate: string } }; const END = 'ton'; const frozen = Object.freeze({ key: \`but\${END}\` } as const); const taken = by[frozen.key]; ${taken}`,
     // A number that is not written out takes an element of a list all the same, and a symbol names no field of a task.
     `declare const list: { dueDate: string }[]; const taken = list[list.length - 1]; ${taken}`,
     "const KEY = Symbol.for('key'); interface Row { [KEY]?: string; dueDate: string } export type T = Row & { title: string };",
