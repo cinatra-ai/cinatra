@@ -31,11 +31,14 @@
  * A template is read in the forms `{{ name | tojson }}` with more `tojson` and the backtick `replace` after it, a
  * writing passthrough step's `data.input` as `{{ name }}` or `{{ name | tojson }}`. The item of an items row is read where its step, or the
  * step an `artifacts_get` takes its id from, is an `artifact_materialize` step whose content is one
- * `{{ name | tojson }}`; a row fed by a step of another kind or tool gets an ordinary item. Another form of any of
- * these fails the test. A writing call outside every publishing step is judged by the publishing-step checks, not here.
+ * `{{ name | tojson }}`; a row fed by a step of another kind or tool gets an ordinary item. An items row that nothing
+ * feeds fails, and so does an `artifacts_get` that does not give back, as a list of one, the item whose id it reads.
+ * Another form of any of these fails the test. A writing call outside every publishing step is judged by the publishing-step checks, not here.
  *
  * A publishing step has to list a tool that acts outward. A listed tool that states nothing about acting outward is
- * not taken for a write: it is a failure of its own that names the tool.
+ * not taken for a write: it is a failure of its own that names the tool, and so is a listed name that nothing
+ * registers. The built-in tools of a model step have no registration and are not judged. A step inside a publishing step
+ * whose tools cannot be read, or a model step there without a list, is a failure too.
  *
  * Stand-ins in this file:
  * - expireRunStream skips Redis stream expiry after a terminal transition.
@@ -83,6 +86,8 @@ const writers = new Set<string>();
 /** The tools whose registration states that they act outward, and those it states anything for. */
 const outward = new Set<string>();
 const stated = new Set<string>();
+/** Every name a registration was seen for. */
+const registered = new Set<string>();
 const boot = vi.hoisted(() => ({ owners: [] as string[], owner: undefined as string | undefined }));
 
 vi.mock("@cinatra-ai/a2a", async (original) => ({
@@ -128,7 +133,8 @@ const toolReasons = (named: { stepId: string; tool: string }[], recorded: Set<st
 
 /** Takes one served registration into what the test knows about the tools. */
 function noteServed(name: string, config: unknown, owner: string | undefined, connectors: Set<string>,
-  recorded: Set<string>, known = { outward, stated, writers, configs }) {
+  recorded: Set<string>, known = { outward, stated, registered, writers, configs }) {
+  known.registered.add(name);
   if (readOutwardStatement(config).statement !== "unstated") known.stated.add(name);
   const { writes, served } = readServed(name, config, owner, connectors, recorded);
   if (!served) return;
@@ -429,7 +435,7 @@ function edgesInto(flow: Flow, to: Part): Edge[] {
 }
 
 /** The `data` of a step, read as the compiler reads it. */
-function dataOf(part: Part): { tool?: unknown; input?: Record<string, unknown> } {
+function dataOf(part: Part): { tool?: unknown; input?: Record<string, unknown>; result_input_passthrough?: unknown } {
   const reading = steps.readStepData(part.data);
   if (!reading.data) throw new Error(`${nameOf(part)} holds data this test cannot read`);
   return reading.data;
@@ -526,19 +532,40 @@ function runAbove(flow: Flow, nodeId: string, words: string) {
  * item no filing step makes. A step without an items row has one ordinary item. */
 function filed(t: Pick<Trial, "flow" | "rows" | "nodeId">, words: string): (Page | undefined)[] {
   const flow = t.flow as Flow;
-  const feeding = (to: Part, input: string): Part | undefined => {
-    const sources = [...new Set(edgesInto(flow, to).filter(edge => edge.input === input).map(edge => edge.source))];
-    if (sources.length > 1) throw new Error(`${nameOf(to)}.${input} is fed by two steps, which this test cannot read`);
-    return sources[0];
+  const feeding = (to: Part, input: string): Edge | undefined => {
+    const edges = edgesInto(flow, to).filter(edge => edge.input === input);
+    if (new Set(edges.map(edge => edge.source)).size > 1) {
+      throw new Error(`${nameOf(to)}.${input} is fed by two steps, which this test cannot read`);
+    }
+    return edges[0];
+  };
+  const materializes = (part: Part) => passedCall(part)?.tool === "artifact_materialize";
+  /** The step that made the item an `artifacts_get` hands on: the step it takes the id from, where it gives its input
+   * back and the field the row takes holds that one item, with the revision from the same step. */
+  const readFrom = (read: Part, field: string): Part => {
+    const unread = new Error(`${t.nodeId}: the item is read in a form this test cannot read`);
+    const { input, result_input_passthrough: echoes } = dataOf(read);
+    const slot = (value: unknown) => /^\{\{\s*(\w+)\s*\}\}$/.exec(String(value))?.[1];
+    const list = input?.[field];
+    if (echoes !== true || !Array.isArray(list) || list.length !== 1) throw unread;
+    const item = list[0] as Partial<Item> | null;
+    const id = slot(input?.artifactId), revision = slot(item?.representationRevisionId);
+    if (!id || slot(item?.artifactId) !== id || !revision) throw unread;
+    const from = feeding(read, id), at = feeding(read, revision);
+    if (!from || !at || from.source !== at.source) throw unread;
+    if (materializes(from.source) && (from.output !== "artifactId" || at.output !== "representationRevisionId")) {
+      throw unread;
+    }
+    return from.source;
   };
   const pages = (t.rows[t.nodeId] ?? []).filter(row => row.kind === "artifacts").map((row): Page | undefined => {
-    let source = feeding(partOf(flow, t.nodeId), row.input);
-    let call = source && passedCall(source);
-    // A step that only reads the filed item on: follow its id back to the step that files it.
+    const fed = feeding(partOf(flow, t.nodeId), row.input);
+    if (!fed) throw new Error(`${t.nodeId}: nothing feeds the items row ${row.input}`);
+    let source = fed.source;
+    let call = passedCall(source);
+    // A step that only reads the filed item on: follow it back to the step that files it.
     if (call?.tool === "artifacts_get") {
-      const id = /^\{\{\s*(\w+)\s*\}\}$/.exec(String(call.input?.artifactId))?.[1];
-      source = id ? feeding(source!, id) : undefined;
-      if (!source) throw new Error(`${t.nodeId}: the item is read in a form this test cannot read`);
+      source = readFrom(source, fed.output);
       call = passedCall(source);
     }
     if (call?.tool !== "artifact_materialize") return undefined;
@@ -546,9 +573,9 @@ function filed(t: Pick<Trial, "flow" | "rows" | "nodeId">, words: string): (Page
     const written = String(input.content ?? "").replace(/\{#[\s\S]*?#\}/g, "").trim();
     const member = /^\{\{\s*(\w+)\s*\|\s*tojson\s*\}\}$/.exec(written)?.[1];
     if (!member || input.memberContentField) {
-      throw new Error(`${nameOf(source!)} files in a form this test cannot read`);
+      throw new Error(`${nameOf(source)} files in a form this test cannot read`);
     }
-    const given = handed(flow, source!, words);
+    const given = handed(flow, source, words);
     // A list of pages files its first member; one page as an object files itself under the step's title.
     const content = given[member] as { title: string; content: string }[] | object | undefined;
     const first = Array.isArray(content) ? content[0]
@@ -756,6 +783,30 @@ it("reads a filing step whose data is written as a text, and fails on a text tha
   expect(() => filed(known, "w")).toThrow("file holds data this test cannot read");
 });
 
+it("follows a read back to the filing step only where the read gives that one item back", () => {
+  const item = { artifactId: "{{ id }}", representationRevisionId: "{{ rev }}" };
+  const read = (input: object, more: object = { result_input_passthrough: true }, revision = "representationRevisionId") => {
+    const flow = madeUpFlow({
+      form: template('{"title": {{ x | tojson }}}', "a"),
+      file: passing("artifact_materialize", { objectTypeId: "note", declaredMime: "text/plain",
+        content: "{{ page | tojson }}" }),
+      gather: { component_type: "ApiNode", url: "{{CINATRA_BASE_URL}}/api/agents/passthrough",
+        data: { tool: "artifacts_get", input, ...more } },
+      publish: passing("note_send"),
+    }, [["form", "output", "file", "page"], ["file", "artifactId", "gather", "id"], ["file", revision, "gather", "rev"],
+      ["gather", "list", "publish", "items"]]);
+    const rows = { publish: [{ kind: "artifacts", input: "items" }] } as unknown as PublishRowsMap;
+    return () => filed({ flow, rows, nodeId: "publish" }, "w")[0]?.objectType;
+  };
+  expect(read({ artifactId: "{{ id }}", list: [item] })()).toBe("note");
+  for (const wrong of [read({ artifactId: "{{ id }}", list: [] }), read({ artifactId: "{{ id }}", list: [item, item] }),
+    read({ artifactId: "{{ id }}" }), read({ artifactId: "{{ rev }}", list: [item] }),
+    read({ artifactId: "{{ id }}", list: [{ ...item, representationRevisionId: "made up" }] }),
+    read({ artifactId: "{{ id }}", list: [item] }, {}), read({ artifactId: "{{ id }}", list: [item] }, undefined, "artifactId")]) {
+    expect(wrong).toThrow("the item is read in a form this test cannot read");
+  }
+});
+
 it("reads an edge written as a reference and an end written as a bare id, and fails on an edge it cannot read", () => {
   const flow = madeUpFlow({ form: template("{{ x | tojson }}", "a"), publish: passing("note_send") });
   flow.$referenced_components.road = { source_node: "form", source_output: "output",
@@ -803,40 +854,69 @@ it("gives each row of a publishing step its own item and value", () => {
   ] } as unknown as PublishRowsMap;
   const gate = { inputs: rows.publish!.map(row => ({ title: row.input })) };
   const trial = { nodeId: "publish", gate, rows } as unknown as Trial;
-  expect(filed({ ...trial, flow: madeUpFlow({ publish: passing("note_send") }) }, "w")).toEqual([undefined, undefined]);
+  const fed = madeUpFlow({ publish: passing("note_send") },
+    [["start", "one", "publish", "first"], ["start", "two", "publish", "second"]]);
+  expect(filed({ ...trial, flow: fed }, "w")).toEqual([undefined, undefined]);
+  fed.data_flow_connections!.pop();
+  expect(() => filed({ ...trial, flow: fed }, "w")).toThrow("nothing feeds the items row second");
   const { values } = inputs(trial, items, { outward: {} });
   expect(values).toEqual({ first: [items[0]], second: [items[1]], title: "row-3@example.test", note: "row-4@example.test" });
 });
 
-/** What is wrong with the tools a publishing step lists: none of them acts outward, or one states nothing. */
-function listedProblems(listed: string[], outward: Set<string>, stated: Set<string>) {
+/** What is wrong with the tools a publishing step lists: none of them acts outward, or one states nothing or is
+ * registered by nothing. */
+function listedProblems(listed: string[], outward: Set<string>, stated: Set<string>, registered: Set<string>) {
   const silent = [...new Set(listed)].filter(tool => !outward.has(tool) && !stated.has(tool))
-    .map(tool => `lists ${tool}, which states nothing about acting outward`);
+    .map(tool => registered.has(tool) ? `lists ${tool}, which states nothing about acting outward`
+      : `lists ${tool}, which nothing registers`);
   return listed.some(tool => outward.has(tool)) ? silent : ["names no outward tool", ...silent];
 }
 
+/** What the steps inside one publishing step name, for the judging above: the calls that can be read, without a model
+ * step's built-in tools, which have no registration; and what cannot be judged. */
+function stepsInside(named: Call[], withoutList: string[], inside: (stepId: string) => boolean, builtins: Set<string>) {
+  const own = named.filter(call => inside(call.stepId));
+  return {
+    listed: own.filter(call => !call.reason && !(call.kind === "model" && builtins.has(call.tool))),
+    unjudged: [...own.filter(call => call.reason).map(call => `holds ${call.stepId}: ${call.reason}`),
+      ...withoutList.filter(inside).map(id => `holds ${id}, a model step without a tool list`)],
+  };
+}
+
+it("judges every step inside a publishing step, and no built-in tool of a model step", () => {
+  const call = (stepId: string, tool: string, more: Partial<Call> = {}): Call => ({ stepId, kind: "model", tool, ...more });
+  const named = [call("write", "note_send"), call("write", "shell"), call("broken", "?", { reason: "no list to read" }),
+    call("pass", "shell", { kind: "passthrough" }), call("elsewhere", "note_read")];
+  const read = stepsInside(named, ["open", "outside"], id => id !== "elsewhere" && id !== "outside", new Set(["shell"]));
+  expect(read.listed.map(c => `${c.stepId} ${c.tool}`)).toEqual(["write note_send", "pass shell"]);
+  expect(read.unjudged).toEqual(["holds broken: no list to read", "holds open, a model step without a tool list"]);
+});
+
 it("takes a tool without a statement for an error of its own, never for a write", () => {
   const outward = new Set(["note_send"]), stated = new Set(["note_get"]);
+  const registered = new Set(["note_send", "note_get", "note_read"]);
   const silent = "lists note_read, which states nothing about acting outward";
-  expect(listedProblems(["note_send", "note_get"], outward, stated)).toEqual([]);
-  expect(listedProblems(["note_read"], outward, stated)).toEqual(["names no outward tool", silent]);
-  expect(listedProblems(["note_send", "note_read", "note_read"], outward, stated)).toEqual([silent]);
-  expect(listedProblems(["note_get"], outward, stated)).toEqual(["names no outward tool"]);
+  expect(listedProblems(["note_send", "note_get"], outward, stated, registered)).toEqual([]);
+  expect(listedProblems(["note_read"], outward, stated, registered)).toEqual(["names no outward tool", silent]);
+  expect(listedProblems(["note_send", "note_read", "note_read"], outward, stated, registered)).toEqual([silent]);
+  expect(listedProblems(["note_get"], outward, stated, registered)).toEqual(["names no outward tool"]);
+  expect(listedProblems(["note_send", "note_gone"], outward, stated, registered))
+    .toEqual(["lists note_gone, which nothing registers"]);
 });
 
 it("does not take a recorded tool for a write when its registration states nothing", () => {
-  const known = { outward: new Set<string>(), stated: new Set<string>(), writers: new Set<string>(),
-    configs: new Map<string, unknown>() };
+  const known = { outward: new Set<string>(), stated: new Set<string>(), registered: new Set<string>(),
+    writers: new Set<string>(), configs: new Map<string, unknown>() };
   noteServed("made_up_send", {}, undefined, new Set(), new Set(["made_up_send"]), known);
   // It is served, so its step can be found and run, and it is named as unstated.
   expect([...known.configs.keys()]).toEqual(["made_up_send"]);
-  expect(listedProblems(["made_up_send"], known.outward, known.stated))
+  expect(listedProblems(["made_up_send"], known.outward, known.stated, known.registered))
     .toEqual(["names no outward tool", "lists made_up_send, which states nothing about acting outward"]);
 });
 
 it("lets a registration's statement win over a recorded name", () => {
-  const known = { outward: new Set<string>(), stated: new Set<string>(), writers: new Set<string>(),
-    configs: new Map<string, unknown>() };
+  const known = { outward: new Set<string>(), stated: new Set<string>(), registered: new Set<string>(),
+    writers: new Set<string>(), configs: new Map<string, unknown>() };
   const recorded = new Set(["made_up_read", "made_up_send", "made_up_silent"]);
   noteServed("made_up_read", { outward: "none" }, undefined, new Set(), recorded, known);
   noteServed("made_up_send", { outward: {} }, undefined, new Set(), recorded, known);
@@ -943,7 +1023,7 @@ it("refuses a list of known gaps that writes one gap twice", () => {
 it.skipIf(!enabled)("each pinned writer opens its card and stops without delivery on Do not allow", async () => {
   const { forEachPinnedAgentFlow, readOutwardSet, REPO_ROOT } =
     await import("../../../../scripts/audit/outward-tool-publishing-step-gate.mjs");
-  const { namedTools } = await import("../../../../scripts/audit/step-tools-provided-gate.mjs");
+  const { namedTools, readBuiltinToolKinds } = await import("../../../../scripts/audit/step-tools-provided-gate.mjs");
   const product = await import("../../../../packages/agents/src/validate-oas-runtime-invariants");
   const { collectPublishingSteps, collectPublishRows } = await import("../../../../packages/agents/src/oas-compiler");
   const agents: Agent[] = [];
@@ -954,6 +1034,7 @@ it.skipIf(!enabled)("each pinned writer opens its card and stops without deliver
   // The recorded names say which steps to look at; what writes is what a registration states.
   const recorded: Set<string> = readOutwardSet(REPO_ROOT);
   await register(REPO_ROOT, notRead, recorded);
+  const builtins: Set<string> = readBuiltinToolKinds(REPO_ROOT);
   const failures: string[] = [];
   let found = 0;
   for (const { name, flow, pkg } of agents) {
@@ -969,7 +1050,7 @@ it.skipIf(!enabled)("each pinned writer opens its card and stops without deliver
       const meta = step.metadata?.cinatra;
       if (meta?.publishes === true) reasons.add(`publishes at ${id ?? path}`);
     });
-    const named: Call[] = namedTools(product, flow).tools;
+    const { tools: named, withoutList }: { tools: Call[]; withoutList: string[] } = namedTools(product, flow);
     for (const reason of toolReasons(named, recorded)) reasons.add(reason);
     for (const dep of pkg.cinatra.dependencies ?? []) {
       if (review && dep.kind === "connector" && dep.requirement === "required" && writers.has(dep.packageName)) {
@@ -1003,12 +1084,13 @@ it.skipIf(!enabled)("each pinned writer opens its card and stops without deliver
         } catch (error) {
           failures.push(`${name} ${nodeId} — ${String(error)}`);
         }
-        const listed = named.filter(call => {
-          const parent = product.findPublishingAncestor(flow, call.stepId);
-          return !call.reason && parent.kind === "resolved" && parent.nodeId === nodeId;
-        });
+        const { listed, unjudged } = stepsInside(named, withoutList, stepId => {
+          const parent = product.findPublishingAncestor(flow, stepId);
+          return parent.kind === "resolved" && parent.nodeId === nodeId;
+        }, builtins);
         const writes = listed.filter(call => outward.has(call.tool));
-        for (const problem of listedProblems(listed.map(call => call.tool), outward, stated)) {
+        const problems = listedProblems(listed.map(call => call.tool), outward, stated, registered);
+        for (const problem of [...unjudged, ...problems]) {
           failures.push(`${name} ${nodeId} ${problem}`);
         }
         for (const call of writes) {
