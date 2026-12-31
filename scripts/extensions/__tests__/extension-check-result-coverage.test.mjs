@@ -18,6 +18,8 @@ const outside = new Set([
   "staleKnownFinding", "partitionAgainstBaseline",
   "scanApiNodePlaceholderInputsParity", "scanForJsTernaryPlaceholders", "scanForFloatPropertyIntegerDefault",
   "scanAgentRunIdPropagation", "scanEndNodeOutputSources",
+  "unsatisfiableHiddenInputFindings",
+  "inputGateMountFindings",
   "scanForCinatraLlmInSource", "scanForToolboxIdsInSource", "scanForStepToolDeclarations",
 ]);
 
@@ -163,10 +165,11 @@ function collectIds(program) {
     } else if (ts.isTemplateExpression(node)) {
       // The runner turns the tarball reader's error code into a rule id.
       const [span] = node.templateSpans;
-      const guard = ts.findAncestor(node, ts.isIfStatement);
+      const guard = ts.findAncestor(node, ts.isCatchClause)?.block.statements[0];
       check(node.head.text === "archive." && node.templateSpans.length === 1 && !span.literal.text &&
-        span.expression.getText() === 'read(error, "code")' &&
-        guard?.expression.getText() === 'read(error, "name") === "TarballError"' && archiveErrors.length, node);
+        span.expression.getText() === "error.code" && guard && ts.isIfStatement(guard) &&
+        guard.expression.getText() === "!(error instanceof TarballError)" &&
+        guard.thenStatement.getText() === "throw error;" && archiveErrors.length, node);
       for (const creation of archiveErrors) {
         const code = creation.arguments?.[0];
         check(code && ts.isStringLiteralLike(code) && code.text.trim(), creation);
@@ -332,7 +335,7 @@ it("requires a separate id for every tarball refusal and rejects unknown codes",
     `,
     "run-check.mjs": [
       'const oneError = (rule, message) => ({ rule, severity: "error", message });',
-      'if (read(error, "name") === "TarballError") oneError(`archive.${read(error, "code")}`, message);',
+      'try { read(); } catch (error) { if (!(error instanceof TarballError)) throw error; oneError(`archive.${error.code}`, message); }',
       'oneError("check.failed", message);',
     ].join("\n"),
   });

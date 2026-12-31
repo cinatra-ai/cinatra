@@ -10,6 +10,7 @@ import {
   readLegacyCosts,
   readModelPricing,
 } from "./store";
+import { readLlmProvidersByConnectionKey } from "@/lib/llm-provider-surfaces";
 import { getPrimarySavedNangoConnections, NANGO_CONNECTOR_DEFINITIONS } from "@/lib/nango-system";
 import { CostSummaryCards } from "./components/cost-summary-cards";
 import { CostTimeSeriesChart } from "./components/cost-time-series-chart";
@@ -46,20 +47,15 @@ export async function MetricsCostOverviewScreen({
   // Build provider dropdown options from connected Nango APIs
   const nangoConnections = getPrimarySavedNangoConnections();
 
-  // Map from Nango connector key to the provider name used in usage_events / legacy_costs
-  const CONNECTOR_KEY_TO_PROVIDER: Record<string, string> = {
-    openai: "openai",
-    claude: "anthropic",
-    gemini: "gemini",
-    apollo: "apollo",
-  };
+  // The value is the provider name used in usage_events / legacy_costs: the one the
+  // connector of the connection serves, or the connection key when it serves none.
+  const providerByKey = await readLlmProvidersByConnectionKey();
 
   const connectedProviders = Object.entries(nangoConnections)
     .filter(([, conn]) => conn !== null)
     .map(([key]) => {
-      const providerValue = CONNECTOR_KEY_TO_PROVIDER[key] ?? key;
       const def = NANGO_CONNECTOR_DEFINITIONS[key as keyof typeof NANGO_CONNECTOR_DEFINITIONS];
-      return { value: providerValue, label: def?.title ?? key };
+      return { value: providerByKey.get(key) ?? key, label: def?.title ?? key };
     })
     .sort((a, b) => a.label.localeCompare(b.label));
 

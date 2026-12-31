@@ -2,7 +2,7 @@ import { inflateSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // cinatra#3459: the widget's review island draws media only through the byte
-// road, and no fixture filed the six kinds it serves. These cases require one.
+// road, and no fixture filed media for it. These cases require one of each of six kinds.
 
 const mock = vi.hoisted(() => {
   process.env.BETTER_AUTH_SECRET ??= "dev-media-kinds-placeholder-not-a-credential";
@@ -16,7 +16,10 @@ vi.mock("@/lib/auth-session", () => ({ resolveUserContextForUserId: mock.userCon
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { MEDIA_BYTE_ROAD_KINDS, mediaByteRoadKindFor } from "@/lib/lifecycle/review-island-byte-road";
+import {
+  REVIEW_ISLAND_BYTE_CAPABILITY_QUERY_PARAM, REVIEW_ISLAND_BYTE_ROUTE, verifyReviewIslandByteCapability,
+} from "@/lib/lifecycle/review-island-byte-capability";
+import { buildIslandArtifactByteMinter, isByteRoadForm } from "@/lib/lifecycle/review-island-byte-road";
 import { sniffMime } from "@/lib/artifacts/local-disk-blob-store";
 import { crc32, mediaKindSamples } from "../../../scripts/fixtures/lib/media-kind-samples";
 import {
@@ -66,10 +69,25 @@ function zipEntries(bytes: Buffer) {
 }
 
 describe("development media kind samples (#3459)", () => {
-  it("cover exactly the six kinds of the byte road, each under a form of its own kind", () => {
+  // red-first-expect: isByteRoadForm is not a function
+  it("are six, each with a preview and a download address in the embedded review", () => {
     const samples = mediaKindSamples();
-    expect(samples.map((s) => s.kind).sort()).toEqual(Object.keys(MEDIA_BYTE_ROAD_KINDS).sort());
-    for (const s of samples) expect(mediaByteRoadKindFor(s.mime), s.kind).toBe(s.kind);
+    expect(samples.map((s) => s.kind).sort()).toEqual(["archive", "audio", "document", "image", "pdf", "video"]);
+    const mint = buildIslandArtifactByteMinter({
+      principal: { orgId: "o", userId: "u", jti: "j", siteId: "s", client: "c", instanceId: "i", agentSlug: "a" }, runId: "r", reviewTaskId: "t",
+    });
+    /** Where an address leads, for which file, and for what it was sealed. */
+    const opened = (address: string | null | undefined) => {
+      const url = new URL(address ?? "", "https://example.invalid");
+      const sealed = verifyReviewIslandByteCapability(url.searchParams.get(REVIEW_ISLAND_BYTE_CAPABILITY_QUERY_PARAM));
+      return [url.pathname, sealed?.artifactId, sealed?.representationRevisionId, sealed?.disposition];
+    };
+    for (const s of samples) {
+      expect(isByteRoadForm(s.mime), s.kind).toBe(true);
+      const urls = mint({ artifactId: s.kind, representationRevisionId: `of ${s.kind}`, mime: s.mime });
+      const of = (purpose: string) => [REVIEW_ISLAND_BYTE_ROUTE, s.kind, `of ${s.kind}`, purpose];
+      expect([opened(urls?.preview), opened(urls?.download)], s.kind).toEqual([of("preview"), of("download")]);
+    }
   });
 
   it("are detected by the blob store as the form they are filed under", () => {
@@ -292,7 +310,6 @@ describe("development upload promotion through the type picker (#3459)", () => {
     };
   };
 
-  // red-first-expect: parsePromoteOption is not a function
   it("reads --promote as one filed kind and the extension the person would confirm", () => {
     expect(parsePromoteOption(`pdf=${DECK}`)).toEqual({ kind: "pdf", extension: DECK });
     expect(parsePromoteOption(` image = @example/page-capture-artifact `)).toEqual({ kind: "image", extension: "@example/page-capture-artifact" });
@@ -301,7 +318,6 @@ describe("development upload promotion through the type picker (#3459)", () => {
     }
   });
 
-  // red-first-expect: promoteFiledUpload is not a function
   it("confirms the filed upload's meaning through the picker's action, in the user's session, and returns the deck", async () => {
     const deps = picker({ ok: true, promotion: promoted });
     await expect(promoteFiledUpload({ orgId: " org ", userId: " user ", filed, kind: "pdf", extension: DECK }, deps))
@@ -314,7 +330,6 @@ describe("development upload promotion through the type picker (#3459)", () => {
     expect(deps.confirm).toHaveBeenCalledWith({ artifactId: "artifact-3", extension: DECK });
   });
 
-  // red-first-expect: promoteFiledUpload is not a function
   it("fails when the picker refuses, retypes nothing, or reports a promotion that did not happen", async () => {
     const input = { orgId: "org", userId: "user", filed, kind: "pdf" as const, extension: DECK };
     await expect(promoteFiledUpload(input, picker({ ok: false, reason: "invalid-type", message: "Not a choice." })))
@@ -325,7 +340,6 @@ describe("development upload promotion through the type picker (#3459)", () => {
       .rejects.toThrow(/not promoted: promotion-unavailable/);
   });
 
-  // red-first-expect: promoteFiledUpload is not a function
   it("confirms nothing for a kind that was not filed, or outside the development runtime", async () => {
     const deps = picker({ ok: true, promotion: promoted });
     await expect(promoteFiledUpload({ orgId: "org", userId: "user", filed: filed.filter((f) => f.kind !== "pdf"), kind: "pdf", extension: DECK }, deps))
@@ -348,7 +362,6 @@ describe("the picker action's session in the fixture process (#3459)", () => {
     }));
   });
 
-  // red-first-expect: Cannot find module '/scripts/fixtures/lib/picker-session'
   it("answers the action's session reads only inside the fixture user's run, from the product's session-free road", async () => {
     const s = await import("../../../scripts/fixtures/lib/picker-session");
     await expect(s.getAuthSession()).rejects.toThrow(/outside the fixture's picker session/);
@@ -362,14 +375,12 @@ describe("the picker action's session in the fixture process (#3459)", () => {
     await expect(s.getAuthSession()).rejects.toThrow(/outside the fixture's picker session/);
   });
 
-  // red-first-expect: Cannot find module '/scripts/fixtures/lib/picker-session'
   it("refuses a resolved context for another organization", async () => {
     mock.userContext.mockResolvedValue({ actorContext: {}, platformRole: "member", sessionOrgId: "other" });
     const s = await import("../../../scripts/fixtures/lib/picker-session");
     await expect(s.runAsPickerUser({ orgId: "org", userId: "user" }, async () => 1)).rejects.toThrow(/not the organization org/);
   });
 
-  // red-first-expect: Cannot find module '/scripts/fixtures/lib/picker-action-session.mjs'
   it("swaps the session and cache modules for the picker's action only", async () => {
     const { pickerActionSessionPlugin } = await import("../../../scripts/fixtures/lib/picker-action-session.mjs");
     const root = path.resolve(__dirname, "../../../");
