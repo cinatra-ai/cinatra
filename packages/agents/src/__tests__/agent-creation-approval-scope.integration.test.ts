@@ -1032,7 +1032,7 @@ describe.skipIf(!hasDb)("cinatra#6317 — a chat-created agent is updated, archi
     );
     redirects.length = 0;
     expect(await archiveExtensionPackageFormAction({ packageName: first.packageName, packageVersion: "0.1.0" })).toBeUndefined();
-    expect(redirects).toEqual(["/configuration/extensions"]);
+    expect(redirects).toEqual(["/configuration/extensions/installations"]);
     expect((await installedState(first.packageName, slug)).rows).toEqual([{ status: "archived", version: "0.1.0" }]);
 
     await forceDeleteExtensionPackageFormAction({
@@ -1041,7 +1041,7 @@ describe.skipIf(!hasDb)("cinatra#6317 — a chat-created agent is updated, archi
       reason: "made-up agent removed by the test",
       confirmDestructive: true,
     });
-    expect(redirects).toEqual(["/configuration/extensions", "/configuration/extensions?tab=archived"]);
+    expect(redirects).toEqual(["/configuration/extensions/installations", "/configuration/extensions/installations?tab=archived"]);
     // Nothing of it is left to run: no install record, no template row, nothing on the runtime mount.
     expect(await installedState(first.packageName, slug)).toEqual({ rows: [], template: null, mounted: null });
   }, 180_000);

@@ -823,7 +823,7 @@ export async function installSkillPackageFromRepository(
   //   3. target exists and is non-empty AND either has no marker, has a
   //      malformed marker, or has a marker pointing at a DIFFERENT
   //      packageId → refuse. Operator must uninstall via
-  //      /configuration/extensions or remove the directory manually.
+  //      /configuration/extensions/installations or remove the directory manually.
   const installMarkerPath = path.join(targetDirectory, ".cinatra-skill-source.json");
   const targetDirExists = existsSync(targetDirectory);
   const targetDirIsNonEmpty =
@@ -855,7 +855,7 @@ export async function installSkillPackageFromRepository(
     if (!markerIsValid) {
       throw new Error(
         `Refusing to overwrite a non-empty directory at data/skills/${packageSlug}/ that has no provenance marker. ` +
-          `Uninstall the existing package via /configuration/extensions or remove the directory manually before installing ${packageId}.`,
+          `Uninstall the existing package via /configuration/extensions/installations or remove the directory manually before installing ${packageId}.`,
       );
     }
     if (recordedPackageId !== packageId) {
