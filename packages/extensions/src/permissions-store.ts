@@ -320,6 +320,9 @@ const BLANKS = String.raw`E' \t\n\x0b\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2
  * has an account and may make the change, and whether somebody owns the run after it, and makes it. `$1` is the run,
  * `$2` the person who asks and `$3` a third value. `last` says that nobody would own the run; `change` takes its rows from `free`, which is
  * empty when the change is refused or the run is gone.
+ *
+ * A wait for the run ends after five seconds, and earlier when the database ends a statement earlier (`statement_timeout`).
+ * A change can wait twice, for the one before it in the queue and for the run, so one wait gets two fifths of that time.
  */
 async function changeRunOwners(
   runId: string,
@@ -342,7 +345,10 @@ async function changeRunOwners(
       connectionString: getPostgresConnectionString(),
       transaction: true,
       queries: [
-        { text: "SET LOCAL lock_timeout = '5s'" },
+        {
+          text: `SELECT set_config('lock_timeout', greatest(1, least(5000, nullif(setting::int, 0) / 5 * 2))::text, true)
+            FROM pg_settings WHERE name = 'statement_timeout'`,
+        },
         { text: `SELECT 1 FROM ${tableOf("agent_runs")} WHERE id = $1 FOR NO KEY UPDATE`, values: [runId] },
         { text, values: value === undefined ? [runId, by] : [runId, by, value] },
       ],
@@ -352,7 +358,7 @@ async function changeRunOwners(
     if (allowed !== true) return { ok: false, error: "forbidden" };
     return free === true ? { ok: true } : { ok: false, error: "last_owner" };
   } catch (error) {
-    // Another change held the run too long; nothing is stored.
+    // Another change held the run too long; nothing is stored. A statement that is slow for another reason has another code.
     if ((error as { code?: unknown }).code === "55P03") return { ok: false, error: "access_not_saved" };
     throw error;
   }

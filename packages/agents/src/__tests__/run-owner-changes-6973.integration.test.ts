@@ -9,6 +9,8 @@ import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 import { runAllCleanups } from "./__fixtures__/integration-fixture-helpers";
 
 const url = process.env.SUPABASE_DB_URL ?? "";
+/** The database that the actions use. */
+const used = { url };
 const schema = `test_run_owners_${randomUUID().replaceAll("-", "")}`;
 const org = randomUUID();
 const starter = `starter-${randomUUID()}`;
@@ -35,7 +37,7 @@ vi.mock("@/lib/auth-session", async (original) => ({
 vi.mock("@/lib/database", async (original) => ({
   ...(await original<typeof import("@/lib/database")>()),
   postgresSchema: schema,
-  getPostgresConnectionString: () => url,
+  getPostgresConnectionString: () => used.url,
 }));
 
 describe.skipIf(!url || isPlaceholderDbUrl(url))("who may change the owners of a run", () => {
@@ -59,10 +61,14 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("who may change the owners of a
       await client.query(`INSERT INTO public."user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
         VALUES ($1, $1, $2, true, now(), now())`, [user, `${user}@example.test`]);
     }
+    await loadTheActions();
+  }, 90_000);
+
+  async function loadTheActions() {
     const { addExtensionCoOwner, removeExtensionCoOwner } = await import("@cinatra-ai/extensions/permissions-actions");
     const { removeRunOwner } = await import("../run-sharing-actions");
     [add, remove, removeStarter] = [addExtensionCoOwner, removeExtensionCoOwner, removeRunOwner];
-  }, 90_000);
+  }
 
   afterAll(async () => {
     vi.unstubAllEnvs();
@@ -109,7 +115,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("who may change the owners of a
     return rows.map((row) => row.user_id as string).sort();
   }
 
-  /** Another session holds the run and does its work; it commits when the change waits for it, or is already over. */
+  /** Another session holds the run and does its work; it commits when the change waits for it. A change that does not wait fails the test. */
   async function whileTheRunIsHeld<T>(work: string, values: string[], change: () => Promise<T>): Promise<T> {
     await other.query("BEGIN");
     try {
@@ -121,8 +127,11 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("who may change the owners of a
         const waiting = await client.query("SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid))", [rows[0].pid]);
         expect(over || waiting.rows.length > 0).toBe(true);
       }, { timeout: 10_000, interval: 20 });
+      const waited = !over;
       await other.query("COMMIT");
-      return await answer;
+      const result = await answer;
+      expect(waited, "the change waited for the run").toBe(true);
+      return result;
     } catch (error) {
       await other.query("ROLLBACK");
       throw error;
@@ -235,4 +244,54 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("who may change the owners of a
     }
     expect(await owners()).toEqual(before);
   }, 60_000);
+
+  describe("with a database timeout of five seconds", () => {
+    beforeAll(async () => {
+      // The runner reads its timeout once, and one address has one pool.
+      vi.resetModules();
+      vi.stubEnv("POSTGRES_ASYNC_TIMEOUT_MS", "5000");
+      used.url = `${url}${url.includes("?") ? "&" : "?"}application_name=short-timeout`;
+      await loadTheActions();
+    }, 90_000);
+
+    afterAll(async () => {
+      const { getPostgresAsyncPool } = await import("@/lib/postgres-async");
+      await getPostgresAsyncPool(used.url).end();
+      used.url = url;
+      vi.stubEnv("POSTGRES_ASYNC_TIMEOUT_MS", undefined);
+      vi.resetModules();
+      await loadTheActions();
+    });
+
+    it("changes that wait too long, one behind the other, store nothing and say so", async () => {
+      Object.assign(session, { user: starter, isAdmin: false });
+      const before = await owners();
+      await other.query("BEGIN");
+      await other.query(`SELECT id FROM "${schema}".agent_runs WHERE id = $1 FOR UPDATE`, [id]);
+      try {
+        for (const what of ALL) expect(await CHANGES[what].change()).toEqual({ ok: false, error: "access_not_saved" });
+        // The second waits for the first, and then for the other session.
+        const one = add("agent_run", id, newcomer);
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        const two = remove("agent_run", id, second);
+        expect(await Promise.all([one, two])).toEqual([{ ok: false, error: "access_not_saved" }, { ok: false, error: "access_not_saved" }]);
+      } finally {
+        await other.query("ROLLBACK");
+      }
+      expect(await owners()).toEqual(before);
+    }, 60_000);
+
+    it("a change that is slow for another reason fails with the error of the database and stores nothing", async () => {
+      Object.assign(session, { user: starter, isAdmin: false });
+      const before = await owners();
+      await client.query(`CREATE FUNCTION "${schema}".slow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(20); RETURN NEW; END $$`);
+      await client.query(`CREATE TRIGGER slow BEFORE INSERT ON "${schema}".extension_co_owners FOR EACH ROW EXECUTE FUNCTION "${schema}".slow()`);
+      try {
+        await expect(add("agent_run", id, newcomer)).rejects.toMatchObject({ code: "57014" });
+      } finally {
+        await client.query(`DROP FUNCTION "${schema}".slow() CASCADE`);
+      }
+      expect(await owners()).toEqual(before);
+    }, 60_000);
+  });
 });
