@@ -82,9 +82,10 @@ export function setupRecordSchemaQueries(schemaName: string): { text: string }[]
   const s = schemaName.replaceAll('"', '""');
   return [
     { text: `CREATE TABLE IF NOT EXISTS "${s}"."schema_setup" (statements_hash text PRIMARY KEY)` },
-    // Only a row that is such a hash. A table of that name with another column, or with a second one,
-    // is not the record: `IN (TABLE ...)` takes one column, so the database refuses the statement.
-    { text: `DELETE FROM "${s}"."schema_setup" WHERE statements_hash ~ '^[0-9a-f]{64}$' AND statements_hash IN (TABLE "${s}"."schema_setup")` },
+    // Only a row that is such a hash. A relation of that name which is not the record is refused by the
+    // database before a row is touched: with another column, with a second one (`IN (TABLE ...)` takes
+    // one), or a view (it has no `tableoid`).
+    { text: `DELETE FROM "${s}"."schema_setup" WHERE statements_hash ~ '^[0-9a-f]{64}$' AND statements_hash IN (TABLE "${s}"."schema_setup") AND tableoid IS NOT NULL` },
   ];
 }
 

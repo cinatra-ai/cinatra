@@ -473,30 +473,53 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
     },
   );
 
-  it("a table of the same name that is not the record is refused and keeps its rows", async () => {
-    await startHere();
-    const { runCoreMigrations } = await import("../../../packages/migrations/src/core-migrations.mjs");
-    await db.query(`DROP TABLE "${schema}".schema_setup`);
-    await db.query(`CREATE TABLE "${schema}".schema_setup AS SELECT 'kept' AS note`);
-    try {
-      const refusal = 'column "statements_hash" does not exist';
-      await expect(startHere()).rejects.toThrow(refusal);
-      const { code, said } = await run(BOOTSTRAP).end;
-      expect({ code, said }).toEqual({ code: 1, said: expect.stringContaining(refusal) });
-      await expect(runCoreMigrations({ connectionString: ownUrl, schemaName: schema, rootDir: root, log: () => {} })).rejects.toThrow(refusal);
-      expect(await rows(`SELECT note FROM "${schema}".schema_setup`)).toEqual([{ note: "kept" }]);
-
-      // A second column, and a row that looks like a hash: the database refuses it all the same.
-      await db.query(`DROP TABLE "${schema}".schema_setup`);
-      await db.query(`CREATE TABLE "${schema}".schema_setup AS SELECT repeat('a', 64) AS statements_hash, 'kept' AS note`);
-      const twoColumns = "subquery has too many columns";
-      await expect(startHere()).rejects.toThrow(twoColumns);
-      expect((await run(BOOTSTRAP).end).said).toContain(twoColumns);
-      await withMigrations(["SELECT 1"], (migrate) => expect(migrate()).rejects.toThrow(twoColumns));
-      expect(await rows(`SELECT note FROM "${schema}".schema_setup`)).toEqual([{ note: "kept" }]);
-    } finally {
-      await db.query(`DROP TABLE "${schema}".schema_setup`);
+  describe("a relation of the same name that is not the record keeps its rows", () => {
+    const name = `"${schema}".schema_setup`;
+    const kept = `"${schema}".x9008_kept`;
+    /** Makes the relation out of the present hash, and lets the three programs meet it. */
+    async function meet(make: (hash: string) => string, met: (setup: Promise<unknown>, bootstrap: () => ReturnType<typeof run>["end"], migrate: Migrate) => Promise<unknown>) {
+      await startHere();
+      const [hash] = await record();
+      await db.query(`DROP TABLE ${name}`);
+      try {
+        await db.query(make(hash));
+        await withMigrations(["SELECT 1"], (migrate) => met(startHere(), () => run(BOOTSTRAP).end, migrate));
+      } finally {
+        const [{ kind }] = await rows(`SELECT relkind AS kind FROM pg_class WHERE oid = to_regclass('${name}')`);
+        await db.query(`DROP ${kind === "v" ? "VIEW" : "TABLE"} ${name}`);
+        await db.query(`DROP TABLE IF EXISTS ${kept}`);
+      }
     }
+
+    it.each([
+      ["a table with another column", (hash: string) => `CREATE TABLE ${name} AS SELECT '${hash}' AS note`, 'column "statements_hash" does not exist'],
+      ["a table with a second column", (hash: string) => `CREATE TABLE ${name} AS SELECT '${hash}' AS statements_hash, 'kept' AS note`, "subquery has too many columns"],
+      [
+        "a view of another table",
+        (hash: string) => `CREATE TABLE ${kept} AS SELECT '${hash}' AS statements_hash, 'kept' AS note; CREATE VIEW ${name} AS SELECT statements_hash FROM ${kept}`,
+        'column "tableoid" does not exist',
+      ],
+    ])("%s is refused", async (_what, make, refusal) => {
+      await meet(make, async (setup, bootstrap, migrate) => {
+        await expect(setup).rejects.toThrow(refusal);
+        const { code, said } = await bootstrap();
+        expect({ code, said }).toEqual({ code: 1, said: expect.stringContaining(refusal) });
+        await expect(migrate()).rejects.toThrow(refusal);
+        expect(await rows(`SELECT 1 FROM ${name}`)).toHaveLength(1);
+      });
+    });
+
+    it("a row that is no hash stays", async () => {
+      const others = () => rows(`SELECT statements_hash AS hash FROM ${name} WHERE length(statements_hash) <> 64`);
+      await meet(() => `CREATE TABLE ${name} AS SELECT 'kept' AS statements_hash`, async (setup, bootstrap, migrate) => {
+        await setup;
+        expect(await others()).toEqual([{ hash: "kept" }]);
+        expect((await bootstrap()).code).toBe(0);
+        expect(await others()).toEqual([{ hash: "kept" }]);
+        expect((await migrate()).ranNames).toHaveLength(1);
+        expect(await others()).toEqual([{ hash: "kept" }]);
+      });
+    });
   });
 
   // The names are read from the list, so a key that it validates later on is asked about too.

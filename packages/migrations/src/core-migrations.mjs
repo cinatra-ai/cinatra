@@ -202,10 +202,12 @@ function buildRunnerLogger(log, label) {
 async function takeSetupRecordAway(client, table) {
   const exists = await client.query("SELECT to_regclass($1) AS t", [table]);
   if (!exists.rows[0]?.t) return [];
-  // Only a row that is such a hash. A table of that name with another column, or with a second one,
-  // is not the record: `IN (TABLE ...)` takes one column, so the database refuses the statement.
+  // Only a row that is such a hash. A relation of that name which is not the record is refused by the
+  // database before a row is touched: with another column, with a second one (`IN (TABLE ...)` takes
+  // one), or a view (it has no `tableoid`).
   const { rows } = await client.query(
-    `DELETE FROM ${table} WHERE statements_hash ~ '^[0-9a-f]{64}$' AND statements_hash IN (TABLE ${table}) RETURNING statements_hash`,
+    `DELETE FROM ${table} WHERE statements_hash ~ '^[0-9a-f]{64}$' AND statements_hash IN (TABLE ${table}) AND tableoid IS NOT NULL
+     RETURNING statements_hash`,
   );
   return rows.map((row) => String(row.statements_hash));
 }

@@ -171,7 +171,7 @@ function questionQueries(schema: string, hash: string): SchemaStatement[] {
     { text: `CREATE SCHEMA IF NOT EXISTS ${quoteIdent(schema)}` },
     { text: `CREATE TABLE IF NOT EXISTS ${setupRecordTable(schema)} (statements_hash text PRIMARY KEY)` },
     {
-      text: `SELECT $1 IN (TABLE ${setupRecordTable(schema)})
+      text: `SELECT EXISTS (SELECT 1 FROM ${setupRecordTable(schema)} WHERE statements_hash = $1 AND statements_hash IN (TABLE ${setupRecordTable(schema)}) AND tableoid IS NOT NULL)
         AND to_regclass('public.member_org_user_uniq') IS NOT NULL
         AND (SELECT count(*) FROM pg_attribute WHERE attrelid = to_regclass($3) AND attnotnull
              AND attname IN ('owner_scope', 'binding_scope', 'source_kind', 'skill_slug')) = 4
