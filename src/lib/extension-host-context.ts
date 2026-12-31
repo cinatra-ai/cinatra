@@ -61,6 +61,7 @@ import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
 import {
   registerCapabilityProvider,
   registerExtensionJobWorker,
+  copyArguments,
   savedConnectionId,
   providersForCaller,
   resolveCapabilityProviders,
@@ -684,11 +685,9 @@ function withConnectorSaveIdentityRegistration<P extends CapabilityProviderLike>
     const save = target[SAVE_CONNECTION_RECORD];
     if (typeof save !== "function") return provider;
 
-    const wrappedSave = async (
-      connectorKey: unknown,
-      record: unknown,
-      options?: unknown,
-    ): Promise<unknown> => {
+    const wrappedSave = async (...given: unknown[]): Promise<unknown> => {
+      // One copy for the save and for the registration: the caller's object may change meanwhile.
+      const [connectorKey, record, options] = copyArguments(SAVE_CONNECTION_RECORD, given);
       const leftRegistrationId = await leftRegistrationBeforeSave(connectorKey, record);
       const result = await (save as (...a: unknown[]) => unknown).call(
         target,
@@ -1254,6 +1253,93 @@ function readObjectTypeServePort(): PublishedObjectTypeServePort | undefined {
   ];
 }
 
+// ---------------------------------------------------------------------------
+// Whose record an objects-port write is (cinatra#4859). A write made for a
+// person, outside an agent run, is that person's own and private record. A call
+// that names no person writes nothing. The port reads as the same person, so
+// that the record can be read back. Inside an agent run the port keeps the run's
+// rule. (A section of this module and not one of its own: the route graph of the
+// chat page has no room for another module.)
+// ---------------------------------------------------------------------------
+
+/**
+ * The person a write is made for, as the actor to save with, or `null` inside an
+ * agent run. Throws where the call names no person who is a member now.
+ */
+async function resolveOwnWriter(packageName: string): Promise<ActorContext | null> {
+  const frame = mcpRequestContextStorage.getStore();
+  if (isRunCall(frame)) return null;
+  const refuse = (why: string): never => {
+    throw new Error(`[ExtensionHostContext] ${packageName}: ctx.objects.write stores nothing: ${why}.`);
+  };
+  const person = await personOfWrite(frame);
+  if (!person) return refuse("the call names no person whose record it would be");
+  return (await memberActor(person)) ?? refuse("the person is no member of the organisation");
+}
+
+/**
+ * The person a read inside a request is made for: the one a write there would be
+ * made for. `null` where the call names no such member, inside an agent run and
+ * outside a request; the port then reads with the context's ordinary actor.
+ */
+async function resolveOwnReader(): Promise<ActorContext | null> {
+  const frame = mcpRequestContextStorage.getStore();
+  if (!frame || isRunCall(frame)) return null;
+  const person = await personOfWrite(frame);
+  if (!person) return null;
+  const actor = await memberActor(person);
+  if (!actor) return null;
+  // The platform role the transport states for the request stays with its reads.
+  const platformRole = frame.delegatedActor?.delegation === "chat" ? frame.delegatedActor.platformRole : frame.platformRole;
+  return platformRole ? { ...actor, platformRole } : actor;
+}
+
+function isRunCall(frame: ReturnType<typeof mcpRequestContextStorage.getStore>): boolean {
+  return Boolean(
+    frame && (frame.runId || frame.runAttempt || frame.oboCeiling || frame.delegatedActor?.delegation === "agent_run"),
+  );
+}
+
+async function memberActor({ userId, orgId, authSource }: Person): Promise<ActorContext | null> {
+  const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
+  const { betterAuthDb } = await import("@/lib/better-auth-db");
+  // Read on the database itself, so that nothing comes from the cache of the request.
+  const { orgRole } = await resolveActorGrantsForUserInOrg(userId, orgId, betterAuthDb);
+  if (!orgRole) return null;
+  return {
+    principalType: "HumanUser",
+    principalId: userId,
+    organizationId: orgId,
+    orgRole,
+    authSource,
+    policyVersion: POLICY_VERSION,
+  };
+}
+
+/** A person a call names, and the trusted source of that call. */
+type Person = { userId: string; orgId: string; authSource: ActorContext["authSource"] };
+
+/**
+ * Inside a request of the transport, the person it states for this call: of a
+ * chat turn, or of their own session or token. A service account and a call
+ * between agents name none. Outside a request, a signed-in person's own context.
+ */
+async function personOfWrite(
+  frame: ReturnType<typeof mcpRequestContextStorage.getStore>,
+): Promise<Person | null> {
+  if (!frame) {
+    const actor = await resolveExtensionActorContext();
+    return actor?.principalType === "HumanUser" && actor.organizationId
+      ? { userId: actor.principalId, orgId: actor.organizationId, authSource: actor.authSource }
+      : null;
+  }
+  if (frame.a2aActorContext) return null;
+  const chat = frame.delegatedActor?.delegation === "chat" ? frame.delegatedActor : null;
+  const userId = chat ? chat.userId : frame.personOfCall?.userId;
+  const orgId = chat ? chat.orgId : frame.personOfCall?.organizationId;
+  return userId && orgId ? { userId, orgId, authSource: "mcp" } : null;
+}
+
 function makeObjects(
   packageName: string,
   identity?: ExtensionRecordIdentityInput,
@@ -1327,7 +1413,10 @@ function makeObjects(
       return { typeId, ...(def as unknown as Record<string, unknown>) };
     },
     read: async <T = unknown>(typeId: string, id: string) => {
-      const client = await requireClient();
+      const reader = await resolveOwnReader();
+      const client = reader
+        ? (await import("@cinatra-ai/objects")).createSessionObjectsClient(reader)
+        : await requireClient();
       // `objects_get` returns a `{ object: StoredObject | null }` envelope —
       // unwrap it (returning the envelope would be wrong) and REFUSE a type
       // mismatch so a caller can't request one typeId and receive a different
@@ -1339,8 +1428,24 @@ function makeObjects(
       return obj as T;
     },
     write: async <T = unknown>(typeId: string, value: T) => {
-      const client = await requireClient();
-      const saved = await client.save({ rawData: value as Record<string, unknown>, typeHint: typeId });
+      // Made for a person, the record is that person's own, and no project of the request opens it.
+      const writer = await resolveOwnWriter(packageName);
+      const objects = writer ? await import("@cinatra-ai/objects") : null;
+      const client = writer && objects ? objects.createSessionObjectsClient(writer) : await requireClient();
+      const saved = await client.save({
+        rawData: value as Record<string, unknown>,
+        typeHint: typeId,
+        // Stated, so that a record of the same key with another scope is refused, not written onto.
+        ...(writer && objects
+          ? {
+              ownerLevel: "user" as const,
+              // Some types take their owner from the caller and refuse one that is named.
+              ...(objects.takesOwnerFromActor(typeId) ? {} : { ownerId: writer.principalId }),
+              visibility: "private" as const,
+              projectId: null,
+            }
+          : {}),
+      });
       return { id: saved.objectId };
     },
     history: async (_typeId: string, id: string) => {
@@ -2148,8 +2253,9 @@ export function createNonDefaultVersionHostContext(
 import type { ActionJson } from "@cinatra-ai/sdk-extensions";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
+import { POLICY_VERSION, type ActorContext } from "@/lib/authz/actor-context";
 import { assertPassthroughStepTool, consumeRunActionDecision, readBoundRunActionValues,
-  readCurrentRunStepToolPolicy, readDecisionOfRun, readReviewedStepArguments, readTrustedOptionalStepToolLimit,
+  readCurrentRunStepToolPolicy, readDecisionOfRun, readReviewedStepArguments, readTrustedOptionalModelStep,
   RunStepToolPolicyRefusal, type RunActionDecisionConsumption, type RunActionSubject, type RunActionToolIdentity }
   from "@cinatra-ai/agents/store";
 import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, OUTWARD_BELONGS_TO_ARGUMENT,
@@ -2249,9 +2355,8 @@ export function runActionRefusalClassCode(err: unknown): string | null {
  * `inner` (host only, set from the guarded call's wrapper, never from a request):
  * an extension module or connector wire call made inside an outer tool that
  * the step called. Its source is still proven; its own name is not the step's
- * tool offer. A step's tool list is not read (cinatra#6459), except for a model
- * step inside an optional step: such an outer call is admitted only when the
- * list names its tool.
+ * tool offer. For an optional model step the host must attest that the
+ * outer tool only reads (`onlyReads`, from the registration plan).
  * `outward` (host only): the tool's outward declaration as its registration
  * was planned. When it declares `bind` (cinatra#4860), the host fills the
  * call's arguments from the released decision (`fillBoundRunToolArguments`);
@@ -2260,7 +2365,7 @@ export function runActionRefusalClassCode(err: unknown): string | null {
  * The step of the bound flow must itself call this tool (`data.tool`), and the arguments of a "publishing" call are
  * the ones the host builds from the released decision (`readReviewedStepArguments`), never the ones that came in. */
 export async function prepareDeclaredRunToolArguments(toolName: string, args: unknown,
-  options?: { readonly inner?: true; readonly outward?: PlannedOutwardDeclaration | null;
+  options?: { readonly inner?: true; readonly onlyReads?: boolean; readonly outward?: PlannedOutwardDeclaration | null;
     readonly passthroughStep?: PlannedPassthroughStep }): Promise<unknown> {
   const frame = mcpRequestContextStorage.getStore();
   if (!frame?.runId) return args;
@@ -2287,14 +2392,8 @@ export async function prepareDeclaredRunToolArguments(toolName: string, args: un
   } catch {
     throw new OutwardActionRefusal("action_executed_source_missing_or_stale");
   }
-  // cinatra#6459: the one list still read. The optional-step check admitted a
-  // model step inside an optional step as read-only on its tool list, so a call
-  // of a tool that list does not name is refused (an empty list: every call).
-  if (options?.inner !== true) {
-    const limit = readTrustedOptionalStepToolLimit(policy.source, proof.stepId);
-    if (limit.kind === "declared" && !limit.tools.includes(toolName)) {
-      throw new RunStepToolPolicyRefusal("step_tool_not_declared");
-    }
+  if (options?.inner !== true && readTrustedOptionalModelStep(policy.source, proof.stepId) && options?.onlyReads !== true) {
+    throw new RunStepToolPolicyRefusal("optional_step_only_reads");
   }
   if (options?.passthroughStep) {
     assertPassthroughStepTool(policy.source, proof.stepId, toolName);

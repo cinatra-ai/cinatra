@@ -101,7 +101,7 @@ const state = vi.hoisted(() => ({
   schedulers: new Map<string, unknown>(),
   events: new Map<string, unknown[]>(),
   starts: [] as unknown[],
-  copies: 0,
+  copies: 0, savepoints: 0,
   testStop: "the run started (test stop)",
 }));
 const runs = state.runs as Map<string, RunRow>;
@@ -134,9 +134,14 @@ vi.mock("../../../packages/agents/src/store", async () => {
         throw new Error(state.testStop);
       }
     },
-    createAgentRunPendingInput: async (input: Partial<RunRow>) => {
+    createAgentRunPendingInput: async ({ withinCreateTx, ...input }: Partial<RunRow> & {
+      withinCreateTx?: (tx: unknown, run: { id: string; orgId: unknown }) => Promise<void>;
+    }) => {
       const row = { ...structuredClone(input), id: `copy-${++state.copies}`, status: "pending_input" } as RunRow;
       rows.set(row.id, row);
+      // As creation does: the companion write runs on the creating transaction, where it
+      // takes a savepoint. The write itself is not read here.
+      await withinCreateTx?.({ transaction: async () => { state.savepoints += 1; } }, { id: row.id, orgId: row.orgId });
       return structuredClone(row);
     },
     createAgentRun: async () => {
@@ -643,6 +648,14 @@ const actor = { actor: { component_type: "Agent", id: "actor", name: "actor", sy
 const MANIFEST: Manifest = { name: MADE_UP, cinatra: { kind: "agent" } };
 
 describe("made-up agents: the schedule a person sets starts the runs, whatever the agent declares", () => {
+  // red-first-expect: to be greater than 0
+  it("a repeated run takes a savepoint of the transaction that creates it", async () => {
+    state.savepoints = 0;
+    const compiled = await compile(MADE_UP, flowOf({}), MANIFEST);
+    expect(await scheduleFindings("a made-up agent", compiled, MANIFEST)).toEqual([]);
+    expect(state.savepoints).toBeGreaterThan(0);
+  });
+
   // red-first-pin: the runs start at the person's times under every declaration core reads on this road
   it("the runs start at the person's times under every declaration core reads on this road", async () => {
     // What the agent declares, what the compiler makes of it, and the shape that proves core read it.

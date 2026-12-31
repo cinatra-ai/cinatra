@@ -41,6 +41,7 @@ import { agentRunPublishDecisions, agentRuns, agentRunWaitingConversations } fro
 import { dispatchRunWaitTransition } from "./run-wait-notifier"; // #1559/E9: zero-dep leaf seam
 import { LEGAL_TRANSITIONS, TERMINAL_RUN_STATUSES, RunTransitionError, PAUSE_SEND_LEASE_SECONDS, WAITING_CONVERSATION_MAX_AGE_DAYS } from "./run-status";
 import type { AgentRunStatus, PauseFence, PauseEndMark, SendFence } from "./run-status";
+import { settleRunLogExpiry } from "./run-log-expiry";
 import { assertSendFence, sendFenceLost, sendFenceHolds } from "./run-send-fence";
 // cinatra#1939 wave 2 — the agent-run org-write seam. transitionRunStatus runs
 // its CAS + delegated meta write inside guardOrgMutation's org-locked
@@ -937,6 +938,8 @@ async function clearOtherResumeClaimsInTx(
 //       back the tx);
 //   (4) terminal-state side-effects fire exactly once, POST-COMMIT (after the
 //       guarded tx returns): expireRunStream on terminal + dispatchRunWaitTransition.
+//       An ended run that goes on (Retry, Resume) gets keepRunStream instead
+//       (settleRunLogExpiry orders the two across processes).
 //
 // The `authority` param is REQUIRED (the compile-time per-writer ratchet): every
 // caller threads a host-minted authority in the SAME commit as this conversion.
@@ -1317,7 +1320,8 @@ export async function transitionRunStatus(
   // thrown, so reaching here means the write is durable. `expireRunStream` is the
   // single terminal Redis-TTL hook (relocated up from updateAgentRunStatus);
   // `dispatchRunWaitTransition` is the run-wait notify (#1559/E9), best-effort.
-  if (isTerminal) void expireRunStream(runId).catch(() => { /* best-effort */ });
+  // cinatra#7854: `settleRunLogExpiry` calls it for an ended run, and clears the expiry for one that goes on.
+  if (isTerminal || TERMINAL_RUN_STATUSES.has(from)) settleRunLogExpiry(runId, isTerminal);
   await dispatchRunWaitTransition({ runId, from, to, humanWaitGate: meta?.humanWaitGate === true });
 }
 
@@ -1471,7 +1475,7 @@ export async function finalizeExpiredLeaseRun(
   // so redundantly firing here would double-report the same transition.
   if (outcome.outcome === "settled" && (outcome.mode === "lease-only" || outcome.won)) {
     if (outcome.mode === "run-and-lease") {
-      void expireRunStream(runId).catch(() => { /* best-effort */ });
+      settleRunLogExpiry(runId, true);
       await dispatchRunWaitTransition({ runId, from: outcome.from, to: "failed", humanWaitGate: false });
     }
     try {

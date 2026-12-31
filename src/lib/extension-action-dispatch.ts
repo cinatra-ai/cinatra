@@ -21,6 +21,7 @@ import "server-only";
 
 import type { ExtensionUiAction } from "@/lib/extension-ui-registry";
 import { runBoundedInExtensionEgressScope } from "@/lib/extension-egress-fetch";
+import { extensionActionRefusalOf } from "@/lib/extension-action-refusal";
 
 /** The canonical install row fields the dispatch + authz need. */
 export type DispatchInstallRow = {
@@ -98,6 +99,7 @@ export type DispatchExtensionUiActionResult = {
 };
 
 const LIVE_STATUSES = new Set(["active", "locked"]);
+const SIGNED_OUT = "Authentication required.";
 
 /**
  * The default bound on ONE named ui action.
@@ -143,8 +145,11 @@ function statusForVersionedRefuse(code: string): number {
  *     registry path (byte-identical pre-S9 behavior).
  *  4. 404 when no action is registered for (packageName, actionId).
  *  5. 200 with the handler's return value on success.
- *  6. 500 with the error message when the handler throws.
- *  7. 504 when the handler does not settle within the bound — the person gets a
+ *  6. When the host's guard refuses inside the handler (`requireExtensionAction`):
+ *     401 when it found nobody signed in, 403 when the person may not do this.
+ *     Any other redirect that a handler throws is an error like the others.
+ *  7. 500 with the error message when the handler throws.
+ *  8. 504 when the handler does not settle within the bound — the person gets a
  *     readable answer instead of a request that never returns.
  */
 export async function dispatchExtensionUiAction(
@@ -152,7 +157,7 @@ export async function dispatchExtensionUiAction(
   deps: DispatchExtensionUiActionDeps,
 ): Promise<DispatchExtensionUiActionResult> {
   if (!actor) {
-    return { status: 401, error: "Authentication required." };
+    return { status: 401, error: SIGNED_OUT };
   }
 
   const install = await deps.resolveInstall(installId);
@@ -230,6 +235,11 @@ export async function dispatchExtensionUiAction(
   }
   if (outcome.kind === "error") {
     const error = outcome.error;
+    const refused = extensionActionRefusalOf(error);
+    if (refused === "signed-out") return { status: 401, error: SIGNED_OUT };
+    if (refused !== undefined) {
+      return { status: 403, error: `You do not have permission to ${refused === "manage" ? "change" : "use"} this connector.` };
+    }
     return {
       status: 500,
       error: error instanceof Error ? error.message : "Action handler failed.",

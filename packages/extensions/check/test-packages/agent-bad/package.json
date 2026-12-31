@@ -5,6 +5,15 @@
   "cinatra": {
     "apiVersion": "cinatra.ai/v1",
     "kind": "agent",
-    "sdkAbiRange": "^2"
+    "sdkAbiRange": "^2",
+    "packageType": "agent",
+    "manifestVersion": 1,
+    "sourceTemplateId": "made-up-agent",
+    "sourceVersionId": "made-up-agent-1",
+    "sourceVersionNumber": 1,
+    "riskLevel": "low",
+    "hasApprovalGates": false,
+    "toolAccess": [],
+    "ownerOrgId": null
   }
 }

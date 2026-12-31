@@ -206,11 +206,12 @@ describe("a name that differs from an expected one only in capitals (cinatra#701
 });
 
 describe("the listing of the store folder", () => {
-  const files = { "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "cinatra/config.json": "{}" };
+  const files = { "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "cinatra/config.json": "{}", "src/setup-page.tsx": "" };
 
   it.each([
     ["a failed read of a listed entry", "cinatra/config.json", "EIO"],
     ["a listed entry that is gone", "cinatra/config.json", "ENOENT"],
+    // The page is in the folder: the gate reads the entries that a folder lists and looks for no other path.
     ["a failed look for a setup page", "setup-page.tsx", "EACCES"],
   ])("refuses the install on %s", async (_, path, code) => {
     lstatFailures.set(path, code);

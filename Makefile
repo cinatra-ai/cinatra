@@ -67,11 +67,10 @@ check:
 # target still collides on the stack's other fixed host ports — wayflow 3010,
 # verdaccio 4873, postgres 5434, neo4j, graphiti. Two-lane whole-stack bring-up
 # is not supported yet; `pnpm dev` per lane is.
-# The shared step also UNSETS the provider variables the graphiti service takes
-# from the compose process's environment, so this whole-stack `up` starts the
-# knowledge-graph indexer KEYLESS whatever the operator's shell holds, and
-# `kg:up` below is the one step that hands it the key the app actually stored
-# (cinatra#2582).
+# docker-compose.yml writes out the keyless value of each provider setting, so
+# this whole-stack `up` starts the knowledge-graph indexer KEYLESS whatever the
+# operator's shell holds, and `kg:up` below is the one step that hands it the key
+# the app actually stored (cinatra#2582).
 dev:
 	CINATRA_COMPOSE_ENV="$$(node scripts/dev-compose-env.mjs --require-manageable)" && eval "$$CINATRA_COMPOSE_ENV" && docker compose -f docker-compose.yml -f docker-compose.dev.yml --profile wayflow up -d
 	-npm run --silent kg:up

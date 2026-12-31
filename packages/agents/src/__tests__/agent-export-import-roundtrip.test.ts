@@ -124,7 +124,9 @@ vi.mock("@/lib/auth-session", () => ({
 }));
 
 // The install records the import check looks dependencies up in (cinatra#7018).
+// agent_import asks whether the package is installed (cinatra#7738); none is.
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionsByPackageName: vi.fn(async () => []),
   readInstalledExtensionsByPackageNames: vi.fn(async (names: string[]) =>
     new Map(names.map((name) => [name, state.installedRows.filter((row) => row.packageName === name)]))),
 }));
@@ -492,6 +494,44 @@ describe("agent_export -> agent_import round trip", () => {
     expect(state.createCalls).toHaveLength(1);
     expect(state.updateCalls).toHaveLength(1);
     expect(state.updateCalls[0].id).toBe(first.templateId);
+  });
+
+  it("refuses an archive of an installed package and writes no template", async () => {
+    stageCanonicalPackage();
+    seedTemplate();
+    const exported = await runExport("tpl-1");
+    const { readInstalledExtensionsByPackageName } = await import(
+      "@cinatra-ai/extensions/canonical-store"
+    );
+    vi.mocked(readInstalledExtensionsByPackageName).mockResolvedValueOnce([{ status: "active" }] as never);
+
+    expect(await runImport(exported.zipBase64 as string)).toEqual({
+      error: `Import failed: "${PACKAGE_NAME}" is already installed. Nothing was changed.`,
+      check: {
+        state: "checked",
+        checkedAs: "agent",
+        findings: [
+          { rule: "manifest.missing", severity: "error", file: "package.json", message: "no cinatra manifest block." },
+          {
+            rule: "manifest.license-text-not-confirmed",
+            severity: "warning",
+            file: "LICENSE",
+            message:
+              "package.json names the license MIT. This file is not the standard text of MIT, so the check cannot confirm the license. It can when a file named LICENSE holds the unchanged text of MIT. This is a hint and refuses nothing.",
+          },
+          {
+            rule: "readme.section-contract",
+            severity: "error",
+            file: "README.md",
+            message:
+              'The package has no README.md at its root. Write one by the README contract: one H1, a description paragraph, an optional "## Works with" list and a "## Capabilities" list.',
+          },
+        ],
+        missingDependencies: [],
+        sdkVersion: { declared: null, host: SDK_EXTENSIONS_ABI_VERSION, admitsHost: true },
+      },
+    });
+    expect([state.createCalls, state.updateCalls, state.versionCalls]).toEqual([[], [], []]);
   });
 });
 

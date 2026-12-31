@@ -75,10 +75,6 @@ import {
   findingKey,
   CONNECTOR_ARTIFACT_BORDER_FLOOR,
   CONNECTOR_OBJECT_WRITE_FLOOR,
-  OBJECTS_INTEGRATION_ROAD,
-  namesObjectsProvider,
-  objectWriteLines,
-  episodeWriteLines,
   CONNECTOR_KNOWN_FINDINGS_FLOOR,
   checkKindRoles,
   SETUP_PAGE_FILES,
@@ -93,6 +89,9 @@ import {
   AGENT_HOST_READ_DIRS,
   programFileInAgentFindings,
   agentFlowFindings,
+  flowStepFindings,
+  FLOW_RECORDED_REL,
+  readRecorded,
   AGENT_DEFINITION_PATHS,
   checkMoreRoleRules,
   sharingPanelsImportFindings,
@@ -109,6 +108,7 @@ import {
   checkManifest,
   checkConnectorManifestBorder,
 } from "./lib/conformance-rules.mjs";
+import { connectorArtifactBorder } from "../../packages/extensions/check/src/connector-border.mjs";
 import { manifestValueFindings } from "../../packages/extensions/check/src/manifest-values.mjs";
 import { fileNameCaseFindings } from "../../packages/extensions/check/src/file-name-case.mjs";
 import { contextPortFindings, fsAndEnvFindings, importFindings } from "../../packages/extensions/check/src/source-rules.mjs";
@@ -263,167 +263,25 @@ function readPackageJson(pkgDir) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// cinatra#3821 — the core/extension border, connector side.
-//
-// A connector gives an agent its connection and its tools. It never creates an
-// artifact, never claims an artifact type, never declares a produced type and
-// never makes the application create an artifact on its behalf.
-//   class 4 (manifest): `border.connector-declares-produces` (cinatra.produces
-//     in package.json, or metadata.cinatra.produces in cinatra/oas.json) and
-//     `border.connector-claims-artifact` (a cinatra.artifact block: objectTypes
-//     is a claimed object type, ui a registered artifact display).
-//   class 4 (manifest, cinatra#4529): `border.connector-requests-artifact-writing-port`
-//     (cinatra.requestedHostPorts names a port of ARTIFACT_WRITING_HOST_PORTS,
-//     derived from the SDK; the host grants a port only when the manifest
-//     requests it, so a connector without the request cannot call it).
-//   class 5 (source): `border.connector-creates-artifact`, one finding per
-//     (file, road) whose comment-stripped text names a road of
-//     ARTIFACT_CREATING_ROADS (derived from the SDK) as a whole token. Findings
-//     on CONNECTOR_ARTIFACT_BORDER_FLOOR go to `known`; a floor entry of the
-//     package with no matching finding is `border.connector-floor-stale`: the
-//     SINGLE-PACKAGE run (`--package`) answers it with a NOTE that names the
-//     entry (the connector's cure must be able to pass while the application's
-//     pinned floor still holds it), and the FLEET reading over the materialized
-//     tree (connector-artifact-border-fleet.test.mjs) FAILS on it, so the
-//     application drops the entry in the change that moves its pin.
-//   class 5 (source, cinatra#4529): `border.connector-writes-object`, one
-//     finding per use of the objects provider's `saveObject` (the provider the
-//     host serves as OBJECTS_INTEGRATION_ROAD) in a package whose source names
-//     that provider. The road is no member of ARTIFACT_CREATING_ROADS: a
-//     connector may name it to register an object type or a sync adapter. Uses
-//     up to the number CONNECTOR_OBJECT_WRITE_FLOOR records for the file go to
-//     `known`; a recorded number above the live one is stale, as above.
-//     A call written as `<value>.addGraphitiEpisodeForObject(...)` or with `?.`,
-//     not on `this` or `super`, is a finding of the same rule and is never
-//     recorded. NEXT STAGE for this method: the name in quotes, the method cast,
-//     assigned or destructured.
-// All run for `cinatra.kind === "connector"` only.
-//
-// WHAT THESE RULES CANNOT SEE: a road id assembled at run time or passed in a
-// variable; a road reached through another package the connector depends on;
-// a creating road the application adds without declaring it in
-// ARTIFACT_CREATING_ROADS; `saveObject` spelled at run time; and a writing port the SDK adds without declaring it
-// in ARTIFACT_WRITING_HOST_PORTS.
-// ---------------------------------------------------------------------------
-
-function escapeRegExp(s) {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function inScopeSourceFiles(pkgDir, pkg) {
   const allFiles = walkAllFiles(pkgDir).map((f) => relative(pkgDir, f));
   return scopedFiles(allFiles, pkg).filter(isSourceFile);
 }
 
 /**
- * Class 5 — the connector's source, with the floor. `relFiles` defaults to the
- * package's in-scope source files (the published scope every other source rule
- * reads). Returns `{ findings, floored, stale }`: `findings` are the failing
- * `border.connector-creates-artifact` and `border.connector-writes-object`
- * findings outside the floors, `floored` the
- * ones on the floor (each carries its `floorKey`), and `stale` one
- * `border.connector-floor-stale` entry (with its `floorKey`) per floor entry of
- * this package that no finding matches. All three are empty for a package of
- * any other kind. The single-package run (`runConformanceGate`) answers a
- * `stale` entry with a note (`borderNotes`), never a failure; the fleet reading
- * over the materialized tree, which calls this function directly, fails on it.
+ * What a connector's source does with artifacts and objects (`connectorArtifactBorder`), over a
+ * package folder, with the two recorded lists of this repository. `relFiles` defaults to the
+ * package's in-scope source files (the published scope every other source rule reads). The
+ * single-package run (`runConformanceGate`) answers a `stale` entry with a note (`borderNotes`),
+ * never a failure; the fleet reading over the materialized tree, which calls this function
+ * directly, fails on it.
  */
 export function checkConnectorArtifactBorder(pkgDir, pkg, rules, relFiles) {
-  const out = { findings: [], floored: [], stale: [] };
-  if (pkg?.cinatra?.kind !== "connector") return out;
-  const files = relFiles ?? inScopeSourceFiles(pkgDir, pkg);
-  const roads = rules.artifactCreatingRoads;
-  const boundary = "A-Za-z0-9_\\-:/@";
-  const matchers = roads.map((road) => ({
-    road,
-    re: new RegExp(`(?<![${boundary}])${escapeRegExp(road)}(?![${boundary}])`),
-  }));
-  const seenKeys = new Set();
-  const sources = [];
-  for (const rel of files) {
-    let raw;
-    let text;
-    try {
-      raw = readFileSync(join(pkgDir, rel), "utf8");
-      text = stripComments(raw);
-    } catch {
-      continue;
-    }
-    sources.push({ rel, raw, text });
-    for (const { road, re } of matchers) {
-      const m = re.exec(text);
-      if (!m) continue;
-      const line = text.slice(0, m.index).split("\n").length;
-      const floorKey = `${pkg.name}:${rel}:${road}`;
-      const finding = {
-        rule: "border.connector-creates-artifact",
-        file: rel,
-        detail: `names the road "${road}" (first at line ${line}), by which the application creates an artifact — a connector gives an agent its connection and its tools and never makes the application create an artifact on its behalf.`,
-      };
-      if (Object.prototype.hasOwnProperty.call(CONNECTOR_ARTIFACT_BORDER_FLOOR, floorKey)) {
-        seenKeys.add(floorKey);
-        out.floored.push({ ...finding, floorKey, detail: `${finding.detail} Floored: ${CONNECTOR_ARTIFACT_BORDER_FLOOR[floorKey]}.` });
-      } else {
-        out.findings.push(finding);
-      }
-    }
-  }
-  const prefix = `${pkg.name}:`;
-  for (const key of Object.keys(CONNECTOR_ARTIFACT_BORDER_FLOOR)) {
-    if (!key.startsWith(prefix) || seenKeys.has(key)) continue;
-    out.stale.push({
-      rule: "border.connector-floor-stale",
-      file: key.slice(prefix.length).split(":")[0],
-      floorKey: key,
-      detail: `the floor entry "${key}" matches no finding — remove it from CONNECTOR_ARTIFACT_BORDER_FLOOR (the floor only shrinks).`,
-    });
-  }
-  addObjectWrites(pkg, sources, out);
-  return out;
-}
-
-/** cinatra#4529: the object writes of a connector through the objects provider, added to `out`. */
-function addObjectWrites(pkg, sources, out) {
-  const live = new Map();
-  if (sources.some(({ text }) => namesObjectsProvider(text))) {
-    for (const { rel, raw } of sources) live.set(rel, objectWriteLines(rel, raw, `${pkg.name}: ${rel}`));
-  }
-  for (const [rel, lines] of live) {
-    const floorKey = `${pkg.name}:${rel}`;
-    const recorded = Object.prototype.hasOwnProperty.call(CONNECTOR_OBJECT_WRITE_FLOOR, floorKey) ? CONNECTOR_OBJECT_WRITE_FLOOR[floorKey] : 0;
-    lines.forEach((line, i) => {
-      const finding = {
-        rule: "border.connector-writes-object",
-        file: rel,
-        detail: `writes an object through "${OBJECTS_INTEGRATION_ROAD}" (saveObject at line ${line}) — a connector gives an agent its connection and its tools; the agent's own step stores what it produced. Registering an object type or a sync adapter there is no write.`,
-      };
-      if (i < recorded) out.floored.push({ ...finding, floorKey, detail: `${finding.detail} Recorded in CONNECTOR_OBJECT_WRITE_FLOOR.` });
-      else out.findings.push(finding);
-    });
-  }
-  for (const { rel, raw } of sources) {
-    if (!live.has(rel)) continue;
-    for (const line of episodeWriteLines(rel, raw, `${pkg.name}: ${rel}`)) {
-      out.findings.push({
-        rule: "border.connector-writes-object",
-        file: rel,
-        detail: `writes a text into the knowledge graph through "${OBJECTS_INTEGRATION_ROAD}" (addGraphitiEpisodeForObject at line ${line}) — a connector gives an agent its connection and its tools; the agent's own step stores what it produced.`,
-      });
-    }
-  }
-  for (const [floorKey, recorded] of Object.entries(CONNECTOR_OBJECT_WRITE_FLOOR)) {
-    if (!floorKey.startsWith(`${pkg.name}:`)) continue;
-    const file = floorKey.slice(pkg.name.length + 1);
-    const count = live.get(file)?.length ?? 0;
-    if (count >= recorded) continue;
-    out.stale.push({
-      rule: "border.connector-floor-stale",
-      file,
-      floorKey,
-      detail: `CONNECTOR_OBJECT_WRITE_FLOOR records ${recorded} object write(s) for "${floorKey}" and the file has ${count} — lower or remove the entry (the list only shrinks).`,
-    });
-  }
+  const readText = (rel) => readFileSync(join(pkgDir, rel), "utf8");
+  return connectorArtifactBorder(pkg, relFiles ?? inScopeSourceFiles(pkgDir, pkg), readText, stripComments, rules, {
+    roads: CONNECTOR_ARTIFACT_BORDER_FLOOR,
+    objectWrites: CONNECTOR_OBJECT_WRITE_FLOOR,
+  });
 }
 
 export function applyConnectorKnownFindingsFloor(pkg, findings) {
@@ -875,6 +733,24 @@ function parseArgs(argv) {
   return args;
 }
 
+/**
+ * What core records about the review and publish steps of its pinned agents, read as core's own check reads
+ * it. Null where the file is missing: an extension's own repository checks out only some files of core. A
+ * file that is there and cannot be read, or is not well formed, is an error of the check, never a pass.
+ */
+function recordedFlowSteps() {
+  let text;
+  try {
+    text = readFileSync(resolve(DEFAULT_SDK_ROOT, FLOW_RECORDED_REL), "utf8");
+  } catch (err) {
+    if (err?.code === "ENOENT") return null;
+    throw new ScannerError(`${FLOW_RECORDED_REL} cannot be read (${err?.code ?? err?.message ?? err}); the check fails closed`);
+  }
+  const { recorded, problems } = readRecorded(text);
+  if (problems.length > 0) throw new ScannerError(`${FLOW_RECORDED_REL} is not well formed (${problems.join("; ")}); the check fails closed`);
+  return recorded;
+}
+
 export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseline: givenBaseline }) {
   const rules = loadLiveRules(sdkRoot);
   if (!rules.ok) {
@@ -922,13 +798,6 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   const readCode = (rel) => stripComments(readFileSync(join(packageDir, rel), "utf8"));
 
   const findings = [
-    // cinatra#7010: a file whose path differs from an expected one only in capitals,
-    // among the regular files of the tree and among the published ones. Where npm
-    // gives no list, every file counts as published, as at install.
-    ...fileNameCaseFindings(pkg, namedFiles, {
-      published: packlist.files ?? namedFiles,
-      readme: true,
-    }),
     ...importFindings(pkg, inScopeSource, readCode, rules),
     ...checkManifest(packageDir, pkg, rules, { packed: packlist }),
     ...contextPortFindings(folderTree(packageDir, packlist), pkg, readCode, rules),
@@ -973,6 +842,10 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // SHARING_PANELS_SPECIFIERS.
   try {
     const readText = (rel) => readFileSync(join(packageDir, rel), "utf8");
+    // cinatra#7010: a file whose path differs from an expected one only in capitals,
+    // among the regular files of the tree and among the published ones. Where npm
+    // gives no list, every file counts as published, as at install. It stands first.
+    findings.unshift(...fileNameCaseFindings(pkg, namedFiles, { published: packlist.files ?? namedFiles, readme: true, readText }));
     // A definition behind a linked folder makes the package an agent for this rule too (cinatra#3828).
     const linkedDefinition = AGENT_DEFINITION_PATHS.filter((p) => !regularFiles.includes(p) && existsSync(join(packageDir, p)));
     findings.push(...uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
@@ -984,9 +857,11 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // cinatra#3828: what the install or the loader refuses in any package (the manifest's
     // dependencies, ports, server entry, setup form, artifact descriptor; a host peer at run time).
     findings.push(...checkManifestShape(pkg, regularFiles, rules), ...hostPeerValueImportFindings(pkg, regularFiles, readText));
-    findings.push(...sdkCopyFindings(pkg, published));
-    // cinatra#7704: what package.json and cinatra/config.json say alone.
-    findings.push(...manifestValueFindings(pkg, readText, rules));
+    // The third list is the one of the UI dependency rule, so both say the same of a package.
+    findings.push(...sdkCopyFindings(pkg, published, regularFiles));
+    // cinatra#7704: what package.json and cinatra/config.json say alone, and the names in the
+    // published folder for migrations.
+    findings.push(...manifestValueFindings(pkg, readText, rules, published));
     findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
     // cinatra#3828: five more role rules (extension tool steps, UI dependencies, HITL
     // declarations outside an agent, design primitive copies, screen files of a skill or workflow).
@@ -995,6 +870,8 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, published)));
     // cinatra#7020: what an installation refuses in the agent's flow document, as warnings.
     findings.push(...agentFlowFindings(pkg, regularFiles, readText, rules));
+    // cinatra#7909: one item gets one review and one publish card, and the card shows the item.
+    findings.push(...flowStepFindings(pkg, regularFiles, readText, recordedFlowSteps()));
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;

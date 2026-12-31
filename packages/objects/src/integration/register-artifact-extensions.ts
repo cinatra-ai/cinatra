@@ -303,11 +303,15 @@ export function registerParsedArtifactManifest(
   // install and a bundled install each bind to their own record's surface. The
   // runtime-discovery dispatcher's artifact facet is what reads it.
   if (origin) {
+    const sensitiveTypeIds = (descriptor.objectTypes ?? [])
+      .filter((claim) => claim.dispositions?.sensitivity === "sensitive")
+      .map((claim) => claim.type);
     artifactPackSurfaceRegistry.register({
       packageName,
       version: origin.version,
       fileMimeTypes: [...fileMimeTypes],
       matcherSkillIds: [...matcherSkillIds],
+      ...(sensitiveTypeIds.length > 0 ? { sensitiveTypeIds } : {}),
       record: origin.record,
     });
   }

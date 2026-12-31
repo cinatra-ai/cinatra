@@ -1,4 +1,5 @@
 import "server-only";
+import type { ResolvedAssistantDeclaration } from "@cinatra-ai/sdk-extensions/assistant-declaration";
 import type { InstalledExtension } from "./canonical-types";
 
 // Hot-activate seam (the activation half — symmetric to
@@ -58,6 +59,12 @@ export type ExtensionActivateResult = {
    * manual-recovery error, NOT a calm success. Undefined when not a rollback.
    */
   rollbackComplete?: boolean;
+  /**
+   * For an agent package that finalized: what its files declare about its assistant
+   * (`null` = none), and the digest of those files. The dispatcher records it as its
+   * last step, so a failure before that leaves the row's declaration as it was.
+   */
+  assistant?: { activeDigest: string; declaration: ResolvedAssistantDeclaration | null };
   /** Machine-readable reason when `activated` is false (e.g. "no-host-hook",
    *  "not-trusted", "no-server-entry", an activation reason, or an error tag). */
   reason?: string;
