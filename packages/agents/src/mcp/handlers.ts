@@ -2619,7 +2619,7 @@ async function handleAgentBuilderGitRead(
   }
   // Path traversal guard
   if (isInvalidSourceName(packageSlug)) {
-    return { error: "packageSlug must not contain path separators or '..'." };
+    return { error: "packageSlug must be a short package name or the full one, @vendor/name." };
   }
   const resolved = await resolveAgentSourceAsCaller(request.actor as PrimitiveActorContext, packageSlug);
   if (resolved && "error" in resolved) return { error: resolved.error };
@@ -3088,7 +3088,7 @@ async function handleAgentBuilderGitValidate(
   // sends only `packageSlug`, getting "content is required").
   if (!content && typeof packageSlug === "string" && packageSlug.length > 0) {
     if (isInvalidSourceName(packageSlug)) {
-      return { valid: false, errors: ["packageSlug must not contain path separators or '..'."] };
+      return { valid: false, errors: ["packageSlug must be a short package name or the full one, @vendor/name."] };
     }
     const resolved = await resolveAgentSourceAsCaller(request.actor as PrimitiveActorContext, packageSlug);
     if (resolved && "error" in resolved) return { valid: false, errors: [resolved.error] };
@@ -3179,7 +3179,7 @@ async function handleAgentSourceReview(
             code: "invalid_package_slug",
             severity: "blocker",
             message:
-              "packageSlug must not contain path separators or '..'.",
+              "packageSlug must be a short package name or the full one, @vendor/name.",
             source: "deterministic",
           },
         ],
@@ -3287,7 +3287,7 @@ async function handleAgentSourceReview(
           {
             code: "invalid_package_slug",
             severity: "blocker" as const,
-            message: "packageSlug must not contain path separators or ..\.",
+            message: "packageSlug must be a short package name or the full one, @vendor/name.",
             source: "deterministic" as const,
           },
         ],

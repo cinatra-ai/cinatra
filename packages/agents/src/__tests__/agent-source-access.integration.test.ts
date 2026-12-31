@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { Client } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
@@ -29,8 +29,24 @@ const mount = vi.hoisted(() => ({ root: "" }));
 vi.mock("../agent-runtime-mount", async original => ({
   ...(await original<typeof import("../agent-runtime-mount")>()), resolveDevExtensionSourceRoot: () => mount.root,
 }));
+/** What happens on disk while the check runs, once. */
+const during = vi.hoisted((): { check?: () => Promise<unknown> } => ({}));
+vi.mock("../agent-version-access", async original => {
+  const access = await original<typeof import("../agent-version-access")>();
+  return {
+    ...access,
+    readSourceAccess: async (...args: Parameters<typeof access.readSourceAccess>) => {
+      const answer = await access.readSourceAccess(...args);
+      const change = during.check;
+      delete during.check;
+      await change?.();
+      return answer;
+    },
+  };
+});
 
 let admin: Client;
+let toolMeta: typeof import("../mcp/schemas").AGENT_BUILDER_TOOL_META;
 let handlers: ReturnType<typeof import("../mcp/handlers").createAgentBuilderPrimitiveHandlers>;
 
 function actorFor(person: Person) {
@@ -60,13 +76,18 @@ async function seedPeople() {
     [randomUUID(), team, users.teammate]);
 }
 
+/** A text with a finding of its own: validate and review both quote the unknown field, so each answer tells which package was looked at. */
+const markOf = (name: string) => `field of ${name}`;
+const contentOf = (name: string) => ({
+  component_type: "Flow", name: `flow of ${name}`, metadata: { cinatra: { type: "flow", llm: { [markOf(name)]: true } } },
+});
+
 /** A source on disk, and its agent unless `setting` is left out. "team" names the team, "organization" the organization. */
 async function seedSource(vendor: string, slug: string, setting?: "team" | "organization" | "unset" | "unreadable") {
   const name = `@${vendor}/${slug}`;
   const dir = join(mount.root, vendor, slug);
   await mkdir(join(dir, "cinatra"), { recursive: true });
-  // The two vendors' texts have different findings, so that an answer of the check tells which one it looked at.
-  const content = { component_type: vendor === VENDOR ? "Flow" : "Other", name: `flow of ${name}`, metadata: { cinatra: { type: "flow" } } };
+  const content = contentOf(name);
   await writeFile(join(dir, "cinatra", "oas.json"), JSON.stringify(content));
   await writeFile(join(dir, "package.json"), JSON.stringify({ name, version: "0.1.0" }));
   const id = randomUUID();
@@ -91,7 +112,12 @@ type Source = Awaited<ReturnType<typeof seedSource>>;
 const named = ["agent_source_read", "agent_source_validate", "agent_source_review"] as const;
 type Named = typeof named[number];
 
-function call(tool: string, person: Person, input = {}, extra = {}): Promise<unknown> {
+/** Calls the tool as it is registered: an input that its schema refuses does not reach the handler. */
+async function call(tool: string, person: Person, input = {}, extra = {}): Promise<unknown> {
+  return callHandler(tool, person, toolMeta[tool].inputSchema.parse(input) as object, extra);
+}
+/** Calls the handler itself, past the schema of the tool. */
+function callHandler(tool: string, person: Person, input = {}, extra = {}): Promise<unknown> {
   return handlers[tool]({ primitiveName: tool, input, actor: { ...actorFor(person), ...extra }, mode: "deterministic" });
 }
 function ask(tool: Named, person: Person, packageSlug: string, extra = {}) {
@@ -99,6 +125,7 @@ function ask(tool: Named, person: Person, packageSlug: string, extra = {}) {
 }
 /** The answer of the tool holds what this source, and no other, has in it. */
 async function expectSource(tool: Named, answer: unknown, source: Source) {
+  expect(JSON.stringify(answer)).toContain(markOf(source.name));
   if (tool === "agent_source_read") {
     expect(answer).toMatchObject({ content: source.content, path: expect.stringContaining(join(source.name.slice(1), "cinatra")) });
     return;
@@ -115,10 +142,19 @@ async function expectMissing(tool: Named, person: Person, name: string, extra = 
   expect(JSON.stringify(await ask(tool, person, name, extra)).replaceAll(name, absent)).toBe(nothing);
 }
 async function listed(person: Person, extra = {}) {
-  const list = await call("agent_source_list", person, {}, extra) as { items: { packageName: string }[]; total: number; warnings: string[] };
+  const list = await call("agent_source_list", person, {}, extra) as {
+    items: { packageName: string; name: string; path: string }[]; total: number; warnings: string[];
+  };
   expect(list.total).toBe(list.items.length);
+  // Name, text and folder of an item belong to one package.
+  for (const item of list.items) {
+    expect(item.name).toBe(`flow of ${item.packageName}`);
+    expect(item.path).toContain(join(item.packageName.slice(1), "cinatra", "oas.json"));
+  }
   return { names: list.items.map(item => item.packageName).sort(), warnings: list.warnings };
 }
+/** A place as the messages print it. */
+const shown = (...parts: string[]) => relative(process.cwd(), join(...parts));
 const refusals = () => audit.mock.calls.map(([event]) => event).filter(event => event.decision === "denied");
 
 describe.skipIf(!url || isPlaceholderDbUrl(url))("the source tools ask who may see the agent", () => {
@@ -141,6 +177,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("the source tools ask who may s
     await replayStoreSchema(admin, buildCreateStoreSchemaQueries(schema));
     globalThis.__cinatraPostgresSchemaInitialized = true;
     await seedPeople();
+    toolMeta = (await import("../mcp/schemas")).AGENT_BUILDER_TOOL_META;
     const { createAgentBuilderPrimitiveHandlers } = await import("../mcp/handlers");
     handlers = createAgentBuilderPrimitiveHandlers();
   }, 90_000);
@@ -175,6 +212,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("the source tools ask who may s
     roots.push(mount.root);
     await admin.query(`DELETE FROM "${schema}".agent_templates`);
     audit.mockClear();
+    delete during.check;
   });
 
   describe("an agent whose setting names a team", () => {
@@ -244,7 +282,8 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("the source tools ask who may s
     it.each(named)("%s answers each full name with its own package", async (tool) => {
       const { restricted, open } = await setUp();
       const answers = [await ask(tool, "teammate", restricted.name), await ask(tool, "teammate", open.name)];
-      if (tool !== "agent_source_review") expect(answers[0]).not.toEqual(answers[1]);
+      expect(JSON.stringify(answers[0])).not.toContain(markOf(open.name));
+      expect(JSON.stringify(answers[1])).not.toContain(markOf(restricted.name));
       await expectSource(tool, answers[0], restricted);
       await expectSource(tool, answers[1], open);
       await expectSource(tool, await ask(tool, "member", open.name), open);
@@ -256,10 +295,13 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("the source tools ask who may s
       // The scan reports a long mixed string.
       await writeFile(join(restricted.dir, "restricted.md"), "abcdefghijklmnopqrstuvwxyz");
       await writeFile(join(open.dir, "open.md"), "abcdefghijklmnopqrstuvwxyz");
-      const found = (location: string) => ({ blockers: [{ code: "literal_credential_in_sibling_file", location }] });
-      expect(await ask("agent_source_review", "teammate", restricted.name)).toMatchObject(found("restricted.md:1"));
-      expect(await ask("agent_source_review", "teammate", open.name)).toMatchObject(found("open.md:1"));
-      expect(await ask("agent_source_review", "member", "planner")).toMatchObject(found("open.md:1"));
+      const found = (location: string) => (answer: unknown) => {
+        const { blockers } = answer as { blockers: { code: string; location: string }[] };
+        expect(blockers.filter(b => b.code === "literal_credential_in_sibling_file").map(b => b.location)).toEqual([location]);
+      };
+      found("restricted.md:1")(await ask("agent_source_review", "teammate", restricted.name));
+      found("open.md:1")(await ask("agent_source_review", "teammate", open.name));
+      found("open.md:1")(await ask("agent_source_review", "member", "planner"));
     });
 
     it.each(named)("%s asks for the full name when the person may see both", async (tool) => {
@@ -345,34 +387,102 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("the source tools ask who may s
     await mkdir(join(mount.root, "flat"));
     await writeFile(join(mount.root, "flat", "agent.json"), "{}");
     for (const tool of named) {
-      expect(JSON.stringify(await ask(tool, "teammate", "planner"))).toContain("old layout");
-      expect(JSON.stringify(await ask(tool, "platformAdmin", "flat"))).toContain("old layout");
+      expect(JSON.stringify(await ask(tool, "teammate", "planner"))).toContain(`old layout: found ${shown(source.dir, "cinatra", "agent.json")} `);
+      expect(JSON.stringify(await ask(tool, "platformAdmin", "flat"))).toContain(`old layout: found ${shown(mount.root, "flat", "agent.json")} `);
       await expectMissing(tool, "member", "planner");
       for (const name of ["flat", `@${VENDOR}/flat`]) await expectMissing(tool, "teammate", name);
     }
-    expect((await listed("teammate")).warnings).toEqual([expect.stringContaining("planner")]);
+    expect((await listed("teammate")).warnings).toEqual([expect.stringContaining(shown(source.dir))]);
     expect((await listed("member")).warnings).toEqual([]);
     expect((await listed("platformAdmin")).warnings).toHaveLength(2);
   });
 
-  it("a text the caller passes in is checked for everyone, beside a name the caller may not see as beside none", async () => {
+  it("a text the caller passes in is checked for everyone", async () => {
+    const source = await seedSource(VENDOR, "planner", "team");
+    const content = JSON.stringify(contentOf("@somebody/passed-in"));
+    for (const tool of ["agent_source_validate", "agent_source_review"] as const) {
+      const input = { content, ...(tool === "agent_source_review" && { reviewMode: "deterministic" }) };
+      for (const person of ["teammate", "member", "former", "stranger", "platformAdmin"] as const) {
+        const answer = JSON.stringify(await call(tool, person, input));
+        expect(answer).toContain(markOf("@somebody/passed-in"));
+        expect(answer).not.toContain(markOf(source.name));
+      }
+    }
+    expect(refusals()).toEqual([]);
+  });
+
+  it("agent_source_validate checks the passed text and leaves the name beside it alone", async () => {
+    const source = await seedSource(VENDOR, "planner", "team");
+    const content = JSON.stringify(contentOf("@somebody/passed-in"));
+    for (const person of ["teammate", "member"] as const) {
+      const answer = await call("agent_source_validate", person, { content, packageSlug: source.name });
+      expect(answer).toEqual(await call("agent_source_validate", person, { content }));
+    }
+  });
+
+  it("agent_source_review takes a text or a name, not both", async () => {
+    await expect(call("agent_source_review", "teammate", { content: "{}", packageSlug: "planner", reviewMode: "deterministic" }))
+      .rejects.toThrow("Provide exactly one of packageSlug or content.");
+  });
+
+  it("direct handler call, which the tool's schema refuses: a review of a text beside a name scans the package only for who may see it", async () => {
     const source = await seedSource(VENDOR, "planner", "team");
     // The scan of the other files of a package reports a long mixed string.
     await writeFile(join(source.dir, "notes.md"), "abcdefghijklmnopqrstuvwxyz");
-    const content = JSON.stringify(source.content);
+    const review = { content: JSON.stringify(source.content), reviewMode: "deterministic" };
     for (const person of ["member", "former", "stranger"] as const) {
-      expect(await call("agent_source_validate", person, { content })).toEqual(await call("agent_source_validate", "platformAdmin", { content }));
-      const review = { content, reviewMode: "deterministic" };
-      expect(await call("agent_source_review", person, { ...review, packageSlug: "planner" })).toEqual(await call("agent_source_review", person, review));
+      expect(await callHandler("agent_source_review", person, { ...review, packageSlug: "planner" })).toEqual(await call("agent_source_review", person, review));
     }
-    expect(await call("agent_source_review", "teammate", { content, reviewMode: "deterministic", packageSlug: "planner" }))
-      .toMatchObject({ blockers: [{ code: "literal_credential_in_sibling_file" }] });
+    const answer = await callHandler("agent_source_review", "teammate", { ...review, packageSlug: "planner" });
+    expect(answer).toMatchObject({ blockers: expect.arrayContaining([
+      expect.objectContaining({ code: "literal_credential_in_sibling_file", location: "notes.md:1" }),
+    ]) });
   });
 
-  it("a name that is no package name keeps its message", async () => {
+  describe("a source that comes to disk while the check runs", () => {
+    const later = [["with an agent", "organization"], ["without an agent", undefined]] as const;
+
+    it.each(later)("%s is not read by its short name", async (_, setting) => {
+      for (const tool of named) {
+        for (const extra of [{}, { orgId: undefined }]) {
+          const slug = `late-${randomUUID()}`;
+          during.check = () => seedSource(VENDOR, slug, setting);
+          const answer = JSON.stringify(await ask(tool, "platformAdmin", slug, extra));
+          expect(during.check).toBeUndefined();
+          expect(answer).toContain("not found");
+          expect(answer).not.toContain(markOf(`@${VENDOR}/${slug}`));
+        }
+      }
+    });
+
+    it.each(later)("%s is not read in place of a flat folder", async (_, setting) => {
+      for (const tool of named) {
+        const slug = `late-${randomUUID()}`;
+        await mkdir(join(mount.root, slug));
+        await writeFile(join(mount.root, slug, "agent.json"), "{}");
+        during.check = () => seedSource(VENDOR, slug, setting);
+        const answer = JSON.stringify(await ask(tool, "platformAdmin", slug, { orgId: undefined }));
+        expect(answer).toContain(`old layout: found ${shown(mount.root, slug, "agent.json")} `);
+        expect(answer).not.toContain(markOf(`@${VENDOR}/${slug}`));
+      }
+    });
+
+    it.each(later)("%s does not stand in for the package of the other vendor, by name or in the list", async (_, setting) => {
+      for (const tool of named) {
+        const slug = `late-${randomUUID()}`;
+        const checked = await seedSource(FIRST_PARTY, slug, "organization");
+        during.check = () => seedSource(VENDOR, slug, setting);
+        await expectSource(tool, await ask(tool, "platformAdmin", slug), checked);
+      }
+      during.check = () => seedSource(VENDOR, "late", setting);
+      expect((await listed("platformAdmin")).names).not.toContain(`@${VENDOR}/late`);
+    });
+  });
+
+  it("a name that is neither a short nor a full package name is refused", async () => {
     for (const tool of named) {
       for (const name of ["a/b", "@a/b/c", "@../b", "@a/..", "@/b", "@a/b\\c", ".."]) {
-        expect(JSON.stringify(await ask(tool, "platformAdmin", name))).toContain("packageSlug must not contain path separators or '..'.");
+        expect(JSON.stringify(await ask(tool, "platformAdmin", name))).toContain("packageSlug must be a short package name or the full one, @vendor/name.");
       }
     }
   });

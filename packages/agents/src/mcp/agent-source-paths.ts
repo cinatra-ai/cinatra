@@ -141,6 +141,8 @@ function asRead(found: NonNullable<ReturnType<typeof findAgentDefinition>>): Age
   return { path: found.path, relPath: relative(process.cwd(), found.path), rootDir: found.rootDir };
 }
 
+/** Where a flat directory can hold an old definition file. */
+const FLAT_PLACES = [join("cinatra", "agent.json"), "agent.json"];
 const FULL_NAME = /^@([^/]+)\/([^/]+)$/;
 
 /** Whether this is neither a short name nor a full package name, `@vendor/name`. */
@@ -166,6 +168,9 @@ export function manifestNamesPackage(dir: string, packageName: string): boolean 
  * source (`readSourceAccess`). A short name stands for the package of that name
  * of each vendor the readers walk; when the caller may see several of them, the
  * answer asks for the full name. `null` when there is none the caller may see.
+ *
+ * The disk is searched once, before the check, so that what is answered is what
+ * the check was asked about. A source that appears meanwhile is not found.
  */
 export async function resolveAgentSourceAsCaller(
   actor: PrimitiveActorContext | undefined, name: string,
@@ -182,11 +187,13 @@ export async function resolveAgentSourceAsCaller(
     if (!definition || (definition.kind === "old" && definition.found !== join(dir, "cinatra", "agent.json"))) return [];
     return [{ packageName, dir, source: asRead(definition) }];
   });
+  // The flat directory has no package name and is never read; only the message about its old file is given.
+  const flat = found.length || isFullName ? null : findAgentDefinition({ root, vendors: safeVendorSegmentsForRead(), slug: name });
+  const flatMessage = flat?.kind === "old" && FLAT_PLACES.some((place) => flat.found === join(root, name, place)) ? asRead(flat) : null;
 
   const { readSourceAccess } = await import("../agent-version-access");
   const { writesSources, answers } = await readSourceAccess(actor, found.map((f) => f.packageName), { named: true });
-  // The flat directory has no package name, so it is for those who may write every source.
-  if (!found.length) return writesSources && !isFullName ? resolveAgentOasPathForRead(name) : null;
+  if (!found.length) return writesSources ? flatMessage : null;
   // The agent of a package answers only for a folder that holds this package.
   const own = found.filter((f) => writesSources || manifestNamesPackage(f.dir, f.packageName));
   const visible = own.filter((f) => answers.get(f.packageName) === "allowed");
