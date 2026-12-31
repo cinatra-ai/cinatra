@@ -147,4 +147,10 @@ describe("renderMarkdown XSS hardening (#269)", () => {
     expect(html).not.toContain("<b>not bold</b>");
     expect(html).toContain("&lt;b&gt;not bold&lt;/b&gt;");
   });
+
+  it("keeps a link title out of the address, whatever page the link opens (#5375)", () => {
+    for (const path of ["/campaigns/1", "/things/1"]) {
+      expect(render(`[page](${path} "a title")`)).toContain(`<a href="${path}"`);
+    }
+  });
 });

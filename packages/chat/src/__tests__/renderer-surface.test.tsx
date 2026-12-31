@@ -16,7 +16,6 @@ import {
   highlightCodeAsync,
 } from "../renderer";
 
-
 describe("renderer module public surface (#1219 S3)", () => {
   it("exports the full content-renderer surface", () => {
     // Content functions.
@@ -84,5 +83,10 @@ describe("renderer module public surface (#1219 S3)", () => {
       validateChart({ version: 1, type: "bar", title: "T", x: ["a"], series: [{ name: "s", data: [1] }] }),
     ).not.toBeNull();
     expect(validateChart({ nope: true })).toBeNull();
+  });
+
+  it("renderMarkdown needs only the text and the theme, no widget detector (#5375)", () => {
+    // `length` counts the parameters before the first one with a default.
+    expect(renderMarkdown).toHaveLength(2);
   });
 });

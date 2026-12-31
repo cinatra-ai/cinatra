@@ -30,7 +30,6 @@ import { validateChart as directValidateChart } from "@cinatra-ai/agent-ui-proto
 import { MermaidBlock as directMermaidBlock } from "../mermaid-block";
 import { getHighlightedSync as directGetHighlightedSync, highlightCodeAsync as directHighlightCodeAsync } from "../syntax-highlight";
 
-
 describe("renderer extraction parity (#1219 S3 — zero regression)", () => {
   it("re-exports the SAME instance for every content-renderer symbol", () => {
     // Reference identity == the embed entry runs the identical code /chat imports directly.
@@ -102,5 +101,13 @@ describe("renderer extraction parity (#1219 S3 — zero regression)", () => {
     expect(JSON.stringify(barrel.detectCharts(chartSrc))).toBe(JSON.stringify(directDetectCharts(chartSrc)));
     const mermaidSrc = "```mermaid\ngraph TD; A-->B;\n```";
     expect(JSON.stringify(barrel.detectMermaidBlocks(mermaidSrc))).toBe(JSON.stringify(directDetectMermaid(mermaidSrc)));
+  });
+
+  it("both entries draw a link to an app page as it is written (#5375)", () => {
+    for (const draw of [barrel.renderMarkdown, directRenderMarkdown]) {
+      const html = draw("[the **big** page](#/campaigns/42)", "github-light");
+      expect(html).toContain('href="#/campaigns/42"');
+      expect(html).toContain("<strong");
+    }
   });
 });
