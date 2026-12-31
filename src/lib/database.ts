@@ -41,6 +41,7 @@ import { kickAnthropicSkillReconcileDrain } from "@/lib/skill-lifecycle-store";
 import {
   canonicalizeSealedFields,
   hasSecretFields,
+  plainSettings,
   prepareSealedWrite,
   unsealSecretFields,
   // cinatra#2581: body-logging default for the `openai_connection` row.
@@ -852,21 +853,24 @@ function unsealConnectorConfigForReturn<T>(connectorId: string, value: T): T {
 
 export function writeConnectorConfigToDatabase(connectorId: string, value: unknown) {
   const cacheKey = `connector_config:${connectorId}`;
-  let toPersist = value;
-
-  if (hasSecretFields(connectorId)) {
-    // Read the RAW at-rest row so prepareSealedWrite can fall back to an
-    // existing sealed secret when this write omits it (preserve-on-blank-save,
-    // MF#3), then seal the plaintext secret fields (encrypt-on-write, MF#1).
-    // Throws fail-closed if the key is missing/invalid — write does NOT persist
-    // plaintext (MF#5).
-    const currentRaw = readMetadataValueInternal<unknown>(cacheKey, null);
-    toPersist = prepareSealedWrite(connectorId, toPersist, currentRaw) as typeof toPersist;
+  const settings = plainSettings(connectorId, value);
+  // The RAW row decides which secrets a write keeps (MF#3), so it is written only if it
+  // has not changed since. A plain secret is never persisted without a usable key (MF#5).
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const raw = readRawMetadataStringInternal(cacheKey);
+    const toPersist = prepareSealedWrite(connectorId, settings, raw === null ? null : safeParseJson<unknown>(raw, null));
+    const saved =
+      raw === null
+        ? writeMetadataValueIfAbsentInternal(cacheKey, toPersist)
+        : compareAndSwapMetadataValueInternal(cacheKey, JSON.stringify(toPersist), raw);
+    if (!saved) continue;
+    // Cache the SEALED value (never plaintext — MF#1).
+    getConnectorConfigCache().set(cacheKey, { value: clonePersistedValue(toPersist), expiresAt: Date.now() + CONNECTOR_CONFIG_CACHE_TTL_MS });
+    return;
   }
-
-  writeMetadataValueInternal(cacheKey, toPersist);
-  // Cache the SEALED value (never plaintext — MF#1).
-  getConnectorConfigCache().set(cacheKey, { value: clonePersistedValue(toPersist), expiresAt: Date.now() + CONNECTOR_CONFIG_CACHE_TTL_MS });
+  // The next read takes the row as the other writer stored it.
+  getConnectorConfigCache().delete(cacheKey);
+  throw new Error(`The settings "${connectorId}" were not saved, because they kept changing. Try again.`);
 }
 
 // Physically delete a single connector-config key (true row removal, NOT a
