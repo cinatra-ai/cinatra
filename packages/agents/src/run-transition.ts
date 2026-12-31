@@ -1472,6 +1472,8 @@ export async function finalizeExpiredLeaseRun(
       // DELETE is a harmless zero-row no-op.
       const won = await updateAgentRunStatusConditional(runId, from, "failed", undefined, orgId, tx);
       if (won) {
+        // cinatra#6469: this exit clears the park too, as every exit from the parked status does.
+        if (from === "pending_approval") await clearProducedReviewParkOnExit(tx, runId, orgId);
         await updateAgentRunStatus(
           runId,
           "failed",

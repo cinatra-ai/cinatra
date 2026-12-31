@@ -73,7 +73,9 @@ function pack(oas, { kind = "agent", rel = "cinatra/oas.json" } = {}) {
     [rel]: typeof oas === "string" ? oas : JSON.stringify(oas),
   };
 }
-const ofFlow = (findings) => findings.filter((f) => f.rule.startsWith("flow."));
+// The faults in the build of a flow have their own test, agent-flow-structure-rules.test.mjs.
+const BUILD = ["flow.reference-without-target", "flow.start-step-not-one"];
+const ofFlow = (findings) => findings.filter((f) => f.rule.startsWith("flow.") && !BUILD.includes(f.rule));
 const fromList = (files) => ofFlow(checkExtensionFiles(Object.entries(files).map(([path, text]) => ({ path, bytes: Buffer.from(text) }))).findings);
 function fromGate(files) {
   const root = mkdtempSync(join(tmpdir(), "agent-flow-rules-"));

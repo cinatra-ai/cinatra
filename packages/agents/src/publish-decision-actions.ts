@@ -1170,6 +1170,19 @@ export async function releasedPublishAwaitsResume(
 }
 
 /**
+ * cinatra#6469: does the run wait at the publish decision its current attempt met last? It does while that decision is
+ * not released, and also after its release until the run went on from that pause; a release of which this cannot be told
+ * counts as waiting. `executor`: the transaction to read in. A read error propagates.
+ */
+export async function runWaitsAtPublishDecision(
+  run: Pick<AgentRunRecord, "id" | "status" | "a2aTaskId" | "pauseGeneration">,
+  executor?: Parameters<typeof readLatestDecisionForRun>[2],
+): Promise<boolean> {
+  const latest = await readLatestDecisionForRun(run.id, undefined, executor);
+  return latest !== null && (latest.status !== "released" || (await releasedPublishAwaitsResume(run, latest)) !== false);
+}
+
+/**
  * The call-site check of the model bridge and the passthrough road (A6): may this call of `run` go on? `verifiedStepId`
  * is the step the runtime signed for the call, or undefined when the call carries no verified step.
  *   - cinatra#5983: a call under a decision is served only while the run is `running`, read under the run row's lock in

@@ -259,7 +259,7 @@ describe("a value of a package file that is no text is read as empty", () => {
 
   // The messages that put the name of the package into their text, each whole.
   const refusedFlow = (code, told) => `An installation refuses this flow (${code}): : ${told}`;
-  const flow = { component_type: "Flow", id: "f", inputs: [{ title: "topic" }], metadata: { made: "{{BASE_URL}}" } };
+  const flow = { component_type: "Flow", id: "f", inputs: [{ title: "topic" }], metadata: { made: "{{BASE_URL}}" }, $referenced_components: { start: { component_type: "StartNode" }, end: { component_type: "EndNode" } } };
   const artifact = (more) => ({ kind: "artifact", artifact: { accepts: { dashboard: true }, ...more } });
 
   it.each([
