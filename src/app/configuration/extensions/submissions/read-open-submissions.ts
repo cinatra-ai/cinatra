@@ -27,8 +27,7 @@ type StoredSubmission = Omit<OpenSubmission, "kindLabel" | "person" | "href"> & 
 const PAGE_SIZE = 100;
 
 function readAgents(orgId: string): StoredSubmission[] {
-  // The store cuts its answer at 200 rows unless a limit is named; this page shows all.
-  return listAgentCreationRequests({ orgId, status: "proposed", limit: Number.MAX_SAFE_INTEGER }).map((row) => ({
+  return listAgentCreationRequests({ orgId, status: "proposed" }).map((row) => ({
     id: row.id,
     name: submissionDisplayName({
       oas: row.proposalSnapshot?.oas,

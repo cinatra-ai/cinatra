@@ -75,7 +75,8 @@
     "vendor-name-in-docker-lock-file",
     "extension-picture-table-in-core",
     "vendor-name-in-raw-sql-table",
-    "vendor-name-in-call-object"
+    "vendor-name-in-call-object",
+    "vendor-name-in-call-list"
   ],
   "entries": [
     {
@@ -7281,6 +7282,276 @@
       "rule": "vendor-name-in-call-object",
       "key": "src/lib/register-host-connector-services.ts::object value wordpress of removeManualServerRoute carries wordpress",
       "reason": "A call for the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/agents/src/integration/register-object-types.ts::list value anthropic of enum carries anthropic",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/agents/src/integration/register-object-types.ts::list value gemini of enum carries gemini",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/agents/src/integration/register-object-types.ts::list value openai of enum carries openai",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::list value google-oauth-connection of Set carries googleOAuth",
+      "reason": "A name in a hand list of reserved names. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/agents/src/resolve-agent-creation-dispatch.ts::list value anthropic of Set carries anthropic",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/agents/src/resolve-agent-creation-dispatch.ts::list value gemini of Set carries gemini",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/agents/src/resolve-agent-creation-dispatch.ts::list value openai of Set carries openai",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/agents/src/verdaccio/package-contract.ts::list value anthropic of enum carries anthropic",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/agents/src/verdaccio/package-contract.ts::list value gemini of enum carries gemini",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/agents/src/verdaccio/package-contract.ts::list value openai of enum carries openai",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/chat/src/syntax-highlight.ts::list value github-dark of createHighlighter carries github",
+      "reason": "The name of a color theme of the highlighting library. It stays in core: the name the library gives its theme (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/chat/src/syntax-highlight.ts::list value github-light of createHighlighter carries github",
+      "reason": "The name of a color theme of the highlighting library. It stays in core: the name the library gives its theme (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/cli/src/extension-source-hosts.mjs::list value github.com of freeze carries github",
+      "reason": "The host of the public archives core downloads packages from. It stays in core: the download of public archives (cinatra#5069)."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/notifications/src/recipient-policy.ts::list value anthropic-skill-upload-reconcile of Set carries anthropic",
+      "reason": "A value of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/notifications/src/recipient-policy.ts::list value anthropic-skill-upload-reconcile-sweep of Set carries anthropic",
+      "reason": "A value of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/skills/src/github.ts::list value .github of Set carries github",
+      "reason": "A folder of a repository that core skips when it reads or copies skills. It stays in core: the name the format of the repository gives the folder (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/skills/src/skills-store.ts::list value .claude-plugin of Set carries claude",
+      "reason": "A folder of a repository that core skips when it reads skills. It stays in core: the name the format of the repository gives the folder (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/skills/src/skills-store.ts::list value .github of Set carries github",
+      "reason": "A folder of a repository that core skips when it reads or copies skills. It stays in core: the name the format of the repository gives the folder (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value apify-connector of Map carries apify",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value apollo-connector of Map carries apollo",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value drupal-mcp-connector of Map carries drupal",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value gemini-connector of Map carries gemini",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value github-connector of Map carries github",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value gmail-connector of Map carries gmail",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value google-calendar-connector of Map carries googleCalendar",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value google-oauth-connector of Map carries googleOAuth",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value linkedin-connector of Map carries linkedin",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value linkedin-oauth-connector of Map carries linkedin",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value tailscale-connector of Map carries tailscale",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value wordpress-mcp-connector of Map carries wordpress",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value youtube-connector of Map carries youtube",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/agents-store.ts::list value .github of Set carries github",
+      "reason": "A folder of a repository that core skips when it reads or copies skills. It stays in core: the name the format of the repository gives the folder (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/background-jobs-registry.ts::list value anthropic of Set carries anthropic",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/background-jobs-registry.ts::list value gemini of Set carries gemini",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/background-jobs-registry.ts::list value openai of Set carries openai",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/blog/integration/register-object-types.ts::list value linkedinDrafts of register carries linkedin",
+      "reason": "A field of core's own blog post type that is named after one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4864 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/blog/integration/register-object-types.ts::list value wordpressDrafts of register carries wordpress",
+      "reason": "A field of core's own blog post type that is named after one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4864 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/connector-client-providers.ts::list value getWordPressLoggingSettings of hasFunctionMembers carries wordpress",
+      "reason": "A method that core asks of the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/connector-client-providers.ts::list value listWordPressInstances of hasFunctionMembers carries wordpress",
+      "reason": "A method that core asks of the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/connector-client-providers.ts::list value persistLocalDevWordPressInstanceUnvalidated of hasFunctionMembers carries wordpress",
+      "reason": "A method that core asks of the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/connector-client-providers.ts::list value readLatestPublishedWordPressPost of hasFunctionMembers carries wordpress",
+      "reason": "A method that core asks of the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/connector-client-providers.ts::list value saveWordPressInstance of hasFunctionMembers carries wordpress",
+      "reason": "A method that core asks of the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/connector-client-providers.ts::list value saveWordPressLoggingSettings of hasFunctionMembers carries wordpress",
+      "reason": "A method that core asks of the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/connector-client-providers.ts::list value setWordPressInstanceBlogConnector of hasFunctionMembers carries wordpress",
+      "reason": "A method that core asks of the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/connector-client-providers.ts::list value validateWordPressInstanceConnection of hasFunctionMembers carries wordpress",
+      "reason": "A method that core asks of the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/extension-capability-ownership-grants.ts::list value @cinatra-ai/google-oauth-connection of Set carries googleOAuth",
+      "reason": "The package of the connection logic of one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/extension-schema-config.ts::list value nango-connect of Set carries nango",
+      "reason": "A value named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/register-host-connector-services.ts::list value drupal of Set carries drupal",
+      "reason": "A value in a closed list of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/register-host-connector-services.ts::list value wordpress of Set carries wordpress",
+      "reason": "A value in a closed list of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/widget-chat-resume-token.ts::list value drupal of Set carries drupal",
+      "reason": "A value in a closed list of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/widget-chat-resume-token.ts::list value wordpress of Set carries wordpress",
+      "reason": "A value in a closed list of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/widget-mcp-actor-token.ts::list value drupal of Set carries drupal",
+      "reason": "A value in a closed list of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/widget-mcp-actor-token.ts::list value wordpress of Set carries wordpress",
+      "reason": "A value in a closed list of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/components/connector-brand-icons.tsx::list value twenty-connector of Map carries twenty [vendor-name-in-call-list]",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
     }
   ]
 }

@@ -3,10 +3,11 @@
 // that the page saves afterwards lacks the answer.
 //
 //   SUPABASE_DB_URL='<your scratch-database DSN>' pnpm test:outside-answer-save
-import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "pg";
 
 import { assistantThreadSchemaQueries } from "@/lib/assistant-thread-schema";
+import { applyExternalMentionsToMessages } from "../../../packages/chat/src/chat-routing";
 
 const CONNECTION = process.env.SUPABASE_DB_URL ?? "";
 const RUN = process.env.CINATRA_DB_INTEGRATION_TESTS === "1" && CONNECTION.length > 0;
@@ -28,6 +29,30 @@ vi.mock("@/lib/postgres-sync", async (original) => {
     },
   };
 });
+
+/** Whom the person of the chat page may see, and how each is told. */
+const SEEN = [
+  { assistantUserId: "poll", delivery: "mcp-poll" }, { assistantUserId: "webhook", delivery: "webhook" },
+  { assistantUserId: "in the chat", delivery: "host-runtime" }, { assistantUserId: null, delivery: "mcp-poll" },
+];
+const registry = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/assistant-registry-reader", () => ({
+  readNamedAssistantsForActor: async (caller: unknown, named: ReadonlySet<unknown>) => ({
+    assistants: (await registry(caller)).filter((entry: { assistantUserId: unknown }) => named.has(entry.assistantUserId)), stands: { text: "true", values: [] },
+  }),
+}));
+vi.mock("@/lib/auth-session", () => ({
+  getAuthSession: async () => ({ user: { id: "u" }, session: { activeOrganizationId: "org" } }),
+  isPlatformAdmin: () => false,
+  resolveActorGrantsForUserInOrg: async () => ({ projectGrants: [], teamIds: [] }),
+}));
+vi.mock("@/lib/chat-thread-store", () => ({
+  isActorTeamMemberForChat: () => false,
+  readChatThreadOwnershipById: () => ({ ownerUserId: "u", teamId: null }),
+}));
+/** What the route hands to the upsert; the suite runs the statements of it (`save`). */
+const handed = vi.hoisted(() => [] as unknown[]);
+vi.mock("@/lib/database", () => ({ upsertChatThreadInDatabase: (thread: unknown) => void handed.push(thread) }));
 
 let admin: Client;
 let store: typeof import("@/lib/assistant-thread-store");
@@ -570,5 +595,202 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
     expect(ids("card")).toEqual(["u1", "turn-1"]);
     await save(chat("card", [question("pending"), { ...reply, parts: [{ kind: "tool_call", ...call, status: "completed" }], dataParts: [card] }]));
     expect(ids("card")).toEqual(["u1", "a1"]);
+  });
+});
+
+// Every save that can carry names, for each kind of assistant and each stored mark (cinatra#7877).
+describe.skipIf(!RUN)("the mark that a save of the chat page leaves (real Postgres)", () => {
+  const HELLO: Message = { id: "u0", role: "user", content: "hello" };
+  const ASKED: Message = { id: "u1", role: "user", content: "what is new?" };
+  /** The message as the page has it once it is known who answers. */
+  const named = (id: string): Message => applyExternalMentionsToMessages([ASKED as never], "u1", [{ handle: "acme", assistantUserId: id, offset: 0, length: 0 }], "u")[0] as never;
+  /** A copy that was read from the server when the message had this mark. */
+  const read = (id: string, mark: string): Message => ({ ...named(id), mentionState: { [id]: mark } });
+
+  /** A save of the page, through its route. */
+  async function pageSaves(id: string, messages: Message[], over: Record<string, unknown> = {}): Promise<void> {
+    const { handleSaveAssistantThread } = await import("@/lib/assistant-thread-http");
+    const response = await handleSaveAssistantThread(new Request("http://localhost/api/assistants/threads", { method: "POST", body: JSON.stringify(chat(id, messages, over)) }));
+    expect(response.status).toBe(200);
+    await save(handed.pop() as Thread);
+  }
+  const markOf = (id: string, assistant: string) => {
+    const message = stored(id).messages.find((m) => m.id === "u1");
+    return message ? ((message.mentionState as Record<string, unknown> | undefined)?.[assistant] ?? "none") : "gone";
+  };
+  beforeEach(async () => {
+    registry.mockReset().mockResolvedValue(SEEN);
+    // The poll reads every chat: the ones of the tests before are not needed.
+    await admin.query(`DELETE FROM "${SCHEMA}"."assistant_threads"`);
+  });
+
+  type Saves = { saves: (id: string, assistant: string) => Promise<void>; expected: Record<"told" | "not told", Record<"none" | "pending" | "handled", string>> };
+  const KEPT = { none: "none", pending: "pending", handled: "handled" };
+  const GONE = { none: "gone", pending: "gone", handled: "gone" };
+  const NONE = { none: "none", pending: "none", handled: "none" };
+  const ANSWERED = { none: "handled", pending: "handled", handled: "handled" };
+  const ASKED_AGAIN = { none: "pending", pending: "pending", handled: "pending" };
+  const SAVES: Record<string, Saves> = {
+    "the second save of a new message": {
+      saves: (id, a) => pageSaves(id, [HELLO, named(a)]),
+      expected: { told: { ...KEPT, none: "pending" }, "not told": KEPT },
+    },
+    "a later save": {
+      saves: (id, a) => pageSaves(id, [HELLO, named(a), reply]),
+      expected: { told: { ...KEPT, none: "pending" }, "not told": KEPT },
+    },
+    "a save from another tab whose copy has the message without the names": {
+      saves: (id) => pageSaves(id, [HELLO, ASKED]),
+      expected: { told: KEPT, "not told": KEPT },
+    },
+    "a save from another tab whose copy lacks the message": {
+      saves: (id) => pageSaves(id, [HELLO]),
+      expected: { told: GONE, "not told": GONE },
+    },
+    "that save, and then the next one of the page": {
+      saves: async (id, a) => { await pageSaves(id, [HELLO]); await pageSaves(id, [HELLO, named(a)]); },
+      expected: { told: ASKED_AGAIN, "not told": NONE },
+    },
+    "the save of an edit that removed the message": {
+      saves: (id) => pageSaves(id, [HELLO, { ...ASKED, id: "u2", content: "edited" }], { removedMessageIds: ["u1"] }),
+      expected: { told: GONE, "not told": GONE },
+    },
+    "a save from another tab that still has the message after an edit removed it": {
+      saves: async (id, a) => { await pageSaves(id, [HELLO], { removedMessageIds: ["u1"] }); await pageSaves(id, [HELLO, read(a, "pending")]); },
+      expected: { told: ASKED_AGAIN, "not told": NONE },
+    },
+    "that save, and then the next one of the page that edited": {
+      saves: async (id, a) => {
+        await pageSaves(id, [HELLO], { removedMessageIds: ["u1"] });
+        await pageSaves(id, [HELLO, read(a, "pending")]);
+        await pageSaves(id, [HELLO]);
+      },
+      expected: { told: GONE, "not told": GONE },
+    },
+    "a save whose copy says handled": {
+      saves: (id, a) => pageSaves(id, [HELLO, read(a, "handled")]),
+      expected: { told: ANSWERED, "not told": ANSWERED },
+    },
+    "a save whose copy says handled, after an edit removed the message": {
+      saves: async (id, a) => { await pageSaves(id, [HELLO], { removedMessageIds: ["u1"] }); await pageSaves(id, [HELLO, read(a, "handled")]); },
+      expected: { told: ANSWERED, "not told": ANSWERED },
+    },
+  };
+  const WHO = [["poll", "told"], ["webhook", "told"], ["in the chat", "not told"], ["not to be seen", "not told"]] as const;
+  const ROWS = Object.keys(SAVES).flatMap((what) => WHO.flatMap(([who, kind]) =>
+    (["none", "pending", "handled"] as const).map((before) => [what, who, before, SAVES[what].expected[kind][before]] as const)));
+
+  it.each(ROWS)("%s, for an assistant of the kind %s, with the stored mark %s: %s", async (what, who, before, after) => {
+    // red-first-expect: to be
+    const id = `row ${ROWS.findIndex((row) => row[0] === what && row[1] === who && row[2] === before)}`;
+    // The first save of the message has no names; a stored mark goes in by hand.
+    await pageSaves(id, [HELLO, ASKED]);
+    expect(markOf(id, who)).toBe("none");
+    if (before !== "none") {
+      await admin.query(`UPDATE "${SCHEMA}"."assistant_turns" SET content = content || $2::jsonb WHERE id = $1`,
+        [inheritance.buildLegacyMirrorTurnId(id, "u1"), JSON.stringify({ mentions: named(who).mentions, mentionState: { [who]: before } })]);
+    }
+    await SAVES[what].saves(id, who);
+    expect(markOf(id, who)).toBe(after);
+    const offered = store.scanPendingMentionsForAssistant(who, { limit: 100 }).filter((item) => item.threadId === id);
+    expect(offered).toHaveLength(after === "pending" ? 1 : 0);
+    // Whom the marks are for stays with them.
+    if (after === "pending" || after === "handled") expect(stored(id).messages.find((m) => m.id === "u1")?.mentions).toEqual(named(who).mentions);
+  });
+
+  // Another tab has the same question with other names: what is stored for whom stays whole.
+  const NAME = (id: string) => (named(id).mentions as object[])[0];
+  const LISTS: ReadonlyArray<readonly [string, unknown, (id: string) => unknown[]]> = [
+    ["no names", undefined, (id) => [NAME(id)]],
+    ["an empty list", [], (id) => [NAME(id)]],
+    ["null", null, (id) => [NAME(id)]],
+    ["no list", "poll", (id) => [NAME(id)]],
+    ["a list without an assistant", [{ handle: "x" }], (id) => [{ handle: "x" }, NAME(id)]],
+    ["the name of another", [NAME("another")], (id) => [NAME("another"), NAME(id)]],
+  ];
+  it.each(LISTS.flatMap(([what, list, names]) => (["none", "pending", "handled"] as const).map((before) => [what, before, list, names] as const)))(
+    "keeps the names of a message for a copy with %s, with the stored mark %s", async (what, before, list, names) => {
+      // red-first-expect: to deeply equal
+      const id = `names ${what} ${before}`;
+      const who = before === "none" ? "in the chat" : "poll";
+      await pageSaves(id, [HELLO, named(who)]);
+      if (before === "handled") expect(await answerNow(id, "one", "poll")).toBe(true);
+      for (let time = 0; time < 2; time++) await pageSaves(id, [HELLO, { ...ASKED, mentions: list }]);
+      expect(markOf(id, who)).toBe(before);
+      expect(stored(id).messages.find((m) => m.id === "u1")?.mentions).toEqual(names(who));
+      expect(store.scanPendingMentionsForAssistant(who).map((item) => item.mentions)).toEqual(before === "pending" ? [names(who)] : []);
+    });
+
+  it.each([["is null", null], ["is empty", {}], ["names a number", { assistantUserId: 1 }], ["has an empty name", { assistantUserId: "" }]])("a stored entry that %s goes with the next list", async (what, entry) => {
+    // red-first-expect: to deeply equal
+    const id = `entry ${what}`;
+    await pageSaves(id, [{ ...ASKED, mentions: [entry, NAME("another")] }]);
+    await pageSaves(id, [named("poll")]);
+    expect(stored(id).messages[0].mentions).toEqual([NAME("poll"), NAME("another")]);
+  });
+
+  it("a copy that names the assistant at another place has its own place", async () => {
+    // red-first-pin: at another place has its own place
+    await pageSaves("place", [named("poll")]);
+    const moved = [{ handle: "acme", assistantUserId: "poll", offset: 5, length: 5 }];
+    await pageSaves("place", [{ ...ASKED, mentions: moved }]);
+    expect(stored("place").messages[0].mentions).toEqual(moved);
+  });
+
+  it("another question under the same id has its own names", async () => {
+    // red-first-pin: has its own names
+    await pageSaves("own", [named("poll")]);
+    await pageSaves("own", [{ ...ASKED, content: "and then?", mentions: [] }]);
+    expect(stored("own").messages[0].mentions).toEqual([]);
+  });
+
+  it("marks each of several assistants for itself", async () => {
+    // red-first-expect: to deeply equal
+    const mentions = ["poll", "webhook", "webhook", "in the chat", "not to be seen"].map((assistantUserId) => ({ handle: "x", assistantUserId, offset: 0, length: 0 }));
+    await pageSaves("several", [{ ...ASKED, mentions, askedBy: Object.fromEntries(mentions.map((name) => [name.assistantUserId, "u"])), mentionState: { webhook: "handled", "not to be seen": "pending", "not named": "pending" } }]);
+    expect(stored("several").messages[0].mentionState).toEqual({ poll: "pending", webhook: "handled" });
+  });
+
+  it.each([
+    ["an assistant's message", { role: "assistant" }], ["a message without a text", { content: "" }], ["names that are no list", { mentions: "poll" }],
+    ["a name that is none", { mentions: [null, {}, { assistantUserId: 1 }] }],
+  ])("marks nobody on %s", async (what, over) => {
+    // red-first-expect: to be undefined
+    await pageSaves(what, [{ ...read("poll", "pending"), ...over }]);
+    expect(stored(what).messages[0].mentionState).toBeUndefined();
+  });
+
+  it.each([["a list", ["handled"]], ["a text", "handled"], ["null", null]])("a mark that is %s is none", async (what, mentionState) => {
+    // red-first-expect: to be undefined
+    await pageSaves(`mark ${what}`, [{ ...ASKED, mentionState }]);
+    expect(stored(`mark ${what}`).messages[0].mentionState).toBeUndefined();
+  });
+
+  it("saves the chat and marks nobody when it cannot be read whom the person may see, and the next save marks", async () => {
+    // red-first-expect: to be
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    registry.mockRejectedValueOnce(new Error("no connection"));
+    await pageSaves("unread", [HELLO, named("poll")]);
+    expect([ids("unread"), markOf("unread", "poll")]).toEqual([["u0", "u1"], "none"]);
+    await pageSaves("unread", [HELLO, named("poll")]);
+    expect(markOf("unread", "poll")).toBe("pending");
+    logged.mockRestore();
+  });
+
+  it("another question under the same id is marked anew", async () => {
+    // red-first-pin: another question under the same id is marked anew
+    await pageSaves("anew", [named("poll")]);
+    expect(await answerNow("anew", "one", "poll")).toBe(true);
+    await pageSaves("anew", [{ ...named("poll"), content: "and then?" }]);
+    expect(markOf("anew", "poll")).toBe("pending");
+  });
+
+  it("who takes part only grows, by those that the person may see", async () => {
+    // red-first-expect: to deeply equal
+    const saves = (taggedAssistantUserIds: string[]) => pageSaves("part", [HELLO], { taggedAssistantUserIds });
+    await saves(["poll"]);
+    await saves(["not to be seen", "webhook"]);
+    await saves([]);
+    expect(stored("part").taggedAssistantUserIds).toEqual(["poll", "webhook"]);
   });
 });

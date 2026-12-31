@@ -35,7 +35,7 @@ export const AGENT_ASSIGNED_CONTEXT_ARTIFACT_INDEX = "agent_assigned_context_art
 /** Name of the per-(package, scope) read index. */
 export const AGENT_ASSIGNED_CONTEXT_SCOPE_INDEX = "agent_assigned_context_scope_idx";
 
-function quoteIdent(value: string) {
+export function quoteIdent(value: string) {
   return `"${value.replaceAll('"', '""')}"`;
 }
 

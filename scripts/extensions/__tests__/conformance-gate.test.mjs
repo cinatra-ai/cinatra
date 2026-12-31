@@ -570,6 +570,8 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
   // The check judges the PUBLISHED files (npm's packlist), as the product installs them.
   const cleanOf = (result) => ({ blocking: result.blocking, known: result.known, advisory: result.advisory, conform: result.conform });
   const CLEAN = { blocking: [], known: [], advisory: [], conform: true };
+  /** A flow without a fault in its build (cinatra#7021). */
+  const FLOW = JSON.stringify({ component_type: "Flow", $referenced_components: { start: { component_type: "StartNode" }, end: { component_type: "EndNode" } } });
 
   it("passes a valid assistant beside a root agent.json that is not published (#4920)", () => {
     const result = gateOver(
@@ -590,6 +592,18 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
     expect(published.blocking.map((f) => f.rule)).toContain("manifest.context-slots-invalid");
   });
 
+  // cinatra#7021: the rules on the flow document read it only when it ships.
+  it("gives no warning about the flow of a draft beside a valid assistant", () => {
+    const files = {
+      "cinatra/config.json": JSON.stringify(VALID_ASSISTANT_CONFIG),
+      "cinatra/oas.json": FLOW.replace('"Flow"', '"Flow","note":"{{INTERNAL_URL}}"'),
+    };
+    // red-first-expect: to deeply equal
+    expect(cleanOf(gateOver(agentFixture(files, ["cinatra/config.json"])))).toEqual(CLEAN);
+    const published = cleanOf(gateOver(agentFixture(files)));
+    expect({ ...published, advisory: published.advisory.map((f) => f.rule) }).toEqual({ ...CLEAN, advisory: ["flow.environment-placeholder"] });
+  });
+
   it("fails a valid cinatra/oas.json that is not published (#4920)", () => {
     const result = gateOver(agentFixture({ "cinatra/oas.json": JSON.stringify({ ok: true }) }, ["src"]));
     expect(result.conform).toBe(false);
@@ -606,18 +620,18 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
 
   it("ignores an unpublished old-layout file beside a published cinatra/oas.json (#4920)", () => {
     const result = gateOver(
-      agentFixture({ "cinatra/oas.json": JSON.stringify({ ok: true }), "agent.json": JSON.stringify({ formatVersion: 2 }) }),
+      agentFixture({ "cinatra/oas.json": FLOW, "agent.json": JSON.stringify({ formatVersion: 2 }) }),
     );
     expect(cleanOf(result)).toEqual(CLEAN);
   });
 
   it("passes a published, valid cinatra/oas.json (#4920)", () => {
-    expect(cleanOf(gateOver(agentFixture({ "cinatra/oas.json": JSON.stringify({ ok: true }) })))).toEqual(CLEAN);
+    expect(cleanOf(gateOver(agentFixture({ "cinatra/oas.json": FLOW })))).toEqual(CLEAN);
   });
 
   it("does not read an unpublished cinatra/config.json that does not parse beside a published cinatra/oas.json (#4920)", () => {
     const result = gateOver(
-      agentFixture({ "cinatra/oas.json": JSON.stringify({ ok: true }), "cinatra/config.json": "{ not json" }, ["cinatra/oas.json"]),
+      agentFixture({ "cinatra/oas.json": FLOW, "cinatra/config.json": "{ not json" }, ["cinatra/oas.json"]),
     );
     expect(cleanOf(result)).toEqual(CLEAN);
   });
