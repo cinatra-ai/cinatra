@@ -156,19 +156,19 @@ export function flowStructureFindings(parsed, limit = Infinity) {
     for (let at = place; at; at = at.holder) keys.push(at.key);
     return keys.reverse();
   };
-  /** @type {(value: object) => Array<[string | number, unknown]>} */
-  const entriesOf = (value) => (Array.isArray(value) ? value.map((item, i) => [i, item]) : Object.entries(value));
-  /** @type {Array<{ value: unknown, place: Place | null, scope: ReadonlySet<string> }>} */
-  const open = [{ value: parsed, place: null, scope: new Set() }];
-  for (let next = open.pop(); next; next = open.pop()) {
-    const { value, place } = next;
-    if (!value || typeof value !== "object") continue;
+  // Each entry is one holder on the way to the present place, with the number of its
+  // parts read so far. A part that is no object leaves nothing behind, so a long list
+  // of numbers costs no memory.
+  /** @type {Array<{ value: Record<string | number, unknown>, keys: string[] | null, length: number, read: number, place: Place | null, scope: ReadonlySet<string>, own: unknown }>} */
+  const open = [];
+  /** Opens a holder. Of a flow's own components only the parts are read, not the holder itself. @type {(value: object, place: Place | null, outer: ReadonlySet<string>, isOwn: boolean) => void} */
+  const enter = (value, place, outer, isOwn) => {
     const rec = /** @type {Record<string, unknown>} */ (value);
-    const ownComponents = rec.component_type === "Flow" ? rec.$referenced_components : undefined;
+    const ownComponents = !isOwn && rec.component_type === "Flow" ? rec.$referenced_components : undefined;
     const isFlowWithRefs = typeof ownComponents === "object" && ownComponents !== null;
-    const scope = isFlowWithRefs ? new Set(Object.keys(ownComponents)) : next.scope;
+    const scope = isFlowWithRefs ? new Set(Object.keys(ownComponents)) : outer;
 
-    if (!isFlowWithRefs && typeof rec.$component_ref === "string") {
+    if (!isOwn && !isFlowWithRefs && typeof rec.$component_ref === "string") {
       const target = rec.$component_ref;
       if (!scope.has(target) && !KNOWN_GLOBAL_IDS.has(target) && listed("component_ref_unresolved")) {
         const keys = keysTo(place);
@@ -181,22 +181,21 @@ export function flowStructureFindings(parsed, limit = Infinity) {
         });
       }
       // The object is a reference and no more: what stands beside it is not read.
+      return;
+    }
+    const keys = Array.isArray(value) ? null : Object.keys(value);
+    open.push({ value: rec, keys, length: keys ? keys.length : /** @type {unknown[]} */ (value).length, read: 0, place, scope, own: isFlowWithRefs ? ownComponents : undefined });
+  };
+  enter(parsed, null, new Set(), false);
+  for (let holder = open.at(-1); holder; holder = open.at(-1)) {
+    if (holder.read === holder.length) {
+      open.pop();
       continue;
     }
-
-    /** @type {typeof open} */
-    const inner = [];
-    for (const [key, child] of entriesOf(rec)) {
-      const at = { holder: place, key };
-      // The entries of a list and of a flow's own components are read, not the holder itself.
-      if (Array.isArray(child) || (isFlowWithRefs && child === ownComponents)) {
-        for (const [name, entry] of entriesOf(/** @type {object} */ (child))) inner.push({ value: entry, place: { holder: at, key: name }, scope });
-      } else {
-        inner.push({ value: child, place: at, scope });
-      }
-    }
-    // The last one pushed is read first.
-    for (const entry of inner.reverse()) open.push(entry);
+    const key = holder.keys ? holder.keys[holder.read] : holder.read;
+    holder.read += 1;
+    const child = holder.value[key];
+    if (typeof child === "object" && child !== null) enter(child, { holder: holder.place, key }, holder.scope, child === holder.own);
   }
 
   // Duplicate node ids: Object.keys() always returns unique keys, so

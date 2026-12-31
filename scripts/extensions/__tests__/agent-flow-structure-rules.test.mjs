@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
 import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
 import { flowStructureErrors } from "../../../packages/extensions/check/src/agent-flow-structure.mjs";
 import { runConformanceGate } from "../conformance-gate.mjs";
@@ -228,6 +229,19 @@ describe("the build of an odd document", () => {
     // red-first-expect: to not throw an error but
     expect(() => flowStructureErrors(oas)).not.toThrow();
     expect(flowStructureErrors(oas)).toEqual([expect.stringContaining('unresolved $component_ref "gone" at held.')]);
+  });
+
+  // The service that runs the check gives it 512 MB.
+  it("is read in little memory when it holds a very long list of numbers", async () => {
+    const source = new URL("../../../packages/extensions/check/src/agent-flow-structure.mjs", import.meta.url).href;
+    const code = `import(${JSON.stringify(source)}).then(({ flowStructureErrors }) => {
+      const oas = JSON.parse(${JSON.stringify(JSON.stringify(flow()))});
+      oas.metadata.samples = Array(3_000_000).fill(0);
+      require("node:worker_threads").parentPort.postMessage(flowStructureErrors(oas));
+    });`;
+    const worker = new Worker(code, { eval: true, resourceLimits: { maxOldGenerationSizeMb: 256 } });
+    expect(await new Promise((answer) => worker.once("message", answer).once("error", (err) => answer(err.code)))).toEqual([]);
+    await worker.terminate();
   });
 
   it("is read when a wrong field of an agent step is nested very deeply", () => {
