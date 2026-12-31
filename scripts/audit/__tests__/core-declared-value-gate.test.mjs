@@ -758,7 +758,7 @@ describe("family words", () => {
       ["a space entity before a run that touches braces", "const x = <p>Voyage&nbsp;#{id}</p>;", ["voyage:1"]],
       ["a space entity after braces", "const x = <p>{id}&nbsp;Voyage</p>;", ["voyage:1"]],
       ["a space entity as a number", "const x = <p>{id}&#160;Voyage</p>;", ["voyage:1"]],
-      ["a space entity as a hexadecimal number", "const x = <p>{id}&#xA0;Voyage</p>;", ["voyage:1"]],
+      ["a space entity as a hexadecimal number", "const x = <p>{id}&#xA0;Voyage {id}&#xa0;Voyage</p>;", ["voyage:1", "voyage:1"]],
       ["the other named space entities", "const x = <p>{id}&ensp;Voyage&emsp;#{id}<b>{id}&thinsp;Voyage</b></p>;", ["voyage:1", "voyage:1"]],
       ["a space entity beside a handle", "const x = <p>Voyage&nbsp;@example</p>;", ["voyage:1"]],
       ["a space entity in an attribute", 'const x = <Field label="Voyage&nbsp;@example" />;', ["voyage:1"]],
@@ -803,7 +803,7 @@ describe("family words", () => {
     });
 
     it.each([
-      ["a longer word", "const x = <p>Voyager, prevoyage, voyage_id, voyage2</p>;"],
+      ["a longer word", "const x = <p>Voyager, prevoyage, voyage_id, voyage2, 2voyage, _voyage</p>;"],
       ["a word that an accent or a letter of another script continues", "const x = <p>voyage\u0301, \u00e9voyage, voyage\u00e9, voyage\u822a</p>;"],
       ["another form of the word", "const x = <p>All voyages</p>;"],
       ["another name", 'const x = <p className="voyage" id="voyage" />;'],
@@ -816,6 +816,10 @@ describe("family words", () => {
       ["a run before braces on the next line", "const x = <p>\n  A voyage\n  {ending}\n</p>;"],
       ["a run after braces on the line before", "const x = <p>\n  {prefix}\n  voyage\n</p>;"],
       ["a run beside braces, with old line ends", "const x = <p>\r  A voyage\r  {ending}\r  voyage\r</p>;"],
+      ["a run before braces, with spaces and a tab at the line break", "const x = <p>Voyage \t\n\t {ending}</p>;"],
+      ["a run after braces, with spaces and a tab at the line break", "const x = <p>{prefix} \t\n\t Voyage</p>;"],
+      ["a run beside a string in braces", 'const x = <p>voyage{"s"}</p>;'],
+      ["an entity in the value of a key", 'const x = { label: "Voyage&nbsp;@example" };'],
       ["a run beside a comment in braces", "const x = <p>voyage{/* a */}</p>;"],
       ["an entity", "const x = <p>&copy; 2026</p>;"],
       ["a phrase over an entity that is no space", "const x = <p>Shell&middot;log</p>;"],
@@ -841,6 +845,10 @@ describe("family words", () => {
     it.each(["&#9;", "&#10;", "&#13;", "&#32;", "&#x9;", "&#xA;", "&#xD;", "&#x20;"])("does not read a word that %s ties to braces", async (entity) => {
       expect(await found(`const x = <p>{id}${entity}Voyage</p>;`)).toEqual([]);
       expect(await found(`const x = <p>Voyage${entity}{id}</p>;`)).toEqual([]);
+    });
+    it.each(["&#32;", "&#x20;", "&#8217;", "&#x2019;", "&#x201C;", "&rsquo;", "&Auml;", "&frac12;"])("does not read a run with %s", async (entity) => {
+      expect(await found(`const x = <p>Voyage${entity}Box</p>;`)).toEqual([]);
+      expect(await found(`const x = <p>Box${entity}Voyage</p>;`)).toEqual([]);
     });
   });
 
