@@ -52,6 +52,7 @@ function readConnectors() {
 }
 
 describe("connector border over the materialized tree", () => {
+  // red-first-pin: F: every materialized connector stays inside the floor, and the floor holds no stale entry
   it("F: every materialized connector stays inside the floor, and the floor holds no stale entry", { timeout: LIMIT_MS }, () => {
     expect(CONNECTOR_OBJECT_WRITE_FLOOR).toBeDefined();
     const rules = loadLiveRules(REPO_ROOT);
