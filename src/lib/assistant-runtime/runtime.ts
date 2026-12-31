@@ -1218,6 +1218,8 @@ export async function runAssistantTurn(
         return resolveAssistantAssignedSkillIds({
           agentId: assistantAgentId,
           sessionId,
+          userId,
+          platformRole,
         });
       },
     }),
