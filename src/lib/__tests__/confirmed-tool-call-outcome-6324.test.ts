@@ -129,11 +129,11 @@ function noted() {
 }
 
 /** Installs `version` of the extension; `label` is what its registration's handler notes when it runs. */
-function installRecords(version: string, label: string) {
+function installRecords(version: string, label: string, stated: Record<string, unknown> = {}) {
   registerExtensionMcpTool(
     "@acme/records",
     {
-      name: OWN, outward: {},
+      name: OWN, outward: {}, ...stated,
       handler: async (input: unknown) => {
         hoisted.ran.push(label);
         hoisted.input = input;
@@ -297,6 +297,19 @@ describe.each(["session", "chat"] as const)("a confirmed %s call of a tool of th
 it("leaves a call that nobody confirmed on the captured function (cinatra#6324)", async () => {
   await expect(callHostPrimitive(OWN, {})).resolves.toEqual({ ok: true });
   expect(hoisted.ran).toEqual(["captured"]);
+});
+
+// The host takes a copy of the result of a tool that states records (cinatra#4859): the mark stays on it.
+// red-first-pin: a tool that states records and marks its answer on a prototype
+it("is told as outcome unknown for a tool that states records and marks its answer on a prototype", async () => {
+  class Refusal {
+    get isError() { return true; }
+    get content() { return []; }
+  }
+  _resetExtensionMcpForTests();
+  installRecords("1.0.0", "registration", { records: { typeId: "@acme/records:sent", resultField: "record" } });
+  hoisted.end = async () => new Refusal() as never;
+  expect(await confirm(OWN)).toMatchObject({ status: "failed", failureCode: "outcome_unknown" });
 });
 
 describe("a confirmed call of a tool of the host (cinatra#6324)", () => {

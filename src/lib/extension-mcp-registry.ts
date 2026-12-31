@@ -235,7 +235,8 @@ function storingHandler(
 async function takeToolResult(result: unknown): Promise<{ value: unknown } | null> {
   if (typeof result !== "object" || result === null) return { value: result };
   try {
-    if ((result as { isError?: unknown }).isError === true) {
+    const flagged = (result as { isError?: unknown }).isError === true;
+    if (flagged) {
       const { readableTexts } = await import("@/lib/extension-edge-bound-serving");
       const words = readableTexts(result);
       if (words.length > 0) {
@@ -243,7 +244,10 @@ async function takeToolResult(result: unknown): Promise<{ value: unknown } | nul
       }
     }
     const text: string | undefined = JSON.stringify(result);
-    return { value: text === undefined ? undefined : JSON.parse(text) };
+    const copy: unknown = text === undefined ? undefined : JSON.parse(text);
+    // A mark without words is read off the data by the host's own callers (a confirmed call, a held
+    // run call), so the copy states it also where the object held it on a prototype.
+    return { value: flagged ? { ...(isRecord(copy) ? copy : {}), isError: true } : copy };
   } catch {
     return null;
   }

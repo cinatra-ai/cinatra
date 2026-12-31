@@ -648,6 +648,15 @@ describe("the one reading of a tool's result", () => {
     expect(saved).toEqual([]);
   });
 
+  it("keeps the mark of an answer without words where the host's callers read it", async () => {
+    class Refusal {
+      get isError() { return true; }
+      get content() { return []; }
+    }
+    const answer = await call(new Refusal());
+    expect(wrapExtensionToolResult(answer).structuredContent).toMatchObject({ isError: true });
+  });
+
   it("sends on a result it cannot read as it is, and stores nothing of it", async () => {
     const result: Record<string, unknown> = { record: RECORD };
     result.self = result;
