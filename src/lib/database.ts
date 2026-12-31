@@ -1211,12 +1211,14 @@ export function deleteChatThreadFromDatabase(
     queries: [
       // The locks in the order that every writer of a chat keeps (`buildReferrerLockQuery`):
       // the chat's own lock, its pins, the thread. They are held until all of it is deleted.
-      // The thread itself goes last: the statements before it ask for it.
+      // The leftover stands before the thread, as in the delete of all chats below, which
+      // takes no lock of a chat. The thread itself goes last: the statements before it ask for it.
       refs.buildReferrerLockQuery("chat_thread", threadId),
       {
         text: `SELECT 1 FROM "${schema}"."artifact_refs" WHERE referrer_kind = 'chat_thread' AND referrer_id = $1 FOR UPDATE`,
         values: [threadId],
       },
+      { text: `SELECT 1 FROM "${schema}"."chat_threads" WHERE id = $1 FOR UPDATE`, values: [threadId] },
       { text: `${stillAsChecked} FOR UPDATE`, values: mirrorDelete.values },
       // The pins of every organization: a thread is one row for all of them, so a pin that
       // stayed behind would name a thread that is gone.
