@@ -485,7 +485,12 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
       expect(await inTurn([writer], ONE_EACH)).not.toEqual(untouched);
     });
 
-    const pairs = names.flatMap((first) => names.filter((second) => second !== first).map((second) => [first, second] as const));
+    // The pairs that the locks of a delete or the lock of the chat decide: each delete with every other
+    // writer, in both orders, and a save that takes away the pins which another one adds.
+    const pairs = names.flatMap((first) => names.filter((second) => second !== first).map((second) => [first, second] as const))
+      .filter(([first, second]) =>
+        first in TAKES_THE_CHAT || second in TAKES_THE_CHAT
+        || (first === "a save that adds a pin" && second === "a save that takes the pins away"));
     /** The saves behind which a delete of all own chats is not serial, each with the statement from which it finds the chat and deletes it. */
     const KNOWN_FAULT: Record<string, number> = { "a save that adds a pin": 5, "a save in another organization": 3 };
     const isKnownFault = ([first, second]: readonly [string, string]) => second === ALL && first in KNOWN_FAULT;
