@@ -387,6 +387,15 @@ describe("extractTarballHardened — shared hardened extraction", () => {
     ).rejects.toThrow(/more than 3 entries/);
   });
 
+  it("refuses an archive that unpacks to more than 1000 times its size", async () => {
+    // 20 MiB of one byte compresses past the default limit of the tar library.
+    const bytes = await makeTarball("ext", "1.0.0", { "zeros.bin": "\0".repeat(20 * 1024 * 1024) });
+    const dest = await tempDir("hx-");
+    await expect(
+      extractTarballHardened({ bytes, destDir: dest, label: "ext@1.0.0", forbidNodeModules: false }),
+    ).rejects.toThrow(/max decompression ratio exceeded/);
+  });
+
   it("names EVERY violation in one refusal", async () => {
     const bytes = await makeTarball("ext", "1.0.0", { "index.js": "x\n" }, {
       mutate: async (pkgDir) => {
