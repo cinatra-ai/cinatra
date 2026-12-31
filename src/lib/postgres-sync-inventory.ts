@@ -384,7 +384,7 @@ export const SYNC_CALLER_CLASSIFICATIONS: Record<string, SyncCallerClassificatio
   "src/lib/artifacts/context-resolver.ts": {
     class: "migratable-request-path",
     justification:
-      "Resolves artifact context at request time. Migratable to async pooled access.",
+      "Resolves artifact context at request time, after a read of the stored file forms when a slot names one. Migratable to async pooled access.",
   },
   "src/lib/artifacts/matcher-runtime.ts": {
     class: "migratable-request-path",

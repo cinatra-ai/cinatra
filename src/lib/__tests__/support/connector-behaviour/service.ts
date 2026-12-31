@@ -6,6 +6,7 @@ import { TLSSocket } from "node:tls"
 import type { Duplex } from "node:stream"
 import type { AddressInfo } from "node:net"
 import { credentials } from "./made-up-keys"
+import { libraryHeaders } from "./library-headers"
 
 type Body = Record<string, unknown>
 
@@ -26,12 +27,21 @@ export function emptyState() {
   return { integrations: Array<Body>(), connections: new Map<string, Body>() }
 }
 
+// The answers of outside services, by method and address without the query.
+export type Answers = Record<string, unknown>
+export const hostsOf = (answers: Answers) => [...new Set(Object.keys(answers).map(key => new URL(key.split(" ")[1]).hostname))]
+export const answerKey = (method: string, address: string) => method + " " + address.split("?")[0]
+
+const serviceHost = "connection-service.invalid"
 const ignored = new Set(["host", "connection", "content-length", "user-agent",
   "accept-encoding", "accept-language", "sec-fetch-mode", "transfer-encoding"])
 
-export async function serve(tls: ServerOptions, state = emptyState(), refuse = false) {
+export async function serve(tls: ServerOptions, state = emptyState(), refuse = false, outside: Answers = {}) {
+  // It answers by itself: the list is read first, so an entry would replace its answer.
+  if (hostsOf(outside).includes(serviceHost)) throw new Error("No outside service: " + serviceHost)
   const requests: Record<string, unknown>[] = []
   const errors: string[] = []
+  const served = new Set<string>() // the entries of `outside` that were answered
   const refused = { error: { message: "The connection service refused the key." } }
 
   function answer(method: string, url: URL, authorized: boolean, body?: Body): [number, unknown] {
@@ -88,7 +98,7 @@ export async function serve(tls: ServerOptions, state = emptyState(), refuse = f
     const origin = site(req)
     const address = origin + req.url!
     const headers = Object.fromEntries(Object.entries(req.headersDistinct).filter(([key, values]) =>
-      !ignored.has(key) && !(key === "accept" && values?.length === 1 &&
+      !ignored.has(key) && !libraryHeaders.has(key) && !(key === "accept" && values?.length === 1 &&
         (values[0] === "*/*" || values[0] === "application/json, text/plain, */*"))))
     const request = { method, address, headers, body: "" as string | { base64: string } }
     requests.push(request)
@@ -103,7 +113,14 @@ export async function serve(tls: ServerOptions, state = emptyState(), refuse = f
         res.end(JSON.stringify({ data: [{ id: "gpt-5.5" }] }))
         return
       }
-      if (origin !== "http://connection-service.invalid") throw new Error()
+      const key = answerKey(method, address)
+      if (Object.hasOwn(outside, key)) {
+        res.writeHead(200, { "content-type": "application/json" })
+        res.end(JSON.stringify(outside[key]))
+        served.add(key)
+        return
+      }
+      if (origin !== "http://" + serviceHost) throw new Error()
       const authorized = headers.authorization?.[0] === "Bearer " + credentials["service key"]
       const body = typeof request.body === "string" && request.body ? JSON.parse(request.body) : undefined
       const [status, response] = answer(method, new URL(address), authorized, body)
@@ -157,7 +174,7 @@ export async function serve(tls: ServerOptions, state = emptyState(), refuse = f
       await once(server, "listening")
       return String((server.address() as AddressInfo).port)
     }))
-    return { plain, secure, requests, errors, state, ended, close }
+    return { plain, secure, requests, errors, served, state, ended, close }
   } catch (error) {
     close()
     throw error

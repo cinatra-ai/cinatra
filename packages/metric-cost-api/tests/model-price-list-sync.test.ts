@@ -22,7 +22,7 @@ vi.mock("../src/store", () => ({
   }),
 }));
 vi.mock("../src/db", () => ({
-  db: { select: () => ({ from: () => ({ where: () => ({ limit: async () => state.rows }) }) }) },
+  db: { select: () => ({ from: () => ({ where: () => ({ orderBy: () => ({ limit: async () => state.rows }) }) }) }) },
 }));
 
 import { runLiteLlmSync } from "../src/litellm-sync";

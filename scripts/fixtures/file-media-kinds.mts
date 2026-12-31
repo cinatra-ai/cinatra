@@ -1,5 +1,5 @@
-// Development operator fixture: file one artifact of each of the six media
-// kinds the review island's byte road serves, and optionally open a real review
+// Development operator fixture: file one artifact of each of six media kinds
+// that the review island's byte road serves, and optionally open a real review
 // gate that pins all six.
 // Run with: node --env-file=.env.local scripts/fixtures/file-media-kinds.mjs
 //   --org ... --user ... [--review-run | --promote <kind>=<extension>]

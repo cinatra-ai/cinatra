@@ -287,7 +287,7 @@ function registerArtifactRefObjectType(): void {
     },
     // Artifact refs are MATERIALIZER-OWNED:
     // the artifact-creation pipeline writes the blob + the ref together (see
-    // `src/lib/blog-image-materializer.ts` and friends). An agent should never
+    // the artifact materializers). An agent should never
     // auto-create or auto-overwrite an artifact-ref via the auto-mapping
     // dispatcher — those are real persistence side-effects that must go
     // through the materializer's lock + idempotency contract. Always HITL.

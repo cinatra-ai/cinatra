@@ -24,6 +24,7 @@ import { randomUUID } from "node:crypto";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
+import { buildLegacyMirrorTurnId, isSameQuestion, mentionStateIs } from "@/lib/project-inheritance";
 // The PURE title-slug allocator core (cinatra#1878 W3, AC#2). Zero-dep leaf —
 // keeps this sync store sync (reaches no async-root import); the container-scoped
 // atomic mint below drives it against the `assistant_threads_container_slug_uniq`
@@ -1054,6 +1055,21 @@ export function bindThreadContainerIfUnbound(
   return verdict === "bindable" ? { kind: "raced" } : { kind: verdict };
 }
 
+/** Derive the preview and the freeze from the same creation columns. */
+export function previewAssistantThreadAssignmentScopeText(row: {
+  owner_user_id?: string | null;
+  org_id?: string | null;
+}): string | null {
+  const ownerUserId = typeof row.owner_user_id === "string" ? row.owner_user_id.trim() : "";
+  return buildThreadAssignmentScopeSnapshotText({
+    orgId: row.org_id ?? null,
+    // No project, deliberately: see the freeze below.
+    scopeActor: ownerUserId
+      ? { principalType: "HumanUser", principalId: ownerUserId, teamIds: [] }
+      : null,
+  });
+}
+
 /**
  * Freeze a conversation's assignment scopes when the row carries none
  * (cinatra#2815 S3, epic #2812).
@@ -1089,8 +1105,8 @@ export function bindThreadContainerIfUnbound(
  * Returns true only when this call was the one that wrote.
  */
 export function freezeAssistantThreadAssignmentScopeIfAbsent(threadId: string): boolean {
-  const id = typeof threadId === "string" ? threadId.trim() : "";
-  if (id === "") return false;
+  // The id is used exactly as the caller checked it.
+  if (typeof threadId !== "string" || threadId === "") return false;
   try {
     ensurePostgresSchema();
     const schema = schemaIdent();
@@ -1101,7 +1117,7 @@ export function freezeAssistantThreadAssignmentScopeIfAbsent(threadId: string): 
           text: `SELECT owner_user_id, org_id
                  FROM "${schema}"."assistant_threads"
                  WHERE id = $1 AND assignment_scope_snapshot IS NULL`,
-          values: [id],
+          values: [threadId],
         },
       ],
     });
@@ -1109,14 +1125,7 @@ export function freezeAssistantThreadAssignmentScopeIfAbsent(threadId: string): 
       | { owner_user_id?: string | null; org_id?: string | null }
       | undefined;
     if (!row) return false;
-    const ownerUserId = typeof row.owner_user_id === "string" ? row.owner_user_id.trim() : "";
-    const snapshotText = buildThreadAssignmentScopeSnapshotText({
-      orgId: row.org_id ?? null,
-      // No project, deliberately: see above.
-      scopeActor: ownerUserId
-        ? { principalType: "HumanUser", principalId: ownerUserId, teamIds: [] }
-        : null,
-    });
+    const snapshotText = previewAssistantThreadAssignmentScopeText(row);
     if (snapshotText === null) return false;
     const [res] = runPostgresQueriesSync({
       connectionString: getPostgresConnectionString(),
@@ -1125,7 +1134,7 @@ export function freezeAssistantThreadAssignmentScopeIfAbsent(threadId: string): 
           text: `UPDATE "${schema}"."assistant_threads"
                  SET assignment_scope_snapshot = $2::jsonb
                  WHERE id = $1 AND assignment_scope_snapshot IS NULL`,
-          values: [id, snapshotText],
+          values: [threadId, snapshotText],
         },
       ],
     });
@@ -1656,6 +1665,29 @@ export function listPausedParticipants(threadId: string): string[] {
   return (res?.rows ?? []).map((r) => String((r as Record<string, unknown>).participant_id));
 }
 
+/** Whose a thread is: what a caller read when it decided that a person may use it. */
+export type ThreadOwnership = Pick<AssistantThread, "ownerUserId" | "teamId">;
+
+/** The thread is still whose it was when the caller checked it (cinatra#7807); absent or
+ *  changed, it is not found and nothing is written. $1 thread, $2 owner, $3 team. */
+const STILL_AS_CHECKED = `id = $1 AND owner_user_id IS NOT DISTINCT FROM $2::text AND team_id IS NOT DISTINCT FROM $3::text`;
+
+/** Give a thread another title. The title alone is written: not the messages, and not
+ *  updated_at, so a rename never moves the thread in the sidebar (#283). */
+export function renameAssistantThread(threadId: string, title: string, checked: ThreadOwnership): void {
+  ensurePostgresSchema();
+  const schema = schemaIdent();
+  runPostgresQueriesSync({
+    connectionString: getPostgresConnectionString(),
+    queries: [
+      {
+        text: `UPDATE "${schema}"."assistant_threads" SET title = $4 WHERE ${STILL_AS_CHECKED}`,
+        values: [threadId, checked.ownerUserId, checked.teamId, title],
+      },
+    ],
+  });
+}
+
 /** Pause or resume ONE participant in a thread (cinatra#1037 P5.6 PR2 CUTOVER),
  *  writing DIRECTLY to the structured `assistant_thread_pause_state` table — the
  *  ATOMIC replacement for setAssistantPauseState's read-chat_threads +
@@ -1663,25 +1695,32 @@ export function listPausedParticipants(threadId: string): string[] {
  *  == paused: `paused=true` INSERTs the row (idempotent ON CONFLICT DO NOTHING),
  *  `paused=false` DELETEs it. Deliberately does NOT bump the thread's updated_at
  *  — pausing is not conversational activity, so it must not reorder the
- *  activity-sorted sidebar (#283). The `listPausedParticipants` read is its twin. */
+ *  activity-sorted sidebar (#283). The `listPausedParticipants` read is its twin.
+ *  Written only while the thread is still whose it was when the caller checked it. */
 export function setAssistantThreadPauseParticipant(
   threadId: string,
   participantId: string,
   paused: boolean,
+  checked: ThreadOwnership,
 ): void {
   ensurePostgresSchema();
   const schema = schemaIdent();
+  const values = [threadId, checked.ownerUserId, checked.teamId, participantId];
+  // The thread stays locked until the pause is written.
+  const thread = `WITH thread AS (SELECT id FROM "${schema}"."assistant_threads" WHERE ${STILL_AS_CHECKED} FOR UPDATE)`;
   const query = paused
     ? {
-        text: `INSERT INTO "${schema}"."assistant_thread_pause_state" (thread_id, participant_id)
-               VALUES ($1, $2)
+        text: `${thread}
+               INSERT INTO "${schema}"."assistant_thread_pause_state" (thread_id, participant_id)
+               SELECT thread.id, $4::text FROM thread
                ON CONFLICT (thread_id, participant_id) DO NOTHING`,
-        values: [threadId, participantId],
+        values,
       }
     : {
-        text: `DELETE FROM "${schema}"."assistant_thread_pause_state"
-               WHERE thread_id = $1 AND participant_id = $2`,
-        values: [threadId, participantId],
+        text: `${thread}
+               DELETE FROM "${schema}"."assistant_thread_pause_state" AS ps
+               USING thread WHERE ps.thread_id = thread.id AND ps.participant_id = $4`,
+        values,
       };
   runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
@@ -3010,12 +3049,22 @@ export type PendingMentionItem = {
   mentions: unknown[];
 };
 
+/**
+ * What a user message asks (cinatra#7877), or null when it has no text. The one rule for
+ * where a mention is offered and where it is answered: a message without a text asks
+ * nothing, so it is neither.
+ */
+export function questionOf(message: { role?: unknown; content?: unknown }): string | null {
+  const { role, content } = message;
+  return role === "user" && typeof content === "string" && content !== "" ? content : null;
+}
+
 /** Scan every durable-content thread for user messages carrying a PENDING mention
  *  of `assistantUserId` (cinatra#1037 P5.6 PR2 CUTOVER) — the structured
  *  replacement for chat_mentions_poll's `readChatThreadsFromDatabase()` full-table
  *  scan. Enumerates the readable threads via `listAssistantThreadIdsWithDurableContent`,
  *  reconstructs each faithful payload from the structured store
- *  (`reconstructThreadPayload`), and collects the user messages whose
+ *  (`reconstructThreadPayload`), and collects the user messages with a text whose
  *  `mentionState[assistantUserId] === 'pending'`. Pre-cutover / content-less
  *  threads hold no durable messages and are never scanned. Optionally bounded by
  *  `since` (EXCLUSIVE, on a message's createdAt — matches the legacy poll's
@@ -3037,7 +3086,8 @@ export function scanPendingMentionsForAssistant(
     const messages = Array.isArray(payload.messages) ? payload.messages : [];
     for (const raw of messages) {
       const msg = raw as Record<string, unknown>;
-      if (msg.role !== "user") continue;
+      const question = questionOf(msg);
+      if (question === null) continue;
       // Legacy messages with no mentionState are treated as handled (skip).
       const mentionState = msg.mentionState as Record<string, unknown> | undefined;
       if (!mentionState || mentionState[assistantUserId] !== "pending") continue;
@@ -3047,7 +3097,7 @@ export function scanPendingMentionsForAssistant(
         threadId,
         threadTitle: title,
         messageId: typeof msg.id === "string" ? msg.id : "",
-        content: typeof msg.content === "string" ? msg.content : "",
+        content: question,
         createdAt,
         mentions: Array.isArray(msg.mentions) ? (msg.mentions as unknown[]) : [],
       });
@@ -3055,4 +3105,104 @@ export function scanPendingMentionsForAssistant(
     }
   }
   return items;
+}
+
+/** The answer of an outside assistant to a message that mentions it (cinatra#7877). */
+export type MentionAnswer = {
+  threadId: string;
+  /** The user message that mentions the assistant. */
+  messageId: string;
+  /** What that message asks (`questionOf`), as it was read when the answer was let through. */
+  question: string;
+  assistantUserId: string;
+  text: string;
+  /** Kept for a conversation that has no organization and no team yet. */
+  orgId: string | null;
+};
+
+/**
+ * The only place that stores that answer first. Takes the waiting mark and stores the
+ * answer in ONE statement. False when no mark waits: another call has answered, or the
+ * message is gone or says something else by now. Who said the message is read from the
+ * message itself, as where a mention is offered (`scanPendingMentionsForAssistant`): a save
+ * can write another message under the same id, and the role column keeps what was stored
+ * first.
+ *
+ * The conversation is locked first, as a save of the page does, in a statement of its
+ * own: what follows then reads what the calls and saves before it have stored. The
+ * statements run without this process, as those of a save do: a save here stops the
+ * process while it waits for the lock, so the lock must not need the process to end.
+ *
+ * Messages from before the numbers get theirs first, in the order they are shown in, and
+ * the answer gets the number after the last message. A reply of a run that only the
+ * server has stored is shown by its time, so the answer is later than each of those. A
+ * save that does not contain the answer puts it behind its own messages (`buildAssistantTurnMirrorReconcileQueries`).
+ */
+export function answerWaitingMention(answer: MentionAnswer): boolean {
+  if (!answer.question) return false; // asks nothing (`questionOf`)
+  const schema = schemaIdent();
+  // The messages that the chat shows: the rows that a save of the page wrote, or this one.
+  const isMessage = `run_id IS NULL AND content IS NOT NULL AND id LIKE '${RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX}%'`;
+  const message = {
+    id: randomUUID(),
+    role: "assistant",
+    content: answer.text,
+    createdAt: new Date().toISOString(),
+    authorUserId: answer.assistantUserId,
+    answerTo: answer.messageId,
+  };
+  const results = runPostgresQueriesSync({
+    connectionString: getPostgresConnectionString(),
+    transaction: true,
+    queries: [
+      {
+        text: `SELECT 1 FROM "${schema}"."assistant_threads" WHERE id = $1 FOR NO KEY UPDATE`,
+        values: [answer.threadId],
+      },
+      {
+        text: `UPDATE "${schema}"."assistant_turns" AS turn SET ordinal = shown.place
+FROM (SELECT id, row_number() OVER (ORDER BY ordinal, created_at, id)::int - 1 AS place, bool_or(ordinal IS NULL) OVER () AS unnumbered
+      FROM "${schema}"."assistant_turns" WHERE thread_id = $1 AND ${isMessage}) AS shown
+WHERE turn.id = shown.id AND shown.unnumbered`,
+        values: [answer.threadId],
+      },
+      {
+        text: `WITH asked AS (
+  UPDATE "${schema}"."assistant_turns" AS question
+  SET content = jsonb_set(question.content, ARRAY['mentionState', $3::text], '"handled"'::jsonb), updated_at = now()
+  WHERE question.thread_id = $1 AND question.id = $2 AND question.run_id IS NULL
+    AND ${isSameQuestion("question.content", "jsonb_build_object('role', 'user', 'content', $8::text)")}
+    AND ${mentionStateIs("pending", "question.content", "$3::text")}
+  RETURNING question.thread_id
+), taking_part AS (
+  UPDATE "${schema}"."assistant_threads" AS t
+  SET updated_at = now(),
+      org_id = COALESCE(t.org_id, CASE WHEN t.team_id IS NULL THEN $6::text END),
+      scalars = CASE
+        WHEN t.scalars->'taggedAssistantUserIds' ? $3::text THEN t.scalars
+        ELSE COALESCE(t.scalars, '{}'::jsonb) || jsonb_build_object('taggedAssistantUserIds',
+          COALESCE(t.scalars->'taggedAssistantUserIds', '[]'::jsonb) || to_jsonb($3::text)) END
+  FROM asked WHERE t.id = asked.thread_id
+)
+INSERT INTO "${schema}"."assistant_turns" (id, thread_id, run_id, assistant_user_id, role, status, content, ordinal, created_at, updated_at)
+SELECT $4, asked.thread_id, NULL, $3::text, 'assistant', 'completed', $5::jsonb,
+       (SELECT max(ordinal) + 1 FROM "${schema}"."assistant_turns" WHERE thread_id = $1 AND ${isMessage}),
+       shown.at, shown.at
+FROM asked, (SELECT GREATEST($7::timestamptz, date_trunc('milliseconds', max(turn.created_at)) + interval '1 millisecond') AS at
+             FROM "${schema}"."assistant_turns" AS turn WHERE turn.thread_id = $1 AND turn.run_id IS NOT NULL AND turn.superseded_at IS NULL) AS shown
+RETURNING id`,
+        values: [
+          answer.threadId,
+          buildLegacyMirrorTurnId(answer.threadId, answer.messageId),
+          answer.assistantUserId,
+          buildLegacyMirrorTurnId(answer.threadId, message.id),
+          JSON.stringify(message),
+          answer.orgId,
+          message.createdAt,
+          answer.question,
+        ],
+      },
+    ],
+  });
+  return results[2].rowCount === 1;
 }

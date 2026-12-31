@@ -828,6 +828,7 @@ vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
   readOrgsWithTeamsForUser: async () => [],
   readTeamsForUser: async () => [],
   readProjectGrantsForUser: async () => [],
+  readProjectGrantsForUserInOrg: async () => [],
   readUserIsPlatformAdmin: async () => false,
 }));
 
@@ -909,6 +910,14 @@ vi.mock("@/lib/database", async (importOriginal) => {
     }),
   };
   return new Proxy(stand, { has: () => true });
+});
+// A settings change goes to the settings of the stand-in above.
+vi.mock("@/lib/connector-config-update", async () => {
+  const { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } = await import("@/lib/database");
+  return {
+    updateConnectorConfigInDatabase: (id: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) =>
+      writeConnectorConfigToDatabase(id, change(readConnectorConfigFromDatabase(id, {}))),
+  };
 });
 // The root suite aliases the bare barrel to a stub; the lookup's derivation is
 // the real one (the same function registration derives the id with), and so is
@@ -1348,6 +1357,7 @@ import { registerBundledColocatedSkills } from "../../../packages/skills/src/bun
 import { agentMountProjectionPhases } from "@/lib/boot/phases/agent-mount-projection";
 // The upload road and the end of an uploaded agent's run (cinatra#5559).
 import { candidateFromPreparedArchive, installSuppliedCandidate } from "@/lib/supplied-package-install";
+import { runConformanceGate } from "../../../scripts/extensions/conformance-gate.mjs";
 import { buildStoredZip } from "../../../packages/agents/src/upload-archive";
 import {
   bindRunStepToolPolicy,
@@ -1764,6 +1774,8 @@ function packageFiles(kind: Kind): PackageFiles {
       manifest: {
         name: ARTIFACT,
         version: VERSION,
+        // An artifact package publishes its display through its own exports.
+        exports: { "./bundle.js": "./bundle.js" },
         cinatra: { kind: "artifact", artifact: { accepts, objectTypes, ui }, views, roles: [ROLE] },
       },
       files: [
@@ -1802,8 +1814,20 @@ const packed = new Map<string, { bytes: Buffer; integrity: string; signature: st
 const installResults = new Map<string, Awaited<ReturnType<typeof runHostExtensionInstallAndActivate>>>();
 const savedEnv: Record<string, string | undefined> = {};
 
+const LICENSE_TEXT = readFileSync(path.join(REPO_ROOT, "LICENSE"), "utf8");
+
+/** Gives the package what the common check asks of every package: a license, a README and the list of its files. */
+function complete({ manifest, files }: PackageFiles): void {
+  const readme =
+    `# Vellith\n\nA made-up package of the kind ${(manifest.cinatra as { kind: string }).kind}. It stands in for a real extension in the tests of the installation and does nothing outside them.\n\n` +
+    "## Works with\n\n- The tests of the installation\n\n## Capabilities\n\n- Stands in for a real extension package\n- Carries only the files that a test gives it\n";
+  Object.assign(manifest, { license: "Apache-2.0", files: files.map((f) => f.name) });
+  files.push({ name: "README.md", content: readme }, { name: "LICENSE", content: LICENSE_TEXT });
+}
+
 async function pack(kind: Kind): Promise<string> {
   const { manifest, files } = packageFiles(kind);
+  complete({ manifest, files });
   const name = String(manifest.name);
   const src = path.join(workDir, "src", kind, "package");
   await mkdir(src, { recursive: true });
@@ -4254,6 +4278,21 @@ describe("a made-up extension of each kind installs through the run-time road", 
     const r = installResults.get(name);
     expect(r?.finalized, JSON.stringify(r)).toBe(true);
   });
+
+  // The folder is the one that `pack` packed for the installation (cinatra#7704).
+  // red-first-pin: the common check passes the installed connector
+  // red-first-pin: the common check passes the installed agent
+  // red-first-pin: the common check passes the installed artifact
+  // red-first-pin: the common check passes the installed skill
+  it.each([["connector", CONNECTOR], ["agent", AGENT], ["artifact", ARTIFACT], ["skill", SKILL]])(
+    "the common check passes the installed %s",
+    (kind, name) => {
+      const result = runConformanceGate({ packageDir: path.join(workDir, "src", kind, "package"), sdkRoot: REPO_ROOT, baseline: {} });
+      expect(result).toMatchObject({ infra: false, packageName: name, kind, blocking: [] });
+      expect(installResults.get(name)?.finalized).toBe(true);
+    },
+    60_000,
+  );
 
   it("the connector activates in process with its signed grant", () => {
     const r = installResults.get(CONNECTOR);

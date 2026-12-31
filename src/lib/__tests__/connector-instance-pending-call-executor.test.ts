@@ -14,6 +14,7 @@ import {
 } from "@/lib/connector-instance-pending-call-store";
 import type { ConnectorInstanceInvokerDeps } from "@/lib/connector-instance-invoker";
 import { issuePendingCallDecisionToken } from "@/lib/connector-instance-pending-call-decision-token";
+import { createInMemoryConnectorInstanceCatalogCache } from "@/lib/connector-instance-catalog-cache";
 
 // cinatra#2020 S5 PR-4 — the resume executor: token/ownership refusals, the
 // exactly-once consume CAS (duplicate + concurrent confirms), the material
@@ -449,7 +450,7 @@ describe("decidePendingCall — TOCTOU spine at invoke + execution failures", ()
     expect(auditOps(h.audit)).toEqual(["pending_call_confirmed", "pending_call_toctou_denied"]);
   });
 
-  it("ordinary wire failure → pending_call_execution_failed (not toctou)", async () => {
+  it("a failure that never reached the call of the site tool keeps its code (not toctou)", async () => {
     const h = makeDeps({
       invoke: vi.fn<InvokeFn>(async () => {
         throw new InvokerError("tool_error", "site 500");
@@ -621,5 +622,133 @@ describe("result summaries (§3/§6.2) — bounded + secret-redacted, never raw 
     expect(serialized).not.toContain('"force"'); // args key
     expect(serialized).not.toContain(ENDPOINT);
     expect(serialized).not.toContain("Basic zzz");
+  });
+});
+
+// cinatra#6324: with the REAL invoker. A confirmed call may have run from the one line on that calls the site tool.
+describe("decidePendingCall — how a confirmed connector call that did not end well is told (cinatra#6324)", () => {
+  const snapshot = {
+    serverId: TOOL.serverId,
+    exposureMode: "first-class" as const,
+    tools: [TOOL],
+    catalogRevision: "rev-1",
+    fetchedAtMs: 0,
+  };
+
+  function invokerHarness(
+    wire: {
+      load?: ConnectorInstanceInvokerDeps["loadServerSnapshot"];
+      call?: ConnectorInstanceInvokerDeps["callWireTool"];
+      policy?: "open" | "restricted";
+      // The server is retired after its catalog was read: the lookup for the call finds no endpoint.
+      retiredBeforeTheCall?: boolean;
+    } = {},
+    overrides: Partial<PendingCallExecutorDeps> = {},
+  ) {
+    let retired = false;
+    const loadServerSnapshot = vi.fn(
+      wire.load ??
+        (async () => {
+          retired = !!wire.retiredBeforeTheCall;
+          return snapshot;
+        }),
+    );
+    const callWireTool = vi.fn(wire.call ?? (async () => ({ success: true })));
+    const buildInvokerDeps = () =>
+      ({
+        requireUse: async () => {},
+        ensureDefaultOpenPolicy: async () => ({ created: false }),
+        resolveInstanceEndpoint: async () => (retired ? null : { endpoint: ENDPOINT, authHeader: "Basic zzz" }),
+        ...(wire.retiredBeforeTheCall ? { listEnrolledServers: async () => [{ serverId: TOOL.serverId }] } : {}),
+        cache: createInMemoryConnectorInstanceCatalogCache(),
+        loadServerSnapshot,
+        callWireTool,
+        readPolicy: async () => ({
+          connectorKey: "wordpress",
+          instanceId: "inst-1",
+          mode: wire.policy ?? "open",
+          allow: [],
+          updatedBy: "u1",
+          updatedAt: "2026-07-28T00:00:00.000Z",
+        }),
+        audit: async () => {},
+      }) as unknown as ConnectorInstanceInvokerDeps;
+    const h = makeDeps({ invoke: undefined, buildInvokerDeps: buildInvokerDeps as never, ...overrides });
+    return { ...h, loadServerSnapshot, callWireTool };
+  }
+
+  const unreachable = async (): Promise<never> => {
+    throw new InvokerError("network_error", "connection failed");
+  };
+
+  it("a site tool that answers is told as executed", async () => {
+    const h = invokerHarness();
+    expect(await DECIDE(h.deps)).toMatchObject({ status: "executed" });
+    expect(h.callWireTool).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["the catalog load before the call fails", { load: unreachable }, "network_error"],
+    ["the policy denies the call", { policy: "restricted" as const }, "tool_policy_denied"],
+    ["the server is gone when the call is to be made", { retiredBeforeTheCall: true }, "network_error"],
+  ])("%s: the site tool is not called, and the code says why nothing ran", async (_name, wire, code) => {
+    const h = invokerHarness(wire);
+    expect(await DECIDE(h.deps)).toMatchObject({ status: "failed", failureCode: code });
+    expect(h.callWireTool).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the connection for the call fails", unreachable],
+    [
+      "the site answers with an error",
+      async (): Promise<never> => {
+        throw new InvokerError("tool_error", "site 500");
+      },
+    ],
+    [
+      "the call throws something else",
+      async (): Promise<never> => {
+        throw new Error("boom");
+      },
+    ],
+  ])("%s: outcome unknown", async (_name, call) => {
+    const h = invokerHarness({ call });
+    expect(await DECIDE(h.deps)).toMatchObject({ status: "failed", failureCode: "outcome_unknown" });
+    expect(h.callWireTool).toHaveBeenCalledTimes(1);
+    expect(auditOps(h.audit)).toEqual(["pending_call_confirmed", "pending_call_execution_failed"]);
+  });
+
+  it("the site answered and that could not be written: outcome unknown", async () => {
+    const h = invokerHarness();
+    h.recordOutcome.mockRejectedValueOnce(new Error("db down"));
+    expect(await DECIDE(h.deps)).toMatchObject({ status: "failed", failureCode: "outcome_unknown" });
+  });
+
+  it("a call that fails after the time limit: outcome unknown", async () => {
+    let fail: (err: unknown) => void = () => {};
+    const call = () => new Promise((_resolve, reject) => (fail = reject));
+    const h = invokerHarness({ call }, { executeTimeoutMs: 20 });
+    expect(await DECIDE(h.deps)).toMatchObject({ failureCode: "execution_interrupted" });
+    fail(new InvokerError("tool_error", "site 500"));
+    await vi.waitFor(() => expect(h.recordOutcome).toHaveBeenCalledTimes(2));
+    expect(h.recordOutcome.mock.calls[1][1]).toMatchObject({ status: "failed", failureCode: "outcome_unknown" });
+  });
+
+  it("a catalog load that fails after the time limit says why nothing ran", async () => {
+    let fail: (err: unknown) => void = () => {};
+    const load = () => new Promise<never>((_resolve, reject) => (fail = reject));
+    const h = invokerHarness({ load }, { executeTimeoutMs: 20 });
+    expect(await DECIDE(h.deps)).toMatchObject({ failureCode: "execution_interrupted" });
+    fail(new InvokerError("network_error", "connection failed"));
+    await vi.waitFor(() => expect(h.recordOutcome).toHaveBeenCalledTimes(2));
+    expect(h.recordOutcome.mock.calls[1][1]).toMatchObject({ status: "failed", failureCode: "network_error" });
+    expect(h.callWireTool).not.toHaveBeenCalled();
+  });
+
+  it("the time limit cannot be written while the call may still be sent: outcome unknown", async () => {
+    const load = () => new Promise<never>(() => {});
+    const h = invokerHarness({ load }, { executeTimeoutMs: 20 });
+    h.recordOutcome.mockRejectedValueOnce(new Error("db down"));
+    expect(await DECIDE(h.deps)).toMatchObject({ status: "failed", failureCode: "outcome_unknown" });
   });
 });
