@@ -43,7 +43,7 @@ Two shapes were on the table:
 **A review rejection resumes the workflow with a TYPED REJECT payload the
 workflow branches on (shape 1), primary.** The authorized terminal-reject
 (shape 2) is retained ONLY as the fallback for a gate with no resumable workflow
-context — a `setup-` gate, or a `wayflow-` gate whose A2A context is gone — where
+context — a `wayflow-` gate whose A2A context is gone — where
 there is no branch to resume into, so failing the run is the correct terminal
 outcome (never leaving it pending forever).
 
@@ -100,11 +100,11 @@ is an idempotent no-op that re-drives nothing.
 - The live A2A reject SEND (into `run.a2aContextId`, the reject counterpart of
   `approveReviewTaskInternal`'s `wayflow-` branch) is the outbox delivery worker
   that drains the committed resume intent; it wires with #1796, which owns a
-  workflow whose reject BRANCH exists to receive the typed payload. Until then the
-  reject terminal-fail fallback is the only reachable behavior for a `setup-` gate,
-  and a `wayflow-` reject with no workflow-side branch is a no-op-until-#1796 by
+  workflow whose reject BRANCH exists to receive the typed payload. Until then
+  a `wayflow-` reject with no workflow-side branch is a no-op-until-#1796 by
   construction (there is no branch to resume). This split is deliberate: shipping
-  a reject SEND with no receiving branch would be sending into the void.
+  a reject SEND with no receiving branch would be sending into the void. The
+  terminal-fail fallback for a `setup-` gate had no caller and was removed (#6469).
 - Approvals are unchanged: the approve envelope keeps `approved: true` for
   back-compat with existing WayFlow approval nodes, and additionally carries the
   typed `review` block so a review-aware workflow can branch uniformly on
