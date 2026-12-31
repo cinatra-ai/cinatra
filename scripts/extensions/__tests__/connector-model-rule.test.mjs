@@ -247,7 +247,6 @@ export const others = [import("@spark/sdk-colors"), import("zod"), import("./lib
     expect(beside(connector('export const options = { hostname: "api.spark.example." };\n'))).toEqual([HOST]);
   });
 
-  // red-first-pin: passes with a text that has a blank in the path of an address
   it("passes with a text that has a blank in the path of an address", () => {
     expect(beside(connector('export const HELP = "https://api.spark.example/v1 answers only with a key";\n'))).toEqual([]);
   });
