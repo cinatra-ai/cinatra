@@ -13,9 +13,8 @@ set -Eeuo pipefail
 # (scripts/ci/works-after/upgrade-postgres.sh) drives it with the file ledger
 # and real docker to PROVE it.
 #
-# Covers the four Postgres services (matrix ids platform-postgres /
-# nango-postgres / twenty-postgres / plane-postgres; mechanism
-# logical-dump-restore). Postgres major upgrades are NOT in-place (an N image
+# Covers the two Postgres services (matrix ids platform-postgres /
+# nango-postgres; mechanism logical-dump-restore). Postgres major upgrades are NOT in-place (an N image
 # refuses an N-1 cluster); the sanctioned path is a LOGICAL dump under the
 # source major -> a FRESH target-major volume -> restore. pg_dump crosses any
 # source major in one hop, so a skipped major (the nango 15->17 case exception,

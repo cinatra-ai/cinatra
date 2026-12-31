@@ -922,6 +922,11 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
         fileIncludes: ['const mod = (await import("cron-parser")) as unknown as CronParserModule;', "const candidates = [mod.CronExpressionParser, mod.default?.CronExpressionParser, mod.default];"],
       },
     ],
+    loads: {
+      count: 1,
+      modules: "cron-parser",
+      reading: "the parser of repeated times, loaded where the list of schedules works out the next start and handed to resolveCronParser: it draws nothing",
+    },
   },
   {
     file: "packages/agents/src/verdaccio/client.ts",

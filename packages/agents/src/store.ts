@@ -106,6 +106,7 @@ import {
   agentForks,
   agentRunMessages,
   agentTemplateVersions,
+  agentRunTriggers,
   runCoOwners,
 } from "./schema";
 // GatedStep type used in CreateAgentTemplateInput patches +
@@ -1970,6 +1971,8 @@ export async function readAgentRunsByTemplate(
 // ---------------------------------------------------------------------------
 
 export type ReadAgentRunsOptions = {
+  /** Only this run. */
+  runId?: string;
   runBy?: string;
   templateId?: string;
   templateIds?: string[];
@@ -1986,11 +1989,14 @@ export type ReadAgentRunsOptions = {
   // adds `AND agent_runs.project_id = $projectId`. Handler-side
   // assertProjectReadAccess gates upstream.
   projectId?: string | null;
+  /** Only runs that hold a schedule: a one-time start or a repetition. */
+  withSchedule?: boolean;
 };
 
 /** Which runs a run list asks for, before anybody's access is looked at. */
 export function runListWhere(opts: Omit<ReadAgentRunsOptions, "limit" | "offset">): SQL | undefined {
   const conditions: SQL[] = [];
+  if (opts.runId !== undefined) conditions.push(eq(agentRuns.id, opts.runId));
   if (opts.runBy !== undefined) conditions.push(eq(agentRuns.runBy, opts.runBy));
   // templateIds takes precedence over templateId
   if (opts.templateIds && opts.templateIds.length > 0) {
@@ -2009,6 +2015,13 @@ export function runListWhere(opts: Omit<ReadAgentRunsOptions, "limit" | "offset"
   const effectiveProjectId = sealedRoomFilterValue("agent_runs", opts.projectId);
   if (effectiveProjectId !== null) {
     conditions.push(eq(agentRuns.projectId, effectiveProjectId));
+  }
+  if (opts.withSchedule) {
+    conditions.push(sql`exists (
+      select 1 from ${agentRunTriggers}
+      where ${agentRunTriggers.runId} = ${agentRuns.id}
+        and ${agentRunTriggers.triggerType} in ('scheduled', 'recurring')
+    )`);
   }
 
   return conditions.length > 0 ? and(...conditions) : undefined;

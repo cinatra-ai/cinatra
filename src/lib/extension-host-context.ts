@@ -1340,6 +1340,52 @@ async function personOfWrite(
   return userId && orgId ? { userId, orgId, authSource: "mcp" } : null;
 }
 
+// ---------------------------------------------------------------------------
+// The objects port inside an agent run (cinatra#4859). The actor built from the
+// request frame carries no scope ceiling of the run, and as a model call it is no
+// person who could read back a team, project or private record of the run. A save
+// states the ceiling and nothing else: the rights are those of the calling actor.
+// (A section of this module for the same reason as the one above.)
+// ---------------------------------------------------------------------------
+
+/** The scope ceiling of the agent run this call is made in, when it is made in one. */
+function runCeiling(): ActorContext["oboCeiling"] {
+  return mcpRequestContextStorage.getStore()?.oboCeiling;
+}
+
+/**
+ * The person of the run, as a reader of what the run's own scope names: of the teams and
+ * project grants only those in the ceiling. Null outside a run, for a person who is no
+ * member of the organisation, and for a run of an organisation or the workspace, whose
+ * records the plain read finds.
+ */
+async function readerOfRun(): Promise<ActorContext | null> {
+  const frame = mcpRequestContextStorage.getStore();
+  const { oboCeiling, userId, orgId } = frame ?? {};
+  if (!oboCeiling || !userId || !orgId) return null;
+  const named = (tier: string) => oboCeiling.filter((entry) => entry.tier === tier).map((entry) => entry.id);
+  const projects = named("project");
+  const teams = named("team");
+  if (projects.length === 0 && teams.length === 0 && named("user").length === 0) return null;
+  const [{ resolveActorGrantsForUserInOrg }, { betterAuthDb }] = await Promise.all([
+    import("@/lib/auth-session"),
+    import("@/lib/better-auth-db"),
+  ]);
+  const grants = await resolveActorGrantsForUserInOrg(userId, orgId, betterAuthDb);
+  if (!grants.orgRole) return null;
+  return {
+    principalType: "HumanUser",
+    principalId: userId,
+    organizationId: orgId,
+    orgRole: grants.orgRole,
+    teamIds: grants.teamIds.filter((id) => teams.includes(id)),
+    projectGrants: grants.projectGrants.filter((entry) => projects.includes(entry.projectId)),
+    oboCeiling,
+    authSource: "worker",
+    policyVersion: POLICY_VERSION,
+  };
+}
+
 function makeObjects(
   packageName: string,
   identity?: ExtensionRecordIdentityInput,
@@ -1349,7 +1395,7 @@ function makeObjects(
   // extension's dependency edges (highest-precedence identity source), never the
   // outer run's. Used by `resolveType` below.
   const ctxIdentity = { packageName, ...effectiveIdentity(identity) };
-  const requireClient = async () => {
+  const requireClient = async (oboCeiling?: import("@/lib/authz/actor-context").ActorContext["oboCeiling"]) => {
     const actor = await resolveExtensionActorContext();
     if (!actor) {
       throw new Error(
@@ -1358,7 +1404,7 @@ function makeObjects(
       );
     }
     const { createSessionObjectsClient } = await import("@cinatra-ai/objects");
-    return createSessionObjectsClient(actor);
+    return createSessionObjectsClient(oboCeiling ? { ...actor, oboCeiling } : actor);
   };
   return {
     registerType: (descriptor) => {
@@ -1421,8 +1467,16 @@ function makeObjects(
       // unwrap it (returning the envelope would be wrong) and REFUSE a type
       // mismatch so a caller can't request one typeId and receive a different
       // object by id (no type confusion across the shared id space).
-      const raw = (await client.get(id)) as { object?: { type?: string } | null } | null;
-      const obj = raw?.object ?? null;
+      type Read = { object?: { type?: string } | null } | null;
+      let obj = ((await client.get(id)) as Read)?.object ?? null;
+      if (!obj) {
+        // A record of the run's own scope: read as the run's person, inside its ceiling.
+        const reader = await readerOfRun();
+        if (reader) {
+          const { createSessionObjectsClient } = await import("@cinatra-ai/objects");
+          obj = ((await createSessionObjectsClient(reader).get(id)) as Read)?.object ?? null;
+        }
+      }
       if (!obj) return null;
       if (typeId && obj.type != null && obj.type !== typeId) return null;
       return obj as T;
@@ -1431,10 +1485,15 @@ function makeObjects(
       // Made for a person, the record is that person's own, and no project of the request opens it.
       const writer = await resolveOwnWriter(packageName);
       const objects = writer ? await import("@cinatra-ai/objects") : null;
-      const client = writer && objects ? objects.createSessionObjectsClient(writer) : await requireClient();
+      // Inside an agent run the save keeps the scope of the run. A project of that scope is named,
+      // so that a type which carries no project is refused; the right to write it is the actor's.
+      const ceiling = writer ? undefined : runCeiling();
+      const projectId = ceiling?.find((entry) => entry.tier === "project")?.id;
+      const client = writer && objects ? objects.createSessionObjectsClient(writer) : await requireClient(ceiling);
       const saved = await client.save({
         rawData: value as Record<string, unknown>,
         typeHint: typeId,
+        ...(projectId ? { projectId } : {}),
         // Stated, so that a record of the same key with another scope is refused, not written onto.
         ...(writer && objects
           ? {

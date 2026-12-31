@@ -2243,56 +2243,6 @@
     },
     {
       "rule": "vendor-outside-system-name-in-core",
-      "key": "config/upgrade/upgrade-matrix.json::entry services[twenty-postgres] carries twenty [vendor-name-in-docker-and-config-file]",
-      "reason": "An upgrade record of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "config/upgrade/upgrade-matrix.json::entry services[twenty-redis] carries twenty [vendor-name-in-docker-and-config-file]",
-      "reason": "An upgrade record of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "config/upgrade/upgrade-matrix.json::entry services[twenty-server-files] carries twenty [vendor-name-in-docker-and-config-file]",
-      "reason": "An upgrade record of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "docker-compose.yml::entry services.twenty-db carries twenty [vendor-name-in-stack-file]",
-      "reason": "A service of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "docker-compose.yml::entry services.twenty-redis carries twenty [vendor-name-in-stack-file]",
-      "reason": "A service of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "docker-compose.yml::entry services.twenty-server carries twenty [vendor-name-in-stack-file]",
-      "reason": "A service of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "docker-compose.yml::entry services.twenty-worker carries twenty [vendor-name-in-stack-file]",
-      "reason": "A service of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "docker-compose.yml::entry volumes.cinatra-twenty-db carries twenty [vendor-name-in-stack-file]",
-      "reason": "A volume of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "docker-compose.yml::entry volumes.cinatra-twenty-redis carries twenty [vendor-name-in-stack-file]",
-      "reason": "A volume of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "docker-compose.yml::entry volumes.cinatra-twenty-server carries twenty [vendor-name-in-stack-file]",
-      "reason": "A volume of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
       "key": "src/app/campaigns/actions.ts::argument twenty-connector of getConnectorSetupHref carries twenty [vendor-name-in-call-argument]",
       "reason": "A call for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
     },
@@ -3048,11 +2998,6 @@
     },
     {
       "rule": "vendor-name-in-module-constant",
-      "key": "packages/metric-cost-api/src/pricing/index.ts::constant APOLLO_PRICING carries apollo",
-      "reason": "A constant with the prices of one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
       "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::constant NANGO_CONNECTION_MATERIALIZER_CAPABILITY carries nango",
       "reason": "A constant of an SDK contract named after its vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
     },
@@ -3740,11 +3685,6 @@
       "rule": "vendor-name-in-local-function",
       "key": "src/lib/background-jobs-registry.ts::function resolveAnthropicSkillReconcileRunner carries anthropic",
       "reason": "A function of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
-    },
-    {
-      "rule": "vendor-name-in-local-function",
-      "key": "src/lib/connection-credential-resolver.ts::function getSavedNangoConnectionRecord carries nango",
-      "reason": "A function named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-name-in-local-function",
@@ -5058,11 +4998,6 @@
     },
     {
       "rule": "vendor-short-name-decision-in-core-code",
-      "key": "packages/metric-cost-api/src/event-subscriber.ts::apollo vs event.source (comparison)",
-      "reason": "Core prices the usage events of one connector by its short name. cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-short-name-decision-in-core-code",
       "key": "src/lib/knowledge-graph-indexing.ts::anthropic vs bound (comparison)",
       "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
     },
@@ -5680,36 +5615,6 @@
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/llm/src/tools/skill-delivery.ts::export AnthropicContainerSkillDelivery carries anthropic",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5117 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/metric-contracts/src/events.ts::export ApolloUsageEvent carries apollo",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/metric-contracts/src/index.ts::export ApolloUsageEvent carries apollo",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/metric-cost-api/src/pricing/index.ts::export APOLLO_PRICING carries apollo",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/metric-cost-api/src/pricing/index.ts::export computeApolloCostUsd carries apollo",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/metric-usage-api/src/index.ts::export ApolloUsageEvent carries apollo",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/metric-usage-api/src/types.ts::export ApolloUsageEvent carries apollo",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",

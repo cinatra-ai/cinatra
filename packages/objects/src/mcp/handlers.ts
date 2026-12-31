@@ -2384,8 +2384,12 @@ export function createObjectsPrimitiveHandlers() {
       // from OpenAI's relay which has no user session), skip the authz gate.
       // The orgId guard above already ensures we have an org context. This
       // mirrors the existing pattern at the top of objects_save.
+      // A call that carries a run's scope is always checked against it: the skip below is for a
+      // caller with neither a person nor a scope.
       const isTrustedDevModelCall =
-        process.env.A2A_DEV_BYPASS === "true" && !getActorExt(request.actor).userId;
+        process.env.A2A_DEV_BYPASS === "true" &&
+        !getActorExt(request.actor).userId &&
+        (request.actor as { oboCeiling?: unknown }).oboCeiling === undefined;
       const authorizeCreate = async () => {
         if (hasExplicitProjectBinding && explicitProjectId !== null) {
           await assertProjectWritable(
