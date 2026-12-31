@@ -6,30 +6,38 @@
 // tool metadata, nor in the authz inventory.
 //
 // The property is then proven by behaviour. Every registered agents tool is
-// followed through the functions it calls (its handler and the helpers of the
-// MCP modules, transitively) to the roads that write a row from content the
-// caller supplies: the store's `createAgentTemplate`, the seed writer
-// `createLocalAgentTemplateVersion`, the archive import (`importAgent*`) and
-// the loader imports (`ensureAgentPackage*`). Each tool found is run with a
-// package-less write and must refuse it with nothing written; the same tool
-// with a named package must reach the row write (so the refusal is the
-// product's, not the harness's).
+// followed from its own entry in the three handler maps, and from what the
+// map's function states beside the returned object, into every function of
+// `packages/agents/src` that the code reaches: functions of the same module,
+// static imports (named, renamed, default and whole-module), `import()` in any
+// form and `require()`, names another module passes on, the package's own name,
+// classes, objects and functions handed on as values. A tool is listed when its code calls or hands on a name
+// that writes a row (`createAgentTemplate`, `createLocalAgentTemplateVersion`,
+// `upsertExternalAgentTemplate`, `importAgent*`, `ensureAgentPackage*`),
+// inserts into `agentTemplates` (the query builder or a statement in SQL), or
+// loads a computed path, which the walk cannot read. Each tool listed is run with a package-less write and
+// must refuse it with nothing written; the same tool with a named package must
+// reach the row write (so the refusal is the product's, not the harness's).
 //
-// Stated limit: the registry install roads (`installAgentFromPackage`, the
-// install pipeline) are not followed: they take a published package NAME as a
-// required input and read the row from that package, which is the package,
-// review and install road itself. Tools registered outside the agents package
-// are not walked: no module outside it calls these roads except the two boot
-// loaders of files on disk, which are not tools. The tools the registry adds
-// for each published agent start runs and are not walked either. The walk reads
-// the functions of the MCP modules; a helper elsewhere in the package counts
-// when its own name is one of the roads.
+// Stated limits: the registry install road (`installAgentFromPackage` of
+// install-from-package.ts) is not followed: it takes a published package NAME
+// as a required input and reads the row from that package, which is the
+// package, review and install road itself. Modules outside
+// `packages/agents/src` are not read: a write reached through one counts only
+// when the name the agents code uses is one of the names above. Tools
+// registered outside the agents package are not walked: outside it these names
+// are called by the two boot loaders of files on disk and by the two A2A
+// connection roads (`upsertExternalAgentTemplate`), none of which is a tool.
+// The tools the registry adds for each published agent start runs and are not
+// walked either. A function that is put in place at run time (through a
+// registry or a setter) is followed only from the code that names it.
 //
 // The package names below are made up and occur nowhere in core.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, posix, resolve } from "node:path";
+import ts from "typescript";
 import { createZipBuffer } from "../zip-helpers";
 
 const PKG = "@quillbrook-labs/tally-sketch-agent";
@@ -198,59 +206,357 @@ vi.mock("../agent-runtime-mount", () => ({ resolveAgentRuntimeMountDir: vi.fn(),
 
 const REMOVED = ["agent_compile", "agent_save", "agent_template_duplicate"] as const;
 const REPO_ROOT = resolve(__dirname, "../../../..");
-const MCP_DIR = join(REPO_ROOT, "packages/agents/src/mcp");
+const SRC_DIR = join(REPO_ROOT, "packages/agents/src");
 
-/** The roads that write an `agent_templates` row from content the caller
- *  supplies (see the header). */
-const ROW_WRITE_ROAD = /^(?:createAgentTemplate|createLocalAgentTemplateVersion|importAgent\w*|ensureAgentPackage\w*)$/;
+/** The names that write an `agent_templates` row (see the header). */
+const ROW_WRITE_ROAD =
+  /^(?:createAgentTemplate|createLocalAgentTemplateVersion|upsertExternalAgentTemplate|importAgent\w*|ensureAgentPackage\w*)$/;
 
-/** Each top-level function of the agents MCP modules with the source of its
- *  body (up to the next top-level function). */
-function mcpModuleFunctions(): Map<string, string> {
-  const fns = new Map<string, string>();
-  const decl = /^(?:export\s+)?(?:async\s+)?function\s*\*?\s*(\w+)\s*[(<]|^(?:export\s+)?const\s+(\w+)\s*=\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*(?::[^=]+)?=>/gm;
-  for (const f of readdirSync(MCP_DIR).filter((n) => n.endsWith(".ts"))) {
-    const src = readFileSync(join(MCP_DIR, f), "utf8");
-    const starts = [...src.matchAll(decl)].map((m) => ({ name: (m[1] ?? m[2])!, at: m.index! }));
-    starts.forEach((s, i) => {
-      const body = src.slice(s.at, i + 1 < starts.length ? starts[i + 1]!.at : src.length);
-      fns.set(s.name, (fns.get(s.name) ?? "") + body);
-    });
-  }
-  return fns;
-}
-
-/** The names a piece of source calls (comments left out). */
-function calledNames(src: string): Set<string> {
-  const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/.*$/gm, "$1");
-  return new Set([...code.matchAll(/\b([A-Za-z_$][\w$]*)\s*(?:<[^<>()]*>)?\s*\(/g)].map((m) => m[1]!));
-}
+/** The registry install road: it takes a published package name as a required
+ *  input and reads the row from that package. Not followed. */
+const REGISTRY_INSTALL_ROADS = new Set(["install-from-package.ts#installAgentFromPackage"]);
 
 /** The registered tool maps. A call into one dispatches to a registered tool,
  *  and every registered tool is checked on its own, so the walk does not
  *  expand them. */
 const TOOL_MAPS = new Set([
-  "createAgentBuilderPrimitiveHandlers",
-  "createAgentsPrimitiveHandlers",
-  "createExtensionCreationRequestHandlers",
+  "mcp/handlers.ts#createAgentBuilderPrimitiveHandlers",
+  "mcp/handlers.ts#createAgentsPrimitiveHandlers",
+  "mcp/extension-creation-request-handlers.ts#createExtensionCreationRequestHandlers",
 ]);
 
-/** The row-write roads a registered tool reaches: its handler's source, then
- *  every MCP-module function it calls, transitively. */
-function rowWriteRoadsOf(handler: (req: unknown) => unknown, fns: Map<string, string>): string[] {
-  const seen = new Set<string>();
-  const roads = new Set<string>();
-  const queue = [...calledNames(handler.toString())];
-  while (queue.length > 0) {
-    const name = queue.pop()!;
-    if (seen.has(name)) continue;
-    seen.add(name);
-    if (ROW_WRITE_ROAD.test(name)) roads.add(name);
-    const body = TOOL_MAPS.has(name) ? undefined : fns.get(name);
-    if (body) queue.push(...calledNames(body));
+/** The modules of packages/agents/src, by their path below it. */
+function agentSources(): Map<string, string> {
+  const sources = new Map<string, string>();
+  for (const path of readdirSync(SRC_DIR, { recursive: true, encoding: "utf8" })) {
+    if (!/\.tsx?$/.test(path) || /(^|\/)__tests__\/|\.test\.tsx?$|\.d\.ts$/.test(path)) continue;
+    sources.set(path, readFileSync(join(SRC_DIR, path), "utf8"));
   }
-  return [...roads].sort();
+  return sources;
 }
+
+/** The `@cinatra-ai/agents/...` names that tsconfig maps to another file name. */
+function packageAliases(): Record<string, string> {
+  const { config } = ts.readConfigFile(join(REPO_ROOT, "tsconfig.json"), ts.sys.readFile);
+  return Object.fromEntries(
+    Object.entries(config.compilerOptions.paths as Record<string, string[]>)
+      .filter(([spec]) => spec.startsWith("@cinatra-ai/agents"))
+      .map(([spec, [target]]) => [spec, target!.replace("./packages/agents/src/", "")]),
+  );
+}
+
+type Binding = { spec: string | null; name: string };
+type Module = {
+  /** The top-level functions, variables and classes, by name. */
+  units: Map<string, ts.Node>;
+  /** Imported names (`import { a as b }`, default imports). */
+  imports: Map<string, Binding>;
+  /** `import * as b` and `export * as b`. */
+  namespaces: Map<string, string>;
+  /** `export { a as b }`, with or without `from`. */
+  passOn: Map<string, Binding>;
+  /** `export * from`. */
+  passAll: string[];
+};
+type Code = [mod: string, node: ts.Node];
+
+function parseModule(path: string, source: string): Module {
+  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const m: Module = { units: new Map(), imports: new Map(), namespaces: new Map(), passOn: new Map(), passAll: [] };
+  const bound = (name: ts.BindingName): string[] =>
+    ts.isIdentifier(name) ? [name.text] : name.elements.flatMap((e) => (ts.isBindingElement(e) ? bound(e.name) : []));
+  for (const s of file.statements) {
+    if (ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s)) {
+      m.units.set(s.name?.text ?? "default", s);
+      if (s.name && s.modifiers?.some((x) => x.kind === ts.SyntaxKind.DefaultKeyword)) {
+        m.passOn.set("default", { spec: null, name: s.name.text });
+      }
+    } else if (ts.isVariableStatement(s)) {
+      for (const d of s.declarationList.declarations) for (const name of bound(d.name)) m.units.set(name, d);
+    } else if (ts.isExportAssignment(s)) {
+      m.units.set("default", s);
+    } else if (ts.isImportDeclaration(s)) {
+      const spec = (s.moduleSpecifier as ts.StringLiteral).text;
+      const clause = s.importClause;
+      if (clause?.name) m.imports.set(clause.name.text, { spec, name: "default" });
+      const named = clause?.namedBindings;
+      if (named && ts.isNamespaceImport(named)) m.namespaces.set(named.name.text, spec);
+      else for (const e of named?.elements ?? []) m.imports.set(e.name.text, { spec, name: (e.propertyName ?? e.name).text });
+    } else if (ts.isExportDeclaration(s)) {
+      const spec = s.moduleSpecifier ? (s.moduleSpecifier as ts.StringLiteral).text : null;
+      if (!s.exportClause) m.passAll.push(spec!);
+      else if (ts.isNamespaceExport(s.exportClause)) m.namespaces.set(s.exportClause.name.text, spec!);
+      else for (const e of s.exportClause.elements) m.passOn.set(e.name.text, { spec, name: (e.propertyName ?? e.name).text });
+    }
+  }
+  return m;
+}
+
+/** The names a piece of code takes from one `import()`, or "all" when it uses
+ *  the module in a form that cannot be read name by name. */
+function namesTaken(call: ts.CallExpression, scope: ts.Node): string[] | "all" {
+  let outer: ts.Node = call;
+  let awaited = false;
+  while (ts.isAwaitExpression(outer.parent) || ts.isParenthesizedExpression(outer.parent)) {
+    awaited ||= ts.isAwaitExpression(outer.parent);
+    outer = outer.parent;
+  }
+  const use = outer.parent;
+  if (!awaited) return "all";
+  if (ts.isPropertyAccessExpression(use)) return [use.name.text];
+  if (!ts.isVariableDeclaration(use) || ts.isSourceFile(use.parent.parent.parent)) return "all";
+  if (ts.isObjectBindingPattern(use.name)) {
+    const elements = use.name.elements;
+    return elements.some((e) => e.dotDotDotToken) ? "all" : elements.map((e) => (e.propertyName ?? e.name).getText());
+  }
+  if (!ts.isIdentifier(use.name)) return "all";
+  const alias = use.name.text;
+  const names: string[] = [];
+  let whole = false;
+  const visit = (n: ts.Node) => {
+    if (ts.isIdentifier(n) && n.text === alias && n !== use.name) {
+      if (ts.isPropertyAccessExpression(n.parent) && n.parent.expression === n) names.push(n.parent.name.text);
+      else if (!(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n)) whole = true;
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(scope);
+  return whole ? "all" : names;
+}
+
+/** True for an identifier that reads a binding (not a declared or property name). */
+function isReference(n: ts.Identifier): boolean {
+  const p = n.parent;
+  if (ts.isShorthandPropertyAssignment(p)) return true;
+  if (ts.isBindingElement(p)) return p.initializer === n;
+  return (p as { name?: ts.Node }).name !== n;
+}
+
+/** The walk over `sources`: what a piece of code reaches, function by function,
+ *  through static imports, `import()` and names passed on. */
+function makeWalk(sources: Map<string, string>, aliases: Record<string, string> = {}) {
+  const parsed = new Map<string, Module>();
+  const moduleAt = (path: string): Module => {
+    let m = parsed.get(path);
+    if (!m) parsed.set(path, (m = parseModule(path, sources.get(path)!)));
+    return m;
+  };
+
+  /** The module of packages/agents/src that a specifier names, else null. */
+  const resolveModule = (from: string, spec: string): string | null => {
+    let base: string;
+    if (spec.startsWith(".")) base = posix.join(posix.dirname(from), spec);
+    else if (spec === "@cinatra-ai/agents" || spec.startsWith("@cinatra-ai/agents/")) {
+      base = aliases[spec] ?? (spec.slice("@cinatra-ai/agents/".length) || "index");
+    } else return null;
+    if (base.startsWith("..")) return null;
+    const found = [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`, `${base}/index.tsx`].find((p) => sources.has(p));
+    if (found) return found;
+    if (/\.(json|css)$/.test(base)) return null;
+    throw new Error(`the walk cannot read ${spec}, imported by ${from}`);
+  };
+
+  /** Where a name that a module declares or passes on is written. */
+  const lookUp = (mod: string, name: string, seen = new Set<string>()): Array<[string, string]> => {
+    if (seen.has(`${mod}#${name}`)) return [];
+    seen.add(`${mod}#${name}`);
+    const m = moduleAt(mod);
+    const passed = m.passOn.get(name);
+    // `export { a as b }` without `from` names what `a` is in this module.
+    const here = passed?.spec === null ? passed.name : name;
+    if (m.units.has(here)) return [[mod, here]];
+    const binding = passed && passed.spec !== null ? passed : m.imports.get(here);
+    if (binding) {
+      const target = resolveModule(mod, binding.spec!);
+      return target ? lookUp(target, binding.name, seen) : [];
+    }
+    const namespace = m.namespaces.get(here);
+    if (namespace) {
+      const target = resolveModule(mod, namespace);
+      return target ? exported(target).flatMap((n) => lookUp(target, n, seen)) : [];
+    }
+    return m.passAll.flatMap((spec) => {
+      const target = resolveModule(mod, spec);
+      return target ? lookUp(target, name, seen) : [];
+    });
+  };
+
+  const exported = (mod: string, seen = new Set<string>()): string[] => {
+    if (seen.has(mod)) return [];
+    seen.add(mod);
+    const m = moduleAt(mod);
+    const passed = m.passAll.flatMap((spec) => {
+      const target = resolveModule(mod, spec);
+      return target ? exported(target, seen) : [];
+    });
+    return [...m.units.keys(), ...m.passOn.keys(), ...m.namespaces.keys(), ...passed];
+  };
+
+  /** The row-write roads reached from these pieces of code. */
+  const roadsFrom = (roots: Code[]): string[] => {
+    const seen = new Set<ts.Node>();
+    const roads = new Set<string>();
+    const queue = [...roots];
+    while (queue.length > 0) {
+      const [mod, scope] = queue.pop()!;
+      if (seen.has(scope)) continue;
+      seen.add(scope);
+      const m = moduleAt(mod);
+      const road = (name: string) => {
+        if (ROW_WRITE_ROAD.test(name)) roads.add(name);
+      };
+      const follow = (target: string, name: string) => {
+        for (const [at, unit] of lookUp(target, name)) {
+          road(unit);
+          const key = `${at}#${unit}`;
+          if (!REGISTRY_INSTALL_ROADS.has(key) && !TOOL_MAPS.has(key)) queue.push([at, moduleAt(at).units.get(unit)!]);
+        }
+      };
+      const visit = (n: ts.Node) => {
+        // `extends Base` is counted as a type node by the parser, but it is code.
+        const typeOnly = ts.isTypeNode(n) && !ts.isExpressionWithTypeArguments(n);
+        if (typeOnly || ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n)) return;
+        const text = ts.isStringLiteralLike(n) || ts.isTemplateExpression(n) ? n.getText() : "";
+        if (/insert\s+into\s+[^;]*agent_templates/i.test(text)) roads.add("insert(agentTemplates)");
+        const loads =
+          ts.isCallExpression(n) &&
+          (n.expression.kind === ts.SyntaxKind.ImportKeyword || n.expression.getText() === "require");
+        if (loads) {
+          const arg = n.arguments[0]!;
+          if (!ts.isStringLiteralLike(arg)) roads.add(`import(${arg.getText()})`);
+          else {
+            const target = resolveModule(mod, arg.text);
+            if (target) {
+              const taken = n.expression.kind === ts.SyntaxKind.ImportKeyword ? namesTaken(n, scope) : "all";
+              for (const name of taken === "all" ? exported(target) : taken) {
+                road(name);
+                follow(target, name);
+              }
+            }
+          }
+        } else if (ts.isCallExpression(n)) {
+          const callee = ts.isPropertyAccessExpression(n.expression) ? n.expression.name.text : n.expression.getText();
+          road(callee);
+          const into = n.arguments[0];
+          const table = into && ts.isIdentifier(into) ? (m.imports.get(into.text)?.name ?? into.text) : into?.getText();
+          if (callee === "insert" && /(^|\.)agentTemplates$/.test(table ?? "")) {
+            roads.add("insert(agentTemplates)");
+          }
+        }
+        if (ts.isIdentifier(n) && isReference(n)) {
+          const imported = m.imports.get(n.text);
+          road(imported?.name ?? n.text);
+          const namespace = m.namespaces.get(n.text);
+          if (namespace) {
+            const target = resolveModule(mod, namespace);
+            const use = n.parent;
+            const taken = ts.isPropertyAccessExpression(use) && use.expression === n ? [use.name.text] : null;
+            if (target) for (const name of taken ?? exported(target)) follow(target, name);
+          } else if (m.units.has(n.text) || imported) {
+            follow(mod, n.text);
+          }
+        }
+        ts.forEachChild(n, visit);
+      };
+      visit(scope);
+    }
+    return [...roads].sort();
+  };
+
+  /** Each tool of a tool map with the code its entry runs: the entry, and what
+   *  the map's function states beside the returned object. */
+  const toolsOfMap = (key: string): Array<[string, Code[]]> => {
+    const [mod, name] = key.split("#") as [string, string];
+    const map = moduleAt(mod).units.get(name) as ts.FunctionDeclaration;
+    const statements = map.body!.statements;
+    const beside: Code[] = statements.filter((s) => !ts.isReturnStatement(s)).map((s) => [mod, s]);
+    let returned = statements.find(ts.isReturnStatement)!.expression!;
+    while (ts.isAsExpression(returned) || ts.isSatisfiesExpression(returned) || ts.isParenthesizedExpression(returned)) {
+      returned = returned.expression;
+    }
+    if (!ts.isObjectLiteralExpression(returned)) throw new Error(`the walk cannot read the tools of ${key}`);
+    return returned.properties.map((p) => [
+      (p.name as ts.Identifier).text,
+      [[mod, ts.isPropertyAssignment(p) ? p.initializer : p], ...beside],
+    ]);
+  };
+
+  const roadsOfUnit = (mod: string, name: string) => roadsFrom([[mod, moduleAt(mod).units.get(name)!]]);
+
+  return { roadsFrom, roadsOfUnit, toolsOfMap };
+}
+
+/** Made-up modules for the walk: a tool in mcp/ and a writer outside it, in
+ *  each form in which a function of one module reaches one of another. The
+ *  third entry is what the walk must report, when not `createAgentTemplate`. */
+const WRITER = `export async function copyAsCaller() { await createAgentTemplate({ name: "Tally Sketch Agent" }); }`;
+const tool = (body: string, top = "") => `${top}\nexport async function tool() { ${body} }`;
+const MADE_UP_WRITES: Array<[string, Record<string, string>, string?]> = [
+  ["a named import", { "mcp/made-up.ts": tool("await copyAsCaller();", `import { copyAsCaller } from "../change";`) }],
+  ["a renamed import", { "mcp/made-up.ts": tool("await copy();", `import { copyAsCaller as copy } from "../change";`) }],
+  ["a default import", {
+    "mcp/made-up.ts": tool("await copy();", `import copy from "../copy";`),
+    "copy.ts": `export default async function copyAsCaller() { await createAgentTemplate({}); }`,
+  }],
+  ["a namespace import", { "mcp/made-up.ts": tool("await change.copyAsCaller();", `import * as change from "../change";`) }],
+  ["an awaited import taken apart", { "mcp/made-up.ts": tool(`const { copyAsCaller } = await import("../change"); await copyAsCaller();`) }],
+  ["an awaited import under a new name", { "mcp/made-up.ts": tool(`const { copyAsCaller: copy } = await import("../change"); await copy();`) }],
+  ["an awaited import kept whole", { "mcp/made-up.ts": tool(`const change = await import("../change"); await change.copyAsCaller();`) }],
+  ["an awaited import handed on", { "mcp/made-up.ts": tool(`const change = await import("../change"); await run(change);`) }],
+  ["an awaited import used in place", { "mcp/made-up.ts": tool(`await (await import("../change")).copyAsCaller();`) }],
+  ["a list of imports", { "mcp/made-up.ts": tool(`const [change] = await Promise.all([import("../change")]); await change.copyAsCaller();`) }],
+  ["an import with then", { "mcp/made-up.ts": tool(`await import("../change").then((change) => change.copyAsCaller());`) }],
+  ["a function handed on as a value", { "mcp/made-up.ts": tool("await withLock(copyAsCaller);", `import { copyAsCaller } from "../change";`) }],
+  ["a helper of a second module", {
+    "mcp/made-up.ts": tool(`const { relay } = await import("../relay"); await relay();`),
+    "relay.ts": `import { copyAsCaller } from "./change";\nexport const relay = async () => copyAsCaller();`,
+  }],
+  ["a name another module passes on", {
+    "mcp/made-up.ts": tool("await copy();", `import { copy } from "../barrel";`),
+    "barrel.ts": `export { copyAsCaller as copy } from "./change";`,
+  }],
+  ["a module another module passes on whole", {
+    "mcp/made-up.ts": tool("await copyAsCaller();", `import { copyAsCaller } from "../barrel";`),
+    "barrel.ts": `export * from "./change";`,
+  }],
+  ["the package's own name", {
+    "mcp/made-up.ts": tool(`const { copyAsCaller } = await import("@cinatra-ai/agents"); await copyAsCaller();`),
+    "index.ts": `export * from "./change";`,
+  }],
+  ["a name imported and passed on", {
+    "mcp/made-up.ts": tool("await copyAsCaller();", `import { copyAsCaller } from "../barrel";`),
+    "barrel.ts": `import { copyAsCaller } from "./change";\nexport { copyAsCaller };`,
+  }],
+  ["an object of another module", {
+    "mcp/made-up.ts": tool("await roads.copy();", `import { roads } from "../roads";`),
+    "roads.ts": `export const roads = { copy: async () => createAgentTemplate({}) };`,
+  }],
+  ["a class that extends one of another module", {
+    "mcp/made-up.ts": tool("class Copy extends Base {} await new Copy().run();", `import { Base } from "../base";`),
+    "base.ts": `export class Base { async run() { await createAgentTemplate({}); } }`,
+  }],
+  ["a required module", { "mcp/made-up.ts": tool(`const change = require("../change"); await change.copyAsCaller();`) }],
+  ["an import at the top of a module", { "mcp/made-up.ts": tool("await change.copyAsCaller();", `const change = await import("../change");`) }],
+  ["an insert under another name of the table", {
+    "mcp/made-up.ts": tool("await copyAsCaller();", `import { copyAsCaller } from "../insert";`),
+    "insert.ts": `import { agentTemplates as rows } from "./schema";\nexport const copyAsCaller = async () => db.insert(rows).values({});`,
+    "schema.ts": `export const agentTemplates = {};`,
+  }, "insert(agentTemplates)"],
+  ["a statement in SQL", {
+    "mcp/made-up.ts": tool("await copyAsCaller();", `import { copyAsCaller } from "../insert";`),
+    "insert.ts": "export const copyAsCaller = async () => pool.query(`INSERT INTO ${schema}.agent_templates (id) VALUES ($1)`);",
+  }, "insert(agentTemplates)"],
+  ["an insert into the table", {
+    "mcp/made-up.ts": tool("await copyAsCaller();", `import { copyAsCaller } from "../insert";`),
+    "insert.ts": `export async function copyAsCaller() { await db.insert(agentTemplates).values({}); }`,
+  }, "insert(agentTemplates)"],
+  ["a computed import path", { "mcp/made-up.ts": tool(`const change = await import(path); await change.run();`) }, "import(path)"],
+  ["an install-road name in another module", {
+    "mcp/made-up.ts": tool(`const { installAgentFromPackage } = await import("../change-install"); await installAgentFromPackage();`),
+    "change-install.ts": `export async function installAgentFromPackage() { await createAgentTemplate({}); }`,
+  }],
+];
+const madeUpWalk = (modules: Record<string, string>) => makeWalk(new Map(Object.entries({ "change.ts": WRITER, ...modules })));
 
 /** An archive whose package.json carries `name` as it is (`undefined` leaves
  *  the field out). */
@@ -377,16 +683,32 @@ describe("cinatra#6311: no MCP tool writes an agent row without a package", () =
     }
   });
 
-  it("the tools that reach a row-write road are exactly the ones whose package-less write is checked", async () => {
-    const fns = mcpModuleFunctions();
-    // The walk follows a tool into the MCP helpers it calls.
-    expect(fns.has("handleAgentBuilderImport")).toBe(true);
-    const writers = Object.entries(await registeredTools())
-      .filter(([, handler]) => rowWriteRoadsOf(handler, fns).length > 0)
-      .map(([name]) => name)
-      .sort();
-    expect(writers).toEqual(Object.keys(PACKAGELESS_WRITES).sort());
+  it.each(MADE_UP_WRITES)("the walk finds a row write behind %s", (_form, modules, road = "createAgentTemplate") => {
+    expect(madeUpWalk(modules).roadsOfUnit("mcp/made-up.ts", "tool")).toEqual([road]);
   });
+
+  it("the walk follows neither the registry install road nor a function nothing reaches", () => {
+    const walk = madeUpWalk({
+      "mcp/made-up.ts": tool(
+        "await installAgentFromPackage(); await change.read();",
+        `import { installAgentFromPackage } from "../install-from-package";\nimport * as change from "../change";`,
+      ),
+      "install-from-package.ts": `export async function installAgentFromPackage() { await createAgentTemplate({}); }`,
+      "change.ts": `${WRITER}\nexport async function read() {}`,
+    });
+    expect(walk.roadsOfUnit("mcp/made-up.ts", "tool")).toEqual([]);
+  });
+
+  it("the tools that reach a row-write road are exactly the ones whose package-less write is checked", async () => {
+    const walk = makeWalk(agentSources(), packageAliases());
+    const tools = [...TOOL_MAPS].flatMap((map) => walk.toolsOfMap(map));
+    // Every registered tool is walked, each from its own entry.
+    expect(tools.map(([name]) => name).sort()).toEqual(Object.keys(await registeredTools()).sort());
+    const writers = Object.fromEntries(
+      tools.map(([name, code]) => [name, walk.roadsFrom(code)] as const).filter(([, roads]) => roads.length > 0),
+    );
+    expect(Object.keys(writers).sort(), JSON.stringify(writers)).toEqual(Object.keys(PACKAGELESS_WRITES).sort());
+  }, 60_000);
 
   it.each(NOT_A_PACKAGE_NAME)(
     "agent_import refuses a package.json with %s and writes nothing",
