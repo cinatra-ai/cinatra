@@ -82,7 +82,15 @@ async function seenBy(road: Road | (typeof NO_TOOLS)[number], input: Input, tool
     expect(typeof finish?.value).toBe(hasFunction ? "function" : "undefined");
     expect(finish?.get).toBeUndefined();
     expect(given.finishToolAnswer).toBe(finish?.value);
-    if (hasFunction) for (const [tool, result, text] of ANSWERS) expect(finished(finish!.value, tool(), result)).toEqual(textAnswer(text));
+    if (hasFunction) {
+      for (const [tool, result, text] of ANSWERS) expect(finished(finish!.value, tool(), result)).toEqual(textAnswer(text));
+      // Also for the very tools of this call.
+      for (const tool of input.tools.map((one) => behind.get(one) as LlmTool | undefined ?? one)) {
+        const isMadeText = tool.type === "shell" || tool.type === "sandbox_execution";
+        expect(finished(finish!.value, tool, "a")).toEqual(textAnswer(isMadeText ? "a" : '"a"'));
+        expect(finished(finish!.value, tool, undefined)).toEqual(textAnswer("The tool's answer could not be read."));
+      }
+    }
     sameState(before, stateOf(input));
     for (const [key, field] of fields) if ("value" in field) expect(given[key], key).toBe(field.value);
     // No field is new but the ones that core sets here, listed or not.
@@ -137,7 +145,11 @@ class InputOfClass {
   get prompt() { return this.#text; }
   get system() { return `system ${this.#text}`; }
   get maxSteps(): number { throw new Error("read too early"); }
-  static { Object.assign(this.prototype.onToolsReduced, { bind: undefined }); }
+  static {
+    // A method is run as one, whatever its own fields are, and none of them is read before.
+    const get = () => { throw new Error("read too early"); };
+    Object.defineProperties(this.prototype.onToolsReduced, { bind: { get }, name: { get }, length: { get } });
+  }
   onToolsReduced(reduction: unknown) { this.reduced.push(this.#text, reduction); }
   onUsageData(usage: unknown) { this.#usage.push(this.#text, usage); }
   get usage() { return this.#usage; }
@@ -241,8 +253,10 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     const input = Object.freeze(new InputOfClass([plain(1)]));
     const given = await seenBy(road, input as unknown as Input, FORMS);
     expect(given.finishToolAnswer).toBeTypeOf("function");
+    const before = stateOf(input);
     given.prompt = "changed";
     given.tools = [];
+    sameState(before, stateOf(input));
     expect(given.prompt).toBe("changed");
     expect(given.tools).toEqual([]);
     expect(input.prompt).toBe("from a private field");
@@ -360,15 +374,18 @@ it.each([
 ])("a stream runs the caller's own usage report on the caller's input: %s", async (_which, make, forms) => {
   const input = make();
   const usage = { inputTokens: 1, outputTokens: 2, totalTokens: 3 };
+  const isReported = () => {
+    expect(input.usage).toStrictEqual(["from a private field", { inputTokens: 1, outputTokens: 2, totalTokens: 3 }]);
+    expect(input.usage[1]).toBe(usage);
+  };
   // The connector reports while it streams.
   await seenBy("stream", input as unknown as Input, forms, (given) => {
     const report = given.onUsageData as undefined | ((usage: unknown) => void);
     expect(report).toBeTypeOf("function");
     expect(() => report!(usage)).not.toThrow();
     // The caller has it at once, not only when the stream has ended.
-    expect(input.usage).toStrictEqual(["from a private field", { inputTokens: 1, outputTokens: 2, totalTokens: 3 }]);
-    expect(input.usage[1]).toBe(usage);
+    isReported();
   });
-  // And has it once.
-  expect(input.usage).toHaveLength(2);
+  // And has it once, and unchanged.
+  isReported();
 });
