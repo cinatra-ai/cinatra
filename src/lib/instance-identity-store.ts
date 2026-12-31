@@ -394,6 +394,30 @@ function readInstanceIdentityUncached(): InstanceIdentity | null {
 }
 
 /**
+ * The namespace of this instance, for a write that depends on it, or null when
+ * none is stored. `unchanged` goes into the transaction of that write: it holds
+ * the stored namespace and stops the write when it is another one by then. It
+ * fails as a moved catalog does, so the caller decides again from the start.
+ */
+export async function readInstanceNamespaceForWrite(): Promise<{
+  namespace: string | null;
+  unchanged: { text: string; values: unknown[] };
+}> {
+  const { SKILL_CATALOG_MOVED } = await import("@/lib/database-metadata");
+  const namespace = readInstanceIdentityUncached()?.instanceNamespace ?? null;
+  return {
+    namespace,
+    unchanged: {
+      text:
+        `SELECT CASE WHEN (SELECT COALESCE(value::jsonb->>'instanceNamespace', value::jsonb->>'vendorName') ` +
+        `FROM ${quotePostgresIdentifier(postgresSchema)}."metadata" WHERE key = $1 FOR SHARE) IS NOT DISTINCT FROM $2 ` +
+        `THEN 1 ELSE current_setting('${SKILL_CATALOG_MOVED}')::int END AS instance_namespace_guard`,
+      values: [METADATA_KEY, namespace],
+    },
+  };
+}
+
+/**
  * Read the raw `instance_identity` row through the in-process cache
  * (cinatra#2539). A miss falls through to Postgres and publishes the result.
  *

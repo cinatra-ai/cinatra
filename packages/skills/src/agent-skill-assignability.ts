@@ -58,7 +58,9 @@ import "server-only";
 // S2 revalidation logs which conjunct dropped a delivery.
 // ---------------------------------------------------------------------------
 
+import { extensionOwnership, type ExtensionOwnership } from "@cinatra-ai/registries";
 import { resolveSkillOwnerPackageCandidates } from "./manifest-identity";
+import { isExtensionRegisteredSkill } from "./skill-packages";
 import {
   deriveSkillRegistration,
   type SkillExtensionDescriptor,
@@ -568,6 +570,35 @@ export function skillPackageName(packageId: string): string | null {
   const prefix = PACKAGE_ID_PREFIXES.find((p) => raw.startsWith(p));
   const name = prefix ? raw.slice(prefix.length).trim() : raw;
   return name || null;
+}
+
+/**
+ * Whether a stored skill is the instance's own, a third party's, or written by
+ * a person. The package name alone does not tell: a skill that a person made
+ * from an installed one carries the package name of that one.
+ *
+ * A skill that a person writes always gets an id that starts with `custom:`.
+ * Any other id was given at an installation and names the package, and it stays
+ * when a save files the skill under another package. With a `custom:` id,
+ * installed is what an extension registered and what an agent package brought.
+ */
+export function skillOwnership(
+  skill: Pick<PersistedSkill, "id" | "packageId" | "packageName" | "agentId" | "level" | "isCustomSkill" | "sourcePath" | "source">,
+  instanceNamespace: string | null,
+): ExtensionOwnership {
+  const installedAs = (packageName: string | null) =>
+    extensionOwnership({ packageName, madeByPeople: false, instanceNamespace });
+  if (!skill.id.startsWith("custom:")) return installedAs(skillPackageName(skill.id.slice(0, skill.id.lastIndexOf(":"))));
+  // The agent names the package exactly. The name of the package row can be
+  // another package's, because both share one shortened package id.
+  const registeredName = skill.agentId ?? skill.packageName;
+  if (isExtensionRegisteredSkill(skill)) return installedAs(registeredName);
+  if (!skill.isCustomSkill) {
+    const fromAgentPackage =
+      skill.level === "agent" || skill.sourcePath?.split(/[/\\]/).includes("~agents");
+    if (fromAgentPackage) return installedAs(registeredName);
+  }
+  return extensionOwnership({ packageName: null, madeByPeople: true, instanceNamespace });
 }
 
 export type OwnedSkillIds = {

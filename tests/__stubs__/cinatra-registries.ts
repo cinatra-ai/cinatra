@@ -81,8 +81,11 @@ export {
   // resolve their props through the very chain the loader runs.
   resolveInstalledVendorName,
   declaredVendorNameForScope,
+  // Whose content an extension is (cinatra#8059): the write tools decide by it.
+  extensionOwnership,
+  THIRD_PARTY_EXTENSION_UNCHANGED,
 } from "../../packages/registries/src/scope";
-export type { PackageId, DeclaredVendorEntry } from "../../packages/registries/src/scope";
+export type { PackageId, DeclaredVendorEntry, ExtensionOwnership } from "../../packages/registries/src/scope";
 
 // Version primitives for the dependency planner (#180). Pure semver wrappers
 // — re-export the real implementations (no pacote/native chain).
