@@ -82,10 +82,15 @@ vi.mock("@/lib/assistant-selector-audience", () => ({
 vi.mock("@/lib/chat-thread-store", () => ({
   readChatThreadOwnershipById: (id: string) => readChatThreadOwnershipById(id),
   isActorTeamMemberForChat: (t: string, u: string) => isActorTeamMemberForChat(t, u),
+  // The route of the log: no legacy row, so the structured one decides.
+  loadChatThreadForActorAccess: () => null,
 }));
 vi.mock("@/lib/assistant-thread-store", () => ({
   createAssistantThread: (...a: unknown[]) => createAssistantThread(...a),
   getAssistantThread: (id: string) => getAssistantThread(id),
+  // The route of the log finds a run only by the turn that POST stored.
+  findAssistantTurnByRunId: (runId: string) =>
+    appendAssistantTurn.mock.calls.map(([turn]) => turn).find((turn) => turn.runId === runId) ?? null,
   appendAssistantTurn: (...a: unknown[]) => appendAssistantTurn(...a),
   updateAssistantTurn: (...a: unknown[]) => updateAssistantTurn(...a),
   touchAssistantThread: (id: string) => touchAssistantThread(id),
@@ -123,6 +128,7 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
 }));
 
 import { streamAssistantTurn } from "@cinatra-ai/chat/ag-ui-chat-client";
+import { GET as readLog } from "@/app/api/assistants/runs/[runId]/stream/route";
 import { POST } from "../route";
 
 function sessionFor(userId: string, orgId: string | null) {
@@ -460,12 +466,14 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
   });
 
   it("names its run in a header, and the page reads the log of that run when no event reached it", async () => {
+    getAssistantThread.mockReturnValue({ id: "th1", ownerUserId: "user-1" });
     const asks: string[] = [];
-    let log = "";
-    vi.stubGlobal("fetch", async (url: string) => {
-      if (asks.push(url) > 1) return new Response(log);
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      asks.push(url);
+      const [, runId] = /^\/api\/assistants\/runs\/(.+)\/stream$/.exec(url) ?? [];
+      if (runId) return await readLog(new Request(`https://app.test${url}`, init), { params: Promise.resolve({ runId }) });
       const res = await POST(chatReq({ threadId: "th1", messages: [{ role: "user", content: "hi" }] }));
-      log = await readSse(res);
+      await readSse(res);
       return new Response("", { status: res.status, headers: res.headers }); // Its body is lost on the way.
     });
     const { message, status } = await streamAssistantTurn({
