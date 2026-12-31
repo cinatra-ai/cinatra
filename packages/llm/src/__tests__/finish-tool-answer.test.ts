@@ -307,6 +307,11 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     let reads = 0;
     const late = { tools: [plain(1)], get finishToolAnswer() { return ++reads === 1 ? undefined : brought; } };
     await seenBy(road, late, forms);
+    // Also not one that the class of the input gives, as a method or by a getter.
+    class WithMethod { tools = [plain(1)]; finishToolAnswer(...all: Parameters<LlmFinishToolAnswer>) { return brought(...all); } }
+    class WithGetter { tools = [plain(1)]; get finishToolAnswer() { return brought; } }
+    await seenBy(road, new WithMethod() as unknown as Input, forms);
+    await seenBy(road, new WithGetter() as unknown as Input, forms);
     expect(brought).not.toHaveBeenCalled();
   });
 });
@@ -328,7 +333,10 @@ it.each([
     const report = given.onUsageData as undefined | ((usage: unknown) => void);
     expect(report).toBeTypeOf("function");
     expect(() => report!(usage)).not.toThrow();
+    // The caller has it at once, not only when the stream has ended.
+    expect(input.usage).toStrictEqual(["from a private field", { inputTokens: 1, outputTokens: 2, totalTokens: 3 }]);
+    expect(input.usage[1]).toBe(usage);
   });
-  expect(input.usage).toStrictEqual(["from a private field", { inputTokens: 1, outputTokens: 2, totalTokens: 3 }]);
-  expect(input.usage[1]).toBe(usage);
+  // And has it once.
+  expect(input.usage).toHaveLength(2);
 });
