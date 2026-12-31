@@ -871,16 +871,17 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     // This ensures the message is saved even if routing returns early (external assistant)
     // or if streamResponse fails partway through.
     // An outside assistant is told on the stored message (cinatra#7877): only a message that
-    // may ask one waits for its save, and tries that twice.
+    // may ask one waits for its save, and tries that twice. When both fail, nobody is told,
+    // also when a later save of the page lands: Cinatra answers after the wait.
     const mayAskOutside = countMentions(trimmed) > 0 || taggedAssistantUserIds.length > 0;
-    let saved: Promise<void>;
+    let saved: Promise<boolean>;
     {
       const now = new Date().toISOString();
       const title = threads.find((t) => t.id === threadId)?.title ?? deriveThreadTitle(trimmed);
       // createdAt is immutable: prefer the summary, then the loaded thread's
       // createdAt, then now for a genuinely new thread (#283).
       const createdAt = threads.find((t) => t.id === threadId)?.createdAt ?? loadedThreadCreatedAtRef.current ?? now;
-      saved = saveChatThreadInOrder({ id: threadId, title, messages: currentMessages, createdAt, updatedAt: now, activeAssistantHandle, taggedAssistantUserIds, slackMode: isSlackMode, ownerUserId: userId } as Record<string, unknown> & { id: string }, { attempts: mayAskOutside ? 2 : 1 }).catch((err) => console.error("[chat] saveChatThread failed:", err));
+      saved = saveChatThreadInOrder({ id: threadId, title, messages: currentMessages, createdAt, updatedAt: now, activeAssistantHandle, taggedAssistantUserIds, slackMode: isSlackMode, ownerUserId: userId } as Record<string, unknown> & { id: string }, { attempts: mayAskOutside ? 2 : 1 }).then(() => true, (err) => { console.error("[chat] saveChatThread failed:", err); return false; });
     }
 
     // -----------------------------------------------------------------------
@@ -956,13 +957,13 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     };
 
     // Routing: broadcast to all non-paused participants when there is no @mention.
-    if (mayAskOutside) await saved;
+    const asked = mayAskOutside && (await saved) ? { messageId: userMessage.id } : undefined;
     const routing = await resolveMessageRouting(
       trimmed,
       threadId,
       activeAssistantHandle,
       { taggedAssistantUserIds, pausedParticipants },
-      { messageId: userMessage.id },
+      asked,
     );
     // The answer is for this message in this conversation only (cinatra#8188): the
     // reader may have opened another one, in this page or in one built after it, or

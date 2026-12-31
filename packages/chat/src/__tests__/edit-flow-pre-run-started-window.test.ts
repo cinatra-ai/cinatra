@@ -147,7 +147,8 @@ describe("an edit made inside the pre-RUN_STARTED window", () => {
     streams.noteRunId(token, "run-slow");
     await flow;
     const edited = (saved[0].messages as Message[]).find((m) => m.content === "ask something else");
-    expect(vi.mocked(resolveMessageRouting).mock.lastCall?.[4]).toEqual({ messageId: edited?.id, edited: true });
+    // Every question that was asked, and there is one.
+    expect(vi.mocked(resolveMessageRouting).mock.calls.map((call) => call[4])).toEqual([{ messageId: edited?.id, edited: true }]);
   });
 
   it("releases the hold when the stream is CUT before its run ever arrives", async () => {

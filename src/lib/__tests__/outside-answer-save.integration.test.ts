@@ -807,6 +807,43 @@ describe.skipIf(!RUN)("an outside assistant is told by the server (real Postgres
     expect(offered("lifted")).toBe(0);
   });
 
+  // What is stored for an assistant that is asked, and what is there after the tell.
+  //   stored                                      | after      | offered
+  //   no marks at all, or marks that are no object | "pending"  | yes
+  //   no mark, null, or any other value           | "pending"  | yes
+  //   "pending"                                   | "pending"  | yes
+  //   "handled"                                   | "handled"  | no
+  // What is stored for another assistant stays as it is, whatever it is.
+  const NO_MARK = [undefined, null, "", "Pending", "waiting", 0, 1, true, false, [], ["pending"], ["handled"], {}, { state: "pending" }];
+  it.each([
+    ...[undefined, null, "pending", 1, true, [], ["pending"], [{ [OTHER]: "handled" }]].map((marks) => ["the marks", marks, { [OTHER]: "pending" }] as const),
+    ...NO_MARK.map((value) => ["its mark", { [OTHER]: value }, { [OTHER]: "pending" }] as const),
+    ["its mark", { [OTHER]: "pending" }, { [OTHER]: "pending" }] as const,
+    ["its mark", { [OTHER]: "handled" }, { [OTHER]: "handled" }] as const,
+    ...[...NO_MARK.slice(1), "pending", "handled"].map((value) => ["the mark of another one", { else: value }, { else: value, [OTHER]: "pending" }] as const),
+  ])("an assistant is asked when %s is %j: %j", async (_which, before, after) => {
+    // red-first-expect: is not a function
+    await saveMarked(chat("state", [{ ...asked, mentionState: before }]));
+    expect(tell("state")).toBe(true);
+    expect(marks("state")).toEqual(after);
+    const waits = after[OTHER] === "pending";
+    expect(offered("state")).toBe(waits ? 1 : 0);
+    // Told again, it says the same.
+    expect(tell("state")).toBe(true);
+    expect(marks("state")).toEqual(after);
+    expect(await answerNow("state", "one")).toBe(waits);
+    expect(offered("state")).toBe(0);
+  });
+
+  it("each of several assistants that are asked has its own state", async () => {
+    // red-first-expect: is not a function
+    const before = { [OTHER]: "handled", second: null, third: "pending", fifth: "odd" };
+    await saveMarked(chat("several", [{ ...asked, mentionState: before }]));
+    expect(tell("several", { assistantUserIds: [OTHER, "second", "second", "third", "fourth"] })).toBe(true);
+    expect(marks("several")).toEqual({ [OTHER]: "handled", second: "pending", third: "pending", fourth: "pending", fifth: "odd" });
+    expect(["second", "third", "fourth", "fifth", OTHER].map((id) => offered("several", id))).toEqual([1, 1, 1, 0, 0]);
+  });
+
   it("a mark that is no mark and a list that is no list stand in nobody's way", async () => {
     // red-first-expect: is not a function
     await saveMarked(chat("oddities", [{ ...asked, mentionState: ["x"], mentions: "y" }], { taggedAssistantUserIds: ["z"] }));

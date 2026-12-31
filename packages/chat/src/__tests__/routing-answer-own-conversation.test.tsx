@@ -118,6 +118,9 @@ const TOGETHER = { ...OUTSIDE, activeHandle: undefined, isBroadcast: true };
 /** The same: Cinatra. */
 const CINATRA = { shouldCallLlm: true, chatEndpoint: "/api/assistants/chat" };
 
+/** Who takes part in the first conversation, as it is stored. */
+let takesPart: string[] = [];
+
 /** `together`: the layout in which several assistants take part. */
 async function mount(together = false, initialThreadId = THREAD) {
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
@@ -130,7 +133,7 @@ async function mount(together = false, initialThreadId = THREAD) {
       return json({});
     }
     if (path === "/api/assistants/threads") return json([thread(THREAD, []), thread(OTHER, [])]);
-    if (path === `/api/assistants/threads/${THREAD}`) return json({ ...thread(THREAD, stored), slackMode: together });
+    if (path === `/api/assistants/threads/${THREAD}`) return json({ ...thread(THREAD, stored), slackMode: together, taggedAssistantUserIds: takesPart });
     if (path === `/api/assistants/threads/${OTHER}`) return json(thread(OTHER, [{ id: "u9", role: "user", content: "another question" }]));
     if (path.startsWith("/api/assistants/threads/")) return json(null);
     if (path === "/api/assistants/list") return json({ assistants: [] });
@@ -183,6 +186,7 @@ await import("../chat-messages-view");
 beforeEach(() => {
   turns.length = 0;
   stored = [];
+  takesPart = [];
   beforeSave = undefined;
   resolveMessageRouting.mockReset();
   resolveMessageRouting.mockResolvedValue(CINATRA);
@@ -342,7 +346,9 @@ describe("the answer to who answers a message", () => {
 
 describe("a message that asks an outside assistant", () => {
   const WAITING = "Waiting for @acme";
-  const lastAsked = () => resolveMessageRouting.mock.calls.at(-1)!;
+  /** Every question that was asked: the text, the conversation, and the message that is told on. */
+  const asks = () => resolveMessageRouting.mock.calls.map((call) => [call[0], call[1], call[4]]);
+  const idOf = (at: number) => (stored[at] as { id: string }).id;
 
   it("is stored before it is asked who answers, and names the stored message", async () => {
     // red-first-expect: expected 1 to be +0
@@ -355,8 +361,7 @@ describe("a message that asks an outside assistant", () => {
     save.resolve();
     await pass(200);
     expect(asksBefore).toBe(0);
-    expect(lastAsked().slice(0, 2)).toEqual(["@acme what is new?", THREAD]);
-    expect(lastAsked()[4]).toEqual({ messageId: (stored[0] as { id: string }).id });
+    expect(asks()).toEqual([["@acme what is new?", THREAD, { messageId: idOf(0) }]]);
     await pass(200);
     // What the page saves has the name of the assistant, and no mark.
     expect(stored[0]).toMatchObject({ mentions: OUTSIDE.externalMentions });
@@ -387,7 +392,41 @@ describe("a message that asks an outside assistant", () => {
     save.resolve();
     await pass(200);
     expect(asksBefore).toBe(1);
-    expect(lastAsked()[0]).toBe("and then?");
+    expect(asks()).toEqual([["@acme what is new?", THREAD, { messageId: idOf(0) }], ["and then?", THREAD, { messageId: idOf(1) }]]);
+  });
+
+  // The save of the message, and whether the server is asked to tell on it.
+  //   the message            | saves that fail | told on it
+  //   names somebody         | 0, 1            | yes
+  //   names somebody         | 2, 3            | no, also when the page's next save lands
+  //   in a chat with others  | the same
+  //   asks nobody outside    | 0, 1            | no: it waits for no save
+  const FAILS = [0, 1, 2, 3];
+  it.each([
+    ...FAILS.map((fails) => ["names somebody", "@acme what is new?", [], fails, fails < 2] as const),
+    ...FAILS.map((fails) => ["is in a chat where somebody takes part", "what is new?", ["id-acme"], fails, fails < 2] as const),
+    ...[0, 1].map((fails) => ["asks nobody outside", "what is new?", [], fails, false] as const),
+  ])("that %s (%j, with %j) and whose first saves fail, %i of them, is told on: %s", async (_what, text, tagged, fails, told) => {
+    // red-first-expect: to deeply equal
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    takesPart = [...tagged];
+    const view = await mount(true);
+    let left = fails;
+    const failed: string[] = [];
+    beforeSave = async (body) => {
+      if (left === 0) return;
+      left -= 1;
+      failed.push(body);
+      throw new Error("no connection");
+    };
+    resolveMessageRouting.mockResolvedValueOnce(OUTSIDE);
+    await send(view, text);
+    await pass(400);
+    const sent = (JSON.parse(failed[0] ?? JSON.stringify({ messages: stored })) as { messages: { id: string }[] }).messages[0]!;
+    expect(asks()).toEqual([[text, THREAD, told ? { messageId: sent.id } : undefined]]);
+    // All of them failed as often as they should, and a save of the page landed in the end.
+    expect([failed.length, stored.map((m) => (m as { id: string }).id)]).toEqual([fails, [sent.id]]);
+    logged.mockRestore();
   });
 
   it("waits for that assistant, and Cinatra answers after the wait, when no save of the message lands", async () => {
@@ -414,8 +453,8 @@ describe("a message that asks an outside assistant", () => {
     await send(view, "what is new?");
     resolveMessageRouting.mockResolvedValueOnce(OUTSIDE);
     await submitEdit(view, "@acme what is new?");
-    await waitFor(() => expect(lastAsked()[0]).toBe("@acme what is new?"));
-    expect(lastAsked()[4]).toEqual({ messageId: (stored[0] as { id: string }).id, edited: true });
+    await waitFor(() => expect(asks()).toHaveLength(2));
+    expect(asks()).toEqual([["what is new?", THREAD, undefined], ["@acme what is new?", THREAD, { messageId: idOf(0), edited: true }]]);
     expect(stored[0]).not.toHaveProperty("mentionState");
   });
 });

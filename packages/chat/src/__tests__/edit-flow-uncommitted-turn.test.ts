@@ -121,9 +121,11 @@ describe("editAndResend names a turn that is in NEITHER source", () => {
     vi.mocked(resolveMessageRouting).mockClear();
     await editAndResend(deps({ removableTurnIds: () => ["a-slack"] }), "u2", "edited");
     const { messages, removedMessageIds } = saved[0] as { messages: Message[]; removedMessageIds: string[] };
-    const asked = vi.mocked(resolveMessageRouting).mock.lastCall?.[4];
-    expect(asked).toEqual({ messageId: messages.at(-1)?.id, edited: true });
-    expect(removedMessageIds).not.toContain(asked?.messageId);
+    const saves = messages.at(-1)!;
+    expect(removedMessageIds).toEqual(expect.arrayContaining(["u2", "a-slack"]));
+    expect(removedMessageIds).not.toContain(saves.id);
+    // Every question that was asked, and there is one: none about a message that is gone.
+    expect(vi.mocked(resolveMessageRouting).mock.calls.map((call) => [call[0], call[4]])).toEqual([["edited", { messageId: saves.id, edited: true }]]);
   });
 
   it("names an ABORTED turn that never revealed at all", async () => {

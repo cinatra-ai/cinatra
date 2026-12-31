@@ -3187,8 +3187,9 @@ export function scanPendingMentionsForAssistant(
 /**
  * The only place that tells an outside assistant (cinatra#7877): the stored message gets
  * the waiting mark of each, and each takes part from then on, in one statement. A mark
- * that is there stays, so the same message told twice waits once, and one that was
- * answered does not wait again. False when the message is not stored, or
+ * that says "pending" or "handled" stays, so the same message told twice waits once, and
+ * one that was answered does not wait again. Any other value is no mark, and the waiting
+ * mark takes its place. False when the message is not stored, or
  * says something else.
  */
 export function tellOutsideAssistants(
@@ -3215,8 +3216,10 @@ export function tellOutsideAssistants(
 ), asked AS (
   UPDATE "${schema}"."assistant_turns" AS question
   SET content = question.content || jsonb_build_object(
-        'mentionState', (SELECT jsonb_object_agg(told.id, 'pending') FROM jsonb_array_elements_text($6::jsonb) AS told(id))
-          || CASE WHEN jsonb_typeof(question.content->'mentionState') = 'object' THEN question.content->'mentionState' ELSE '{}'::jsonb END,
+        'mentionState', CASE WHEN jsonb_typeof(question.content->'mentionState') = 'object' THEN question.content->'mentionState' ELSE '{}'::jsonb END
+          || COALESCE((SELECT jsonb_object_agg(told.id, 'pending') FROM jsonb_array_elements_text($6::jsonb) AS told(id)
+               WHERE (${mentionStateIs("pending", "question.content", "told.id")}) IS NOT TRUE
+                 AND (${mentionStateIs("handled", "question.content", "told.id")}) IS NOT TRUE), '{}'::jsonb),
         'mentions', ${joined("question.content->'mentions'", "$7::jsonb", "jsonb_build_object('assistantUserId', added.item->'assistantUserId')")}),
       updated_at = now()
   FROM thread
