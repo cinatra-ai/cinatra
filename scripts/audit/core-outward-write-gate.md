@@ -116,8 +116,9 @@ written out. Then only that member counts, not those beside it. That is so for a
 braces, an interface, a `Record` or a mapped type with written keys, `Readonly`. An element of a list (`LIST[0]`, `LIST[at]`) counts as the
 whole list. TypeScript can give several values one type (`[{ row: a }, { row: b }]`): the member is then looked for in each of them. A key that no member has is given by the index signature (`[id: string]: Row`, `Record<string, Row>`), and then only that counts, not the
 members beside it. So it is with a key that is only known as a `string` or a `number`, also in one dictionary inside another one
-(`held[group][id]`, `held.groups["row"]`) and in a type (`Held[string]["row"]`). An index signature for a `number` comes before one for a `string`, as in
-TypeScript. With `keyof typeof held` each member that it names counts.
+(`held[group][id]`, `held.groups["row"]`) and in a type (`Held[string]["row"]`). For a key that is a number, an index signature
+for a `string` and one for a `number` both count, and so does each member of an object with a key that is put together (`{ [at]: row, other }`). A key with another type than a text (`typeof KEY`, `keyof typeof held`, a member of an enum) counts
+as the texts and numbers that its type names, and each member that they name counts.
 
 `Parameters` reads only the parameters of a function, and `ReturnType` only its result.
 
@@ -211,7 +212,7 @@ Each row is one test with the same number.
 | 38 | a type that takes in a part from an outside package / the same one with a part of core, or with a generic type of TypeScript's own, in its place | passes / fails |
 | 39 | a type that takes in the type of a value that is not written out / the same one written down as a type | passes / fails |
 | 40 | a type with type parameters, or that takes in such a type of core / one that is no type for tasks | fails / passes |
-| 41 | a member taken out with one computed key after another, out of what a `Record` or a mapped type holds with a computed one, or out of a class with a computed one / the same one with a written key last | passes / fails |
+| 41 | a member with a part from an outside package / of core, taken out with one computed key after another, out of what a `Record` or a mapped type holds with a computed one, or out of a class with a computed one | passes / fails |
 | 42 | a title or a planning field whose own type depends on a type parameter / the same one written down | passes / fails |
 | 43 | a type that is itself made of a type parameter / the same one with that part written down | passes / fails |
 | 44 | a type for tasks without a name, at each place where a type can stand, and a class without a name | fails |
@@ -225,7 +226,7 @@ Each row is one test with the same number.
 | 52 | the same for a member taken with a key that is not known, or out of a class field or a module | passes / fails |
 | 53 | the same for an element of a list | passes / fails |
 | 56 | the same for each of several values that TypeScript gives one type, whichever stands first | passes / fails |
-| 57 | the same for a key that is a number, beside an index signature for a `string` | passes / fails |
+| 57 | the same for a key that is a number, by all that can give it | passes / fails |
 | 58 | the same for what `Parameters` and `ReturnType` take of a function | passes / fails |
 | 55 | each written form of a value, `undefined`, `null` and `-1` among them, beside a type for tasks in a list | fails |
 | 54 | the same for each way a key is given: a declared member, an index signature alone or beside members, a dictionary in another one, in a member or in a list | passes / fails |
@@ -266,7 +267,6 @@ item and `wrap(async () => ...)` a function, and both are a call that takes in a
   (`const { ...rest } = task`, `const { row } = held`), the variable of a loop,
   a name to which a condition gives a type it was not declared with (`isDated(x)`), an object that a file gives as its default (`export default { ... }`), and a
   parameter without a written type.
-  A key that is itself the type of a value (`(typeof held)[typeof KEY]`) is a computed one: every member counts, so an outside part beside the member hides it.
   Not read is also a function without a written result whose body is in braces (`() => { return { ... }; }`), nor one with a parameter without a written type.
   A class as a value (`InstanceType<typeof Task>`), a class whose base is a value, an enum, a module
   (`typeof import("...")`, also with a member of it) are not read either.
@@ -290,7 +290,7 @@ item and `wrap(async () => ...)` a function, and both are a call that takes in a
   keys count; what it holds stands in its members. When a member is taken out by its written name, a `Record` or a mapped
   type whose keys cannot be that name says nothing about it: other names, `never`, `number`, `${string}-id`
   (`(Record<"meta", X> & { row: Task })["row"]` is read). One that has the name, has any text as key, or renames its keys
-  counts with all it is written with. A key taken out as a member of an enum (`Box[Kind.Row]`) is a computed one.
+  counts with all it is written with.
 - Such a part can come in directly, through a name, a base (`extends`) or an argument of a generic type. When it is not
   clear, the type is not read. What a member holds (`{ icon: React.ReactNode; page: Page<string> }`) is no such part.
   When a member is taken out by its written name (`Props["row"]`, `Props["row" | "note"]`), that member counts and
@@ -303,9 +303,8 @@ item and `wrap(async () => ...)` a function, and both are a call that takes in a
   a member below that key (`{ [K in keyof Props]: { value: Props[K] } }["row"]["value"]`).
   Inside another type (`Partial`, an intersection) the member that `Props` writes counts too. A dictionary put beside a member with `&`
   (`Record<string, Row> & { row: Task }`) counts with it: it can give the key as well.
-  With another key (`Props[keyof Props]`) each member counts, not what it holds; a class with such a key, and one such key after another,
-  are not read. Neither is a member of what a `Record` or a mapped type holds, when it is taken out with a computed key
-  last (`Rows["row"][keyof Row]`).
+  With another key (`Props[keyof Props]`) each member that it names counts. A key that stands for a type parameter names none: then every member counts, and
+  a class with such a key, and one such key after another, are not read.
 - When this was built, 316 of the 6841 declarations in core were not read in full for one of these reasons: 244 of them only
   because of an outside package, 36 only because they are made of a type parameter, and 36 mostly because of a value that is not written out. Of an
   interface or a class among them the own body is read.
