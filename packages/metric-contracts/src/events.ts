@@ -24,8 +24,8 @@
  * `image` row must never be summed as if it were interactive completion spend.
  *
  * Its dollars come from {@link LlmUsageEvent.imageCount} instead, priced against
- * a per-image card, PLUS `inputTokens` when the provider also bills the prompt
- * (Google does). `inputTokens` on an image row is a real measurement whenever
+ * the per-image rate the provider's connector states, PLUS `inputTokens` when
+ * the provider also bills the prompt (Google does). `inputTokens` on an image row is a real measurement whenever
  * the adapter reported one — and the NOT NULL column's placeholder `0` when it
  * did not. {@link LlmUsageEvent.imagePromptTokensReported} is what tells the two
  * apart, and pricing depends on that distinction.
@@ -91,17 +91,6 @@ export type LlmUsageEvent = {
   occurredAt: string;
   requestedProvider?: string | null;
   effectiveProvider?: string | null;
-};
-
-export type ApolloUsageEvent = {
-  source: "apollo";
-  operation: string;
-  agentLabel: string | null;
-  requestCount: number;
-  resultCount: number;
-  creditsConsumed: number;
-  idempotencyKey: string;
-  occurredAt: string;
 };
 
 /**
@@ -173,6 +162,5 @@ export type ServiceUsageEvent = {
 
 export type UsageEvent =
   | LlmUsageEvent
-  | ApolloUsageEvent
   | GraphitiUsageEvent
   | ServiceUsageEvent;

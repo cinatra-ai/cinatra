@@ -96,7 +96,7 @@ export { createAgentsModule, createAgentsModule as createAgentBuilderModule } fr
 export { readReadableRunIds } from "./readable-run-ids";
 export { resolveCallerPlatformRole, resolveStartProbeRoleHints, roleHintsFromActorEnvelope } from "./frame-role-hints";
 export { withRunAccess } from "./run-access";
-export { createAgentsPrimitiveHandlers, createAgentBuilderPrimitiveHandlers } from "./mcp/handlers";
+export { createAgentsPrimitiveHandlers, createAgentBuilderPrimitiveHandlers, handleAgentRunTriggerGet } from "./mcp/handlers";
 export { registerAgentBuilderPrimitives } from "./mcp/registry";
 export { sanitizePackageNameToToolName, setLiveAgentManifestProvider } from "./mcp/agent-tools-registry";
 export type { LiveAgentManifestProvider } from "./mcp/agent-tools-registry";
@@ -174,7 +174,6 @@ export type { PinnedRunSnapshotFields, PinnedVersionRow } from "./execution";
 // wire (initial message text for a dispatch, message metadata for a resume).
 export {
   mintResumeRunTokenMetadata,
-  buildInitialMessagePayloadWithRunToken,
 } from "./wayflow-run-token-carrier";
 // Compile-time side-effects inference for the trigger gate and UI.
 export {
@@ -219,12 +218,10 @@ export type {
 // run-actions.ts.
 export {
   setRunTriggerForActor,
-  getRunTriggerForActor,
   deleteRunTriggerForActor,
   type TriggerActorContext,
   type SetTriggerForActorArgs,
   type SetTriggerForActorResult,
-  type GetTriggerForActorResult,
   type DeleteTriggerForActorResult,
 } from "./trigger-service";
 export {
@@ -397,7 +394,7 @@ export { readAgentTemplateByPackageName, setAgentTemplatePackageName, seedCodeBa
 // Built-in assistant-agent registration (#1037 P1.3).
 export {
   upsertBuiltInAssistantAgentTemplate,
-  readAssistantConfigByPrincipalId,
+  readAssistantRecordByPrincipalId,
   BUILT_IN_CINATRA_ASSISTANT_TEMPLATE_ID,
   BUILT_IN_WORDPRESS_ASSISTANT_TEMPLATE_ID,
   BUILT_IN_WORDPRESS_ASSISTANT_PACKAGE_NAME,
@@ -464,6 +461,7 @@ export {
   type ResolvedAgentEnvironment,
 } from "./execution-config";
 export { writeAgentExecutionConfig } from "./execution-config-store";
+export { readAgentRunInput } from "./agent-run-input";
 export {
   createAgentRunPendingInput,
   updateAgentRunInputParams,

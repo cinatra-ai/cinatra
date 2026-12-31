@@ -1,7 +1,7 @@
 import type { VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { openModelStepAnswer } from "@cinatra-ai/a2a";
-import { filedAnswerOutputs, rememberFiledAnswer, verifyRunExecutedSource, readCurrentRunStepToolPolicy, readTrustedOptionalStepToolLimit } from "@cinatra-ai/agents/store";
-import type { StepToolReading } from "@cinatra-ai/agents/store";
+import { filedAnswerOutputs, rememberFiledAnswer, verifyRunExecutedSource, readCurrentRunStepToolPolicy, readTrustedOptionalModelStep } from "@cinatra-ai/agents/store";
+import type { LlmMcpServerTool, StepToolOfferPolicy } from "@cinatra-ai/llm";
 import { keepRunModel, readRunModel } from "@cinatra-ai/agents/run-model-store";
 import "server-only";
 
@@ -12,9 +12,8 @@ import { z } from "zod";
 import { NextResponse } from "next/server";
 import {
   runResolvedSkillAwareDeterministicLlmTask,
-  resolveConfiguredLlmRuntime,
-  resolveImplicitGlobalProviderOrder,
   resolveProviderAdapter,
+  READ_ONLY_STEP_BUILTIN_TOOLS,
   createLocalSkillShellTool,
   deliverInjectedSkillsInline,
   readPinnedSkillRevision,
@@ -85,11 +84,10 @@ import {
 } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { resolveAgentRunCinatraMcpAllowedTools } from "@cinatra-ai/mcp-server/in-admin-cms-tool-policy";
 // #1214 — WHICH agent packages are in-admin CMS content editors is resolved by
-// the host from the generated `relayAgentPackage` bindings (no extension
+// the host from the `relayAgentPackage` bindings, generated or recorded (no extension
 // instance named in the mcp-server policy module — core→extension coupling ban).
 import {
-  inAdminCmsContentEditorDeclaredTools,
-  isInAdminCmsContentEditorPackage,
+  contentEditorToolOffer,
 } from "@/lib/widget-stream-agents.server";
 // Bridge resolver ports support the WayFlow text-only user envelope.
 // resolveEntryAttachments() in the orchestration layer consumes the
@@ -116,6 +114,7 @@ import {
   verifySourceBoundRunStep,
   verifyRunStepPublishDecision,
   RUN_PUBLISH_DECISION_HEADER, RUN_PUBLISH_DECISION_ATTESTATION_HEADER,
+  verifyRunStepCall, RUN_STEP_CALL_HEADER, RUN_STEP_CALL_ATTESTATION_HEADER,
   RUN_RAW_SOURCE_HEADER, RUN_EXECUTED_SOURCE_HEADER, RUN_DECLARATION_SOURCE_HEADER, RUN_EXECUTION_ATTEMPT_HEADER,
   RUN_STEP_NODE_HEADER,
   RUN_STEP_ATTESTATION_HEADER,
@@ -140,12 +139,12 @@ import { POLICY_VERSION, type ActorContext } from "@/lib/authz/actor-context";
 // usage at all.
 import { withUsageAttribution } from "@cinatra-ai/llm/usage-metering";
 import {
-  resolveCinatraLlmDispatch,
   inferMimeTypeFromUrlOrHeader,
   MEDIA_MAX_BYTES,
   readMediaInputStatement,
   streamFetchWithSizeCap,
 } from "./_llm-dispatch";
+import { resolveStepDispatch } from "./_step-needs";
 import {
   BridgeUrlError,
   isUrlHostListed,
@@ -227,8 +226,8 @@ const RequestSchema = z.object({
   // and end with SKILL.md (path traversal guard). When absent, the route
   // auto-discovers from agents/<agent_id>/skills/<agent_id>/SKILL.md.
   skill_source_path: z.string().optional(),
-  // The provider field is intentionally absent. The runtime is resolved via
-  // resolveConfiguredLlmRuntime(), not from request input. When multi-provider
+  // The provider field is intentionally absent. The runtime is decided by
+  // resolveStepDispatch (_step-needs.ts), not from request input. When multi-provider
   // support accepts caller input here, re-add the field as a Zod enum and
   // thread it into getLlmMcpCredentials.
   // cinatra_llm block: provider/model/capability hint injected by the OAS
@@ -1287,36 +1286,44 @@ function toPersonalDelta(
  * verified executing source is still current: a run re-dispatched since the
  * entry check is refused, and any failure of that read (a refusal, a store
  * error) answers the entry check's fixed 403 `run_source_mismatch`, never its
- * text. Such a call keeps the default offer: a step's tool list in the flow
- * (`metadata.cinatra.tools`) is not read, the agent decides which tools it
- * uses (cinatra#6459). The one exception is a model step inside an optional
- * step: the optional-step check admitted it as read-only on its list, so it is
- * offered only the listed tools (readTrustedOptionalStepToolLimit, read in the
- * same statement; a failed read is the same 403). A run-bound call without a
+ * text. Optional model steps get Cinatra's marked reads and the web search.
+ * Media calls only verify the source. A run-bound call without a
  * verified executing source is offered no tool; a call with no resolved run is
- * not restricted.
+ * not restricted here.
  */
 async function readRunPolicyBeforeProvider(
   run: { id: string; orgId?: string | null } | null,
   verifiedExecutedSource: VerifiedExecutedRunSource | undefined,
   invocation: string | null | undefined,
+  ownServers?: WeakSet<LlmMcpServerTool>,
 ): Promise<{ refused: Response; stepToolPolicy?: undefined } |
-  { refused: null; stepToolPolicy: StepToolReading | undefined; filed?: FiledAnswer }> {
+  { refused: null; stepToolPolicy: StepToolOfferPolicy | undefined; filed?: FiledAnswer }> {
   if (!run) return { refused: null, stepToolPolicy: undefined };
   if (!verifiedExecutedSource) return { refused: null, stepToolPolicy: { kind: "declared", tools: [] } };
   let source: string;
-  let stepToolPolicy: StepToolReading | undefined;
+  let insideOptionalStep: boolean;
   try {
     ({ source } = await readCurrentRunStepToolPolicy(run.id, run.orgId!, verifiedExecutedSource));
-    stepToolPolicy = readTrustedOptionalStepToolLimit(source, verifiedExecutedSource.stepId);
+    insideOptionalStep = readTrustedOptionalModelStep(source, verifiedExecutedSource.stepId);
   } catch {
     return { refused: NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 }) };
   }
-  if (!filedAnswerOutputs(source, verifiedExecutedSource.stepId).length) return { refused: null, stepToolPolicy };
-  if (!invocation) {
+  const filesAnswer = filedAnswerOutputs(source, verifiedExecutedSource.stepId).length > 0;
+  if (filesAnswer && !invocation) {
     return { refused: NextResponse.json({ error: "The step's answer could not be prepared for filing", code: "filed_answer_unavailable" }, { status: 503 }) };
   }
-  return { refused: null, stepToolPolicy, filed: { source, invocation } };
+  let stepToolPolicy: StepToolOfferPolicy = { kind: "undeclared" };
+  if (insideOptionalStep && ownServers) {
+    const tools = await import("@/lib/mcp-server")
+      .then((m) => m.listAgentRunServedReadOnlyToolNames(run.id))
+      .catch(() => []);
+    // Only the delegated server uses the run's registration plan.
+    stepToolPolicy = {
+      kind: "declared", tools, builtinTools: READ_ONLY_STEP_BUILTIN_TOOLS,
+      ownServer: (server) => ownServers.has(server),
+    };
+  }
+  return filesAnswer && invocation ? { refused: null, stepToolPolicy, filed: { source, invocation } } : { refused: null, stepToolPolicy };
 }
 
 type FiledAnswer = { source: string; invocation: string };
@@ -1582,6 +1589,11 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   // cinatra#3745: the publish decision the call was made under, signed beside the source-bound pair (s3). A call that
   // takes a claim below must name it (cinatra#6042).
   let verifiedPublishDecisionId: string | undefined;
+  // cinatra#6469: the id of the one visit of the model step this call belongs to, signed beside the same pair (s4).
+  let verifiedStepCallId: string | undefined;
+  const namesPublishDecision = req.headers.get(RUN_PUBLISH_DECISION_HEADER) !== null ||
+    req.headers.get(RUN_PUBLISH_DECISION_ATTESTATION_HEADER) !== null;
+  const namesStepCall = req.headers.get(RUN_STEP_CALL_HEADER) !== null || req.headers.get(RUN_STEP_CALL_ATTESTATION_HEADER) !== null;
   if (req.headers.get(RUN_RAW_SOURCE_HEADER) !== null || req.headers.get(RUN_EXECUTED_SOURCE_HEADER) !== null ||
       req.headers.get(RUN_DECLARATION_SOURCE_HEADER) !== null || req.headers.get(RUN_EXECUTION_ATTEMPT_HEADER) !== null) {
     const sourceAttestation = verifySourceBoundRunStep({ key: stepAttestKey,
@@ -1600,7 +1612,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       verifiedExecutedSource = await verifyRunExecutedSource(runFromToken.id, runFromToken.orgId, sourceAttestation);
       verifiedStepId = verifiedExecutedSource.stepId;
       // A call that names a publish decision must carry its valid signature over this same pair; else it is refused.
-      if (req.headers.get(RUN_PUBLISH_DECISION_HEADER) !== null || req.headers.get(RUN_PUBLISH_DECISION_ATTESTATION_HEADER) !== null) {
+      if (namesPublishDecision) {
         const decision = verifyRunStepPublishDecision({ key: stepAttestKey, proof: sourceAttestation,
           publishDecisionId: req.headers.get(RUN_PUBLISH_DECISION_HEADER),
           attestation: req.headers.get(RUN_PUBLISH_DECISION_ATTESTATION_HEADER),
@@ -1608,12 +1620,20 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         if (decision === null) throw new Error("publish_decision_invalid");
         verifiedPublishDecisionId = decision;
       }
+      // The step call id is read the same way (cinatra#6469).
+      if (namesStepCall) {
+        const stepCall = verifyRunStepCall({ key: stepAttestKey, proof: sourceAttestation,
+          stepCallId: req.headers.get(RUN_STEP_CALL_HEADER),
+          attestation: req.headers.get(RUN_STEP_CALL_ATTESTATION_HEADER),
+          stepAttestation: req.headers.get(RUN_STEP_ATTESTATION_HEADER) });
+        if (stepCall === null) throw new Error("step_call_invalid");
+        verifiedStepCallId = stepCall;
+      }
     } catch {
       return NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 });
     }
-  } else if (req.headers.get(RUN_PUBLISH_DECISION_HEADER) !== null ||
-      req.headers.get(RUN_PUBLISH_DECISION_ATTESTATION_HEADER) !== null) {
-    // A decision is signed only beside a source-bound pair; a call that names one without that pair cannot prove it,
+  } else if (namesPublishDecision || namesStepCall) {
+    // Both are signed only beside a source-bound pair; a call that names one without that pair cannot prove it,
     // and is refused as a bad signature is, never served as a call that names none.
     return NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 });
   }
@@ -1655,14 +1675,18 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   //   - "dispatch"    (call orchestration with explicit preferredProvider)
   //   - "error"       (400 model_provider_mismatch OR 503 capability_unsatisfiable)
   // ---------------------------------------------------------------------------
-  const isAdapterAvailable = async (provider: LlmProvider): Promise<boolean> => {
-    const adapter = await resolveProviderAdapter(provider).catch(() => null);
-    return adapter !== null;
-  };
-  const dispatch = await resolveCinatraLlmDispatch(body.cinatra_llm, isAdapterAvailable);
-  if (dispatch.kind === "error") {
-    return NextResponse.json(dispatch.body, { status: dispatch.status });
+  // cinatra#6978: the step's provider is decided ONCE, here, from what it
+  // declares and the tools it carries. Everything below runs `runtime` and
+  // `dispatch` as decided and reads `needs`; nothing chooses a provider again.
+  // The media road below still looks its adapter up itself.
+  const decision = await resolveStepDispatch(
+    { cinatraLlm: body.cinatra_llm, toolboxIds: body.toolbox_ids, hasMedia: body.media !== undefined, runId: body.agent_run_id },
+    async (provider) => resolveProviderAdapter(provider).catch(() => null),
+  );
+  if (decision.refused) {
+    return NextResponse.json(decision.refused.body, { status: decision.refused.status });
   }
+  const { needs, dispatch, runtime: resolvedRuntime } = decision;
   // Soft fallback log: single machine-parseable warn line.
   if (dispatch.kind === "passthrough" && dispatch.requestedProvider !== null) {
     console.warn(
@@ -2004,33 +2028,6 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     }
   }
 
-  // PURPOSE POLICY: exact-default (llm-purpose-policy.ts, purpose
-  // "llm-bridge-passthrough"). An agent that states no `preferredProvider` is
-  // asking for "the instance's provider" — so S6 (cinatra#2093) binds this to
-  // the STORED provider exactly. When it is unavailable the 503 now NAMES it
-  // instead of the undifferentiated "No LLM provider configured", which was
-  // indistinguishable from "this instance was never set up" and sent operators
-  // to the wrong place.
-  const resolvedRuntime = await resolveConfiguredLlmRuntime().catch((e: unknown) => {
-    console.error("[llm-bridge] resolveConfiguredLlmRuntime threw:", e);
-    return null;
-  });
-  if (!resolvedRuntime) {
-    const { storedProvider, policy } = resolveImplicitGlobalProviderOrder();
-    return NextResponse.json(
-      {
-        error:
-          policy === "exact"
-            ? `The configured default LLM provider "${storedProvider}" is not available`
-            : `No LLM provider is available (configured default "${storedProvider}", ordered failover found no alternative)`,
-        code: "NO_LLM_PROVIDER",
-        provider: storedProvider,
-        failoverPolicy: policy,
-      },
-      { status: 503 },
-    );
-  }
-
   // cinatra#2910 — the runtime the resolver returned may be the DETERMINISTIC
   // TEST runtime (scripted), which is not a provider: it has no capability
   // matrix and no usage identity. The reads below that are keyed on a PROVIDER
@@ -2302,8 +2299,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     // just before the provider is reached (readRunPolicyBeforeProvider; the
     // media roads above read it the same way before each of their provider
     // calls). A verified call keeps the default offer, except a model step
-    // inside an optional step, which keeps its list (cinatra#6459).
-    const policyRead = await readRunPolicyBeforeProvider(runForPorts, verifiedExecutedSource, filedInvocation);
+    // inside an optional step, which gets Cinatra's marked reads and the web search.
+    const ownServers = new WeakSet<LlmMcpServerTool>();
+    const policyRead = await readRunPolicyBeforeProvider(runForPorts, verifiedExecutedSource, filedInvocation, ownServers);
     if (policyRead.refused) return policyRead.refused;
     const stepToolPolicy = policyRead.stepToolPolicy;
     const dispatchOverrides =
@@ -2334,7 +2332,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       // `"cinatra-mcp"` + external MCP server ids, so a built-in like
       // `"web_search"` would silently fall through. Built-in names are
       // mapped to provider tools and routed via `extraTools` instead.
-      const allDeclaredToolboxIds = body.toolbox_ids ?? ["cinatra-mcp"];
+      // An id named twice counts once: the offer filter of an optional step
+      // takes two equal tools as ambiguous and offers neither.
+      const allDeclaredToolboxIds = [...new Set(body.toolbox_ids ?? ["cinatra-mcp"])];
       const builtInToolNames = allDeclaredToolboxIds.filter((id) =>
         BUILT_IN_BRIDGE_TOOLS.has(id),
       );
@@ -2386,6 +2386,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       ) {
         attachmentResolverPorts = buildBridgeAttachmentResolverPorts({
           orgId: runForPorts.orgId,
+          reader: { withoutPerson: "a step of a run opens the files of the organization of its run" },
         });
       }
       // Build the cinatra-mcp delegated-token override ONLY when the
@@ -2534,53 +2535,34 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
               ) {
                 return buildMachineToolWithDurableBinding();
               }
-              // #1214 — pin the cinatra self-MCP tool allowlist for in-admin
-              // CMS content-editor agent runs (wordpress-agent / drupal-agent)
-              // to the MCP-backed CMS primitives, so a dispatched content
-              // editor cannot reach the neighbouring WordPress primitives that
-              // remain direct-REST-backed (status/list/delete/media/draft/meta).
-              // Any other agent run resolves to `null` (unrestricted, unchanged).
-              // cinatra#4530: the run selection below is unchanged; only the
-              // pinned list's source moved, from a list kept in core to the
-              // declared `consumes` of the active content-editor agents, the
-              // build-time ones and the ones installed and approved at run
-              // time (an agent whose declaration cannot be read adds no tool;
-              // none readable gives no tool, never all tools).
-              const isInAdminCmsContentEditorRun =
-                // RUN-LEVEL STICKY PIN first (widget-stream runtime trust,
-                // slice 2): a `public_site_widget` carrier run IS an
-                // in-admin CMS content-editor relay by construction, so it
-                // stays CMS-pinned for its whole lifetime — a runtime grant
-                // revoked/drifted AFTER run creation (or a transient
-                // runtime-arm lookup failure) can never widen a live
-                // widget-carrier run to unrestricted self-MCP access. The
-                // async package-membership check (the widget-stream UNION:
-                // build map ∪ approved runtime grants) covers the
-                // non-widget dispatch surfaces of the same relay agents.
-                runForPorts.sourceType === "public_site_widget" ||
-                  // ...same construction argument for the headless/legacy
-                  // content-editor carrier discriminator.
-                  runForPorts.sourceType === "content_editor_dispatch" ||
-                  (await isInAdminCmsContentEditorPackage(
-                    template?.packageName,
-                  ));
+              // #1214 — a content editor's run is offered only the Cinatra tools that the
+              // content editors' agents declare, whatever system they edit. While the
+              // recorded entries cannot be read, this limit applies to every agent's run.
+              // `null` is an offer that is not limited (see `contentEditorToolOffer`).
+              // cinatra#4530, cinatra#8217: the list is the declared `consumes` of the
+              // content editors' agents (an agent whose declaration cannot be read
+              // adds no tool; none readable gives no tool, never all tools).
+              const limitedOffer = await contentEditorToolOffer({
+                packageName: template?.packageName,
+                orgId: runForPorts.orgId!,
+                // A run of these sources IS a content editor's by construction, so
+                // its offer stays limited for its whole lifetime, whatever a lookup
+                // of its agent says.
+                editorSource:
+                  runForPorts.sourceType === "public_site_widget" ||
+                  runForPorts.sourceType === "content_editor_dispatch",
+              });
               const cinatraMcpAllowedTools =
                 resolveAgentRunCinatraMcpAllowedTools(
-                  isInAdminCmsContentEditorRun,
-                  // cinatra#4150: a step that keeps a tool list (only a model step
-                  // inside an optional step, cinatra#6459) gets the tool list the
-                  // server serves this run, so the offer filter keeps the server
-                  // with the listed names it serves. A failed read is no tool (fail
-                  // closed); every other step keeps null.
+                  limitedOffer !== null,
+                  // The offer filter keeps core's server only with a list of tool names.
                   stepToolPolicy?.kind === "declared" && stepToolPolicy.tools.length > 0
-                    ? await import("@/lib/mcp-server")
-                        .then((m) => m.listAgentRunServedToolNames(runForPorts.id))
-                        .catch(() => [])
+                    ? stepToolPolicy.tools
                     : null,
-                  isInAdminCmsContentEditorRun
-                    ? await inAdminCmsContentEditorDeclaredTools()
-                    : [],
+                  limitedOffer ?? [],
                 );
+              // cinatra#8217: an empty list is no tool: the server is not named at all.
+              if (cinatraMcpAllowedTools?.length === 0) return null;
               const oboTool = await buildLlmMcpServerToolForAgentRun(
                 mcpEffectiveProvider as "openai" | "anthropic",
                 {
@@ -2607,19 +2589,26 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
                   ...(verifiedExecutedSource ? { verifiedExecutedSource } : {}),
                   // `pdc` claim (cinatra#3745): the call's verified publish decision, only beside its proof.
                   ...(verifiedExecutedSource && verifiedPublishDecisionId ? { verifiedPublishDecisionId } : {}),
+                  // `sci` claim (cinatra#6469): the visit of the model step, only beside its proof.
+                  ...(verifiedExecutedSource && verifiedStepCallId ? { verifiedStepCallId } : {}),
                 },
                 issueAgentRunMcpActorToken,
                 cinatraMcpAllowedTools,
               );
               // The OBO token carries the run id itself (the reader's
               // delegated-actor path wins) — no durable binding needed.
-              if (oboTool) return oboTool;
+              if (oboTool) {
+                ownServers.add(oboTool);
+                return oboTool;
+              }
               return buildMachineToolWithDurableBinding();
             }
           : // cinatra#3745: a source-bound step on a provider without the
             // on-behalf-of road still gets an authoritative override, so the
             // orchestration never mints its own machine bearer for it.
-            verifiedExecutedSource
+            // cinatra#8217: the tool goes with the credential of the run, so a call
+            // of a run without that credential gets an authoritative null as well.
+            verifiedExecutedSource || (runFromContextId && !runFromToken)
             ? async () => null
             : undefined;
 
@@ -2716,10 +2705,11 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         // Forwarded to the provider's delivery adapter, whose own cap is now a
         // defence-in-depth invariant: the authoritative cap already ran.
         skillSelectionMode: "general",
-        // llm-providers S1 (#1712): thread the agent's pinned capability down to
-        // the adapter so it can fail closed at runtime (Anthropic native_mcp —
-        // no silent function-tool degrade). Absent ⇒ no capability gate.
-        capabilityRequired: body.cinatra_llm?.capabilityRequired,
+        // llm-providers S1 (#1712): thread the step's requirement down to the
+        // adapter so it can fail closed at runtime (Anthropic native_mcp — no
+        // silent function-tool degrade). cinatra#6978: a named MCP toolbox
+        // requires it as a declaration does. Absent ⇒ no capability gate.
+        capabilityRequired: needs.adapterRequirement,
         system: body.system ?? "",
         user: envelope.text,
         maxSteps,
@@ -2743,6 +2733,15 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         },
         logLabel: body.agent_id ?? "wayflow",
         actorContext: bridgeActorContext,
+        // cinatra#7169: an outside server that the agent names is used for the
+        // person and the organization of the run, which the actor above does
+        // not name. A call without a verified run names nobody.
+        connectionCall: {
+          userId: runForPorts?.runBy ?? null,
+          organizationId: runForPorts?.orgId ?? null,
+          runId: runForPorts?.id,
+          authSource: "agent",
+        },
         telemetryRequestedProvider: dispatch.requestedProvider,
         telemetryEffectiveProvider,
         ...(cinatraMcpToolOverride ? { cinatraMcpToolOverride } : {}),

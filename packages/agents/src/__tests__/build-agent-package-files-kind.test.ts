@@ -11,6 +11,7 @@
  * This test locks the manifest output shape across the DB-template publish path.
  */
 import { describe, expect, it } from "vitest";
+import { detectCredentialPattern } from "../validate-agent-json";
 import { buildAgentPackageFiles, type BuildAgentPackageInput } from "../verdaccio/package-files";
 
 const baseTemplate = {
@@ -73,6 +74,14 @@ describe("buildAgentPackageFiles - cinatra.kind + apiVersion injection", () => {
     expect(result.manifest.cinatra.kind).toBe("agent");
   });
 
+  // red-first-pin: states no cinatra.llmRequirements when the built flow states no need
+  it("states no cinatra.llmRequirements when the built flow states no need", () => {
+    const result = buildAgentPackageFiles(baseInput, baseConfig as never);
+    expect(result.files["cinatra/oas.json"]).not.toContain("cinatra_llm");
+    expect(JSON.parse(result.files["cinatra/oas.json"]).metadata.cinatra).not.toHaveProperty("llm");
+    expect(JSON.parse(result.files["package.json"]).cinatra).not.toHaveProperty("llmRequirements");
+  });
+
   it("manifest.cinatra.apiVersion === 'cinatra.ai/v1' on every output", () => {
     const result = buildAgentPackageFiles(baseInput, baseConfig as never);
     expect(result.manifest.cinatra.apiVersion).toBe("cinatra.ai/v1");
@@ -109,5 +118,20 @@ describe("buildAgentPackageFiles - cinatra.kind + apiVersion injection", () => {
     expect(meta.kind).toBe("agent");
     expect(meta.apiVersion).toBe("cinatra.ai/v1");
     expect(meta.agentDependencies).toEqual({ "@cinatra/foo": "^0.1.0" });
+  });
+});
+
+describe("buildAgentPackageFiles - the search for keys (cinatra#8339)", () => {
+  // Breaks if the README joins name and version: together they look random.
+  it("no line of the README and the manifest of a harmless package looks like a key", () => {
+    const packageName = "@cinatra/freshly-published-agent";
+    const { files } = buildAgentPackageFiles(
+      { ...baseInput, template: { ...baseTemplate, packageName } as never, packageName, semver: "0.1.24" },
+      baseConfig as never,
+    );
+    expect(detectCredentialPattern(`${packageName}@0.1.24`)).toBe("high-entropy-token");
+    expect(files["README.md"]).toContain(`Published package: \`${packageName}\`, version \`0.1.24\``);
+    const lines = [...files["README.md"].split("\n"), ...files["package.json"].split("\n")];
+    expect(lines.filter((line) => detectCredentialPattern(line) !== null)).toEqual([]);
   });
 });

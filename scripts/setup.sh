@@ -62,7 +62,7 @@ normalize_mode() {
 # `MODE=demo` is a strict SUPERSET of a dev install: the DEVELOPMENT runtime
 # (`CINATRA_RUNTIME_MODE=development`) PLUS the orthogonal demo install profile
 # (`CINATRA_INSTALL_PROFILE=demo`) — which brings up the bundled app profiles
-# (wordpress, drupal, twenty) and the development services the connectors
+# (wordpress, drupal) and the development services the connectors
 # declare, forces the sample-data seed, and activates the demo dev-fixtures +
 # the lazy monolithic ACME seed at app boot.
 # It is DELIBERATELY not a third runtime mode (that would flip the dozens of
@@ -289,18 +289,11 @@ info "Starting infrastructure (Postgres + Redis$WAYFLOW_LABEL)..."
 # COMPOSE_PROFILE_ARGS is empty or the deliberate `--profile wayflow` flag pair,
 # so the word split below is intended.
 #
-# `env -u …` STRIPS every provider variable the graphiti service declares
-# value-less (cinatra#2582). A value-less entry means "take it from the
-# environment of the compose process", so a stray `OPENAI_API_KEY` in this
-# shell would otherwise start the knowledge-graph indexer on a key the app's
-# own resolver never approved — the wrong vendor on an Anthropic install, or a
-# key the operator disconnected. This whole-stack `up` therefore starts the
-# indexer KEYLESS by construction, and `npm run kg:up` below is the one step
-# that gives it the key the app actually stored. The list is
-# `GRAPHITI_GENERATED_NAMES` in scripts/gen-graphiti-env.mjs, and a suite
-# asserts every entry point strips exactly it.
+# This `up` starts the knowledge-graph indexer KEYLESS: `docker-compose.yml`
+# reads no provider key for it from this shell or from a `.env` file. `npm run kg:up`
+# below is the one step that gives it the key the app actually stored.
 # shellcheck disable=SC2086
-env -u LLM__PROVIDER -u LLM__PROVIDERS__OPENAI__API_KEY -u LLM__PROVIDERS__OPENAI__API_URL -u LLM__PROVIDERS__ANTHROPIC__API_KEY -u EMBEDDER__PROVIDER -u EMBEDDER__MODEL -u EMBEDDER__DIMENSIONS -u EMBEDDER__PROVIDERS__OPENAI__API_URL -u EMBEDDER__PROVIDERS__OPENAI__API_KEY -u OPENAI_API_KEY docker compose -f docker-compose.yml -f docker-compose.dev.yml $COMPOSE_PROFILE_ARGS up -d
+docker compose -f docker-compose.yml -f docker-compose.dev.yml $COMPOSE_PROFILE_ARGS up -d
 
 info "Waiting for Postgres to be ready..."
 until docker compose exec -T postgres pg_isready -U postgres >/dev/null 2>&1; do
@@ -358,9 +351,9 @@ if [ "$DEMO" = "1" ]; then
   if [ "$WAYFLOW" = "0" ]; then
     warn "NO_WAYFLOW=1 does not apply to a demo install: the wordpress and drupal profiles include the shared WayFlow runtime, so it starts anyway."
   fi
-  info "Bringing up the demo app profiles (wordpress, drupal, twenty)..."
+  info "Bringing up the demo app profiles (wordpress, drupal)..."
   docker compose -f docker-compose.yml -f docker-compose.dev.yml \
-    --profile wordpress --profile drupal --profile twenty up -d
+    --profile wordpress --profile drupal up -d
 
   # Bounded HTTP health-wait. $1=label $2=url $3=timeout-seconds.
   wait_for_app() {
@@ -377,7 +370,6 @@ if [ "$DEMO" = "1" ]; then
   }
   wait_for_app "WordPress" "http://localhost:8080/wp-json/" 300
   wait_for_app "Drupal"    "http://localhost:8082/"         300
-  wait_for_app "Twenty"    "http://localhost:3300/healthz"  300
 
   info "Demo app profiles up. Connections converge at the first \`pnpm dev\` boot."
 fi

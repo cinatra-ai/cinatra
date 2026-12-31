@@ -16,12 +16,13 @@
 //
 // NOTE for the route-graph ratchet: this module is reachable wherever ./store
 // is (the re-export edge), but it pulls NO new first-party subtree — its only
-// first-party imports (db from ./db, agentRunHitlPrompts from ./schema) are
+// first-party imports (db, schema and the gate key helpers) are
 // already reachable from ./store; drizzle-orm + node:crypto are external
 // cut-points. So it adds exactly itself (+1 module) to each route reaching
 // ./store, exactly like ./template-snapshot and ./run-status.
 // ---------------------------------------------------------------------------
 
+import { restoreGateSchema, storeGateSchema } from "./gate-keys-not-from-run-inputs";
 import { and, eq, inArray } from "drizzle-orm";
 import { createHash, randomUUID } from "node:crypto";
 
@@ -66,7 +67,7 @@ async function insertHitlPrompt(input: WriteHitlPromptInput): Promise<string> {
     stepKey: input.stepKey,
     message: input.message,
     submittedValues: input.submittedValues ?? null,   //
-    schemaSnapshot: input.schemaSnapshot ?? null,
+    schemaSnapshot: input.schemaSnapshot ? storeGateSchema(input.schemaSnapshot) : null,
     excluded: input.excluded ?? false,                //
     answeredBy: input.answeredBy ?? null,
   });
@@ -123,11 +124,15 @@ export async function hasHitlPromptForStep(runId: string, stepKey: string): Prom
   return rows.length > 0;
 }
 
+function restorePromptSchema(row: HitlPromptRecord): HitlPromptRecord {
+  return row.schemaSnapshot ? { ...row, schemaSnapshot: restoreGateSchema(row.schemaSnapshot) } : row;
+}
+
 export async function readHitlPromptsForRun(
   runId: string,
   agentId: string,
 ): Promise<HitlPromptRecord[]> {
-  return db
+  const rows = await db
     .select({id: agentRunHitlPrompts.id, runId: agentRunHitlPrompts.runId,
       agentId: agentRunHitlPrompts.agentId, stepKey: agentRunHitlPrompts.stepKey,
       message: agentRunHitlPrompts.message, capturedAt: agentRunHitlPrompts.capturedAt,
@@ -142,6 +147,7 @@ export async function readHitlPromptsForRun(
       ),
     )
     .orderBy(agentRunHitlPrompts.capturedAt);
+  return rows.map(restorePromptSchema);
 }
 
 // ---------------------------------------------------------------------------
@@ -154,7 +160,7 @@ export async function readAllHitlPromptsForRun(
   runId: string,
   agentId: string,
 ): Promise<HitlPromptRecord[]> {
-  return db
+  const rows = await db
     .select({id: agentRunHitlPrompts.id, runId: agentRunHitlPrompts.runId,
       agentId: agentRunHitlPrompts.agentId, stepKey: agentRunHitlPrompts.stepKey,
       message: agentRunHitlPrompts.message, capturedAt: agentRunHitlPrompts.capturedAt,
@@ -168,6 +174,7 @@ export async function readAllHitlPromptsForRun(
       ),
     )
     .orderBy(agentRunHitlPrompts.capturedAt);
+  return rows.map(restorePromptSchema);
 }
 
 // ---------------------------------------------------------------------------
@@ -271,7 +278,7 @@ function canonical(value: unknown): unknown {
 export function continueBindingDigest(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(canonical(value))).digest("hex");
 }
-export function continueGateDigest(gate: ContinueGateSnapshot): string {
+export function continueGateDigest(gate: Omit<ContinueGateSnapshot, "storedInputSchema">): string {
   return continueBindingDigest({runId:gate.runId, reviewTaskId:gate.reviewTaskId,
     xRenderer:gate.xRenderer,inputSchema:gate.inputSchema,materializedAt:gate.materializedAt});
 }
@@ -304,7 +311,7 @@ export async function recordSuccessfulContinue(input: {
           AND g.materialized_at=$11::timestamptz)`,
       [JSON.stringify(receipt),input.promptId,gate.runId,receipt.agentId,
         gate.reviewTaskId.slice("wayflow-".length),JSON.stringify(submittedValues),receipt.orgId,
-        gate.reviewTaskId,gate.xRenderer,JSON.stringify(gate.inputSchema),gate.materializedAt,receipt.contextId]);
+        gate.reviewTaskId,gate.xRenderer,JSON.stringify(gate.storedInputSchema),gate.materializedAt,receipt.contextId]);
   } catch(error) { if (!qualifiedMissingReceiptColumn(error)) throw error; }
 }
 export type AnsweredContextGate = {
@@ -344,18 +351,22 @@ export async function readConfirmedContextGates(
         ["artifactId","representationRevisionId","semanticAssertionId"].every(key=>
           typeof (ref as Record<string,unknown>)[key]==="string" && (ref as Record<string,string>)[key].length>0))) continue;
     const gate:ContinueGateSnapshot={runId,reviewTaskId:row.review_task_id,xRenderer:row.x_renderer,
-      inputSchema:row.input_schema,values:row.gate_values,materializedAt:new Date(row.materialized_at).toISOString()};
+      inputSchema:restoreGateSchema(row.input_schema),storedInputSchema:row.input_schema,values:row.gate_values,materializedAt:new Date(row.materialized_at).toISOString()};
     if(receipt.materializedAt!==gate.materializedAt || receipt.schemaDigest!==continueGateDigest(gate)
       || receipt.answerDigest!==continueBindingDigest(answer) || seen.has(row.review_task_id)) continue;
     seen.add(row.review_task_id);
     result.push({reviewTaskId:row.review_task_id,label:slot.slotId,
-      schema:row.input_schema,submittedValues:answer,acknowledgedAt:receipt.acknowledgedAt});
+      schema:gate.inputSchema,submittedValues:answer,acknowledgedAt:receipt.acknowledgedAt});
   }
   return result;
 }
 
 /** Internal exact materialization identity, distinct from the public latest-gate DTO. */
-export type ContinueGateSnapshot = DurableHitlGateArtifact & { readonly materializedAt: string };
+export type ContinueGateSnapshot = DurableHitlGateArtifact & {
+  readonly materializedAt: string;
+  /** The schema exactly as the row holds it: the receipt finds the row by it. */
+  readonly storedInputSchema: Record<string, unknown>;
+};
 
 export async function readDurableHitlGateForContinue(
   runId: string, reviewTaskId: string, deps: {query?: HitlGateQuery} = {},
@@ -371,6 +382,7 @@ export async function readDurableHitlGateForContinue(
   if (!row || row.run_id !== runId || row.review_task_id !== reviewTaskId) return null;
   const materializedAt = new Date(row.materialized_at).toISOString();
   return {runId, reviewTaskId, xRenderer: row.x_renderer,
-    inputSchema: row.input_schema, values: row.gate_values, materializedAt,
+    inputSchema: restoreGateSchema(row.input_schema), storedInputSchema: row.input_schema,
+    values: row.gate_values, materializedAt,
     ...(row.field_name ? {fieldName: row.field_name} : {})};
 }

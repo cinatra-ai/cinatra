@@ -12,7 +12,10 @@ const extensionTools = [
 
 const mocks = vi.hoisted(() => ({
   session: vi.fn(),
-  teams: vi.fn(async (user: string, org: string) => [{ id: `${user}/${org}` }]),
+  // The one reader of teams, team roles and the organization role (cinatra#7765).
+  teams: vi.fn(async (user: string, org: string): Promise<{
+    teamIds: string[]; teamRoles?: Record<string, string>; orgRole?: string;
+  }> => ({ teamIds: [`${user}/${org}`] })),
   install: vi.fn(async (_run: { actor: { userId?: string } }) => {}),
   audit: vi.fn(async (_row: { actorId: string; operation: string }) => { throw new Error("stop after the record"); }),
   access: vi.fn(async (_resource: unknown, _actor: unknown) => {}),
@@ -22,10 +25,10 @@ vi.mock("@cinatra-ai/mcp-server", () => import("@cinatra-ai/mcp-server/request-c
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: mocks.session,
   isPlatformAdmin: (s: { user: { role: string } }) => s.user.role === "admin",
+  resolveActorGrantsForUserInOrg: mocks.teams,
 }));
 vi.mock("@/lib/better-auth-db", () => ({
   readUserIsPlatformAdmin: async (id: string) => id === "ada",
-  readTeamsForUser: mocks.teams,
   readProjectGrantsForUserInOrg: async (user: string, org: string, { teamIds }: { teamIds: string[] }) =>
     [{ projectId: `${user}/${org}/${teamIds[0]}`, effectiveRole: "read", accessSource: "team" }],
 }));
@@ -66,6 +69,7 @@ vi.mock("../../../packages/extensions/src/quarantine", () => ({
 vi.mock("../../../packages/extensions/src/canonical-store", async (original) => ({
   ...(await original<typeof import("../../../packages/extensions/src/canonical-store")>()),
   readInstalledExtensionsByPackageName: async () => [],
+  readStoredConnectionDeclarations: async () => new Map(),
 }));
 vi.mock("@cinatra-ai/agents", () => ({
   readAgentTemplateByPackageName: async () => null,
@@ -105,7 +109,6 @@ const extensionInput = {
   confirmDestructive: true,
 };
 
-// red-first-expect: Admin access required
 it.each(extensionTools)("%s refuses a member with an administrator session", async (name) => {
   signIn("ada");
   const reply = await call(name, member, extensionInput);
@@ -155,7 +158,6 @@ describe.each([
   });
 });
 
-// red-first-expect: recorded person
 describe.each([
   ["extensions_registry_unpublish", "registry_unpublish"],
   ["extensions_registry_delete", "registry_delete"],
@@ -196,6 +198,30 @@ it.each(["token", "chat"])("uses the %s caller's grants", async (mode) => {
   });
 });
 
+// red-first-pin: who creates a project for a team or an organization a member does not, for the team
+describe("who creates a project for a team or an organization", () => {
+  const team = { ...workspace, ownerLevel: "team", ownerId: "art" };
+  const organization = { ...workspace, ownerLevel: "organization", ownerId: "studio" };
+  const holds = (role: string, orgRole: string) =>
+    mocks.teams.mockResolvedValueOnce({ teamIds: ["art"], teamRoles: { art: role }, orgRole });
+
+  it.each([
+    ["the administrator of the team", "team_admin", "member", team],
+    ["the administrator of the organization", "member", "org_admin", organization],
+  ])("%s does", async (_who, role, orgRole, input) => {
+    holds(role, orgRole);
+    await expect(call("projects_create", member, input)).resolves.toMatchObject({ structuredContent: { id: expect.any(String) } });
+  });
+
+  it.each([
+    ["for the team", team],
+    ["for the organization, whatever the request carries", organization],
+  ])("a member does not, %s", async (_what, input) => {
+    holds("member", "member");
+    await expect(call("projects_create", { ...member, orgRole: "org_admin" }, input)).rejects.toMatchObject({ reason: "forbidden" });
+  });
+});
+
 const restricted: Record<string, McpRequestContext> = {
   run: { runId: "run" },
   attempt: { runAttempt: { runId: "run", resetGeneration: 1 } },
@@ -204,9 +230,9 @@ const restricted: Record<string, McpRequestContext> = {
   widget: { delegatedActor: { ...member, delegation: "public_site_widget", platformRole: "member", kind: "wordpress", instanceId: "site", jti: "ticket" } },
   a2a: { a2aActorContext: { userId: member.userId } },
 };
-// red-first-expect: no delegated memberships
 it.each(Object.entries(restricted))("withholds grants from %s", async (_, frame) => {
-  const actor = await projectActor({ ...member, ...frame });
+  const actor = await projectActor({ ...member, orgRole: "org_admin", ...frame });
+  expect(actor, "the role the request carries").toMatchObject({ orgRole: "org_admin" });
   for (const key of ["roles", "teamIds", "projectIds", "projectGrants"]) expect(actor, "no delegated memberships").not.toHaveProperty(key);
   expect(mocks.teams, "no delegated memberships").not.toHaveBeenCalled();
 });

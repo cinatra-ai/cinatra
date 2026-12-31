@@ -261,21 +261,17 @@ describe("the #1897 scope collection is mounted on the landing (#2474 PR2)", () 
   });
 });
 
-describe("the collection panel's heading names the scope KIND, not the entity (#2474 PR2)", () => {
+describe("the collection caption names the entity", () => {
   const TAB = "src/components/dashboards/scope-dashboards-tab.tsx";
 
-  it("renders the drawn muted caption naming the entity, not a kind-named heading", () => {
+  it("uses a foreground caption for the entity", () => {
     const src = read(TAB);
-    // RE-POINTED by cinatra#2807 fix leg 3. #2474 promoted this row to a
-    // kind-named h2 to avoid a second page lede; the third proof round graded
-    // that against the drawing, which draws a MUTED 13px line naming the entity
-    // — "The dashboards in <b>Team: Growth</b>." — and no heading at all.
     expect(src).not.toContain("<h2");
     expect(src).not.toContain("Dashboards in this");
     expect(src).toContain("The dashboards in");
     expect(src).toContain("The dashboards you own.");
-    expect(src).toContain("text-scope-caption");
-    expect(src).toContain("text-muted-foreground");
+    expect(src).toContain("text-scope-caption text-foreground");
+    expect(src).toContain("font-medium text-foreground");
   });
 
   it("keeps the entity-named label for the add-to-scope picker title (§IX.1)", () => {

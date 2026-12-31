@@ -5,6 +5,10 @@ import "../../tests/vitest.setup.git-env";
 export default defineConfig({
   resolve: {
     alias: {
+      "@/lib/extension-install-ops": path.join(__dirname, "../../src/lib/extension-install-ops.ts"),
+      "@/lib/extension-install-anchor": path.join(__dirname, "../../src/lib/extension-install-anchor.ts"),
+      "@cinatra-ai/extensions/canonical-types": path.join(__dirname, "src/canonical-types.ts"),
+      "@cinatra-ai/extensions/static-bundle-anchor": path.join(__dirname, "src/static-bundle-anchor.ts"),
       "server-only": path.join(__dirname, "src/__tests__/__mocks__/server-only.ts"),
       "@cinatra-ai/mcp-client": path.join(
         __dirname,
@@ -185,6 +189,10 @@ export default defineConfig({
         __dirname,
         "src/__tests__/__mocks__/extension-protection-host.ts",
       ),
+      "@/lib/sign-in-use-host": path.join(
+        __dirname,
+        "src/__tests__/__mocks__/sign-in-use-host.ts",
+      ),
       // aliases for marketplace-listing-card.test.tsx (cinatra#1003 — the §IV
       // ListingCard's CompatMeta plain-row + RatingRow rating-star-token
       // fixes). All real source (no stubs needed): every one of these is a
@@ -243,6 +251,7 @@ export default defineConfig({
     },
   },
   test: {
+    setupFiles: [path.resolve(__dirname, "../../tests/mock-extension-database-lock.ts")],
     // The wholesale package suite runs on the same constrained self-hosted
     // runner as the root suite and hits the same starvation under load —
     // imports and hooks alone can cross vitest's 5s/10s defaults. Give

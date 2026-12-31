@@ -2035,6 +2035,481 @@ describe("a listed test file that is renamed (cinatra#8167)", () => {
     expect(r.grown).toEqual([to]);
   });
 
+  describe("a member that is renamed (cinatra#8221)", () => {
+    const REASON = "a reason";
+    /** A repository whose base holds `list` and the files `files` (path: text). */
+    function base(suite, files, list) {
+      const root = start(suite, files);
+      write(root, SCRIPT_REL, `// ${suiteOf(suite).list} ${SKIP_RULE} ${TEST_RECORD_RULE}\n`);
+      write(root, suiteOf(suite).list, JSON.stringify(list));
+      git(root, "commit", "-q", "-a", "-m", "base 2");
+      return root;
+    }
+    const moveAll = (pairs) => (root) => {
+      for (const [from, to, text] of pairs) move(from, to, text)(root);
+    };
+    const edited = (list, edit) => {
+      const copy = JSON.parse(JSON.stringify(list));
+      edit(copy);
+      return copy;
+    };
+
+    describe("a package folder", () => {
+      const [OLD, NEXT] = ["packages/demo", "packages/fresh"];
+      const PKG = JSON.stringify({ scripts: { test: "vitest run" } });
+      const WORDS = { one: "first", two: "second", skip: "third", early: "fourth", never: "fifth", free: "sixth" };
+      // Half of the files have another of the names a test file can have.
+      const ENDS = { early: "test.tsx", never: "spec.ts", free: "test.mjs" };
+      const fileOf = (dir, name) => `${dir}/src/${name}.${ENDS[name] ?? "test.ts"}`;
+      const LEFT = `${OLD} (the package left the run)`;
+      /** The list in which `dir` stands in every part a package can stand in. */
+      const listOf = (dir) => ({
+        note: "t",
+        countsNothingAnywhere: { [fileOf(dir, "never")]: { none: REASON } },
+        returnsEarlyHere: { [fileOf(dir, "early")]: { early: ISSUE, late: ISSUE } },
+        skippedInBothTrees: { [dir]: { [fileOf(dir, "skip")]: REASON } },
+        fullySkipped: [fileOf(dir, "one")],
+        packages: { [dir]: { [fileOf(dir, "one")]: ISSUE, [fileOf(dir, "two")]: ISSUE }, "packages/stays": {} },
+      });
+      const bare = (...dirs) => ({ note: "t", packages: Object.fromEntries([...dirs, "packages/stays"].map((d) => [d, {}])) });
+      const filesOf = (dir) => Object.fromEntries(Object.entries(WORDS).map(([name, word]) => [fileOf(dir, name), cases(word)]));
+      const demo = (list = listOf(OLD), extra = {}) => base("packages", { "packages/stays/package.json": PKG, ...filesOf(OLD), ...extra }, list);
+      /** The whole folder moves; `texts` are files whose text changes with it. */
+      const folder = (texts = {}, to = NEXT) => moveAll([[`${OLD}/package.json`, `${to}/package.json`, PKG], ...Object.entries(WORDS).map(([name, word]) => [fileOf(OLD, name), fileOf(to, name), texts[name] ?? cases(word)])]);
+
+      it("passes with its entries carried over, in every part of the list", async () => {
+        await load();
+        for (const change of [folder(), folder({ one: cases("first").replace("first 3", "first three") })]) {
+          const r = after("packages", demo(), change, listOf(NEXT));
+          expect(r.ok, r.text).toBe(true);
+          expect(r.text).toContain(`renamed with its entry: ${OLD} -> ${NEXT}\n`);
+        }
+        const none = after("packages", demo(bare(OLD)), folder(), bare(NEXT));
+        expect(none.ok, none.text).toBe(true);
+      });
+
+      it("passes when a listed file gets another name inside the folder that moves", async () => {
+        await load();
+        const to = fileOf(NEXT, "deep/uno");
+        const list = JSON.parse(JSON.stringify(listOf(NEXT)).replaceAll(fileOf(NEXT, "one"), to));
+        const r = after("packages", demo(), (root) => {
+          folder()(root);
+          move(fileOf(NEXT, "one"), to, cases("first"))(root);
+        }, list);
+        expect(r.ok, r.text).toBe(true);
+      });
+
+      it("fails when an entry is dropped, changed or added with the rename", async () => {
+        await load();
+        const f = (name) => fileOf(NEXT, name);
+        const edits = {
+          "a listed file dropped": (d) => { delete d.packages[NEXT][f("two")]; },
+          "another issue": (d) => { d.packages[NEXT][f("two")] = "cinatra#1"; },
+          "a listed file added": (d) => { d.packages[NEXT][f("free")] = ISSUE; },
+          "its mark in fullySkipped dropped": (d) => { d.fullySkipped = []; },
+          "a file skipped in both trees dropped": (d) => { delete d.skippedInBothTrees[NEXT]; },
+          "a record in countsNothingAnywhere dropped": (d) => { delete d.countsNothingAnywhere; },
+        };
+        for (const [name, edit] of Object.entries(edits)) {
+          const r = after("packages", demo(), folder(), edited(listOf(NEXT), edit));
+          expect(r.ok, name).toBe(false);
+          expect(r.grown, name).toContain(LEFT);
+          expect(r.text, name).not.toContain(`${OLD} -> ${NEXT}\n`);
+          expect(r.text, name).toContain("a renamed package folder passes only when");
+        }
+        for (const tests of [{ early: ISSUE }, undefined]) {
+          const r = after("packages", demo(), folder(), edited(listOf(NEXT), (d) => { d.returnsEarlyHere = tests && { [f("early")]: tests }; }));
+          expect(r.ok, r.text).toBe(false);
+          expect(r.grown).toContain(LEFT);
+        }
+      });
+
+      it("fails another package under the new name, though its manifest is the same", async () => {
+        await load();
+        const other = Object.fromEntries(Object.keys(WORDS).map((name) => [name, cases(`other${name}`)]));
+        for (const listed of [listOf, bare]) {
+          const r = after("packages", demo(listed(OLD)), folder(other), listed(NEXT));
+          expect(r.ok, r.text).toBe(false);
+          expect(r.grown).toContain(LEFT);
+        }
+      });
+
+      it("reads half of the test files as the same package, and less as another one", async () => {
+        await load();
+        const other = (names) => Object.fromEntries(names.map((name) => [name, cases(`other${name}`)]));
+        const half = after("packages", demo(bare(OLD)), folder(other(["one", "two", "skip"])), bare(NEXT));
+        expect(half.ok, half.text).toBe(true);
+        const less = after("packages", demo(bare(OLD)), folder(other(["one", "two", "skip", "early"])), bare(NEXT));
+        expect(less.ok, less.text).toBe(false);
+        expect(less.grown).toEqual([LEFT]);
+      });
+
+      it("counts test files only", async () => {
+        await load();
+        const code = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`src/code${i}.ts`, cases(`code${i}`)]));
+        const at = (dir) => Object.fromEntries(Object.entries(code).map(([f, text]) => [`${dir}/${f}`, text]));
+        const other = Object.fromEntries(Object.keys(WORDS).map((name) => [name, cases(`other${name}`)]));
+        const r = after("packages", demo(bare(OLD), at(OLD)), (root) => {
+          folder(other)(root);
+          moveAll(Object.entries(code).map(([f, text]) => [`${OLD}/${f}`, `${NEXT}/${f}`, text]))(root);
+        }, bare(NEXT));
+        expect(r.ok, r.text).toBe(false);
+        expect(r.grown).toEqual([LEFT]);
+        // Test files that are no test files in the new folder.
+        const helpers = after("packages", demo(bare(OLD)), moveAll([[`${OLD}/package.json`, `${NEXT}/package.json`, PKG],
+          ...Object.entries(WORDS).map(([name, word]) => [fileOf(OLD, name), `${NEXT}/src/${name}.ts`, cases(word)])]), bare(NEXT));
+        expect(helpers.ok, helpers.text).toBe(false);
+        expect(helpers.grown).toEqual([LEFT]);
+      });
+
+      it("fails when a file of another package moves in with its entry, and passes when it brings none", async () => {
+        await load();
+        const [from, to] = ["packages/stays/src/guest.test.ts", `${NEXT}/src/guest.test.ts`];
+        const records = {
+          countsNothingAnywhere: (d, f) => { (d.countsNothingAnywhere ??= {})[f] = { none: REASON }; },
+          returnsEarlyHere: (d, f) => { (d.returnsEarlyHere ??= {})[f] = { early: ISSUE }; },
+          "a listed file with its mark in fullySkipped": (d, f) => {
+            d.packages[f.split("/").slice(0, 2).join("/")][f] = ISSUE;
+            (d.fullySkipped ??= []).push(f);
+          },
+        };
+        const change = (root) => {
+          folder()(root);
+          move(from, to, cases("guest"))(root);
+        };
+        for (const list of [listOf, bare]) {
+          for (const [name, record] of Object.entries(records)) {
+            const r = after("packages", demo(edited(list(OLD), (d) => record(d, from)), { [from]: cases("guest") }), change, edited(list(NEXT), (d) => record(d, to)));
+            expect(r.ok, name).toBe(false);
+            expect(r.grown, name).toContain(LEFT);
+            expect(r.text, name).not.toContain(`${OLD} -> ${NEXT}\n`);
+          }
+          const none = after("packages", demo(list(OLD), { [from]: cases("guest") }), change, list(NEXT));
+          expect(none.ok, none.text).toBe(true);
+        }
+      });
+
+      it("fails when a listed file is another one in the folder that moves", async () => {
+        await load();
+        for (const name of ["two", "skip", "early", "never"]) {
+          const r = after("packages", demo(), folder({ [name]: cases("other") }), listOf(NEXT));
+          expect(r.ok, name).toBe(false);
+          expect(r.grown, name).toContain(LEFT);
+        }
+        // The file is gone and so is its entry: the entry leaves in a change of its own.
+        const gone = after("packages", demo(), (root) => {
+          folder()(root);
+          rmSync(join(root, fileOf(NEXT, "never")));
+        }, edited(listOf(NEXT), (d) => { delete d.countsNothingAnywhere; }));
+        expect(gone.ok, gone.text).toBe(false);
+        expect(gone.grown).toContain(LEFT);
+      });
+
+      it("fails when the old package stays, as a copy or with its manifest only", async () => {
+        await load();
+        const copy = (root) => { for (const [f, text] of Object.entries({ [`${NEXT}/package.json`]: PKG, ...filesOf(NEXT) })) write(root, f, text); };
+        const manifest = (root) => { folder()(root); write(root, `${OLD}/package.json`, PKG); };
+        for (const change of [copy, manifest]) {
+          const r = after("packages", demo(bare(OLD)), change, bare(NEXT));
+          expect(r.ok, r.text).toBe(false);
+          expect(r.grown).toEqual([LEFT]);
+        }
+      });
+
+      it("fails when the files move into a package of the base, listed or not", async () => {
+        await load();
+        const listed = after("packages", demo(bare(OLD)), folder({}, "packages/stays"), bare());
+        expect(listed.ok, listed.text).toBe(false);
+        expect(listed.grown).toEqual([LEFT]);
+        const unlisted = after("packages", demo(bare(OLD), { [`${NEXT}/package.json`]: PKG }), folder(), bare(NEXT));
+        expect(unlisted.ok, unlisted.text).toBe(false);
+        expect(unlisted.grown).toEqual([LEFT]);
+      });
+
+      it("fails when the test files move to another package than the new one", async () => {
+        await load();
+        const r = after("packages", demo(bare(OLD)), (root) => {
+          folder({}, "packages/stays")(root);
+          write(root, `${NEXT}/package.json`, PKG);
+          write(root, fileOf(NEXT, "own"), cases("own"));
+        }, bare(NEXT));
+        expect(r.ok, r.text).toBe(false);
+        expect(r.grown).toEqual([LEFT]);
+      });
+
+      it("reads a folder by its whole name", async () => {
+        await load();
+        const LONG = "packages/demo-ui";
+        const long = { [`${LONG}/package.json`]: PKG, [`${LONG}/src/a.test.ts`]: cases("long") };
+        // Another package whose name starts with the old one stays, with its listed file.
+        const row = (list) => edited(list, (d) => { d.packages[LONG] = { [`${LONG}/src/a.test.ts`]: ISSUE }; });
+        const beside = after("packages", demo(row(listOf(OLD)), long), folder(), row(listOf(NEXT)));
+        expect(beside.ok, beside.text).toBe(true);
+        // The test files move to a package whose name starts with the new one.
+        const r = after("packages", demo(bare(OLD)), (root) => {
+          folder({}, `${NEXT}-ui`)(root);
+          write(root, `${NEXT}/package.json`, PKG);
+        }, bare(NEXT));
+        expect(r.ok, r.text).toBe(false);
+        expect(r.grown).toEqual([LEFT]);
+        // A package that joins with a listed file, and whose name starts with the new one.
+        const NEAR = `${NEXT}-ui`;
+        const joins = after("packages", demo(), (root) => {
+          folder()(root);
+          write(root, `${NEAR}/package.json`, PKG);
+          write(root, `${NEAR}/src/a.test.ts`, cases("near"));
+        }, edited(listOf(NEXT), (d) => { d.packages[NEAR] = { [`${NEAR}/src/a.test.ts`]: ISSUE }; }));
+        expect(joins.ok, joins.text).toBe(true);
+      });
+
+      it("finds the new name of each of two folders, also behind a package that joins", async () => {
+        await load();
+        const [MORE, LESS, JOINS] = ["packages/more", "packages/less", "packages/a-new-one"];
+        const r = after("packages", demo(bare(OLD, MORE), { [`${MORE}/package.json`]: PKG, [`${MORE}/src/a.test.ts`]: cases("more") }), (root) => {
+          folder()(root);
+          moveAll([[`${MORE}/package.json`, `${LESS}/package.json`, PKG], [`${MORE}/src/a.test.ts`, `${LESS}/src/a.test.ts`, cases("more")]])(root);
+          write(root, `${JOINS}/package.json`, PKG);
+        }, bare(JOINS, LESS, NEXT));
+        expect(r.ok, r.text).toBe(true);
+        for (const line of [`${OLD} -> ${NEXT}`, `${MORE} -> ${LESS}`]) expect(r.text).toContain(`renamed with its entry: ${line}`);
+      });
+
+      it("finds both new folders when the files of one old folder are split over them, in every order", async () => {
+        await load();
+        const [SPLIT, WHOLE, X, Y] = ["packages/split", "packages/whole", "packages/x", "packages/y"];
+        const words = ["wa", "wb"];
+        const files = {
+          [`${SPLIT}/package.json`]: PKG, [`${WHOLE}/package.json`]: PKG, [`${WHOLE}/src/c.test.ts`]: cases("wc"),
+          ...Object.fromEntries(words.map((w) => [`${SPLIT}/src/${w}.test.ts`, cases(w)])),
+        };
+        const change = (root) => {
+          for (const dir of [SPLIT, WHOLE]) rmSync(join(root, dir, "package.json"));
+          for (const dir of [X, Y]) write(root, `${dir}/package.json`, PKG);
+          moveAll([[`${SPLIT}/src/wa.test.ts`, `${X}/src/wa.test.ts`, cases("wa")], [`${SPLIT}/src/wb.test.ts`, `${Y}/src/wb.test.ts`, cases("wb")],
+            [`${WHOLE}/src/c.test.ts`, `${X}/src/c.test.ts`, cases("wc")]])(root);
+        };
+        for (const olds of [[SPLIT, WHOLE], [WHOLE, SPLIT]]) {
+          for (const news of [[X, Y], [Y, X]]) {
+            const r = after("packages", demo(bare(...olds), files), change, bare(...news));
+            expect(r.ok, r.text).toBe(true);
+            for (const line of [`${SPLIT} -> ${Y}`, `${WHOLE} -> ${X}`]) expect(r.text).toContain(`renamed with its entry: ${line}`);
+          }
+        }
+      });
+
+      it("fails when the base cannot be read at the new folder", async () => {
+        await load();
+        const manifest = `${NEXT}/package.json`;
+        const r = after("packages", demo(bare(OLD), { [manifest]: `${PKG}\n` }), (root) => {
+          folder()(root); // writes the manifest with another text, so the old one stays unread
+          dropContentAtBase(root, manifest, "HEAD");
+        }, bare(NEXT));
+        expect(r.ok, r.text).toBe(false);
+        expect(r.grown).toEqual([LEFT]);
+      });
+
+      it("takes one new folder for one old folder only", async () => {
+        await load();
+        const second = "packages/second";
+        const r = after("packages", demo(bare(OLD, second), { [`${second}/package.json`]: PKG, [`${second}/src/more.test.ts`]: cases("more") }), (root) => {
+          folder()(root);
+          rmSync(join(root, second, "package.json"));
+          move(`${second}/src/more.test.ts`, `${NEXT}/src/more.test.ts`, cases("more"))(root);
+        }, bare(NEXT));
+        expect(r.ok, r.text).toBe(false);
+        // Either could be the new one, so neither is taken, and the message names them.
+        expect(r.grown).toEqual([LEFT, `${second} (the package left the run)`]);
+        expect(r.text).toContain(`cannot tell which of ${OLD}, ${second} is ${NEXT} now`);
+        expect(r.text).not.toContain("renamed with its entry");
+      });
+
+      it("fails a package that is dropped, and a file added to another one, beside a true rename", async () => {
+        await load();
+        const [MORE, added] = ["packages/more", "packages/more/src/a.test.ts"];
+        const start2 = () => demo(bare(OLD, MORE), { [`${MORE}/package.json`]: PKG, [added]: cases("added") });
+        const dropped = after("packages", start2(), folder(), bare(NEXT));
+        expect(dropped.ok, dropped.text).toBe(false);
+        expect(dropped.grown).toEqual([`${MORE} (the package left the run)`]);
+        expect(dropped.text).toContain(`renamed with its entry: ${OLD} -> ${NEXT}`);
+        const grew = after("packages", start2(), folder(), edited(bare(NEXT, MORE), (d) => { d.packages[MORE][added] = ISSUE; }));
+        expect(grew.ok, grew.text).toBe(false);
+        expect(grew.grown).toEqual([added]);
+      });
+
+      it("compares with the base of a pull request, not with the last commit", async () => {
+        await load();
+        const env = { GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "main" };
+        for (const [list, ok] of [[listOf(NEXT), true], [edited(listOf(NEXT), (d) => { d.fullySkipped = []; }), false]]) {
+          const root = demo();
+          git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
+          const r = after("packages", root, (at) => {
+            folder()(at);
+            git(at, "add", "-A");
+            git(at, "commit", "-q", "-m", "first");
+          }, list, env);
+          expect(r.ok, r.text).toBe(ok);
+        }
+      });
+    });
+
+    describe("a script", () => {
+      const [OLD, NEXT] = ["test:demo", "test:fresh"];
+      const [ONE, TWO] = LISTS["root-integration"].files;
+      const COMMAND = "vitest run --config vitest/integration/1.config.ts";
+      const LEFT = `${OLD} (the tier left the run)`;
+      const scripts = (map) => JSON.stringify({ scripts: map });
+      const STAYS = { "test:stays": "vitest run --config vitest/integration/2.config.ts" };
+      const listOf = (name, rows = { [ONE]: ISSUE, [TWO]: ISSUE }) => ({ note: "t", scripts: { [name]: rows, "test:stays": {} } });
+      const demo = (list = listOf(OLD), more = {}) => base("root-integration", { "package.json": scripts({ [OLD]: COMMAND, ...STAYS, ...more }) }, list);
+      const rename = (map = { [NEXT]: COMMAND }) => (root) => write(root, "package.json", scripts({ ...STAYS, ...map }));
+
+      it("passes with its entries carried over, also beside the rename of a listed file", async () => {
+        await load();
+        for (const rows of [undefined, {}]) {
+          const r = after("root-integration", demo(listOf(OLD, rows)), rename(), listOf(NEXT, rows));
+          expect(r.ok, r.text).toBe(true);
+          expect(r.text).toContain(`renamed with its entry: ${OLD} -> ${NEXT}\n`);
+        }
+        const to = LISTS["root-integration"].to;
+        const both = after("root-integration", demo(), (root) => {
+          rename()(root);
+          move(ONE, to, cases("first"))(root);
+        }, listOf(NEXT, { [to]: ISSUE, [TWO]: ISSUE }));
+        expect(both.ok, both.text).toBe(true);
+      });
+
+      it("fails when an entry is dropped, changed or added with the rename", async () => {
+        await load();
+        const third = "src/three.integration.test.ts";
+        for (const rows of [{ [ONE]: ISSUE }, {}, { [ONE]: ISSUE, [TWO]: "cinatra#1" }, { [ONE]: ISSUE, [TWO]: ISSUE, [third]: ISSUE }]) {
+          const r = after("root-integration", demo(), (root) => {
+            rename()(root);
+            write(root, third, cases("third"));
+          }, listOf(NEXT, rows));
+          expect(r.ok, r.text).toBe(false);
+          expect(r.grown).toEqual([LEFT]);
+          expect(r.text).toContain("a renamed script passes only when");
+        }
+      });
+
+      it("prints no rename of a file in a script that fails", async () => {
+        await load();
+        const to = LISTS["root-integration"].to;
+        const r = after("root-integration", demo(), (root) => {
+          rename()(root);
+          move(ONE, to, cases("first"))(root);
+        }, listOf(NEXT, { [to]: ISSUE }));
+        expect(r.ok, r.text).toBe(false);
+        expect(r.grown).toEqual([LEFT]);
+        expect(r.text).not.toContain("renamed with its entry");
+      });
+
+      it("fails another command, an old script that stays, and a new name the base has", async () => {
+        await load();
+        const changes = [
+          [{ [NEXT]: `${COMMAND} --no-coverage` }, {}],
+          [{ [OLD]: COMMAND, [NEXT]: COMMAND }, {}],
+          [{ [NEXT]: COMMAND }, { [NEXT]: COMMAND }],
+        ];
+        for (const [map, more] of changes) {
+          const r = after("root-integration", demo(undefined, more), rename(map), listOf(NEXT));
+          expect(r.ok, JSON.stringify(map)).toBe(false);
+          expect(r.grown).toEqual([LEFT]);
+        }
+      });
+
+      it("fails a script that is dropped, alone and beside a true rename", async () => {
+        await load();
+        const alone = after("root-integration", demo(), rename({}), { note: "t", scripts: { "test:stays": {} } });
+        expect(alone.ok, alone.text).toBe(false);
+        expect(alone.grown).toEqual([LEFT]);
+        const beside = after("root-integration", demo(), (root) => write(root, "package.json", scripts({ [NEXT]: COMMAND })), { note: "t", scripts: { [NEXT]: { [ONE]: ISSUE, [TWO]: ISSUE } } });
+        expect(beside.ok, beside.text).toBe(false);
+        expect(beside.grown).toEqual(["test:stays (the tier left the run)"]);
+        // Two scripts with one command do not become one.
+        const twin = { note: "t", scripts: { [OLD]: {}, "test:twin": {}, "test:stays": {} } };
+        const merged = after("root-integration", demo(twin, { "test:twin": COMMAND }), rename(), { note: "t", scripts: { [NEXT]: {}, "test:stays": {} } });
+        expect(merged.ok, merged.text).toBe(false);
+        expect(merged.grown).toEqual([LEFT, "test:twin (the tier left the run)"]);
+        expect(merged.text).toContain(`cannot tell which of ${OLD}, test:twin is ${NEXT} now`);
+        expect(merged.text).not.toContain("renamed with its entry");
+      });
+
+      it("tells two scripts with one command apart by their entries, in every order", async () => {
+        await load();
+        const [TWIN, OTHER] = ["test:twin", "test:other"];
+        const lists = (rows) => ({ note: "t", scripts: Object.fromEntries([...rows, ["test:stays", {}]]) });
+        const both = rename({ [NEXT]: COMMAND, [OTHER]: COMMAND });
+        const [first, second] = [{ [ONE]: ISSUE }, { [TWO]: ISSUE }];
+        const olds = [[OLD, first], [TWIN, second]];
+        const news = [[NEXT, first], [OTHER, second]];
+        for (const before of [olds, [...olds].reverse()]) {
+          for (const now of [news, [...news].reverse()]) {
+            const r = after("root-integration", demo(lists(before), { [TWIN]: COMMAND }), both, lists(now));
+            expect(r.ok, r.text).toBe(true);
+            for (const line of [`${OLD} -> ${NEXT}`, `${TWIN} -> ${OTHER}`]) expect(r.text).toContain(`renamed with its entry: ${line}`);
+          }
+        }
+        // With the same entries either new name is right for either old one.
+        const alike = after("root-integration", demo(lists([[OLD, {}], [TWIN, {}]]), { [TWIN]: COMMAND }), both, lists([[OTHER, {}], [NEXT, {}]]));
+        expect(alike.ok, alike.text).toBe(true);
+        // Two that compete for one new name leave the clear rename of a third one alone.
+        const third = "vitest run --config vitest/integration/3.config.ts";
+        const beside = after("root-integration", demo(lists([[OLD, {}], [TWIN, {}], ["test:third", second]]), { [TWIN]: COMMAND, "test:third": third }),
+          rename({ [NEXT]: COMMAND, "test:clear": third }), lists([[NEXT, {}], ["test:clear", second]]));
+        expect(beside.ok, beside.text).toBe(false);
+        expect(beside.grown).toEqual([LEFT, `${TWIN} (the tier left the run)`]);
+        expect(beside.text).toContain("renamed with its entry: test:third -> test:clear");
+        expect(beside.text).toContain(`cannot tell which of ${OLD}, ${TWIN} is ${NEXT} now`);
+        // One new name whose entries are those of one old script: only the other one left.
+        const one = after("root-integration", demo(lists(olds), { [TWIN]: COMMAND }), rename(), lists([[NEXT, second]]));
+        expect(one.ok, one.text).toBe(false);
+        expect(one.grown).toEqual([LEFT]);
+        expect(one.text).toContain(`renamed with its entry: ${TWIN} -> ${NEXT}`);
+        expect(one.text).not.toContain("cannot tell which");
+      });
+
+      it("fails when the scripts of the base cannot be read", async () => {
+        await load();
+        const root = demo();
+        const r = after("root-integration", root, (at) => {
+          rename()(at);
+          dropContentAtBase(at, "package.json", "HEAD");
+        }, listOf(NEXT));
+        expect(r.ok, r.text).toBe(false);
+        expect(r.text).toContain("package.json cannot be read on the base");
+      });
+    });
+
+    // A value is no name: it is compared as it stands, also when it equals the old file name.
+    it.each([
+      ["env", (d, v) => { d.env[Object.keys(d.tests)[0]].A = v; }],
+      ["fullTree", (d, v) => { d.fullTree[Object.keys(d.tests)[0]].step = v; }],
+    ])("compares a value in `%s` that equals the old file name as it stands", async (_, put) => {
+      await load();
+      const files = "root-integration-files";
+      const [a, b] = LISTS[files].files;
+      const to = LISTS[files].to;
+      const root = () => base(files, {}, edited(rfDocOf([a, b]), (d) => put(d, a)));
+      const kept = after(files, root(), move(a, to, cases("first")), edited(rfDocOf([to, b]), (d) => put(d, a)));
+      expect(kept.ok, kept.text).toBe(true);
+      const changed = after(files, root(), move(a, to, cases("first")), edited(rfDocOf([to, b]), (d) => put(d, to)));
+      expect(changed.ok, changed.text).toBe(false);
+      expect(changed.grown).toEqual([`${a} (the file left the run)`]);
+    });
+
+    it("compares the name of a test that equals the old file name as it stands", async () => {
+      await load();
+      const { files: [one], to } = LISTS.root;
+      const list = (file, test) => ({ note: "t", files: {}, returnsEarlyHere: { [file]: { [test]: ISSUE } } });
+      const kept = after("root", base("root", {}, list(one, one)), move(one, to, cases("first")), list(to, one));
+      expect(kept.ok, kept.text).toBe(true);
+      const changed = after("root", base("root", {}, list(one, one)), move(one, to, cases("first")), list(to, to));
+      expect(changed.ok, changed.text).toBe(false);
+      expect(changed.grown).toEqual([`${to} > ${JSON.stringify(to)}`]);
+    });
+  });
+
   // The test of record: this file runs in the root suite, also on a pull request, where the
   // lists are compared with its base before the merge queue runs the jobs that use them.
   it("every committed list holds against the base of this run", async () => {

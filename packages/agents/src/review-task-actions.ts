@@ -1,4 +1,5 @@
 import "server-only";
+import { choiceRetryPayload } from "./orchestrator-gate-predicate";
 import { randomUUID } from "node:crypto";
 import { CINATRA_PUBLISH_DECISION_MESSAGE_KEY } from "@/lib/agent-run-token";
 import { GateNotPendingError, PAUSE_SEND_LEASE_SECONDS, RunTransitionError } from "./run-status";
@@ -32,6 +33,7 @@ import {
 } from "./store";
 import { claimPause, keepSenderAlive, type SenderAliveKeeper } from "./run-pause-claim";
 import {
+  emptyListRetryValue,
   choiceAnswerRefusalForPause,
   DECISION_REFUSAL_PREFIX,
   decisionAnswerRefusalForPause,
@@ -276,6 +278,7 @@ export async function approveReviewTaskInternal(
   schemaSnapshot?: Record<string, unknown> | null,
   actorContext?: PrimitiveActorContext,
   roleHints?: ActorRoleHints,
+  options?: { readListAgain: true },
   /** cinatra#6472: only an entry that a person in Cinatra answers through says `person`. */
   answeredBy: AnswerGiver = "service",
 ): Promise<void> {
@@ -364,6 +367,7 @@ export async function approveReviewTaskInternal(
     // enqueue. A null run throws a 404-shaped AuthzError so a caller-class
     // principal cannot probe foreign setup-<runId> ids via the error text.
     await enforceResumeAccess(run);
+    if (options?.readListAgain) throw new GateNotPendingError({ runId, currentStatus: run?.status ?? "unknown", message: "No list to read" });
     if (!run) {
       throw new Error(`[approveReviewTaskInternal] run ${runId} not found (setup path)`);
     }
@@ -1005,6 +1009,11 @@ export async function approveReviewTaskInternal(
     }
     const resumeAuthority = sessionAuthorityFromResolvedRole(run.orgId, resumeRole);
 
+    if (options?.readListAgain) {
+      const text = await emptyListRetryValue(run, taskId, template.approvalPolicy?.steps);
+      if (text === null) throw new GateNotPendingError({ runId: run.id, currentStatus: run.status, message: "No list to read" });
+      values = choiceRetryPayload(text);
+    }
     // A question that has fields is never resumed as an approval without its
     // answer (cinatra#5649): refused here, before the gate is claimed, nothing
     // is recorded or sent and the question stays open.
@@ -1068,18 +1077,6 @@ export async function approveReviewTaskInternal(
     // userResponse wins over approvalNote when both are present — once a renderer
     // opts into structured round-trip, the JSON payload is the canonical message
     // and any free-text note must be embedded INSIDE the JSON.
-    //
-    // The WayFlow user envelope is the canonical wire format for a
-    // structured-form submission that ALSO carries artifact attachments:
-    //   userResponse = JSON.stringify({ text: string, attachments?: LlmAttachmentRef[] })
-    // The sendTask.parts payload below STAYS text-only by A2A design; the
-    // envelope rides as the text content. WayFlow's agent_loader.py is
-    // expected to forward this body verbatim to /api/llm-bridge with
-    // body.user_envelope=true so the bridge opt-in parser extracts the
-    // embedded attachments and the LLM sees only `text`. Without that
-    // downstream flag the bridge passes the JSON
-    // string through VERBATIM — that is the byte-identical legacy
-    // invariant, NOT a bug.
     const valuesObj =
       values && typeof values === "object" && !Array.isArray(values)
         ? (values as { userResponse?: unknown; approvalNote?: unknown })
@@ -1269,9 +1266,8 @@ export async function approveReviewTaskInternal(
         }
       }
 
-      // UNCONDITIONAL write. Empty `message` is allowed (column NOT NULL accepts
-      // ""). Bare-approval flagged excluded=true.
-      capturedPromptId = await captureHitlPromptForContinue({
+      // A bare approval is recorded with excluded=true. An automatic read is no answer and is not recorded.
+      capturedPromptId = options?.readListAgain ? null : await captureHitlPromptForContinue({
         runId: run.id,
         agentId: template.packageName,
         stepKey: taskId,

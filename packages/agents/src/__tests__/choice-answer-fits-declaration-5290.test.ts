@@ -32,6 +32,8 @@ const storeMock = vi.hoisted(() => ({
   transitionRunStatus: vi.fn(),
 }));
 vi.mock("../store", () => storeMock);
+/** The rows a case's list holds unless it names its own. */
+const QUILLS = vi.hoisted(() => [{ id: "q1", title: "Quill one" }, { id: "q2", title: "Quill two" }]);
 vi.mock("../run-pause-claim", async () => ({
   ...(await import("./pause-claim-test-fake")).pauseClaimFake,
   PauseClaimReleaseError: class extends Error {},
@@ -42,8 +44,9 @@ vi.mock("../agent-run-hitl-prompts", () => ({
     runId,
     reviewTaskId,
     xRenderer: "@example/quill-flow:list",
-    inputSchema: { type: "object" },
-    values: gate.values,
+    // The record of a pause whose list the screen showed: it marks the signed message, which holds the rows.
+    inputSchema: { type: "object", "x-gate-signed-choice-node": "pick-quills" },
+    values: { ...gate.values, output: JSON.stringify({ quills: gate.values.quills ?? QUILLS }) },
     materializedAt: new Date(0).toISOString(),
   }),
   captureHitlPromptForContinue: capture,
@@ -242,6 +245,9 @@ describe("the approval road checks an answer against the paused step's declared 
 
   it("with rows not known here, checks the count only", async () => {
     useStep({ selection: "one", minSelected: 1 });
+    // Rows are not known here when the pause has no record.
+    gate.absent = true;
+    gate.node = "pick-quills";
     await approveReviewTaskInternal("wayflow-task-5290", "reader-a", answer([{ id: "q9", title: "Quill nine" }]));
     expect(sendTask).toHaveBeenCalledTimes(1);
   });
@@ -332,12 +338,16 @@ describe("what the flow receives is what is checked: the picks must be in the te
     await expectRefused({ approved: true, userResponse: text }, /beside other keys/);
   });
 
-  it("sends the surface's own answer inside the attachment envelope", async () => {
-    useStep({ selection: "one", minSelected: 1 });
-    const picks = [{ id: "q1", title: "Quill one" }];
-    const text = JSON.stringify({ text: JSON.stringify({ selected: picks }), attachments: [] });
-    await approveReviewTaskInternal("wayflow-task-5290", "reader-a", { approved: true, selected: picks, userResponse: text });
-    expect(sendTask).toHaveBeenCalledTimes(1);
+  const nested = (beside: object) => JSON.stringify({ text: JSON.stringify({ selected: two() }), ...beside });
+
+  it.each([[{}], [{ attachments: [] }]])("reads picks inside another text as no picks (cinatra#7570): beside %j", async (beside) => {
+    useStep({ selection: "several", minSelected: 1 });
+    await expectRefused({ approved: true, userResponse: nested(beside) }, /0 picked, the step asks for at least 1/);
+  });
+
+  it("refuses picks on the values when the text sent holds them inside another text (cinatra#7570)", async () => {
+    useStep({ selection: "several", minSelected: 1 });
+    await expectRefused({ approved: true, selected: two(), userResponse: nested({ attachments: [] }) }, /not in the text the step receives/);
   });
 });
 

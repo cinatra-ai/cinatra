@@ -156,6 +156,24 @@ describe("the caller rule over packs of every kind", () => {
     expect(same.findings.map((f) => f.kind)).toEqual(["caller-unreadable"]);
   });
 
+  it("reports a pinned commit that cannot be read once, with every pack that pins it, and other packs apart", () => {
+    const other = "e".repeat(40);
+    const lost = Array.from({ length: 12 }, (_, i) => pack(`ghost-${String(i).padStart(2, "0")}`, "skill", [callerText({ pin: UNKNOWN })]));
+    const r = judgeIt([
+      ...lost,
+      pack("alone-agent", "agent", [callerText({ pin: other })]),
+      pack("lost-agent", "agent", [], { workflowsAtPin: { ok: false, reason: "cannot be listed" } }),
+      pack("lost-skill", "skill", [], { workflowsAtPin: { ok: false, reason: "cannot be listed" } }),
+    ]);
+    expect(r.findings.map((f) => f.kind)).toEqual(Array(4).fill("caller-unreadable"));
+    const about = (text) => r.findings.filter((f) => f.message.includes(text)).map((f) => f.message);
+    expect(about(UNKNOWN.slice(0, 12))).toHaveLength(1);
+    expect(about(UNKNOWN.slice(0, 12))[0]).toContain("12 pack(s) pin it");
+    for (const p of lost) expect(about(p.id)).toEqual(about(UNKNOWN.slice(0, 12)));
+    for (const id of ["example-org/alone-agent", "example-org/lost-agent", "example-org/lost-skill"]) expect(about(id)).toHaveLength(1);
+    expect(r.unreadable).toHaveLength(15);
+  });
+
   it("fails closed on a pack whose workflows cannot be read, whatever the numbers", () => {
     const r = judgeIt([pack("lost-agent", "agent", [], { workflowsAtPin: { ok: false, reason: "cannot be listed" } })], nums({ "no-caller": 1 }));
     expect(r.findings.map((f) => f.kind)).toEqual(["caller-unreadable"]);

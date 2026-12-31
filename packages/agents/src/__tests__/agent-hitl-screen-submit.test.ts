@@ -76,6 +76,13 @@ beforeEach(() => {
 });
 
 describe("the answer reaches the shipped core, as this actor", () => {
+  it("reads again without passing an answer", async () => {
+    expect(await call({ readListAgain: true })).toEqual({ ok: true });
+    const args = approveReviewTaskInternal.mock.calls[0];
+    expect(args[2]).toBeUndefined();
+    expect(args[7]).toEqual({ readListAgain: true });
+  });
+
   it("hands the gate, the values and the VERIFIED ACTOR to approveReviewTaskInternal", async () => {
     const outcome = await call({ values: { approved: true }, fieldName: undefined });
     expect(outcome).toEqual({ ok: true });
@@ -88,7 +95,7 @@ describe("the answer reaches the shipped core, as this actor", () => {
     // `run.execute` + `run.approveHitl` enforcement is a documented no-op.
     expect(args[5], "no actorContext ⇒ the run-access gate does not run").toBe(WHO.actor);
     expect(args[6]).toBe(WHO.roleHints);
-    expect(args[7], "who answers through this entry").toBe("person");
+    expect(args[8], "who answers through this entry").toBe("person");
   });
 
   it("forwards the single-field setup shape exactly as the panel submits it", async () => {
