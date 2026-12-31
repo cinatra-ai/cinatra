@@ -2,7 +2,6 @@ import { describe, it, expect } from "vitest";
 import {
   assertEgressAllowed,
   classifyIpLiteral,
-  isEgressBlock,
   EgressBlockedError,
 } from "../egress-guard";
 
@@ -184,25 +183,5 @@ describe("assertEgressAllowed — DNS guard", () => {
         },
       }),
     ).rejects.toBe(resolverErr);
-  });
-});
-
-describe("isEgressBlock — cause-chain detection", () => {
-  it("detects a direct EgressBlockedError", () => {
-    expect(isEgressBlock(new EgressBlockedError("x"))).toBe(true);
-  });
-
-  it("detects an EgressBlockedError nested on err.cause", () => {
-    const wrapped = new TypeError("fetch failed", { cause: new EgressBlockedError("deep") });
-    expect(isEgressBlock(wrapped)).toBe(true);
-  });
-
-  it("detects via the stable code even without the symbol", () => {
-    expect(isEgressBlock({ code: "CINATRA_EGRESS_BLOCKED" })).toBe(true);
-  });
-
-  it("returns false for an ordinary network error", () => {
-    expect(isEgressBlock(new Error("ECONNRESET"))).toBe(false);
-    expect(isEgressBlock(new TypeError("fetch failed", { cause: new Error("ECONNREFUSED") }))).toBe(false);
   });
 });

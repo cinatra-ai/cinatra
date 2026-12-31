@@ -22,9 +22,7 @@ export {
   assertEgressAllowed,
   buildPinnedAgent,
   classifyIpLiteral,
-  isEgressBlock,
   EgressBlockedError,
-  EGRESS_BLOCKED,
 } from "./egress-guard";
 export type {
   EgressLookup,

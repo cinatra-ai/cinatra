@@ -36,6 +36,7 @@ export interface SignedOutbound {
  *                  idempotency key).
  * @param timestamp The signing timestamp.
  * @param payload   The JSON-serializable payload.
+ * @internal Only tests use it: they sign what the inbound check then verifies.
  */
 export function signOutbound(
   secret: string,

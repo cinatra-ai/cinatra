@@ -1542,16 +1542,6 @@
     ],
     [
       "types",
-      "packages/webhooks/src/schema.ts",
-      "WebhookIdempotencyRow"
-    ],
-    [
-      "types",
-      "packages/webhooks/src/schema.ts",
-      "WebhookSecretBindingRow"
-    ],
-    [
-      "types",
       "src/app/design-fixtures/conformance/lifecycle-recommendation-fixture-data.ts",
       "LifecycleRecommendationMount"
     ],
