@@ -520,3 +520,95 @@ test("oversized descriptor data and descriptor-close failures remain explicit in
     assert.equal(readingUnderLimit(peak), null);
   }
 });
+
+// One monitored run. In the first `unreadable` samples process 99 shows `entry`.
+const monitoredRun = (samples: number, unreadable: number, { entry = "99 (gone) S 1 -1", rssKb = 1000, code = "" } = {}) => {
+  const state = { group: 10, known: ["10:1", "11:2"], peak: createPeak() };
+  for (let i = 0; i < samples; i++) {
+    sample(state, new Set(state.known), leaseStatIo({
+      list: () => statRows.map((p) => String(p.pid)),
+      stat: (name) => {
+        if (name === "99" && i < unreadable) {
+          if (code) throw Object.assign(new Error("private"), { code });
+          return entry;
+        }
+        return statText(statRows.find((p) => String(p.pid) === name)!);
+      },
+      status: () => `VmRSS: ${rssKb} kB\nVmHWM: ${rssKb} kB\n`, meminfo: memoryRead, now: () => i * 100,
+    }));
+  }
+  return state.peak;
+};
+
+test("unreadable entries in at most one percent of the samples keep the verdict and stay in the record", () => {
+  const peak = monitoredRun(200, 2);
+  assert.equal(readingUnderLimit(peak), true);
+  const record = publicPeak(peak);
+  assert.equal(record.samples, 200);
+  assert.equal(record.readErrors, 2);
+  assert.equal(record.unreadableProcessEntries, 2);
+  assert.equal(record.samplesWithUnreadableEntry, 2);
+  assert.equal(readingUnderLimit(monitoredRun(200, 3)), null);
+});
+
+test("a peak at or above the limit fails also when a few samples were unreadable", () => {
+  const limitKb = 22_040_518_656 / 1024;
+  assert.equal(readingUnderLimit(monitoredRun(200, 2, { rssKb: limitKb })), false);
+  assert.equal(readingUnderLimit(monitoredRun(200, 2, { rssKb: limitKb + 1 })), false);
+  assert.equal(readingUnderLimit(monitoredRun(200, 2, { rssKb: limitKb - 1 })), true);
+});
+
+test("a run without samples and a run with mostly unreadable samples have no verdict", () => {
+  const none = createPeak();
+  readRows(none, leaseStatIo({ list: () => ["99"], stat: () => "99 (gone) S 1 -1" }), ownership());
+  assert.equal(none.samplesWithUnreadableEntry, 1);
+  assert.equal(none.samples, 0);
+  assert.equal(readingUnderLimit(none), null);
+  const most = monitoredRun(200, 150);
+  assert.equal(most.samplesWithUnreadableEntry, 150);
+  assert.equal(readingUnderLimit(most), null);
+});
+
+test("one read error of another kind still leaves the run without a verdict", () => {
+  const peak = monitoredRun(1000, 1, { code: "EIO" });
+  assert.equal(peak.readErrors, 1);
+  assert.equal(peak.unreadableProcessEntries, 0);
+  assert.equal(readingUnderLimit(peak), null);
+});
+
+test("an unreadable entry names the rejected field and never shows command text", () => {
+  const rest = Array(16).fill("0").join(" ");
+  for (const [entry, rejected] of [
+    [`99 (gone) S 1 -1 ${rest} 9`, { field: "group", text: "-1" }],
+    [`99 (gone) S -1 99 ${rest} 9`, { field: "ppid", text: "-1" }],
+    ["99 (gone) S 1 99", { field: "start", text: null }],
+    [`98 (gone) S 1 98 ${rest} 9`, { field: "pid", text: "98" }],
+    [`99 (a) b\n(c) 7) S 1 -1 ${rest} 9`, { field: "group", text: "-1" }],
+    ["99 (tool) 4711", { field: "state", text: null }],
+    ["99 (tool) private-name", { field: "state", text: null }],
+    ["99 (private-name", { field: "layout", text: null }],
+    ["", { field: "layout", text: null }],
+  ] as const) {
+    const peak = monitoredRun(1, 1, { entry });
+    assert.deepEqual(peak.readErrorReasons, [{ site: "stat-scan", code: "parse-null", pid: 99, owned: null, rejected }], entry);
+    assert.equal(JSON.stringify(publicPeak(peak)).includes("private-name"), false);
+  }
+});
+
+test("an unreadable entry during the teardown sends no signal and counts toward the same share", () => {
+  const rejected = { field: "group" as const, text: "-1" };
+  for (const [clean, verdict] of [[100, true], [99, null]] as const) {
+    const state = { group: 10, known: ["10:1", "11:2"], peak: monitoredRun(clean, 0) };
+    cleanupIo(state, { stat: () => ({ rejected }), signal: () => assert.fail("must not signal an unreadable process") }).signal(11, "SIGTERM");
+    assert.deepEqual(state.peak.readErrorReasons, [{ site: "signal-stat", code: "parse-null", pid: 11, owned: null, rejected }]);
+    assert.equal(state.peak.readErrors, 1);
+    assert.equal(readingUnderLimit(state.peak), verdict);
+  }
+});
+
+test("two unreadable entries in one sample count as one sample", () => {
+  const peak = createPeak();
+  readRows(peak, leaseStatIo({ list: () => ["98", "99"], stat: (name) => `${name} (gone) S 1 -1` }), ownership());
+  assert.equal(peak.unreadableProcessEntries, 2);
+  assert.equal(peak.samplesWithUnreadableEntry, 1);
+});
