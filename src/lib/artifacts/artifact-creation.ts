@@ -1,5 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
+import { getPostgresAsyncPool } from "@/lib/db/pooled";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
@@ -48,7 +49,11 @@ import {
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { resolveProjectInheritanceForType } from "@/lib/project-inheritance";
 // Sync archive gate. Reject artifact creation when the resolved projectId points at an archived row.
-import { assertProjectWritableSync } from "@/lib/project-writable";
+import {
+  assertProjectWritableSync,
+  projectNotWritableRefusal,
+  projectWritableGuardQuery,
+} from "@/lib/project-writable";
 // Leaf-subpath import. NOT the heavy `@cinatra-ai/objects` barrel
 // (which pulls mcp/registries surface).
 import {
@@ -417,6 +422,17 @@ export async function createSemanticArtifact(
   // keys actually differ (legacy-keyed winner), and any content-addressed
   // removal is reachability-guarded inside deleteByStorageKey.
   // -------------------------------------------------------------------
+  // Archive gate. Resolved projectId is non-NULL iff the frame is active AND the type
+  // is not on the substrate exclusion list (semantic artifacts are NEVER substrate, so
+  // when a frame is set this fires). Asked before any byte is stored, and again inside
+  // each of the two transactions: the project may be archived while the bytes arrive.
+  const projectIdForRow = resolveProjectInheritanceForType(
+    mcpRequestContextStorage.getStore()?.projectContext?.projectId,
+    input.objectType,
+  );
+  if (projectIdForRow !== null) assertProjectWritableSync(projectIdForRow);
+  const projectGuard = projectIdForRow === null ? [] : [projectWritableGuardQuery(projectIdForRow)];
+
   const blobStore = createLocalDiskBlobStore();
   const newBlob = await blobStore.put({
     orgId: input.orgId,
@@ -502,6 +518,8 @@ export async function createSemanticArtifact(
     storageKey: string;
     blobId: string;
     isDedupe: boolean;
+    /** The transaction that wrote the resource row last: ours, until another write reuses the row. */
+    writtenBy: string;
   };
 
   try {
@@ -517,10 +535,11 @@ export async function createSemanticArtifact(
     // metadata (DO UPDATE SET org_id = EXCLUDED.org_id is a no-op touch that
     // does NOT overwrite metadata; substance identity is immutable, and a
     // changed metadata would be a different substance with a different key).
-    const [resourceRes] = runPostgresQueriesSync({
+    const resourceRes = runPostgresQueriesSync({
       connectionString: getPostgresConnectionString(),
       transaction: true,
       queries: [
+        ...projectGuard,
         {
           // The artifact_blobs presence check lives outside this CTE. PG
           // data-modifying CTEs share one snapshot, so under
@@ -535,7 +554,7 @@ export async function createSemanticArtifact(
   VALUES ($1::text, $2::text, 'blob', $3::text, $4::text, $5::bigint, $6::text,
           jsonb_build_object('storageKey', $8::text, 'blobId', $7::text))
   ON CONFLICT (org_id, kind, substance_key) DO UPDATE SET org_id = EXCLUDED.org_id
-  RETURNING id, org_id, mime, size_bytes, metadata, (xmax = 0) AS is_new
+  RETURNING id, org_id, mime, size_bytes, metadata, (xmax = 0) AS is_new, xmin::text AS written_by
 ),
 blob_insert AS (
   -- Explicit ::text / ::bigint casts on every parameter in the SELECT-list.
@@ -557,7 +576,8 @@ SELECT
   r.size_bytes                  AS size_bytes,
   r.metadata->>'storageKey'     AS storage_key,
   r.metadata->>'blobId'         AS blob_id,
-  r.is_new                      AS is_new
+  r.is_new                      AS is_new,
+  r.written_by                  AS written_by
 FROM resource_op r`,
           values: [
             preallocatedResourceId,
@@ -572,7 +592,7 @@ FROM resource_op r`,
           ],
         },
       ],
-    });
+    }).at(-1);
     const row = resourceRes?.rows?.[0] as
       | {
           resource_id: string;
@@ -581,6 +601,7 @@ FROM resource_op r`,
           storage_key: string | null;
           blob_id: string | null;
           is_new: boolean;
+          written_by: string;
         }
       | undefined;
     if (!row) {
@@ -630,6 +651,7 @@ FROM resource_op r`,
       storageKey: rawStorageKey as string,
       blobId: rawBlobId as string,
       isDedupe: !row.is_new,
+      writtenBy: row.written_by,
     };
     // Validate that the artifact_blobs row referenced by
     // resource.metadata.blobId actually exists, in a SEPARATE statement
@@ -670,7 +692,7 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
     await blobStore
       .deleteByStorageKey({ orgId: input.orgId, storageKey: newBlob.storageKey })
       .catch(() => {});
-    throw err;
+    throw projectNotWritableRefusal(err) ?? err;
   }
 
   // -------------------------------------------------------------------
@@ -861,20 +883,6 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
     }
   }
 
-  // Archive gate. Resolved projectId is non-NULL iff the frame is active
-  // AND the type is not on the substrate exclusion list (semantic artifacts
-  // are NEVER substrate, so when a frame is set this fires). When
-  // projectIdForRow is set and the target project is archived, reject before
-  // opening the held-lock tx.
-  {
-    const projectIdForRow = resolveProjectInheritanceForType(
-      mcpRequestContextStorage.getStore()?.projectContext?.projectId,
-      input.objectType,
-    );
-    if (projectIdForRow !== null) {
-      assertProjectWritableSync(projectIdForRow);
-    }
-  }
   // The producer assertion ops (archive + insert-RETURNING per produced
   // extension) are spliced AFTER the artifact_audit INSERT. They run inside the
   // SAME held-lock Tx2 so producer assertion + creation commit atomically. (The
@@ -1058,10 +1066,7 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
           // mcpRequestContextStorage frame. A semantic-artifact type is never
           // on the substrate exclusion list, so the helper returns the frame
           // projectId verbatim (or null when no frame is active).
-          projectId: resolveProjectInheritanceForType(
-            mcpRequestContextStorage.getStore()?.projectContext?.projectId,
-            input.objectType,
-          ),
+          projectId: projectIdForRow,
         }),
         // Representation (revision=1 at creation — the append-only table is
         // empty for this artifactId). `classifier_signals` carries the
@@ -1151,6 +1156,7 @@ VALUES ($1::text, $2::text, $3::text, $4::text)`,
         // its result is never parsed. The run lock taken before the first write
         // covers the rows above it.
         ...(producedEventOp ? [producedEventOp] : []),
+        ...projectGuard,
       ],
     });
   } catch (err) {
@@ -1173,6 +1179,33 @@ VALUES ($1::text, $2::text, $3::text, $4::text)`,
           storageKey: newBlob.storageKey,
         })
         .catch(() => {});
+    }
+    const archived = projectNotWritableRefusal(err);
+    if (archived) {
+      // The project was archived between the two transactions. The refusal leaves
+      // nothing behind: the rows of Tx1 go again, unless another write of the same
+      // bytes has reused them since (its touch of the row changes `xmin`).
+      if (!authoritative.isDedupe) {
+        await getPostgresAsyncPool(getPostgresConnectionString())
+          .query(
+            `WITH unused AS (
+  DELETE FROM "${schema}"."resource" WHERE org_id = $1 AND id = $2 AND xmin::text = $3 RETURNING id
+)
+DELETE FROM "${schema}"."artifact_blobs" WHERE org_id = $1 AND id = $4 AND EXISTS (SELECT 1 FROM unused)`,
+            [input.orgId, authoritative.resourceId, authoritative.writtenBy, authoritative.blobId],
+          )
+          .catch((cleanUpErr) => {
+            // The refusal is the answer, also when its clean-up fails.
+            console.error(
+              `[artifact-creation] rows of the refused artifact ${artifactId} were not removed:`,
+              cleanUpErr instanceof Error ? cleanUpErr.message : cleanUpErr,
+            );
+          });
+        await blobStore
+          .deleteByStorageKey({ orgId: input.orgId, storageKey: newBlob.storageKey })
+          .catch(() => {});
+      }
+      throw archived;
     }
     // cinatra#4762: the in-flight fence of the produced event is surfaced typed
     // (PublishCallInFlightError); any other failure is thrown as it was.

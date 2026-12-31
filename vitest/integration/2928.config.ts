@@ -52,6 +52,8 @@ export default defineConfig({
       "src/lib/__tests__/agent-run-lifecycle-moment.integration.test.ts",
       // cinatra#7751: a save of a chat keeps its project.
       "src/lib/__tests__/a-save-keeps-the-project-of-a-chat-7751.integration.test.ts",
+      // cinatra#7751: a file that is uploaded in a chat belongs to the project of the chat.
+      "src/lib/artifacts/__tests__/a-file-of-a-chat-in-its-project-7751.integration.test.ts",
       // cinatra#7569: the skills of a chat's project follow the right to read it.
       "src/lib/__tests__/project-skills-follow-the-right-to-read-7569.integration.test.ts",
       // cinatra#8240 — a project by its id, in the organization of the call.
@@ -68,6 +70,8 @@ export default defineConfig({
       "src/lib/__tests__/the-audit-names-delivered-skills-7455.integration.test.ts",
       // cinatra#7807 — a personal chat is read by its owner alone.
       "src/lib/__tests__/personal-chat-reads-7807.integration.test.ts",
+      // cinatra#7807 — and is renamed and deleted by its owner alone.
+      "src/lib/__tests__/personal-chat-delete-7807.integration.test.ts",
       "src/lib/dashboards/__tests__/integration/dashboard-run-access.integration.test.ts",
       // cinatra#7447: the organizations data of dashboards follows the current memberships.
       "src/lib/dashboards/__tests__/integration/organizations-membership.integration.test.ts",

@@ -50,6 +50,7 @@ type Resolver = typeof import("@/lib/chat-route-resolver");
 
 let admin: Client;
 let store: Store;
+let snapshot: typeof import("@/lib/assistant-thread-snapshot");
 let resolver: Resolver;
 
 function entry(over: Partial<AssistantRegistryEntry> & { packageName: string }): AssistantRegistryEntry {
@@ -83,7 +84,7 @@ function depsFor(actor: UnboundThreadActor): ChatRouteResolverDeps {
     resolveThreadIdBySlug: async (pkg, instanceId, titleSlug) =>
       store.getAssistantThreadBySlug(pkg, instanceId, titleSlug)?.id ?? null,
     resolveThreadIdById: async (pkg, instanceId, threadId) =>
-      store.getAssistantThreadByIdInContainer(pkg, instanceId, threadId)?.id ?? null,
+      (await snapshot.getAssistantThreadByIdInContainer(pkg, instanceId, threadId))?.id ?? null,
     resolveUnboundThreadIdById: async (threadId) => {
       const t = store.getOwnedUnboundAssistantThreadById(threadId, actor);
       if (!t) return null;
@@ -140,6 +141,7 @@ beforeAll(async () => {
     true;
 
   store = await import("@/lib/assistant-thread-store");
+  snapshot = await import("@/lib/assistant-thread-snapshot");
   resolver = await import("@/lib/chat-route-resolver");
 }, 60_000);
 
