@@ -222,11 +222,16 @@ export function publishDecisionCardRows(
  *  recorded revision. */
 export type PublishItemVersions = Readonly<Record<string, string>>;
 
+/** The revision a recorded item stands at, and so the one its call sends: the corrected one the card names for it, else
+ *  the recorded one. The call check, the list of used items and the card's own check all ask this function. */
+export const publishRevisionAt = (recorded: string, versions: PublishItemVersions | null | undefined): string =>
+  versions && own(versions, recorded) ? versions[recorded]! : recorded;
+
 /** The targets as they stand: each item at its moved revision, or at its recorded one. */
 export function publishTargetsAt<T extends { artifactId: string; representationRevisionId: string }>(
   targets: readonly T[],
   versions: PublishItemVersions,
 ): T[] {
   return targets.map((t) => own(versions, t.representationRevisionId)
-    ? { ...t, representationRevisionId: versions[t.representationRevisionId]! } : t);
+    ? { ...t, representationRevisionId: publishRevisionAt(t.representationRevisionId, versions) } : t);
 }

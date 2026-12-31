@@ -22,6 +22,7 @@ const planned: unknown[] = [];
 
 vi.mock("@/lib/extension-mcp-registry", () => ({
   listExtensionMcpTools: () => listed,
+  refuseRegistration: (error: Error) => { throw error; },
   UNRESOLVED_EXTENSION_VERSION: "0.0.0-unresolved",
 }));
 vi.mock("@/lib/extension-edge-bound-serving", () => ({

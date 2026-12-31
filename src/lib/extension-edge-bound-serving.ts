@@ -115,6 +115,7 @@ import {
   type RetainedVersionKeyedObjectType,
   type VersionKeyedServeResult,
 } from "@/lib/extension-version-keyed-serving";
+import { refuseRegistration, runRegisteredHandler } from "@/lib/extension-mcp-registry";
 import {
   getExtensionCtxIdentity,
   type ExtensionCtxIdentity,
@@ -535,9 +536,9 @@ export async function dispatchExtensionMcpToolEdgeBound(
     }
     // Same detached-invocation semantics for the retained handler.
     const versionedHandler = served.value.handler;
-    return versionedHandler(input);
+    return runRegisteredHandler(() => versionedHandler(input));
   }
-  return globalHandler(input);
+  return runRegisteredHandler(() => globalHandler(input));
 }
 
 /**
@@ -582,7 +583,7 @@ export async function dispatchVersionedOnlyExtensionMcpTool(
     );
   }
   const versionedHandler = served.value.handler;
-  return versionedHandler(input);
+  return runRegisteredHandler(() => versionedHandler(input));
 }
 
 /**
@@ -682,50 +683,51 @@ export async function dispatchPlannedExtensionMcpTool(
   // S7 chokepoint).
   const globalHandler = planned.expected === "default" ? planned.tool.handler : undefined;
 
-  const decision = await resolveEdgeBoundExtensionVersion({ targetPackageName: packageName }, deps);
+  // A version that cannot be read stops the call before any handler too.
+  const decision = await resolveEdgeBoundExtensionVersion({ targetPackageName: packageName }, deps).catch(refuseRegistration);
   if (decision.kind === "refuse") {
-    throw new EdgeBoundMcpServeRefusal(decision.code, decision.message);
+    refuseRegistration(new EdgeBoundMcpServeRefusal(decision.code, decision.message));
   }
   if (planned.expected === "default") {
     if (decision.kind === "versioned") {
-      throw new EdgeBoundMcpServeRefusal(
+      refuseRegistration(new EdgeBoundMcpServeRefusal(
         "EDGE_BOUND_PLAN_DRIFT",
         `edge-bound serving refused — MCP tool "${name}" was advertised (and its input validated) ` +
           `against the DEFAULT registration of ${packageName}, but the caller's resolved edge now ` +
           `pins ${packageName}@${decision.version}; refusing rather than crossing schema/handler ` +
           `versions (retry re-plans against the current edges)`,
-      );
+      ));
     }
     planned.beforeHandler?.();
-    return globalHandler!(input);
+    return runRegisteredHandler(() => globalHandler!(input));
   }
   if (decision.kind !== "versioned" || decision.version !== planned.version) {
-    throw new EdgeBoundMcpServeRefusal(
+    refuseRegistration(new EdgeBoundMcpServeRefusal(
       "EDGE_BOUND_PLAN_DRIFT",
       `edge-bound serving refused — MCP tool "${name}" was advertised (and its input validated) ` +
         `against ${packageName}@${planned.version}, but the caller's edge now resolves to ` +
         `${decision.kind === "versioned" ? `${packageName}@${decision.version}` : "the default/no pin"}; ` +
         `refusing rather than crossing schema/handler versions (retry re-plans against the current edges)`,
-    );
+    ));
   }
   const served = resolveVersionKeyedMcpTool(packageName, planned.version, name);
   if (served.kind === "refuse") {
-    throw new EdgeBoundMcpServeRefusal(
+    refuseRegistration(new EdgeBoundMcpServeRefusal(
       served.code,
       `edge-bound serving refused for MCP tool "${name}" — ${served.message}`,
-    );
+    ));
   }
   if ("registration" in planned && served.value !== planned.registration) {
-    throw new EdgeBoundMcpServeRefusal(
+    refuseRegistration(new EdgeBoundMcpServeRefusal(
       "EDGE_BOUND_PLAN_DRIFT",
       `edge-bound serving refused — MCP tool "${name}" of ${packageName}@${planned.version} was ` +
         `re-registered by another load since it was planned; refusing rather than running other bytes ` +
         `than the ones admitted (retry re-plans against the current registration)`,
-    );
+    ));
   }
   const versionedHandler = served.value.handler;
   planned.beforeHandler?.();
-  return versionedHandler(input);
+  return runRegisteredHandler(() => versionedHandler(input));
 }
 
 // ---------------------------------------------------------------------------
