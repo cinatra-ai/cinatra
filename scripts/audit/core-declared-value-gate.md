@@ -232,7 +232,7 @@ are not read:
   name or an email address. A path without these signs, such as `/campaign`, is text;
 - a run that touches a `{...}`, because the braces can hold more of the word: `campaign{ending}`,
   `@{scope}/campaign`. JSX drops a line break beside braces, so a run on the line before or after
-  touches them too. `{" "}` is a space and touches nothing;
+  touches them too, unless another space, such as a no-break space, stands between. `{" "}` is a space and touches nothing;
 - an entity, such as `&nbsp;` or `&copy;`. No phrase reaches over it, and it ends a word, also when it
   stands for a letter.
 

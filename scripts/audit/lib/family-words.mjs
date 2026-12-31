@@ -72,15 +72,15 @@ const VALUE = "\uFFFC";
 const continues = (node) => Boolean(node) && ts.isJsxExpression(node)
   && !(node.expression && ts.isStringLiteral(node.expression) && /^\s+$/u.test(node.expression.text));
 
-/** The text between two tags or braces. JSX drops the space at its ends when a line break stands
- *  there, so a `{...}` on the next line touches it too. The length stays, for the line numbers. */
+/** The text between two tags or braces. JSX drops spaces, tabs and line breaks at its ends when a line
+ *  break stands there, so a `{...}` on the next line touches it too. Any other space stays. The length stays, for the line numbers. */
 function jsxText(node) {
   const { children } = node.parent;
   const index = children.indexOf(node);
   const touch = (run) => VALUE.repeat(run.length);
   let text = node.text;
-  if (continues(children[index - 1])) text = text.replace(/^(?:\s*[\r\n]\s*|(?=\S))\S*/u, touch);
-  if (continues(children[index + 1])) text = text.replace(/(?<!\S)\S*(?:\s*[\r\n]\s*|(?<=\S))$/u, touch);
+  if (continues(children[index - 1])) text = text.replace(/^(?:[ \t]*[\r\n][ \t\r\n]*|(?=\S))\S*/u, touch);
+  if (continues(children[index + 1])) text = text.replace(/(?<!\S)\S*(?:[ \t]*[\r\n][ \t\r\n]*|(?<=\S))$/u, touch);
   return text;
 }
 
