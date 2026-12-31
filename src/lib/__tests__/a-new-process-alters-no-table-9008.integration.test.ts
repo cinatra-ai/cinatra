@@ -317,6 +317,11 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
     { what: "a membership table without its index", change: `DROP INDEX public.member_org_user_uniq` },
     { what: "a session table that came after the setup", change: `ALTER TABLE public."session" DROP COLUMN cinatra_db_created_at` },
     { what: "a setup that put the NOT NULL of the skill packages off", change: `ALTER TABLE "${schema}".skill_packages ALTER COLUMN owner_scope DROP NOT NULL` },
+    {
+      what: "a setup that put the validation of a foreign key off",
+      change: `ALTER TABLE "${schema}".agent_versions DROP CONSTRAINT agent_versions_template_id_fkey, ADD CONSTRAINT agent_versions_template_id_fkey
+        FOREIGN KEY (template_id) REFERENCES "${schema}".agent_templates (id) ON DELETE RESTRICT NOT VALID`,
+    },
   ])("$what is brought up to date once", async ({ change }) => {
     await startHere();
     await db.query(change);
@@ -324,6 +329,7 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
     expect(await rows(`SELECT 1 WHERE to_regclass('public.member_org_user_uniq') IS NOT NULL`)).toHaveLength(1);
     expect(await rows(`SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'session' AND column_name = 'cinatra_db_created_at'`)).toHaveLength(1);
     expect(await rows(`SELECT 1 FROM information_schema.columns WHERE table_schema = '${schema}' AND table_name = 'skill_packages' AND column_name = 'owner_scope' AND is_nullable = 'NO'`)).toHaveLength(1);
+    expect(await rows(`SELECT convalidated FROM pg_constraint WHERE conrelid = '"${schema}".agent_versions'::regclass AND conname = 'agent_versions_template_id_fkey'`)).toEqual([{ convalidated: true }]);
     await expectUpToDate();
   });
 

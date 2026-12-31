@@ -23,9 +23,10 @@ const UNREADABLE = "a form that this file does not read";
  *  of a trigger function is left out: it runs when a row changes, not because the setup sent it.
  *
  *  This is no full reader of SQL. It knows the forms that the list uses, and a text with any
- *  other one (a block comment, an escape string, a body that is not in dollar quotes, a sign
+ *  other one (a block comment, an escape string, a quoted name that is not made of letters,
+ *  digits, _, - and $, a body that is not in dollar quotes, a dollar quote in a body, a sign
  *  outside ASCII, a carriage return) is UNREADABLE and fails both checks below. */
-function statementsOf(sql: string): string[] {
+function statementsOf(sql: string, inBody = false): string[] {
   const found: string[] = [""];
   for (let at = 0; at < sql.length; ) {
     PIECE.lastIndex = at;
@@ -39,15 +40,15 @@ function statementsOf(sql: string): string[] {
       found.push("");
     } else if (/^\$.*\$$/.test(piece)) {
       const end = sql.indexOf(piece, at);
-      if (end < 0) return [UNREADABLE];
+      if (end < 0 || inBody) return [UNREADABLE];
       const isBody = /^do\s*$/i.test(before) || (isFunction(before) && /\bas\s*$/i.test(before));
-      const body = isBody && !/\breturns\s+trigger\b/i.test(before) ? statementsOf(sql.slice(at, end)) : [];
+      const body = isBody && !/\breturns\s+trigger\b/i.test(before) ? statementsOf(sql.slice(at, end), true) : [];
       if (body.includes(UNREADABLE)) return [UNREADABLE];
       found[found.length - 1] += isBody ? `{ ${body.join(" ; ")} }` : "''";
       at = end + piece.length;
-    } else if (piece.length > 1 && piece.startsWith("'")) {
-      if (/\b(e|b|x|n|u&)$/i.test(before)) return [UNREADABLE];
-      found[found.length - 1] += "''";
+    } else if (piece.length > 1 && /^['"]/.test(piece)) {
+      if (/(\w|&)$/.test(before) || (piece.startsWith('"') && !/^"[\w$-]+"$/.test(piece))) return [UNREADABLE];
+      found[found.length - 1] += piece.startsWith('"') ? piece : "''";
     } else {
       if (/^['"$\\]$|^[^\x20-\x7e\n\t]$/.test(piece) || (piece === "*" && before.endsWith("/"))) return [UNREADABLE];
       found[found.length - 1] += piece;
@@ -71,11 +72,16 @@ const changesSchema = (text: string) =>
   statementsOf(text).some((sql) => sql === UNREADABLE || /\b(alter|create|drop|truncate|reindex|execute|comment\s+on|lock\s+table)\b/i.test(sql));
 
 /** The statements of a list that may change rows: also one that names, wherever it does, a
- *  function of the list that changes them. */
+ *  function of the list that changes them, or a function that names such a one. */
 function rowChangesIn(list: string[]): string[] {
-  const names = list.filter(mayChangeRows).flatMap(statementsOf).flatMap((sql) => /^create\s+(?:or\s+replace\s+)?(?:function|procedure)\s+[^(]*?(\w+)"?\s*\(/i.exec(sql)?.[1] ?? []);
-  const named = new RegExp(`\\b(${["(?!)", ...names].join("|")})\\b`, "i");
-  return list.filter((text) => mayChangeRows(text) || statementsOf(text).some((sql) => named.test(sql)));
+  let found = list.filter(mayChangeRows);
+  for (let before = -1; before !== found.length; ) {
+    before = found.length;
+    const names = found.flatMap((text) => statementsOf(text)).flatMap((sql) => (isFunction(sql) ? (/([\w$-]+)"?\s*\(/.exec(sql)?.[1] ?? []) : []));
+    const isOne = (word: string) => names.some((name) => name.toLowerCase() === word.toLowerCase());
+    found = list.filter((text) => mayChangeRows(text) || statementsOf(text).some((sql) => (sql.match(/[\w$-]+/g) ?? []).some(isOne)));
+  }
+  return found;
 }
 
 const fingerprint = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
@@ -124,6 +130,7 @@ describe("the statements of the setup that every new process sends", () => {
     ["an approved call a second time", undefined, 'SELECT "cinatra"._decollide_team_slugs()'],
     ["an approved call after a CREATE", undefined, 'CREATE TABLE t (a int); SELECT "cinatra"._decollide_team_slugs()'],
     ["an approved call in an expression", undefined, 'DO $$ DECLARE a text; BEGIN a := "cinatra"._decollide_team_slugs(); END $$'],
+    ["an approved call in a function that a block calls", undefined, 'CREATE FUNCTION g() RETURNS void LANGUAGE plpgsql AS $$ DECLARE a text; BEGIN a := "cinatra"._decollide_team_slugs(); END $$'],
     ["a block after a trigger function", undefined, `${TRIGGER} $f$ BEGIN RETURN NEW; END $f$; DO $$ BEGIN DELETE FROM t; END $$`],
     ["a block after a trigger function in quotes", undefined, `${TRIGGER} 'BEGIN RETURN NEW; END'; DO $$ BEGIN DELETE FROM t; END $$`],
   ])("%s is not approved", (_way, instead, text) => {
@@ -176,6 +183,11 @@ describe("the statements of the setup that every new process sends", () => {
     "CREATE FUNCTION f() RETURNS void LANGUAGE sql BEGIN ATOMIC SELECT 1; END",
     "COMMENT ON TABLE t IS E'it\\'s -- old'",
     "COMMENT ON TABLE t IS U&'\\0027'",
+    'DO $$ DECLARE a text; BEGIN a := U&"repair\\005frows"(); END $$',
+    "DO $$ BEGIN RAISE NOTICE $m$--$m$; ALTER TABLE t ADD COLUMN a text; END $$",
+    "DO $$ BEGIN DO $b$ BEGIN DELETE FROM t; END $b$; END $$",
+    'CREATE FUNCTION f("returns trigger" int) RETURNS void LANGUAGE sql AS $$ DELETE FROM t $$',
+    'CREATE FUNCTION "f{}"() RETURNS void LANGUAGE sql AS \'DELETE FROM t\'',
     "ALTER TABLE t ADD CHECK (a <> $é$--$é$)",
     "ALTER TABLE t ADD CHECK (a <> $x$ open)",
     "ALTER TABLE é$x$ ADD COLUMN a text",
@@ -190,7 +202,6 @@ describe("the statements of the setup that every new process sends", () => {
     "create or replace function f() returns trigger language plpgsql as $body$ begin delete from t; end $body$",
     "CREATE TABLE t (a text) -- UPDATE t SET a = 1",
     "ALTER TABLE t ADD CHECK (a IN ('update', 'delete from'))",
-    "DO $$ BEGIN RAISE NOTICE $m$--$m$; ALTER TABLE t ADD COLUMN a text; END $$",
   ])("a change of the schema alone is not taken for one: %j", (text) => {
     expect(mayChangeRows(text)).toBe(false);
     expect(changesSchema(text)).toBe(true);
