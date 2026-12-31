@@ -1,0 +1,59 @@
+import "server-only";
+
+// ---------------------------------------------------------------------------
+// WHICH REVISION A PUBLISH CARD SHOWS OF EACH ITEM (cinatra#7468). A revision a person saved after the review is shown,
+// and can be allowed, only where the step really sends it: the tools the step may call state in their own registration
+// that the host reads the text they send from the released revision (`outward.bind.revisionText`). For every other step
+// the card stays at the recorded revisions, so no card offers an Allow that the call would refuse.
+// ---------------------------------------------------------------------------
+
+import type { PublishItemVersions } from "./publish-decision-card";
+import { readPublishItemVersions, readRunBoundGraph, type PublishDecisionRow } from "./publish-decision-store";
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * True only when the publishing step `nodeId` of the run's bound graph is one step that names its tools, at least one
+ * of them sends the text of the released revision, and every other one only reads. The tools are read from the
+ * registrations that serve this run; none is named here. Anything that cannot be read is false.
+ */
+export async function publishStepSendsReleasedText(runId: string, nodeId: string): Promise<boolean> {
+  try {
+    const source = await readRunBoundGraph(runId);
+    if (source === null) return false;
+    const document: unknown = JSON.parse(source);
+    const components = isObject(document) ? document.$referenced_components : null;
+    const node = isObject(components) && Object.hasOwn(components, nodeId) ? components[nodeId] : null;
+    // A node that holds steps of its own, or that calls another agent, is not read here.
+    if (!isObject(node) || node.component_type !== "ApiNode" || typeof node.id !== "string") return false;
+    const { findPublishingAncestor } = await import("./validate-oas-runtime-invariants");
+    const holder = findPublishingAncestor(document, node.id);
+    if (holder.kind !== "resolved" || holder.nodeId !== nodeId) return false;
+    const { readTrustedStepToolDeclaration } = await import("./agent-run-serde");
+    const step = readTrustedStepToolDeclaration(source, node.id);
+    if (step.kind !== "declared") return false;
+    const { readRunToolStatements } = await import("@/lib/extension-self-mcp");
+    let sends = false;
+    for (const tool of step.tools) {
+      const stated = await readRunToolStatements(tool, runId);
+      if (stated === null) return false;
+      if (typeof stated.declaredOutward?.bind?.revisionText === "string") sends = true;
+      else if (!stated.onlyReads) return false;
+    }
+    return sends;
+  } catch {
+    return false;
+  }
+}
+
+/** The revisions the card of this decision shows its items at: see readPublishItemVersions and the rule above. */
+export async function readShownItemVersions(
+  orgId: string,
+  decision: Pick<PublishDecisionRow, "runId" | "nodeId" | "status" | "declaredRows" | "surfacedValues" | "releasedItems">,
+): Promise<PublishItemVersions> {
+  const versions = await readPublishItemVersions(orgId, decision);
+  // An answered card stands at what its release recorded.
+  if (decision.status !== "parked" || Object.keys(versions).length === 0) return versions;
+  return (await publishStepSendsReleasedText(decision.runId, decision.nodeId)) ? versions : {};
+}

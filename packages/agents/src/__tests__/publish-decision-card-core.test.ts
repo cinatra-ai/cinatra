@@ -26,6 +26,10 @@ const decisions = vi.hoisted(() => ({
 }));
 vi.mock("../publish-decision-store", () => decisions);
 
+// cinatra#7468: which revision each item is shown at has its own suite (publish-item-versions.test.ts).
+const shownItems = vi.hoisted(() => ({ readShownItemVersions: vi.fn() }));
+vi.mock("../publish-item-versions", () => shownItems);
+
 const access = vi.hoisted(() => ({
   PUBLISH_DECISION_ITEMS_NOT_SHOWN: "publish_decision_items_not_shown",
   PUBLISH_REVIEW_NOT_APPROVED: "publish_review_not_approved",
@@ -53,7 +57,12 @@ import {
   publishDecisionCardStateForWidgetRun,
   resolvePublishDecisionCardStateForActor,
 } from "../publish-decision-card-core";
-import { decodeLifecycleGateRef, decodePublishDecisionIslandRef } from "@/lib/lifecycle/lifecycle-card-ref";
+import {
+  decodeLifecycleGateRef,
+  decodePublishDecisionIslandRef,
+  encodePublishDecisionIslandRef,
+  publishItemVersionsKey,
+} from "@/lib/lifecycle/lifecycle-card-ref";
 
 const WHO = {
   actor: { actorType: "human" as const, source: "ui" as const, userId: "user-a" },
@@ -88,6 +97,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   storeMock.readAgentRunById.mockResolvedValue(RUN);
   storeMock.readAgentTemplateById.mockResolvedValue(TEMPLATE);
+  shownItems.readShownItemVersions.mockResolvedValue({});
   decisions.readLatestDecisionForRun.mockResolvedValue(decision());
   access.enforcePublishDecisionAccess.mockResolvedValue({ run: RUN, deciderId: "user-a", authority: {} });
   access.releasedPublishAwaitsResume.mockResolvedValue(false);
@@ -404,6 +414,29 @@ describe("the artifacts row (C1b)", () => {
 
   beforeEach(() => storeMock.readAgentTemplateById.mockResolvedValue(WITH_ARTIFACTS));
 
+  it("names in the row's ref the revisions the row stands for, the corrected one when a person saved it (cinatra#7468)", async () => {
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows: WITH_ARTIFACTS.publishRows.post, surfacedValues: { title: "About us", page: TARGETS } }));
+    shownItems.readShownItemVersions.mockResolvedValue({ "rev-1": "rev-9" });
+    const state = await read();
+    if (state.state !== "pending") throw new Error("expected a pending card");
+    const row = state.rows[1] as { ref: string };
+    expect(decodePublishDecisionIslandRef(row.ref)?.versions).toBe(
+      publishItemVersionsKey([{ artifactId: "art-1", representationRevisionId: "rev-9" }]));
+    expect(shownItems.readShownItemVersions).toHaveBeenCalledWith("org-1", expect.objectContaining({ id: "d1" }));
+    // One reading for the ref and the headers: the names above the preview are asked for exactly the same revisions.
+    expect(shownItems.readShownItemVersions).toHaveBeenCalledTimes(1);
+    expect(proven.readProvenPublishDecisionSubject).toHaveBeenLastCalledWith(
+      expect.objectContaining({ input: "page", versions: decodePublishDecisionIslandRef(row.ref)?.versions }));
+  });
+
+  it("shows the recorded revisions when the corrected ones cannot be read (cinatra#7468)", async () => {
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows: WITH_ARTIFACTS.publishRows.post, surfacedValues: { page: TARGETS } }));
+    shownItems.readShownItemVersions.mockRejectedValue(new Error("read failed"));
+    const state = await read();
+    if (state.state !== "pending") throw new Error("expected a pending card");
+    expect(decodePublishDecisionIslandRef((state.rows[0] as { ref: string }).ref)?.versions).toBe(publishItemVersionsKey(TARGETS));
+  });
+
   it("draws the row with a publish-decision island ref that names the run, the decision and the input", async () => {
     decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows: WITH_ARTIFACTS.publishRows.post, surfacedValues: { title: "About us", page: TARGETS } }));
     const state = await read();
@@ -411,7 +444,8 @@ describe("the artifacts row (C1b)", () => {
     expect(state.rows[0]).toEqual({ label: "Title", value: "About us" });
     const row = state.rows[1] as { kind: string; label: string; ref: string; islandSrc: null };
     expect(row).toMatchObject({ kind: "artifacts", label: "Proposed page", islandSrc: null });
-    expect(decodePublishDecisionIslandRef(row.ref)).toEqual({ runId: "run-1", decisionId: "d1", input: "page" });
+    expect(decodePublishDecisionIslandRef(row.ref)).toEqual({ runId: "run-1", decisionId: "d1", input: "page",
+      versions: publishItemVersionsKey(TARGETS) });
     // Not a gate ref, and no target id travels in the ref.
     expect(decodeLifecycleGateRef(row.ref)).toBeNull();
     expect(row.ref).not.toContain("rev-1");
@@ -488,7 +522,8 @@ describe("the artifacts row (C1b)", () => {
     const state = await read();
     if (state.state !== "approved") throw new Error("expected an approved card");
     const row = state.rows[0] as { ref: string };
-    expect(decodePublishDecisionIslandRef(row.ref)).toEqual({ runId: "run-1", decisionId: "d1", input: "page" });
+    expect(decodePublishDecisionIslandRef(row.ref)).toEqual({ runId: "run-1", decisionId: "d1", input: "page",
+      versions: publishItemVersionsKey(TARGETS) });
   });
 });
 
@@ -538,7 +573,7 @@ describe("a decision's rows are the ones its template declared at the park (revi
     if (card.state !== "pending") throw new Error("expected a pending card");
     const row = card.rows[0] as { kind: string; label: string; ref: string };
     expect(row).toMatchObject({ kind: "artifacts", label: "Proposed page", islandSrc: null });
-    expect(decodePublishDecisionIslandRef(row.ref)).toEqual({ runId: "run-1", decisionId: "d1", input: "page" });
+    expect(decodePublishDecisionIslandRef(row.ref)).toMatchObject({ runId: "run-1", decisionId: "d1", input: "page" });
   });
 
   it("shows no rows without a recorded declaration, even after recompilation", async () => {
@@ -571,6 +606,14 @@ describe("the card's answer (cinatra#4758)", () => {
     expect(await decideFor("decidePublishDecisionCardForActor")({ runId: "run-1", decisionId: "d1", answer: "approve", note: "" }, WHO)).toBe("decided");
     expect(access.approvePublishDecision).toHaveBeenCalledWith({ runId: "run-1", decisionId: "d1", actorContext: WHO.actor, roleHints: WHO.roleHints });
     expect(access.declinePublishDecision).not.toHaveBeenCalled();
+  });
+
+  it("hands Allow the revisions of the refs the card showed, those of this run's decision only (cinatra#7468)", async () => {
+    const ref = (over: Record<string, string>) =>
+      encodePublishDecisionIslandRef({ runId: "run-1", decisionId: "d1", input: "page", versions: "shown-1", ...over })!;
+    const shown = [ref({}), ref({ runId: "run-2", input: "other" }), ref({ decisionId: "d2", input: "third" }), "not-a-ref"];
+    await decideFor("decidePublishDecisionCardForActor")({ runId: "run-1", decisionId: "d1", answer: "approve", shown } as never, WHO);
+    expect((access.approvePublishDecision.mock.calls[0]![0] as { shownVersions?: unknown }).shownVersions).toEqual({ page: "shown-1" });
   });
 
   it("Do not allow stops the run through the decline road, with the note recorded, and is decided", async () => {
@@ -618,6 +661,7 @@ describe("the card's answer (cinatra#4758)", () => {
     ["no run id", { runId: "", answer: "approve" }],
     ["an unknown answer", { runId: "run-1", decisionId: "d1", answer: "publish" }],
     ["a note that is not text", { runId: "run-1", decisionId: "d1", answer: "decline", note: 7 }],
+    ["more shown refs than a card holds", { runId: "run-1", decisionId: "d1", answer: "approve", shown: ["a", "b", "c", "d", "e"] }],
     ["no decision (an answer must name the decision the card shows)", { runId: "run-1", answer: "approve" }],
     ["an empty decision", { runId: "run-1", decisionId: "", answer: "decline" }],
   ])("%s is failed, and no road is taken", async (_label, input) => {
