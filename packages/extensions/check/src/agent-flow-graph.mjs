@@ -63,7 +63,7 @@ const APINODE_PLACEHOLDER_SOURCES = [
  *   startNodeRef: string,
  *   startHidden: string[],
  *   endNodeRef: string,
- *   endNode: { outputTitles: string[] } | null,
+ *   endNode: { outputTitles: string[], defaultedOutputs: Set<string> } | null,
  *   apiNodes: Array<{
  *     id: string,
  *     inputTitles: string[],
@@ -158,18 +158,19 @@ export function extractFlow(raw, around = null) {
 
   const startNodeRef = nameOf(raw.start_node) ?? "start";
   const listedNodes = Array.isArray(raw.nodes) ? new Set(raw.nodes.flatMap(nameOfListedNode)) : null;
-  // An end step that the flow does not list is not part of it; it is read only when no other is there.
-  const endNodes = listEndNodes(raw);
-  const endNode = endNodes.find(({ id }) => listedNodes?.has(id)) ?? endNodes[0] ?? null;
-  const endNodeRef = endNode?.id ?? "end";
-
   const refs = isPlainObject(raw.$referenced_components)
     ? raw.$referenced_components
     : {};
 
   const startHidden = extractStartStringList(refs[startNodeRef], "hidden");
 
+  /** @type {ComponentScope} */
+  const components = { own: refs, around, calls: new Map() };
+  const [endNodeRef, endNode] = endNodeOf(components, listedNodes) ?? ["end", null];
+
   const apiNodes = Object.entries(refs).flatMap(([id, value]) => (isApiNode(value) ? [extractApiNode(id, value)] : []));
+
+  for (const node of apiNodes) components.calls.set(node.id, node);
 
   const dfesRaw = Array.isArray(raw.data_flow_connections)
     ? raw.data_flow_connections
@@ -198,10 +199,13 @@ export function extractFlow(raw, around = null) {
     startNodeRef,
     startHidden,
     endNodeRef,
-    endNode: endNode ? { outputTitles: endNode.outputTitles } : null,
+    endNode: endNode && {
+      outputTitles: outputTitlesOf(endNode) ?? [],
+      defaultedOutputs: new Set([...extractDefaultedTitles(endNode.inputs), ...extractDefaultedTitles(endNode.outputs)]),
+    },
     apiNodes,
     dfes,
-    components: { own: refs, around, calls: new Map(apiNodes.map((node) => [node.id, node])) },
+    components,
     listedNodes,
   };
 }
@@ -295,14 +299,49 @@ const DEFAULT_OUTPUTS = new Map([
  * @param {string} name
  * @returns {EdgeSource}
  */
-export function edgeSourceOf(flow, name) {
-  const node = componentOf(flow, name)?.component;
+function edgeSourceOf(flow, name) {
+  const node = componentOf(flow.components, name)?.component;
   if (!node) return { kind: "missing" };
   // The name of every type of step ends so, and that of no other component.
   if (typeof node.component_type !== "string" || !node.component_type.endsWith("Node")) return { kind: "no-step" };
   if (flow.listedNodes && !flow.listedNodes.has(name)) return { kind: "not-listed" };
   const outputs = outputTitlesOf(node);
   return outputs ? { kind: "step", outputs: new Set(outputs) } : { kind: "step" };
+}
+
+/**
+ * A reader of the data edges of this flow. For an edge whose source does not give the
+ * output that it names, it says why; pyagentspec refuses the whole flow for one such
+ * edge, also when the input has a default or another edge. Undefined for a sound edge,
+ * and for one whose source is written in place.
+ * @param {FlowComponent} flow
+ * @returns {(edge: FlowComponent["dfes"][number]) => { why: string, cure: string } | undefined}
+ */
+export function brokenEdgeReaderOf(flow) {
+  /** @type {Map<string, EdgeSource>} */
+  const sources = new Map();
+  return (edge) => {
+    if (!edge.sourceNamed) return undefined;
+    const name = edge.sourceNodeRef;
+    const source = sources.get(name) ?? edgeSourceOf(flow, name);
+    sources.set(name, source);
+    if (source.kind === "step") {
+      if (!source.outputs || source.outputs.has(edge.sourceOutput)) return undefined;
+      return {
+        why: `"${name}" has no output of that name`,
+        cure:
+          `Either name an output that the source node has in source_output, or declare ` +
+          `"${edge.sourceOutput}" in the outputs[] of the source node if it produces that value. ` +
+          `An ApiNode without outputs[] has the one output "response".`,
+      };
+    }
+    const why = {
+      missing: `the flow has no component "${name}"`,
+      "no-step": `"${name}" is not a step`,
+      "not-listed": `the flow does not list "${name}" in its nodes[]`,
+    }[source.kind];
+    return { why, cure: `Point source_node at a step in the nodes[] of the flow that produces the value.` };
+  };
 }
 
 /**
@@ -322,7 +361,7 @@ function outputTitlesOf(node) {
  * @returns {Set<string>}
  */
 export function startOutputsOf(flow) {
-  if (componentOf(flow, flow.startNodeRef)?.component.component_type !== "StartNode") return new Set();
+  if (componentOf(flow.components, flow.startNodeRef)?.component.component_type !== "StartNode") return new Set();
   const source = edgeSourceOf(flow, flow.startNodeRef);
   return (source.kind === "step" && source.outputs) || new Set();
 }
@@ -391,12 +430,12 @@ function extractApiNode(id, apiNode) {
 /**
  * The component of this name that a flow refers to: its own, else that of the nearest
  * flow around it.
- * @param {FlowComponent} flow
+ * @param {ComponentScope} components
  * @param {string} name
  * @returns {{ component: Record<string, unknown>, scope: ComponentScope } | undefined}
  */
-function componentOf(flow, name) {
-  for (let scope = /** @type {ComponentScope | null} */ (flow.components); scope !== null; scope = scope.around) {
+function componentOf(components, name) {
+  for (let scope = /** @type {ComponentScope | null} */ (components); scope !== null; scope = scope.around) {
     const value = Object.hasOwn(scope.own, name) ? scope.own[name] : undefined;
     if (isPlainObject(value)) return { component: value, scope };
   }
@@ -412,7 +451,7 @@ function componentOf(flow, name) {
 export function listedCallsOf(flow) {
   if (!flow.listedNodes) return flow.apiNodes;
   return [...flow.listedNodes].flatMap((name) => {
-    const found = componentOf(flow, name);
+    const found = componentOf(flow.components, name);
     if (!found || !isApiNode(found.component)) return [];
     const { calls } = found.scope;
     const call = calls.get(name) ?? extractApiNode(name, found.component);
@@ -422,14 +461,18 @@ export function listedCallsOf(flow) {
 }
 
 /**
- * @param {Record<string, unknown>} raw
- * @returns {Array<{ id: string, outputTitles: string[] }>}
+ * The end step of a flow with its name: the first that the flow lists in its nodes, also
+ * one that stands with a flow around it. When it lists none, the first of its own.
+ * @param {ComponentScope} components
+ * @param {Set<string> | null} listedNodes
+ * @returns {[string, Record<string, unknown>] | undefined}
  */
-function listEndNodes(raw) {
-  const refs = isPlainObject(raw.$referenced_components) ? raw.$referenced_components : {};
-  return Object.entries(refs).flatMap(([id, value]) =>
-    isPlainObject(value) && value.component_type === "EndNode" ? [{ id, outputTitles: outputTitlesOf(value) ?? [] }] : [],
-  );
+function endNodeOf(components, listedNodes) {
+  for (const name of [...(listedNodes ?? []), ...Object.keys(components.own)]) {
+    const node = componentOf(components, name)?.component;
+    if (node?.component_type === "EndNode") return [name, node];
+  }
+  return undefined;
 }
 
 /**

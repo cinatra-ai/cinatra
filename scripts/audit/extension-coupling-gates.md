@@ -599,10 +599,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `$referenced_components`: `flow.step-inputs-not-as-used` (OAS-RUNTIME-001) and
      `flow.run-id-not-supplied` (OAS-RUNTIME-004) the ApiNodes, the second those
      that the flow lists in its `nodes`, also when they stand with a flow around it,
-     `flow.output-without-source` (OAS-RUNTIME-005) the first end node that the flow lists,
-     else the first one there is. A start step gives a value only when the flow lists it and it
-     has that output. The last one also
-     looks whether each edge into an output names a step that the flow lists in its
+     `flow.output-without-source` (OAS-RUNTIME-005) the first end node in the order of
+     the flow's `nodes`, also when it stands with a flow around it, else the first of its own. A start step gives a value only when the flow lists it and it
+     has that output. The last two also
+     look whether each edge into a run id or an output, one with a default too, names a step that the flow lists in its
      `nodes`, and an output that this step has: one of those it declares, or, when it
      has no `outputs`, the inputs of a start step or the output that the flow service
      gives an ApiNode, InputMessageNode or LlmNode. It takes the edge as good when a step

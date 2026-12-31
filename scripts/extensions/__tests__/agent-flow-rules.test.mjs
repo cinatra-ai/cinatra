@@ -315,7 +315,7 @@ const sending = ({ call = {}, inputs = FILLED_BY_PLATFORM, start = inputs, end =
   }, { inputs, data_flow_connections: edges, ...more });
 /** The flow with these further steps, which it lists in its nodes. */
 const withSteps = (components, change = {}) =>
-  sending({ ...change, components, more: { nodes: ["start", "call", ...Object.keys(components), "end"].map((name) => ({ $component_ref: name })), ...change.more } });
+  sending({ ...change, components, more: { nodes: ["start", "call", "end", ...Object.keys(components)].map((name) => ({ $component_ref: name })), ...change.more } });
 /** The flow whose answer comes from this output of a step `ask` of this form. */
 const answering = (node, output) => withSteps({ ask: { id: "ask", name: "ask", ...node } }, { edges: [RUN_EDGE, edge("ask", output, "end", "answer")] });
 const inside = (subflow) => ({ inner: { component_type: "FlowNode", id: "inner", subflow: { ...subflow, id: "sub" } } });
@@ -527,6 +527,45 @@ describe("what the flow service does not load or run is a warning of the check",
     expect(both(oas)).toEqual([]);
     oas.data_flow_connections = [RUN_EDGE];
     expect(seen(both(oas))).toEqual([[OUTPUT, at("end")]]);
+  });
+
+  it.each([
+    ["an input with a default", [input("agent_run_id", { default: "" })], []],
+    ["an input with a sound edge too", [input("agent_run_id")], [RUN_EDGE]],
+    ["an input with a default and a sound edge too", [input("agent_run_id", { default: "" })], [RUN_EDGE]],
+  ])("an edge from nowhere into the run id: %s", (_, inputs, sound) => {
+    const oas = (more) => sending({ call: { inputs }, edges: [...sound, ...more, edge("call", "body", "end", "answer")] });
+    for (const [from, output, why] of [["start", "typo", '"start" has no output of that name'], ["gone", "body", 'the flow has no component "gone"']]) {
+      const found = both(oas([edge(from, output, "call", "agent_run_id")]));
+      // red-first-expect: expected [] to deeply equal
+      expect(seen(found)).toEqual([[RUN, at("call")]]);
+      expect(found[0].detail).toContain(`sources it from output "${output}" of "${from}", but ${why}. `);
+    }
+    if (sound.length > 0) expect(both(oas([edge("call", "body", "call", "agent_run_id")]))).toEqual([]);
+  });
+
+  it("an output with a default needs no edge, and an edge from nowhere into it is still named", () => {
+    const end = [input("answer", { default: "" })];
+    // red-first-expect: to deeply equal []
+    expect(both(sending({ end, edges: [RUN_EDGE] }))).toEqual([]);
+    expect(seen(both(sending({ end, edges: [RUN_EDGE, edge("call", "text", "end", "answer")] })))).toEqual([[OUTPUT, at("end")]]);
+  });
+
+  it("reads the first end step in the order of the nodes, also one that stands with the flow around it", () => {
+    const names = (...list) => list.map((name) => ({ $component_ref: name }));
+    const endStep = (id, title) => ({ component_type: "EndNode", id, name: id, outputs: [input(title)] });
+    const two = sending({ edges: [RUN_EDGE, edge("call", "body", "alternate", "note")], more: { nodes: names("start", "call", "primary", "alternate") } });
+    const { start, call } = two.$referenced_components;
+    two.$referenced_components = { alternate: endStep("alternate", "note"), start, call, primary: endStep("primary", "answer") };
+    // red-first-expect: expected [] to deeply equal
+    expect(seen(both(two))).toEqual([[OUTPUT, at("primary")]]);
+    const sub = (output) => {
+      const held = sending({ edges: [RUN_EDGE, edge("call", output, "finish", "answer")], more: { nodes: names("start", "call", "finish") } });
+      delete held.$referenced_components.end;
+      return sending({ components: { ...inside(held), finish: endStep("finish", "answer") } });
+    };
+    expect(seen(both(sub("text")))).toEqual([[OUTPUT, at("finish", "sub")]]);
+    expect(both(sub("body"))).toEqual([]);
   });
 
   it("takes as space in a placeholder what Python takes, and nothing else", () => {

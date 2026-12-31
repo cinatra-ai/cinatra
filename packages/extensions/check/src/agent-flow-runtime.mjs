@@ -6,7 +6,7 @@
 // (cinatra#7021).
 
 import { gateLabel } from "./agent-flow.mjs";
-import { edgeSourceOf, GATE_INPUT_TITLE_RE, inferPlaceholderSet, isPlainObject, isPythonTruthy, listedCallsOf, startOutputsOf, walkComponentObjects } from "./agent-flow-graph.mjs";
+import { brokenEdgeReaderOf, GATE_INPUT_TITLE_RE, inferPlaceholderSet, isPlainObject, isPythonTruthy, listedCallsOf, startOutputsOf, walkComponentObjects } from "./agent-flow-graph.mjs";
 
 /** @typedef {import("./agent-flow.mjs").FlowFinding} FlowFinding */
 /** @typedef {import("./agent-flow-graph.mjs").FlowComponent} FlowComponent */
@@ -289,6 +289,7 @@ export function scanAgentRunIdPropagation(flow) {
   for (const edge of flow.dfes) {
     if (edge.destinationInput === "agent_run_id") addTo(runIdEdges, edge.destinationNodeRef, edge);
   }
+  const brokenEdge = brokenEdgeReaderOf(flow);
   // A call gets its values from the edges of the flow that lists it, so it is judged there.
   for (const node of listedCallsOf(flow)) {
     const runId = runIdOf(node);
@@ -337,10 +338,11 @@ export function scanAgentRunIdPropagation(flow) {
     // value, in which case pyagentspec accepts a missing DFE and uses the
     // default at runtime. (Many agents declare `"default": ""` defensively;
     // this is runtime-valid and the canonical auditor-agent pattern.)
+    // An edge that is there must still name an output that its source has.
     const hasInputDefault =
       node.inputsExplicit && node.inputDefaults.has("agent_run_id");
-    if (hasInputDefault) continue;
     const dfeInto = runIdEdges.get(node.id) ?? [];
+    if (dfeInto.length === 0 && hasInputDefault) continue;
     if (dfeInto.length === 0) {
       findings.push({
         code: "OAS-RUNTIME-004",
@@ -362,7 +364,7 @@ export function scanAgentRunIdPropagation(flow) {
 
     // Step 3: the DFE source must be a real StartNode-declared input,
     // either `cinatra_run_id` (canonical) or `agent_run_id` (legacy).
-    let satisfied = false;
+    let satisfied = hasInputDefault;
     for (const e of dfeInto) {
       if (e.sourceNodeRef !== flow.startNodeRef) continue;
       const src = e.sourceOutput;
@@ -387,6 +389,24 @@ export function scanAgentRunIdPropagation(flow) {
           `"agent_run_id" (legacy variant), and that name must appear in BOTH ` +
           `the Flow root inputs[] AND the StartNode inputs[] (and its outputs[], where it declares them), ` +
           `with the StartNode in the nodes[] of the flow. ${lists}`,
+        location: `$referenced_components.${node.id} (Flow "${flow.flowId}")`,
+        source: "deterministic",
+      });
+      continue;
+    }
+
+    // Step 4: each further edge must name an output that its source has.
+    const broken = dfeInto.find((edge) => brokenEdge(edge));
+    if (broken) {
+      const { why, cure } = /** @type {{ why: string, cure: string }} */ (brokenEdge(broken));
+      findings.push({
+        code: "OAS-RUNTIME-004",
+        severity: "blocker",
+        message:
+          `A DataFlowEdge into "agent_run_id" of ApiNode "${node.id}" sources it from ` +
+          `output "${broken.sourceOutput}" of "${broken.sourceNodeRef}", but ${why}. ` +
+          `pyagentspec's Flow loader will reject this at mount, also when the input has ` +
+          `a default or another edge. ${cure} See docs/developing-agents.md.`,
         location: `$referenced_components.${node.id} (Flow "${flow.flowId}")`,
         source: "deterministic",
       });
@@ -415,48 +435,22 @@ export function scanEndNodeOutputSources(flow) {
   for (const edge of flow.dfes) {
     if (edge.destinationNodeRef === flow.endNodeRef) addTo(edgesInto, edge.destinationInput, edge);
   }
-  /** @type {Map<string, import("./agent-flow-graph.mjs").EdgeSource>} */
-  const sources = new Map();
-  /** @type {(name: string) => import("./agent-flow-graph.mjs").EdgeSource} */
-  const sourceOf = (name) => {
-    const source = sources.get(name) ?? edgeSourceOf(flow, name);
-    sources.set(name, source);
-    return source;
-  };
-  /** @type {(edge: FlowComponent["dfes"][number]) => boolean} */
-  const isBroken = (edge) => {
-    if (!edge.sourceNamed) return false;
-    const source = sourceOf(edge.sourceNodeRef);
-    return source.kind !== "step" || source.outputs?.has(edge.sourceOutput) === false;
-  };
+  const brokenEdge = brokenEdgeReaderOf(flow);
   /** The first broken edge into each output that has edges; undefined when all are sound. */
-  const brokenInto = new Map([...edgesInto].map(([output, edges]) => [output, edges.find(isBroken)]));
+  const brokenInto = new Map([...edgesInto].map(([output, edges]) => [output, edges.find((edge) => brokenEdge(edge))]));
 
   for (const output of flow.endNode.outputTitles) {
     // (a) DFE feeds this output directly. Each such edge must name an output that its
     // source has: pyagentspec refuses the whole flow for one that does not.
     const broken = brokenInto.get(output);
     if (broken) {
-      const source = broken.sourceNodeRef;
-      const { kind } = sourceOf(source);
-      const missing = {
-        missing: `the flow has no component "${source}"`,
-        "no-step": `"${source}" is not a step`,
-        "not-listed": `the flow does not list "${source}" in its nodes[]`,
-        step: `"${source}" has no output of that name`,
-      }[kind];
-      const cure =
-        kind === "step"
-          ? `Either name an output that the source node has in source_output, or declare ` +
-            `"${broken.sourceOutput}" in the outputs[] of the source node if it produces that value. ` +
-            `An ApiNode without outputs[] has the one output "response".`
-          : `Point source_node at a step in the nodes[] of the flow that produces the value.`;
+      const { why, cure } = /** @type {{ why: string, cure: string }} */ (brokenEdge(broken));
       findings.push({
         code: "OAS-RUNTIME-005",
         severity: "blocker",
         message:
           `EndNode declares output "${output}" and a DataFlowEdge sources it from ` +
-          `output "${broken.sourceOutput}" of "${broken.sourceNodeRef}", but ${missing}. ` +
+          `output "${broken.sourceOutput}" of "${broken.sourceNodeRef}", but ${why}. ` +
           `pyagentspec's Flow loader will reject this at mount. ${cure} ` +
           `See docs/developing-agents.md.`,
         location: `$referenced_components.${flow.endNodeRef} (Flow "${flow.flowId}")`,
@@ -464,7 +458,8 @@ export function scanEndNodeOutputSources(flow) {
       });
       continue;
     }
-    if (edgesInto.has(output)) continue;
+    // An input with a default needs no edge.
+    if (edgesInto.has(output) || flow.endNode.defaultedOutputs.has(output)) continue;
     // (b) Same-named Flow input that trickles through StartNode (start.X → end.X
     // requires StartNode to declare it; the pyagentspec graph tolerates the
     // missing explicit edge in many cases as the loader auto-binds names).
