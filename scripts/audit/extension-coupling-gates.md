@@ -2057,9 +2057,19 @@ not match is not read.
 - **A port** (`CTX_ACCESS_RE`): the text `ctx.<name>`, in the start file and in
   each file it exports from with `export * from "./…"` or
   `export { … } from "./…"` (`LOCAL_REEXPORT_RE`), one step.
-- **The start file:** the text that `exports` gives for `cinatra.serverEntry`;
-  of an object its `default`, else its first text; without an entry there, the
-  path that `serverEntry` itself names.
+- **The start file:** the file that the loader takes (`declaredServerEntry`):
+  the target of the `exports` key that `cinatra.serverEntry` names, from a map of
+  conditions the value of `import`, else `default`, else `require`; without that
+  key the path that `serverEntry` itself names. Where the loader takes none, no
+  file is read, and `manifest.server-entry-unresolved` reports the package.
+- **The file of a name**, for the start file and what it exports from
+  (`namedFile`), in the order of the release build: the file itself; the name
+  with `.tsx`, `.ts`, `.jsx` or `.js`; for a name that ends in `.js` or `.jsx`
+  the `.ts` or `.tsx` file, in `.mjs` the `.mts` file, in `.cjs` the `.cts` file;
+  the index file of a folder. After these, the other endings of source code. A
+  named file that is no code file, such as JSON, is not read. Where no file
+  stands for the name a re-export writes, it is looked up again without its query
+  or fragment (`?…`, `#…`), as the release build does.
 - **The files** of the import, file system, environment and connector border
   rules: those that npm publishes, with the ending `.ts`, `.tsx`, `.mts`, `.cts`,
   `.mjs`, `.cjs`, `.js` or `.jsx`. The list is npm's own, taken from the archive of
@@ -2083,10 +2093,6 @@ not match is not read.
   with a type (`"…" as const`) and one before a second argument or a comma.
 - `ctx?.name`, `ctx!.name`, `(ctx as T).name`; the same three of `process`.
 - `export * as name from "./…"` in the start file.
-- The exact file that a re-export names: its ending is taken off first, so
-  `./boot.cjs` can give `boot.mjs`, and `./boot.service` is looked up as `boot`.
-- The conditions of `exports` in the order of the loader (`import`, `default`,
-  `require`).
 - npm's list in four further places: the rule on ports, which follows the start
   file; the three rules on a display entry that is not published, which compare the
   names in `files` as they are written; the model rule and the program files of an
@@ -2095,8 +2101,8 @@ not match is not read.
 
 These are reported today although nothing is wrong, and the next change stops it:
 a text in quotes, in a template or between tags that mentions an import, `ctx.name`
-or `process.env`; `export { type T } from "./…"`, which makes the other file a
-file of ports; and a re-export into a folder that is not entered.
+or `process.env`; and `export { type T } from "./…"`, which makes the other file
+a file of ports.
 
 **Not read, without a stage yet**
 
@@ -2111,6 +2117,14 @@ file of ports; and a re-export into a folder that is not entered.
   another name, and a function of another file that is called with it.
 - A file that the start file imports and then exports, and a second step of
   re-exports.
+- A re-exported folder whose own `package.json` names another file in `main`:
+  the release build takes that file, the rule reads the index file.
+- A name without ending that has a `.json` or `.css` file beside a `.mjs` or
+  `.cjs` file: the release build takes the former, the rule reads the latter.
+- A percent-encoded name is not decoded.
+- A map of `exports` under `cinatra.serverEntry` as the application's own bundle
+  reads it, by the condition `node` or by the order of the keys, where that
+  differs from the loader.
 - `process["env"]`, `const { env } = process`, `process` under another name,
   `env` from `node:process`, and `import.meta.env`.
 - `process.getBuiltinModule("fs")`, and packages that read files for the caller.
