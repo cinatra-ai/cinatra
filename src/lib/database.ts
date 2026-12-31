@@ -470,6 +470,44 @@ export function replaceSkillCatalogInDatabase(input: {
 }
 
 /**
+ * Changes the text, and the description when one is given, of ONE stored skill,
+ * with the digest its source names. It writes no other row and nothing else of
+ * this one, whatever a writer that does not move the generation token left there.
+ * Same lock, guards, token and reconcile request as a write of the whole catalog;
+ * the consent projection depends on neither text nor description.
+ *
+ * The file contents are stored before any row is locked: contents, then the
+ * catalog row, then the head row, as `captureSkillBundleFromDisk` takes them.
+ */
+export function updateSkillTextInDatabase(input: {
+  skillId: string;
+  content: string;
+  description?: string;
+  digest: string;
+  rowGuard: Array<{ text: string; values?: unknown[] }>;
+  lifecycleWrite: SkillLifecycleRevisionWrite;
+}) {
+  const { skillId, content, description, digest, lifecycleWrite: { revisionId, bundleFiles } } = input;
+  // All but the last query, which moves the head. The revision write below repeats them without effect.
+  const contents = bundleFiles ? buildRevisionBundleQueries(postgresSchema, { revisionId, skillId, files: bundleFiles }).slice(0, -1) : [];
+  runTransactionalBatch([
+    buildSkillUploadConsentLockQuery(postgresSchema),
+    ...contents,
+    ...input.rowGuard,
+    buildBumpSkillCatalogGenerationQuery(postgresSchema),
+    {
+      text: `UPDATE "${postgresSchema.replaceAll('"', '""')}"."skills"
+        SET payload = (jsonb_set(payload::jsonb, '{source,revision,value}', to_jsonb($2::text)) || $3::jsonb)::text
+        WHERE id = $1`,
+      values: [skillId, digest, JSON.stringify({ content, description, updatedAt: new Date().toISOString() })],
+    },
+    buildInsertReconcileOutboxQuery(postgresSchema, "catalog-write"),
+    ...buildSkillLifecycleRevisionQueries(postgresSchema, [input.lifecycleWrite]),
+  ]);
+  kickAnthropicSkillReconcileDrain();
+}
+
+/**
  * Consent-ledger writers (cinatra#2092, S5). Each runs as ONE transactional
  * batch: the ledger write, the recomputed `allowAnthropicUpload` projection,
  * the reconcile-outbox row, and the generation-token bump commit together —

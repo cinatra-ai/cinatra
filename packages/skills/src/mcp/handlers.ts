@@ -41,8 +41,8 @@ import { isWidgetChatSkillId } from "../extension-skill-resolver";
 import { buildUpsertRevisionWrite, computeSkillSourceRevision, isRuntimeDeliverableLifecycleState } from "../skill-source";
 import { commitSkillChange } from "../storage/git-commit";
 import { getAssignedSkillIdsForAgent, matchAgentsToSkills } from "@/lib/agents-store";
-import { readSkillLifecycleStates, replaceSkillCatalogInDatabase } from "@/lib/database";
-import { readCurrentSkillBundleFromDatabase, readSkillBundleHeadFromDatabase } from "@/lib/skill-bundle-store";
+import { postgresSchema, readSkillLifecycleStates, updateSkillTextInDatabase } from "@/lib/database";
+import { buildSkillBundleHeadUnmovedGuard, readCurrentSkillBundleFromDatabase, readSkillBundleHeadFromDatabase } from "@/lib/skill-bundle-store";
 // Fan out scoped re-evaluation jobs on install / personal-skill upsert events
 // and purge skill_matches rows on package uninstall.
 import {
@@ -329,11 +329,11 @@ class SkillEditError extends Error {}
 
 /**
  * Opens the file of a stored skill for writing, without changing it. All that
- * decides is read from the opened file: it is a regular file with one name, that
- * name is its stored place, and no other stored skill's path leads to it.
+ * decides is read from the opened file: it is a regular file with one name, and
+ * that name is its stored place.
  * Undefined when the skill has no `SKILL.md` in the store.
  */
-async function openSkillFile(skill: PersistedSkill, skills: readonly PersistedSkill[]): Promise<{ handle: FileHandle; isAtItsPlace: () => Promise<boolean> } | undefined> {
+async function openSkillFile(skill: PersistedSkill): Promise<{ handle: FileHandle; isAtItsPlace: () => Promise<boolean> } | undefined> {
   const root = path.resolve(getSkillStoreRootPath());
   const file = path.resolve(skill.sourcePath ?? "");
   if (!file.startsWith(root + path.sep) || path.basename(file) !== "SKILL.md") return undefined;
@@ -351,9 +351,6 @@ async function openSkillFile(skill: PersistedSkill, skills: readonly PersistedSk
       const found = await stat(at, { bigint: true }).catch(() => undefined);
       return found !== undefined && found.dev === opened.dev && found.ino === opened.ino;
     };
-    for (const other of skills) {
-      if (other.id !== skill.id && other.sourcePath && (await isOpened(other.sourcePath))) throw refused("is also the file of another skill");
-    }
     const isAtItsPlace = async () => {
       const [realRoot, real] = await Promise.all([root, file].map((at) => realpath(at).catch(() => undefined)));
       if (!realRoot || real !== path.join(realRoot, path.relative(root, file))) return false;
@@ -370,7 +367,8 @@ async function openSkillFile(skill: PersistedSkill, skills: readonly PersistedSk
 /**
  * Changes the text and the description of a stored skill, at its place in the
  * store, and nothing else of it. The new revision takes the recorded files, not
- * those in the folder: a rollback leaves the folder as it was.
+ * those in the folder: a rollback leaves the folder as it was. When other files
+ * are recorded before this save, it fails as when the catalog has moved.
  *
  * The file is opened before the catalog is written, and the text goes into that
  * open file afterwards. The error says so when the write fails, when the file is
@@ -390,28 +388,25 @@ async function editStoredSkill(input: {
   rowGuard: Array<{ text: string; values: unknown[] }>;
 }): Promise<PersistedSkill | undefined> {
   const { skillId, content, rowGuard } = input;
-  const { skillPackages, skills } = await readSkillsCatalogSnapshot();
+  const { skills } = await readSkillsCatalogSnapshot();
   const stored = skills.find((skill) => skill.id === skillId);
-  const opened = stored && (await openSkillFile(stored, skills));
+  const opened = stored && (await openSkillFile(stored));
   if (!opened) return undefined;
   const { handle, isAtItsPlace } = opened;
   try {
     const digest = computeSkillSourceRevision(content);
-    const edited: PersistedSkill = {
-      ...stored,
-      content,
-      description: input.description?.trim() || stored.description,
-      source: stored.source && { ...stored.source, revision: { ...stored.source.revision, value: digest } },
-      updatedAt: new Date().toISOString(),
-    };
+    const description = input.description?.trim() || undefined;
     // The revision needs the digest also for a row that names no source; the row still names none.
-    const recorded = { ...edited, source: edited.source ?? { revision: { value: digest } } };
-    const revision = buildUpsertRevisionWrite(recorded, false, null, undefined, readCurrentSkillBundleFromDatabase(skillId)?.files);
-    replaceSkillCatalogInDatabase({
-      rowGuard,
-      skillPackages,
-      skills: skills.map((skill) => (skill === stored ? edited : skill)),
-      lifecycleWrites: [revision],
+    const source = { ...stored.source, revision: { ...stored.source?.revision, value: digest } };
+    const recorded = readCurrentSkillBundleFromDatabase(skillId);
+    const revision = buildUpsertRevisionWrite({ ...stored, content, source }, false, null, undefined, recorded?.files);
+    // The builder gives SKILL.md the default permissions; it keeps the recorded ones here.
+    const mode = recorded?.files.find((file) => file.path === "SKILL.md")?.mode;
+    const bundleFiles = revision.bundleFiles?.map((file) => (file.path === "SKILL.md" ? { ...file, mode } : file));
+    updateSkillTextInDatabase({
+      skillId, content, description, digest,
+      rowGuard: [...rowGuard, ...buildSkillBundleHeadUnmovedGuard(postgresSchema, skillId, recorded?.revisionId ?? null, revision.revisionId)],
+      lifecycleWrite: { ...revision, bundleFiles },
     });
     let failed: string | undefined;
     let current: PersistedSkill | undefined;
@@ -423,8 +418,8 @@ async function editStoredSkill(input: {
       current = (await readSkillsCatalogSnapshot()).skills.find((skill) => skill.id === skillId);
       const isThisSave =
         current?.content === content &&
-        current.description === edited.description &&
-        current.sourcePath === edited.sourcePath &&
+        current.description === (description ?? stored.description) &&
+        current.sourcePath === stored.sourcePath &&
         readSkillBundleHeadFromDatabase(skillId)?.revisionId === revision.revisionId;
       if (!isThisSave) failed = "the skill changed meanwhile";
       else if (!(await isAtItsPlace())) failed = "the file was moved";
@@ -435,7 +430,7 @@ async function editStoredSkill(input: {
     if (failed || !current) {
       throw new SkillEditError(`The new text of the skill "${stored.name}" was saved in the catalog, but the file of the skill may not hold the text of the catalog (${failed}). Save the skill again.`);
     }
-    commitSkillChange(`skill: save skill '${edited.name}'`).catch(() => undefined);
+    commitSkillChange(`skill: save skill '${stored.name}'`).catch(() => undefined);
     return current;
   } finally {
     await handle.close();

@@ -875,6 +875,12 @@ vi.mock("@/lib/database", async () => {
       hook?.();
       return db.replaceSkillCatalogInDatabase(input);
     },
+    updateSkillTextInDatabase(input: Parameters<Database["updateSkillTextInDatabase"]>[0]) {
+      const hook = beforeNextReplace;
+      beforeNextReplace = undefined;
+      hook?.();
+      return db.updateSkillTextInDatabase(input);
+    },
   };
 });
 
@@ -1059,6 +1065,11 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       const { readCurrentSkillBundleFromDatabase } = await import("../../skill-bundle-store");
       return Object.fromEntries(readCurrentSkillBundleFromDatabase(id)!.files.map((file) => [file.path, file.bytes.toString("utf8")]));
     }
+    /** The recorded permissions of those files. */
+    async function modes(id: string) {
+      const { readCurrentSkillBundleFromDatabase } = await import("../../skill-bundle-store");
+      return Object.fromEntries(readCurrentSkillBundleFromDatabase(id)!.files.map((file) => [file.path, file.mode]));
+    }
     async function edit(skillId: string, input: { userId?: string; platformRole?: string; content?: string; description?: string; atRightsCheck?: () => void } = {}) {
       const { createSkillsPrimitiveHandlers } = await import("../../../../packages/skills/src/mcp/handlers");
       const { userId = "admin", platformRole = "platform_admin", content = text, description } = input;
@@ -1097,11 +1108,13 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       await sync();
       const before = untouched(id);
       const recordedBefore = await recorded(id);
+      const modesBefore = await modes(id);
       if (Object.keys(others).length > 0) expect(recordedBefore).toEqual(others);
       for (const [content, description] of [[text, undefined], [text + "Once more.\n", "Described in the edit"]] as const) {
         const expected = description ?? before.row.description;
         expect(await edit(id, { content, description })).toMatchObject({ id, content, description: expected });
         expect(await recorded(id)).toEqual({ ...recordedBefore, "SKILL.md": content });
+        expect(await modes(id)).toEqual(modesBefore);
         for (const rebuild of [async () => undefined, sync]) {
           await rebuild();
           expect(stored(id)).toMatchObject({ content, source: { revision: { value: createHash("sha256").update(content).digest("hex") } } });
@@ -1208,7 +1221,6 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     const missing = "is missing at its stored place";
     const unusable = "cannot be written at its stored place";
     const notItsOwn = "is not a file of its own at its stored place";
-    const inUse = "is also the file of another skill";
 
     it.each<[string, string, (place: Place) => Promise<unknown>]>([
       ["the file is missing", missing, ({ file }) => rm(file)],
@@ -1258,23 +1270,6 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       const place = await atOwnPlace("Read only");
       await chmod(place.file, 0o444);
       await expectRefused(place.id, unusable);
-    }, 120_000);
-
-    it.each<[string, (one: Place, two: Place) => Promise<unknown>]>([
-      ["the same path", async (one, two) => patchSkill(two.id, { sourcePath: one.file })],
-      ["a link to the file", (one, two) => replace(two.file, (at) => symlink(one.file, at))],
-      ["a link to the folder", (one, two) => replace(two.folder, (at) => symlink(one.folder, at))],
-      ["a link that leads through another link and back up", async (one, two) => {
-        await mkdir(join(one.folder, "below"));
-        await symlink(join(one.folder, "below"), join(two.folder, "alias"));
-        await replace(two.file, (at) => symlink("alias/../SKILL.md", at));
-      }],
-    ])("changes nothing when another skill has the file by %s", async (way, arrange) => {
-      const name = (which: string) => which + "-" + way.replaceAll(" ", "-");
-      const [one, two] = [await atOwnPlace(name("One")), await atOwnPlace(name("Two"))];
-      await arrange(one, two);
-      expect(await readFile(stored(two.id).sourcePath, "utf8")).toBe(delivered);
-      await expectRefused(one.id, inUse);
     }, 120_000);
 
     it("saves in a store whose own folder is a link, and in a file that the server can write but not read", async () => {
@@ -1376,6 +1371,97 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       expect(await recorded(place.id)).toEqual({ "SKILL.md": text });
       expect(stored(place.id).source ?? null).toBeNull();
       expect(untouched(place.id)).toEqual(before);
+    }, 120_000);
+
+    /** Records files of a skill as the recording of its folder commits them. That does not move the marker of the catalog. */
+    async function recordFiles(id: string, set: Record<string, string>, permissions: Record<string, number> = {}, isRouter?: false) {
+      const { writeRevisionBundleToDatabase, readSkillBundleHeadFromDatabase } = await import("../../skill-bundle-store");
+      const revisionId = "bundle:" + createHash("sha256").update(id + JSON.stringify(set)).digest("hex");
+      return () => {
+        writeRevisionBundleToDatabase({ revisionId, skillId: id, files: bundleOf(set).map((file) => ({ ...file, isRouter, mode: permissions[file.path] })) }, { headGuard: "only-derived" });
+        expect(readSkillBundleHeadFromDatabase(id)?.revisionId).toBe(revisionId);
+      };
+    }
+    const forgetRecord = (id: string) => cleanup.query(`DELETE FROM "${db.postgresSchema}"."skill_bundle_heads" WHERE skill_id = $1`, [id]);
+
+    it.each([undefined, false] as const)("keeps the recorded permissions of every file, with SKILL.md marked %s", async (isRouter) => {
+      const { id } = await atOwnPlace("Permissions " + isRouter);
+      await forgetRecord(id);
+      (await recordFiles(id, files, { "SKILL.md": 0o600, "references/guide.md": 0o755 }, isRouter))();
+      const before = await modes(id);
+      expect(before).toEqual({ "SKILL.md": 0o600, "references/guide.md": 0o755, "references/more/list.md": 0o644 });
+      expect(await edit(id)).toMatchObject({ content: text });
+      expect(await recorded(id)).toEqual({ ...files, "SKILL.md": text });
+      expect(await modes(id)).toEqual(before);
+    }, 120_000);
+
+    it.each(["over an earlier record", "as the first record"])("keeps files that are recorded while it saves, %s", async (how) => {
+      const { id } = await atOwnPlace("Recorded " + how);
+      await forgetRecord(id);
+      if (how === "over an earlier record") (await recordFiles(id, files))();
+      const newer = { ...files, "references/guide.md": "# Newer guide\n", "references/added.md": "Added.\n" };
+      beforeNextReplace = await recordFiles(id, newer);
+      expect(await edit(id)).toMatchObject({ content: text });
+      expect(beforeNextReplace).toBeUndefined();
+      expect(await recorded(id)).toEqual({ ...newer, "SKILL.md": text });
+    }, 120_000);
+
+    /** Every row of both tables, with all its columns, by id. */
+    async function tables() {
+      const read = async (table: string) => (await cleanup.query(`SELECT id, to_jsonb(entry)::text AS entry FROM "${db.postgresSchema}"."${table}" entry`)).rows as Array<{ id: string; entry: string }>;
+      return Object.fromEntries([...(await read("skills")), ...(await read("skill_packages"))].map((row) => [row.id, row.entry]));
+    }
+    const setPayload = (id: string, payload: Record<string, unknown>) => cleanup.query(
+      `INSERT INTO "${db.postgresSchema}"."skills" (id, payload) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload`, [id, JSON.stringify(payload)],
+    );
+
+    it("waits for a recording that is half done, and saves on what it recorded", async () => {
+      const { buildRevisionBundleQueries } = await import("../../skill-bundle-store");
+      const { id } = await atOwnPlace("Half recorded");
+      await forgetRecord(id);
+      const content = text + "Not recorded yet.\n";
+      const newer = { ...files, "SKILL.md": content, "references/guide.md": "# Newer guide\n" };
+      const queries = buildRevisionBundleQueries(db.postgresSchema, { revisionId: "bundle:half-" + id, skillId: id, files: bundleOf(newer) }, { headGuard: "only-derived" });
+      const recorder = new Client({ connectionString: dbUrl });
+      await recorder.connect();
+      try {
+        // One script, as the save blocks this process: it stores the files, waits, and only then moves the current revision.
+        const script = queries.map(({ text: sql, values }) => sql.replaceAll(/\$(\d+)/g, (_, n) => recorder.escapeLiteral(String(values![Number(n) - 1]))));
+        script.splice(-1, 0, "SELECT pg_sleep(4)");
+        const recording = recorder.query(["BEGIN", ...script, "COMMIT"].join(";\n"));
+        recording.catch(() => undefined);
+        await vi.waitFor(async () => {
+          const { rows: waiting } = await cleanup.query("SELECT 1 FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND query LIKE $1", ["%bundle:half-%"]);
+          if (waiting.length !== 1) throw new Error("not half done yet");
+        }, 3_000);
+        const edited = await edit(id, { content });
+        await recording;
+        expect(edited).toMatchObject({ content });
+        expect(await recorded(id)).toEqual(newer);
+      } finally {
+        await recorder.end();
+      }
+    }, 120_000);
+
+    it("writes no other row, and leaves the rest of its own row exactly as stored", async () => {
+      const place = await atOwnPlace("As stored");
+      const { id: otherId } = await (await store()).upsertCustomSkill({ ownerUserId: "writer", agentId: "a", name: "Without level", content: "Mine." });
+      await setPayload("custom:own-place:unnamed", { id: "custom:own-place:unnamed", note: "no name" });
+      await cleanup.query(`UPDATE "${db.postgresSchema}"."skill_packages" SET skill_slug = 'as-registered' WHERE id = $1`, [stored(place.id).packageId]);
+      patchSkill(place.id, { level: undefined, scope: undefined, note: "kept" });
+      await setPayload(otherId, { ...stored(otherId), level: undefined, scope: undefined, note: "kept" });
+      await cleanup.query(`UPDATE "${db.postgresSchema}"."skill_packages" SET skill_slug = 'as-registered' WHERE id = $1`, [stored(place.id).packageId]);
+      const { [place.id]: _own, ...others } = await tables();
+      const before = stored(place.id);
+
+      expect(await edit(place.id)).toMatchObject({ content: text });
+      const { [place.id]: _edited, ...othersAfter } = await tables();
+      expect(othersAfter).toEqual(others);
+      const { content, updatedAt, source, ...after } = stored(place.id);
+      expect(content).toBe(text);
+      expect(updatedAt).not.toBe(before.updatedAt);
+      expect(source).toMatchObject({ revision: { value: createHash("sha256").update(text).digest("hex") } });
+      expect({ ...after, content: before.content, updatedAt: before.updatedAt, source: before.source }).toEqual(before);
     }, 120_000);
 
     it("does not find a skill that is only on disk", async () => {
