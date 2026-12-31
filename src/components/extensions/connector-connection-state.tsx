@@ -23,9 +23,10 @@ type State = {
   check: object | null;
 };
 
+/** Every known answer goes through here. A no drops the count, so that no later yes can bring it back. */
 function takeIn(state: State, reading: ConnectorReadinessReading): State {
   const { connected, connectedLabel, unknown } = reading;
-  return unknown ? { ...state, check: null } : { ...state, connected, connectedLabel, check: null };
+  return unknown ? { ...state, check: null } : { ...state, connected, connectedLabel: connected ? connectedLabel : undefined, check: null };
 }
 
 /**
@@ -34,12 +35,9 @@ function takeIn(state: State, reading: ConnectorReadinessReading): State {
  * one never does.
  */
 export function useConnectorConnectionState(reading: ConnectorReadinessReading | undefined) {
-  const [state, setState] = useState<State>({
-    reading,
-    connected: reading?.connected ?? false,
-    connectedLabel: reading?.connectedLabel,
-    check: null,
-  });
+  const [state, setState] = useState<State>(() =>
+    takeIn({ reading, connected: false, check: null }, reading ?? { connected: false }),
+  );
   if (reading && reading !== state.reading) {
     // An unknown reading leaves a check that runs alone: the check can still answer.
     setState({ ...(reading.unknown ? state : takeIn(state, reading)), reading });
@@ -51,7 +49,7 @@ export function useConnectorConnectionState(reading: ConnectorReadinessReading |
     checking: state.check !== null,
     /** An action has connected or disconnected. A count stays only while the connector stays connected. */
     setConnected: (connected: boolean) =>
-      setState((s) => takeIn(s, { connected, connectedLabel: s.connected && connected ? s.connectedLabel : undefined })),
+      setState((s) => takeIn(s, { connected, connectedLabel: s.connectedLabel })),
     /** Runs a check. One that fails, or whose answer is unknown, leaves the state as it was. */
     runCheck: async (read: () => Promise<ConnectorReadinessReading>) => {
       const check = {};

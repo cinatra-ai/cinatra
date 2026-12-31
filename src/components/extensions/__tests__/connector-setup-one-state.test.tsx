@@ -254,6 +254,12 @@ describe("a new reading of the server", () => {
     expect(page()).toEqual({ ...CONNECTED, box: "2" });
   });
 
+  it("takes the count away when it names none", async () => {
+    await draw({ reading: { connected: true, connectedLabel: "2" } });
+    await draw({ reading: { connected: true } });
+    expect(page()).toEqual(CONNECTED);
+  });
+
   it("changes nothing when it is unknown", async () => {
     await draw({ reading: { connected: false } });
     await connect();
@@ -268,4 +274,44 @@ it("a page that the host has no reading for starts as not connected, and Check c
   expect(calls).toEqual([]);
   await press(checkButton());
   expect(page()).toEqual(CONNECTED);
+});
+
+// Catches: a yes that brings back a count from before a no. Nobody counted again in between.
+describe("a count is gone after a no, whoever says the next yes", () => {
+  const NO: Array<[string, () => Promise<void>]> = [
+    ["the check of the connector", async () => { answers.check = () => Response.json({ result: { ready: false } }); await press(checkButton()); }],
+    ["a check that failed", async () => { answers.check = failed; await press(checkButton()); }],
+    ["a disconnect", () => disconnect()],
+    ["a new reading", () => draw({ reading: { connected: false } })],
+    ["a new reading that still names the count", () => draw({ reading: { connected: false, connectedLabel: "2" } })],
+  ];
+  const YES: Array<[string, () => Promise<void>]> = [
+    ["the check of the connector", async () => { answers.check = () => Response.json({ result: { ready: true } }); await press(checkButton()); }],
+    ["a connect", () => connect()],
+  ];
+
+  it.each(NO.flatMap(([no, sayNo]) => YES.map(([yes, sayYes]) => [no, yes, sayNo, sayYes] as const)))("%s, then %s", async (_no, _yes, sayNo, sayYes) => {
+    await draw({ reading: { connected: true, connectedLabel: "2" } });
+    await sayNo();
+    expect(page()).toEqual(NOT_CONNECTED);
+    await sayYes();
+    expect(page()).toEqual(CONNECTED);
+  });
+
+  it("the first reading, then the check of the connector", async () => {
+    await draw({ reading: { connected: false, connectedLabel: "2" } });
+    expect(page()).toEqual(NOT_CONNECTED);
+    await press(checkButton());
+    expect(page()).toEqual(CONNECTED);
+  });
+
+  it("the check of the host, then a connect", async () => {
+    const recheck = vi.fn(async () => ({ connected: false, connectedLabel: "2" }));
+    await draw({ reading: { connected: true, connectedLabel: "2" }, recheck }, NO_CHECK);
+    await press(checkButton());
+    expect(recheck).toHaveBeenCalledOnce();
+    expect(page()).toEqual(NOT_CONNECTED);
+    await connect();
+    expect(page()).toEqual(CONNECTED);
+  });
 });

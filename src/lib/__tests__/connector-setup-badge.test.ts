@@ -139,9 +139,9 @@ describe("dispatch route: no top-right badge", () => {
   });
 
   it("still resolves the readiness state to SEED the connection status cards", () => {
-    // badgeState survives only to seed the right-column Connection status card
-    // of the schema-config path, from the SAME probe that feeds the /connectors
-    // grid badge.
+    // badgeState is the reading that the right-column Connection status card and
+    // the buttons of the schema-config path start from, from the SAME probe that
+    // feeds the /connectors grid badge.
     expect(ROUTE_SRC).toContain("resolveConnectorBadgeState");
     expect(ROUTE_SRC).toContain('import "@/lib/connector-readiness.server"');
   });
