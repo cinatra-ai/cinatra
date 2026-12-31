@@ -323,7 +323,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   },
   "agent_source_read": {
     description:
-      "Exploration tool — use before agent_source_write to inspect the current definition. Reads the OAS Flow file <vendor>/<packageSlug>/cinatra/oas.json from the extension source directory, in the operator's own vendor directory first, then in cinatra-ai. Only cinatra/oas.json is read: when the first directory that holds a definition file for the slug has only an old-layout file (cinatra/agent.json or agent.json), the call returns an error that names that file and the exact place to move it. Returns the parsed content and file path.",
+      "Exploration tool — use before agent_source_write to inspect the current definition. Reads the OAS Flow file <vendor>/<packageSlug>/cinatra/oas.json from the extension source directory, in the operator's own vendor directory first, then in cinatra-ai. Only cinatra/oas.json is read: when the first directory that holds a definition file for the slug has only an old-layout file (cinatra/agent.json or agent.json), the call returns an error that names that file and the exact place to move it. Returns the parsed content and file path. For platform administrators; for anyone else no file is found.",
     inputSchema: z.object({
       packageSlug: z
         .string()
@@ -419,7 +419,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         .string()
         .optional()
         .describe(
-          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-test-delivery-agent'). When provided without `content`, validate auto-loads the on-disk oas.json. Must not contain path separators.",
+          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-test-delivery-agent'). When provided without `content`, validate auto-loads the on-disk oas.json, for platform administrators; for anyone else no file is found. Must not contain path separators.",
         ),
     }),
     annotations: { title: "Validate an agent definition", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -775,14 +775,15 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       "model step, and refused when that place is not unambiguous) " +
       "and runs the existing agent_creation_review to populate review_report. When that review's fixed " +
       "rule check finds a blocker, nothing is saved and nothing is published: the answer has code " +
-      "'review_blocked' and names the blockers (the review run still counts toward the author's review " +
-      "limit); correct them and propose again. For a NON-ADMIN author " +
+      "'review_blocked' and names the blockers; correct them and propose again. When the review does not " +
+      "finish, nothing is saved either: the answer has code 'review_report_missing'; propose again. Either " +
+      "run counts toward the person's limit of automatic checks in 24 hours. For a NON-ADMIN author " +
       "the proposal NEVER calls live agent_source_* tools or touches agent_templates and queues at " +
       "'proposed'; an admin then reviews + approves at /configuration/agents/approvals, where the gated " +
       "publish runs (private-scoped, under the admin's actor frame). A platform_admin author outside " +
       "the chat who gives accessTarget publishes at once through that same gated pipeline: the target is " +
       "checked as an approval checks it before anything is saved, the approval is refused and the request " +
-      "stays 'proposed' while its review report holds a blocker or has no report, and that access is " +
+      "stays 'proposed' while its review report holds a blocker, and that access is " +
       "written to the published agent. Without accessTarget nothing is published: the request stays " +
       "'proposed' (accessScopeRequired in the answer) for the approval screen, where the access is chosen. " +
       "From the chat a proposal always waits at 'proposed'. " +
@@ -827,7 +828,8 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       "transitions the row back to 'proposed' with a fresh snapshot_hash (the CAS guard is reset). " +
       "When the review's fixed rule check finds a blocker, the edit is not saved: the request stays " +
       "'rejected', nothing is published, and the answer has code 'review_blocked' and names the " +
-      "blockers (the review run still counts toward the author's review limit).",
+      "blockers. When the review does not finish, the edit is not saved either: the answer has code " +
+      "'review_report_missing'. Either run counts toward the person's limit of automatic checks in 24 hours.",
     inputSchema: z
       .object({
         id: z.string().describe("agent_creation_request id."),

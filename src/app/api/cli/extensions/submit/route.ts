@@ -43,6 +43,11 @@ import {
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+function packageTooLarge(): Response {
+  const limit = MAX_SUBMIT_PACKAGE_BYTES / (1024 * 1024);
+  return NextResponse.json({ error: `The package is larger than the ${limit} MB limit.` }, { status: 413 });
+}
+
 export async function POST(request: Request): Promise<Response> {
   const guard = await authorizeCliRequest(request, {
     minTier: "platform-admin",
@@ -55,13 +60,7 @@ export async function POST(request: Request): Promise<Response> {
   let parsed: unknown;
   try {
     const bytes = await readBodyWithinLimit(request, MAX_SUBMIT_BODY_BYTES);
-    if (bytes === null) {
-      const limit = MAX_SUBMIT_PACKAGE_BYTES / (1024 * 1024);
-      return NextResponse.json(
-        { error: `The package is larger than the ${limit} MB limit.` },
-        { status: 413 },
-      );
-    }
+    if (bytes === null) return packageTooLarge();
     parsed = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
@@ -69,6 +68,11 @@ export async function POST(request: Request): Promise<Response> {
   const body = parseSubmitBody(parsed);
   if (!body.ok) {
     return NextResponse.json({ error: body.error }, { status: 400 });
+  }
+  // The body limit leaves room above the package limit, so the package is
+  // measured itself. Decoding skips the line breaks of wrapped base64.
+  if (Buffer.from(body.input.tarball_base64, "base64").byteLength > MAX_SUBMIT_PACKAGE_BYTES) {
+    return packageTooLarge();
   }
 
   // Never throws: an absent, corrupted or unreadable login reads as none.

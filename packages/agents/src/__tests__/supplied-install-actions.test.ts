@@ -330,7 +330,7 @@ describe("what a successful install points the operator at (criterion 21)", () =
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.kind).toBe("artifact");
-      expect(result.observable.href).toBe("/configuration/extensions");
+      expect(result.observable.href).toBe("/configuration/extensions/installations");
     }
   });
 });
@@ -355,7 +355,7 @@ describe("what a successful install points the operator at, per kind (criterion 
       packageName: "@acme/thing-skill",
       href: `/skills?q=${encodeURIComponent("@acme/thing-skill")}`,
     },
-    { kind: "artifact", packageName: "@acme/thing-artifact", href: "/configuration/extensions" },
+    { kind: "artifact", packageName: "@acme/thing-artifact", href: "/configuration/extensions/installations" },
     // The connector kind names the connector's OWN configuration surface — its
     // dispatch route. The address it used to name, /configuration/connectors, is
     // not a page this product serves.

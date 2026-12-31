@@ -79,7 +79,11 @@ import "server-only";
 // check package. This file calls no rule by itself but the one about sign-in
 // methods, whose list is the application's own. What a finding does here is a
 // setting: RULES_THAT_ONLY_WARN_AT_INSTALL below names each rule that refuses
-// nothing, with its reason, and an advisory finding never refuses. Not in that
+// nothing, with its reason, and an advisory finding never refuses. A package that
+// nothing refuses is read a second time with every rule (`installCheckWarnings`):
+// what that finds is returned as warnings, is written to the server log at once
+// (`logCheckWarning` below) and stops no installation. The rules about a finished package (`finished`) judge
+// no repository and no uploaded archive: those can hold the sources. Not in that
 // entry yet (a next stage): the import rules (`imports.*` but the sharing panels
 // and the host peers), the host ports a server entry uses (`ctx.*`), the published
 // file list (`packlist.*`), the text rules (`hygiene.*`, `fs-ban.*`, `env-ban.*`),
@@ -112,6 +116,7 @@ import path from "node:path";
 
 import {
   agentFilesShippedFromTree,
+  builtInRules,
   connectorConnectionProblems,
   FILE_LIST_RULES,
   isAgentManifest,
@@ -122,8 +127,9 @@ import {
   packageTree,
   RULES_BY_PART,
 } from "../../packages/extensions/check/src/index.mjs";
+import { formatFindings } from "../../packages/extensions/check/src/result.mjs";
 import { AGENT_DEFINITION_FILE, forEachNestedObject, isHostPassthroughUrl } from "@cinatra-ai/agents/artifact-binding";
-import { CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION } from "@cinatra-ai/sdk-extensions/access-config";
+import { CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION, CONNECTOR_ACCESS_SCOPES, PROTECTED_CONNECTOR_SLUGS } from "@cinatra-ai/sdk-extensions/access-config";
 import { HOST_DASHBOARD_COMPOSITION_MODULE, HOST_DESIGN_PRIMITIVES_MODULE } from "@cinatra-ai/sdk-extensions/artifact-client-bundle";
 import {
   ARTIFACT_ALLOWED_CINATRA_KEYS,
@@ -187,6 +193,9 @@ export class KindRoleRuleError extends Error {
   }
 }
 
+/** What fails at an entry of the package says its path there. The file system says the path in the store, and JSON says none. */
+const failedAt = (rel: string, failure: unknown) => Object.assign(failure as Error, { file: rel });
+
 /**
  * The regular files at and below `rel`, added to `out`. Every failure to read an
  * entry ends the check, so the install is refused. One list is filled file by
@@ -194,15 +203,19 @@ export class KindRoleRuleError extends Error {
  * folder.
  */
 async function regularFilesUnder(storeDir: string, rel: string, sizes: Map<string, number>, out: string[] = []): Promise<string[]> {
-  const st = await lstat(path.join(storeDir, rel));
+  const read = <T>(entry: Promise<T>) => entry.catch((err: unknown): never => {
+    throw failedAt(rel || ".", err);
+  });
+  const st = await read(lstat(path.join(storeDir, rel)));
   if (st.isFile()) {
     sizes.set(rel, st.size);
     out.push(rel);
     return out;
   }
   if (!st.isDirectory()) return out;
-  for (const e of await readdir(path.join(storeDir, rel), { withFileTypes: true })) {
-    await regularFilesUnder(storeDir, rel ? `${rel}/${e.name}` : e.name, sizes, out);
+  // Only the names: with the types it can fail at an entry, and the failure would say the folder.
+  for (const name of await read(readdir(path.join(storeDir, rel)))) {
+    await regularFilesUnder(storeDir, rel ? `${rel}/${name}` : name, sizes, out);
   }
   return out;
 }
@@ -239,19 +252,39 @@ function passthroughCalls(flow: unknown, visit: (step: Record<string, unknown>) 
 }
 
 /**
- * The kind role findings of the package materialized at `storeDir`. A store
- * dir without a package.json has no manifest for these rules to read; the
- * skill-packaging verdict, which runs just before, refuses such a package.
+ * The package materialized at `storeDir`, as the rules read it: its files, its manifest
+ * with the kind the product treats it as, and what each call of the entry is given.
+ * Null without a package.json.
+ *
+ * `open` is the one place that opens a file for the rules, so it counts what they read:
+ * each file once, by its size and before it is read (package.json, which is read first,
+ * before it is parsed). Beyond `mostBytes` it opens no file.
+ * A rule can take that failure for a file it cannot read, so `tooLarge()` gives the caller
+ * the failure of the first file that went beyond.
  */
-export async function readKindRoleFindingsFromStore(storeDir: string, expectedKind?: string, wholeTree = false): Promise<KindRoleFinding[]> {
+async function readStorePackage(storeDir: string, expectedKind?: string, wholeTree = false, mostBytes = Infinity) {
+  const opened = new Set<string>();
+  let bytesOpened = 0;
+  let tooLarge: (Error & { file: string }) | undefined;
+  const count = (rel: string, size: number) => {
+    if (!opened.has(rel)) bytesOpened += size;
+    opened.add(rel);
+    if (bytesOpened > mostBytes) throw (tooLarge ??= Object.assign(new Error("the files of the package are too large for this reading"), { file: rel }));
+  };
   let raw: string;
+  let pkg;
   try {
     raw = await readFile(path.join(storeDir, "package.json"), "utf8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
-    throw err;
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    throw failedAt("package.json", err);
   }
-  const pkg = JSON.parse(raw);
+  count("package.json", Buffer.byteLength(raw));
+  try {
+    pkg = JSON.parse(raw);
+  } catch (err) {
+    throw failedAt("package.json", err);
+  }
   const block = pkg !== null && typeof pkg === "object" && !Array.isArray(pkg) && pkg.cinatra !== null && typeof pkg.cinatra === "object" && !Array.isArray(pkg.cinatra) ? pkg.cinatra : null;
   const declaredKind = typeof block?.kind === "string" ? block.kind : undefined;
   // The rules read the manifest as the product treats it: with the kind the store accepted.
@@ -261,31 +294,54 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   // in an agent is program code). A file is read only when a rule reads it.
   const sizes = new Map<string, number>();
   const files = (await regularFilesUnder(storeDir, "", sizes)).sort();
+  const open = (rel: string) => {
+    count(rel, sizes.get(rel) ?? 0);
+    try {
+      return readFileSync(path.join(storeDir, rel));
+    } catch (err) {
+      throw failedAt(rel, err);
+    }
+  };
   const tree = packageTree(
     files.map((rel) => ({
       path: rel,
       size: sizes.get(rel) ?? 0,
       get bytes() {
-        return readFileSync(path.join(storeDir, rel));
+        return open(rel);
       },
     })),
   );
   // The shared rules use the application's own copy of the parser.
   loadTypeScriptParser(() => ts);
   const judgedAsAgent = isAgentPack(kind, files.map((rel) => ({ rel })));
-  const found: Array<KindRoleFinding & { severity?: string }> = packageFindings(tree, judged, {
+  const options = {
     rules: manifestRuleValues(),
-    unusedRules: NOT_RUN_AT_INSTALL,
-    // No installation has refused a package for the capitals of a name in an import so far
-    // (cinatra#7013). The rule itself refuses for the other names it reads.
-    importedNames: false,
-    onFileList: (limits: KindRoleFinding[]) => limits.forEach((f) => console.warn(`[kind-role-rules] ${storeDir}: [${f.rule}] ${f.detail}`)),
     code: files.filter((rel) => !rel.split("/").includes("node_modules")),
     // It reads and parses files, so it is a function: the limits are logged before.
     shipped: (): string[] => (wholeTree && judgedAsAgent ? agentFilesShippedFromTree(judged, files, (rel: string) => tree.readText(rel)) : files),
     // The step rule reads the one flow the compiler reads, and its calls only,
     // and only for an agent: nothing compiles a definition of another kind.
     stepReading: { isFlowFile: (rel: string) => isAgentManifest(judged) && rel === AGENT_DEFINITION_FILE, walkFlow: passthroughCalls },
+  };
+  return { judged, block, kind, files, tree, options, tooLarge: () => tooLarge };
+}
+
+/**
+ * The kind role findings of the package materialized at `storeDir`. A store
+ * dir without a package.json has no manifest for these rules to read; the
+ * skill-packaging verdict, which runs just before, refuses such a package.
+ */
+export async function readKindRoleFindingsFromStore(storeDir: string, expectedKind?: string, wholeTree = false): Promise<KindRoleFinding[]> {
+  const store = await readStorePackage(storeDir, expectedKind, wholeTree);
+  if (store === null) return [];
+  const { judged, block, kind, tree, options } = store;
+  const found: Array<KindRoleFinding & { severity?: string }> = packageFindings(tree, judged, {
+    ...options,
+    unusedRules: NOT_RUN_AT_INSTALL,
+    // No installation has refused a package for the capitals of a name in an import so far
+    // (cinatra#7013). The rule itself refuses for the other names it reads.
+    importedNames: false,
+    onFileList: (limits: KindRoleFinding[]) => limits.forEach((limit) => logCheckWarning({ name: judged?.name, version: judged?.version, files: new Set() }, limit)),
   });
   // One fault, one finding: where the manifest rules already report a
   // definition that does not parse, the step rule does not report it again.
@@ -303,8 +359,8 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
 /**
  * The rules that refuse no install, each group with its reason. This is the one
  * list of them: a rule that is not here refuses, unless its finding is a warning
- * by itself. Next stage: their findings are returned and logged as warnings. Today
- * those of the file limits are logged, and the others are not looked for.
+ * by itself. Their findings are returned and logged as warnings of a package that these
+ * rules do not refuse (`installCheckWarnings`); those of the file limits are logged for a refused one too.
  *
  * The manifest rules among them ask a question that an installed package answers
  * otherwise. The store folder holds the unpacked tarball, or every file a
@@ -341,6 +397,7 @@ export const RULES_THAT_ONLY_WARN_AT_INSTALL: ReadonlyArray<{ rules: readonly st
   { rules: RULES_BY_PART.sdkCopy, reason: "The package store refuses a declared one itself (`validateBundledDependencies`). No installation has refused a copy that is only in the files." },
   { rules: RULES_BY_PART.finished, reason: "The package store judges the libraries and the start file itself, and the length of a path is judged where the installation packs the files." },
   { rules: RULES_BY_PART.connectorWork, reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013)." },
+  { rules: ["border.connector-requests-artifact-writing-port"], reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013)." },
   { rules: RULES_BY_PART.hostPeerImport, reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013)." },
   { rules: RULES_BY_PART.agentFlow, reason: "The check gives them as warnings only. The installation compiles the flow itself and refuses there what it cannot run." },
   { rules: FILE_LIST_RULES, reason: "An installation has no limit of its own for the list of files; a list beyond the limits is logged." },
@@ -350,11 +407,62 @@ const WARNS_ONLY: ReadonlySet<string> = new Set(RULES_THAT_ONLY_WARN_AT_INSTALL.
 const FILE_LIMITS: ReadonlySet<string> = new Set(FILE_LIST_RULES);
 const NOT_RUN_AT_INSTALL: ReadonlySet<string> = new Set([...WARNS_ONLY].filter((rule) => !FILE_LIMITS.has(rule)));
 
-/** Refuses the install on a kind role finding; GCs the store dir unless it is the live one. */
+/** Every value that a rule compares with: also those that only the rules read which refuse no install. */
+const allRuleValues = () => ({ ...builtInRules(), ...manifestRuleValues(), connectorAccessScopes: [...CONNECTOR_ACCESS_SCOPES], protectedConnectorSlugs: PROTECTED_CONNECTOR_SLUGS });
+
+/** One thing the check says about a package that installs. `message` can quote a file of the package. */
+export type InstallCheckWarning = { rule: string; severity: "warning"; file?: string; line?: number; message: string; fix: string };
+
+/** The warnings of the check. `could-not-run` says that the look was not finished: it is no package without warnings. */
+export type InstallCheckWarnings = { state: "checked"; warnings: InstallCheckWarning[] } | { state: "could-not-run" };
+
+// The second reading parses what the first only searches, so very large files could use up the
+// memory of the server, which no catch stops. It opens files of at most this size together.
+// Measured: 4 s for 4.4 MB of dense code; the largest of the 120 pinned packages has 1.6 MB.
+const MOST_BYTES_OPENED = 4 * 1024 * 1024;
+
+/**
+ * What the check finds in a package that its rules do not refuse: every rule runs, also those
+ * that refuse no install, and each finding is a warning. Only the rules about a finished
+ * package are left out for a repository or an uploaded archive (`wholeTree`). A failure is
+ * an answer here (`could-not-run`) and is not thrown, so the installation goes on.
+ *
+ * Every install road gets its warnings here, and they are in the server log when this ends. A line
+ * says what the check found, not that the package is there: a later step can still refuse it.
+ */
+export async function installCheckWarnings(input: { storeDir: string; packageName: string; packageVersion?: string; expectedKind?: string; wholeTree?: boolean }): Promise<InstallCheckWarnings> {
+  const checked: CheckedPackage = { name: input.packageName, version: input.packageVersion, files: new Set() };
+  let store: Awaited<ReturnType<typeof readStorePackage>> = null;
+  try {
+    store = await readStorePackage(input.storeDir, input.expectedKind, input.wholeTree, MOST_BYTES_OPENED);
+    if (store === null) throw Object.assign(new Error("there is no package.json"), { file: "package.json" });
+    checked.files = new Set(store.files);
+    const found: unknown = packageFindings(store.tree, store.judged, { ...store.options, rules: allRuleValues(), finished: !input.wholeTree });
+    // The entry answers at once. A promise is no answer: it is not waited for, and its failure is taken.
+    void Promise.resolve(found).catch(() => {});
+    const tooLarge = store.tooLarge();
+    if (tooLarge) throw tooLarge;
+    const warnings = formatFindings(found as unknown[]).map((finding): InstallCheckWarning => ({ ...finding, severity: "warning" }));
+    // The reading that refuses has logged the limits of the file list already.
+    for (const warning of warnings) if (!FILE_LIMITS.has(warning.rule)) logCheckWarning(checked, warning);
+    return { state: "checked", warnings };
+  } catch (thrown) {
+    // Until the files are listed only the reading of them can fail, and the path it says is one it read.
+    if (store === null) checked.files = new Set([(thrown as { file: string }).file]);
+    // A rule can give a failure of its own for the file that was not opened.
+    logCheckNotRun(checked, store?.tooLarge() ?? thrown);
+    return { state: "could-not-run" };
+  }
+}
+
+/**
+ * Refuses the install on a kind role finding; GCs the store dir unless it is the live one.
+ * Answers with the warnings of a package it does not refuse.
+ */
 export async function enforceKindRoleRulesInertly(
   deps: { gcStoreDir?: (storeDir: string) => Promise<void> },
-  input: { storeDir: string; packageName: string; isLiveDigest: () => boolean; expectedKind?: string; wholeTree?: boolean },
-): Promise<void> {
+  input: { storeDir: string; packageName: string; packageVersion?: string; isLiveDigest: () => boolean; expectedKind?: string; wholeTree?: boolean },
+): Promise<InstallCheckWarnings> {
   let findings: KindRoleFinding[] = [];
   let failure: unknown = null;
   try {
@@ -362,7 +470,7 @@ export async function enforceKindRoleRulesInertly(
   } catch (err) {
     failure = err;
   }
-  if (failure === null && findings.length === 0) return;
+  if (failure === null && findings.length === 0) return installCheckWarnings(input);
   if (deps.gcStoreDir && !input.isLiveDigest()) {
     try {
       await deps.gcStoreDir(input.storeDir);
@@ -373,4 +481,56 @@ export async function enforceKindRoleRulesInertly(
   if (failure !== null) throw failure;
   const detail = findings.map((f) => `  [${f.rule}] ${f.file}: ${f.detail}`).join("\n");
   throw new KindRoleRuleError(`refusing to install ${input.packageName}:\n${detail}`, findings);
+}
+
+// ---------------------------------------------------------------------------
+// What the extension check found, in the server log (cinatra#7013). Every install road comes
+// here through `installCheckWarnings`. A package that these rules refuse has no line, but for
+// the limits of the file list, which the reading that refuses writes.
+// A line holds the name and the version of the package, the id of the rule and the path of a
+// file of the package with its line. The sentence of a rule can quote a file, so no line holds
+// it: it is in the result of the installation. The other text of a package is written only in
+// the form of what it stands for, so that a package cannot write a line of its own.
+
+// npm takes a name of at most 214 characters and a version of at most 256.
+const PACKAGE_NAME = /^(?=.{1,214}$)(?:@[a-z0-9~-][\w.~-]*\/)?[a-z0-9~-][\w.~-]*$/i;
+const PACKAGE_VERSION = /^[\w.+-]{1,256}$/; // One word: a repository or an archive can have a version that is not in the form of npm.
+const RULE_ID = /^[a-z0-9-]+\.[a-z0-9-]+$/;
+
+/** The package a line is about. `files` are the paths of its files, as far as they are known. */
+type CheckedPackage = { name: unknown; version: unknown; files: ReadonlySet<string> };
+type Place = { file?: unknown; line?: unknown };
+
+const inForm = (value: unknown, form: RegExp, otherwise: string) => (typeof value === "string" && form.test(value) ? value : otherwise);
+
+/** The path and the line where the path is one of a file of the package, with each control character written out; else nothing. */
+function placeIn(files: ReadonlySet<string>, { file, line }: Place): string {
+  if (typeof file !== "string" || !files.has(file)) return "";
+  const shown = file.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`);
+  return Number.isSafeInteger(line) ? `${shown}:${line}` : shown;
+}
+
+function write({ name, version }: CheckedPackage, text: string): void {
+  try {
+    console.warn(`[extension-check] ${inForm(name, PACKAGE_NAME, "unknown package")}@${inForm(version, PACKAGE_VERSION, "unknown version")}: ${text}`);
+  } catch {
+    /* A log that fails stops no installation, and there is no other place to say it. */
+  }
+}
+
+/** One line for one warning. Two warnings that give the same line are two lines. */
+function logCheckWarning(checked: CheckedPackage, warning: Place & { rule: string }): void {
+  const place = placeIn(checked.files, warning);
+  write(checked, `warning [${inForm(warning.rule, RULE_ID, "unknown rule")}]${place && ` ${place}`}`);
+}
+
+/** The line for a look for warnings that was not finished. `failure` is what it threw, which can be anything. */
+function logCheckNotRun(checked: CheckedPackage, failure: unknown): void {
+  let place = "";
+  try {
+    place = placeIn(checked.files, failure as Place);
+  } catch {
+    /* Nothing can be read of it: the line stands without a place. */
+  }
+  write(checked, `could not run${place && ` at ${place}`}; this is no clean result`);
 }

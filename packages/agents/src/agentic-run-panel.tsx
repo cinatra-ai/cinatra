@@ -113,6 +113,7 @@ import {
   setupFieldRendererValue,
   withContextSelectorEnvelope,
   withDeclaredRendererValues,
+  nameTypedText,
   withGateBoxAnswer,
   wrapPrimitiveSetupPayload,
   type GateValidityStore,
@@ -3480,7 +3481,7 @@ export function AgenticRunPanel({
                         await performGateSubmit({
                           reviewTaskId: effectiveHitlContext.reviewTaskId,
                           xRenderer: effectiveHitlContext.xRenderer,
-                          payload,
+                          payload: nameTypedText({ reviewTaskId: effectiveHitlContext.reviewTaskId, schema: effectiveHitlContext.inputSchema, xRenderer: effectiveHitlContext.xRenderer }, payload),
                           payloadFieldName,
                           trackApproving: false,
                           suppressGate: false,

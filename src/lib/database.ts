@@ -1118,6 +1118,7 @@ export function upsertChatThreadInDatabase(
     // distinguishes explicit null from "unspecified"; set-once SQL keeps it.
     assistantMirrorOrgId?: string | null;
     actorUserId?: string | null; creatorTeamIds?: readonly string[] | null; // TRANSPORT-VERIFIED acting writer, never a payload field — read by ONE statement: the self-harm-only truncation tombstone (src/lib/assistant-turn-supersede.ts). Null authorizes none. cinatra#2815 S3: creatorTeamIds is the team membership the calling route resolved for this person under this thread's organization; it reaches the mirror's creation-time scope freeze and nothing else, and it rides this line because this module is at its file-size ceiling.
+    stands?: { text: string; values: unknown[] }; // SQL condition: while it holds, the save may mark and add assistants (cinatra#7877)
   },
 ) {
   ensurePostgresSchema();
@@ -1141,8 +1142,7 @@ export function upsertChatThreadInDatabase(
       refs: mod.extractAttachmentRefsFromThreadPayload(thread),
     });
   }
-  // Same-transaction projection of the payload write (builders live in
-  // src/lib/project-inheritance.ts, unit-tested in isolation): the cinatra#1037
+  // Same-transaction projection of the payload write (builders: src/lib/project-inheritance.ts): the cinatra#1037
   // P5.6 drop-history structured mirror — assistant_threads identity +
   // assistant_turns rows carrying METADATA + attribution AND the durable per-turn
   // `content` jsonb (run_id stays NULL on the bespoke wire) + assistant_thread_
@@ -1172,7 +1172,7 @@ export function upsertChatThreadInDatabase(
           options && "assistantMirrorOrgId" in options
             ? (options.assistantMirrorOrgId ?? null)
             : null,
-        actorUserId: options?.actorUserId ?? null, creatorTeamIds: options?.creatorTeamIds ?? null,
+        actorUserId: options?.actorUserId ?? null, creatorTeamIds: options?.creatorTeamIds ?? null, stands: options?.stands,
       }),
     ],
   });
@@ -1189,45 +1189,46 @@ export function upsertChatThreadInDatabase(
 // Attachment refs are extracted from every message (see artifact-refs-store.ts's
 // extractAttachmentRefsFromThreadPayload) so pin-sync composes into the upsert.
 
+/** Delete one chat with everything that belongs to it, while it is still whose it was when
+ *  the caller checked it (cinatra#7807); absent or changed, nothing is deleted. */
 export function deleteChatThreadFromDatabase(
   threadId: string,
-  _options?: { orgId?: string | null },
+  checked: { ownerUserId: string | null; teamId: string | null },
 ) {
-  void _options; // back-compat for prior callers; orgId no longer used because
-                 // the thread row is global (chat_threads has no org_id column).
   ensurePostgresSchema();
-  // Delete pins GLOBALLY (no org filter) to match the global thread row. If
-  // the active org differs from the org that originally pinned the artifact via
-  // this thread, an org-scoped pin delete would orphan the other org's pin
-  // rows. Since the thread row is referenced only via its globally-unique
-  // threadId, deleting all pins for that referrer_id (any org, any
-  // kind=chat_thread) is the only coherent semantic. Both in ONE tx (atomic).
   const schema = postgresSchema.replaceAll('"', '""');
-  const delThread = buildDeleteJsonRowQuery(postgresSchema, "chat_threads", threadId);
-  // Structured-store delete (cinatra#1037 P5.6 PR2 CUTOVER step 4): AUTHORITATIVE
-  // — the mirror row (and its assistant_turns via FK cascade) is deleted
-  // UNCONDITIONALLY by id. The prior EXISTS(chat_threads) guard is GONE: a
-  // post-cutover thread has no chat_threads row, so the guard would make the
-  // delete a silent no-op. The legacy chat_threads DELETE below is now pure
-  // best-effort cleanup of any residual dual-written row. The safety batch's
-  // OWNER-or-org-admin authz (actions.ts::deleteChatThread) is unchanged.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const inheritance = require("@/lib/project-inheritance") as typeof import("@/lib/project-inheritance");
-  const mirrorDelete = inheritance.buildAssistantThreadMirrorDeleteQuery(
-    postgresSchema,
-    threadId,
-  );
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const refs = require("@/lib/artifacts/artifact-refs-store") as typeof import("@/lib/artifacts/artifact-refs-store");
+  const mirrorDelete = inheritance.buildAssistantThreadMirrorDeleteQuery(postgresSchema, threadId, checked);
+  const stillAsChecked = `SELECT 1 FROM "${schema}"."assistant_threads" WHERE ${inheritance.STILL_AS_CHECKED}`;
+  // A row of chat_threads is a leftover of the old store; a new thread has none.
+  const leftover = buildDeleteJsonRowQuery(postgresSchema, "chat_threads", threadId);
   runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     transaction: true,
     queries: [
+      // The locks in the order of a save (`buildReferrerLockQuery`):
+      // the chat's own lock, its pins, the thread. They are held until all of it is deleted.
+      // The leftover stands before the thread, as in the delete of all chats below, which
+      // takes no lock of a chat. The thread itself goes last: the statements before it ask for it.
+      refs.buildReferrerLockQuery("chat_thread", threadId),
       {
-        text: `DELETE FROM "${schema}"."artifact_refs"
-WHERE referrer_kind = 'chat_thread' AND referrer_id = $1`,
+        text: `SELECT 1 FROM "${schema}"."artifact_refs" WHERE referrer_kind = 'chat_thread' AND referrer_id = $1 FOR UPDATE`,
         values: [threadId],
       },
+      { text: `SELECT 1 FROM "${schema}"."chat_threads" WHERE id = $1 FOR UPDATE`, values: [threadId] },
+      { text: `${stillAsChecked} FOR UPDATE`, values: mirrorDelete.values },
+      // The pins of every organization: a thread is one row for all of them, so a pin that
+      // stayed behind would name a thread that is gone.
+      {
+        text: `DELETE FROM "${schema}"."artifact_refs"
+WHERE referrer_kind = 'chat_thread' AND referrer_id = $1 AND EXISTS (${stillAsChecked})`,
+        values: mirrorDelete.values,
+      },
+      { text: `${leftover.text} AND EXISTS (${stillAsChecked})`, values: mirrorDelete.values },
       mirrorDelete,
-      { text: delThread.text, values: delThread.values ?? [] },
     ],
   });
 }

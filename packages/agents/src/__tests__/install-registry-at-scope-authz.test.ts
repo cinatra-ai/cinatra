@@ -428,7 +428,7 @@ describe("installRegistryPackageAtScope — authorization matrix", () => {
     ).rejects.toMatchObject({ message: expect.stringContaining("__REDIRECT__") });
     // owner tier threaded into install
     expect(installFromPackageMock.installAgentPackageWithDependencies).toHaveBeenCalledWith(
-      expect.objectContaining({ ownerLevel: "team", ownerId: TEAM_A }),
+      expect.objectContaining({ ownerLevel: "team", ownerId: TEAM_A, installedFor: { level: "team", id: TEAM_A } }),
       expect.any(Object),
     );
   });
@@ -445,7 +445,7 @@ describe("installRegistryPackageAtScope — authorization matrix", () => {
       }),
     ).rejects.toMatchObject({ message: expect.stringContaining("__REDIRECT__") });
     expect(installFromPackageMock.installAgentPackageWithDependencies).toHaveBeenCalledWith(
-      expect.objectContaining({ ownerLevel: "project", ownerId: PROJECT_P }),
+      expect.objectContaining({ ownerLevel: "project", ownerId: PROJECT_P, installedFor: { level: "project", id: PROJECT_P } }),
       expect.any(Object),
     );
   });
@@ -600,7 +600,7 @@ describe("installRegistryPackageAtScope — authorization matrix", () => {
       }),
     ).rejects.toMatchObject({ message: expect.stringContaining("__REDIRECT__") });
     expect(installFromPackageMock.installAgentPackageWithDependencies).toHaveBeenCalledWith(
-      expect.objectContaining({ ownerLevel: "project", ownerId: PROJECT_P }),
+      expect.objectContaining({ ownerLevel: "project", ownerId: PROJECT_P, installedFor: { level: "project", id: PROJECT_P } }),
       expect.any(Object),
     );
   });
@@ -687,6 +687,18 @@ describe("installRegistryPackageAtScope — authorization matrix", () => {
       expect.objectContaining({ ownerLevel: "organization", ownerId: ORG_A }),
       expect.any(Object),
     );
+  });
+
+  it("installRegistryPackage asks nobody for a place, so it names none", async () => {
+    // red-first-pin: asks nobody for a place, so it names none
+    setActor(actorOrgAdminNotTeamAdmin());
+    const { installRegistryPackage } = await importAction();
+    await expect(installRegistryPackage({ packageName: "@cinatra/foo" })).rejects.toMatchObject({
+      message: expect.stringContaining("__REDIRECT__"),
+    });
+    expect(installFromPackageMock.installAgentPackageWithDependencies).toHaveBeenCalledTimes(1);
+    const [asked] = installFromPackageMock.installAgentPackageWithDependencies.mock.calls[0] as unknown as [object];
+    expect(asked).not.toHaveProperty("installedFor");
   });
 });
 

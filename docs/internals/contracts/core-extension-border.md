@@ -1056,9 +1056,8 @@ a `cinatra.fieldRenderers[].kind` string in a package manifest pinned by either 
 or development lock. The gate reads both sets of manifests from `extensions/` and fails closed
 if a pinned manifest is unreadable. Direct registrations, bare aliases, flow references and
 runtime installations do not count. The ledger tracks each occurrence by file and kind.
-It has three entries (cinatra#5849): `wayflow-setup-form`, which agents installed at runtime
-declare to identify setup forms, and `final-list-review` and `scrape-schema-review`, which no
-pinned agent declares any more and a later change removes.
+It has one entry (cinatra#5849): `wayflow-setup-form`, which agents installed at runtime
+declare to identify setup forms.
 
 ### `single-family-step-kind-in-core` (cinatra#5364, stage 1)
 
@@ -2265,8 +2264,8 @@ comparison and the same limits:
 - file, folder, route, table, job and export names, and the imports of modules so named, carry the name
   as whole word parts
 - so do the positions of the next sections: SDK members, host service ids, package folders, module
-  imports, module constants, local functions, permitted values, call arguments, type unions, tables in
-  raw SQL and stack files
+  imports, module constants, local functions, permitted values, call arguments, objects and lists of a
+  call, type unions, tables in raw SQL and stack files
 - an address in core names it as a segment
 
 Stated limit: a plain name that is also an English word, such as `twenty`, is reported in these places
@@ -2320,7 +2319,8 @@ module import rule leaves out the names on the importer's own path first: `plume
 for `quill`. For a name that
 is itself a host-derived name, the rule adds only the tags of connectors and connections, and addresses. The findings of
 all positions carry this rule id, also where the position has a rule of its own; the key ends with the
-reading that found it, in brackets.
+reading that found it, in brackets. The record gains such a place only in the pull request that adds the rule
+of that position.
 
 Next stage (cinatra#7328): declared names that are not one lower-case word; an ordinary word that core
 declares as a kind of its own; an ordinary word as the whole name of a service, a volume, a network or a
@@ -2576,7 +2576,8 @@ In the same product code roots, the gate reads the plain strings that core hands
 | `new QuotaError("quill")` | yes |
 | ``getSurface(`quill`)`` without a substitution | yes |
 | `text("quill_id")` and other names of tables, columns and indexes in the query builder | yes |
-| A string in a list or an object that is handed over | no |
+| A string in an object that is handed over | no, `vendor-name-in-call-object` reads it |
+| A string in a list that is handed over | no, `vendor-name-in-call-list` reads it |
 | A template with a substitution, a joined string, or a name in place of the string | no |
 | A text with whitespace or a web link | no |
 | The address, the first argument, of `import("…")`, `require("…")` and `require.resolve("…")`, also written `module.require` | no, that is an import |
@@ -2589,6 +2590,156 @@ In the same product code roots, the gate reads the plain strings that core hands
 Parentheses, `as`, `satisfies`, `<T>` and `!` around a value or any part of the call change nothing.
 Each value gives one place per called name and file, with the whole word and ledger rules above.
 Control characters are left out of the recorded name.
+
+### `vendor-name-in-call-object` (cinatra#7326)
+
+In the same product code roots, the gate reads the property values in an object that is written directly
+as an argument of a call or of `new`, and in the objects written inside it. Only a value that is a plain
+string counts.
+
+| Written form | Example | Result |
+| --- | --- | --- |
+| A property value of the object | `connect({ provider: "quill" })` | finding |
+| The object in any position of the arguments, at any depth of the file | `connect(1, { provider: "quill" })` | finding |
+| A call of a member, also in a chain | `port?.connect?.({ provider: "quill" })` | finding |
+| An object handed to `new` | `new connect({ provider: "quill" })` | finding |
+| An object inside the object | `connect({ from: { provider: "quill" } })` | finding |
+| A template without a substitution | ``connect({ provider: `quill` })`` | finding |
+| The name as whole word parts, in any writing | `connect({ code: "quill-not-ready" })` | finding |
+| A longer word that only holds the letters | `connect({ provider: "quilling" })` | none |
+| A text with whitespace or a web link | `connect({ title: "Use quill" })` | none |
+| The name of a property | `connect({ quill: 1 })` | none |
+| An object that is not written in the call | `const a = { provider: "quill" }; connect(a)` | none |
+| A string in a function inside the object | `connect({ run() { return "quill"; } })` | none |
+| A string in a list, also in a list inside the object | `connect({ providers: ["quill"] })` | none, `vendor-name-in-call-list` reads it |
+| An object in a list | `connect([{ provider: "quill" }])` | none, `vendor-name-in-call-list` reads it |
+| An attribute of a component | `<Connect provider="quill" />` | not read |
+| A spread, a condition, a joined string or a template with a substitution as the value | `connect({ provider: on ? "quill" : "" })` | not read |
+
+Parentheses, `as`, `satisfies`, `<T>` and `!` around a value, an object or any part of the call change
+nothing. A call inside the object is read as a call of its own. Each value gives one place per called name
+and file, with the whole word and ledger rules above; the names of the properties are not part of it.
+
+The called name comes from what stands in front of the arguments. The table decides it for every kind of
+expression that the parser has:
+
+- A name, and the last part of a chain, are the called name. A key in brackets that is written as a string
+  or a number counts like such a part; any other key gives its text in brackets.
+- Parentheses, `as`, `satisfies`, `<T>` and `!` around the whole of it are left out.
+- Every other kind has its whole written text. Each run of comments, spaces and line breaks between two parts
+  of the code counts as one space, and control characters are left out. An edit of that text gives a new
+  place, as a new name does.
+- A function or a class that is called where it stands has the name `a call`: it has no name, and its text
+  would change the recorded place with every edit of its body.
+
+| Kind of the parser | Written in front of the arguments | Called name |
+| --- | --- | --- |
+| Identifier | `connect` | `connect` |
+| PropertyAccessExpression | `port?.connect` | `connect` |
+| ElementAccessExpression | `handlers["grant"]` | `grant` |
+| ElementAccessExpression | `handlers[0]` | `0` |
+| ElementAccessExpression | `handlers[key]` | `[key]` |
+| ParenthesizedExpression | `(connect)` | `connect` |
+| AsExpression | `(connect as Run)` | `connect` |
+| SatisfiesExpression | `(connect satisfies Run)` | `connect` |
+| TypeAssertionExpression | `(<Run>connect)` | `connect` |
+| NonNullExpression | `connect!` | `connect` |
+| CallExpression | `load(kind)` | `load(kind)` |
+| NewExpression | `(new Loader(kind))` | `new Loader(kind)` |
+| AwaitExpression | `(await load())` | `await load()` |
+| YieldExpression | `(yield load)` | `yield load` |
+| BinaryExpression | `(deps.load ?? load)` | `deps.load ?? load` |
+| ConditionalExpression | `(strict ? load : save)` | `strict ? load : save` |
+| ExpressionWithTypeArguments | `(load<Kind>)` | `load<Kind>` |
+| TaggedTemplateExpression | `` load`kind` `` | `` load`kind` `` |
+| SuperKeyword | `super` | `super` |
+| ImportKeyword | `import` | `import` |
+| ThisKeyword | `this` | `this` |
+| MetaProperty | `import.meta` | `import.meta` |
+| DeleteExpression | `(delete port.load)` | `delete port.load` |
+| TypeOfExpression | `(typeof load)` | `typeof load` |
+| VoidExpression | `(void load)` | `void load` |
+| PrefixUnaryExpression | `(!load)` | `!load` |
+| PostfixUnaryExpression | `(count++)` | `count++` |
+| ArrayLiteralExpression | `[load]` | `[load]` |
+| ObjectLiteralExpression | `({ load })` | `{ load }` |
+| TemplateExpression | `` `load${kind}` `` | `` `load${kind}` `` |
+| NoSubstitutionTemplateLiteral | `` `load` `` | `` `load` `` |
+| StringLiteral | `"load"` | `"load"` |
+| NumericLiteral | `1` | `1` |
+| BigIntLiteral | `1n` | `1n` |
+| RegularExpressionLiteral | `/load/` | `/load/` |
+| TrueKeyword | `true` | `true` |
+| FalseKeyword | `false` | `false` |
+| NullKeyword | `null` | `null` |
+| JsxElement | `(<Load></Load>)` | `<Load></Load>` |
+| JsxSelfClosingElement | `(<Load />)` | `<Load />` |
+| JsxFragment | `(<></>)` | `<></>` |
+| ArrowFunction | `(() => load())` | `a call` |
+| FunctionExpression | `(function () { load(); })` | `a call` |
+| ClassExpression | `(class {})` | `a call` |
+| PrivateIdentifier | never | none |
+| SpreadElement | never | none |
+| OmittedExpression | never | none |
+| CommaListExpression | never | none |
+| MissingDeclaration | never | none |
+| PartiallyEmittedExpression | never | none |
+
+Stated limits: calls with the same called name in one file share the place of a value. So `new`, type
+arguments and what stands in front of the last part of a chain tell no calls apart (`port.connect` and
+`other.connect`), and neither do two functions or classes that are called where they stand. The six kinds
+at the end of the table stand in front of arguments in no valid source: they stand only inside another
+expression or a list, or the compiler makes them itself.
+
+This rule looks at no other rule: a place that another rule also records stands in both lists, and goes from
+both when it is removed. Two recorded places name the origin of an imported agent and stay in core.
+
+The next stage covers attributes of a component, a single string type outside a union, and the
+names of indexes, constraints and columns in raw SQL. Spreads, conditions, joined strings and templates
+with a substitution are stated limits, and so is an object behind a condition or a fallback, such as
+`connect(on ? { provider: "quill" } : {})`.
+
+### `vendor-name-in-call-list` (cinatra#7326)
+
+In the same product code roots, the gate reads the values in a list that is written in an argument of a call
+or of `new`: directly as the argument, or inside an object or another list there. An object in such a list
+counts with its property values. Only a value that is a plain string counts.
+
+| Written form | Example | Result |
+| --- | --- | --- |
+| A value of the list | `connect(["quill"])` | finding |
+| The list in any position of the arguments, at any depth of the file | `connect(1, ["quill"])` | finding |
+| A call of a member, also in a chain | `port?.connect?.(["quill"])` | finding |
+| A list handed to `new` | `new connect(["quill"])` | finding |
+| A list in a list | `connect([["quill", 1]])` | finding |
+| A list in an object | `connect({ providers: ["quill"] })` | finding |
+| An object in a list | `connect([{ provider: "quill" }])` | finding |
+| A template without a substitution | ``connect([`quill`])`` | finding |
+| The name as whole word parts, in any writing | `connect(["quill-not-ready"])` | finding |
+| A longer word that only holds the letters | `connect(["quilling"])` | none |
+| A text with whitespace or a web link | `connect(["Use quill"])` | none |
+| The name of a property, or a name in place of the string | `connect([{ quill: 1 }, quill])` | none |
+| A list that is not written in the call | `const a = ["quill"]; connect(a)` | none |
+| A list that is itself asked | `["quill"].includes(kind)` | none |
+| A string in a function inside the list | `connect([() => "quill"])` | none |
+| A value of an object outside every list | `connect({ provider: "quill" })` | none, `vendor-name-in-call-object` reads it |
+| An attribute of a component | `<Connect providers={["quill"]} />` | not read |
+| A spread, a condition, a joined string or a template with a substitution in the list | `connect([on ? "quill" : ""])` | not read |
+| A list behind a spread, a condition, a fallback or a method | `connect(on ? ["quill"] : [])` | not read |
+
+Parentheses, `as`, `satisfies`, `<T>` and `!` around a value, a list, an object or any part of the call change
+nothing. A call inside the list is read as a call of its own. Each value gives one place per called name and
+file, with the whole word and ledger rules above. The called name is the one of `vendor-name-in-call-object`,
+with its table and its limits: two calls of `new Set` in one file share the place of a value.
+
+This rule looks at no other rule. A list that `vendor-name-in-permitted-value` or
+`pack-short-name-set-in-core` also records, such as `const KINDS = new Set(["quill"])` or
+`z.enum(["quill"])`, stands in both lists, and goes from both when it is removed. Seven recorded places stay in
+core: folders that core skips when it reads a repository, the host of public archives and two color themes of a
+library.
+
+The next stage covers attributes of a component. The two rows with a spread or a condition are
+stated limits, and so is a list with a method called on it, such as `connect(["quill"].filter(Boolean))`.
 
 ### Vendor names in stack files (cinatra#7328, stages 1 and 3–5)
 

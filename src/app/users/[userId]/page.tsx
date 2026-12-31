@@ -1,6 +1,6 @@
 import { requireAuthSession } from "@/lib/auth-session";
 import { betterAuthDb, betterAuthUsers } from "@/lib/better-auth-db";
-import { listAssistantThreadSummariesForOwnerInOrg } from "@/lib/assistant-thread-store";
+import { listAssistantThreadSummariesForOwnerInOrg } from "@/lib/assistant-thread-snapshot";
 import { eq } from "drizzle-orm";
 import { Main } from "@/components/layout/main";
 import { PageHeader } from "@/components/page-header";
@@ -61,7 +61,7 @@ export default async function UserProfilePage({ params }: Props) {
     (session.session as { activeOrganizationId?: string | null } | undefined)
       ?.activeOrganizationId ?? null;
   const sharedThreads = activeOrgId && userId === currentUserId
-    ? listAssistantThreadSummariesForOwnerInOrg(activeOrgId, currentUserId, 5)
+    ? await listAssistantThreadSummariesForOwnerInOrg(activeOrgId, currentUserId, 5)
     : [];
 
   const initials = (profileUser.name ?? profileUser.email ?? "?")

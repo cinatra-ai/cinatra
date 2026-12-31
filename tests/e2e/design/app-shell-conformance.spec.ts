@@ -337,3 +337,67 @@ test.describe("top-bar edge anchoring (cinatra#1284, reverses #1091)", () => {
     expect(header.right).toBeCloseTo(rowBox.right, 0);
   });
 });
+
+test.describe("the menu of a phone (cinatra#9078)", () => {
+  for (const theme of ["cinatra", "dark"]) {
+    for (const pack of ["retro", "neutral"] as const) {
+      test.describe(`${theme}, ${pack}`, () => {
+        openInPack(test, pack);
+        test.beforeEach(async ({ page }) => {
+          await page.addInitScript((value) => window.localStorage.setItem("theme", value), theme);
+          await page.setViewportSize({ width: 390, height: 844 });
+        });
+
+        for (const banner of [0, 24]) {
+          test(`stands in front of its dim ground, and each entry takes a tap, with a banner of ${banner}px`, async ({ page }) => {
+            await page.goto("/design-fixtures/conformance", { waitUntil: "domcontentloaded" });
+            const menu = page.locator('[data-mobile="true"]');
+            await expect(async () => {
+              if (!(await menu.isVisible())) await page.keyboard.press("Control+b");
+              await expect(menu).toBeVisible({ timeout: 1_500 });
+            }).toPass({ timeout: 20_000 });
+            // The banner of an administrator who acts as another person lowers the header by this value.
+            await page.evaluate((height) => document.documentElement.style.setProperty("--banner-height", `${height}px`), banner);
+
+            const top = (selector: string) => page.locator(selector).evaluate((el) => el.getBoundingClientRect().top);
+            await expect(async () => {
+              expect(await top('[data-mobile="true"]')).toBeCloseTo(await top('[data-slot="sheet-overlay"]'), 0);
+              expect(await top('[data-mobile="true"]')).toBeGreaterThanOrEqual(64);
+              // The panel slides in from the left: read it at rest.
+              expect(await menu.evaluate((el) => el.getBoundingClientRect().left)).toBeCloseTo(0, 0);
+            }).toPass({ timeout: 5_000 });
+
+            // Radix takes the pointer from the page under the panel, and the header
+            // stands above both: give the header its pointer back, so that an entry
+            // behind it is found too.
+            await page.getByTestId("app-shell-topbar").evaluate((el) => (el.style.pointerEvents = "auto"));
+            // The badge of the development server is not the product.
+            await page.addStyleTag({ content: "nextjs-portal { display: none }" });
+            for (const name of ["Chat", "Assistants", "Agents", "Personal", "Projects", "Teams", "Organizations", "Workspace", "Artifacts", "Skills", "Connectors"]) {
+              await expect(menu.getByRole("link", { name, exact: true }), `the entry ${name}`).toBeVisible();
+            }
+            const covered = await menu.evaluate((el) =>
+              [...el.querySelectorAll<HTMLElement>("a, button")]
+                // The stock close button and rail are not drawn on a phone (display: none).
+                .filter((entry) => entry.checkVisibility())
+                .filter((entry) => {
+                  entry.scrollIntoView({ block: "nearest" });
+                  const box = entry.getBoundingClientRect();
+                  const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+                  return !entry.contains(hit);
+                })
+                .map((entry) => entry.textContent || entry.getAttribute("aria-label")),
+            );
+            expect(covered, "entries that a tap does not reach").toEqual([]);
+
+            await menu.getByRole("link", { name: "Connectors", exact: true }).click({ timeout: 5_000 });
+            // Nobody is signed in here, so the page may be the sign-in page that leads on to it.
+            await expect
+              .poll(() => new URL(page.url()).searchParams.get("next") ?? new URL(page.url()).pathname, { message: "the entry leads to its page", timeout: 60_000 })
+              .toBe("/connectors");
+          });
+        }
+      });
+    }
+  }
+});

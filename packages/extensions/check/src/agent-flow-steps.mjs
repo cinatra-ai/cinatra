@@ -250,3 +250,97 @@ export function stepsWithoutItem(doc) {
     return own?.publishes === true && !(Array.isArray(own.publishRows) && own.publishRows.some((row) => row?.kind === "artifacts"));
   });
 }
+
+/** The address of the host's passthrough, compared whole as the product compares it. It takes the arguments of its tool from `data.input`, an object, and drops what stands beside it. */
+const PASSTHROUGH_URL = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
+/** The fields of a call of the model that carry something to it. The host drops a field that it does not know. */
+const MODEL_FIELDS = ["system", "user", "attachments"];
+
+/** The parts of a call's data that the host hands on. A data that is one text is read whole. */
+function handedOn({ url, data }) {
+  if (!isPlainObject(data)) return [data];
+  return url === PASSTHROUGH_URL ? [data.input].filter(isPlainObject) : MODEL_FIELDS.map((field) => data[field]);
+}
+
+/**
+ * The code of the placeholders `{{ }}` and the statements `{% %}` of a template, without its quoted
+ * texts. Comments, raw blocks and the conditions `{% if %}` and `{% elif %}` hand nothing on, so they are left out.
+ */
+function templateCode(text) {
+  const out = [];
+  let at = 0;
+  const past = (end) => {
+    const found = text.indexOf(end, at);
+    at = found < 0 ? text.length : found + end.length;
+  };
+  const opening = /\{[{%#]/g;
+  for (;;) {
+    opening.lastIndex = at;
+    const open = opening.exec(text)?.[0];
+    if (!open) return out;
+    at = opening.lastIndex;
+    if (open === "{#") {
+      past("#}");
+      continue;
+    }
+    const close = open === "{{" ? "}}" : "%}";
+    let code = "";
+    let depth = 0;
+    while (at < text.length && (depth > 0 || !text.startsWith(close, at))) {
+      const c = text[at];
+      if (c === '"' || c === "'") {
+        at += 1;
+        while (at < text.length && text[at] !== c) at += text[at] === "\\" ? 2 : 1;
+        code += '""';
+      } else {
+        if (c === "{") depth += 1;
+        if (c === "}") depth -= 1;
+        code += c;
+      }
+      at += 1;
+    }
+    at += 2;
+    if (open === "{{") out.push(code);
+    else if (/^[-+]?\s*raw\b/.test(code)) at += (/\{%[-+]?\s*endraw\b/.exec(text.slice(at))?.index ?? text.length);
+    else if (!/^[-+]?\s*(el)?if\b/.test(code)) out.push(code);
+  }
+}
+
+/** Whether a value of a call uses the input `name`: as a value of its own, not as a field of another one, and not only to count it. */
+function uses(value, name) {
+  if (Array.isArray(value)) return value.some((v) => uses(v, name));
+  if (isPlainObject(value)) return Object.values(value).some((v) => uses(v, name));
+  if (typeof value !== "string") return false;
+  const word = new RegExp(`(?<![\\w.])${name.replace(/[^\w]/g, "\\$&")}(?!\\w|\\s*\\|\\s*(?:length|count)\\b)`);
+  return templateCode(value).some((code) => word.test(code));
+}
+
+/**
+ * The item rows of the publish steps of a parsed flow: `{ step, input }` for each publish row of kind
+ * "artifacts" that breaks one of two things.
+ *
+ * `notFilled`, with `why`: the card shows no item in that row. The stop in front of the step takes
+ * its values from the data edges into the step, and the card reads a list of items.
+ *
+ * `notSent`: the call of the step does not use that input, so nothing ties what goes out to the item
+ * on the card. Only an ApiNode is read, the one kind whose request stands in the flow file.
+ */
+export function itemRowFaults(doc) {
+  const names = isPlainObject(doc.$referenced_components) ? doc.$referenced_components : {};
+  const edges = Array.isArray(doc.data_flow_connections) ? doc.data_flow_connections : [];
+  const notFilled = [];
+  const notSent = [];
+  for (const [step, node] of Object.entries(names)) {
+    const own = node?.metadata?.cinatra;
+    if (own?.publishes !== true || !Array.isArray(own.publishRows)) continue;
+    for (const row of own.publishRows) {
+      if (row?.kind !== "artifacts" || typeof row.input !== "string") continue;
+      const { input } = row;
+      const type = (Array.isArray(node.inputs) ? node.inputs : []).find((i) => i?.title === input)?.type;
+      if (!edges.some((e) => e?.destination_node?.$component_ref === step && e.destination_input === input)) notFilled.push({ step, input, why: "no data edge fills it" });
+      else if (type !== undefined && ![type].flat().includes("array")) notFilled.push({ step, input, why: "it is not declared as a list" });
+      if (node.component_type === "ApiNode" && !handedOn(node).some((part) => uses(part, input))) notSent.push({ step, input });
+    }
+  }
+  return { notFilled, notSent };
+}

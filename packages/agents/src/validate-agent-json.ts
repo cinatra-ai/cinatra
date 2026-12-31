@@ -802,11 +802,9 @@ export function runLintPolicyScan(
     findings.push(...scanAgentForRequiredLicense(packageJson));
   }
   const declaredTypeOwners = readDeclaredTypeOwners(packageJson);
-  findings.push(
-    ...scanOasForArtifactParityFindings(oas, {
-      produces: readProducesExtensions(packageJson),
-      resolveTypeOwner: (typeId) => declaredTypeOwners.get(typeId) ?? null,
-    }),
-  );
-  return findings;
+  const parity = scanOasForArtifactParityFindings(oas, {
+    produces: readProducesExtensions(packageJson),
+    resolveTypeOwner: (typeId) => declaredTypeOwners.get(typeId) ?? null,
+  });
+  return [...findings, ...parity];
 }

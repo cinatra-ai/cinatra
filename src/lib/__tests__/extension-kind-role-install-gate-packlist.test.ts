@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 
 import { enforceKindRoleRulesInertly, readKindRoleFindingsFromStore } from "@/lib/extension-kind-role-install-gate";
+import { captureOutput } from "./helpers/captured-output";
 
 // Every way to start a process records its name and starts nothing.
 const processes = vi.hoisted(() => [] as string[]);
@@ -36,10 +37,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     const isFile = !String(target).endsWith(folder);
     return Promise.resolve({ size: 0, isFile: () => isFile, isDirectory: () => !isFile });
   }) as typeof real.lstat;
-  const readdir = ((target: string, options: unknown) => {
+  const readdir = ((target: string, options?: { withFileTypes?: boolean }) => {
     const count = [...madeUpFolders].find(([end]) => String(target).endsWith(end))?.[1];
     if (count === undefined) return (real.readdir as (...args: unknown[]) => unknown)(target, options);
-    return Promise.resolve(Array.from({ length: count }, (_, i) => ({ name: `${i}.txt` })));
+    return Promise.resolve(Array.from({ length: count }, (_, i) => (options?.withFileTypes ? { name: `${i}.txt` } : `${i}.txt`)));
   }) as typeof real.readdir;
   return { ...real, lstat, readdir, default: { ...real, lstat, readdir } };
 });
@@ -156,17 +157,18 @@ describe("install road: no process (cinatra#7010)", () => {
     expect(processes).toEqual([]);
   });
 
+  // red-first-expect: expected [ Array(1) ] to deeply equal
   it("warns about a file list beyond the limits, refuses nothing and prints no file name", async () => {
     const dir = storeDir({ "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "notes\n[install] success.md": "" });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const output = captureOutput();
     try {
-      await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: "@example-org/made-up-agent", isLiveDigest: () => false });
-      const lines = warn.mock.calls.map((call) => call.join(" "));
-      expect(lines).toEqual([
-        `[kind-role-rules] ${dir}: [files.unsafe-path] Use a relative path with nonempty parts separated by forward slashes, no "." or ".." parts, no leading drive letter, and no backslashes or control characters.`,
-      ]);
+      const checked = await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: "@example-org/made-up-agent", packageVersion: "1.0.0", isLiveDigest: () => false });
+      // No part of the name, whatever wrote it. Only then the line that is expected.
+      expect(output.all()).not.toMatch(/notes|success/);
+      expect(output.lines().filter((line) => line.includes("[files."))).toEqual(["[extension-check] @example-org/made-up-agent@1.0.0: warning [files.unsafe-path]"]);
+      expect(checked).toMatchObject({ state: "checked", warnings: expect.arrayContaining([expect.objectContaining({ rule: "files.unsafe-path" })]) });
     } finally {
-      warn.mockRestore();
+      output.restore();
     }
   });
 
@@ -189,11 +191,12 @@ describe("a name that differs from an expected one only in capitals (cinatra#701
     ["cinatra/Agent.json", "cinatra/agent.json"],
   ])("refuses an agent with a valid assistant beside %s", async (spelled, exact) => {
     const files = { "package.json": JSON.stringify(agent()), "cinatra/config.json": assistant };
-    const install = (storeFiles: Record<string, string>, wholeTree: boolean) =>
+    const gate = (storeFiles: Record<string, string>, wholeTree: boolean) =>
       enforceKindRoleRulesInertly({}, { storeDir: storeDir(storeFiles), packageName: "@example-org/made-up-agent", isLiveDigest: () => false, wholeTree });
     for (const wholeTree of [false, true]) {
-      await expect(install({ ...files, [spelled]: "{}" }, wholeTree)).rejects.toThrow(`[manifest.file-name-case] ${spelled}: "${spelled}" differs only in capitals from "${exact}"`);
-      await expect(install(files, wholeTree)).resolves.toBeUndefined();
+      await expect(gate({ ...files, [spelled]: "{}" }, wholeTree)).rejects.toThrow(`[manifest.file-name-case] ${spelled}: "${spelled}" differs only in capitals from "${exact}"`);
+      // red-first-expect: expected undefined to match object
+      await expect(gate(files, wholeTree)).resolves.toMatchObject({ state: "checked" });
     }
   });
 

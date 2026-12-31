@@ -32,7 +32,7 @@ const step = vi.hoisted(() => (texts: string[]) => {
   }
   between.sent.push(...texts);
 });
-// A step is one call of the synchronous runner, or one statement on a pooled client.
+// A step is one call of the synchronous or of the awaited runner, or one statement on a pooled client.
 vi.mock("@/lib/postgres-sync", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/postgres-sync")>();
   return {
@@ -47,6 +47,10 @@ vi.mock("@/lib/postgres-async", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/postgres-async")>();
   return {
     ...actual,
+    runPostgresQueriesAsync: (input: Parameters<typeof actual.runPostgresQueriesAsync>[0]) => {
+      step(input.queries.map((query) => query.text));
+      return actual.runPostgresQueriesAsync(input);
+    },
     getPostgresAsyncPool: (connectionString: string) => ({
       connect: async () => {
         const client = await actual.getPostgresAsyncPool(connectionString).connect();
@@ -682,6 +686,99 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     expect(await given("list", id, "owner")).toEqual([summaryOf("<chat>", "original"), summaryOf("<own>", "own")]);
     signIn("owner", otherOrg);
     expect(await fetchChatThreads()).toEqual([]);
+  });
+
+  it("an administrator's list holds the same chats as the rule read chat by chat, newest first", async () => {
+    const me = idOf("workspace administrator");
+    const chats: Array<[string, Owned, string | null]> = [
+      ["mine", { ownerUserId: me }, org],
+      ["mine, of another organization", { ownerUserId: me }, otherOrg],
+      ["mine, of no organization", { ownerUserId: me }, null],
+      ["mine, with a team", { ownerUserId: me, teamId: team }, org],
+      ["nobody's", {}, null],
+      ["nobody's, of an organization", {}, otherOrg],
+      ["a team's", { teamId: team }, org],
+      ["another person's", { ownerUserId: idOf("owner") }, org],
+      ["mine, without a stored message", { ownerUserId: me }, org],
+    ];
+    for (const [n, [title, owned, orgId]] of chats.entries()) {
+      const id = randomUUID();
+      await write(id, title, owned);
+      await db.query(`UPDATE "${schema}".assistant_threads SET org_id = $2, created_at = $3 WHERE id = $1`, [id, orgId, `2026-02-0${n + 1}T00:00:00Z`]);
+      if (title.endsWith("message")) await db.query(`DELETE FROM "${schema}".assistant_turns WHERE thread_id = $1`, [id]);
+    }
+    // Every stored form of no owner and of no team: null and the empty string mean none, blanks count as somebody.
+    const forms = [null, "", "  "];
+    for (const [n, [owner, ofTeam]] of forms.flatMap((o) => [...forms, team].map((t) => [o, t] as const)).entries()) {
+      const id = randomUUID();
+      await write(id, `owner ${JSON.stringify(owner)}, team ${ofTeam === team ? "named" : JSON.stringify(ofTeam)}`, {});
+      await db.query(
+        `UPDATE "${schema}".assistant_threads SET owner_user_id = $2, team_id = $3, created_at = $4 WHERE id = $1`,
+        [id, owner, ofTeam, `2026-01-${10 + n}T00:00:00Z`],
+      );
+    }
+
+    const { getAssistantThread, listAssistantThreadIdsWithDurableContent } = await import("@/lib/assistant-thread-store");
+    const oneByOne = [...listAssistantThreadIdsWithDurableContent()]
+      .map((id) => getAssistantThread(id)!)
+      .filter((t) => (t.ownerUserId ? t.ownerUserId === me : !t.teamId))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map(({ id, title, createdAt, updatedAt }) => ({ id, title, createdAt, updatedAt }));
+
+    signIn("workspace administrator");
+    const { handleListAssistantThreads } = await import("@/lib/assistant-thread-http");
+    const listed = (await (await handleListAssistantThreads()).json()) as Array<{ title: string }>;
+    expect(listed).toEqual(oneByOne);
+    expect(listed.map((t) => t.title)).toEqual([
+      "nobody's, of an organization", "nobody's", "mine, with a team", "mine, of no organization", "mine, of another organization", "mine",
+      'owner "", team ""', 'owner "", team null', 'owner null, team ""', "owner null, team null",
+    ]);
+  });
+
+  it.each([
+    ["an administrator's list", "workspace administrator"],
+    ["another person's list", "owner"],
+    ["the page's read of a chat by its id", "owner"],
+  ] as const)("%s waits for a locked table, and the server goes on meanwhile (cinatra#9008)", async (what, person) => {
+    const id = randomUUID();
+    await write(id, "original", { ownerUserId: idOf(person) });
+    await db.query(`UPDATE "${schema}".assistant_threads SET assistant_package = '@example/helper' WHERE id = $1`, [id]);
+    signIn(person);
+    const { handleListAssistantThreads } = await import("@/lib/assistant-thread-http");
+    const { DEFAULT_CHAT_ROUTE_RESOLVER_DEPS } = await import("@/lib/chat-route-resolver");
+    const { fetchUserTeams } = await import("../../../packages/chat/src/actions");
+    const read = what.startsWith("the page")
+      ? () => DEFAULT_CHAT_ROUTE_RESOLVER_DEPS.resolveThreadIdById("@example/helper", null, id)
+      : async () => ((await (await handleListAssistantThreads()).json()) as Array<{ id: string }>)[0]?.id;
+    // Once without the lock, so every module is loaded.
+    expect(await read()).toBe(id);
+    await fetchUserTeams();
+
+    const other = new Client({ connectionString: DB_URL });
+    await other.connect();
+    try {
+      // The database itself lets go after three seconds, also when this process stands still.
+      const locked = other.query(`BEGIN; LOCK TABLE "${schema}".assistant_threads IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(3); COMMIT`);
+      await vi.waitFor(async () => {
+        const { rows } = await db.query(
+          `SELECT 1 FROM pg_locks WHERE relation = $1::regclass AND mode = 'AccessExclusiveLock' AND granted`,
+          [`"${schema}".assistant_threads`],
+        );
+        expect(rows).toHaveLength(1);
+      }, 2_000);
+      const finished: string[] = [];
+      const [answer] = await Promise.all([
+        read().finally(() => finished.push("the read")),
+        new Promise((done) => setTimeout(done, 50)).then(() => finished.push("a timer")),
+        fetchUserTeams().then(() => finished.push("another request")),
+      ]);
+      expect(answer).toBe(id);
+      expect(finished.toSorted()).toEqual(["a timer", "another request", "the read"]);
+      expect(finished.at(-1)).toBe("the read");
+      await locked;
+    } finally {
+      await other.end();
+    }
   });
 
   it.each([

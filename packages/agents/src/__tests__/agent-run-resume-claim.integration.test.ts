@@ -233,6 +233,9 @@ async function row(runId: string) {
 }
 const excludedFlags = async (runId: string) =>
   (await pool(`SELECT excluded FROM "${q(TEST_SCHEMA)}"."agent_run_hitl_prompts" WHERE run_id=$1`, [runId])).rows.map((r) => r.excluded as boolean);
+/** Who gave the stored answers of the run, by the step each answers (cinatra#6472). */
+const givers = async (runId: string) => Object.fromEntries((await pool(
+  `SELECT step_key, answered_by FROM "${q(TEST_SCHEMA)}"."agent_run_hitl_prompts" WHERE run_id=$1`, [runId])).rows.map((r) => [r.step_key, r.answered_by]));
 const ALREADY = /Run is already resuming: its answer was sent before this stop, so it was not stopped/;
 
 describe.skipIf(!HAS_DB)("cinatra#4245 change B — resume and stop under the pause claim (real store)", () => {
@@ -250,6 +253,17 @@ describe.skipIf(!HAS_DB)("cinatra#4245 change B — resume and stop under the pa
     expect(sendTask).toHaveBeenCalledTimes(1);
     // spec-rev1 MF3: the abandoned claimer recorded nothing; one row, the sent answer's.
     expect(await excludedFlags(id)).toEqual([false]);
+  });
+
+  it("cinatra#6472: the row keeps who gave the answer: the tool is a service, and a row without a giver is empty", async () => {
+    const id = await seed();
+    expect((await resume(id)).error).toBeUndefined();
+    const { captureHitlPromptForContinue, writeHitlPrompt } = await import("../agent-run-hitl-prompts");
+    const answer = { runId: id, agentId: "@cinatra-ai/claim-agent", message: "" };
+    await captureHitlPromptForContinue({ ...answer, stepKey: "form", answeredBy: "person" });
+    await writeHitlPrompt({ ...answer, stepKey: "none" });
+    const { form, none, ...tool } = await givers(id);
+    expect([form, none, Object.values(tool)]).toEqual(["person", null, ["service"]]);
   });
 
   it("B1: a second resume while the first holds a live claim is refused", async () => {

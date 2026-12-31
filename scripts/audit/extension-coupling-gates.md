@@ -206,6 +206,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      Vitest suite checks SDK capability ids against core and pinned pack
      code. The recorded list may only shrink within a stage. See
      `scripts/audit/capability-lookup-gate.md` for scope and limits.
+   - `scripts/audit/core-app-address-gate.mjs` (cinatra#8996). The root
+     Vitest suite checks that the lists of app addresses in core name only
+     addresses the app serves. The recorded list may only shrink. See
+     `scripts/audit/core-app-address-gate.md` for scope and limits.
    - `scripts/audit/core-declared-value-gate.mjs` (cinatra#7327). It reads
      model ids, skill names and tool prefixes from pinned extensions.
      For skills it skips names made of letters and digits alone and exact
@@ -220,8 +224,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      rejects raised counts and new tool entries. A new model id or skill
      name needs at least as many matches in the same file at the base.
      Every declaring pack needs a new or moved pin. A skill name must
-     also be absent from the base jobs. The list requires stage 4.
-     A base list of an earlier stage is not compared.
+     also be absent from the base jobs. The list requires stage 5.
+     A base list of an earlier stage is not compared. In `.tsx` files it also
+     refuses a word for a kind of record that only an extension declares
+     (cinatra#8997).
      See `scripts/audit/core-declared-value-gate.md` for pin rules and limits.
    - `scripts/audit/core-own-scope-gate.mjs` (cinatra#7871). It reads the
      string literals, template pieces and regular expressions in core's product
@@ -476,6 +482,20 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `packageFindings`, which `checkExtensionFiles` calls too (cinatra#7013).
      The rules that refuse no install stand in one list,
      `RULES_THAT_ONLY_WARN_AT_INSTALL` in that file, each with its reason.
+     A package that nothing refuses is read again with every rule; the rules
+     about a finished package judge no repository and no uploaded archive. What
+     that finds is returned as warnings (`checkWarnings`). A reading that fails,
+     and one that would open more than 4 MiB of files, are returned as
+     `could-not-run`. None of it stops an installation. When that
+     reading ends, the server log has one line for each warning, with the package
+     name and version, the rule id and, where the warning names a file of the
+     package, that file (a warning about the limits of the file list has none, and
+     is written for a refused package too), and one for `could-not-run`, with the
+     file or the folder it stopped at where the failure says it. A line says what the check found: it
+     stands also when a later step refuses the package. The sentence of a rule,
+     which can quote a file of the package, is only in the result. No screen shows
+     `checkWarnings` yet. A time limit for that reading is a later step of
+     cinatra#7013.
    - The step screen component rule (`roles.step-screen-component-declared`,
      cinatra#5649, `stepScreenComponentFindings`) is the seventh kind role rule.
      An agent's step is never drawn by a screen component an extension ships:
@@ -540,13 +560,40 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
    - The connector model rule (`connector.asks-model`, cinatra#7999,
      `connectorModelFindings`): a connector asks no model unless its manifest
      declares `cinatra.llmProvider`. `checkMoreRoleRules` runs it over one
-     package, in CI and at the installation, and reads there the ids of the two
-     host services that reach a model. Core's tests run it over all pinned
-     extensions together (`connectorModelFindingsTogether`) and read the
-     libraries and hosts too. The rule holds no name of a provider: the libraries
-     are what the declared providers list in `cinatra.serverExternalPackages` and
-     depend on, the hosts are the addresses in their code. The next stage and the limits stand at
-     the rule. No pinned package breaks it.
+     package, on the command line, for a submitted package and at the
+     installation, with the libraries and hosts of the model providers that core
+     pins and the ids of the two host services that reach a model. The list ships
+     with the check (`model-provider-facts.mjs`), a plain committed file. A test
+     (`connector-model-rule.test.mjs`) compares it with the commits that the locks
+     pin, never with the working tree, and fails when a checkout or a commit is
+     missing or a provider's code does not parse. Only in the required-only run
+     (`requiredOnlyTree()`) may an optional package be absent; what the packages
+     there name must still stand in the list. A pin that changes a provider's
+     libraries or hosts turns that test red until the list is edited; the test
+     prints the right values. Core's tests also run the rule over all pinned
+     extensions together.
+     The rule holds no name of a provider: the libraries are what the declared
+     providers list in `cinatra.serverExternalPackages` and depend on, the hosts
+     are the addresses in their code.
+     What it reads: a library as a key of `dependencies`,
+     `optionalDependencies` or `peerDependencies`; in the code under `src/` or
+     published by `files`, a static `import` or `export ... from` of a library or
+     a subpath (not of types only), the same by `import()` of a plain string, a
+     string or the start of a template that is as a whole an address with a model
+     host and holds no blank, a model host as a whole string (not a word without
+     a dot, not digits and dots only), and the ids of the two services. With the
+     TypeScript parser every such file is parsed, also in a connector that declares a
+     model provider: only the question who asks a model leaves that one out. Without it (the product and both
+     workflows have it) only one that writes a service id is parsed, and that run
+     fails closed; libraries and hosts in code are not read there, and a library is
+     refused as a dependency. A
+     `files` entry that starts with `!` is dropped, also a pattern like `!(...)`.
+     An empty `files` list publishes nothing, no `files` everything; `src/` is always read.
+     Not read are the plain quoted value of an attribute of a page element and the
+     name of a class field without a value. A published CommonJS file with an old
+     form that the TypeScript parser rejects (an octal number or escape) does not
+     parse, so it is an error.
+     The next stage and the limits stand at the rule. No pinned package breaks it.
    - The assistant chat rule (`assistant.chat-port`, `assistant.chat-provider`,
      `assistant.chat-manifest-field`, cinatra#8000, `assistantChatFindings`, run by
      `checkMoreRoleRules`): what is the same for every assistant is built once, in
@@ -583,12 +630,37 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      each component, one written in place in `nodes` too. A model step written in
      place is left to `flow.model-step-not-read`. None of these rules reads a model
      step of a flow written in place under `flows` or `context_providers`.
+     Six more warnings (cinatra#7021, `agent-flow-structure.mjs`) name the faults in the
+     build of `cinatra/oas.json` by which those roads refuse, whatever kind of
+     document its root is. The rules stop no installation; the compile that follows
+     there refuses some of these flows by itself, for example one without an end step.
+     In CI all rules of `agentFlowFindings` read the file only when the package
+     publishes it, so a draft beside an assistant gives no warning.
+     `flow.old-field` reads `componentType` at the root and eight
+     old fields in `metadata.cinatra`; `flow.agent-step-field-invalid` reads
+     `hitlOwnedBy`, `a2uiSurfaceIdOverride` and `requiresApproval` of each AgentNode in
+     the `$referenced_components` at the top; `flow.reference-without-target` reads
+     each object with a text `$component_ref`, but neither what stands beside it in the
+     same object nor the `$component_ref` of a `Flow` with its own
+     `$referenced_components`, because those roads accept both (of each of these rules the
+     check lists the first 100 warnings of a flow and then one with the number of the
+     others, each cut after 1,000 characters); `flow.node-listed-twice` reads the `nodes`
+     of the root; `flow.start-step-not-one` and `flow.end-step-not-one` count the
+     StartNodes and EndNodes in the `$referenced_components` at the top. They judge as
+     those roads do. So they do not read the old fields, the agent steps, the `nodes` or
+     the count of start and end steps of an inner flow, and they warn for some flows
+     that the flow service may take: a start or end step written in place, a second end
+     step, a reference of an inner flow with its own `$referenced_components` to a
+     component of the flow around it, a reference from a component that is no `Flow` but holds its own
+     `$referenced_components`, and an object in the data of a step that looks like a
+     reference.
    - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):
      `flow.publish-list-row`, `flow.step-reached-again`, `flow.two-steps-of-one-kind`,
-     `flow.publish-step-without-item` and `flow.name-defined-twice`. They read every `cinatra/*.json` whose root is
+     `flow.publish-step-without-item`, `flow.publish-item-not-sent`,
+     `flow.publish-item-not-filled` and `flow.name-defined-twice`. They read every `cinatra/*.json` whose root is
      a Flow, less what `scripts/audit/lifecycle-content-gate.recorded.json` records for
      the package; where that file is missing, as in an extension's own repository today,
-     the findings are warnings, except the last one. The product's import does not run them. What they read and
+     the findings are warnings, except the last two. The product's import does not run them. What they read and
      their limits: `scripts/audit/lifecycle-content-gate.md`.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
@@ -1794,6 +1866,8 @@ refuses another one for a connector.
 | a connector without `cinatra.serverEntry` that does not declare `cinatra.uiSurface: "bundled-react"` | `manifest.connector-start-file-missing` |
 | a connector with `cinatra.visibility`, whatever its value | `manifest.connector-visibility` |
 | a package of kind `skill` that ships no file `skills/<name>/SKILL.md` | `manifest.skill-not-in-package` |
+| a package of kind `skill` that ships more than one file `skills/<name>/SKILL.md` | `manifest.skill-more-than-one` |
+| in a package of kind `skill`, each `SKILL.md` that is not at `skills/<name>/SKILL.md` | `manifest.skill-file-at-another-place` |
 | the retired field `cinatra.migrations` | `manifest.migrations-retired` |
 | in a connector or a skill, a `cinatra.migrationsDir` that is no path below the package, that has a backslash, that names no folder with a shipped file, or whose folder holds a visible entry that is no migration of this package (`ext_<scope>_<name>__NNNN_<description>.mjs`, each number once) | `manifest.migrations-folder-invalid` |
 
@@ -1804,10 +1878,14 @@ and once in `packages/extensions/check/src/`, compared by a test. A link in the 
 seen: the list of the shipped files holds none.
 
 The skill of a skill package is looked up by the paths of the shipped files, in a repository
-those that npm publishes. Its content, a second skill and a `SKILL.md` at another place are not
-judged; an installation refuses these with its own reading of the packaging. It also does not enter
-a folder named `dist`, `build`, `coverage`, `node_modules`, `.next`, `.turbo` or `.git`, so it does
-not find a skill with such a name, and the check does.
+those that npm publishes. The installation, core's CI gate for skills and the check find it with one
+function (`packages/extensions/check/src/skill-folders.mjs`). None of them enters a folder named
+`dist`, `build`, `coverage`, `node_modules`, `.next`, `.turbo` or `.git`: a skill with such a name
+counts as missing, and a `SKILL.md` in such a folder is not reported. The content of the file, the
+name of its folder, `cinatra.skillRole` and the form of the package name are not judged; an
+installation refuses these with its own reading of the packaging. A second skill, or a
+`SKILL.md` at another place, that a repository holds and does not publish is not reported, and an
+installation from that repository refuses it.
 
 A connector without a start file runs only from the image of the application. An uploaded
 package and a repository are refused without one, also with `"bundled-react"`; the check
@@ -3089,8 +3167,7 @@ pack stays in the universe after it leaves the locks until its kind is gone.
 A tree with no kind table fails closed. The `unused-step-kind` rule reads the
 same keys and requires each to appear in `cinatra.fieldRenderers[].kind` in
 a manifest pinned by either lock. The ledger records `wayflow-setup-form`,
-which agents installed at runtime declare to identify setup forms, and
-`final-list-review` and `scrape-schema-review`, which no pinned agent declares any more
+which agents installed at runtime declare to identify setup forms
 (cinatra#5849).
 The ledger's `rules` list names the rules it ratchets. A rule missing from the base's list is
 seeded once in the pull request that adds it, and a listed rule never gains an
@@ -3102,8 +3179,8 @@ seeding them under the new name) would otherwise reset its floor. A rule is
 retired only by a change to the guard itself. A listed rule whose rows all
 leave is a full shrink and stays listed, so it can never gain a row again;
 removing its scanner while keeping the id is a change to the gate's code,
-which the ledger ratchet does not judge. The rule reads names only: a pack-specific kind whose
-words match no pack (`final-list-review`) is not seen.
+which the ledger ratchet does not judge. The rule reads names only, so it
+misses a pack-specific kind whose words match no pack.
 
 **Files outside `src/` and `packages/` (cinatra#5360, stage 1).** The same
 gate has the rule `pack-identity-outside-product-roots`. It runs the identity

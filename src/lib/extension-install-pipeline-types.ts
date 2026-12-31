@@ -13,6 +13,7 @@
 // (`@/lib/extension-install-pipeline`) is byte-for-byte unchanged.
 // ---------------------------------------------------------------------------
 
+import type { InstallCheckWarnings } from "@/lib/extension-kind-role-install-gate";
 import type { ExtensionDependency } from "@cinatra-ai/extensions/canonical-types";
 import type { ResolvedAssistantDeclaration } from "@cinatra-ai/sdk-extensions/assistant-declaration";
 import type { OwnershipGrantInstallHooks } from "@/lib/extension-capability-ownership-grants";
@@ -449,6 +450,9 @@ export type InstallPipelineResult = {
   /** Always true once this function returns (the install committed + finalized).
    *  A failure before finalize throws — it never returns `installed:false`. */
   installed: true;
+  /** What the common check found beyond the refusals (cinatra#7013). It does not decide
+   *  whether a package installs. The server log has it; no screen and no tool answer yet. */
+  checkWarnings: InstallCheckWarnings;
   /** Whether the POST-COMMIT in-process activation registered the package this
    *  call (false when no activator is wired, the anchor refused it, or activation
    *  threw — all NON-FATAL, the boot loader is the durable path). */
