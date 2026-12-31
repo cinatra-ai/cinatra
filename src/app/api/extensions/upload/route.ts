@@ -15,7 +15,6 @@ import {
   SUPPLIED_PACKED_TOO_LARGE,
   SUPPLIED_UPLOAD_OPTIONS_HEADER,
 } from "@cinatra-ai/agents/upload-archive";
-import { isAllowedOrigin } from "@/lib/allowed-origin";
 import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
 import { readBodyWithinLimit } from "@/lib/cli-api/extension-submit";
 
@@ -36,12 +35,29 @@ function readChoices(header: string | null): InstallChoices | null {
   }
 }
 
+/**
+ * The origin check of a server action, as the framework makes it: a request that
+ * names an origin must name the host it was sent to, so the screen works at each
+ * address the application is reached at. A request without one is passed on; the
+ * session and the right to install are still checked.
+ */
+function isSameOrigin(request: Request): boolean {
+  const origin = request.headers.get("origin");
+  if (!origin) return true;
+  const host = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() || request.headers.get("host");
+  try {
+    return new URL(origin).host === host;
+  } catch {
+    return false;
+  }
+}
+
 function refuse(status: number, error: string): Response {
   return Response.json({ ok: false, error }, { status });
 }
 
 export async function POST(request: Request): Promise<Response> {
-  if (!isAllowedOrigin(request)) return refuse(403, "Forbidden");
+  if (!isSameOrigin(request)) return refuse(403, "Forbidden");
   const session = await getAuthSession();
   if (!session) return refuse(401, "Unauthorized");
   if (!isPlatformAdmin(session)) return refuse(403, "Forbidden");

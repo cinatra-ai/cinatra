@@ -47,7 +47,7 @@ async function post(stream: ReadableStream<Uint8Array> | Uint8Array<ArrayBuffer>
   return POST(
     new Request("http://localhost:3000/api/extensions/upload", {
       method: "POST",
-      headers,
+      headers: { host: "localhost:3000", ...headers },
       body: stream,
       duplex: "half",
     } as RequestInit),
@@ -60,7 +60,6 @@ async function answer(response: Response) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.stubEnv("BETTER_AUTH_URL", "http://localhost:3000");
   auth.session = { user: { id: "u1", role: "user,admin" } };
 });
 
@@ -69,10 +68,28 @@ describe("who may upload", () => {
     ["another origin", { origin: "http://elsewhere.example" }],
     ["another port", { origin: "http://localhost:3001" }],
     ["an opaque origin", { origin: "null" }],
+    ["an origin that is not the host a proxy was asked for", { origin: "http://localhost:3000", "x-forwarded-host": "app.example" }],
   ])("refuses %s with 403, before the body is read", async (_name, headers) => {
     const { seen, stream } = body([1]);
     expect(await answer(await post(stream, headers))).toEqual([403, { ok: false, error: "Forbidden" }]);
     expect([seen.pulls, install.mock.calls.length]).toEqual([0, 0]);
+  });
+
+  it.each([
+    ["no origin", {}],
+    ["its own origin", { origin: "http://localhost:3000" }],
+    ["a second address of the application", { origin: "http://second.example:3000", host: "second.example:3000" }],
+    ["the address a proxy was asked for", { origin: "https://app.example", "x-forwarded-host": "app.example, inner:3000" }],
+  ])("takes a request with %s", async (_name, headers) => {
+    expect((await post(new Uint8Array([1]), headers)).status).toBe(200);
+    expect(install).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not turn a failing session read into a refusal", async () => {
+    const { getAuthSession } = await import("@/lib/auth-session");
+    vi.mocked(getAuthSession).mockRejectedValueOnce(new Error("database down"));
+    await expect(post(new Uint8Array([1]))).rejects.toThrow("database down");
+    expect(install).not.toHaveBeenCalled();
   });
 
   it.each([

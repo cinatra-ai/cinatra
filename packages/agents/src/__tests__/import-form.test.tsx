@@ -37,11 +37,12 @@ const actions = vi.hoisted(() => ({
 vi.mock("../supplied-install-server-actions", () => actions);
 
 // The File tab posts the ZIP to the upload route (cinatra#7230). This stands in
-// for it and hands the choices of the request to the mock the tests read.
+// for it and hands the choices and the file of the request to the mock the tests read.
 vi.stubGlobal("fetch", async (_address: string, init: RequestInit) => {
   const header = (init.headers as Record<string, string>)["x-extension-install"]!;
   const upload = actions.installSuppliedArchiveAction as unknown as (choices: unknown) => Promise<unknown>;
-  return Response.json(await upload(JSON.parse(decodeURIComponent(header))));
+  const zipBase64 = Buffer.from(init.body as ArrayBuffer).toString("base64");
+  return Response.json(await upload({ ...JSON.parse(decodeURIComponent(header)), zipBase64 }));
 });
 
 const toastState = vi.hoisted(() => ({
@@ -397,19 +398,22 @@ describe("another version of an installed extension", () => {
     for (const answer of answers) {
       actions.installSuppliedArchiveAction.mockResolvedValueOnce(answer as never);
     }
+    const file = agentZip();
     render(<ImportAgentForm installScope={INSTALL_SCOPE} />);
-    fireEvent.change(fileInput(), { target: { files: [agentZip()] } });
+    fireEvent.change(fileInput(), { target: { files: [file] } });
     await waitFor(() => expect(screen.getByTestId("extension-install-panel-submit")).toBeTruthy());
     fireEvent.click(screen.getByTestId("extension-install-panel-submit"));
     await waitFor(() => expect(actions.installSuppliedArchiveAction).toHaveBeenCalled());
+    return Buffer.from(await file.arrayBuffer()).toString("base64");
   }
   const asks = (title: string) =>
     waitFor(() => expect(screen.queryByRole("alertdialog")?.textContent ?? "").toContain(title));
 
   // red-first-expect: to contain 'Replace version 1.0.0 with 1.1.0?'
   it("asks, and replaces it with the version and the file the person was shown", async () => {
-    await uploadAnswered(ASK, REPLACED);
+    const chosen = await uploadAnswered(ASK, REPLACED);
     await asks("Replace version 1.0.0 with 1.1.0?");
+    expect(sent(0)).toHaveProperty("zipBase64", chosen);
     expect(toastState.error).not.toHaveBeenCalled();
     expect(sent(0)).not.toHaveProperty("replace");
 
