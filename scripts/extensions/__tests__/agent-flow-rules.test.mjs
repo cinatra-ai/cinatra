@@ -464,11 +464,15 @@ describe("what the flow service does not load or run is a warning of the check",
     expect(seen(both(oas))).toEqual([[RUN, at("call")]]);
   });
 
-  it("a run id of a call that only a flow inside the flow lists is judged by the flow that lists it", () => {
-    const call = step({ id: "send", data: { run: "{{ agent_run_id }}" }, inputs: [input("agent_run_id")] });
-    expect(both(sending({ components: { send: call } }))).toEqual([]);
-    // red-first-expect: expected [] to deeply equal
-    expect(seen(both(withSteps({ send: call })))).toEqual([[RUN, at("send")]]);
+  it("judges a run id in each flow that lists the call, wherever the call stands", () => {
+    const send = step({ id: "send", data: { run: "{{ agent_run_id }}" }, inputs: [input("agent_run_id")] });
+    /** The call stands with the outer flow; the flow inside it lists it and has these edges. */
+    const shared = (edges) =>
+      sending({ components: { ...inside(sending({ edges: [RUN_EDGE, edge("call", "body", "end", "answer"), ...edges], more: { nodes: ["start", "send", "call", "end"].map((name) => ({ $component_ref: name })) } })), send } });
+    expect(both(shared([edge("start", "cinatra_run_id", "send", "agent_run_id")]))).toEqual([]);
+    expect(seen(both(shared([])))).toEqual([[RUN, at("send", "sub")]]);
+    expect(seen(both(withSteps({ send })))).toEqual([[RUN, at("send")]]);
+    expect(both(sending({ components: { send } }))).toEqual([]);
   });
 
   it("a condition of another language in a key", () => {

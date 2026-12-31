@@ -6,7 +6,7 @@
 // (cinatra#7021).
 
 import { gateLabel } from "./agent-flow.mjs";
-import { edgeSourceOf, GATE_INPUT_TITLE_RE, inferPlaceholderSet, isPlainObject, isPythonTruthy, walkComponentObjects } from "./agent-flow-graph.mjs";
+import { edgeSourceOf, GATE_INPUT_TITLE_RE, inferPlaceholderSet, isPlainObject, isPythonTruthy, listedCallsOf, walkComponentObjects } from "./agent-flow-graph.mjs";
 
 /** @typedef {import("./agent-flow.mjs").FlowFinding} FlowFinding */
 /** @typedef {import("./agent-flow-graph.mjs").FlowComponent} FlowComponent */
@@ -255,6 +255,24 @@ export function scanForFloatPropertyIntegerDefault(parsed) {
 // Invariant 4 — agent_run_id propagation (OAS-RUNTIME-004).
 // ---------------------------------------------------------------------------
 
+/** @type {WeakMap<FlowComponent["apiNodes"][number], { uses: boolean, declares: boolean }>} */
+const runIdReadings = new WeakMap();
+
+/**
+ * Whether a placeholder of the call is agent_run_id, and whether its inputs declare it.
+ * A call that many flows list is read once.
+ * @param {FlowComponent["apiNodes"][number]} node
+ * @returns {{ uses: boolean, declares: boolean }}
+ */
+function runIdOf(node) {
+  const reading = runIdReadings.get(node) ?? {
+    uses: inferPlaceholderSet(node.placeholderSourceText).has("agent_run_id"),
+    declares: node.inputTitles.includes("agent_run_id"),
+  };
+  runIdReadings.set(node, reading);
+  return reading;
+}
+
 /**
  * @param {FlowComponent} flow
  * @returns {FlowFinding[]}
@@ -271,11 +289,10 @@ export function scanAgentRunIdPropagation(flow) {
   for (const edge of flow.dfes) {
     if (edge.destinationInput === "agent_run_id") addTo(runIdEdges, edge.destinationNodeRef, edge);
   }
-  for (const node of flow.apiNodes) {
-    // A call that only a flow inside this one lists gets its values from the edges there.
-    if (flow.listedNodes && !flow.listedNodes.has(node.id)) continue;
-    const placeholders = inferPlaceholderSet(node.placeholderSourceText);
-    if (!placeholders.has("agent_run_id")) continue;
+  // A call gets its values from the edges of the flow that lists it, so it is judged there.
+  for (const node of listedCallsOf(flow)) {
+    const runId = runIdOf(node);
+    if (!runId.uses) continue;
 
     // Two runtime-valid shapes:
     //   (a) Canonical email-outreach pattern:
@@ -295,8 +312,7 @@ export function scanAgentRunIdPropagation(flow) {
     // Step 1: if inputs[] is explicitly declared, agent_run_id must be in it.
     // (When inputs[] is absent, pyagentspec auto-infers agent_run_id as a
     // string input — no declaration is required.)
-    const apiInputs = new Set(node.inputTitles);
-    if (node.inputsExplicit && !apiInputs.has("agent_run_id")) {
+    if (node.inputsExplicit && !runId.declares) {
       findings.push({
         code: "OAS-RUNTIME-004",
         severity: "blocker",
