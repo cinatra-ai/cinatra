@@ -18,7 +18,13 @@ import {
 // snapshot read; the install/uninstall handlers trigger the EXPLICIT rebuild.
 // A read tool passes `{ snapshot: true }` to every registry and assignment read
 // it makes, so it writes no row and queues no job (cinatra#6471).
-import { readSkillsCatalogSnapshot, rebuildSkillsCatalog } from "../skill-packages";
+import {
+  readSkillCatalogUnmovedGuard,
+  readSkillsCatalogSnapshot,
+  rebuildSkillsCatalog,
+  retryWhileSkillCatalogMoves,
+  SKILL_FILE_IN_USE,
+} from "../skill-packages";
 // LOCAL_USER_ID stays out of production paths; dev-bypass fallback resolves
 // dynamically inside guarded blocks below.
 import {
@@ -968,9 +974,14 @@ export function createSkillsPrimitiveHandlers() {
       return result;
     },
 
-    "skills_installed_upsert": async (request: PrimitiveInvocationRequest<unknown>) => {
+    // The rights are read under the same guard as the save: when the catalog
+    // changes before the write, all of it runs again.
+    "skills_installed_upsert": async (request: PrimitiveInvocationRequest<unknown>) => retryWhileSkillCatalogMoves(async () => {
       const { skillId, content, description } = upsertInstalledSkillSchema.parse(request.input);
-      const existing = await getInstalledSkillById(skillId);
+      // The rebuild comes before the guard: it can write the catalog itself.
+      await getInstalledSkillById(skillId);
+      const catalogUnmoved = await readSkillCatalogUnmovedGuard();
+      const existing = await getInstalledSkillById(skillId, { snapshot: true });
       if (!existing) {
         return { error: `Skill '${skillId}' not found. Only existing installed skills can be updated via this tool.` };
       }
@@ -1015,18 +1026,26 @@ export function createSkillsPrimitiveHandlers() {
         throw err;
       }
 
-      const updated = await upsertSkill({
-        skillId: existing.id,
-        type: (existing.level ?? "system") as "system" | "team" | "organization" | "personal",
-        packageName: existing.packageName,
-        name: existing.name,
-        description: description ?? existing.description,
-        content,
-        prefillText: "-",
-      });
+      let updated;
+      try {
+        updated = await upsertSkill({
+          skillId: existing.id,
+          type: (existing.level ?? "system") as "system" | "team" | "organization" | "personal",
+          packageName: existing.packageName,
+          name: existing.name,
+          description,
+          content,
+          prefillText: "-",
+          editStored: true,
+          guardWrite: async () => catalogUnmoved,
+        });
+      } catch (err) {
+        if (err instanceof Error && err.message === SKILL_FILE_IN_USE) return { error: SKILL_FILE_IN_USE };
+        throw err;
+      }
       const { body } = parseFrontmatter(updated.content);
       return { ...updated, body: body.trim() };
-    },
+    }),
 
     // ---------------------------------------------------------------------
     // Request-aware recommendation (cinatra#2041 S3, Point R).

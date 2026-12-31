@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { existsSync } from "node:fs";
+import path from "node:path";
 import type { SkillPackageDefinition } from "@cinatra-ai/sdk-extensions";
 import { AgentAuthPolicySchema } from "@cinatra-ai/agents/auth-policy";
 import type { AgentAuthPolicy, AgentAuthPolicyVisibility } from "@cinatra-ai/agents/auth-policy";
 // Type-only (erased at runtime, so no import cycle with skills-store).
 import type { PersistedSkill, PersistedSkillPackage, SkillLevel } from "./skills-store";
+import { buildSkillSourceForWrite, computeSkillSourceRevision, type UpsertBundleFile } from "./skill-source";
 
 // No third-party skill packages ship bundled in the monorepo anymore.
 // Operators install skill packages at runtime via the GitHub upload flow at
@@ -1090,4 +1093,48 @@ export async function retryWhileSkillCatalogMoves<T>(write: () => Promise<T>, at
       }
     }
   }
+}
+
+/** The answer when the file for a skill's text belongs to another stored skill. */
+export const SKILL_FILE_IN_USE = "Another skill uses the same file, so this skill was not changed.";
+
+export function assertNoOtherSkillHasFile(skills: readonly PersistedSkill[], skillId: string, filePath: string): void {
+  const file = path.resolve(filePath);
+  if (skills.some((other) => other.id !== skillId && other.sourcePath && path.resolve(other.sourcePath) === file)) {
+    throw new Error(SKILL_FILE_IN_USE);
+  }
+}
+
+/**
+ * A stored skill with a new text and description, all the rest of its row as it
+ * is, and the files of its folder for the new revision, without the folder of
+ * another stored skill in it. Undefined when its file lies outside the store:
+ * such a skill gets a file in the store.
+ */
+export async function readStoredSkillForEdit(
+  skills: readonly PersistedSkill[],
+  skillId: string,
+  storeRoot: string,
+  edit: { content: string; description?: string },
+): Promise<{ skill: PersistedSkill; filePath: string; bundleFiles?: readonly UpsertBundleFile[] } | undefined> {
+  const stored = skills.find((skill) => skill.id === skillId);
+  const filePath = path.resolve(stored?.sourcePath ?? "");
+  if (!stored || path.basename(filePath) !== "SKILL.md" || !filePath.startsWith(path.resolve(storeRoot) + path.sep)) return undefined;
+  const { content } = edit;
+  const source = stored.source ?? buildSkillSourceForWrite({ ...stored, content });
+  const { readSkillDirectoryAsBundleFiles } = await import("@/lib/skill-bundle-store");
+  const files = existsSync(filePath) ? await readSkillDirectoryAsBundleFiles(filePath) : undefined;
+  const folder = path.dirname(filePath) + path.sep;
+  const otherFolders = skills.flatMap((other) => (other.id !== skillId && other.sourcePath ? [path.dirname(path.resolve(other.sourcePath)) + path.sep] : []))
+    .filter((other) => other !== folder && other.startsWith(folder));
+  return {
+    skill: {
+      ...stored,
+      content,
+      description: edit.description?.trim() || stored.description,
+      source: source && { ...source, revision: { ...source.revision, value: computeSkillSourceRevision(content) } },
+    },
+    filePath,
+    bundleFiles: files?.filter((file) => !otherFolders.some((other) => (folder + file.path).startsWith(other))),
+  };
 }

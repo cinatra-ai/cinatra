@@ -5,7 +5,7 @@ import path from "path";
 import { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase, readSkillCatalogFromDatabase, replaceSkillCatalogInDatabase } from "@/lib/database";
 import { getExtensionStoreSkillRootPath } from "./extension-store-root";
 // installedSkillPackages + canonical access-policy helpers (W4, #1073) live in ./skill-packages (already graph-reachable): 0 route-graph delta, size-ratchet headroom.
-import { addSkillCoOwner, addSkillPackageCoOwner, assertPersonalSkillOwnership, catalogSignature, EXTENSION_SKILL_SOURCE_ORIGIN, installedSkillPackages, isExtensionRegisteredSkill, normalizeStoredAccessPolicy, OWNER_ONLY_SKILL_ACCESS, projectSelectionToLevelScope, readSkillCoOwners, readSkillPackageCoOwners, readSkillCatalogUnmovedGuard, readSkillsCatalogSnapshot, retryWhileSkillCatalogMoves, removeAllPolymorphicSkillPermissionsForPackage, removeAllSkillCoOwnersForPackage, removeAllSkillPackageCoOwners, removeSkillCoOwner, removeSkillPackageCoOwner, resolveUpsertAccessConfig, sortCatalog, visibilityToLevelScope } from "./skill-packages";
+import { addSkillCoOwner, addSkillPackageCoOwner, assertNoOtherSkillHasFile, assertPersonalSkillOwnership, catalogSignature, EXTENSION_SKILL_SOURCE_ORIGIN, installedSkillPackages, isExtensionRegisteredSkill, normalizeStoredAccessPolicy, OWNER_ONLY_SKILL_ACCESS, projectSelectionToLevelScope, readSkillCoOwners, readSkillPackageCoOwners, readSkillCatalogUnmovedGuard, readSkillsCatalogSnapshot, readStoredSkillForEdit, retryWhileSkillCatalogMoves, removeAllPolymorphicSkillPermissionsForPackage, removeAllSkillCoOwnersForPackage, removeAllSkillPackageCoOwners, removeSkillCoOwner, removeSkillPackageCoOwner, resolveUpsertAccessConfig, sortCatalog, visibilityToLevelScope } from "./skill-packages";
 export { resolveEffectiveSkillAccessPolicy } from "./skill-packages";
 import { commitSkillChange } from "./storage/git-commit";
 import { buildSkillSourceForWrite, buildUpsertRevisionWrite, isSkillSource, resolveSkillSource, type RevisionSource, type SkillSource, type UpsertBundleFile } from "./skill-source";
@@ -1131,7 +1131,7 @@ export async function upsertSkill(input: {
   bundleFiles?: readonly UpsertBundleFile[];
   // EXTENSION REGISTRATION (cinatra#2398): an extension package's co-located
   // skill, not a user-authored one. Passed ONLY by register-extension-skill.ts.
-  extensionRegistered?: boolean; ownerOnly?: boolean; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>; // guardWrite: called last before the write, under whose lock its statements run
+  extensionRegistered?: boolean; ownerOnly?: boolean; editStored?: boolean; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>; // editStored: change only the text and the description of the stored skill `skillId`, at its place in the store; guardWrite: called last before the write, under whose lock its statements run
 }): Promise<PersistedSkill> {
   const [unmoved, existingCatalog] = input.guardWrite ? [await readSkillCatalogUnmovedGuard(), await readSkillsCatalogSnapshot()] : [[], await readSkillsCatalog()]; // guarded: snapshot read after its token
   const updatedAt = new Date().toISOString();
@@ -1230,7 +1230,8 @@ export async function upsertSkill(input: {
   if (input.type === "agent" && !input.storagePackagePath) {
     agentStoragePath = deriveAgentStoragePathFromPackageName(input.packageName);
   }
-  const skillDiskDir = getSkillDiskDir(
+  const kept = input.editStored ? await readStoredSkillForEdit(existingCatalog.skills, skillId, getSkillStoreRootPath(), input) : undefined;
+  const skillDiskDir = kept ? path.dirname(kept.filePath) : getSkillDiskDir(
     input.type,
     input.storagePackagePath ?? agentStoragePath ?? packageSlug,
     skillSlug,
@@ -1287,11 +1288,12 @@ export async function upsertSkill(input: {
     throw new Error("Skill write path is outside the canonical skill store root.");
   }
 
+  if (input.editStored) assertNoOtherSkillHasFile(existingCatalog.skills, skillId, skillFilePath);
   const defaultDescription = isPersonal
     ? `Custom skill for ${input.agentId ?? "this agent"}.`
     : "User-created skill.";
 
-  const skillRecord: PersistedSkill = {
+  const skillRecord: PersistedSkill = kept ? { ...kept.skill, updatedAt } : {
     id: skillId,
     name: input.name.trim() || (isPersonal ? "Custom Skill" : "Untitled Skill"),
     slug: skillSlug,
@@ -1345,7 +1347,7 @@ export async function upsertSkill(input: {
   };
 
   const nextCatalog = {
-    skillPackages: sortCatalog([
+    skillPackages: kept ? existingCatalog.skillPackages : sortCatalog([
       ...existingCatalog.skillPackages.filter((e) => e.id !== packageRecord.id),
       packageRecord,
     ]),
@@ -1358,7 +1360,7 @@ export async function upsertSkill(input: {
   // Atomic revision (cinatra#1361; source threaded per cinatra#1367; real disk
   // bundle threaded per cinatra#2274). Dropped ONLY when a disk-derived
   // re-registration would re-record byte-identical authority (see the helper).
-  const revision = buildUpsertRevisionWrite(skillRecord, isPersonal, input.ownerUserId, input.revisionSource, input.bundleFiles);
+  const revision = buildUpsertRevisionWrite(skillRecord, isPersonal, input.ownerUserId, input.revisionSource, kept?.bundleFiles ?? input.bundleFiles);
   const redundant = isRedundantSkillBundleWrite(skillId, revision.bundleFiles, input.bundleFiles != null);
   replaceSkillCatalogInDatabase({ rowGuard: input.guardWrite && [...unmoved, ...(await input.guardWrite())],
     skillPackages: nextCatalog.skillPackages,
