@@ -40,7 +40,7 @@ const TOOL = "examplemail_send";
 const code = (...values) => `const values = ${JSON.stringify(values)};\n`;
 const row = (primitiveName, road = "mcp") => ({ primitiveName, file: FILE, road });
 const entry = (count = 1, value = MODEL, kind = "model id") => ({ kind, file: FILE, value, count, issue: "cinatra#1" });
-const list = (entries) => ({ stage: 4, note: "fixture", entries });
+const list = (entries) => ({ stage: 5, note: "fixture", entries });
 const text = (result) => result.lines.join("\n");
 const unrelated = { mcpPrimitivePrefixes: ["exampleother_"] };
 const manifest = {
@@ -591,6 +591,181 @@ describe("assistant personas", () => {
   });
 });
 
+describe("family words", () => {
+  const SCREEN = "src/example.tsx";
+  const family = {
+    kind: "artifact",
+    displayName: "Tide Almanac",
+    artifact: { objectTypes: [{
+      type: "@example-org/example-pack:shell-log",
+      schema: { type: "object", properties: { voyageId: { type: "string" }, runId: { type: "string" } } },
+    }] },
+  };
+  const screen = (source, more = {}) => ({ cinatra: family, development: true, files: { [SCREEN]: source }, ...more });
+  const key = (word) => `family word :: ${SCREEN} :: ${word}`;
+  const item = (word, count = 1) => ({ ...entry(count, word, "family word"), file: SCREEN });
+
+  it.each([
+    ["the display name", "Your tide almanac is ready.", "tide almanac"],
+    ["a record type", "Open the shell log", "shell log"],
+    ["an id property", "Outgoing voyage emails", "voyage"],
+  ])("refuses a word from %s", (_, words, word) =>
+    refuses(screen(`const x = <p>${words}</p>;`), `${key(word)} at ${SCREEN}:1 (${PACK})`));
+
+  it("passes a screen without a family word, and a general word", () =>
+    passes(screen("const x = <p>Every run has an artifact. Contact your administrator.</p>;")));
+
+  it("reads .tsx files only", () => passes({ ...screen("const x = <p>Open</p>;"), source: 'const x = { label: "Voyage" };' }));
+
+  it("takes no word from a pack of another kind or from a required pack", async () => {
+    const source = "const x = <p>A voyage</p>;";
+    await refuses(screen(source), key("voyage"));
+    await passes(screen(source, { cinatra: { ...family, kind: "connector" } }));
+    await passes(screen(source, { development: false }));
+  });
+
+  describe("the words a pack declares", () => {
+    const declared = async (cinatra) => (await import("../lib/family-words.mjs")).declaredFamilyWords(PACK, { kind: "artifact", ...cinatra });
+    const record = (local, schema) => ({ artifact: { objectTypes: [{ type: `${PACK}:${local}`, schema }] } });
+
+    it.each([
+      ["Voyage", ["voyage"]], ["Shell Log", ["shell log"]], ["Shell-Log", ["shell log"]], ["  Shell   Log ", ["shell log"]],
+      ["Web2 Log", ["web2 log"]], ["Größe", ["größe"]], ["CRM Records", ["crm records"]], ["Voyage-Records", ["voyage records"]],
+      ["Gasps", ["gasps"]], ["News", ["news"]],
+      ["A/B Test", []], ["Captain's Voyage", []], ["Voyage (draft)", []], ["Voyage_Log", []], ["AB", []], ["Run", []], ["", []], [" - ", []],
+    ])("display name %j", async (displayName, words) => expect(await declared({ displayName })).toEqual(words));
+
+    it.each([
+      ["voyage", ["voyage"]], ["shell-log", ["shell log"]], ["shell_log", ["shell log"]], ["gasps", ["gasps"]], ["web2-log", ["web2 log"]],
+      ["shellLog", []], ["ShellLog", []], ["shell.log", []], ["ab", []], ["artifact", []],
+    ])("record name %s", async (local, words) => expect(await declared(record(local))).toEqual(words));
+
+    it.each([
+      ["voyageId", ["voyage"]],
+      ["shellLogId", []], ["VoyageId", []], ["CRMId", []], ["voyageID", []], ["voyage_id", []], ["voyage2Id", []], ["voyage", []],
+      ["id", []], ["Id", []], ["abId", []], ["runId", []],
+    ])("property %s", async (name, words) => expect(await declared(record("run", { properties: { [name]: {} } }))).toEqual(words));
+
+    it("reads the top-level properties of a schema and no other key", async () => {
+      const inner = { properties: { voyageId: {} } };
+      for (const schema of [
+        { properties: { origin: inner } }, { items: inner }, { $defs: { origin: inner } }, { default: inner }, { examples: [inner] },
+        { required: ["voyageId"] }, { properties: ["voyageId"] }, { properties: null }, null, true,
+      ]) expect(await declared(record("run", schema)), JSON.stringify(schema)).toEqual([]);
+    });
+
+    it("gives a word once", async () =>
+      expect(await declared({ displayName: "Voyage", ...record("voyage", { properties: { voyageId: {} } }) })).toEqual(["voyage"]));
+
+    it("no pack needs a display name or an artifact block", async () => expect(await declared({})).toEqual([]));
+
+    it.each([
+      [{ displayName: 1 }, "cinatra.displayName must be a string"],
+      [{ artifact: [] }, "cinatra.artifact must be an object"],
+      [{ artifact: { objectTypes: {} } }, "artifact.objectTypes must be a list"],
+      [{ artifact: { objectTypes: [{ type: "voyage" }] } }, "needs entries with a type like"],
+      [{ artifact: { objectTypes: [null] } }, "needs entries with a type like"],
+    ])("fails on %j", async (cinatra, message) => {
+      await expect(declared(cinatra)).rejects.toThrow(message);
+    });
+  });
+
+  describe("the texts of a screen", () => {
+    const words = ["voyage", "shell log", "voyage log", "copy"];
+    /** The places of the words in one `.tsx` text, as "word:line". */
+    const found = async (source) => {
+      const { familyReader } = await import("../lib/family-words.mjs");
+      return [...familyReader(new Map(words.map((word) => [word, new Set([PACK])])), new Map())(SCREEN, source)].map(({ value, line }) => `${value}:${line}`);
+    };
+
+    it.each([
+      ["a text between tags", "const x = <p>A voyage</p>;", ["voyage:1"]],
+      ["a fragment", "const x = <>A voyage</>;", ["voyage:1"]],
+      ["an element in a condition", "const x = a ? <p>A voyage</p> : <p>{b && <i>voyage</i>}</p>;", ["voyage:1", "voyage:1"]],
+      ["a text over several lines", "const x = <p>\n  Outgoing\n  voyage emails\n</p>;", ["voyage:3"]],
+      ["Windows line ends", "const x = <p>\r\n  Outgoing\r\n  voyage emails\r\n</p>;", ["voyage:3"]],
+      ["an attribute", 'const x = <input placeholder="Search voyage" />;', ["voyage:1"]],
+      ["an attribute with a listed ending", 'const x = <Form submitLabel="Save voyage" />;', ["voyage:1"]],
+      ["an object key", 'const x = [{ label: "Voyage", href: "/x" }];', ["voyage:1"]],
+      ["a quoted object key", "const x = { 'aria-label': 'Voyage' };", ["voyage:1"]],
+      ["any letter case", "const x = <p>VOYAGE, Voyage</p>;", ["voyage:1", "voyage:1"]],
+      ["signs beside a word", "const x = <p>(voyage), voyage's voyage.</p>;", ["voyage:1", "voyage:1", "voyage:1"]],
+      ["a phrase with a hyphen", "const x = <p>The shell-log page</p>;", ["shell log:1"]],
+      ["a phrase over a line break", "const x = <p>The shell\n  log page</p>;", ["shell log:1"]],
+      ["a space before braces", "const x = <p>A voyage {n} voyage</p>;", ["voyage:1", "voyage:1"]],
+      ["a space in braces", 'const x = <p>\n  A voyage{" "}\n  <b>box</b>{" "}\n  voyage\n</p>;', ["voyage:2", "voyage:4"]],
+      ["a word away from the braces", "const x = <p>voyage box{n}box voyage</p>;", ["voyage:1", "voyage:1"]],
+      ["a word beside an entity", "const x = <p>voyage&rsquo;s</p>;", ["voyage:1"]],
+      ["a word beside an address", "const x = <p>voyage me@example.com voyage</p>;", ["voyage:1", "voyage:1"]],
+      ["the longer of two words at one start", "const x = <p>A voyage log of a voyage</p>;", ["voyage log:1", "voyage:1"]],
+    ])("reads %s", async (_, source, places) => expect(await found(source)).toEqual(places));
+
+    it.each([
+      ["a longer word", "const x = <p>Voyager, prevoyage, voyage_id, voyage2</p>;"],
+      ["another form of the word", "const x = <p>All voyages</p>;"],
+      ["another name", 'const x = <p className="voyage" id="voyage" />;'],
+      ["another key", 'const x = { kind: "voyage", [label]: "voyage" };'],
+      ["an address", 'const x = <input placeholder="https://example.com/voyage" />;'],
+      ["a handle and a package name", "const x = <p>@voyage @example/voyage-tool voyage@example.com</p>;"],
+      ["a name put together after @", "const x = <p>@{scope}/voyage and @{scope}-voyage</p>;"],
+      ["an address put together", "const x = <p>https://{host}/voyage</p>;"],
+      ["a run before braces", "const x = <p>A voyage{ending}</p>;"],
+      ["a run before braces on the next line", "const x = <p>\n  A voyage\n  {ending}\n</p>;"],
+      ["a run after braces on the line before", "const x = <p>\n  {prefix}\n  voyage\n</p>;"],
+      ["a run beside a comment in braces", "const x = <p>voyage{/* a */}</p>;"],
+      ["an entity", "const x = <p>&copy; 2026</p>;"],
+      ["a phrase over an entity", "const x = <p>Shell&nbsp;log</p>;"],
+      ["a phrase over an address", "const x = <p>Shell @example/pack log, shell https://example.com log</p>;"],
+      ["a phrase over braces", 'const x = <p>Shell {n} log, shell{" "}log</p>;'],
+      ["a phrase over an element", "const x = <p>Shell <br /> log</p>;"],
+      ["a string in braces", 'const x = <p title={"voyage"}>{"voyage"}</p>;'],
+      ["a template", "const x = <p title={`voyage`}>{`voyage`}</p>;"],
+      ["a template as the value of a key", "const x = { label: `voyage` };"],
+      ["joined strings", 'const x = { label: "A " + "voyage" };'],
+      ["a value with as or in parentheses", 'const x = { label: "voyage" as const, title: ("voyage") };'],
+      ["a condition", 'const x = <p title={a ? "voyage" : "box"}>{a && "voyage"}</p>;'],
+      ["a style sheet and a script", "const x = <><style>voyage</style><script>voyage</script></>;"],
+      ["a comment", "const x = <p>{/* voyage */}Open</p>; // voyage"],
+    ])("does not read %s", async (_, source) => expect(await found(source)).toEqual([]));
+  });
+
+  describe("recorded list", () => {
+    const held = "const x = <p>A voyage</p>;";
+    const base = (source, entries = []) => ({ [JOBS]: jobs(), [GATE]: "// fixture", [LIST]: list(entries), [FILE]: code(), [SCREEN]: source });
+
+    it("holds the exact count", async () => {
+      await passes(screen(held, { entries: [item("voyage")] }));
+      await refuses(screen("const x = <p>A voyage, a voyage</p>;", { entries: [item("voyage")] }), "count 1 -> 2");
+      await refuses(screen("const x = <p>Open</p>;", { entries: [item("voyage")] }), "a listed value is gone");
+    });
+
+    it("refuses a new entry and a higher count against the base", async () => {
+      const unchanged = { change: "unchanged" };
+      await refuses(screen(held, { ...unchanged, entries: [item("voyage")], base: base("const x = 1;") }), `${key("voyage")} (new)`);
+      const two = "const x = <p>A voyage, a voyage</p>;";
+      await refuses(screen(two, { ...unchanged, entries: [item("voyage", 2)], base: base(held, [item("voyage")]) }), "(count 1 -> 2)");
+    });
+
+    it("accepts an entry when a moved pin declares a word that core already held", async () => {
+      await passes(screen(held, { entries: [item("voyage")], base: base(held), previous: unrelated }));
+      await refuses(screen(held, { entries: [item("voyage")], base: base("const x = 1;"), previous: unrelated }), `${key("voyage")} (new)`);
+    });
+
+    it("keeps the entry after the declaration leaves until core drops the word", async () => {
+      const options = { cinatra: unrelated, previous: family, base: base(held, [item("voyage")]) };
+      await passes(screen(held, { ...options, entries: [item("voyage")] }));
+      await refuses(screen(held, options), `${key("voyage")}. The base records this value`);
+      await passes(screen("const x = <p>Open</p>;", options));
+    });
+  });
+
+  it("gives every general word a reason", async () => {
+    const { GENERAL_WORDS } = await import("../lib/family-words.mjs");
+    expect(GENERAL_WORDS.filter(({ word, reason }) => !word || !reason)).toEqual([]);
+    expect(new Set(GENERAL_WORDS.map(({ word }) => word)).size).toBe(GENERAL_WORDS.length);
+  });
+});
+
 describe("tool prefixes", () => {
   it.each([
     [row(TOOL, "passthrough"), false],
@@ -658,7 +833,7 @@ it.each([
 });
 
 describe("reading errors", () => {
-  it.each([undefined, 1, 2, 3, 5])("refuses head stage %s", (stage) =>
+  it.each([undefined, 1, 2, 3, 4, 6])("refuses head stage %s", (stage) =>
     refuses({ files: { [LIST]: { stage, entries: [] } } }, "is not well formed: stage"));
 
   it("refuses malformed entries", () =>
@@ -734,7 +909,7 @@ describe("against the base branch", () => {
     expect(r.counts.skillNames).toBe(0);
   });
 
-  it.each([undefined, 1, 2, 3])("compares no entry with a base list of stage %s", async (stage) => {
+  it.each([undefined, 1, 2, 3, 4])("compares no entry with a base list of stage %s", async (stage) => {
     const source = code(SKILL, MODEL, MODEL);
     const base = { ...floor(source), [LIST]: { stage, entries: [entry()] } };
     const r = await check({ base, source, entries: [skill, entry(2)], change: "unchanged" });
@@ -746,7 +921,7 @@ describe("against the base branch", () => {
     refuses({ base: { ...floor(head.source), [LIST]: { stage: 2, entries: [] } }, source: head.source }, `${MODEL} at ${FILE}:1`));
 
   it.each([
-    ["of a later stage", { stage: 5, entries: [] }, "stage must be"],
+    ["of a later stage", { stage: 6, entries: [] }, "stage must be"],
     ["of this stage with a bad entry", list([entry(0)]), "positive whole count"],
   ])("refuses a base list %s", (_, doc, message) =>
     refuses({ base: { [LIST]: doc } }, message));

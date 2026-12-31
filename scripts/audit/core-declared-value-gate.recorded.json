@@ -1,7 +1,8 @@
 {
-  "stage": 4,
-  "note": "Extension values repeated in core on main when the check landed (cinatra#7327). Remove entries and lower counts as places go away. See core-declared-value-gate.md.",
+  "stage": 5,
+  "note": "Extension values repeated in core on main when the check landed (cinatra#7327, cinatra#8997). Remove entries and lower counts as places go away. See core-declared-value-gate.md.",
   "entries": [
+    {"kind": "family word", "file": "src/app/configuration/development/page.tsx", "value": "campaign", "count": 2, "issue": "cinatra#5375"},
     {"kind": "model id", "file": "packages/skills/src/llm-matching/constants.ts", "value": "gpt-4o-mini", "count": 1, "issue": "cinatra#5066"},
     {"kind": "model id", "file": "src/app/api/llm-bridge/route.ts", "value": "gpt-4o", "count": 1, "issue": "cinatra#5115"},
     {"kind": "model id", "file": "src/app/api/llm-bridge/route.ts", "value": "gpt-4o-mini", "count": 1, "issue": "cinatra#5115"},
