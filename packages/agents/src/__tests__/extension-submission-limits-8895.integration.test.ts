@@ -19,7 +19,8 @@ vi.mock("../agent-creation-review", () => ({
 }));
 
 import { decideAgentCreationRequestCas } from "@/lib/agent-creation-requests-store";
-import { ensurePostgresSchema } from "@/lib/database";
+import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
+import { replayStoreSchema } from "@/lib/test-support/store-schema-replay";
 import { handleAgentCreationRequestEdit, handleAgentCreationRequestPropose } from "../mcp/agent-creation-request-handlers";
 import { createExtensionCreationRequestHandlers } from "../mcp/extension-creation-request-handlers";
 
@@ -156,17 +157,13 @@ async function hold(text: string, values: unknown[]) {
 const holdOrganization = () => hold("SELECT pg_advisory_xact_lock(hashtext('cinatra-extension-submissions'), hashtext($1))", [org]);
 const soon = { timeout: 10_000, interval: 20 };
 
-/** The triggers on the tables all schemas share; a schema that is set up points them at itself. */
-const sharedTriggers = () =>
-  sql(`SELECT t.tgrelid, t.tgname, t.tgfoid, pg_get_triggerdef(t.oid) AS definition FROM pg_trigger t
-JOIN pg_class c ON c.oid = t.tgrelid WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal`);
-
 describe.skipIf(!url)("cinatra#8895 — the limits on submissions of every kind", () => {
-  let shared: Awaited<ReturnType<typeof sharedTriggers>> = [];
   beforeAll(async () => {
     pool = new Pool({ connectionString: url });
-    shared = await sharedTriggers();
-    ensurePostgresSchema();
+    // The replay leaves the tables that every schema shares as they are.
+    await sql(`CREATE SCHEMA "${schema}"`);
+    await replayStoreSchema(pool, buildCreateStoreSchemaQueries(schema));
+    globalThis.__cinatraPostgresSchemaInitialized = true;
     // Each check and each submission that is written: does the session that writes it hold the lock of the organization?
     await sql(`
 CREATE TABLE "${schema}"."write_seen" (id serial, org_id text, written text, locked boolean);
@@ -188,13 +185,7 @@ CREATE TRIGGER see_changed BEFORE UPDATE ON ${tableOf(kind)} FOR EACH ROW
   });
   afterAll(async () => {
     await sql(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
-    // The shared tables get back the triggers they had before this file.
-    const left = await sharedTriggers();
-    const functions = await sql("SELECT oid FROM pg_proc WHERE oid = ANY($1::oid[])", [shared.map((trigger) => trigger.tgfoid)]);
-    for (const { tgrelid, tgname, tgfoid, definition } of shared) {
-      if (left.some((other) => other.tgrelid === tgrelid && other.tgname === tgname)) continue;
-      if (functions.some(({ oid }) => oid === tgfoid)) await sql(definition as string);
-    }
+    globalThis.__cinatraPostgresSchemaInitialized = undefined;
     await pool.end();
   });
   beforeEach(async () => {
