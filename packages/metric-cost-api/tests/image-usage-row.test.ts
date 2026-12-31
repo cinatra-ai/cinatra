@@ -29,6 +29,7 @@ vi.mock("../src/store", () => ({
 vi.mock("../src/pricing", () => ({
   computeLlmCostUsd: (args: Record<string, unknown>) => computeLlmCostUsd(args),
   computeImageCostUsd: (args: Record<string, unknown>) => computeImageCostUsd(args),
+  computeApolloCostUsd: () => 0,
   batchRateMultiplier: () => 1,
 }));
 

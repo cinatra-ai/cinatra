@@ -290,3 +290,22 @@ describe("a model event", () => {
     expect(drops()).toEqual([]);
   });
 });
+
+describe("an event kind of one connector, which the SDK still declares", () => {
+  it("does not leave the host and is counted", async () => {
+    const former = {
+      source: "apollo",
+      operation: "people_search",
+      agentLabel: null,
+      requestCount: 1,
+      resultCount: 2,
+      creditsConsumed: 0,
+      idempotencyKey: "call-1",
+      occurredAt: "2026-12-24T10:00:00.000Z",
+    };
+    expect(() => emit(former, "@acme/former-kind-connector")).not.toThrow();
+    await settle();
+    expect(emitted).not.toHaveBeenCalled();
+    expect(drops()).toEqual([{ field: "source", dropped: 1 }]);
+  });
+});
