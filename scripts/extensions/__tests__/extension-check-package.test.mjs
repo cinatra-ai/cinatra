@@ -353,7 +353,7 @@ describe("the entry checks a package that has no folder", () => {
     ["text", "connector", missing, missing],
     ["a number", 7, missing, missing],
     ["an object without a kind", { sdkAbiRange: "^2" }, unknown, bare],
-    ["an object with the wrong kind", { sdkAbiRange: "^2", kind: "skill" }, [], bare],
+    ["an object with the wrong kind", { sdkAbiRange: "^2", kind: "skill" }, ["manifest.skill-not-in-package"], bare],
   ])("checks cinatra when it is %s with and without an accepted kind", (_, cinatra, original, accepted) => {
     const files = fileList({ "package.json": JSON.stringify({ name: "@example-org/x", version: "0.1.0", license: "MIT", cinatra }), "README.md": readme });
     expect(rulesOf(checkExtensionFiles(files))).toEqual(original);

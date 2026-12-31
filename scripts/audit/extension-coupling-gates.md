@@ -1793,6 +1793,7 @@ refuses another one for a connector.
 | a connector whose scope the SDK fixes (`PROTECTED_CONNECTOR_SLUGS`), with another scope in `cinatra/config.json` or with that scope as a default | `manifest.connector-fixed-scope` |
 | a connector without `cinatra.serverEntry` that does not declare `cinatra.uiSurface: "bundled-react"` | `manifest.connector-start-file-missing` |
 | a connector with `cinatra.visibility`, whatever its value | `manifest.connector-visibility` |
+| a package of kind `skill` that ships no file `skills/<name>/SKILL.md` | `manifest.skill-not-in-package` |
 | the retired field `cinatra.migrations` | `manifest.migrations-retired` |
 | in a connector or a skill, a `cinatra.migrationsDir` that is no path below the package, that has a backslash, that names no folder with a shipped file, or whose folder holds a visible entry that is no migration of this package (`ext_<scope>_<name>__NNNN_<description>.mjs`, each number once) | `manifest.migrations-folder-invalid` |
 
@@ -1801,6 +1802,12 @@ their content, and only the first problem is named. The names are read with one 
 installation and the runner use too: `migration-files.mjs`, once in `packages/migrations/src/`
 and once in `packages/extensions/check/src/`, compared by a test. A link in the folder is not
 seen: the list of the shipped files holds none.
+
+The skill of a skill package is looked up by the paths of the shipped files, in a repository
+those that npm publishes. Its content, a second skill and a `SKILL.md` at another place are not
+judged; an installation refuses these with its own reading of the packaging. It also does not enter
+a folder named `dist`, `build`, `coverage`, `node_modules`, `.next`, `.turbo` or `.git`, so it does
+not find a skill with such a name, and the check does.
 
 A connector without a start file runs only from the image of the application. An uploaded
 package and a repository are refused without one, also with `"bundled-react"`; the check
