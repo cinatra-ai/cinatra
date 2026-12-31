@@ -9,7 +9,7 @@
 // acceptable length is answered 503. The run has its own limits (run-check.mjs). A request that does not
 // arrive in time is ended by Node's request and header timeouts. Each answer of
 // the service closes the connection, and of the requests of one connection only
-// the first is taken.
+// the first that reaches the service is taken.
 //
 // Node drops no header here (no limit on their number; the one on their bytes
 // stays), and a client that sent "Expect: 100-continue" is asked for its body

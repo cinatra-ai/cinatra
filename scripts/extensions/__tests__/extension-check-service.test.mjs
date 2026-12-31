@@ -1,6 +1,6 @@
 // The extension check as an HTTP service (cinatra#3828), over real HTTP on the loopback address.
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { request } from "node:http";
@@ -439,10 +439,11 @@ describe("POST /check", () => {
       }),
     );
     const socket = open(port, "");
+    // Also where the test fails or runs out of time.
+    onTestFinished(() => void socket.destroy());
     socket.pause();
     // A number: the timer fired. Above 0: the client's not reading had stopped the sending.
     expect(await closed).toBeGreaterThan(0);
-    socket.destroy();
   }, 20_000);
 
   it("answers 503 while a run is under way, and the next request after it", async () => {
@@ -553,6 +554,34 @@ describe("POST /check", () => {
     expect(text.split("HTTP/1.1 ")).toHaveLength(2);
     expect(status(text)).toBe(200);
   }, 60_000);
+
+  // Node answers this one itself, so the request behind it is the first to reach the service.
+  const NO_HOST = "GET /version HTTP/1.1\r\n\r\n";
+  it("runs the check for a request behind one without Host, sends nothing of it, and gets the run back", async () => {
+    const { run, started } = heldRun();
+    const { port, logged } = await serve({ run });
+    const socket = open(port, `${NO_HOST}${FIRST}`);
+    const finish = await started();
+    const text = await socket.answer;
+    expect(status(text)).toBe(400);
+    expect(text.split("HTTP/1.1 ")).toHaveLength(2);
+    expect((await ask(port, { body: small() })).status).toBe(503);
+    finish({ state: "checked", findings: [] });
+    await vi.waitFor(() => expect(logged).toEqual([UNSENT]), { timeout: 20_000 });
+    const next = ask(port, { body: small() });
+    (await started())({ state: "checked", findings: [] });
+    expect((await next).body).toEqual(clean);
+  }, 30_000);
+
+  it("gets the run back where the body of a request behind one without Host is not all there", async () => {
+    const { run, given } = recorded();
+    const { port, logged } = await serve({ run });
+    expect(status(await open(port, `${NO_HOST}${head("Content-Length: 4\r\n")}ab`).answer)).toBe(400);
+    // Node ends the connection, and with it the request that was waiting for its body.
+    await vi.waitFor(async () => expect((await ask(port, { body: small() })).status).toBe(200), { timeout: 20_000 });
+    expect(given).toEqual([small().toString("latin1")]);
+    expect(logged).toEqual([]);
+  }, 30_000);
 
   it("answers another Expect value with 417, closes, and runs nothing behind it", async () => {
     const { run, given } = recorded();
