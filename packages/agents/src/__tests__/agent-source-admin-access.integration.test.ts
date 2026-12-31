@@ -80,6 +80,10 @@ const flow = (marker: string) => ({
   $referenced_components: { start: { component_type: "StartNode", id: "start" }, end: { component_type: "EndNode", id: "end" } },
 });
 
+/** JSON, but no valid definition, and what the validator says about it. */
+const wrongFlow = { ...flow("wrong"), agentspec_version: "25.0.0" };
+const WRONG_FLOW = ["agentspec_version: Invalid input: expected \"26.1.0\""];
+
 async function put(file: string, content: unknown) {
   const path = join(disk.root, file);
   await mkdir(join(path, ".."), { recursive: true });
@@ -178,7 +182,10 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
       expect(disk.looks.filter(look => look === path)).toHaveLength(2);
       const draft = await call(tool, "platformAdmin", { packageSlug: "draft" });
       expect(draft).toEqual(tool === "agent_source_read"
-        ? expect.objectContaining({ content: flow("the draft") }) : { valid: true, errors: [] });
+        ? { content: flow("the draft"), path: relative(process.cwd(), path).replace("planner", "draft") } : { valid: true, errors: [] });
+      await put("acme-tools/draft/cinatra/oas.json", wrongFlow);
+      expect(await call(tool, "platformAdmin", { packageSlug: "draft" })).toEqual(tool === "agent_source_read"
+        ? expect.objectContaining({ content: wrongFlow }) : { valid: false, errors: WRONG_FLOW });
       expect(audit).not.toHaveBeenCalled();
     });
 
@@ -262,8 +269,11 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
     await seed();
     for (const person of Object.keys(users) as Person[]) {
       for (const extra of [{}, { orgId: undefined }]) {
-        expect(await call("agent_source_validate", person, { content: JSON.stringify(flow("passed in")) }, extra))
-          .toEqual({ valid: true, errors: [] });
+        for (const [content, errors] of [
+          [JSON.stringify(flow("passed in")), []], [JSON.stringify(wrongFlow), WRONG_FLOW], ["{", ["content is not valid JSON."]],
+        ] as const) {
+          expect(await call("agent_source_validate", person, { content }, extra)).toEqual({ valid: errors.length === 0, errors });
+        }
       }
     }
     expect(disk.looks).toEqual([]);
@@ -273,6 +283,9 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
   it("agent_source_validate reads what the administrator has just written", async () => {
     const written = await call("agent_source_write", "platformAdmin", { packageSlug: "written", content: JSON.stringify(flow("written")) });
     expect(written).not.toHaveProperty("error");
+    disk.looks = [];
     expect(await call("agent_source_validate", "platformAdmin", { packageSlug: "written" })).toEqual({ valid: true, errors: [] });
+    expect(disk.looks).toContain(join(disk.root, "acme-tools/written/cinatra/oas.json"));
+    expect(await call("agent_source_read", "platformAdmin", { packageSlug: "written" })).toMatchObject({ content: flow("written") });
   });
 });
