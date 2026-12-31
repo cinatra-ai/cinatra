@@ -13,7 +13,6 @@
 
 import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -24,6 +23,7 @@ import {
 } from "@/components/ui/card";
 import { toast } from "@/lib/cinatra-toast";
 import { buildAgentWorkspacePath } from "@/lib/agent-url";
+import { AppRouteLink, useBrokerCredentialSurface } from "./lifecycle-card-runtime";
 import { createAndTriggerRun, readRunOutputEvidence } from "./run-actions";
 import {
   resolveRunTerminalOutcome,
@@ -49,11 +49,19 @@ export type StartNewRunButtonProps = {
 
 export function StartNewRunButton({ agentId, launchBase }: StartNewRunButtonProps) {
   const router = useRouter();
+  // In the embedded conversation the new run opens in a new tab and the
+  // conversation stays where it is (cinatra#6985). The tab is asked for in the
+  // press itself, on the agent's launcher, which creates the run: a tab asked
+  // for after a server answer is blocked by the browser, and a blocked tab
+  // leaves no run behind.
+  const inNewTab = useBrokerCredentialSurface();
   const [isPending, startTransition] = useTransition();
 
   const handleClick = () => {
-    if (launchBase) {
-      router.push(buildAgentWorkspacePath(agentId, { scopeBase: launchBase }));
+    if (inNewTab || launchBase) {
+      const path = buildAgentWorkspacePath(agentId, { scopeBase: launchBase });
+      if (inNewTab) window.open(path, "_blank", "noopener,noreferrer");
+      else router.push(path);
       return;
     }
     startTransition(async () => {
@@ -330,13 +338,13 @@ export function RunCompletionCard({
           <ul className="flex flex-col gap-2" data-run-outputs="">
             {linkedOutputs.map((output) => (
               <li key={output.id}>
-                <Link
+                <AppRouteLink
                   href={`/artifacts/${encodeURIComponent(output.id)}`}
                   className="text-sm font-medium text-primary underline-offset-4 hover:underline"
                   data-run-output-link={output.id}
                 >
                   {output.title}
-                </Link>
+                </AppRouteLink>
               </li>
             ))}
           </ul>
