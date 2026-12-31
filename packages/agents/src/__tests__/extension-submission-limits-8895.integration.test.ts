@@ -3,14 +3,15 @@
 // writers that add to a count ever pass a limit that has room for one, however long one of them waits.
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The limits hold for the whole instance, so this file has a schema of its own: other files that
 // run at the same moment would stand under them too.
 const schema = vi.hoisted(() => (process.env.SUPABASE_SCHEMA = `limits_8895_${process.pid}`));
-const hooks = vi.hoisted(() => ({ duringCheck: null as null | (() => Promise<void>), blockers: [] as unknown[] }));
+const hooks = vi.hoisted(() => ({ duringCheck: null as null | (() => Promise<void>), blockers: [] as unknown[], ran: 0 }));
 vi.mock("../agent-creation-review", () => ({
   handleAgentCreationReview: vi.fn(async () => {
+    hooks.ran++;
     await hooks.duringCheck?.();
     return { ok: true, blockers: hooks.blockers, warnings: [], suggestions: [], findings: [], ranAdvisoryAgents: [] };
   }),
@@ -29,6 +30,7 @@ type Limits = { openPerPerson?: number; openInOrganization?: number; checksPerPe
 const SETTING = "connector_config:extension_submissions";
 const url = process.env.CINATRA_TEST_DB_URL;
 const checkFiles: NonNullable<Parameters<typeof createExtensionCreationRequestHandlers>[0]>["checkFiles"] = async (kind) => {
+  hooks.ran++;
   await hooks.duringCheck?.();
   return hooks.blockers.length
     ? { ok: false, refusals: [{ rule: "made.up", detail: "refused" }] }
@@ -160,7 +162,14 @@ CREATE TRIGGER see_changed BEFORE UPDATE ON ${tableOf(kind)} FOR EACH ROW
     org = `org-${randomUUID()}`;
     hooks.duringCheck = null;
     hooks.blockers = [];
+    hooks.ran = 0;
+    await sql(`DELETE FROM "${schema}"."write_seen"`);
     await sql(`DELETE FROM "${schema}"."metadata" WHERE key = $1`, [SETTING]);
+  });
+  // In every test here: an automatic check that ran was counted, and one that was counted ran once.
+  afterEach(async () => {
+    const [{ n }] = await sql(`SELECT count(*)::int AS n FROM "${schema}"."write_seen" WHERE written = 'extension_submission_check'`);
+    expect(hooks.ran, "checks that ran, against checks that were counted").toBe(n);
   });
 
   // Each limit there was before, alone: 5 open of a kind for one person, 25 open of a kind in the
@@ -361,13 +370,10 @@ RETURNING date_trunc('minute', now()) + interval '21 hours' AS minute`,
 
   it.each(WRITERS)("the check and the submission are written in the transaction that holds the lock: %s", async (writer) => {
     const send = await ready(writer, "user-fennel");
-    await sql(`DELETE FROM "${schema}"."write_seen" WHERE org_id = $1`, [org]);
-    let ran = 0;
-    hooks.duringCheck = async () => void ran++;
+    const [{ last }] = await sql(`SELECT coalesce(max(id), 0) AS last FROM "${schema}"."write_seen"`);
     expect((await send()).code).toBeUndefined();
-    expect(ran).toBe(1);
     const table = writer.endsWith("agent") ? "agent_creation_request" : "extension_creation_request";
-    expect(await sql(`SELECT written, locked FROM "${schema}"."write_seen" WHERE org_id = $1 ORDER BY id`, [org])).toEqual([
+    expect(await sql(`SELECT written, locked FROM "${schema}"."write_seen" WHERE org_id = $1 AND id > $2 ORDER BY id`, [org, last])).toEqual([
       { written: "extension_submission_check", locked: true },
       { written: table, locked: true },
     ]);
