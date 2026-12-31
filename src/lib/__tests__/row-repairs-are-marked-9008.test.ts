@@ -176,14 +176,14 @@ describe("the statements of the setup that every new process sends", () => {
     expect(marksOf(marked), WHAT_TO_DO).toEqual([...READ_AND_ONLY_CHANGES_ROWS.values()]);
   });
 
-  const [first, ...others] = marked as [string, ...string[]];
+  const [first = "", ...others] = marked;
   it.each([
     ["a new repair", [...marked, "UPDATE t SET a = 1"]],
     ["a new repair in the place of another", ["UPDATE t SET a = 1", ...others]],
     ["a changed repair", [`${first}; ANALYZE "cinatra".metadata`, ...others]],
     ["a repair with a changed condition", [first.replace("WHERE", "WHERE true OR"), ...others]],
     ["a removed repair", others],
-    ["a removed repair, and another that stands twice", [others[0]!, ...others]],
+    ["a removed repair, and another that stands twice", [...others.slice(0, 1), ...others]],
   ])("%s has to be read and entered", (_way, list) => {
     expect(list).not.toEqual(marked);
     expect(marksOf(list)).not.toEqual([...READ_AND_ONLY_CHANGES_ROWS.values()]);
