@@ -56,6 +56,7 @@ const instantiate = new Function(
   `${compiled}
   return {
     closePanel, openPicker, cancelInstall, submitInstall,
+    openUntil: typeof openUntil === "function" ? openUntil : undefined,
     installMore: (page, cta) => assertInstallMoreNavigates(page, cta),
     floor: (action, root) => ratifiedFloorActions()[action].run({}, root),
   };`,
@@ -90,6 +91,7 @@ function browser({ hydratedAt = 0, lost = 0 } = {}) {
     if (typeof actual !== "function") {
       return {
         async toBeVisible() { check(actual.shown?.() !== false, "not visible"); },
+        async toBeHidden() { check(actual.shown?.() !== true, "shown before the step"); },
         async toBeDisabled() {},
         async toContainText() {},
         async toHaveRole() {},
@@ -134,10 +136,12 @@ function browser({ hydratedAt = 0, lost = 0 } = {}) {
 function installPanel(options = {}) {
   const sim = browser(options);
   let open = true;
-  let listed = false;
+  let listed = options.startsOpen ?? false;
   let installed = false;
   let listedAt = 0;
-  const trigger = sim.control(() => { listed = !listed; listedAt = sim.now(); });
+  const trigger = sim.control(() => { listed = !listed; listedAt = sim.now(); }, {
+    attribute: (name) => (name === "aria-expanded" ? String(listed) : undefined),
+  });
   const shown = () => listed && sim.now() >= listedAt + (options.lag ?? 0);
   const rows = { shown, async isVisible() { return shown(); }, filter: () => rows };
   const controls = {
@@ -197,6 +201,23 @@ describe("the dismiss steps of the install panel", () => {
     await expect(h.step("openPicker")).resolves.toBeUndefined();
     expect(h.clicks.ready).toBe(2);
     expect(h.listed()).toBe(true);
+  });
+
+  // An open picker would satisfy the row checks without the step opening it.
+  it.each([["its rows shown", 0], ["its rows still late", 4_000]])(
+    "fails on a picker that starts open, %s",
+    async (_name, lag) => {
+      const h = installPanel({ startsOpen: true, lag });
+      await expect(h.step("openPicker")).rejects.toThrow();
+      expect(h.clicks).toEqual({ early: 0, ready: 0 });
+    },
+  );
+
+  it("does not open what is already shown", async () => {
+    const sim = browser();
+    const shown = { shown: () => true, async isVisible() { return true; } };
+    await expect(sim.run("openUntil", null, sim.control(), shown)).rejects.toThrow("shown before the step");
+    expect(sim.clicks).toEqual({ early: 0, ready: 0 });
   });
 
   it("does not click a picker shut when its rows are late", async () => {

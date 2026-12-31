@@ -1384,9 +1384,11 @@ async function pickUntil(
 
 /**
  * Open what `trigger` opens and go on until `opened` is shown. A trigger can
- * close what it opened, so a try clicks only while `opened` is not shown.
+ * close what it opened, so a try clicks only while `opened` is not shown. It
+ * must not be shown at the start, or the step would pass without opening it.
  */
 async function openUntil(trigger: Locator, opened: Locator): Promise<void> {
+  await expect(opened).toBeHidden();
   await expect(async () => {
     if (!(await opened.isVisible())) await trigger.click({ timeout: 5_000 });
     await expect(opened).toBeVisible({ timeout: 5_000 });
@@ -5801,6 +5803,8 @@ const INSTALL_PANEL_DRIVER: SurfaceDriver = {
         // carries no separating space and the pair must be matched.
         const trigger = picker.getByRole("combobox");
         await expect(trigger).toContainText(typeNamePairPattern(CONFORMANCE_INSTALL_PANEL_DEFAULT_LABEL));
+        // The picker starts closed, so it is this step that opens it.
+        await expect(trigger).toHaveAttribute("aria-expanded", "false");
         const options = page.getByRole("option");
         await openUntil(trigger, options.filter({ hasText: /Workspace:\s*All/ }));
         // Outcome "options-listed": the server-offered rows are listed. The
