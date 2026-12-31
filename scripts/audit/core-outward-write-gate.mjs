@@ -474,7 +474,7 @@ export function scan(repoRoot = REPO_ROOT) {
     return named.some((symbol) => !own.has(symbol));
   };
   /** False for a member that is only ever a function, never there or not known, and for one of TypeScript's own types (`name` of an `Error`). */
-  const isField = (member) => TASK_WORDS.has(plain(member.name)) && !(member.declarations?.length && member.declarations.every(isTypeScripts))
+  const isField = (member) => TASK_WORDS.has(plain(member.name)) && !member.declarations?.some(isNameUnread) && !(member.declarations?.length && member.declarations.every(isTypeScripts))
     && waysOf(checker.getTypeOfSymbol(member)).some((t) => !(t.flags & NO_VALUE) && !t.getCallSignatures().length) && !isOpen(checker.getTypeOfSymbol(member));
   /** The names a key is written with: `"a"` or `"a" | "b"`. Undefined for a computed key. */
   const namesOfKey = (key) => {
@@ -563,7 +563,7 @@ export function scan(repoRoot = REPO_ROOT) {
       // A key that is put together (`[id]: row`) makes an index signature of the members: each of them counts.
       const type = checker.getTypeAtLocation(node);
       const inIndex = !open && isNoMember(type, seen.keys) && checker.getIndexInfosOfType(type).some((info) => isKeyOf(seen.keys[0].name, info.keyType));
-      return node.properties.some((p) => (p.name && ts.isComputedPropertyName(p.name) && keyUnread(p.name.expression)) || (ts.isSpreadAssignment(p) ? valueUnread(p.expression, spread, open)
+      return node.properties.some((p) => isNameUnread(p) || (ts.isSpreadAssignment(p) ? valueUnread(p.expression, spread, open)
         : open ? declarationUnread(p, seen, false) : inIndex && partsOf(p).some((part) => eachUnread(part, below(seen), false))));
     }
     if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) return declarationUnread(node, seen, open);
@@ -573,6 +573,8 @@ export function scan(repoRoot = REPO_ROOT) {
   };
   /** True for a key that names members, when something from outside or not written out stands in it: then it is not known which ones. */
   const keyUnread = (key) => waysOf(checker.getTypeAtLocation(key)).some((t) => t.isStringLiteral() || t.isNumberLiteral() || t.flags & ts.TypeFlags.Any) && valueUnread(key, unseen(), false);
+  /** The same for the name of a member that is put together, in an object, in braces of a type, in an interface or in a class. */
+  const isNameUnread = ({ name }) => name !== undefined && ts.isComputedPropertyName(name) && keyUnread(name.expression);
   const isFreeze = (n) => ts.isPropertyAccessExpression(n) && n.name.text === "freeze" && Boolean(checker.getSymbolAtLocation(n.name)?.declarations?.every(isTypeScripts));
   /** True when a condition gives a name or a member a part of its own (`isDated(x)`). One of the choices it was declared with, or a text or a number, is none. */
   const isMadeNarrower = (here, declaredTypes) => {
@@ -639,6 +641,7 @@ export function scan(repoRoot = REPO_ROOT) {
   const hasUnread = (node, seen, open = false) => {
     if (ts.isImportTypeNode(node) && node.isTypeOf) return true;
     if (seen.take.length && (ts.isFunctionTypeNode(node) || isSignature(node))) return declarationUnread(node, seen, open);
+    if (ts.isTypeElement(node) && isNameUnread(node)) return true;
     // An index signature is asked for when the key that is taken out is none of the members beside it.
     if (ts.isTypeElement(node) && !open && !isSignature(node)) return ts.isIndexSignatureDeclaration(node) && givesKey(node, seen.keys) && eachUnread(node.type, below(seen), false);
     // An `any` that is written out is known. A piece of a template (`-${string}`) is no type by itself.
@@ -687,6 +690,7 @@ export function scan(repoRoot = REPO_ROOT) {
       if (ts.isTypeParameterDeclaration(d)) return !ts.isMappedTypeNode(d.parent); // the key of a mapped type is known
       if (!(ts.isTypeAliasDeclaration(d) || ts.isInterfaceDeclaration(d) || ts.isClassLike(d))) return false;
       if (open && ts.isClassDeclaration(d)) return true; // its members can be values
+      if (d.members?.some(isNameUnread)) return true;
       const bases = (d.heritageClauses ?? []).filter((h) => h.token === ts.SyntaxKind.ExtendsKeyword).flatMap((h) => h.types);
       const members = (d.members ?? []).filter((m) => ts.isIndexSignatureDeclaration(m) || (ts.isInterfaceDeclaration(d) && (open || isSignature(m))));
       return [...(ts.isTypeAliasDeclaration(d) ? [d.type] : seen.keys[0]?.isOwn ? [] : bases), ...members].some((part) => hasUnread(part, seen, open));

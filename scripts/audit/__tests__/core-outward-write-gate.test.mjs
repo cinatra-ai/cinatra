@@ -1285,6 +1285,8 @@ it("48 a type that takes in the type of a value that is written out, or that is 
     ["const held = { of: { title: '', dueDate: '' }, more: dated };", "typeof held.of"],
     ["const held = { of: { title: '', dueDate: '' }, more: dated };", "(typeof held)['of']"],
     ["const held = { of: { title: '', dueDate: '' } };", "(typeof held)[keyof typeof held]"],
+    ["declare const list: [{ row: Due }, { row: Dated }]; const taken = list[0].row;", "typeof taken & { title: string }"],
+    ["declare const list: [{ row: Dated }, { row: Due }]; const taken = list[1].row;", "typeof taken & { title: string }"],
     ["const held = { due };", "typeof held.due & { title: string }"],
     ["declare const card: import('./parts').Card;", "(typeof card)['of'] & { title: string }"],
     ["declare const card: import('./parts').Card;", "typeof card.task"],
@@ -1795,6 +1797,17 @@ it("41 a member taken out with one computed key after another, out of what a `Re
   forms.push(`const held = { dueDate: due }; declare const key: keyof Dated & 'dueDate'; const taken = held[key]; ${LATER}`);
   forms.push(`interface Slots extends Dated { 0: string; 1: string } declare const list: Due[]; declare const key: keyof Slots & number; const taken = list[key]; ${LATER}`);
   // The name of a member, and a text that is put together.
+  const field = "declare const field: keyof Dated & 'dueDate';";
+  forms.push(
+    `${field} declare const row: { title: string; [field]: string }; export type T = typeof row;`,
+    `${field} export type T = { [field]: string } & { title: string };`,
+    `${field} export interface T { title: string; [field]: string }`,
+    `${field} interface Row { [field]: string } export type T = Row & { title: string };`,
+    `${field} export class T { title = ''; [field] = ''; }`,
+    `${field} class Row { [field] = ''; } export type T = Row & { title: string };`,
+    `${field} declare const row: { [field]: string }; export type T = Record<keyof typeof row | 'title', string>;`,
+    `${field} interface Row { [field]: string } export type T = Record<keyof Row | 'title', string>;`,
+  );
   forms.push("declare const field: keyof Dated & 'dueDate'; const row = { title: '', [field]: '' }; export type T = typeof row;");
   forms.push(`declare const field: keyof Dated & 'dueDate'; const KEY = \`\${field}-1\` as const; const held = { 'dueDate-1': due }; const taken = held[KEY]; ${LATER}`);
   // Each member that the key names counts.
