@@ -248,8 +248,20 @@ function passthroughCalls(flow: unknown, visit: (step: Record<string, unknown>) 
  * The package materialized at `storeDir`, as the rules read it: its files, its manifest
  * with the kind the product treats it as, and what each call of the entry is given.
  * Null without a package.json.
+ *
+ * `open` is the one place that opens a file for the rules, so it counts what they read:
+ * each file once, by its size and before it is read (package.json, which is read first,
+ * before it is parsed). Beyond `mostBytes` it opens no file.
+ * A rule can take that failure for a file it cannot read, so `beyond()` tells the caller.
  */
-async function readStorePackage(storeDir: string, expectedKind?: string, wholeTree = false) {
+async function readStorePackage(storeDir: string, expectedKind?: string, wholeTree = false, mostBytes = Infinity) {
+  const opened = new Set<string>();
+  let bytesOpened = 0;
+  const count = (rel: string, size: number) => {
+    if (!opened.has(rel)) bytesOpened += size;
+    opened.add(rel);
+    if (bytesOpened > mostBytes) throw new Error("the files of the package are too large for this reading");
+  };
   let raw: string;
   try {
     raw = await readFile(path.join(storeDir, "package.json"), "utf8");
@@ -257,6 +269,7 @@ async function readStorePackage(storeDir: string, expectedKind?: string, wholeTr
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return null;
     throw err;
   }
+  count("package.json", Buffer.byteLength(raw));
   const pkg = JSON.parse(raw);
   const block = pkg !== null && typeof pkg === "object" && !Array.isArray(pkg) && pkg.cinatra !== null && typeof pkg.cinatra === "object" && !Array.isArray(pkg.cinatra) ? pkg.cinatra : null;
   const declaredKind = typeof block?.kind === "string" ? block.kind : undefined;
@@ -267,12 +280,16 @@ async function readStorePackage(storeDir: string, expectedKind?: string, wholeTr
   // in an agent is program code). A file is read only when a rule reads it.
   const sizes = new Map<string, number>();
   const files = (await regularFilesUnder(storeDir, "", sizes)).sort();
+  const open = (rel: string) => {
+    count(rel, sizes.get(rel) ?? 0);
+    return readFileSync(path.join(storeDir, rel));
+  };
   const tree = packageTree(
     files.map((rel) => ({
       path: rel,
       size: sizes.get(rel) ?? 0,
       get bytes() {
-        return readFileSync(path.join(storeDir, rel));
+        return open(rel);
       },
     })),
   );
@@ -288,7 +305,7 @@ async function readStorePackage(storeDir: string, expectedKind?: string, wholeTr
     // and only for an agent: nothing compiles a definition of another kind.
     stepReading: { isFlowFile: (rel: string) => isAgentManifest(judged) && rel === AGENT_DEFINITION_FILE, walkFlow: passthroughCalls },
   };
-  return { judged, block, kind, files, tree, options };
+  return { judged, block, kind, tree, options, beyond: () => bytesOpened > mostBytes };
 }
 
 /**
@@ -378,15 +395,13 @@ const allRuleValues = () => ({ ...builtInRules(), ...manifestRuleValues(), conne
 /** One thing the check says about a package that installs. `message` can quote a file of the package. */
 export type InstallCheckWarning = { rule: string; severity: "warning"; file?: string; line?: number; message: string; fix: string };
 
-/** The warnings of the check. `could-not-run` says that nobody looked: it is no package without warnings. */
+/** The warnings of the check. `could-not-run` says that the look was not finished: it is no package without warnings. */
 export type InstallCheckWarnings = { state: "checked"; warnings: InstallCheckWarning[] } | { state: "could-not-run" };
 
-// The second reading parses what the first only searches, so a very large file could use up the
-// memory of the server, which no catch holds. A package with more bytes than this in files that
-// a rule can read as text is not read a second time. Measured: 4 s for 4.4 MB of dense code; the
-// largest of the 120 pinned packages has 1.6 MB.
-const MOST_TEXT_BYTES = 4 * 1024 * 1024;
-const NEVER_READ_AS_TEXT = /\.(?:png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|pdf|zip|t?gz|wasm|mp[34]|webm|map)$/i;
+// The second reading parses what the first only searches, so very large files could use up the
+// memory of the server, which no catch stops. It opens files of at most this size together.
+// Measured: 4 s for 4.4 MB of dense code; the largest of the 120 pinned packages has 1.6 MB.
+const MOST_BYTES_OPENED = 4 * 1024 * 1024;
 
 /**
  * What the check finds in a package that nothing refuses: every rule runs, also those
@@ -396,13 +411,12 @@ const NEVER_READ_AS_TEXT = /\.(?:png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|
  */
 export async function installCheckWarnings(input: { storeDir: string; expectedKind?: string; wholeTree?: boolean }): Promise<InstallCheckWarnings> {
   try {
-    const store = await readStorePackage(input.storeDir, input.expectedKind, input.wholeTree);
+    const store = await readStorePackage(input.storeDir, input.expectedKind, input.wholeTree, MOST_BYTES_OPENED);
     if (store === null) return { state: "could-not-run" };
-    const textBytes = store.files.reduce((sum, rel) => (NEVER_READ_AS_TEXT.test(rel) ? sum : sum + store.tree.size(rel)), 0);
-    if (textBytes > MOST_TEXT_BYTES) return { state: "could-not-run" };
     const found: unknown = packageFindings(store.tree, store.judged, { ...store.options, rules: allRuleValues(), finished: !input.wholeTree });
     // The entry answers at once. A promise is no answer: it is not waited for, and its failure is taken.
     void Promise.resolve(found).catch(() => {});
+    if (store.beyond()) return { state: "could-not-run" };
     return { state: "checked", warnings: formatFindings(found as unknown[]).map((finding): InstallCheckWarning => ({ ...finding, severity: "warning" })) };
   } catch {
     return { state: "could-not-run" };

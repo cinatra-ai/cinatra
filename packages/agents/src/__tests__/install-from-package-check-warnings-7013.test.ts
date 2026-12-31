@@ -83,8 +83,8 @@ describe("the direct install of an agent from the registry (cinatra#7013)", () =
   });
 
   // red-first-expect: expected undefined to deeply equal
-  it("installs an agent with more text than is looked at, and says that the look could not run", async () => {
-    serve({ "notes.txt": "a".repeat(4 * 1024 * 1024 + 1) });
+  it("installs an agent with a README that is too large to look at, and says that the look could not run", async () => {
+    serve({ "README.md": "a".repeat(4 * 1024 * 1024) });
     expect(await install()).toEqual({ state: "could-not-run" });
   });
 });

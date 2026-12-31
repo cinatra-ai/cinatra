@@ -186,19 +186,34 @@ describe("a look for warnings that fails", () => {
   it("lets a connector install whose file only that look parses", async () => {
     expect(await install(testPackage("connector-good", { "src/a.mjs": 'fetch("/api/chat"' }))).toEqual({ state: "could-not-run" });
   });
+});
 
-  // A file of this size could use up the memory of the server, which no catch holds.
-  // red-first-expect: to deeply equal [ { state: 'could-not-run' }
-  it("does not start for more than 4 MiB of code; it starts for less, and for a picture of that size", async () => {
-    const looked = vi.fn(() => []);
-    second.run = looked;
-    const large = `//${"a".repeat(4 * 1024 * 1024)}`;
-    const results = [
-      await install(testPackage("connector-good", { "src/a.mjs": large })),
-      await install(testPackage("connector-good", { "src/a.mjs": large.slice(64 * 1024) })),
-      await install(testPackage("connector-good", { "picture.png": large })),
-    ];
-    expect(results).toEqual([{ state: "could-not-run" }, { state: "checked", warnings: [] }, { state: "checked", warnings: [] }]);
-    expect(looked).toHaveBeenCalledTimes(2);
+describe("a look for warnings that would open more than 4 MiB of files", () => {
+  // Such files could use up the memory of the server, which no catch stops.
+  const LIMIT = 4 * 1024 * 1024;
+  const text = (size: number) => `//${"a".repeat(size - 2)}`;
+  const license = (name: string) => (manifest: Manifest) => void (manifest.license = `SEE LICENSE IN ${name}`);
+
+  // red-first-expect: expected undefined to deeply equal
+  it.each([
+    ["one code file", testPackage("connector-good", { "src/a.mjs": text(LIMIT) })],
+    ["code files that are too large together", testPackage("connector-good", { "src/a.mjs": text(LIMIT / 2), "src/b.mjs": text(LIMIT / 2) })],
+    ["the license file that package.json names, a PDF", testPackage("connector-good", { "LICENSE.pdf": text(LIMIT) }, license("LICENSE.pdf"))],
+    ["a license file", testPackage("connector-good", { LICENSE: text(LIMIT) })],
+    ["the README", testPackage("connector-good", { "README.md": text(LIMIT) })],
+    ["the README, the last file that is opened", testPackage("skill-good", { "README.md": text(LIMIT) })],
+    ["the connection settings", testPackage("connector-good", { "cinatra/config.json": testPackage("connector-good")["cinatra/config.json"] + " ".repeat(LIMIT) })],
+    ["the definition of an agent", testPackage("agent-good", { "cinatra/oas.json": testPackage("agent-good")["cinatra/oas.json"] + " ".repeat(LIMIT) })],
+    ["package.json", testPackage("connector-good", {}, (manifest) => void ((manifest as Record<string, unknown>).description = text(LIMIT)))],
+  ])("lets the package install, and says that it could not run: %s", async (_what, files) => {
+    expect(await install(files)).toEqual({ state: "could-not-run" });
+  });
+
+  // red-first-expect: expected undefined to deeply equal
+  it.each([
+    ["a code file a little below the limit", testPackage("connector-good", { "src/a.mjs": text(LIMIT - 64 * 1024) })],
+    ["large files that no rule opens", testPackage("connector-good", { "picture.png": text(LIMIT), "LICENSE.pdf": text(LIMIT), "notes.txt": text(LIMIT) })],
+  ])("runs all the same with %s", async (_what, files) => {
+    expect(await install(files)).toEqual({ state: "checked", warnings: [] });
   });
 });
