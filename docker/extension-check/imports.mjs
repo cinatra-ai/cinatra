@@ -6,6 +6,9 @@
 // folder below the temporary folder, which only this user can read, and the folder is
 // removed on every way out. The service needs a writable temporary folder: without one,
 // or with a full one, the answer is "could-not-run", never a package without findings.
+//
+// Where the service is given a list of known-bad packages, the step also names what the
+// package installs, and that is compared with the list here (known-bad.mjs).
 
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -14,6 +17,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatFindings } from "../../packages/extensions/check/src/result.mjs";
 import { RUN_TIME_LIMIT_MS, runExtensionCheck } from "../../packages/extensions/check/src/run-check.mjs";
+import { knownBadFindings } from "./known-bad.mjs";
 
 const STEP = fileURLToPath(new URL("./follow-imports.mjs", import.meta.url));
 const HEAP_LIMIT_MB = 512;
@@ -32,7 +36,7 @@ const stopped = () => ({ state: "stopped-after-20-seconds", reason: `The check d
 const couldNotRun = (reason) => ({ state: "could-not-run", reason });
 
 /** `{ state: "checked", findings }` of the import step over a package tarball, in the form of the rules, or a state without findings. */
-export function importFindings(bytes, { timeMs, temp = tmpdir(), node = process.execPath }) {
+export function importFindings(bytes, { timeMs, temp = tmpdir(), node = process.execPath, installed = false }) {
   return new Promise((resolve) => {
     let folder;
     try {
@@ -57,7 +61,7 @@ export function importFindings(bytes, { timeMs, temp = tmpdir(), node = process.
     };
     const failed = () => answer(couldNotRun("The import step failed."));
     try {
-      const child = spawn(node, ["--experimental-import-meta-resolve", `--max-old-space-size=${HEAP_LIMIT_MB}`, `--stack-size=${STACK_KB}`, STEP, folder], {
+      const child = spawn(node, ["--experimental-import-meta-resolve", `--max-old-space-size=${HEAP_LIMIT_MB}`, `--stack-size=${STACK_KB}`, STEP, folder, ...(installed ? ["--installed"] : [])], {
         env: {},
         // What it says of a failure can quote the package.
         stdio: ["pipe", "pipe", "ignore"],
@@ -75,7 +79,7 @@ export function importFindings(bytes, { timeMs, temp = tmpdir(), node = process.
         if (late) return answer(stopped());
         if (code !== 0) return failed();
         try {
-          answer({ state: "checked", findings: JSON.parse(Buffer.concat(out).toString("utf8")) });
+          answer({ state: "checked", ...JSON.parse(Buffer.concat(out).toString("utf8")) });
         } catch {
           failed();
         }
@@ -90,14 +94,23 @@ export function importFindings(bytes, { timeMs, temp = tmpdir(), node = process.
 // Where the common check cannot read the package, no search for keys has run over it: nothing more of it is quoted.
 const unread = (finding) => finding.rule === "check.package-unreadable" || finding.rule.startsWith("archive.");
 
-/** As `runExtensionCheck` for a tarball, with the findings of the import step beside those of the common check. */
-export async function checkPackage({ bytes }, { run = runExtensionCheck, timeLimitMs = RUN_TIME_LIMIT_MS, temp, node } = {}) {
+/**
+ * As `runExtensionCheck` for a tarball, with the findings of the import step beside those of the common check.
+ * With a `list` (known-bad.mjs) also those of the list step, and `lists` says that it ran.
+ */
+export async function checkPackage({ bytes }, { run = runExtensionCheck, timeLimitMs = RUN_TIME_LIMIT_MS, temp, node, list } = {}) {
   const began = performance.now();
   const result = await run({ bytes });
   if (result.state !== "checked" || result.findings.some(unread)) return result;
-  const step = await importFindings(bytes, { timeMs: timeLimitMs - (performance.now() - began), temp, node });
+  const step = await importFindings(bytes, { timeMs: timeLimitMs - (performance.now() - began), temp, node, installed: list !== undefined });
   if (step.state !== "checked") return step;
   // Formatted once more, so that all stand in one order. One rule reads its file from `sourceFile`.
   const common = result.findings.map(({ message, ...finding }) => ({ ...finding, detail: message, sourceFile: finding.file }));
-  return { state: "checked", findings: formatFindings([...common, ...step.findings]) };
+  if (list === undefined) return { state: "checked", findings: formatFindings([...common, ...step.findings]) };
+  const known = await knownBadFindings(step.installed, list);
+  return {
+    state: "checked",
+    lists: { state: "checked", day: list.day, notCompared: known.notCompared },
+    findings: formatFindings([...common, ...step.findings, ...known.findings]),
+  };
 }

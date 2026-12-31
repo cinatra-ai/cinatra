@@ -207,6 +207,9 @@ function installScripts(name, bytes) {
   return INSTALL_SCRIPTS.filter((script) => typeof scripts?.[script] === "string" && scripts[script].trim() !== "");
 }
 
+/** Whether a text of a package holds a token or key, in either form the check reads. */
+export const holdsToken = async (text) => (await search(".npmrc", text, 1)).length > 0 || (await search("package.json", text, 1)).length > 0;
+
 /**
  * The findings for a submitted package, in the order of its paths. On the road
  * `submission` each is an error; on the road `install`, which refuses nothing new,

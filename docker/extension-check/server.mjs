@@ -1,8 +1,16 @@
 // The shared extension check as an HTTP service (cinatra#3828).
 //
 //   POST /check    the body is one package tarball, with its length declared. The
-//                  answer is { state, version, findings, hints }; without `findings`
-//                  and `hints` when the state is not "checked".
+//                  answer is { state, version, lists, findings, hints }; without
+//                  `findings` and `hints` when the state is not "checked". `lists` says what the list of
+//                  known-bad packages was compared with:
+//                  { state: "checked", day, notCompared } it was, with the day of
+//                    the list; `notCompared` counts the files and packages that
+//                    could not be compared;
+//                  { state: "not-run" } it was not: no list is given, or the run
+//                    ended before;
+//                  { state: "unreadable" } a list is given and cannot be read; the
+//                    state of the answer is then "could-not-run".
 //   GET  /version  { number, digest } of the check.
 //
 // Beside the common check, a step of the service finds an import of a library or
@@ -26,6 +34,9 @@
 // What a connection can keep is bounded, and so is their number: one above the
 // limit is closed with no answer. One on which nothing moves is ended.
 //
+// The list is the file named by KNOWN_BAD_LIST (known-bad.mjs). The service
+// reads it, again when it changes, and fetches nothing.
+//
 // The check is read from packages/extensions/check, two folders up: an image
 // keeps both folders at their places in the repository and installs the lock
 // file of this folder at their common root, where both find the libraries.
@@ -41,6 +52,8 @@ import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { rulesVersion } from "../../packages/extensions/check/src/version.mjs";
 import { checkWithHints } from "./hints.mjs";
+import { knownList } from "./known-bad.mjs";
+import { ListFormError } from "./list-form.mjs";
 
 export const BODY_LIMIT_BYTES = 16 * 1024 * 1024;
 export const REQUEST_TIME_LIMIT_MS = 30_000;
@@ -123,8 +136,8 @@ function boundedHints(hints) {
   return kept === hints.length ? { hints } : { hints: hints.slice(0, kept), hintsLeftOut: hints.length - kept };
 }
 
-/** The server, not yet listening. A test gives `run`, `log` or the times. */
-export function createCheckServer({ run = checkWithHints, log = console.error, requestTimeMs = REQUEST_TIME_LIMIT_MS, checkEveryMs = TIMEOUT_CHECK_MS, idleTimeMs = IDLE_TIME_LIMIT_MS } = {}) {
+/** The server, not yet listening. A test gives `run`, `log`, `listPath` or the times. */
+export function createCheckServer({ run = checkWithHints, log = console.error, listPath = process.env.KNOWN_BAD_LIST, requestTimeMs = REQUEST_TIME_LIMIT_MS, checkEveryMs = TIMEOUT_CHECK_MS, idleTimeMs = IDLE_TIME_LIMIT_MS } = {}) {
   const version = versionOfCheck();
   let busy = false;
   const times = { requestTimeout: requestTimeMs, headersTimeout: requestTimeMs, connectionsCheckingInterval: checkEveryMs };
@@ -157,11 +170,24 @@ export function createCheckServer({ run = checkWithHints, log = console.error, r
       let at = 0;
       // Throws where the request ends early: the client left, or its time was up.
       for await (const part of request) at += part.copy(body, at);
-      const result = await run({ bytes: body });
+      let list;
+      if (listPath) {
+        try {
+          list = knownList(listPath);
+        } catch (error) {
+          // Never a package without findings where the list could not be looked at.
+          // Of a list that is not in its form, the place and the rule are logged, never its text.
+          log(`The list cannot be read: ${error instanceof ListFormError ? error.message : errorClass(error)}`);
+          return send(200, { state: "could-not-run", version, lists: { state: "unreadable" } });
+        }
+      }
+      const result = await run({ bytes: body }, { list });
       if (result.state !== "checked") log(`The run answered ${result.state}.`);
+      const lists = result.lists ?? { state: "not-run" };
+      if (lists.notCompared > 0) log(`The list could not be compared with ${lists.notCompared} files or packages.`);
       // So where the client ended its side: Node then ends the connection by itself.
       if (!request.socket.writable) log("The answer could not be sent: the connection had closed.");
-      send(200, { state: result.state, version, ...(result.state === "checked" ? { findings: bounded(result.findings), ...boundedHints(result.hints) } : {}) });
+      send(200, { state: result.state, version, lists, ...(result.state === "checked" ? { findings: bounded(result.findings), ...boundedHints(result.hints) } : {}) });
     } catch (error) {
       // A request that was torn down before it arrived whole has no one left to answer.
       if (request.destroyed && !request.complete) return;
