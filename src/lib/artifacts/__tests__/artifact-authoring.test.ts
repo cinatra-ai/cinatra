@@ -545,6 +545,7 @@ describe("searchArtifactExtensions", () => {
   });
 
   it("supports multi-token queries (matches on any token)", async () => {
+    // "house" is a word of the type, "lantern" is a word of neither.
     listArtifactsMock.mockReturnValue([
       makeRfpDef(),
       {
@@ -555,7 +556,7 @@ describe("searchArtifactExtensions", () => {
         },
       },
     ]);
-    const results = await searchArtifactExtensions({ query: "house style" });
+    const results = await searchArtifactExtensions({ query: "house lantern" });
     expect(results.length).toBeGreaterThan(0);
     expect(results[0].packageName).toBe(
       "@example/house-style-artifact",

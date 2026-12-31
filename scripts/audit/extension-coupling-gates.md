@@ -1528,9 +1528,13 @@ fixture directory (`__tests__`, `__fixtures__`, `__mocks__`, `tests`, `test`,
 `fixtures`) or is named `*.test.*`, `*.spec.*` or `*.fixture.*`, or whose name
 ends in `fixture` or `fixtures`, alone or followed by `data` (directly, or after
 a hyphen, an underscore, a dot or a space), in upper or lower case and whatever stands before it
-(`fixtures.ts`, `cardFixtures.ts`, `card-fixture-data.ts`), as `git ls-files` lists them. A test file is read with the TypeScript parser only
-to list its string literals and the cooked text of its template parts
-(comments are not read); a JSON fixture is read parsed, every string value and
+(`fixtures.ts`, `cardFixtures.ts`, `card-fixture-data.ts`), as `git ls-files`
+lists them. They end in `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`,
+`.cjs` or `.json`, declaration files (`.d.ts`) included; a file with another
+ending (`.jsonl`, `.md`, `.txt`) is not read. A test file is read with the
+TypeScript parser only to list its string literals and the cooked text of its
+template parts (comments, regular expressions and the text between JSX tags are
+not read); a JSON fixture is read parsed, every string value and
 every key, after its escapes decode. A string is a finding when it CONTAINS,
 without case and at a token boundary (no letter, digit, `.`, `_` or `-` before
 it; none after it, a `.` only when a name character follows), one of: a pinned

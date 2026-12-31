@@ -203,13 +203,15 @@ describe("which files: tracked core tests and JSON fixtures, as git lists them",
     expect(isCoreTestPath(`${F}f.json`)).toBe(true);
     expect(isCoreTestPath("src/lib/thing.ts")).toBe(false);
     // A fixture file beside the code it feeds: its name ends in "fixture" or "fixtures", alone or followed by "data", in any case and whatever stands before it.
-    for (const name of ["fixtures.ts", "fixture.json", "conformance-fixtures.ts", "card-fixture.tsx", "a.fixtures.mjs", "card-fixture-data.ts", "a.fixture.oas.json", "card fixtures.ts", "cardFixtures.ts", "cardFixtureData.ts", "card-FIXTURES.ts", "card-FiXtures.ts", "FIXTURE_DATA.json", "fixtures.data.ts"]) {
+    for (const name of ["fixtures.ts", "fixture.json", "conformance-fixtures.ts", "card-fixture.tsx", "a.fixtures.mjs", "card-fixture-data.ts", "a.fixture.oas.json", "card fixtures.ts", "cardFixtures.ts", "cardFixtureData.ts", "card-FIXTURES.ts", "card-FiXtures.ts", "FIXTURE_DATA.json", "fixtures.data.ts", "fixtures.d.ts", "cardFixtures.d.mts"]) {
       expect([name, isCoreTestPath(`packages/chat/src/views/${name}`)]).toEqual([name, true]);
     }
-    for (const name of ["fixture-seeder.ts", "dev-fixture-secret.ts", "cardFixturesPanel.tsx", "fixtures.d.ts", "fixtures.md"]) {
+    for (const name of ["fixture-seeder.ts", "dev-fixture-secret.ts", "cardFixturesPanel.tsx", "fixtures.md"]) {
       expect([name, isCoreTestPath(`packages/chat/src/views/${name}`)]).toEqual([name, false]);
     }
-    expect(isCoreTestPath("src/lib/__tests__/types.d.ts")).toBe(false);
+    // A declaration file of a test folder is TypeScript like any other; one of the product is not a test.
+    for (const end of ["d.ts", "d.mts", "d.cts"]) expect([end, isCoreTestPath(`src/lib/__tests__/types.${end}`)]).toEqual([end, true]);
+    expect(isCoreTestPath("src/types/css-modules.d.ts")).toBe(false);
     expect(isCoreTestPath("extensions/example-org/demo-agent/__tests__/a.test.ts")).toBe(false);
     expect(isCoreTestPath("docker/wayflow/tests/test_demo.py")).toBe(false);
   });
@@ -217,6 +219,12 @@ describe("which files: tracked core tests and JSON fixtures, as git lists them",
   it("finds a pinned pack in a fixture file beside the code it feeds", () => {
     expect(scan({ "packages/chat/src/views/fixtures.ts": `export const A = "${DEMO}";\n`, "packages/chat/src/views/view.ts": `export const B = "${DEMO}";\n` })).toEqual({
       [`packages/chat/src/views/fixtures.ts :: ${DEMO}`]: 1,
+    });
+  });
+
+  it("finds a pinned pack in the declaration file of a test folder", () => {
+    expect(scan({ "src/lib/__tests__/support/pack.d.ts": `declare module "${DEMO}" {\n  export const A: string;\n}\n` })).toEqual({
+      [`src/lib/__tests__/support/pack.d.ts :: ${DEMO}`]: 1,
     });
   });
 

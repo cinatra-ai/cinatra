@@ -93,8 +93,8 @@ export function loadPinnedPacks(root = REPO_ROOT) {
 export function isCoreTestPath(rel) {
   const parts = rel.split("/");
   const base = parts[parts.length - 1];
-  if (!CORE_ROOTS.includes(parts[0]) || !/\.(?:[cm]?[jt]sx?|json)$/.test(base) || base.endsWith(".d.ts")) return false;
-  return parts.slice(0, -1).some((p) => TEST_DIRS.has(p)) || /\.(?:test|spec)\.[^.]+$/.test(base) || /\.fixture\./.test(base) || /fixtures?(?:[-_. ]?data)?\.[^.]+$/i.test(base);
+  if (!CORE_ROOTS.includes(parts[0]) || !/\.(?:[cm]?[jt]sx?|json)$/.test(base)) return false;
+  return parts.slice(0, -1).some((p) => TEST_DIRS.has(p)) || /\.(?:test|spec)\.[^.]+$/.test(base) || /\.fixture\./.test(base) || /fixtures?(?:[-_. ]?data)?(?:\.d)?\.[^.]+$/i.test(base);
 }
 
 /**
