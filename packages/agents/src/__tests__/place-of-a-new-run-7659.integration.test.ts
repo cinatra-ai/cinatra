@@ -27,7 +27,24 @@ import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
 const standIn = vi.hoisted(() => ({
   session: null as null | { user: { id: string; role: string }; session: { activeOrganizationId: string } },
+  /** What the scope check refused the last start with; an action answers only a sentence. */
+  refusal: undefined as unknown,
 }));
+// The real check, with its refusal kept for the test.
+vi.mock("../agent-run-serde", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../agent-run-serde")>();
+  return {
+    ...real,
+    assertAgentRunScopeAuthorized: async (input: Parameters<typeof real.assertAgentRunScopeAuthorized>[0]) => {
+      try {
+        return await real.assertAgentRunScopeAuthorized(input);
+      } catch (error) {
+        standIn.refusal = error;
+        throw error;
+      }
+    },
+  };
+});
 vi.mock("next/headers", async (importOriginal) => ({
   ...(await importOriginal<typeof import("next/headers")>()),
   headers: async () => new Headers(),
@@ -110,13 +127,14 @@ const launch = (producer: string, person: string, more: object = {}, kind: "full
     },
   } as never);
 
-/** A start through the action of its page or message, with this person signed in; its refusal is thrown. */
-const action = (press: () => Promise<{ ok: boolean }>, refusal: string = AGENT_TEMPLATE_SCOPE_START_REFUSAL) => async (person: string) => {
+/** A start through the action of its page or message, with this person signed in; it throws what the scope check refused it with. */
+const action = (press: () => Promise<{ ok: boolean }>, sentence: string = AGENT_TEMPLATE_SCOPE_START_REFUSAL) => async (person: string) => {
+  standIn.refusal = undefined;
   standIn.session = { user: { id: person, role: "user" }, session: { activeOrganizationId: ORG } };
   const answer = await press();
   if (answer.ok) return;
-  expect(answer).toMatchObject({ error: refusal });
-  throw Object.assign(new Error("refused"), { code: "AGENT_TEMPLATE_SCOPE_DENIED" });
+  expect(answer).toMatchObject({ error: sentence });
+  throw standIn.refusal ?? new Error("another check than the scope check refused the start");
 };
 const message = () => sendAgentBuilderMessage({ packageName, inputParams: {} });
 
@@ -170,7 +188,9 @@ async function placeBy(producer: string, start: () => Promise<unknown>): Promise
   expect(made.map((run) => run.launch_producer)).toEqual([producer]);
   return storedPlace(made[0]!.id);
 }
-/** This start is refused with this code or sentence, and it makes no run. */
+/** The refusal of a start by a person who is not in the team of the agent. */
+const notInTheTeam = () => ({ code: "AGENT_TEMPLATE_SCOPE_DENIED", reason: "not_team_member", level: "team", templateId: agentId });
+/** This start is refused with this error, and it makes no run. */
 async function expectNoRun(start: () => Promise<unknown>, refusal: object): Promise<void> {
   const before = await runs();
   await expect(start()).rejects.toMatchObject(refusal);
@@ -237,7 +257,7 @@ describe.skipIf(!hasDb)("the place of a new run on every road (cinatra#7659)", (
       expect(await placeBy(producer, () => BY_A_PERSON[producer]!(PERSON))).toEqual(OF_THE_AGENT);
     });
     it("a person outside the agent's team starts nothing", async () => {
-      await expectNoRun(() => BY_A_PERSON[producer]!(OUTSIDER), { code: "AGENT_TEMPLATE_SCOPE_DENIED" });
+      await expectNoRun(() => BY_A_PERSON[producer]!(OUTSIDER), notInTheTeam());
     });
   });
 
@@ -261,11 +281,11 @@ describe.skipIf(!hasDb)("the place of a new run on every road (cinatra#7659)", (
     });
 
     it.each([
-      ["another team", [{ tier: "team", id: OTHER_TEAM }, ORGANIZATION]],
-      ["a person outside the agent's team", [{ tier: "user", id: OUTSIDER }, ORGANIZATION]],
-      ["another organization", [{ tier: "organization", id: "org-elsewhere-7659" }]],
-    ])("under a run of %s nothing starts", async (_what, place) => {
-      await expectNoRun(await start(await runAbove(place)), { code: "AGENT_OBO_CEILING_DISJOINT" });
+      ["another team", [{ tier: "team", id: OTHER_TEAM }, ORGANIZATION], "disjoint_axis"],
+      ["a person outside the agent's team", [{ tier: "user", id: OUTSIDER }, ORGANIZATION], "unverified_owner_containment"],
+      ["another organization", [{ tier: "organization", id: "org-elsewhere-7659" }], "cross_org"],
+    ])("under a run of %s nothing starts", async (_what, place, reason) => {
+      await expectNoRun(await start(await runAbove(place)), { code: "AGENT_OBO_CEILING_DISJOINT", denial: { reason } });
     });
 
     // The stated limit of this change: such a run hands on nothing that could narrow the new one.
@@ -282,10 +302,10 @@ describe.skipIf(!hasDb)("the place of a new run on every road (cinatra#7659)", (
   });
 
   it.each([[[]], [{ tier: "team", id: TEAM }], [[{ tier: "user", id: PERSON, within: [{ tier: "project", id: "p" }] }]]])(
-    "a run whose stored place %j is not valid starts nothing",
+    "a stored place %j that is not valid is refused as the limit of a new run",
     async (place) => {
       const above = await runAbove(place);
-      await expectNoRun(() => starterRunCeiling(above, ORG, OF_THE_PERSON), { message: expect.stringContaining("not a valid chain") });
+      await expect(starterRunCeiling(above, ORG, OF_THE_PERSON)).rejects.toThrow("not a valid chain");
     },
   );
 
@@ -308,10 +328,7 @@ describe.skipIf(!hasDb)("the place of a new run on every road (cinatra#7659)", (
     });
 
     it("the schedule of a person outside the agent's team makes no run", async () => {
-      const due = await tick(OF_THE_AGENT, OUTSIDER);
-      const before = await runs();
-      await due().catch(() => {});
-      expect(await runs()).toEqual(before);
+      await expectNoRun(await tick(OF_THE_AGENT, OUTSIDER), notInTheTeam());
     });
   });
 });

@@ -261,7 +261,7 @@ describe.skipIf(!HAS_DB)("a run starts a run over the tool route (cinatra#7660)"
     expect(await commandVoucher(started.id)).toMatchObject({ ok: true, claims: { runId: started.id } });
   });
 
-  it("a flow step of that run makes a dashboard for the person, and none for the team (cinatra#7659)", async () => {
+  it("a flow step of that run makes a dashboard for the person, and none for the team, which is outside its place (cinatra#7659)", async () => {
     const started = await startsARun(await firstRun(null, OF_PERSON), { packageName: TEAM_PACKAGE });
     await atItsStep(started.id);
     const { registerDashboardArtifactTwinWriter } = await import("@/lib/dashboards/dashboard-artifact-twin-writer");
@@ -275,7 +275,13 @@ describe.skipIf(!HAS_DB)("a run starts a run over the tool route (cinatra#7660)"
       input: { name: "Example", ownerLevel, ownerId, config: { portlets: [], layoutMode: "grid", grid: { cols: 12, rowHeight: 50, minW: 3, minH: 4 } } },
     });
     expect(await dashboardOf("user", PERSON)).toMatchObject({ ok: true });
-    expect(await dashboardOf("team", TEAM)).toMatchObject({ ok: false, error: { code: "forbidden" } });
+    expect(await dashboardOf("team", TEAM)).toMatchObject({ ok: false, error: { code: "forbidden", message: expect.stringContaining("dashboards.create forbidden") } });
+    // The step names no role in the team, which is refused as well. So the check itself is asked with that role: only the place is left to refuse.
+    const { resolveDashboardAccess } = await import("../../../packages/dashboards/src/permissions");
+    const administrator = { userId: PERSON, organizationId: ORG, teamIds: [TEAM], teamRoles: { [TEAM]: "admin" as const } };
+    const ofTheTeam = { organizationId: ORG, ownerLevel: "team", ownerId: TEAM, entityType: "team", projectId: null } as Parameters<typeof resolveDashboardAccess>[0];
+    expect(resolveDashboardAccess(ofTheTeam, administrator).canWrite).toBe(true);
+    expect(resolveDashboardAccess(ofTheTeam, { ...administrator, oboCeiling: run.oboCeiling! }).canWrite).toBe(false);
   });
 
   it("a calling run without a start place gives none, whatever the call says", async () => {

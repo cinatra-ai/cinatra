@@ -385,7 +385,10 @@ describe("agent-run-mcp-actor-token verify", () => {
     const okVerified = verifyAgentRunMcpActorToken({
       authHeader: `Bearer ${signClaims({
         ...baseClaims,
-        cl: [{ tier: "organization", id: "org-test" }],
+        cl: [
+          { tier: "user", id: "u-test", within: [{ tier: "team", id: "t" }] },
+          { tier: "organization", id: "org-test" },
+        ],
       })}`,
       request: new Request(PUBLIC_MCP_URL),
       expectedAudience: PUBLIC_MCP_URL,
@@ -393,6 +396,7 @@ describe("agent-run-mcp-actor-token verify", () => {
     });
     expect(okVerified).not.toBeNull();
     expect(okVerified?.oboCeiling).toEqual([
+      { tier: "user", id: "u-test", within: [{ tier: "team", id: "t" }] },
       { tier: "organization", id: "org-test" },
     ]);
   });

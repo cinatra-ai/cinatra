@@ -323,7 +323,7 @@ describe("a call whose key already names a run", () => {
     expect((await repeat()).error).toBeUndefined();
     for (const within of [[], [one], [two]]) {
       h.row = row({ status: "armed", oboCeiling: person(...within) });
-      expect(await repeat()).toMatchObject({ code: "AGENT_RUN_START_KEY_OTHER_SCOPE" });
+      expect(await repeat()).toMatchObject({ code: "AGENT_RUN_START_KEY_OTHER_SCOPE", error: expect.stringContaining("another scope limit") });
     }
   });
 
