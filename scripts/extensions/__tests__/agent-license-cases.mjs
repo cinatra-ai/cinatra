@@ -4,7 +4,10 @@
 
 const LICENSE_TEXT = "Terms of the made-up license.\n";
 
-/** [case, the license fields of package.json, further files, the rules the check reports for an agent, and for a connector] */
+/**
+ * [case, the license fields of package.json, further files, the rules the check reports for an agent, and for a connector]
+ * @type {Array<[string, Record<string, unknown>, Record<string, string>, string[], string[]]>}
+ */
 export const LICENSE_CASES = [
   ["a short expression", { license: "MIT OR Apache-2.0" }, {}, [], []],
   ["the old object form", { license: { type: "MIT" } }, {}, [], []],
