@@ -77,6 +77,8 @@ export default defineConfig({
       "src/lib/__tests__/caller-rights-one-organization-7009.integration.test.ts",
       // cinatra#7660 — a run that another run starts keeps the start place of that run.
       "src/lib/__tests__/a-run-starts-a-run-over-the-tool-route-7660.integration.test.ts",
+      // cinatra#8051: the assistant's thread tools ask the chat's own table.
+      "src/lib/__tests__/assistant-thread-tools-8051.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {

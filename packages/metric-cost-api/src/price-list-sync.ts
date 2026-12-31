@@ -10,7 +10,7 @@ const PROVIDER_READ_TIMEOUT_MS = 60_000;
 /** The price columns are numeric(20,8): twelve digits before the point. */
 const RATE_LIMIT = 1e12;
 
-export type LiteLlmSyncResult = {
+export type PriceListSyncResult = {
   inserted: number;
   updated: number;
   skipped: number;
@@ -62,7 +62,7 @@ async function readProviderAnswer(
  */
 async function syncFromProvider(
   provider: Exclude<ReturnType<typeof chooseModelPriceListProvider>, string>,
-): Promise<LiteLlmSyncResult> {
+): Promise<PriceListSyncResult> {
   const answer = await readProviderAnswer(provider);
   const rows: Parameters<typeof upsertModelPricingRows>[0] = [];
   for (const value of answer) {
@@ -87,18 +87,18 @@ async function syncFromProvider(
 
   const skipped = answer.length - rows.length;
   if (rows.length === 0) {
-    console.warn(`[litellm-sync] The price list provider answered no usable row (dropped ${skipped}); stored prices are unchanged`);
+    console.warn(`[price-list-sync] The price list provider answered no usable row (dropped ${skipped}); stored prices are unchanged`);
     return { inserted: 0, updated: 0, skipped, errors: 0 };
   }
   const { inserted, updated } = await upsertModelPricingRows(rows, { keepStoredPrices: true });
   console.log(
-    `[litellm-sync] Stored ${inserted + updated} of ${rows.length} rows of the installed price list provider (dropped ${skipped})`,
+    `[price-list-sync] Stored ${inserted + updated} of ${rows.length} rows of the installed price list provider (dropped ${skipped})`,
   );
   return { inserted, updated, skipped, errors: 0 };
 }
 
 /** The scheduled job and the refresh button both read the installed provider. */
-export async function runLiteLlmSync(): Promise<LiteLlmSyncResult> {
+export async function runPriceListSync(): Promise<PriceListSyncResult> {
   const provider = chooseModelPriceListProvider();
   if (provider === "none-usable") {
     throw new Error("Price list providers are installed, but none can be used or none is chosen; stored prices are unchanged.");
@@ -114,11 +114,11 @@ export async function runLiteLlmSync(): Promise<LiteLlmSyncResult> {
 }
 
 /** Run a scheduled sync. The recurring loop handles errors. */
-export async function runLiteLlmPricingSyncJob(
+export async function runPriceListSyncJob(
   _data: Record<string, never>,
-): Promise<LiteLlmSyncResult> {
-  console.log("[litellm-sync] Starting LiteLLM pricing sync job...");
-  const result = await runLiteLlmSync();
-  console.log("[litellm-sync] Job complete:", result);
+): Promise<PriceListSyncResult> {
+  console.log("[price-list-sync] Starting the price list sync job...");
+  const result = await runPriceListSync();
+  console.log("[price-list-sync] Job complete:", result);
   return result;
 }

@@ -238,6 +238,7 @@ describe("an agent pack whose template row is missing is registered (cinatra#353
     const written = access.setExtensionInstallAccess.mock.calls[0]![0];
     expect(written.kind).toBe("agent_template");
     expect(written.resourceId).toBe("tpl-curator");
+    expect((written as { installedFor?: unknown }).installedFor).toEqual({ level: "workspace", id: null });
     expect(result.ok).toBe(true);
     expect(registry.extensionRegistry.uninstall).not.toHaveBeenCalled();
   });
