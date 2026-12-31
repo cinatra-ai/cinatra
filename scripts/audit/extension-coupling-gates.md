@@ -476,6 +476,12 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `packageFindings`, which `checkExtensionFiles` calls too (cinatra#7013).
      The rules that refuse no install stand in one list,
      `RULES_THAT_ONLY_WARN_AT_INSTALL` in that file, each with its reason.
+     A package that nothing refuses is read again with every rule; the rules
+     about a finished package judge no repository and no uploaded archive. What
+     that finds is returned as warnings (`checkWarnings`). A reading that fails,
+     and a package with more than 4 MiB of text, which is not read again, are
+     returned as `could-not-run`. None of it stops an installation. Nothing reads
+     or logs `checkWarnings` yet; that is a later step of cinatra#7013.
    - The step screen component rule (`roles.step-screen-component-declared`,
      cinatra#5649, `stepScreenComponentFindings`) is the seventh kind role rule.
      An agent's step is never drawn by a screen component an extension ships:
