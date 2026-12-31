@@ -12,14 +12,14 @@ import { invalidateProvidersForPackage } from "@/lib/extension-capabilities-regi
 import { createExtensionHostContext } from "@/lib/extension-host-context";
 import APIsPage from "../apis-page";
 
-const stored = vi.hoisted(() => ({ provider: "" }));
+const stored = vi.hoisted(() => ({ provider: "", agentCreationActive: false }));
 vi.mock("@/lib/database", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   readDefaultLlmProviderFromDatabase: () => stored.provider,
   readDefaultImageProviderFromDatabase: () => null,
   readAgentCreationLlmProviderFromDatabase: () => null,
   readAgentCreationModelFromDatabase: () => null,
-  isAgentCreationPinActive: () => false,
+  isAgentCreationPinActive: () => stored.agentCreationActive,
 }));
 const sent = vi.hoisted(() => vi.fn());
 vi.mock("@/app/campaigns/actions", () => ({
@@ -111,6 +111,7 @@ async function open() {
 beforeEach(() => {
   for (const provider of LLM_PROVIDERS) invalidateProvidersForPackage(packageOf(provider));
   stored.provider = FIRST;
+  stored.agentCreationActive = false;
   sent.mockClear();
 });
 
@@ -181,4 +182,12 @@ it("a chosen provider cannot be sent once its connector has stopped", async () =
   expect(await page.read()).toEqual({ field: "Gemini", options: [FIRST], checked: [], canChange: false });
   await page.send();
   expect(sent).not.toHaveBeenCalled();
+});
+
+it("the agent creation row offers the models the active connector declares", async () => {
+  stored.agentCreationActive = true;
+  activate(FIRST);
+  await open();
+  const fields = [...document.querySelectorAll('[role="combobox"]')].map((field) => field.textContent);
+  expect(fields).toContain("vellith-model");
 });

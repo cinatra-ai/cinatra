@@ -62,8 +62,7 @@ function renderCard(overrides: { anthropicConnected: boolean }): HTMLElement {
         openaiConnected
         anthropicConnected={overrides.anthropicConnected}
         geminiConnected={false}
-        anthropicModels={["claude-opus-4-8", "claude-sonnet-4-5"]}
-        agentCreationOpenaiModels={["gpt-5.5", "gpt-5"]}
+        agentCreationModels={{ openai: ["first-model", "second-model"] }}
         agentCreationProvider={null}
         agentCreationModel={null}
       />,

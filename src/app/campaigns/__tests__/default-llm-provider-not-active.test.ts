@@ -1,10 +1,21 @@
 // The settings form of the default provider tells the administrator when the
-// connector of the chosen provider is not active (cinatra#5115).
-import { expect, it, vi } from "vitest";
-import { setDefaultLlmProviderAction } from "../actions";
+// connector of the chosen provider is not active, and stores an agent-creation
+// model only when that connector declares it (cinatra#5115).
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  madeUpLlmProviderCatalog,
+  recordLlmProviderDeclarations,
+} from "../../../../packages/agents/src/__tests__/helpers/activated-llm-provider-declarations";
+import { setDefaultLlmProviderAction, setDefaultProvidersAction } from "../actions";
 
 const written = vi.fn();
-vi.mock("@/lib/database", () => ({ writeDefaultLlmProviderToDatabase: (provider: string) => written(provider) }));
+const modelWritten = vi.fn();
+vi.mock("@/lib/database", () => ({
+  writeDefaultLlmProviderToDatabase: (provider: string) => written(provider),
+  isAgentCreationPinActive: () => true,
+  writeAgentCreationLlmProviderToDatabase: () => {},
+  writeAgentCreationModelToDatabase: (model: string) => modelWritten(model),
+}));
 vi.mock("@/lib/authz/audit", () => ({ logAuditEventStrict: vi.fn() }));
 vi.mock("@/lib/setup-provider-commit", () => ({
   SetupProviderCommitConflictError: class extends Error {},
@@ -23,7 +34,7 @@ vi.mock("next/navigation", () => ({
     throw new Error(`redirect ${url}`);
   },
 }));
-vi.mock("@/lib/llm-provider-surfaces", () => ({}));
+vi.mock("@/lib/llm-provider-surfaces", () => ({ getLlmProviderSurface: () => null }));
 vi.mock("@/lib/external-mcp-registry", () => ({}));
 vi.mock("@/lib/external-mcp-keyless-identity", () => ({}));
 vi.mock("@/lib/connectors-registry.server", () => ({}));
@@ -41,4 +52,36 @@ it("returns to the page with the code of the notice and writes nothing", async (
   form.set("provider", "gemini");
   await expect(setDefaultLlmProviderAction(form)).rejects.toThrow("redirect /configuration/llm?error=provider-not-active");
   expect(written).not.toHaveBeenCalled();
+});
+
+let stop = () => {};
+beforeEach(() => modelWritten.mockClear());
+afterEach(() => stop());
+
+async function saveAgentCreation(provider: string, model: string) {
+  const form = new FormData();
+  form.set("agentCreationLlmProvider", provider);
+  form.set("agentCreationModel", model);
+  await expect(setDefaultProvidersAction(form)).rejects.toThrow("redirect /configuration/llm");
+  return modelWritten.mock.calls;
+}
+
+/** The made-up providers the action accepts, each with the model its connector declares. */
+const PROVIDERS = madeUpLlmProviderCatalog()
+  .filter(({ declaration }) => declaration.defaultCapable)
+  .map(({ declaration }) => ({ provider: declaration.provider, model: declaration.models.default }));
+
+it.each(PROVIDERS)("stores an agent-creation model that the connector of $provider declares", async ({ provider, model }) => {
+  stop = recordLlmProviderDeclarations(madeUpLlmProviderCatalog());
+  expect(await saveAgentCreation(provider, model)).toEqual([[model]]);
+});
+
+it.each(PROVIDERS)("clears an agent-creation model that is not one of $provider", async ({ provider }) => {
+  stop = recordLlmProviderDeclarations(madeUpLlmProviderCatalog());
+  const other = PROVIDERS.find((entry) => entry.provider !== provider)!;
+  expect(await saveAgentCreation(provider, other.model)).toEqual([[""]]);
+});
+
+it.each(PROVIDERS)("clears the agent-creation model when $provider has no active connector", async ({ provider, model }) => {
+  expect(await saveAgentCreation(provider, model)).toEqual([[""]]);
 });
