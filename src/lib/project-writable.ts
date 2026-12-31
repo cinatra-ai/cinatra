@@ -258,6 +258,33 @@ export function assertProjectWritableSync(projectId: string): void {
   }
 }
 
+const PROJECT_NOT_WRITABLE_MARKER = "project-not-writable";
+
+/**
+ * The archive check as a statement of the writer's own transaction. It locks the
+ * project row to the commit, so an archive either waits for the write or is seen by
+ * it, and it fails the whole transaction when the project is archived or gone.
+ */
+export function projectWritableGuardQuery(projectId: string): { text: string; values: unknown[] } {
+  const schema = postgresSchema.replaceAll('"', '""');
+  return {
+    text: `WITH open_project AS (
+  SELECT id FROM "${schema}"."projects" WHERE id = $1 AND archived_at IS NULL FOR SHARE
+)
+SELECT CASE WHEN (SELECT count(*) FROM open_project) = 1 THEN 1
+  ELSE ('${PROJECT_NOT_WRITABLE_MARKER}: rows=' || (SELECT count(*)::text FROM open_project))::int
+END AS writable`,
+    values: [projectId],
+  };
+}
+
+/** The refusal of `projectWritableGuardQuery` as the error of the other archive checks, else null. */
+export function projectNotWritableRefusal(err: unknown): AuthzError | null {
+  return err instanceof Error && err.message.includes(PROJECT_NOT_WRITABLE_MARKER)
+    ? new AuthzError({ statusCode: 403, reason: "forbidden", message: "Project is archived; new writes rejected" })
+    : null;
+}
+
 /**
  * Synchronous variant for hot-path call sites that need to gate inside
  * a transaction we've already opened (e.g. the move SQL composes

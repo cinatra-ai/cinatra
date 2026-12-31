@@ -8,9 +8,17 @@ const getAuthSession = vi.fn();
 const writeUploadedArtifact = vi.fn();
 const notifyUploadRefusal = vi.fn();
 const authenticateWidget = vi.fn();
+const readChat = vi.fn();
 
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: () => getAuthSession(),
+  isPlatformAdmin: () => false,
+}));
+// The place of a file and who may add it are proven on a real database, with the real rule:
+// src/lib/artifacts/__tests__/a-file-of-a-chat-in-its-project-7751.integration.test.ts.
+vi.mock("@/lib/assistant-thread-store", () => ({ getAssistantThread: (id: string) => readChat(id) }));
+vi.mock("@/lib/assistant-runtime/ag-ui-stream-route", () => ({
+  maySendInStoredThread: (chat: { ownerUserId: string }, person: string) => chat.ownerUserId === person,
 }));
 vi.mock("@/lib/widget-conversation-branch", () => ({
   authenticateWidgetConversationRequest: (...args: unknown[]) => authenticateWidget(...args),
@@ -84,6 +92,7 @@ describe("POST /api/artifacts/upload", () => {
   beforeEach(() => {
     getAuthSession.mockReset();
     authenticateWidget.mockReset();
+    readChat.mockReset();
     writeUploadedArtifact.mockReset();
     notifyUploadRefusal.mockReset();
     notifyUploadRefusal.mockResolvedValue(undefined);
@@ -158,6 +167,35 @@ describe("POST /api/artifacts/upload", () => {
     const call = writeUploadedArtifact.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(call?.maxBytes).toBe(50 * 1024 * 1024);
     expect((await res.json()).error).toBe("The file is larger than the 50 MB limit.");
+  });
+
+  describe("in the chat of another person (cinatra#7751)", () => {
+    const upload = (headers: Record<string, string>) => {
+      getAuthSession.mockResolvedValue({ user: { id: "u1" }, session: { activeOrganizationId: "org1" } });
+      writeUploadedArtifact.mockResolvedValue({});
+      readChat.mockReturnValue({ ownerUserId: "someone-else", projectId: "p" });
+      return POST("hi", { filename: "a.txt", headers });
+    };
+
+    it("403 with the marker, on one read of the chat, and nothing is stored", async () => {
+      expect((await upload({ "x-artifact-chat-thread-id": "chat", "x-artifact-in-chat": "1" })).status).toBe(403);
+      expect(readChat.mock.calls).toEqual([["chat"]]);
+      expect(writeUploadedArtifact).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["no marker", { "x-artifact-chat-thread-id": "chat" }],
+      ["another value of the marker", { "x-artifact-chat-thread-id": "chat", "x-artifact-in-chat": "true" }],
+      ["the marker without an id", { "x-artifact-in-chat": "1" }],
+      ["the marker with an id that is not plain", { "x-artifact-chat-thread-id": "%63hat", "x-artifact-in-chat": "1" }],
+      ["the marker with a dot", { "x-artifact-chat-thread-id": ".", "x-artifact-in-chat": "1" }],
+      ["the marker with two dots", { "x-artifact-chat-thread-id": "..", "x-artifact-in-chat": "1" }],
+      ["the marker with an id that is too long", { "x-artifact-chat-thread-id": "c".repeat(257), "x-artifact-in-chat": "1" }],
+    ])("%s: the chat is not read, and the file is stored", async (_name, headers: Record<string, string>) => {
+      expect((await upload(headers)).status).toBe(201);
+      expect(readChat).not.toHaveBeenCalled();
+      expect(writeUploadedArtifact).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("201 + ref on success", async () => {
