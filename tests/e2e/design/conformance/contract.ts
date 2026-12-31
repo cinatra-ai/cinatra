@@ -4813,6 +4813,8 @@ const CONNECTOR_SETUP_DRIVER: SurfaceDriver = {
         await expect(root.locator('[data-testid="connector-disconnect"]')).toBeEnabled();
         await expect(root.locator('[data-testid="connector-disconnect"]')).toHaveText("Disconnect");
         await expect(root.locator('[data-testid="connector-connect"]')).toHaveText("Save");
+        // The status box shows the same state as the buttons.
+        await expect(root.locator('[data-slot="connection-status-badge"]')).toHaveAttribute("data-status", "connected");
         // The connect DISPATCH carried THIS connector's own configuration —
         // the real collectFormInputs scan, scoped to this form.
         //
@@ -4889,6 +4891,7 @@ const CONNECTOR_SETUP_DRIVER: SurfaceDriver = {
             ).not.toHaveAttribute("data-connected", "", { timeout: 5_000 });
           },
         );
+        await expect(root.locator('[data-slot="connection-status-badge"]')).toHaveAttribute("data-status", "disconnected");
         expect(log.rejected).toEqual([]);
         // The COMPLETE write set — the guarantee assertDispatch would have
         // given. Without this a stray createServer or saveShellConfig fired by

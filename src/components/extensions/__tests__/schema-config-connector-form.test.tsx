@@ -592,8 +592,8 @@ describe("SchemaConfigConnectorForm — canonical Connect/Disconnect pair (#1101
     vi.stubGlobal("fetch", fetchMock as unknown as typeof fetch);
     return urls;
   }
-  const mount = (initialConnected: boolean, surface: object = CONN_SURFACE) =>
-    renderForm({ installId: "i9", packageName: "@x/y", surface: surfaceOf(surface), initialConnected });
+  const mount = (connected: boolean, surface: object = CONN_SURFACE) =>
+    renderForm({ installId: "i9", packageName: "@x/y", surface: surfaceOf(surface), reading: { connected } });
 
   // Catches: a button that does not work now, another order, a wrong or missing icon, the left end.
   it.each([
@@ -814,7 +814,7 @@ describe("SchemaConfigConnectorForm — canonical Connect/Disconnect pair (#1101
         { kind: "named-action", label: "Save skills administration", actionId: "saveSkillsSettings" },
       ],
     });
-    await renderForm({ installId: "i1", packageName: "@x/y", surface, initialConnected: false });
+    await renderForm({ installId: "i1", packageName: "@x/y", surface, reading: { connected: false } });
     // The role-less action is NOT inside the connection-actions row.
     const row = container.querySelector('[data-testid="connection-actions"]');
     expect(row?.textContent).not.toContain("Save skills administration");
