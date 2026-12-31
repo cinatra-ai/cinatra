@@ -565,7 +565,15 @@ describe("the thread container is taken from the VERIFIED principal, never from 
     });
   });
 
-  it.each([null, "", 7, { id: "grove" }, ["grove"], "grove", "x".repeat(201)])("a project on the embed's body is ignored: the branch hands none on (cinatra#7070): %j", async (projectId) => {
+  // Guards: the embed road names no project before this change either.
+  // red-first-pin: hands none on (cinatra#7070): null
+  // red-first-pin: hands none on (cinatra#7070): ""
+  // red-first-pin: hands none on (cinatra#7070): 7
+  // red-first-pin: hands none on (cinatra#7070): {"id":"grove"}
+  // red-first-pin: hands none on (cinatra#7070): ["grove"]
+  // red-first-pin: hands none on (cinatra#7070): "grove"
+  // red-first-pin: hands none on (cinatra#7070): "xxx
+  it.each([[null], [""], [7], [{ id: "grove" }], [["grove"]], ["grove"], ["x".repeat(201)]])("a project on the embed's body is ignored: the branch hands none on (cinatra#7070): %j", async (projectId) => {
     const body = { threadId: "th-1", messages: [{ role: "user", content: "hi" }], assistant: "wordpress", projectId };
     const res = await POST(widgetReq({ cit: "cit_abc", cwu: "cwu_xyz", body }));
     expect(res.status).toBe(200);

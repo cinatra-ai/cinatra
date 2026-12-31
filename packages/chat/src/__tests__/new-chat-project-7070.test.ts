@@ -57,6 +57,7 @@ beforeEach(async () => {
       new Promise<Response>((_, reject) => init.signal?.addEventListener("abort", () => reject(new Error("aborted")))),
     ]);
   }));
+  expect(client.openNewChatInProject).toBeTypeOf("function");
   client.openNewChatInProject("oak", "grove");
 });
 afterEach(() => vi.unstubAllGlobals());
