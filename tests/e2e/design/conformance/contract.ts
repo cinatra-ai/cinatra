@@ -5811,7 +5811,9 @@ const INSTALL_PANEL_DRIVER: SurfaceDriver = {
             await trigger.click({ timeout: 5_000 });
             pressed = true;
           }
-          await expect(options.first()).toBeVisible({ timeout: 5_000 });
+          // The harness page has options of its own, so the sign that the list
+          // opened is a row of this picker.
+          await expect(options.filter({ hasText: /Workspace:\s*All/ })).toBeVisible({ timeout: 5_000 });
         }).toPass({ timeout: 30_000 });
         // Outcome "options-listed": the server-offered rows are listed. The
         // popover is PORTALLED, so it is searched on the page, not in the card

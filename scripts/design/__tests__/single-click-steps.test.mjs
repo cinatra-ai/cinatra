@@ -238,7 +238,8 @@ function sharingPicker({ lost = 0 } = {}) {
 
 // The install panel's scope picker: a press on its trigger opens the list, and
 // a press on the open trigger closes it. The rows show `rowsAfter` after the
-// list opened.
+// list opened. The page always has another option, listed before the picker's,
+// as the harness page does.
 function installPicker({ lost = 0, rowsAfter = 0, startsOpen = false, opensAfterFirstReading = false } = {}) {
   const sim = browser({ lost });
   let openedAt = startsOpen ? 0 : null;
@@ -255,7 +256,8 @@ function installPicker({ lost = 0, rowsAfter = 0, startsOpen = false, opensAfter
     async getAttribute(name) { return name === "aria-expanded" ? expanded() : null; },
   });
   const row = { shown: () => open() && sim.now() >= openedAt + rowsAfter };
-  const page = { getByRole: () => ({ first: () => row, filter: () => row }) };
+  const elsewhere = { shown: () => true };
+  const page = { getByRole: () => ({ first: () => elsewhere, filter: () => row }) };
   const face = { locator: () => ({ getByRole: () => trigger }) };
   return { ...sim, open, step: () => sim.run("openPicker", face, page, {}) };
 }
