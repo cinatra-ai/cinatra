@@ -156,6 +156,7 @@ export function flowStructureFindings(parsed) {
           source: "deterministic",
         });
       }
+      // The object is a reference and no more: what stands beside it is not read.
       continue;
     }
 

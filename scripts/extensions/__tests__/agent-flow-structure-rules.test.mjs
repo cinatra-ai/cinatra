@@ -88,6 +88,7 @@ const SOUND = [
   ["the words of the old fields in other places", flow({ components: { ask: node("ApiNode", "ask", { componentType: "ApiNode", data: { prompt: "a", taskSpec: {} }, metadata: { cinatra: { prompt: "a" } } }) } })],
   ["the fields of an agent step on a step of another kind", flow({ components: { call: node("ApiNode", "call", { metadata: { cinatra: { hitlOwnedBy: "parent", requiresApproval: "yes" } } }) } })],
   ["a reference with letters of another script", flow({ components: { "\u0448\u0430\u0433": node("Agent", "a") }, nodes: [ref("start"), ref("\u0448\u0430\u0433"), ref("end")] })],
+  ["what stands beside a reference in the same object", flow({ start_node: { ...ref("start"), more: ref("gone") } })],
   ["two steps written in place", flow({ nodes: [ref("start"), node("ApiNode", "a"), node("ApiNode", "b"), ref("end")] })],
   ["a reference that is no text", flow({ nodes: [ref("start"), ref(1), ref(1), ref("end")] })],
 ];
@@ -109,8 +110,14 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
+/** A README that meets the README contract. */
+const README =
+  "# Fixture\n\nA made-up extension package for the tests of the shared conformance check. It reads nothing outside its own folder and does nothing when it runs.\n\n## Works with\n\n- The shared conformance check\n\n## Capabilities\n\n- Stands in for a real extension package\n- Carries only the files a test gives it\n";
+/** The fields that the manifest of an agent has besides, so that nothing else refuses the package. */
+const MANIFEST = { packageType: "agent", manifestVersion: 1, sourceTemplateId: "t", sourceVersionId: "v", sourceVersionNumber: 1, riskLevel: "low", hasApprovalGates: false, toolAccess: [], ownerOrgId: null, dependencies: [] };
 const pack = (oas, kind = "agent") => ({
-  "package.json": JSON.stringify({ name: NAME, version: "0.1.0", license: "MIT", files: ["cinatra"], cinatra: { apiVersion: "cinatra.ai/v1", kind } }),
+  "README.md": README,
+  "package.json": JSON.stringify({ name: NAME, version: "0.1.0", license: "MIT", files: ["cinatra"], cinatra: { apiVersion: "cinatra.ai/v1", kind, sdkAbiRange: "^2", ...MANIFEST } }),
   "cinatra/oas.json": JSON.stringify(oas),
 });
 const ofBuild = (findings) => findings.filter((f) => f.rule in RULES);
@@ -128,7 +135,7 @@ function fromGate(files) {
   }
   const result = runConformanceGate({ packageDir: root, sdkRoot: REPO_ROOT, baseline: {} });
   expect(result.infra, result.message).toBe(false);
-  expect(ofBuild(result.blocking)).toEqual([]);
+  expect({ blocking: result.blocking, conform: result.conform }).toEqual({ blocking: [], conform: true });
   return ofBuild(result.advisory);
 }
 
@@ -162,6 +169,12 @@ describe("a fault in the build of a flow is a warning of the check", () => {
     expect(fromList(pack(oas))).toEqual([]);
     expect(fromGate(pack(oas))).toEqual([]);
     expect(flowStructureErrors(oas)).toEqual([]);
+  });
+
+  it("in the CI gate, which passes, for more steps listed twice than a call takes arguments", () => {
+    const files = pack(flow({ nodes: [ref("start"), ...Array(150_000).fill(ref("end"))] }));
+    // red-first-expect: to deeply equal
+    expect(fromGate(files).filter((f) => f.rule === TWICE).length).toEqual(149_999);
   });
 
   it("nothing for a package of another kind", () => {

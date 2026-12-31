@@ -599,7 +599,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      old fields in `metadata.cinatra`; `flow.agent-step-field-invalid` reads
      `hitlOwnedBy`, `a2uiSurfaceIdOverride` and `requiresApproval` of each AgentNode in
      the `$referenced_components` at the top; `flow.reference-without-target` reads
-     each `$component_ref` of the document; `flow.node-listed-twice` reads the `nodes`
+     each `$component_ref` of the document, except what stands beside a reference in the
+     same object, which those roads do not read either; `flow.node-listed-twice` reads the `nodes`
      of the root; `flow.start-step-not-one` and `flow.end-step-not-one` count the
      StartNodes and EndNodes in the `$referenced_components` at the top. They judge as
      those roads do. So they do not read the old fields, the agent steps, the `nodes` or

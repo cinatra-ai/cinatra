@@ -599,8 +599,9 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
       "cinatra/oas.json": FLOW.replace('"Flow"', '"Flow","note":"{{INTERNAL_URL}}"'),
     };
     // red-first-expect: to deeply equal
-    expect(gateOver(agentFixture(files, ["cinatra/config.json"])).advisory).toEqual([]);
-    expect(gateOver(agentFixture(files)).advisory.map((f) => f.rule)).toEqual(["flow.environment-placeholder"]);
+    expect(cleanOf(gateOver(agentFixture(files, ["cinatra/config.json"])))).toEqual(CLEAN);
+    const published = cleanOf(gateOver(agentFixture(files)));
+    expect({ ...published, advisory: published.advisory.map((f) => f.rule) }).toEqual({ ...CLEAN, advisory: ["flow.environment-placeholder"] });
   });
 
   it("fails a valid cinatra/oas.json that is not published (#4920)", () => {

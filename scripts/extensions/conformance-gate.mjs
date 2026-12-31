@@ -800,7 +800,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // The text of a file without its comments, as the rules over the source text read it.
   const readCode = (rel) => stripComments(readFileSync(join(packageDir, rel), "utf8"));
 
-  const findings = [
+  let findings = [
     ...importFindings(pkg, publishedSource, readCode, rules),
     ...checkManifest(packageDir, pkg, rules, { packed: packlist }),
     ...contextPortFindings(folderTree(packageDir, packlist), pkg, readCode, rules),
@@ -835,6 +835,10 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // cinatra#3828: the root README.md by the README contract.
     ...readmeFindings(pkg, (rel) => readFileSync(join(packageDir, rel), "utf8")),
   ];
+  // One by one: a call takes only so many arguments, and a rule can find more than that in one file.
+  const add = (found) => {
+    for (const f of found) findings.push(f);
+  };
   // cinatra#5331: the UI imports role rule reads the files core's own reader
   // reads: every regular file of the package tree (core reads every entry of
   // the pinned commit), `dist/` and `build/` included, not only what is
@@ -848,33 +852,34 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // cinatra#7010: a file whose path differs from an expected one only in capitals,
     // among the regular files of the tree and among the published ones. Where npm
     // gives no list, every file counts as published, as at install. It stands first.
-    findings.unshift(...fileNameCaseFindings(pkg, namedFiles, { published: packlist.files ?? namedFiles, readme: true, readText }));
+    findings = [...fileNameCaseFindings(pkg, namedFiles, { published: packlist.files ?? namedFiles, readme: true, readText }), ...findings];
     // A definition behind a linked folder makes the package an agent for this rule too (cinatra#3828).
     const linkedDefinition = AGENT_DEFINITION_PATHS.filter((p) => !regularFiles.includes(p) && existsSync(join(packageDir, p)));
-    findings.push(...uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
+    add(uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
     const packed = new Set(published);
     const serverEntry = declaredServerEntry(pkg)?.rel;
     const connectorFiles = regularFiles.filter((rel) => rel.startsWith("src/") || packed.has(rel) || rel === serverEntry);
-    findings.push(...connectorWorkFindings(pkg, connectorFiles, readText));
+    add(connectorWorkFindings(pkg, connectorFiles, readText));
     // cinatra#3828: what the install or the loader refuses in any package (the manifest's
     // dependencies, ports, server entry, setup form, artifact descriptor; a host peer at run time).
-    findings.push(...checkManifestShape(pkg, regularFiles, rules), ...hostPeerValueImportFindings(pkg, regularFiles, readText));
+    add(checkManifestShape(pkg, regularFiles, rules));
+    add(hostPeerValueImportFindings(pkg, regularFiles, readText));
     // The third list is the one of the UI dependency rule, so both say the same of a package.
-    findings.push(...sdkCopyFindings(pkg, published, regularFiles));
+    add(sdkCopyFindings(pkg, published, regularFiles));
     // cinatra#7704: what package.json and cinatra/config.json say alone, and the names in the
     // published folder for migrations.
-    findings.push(...manifestValueFindings(pkg, readText, rules, published));
-    findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
+    add(manifestValueFindings(pkg, readText, rules, published));
+    add(sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
     // cinatra#3828: five more role rules (extension tool steps, UI dependencies, HITL
     // declarations outside an agent, design primitive copies, screen files of a skill or workflow).
-    findings.push(...checkMoreRoleRules(pkg, regularFiles, readText));
+    add(checkMoreRoleRules(pkg, regularFiles, readText));
     // cinatra#3828: an agent ships no program file, declared or not.
-    findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, published)));
+    add(programFileInAgentFindings(pkg, agentShippedFiles(packageDir, published)));
     // cinatra#7020: what the app refuses in the agent's flow document, as warnings. A draft
     // that is not published, for example beside an assistant, is no part of the package.
-    findings.push(...agentFlowFindings(pkg, regularFiles.filter((rel) => packed.has(rel)), readText, rules));
+    add(agentFlowFindings(pkg, regularFiles.filter((rel) => packed.has(rel)), readText, rules));
     // cinatra#7909: one item gets one review and one publish card, and the card shows the item.
-    findings.push(...flowStepFindings(pkg, regularFiles, readText, recordedFlowSteps()));
+    add(flowStepFindings(pkg, regularFiles, readText, recordedFlowSteps()));
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;
@@ -889,7 +894,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;
   }
-  findings.push(...border.findings);
+  add(border.findings);
   const borderNotes = border.stale.map((s) => ({
     rule: s.rule,
     file: s.file,

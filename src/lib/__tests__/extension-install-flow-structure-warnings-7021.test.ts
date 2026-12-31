@@ -1,7 +1,8 @@
 // cinatra#7021: an agent with a fault in the build of its flow passes the gate of an
-// installation, which returns the warning. The compile of the flow, which refuses
-// some of these flows by itself, runs after the gate and not here. The refusing half of the gate and the look for
-// warnings both run as they are, over a package folder on the disk.
+// installation, which returns the warning and no other one. The compile of the flow,
+// which refuses some of these flows by itself, runs after the gate and not here. The
+// refusing half of the gate and the look for warnings both run as they are, over a
+// package folder on the disk.
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,6 +17,11 @@ const root = mkdtempSync(join(tmpdir(), "flow-structure-warnings-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 const NAME = "@example-org/made-up-agent";
+/** A README that meets the README contract. */
+const README =
+  "# Fixture\n\nA made-up extension package for the tests of the shared conformance check. It reads nothing outside its own folder and does nothing when it runs.\n\n## Works with\n\n- The shared conformance check\n\n## Capabilities\n\n- Stands in for a real extension package\n- Carries only the files a test gives it\n";
+/** The fields that the manifest of an agent has besides, so that the package gets no other warning. */
+const MANIFEST = { packageType: "agent", manifestVersion: 1, sourceTemplateId: "t", sourceVersionId: "v", sourceVersionNumber: 1, riskLevel: "low", hasApprovalGates: false, toolAccess: [], ownerOrgId: null, dependencies: [] };
 const ref = (id: string) => ({ $component_ref: id });
 
 /** A sound flow; a test changes one part. */
@@ -39,11 +45,12 @@ const flow = (components: Json = {}, more: Json = {}): Json => ({
   ...more,
 });
 
-/** Installs the agent with this flow, as far as the gate goes, and gives the warnings about its flow. */
+/** Installs the agent with this flow, as far as the gate goes, and gives all its warnings. */
 async function warningsOf(oas: Json) {
   const storeDir = mkdtempSync(join(root, "store-"));
   const files = {
-    "package.json": JSON.stringify({ name: NAME, version: "0.1.0", license: "MIT", files: ["cinatra"], cinatra: { apiVersion: "cinatra.ai/v1", kind: "agent", sdkAbiRange: "^2" } }),
+    "package.json": JSON.stringify({ name: NAME, version: "0.1.0", license: "MIT", files: ["cinatra"], cinatra: { apiVersion: "cinatra.ai/v1", kind: "agent", sdkAbiRange: "^2", ...MANIFEST } }),
+    "README.md": README,
     "cinatra/oas.json": JSON.stringify(oas),
   };
   for (const [path, content] of Object.entries(files)) {
@@ -54,7 +61,7 @@ async function warningsOf(oas: Json) {
   const answer = await enforceKindRoleRulesInertly({ gcStoreDir: async () => void (removed += 1) }, { storeDir, packageName: NAME, isLiveDigest: () => false, expectedKind: "agent" });
   expect(removed).toBe(0);
   expect(answer.state).toBe("checked");
-  return answer.state === "checked" ? answer.warnings.filter((warning) => warning.rule.startsWith("flow.")) : [];
+  return answer.state === "checked" ? answer.warnings : [];
 }
 
 describe("an agent with a fault in the build of its flow", () => {
