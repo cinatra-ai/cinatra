@@ -37,10 +37,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     const isFile = !String(target).endsWith(folder);
     return Promise.resolve({ size: 0, isFile: () => isFile, isDirectory: () => !isFile });
   }) as typeof real.lstat;
-  const readdir = ((target: string, options: unknown) => {
+  const readdir = ((target: string, options?: { withFileTypes?: boolean }) => {
     const count = [...madeUpFolders].find(([end]) => String(target).endsWith(end))?.[1];
     if (count === undefined) return (real.readdir as (...args: unknown[]) => unknown)(target, options);
-    return Promise.resolve(Array.from({ length: count }, (_, i) => ({ name: `${i}.txt` })));
+    return Promise.resolve(Array.from({ length: count }, (_, i) => (options?.withFileTypes ? { name: `${i}.txt` } : `${i}.txt`)));
   }) as typeof real.readdir;
   return { ...real, lstat, readdir, default: { ...real, lstat, readdir } };
 });
