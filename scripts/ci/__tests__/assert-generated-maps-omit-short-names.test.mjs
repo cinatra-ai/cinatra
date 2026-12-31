@@ -5,7 +5,7 @@
 // carries it; every other generated file keeps the bare-slug reading. Runs the
 // real script, with the generator modules it imports, in a scratch tree.
 import { describe, it, expect, afterEach } from "vitest";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -44,6 +44,7 @@ const COPIED = [
   ...(generatorSource.includes(path.basename(SITE_PATHS)) ? [SITE_PATHS] : []),
   "scripts/extensions/build-client-renderer-bundle.mjs",
   "scripts/audit/connector-access-config-gate.mjs",
+  "scripts/audit/lib/assert-extensions-cloned.mjs",
   "packages/connectors-catalog/src/descriptors.mjs",
 ];
 
@@ -141,16 +142,55 @@ describe("assert-generated-maps-omit — the scope-free short-name file", () => 
   });
 });
 
-describe("the manifest generator when a file it writes is missing", () => {
+describe("the manifest generator and the list of the pinned model providers", () => {
   const FACTS = "packages/extensions/check/src/model-provider-facts.mjs";
+  const PROVIDER = "@example-org/spark-connector";
+  const COMMITTED = 'export const PINNED_MODEL_FACTS = { libraries: ["@spark/new-sdk"], hosts: [] };\n';
 
-  it("writes the list of the pinned model providers again", () => {
-    // red-first-expect: ENOENT: no such file or directory
+  /** A scratch tree with one provider, checked out at a commit that names `@spark/sdk`, and locks that pin `pinned` or that commit. */
+  function providerTree(pinned) {
     const root = scratchTree({ shortNames: {} });
+    const dir = path.join(root, "extensions", PROVIDER.slice(1));
+    const host = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
+    host.cinatra.extensions.push(PROVIDER);
+    host.cinatra.devExtensions = {};
+    write(root, "package.json", JSON.stringify(host));
+    write(dir, "package.json", JSON.stringify({ name: PROVIDER, version: "0.1.0", dependencies: { "@spark/sdk": "1" }, cinatra: { kind: "connector", llmProvider: {}, serverExternalPackages: ["@spark/sdk"] } }));
+    const git = (...args) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    git("init", "-q");
+    git("add", "-A");
+    git("commit", "-qm", "a revision");
+    const head = git("rev-parse", "HEAD");
+    write(root, "cinatra-dev-extensions.lock.json", JSON.stringify({ packages: [{ packageName: PROVIDER, resolvedSha: pinned ?? head }] }));
+    write(root, "cinatra-required-extensions.lock.json", JSON.stringify({ packages: [] }));
+    write(root, FACTS, COMMITTED);
+    const generate = (...args) => spawnSync(process.execPath, [path.join(root, GENERATOR), ...args], { encoding: "utf8" });
+    return { root, head, generate, list: () => readFileSync(path.join(root, FACTS), "utf8") };
+  }
+
+  it("writes the missing list again from the pinned commit", () => {
+    // red-first-expect: ENOENT: no such file or directory
+    const { root, generate, list } = providerTree();
     rmSync(path.join(root, FACTS), { force: true });
-    for (const kind of ["dev", "required"]) write(root, `cinatra-${kind}-extensions.lock.json`, JSON.stringify({ packages: [] }));
-    const run = spawnSync(process.execPath, [path.join(root, GENERATOR)], { encoding: "utf8" });
+    const run = generate();
     expect(run.status, run.stderr).toBe(0);
-    expect(readFileSync(path.join(root, FACTS), "utf8")).toContain("export const PINNED_MODEL_FACTS");
+    expect(list()).toContain('libraries: Object.freeze(["@spark/sdk"])');
+  });
+
+  it("keeps the committed list when the provider is one revision behind, says so, and fails the check", () => {
+    // red-first-expect: does not contain the pinned commit
+    const pinned = "b".repeat(40);
+    const { root, head, generate, list } = providerTree(pinned);
+    const sentence = `does not contain the pinned commit ${pinned} of ${PROVIDER}; the checkout is at ${head}`;
+    const run = generate();
+    expect(run.stderr).toContain(sentence);
+    expect(run.status, run.stderr).toBe(0);
+    expect(list()).toBe(COMMITTED);
+    const check = generate("--check");
+    expect(check.stderr).toContain(sentence);
+    expect(check.status).toBe(1);
+    // Nothing on disk and nothing to write: an error, not a tree without the list.
+    rmSync(path.join(root, FACTS), { force: true });
+    expect(generate().status).toBe(1);
   });
 });

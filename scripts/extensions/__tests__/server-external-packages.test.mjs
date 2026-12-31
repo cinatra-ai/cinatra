@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
@@ -161,51 +162,83 @@ describe("the build configuration appends the generated server externals", () =>
 });
 
 describe("the list of what the pinned model providers name (cinatra#7999)", () => {
-  const lay = (root) => {
-    const pack = (name, cinatra, manifest, code) => {
-      mkdirSync(join(root, name, "src"), { recursive: true });
-      writeFileSync(join(root, name, "package.json"), JSON.stringify({ name, files: ["src"], ...manifest, cinatra: { kind: "connector", ...cinatra } }));
-      writeFileSync(join(root, name, "src/index.ts"), code);
-      return { packageName: name, kind: "connector", sourceDir: name };
-    };
-    const spark = pack("spark", { llmProvider: {}, serverExternalPackages: ["@spark/sdk"] }, { dependencies: { "@spark/sdk": "1" } }, 'export const A = "https://api.spark.example/v1";\n');
-    const other = pack("other", { llmProvider: {}, serverExternalPackages: ["zod"] }, { dependencies: { zod: "1" } }, 'export const B = "https://other.example";\n');
-    writeFileSync(join(root, "cinatra-dev-extensions.lock.json"), JSON.stringify({ packages: [{ packageName: "spark" }] }));
-    const ember = pack("ember", { llmProvider: {}, serverExternalPackages: ["@ember/sdk"] }, { dependencies: { "@ember/sdk": "1" } }, "export {};\n");
-    writeFileSync(join(root, "cinatra-required-extensions.lock.json"), JSON.stringify({ packages: [{ packageName: "ember" }] }));
-    return { spark, other, ember };
-  };
+  const SPARK = "@example-org/spark-connector";
+  const EMBER = "@example-org/ember-connector";
   const inRoot = (run) => {
     const root = mkdtempSync(join(tmpdir(), "model-facts-"));
+    const dirOf = (name) => join(root, "extensions", name.slice(1));
+    const git = (name, ...args) => execFileSync("git", ["-C", dirOf(name), "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    // A provider on disk that names one library and one host, not committed.
+    const lay = (name, library, host) => {
+      mkdirSync(join(dirOf(name), "src"), { recursive: true });
+      writeFileSync(join(dirOf(name), "package.json"), JSON.stringify({ name, files: ["src"], dependencies: { [library]: "1" }, cinatra: { kind: "connector", llmProvider: {}, serverExternalPackages: [library] } }));
+      writeFileSync(join(dirOf(name), "src/index.ts"), `export const A = "https://${host}/v1";\n`);
+    };
+    const commit = (name) => {
+      git(name, "init", "-q");
+      git(name, "add", "-A");
+      git(name, "commit", "-qm", "a revision");
+      return git(name, "rev-parse", "HEAD");
+    };
+    const pin = (dev, required) => {
+      const lock = (pins) => JSON.stringify({ packages: Object.entries(pins).map(([packageName, resolvedSha]) => ({ packageName, resolvedSha })) });
+      writeFileSync(join(root, "package.json"), JSON.stringify({ cinatra: { devExtensions: {} } }));
+      writeFileSync(join(root, "cinatra-dev-extensions.lock.json"), lock(dev));
+      writeFileSync(join(root, "cinatra-required-extensions.lock.json"), lock(required));
+    };
     try {
-      run(root, lay(root));
+      lay(SPARK, "@spark/sdk", "api.spark.example");
+      lay(EMBER, "@ember/sdk", "api.ember.example");
+      run({ root, dirOf, git, lay, commit, pin, emit: () => emitModelProviderFacts(root) });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   };
 
-  it("takes the pinned providers only, by the check's own reading", () => {
+  it("takes the providers of both locks and no other package on disk", () => {
     // red-first-expect: is not a function
-    inRoot((root, { spark, other, ember }) => {
-      const text = emitModelProviderFacts([spark, other, ember], root);
+    inRoot(({ lay, commit, pin, emit }) => {
+      lay("@example-org/other-connector", "zod", "other.example");
+      pin({ [SPARK]: commit(SPARK) }, { [EMBER]: commit(EMBER) });
+      const text = emit();
       expect(text).toContain('libraries: Object.freeze(["@ember/sdk","@spark/sdk"])');
-      expect(text).toContain('hosts: Object.freeze(["api.spark.example"])');
-      expect(text).not.toContain("zod");
-      expect(text).not.toContain("other.example");
+      expect(text).toContain('hosts: Object.freeze(["api.ember.example","api.spark.example"])');
     });
   });
 
-  it("writes nothing where a pinned package is absent", () => {
+  it("reads the pinned commit, also when the checkout stands at an older one with edits and new files", () => {
     // red-first-expect: is not a function
-    inRoot((root, { other }) => {
-      expect(emitModelProviderFacts([other], root)).toBeNull();
+    inRoot(({ dirOf, git, lay, commit, pin, emit }) => {
+      const older = commit(SPARK);
+      lay(SPARK, "@spark/new-sdk", "new.spark.example");
+      const pinned = commit(SPARK);
+      git(SPARK, "checkout", "-q", older);
+      lay(SPARK, "@edited/sdk", "edited.example");
+      writeFileSync(join(dirOf(SPARK), "src/more.ts"), 'export const B = "https://untracked.example";\n');
+      pin({ [SPARK]: pinned }, {});
+      const text = emit();
+      expect(text).toContain('libraries: Object.freeze(["@spark/new-sdk"])');
+      expect(text).toContain('hosts: Object.freeze(["new.spark.example"])');
     });
   });
 
-  it("writes nothing where only some pinned packages are present", () => {
-    // red-first-expect: is not a function
-    inRoot((root, { spark, other }) => {
-      expect(emitModelProviderFacts([spark, other], root)).toBeNull();
+  it("makes no list when a checkout is one revision behind, and names the provider and both revisions", () => {
+    // red-first-expect: to throw error including
+    inRoot(({ commit, pin, emit }) => {
+      const older = commit(SPARK);
+      const pinned = "b".repeat(40);
+      pin({ [SPARK]: pinned }, { [EMBER]: commit(EMBER) });
+      expect(emit).toThrow(`does not contain the pinned commit ${pinned} of ${SPARK}; the checkout is at ${older}`);
+    });
+  });
+
+  it("makes no list when a pinned package is absent or is no git checkout", () => {
+    // red-first-expect: to throw error including
+    inRoot(({ dirOf, commit, pin, emit }) => {
+      pin({ [SPARK]: commit(SPARK) }, { [EMBER]: "b".repeat(40) });
+      expect(emit).toThrow("is not a git checkout of its own");
+      rmSync(dirOf(EMBER), { recursive: true, force: true });
+      expect(emit).toThrow(`the pinned pack ${EMBER} is not checked out`);
     });
   });
 });

@@ -2490,7 +2490,7 @@ export function connectorSkillFindings(pkg, files) {
 // WHERE: wherever this check runs: on the command line, for a submitted package
 // and at an installation. The libraries and hosts are those of the providers that
 // core pins, and ship with the check (`model-provider-facts.mjs`, written by the
-// manifest generator from the pinned packages). Its callers hand them in, so the
+// manifest generator from the pinned commits). Its callers hand them in, so the
 // generator, which imports these rules, can write that file when it is missing.
 // Core's tests also read them from the pinned providers themselves
 // (scripts/extensions/__tests__/connector-model-rule.test.mjs).

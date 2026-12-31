@@ -543,9 +543,12 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      package, on the command line, for a submitted package and at the
      installation, with the libraries and hosts of the model providers that core
      pins and the ids of the two host services that reach a model. The list ships
-     with the check (`model-provider-facts.mjs`, written by the manifest
-     generator where every pinned package is present; a test compares it with
-     them). Core's tests also run the rule over all pinned extensions together.
+     with the check (`model-provider-facts.mjs`). The manifest generator writes it
+     from the commits that the locks pin, never from the working tree. Where one of
+     them cannot be read, it keeps the list on disk and its full `--check` fails;
+     `--check --self`, which the image build runs, only says so. A test compares the
+     list with the same commits. Core's tests also run the rule over all pinned
+     extensions together.
      The rule holds no name of a provider: the libraries are what the declared
      providers list in `cinatra.serverExternalPackages` and depend on, the hosts
      are the addresses in their code.

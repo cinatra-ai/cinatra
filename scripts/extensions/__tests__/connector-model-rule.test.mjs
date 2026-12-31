@@ -1,6 +1,7 @@
 // cinatra#7999: a connector asks no model. What belongs to a model is read from
 // the connectors that declare a model provider, so no provider is named here.
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { runConformanceGate } from "../conformance-gate.mjs";
 import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
 import * as rules from "../../../packages/extensions/check/src/conformance-rules.mjs";
-import { pinnedPacks } from "../../audit/lib/assert-extensions-cloned.mjs";
+import { pinnedPacks, readPinnedPack } from "../../audit/lib/assert-extensions-cloned.mjs";
 import { pinnedExtensionsNotOnDisk } from "../../audit/lib/tool-names-stale-entries.mjs";
 import { optionalPackages, requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
 
@@ -446,27 +447,18 @@ describe.each([
   });
 });
 
-/** The files below `dir`, with `/` between the names on every system. Installed packages are not entered: they are most of the disk. */
-const filesBelow = (dir, prefix = "") =>
-  readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    if (entry.isDirectory()) return ["node_modules", ".git"].includes(entry.name) ? [] : filesBelow(join(dir, entry.name), `${prefix}${entry.name}/`);
-    return entry.isFile() ? [`${prefix}${entry.name}`] : [];
-  });
-
 /**
- * Every pinned extension of the tree at `base`, read from its folder. One that is not on disk fails the test. Only an
- * optional one may be absent, and only in the run with only the required extensions.
+ * Every pinned extension of the tree at `base`, read from its pinned commit, never from its working tree. One that is
+ * not on disk or does not hold that commit fails the test. Only an optional one may be absent, and only in the run with
+ * only the required extensions.
  */
-function pinnedExtensions(base = root, requiredOnly = requiredOnlyTree()) {
-  const names = pinnedPacks(base).map((pack) => pack.name);
+function pinnedExtensions(base = root, requiredOnly = requiredOnlyTree(), read = readPinnedPack) {
+  const packs = pinnedPacks(base);
+  const names = packs.map((pack) => pack.name);
   const missing = pinnedExtensionsNotOnDisk(base, names);
   const mayBeAbsent = requiredOnly ? optionalPackages(base) : [];
   expect(missing.filter((name) => !mayBeAbsent.includes(name)), "Missing pinned extensions").toEqual([]);
-  return names.filter((name) => !missing.includes(name)).map((name) => {
-    const dir = join(base, "extensions", name.slice(1));
-    const files = filesBelow(dir);
-    return { pkg: JSON.parse(readFileSync(join(dir, "package.json"), "utf8")), files, readText: (rel) => readFileSync(join(dir, rel), "utf8") };
-  });
+  return packs.filter((pack) => !missing.includes(pack.name)).map((pack) => read(base, pack));
 }
 
 describe("the pinned extensions", () => {
@@ -494,9 +486,39 @@ describe("the pinned extensions", () => {
         mkdirSync(dirname(join(base, path)), { recursive: true });
         writeFileSync(join(base, path), JSON.stringify(value));
       }
-      const read = () => pinnedExtensions(base, requiredOnly).map(({ pkg }) => pkg.name).sort();
+      const read = () => pinnedExtensions(base, requiredOnly, (_base, { name }) => ({ pkg: { name } })).map(({ pkg }) => pkg.name).sort();
       if (result === RED) expect(read).toThrow(RED);
       else expect(read()).toEqual([...result].sort());
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("are read from their pinned commits: an edit on disk is not read, and a checkout one revision behind fails", () => {
+    // red-first-expect: read is not a function
+    const base = mkdtempSync(join(tmpdir(), "connector-model-tree-"));
+    try {
+      const dir = join(base, "extensions", REQUIRED.slice(1));
+      const git = (...args) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+      const provider = (library) => writeFileSync(join(dir, "package.json"), JSON.stringify({ name: REQUIRED, dependencies: { [library]: "1" }, cinatra: { kind: "connector", llmProvider, serverExternalPackages: [library] } }));
+      const pin = (sha) => {
+        writeFileSync(join(base, "cinatra-required-extensions.lock.json"), JSON.stringify({ packages: [{ packageName: REQUIRED, resolvedSha: sha }] }));
+        writeFileSync(join(base, "cinatra-dev-extensions.lock.json"), JSON.stringify({ packages: [] }));
+        writeFileSync(join(base, "package.json"), JSON.stringify({ cinatra: { extensions: [`${REQUIRED}@1.0.0`], devExtensions: {} } }));
+      };
+      const libraries = () => pinnedExtensions(base, false).flatMap(({ pkg, files, readText }) => rules.modelFactsOf(pkg, files, readText).libraries);
+      mkdirSync(dir, { recursive: true });
+      git("init", "-q");
+      provider("@spark/sdk");
+      git("add", "-A");
+      git("commit", "-qm", "one");
+      const head = git("rev-parse", "HEAD");
+      pin(head);
+      provider("@edited/sdk");
+      expect(libraries()).toEqual(["@spark/sdk"]);
+      const next = "b".repeat(40);
+      pin(next);
+      expect(libraries).toThrow(`does not contain the pinned commit ${next} of ${REQUIRED}; the checkout is at ${head}`);
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
@@ -520,19 +542,20 @@ describe("the pinned extensions", () => {
   it("the list that ships with the check is what the pinned providers name", async () => {
     // red-first-expect: Cannot find module
     const { PINNED_MODEL_FACTS } = await shippedList();
-    const facts = pinnedExtensions().map(({ pkg, files, readText }) => rules.modelFactsOf(pkg, files, readText));
+    const pinned = pinnedExtensions();
+    const facts = pinned.map(({ pkg, files, readText }) => rules.modelFactsOf(pkg, files, readText));
     const union = (key) => [...new Set(facts.flatMap((f) => f[key]))].sort();
-    const complete = pinnedExtensions().length === pinnedPacks(root).length;
+    const complete = pinned.length === pinnedPacks(root).length;
     for (const key of ["libraries", "hosts"]) {
       // With only the required packages on disk the list may hold more than they name, never less.
       if (complete) expect([...PINNED_MODEL_FACTS[key]]).toEqual(union(key));
       else expect([...PINNED_MODEL_FACTS[key]]).toEqual(expect.arrayContaining(union(key)));
     }
-  });
+  }, 120_000);
 
   it("no connector asks a model but the declared providers, and what these name is refused in any other connector", () => {
     expect(judge(pinnedExtensions())).toEqual(ACCEPTED);
-  });
+  }, 120_000);
 });
 
 // Read inside each test: the list is new with this rule, and the file's other tests run without it.
