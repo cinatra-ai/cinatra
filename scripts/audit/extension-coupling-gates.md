@@ -1557,10 +1557,16 @@ These remain open in cinatra#4853, which stays open after this check lands.
 **The rule.** The files are every git-tracked TypeScript/JavaScript test file
 and JSON fixture under `src/`, `packages/` or `docker/` that lies in a test or
 fixture directory (`__tests__`, `__fixtures__`, `__mocks__`, `tests`, `test`,
-`fixtures`) or is named `*.test.*`, `*.spec.*` or `*.fixture.*`, as
-`git ls-files` lists them. A test file is read with the TypeScript parser only
-to list its string literals and the cooked text of its template parts
-(comments are not read); a JSON fixture is read parsed, every string value and
+`fixtures`) or is named `*.test.*`, `*.spec.*` or `*.fixture.*`, or whose name
+ends in `fixture` or `fixtures`, alone or followed by `data` (directly, or after
+a hyphen, an underscore, a dot or a space), in upper or lower case and whatever stands before it
+(`fixtures.ts`, `cardFixtures.ts`, `card-fixture-data.ts`), as `git ls-files`
+lists them. They end in `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`,
+`.cjs` or `.json`, declaration files (`.d.ts`) included; a file with another
+ending (`.jsonl`, `.md`, `.txt`) is not read. A test file is read with the
+TypeScript parser only to list its string literals and the cooked text of its
+template parts (comments, regular expressions and the text between JSX tags are
+not read); a JSON fixture is read parsed, every string value and
 every key, after its escapes decode. A string is a finding when it CONTAINS,
 without case and at a token boundary (no letter, digit, `.`, `_` or `-` before
 it; none after it, a `.` only when a name character follows), one of: a pinned
@@ -1591,10 +1597,13 @@ and judged like any other file's.
 
 **The list.** `core-pack-pin-gate.baseline.json` holds, per file, the count of
 findings per pinned package (no positions, so moving lines does not change
-it). The optional `reasons` object pairs each sentence with a sorted list of
-files that have to name a pinned pack. Each file must be on the committed
-list and may have only one reason. A reason excuses no count and
-`--write-baseline` drops it when its last file goes.
+it). The `reasons` object pairs each sentence with a sorted list of files that
+have to name a pinned pack. Each file must be on the committed list and may
+have only one reason; a listed file without a reason fails (cinatra#7621), so
+the list holds only places with a stated reason. The check reads that a reason
+is there, not whether it is true for the file: that is for the reader of the
+change. A reason excuses no count, `--write-baseline` adds none and drops one
+when its last file goes.
 A count above the list fails, so a new mention in a listed file fails; a
 count below it fails until `--write-baseline` lowers it. The writer only
 shrinks: each count becomes the least of the live count, the committed list's
@@ -1618,7 +1627,9 @@ structure. It knows no pack, no flow and no file name.
 reads: every git-tracked TypeScript/JavaScript test file or test helper and
 every JSON fixture under `src/`, `packages/` or `docker/` that lies in a
 folder named `__tests__`, `__fixtures__`, `__mocks__`, `tests`, `test` or
-`fixtures`, or is named `*.test.*`, `*.spec.*` or `*.fixture.*`. A file the
+`fixtures`, or is named `*.test.*`, `*.spec.*` or `*.fixture.*`, or whose name
+ends in `fixture` or `fixtures`, alone or followed by `data` (directly, or after
+a hyphen, an underscore, a dot or a space), in upper or lower case. A file the
 extension manifest generator writes is not read, and what such a file exports
 is unknown to the check.
 
