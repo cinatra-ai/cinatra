@@ -110,6 +110,10 @@ import type { ExtensionHostContext } from "./host-context";
  *   `ExtensionDevSetupContext`. They end with the hook (cinatra#5574).
  * 2.26.0: removed the host service `@cinatra-ai/host:content-editor-dispatch` and
  *   its three types. A connector starts no content edit (cinatra#7789).
+ * 2.27.0: added `withConnectionForCurrentCall` on the host connection gate: the
+ *   host decides whether the current call may use a saved connection, around
+ *   the connector's own read of it (cinatra#7169).
+ *
  * 2.34.0: a tool registration (`HostMcpToolRegistration`) may state `records`,
  * the field of its result that the host stores as records of an object type an
  * artifact dependency owns. Additive optional field.

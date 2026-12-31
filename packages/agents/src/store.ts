@@ -558,7 +558,7 @@ export {
   BUILT_IN_DRUPAL_ASSISTANT_TEMPLATE_ID,
   BUILT_IN_DRUPAL_ASSISTANT_PACKAGE_NAME,
   upsertBuiltInAssistantAgentTemplate,
-  readAssistantConfigByPrincipalId,
+  readAssistantRecordByPrincipalId,
 } from "./builtin-assistant-template";
 
 export type ReadAgentTemplatesOptions = {

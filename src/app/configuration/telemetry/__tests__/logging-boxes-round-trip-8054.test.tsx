@@ -68,16 +68,24 @@ import { requireAdminSession } from "@/lib/auth-session";
 import { invalidateProvidersForPackage, registerCapabilityProvider, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import SettingsTelemetryPage from "@/app/configuration/telemetry/page";
 
-/** The boxes in the order of the page. No other connector with a log is active here. */
-const ALL = ["apollo", "gemini", "mcpServer", "mcpClient", "openai", "anthropic", "wordpress"];
+/** The boxes in the order of the page. */
+const ALL = ["apollo", "gemini", "linkedin", "mcpServer", "mcpClient", "openai", "anthropic", "wordpress"];
 /** The boxes of the connectors. The two others belong to core. */
 const CONNECTORS = ALL.filter((id) => !id.startsWith("mcp"));
 
 const packageOf = (id: string) => `@cinatra-ai/${id === "wordpress" ? "wordpress-mcp" : id}-connector`;
 const FOREIGN = "@cinatra-ai/other-connector";
 
+/** What the LinkedIn connector offers for its connection. The page reads the logging setting there. */
+function registerLinkedInConnection(packageName: string, log: string) {
+  const others = ["getStatus", "getSettings", "listAccounts", "listDestinations", "publishPost"];
+  const impl = { ...Object.fromEntries(others.map((name) => [name, vi.fn()])), getLoggingSettings: reader(log) };
+  registerCapabilityProvider("@cinatra-ai/host:linkedin-connection", { packageName, impl });
+}
+
 /** Registers the logging setting that connector `id` offers, in the name of `packageName`. It is stored under `log`. */
 function register(id: string, packageName: string, log: string) {
+  if (id === "linkedin") registerLinkedInConnection(packageName, log);
   if (id !== "wordpress") {
     const impl = { providerId: id, getLoggingSettings: reader(log), saveLoggingSettings: writer(log) };
     registerCapabilityProvider("llm-provider-surface", { packageName, impl });
@@ -181,6 +189,7 @@ describe("the logging boxes of Configuration > Telemetry (#8054)", () => {
     expect(rows).toEqual([
       [field("apollo"), "Apollo", "/logs/apollo"],
       [field("gemini"), "Gemini API", "/logs/gemini"],
+      [field("linkedin"), "LinkedIn API", "/logs/linkedin"],
       [field("mcpServer"), "MCP server", expect.stringMatching(/logs\/mcp-server$/)],
       [field("mcpClient"), "MCP client", expect.stringMatching(/logs\/mcp-client$/)],
       [field("openai"), "OpenAI API", "/logs/openai"],
@@ -274,6 +283,16 @@ describe("the logging boxes of Configuration > Telemetry (#8054)", () => {
     activateForeign(id);
     await expect(post([id])).rejects.toThrow(`No active connector saves the log "${id}".`);
     expectOnlySaved([]);
+  });
+
+  it.each(["nobody", "another package"])("fails for the changed linkedin box when its connector offers the setting to read only and %s offers a save, and saves the others", async (saver) => {
+    deactivate("linkedin");
+    if (saver === "another package") register("linkedin", FOREIGN, "foreign");
+    registerLinkedInConnection(packageOf("linkedin"), "linkedin");
+    await draw();
+    await expect(post(ALL)).rejects.toThrow('No active connector saves the log "linkedin".');
+    expectOnlySaved(ALL.filter((id) => id !== "linkedin"));
+    expect(await ticked()).toEqual(ALL.filter((id) => id !== "linkedin").map(field));
   });
 
   it("calls revalidatePath for the page once in each save, also in one that fails", async () => {
