@@ -21,6 +21,7 @@ import {
 import { deletePmLinkByRunId } from "./pm-link-store";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
 import { markTriggerReleased } from "./trigger-gate";
+import { carryCoOwnersToScheduledRun } from "./run-co-owners-store";
 
 /** Stable code carried by AgentTemplateScopeError (cinatra#2485 C) — branch on
  *  the CODE, not `instanceof`, so a refusal is recognized across the dynamic
@@ -318,6 +319,12 @@ export async function runAgentRunTriggerReleaseJob(
               orgId: sourceRun.orgId,
               inputParams: source.inputParams ?? {},
               projectId: sourceRun.projectId,
+              // The co-owners arrive with the run: nobody can start it before it has them.
+              withinCreateTx: (tx, { id }) =>
+                carryCoOwnersToScheduledRun(
+                  { scheduleRunId: sourceRun.id, runId: id, orgId: sourceRun.orgId },
+                  tx as unknown as Parameters<typeof carryCoOwnersToScheduledRun>[1],
+                ),
             },
           },
           dispatch: {
