@@ -481,9 +481,11 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      that finds is returned as warnings (`checkWarnings`). A reading that fails,
      and one that would open more than 4 MiB of files, are returned as
      `could-not-run`. None of it stops an installation. The server log has one
-     line for each warning, with the package name and version, the rule id and,
+     line for each warning of a package that was installed, written after the last
+     step that can refuse it, with the package name and version, the rule id and,
      where the warning names a file of the package, that file (a warning about the
-     limits of the file list has none), and one for `could-not-run`
+     limits of the file list has none, and is written for a refused package too),
+     and one for `could-not-run`, with the file it stopped at where that is known
      (`src/lib/extension-install-check-log.ts`); the sentence of a rule, which can
      quote a file of the package, is only in the result. No screen shows
      `checkWarnings` yet. A time limit for that reading is a later step of

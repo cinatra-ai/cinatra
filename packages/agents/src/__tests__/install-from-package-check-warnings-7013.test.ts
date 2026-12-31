@@ -13,15 +13,20 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { buildNpmLayoutTarball } from "@/lib/supplied-package-tarball";
 
 vi.mock("@/lib/extension-store-payload", () => ({ resolveFinalizedStorePayload: async () => null }));
-vi.mock("@cinatra-ai/extensions/canonical-store", () => ({ listInstalledExtensions: async () => [], readInstalledExtensionsByPackageName: async () => [] }));
+const store = vi.hoisted(() => ({ all: vi.fn(async (): Promise<unknown[]> => []), byName: vi.fn(async (): Promise<unknown[]> => []) }));
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({ listInstalledExtensions: store.all, readInstalledExtensionsByPackageName: store.byName }));
 const createLocal = vi.hoisted(() => vi.fn(async () => ({ templateId: "tpl-fresh", versionId: "ver-fresh" })));
 vi.mock("../import-export-actions", () => ({ createLocalAgentTemplateVersion: createLocal }));
 vi.mock("../store", () => ({ readAgentTemplateByPackageName: async () => null }));
-vi.mock("../agent-template-identity", async () => identityClaimMockFrom((async () => null) as never));
+const claim = vi.hoisted(() => vi.fn(async (): Promise<unknown> => null));
+vi.mock("../agent-template-identity", async () => identityClaimMockFrom(claim as never));
+const pin = vi.hoisted(() => vi.fn((): { ok: boolean; reason?: string } => ({ ok: true })));
+vi.mock("@cinatra-ai/extensions/required-in-prod", async (importOriginal) => ({ ...(await importOriginal<object>()), checkRequiredExtensionVersionPin: pin }));
+const commit = vi.hoisted(() => vi.fn(async () => {}));
 const materialize = vi.hoisted(() => vi.fn(async () => ({ materialized: true, targetDir: "/tmp/agents-fixture/pkg", wasReinstall: false })));
 vi.mock("../materialize-agent-package", () => ({
   materializeAgentPackageToDisk: materialize,
-  commitMaterialize: async () => {},
+  commitMaterialize: commit,
   rollbackMaterialize: async () => {},
   withInstallLock: async (_pkg: string, fn: () => Promise<unknown>) => fn(),
   withGlobalExtensionLifecycleLock: async (fn: () => Promise<unknown>) => fn(),
@@ -38,14 +43,14 @@ let server: Server;
 let registryUrl = "";
 
 /** Puts the good agent of the check's test packages in the registry, with more files and another manifest where a test gives them. */
-function serve(more: Record<string, string> = {}, change: (manifest: Manifest) => void = () => {}): void {
+function serve(more: Record<string, string> = {}, change: (manifest: Manifest) => void = () => {}, metadata: object = {}): void {
   const paths = readdirSync(FOLDER, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
   const files: Record<string, string> = { ...Object.fromEntries(paths.map((path) => [path.slice(FOLDER.length + 1), readFileSync(path, "utf8")])), ...more };
   const manifest = JSON.parse(files["package.json"]) as Manifest;
   change(manifest);
   files["package.json"] = JSON.stringify(manifest);
   // The compiler asks for these, and the check does not.
-  files["cinatra/oas.json"] = JSON.stringify({ ...JSON.parse(files["cinatra/oas.json"]), metadata: { cinatra: { type: "leaf" } }, inputs: [], outputs: [] });
+  files["cinatra/oas.json"] = JSON.stringify({ ...JSON.parse(files["cinatra/oas.json"]), metadata: { cinatra: { type: "leaf", ...metadata } }, inputs: [], outputs: [] });
   served = { manifest, bytes: buildNpmLayoutTarball(Object.entries(files).map(([path, text]) => [path, Buffer.from(text)])) };
 }
 
@@ -125,7 +130,45 @@ describe("the direct install of an agent from the registry (cinatra#7013)", () =
     it("says that the look could not run", async () => {
       serve({ "README.md": "a".repeat(4 * 1024 * 1024) });
       expect(await install()).toEqual({ state: "could-not-run" });
-      expect(output.ofTheCheck()).toEqual([line("could not run; this is no clean result")]);
+      expect(output.ofTheCheck()).toEqual([line("could not run at README.md; this is no clean result")]);
+    });
+
+    // Every point after the check at which this road can still refuse, in its order.
+    const refuse = async () => {
+      throw new Error("made-up refusal");
+    };
+    const change = (cinatra: Record<string, unknown>) => (manifest: Manifest) => void Object.assign((manifest as unknown as { cinatra: object }).cinatra, cinatra);
+    // red-first-expect: expected [] to deeply equal
+    it.each<[string, { files?: Record<string, string>; manifest?: (manifest: Manifest) => void; metadata?: object; mock?: () => unknown }, RegExp]>([
+      ["the contract of the manifest", { manifest: change({ riskLevel: "made up" }) }, /riskLevel/],
+      ["the compiler", { metadata: { publishes: true } }, /PUBLISHES_MISPLACED/],
+      ["the claim of the name", { mock: () => claim.mockImplementationOnce(refuse) }, /made-up refusal/],
+      ["the version that this application requires", { mock: () => pin.mockReturnValueOnce({ ok: false, reason: "made-up refusal" }) }, /made-up refusal/],
+      ["the look for packages that depend on it", { mock: () => (claim.mockResolvedValueOnce({ id: "tpl-held", packageName: served.manifest.name, orgId: null }), store.all.mockImplementationOnce(refuse)) }, /made-up refusal/],
+      ["the reading of the dependencies", { manifest: change({ agentDependencies: { "@example-org/made-up-agent": "^1.0.0" } }) }, /cannot depend on itself/],
+      ["the look for its installed rows", { mock: () => store.byName.mockImplementationOnce(refuse) }, /made-up refusal/],
+      ["the contract of a project template", { files: { "cinatra/project-template.json": "{}" } }, /template/i],
+      ["the artifacts it says it makes", { manifest: change({ produces: [{ extensionId: "@example-org/made-up-artifact", objectTypeId: "@example-org/made-up-artifact:made-up" }] }) }, /produces|artifact/i],
+      ["the placing of the files", { mock: () => materialize.mockImplementationOnce(refuse) }, /made-up refusal/],
+      ["the record of the agent", { mock: () => createLocal.mockImplementationOnce(refuse) }, /made-up refusal/],
+      ["the end of the placing", { mock: () => commit.mockImplementationOnce(refuse) }, /made-up refusal/],
+    ])("has no line when %s refuses the agent, and has it when nothing does", async (_point, { files, manifest, metadata, mock }, reason) => {
+      const unlicensed = (written: Manifest) => void delete written.license;
+      serve(files, (written) => {
+        unlicensed(written);
+        manifest?.(written);
+      }, metadata);
+      mock?.();
+      const { name: packageName, version: packageVersion } = served.manifest;
+      const error = await installAgentFromPackage({ packageName, packageVersion }, { registryUrl, packageScope: "@example-org", token: "made-up", uiUrl: null }).then(() => null, (thrown: unknown) => thrown);
+      expect(error).toBeInstanceOf(Error);
+      expect(String(error)).toMatch(reason);
+      expect(String(error), "a rule of the check is no later refusal").not.toContain("refusing to install");
+      expect(output.ofTheCheck()).toEqual([]);
+      vi.clearAllMocks();
+      serve({}, unlicensed);
+      await install();
+      expect(output.ofTheCheck()).toEqual([line("warning [manifest.license-missing] package.json")]);
     });
   });
 });

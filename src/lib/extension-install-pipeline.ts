@@ -29,6 +29,7 @@ import {
 import {
   enforceSkillPackagingGateInertly,
 } from "@/lib/skill-packaging-install-gate";
+import { logWhenInstalled } from "@cinatra-ai/extensions/install-log-scope";
 import { enforceKindRoleRulesInertly } from "@/lib/extension-kind-role-install-gate";
 import { resolveSignatureVerdict } from "@/lib/extension-signature";
 import {
@@ -703,10 +704,8 @@ async function runInstallPipelineCore(
 
   // KIND ROLE RULES (cinatra#5304) — the role rules CI runs for every extension
   // repository, over this package; same inert window and GC contract.
-  const checkWarnings = await enforceKindRoleRulesInertly(deps, {
-    storeDir: mat.storeDir,
-    packageName: input.packageName, packageVersion: resolvedVersion,
-    isLiveDigest: materializedDirIsLive,
+  const { checkWarnings, log: logCheck } = await enforceKindRoleRulesInertly(deps, {
+    storeDir: mat.storeDir, packageName: input.packageName, packageVersion: resolvedVersion, isLiveDigest: materializedDirIsLive,
     // cinatra#3828: judged by the kind the product treats the package as.
     ...(input.expectedKind ? { expectedKind: input.expectedKind } : {}),
     // cinatra#5421: a supplied package (a repository, an uploaded archive) is placed whole.
@@ -1566,6 +1565,7 @@ async function runInstallPipelineCore(
   }
 
   if (activated && !rolledBack) await deps.admitInstalledChatTools?.({ packageName: input.packageName, version: resolvedVersion }); // cinatra#5365
+  if (!rolledBack) logWhenInstalled(logCheck);
   return {
     packageName: input.packageName,
     version: resolvedVersion,

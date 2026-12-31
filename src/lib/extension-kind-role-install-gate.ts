@@ -253,15 +253,17 @@ function passthroughCalls(flow: unknown, visit: (step: Record<string, unknown>) 
  * `open` is the one place that opens a file for the rules, so it counts what they read:
  * each file once, by its size and before it is read (package.json, which is read first,
  * before it is parsed). Beyond `mostBytes` it opens no file.
- * A rule can take that failure for a file it cannot read, so `beyond()` tells the caller.
+ * A rule can take that failure for a file it cannot read, so `tooLarge()` gives the caller
+ * the failure of the first file that went beyond.
  */
 async function readStorePackage(storeDir: string, expectedKind?: string, wholeTree = false, mostBytes = Infinity) {
   const opened = new Set<string>();
   let bytesOpened = 0;
+  let tooLarge: (Error & { file: string }) | undefined;
   const count = (rel: string, size: number) => {
     if (!opened.has(rel)) bytesOpened += size;
     opened.add(rel);
-    if (bytesOpened > mostBytes) throw new Error("the files of the package are too large for this reading");
+    if (bytesOpened > mostBytes) throw (tooLarge ??= Object.assign(new Error("the files of the package are too large for this reading"), { file: rel }));
   };
   let raw: string;
   try {
@@ -306,7 +308,7 @@ async function readStorePackage(storeDir: string, expectedKind?: string, wholeTr
     // and only for an agent: nothing compiles a definition of another kind.
     stepReading: { isFlowFile: (rel: string) => isAgentManifest(judged) && rel === AGENT_DEFINITION_FILE, walkFlow: passthroughCalls },
   };
-  return { judged, block, kind, files, tree, options, beyond: () => bytesOpened > mostBytes };
+  return { judged, block, kind, files, tree, options, tooLarge: () => tooLarge };
 }
 
 /**
@@ -404,44 +406,50 @@ export type InstallCheckWarnings = { state: "checked"; warnings: InstallCheckWar
 // Measured: 4 s for 4.4 MB of dense code; the largest of the 120 pinned packages has 1.6 MB.
 const MOST_BYTES_OPENED = 4 * 1024 * 1024;
 
+/** The warnings of the check, and what writes them to the server log. The road calls `log` when its last refusal is behind it. */
+export type InstallCheck = { checkWarnings: InstallCheckWarnings; log: () => void };
+
 /**
- * What the check finds in a package that nothing refuses: every rule runs, also those
+ * What the check finds in a package that its rules do not refuse: every rule runs, also those
  * that refuse no install, and each finding is a warning. Only the rules about a finished
  * package are left out for a repository or an uploaded archive (`wholeTree`). A failure is
  * an answer here (`could-not-run`) and is not thrown, so the installation goes on.
  *
- * Every install road gets its warnings here, so here they are logged, with the name and the
- * version that the road installs.
+ * Every install road gets its warnings here, and the function that logs them with the name and
+ * the version that the road installs. Nothing is logged here: a later step can still refuse.
  */
-export async function installCheckWarnings(input: { storeDir: string; packageName: string; packageVersion?: string; expectedKind?: string; wholeTree?: boolean }): Promise<InstallCheckWarnings> {
-  let files: ReadonlySet<string> = new Set();
+export async function installCheckWarnings(input: { storeDir: string; packageName: string; packageVersion?: string; expectedKind?: string; wholeTree?: boolean }): Promise<InstallCheck> {
+  let files: ReadonlySet<string> = new Set(["package.json"]);
   const checked = () => ({ name: input.packageName, version: input.packageVersion, files });
+  let store: Awaited<ReturnType<typeof readStorePackage>> = null;
   try {
-    const store = await readStorePackage(input.storeDir, input.expectedKind, input.wholeTree, MOST_BYTES_OPENED);
+    store = await readStorePackage(input.storeDir, input.expectedKind, input.wholeTree, MOST_BYTES_OPENED);
     if (store === null) throw new Error("there is no package.json");
     files = new Set(store.files);
     const found: unknown = packageFindings(store.tree, store.judged, { ...store.options, rules: allRuleValues(), finished: !input.wholeTree });
     // The entry answers at once. A promise is no answer: it is not waited for, and its failure is taken.
     void Promise.resolve(found).catch(() => {});
-    if (store.beyond()) throw new Error("the files of the package are too large for this reading");
+    const tooLarge = store.tooLarge();
+    if (tooLarge) throw tooLarge;
     const warnings = formatFindings(found as unknown[]).map((finding): InstallCheckWarning => ({ ...finding, severity: "warning" }));
     // The reading that refuses has logged the limits of the file list already.
-    for (const warning of warnings) if (!FILE_LIMITS.has(warning.rule)) logCheckWarning(checked(), warning);
-    return { state: "checked", warnings };
-  } catch (failure) {
-    logCheckNotRun(checked(), failure);
-    return { state: "could-not-run" };
+    const log = () => warnings.filter(({ rule }) => !FILE_LIMITS.has(rule)).forEach((warning) => logCheckWarning(checked(), warning));
+    return { checkWarnings: { state: "checked", warnings }, log };
+  } catch (thrown) {
+    // A rule can give a failure of its own for the file that was not opened.
+    const failure = store?.tooLarge() ?? thrown;
+    return { checkWarnings: { state: "could-not-run" }, log: () => logCheckNotRun(checked(), failure) };
   }
 }
 
 /**
  * Refuses the install on a kind role finding; GCs the store dir unless it is the live one.
- * Answers with the warnings of a package it does not refuse.
+ * Answers with the warnings of a package it does not refuse, and does not log them.
  */
 export async function enforceKindRoleRulesInertly(
   deps: { gcStoreDir?: (storeDir: string) => Promise<void> },
   input: { storeDir: string; packageName: string; packageVersion?: string; isLiveDigest: () => boolean; expectedKind?: string; wholeTree?: boolean },
-): Promise<InstallCheckWarnings> {
+): Promise<InstallCheck> {
   let findings: KindRoleFinding[] = [];
   let failure: unknown = null;
   try {

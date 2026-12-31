@@ -1,8 +1,9 @@
 import "server-only";
 
 // What the extension check found at an installation, in the server log (cinatra#7013).
-// Every install road comes here through `installCheckWarnings`; only the limits of the file
-// list are logged earlier, by the reading that refuses. A line holds the name and the version
+// Every install road comes here through `installCheckWarnings`, and writes only when its last
+// refusal is behind it, so that a package that is not installed has no line. Only the limits
+// of the file list are logged earlier, by the reading that refuses, for a refused package too. A line holds the name and the version
 // of the package, the id of the rule and the path of a file of the package with its line. The sentence of a rule can quote a file, so no line holds it: it is in the result
 // of the installation. The other text of a package is written only in the form of what it
 // stands for, so that a package cannot write a line of its own.

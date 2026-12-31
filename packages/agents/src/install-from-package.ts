@@ -6,7 +6,7 @@ import type { AgentInstallPlace } from "./auth-policy-types";
 // agent_templates.packageName unique index. The FULL-TREE installer lives in
 // ./install-package-with-dependencies (cinatra#1039 Phase 2: unified planner).
 
-import type { InstallCheckWarnings } from "@/lib/extension-kind-role-install-gate";
+import type { InstallCheck, InstallCheckWarnings } from "@/lib/extension-kind-role-install-gate";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
@@ -209,7 +209,7 @@ async function acquireAgentPackagePayload(
     expectedIntegrity?: string;
   },
   resolvedConfig: VerdaccioConfig,
-): Promise<Awaited<ReturnType<typeof extractAgentPackage>> & { checkWarnings?: InstallCheckWarnings }> {
+): Promise<Awaited<ReturnType<typeof extractAgentPackage>> & { check?: InstallCheck }> {
   try {
     const { resolveFinalizedStorePayload } = await import("@/lib/extension-store-payload");
     const payload = await resolveFinalizedStorePayload({
@@ -300,7 +300,7 @@ async function acquireAgentPackagePayload(
     const detail = findings.map((f) => `  [${f.rule}] ${f.file}: ${f.detail}`).join("\n");
     throw new KindRoleRuleError(`refusing to install ${input.packageName}:\n${detail}`, findings);
   }
-  return { ...extracted, checkWarnings: await installCheckWarnings({ storeDir: extracted.tempDir, packageName: input.packageName, packageVersion: extracted.packageVersion, expectedKind: "agent" }) };
+  return { ...extracted, check: await installCheckWarnings({ storeDir: extracted.tempDir, packageName: input.packageName, packageVersion: extracted.packageVersion, expectedKind: "agent" }) };
 }
 
 async function _installAgentFromPackageImpl(
@@ -807,12 +807,13 @@ async function _installAgentFromPackageImpl(
       if (materializeResult !== null) {
         await commitMaterialize(materializeResult);
       }
+      extracted.check?.log(); // Nothing refuses this agent any more (cinatra#7013).
       return {
         templateId,
         versionId,
         packageName: extracted.packageName,
         packageVersion: extracted.packageVersion,
-        ...(extracted.checkWarnings ? { checkWarnings: extracted.checkWarnings } : {}),
+        ...(extracted.check ? { checkWarnings: extracted.check.checkWarnings } : {}),
         agentDependencies,
         materialized: materializeResult?.materialized
           ? { targetDir: materializeResult.targetDir, wasReinstall: materializeResult.wasReinstall }

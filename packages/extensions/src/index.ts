@@ -1688,7 +1688,9 @@ class ExtensionRegistryImpl {
     // acquire (same package, same async context) runs inline — no deadlock.
     // Dynamic import: @cinatra-ai/agents → @cinatra-ai/extensions is a static cycle.
     const { withInstallLock } = await import("@cinatra-ai/agents");
-    return withInstallLock(ref.packageName, async () => {
+    // Each step here can still refuse after the pipeline: what the check says of the package waits for the last one (cinatra#7013).
+    const { withInstallLogHeld } = await import("./install-log-scope");
+    return withInstallLock(ref.packageName, () => withInstallLogHeld(async () => {
       const declared = await this.runHostInstallLocked(typeId, ref, actor, op, options);
       // cinatra#2698 (S4, change 2) — SUPERSESSION ON INSTALL. A "Workspace:
       // All" / "Workspace: Admins only" install has now FINALIZED, so the
@@ -1715,7 +1717,7 @@ class ExtensionRegistryImpl {
       // THE LAST STEP (cinatra#1927): what the installed files declare about the
       // assistant. Nothing in the dispatcher can fail after it, so none of its undo code knows it.
       if (declared) await recordInstalledAssistant(ref.packageName, op, declared, actor);
-    });
+    }));
   }
 
   private async runHostInstallLocked(

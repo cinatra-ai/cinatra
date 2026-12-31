@@ -162,7 +162,7 @@ describe("install road: no process (cinatra#7010)", () => {
     const dir = storeDir({ "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "notes\n[install] success.md": "" });
     const output = captureOutput();
     try {
-      const checked = await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: "@example-org/made-up-agent", packageVersion: "1.0.0", isLiveDigest: () => false });
+      const { checkWarnings: checked } = await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: "@example-org/made-up-agent", packageVersion: "1.0.0", isLiveDigest: () => false });
       // No part of the name, whatever wrote it. Only then the line that is expected.
       expect(output.all()).not.toMatch(/notes|success/);
       expect(output.lines().filter((line) => line.includes("[files."))).toEqual(["[extension-check] @example-org/made-up-agent@1.0.0: warning [files.unsafe-path]"]);
@@ -196,7 +196,7 @@ describe("a name that differs from an expected one only in capitals (cinatra#701
     for (const wholeTree of [false, true]) {
       await expect(gate({ ...files, [spelled]: "{}" }, wholeTree)).rejects.toThrow(`[manifest.file-name-case] ${spelled}: "${spelled}" differs only in capitals from "${exact}"`);
       // red-first-expect: expected undefined to match object
-      await expect(gate(files, wholeTree)).resolves.toMatchObject({ state: "checked" });
+      expect((await gate(files, wholeTree)).checkWarnings).toMatchObject({ state: "checked" });
     }
   });
 

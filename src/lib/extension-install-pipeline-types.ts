@@ -451,7 +451,7 @@ export type InstallPipelineResult = {
    *  A failure before finalize throws — it never returns `installed:false`. */
   installed: true;
   /** What the common check found beyond the refusals (cinatra#7013). It does not decide
-   *  whether a package installs. Nothing reads it yet: no log, no screen, no tool answer. */
+   *  whether a package installs. The server log has it; no screen and no tool answer yet. */
   checkWarnings: InstallCheckWarnings;
   /** Whether the POST-COMMIT in-process activation registered the package this
    *  call (false when no activator is wired, the anchor refused it, or activation
