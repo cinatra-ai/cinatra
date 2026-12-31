@@ -589,38 +589,27 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      each component, one written in place in `nodes` too. A model step written in
      place is left to `flow.model-step-not-read`. None of these rules reads a model
      step of a flow written in place under `flows` or `context_providers`.
-     Five more (cinatra#7021, `agent-flow-runtime.mjs`) name what the flow service
+     Three more (cinatra#7021, `agent-flow-runtime.mjs`) name what the flow service
      does not load or run, and what only the roads on which an agent is written
-     refuse before that. Two read the whole document:
-     `flow.placeholder-condition-form` (OAS-RUNTIME-002) each text, and
-     `flow.number-default-whole` (OAS-RUNTIME-003) each object with a title and a
-     type. Three read the root flow and each flow below it, in
-     `$referenced_components` or `subflow`, with the steps in its own
-     `$referenced_components`: `flow.step-inputs-not-as-used` (OAS-RUNTIME-001) and
-     `flow.run-id-not-supplied` (OAS-RUNTIME-004) the ApiNodes, the second those
-     that the flow lists in its `nodes`, also when they stand with a flow around it,
-     `flow.output-without-source` (OAS-RUNTIME-005) the first end node in the order of
-     the flow's `nodes`, also when it stands with a flow around it, else the first of its own. A start step gives a value only when the flow lists it and it
-     has that output. Each edge into a run id must
-     give the run from the start step, also when the input has a default. The last rule also
-     looks whether each edge into an output, one with a default too, names a step that the flow lists in its
-     `nodes`, no end step, and an output that this step has: one of those it declares, or, when it
-     has no `outputs`, the inputs of a start step or the output that the flow service
-     gives an ApiNode, InputMessageNode or LlmNode. It takes the edge as good when a step
-     without `outputs` has them from the flow, the agent or the tool it holds, or is of
-     another type. The placeholders of an ApiNode are read in each text and key as it
-     stands, with line breaks. A condition is also found when it holds
-     braces or a quoted brace, as in `{{ ready ? {} : fallback }}`; a placeholder that
-     never ends, and what follows it, is not. They judge as
-     those roads do. So they do not read a flow or a step written in place elsewhere, a flow of
-     another type than `Flow`, nor a second end node. They do not judge whether the source of an
-     edge runs before the step that takes the value, whether the types at both ends of an edge
-     fit, nor whether a list of inputs or outputs has one title twice. They warn for some flows that the flow service may take: an
-     output or a run id from a start step that is written in place, a condition whose own texts hold a question mark and then a colon, a
-     condition in a text that no step fills in, such as a description, a flow without any
-     data edge, which the flow service connects by the names, a step whose `agent_run_id`
-     has no edge and stands under that name in the start step, and a
-     default written `10.0`, which is read as the whole number 10.
+     refuse before that. `flow.step-inputs-not-as-used` (OAS-RUNTIME-001) reads the
+     root flow and each flow below it, in `$referenced_components` or `subflow`: it
+     compares the declared inputs of each ApiNode in the flow's own
+     `$referenced_components` with the names of its plain placeholders, in each text
+     and key of its address, method, data, query and headers.
+     `flow.placeholder-condition-form` (OAS-RUNTIME-002) reads each text and key of the
+     document. A condition is also found when it holds braces or a quoted brace, as in
+     `{{ ready ? {} : fallback }}`; a placeholder that never ends, and what follows it,
+     is not. `flow.number-default-whole` (OAS-RUNTIME-003) reads each object with a
+     title and a type. Limits: an ApiNode without a list of inputs is right by itself;
+     one written in place, or in a flow of another type than `Flow`, is not compared; a
+     title that stands twice in a list is not named. They warn for some flows that the
+     flow service may take: an ApiNode that no flow lists in its `nodes`, a condition
+     whose own texts hold a question mark and then a colon, a condition in a text that
+     no step fills in, such as a description or a comment of a template, an object in a
+     payload that has the form of such a property, and a default written `10.0`, which is
+     read as the whole number 10. The next stage is OAS-RUNTIME-004 (the run id of a
+     step) and OAS-RUNTIME-005 (the outputs of the end step), which today only the
+     roads on which an agent is written run.
    - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):
      `flow.publish-list-row`, `flow.step-reached-again`, `flow.two-steps-of-one-kind`,
      `flow.publish-step-without-item` and `flow.name-defined-twice`. They read every `cinatra/*.json` whose root is

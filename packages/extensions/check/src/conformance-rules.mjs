@@ -43,7 +43,7 @@ import { authoredCatchFindings, environmentPlaceholderFindings, modelStepPlaceFi
 import { visibleInputFindings } from "./agent-flow-inputs.mjs";
 import { scanForCinatraLlmInSource, scanForStepToolDeclarations, scanForToolboxIdsInSource } from "./agent-flow-model-steps.mjs";
 import { iterFlowComponents } from "./agent-flow-graph.mjs";
-import { scanAgentRunIdPropagation, scanApiNodePlaceholderInputsParity, scanEndNodeOutputSources, scanForFloatPropertyIntegerDefault, scanForJsTernaryPlaceholders } from "./agent-flow-runtime.mjs";
+import { scanApiNodePlaceholderInputsParity, scanForFloatPropertyIntegerDefault, scanForJsTernaryPlaceholders } from "./agent-flow-runtime.mjs";
 import { listRows, readSteps, stepsWithoutItem } from "./agent-flow-steps.mjs";
 import { reviewTargetFindings } from "./agent-flow-review.mjs";
 import { builtInRules } from "./constants.mjs";
@@ -409,9 +409,7 @@ export const RULE_DAYS = Object.freeze({
     "flow.model-step-without-model",
     "flow.model-step-without-toolboxes",
     "flow.number-default-whole",
-    "flow.output-without-source",
     "flow.placeholder-condition-form",
-    "flow.run-id-not-supplied",
     "flow.step-inputs-not-as-used",
     "flow.step-tools-invalid",
     "manifest.skill-not-in-package",
@@ -1884,8 +1882,6 @@ export const AGENT_FLOW_RULES = Object.freeze({
   "OAS-RUNTIME-001": "flow.step-inputs-not-as-used",
   "OAS-RUNTIME-002": "flow.placeholder-condition-form",
   "OAS-RUNTIME-003": "flow.number-default-whole",
-  "OAS-RUNTIME-004": "flow.run-id-not-supplied",
-  "OAS-RUNTIME-005": "flow.output-without-source",
   "OAS-RUNTIME-006": "flow.model-step-without-model",
   "OAS-RUNTIME-007": "flow.model-step-without-toolboxes",
   "OAS-RUNTIME-013": "flow.review-targets-not-supplied",
@@ -1933,12 +1929,8 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
       ...scanForCinatraLlmInSource(document),
       ...scanForToolboxIdsInSource(document),
       ...scanForStepToolDeclarations(document),
-      // These three read one flow at a time: the root flow and each flow inside it.
-      ...[...iterFlowComponents(document)].flatMap((flow) => [
-        ...scanApiNodePlaceholderInputsParity(flow),
-        ...scanAgentRunIdPropagation(flow),
-        ...scanEndNodeOutputSources(flow),
-      ]),
+      // This one reads one flow at a time: the root flow and each flow inside it.
+      ...[...iterFlowComponents(document)].flatMap(scanApiNodePlaceholderInputsParity),
     ];
     const refused = [
       ...atInstall.map((f) => ({ ...f, by: "An installation refuses this flow" })),

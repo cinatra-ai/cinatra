@@ -2,8 +2,7 @@
 // its start and end node, its ApiNodes with the text their placeholders stand
 // in, and its data edges. The rules that need the graph read it from here: those
 // of agent-flow-runtime.mjs and those that are still in the app
-// (packages/agents/src/validate-oas-runtime-invariants.ts, cinatra#7021). It takes
-// any document: a value of another type than expected is left out.
+// (packages/agents/src/validate-oas-runtime-invariants.ts, cinatra#7021).
 
 import { extractDefaultedTitles, extractStartStringList, resolveComponentRef } from "./agent-flow-inputs.mjs";
 
@@ -51,22 +50,17 @@ const APINODE_PLACEHOLDER_SOURCES = [
  * - `startHidden`: the StartNode's `metadata.cinatra.hidden` — the fields the
  *   compiler marks `x-hidden` and the setup form never renders
  *   (`oas-compiler.ts` step 7).
- * - `endNode.outputTitles`: the outputs and the inputs of the end step. pyagentspec takes
- *   the two as one list, and each needs a source.
  * - `url` of an ApiNode: null when absent/non-string — passthrough-route detection.
- * - `placeholderSourceText`: every text in which pyagentspec looks for the ApiNode's
- *   placeholders, as it stands, with a NUL between two texts.
- * - `listedNodes`: the names of the steps in the flow's `nodes`; null when it is no list.
  * - `tool`: the literal `data.tool` selection (null when absent/non-string/templated).
  * @typedef {{
  *   flowId: string,
  *   flowInputTitles: string[],
  *   flowInputDefaults: Set<string>,
- *   flowInputsDeclared: boolean,
  *   startNodeRef: string,
+ *   startNode: { inputTitles: string[] } | null,
  *   startHidden: string[],
  *   endNodeRef: string,
- *   endNode: { outputTitles: string[], defaultedOutputs: Set<string> } | null,
+ *   endNode: { outputTitles: string[] } | null,
  *   apiNodes: Array<{
  *     id: string,
  *     inputTitles: string[],
@@ -78,20 +72,11 @@ const APINODE_PLACEHOLDER_SOURCES = [
  *   }>,
  *   dfes: Array<{
  *     sourceNodeRef: string,
- *     sourceNamed: boolean,
  *     sourceOutput: string,
  *     destinationNodeRef: string,
  *     destinationInput: string,
  *   }>,
- *   components: ComponentScope,
- *   listedNodes: Set<string> | null,
  * }} FlowComponent
- */
-
-/**
- * The components a flow can refer to: its own, then those of the flows around it.
- * `calls` keeps what was read of an ApiNode, so that many flows that list one read it once.
- * @typedef {{ own: Record<string, unknown>, around: ComponentScope | null, calls: Map<string, FlowComponent["apiNodes"][number]> }} ComponentScope
  */
 
 /**
@@ -106,32 +91,30 @@ export function* iterFlowComponents(parsed) {
   // appeared higher in the tree).
   /** @type {Set<object>} */
   const visited = new Set();
-  yield* walkFlows(parsed, visited, null);
+  yield* walkFlows(parsed, visited);
 }
 
 /**
  * @param {unknown} node
  * @param {Set<object>} visited
- * @param {ComponentScope | null} around
  * @returns {Generator<FlowComponent, void, unknown>}
  */
-function* walkFlows(node, visited, around) {
+function* walkFlows(node, visited) {
   if (!isPlainObject(node)) return;
   if (visited.has(node)) return;
   visited.add(node);
 
   if (node.component_type === "Flow") {
-    const flow = extractFlow(node, around);
+    const flow = extractFlow(node);
     if (flow) yield flow;
   }
 
   // Descend into $referenced_components (where nested Flow components +
   // their own subflows live).
   const refs = node.$referenced_components;
-  const scope = isPlainObject(refs) ? { own: refs, around, calls: new Map() } : around;
   if (isPlainObject(refs)) {
     for (const value of Object.values(refs)) {
-      yield* walkFlows(value, visited, scope);
+      yield* walkFlows(value, visited);
     }
   }
 
@@ -141,16 +124,15 @@ function* walkFlows(node, visited, around) {
   // $referenced_components.
   const subflow = node.subflow;
   if (isPlainObject(subflow)) {
-    yield* walkFlows(subflow, visited, scope);
+    yield* walkFlows(subflow, visited);
   }
 }
 
 /**
  * @param {Record<string, unknown>} raw
- * @param {ComponentScope | null} [around] - the components of the flows around this one
  * @returns {FlowComponent | null}
  */
-export function extractFlow(raw, around = null) {
+export function extractFlow(raw) {
   const flowId = [raw.id, raw.name].find((name) => typeof name === "string") ?? "<unknown>";
   const flowInputs = Array.isArray(raw.inputs) ? raw.inputs : [];
   const flowInputTitles = flowInputs
@@ -159,30 +141,65 @@ export function extractFlow(raw, around = null) {
     .filter((t) => typeof t === "string");
   const flowInputDefaults = extractDefaultedTitles(raw.inputs);
 
-  const startNodeRef = nameOf(raw.start_node) ?? "start";
-  const listedNodes = Array.isArray(raw.nodes) ? new Set(raw.nodes.flatMap(nameOfListedNode)) : null;
+  const startNodeRef = resolveComponentRef(raw.start_node) ?? "start";
+  const endNodes = listEndNodes(raw);
+  const endNodeRef = endNodes[0]?.id ?? "end";
+
   const refs = isPlainObject(raw.$referenced_components)
     ? raw.$referenced_components
     : {};
 
+  const startNode = isPlainObject(refs[startNodeRef])
+    ? extractIoNode(refs[startNodeRef])
+    : null;
   const startHidden = extractStartStringList(refs[startNodeRef], "hidden");
+  const endNode = endNodes[0] ?? null;
 
-  /** @type {ComponentScope} */
-  const components = { own: refs, around, calls: new Map() };
-  const [endNodeRef, endNode] = endNodeOf(components, listedNodes) ?? ["end", null];
-
-  const apiNodes = Object.entries(refs).flatMap(([id, value]) => (isApiNode(value) ? [extractApiNode(id, value)] : []));
-
-  for (const node of apiNodes) components.calls.set(node.id, node);
+  /** @type {FlowComponent["apiNodes"]} */
+  const apiNodes = [];
+  for (const [id, value] of Object.entries(refs)) {
+    if (!isPlainObject(value)) continue;
+    if (value.component_type !== "ApiNode") continue;
+    const apiNode = value;
+    // pyagentspec auto-infers placeholder names as string-typed inputs when
+    // the `inputs` field is ABSENT from the OAS. Parity (OAS-RUNTIME-001)
+    // applies only when `inputs` is explicitly declared as an array — even
+    // an empty `inputs: []` is an explicit assertion. See email-outreach
+    // context_setup for the canonical "no inputs[]" reference.
+    const inputsField = apiNode.inputs;
+    const inputsExplicit = Array.isArray(inputsField);
+    /** @type {string[]} */
+    const inputTitles = [];
+    /** @type {Map<string, unknown>} */
+    const inputDefaults = new Map();
+    if (inputsExplicit) {
+      for (const raw of inputsField) {
+        if (!isPlainObject(raw)) continue;
+        const desc = raw;
+        if (typeof desc.title !== "string") continue;
+        inputTitles.push(desc.title);
+        if ("default" in desc) inputDefaults.set(desc.title, desc.default);
+      }
+    }
+    const url = typeof apiNode.url === "string" ? apiNode.url : null;
+    const dataBlock = isPlainObject(apiNode.data) ? apiNode.data : null;
+    const tool =
+      dataBlock !== null && typeof dataBlock.tool === "string" ? dataBlock.tool : null;
+    apiNodes.push({
+      id,
+      inputTitles,
+      inputDefaults,
+      inputsExplicit,
+      placeholderSourceText: serializeApiNodePlaceholderSources(apiNode),
+      url,
+      tool,
+    });
+  }
 
   const dfesRaw = Array.isArray(raw.data_flow_connections)
     ? raw.data_flow_connections
     : [];
   const dfes = dfesRaw
-    .map((entry) => {
-      const name = nameOf(entry);
-      return name === null ? entry : componentOf(components, name)?.component;
-    })
     .filter(isPlainObject)
     .filter(
       (e) => e.component_type === "DataFlowEdge",
@@ -190,10 +207,10 @@ export function extractFlow(raw, around = null) {
     .map((e) => {
       const o = e;
       return {
-        sourceNodeRef: nameOf(o.source_node) ?? "<unknown>",
-        sourceNamed: nameOf(o.source_node) !== null,
+        sourceNodeRef: resolveComponentRef(o.source_node) ?? "<unknown>",
         sourceOutput: typeof o.source_output === "string" ? o.source_output : "",
-        destinationNodeRef: nameOf(o.destination_node) ?? "<unknown>",
+        destinationNodeRef:
+          resolveComponentRef(o.destination_node) ?? "<unknown>",
         destinationInput:
           typeof o.destination_input === "string" ? o.destination_input : "",
       };
@@ -203,300 +220,54 @@ export function extractFlow(raw, around = null) {
     flowId,
     flowInputTitles,
     flowInputDefaults,
-    flowInputsDeclared: Array.isArray(raw.inputs),
     startNodeRef,
+    startNode,
     startHidden,
     endNodeRef,
-    endNode: endNode && {
-      outputTitles: [...new Set([...titlesOf(endNode.outputs), ...titlesOf(endNode.inputs)])],
-      defaultedOutputs: new Set([...extractDefaultedTitles(endNode.inputs), ...extractDefaultedTitles(endNode.outputs)]),
-    },
+    endNode: endNode
+      ? { outputTitles: endNode.outputs.map((o) => o.title) }
+      : null,
     apiNodes,
     dfes,
-    components,
-    listedNodes,
   };
 }
 
 /**
- * The name that a reference to a step holds, or null. A bare id counts, as the
- * compile and the loader read it (`_component_ref_or_id` in docker/wayflow/agent_loader.py).
- * @param {unknown} value
- * @returns {string | null}
+ * @param {Record<string, unknown>} raw
+ * @returns {{ inputTitles: string[] } | null}
  */
-function nameOf(value) {
-  return typeof value === "string" ? value : resolveComponentRef(value);
-}
-
-/**
- * The name under which an entry of a flow's `nodes` stands there: its reference, or
- * the id of a step that is written in place.
- * @param {unknown} entry
- * @returns {string[]}
- */
-function nameOfListedNode(entry) {
-  const name = nameOf(entry) ?? (isPlainObject(entry) ? entry.id : null);
-  return typeof name === "string" ? [name] : [];
-}
-
-/** Jinja identifier the loader shim is willing to fold into a synthesized
- *  `message_template` — byte-identical to `_GATE_INPUT_TITLE_RE` in
- *  `docker/wayflow/agent_loader.py`. */
-export const GATE_INPUT_TITLE_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-/** Python truthiness for a JSON value, because the loader shim's
- *  "already templated?" test is `bool(obj.get("message_template"))`. A falsy
- *  value there is OVERWRITTEN by the synthesized template (so the gate mounts);
- *  only a truthy one makes the shim skip the node. Mirroring JS truthiness
- *  instead would red `[]` / `{}`, which Python treats as falsy. */
-/**
- * @param {unknown} value
- * @returns {boolean}
- */
-export function isPythonTruthy(value) {
-  if (value === undefined || value === null || value === false) return false;
-  if (value === 0 || value === "") return false;
-  if (Array.isArray(value)) return value.length > 0;
-  if (isPlainObject(value)) return Object.keys(value).length > 0;
-  return Boolean(value);
-}
-
-/**
- * Whether the loader makes this InputMessageNode a PluginInputMessageNode before
- * pyagentspec reads it (`_reconcile_input_message_gates` in docker/wayflow/agent_loader.py).
- * @param {Record<string, unknown>} node
- * @returns {boolean}
- */
-function becomesPluginGate(node) {
-  if (!Array.isArray(node.inputs) || node.inputs.length === 0 || isPythonTruthy(node.message_template)) return false;
-  const titles = titlesOf(node.inputs);
-  return (
-    titles.length === node.inputs.length &&
-    new Set(titles).size === titles.length &&
-    titles.every((title) => GATE_INPUT_TITLE_RE.test(title))
-  );
-}
-
-/**
- * The outputs that a step of each type has when it declares none
- * (`_get_inferred_outputs` of the type). A type that is not listed has them from the
- * flow, the agent or the tool it holds, or from its other settings.
- * @type {Map<unknown, (node: Record<string, unknown>) => string[]>}
- */
-const DEFAULT_OUTPUTS = new Map([
-  ["StartNode", (node) => titlesOf(node.inputs)],
-  ["ApiNode", () => ["response"]],
-  ["LlmNode", () => ["generated_text"]],
-  ["InputMessageNode", (node) => [becomesPluginGate(node) ? "user_provided_input" : "user_input"]],
-  ["OutputMessageNode", () => []],
-  ["BranchingNode", () => []],
-]);
-
-/**
- * What the source of a data edge is. `outputs` is absent when the step does not say
- * them itself. A step that declares a list of outputs has these and no other, an
- * empty list too.
- * @typedef {{ kind: "missing" | "no-step" | "not-listed" | "end-step" } | { kind: "step", outputs?: Set<string> }} EdgeSource
- */
-
-/**
- * The component that a data edge of this flow names as its source, as pyagentspec
- * takes it: a step that the flow lists in its nodes.
- * @param {FlowComponent} flow
- * @param {string} name
- * @returns {EdgeSource}
- */
-function edgeSourceOf(flow, name) {
-  const node = componentOf(flow.components, name)?.component;
-  if (!node) return { kind: "missing" };
-  // The name of every type of step ends so, and that of no other component.
-  if (typeof node.component_type !== "string" || !node.component_type.endsWith("Node")) return { kind: "no-step" };
-  if (flow.listedNodes && !flow.listedNodes.has(name)) return { kind: "not-listed" };
-  // The flow is over when it runs, so no step gets a value from it.
-  if (node.component_type === "EndNode") return { kind: "end-step" };
-  const outputs = outputTitlesOf(node);
-  return outputs ? { kind: "step", outputs: new Set(outputs) } : { kind: "step" };
-}
-
-/**
- * A reader of the data edges of this flow. For an edge whose source does not give the
- * output that it names, it says why; the flow service does not load a flow with one such
- * edge, also when the input has a default or another edge. Undefined for a sound edge,
- * and for one whose source is written in place.
- * @param {FlowComponent} flow
- * @returns {(edge: FlowComponent["dfes"][number]) => { why: string, cure: string } | undefined}
- */
-export function brokenEdgeReaderOf(flow) {
-  /** @type {Map<string, EdgeSource>} */
-  const sources = new Map();
-  return (edge) => {
-    if (!edge.sourceNamed) return undefined;
-    const name = edge.sourceNodeRef;
-    const source = sources.get(name) ?? edgeSourceOf(flow, name);
-    sources.set(name, source);
-    if (source.kind === "step") {
-      if (!source.outputs || source.outputs.has(edge.sourceOutput)) return undefined;
-      return {
-        why: `"${name}" has no output of that name`,
-        cure:
-          `Either name an output that the source node has in source_output, or declare ` +
-          `"${edge.sourceOutput}" in the outputs[] of the source node if it produces that value. ` +
-          `An ApiNode without outputs[] has the one output "response".`,
-      };
-    }
-    const why = {
-      missing: `the flow has no component "${name}"`,
-      "no-step": `"${name}" is not a step`,
-      "not-listed": `the flow does not list "${name}" in its nodes[]`,
-      "end-step": `"${name}" is an end step, which gives no value to another step`,
-    }[source.kind];
-    return { why, cure: `Point source_node at a step in the nodes[] of the flow that produces the value.` };
-  };
-}
-
-/**
- * The inputs of this flow; a flow that declares none has those of its start step.
- * @param {FlowComponent} flow
- * @returns {Set<string>}
- */
-export function flowInputsOf(flow) {
-  return flow.flowInputsDeclared ? new Set(flow.flowInputTitles) : startOutputsOf(flow);
-}
-
-/**
- * The outputs of a step: those it declares, else those its type has by default;
- * undefined when it does not say them itself. The outputs of a start step are its
- * inputs: pyagentspec refuses one that declares two different lists.
- * @param {Record<string, unknown>} node
- * @returns {string[] | undefined}
- */
-function outputTitlesOf(node) {
-  if (!Array.isArray(node.outputs)) return DEFAULT_OUTPUTS.get(node.component_type)?.(node);
-  const declared = titlesOf(node.outputs);
-  if (node.component_type !== "StartNode" || !Array.isArray(node.inputs)) return declared;
-  const inputs = new Set(titlesOf(node.inputs));
-  return declared.filter((title) => inputs.has(title));
-}
-
-/**
- * What the start step of this flow gives to its other steps; nothing when the flow
- * names no StartNode that it lists.
- * @param {FlowComponent} flow
- * @returns {Set<string>}
- */
-export function startOutputsOf(flow) {
-  if (componentOf(flow.components, flow.startNodeRef)?.component.component_type !== "StartNode") return new Set();
-  const source = edgeSourceOf(flow, flow.startNodeRef);
-  return (source.kind === "step" && source.outputs) || new Set();
-}
-
-/**
- * @param {unknown} properties
- * @returns {string[]}
- */
-function titlesOf(properties) {
-  if (!Array.isArray(properties)) return [];
-  return properties
+function extractIoNode(raw) {
+  const inputs = Array.isArray(raw.inputs) ? raw.inputs : [];
+  const inputTitles = inputs
     .filter(isPlainObject)
-    .map((property) => property.title)
-    .filter((title) => typeof title === "string");
+    .map((i) => i.title)
+    .filter((t) => typeof t === "string");
+  return { inputTitles };
 }
 
 /**
- * @param {unknown} value
- * @returns {value is Record<string, unknown>}
+ * @param {Record<string, unknown>} raw
+ * @returns {Array<{ id: string, outputs: Array<{ title: string }> }>}
  */
-function isApiNode(value) {
-  return isPlainObject(value) && value.component_type === "ApiNode";
-}
-
-/**
- * @param {string} id
- * @param {Record<string, unknown>} apiNode
- * @returns {FlowComponent["apiNodes"][number]}
- */
-function extractApiNode(id, apiNode) {
-  // pyagentspec auto-infers placeholder names as string-typed inputs when
-  // the `inputs` field is ABSENT from the OAS. Parity (OAS-RUNTIME-001)
-  // applies only when `inputs` is explicitly declared as an array — even
-  // an empty `inputs: []` is an explicit assertion. See email-outreach
-  // context_setup for the canonical "no inputs[]" reference.
-  const inputsField = apiNode.inputs;
-  const inputsExplicit = Array.isArray(inputsField);
-  /** @type {string[]} */
-  const inputTitles = [];
-  /** @type {Map<string, unknown>} */
-  const inputDefaults = new Map();
-  if (inputsExplicit) {
-    for (const raw of inputsField) {
-      if (!isPlainObject(raw)) continue;
-      const desc = raw;
-      if (typeof desc.title !== "string") continue;
-      inputTitles.push(desc.title);
-      if ("default" in desc) inputDefaults.set(desc.title, desc.default);
-    }
+function listEndNodes(raw) {
+  const refs = isPlainObject(raw.$referenced_components)
+    ? raw.$referenced_components
+    : {};
+  /** @type {Array<{ id: string, outputs: Array<{ title: string }> }>} */
+  const result = [];
+  for (const [id, value] of Object.entries(refs)) {
+    if (!isPlainObject(value)) continue;
+    const v = value;
+    if (v.component_type !== "EndNode") continue;
+    const outputs = Array.isArray(v.outputs) ? v.outputs : [];
+    const outputTitles = outputs
+      .filter(isPlainObject)
+      .map((o) => o.title)
+      .filter((t) => typeof t === "string")
+      .map((t) => ({ title: t }));
+    result.push({ id, outputs: outputTitles });
   }
-  const url = typeof apiNode.url === "string" ? apiNode.url : null;
-  const dataBlock = isPlainObject(apiNode.data) ? apiNode.data : null;
-  const tool =
-    dataBlock !== null && typeof dataBlock.tool === "string" ? dataBlock.tool : null;
-  return {
-    id,
-    inputTitles,
-    inputDefaults,
-    inputsExplicit,
-    placeholderSourceText: serializeApiNodePlaceholderSources(apiNode),
-    url,
-    tool,
-  };
-}
-
-/**
- * The component of this name that a flow refers to: its own, else that of the nearest
- * flow around it.
- * @param {ComponentScope} components
- * @param {string} name
- * @returns {{ component: Record<string, unknown>, scope: ComponentScope } | undefined}
- */
-function componentOf(components, name) {
-  for (let scope = /** @type {ComponentScope | null} */ (components); scope !== null; scope = scope.around) {
-    const value = Object.hasOwn(scope.own, name) ? scope.own[name] : undefined;
-    if (isPlainObject(value)) return { component: value, scope };
-  }
-  return undefined;
-}
-
-/**
- * The calls that this flow runs: the ApiNodes that it lists in its `nodes`, also one
- * that stands with a flow around it. All its own ApiNodes when `nodes` is no list.
- * @param {FlowComponent} flow
- * @returns {FlowComponent["apiNodes"]}
- */
-export function listedCallsOf(flow) {
-  if (!flow.listedNodes) return flow.apiNodes;
-  return [...flow.listedNodes].flatMap((name) => {
-    const found = componentOf(flow.components, name);
-    if (!found || !isApiNode(found.component)) return [];
-    const { calls } = found.scope;
-    const call = calls.get(name) ?? extractApiNode(name, found.component);
-    calls.set(name, call);
-    return [call];
-  });
-}
-
-/**
- * The end step of a flow with its name: the first that the flow lists in its nodes, also
- * one that stands with a flow around it. When it lists none, the first of its own.
- * @param {ComponentScope} components
- * @param {Set<string> | null} listedNodes
- * @returns {[string, Record<string, unknown>] | undefined}
- */
-function endNodeOf(components, listedNodes) {
-  for (const name of [...(listedNodes ?? []), ...Object.keys(components.own)]) {
-    const node = componentOf(components, name)?.component;
-    if (node?.component_type === "EndNode") return [name, node];
-  }
-  return undefined;
+  return result;
 }
 
 /**

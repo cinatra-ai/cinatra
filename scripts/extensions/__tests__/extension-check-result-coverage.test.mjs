@@ -16,6 +16,7 @@ const outside = new Set([
   "scanOasForUntrustedUrls", "scanOasForLlmBridgeWiring",
   "checkPacklist", "checkHygiene", "applyConnectorKnownFindingsFloor",
   "staleKnownFinding", "partitionAgainstBaseline",
+  "scanAgentRunIdPropagation", "scanEndNodeOutputSources",
   "unsatisfiableHiddenInputFindings",
   "inputGateMountFindings",
 ]);

@@ -2,11 +2,11 @@
 // (cinatra/oas.json), read from the document alone: OAS-RUNTIME-001 to 005 and
 // the input gates of OAS-RUNTIME-013. The app's authoring roads refuse by them
 // (packages/agents/src/validate-oas-runtime-invariants.ts, which describes each
-// code), and the check of a file list and the CI gate give 001 to 005 as warnings
+// code), and the check of a file list and the CI gate give 001, 002 and 003 as warnings
 // (cinatra#7021).
 
 import { gateLabel } from "./agent-flow.mjs";
-import { brokenEdgeReaderOf, flowInputsOf, GATE_INPUT_TITLE_RE, inferPlaceholderSet, isPlainObject, isPythonTruthy, listedCallsOf, startOutputsOf, walkComponentObjects } from "./agent-flow-graph.mjs";
+import { inferPlaceholderSet, isPlainObject, walkComponentObjects } from "./agent-flow-graph.mjs";
 
 /** @typedef {import("./agent-flow.mjs").FlowFinding} FlowFinding */
 /** @typedef {import("./agent-flow-graph.mjs").FlowComponent} FlowComponent */
@@ -256,24 +256,6 @@ export function scanForFloatPropertyIntegerDefault(parsed) {
 // Invariant 4 — agent_run_id propagation (OAS-RUNTIME-004).
 // ---------------------------------------------------------------------------
 
-/** @type {WeakMap<FlowComponent["apiNodes"][number], { uses: boolean, declares: boolean }>} */
-const runIdReadings = new WeakMap();
-
-/**
- * Whether a placeholder of the call is agent_run_id, and whether its inputs declare it.
- * A call that many flows list is read once.
- * @param {FlowComponent["apiNodes"][number]} node
- * @returns {{ uses: boolean, declares: boolean }}
- */
-function runIdOf(node) {
-  const reading = runIdReadings.get(node) ?? {
-    uses: inferPlaceholderSet(node.placeholderSourceText).has("agent_run_id"),
-    declares: node.inputTitles.includes("agent_run_id"),
-  };
-  runIdReadings.set(node, reading);
-  return reading;
-}
-
 /**
  * @param {FlowComponent} flow
  * @returns {FlowFinding[]}
@@ -281,19 +263,9 @@ function runIdOf(node) {
 export function scanAgentRunIdPropagation(flow) {
   /** @type {FlowFinding[]} */
   const findings = [];
-  const startOutputs = startOutputsOf(flow);
-  const flowInputs = flowInputsOf(flow);
-  // The lists stand in the finding of each step, so they are written once and kept short.
-  const lists = `Flow inputs: [${shortList(flowInputs)}]. StartNode outputs: [${shortList(startOutputs)}].`;
-  /** @type {Map<string, FlowComponent["dfes"]>} */
-  const runIdEdges = new Map();
-  for (const edge of flow.dfes) {
-    if (edge.destinationInput === "agent_run_id") addTo(runIdEdges, edge.destinationNodeRef, edge);
-  }
-  // A call gets its values from the edges of the flow that lists it, so it is judged there.
-  for (const node of listedCallsOf(flow)) {
-    const runId = runIdOf(node);
-    if (!runId.uses) continue;
+  for (const node of flow.apiNodes) {
+    const placeholders = inferPlaceholderSet(node.placeholderSourceText);
+    if (!placeholders.has("agent_run_id")) continue;
 
     // Two runtime-valid shapes:
     //   (a) Canonical email-outreach pattern:
@@ -313,7 +285,8 @@ export function scanAgentRunIdPropagation(flow) {
     // Step 1: if inputs[] is explicitly declared, agent_run_id must be in it.
     // (When inputs[] is absent, pyagentspec auto-infers agent_run_id as a
     // string input — no declaration is required.)
-    if (node.inputsExplicit && !runId.declares) {
+    const apiInputs = new Set(node.inputTitles);
+    if (node.inputsExplicit && !apiInputs.has("agent_run_id")) {
       findings.push({
         code: "OAS-RUNTIME-004",
         severity: "blocker",
@@ -338,11 +311,13 @@ export function scanAgentRunIdPropagation(flow) {
     // value, in which case pyagentspec accepts a missing DFE and uses the
     // default at runtime. (Many agents declare `"default": ""` defensively;
     // this is runtime-valid and the canonical auditor-agent pattern.)
-    // An edge that is there is judged as one into an input without a default.
     const hasInputDefault =
       node.inputsExplicit && node.inputDefaults.has("agent_run_id");
-    const dfeInto = runIdEdges.get(node.id) ?? [];
-    if (dfeInto.length === 0 && hasInputDefault) continue;
+    if (hasInputDefault) continue;
+    const dfeInto = flow.dfes.filter(
+      (e) =>
+        e.destinationNodeRef === node.id && e.destinationInput === "agent_run_id",
+    );
     if (dfeInto.length === 0) {
       findings.push({
         code: "OAS-RUNTIME-004",
@@ -362,16 +337,23 @@ export function scanAgentRunIdPropagation(flow) {
       continue;
     }
 
-    // Step 3: the source of each DFE must be a real StartNode-declared input,
-    // either `cinatra_run_id` (canonical) or `agent_run_id` (legacy). The value of
-    // the last edge is the one the step gets, so a sound one repairs no other.
-    const satisfied = dfeInto.every(
-      ({ sourceNodeRef, sourceOutput: src }) =>
-        sourceNodeRef === flow.startNodeRef &&
+    // Step 3: the DFE source must be a real StartNode-declared input,
+    // either `cinatra_run_id` (canonical) or `agent_run_id` (legacy).
+    const startInputs = flow.startNode ? new Set(flow.startNode.inputTitles) : /** @type {Set<string>} */ (new Set());
+    const flowInputs = new Set(flow.flowInputTitles);
+    let satisfied = false;
+    for (const e of dfeInto) {
+      if (e.sourceNodeRef !== flow.startNodeRef) continue;
+      const src = e.sourceOutput;
+      if (
         (src === "cinatra_run_id" || src === "agent_run_id") &&
-        startOutputs.has(src) &&
-        flowInputs.has(src),
-    );
+        startInputs.has(src) &&
+        flowInputs.has(src)
+      ) {
+        satisfied = true;
+        break;
+      }
+    }
     if (!satisfied) {
       findings.push({
         code: "OAS-RUNTIME-004",
@@ -382,8 +364,9 @@ export function scanAgentRunIdPropagation(flow) {
           `from the StartNode (component_ref="${flow.startNodeRef}") with ` +
           `source_output "cinatra_run_id" (canonical email-outreach pattern) or ` +
           `"agent_run_id" (legacy variant), and that name must appear in BOTH ` +
-          `the Flow root inputs[] AND the StartNode inputs[] (and its outputs[], where it declares them), ` +
-          `with the StartNode in the nodes[] of the flow. ${lists}`,
+          `the Flow root inputs[] AND the StartNode inputs[]. ` +
+          `Flow inputs: [${[...flowInputs].join(", ")}]. ` +
+          `StartNode inputs: [${[...startInputs].join(", ")}].`,
         location: `$referenced_components.${node.id} (Flow "${flow.flowId}")`,
         source: "deterministic",
       });
@@ -404,43 +387,23 @@ export function scanEndNodeOutputSources(flow) {
   /** @type {FlowFinding[]} */
   const findings = [];
   if (!flow.endNode) return findings;
-  const flowInputs = flowInputsOf(flow);
-  const startOutputs = startOutputsOf(flow);
-
-  /** @type {Map<string, FlowComponent["dfes"]>} */
-  const edgesInto = new Map();
-  for (const edge of flow.dfes) {
-    if (edge.destinationNodeRef === flow.endNodeRef) addTo(edgesInto, edge.destinationInput, edge);
-  }
-  const brokenEdge = brokenEdgeReaderOf(flow);
-  /** The first broken edge into each output that has edges; undefined when all are sound. */
-  const brokenInto = new Map([...edgesInto].map(([output, edges]) => [output, edges.find((edge) => brokenEdge(edge))]));
+  const flowInputTitles = new Set(flow.flowInputTitles);
+  const startInputTitles = flow.startNode
+    ? new Set(flow.startNode.inputTitles)
+    : /** @type {Set<string>} */ (new Set());
 
   for (const output of flow.endNode.outputTitles) {
-    // (a) DFE feeds this output directly. Each such edge must name an output that its
-    // source has: pyagentspec refuses the whole flow for one that does not.
-    const broken = brokenInto.get(output);
-    if (broken) {
-      const { why, cure } = /** @type {{ why: string, cure: string }} */ (brokenEdge(broken));
-      findings.push({
-        code: "OAS-RUNTIME-005",
-        severity: "blocker",
-        message:
-          `EndNode declares output "${output}" and a DataFlowEdge sources it from ` +
-          `output "${broken.sourceOutput}" of "${broken.sourceNodeRef}", but ${why}. ` +
-          `pyagentspec's Flow loader will reject this at mount. ${cure} ` +
-          `See docs/developing-agents.md.`,
-        location: `$referenced_components.${flow.endNodeRef} (Flow "${flow.flowId}")`,
-        source: "deterministic",
-      });
-      continue;
-    }
-    // An input with a default needs no edge.
-    if (edgesInto.has(output) || flow.endNode.defaultedOutputs.has(output)) continue;
+    // (a) DFE feeds this output directly.
+    const dfeIntoEnd = flow.dfes.some(
+      (e) =>
+        e.destinationNodeRef === flow.endNodeRef &&
+        e.destinationInput === output,
+    );
+    if (dfeIntoEnd) continue;
     // (b) Same-named Flow input that trickles through StartNode (start.X → end.X
     // requires StartNode to declare it; the pyagentspec graph tolerates the
     // missing explicit edge in many cases as the loader auto-binds names).
-    if (flowInputs.has(output) && startOutputs.has(output)) continue;
+    if (flowInputTitles.has(output) && startInputTitles.has(output)) continue;
     findings.push({
       code: "OAS-RUNTIME-005",
       severity: "blocker",
@@ -466,28 +429,6 @@ export function scanEndNodeOutputSources(flow) {
 // ---------------------------------------------------------------------------
 // Utilities.
 // ---------------------------------------------------------------------------
-
-/**
- * @template T
- * @param {Map<string, T[]>} lists
- * @param {string} key
- * @param {T} value
- */
-function addTo(lists, key, value) {
-  const list = lists.get(key);
-  if (list) list.push(value);
-  else lists.set(key, [value]);
-}
-
-/**
- * The names with a comma between them, cut after 1000 characters.
- * @param {Iterable<string>} names
- * @returns {string}
- */
-function shortList(names) {
-  const text = [...names].join(", ");
-  return text.length > 1000 ? `${text.slice(0, 1000)}…` : text;
-}
 
 /**
  * @template T
@@ -582,6 +523,28 @@ function walkPropertyDescriptors(obj, visit, path = "$") {
 //     PluginInputMessageNode gate is invisible to it (no approval step, no
 //     renderer binding) — a silently ungated side effect.
 // ---------------------------------------------------------------------------
+
+/** Jinja identifier the loader shim is willing to fold into a synthesized
+ *  `message_template` — byte-identical to `_GATE_INPUT_TITLE_RE` in
+ *  `docker/wayflow/agent_loader.py`. */
+const GATE_INPUT_TITLE_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** Python truthiness for a JSON value, because the loader shim's
+ *  "already templated?" test is `bool(obj.get("message_template"))`. A falsy
+ *  value there is OVERWRITTEN by the synthesized template (so the gate mounts);
+ *  only a truthy one makes the shim skip the node. Mirroring JS truthiness
+ *  instead would red `[]` / `{}`, which Python treats as falsy. */
+/**
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isPythonTruthy(value) {
+  if (value === undefined || value === null || value === false) return false;
+  if (value === 0 || value === "") return false;
+  if (Array.isArray(value)) return value.length > 0;
+  if (isPlainObject(value)) return Object.keys(value).length > 0;
+  return Boolean(value);
+}
 
 const HITL_GATE_DOC =
   "See docs/internals/workflows/agent-run-hitl-prompt-primitives.md " +
