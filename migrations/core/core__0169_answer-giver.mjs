@@ -1,4 +1,4 @@
-// core__0175 — who gave the stored answer to a paused step (cinatra#6472).
+// core__0169 — who gave the stored answer to a paused step (cinatra#6472).
 // Twin of the bootstrap line in src/lib/drizzle-store.ts, shipped in the same change.
 //
 // One nullable column without a default: every existing row reads NULL, which counts as no person. The add changes only
