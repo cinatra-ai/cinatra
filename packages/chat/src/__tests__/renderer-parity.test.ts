@@ -30,7 +30,6 @@ import { validateChart as directValidateChart } from "@cinatra-ai/agent-ui-proto
 import { MermaidBlock as directMermaidBlock } from "../mermaid-block";
 import { getHighlightedSync as directGetHighlightedSync, highlightCodeAsync as directHighlightCodeAsync } from "../syntax-highlight";
 
-const noWidgets = () => [];
 
 describe("renderer extraction parity (#1219 S3 — zero regression)", () => {
   it("re-exports the SAME instance for every content-renderer symbol", () => {
@@ -89,13 +88,13 @@ describe("renderer extraction parity (#1219 S3 — zero regression)", () => {
       "```", // broken fence mid-stream
     ].join("\n");
 
-    const viaPublic = barrel.renderMarkdown(fixture, "github-light", noWidgets);
-    const viaDirect = directRenderMarkdown(fixture, "github-light", noWidgets);
+    const viaPublic = barrel.renderMarkdown(fixture, "github-light");
+    const viaDirect = directRenderMarkdown(fixture, "github-light");
 
     expect(viaPublic).toBe(viaDirect);
     // And the same across the dark code theme (shiki theme threads through).
-    expect(barrel.renderMarkdown(fixture, "github-dark", noWidgets)).toBe(
-      directRenderMarkdown(fixture, "github-dark", noWidgets),
+    expect(barrel.renderMarkdown(fixture, "github-dark")).toBe(
+      directRenderMarkdown(fixture, "github-dark"),
     );
 
     // Embed detection (rendered beside the HTML) is identical through the entry.

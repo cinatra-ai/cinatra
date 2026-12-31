@@ -24,11 +24,6 @@ import {
 
 import type { ContentRenderResult, RenderTarget, RenderTheme } from "./target";
 
-// The renderer requires a live widget detector (no default): the embedding host
-// supplies its widget catalog's detector. The static corpus exercises no widget
-// embeds, so the reference target supplies an empty detector — a widget-embed
-// corpus is a live-run concern (the host catalog is an app-runtime dependency).
-const noWidgets = () => [];
 
 /**
  * The reference render target: the S3 packaged content renderer. `renderMarkdown`
@@ -39,7 +34,7 @@ export const packagedRendererTarget: RenderTarget = {
   id: "packaged-renderer",
   label: "S3 packaged renderer (@cinatra-ai/chat/renderer)",
   renderContent(source: string, theme: RenderTheme): ContentRenderResult {
-    const html = renderMarkdown(source, theme, noWidgets);
+    const html = renderMarkdown(source, theme);
     const charts = detectCharts(source).map((c) => ({ spec: c.spec, raw: c.raw }));
     const mermaid = detectMermaidBlocks(source).map((m) => ({ source: m.source }));
     return { html, charts, mermaid };

@@ -23,7 +23,6 @@ import {
   type ChartSpec,
   type DetectedChart,
   type MermaidSource,
-  type DetectedWidget,
 } from "@cinatra-ai/chat/renderer";
 ```
 
@@ -61,7 +60,8 @@ The content layer of a conversation message body:
   viewType to the **extension-provided** renderer (`@cinatra-ai/chart-artifact`
   via the generated `cinatra.views` map, cinatra#1626); the recharts component
   no longer ships from this package.
-- **Inline widget embeds** — detected via a host-supplied widget detector.
+- **Inline widget embeds** — the `[widget:…]` markers are stripped from the text;
+  the host detects and draws the widgets beside it.
 
 All of it is **XSS-hardened** inside `markdown-render`: the custom `marked`
 renderer replaces marked's default text-escaping / URL-cleaning renderers, so
@@ -75,7 +75,7 @@ the public entry and moves with the renderer.
 
 | Export | Kind | Purpose |
 | --- | --- | --- |
-| `renderMarkdown(text, theme, detectWidgets)` | fn → HTML string | Render a message body to sanitized HTML for `dangerouslySetInnerHTML`. `theme: ThemeName`; `detectWidgets` is **required** (host supplies its widget catalog's detector). |
+| `renderMarkdown(text, theme)` | fn → HTML string | Render a message body to sanitized HTML for `dangerouslySetInnerHTML`. `theme: ThemeName`. |
 | `detectCharts(text)` | fn → `DetectedChart[]` | Balanced-bracket scan for `[chart:{…}]` / fenced `chart` embeds; each result carries a validated `spec` (or `null`). |
 | `detectMermaidBlocks(text)` | fn → `MermaidSource[]` | Extract ` ```mermaid ` fenced sources. |
 | `validateChart(raw)` | fn → `ChartSpec \| null` | Host-owned Zod validation/normalization of an untrusted chart payload (re-exported from `@cinatra-ai/agent-ui-protocol/renderable-views/chart`). |
@@ -140,8 +140,8 @@ host dependency at all — the `chart` view is extension-provided, cinatra#1626.
 ## Scope & the S1 follow-up
 
 This module is the **content renderer** half. It is already decoupled from the
-bespoke `chat-stream-events` vocabulary — `renderMarkdown(text, theme,
-detectWidgets)` knows nothing about the wire.
+bespoke `chat-stream-events` vocabulary — `renderMarkdown(text, theme)`
+knows nothing about the wire.
 
 The **AG-UI event-to-UI reducer + interactive layer** (tool-call chips, inline
 agent-run cards, HITL interrupt forms, citations, thinking groups,

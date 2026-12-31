@@ -22,8 +22,8 @@
 // (`resolveChatRouteForCurrentActor`, cinatra#1878 W3) resolves that URL back to
 // the thread id and passes it as `initialThreadId`, which the client fetches
 // (`GET /api/assistants/threads/<id>`) and renders through the legacy content
-// path (chat-messages-view: a single `renderMarkdown(content, theme,
-// detectWidgets)` div), which is the SAME `renderMarkdown` the reference target
+// path (chat-messages-view: a single `renderMarkdown(content, theme)`
+// div), which is the SAME `renderMarkdown` the reference target
 // calls. Seed + view run as the SAME authenticated user, so owner access is
 // granted.
 //
@@ -45,8 +45,7 @@
 //
 // WHY THE CONTENT MATCHES THE GOLDEN. Ten of the eleven content/hostile
 // fixtures produce byte-identical inner HTML on the live surface: the corpus is
-// widget-free by design (so the live widget detector ≡ the reference's empty
-// detector), math renders synchronously inside `renderMarkdown` (no client
+// widget-free by design, math renders synchronously inside `renderMarkdown` (no client
 // mutation), and charts/mermaid render as SEPARATE components OUTSIDE the
 // content div (so the extracted content HTML is the same stripped markdown the
 // golden captures). The ONE exception is `code`: `/chat` asynchronously

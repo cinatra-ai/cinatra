@@ -1333,7 +1333,6 @@ function OrderedPartsSection({
   lifecycleOnly = false,
   trimContent,
   theme,
-  detectWidgets,
   onMarkdownClick,
   onActiveGateChange,
   onWaitingRunsChange,
@@ -1346,9 +1345,6 @@ function OrderedPartsSection({
   lifecycleOnly?: boolean;
   trimContent?: (content: string) => string;
   theme: ThemeName;
-  /** Live widget detector from the chat widget runtime (renderMarkdown needs
-   *  it to strip URL lines already rendered as widget embeds). */
-  detectWidgets: (content: string) => DetectedWidget[];
   // Delegated click handler so the same code-copy / table-action behaviour
   // that the legacy `message.content` div provides also works for text
   // parts rendered here. Bound at the parent level so the `closest`
@@ -1597,7 +1593,7 @@ function OrderedPartsSection({
               data-embed-content
               data-transcript-slot={idx}
               className="max-w-none break-words text-message leading-relaxed text-foreground [&_table]:my-0"
-              dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets, appLinksInNewTab) }}
+              dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, appLinksInNewTab) }}
             />
           );
         }
@@ -2498,13 +2494,11 @@ function ScheduleWaitTurnBody({
 function FlatAssistantContent({
   message,
   theme,
-  detectWidgets,
   streaming,
   onMarkdownClick,
 }: {
   message: UiMessage;
   theme: ThemeName;
-  detectWidgets: (content: string) => DetectedWidget[];
   streaming: boolean;
   onMarkdownClick?: (e: React.MouseEvent<HTMLDivElement>) => void;
 }) {
@@ -2569,7 +2563,7 @@ function FlatAssistantContent({
     <div
       data-embed-content
       className="max-w-none break-words text-message leading-relaxed text-foreground [&_table]:my-0"
-      dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets, appLinksInNewTab) }}
+      dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, appLinksInNewTab) }}
       /* renderMarkdown strips mermaid blocks; they are rendered separately below */
       onClick={onMarkdownClick}
     />
@@ -2579,12 +2573,10 @@ function FlatAssistantContent({
 function MessageLifecycleSlots({
   message,
   theme,
-  detectWidgets,
   onActiveGateChange,
 }: {
   message: UiMessage;
   theme: ThemeName;
-  detectWidgets: (content: string) => DetectedWidget[];
   onActiveGateChange?: (
     runId: string,
     gate: ChatGateDescriptor | null,
@@ -2607,7 +2599,6 @@ function MessageLifecycleSlots({
     <OrderedPartsSection
       parts={slots}
       theme={theme}
-      detectWidgets={detectWidgets}
       onActiveGateChange={onActiveGateChange}
       {...(reportWaitingRunIds ? { onWaitingRunsChange: reportWaitingRunIds } : {})}
       {...(reportFiredRunIds ? { onFiredRunsChange: reportFiredRunIds } : {})}
@@ -2997,7 +2988,6 @@ export function ChatMessagesView({
                         lifecycleOnly={!!message.error}
                         trimContent={isStreaming(message.id) ? trimIncompleteEmbeds : undefined}
                         theme={theme}
-                        detectWidgets={widgetRuntime.detectWidgets}
                         onMarkdownClick={handleAssistantMarkdownClick}
                         onActiveGateChange={onActiveGateChange}
                       />
@@ -3029,7 +3019,6 @@ export function ChatMessagesView({
                         <MessageLifecycleSlots
                           message={message}
                           theme={theme}
-                          detectWidgets={widgetRuntime.detectWidgets}
                           onActiveGateChange={onActiveGateChange}
                         />
                         <MessageRenderableViews message={message} />
@@ -3061,7 +3050,6 @@ export function ChatMessagesView({
                         <FlatAssistantContent
                           message={message}
                           theme={theme}
-                          detectWidgets={widgetRuntime.detectWidgets}
                           streaming={isStreaming(message.id)}
                           onMarkdownClick={handleAssistantMarkdownClick}
                         />
@@ -3080,7 +3068,6 @@ export function ChatMessagesView({
                         <MessageLifecycleSlots
                           message={message}
                           theme={theme}
-                          detectWidgets={widgetRuntime.detectWidgets}
                           onActiveGateChange={onActiveGateChange}
                         />
                         <MessageRenderableViews message={message} />
@@ -3097,7 +3084,6 @@ export function ChatMessagesView({
                         <MessageLifecycleSlots
                           message={message}
                           theme={theme}
-                          detectWidgets={widgetRuntime.detectWidgets}
                           onActiveGateChange={onActiveGateChange}
                         />
                         <MessageRenderableViews message={message} />
@@ -3194,7 +3180,6 @@ export function ChatMessagesView({
                     lifecycleOnly={!!message.error}
                     trimContent={isStreaming(message.id) ? trimIncompleteEmbeds : undefined}
                     theme={theme}
-                    detectWidgets={widgetRuntime.detectWidgets}
                     onMarkdownClick={handleAssistantMarkdownClick}
                     onActiveGateChange={onActiveGateChange}
                   />
@@ -3224,7 +3209,6 @@ export function ChatMessagesView({
                     <MessageLifecycleSlots
                       message={message}
                       theme={theme}
-                      detectWidgets={widgetRuntime.detectWidgets}
                       onActiveGateChange={onActiveGateChange}
                     />
                     <MessageRenderableViews message={message} />
@@ -3253,7 +3237,6 @@ export function ChatMessagesView({
                     <FlatAssistantContent
                       message={message}
                       theme={theme}
-                      detectWidgets={widgetRuntime.detectWidgets}
                       streaming={isStreaming(message.id)}
                       onMarkdownClick={handleAssistantMarkdownClick}
                     />
@@ -3301,7 +3284,6 @@ export function ChatMessagesView({
                     <MessageLifecycleSlots
                       message={message}
                       theme={theme}
-                      detectWidgets={widgetRuntime.detectWidgets}
                       onActiveGateChange={onActiveGateChange}
                     />
                     <MessageRenderableViews message={message} />

@@ -18,7 +18,7 @@
 //   mermaid · recharts · inline chart/widget embeds — all XSS-hardened
 //   (escapeHtml + safeHref scheme-allowlist inside markdown-render).
 // It is already decoupled from the bespoke `chat-stream-events` vocabulary:
-// `renderMarkdown(text, theme, detectWidgets)` knows nothing about the wire.
+// `renderMarkdown(text, theme)` knows nothing about the wire.
 //
 // NOT IN THIS BARREL — the AG-UI event-to-UI reducer + interactive layer
 // (tool-call chips, inline run cards, HITL, citations, thinking groups,
@@ -52,12 +52,6 @@ export {
   highlightCodeAsync,
   type ThemeName,
 } from "../syntax-highlight";
-
-// --- Widget detector contract ------------------------------------------------
-// `renderMarkdown` requires a live widget detector (no default): the embedding
-// host supplies its widget catalog's detector so a missing catalog is a compile
-// error, not a silently-dead widget surface.
-export type { DetectedWidget } from "../widget-runtime";
 
 // --- Renderable views (S4, #1220) --------------------------------------------
 // First-class assistant-specific views carried as typed `DATA_PART` payloads on

@@ -64,7 +64,7 @@ function EmailTabContent({ isDevMode }: { isDevMode: boolean }) {
     <div className="flex flex-col gap-4">
       {!isDevMode && (
         <div className="rounded-control border border-line bg-surface-muted p-4 text-sm leading-6 text-muted-foreground">
-          Email safety administration are only used in development mode. In production, outgoing campaign emails are
+          Email safety administration are only used in development mode. In production, outgoing emails are
           delivered to their stored recipient addresses without any override. The form below is read-only.
         </div>
       )}
@@ -72,8 +72,8 @@ function EmailTabContent({ isDevMode }: { isDevMode: boolean }) {
         <CardHeader>
           <CardTitle>Email safety</CardTitle>
           <CardDescription className="leading-6">
-            In development mode, outgoing campaign and test emails are redirected to one override address instead
-            of the stored contact addresses.
+            In development mode, outgoing emails are redirected to one override address instead
+            of the stored recipient addresses.
           </CardDescription>
         </CardHeader>
         <SaveEmailSafetyForm>

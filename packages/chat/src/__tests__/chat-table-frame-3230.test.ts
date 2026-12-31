@@ -18,10 +18,9 @@ import { describe, expect, it } from "vitest";
 import { renderMarkdown } from "../markdown-render";
 import { cellPlainText, isNumericCellText, isTimestampCellText } from "../markdown-render";
 
-const noWidgets = () => [];
 function frameOf(md: string): HTMLElement {
   const host = document.createElement("div");
-  host.innerHTML = renderMarkdown(md, "github-light", noWidgets);
+  host.innerHTML = renderMarkdown(md, "github-light");
   const frame = host.querySelector<HTMLElement>("[data-chat-table-frame]");
   if (!frame) throw new Error("the renderer produced no table frame");
   return frame;

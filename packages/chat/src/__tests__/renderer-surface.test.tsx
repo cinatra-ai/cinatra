@@ -16,7 +16,6 @@ import {
   highlightCodeAsync,
 } from "../renderer";
 
-const noWidgets = () => [];
 
 describe("renderer module public surface (#1219 S3)", () => {
   it("exports the full content-renderer surface", () => {
@@ -57,7 +56,7 @@ describe("renderer module public surface (#1219 S3)", () => {
   });
 
   it("renders markdown to HTML through the extracted entry", () => {
-    const html = renderMarkdown("# Title\n\nHello **world**", "github-light", noWidgets);
+    const html = renderMarkdown("# Title\n\nHello **world**", "github-light");
     expect(html).toContain("Title");
     expect(html).toContain("<strong");
     expect(html).toContain("world");
@@ -65,7 +64,7 @@ describe("renderer module public surface (#1219 S3)", () => {
 
   it("keeps XSS hardening reachable through the public entry", () => {
     // Sanity that the hardened path — not a bypass — backs the public export.
-    const html = renderMarkdown("[x](javascript:alert(1))", "github-light", noWidgets);
+    const html = renderMarkdown("[x](javascript:alert(1))", "github-light");
     expect(html).not.toContain("javascript:");
     expect(html).not.toMatch(/<a[^>]*href/i);
   });

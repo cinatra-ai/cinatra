@@ -12,10 +12,7 @@ import { describe, expect, it } from "vitest";
 // internal module.
 import { renderMarkdown } from "../renderer";
 
-// detectWidgets is required by renderMarkdown; a no-op detector keeps the test
-// focused on the markdown→HTML escaping behavior.
-const noWidgets = () => [];
-const render = (md: string) => renderMarkdown(md, "github-light", noWidgets);
+const render = (md: string) => renderMarkdown(md, "github-light");
 
 describe("renderMarkdown XSS hardening (#269)", () => {
   it("escapes raw HTML inside inline code (codespan)", () => {

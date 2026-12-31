@@ -18,8 +18,7 @@
 //     (S2 injects `<InlineAgentRunCard/>`; default renders nothing).
 //   • `renderInterrupt` — mount the real HITL approval form (S2 injects the
 //     AgenticRunPanel-backed form; default renders a read-only field summary).
-// This mirrors the S3 content renderer's host-injection philosophy (the host
-// supplies its widget detector) and keeps the interactive layer reusable across
+// The host injects them, which keeps the interactive layer reusable across
 // `/chat` and the embedded iframe without either pulling the other's weight.
 //
 // Token-driven: every class is a `@cinatra-ai/design` utility (`text-foreground`,

@@ -13,12 +13,9 @@ import { type Tokens } from "marked";
 // on `@cinatra-ai/agents` — so the shared half lives one package DOWN, where
 // both surfaces may reach it, and /chat supplies the parts only /chat has.
 import {
-  APP_LINK_NEW_TAB,
-  LINK_CLASSES,
   createCoreMarked,
   escapeHtml,
   normalizeCoreMarkdown,
-  safeHref,
   stripEmptyParagraphs,
 } from "@cinatra-ai/agents/markdown-render-core";
 // THE TABLE'S CELL GRAMMAR MOVED WITH THE RENDERER (cinatra#3230, forward merge
@@ -39,28 +36,9 @@ import { preprocessMath, restoreMath } from "./math-render";
 // extension-provided (@cinatra-ai/chart-artifact via the generated cinatra.views
 // map). This detector stays host-side and never imports the extension.
 import { validateChart, type ChartSpec } from "@cinatra-ai/agent-ui-protocol/renderable-views/chart";
-import type { DetectedWidget } from "./widget-runtime";
-
-const APP_ROUTES = "campaigns|content|sources|accounts|contacts|transcript-generators";
 
 function createMarkedInstance(theme: ThemeName = "github-light", appLinksInNewTab = false) {
-  const appLinks: { html: string; label: string }[] = [];
-
-  function appLinkPlaceholder(href: string, label: string): string {
-    const idx = appLinks.length;
-    // href/label are derived from untrusted markdown captures; scheme-allowlist
-    // the href and escape both before writing into the anchor markup. (#269)
-    const safe = safeHref(href);
-    const safeLabel = escapeHtml(label);
-    const html =
-      safe === null
-        ? `<span class="${LINK_CLASSES}">${safeLabel}</span>`
-        : `<a href="${escapeHtml(safe)}"${appLinksInNewTab ? APP_LINK_NEW_TAB : ""} class="${LINK_CLASSES}">${safeLabel}</a>`;
-    appLinks.push({ html, label });
-    return `%%APPLINK_${idx}%%`;
-  }
-
-  const md = createCoreMarked({
+  return createCoreMarked({
     code({ text, lang }: Tokens.Code) {
       // Escape HTML to prevent XSS — text from LLM is untrusted.
       const escaped = escapeHtml(text);
@@ -89,21 +67,15 @@ function createMarkedInstance(theme: ThemeName = "github-light", appLinksInNewTa
     tablePageSize: 25,
     appLinksInNewTab,
   });
-
-  return { md, appLinks, appLinkPlaceholder };
 }
 
-// `detectWidgets` is REQUIRED (no default): every caller must pass the live
-// runtime's detector so a missing widget catalog is a compile error here, not
-// a silently-dead widget surface.
 export function renderMarkdown(
   text: string,
   theme: ThemeName,
-  detectWidgets: (content: string) => DetectedWidget[],
   /** The embedded conversation: an app page must not open inside the frame. */
   appLinksInNewTab = false,
 ) {
-  const { md, appLinks, appLinkPlaceholder } = createMarkedInstance(theme, appLinksInNewTab);
+  const md = createMarkedInstance(theme, appLinksInNewTab);
 
   // Strip mermaid fenced blocks so marked never sees them — they are rendered
   // separately as MermaidBlock React components beside the markdown HTML.
@@ -115,26 +87,10 @@ export function renderMarkdown(
       .replace(/```chart\n[\s\S]*?```/g, ""),
   );
 
-  // Pre-process: strip widget/confirm markers and extract app link placeholders.
+  // Pre-process: strip widget/confirm markers.
   let cleaned = stripped
     .replace(/\[widget:[a-z0-9.-]+:[a-f0-9-]{36}\]/gi, "")
-    .replace(/\[confirm-[a-z_-]+:[a-f0-9-]{36}\]/gi, "")
-    // Strip bare URL lines only if they match a widget detector (rendered as embed).
-    // Also handles lines inside blockquotes ("> /campaigns/...").
-    .replace(new RegExp(`^(?:>\\s*)*[#"']*\\/?(?:${APP_ROUTES})\\/[^\\s"']*["']?$`, "gm"), (line) => {
-      const trimmed = line.replace(/^[>\s#"']+|["']+$/g, "").trim();
-      const hasWidget = detectWidgets(trimmed).length > 0;
-      if (hasWidget) return "";
-      const path = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-      return appLinkPlaceholder(path, path);
-    })
-    // Convert markdown links to app routes into placeholders.
-    .replace(new RegExp(`\\[([^\\]]*)\\]\\([#/]*(?:${APP_ROUTES})\\/[^)]+\\)`, "g"), (match, label) => {
-      const hrefMatch = match.match(/\(([^)]+)\)/);
-      if (!hrefMatch) return match;
-      const href = hrefMatch[1].replace(/^#/, "");
-      return appLinkPlaceholder(href, label);
-    });
+    .replace(/\[confirm-[a-z_-]+:[a-f0-9-]{36}\]/gi, "");
 
   // Pre-process math: replace $$...$$ and $...$ with placeholders before marked
   // parses, so marked does not interfere with $ or \ escaping inside LaTeX.
@@ -146,11 +102,6 @@ export function renderMarkdown(
   cleaned = normalizeCoreMarkdown(cleaned);
 
   let html = md.parse(cleaned, { async: false }) as string;
-
-  // Restore app link placeholders.
-  for (let i = 0; i < appLinks.length; i++) {
-    html = html.replaceAll(`%%APPLINK_${i}%%`, appLinks[i].html);
-  }
 
   // Restore math placeholders (KaTeX HTML) after marked processing.
   html = restoreMath(html, mathPlaceholders);
