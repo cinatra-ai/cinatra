@@ -232,6 +232,7 @@ export const others = [import("@spark/sdk-colors"), import("zod"), import("./lib
     ["a blank in its query", "https://api.spark.example/v1/ask?q=hello world"],
     ["a blank in its fragment", "https://api.spark.example/v1#a part"],
     ["blanks around it", "  https://api.spark.example/v1 "],
+    ["a tab inside it", "https://api.spark.\texample/v1"],
     ["a line break after it", "https://api.spark.example/v1\n"],
     ["a dot after its host", "https://api.spark.example./v1"],
     ["backslashes for its slashes", "https:\\\\api.spark.example/v1"],

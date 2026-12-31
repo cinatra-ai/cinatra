@@ -2447,6 +2447,16 @@ describe("cinatra#5331 — the parser the UI imports rule reads with", () => {
     // red-first-expect: Cannot find module
     expectClosed(`export const BASE = ${JSON.stringify(`https://${(await pinnedFacts()).hosts[0]}/v1`)};\n`);
   });
+  it.each([
+    ["an escape", 'export const id = "\\u006c\\u006c";\n'],
+    ["the id of a model service", 'export const id = "llm-provider-adapter";\n'],
+  ])("a connector that writes %s fails closed with exit 2 without the parser package", (_what, code) => {
+    expectClosed(code);
+  });
+  it("a connector that writes a pinned host in capitals fails closed with exit 2 without the parser package", async () => {
+    // red-first-expect: Cannot find module
+    expectClosed(`export const BASE = ${JSON.stringify(`https://${(await pinnedFacts()).hosts[0].toUpperCase()}/v1`)};\n`);
+  });
   it("both workflows install the parser next to the checker, at the version core's own install resolves", () => {
     const version = JSON.parse(readFileSync(join(REPO_ROOT, "node_modules", "typescript", "package.json"), "utf8")).version;
     const own = readFileSync(join(REPO_ROOT, ".github", "workflows", "extension-conformance-gate.yml"), "utf8");

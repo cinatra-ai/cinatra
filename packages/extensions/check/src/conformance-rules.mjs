@@ -2509,7 +2509,8 @@ export function connectorSkillFindings(pkg, files) {
 // dependencies; `import()` of a name that stands in a constant or is put together from parts;
 // a service id taken from a constant of the SDK (a value import of the SDK is
 // refused on the server entry's imports).
-// Also: a run without the parser package does not see a host written with percent-encoded letters;
+// Also: a run without the parser package does not parse a file that writes none of the names (no host written with
+// percent-encoded letters or split by a line break is seen, nor that the file does not parse);
 // a provider that core does not pin teaches nothing; an address that no provider writes in its own code cannot be learned (one
 // pinned provider has its address only inside its library); every address in
 // a provider's code counts as its host, also one that is no model's; an address
