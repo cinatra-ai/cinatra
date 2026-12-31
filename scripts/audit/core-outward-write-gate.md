@@ -262,7 +262,9 @@ item and `wrap(async () => ...)` a function, and both are a call that takes in a
 - What a member itself is comes from what core writes of it, in a written type and in the type of a value alike. An interface of core
   with an outside base (`interface Renderer extends React.FC { label: string }`) could be a function, which the check does not see, so
   `{ title: string; assignee: Renderer }` fails. Core has no planning field of such a type. Passing each one would also pass an
-  `assignee` whose type is a person with an outside base.
+  `assignee` whose type is a person with an outside base. The same holds where the content of a member decides which type is taken:
+  `Extract<Entry, { value: string }>` also keeps a choice whose `value` comes from an outside package, so the `title` of that choice counts.
+  Not reading such a choice would also pass a type for tasks that is taken by its `kind` and holds an outside icon beside it.
 - A type that takes in a part from an outside package is not read as one for tasks, also when one of the two fields stands in core's own
   base: `interface Row extends Dated { title: string }`, where `Dated` writes `dueDate` and has an outside base. The check does not read those
   packages, so it does not know what such a type holds. Only braces, or the body of an interface or a class, that hold both by themselves are read there. A `.mjs` file of core is not read either and counts the same.
