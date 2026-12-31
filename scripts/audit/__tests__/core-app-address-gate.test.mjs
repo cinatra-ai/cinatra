@@ -70,6 +70,40 @@ describe("the addresses that are served", () => {
     expect(configuredParts(config('"/old" }, ...(on ? [{ source: "/more" }] : []), { source: "/b"'))).toEqual([[{ text: "old" }], [{ text: "more" }], [{ text: "b" }]]);
   });
 
+  // Each form of a redirect is read as the framework reads it, or it fails by name.
+  it.each([
+    ["an optional parameter", 'redirects() { return [{ source: "/old/:id?" }]; }', "the source /old/:id?"],
+    ["an optional parameter before a fixed segment", 'redirects() { return [{ source: "/old/:id?/end" }]; }', "the source /old/:id?/end"],
+    ["an optional group", 'redirects() { return [{ source: "/old{/:id}?" }]; }', "the source /old{/:id}?"],
+    ["a repeated parameter before a fixed segment", 'redirects() { return [{ source: "/old/:rest*/end" }]; }', "the source /old/:rest*/end"],
+    ["a needed repeated parameter before a fixed segment", 'redirects() { return [{ source: "/old/:rest+/end" }]; }', "the source /old/:rest+/end"],
+    ["a source held in a name of its own", 'redirects() { return [{ source, destination: "/a" }]; }', "the source source"],
+    ["a function that gives a name", "redirects: async () => MORE", "the redirects in MORE"],
+    ["a function that gives a call", "redirects: () => more()", "the redirects in more()"],
+    ["a returned name", "redirects() { return MORE; }", "the redirects in MORE"],
+    ["the choice between a name and an array", "redirects() { return on ? MORE : []; }", "the redirects in MORE"],
+    ["a spread name inside a choice", "redirects() { return [...(on ? MORE : [])]; }", "the redirects in MORE"],
+    ["an awaited call", "async redirects() { return [...(await more())]; }", "the redirects in more()"],
+    ["redirects given by a name", "redirects: MORE", "the redirects in MORE"],
+    ["redirects given by their own name", "redirects", "the redirects in redirects"],
+    ["a name as an entry", "redirects() { return [FIRST]; }", "the redirects in FIRST"],
+  ])("fails by name on %s", (_, member, problem) => {
+    let read;
+    try { read = configuredParts(`export default { ${member} };`); } catch (error) { read = error.message; }
+    expect(read).toBe(`next.config.ts: cannot read ${problem}`);
+  });
+
+  it.each([
+    ["a function that gives an array", 'redirects: async () => [{ source: "/old" }]'],
+    ["a quoted key", 'redirects() { return [{ "source": "/old" }]; }'],
+    ["an entry that spreads conditions of its own", 'redirects() { return [{ source: "/old", has: [...HOSTS] }]; }'],
+    ["the parts of a rewrite", 'rewrites() { return { beforeFiles: [{ source: "/old" }], afterFiles: [] }; }'],
+  ])("reads %s", (_, member) => {
+    let read;
+    try { read = configuredParts(`export default { ${member} };`); } catch (error) { read = error.message; }
+    expect(read).toEqual([[{ text: "old" }]]);
+  });
+
   const served = [
     [], [{ text: "campaigns" }, { any: "one" }], [{ text: "setup" }, { text: "key" }],
     [{ text: "skills" }, { any: "all" }], [{ text: "auth" }, { any: "some" }],
@@ -154,6 +188,30 @@ describe("the check on a tree", () => {
     refuses("PAGES names /r/but", { ...files, ...pages("/r/but") });
     refuses("PAGES names /gone/*", { ...files, ...pages("/gone/*") });
     refuses("href names /r", { ...files, "src/nav.ts": 'const nav = [{ href: "/r" }];' });
+  });
+
+  // Every way an address is served without a page of its own name: the bare address, one segment
+  // below it, and the bare address with a closing slash, each as a link and as an entry of a list.
+  const served = {
+    "next.config.ts": 'export default { async redirects() { return [{ source: "/any/:rest*", destination: "/a" }, { source: "/some/:rest+", destination: "/a" }]; } };',
+    "src/app/docs/[...rest]/page.tsx": "", "src/app/skills/[[...rest]]/page.tsx": "", "src/app/icon.tsx": "", "public/r/button.json": "{}",
+  };
+  it.each([
+    ["the framework's own addresses", "/_next", "static", { link: [false, true, false], list: [true, true, true] }],
+    ["a folder of public files", "/r", "button.json", { link: [false, true, false], list: [true, true, true] }],
+    ["a file of the framework", "/icon", "x", { link: [true, false, true], list: [true, false, true] }],
+    ["a page for one segment", "/b", "x", { link: [false, true, false], list: [true, true, true] }],
+    ["a page for one or more segments", "/docs", "x", { link: [false, true, false], list: [true, true, true] }],
+    ["a page for any segments", "/skills", "x", { link: [true, true, true], list: [true, true, true] }],
+    ["a redirect for one or more segments", "/some", "x", { link: [false, true, false], list: [true, true, true] }],
+    ["a redirect for any segments", "/any", "x", { link: [true, true, true], list: [true, true, true] }],
+  ].flatMap(([what, bare, below, expected]) => ["link", "list"].flatMap((position) =>
+    [bare, `${bare}/${below}`, `${bare}/`].map((address, index) => [what, address, position, expected[position][index]]))),
+  )("%s: %s as a %s is served: %s", (_, address, position, expected) => {
+    const file = position === "link" ? { "src/list.ts": `const nav = [{ href: ${JSON.stringify(address)} }];` } : pages(address);
+    const { ok, lines } = check({ ...served, ...file });
+    expect(ok, lines.join("\n")).toBe(expected);
+    if (!expected) expect(lines.join("\n")).toContain(` names ${address}, and the app has no page, route or redirect there`);
   });
 
   it.each([

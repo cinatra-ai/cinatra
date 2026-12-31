@@ -101,33 +101,55 @@ export function routeParts(file) {
   return parts;
 }
 
-/** The addresses that the redirects and rewrites of the framework configuration take. */
+/** The addresses that the redirects and rewrites of the framework configuration take. Every form is
+ *  read, or it fails by name: a redirect left out in silence would make its address look dead. */
 export function configuredParts(text) {
   const source = parseSource(CONFIG, text);
   const out = [];
-  const part = (segment, address) => {
-    if (/^:\w+\*$/.test(segment)) return { any: "all" };
-    if (/^:\w+\+$/.test(segment)) return { any: "some" };
-    if (/^:\w+$/.test(segment)) return { any: "one" };
-    if (/[:*()]/.test(segment)) throw new Error(`${CONFIG}: cannot read the source ${address}`);
-    return { text: segment };
+  const refuse = (what) => { throw new Error(`${CONFIG}: cannot read ${what}`); };
+  const keyOf = ({ name }) => name && (ts.isIdentifier(name) || ts.isStringLiteral(name)) ? name.text : null;
+
+  const partsOf = (address) => {
+    const written = address.split("/").filter(Boolean);
+    return written.map((segment, index) => {
+      const [, repeat] = /^:\w+([*+]?)$/.exec(segment) ?? [];
+      if (repeat === "") return { any: "one" };
+      if (repeat && index === written.length - 1) return { any: repeat === "*" ? "all" : "some" };
+      if (/[:*+?(){}]/.test(segment)) refuse(`the source ${address}`);
+      return { text: segment };
+    });
   };
-  const sources = (node) => {
-    // An entry held elsewhere would be left out in silence.
-    const held = ts.isSpreadElement(node) || (ts.isReturnStatement(node) && node.expression) ? unwrap(node.expression) : null;
-    if (held && (ts.isIdentifier(held) || ts.isCallExpression(held) || ts.isPropertyAccessExpression(held))) {
-      throw new Error(`${CONFIG}: cannot read the redirects in ${held.getText(source)}`);
-    }
-    if (ts.isPropertyAssignment(node) && node.name.getText(source) === "source") {
-      const value = unwrap(node.initializer);
-      if (!ts.isStringLiteralLike(value)) throw new Error(`${CONFIG}: cannot read the source ${value.getText(source)}`);
-      out.push(segments(value.text).map((segment) => part(segment, value.text)));
-    }
-    ts.forEachChild(node, sources);
+
+  const entries = (node) => {
+    node = unwrap(node);
+    if (ts.isAwaitExpression(node) || ts.isSpreadElement(node)) entries(node.expression);
+    else if (ts.isArrayLiteralExpression(node)) node.elements.forEach(entries);
+    else if (ts.isConditionalExpression(node)) [node.whenTrue, node.whenFalse].forEach(entries);
+    else if (ts.isObjectLiteralExpression(node)) {
+      const given = node.properties.find((property) => keyOf(property) === "source");
+      if (!given) {
+        // The parts of the rewrites: `{ beforeFiles: [...], afterFiles: [...] }`.
+        for (const property of node.properties) {
+          if (!ts.isPropertyAssignment(property)) refuse(`the redirects in ${property.getText(source)}`);
+          entries(property.initializer);
+        }
+        return;
+      }
+      const value = ts.isPropertyAssignment(given) ? unwrap(given.initializer) : given;
+      if (!ts.isStringLiteralLike(value)) refuse(`the source ${value.getText(source)}`);
+      out.push(partsOf(value.text));
+    } else refuse(`the redirects in ${node.getText(source)}`);
+  };
+  const returned = (node) => {
+    if (ts.isReturnStatement(node)) { if (node.expression) entries(node.expression); }
+    else if (!ts.isFunctionLike(node)) ts.forEachChild(node, returned);
   };
   const visit = (node) => {
-    if ((ts.isMethodDeclaration(node) || ts.isPropertyAssignment(node)) && ["redirects", "rewrites"].includes(node.name.getText(source))) sources(node);
-    else ts.forEachChild(node, visit);
+    if (!ts.isObjectLiteralElementLike(node) || !["redirects", "rewrites"].includes(keyOf(node))) return ts.forEachChild(node, visit);
+    const maker = ts.isPropertyAssignment(node) ? unwrap(node.initializer) : node;
+    if (ts.isShorthandPropertyAssignment(maker) || !ts.isFunctionLike(maker)) refuse(`the redirects in ${maker.getText(source)}`);
+    if (ts.isBlock(maker.body)) ts.forEachChild(maker.body, returned);
+    else entries(maker.body);
   };
   visit(source);
   return out;
@@ -142,7 +164,8 @@ function wantedSegments(address, start) {
 /** True when `address` is served; with `start`, also when it is the start of a served address, up to a whole segment. */
 export function isServed(address, served, { start = false } = {}) {
   const wanted = wantedSegments(address, start);
-  if (wanted[0] === "_next") return true;
+  // The framework serves what is below `/_next`; the bare address is only a start.
+  if (wanted[0] === "_next") return start || wanted.length > 1;
   return served.some((parts) => {
     for (const [index, part] of parts.entries()) {
       if (part.any === "all") return true;

@@ -31,11 +31,12 @@ with any other element, such as a call, is not a list of addresses.
 - the address of a `page` or `route` file under `src/app`. A route group and a slot add
   no segment. `[id]` takes any one segment, `[...rest]` one or more, `[[...rest]]` none
   or more. A file in a private folder or an intercepting route opens no address.
-- the `source` of a redirect or rewrite in `next.config.ts`. A source that holds a
-  pattern other than `:name`, `:name+` and `:name*`, or that is no text, fails by name.
-  So do redirects that a name or a call brings in (`...MORE`, `return MORE`).
-  A name or a call inside a condition, or a name that stands as an entry, is not read and
-  gives no message. A spread inside an entry (`has: [...H]`) fails too.
+- the `source` of a redirect or rewrite in `next.config.ts`. `:name` takes any one
+  segment. `:name+` takes one or more and `:name*` none or more, each as the last segment.
+  A source with any other pattern, such as `:name?`, fails by name.
+  The redirects are read where the function returns them: in arrays, spread arrays and both
+  sides of a choice (`on ? [...] : []`). Redirects that a name, a call or another form brings
+  in fail by name.
 - a file in `public/`
 - an icon, an image for links, `robots`, `sitemap` or `manifest` in the root of `src/app`, as a
   file or as code (`icon.tsx` opens `/icon`)
