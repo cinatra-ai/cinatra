@@ -604,6 +604,8 @@ describe("POST /check", () => {
     finish({ state: "checked", findings: [] });
     // Resolves once the connection has closed, which only the server has begun.
     await socket.answer;
+    // Closed with the rest unread, not after serving it.
+    expect(seen).toBeLessThan(10_000);
     expect(given).toEqual(["abcd"]);
     expect(await ask(port, { body: small() })).toEqual(reply(200, clean));
     expect(given).toEqual(["abcd", latin1(small())]);
