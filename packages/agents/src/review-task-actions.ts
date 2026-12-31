@@ -3,7 +3,7 @@ import { choiceRetryPayload } from "./orchestrator-gate-predicate";
 import { randomUUID } from "node:crypto";
 import { CINATRA_PUBLISH_DECISION_MESSAGE_KEY } from "@/lib/agent-run-token";
 import { GateNotPendingError, PAUSE_SEND_LEASE_SECONDS, RunTransitionError } from "./run-status";
-import { assertNoOpenPublishDecision, publishHoldFault } from "./publish-decision-actions";
+import { assertNoOpenPublishDecision, publishHoldFault, runWaitsAtPublishDecision } from "./publish-decision-actions";
 
 import { sql, type SQL } from "drizzle-orm";
 
@@ -390,6 +390,19 @@ export async function approveReviewTaskInternal(
         runId,
         currentStatus: run.status,
         message: `Setup approval rejected: run ${runId} is not pending_approval (current status: ${run.status})`,
+      });
+    }
+
+    // cinatra#6469: the status alone does not say that the run waits at its setup. A run that waits for the review of its
+    // output, or at a publish decision, asks no setup question: only that review or that decision lets it go on.
+    const { isParkedOnProducedReview } = await import("./run-produced-review-hold");
+    const waitsElsewhere = isParkedOnProducedReview(run)
+      || await runWaitsAtPublishDecision(run).catch((err: unknown) => { throw publishHoldFault(err); });
+    if (waitsElsewhere) {
+      throw new GateNotPendingError({
+        runId,
+        currentStatus: run.status,
+        message: `Setup approval rejected: run ${runId} does not wait at its setup (current status: ${run.status})`,
       });
     }
 
@@ -802,6 +815,7 @@ export async function approveReviewTaskInternal(
       runId,
       inputParamsMerge,
       sessionAuthorityFromResolvedRole(run.orgId, setupRole),
+      { readAt: { pauseGeneration: run.pauseGeneration } },
     );
 
     // cinatra#3585 — A FRESH JOB ID PER CONFIRMATION, NEVER ONE A RUN CAN
