@@ -589,6 +589,22 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      each component, one written in place in `nodes` too. A model step written in
      place is left to `flow.model-step-not-read`. None of these rules reads a model
      step of a flow written in place under `flows` or `context_providers`.
+     Five more (cinatra#7021, `agent-flow-runtime.mjs`) name what the flow service
+     does not load or run, and what only the roads on which an agent is written
+     refuse before that. Two read the whole document:
+     `flow.placeholder-condition-form` (OAS-RUNTIME-002) each text, and
+     `flow.number-default-whole` (OAS-RUNTIME-003) each object with a title and a
+     type. Three read the root flow and each flow below it, in
+     `$referenced_components` or `subflow`, with the steps in its own
+     `$referenced_components`: `flow.step-inputs-not-as-used` (OAS-RUNTIME-001) and
+     `flow.run-id-not-supplied` (OAS-RUNTIME-004) the ApiNodes,
+     `flow.output-without-source` (OAS-RUNTIME-005) the first end node. They judge as
+     those roads do. So they do not read a flow or a step written in place elsewhere, nor
+     a second end node, and they warn for some flows that the flow service may take: an
+     output or a run id from a start step that does not stand in the
+     `$referenced_components` of the same flow, a placeholder with a line break inside its
+     braces, a condition whose own texts hold a question mark and then a colon, and a
+     default written `10.0`, which is read as the whole number 10.
    - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):
      `flow.publish-list-row`, `flow.step-reached-again`, `flow.two-steps-of-one-kind`,
      `flow.publish-step-without-item` and `flow.name-defined-twice`. They read every `cinatra/*.json` whose root is

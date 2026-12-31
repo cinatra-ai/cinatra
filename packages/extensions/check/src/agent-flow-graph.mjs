@@ -2,7 +2,8 @@
 // its start and end node, its ApiNodes with the text their placeholders stand
 // in, and its data edges. The rules that need the graph read it from here: those
 // of agent-flow-runtime.mjs and those that are still in the app
-// (packages/agents/src/validate-oas-runtime-invariants.ts, cinatra#7021).
+// (packages/agents/src/validate-oas-runtime-invariants.ts, cinatra#7021). It takes
+// any document: a value of another type than expected is left out.
 
 import { extractDefaultedTitles, extractStartStringList, resolveComponentRef } from "./agent-flow-inputs.mjs";
 
@@ -130,8 +131,7 @@ function* walkFlows(node, visited) {
  * @returns {FlowComponent | null}
  */
 export function extractFlow(raw) {
-  const flowId =
-    typeof raw.id === "string" ? raw.id : /** @type {string} */ (raw.name) ?? "<unknown>";
+  const flowId = [raw.id, raw.name].find((name) => typeof name === "string") ?? "<unknown>";
   const flowInputs = Array.isArray(raw.inputs) ? raw.inputs : [];
   const flowInputTitles = flowInputs
     .filter(isPlainObject)

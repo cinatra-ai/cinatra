@@ -1,9 +1,9 @@
-// What the runtime of the flows refuses when it loads an agent's flow document
+// What the runtime of the flows refuses when it loads or runs an agent's flow document
 // (cinatra/oas.json), read from the document alone: OAS-RUNTIME-001 to 005 and
-// the input gates of OAS-RUNTIME-013. The
-// app's authoring roads read them from here
+// the input gates of OAS-RUNTIME-013. The app's authoring roads refuse by them
 // (packages/agents/src/validate-oas-runtime-invariants.ts, which describes each
-// code; cinatra#7021).
+// code), and the check of a file list and the CI gate give 001 to 005 as warnings
+// (cinatra#7021).
 
 import { gateLabel } from "./agent-flow.mjs";
 import { inferPlaceholderSet, isPlainObject, walkComponentObjects } from "./agent-flow-graph.mjs";
@@ -44,8 +44,9 @@ function findJsTernaryPlaceholder(text) {
       if (q !== -1 && inner.indexOf(":", q + 1) !== -1) {
         return text.slice(open, j + 2);
       }
-      // Not a ternary placeholder; keep scanning for a `{{` start after this one.
-      i = open + 2;
+      // Not a ternary placeholder. A later `{{` start within this body ends at the
+      // same `}}` and holds a part of the same text, so none of them is one either.
+      i = j + 2;
     } else {
       // No `}}` close before the next `}` (or end of string). The span
       // [open, j) contains no `}`, so no `{{` start within it can close either;
