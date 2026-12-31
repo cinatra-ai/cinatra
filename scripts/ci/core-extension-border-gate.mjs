@@ -6513,6 +6513,7 @@ export const VENDOR_MODULE_CONSTANT_RULE = "vendor-name-in-module-constant";
 export const VENDOR_LOCAL_FUNCTION_RULE = "vendor-name-in-local-function";
 export const VENDOR_PERMITTED_VALUE_RULE = "vendor-name-in-permitted-value";
 export const VENDOR_CALL_ARGUMENT_RULE = "vendor-name-in-call-argument";
+export const VENDOR_CALL_OBJECT_RULE = "vendor-name-in-call-object";
 export const VENDOR_RAW_SQL_TABLE_RULE = "vendor-name-in-raw-sql-table";
 export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
 
@@ -6731,14 +6732,19 @@ function firstArgumentIsExempt(call) {
     ["literal", "default", "describe"].includes(schemaMethod(call));
 }
 
+/** The name a call or a `new` is written with: the last part of a chain, else `a call`. */
+function calledName(call) {
+  const callee = unwrap(call.expression);
+  return ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : "a call";
+}
+
 /** One finding per called name and plain string argument of a file, for calls and `new`. */
 function callArgumentFindings(file, sf, combined, baselineKeys) {
   const out = [];
   const seen = new Set();
   const visit = (n) => {
     if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
-      const callee = unwrap(n.expression);
-      const called = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : "a call";
+      const called = calledName(n);
       for (const arg of (n.arguments ?? []).slice(firstArgumentIsExempt(n) ? 1 : 0)) {
         const value = nameValue(arg);
         if (value === null) continue;
@@ -6758,6 +6764,40 @@ function callArgumentFindings(file, sf, combined, baselineKeys) {
   return out;
 }
 
+/** The property values in an object as written, also in the objects it holds. A list, a function and
+ *  every other value end the reading. */
+function objectValues(node) {
+  const n = unwrap(node);
+  if (!n || !ts.isObjectLiteralExpression(n)) return [];
+  return n.properties.filter(ts.isPropertyAssignment).flatMap((p) => [p.initializer, ...objectValues(p.initializer)]);
+}
+
+/** One finding per called name and plain string in an object that is written as an argument, for calls
+ *  and `new`. */
+function callObjectFindings(file, sf, combined, baselineKeys) {
+  const out = [];
+  const seen = new Set();
+  const visit = (n) => {
+    if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
+      for (const node of (n.arguments ?? []).flatMap(objectValues)) {
+        const value = nameValue(node);
+        if (value === null) continue;
+        const label = `object value ${value.replace(/\p{Cc}/gu, "")} of ${calledName(n)}`;
+        if (seen.has(label)) continue;
+        seen.add(label);
+        const names = positionMatches(value, combined);
+        if (names.length) out.push(positionFinding({
+          rule: VENDOR_CALL_OBJECT_RULE, file, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+          label, message: "core hands a call an object with a value named after an outside vendor",
+        }, names, combined, baselineKeys));
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
 /** Read host ids throughout the file and SDK members in declarations and written types. */
 function vendorCodePositions(file, text, combined, baselineKeys) {
   const sf = parseLiteralRuleFile(file, text);
@@ -6767,6 +6807,7 @@ function vendorCodePositions(file, text, combined, baselineKeys) {
   out.push(...localFunctionFindings(file, text, sf, combined, baselineKeys));
   out.push(...permittedValueFindings(file, sf, combined, baselineKeys));
   out.push(...callArgumentFindings(file, sf, combined, baselineKeys));
+  out.push(...callObjectFindings(file, sf, combined, baselineKeys));
   const seen = new Set();
   const add = (node, rule, kind, name) => {
     const label = kind + keyPart(name);
@@ -7236,6 +7277,8 @@ export const KNOWN_RULES = new Set([
   "extension-picture-table-in-core",
   // cinatra#7326: a table that raw SQL declares.
   "vendor-name-in-raw-sql-table",
+  // cinatra#7326: a value in an object that core hands to a call.
+  "vendor-name-in-call-object",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that

@@ -2265,8 +2265,8 @@ comparison and the same limits:
 - file, folder, route, table, job and export names, and the imports of modules so named, carry the name
   as whole word parts
 - so do the positions of the next sections: SDK members, host service ids, package folders, module
-  imports, module constants, local functions, permitted values, call arguments, type unions, tables in
-  raw SQL and stack files
+  imports, module constants, local functions, permitted values, call arguments, objects of a call, type
+  unions, tables in raw SQL and stack files
 - an address in core names it as a segment
 
 Stated limit: a plain name that is also an English word, such as `twenty`, is reported in these places
@@ -2576,7 +2576,8 @@ In the same product code roots, the gate reads the plain strings that core hands
 | `new QuotaError("quill")` | yes |
 | ``getSurface(`quill`)`` without a substitution | yes |
 | `text("quill_id")` and other names of tables, columns and indexes in the query builder | yes |
-| A string in a list or an object that is handed over | no |
+| A string in an object that is handed over | no, `vendor-name-in-call-object` reads it |
+| A string in a list that is handed over | no |
 | A template with a substitution, a joined string, or a name in place of the string | no |
 | A text with whitespace or a web link | no |
 | The address, the first argument, of `import("…")`, `require("…")` and `require.resolve("…")`, also written `module.require` | no, that is an import |
@@ -2589,6 +2590,41 @@ In the same product code roots, the gate reads the plain strings that core hands
 Parentheses, `as`, `satisfies`, `<T>` and `!` around a value or any part of the call change nothing.
 Each value gives one place per called name and file, with the whole word and ledger rules above.
 Control characters are left out of the recorded name.
+
+### `vendor-name-in-call-object` (cinatra#7326)
+
+In the same product code roots, the gate reads the property values in an object that is written directly
+as an argument of a call or of `new`, and in the objects written inside it. Only a value that is a plain
+string counts.
+
+| Written form | Example | Result |
+| --- | --- | --- |
+| A property value of the object | `connect({ provider: "quill" })` | finding |
+| The object in any position of the arguments, at any depth of the file | `connect(1, { provider: "quill" })` | finding |
+| A call of a member, also in a chain | `port?.connect?.({ provider: "quill" })` | finding |
+| An object handed to `new` | `new connect({ provider: "quill" })` | finding |
+| An object inside the object | `connect({ from: { provider: "quill" } })` | finding |
+| A template without a substitution | ``connect({ provider: `quill` })`` | finding |
+| The name as whole word parts, in any writing | `connect({ code: "quill-not-ready" })` | finding |
+| A longer word that only holds the letters | `connect({ provider: "quilling" })` | none |
+| A text with whitespace or a web link | `connect({ title: "Use quill" })` | none |
+| The name of a property | `connect({ quill: 1 })` | none |
+| An object that is not written in the call | `const a = { provider: "quill" }; connect(a)` | none |
+| A string in a function inside the object | `connect({ run() { return "quill"; } })` | none |
+| A string in a list, also in a list inside the object | `connect({ providers: ["quill"] })` | not read |
+| An object in a list | `connect([{ provider: "quill" }])` | not read |
+| An attribute of a component | `<Connect provider="quill" />` | not read |
+| A spread, a condition, a joined string or a template with a substitution as the value | `connect({ provider: on ? "quill" : "" })` | not read |
+
+Parentheses, `as`, `satisfies`, `<T>` and `!` around a value, an object or any part of the call change
+nothing. A call inside the object is read as a call of its own. Each value gives one place per called name
+and file, with the whole word and ledger rules above; the names of the properties are not part of it. This
+rule looks at no other rule: a place that another rule also records stands in both lists, and goes from
+both when it is removed. Two recorded places name the origin of an imported agent and stay in core.
+
+The next stage covers lists, attributes of a component, a single string type outside a union, and the
+names of indexes, constraints and columns in raw SQL. Spreads, conditions, joined strings and templates
+with a substitution are stated limits.
 
 ### Vendor names in stack files (cinatra#7328, stages 1 and 3–5)
 
