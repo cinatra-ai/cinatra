@@ -1230,7 +1230,7 @@ export async function upsertSkill(input: {
   if (input.type === "agent" && !input.storagePackagePath) {
     agentStoragePath = deriveAgentStoragePathFromPackageName(input.packageName);
   }
-  const kept = input.editStored ? await readStoredSkillForEdit(existingCatalog.skills, skillId, getSkillStoreRootPath(), input) : undefined;
+  const kept = input.editStored ? await readStoredSkillForEdit(existingSkill, getSkillStoreRootPath(), input) : undefined;
   const skillDiskDir = kept ? path.dirname(kept.filePath) : getSkillDiskDir(
     input.type,
     input.storagePackagePath ?? agentStoragePath ?? packageSlug,
@@ -1288,7 +1288,7 @@ export async function upsertSkill(input: {
     throw new Error("Skill write path is outside the canonical skill store root.");
   }
 
-  if (input.editStored) assertNoOtherSkillHasFile(existingCatalog.skills, skillId, skillFilePath);
+  if (input.editStored) { assertLeafNotSymlink(skillFilePath); assertNoOtherSkillHasFile(existingCatalog.skills, skillId, skillFilePath); await mkdir(skillDiskDir, { recursive: true }); }
   const defaultDescription = isPersonal
     ? `Custom skill for ${input.agentId ?? "this agent"}.`
     : "User-created skill.";

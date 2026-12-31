@@ -23,7 +23,7 @@
  * CINATRA_DB_INTEGRATION_TESTS=1.
  */
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
@@ -984,6 +984,7 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     const text = "---\nname: outline\ndescription: Write outlines\n---\nUse numbered headings.\n";
     const delivered = "---\nname: outline\ndescription: Write outlines\n---\nSee [the guide](references/guide.md).\n";
     const files = { "SKILL.md": delivered, "references/guide.md": "# Guide\n", "references/more/list.md": "- one\n" };
+    const bundleOf = (set: Record<string, string>) => Object.entries(set).map(([path, body]) => ({ path, bytes: Buffer.from(body), isRouter: path === "SKILL.md" }));
     const inUse = { error: "Another skill uses the same file, so this skill was not changed." };
     const teamOnly = {
       runListVisibility: ["team:group"], runDataVisibility: ["team:group"], runExecuteVisibility: ["team:group"], allowRunSharing: false,
@@ -999,7 +1000,8 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     const rows = () => {
       const byId = (left: Record<string, unknown>, right: Record<string, unknown>) => (String(left.id) < String(right.id) ? -1 : 1);
       const { skills, skillPackages: packages } = db.readSkillCatalogFromDatabase();
-      return { skills: [...skills].sort(byId), skillPackages: [...packages].sort(byId) };
+      // A rebuild writes a missing mark of a personal skill as false.
+      return { skills: skills.map((row): Record<string, unknown> => ({ ...row, isCustomSkill: row.isCustomSkill === true })).sort(byId), skillPackages: [...packages].sort(byId) };
     };
     function stored(id: string) {
       const row = rows().skills.find((skill) => skill.id === id);
@@ -1010,8 +1012,7 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     function untouched(id: string) {
       const { content: _content, updatedAt: _updatedAt, source, ...row } = stored(id);
       const { revision: _revision, ...place } = (source ?? {}) as Record<string, unknown>;
-      // A rebuild writes the missing mark of a personal skill as false.
-      return { row: { ...row, isCustomSkill: row.isCustomSkill === true }, place, packages: rows().skillPackages };
+      return { row, place, packages: rows().skillPackages };
     }
     function patchSkill(id: string, patch: Record<string, unknown> | null) {
       const { skills, skillPackages: packages } = rows();
@@ -1030,6 +1031,11 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       const dir = dirname(stored(id).sourcePath);
       const entries = await Promise.all(Object.keys(files).map(async (name) => [name, await readFile(join(dir, name), "utf8")]));
       return Object.fromEntries(entries) as Record<string, string>;
+    }
+    /** The files of the current revision, as recorded in the database. */
+    async function recorded(id: string) {
+      const { readCurrentSkillBundleFromDatabase } = await import("../../skill-bundle-store");
+      return Object.fromEntries(readCurrentSkillBundleFromDatabase(id)!.files.map((file) => [file.path, file.bytes.toString("utf8")]));
     }
     async function edit(skillId: string, input: { userId?: string; platformRole?: string; description?: string; atRightsCheck?: () => void } = {}) {
       const { createSkillsPrimitiveHandlers } = await import("../../../../packages/skills/src/mcp/handlers");
@@ -1064,7 +1070,10 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     async function expectOnlyTextChanged(id: string, others: Record<string, string>) {
       await sync();
       const before = untouched(id);
+      const recordedBefore = await recorded(id);
+      if (Object.keys(others).length > 0) expect(recordedBefore).toEqual(others);
       expect(await edit(id)).toMatchObject({ id, content: text });
+      expect(await recorded(id)).toEqual({ ...recordedBefore, "SKILL.md": text });
       for (const rebuild of [async () => undefined, sync]) {
         await rebuild();
         expect(stored(id).content).toBe(text);
@@ -1090,7 +1099,7 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       const { upsertSkill, writeSkillAccessPolicy } = await store();
       const agentId = `@acme/${token.split(":")[0]}-agent`;
       const { id, sourcePath } = await upsertSkill({
-        type: "agent", packageName: agentId, agentId, name: "outline", content: delivered, prefillText: "-",
+        type: "agent", packageName: agentId, agentId, name: "outline", content: delivered, prefillText: "-", bundleFiles: bundleOf(files),
         skillId: `custom:${agentId.slice(1).replace("/", "-")}:outline`,
       });
       await writeFiles(dirname(sourcePath!), files);
@@ -1113,8 +1122,10 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     }, 120_000);
 
     it("records each save, with the files of the skill and without a skill in a folder below", async () => {
-      const { readCurrentSkillBundleFromDatabase, readSkillBundleHeadFromDatabase } = await import("../../skill-bundle-store");
-      const { id, sourcePath } = await (await store()).createSkillFromTemplate({ name: "Holder", packageName: "Nested", content: delivered });
+      const { readSkillBundleHeadFromDatabase } = await import("../../skill-bundle-store");
+      const { id, sourcePath } = await (await store()).upsertSkill({
+        type: "team", packageName: "Nested", name: "Holder", content: delivered, prefillText: "-", bundleFiles: bundleOf(files),
+      });
       await writeFiles(dirname(sourcePath!), files);
       const below = await fromExtension("nested/holder", "@nested/holder:outline");
       expect(stored(below.id).sourcePath).toBe(join(dirname(sourcePath!), "skills/outline/SKILL.md"));
@@ -1122,9 +1133,94 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       for (const saves of [2, 3]) {
         expect(await edit(id)).toMatchObject({ id });
         expect(revisions.add(readSkillBundleHeadFromDatabase(id)!.revisionId).size).toBe(saves);
-        expect(readCurrentSkillBundleFromDatabase(id)!.files.map((file) => file.path).sort()).toEqual(Object.keys(files).sort());
+        expect(await recorded(id)).toEqual({ ...files, "SKILL.md": text });
       }
       expect(await filesOf(below.id)).toEqual(files);
+    }, 120_000);
+
+    it("records the files that a rollback restored, not those in the folder", async () => {
+      const { upsertSkill } = await store();
+      const { readSkillBundleHeadFromDatabase } = await import("../../skill-bundle-store");
+      const save = (set: Record<string, string>, skillId?: string) => upsertSkill({
+        type: "team", packageName: "Rolled", name: "Back", content: set["SKILL.md"]!, prefillText: "-", bundleFiles: bundleOf(set), skillId,
+      });
+      const { id, sourcePath } = await save(files);
+      const { revisionId } = readSkillBundleHeadFromDatabase(id)!;
+      const newer = { "SKILL.md": delivered + "Newer.\n", "references/guide.md": "# Newer guide\n", "references/added.md": "Added.\n" };
+      await save(newer, id);
+      await writeFiles(dirname(sourcePath!), newer);
+      const { rollbackCustomSkill } = await import("../../../../packages/skills/src/rollback");
+      await rollbackCustomSkill({ skillId: id, targetRevisionId: revisionId, actor: { principalId: "admin", principalType: "HumanUser", platformRole: "platform_admin", roles: [], organizationId: "org" } as never });
+      expect(await recorded(id)).toEqual(files);
+
+      await rm(sourcePath!);
+      expect(await edit(id)).toMatchObject({ id, sourcePath });
+      expect(await recorded(id)).toEqual({ ...files, "SKILL.md": text });
+      expect(await readFile(sourcePath!, "utf8")).toBe(text);
+      expect(await readFile(join(dirname(sourcePath!), "references/added.md"), "utf8")).toBe("Added.\n");
+    }, 120_000);
+
+    it("leaves a skill of an extension a skill of it when an edit is rolled back", async () => {
+      const { id } = await fromExtension("acme/undone", "@acme/undone:outline");
+      const { readSkillBundleHeadFromDatabase } = await import("../../skill-bundle-store");
+      const before = untouched(id);
+      const { revisionId } = readSkillBundleHeadFromDatabase(id)!;
+      expect(await edit(id)).toMatchObject({ content: text });
+      const { rollbackCustomSkill } = await import("../../../../packages/skills/src/rollback");
+      await rollbackCustomSkill({ skillId: id, targetRevisionId: revisionId, actor: { principalId: "admin", principalType: "HumanUser", platformRole: "platform_admin", roles: [], organizationId: "org" } as never });
+      await sync();
+      expect(stored(id).content).toBe(delivered);
+      expect(untouched(id)).toEqual(before);
+      expect(await recorded(id)).toEqual(files);
+    }, 120_000);
+
+    it.each(["folder", "file"])("writes nothing when another skill has the same file through a link to the %s", async (kind) => {
+      const { createSkillFromTemplate } = await store();
+      const create = (name: string) => createSkillFromTemplate({ name, packageName: `Linked ${kind}`, content: delivered });
+      const [one, two] = [await create("One"), await create("Two")];
+      await rm(kind === "folder" ? dirname(two.sourcePath!) : two.sourcePath!, { recursive: true });
+      if (kind === "folder") await symlink(dirname(one.sourcePath!), dirname(two.sourcePath!));
+      else await link(one.sourcePath!, two.sourcePath!);
+      await sync();
+      const before = rows();
+      for (const { id } of [one, two]) {
+        expect(await edit(id)).toEqual(inUse);
+        expect(rows()).toEqual(before);
+        expect(await readFile(one.sourcePath!, "utf8")).toBe(delivered);
+      }
+      if (kind === "folder") {
+        await rm(one.sourcePath!);
+        for (const { id } of [one, two]) expect(await edit(id)).toEqual(inUse);
+      }
+    }, 120_000);
+
+    it("refuses a folder or a file that is a link, before it reads or writes anything", async () => {
+      const { createSkillFromTemplate } = await store();
+      const create = (name: string) => createSkillFromTemplate({ name, packageName: "Led away", content: delivered });
+      const [led, leaf, lost] = [await create("Led"), await create("Leaf"), await create("Lost")];
+      const outside = storePath + "-data/outside";
+      await writeFiles(outside, { "SKILL.md": delivered, "closed/a.md": "a" });
+      await rm(dirname(led.sourcePath!), { recursive: true });
+      await symlink(outside, dirname(led.sourcePath!));
+      const plain = join(storePath, "plain.md");
+      await writeFile(plain, delivered);
+      await rm(leaf.sourcePath!);
+      await symlink(plain, leaf.sourcePath!);
+      await rm(dirname(lost.sourcePath!), { recursive: true });
+      await symlink(join(storePath, "nowhere"), dirname(lost.sourcePath!));
+      await sync();
+      const before = rows();
+      // A look into this folder fails with another error.
+      await chmod(join(outside, "closed"), 0);
+      try {
+        await expect(edit(led.id)).rejects.toThrow("outside the canonical skill store root");
+      } finally {
+        await chmod(join(outside, "closed"), 0o755);
+      }
+      await expect(edit(leaf.id)).rejects.toThrow("leaf is a symlink");
+      await expect(edit(lost.id)).rejects.toThrow();
+      expect(rows()).toEqual(before);
+      for (const file of [join(outside, "SKILL.md"), plain]) expect(await readFile(file, "utf8")).toBe(delivered);
     }, 120_000);
 
     it("leaves a personal skill with its owner and its agent when an administrator edits it", async () => {
@@ -1172,6 +1268,8 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
         expect(rows()).toEqual(before);
         expect(await filesOf(id)).toEqual(files);
       }
+      await rm(team.sourcePath!);
+      expect(await edit(id)).toEqual(inUse);
     }, 120_000);
 
     it("saves a skill that lies outside the store in the store, unless another skill has that file", async () => {

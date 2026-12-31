@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type { SkillPackageDefinition } from "@cinatra-ai/sdk-extensions";
 import { AgentAuthPolicySchema } from "@cinatra-ai/agents/auth-policy";
@@ -1098,35 +1098,45 @@ export async function retryWhileSkillCatalogMoves<T>(write: () => Promise<T>, at
 /** The answer when the file for a skill's text belongs to another stored skill. */
 export const SKILL_FILE_IN_USE = "Another skill uses the same file, so this skill was not changed.";
 
+/** The real path of a file and, when it exists, its identity: a link to it has the same. */
+function realFile(filePath: string): { path: string; id?: string } {
+  let folder = path.resolve(filePath);
+  const missing: string[] = [];
+  while (!existsSync(folder) && path.dirname(folder) !== folder) {
+    missing.unshift(path.basename(folder));
+    folder = path.dirname(folder);
+  }
+  const real = path.join(realpathSync.native(folder), ...missing);
+  if (missing.length > 0) return { path: real };
+  const { dev, ino } = statSync(real, { bigint: true });
+  return { path: real, id: `${dev}:${ino}` };
+}
+
 export function assertNoOtherSkillHasFile(skills: readonly PersistedSkill[], skillId: string, filePath: string): void {
-  const file = path.resolve(filePath);
-  if (skills.some((other) => other.id !== skillId && other.sourcePath && path.resolve(other.sourcePath) === file)) {
-    throw new Error(SKILL_FILE_IN_USE);
+  const target = realFile(filePath);
+  for (const other of skills) {
+    if (other.id === skillId || !other.sourcePath) continue;
+    const file = realFile(other.sourcePath);
+    if (file.path === target.path || (file.id !== undefined && file.id === target.id)) throw new Error(SKILL_FILE_IN_USE);
   }
 }
 
 /**
  * A stored skill with a new text and description, all the rest of its row as it
- * is, and the files of its folder for the new revision, without the folder of
- * another stored skill in it. Undefined when its file lies outside the store:
- * such a skill gets a file in the store.
+ * is, and its recorded files for the new revision. The record decides, not the
+ * folder: a rollback leaves the folder as it was. Undefined when the file of the
+ * skill lies outside the store: such a skill gets a file in the store.
  */
 export async function readStoredSkillForEdit(
-  skills: readonly PersistedSkill[],
-  skillId: string,
+  stored: PersistedSkill | undefined,
   storeRoot: string,
   edit: { content: string; description?: string },
 ): Promise<{ skill: PersistedSkill; filePath: string; bundleFiles?: readonly UpsertBundleFile[] } | undefined> {
-  const stored = skills.find((skill) => skill.id === skillId);
   const filePath = path.resolve(stored?.sourcePath ?? "");
   if (!stored || path.basename(filePath) !== "SKILL.md" || !filePath.startsWith(path.resolve(storeRoot) + path.sep)) return undefined;
   const { content } = edit;
   const source = stored.source ?? buildSkillSourceForWrite({ ...stored, content });
-  const { readSkillDirectoryAsBundleFiles } = await import("@/lib/skill-bundle-store");
-  const files = existsSync(filePath) ? await readSkillDirectoryAsBundleFiles(filePath) : undefined;
-  const folder = path.dirname(filePath) + path.sep;
-  const otherFolders = skills.flatMap((other) => (other.id !== skillId && other.sourcePath ? [path.dirname(path.resolve(other.sourcePath)) + path.sep] : []))
-    .filter((other) => other !== folder && other.startsWith(folder));
+  const { readCurrentSkillBundleFromDatabase } = await import("@/lib/skill-bundle-store");
   return {
     skill: {
       ...stored,
@@ -1135,6 +1145,6 @@ export async function readStoredSkillForEdit(
       source: source && { ...source, revision: { ...source.revision, value: computeSkillSourceRevision(content) } },
     },
     filePath,
-    bundleFiles: files?.filter((file) => !otherFolders.some((other) => (folder + file.path).startsWith(other))),
+    bundleFiles: readCurrentSkillBundleFromDatabase(stored.id)?.files,
   };
 }

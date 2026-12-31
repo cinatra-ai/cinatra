@@ -124,6 +124,8 @@ export async function rollbackCustomSkill(input: {
       scope: existing.isCustomSkill ? existing.ownerUserId : existing.scope,
       isCustomSkill: existing.isCustomSkill || undefined,
       content: restoredContent,
+      // The recorded origin stays: a rebuild keeps the row of an extension by it.
+      origin: existing.source?.origin,
     }) ??
     existing.source ??
     null;
