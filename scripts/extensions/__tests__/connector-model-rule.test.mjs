@@ -5,12 +5,18 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { runConformanceGate } from "../conformance-gate.mjs";
 import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
 import * as rules from "../../../packages/extensions/check/src/conformance-rules.mjs";
 import { pinnedPacks, readPinnedPack } from "../../audit/lib/assert-extensions-cloned.mjs";
 import { optionalPackages, requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
+
+// The check is run with a list of made-up names, so that a new pin, which can take any name from the list that ships or
+// add one, changes no result here. One test below reads the list that ships and compares it with the pins.
+vi.mock("../../../packages/extensions/check/src/model-provider-facts.mjs", () => ({
+  PINNED_MODEL_FACTS: { libraries: ["@spark/sdk"], hosts: ["api.spark.example"] },
+}));
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const RULE = "connector.asks-model";
@@ -656,7 +662,7 @@ describe("the pinned extensions", () => {
 
   it("the list that ships with the check is what the pinned providers name", async () => {
     // red-first-expect: Cannot find module
-    const { PINNED_MODEL_FACTS } = await shippedList();
+    const { PINNED_MODEL_FACTS } = await vi.importActual("../../../packages/extensions/check/src/model-provider-facts.mjs");
     expectListOfPins(PINNED_MODEL_FACTS);
   }, 120_000);
 
@@ -665,17 +671,11 @@ describe("the pinned extensions", () => {
   }, 120_000);
 });
 
-// Read inside each test: the list is new with this rule, and the file's other tests run without it.
-const shippedList = () => import("../../../packages/extensions/check/src/model-provider-facts.mjs");
-
 describe.each([
   ["a list of files", listed],
   ["an extension repository", repository],
-])("a connector that uses what a pinned model provider names, read by the check of %s", (_road, refused) => {
-  const named = async () => {
-    const { PINNED_MODEL_FACTS } = await shippedList();
-    return { library: PINNED_MODEL_FACTS.libraries[0], host: PINNED_MODEL_FACTS.hosts[0] };
-  };
+])("a connector that uses what the list names, read by the check of %s", (_road, refused) => {
+  const names = { library: "@spark/sdk", host: "api.spark.example" };
   const load = (library) => `import Client from ${JSON.stringify(library)};\nexport default Client;\n`;
 
   it.each([
@@ -685,15 +685,14 @@ describe.each([
     ["an address", (_library, host) => `export const BASE = ${JSON.stringify(`https://${host}/v1`)};\n`, "host"],
     ["the start of a template", (_library, host) => "export const at = (p: string) => `https://" + host + "/v1/${p}`;\n", "host"],
     ["the host as a whole string", (_library, host) => `export const options = { hostname: ${JSON.stringify(host)} };\n`, "host"],
-  ])("is refused with %s", async (_what, code, kind) => {
-    // red-first-expect: Cannot find module
-    const names = await named();
+  ])("is refused with %s", (_what, code, kind) => {
+    // red-first-expect: to deeply equal
     expect(refused(connector(code(names.library, names.host)))).toEqual([["src/index.ts", `${kind} ${names[kind]}`]]);
   });
 
-  it("passes with a sentence that begins with an address of a listed host, also one whose first part ends in a blank", async () => {
-    // red-first-expect: Cannot find module
-    const { host } = await named();
+  // red-first-pin: passes with a sentence that begins with an address of a listed host, also one whose first part ends in a blank
+  it("passes with a sentence that begins with an address of a listed host, also one whose first part ends in a blank", () => {
+    const { host } = names;
     const template = "export const help = (d: string) => `https://" + host + "/help ${d}`;\n";
     const plain = `export const hint = ${JSON.stringify(`https://${host}/help has the whole story`)};\n`;
     expect(refused(connector(template))).toEqual([]);
@@ -705,20 +704,18 @@ describe.each([
     ["a folder left out", "!docs/(drafts)"],
     // npm reads this one as a pattern that publishes; the check does not (a stated gap).
     ["a pattern with a group", "!(docs)"],
-  ])("does not read an unpublished file when `files` holds %s as an entry that starts with !", async (_what, entry) => {
-    // red-first-expect: Cannot find module
-    const { library } = await named();
+  ])("does not read an unpublished file when `files` holds %s as an entry that starts with !", (_what, entry) => {
+    // red-first-expect: to deeply equal
+    const { library } = names;
     const manifest = { files: ["src", "cinatra", entry] };
     expect(refused(connector(NONE, { manifest, more: { "tools/client.ts": load(library) } }))).toEqual([]);
     expect(refused(connector(NONE, { manifest, more: { "src/client.ts": load(library) } }))).toEqual([["src/client.ts", `library ${library}`]]);
   });
 });
 
-describe("a connector that declares a library of a pinned model provider", () => {
-  it.each(["dependencies", "optionalDependencies", "peerDependencies"])("is refused for %s by the check of a list of files", async (field) => {
-    // red-first-expect: Cannot find module
-    const { PINNED_MODEL_FACTS } = await shippedList();
-    const library = PINNED_MODEL_FACTS.libraries[0];
-    expect(listed(connector(NONE, { manifest: { [field]: { [library]: "^1.0.0" } } }))).toEqual([["package.json", `${field} ${library}`]]);
+describe("a connector that declares a library of the list", () => {
+  it.each(["dependencies", "optionalDependencies", "peerDependencies"])("is refused for %s by the check of a list of files", (field) => {
+    // red-first-expect: to deeply equal
+    expect(listed(connector(NONE, { manifest: { [field]: { "@spark/sdk": "^1.0.0" } } }))).toEqual([["package.json", `${field} @spark/sdk`]]);
   });
 });

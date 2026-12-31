@@ -2406,7 +2406,9 @@ describe("cinatra#5331 — the parser the UI imports rule reads with", () => {
       ...more,
     });
   const sparseRun = (kind, withParser, more) => {
-    const sdkRoot = realpathSync(sdkRootFrom());
+    // The checker's copy gets a list of made-up names, so that a new pin changes no result here.
+    const list = 'export const PINNED_MODEL_FACTS = { libraries: ["@spark/sdk"], hosts: ["api.spark.example"] };\n';
+    const sdkRoot = realpathSync(sdkRootFrom((files) => ({ ...files, "packages/extensions/check/src/model-provider-facts.mjs": list })));
     if (withParser) installParser(sdkRoot);
     const pkgDir = fixture(kind, more);
     try {
@@ -2443,27 +2445,19 @@ describe("cinatra#5331 — the parser the UI imports rule reads with", () => {
     const run = sparseRun("connector", false, { ...whole(manifest), ...more });
     return { status: run.status, blocking: JSON.parse(run.stdout).blocking.map((f) => [f.rule, f.file, f.item]) };
   };
-  // Read inside each test: the list is new with this rule, and the file's other tests run without it. The names are the list's own, so a new pin can change them.
-  const named = async () => {
-    const { PINNED_MODEL_FACTS } = await import("../../../packages/extensions/check/src/model-provider-facts.mjs");
-    return { library: PINNED_MODEL_FACTS.libraries[0], host: PINNED_MODEL_FACTS.hosts[0] };
-  };
-  it("without the parser package the model rule finds nothing in a connector that only mentions a provider", async () => {
-    // red-first-expect: Cannot find module
-    const { library, host } = await named();
-    const code = `// import Client from "${library}"\n// see https://${host}/v1\nimport type Client from "${library}";\nexport const help = 'import Client from "${library}"';\nexport const entry = { "${library}": { rank: 1 } };\n`;
+  // red-first-pin: without the parser package the model rule finds nothing in a connector that only mentions a provider
+  it("without the parser package the model rule finds nothing in a connector that only mentions a provider", () => {
+    const code = '// import Client from "@spark/sdk"\n// see https://api.spark.example/v1\nimport type Client from "@spark/sdk";\nexport const help = \'import Client from "@spark/sdk"\';\nexport const entry = { "@spark/sdk": { rank: 1 } };\n';
     expect(bareConnector({ "src/ask.ts": code })).toEqual({ status: 1, blocking: [NO_START] });
   });
-  it("without the parser package an import and an address in code are not read", async () => {
-    // red-first-expect: Cannot find module
-    const { library, host } = await named();
-    const code = `import Client from "${library}";\nexport const at = () => [Client, "https://${host}/v1"];\n`;
+  // red-first-pin: without the parser package an import and an address in code are not read
+  it("without the parser package an import and an address in code are not read", () => {
+    const code = 'import Client from "@spark/sdk";\nexport const at = () => [Client, "https://api.spark.example/v1"];\n';
     expect(bareConnector({ "src/ask.ts": code })).toEqual({ status: 1, blocking: [NO_START] });
   });
-  it("without the parser package a declared library of a pinned model provider is still refused", async () => {
-    // red-first-expect: Cannot find module
-    const { library } = await named();
-    expect(bareConnector({}, { dependencies: { [library]: "^1.0.0" } })).toEqual({ status: 1, blocking: [NO_START, ["connector.asks-model", "package.json", `dependencies ${library}`]] });
+  it("without the parser package a declared library of the list is still refused", () => {
+    // red-first-expect: to deeply equal
+    expect(bareConnector({}, { dependencies: { "@spark/sdk": "^1.0.0" } })).toEqual({ status: 1, blocking: [NO_START, ["connector.asks-model", "package.json", "dependencies @spark/sdk"]] });
   });
   // red-first-pin: without the parser package a file that names a model service fails closed with exit 2
   it("without the parser package a file that names a model service fails closed with exit 2", () => {

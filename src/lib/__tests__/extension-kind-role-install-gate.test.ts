@@ -5,9 +5,7 @@
 // and the same extension without the fault installs. cinatra#3828 adds the agent
 // role rules, judged by the effective kind.
 
-import { describe, it, expect, afterAll } from "vitest";
-
-import { PINNED_MODEL_FACTS } from "../../../packages/extensions/check/src/model-provider-facts.mjs";
+import { describe, it, expect, afterAll, vi } from "vitest";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -689,6 +687,11 @@ describe("install road × the manifest rules of the conformance check (cinatra#5
   });
 });
 
+// The installation reads a list of made-up names here, so that a new pin changes no result.
+vi.mock("../../../packages/extensions/check/src/model-provider-facts.mjs", () => ({
+  PINNED_MODEL_FACTS: { libraries: ["@spark/sdk"], hosts: ["api.spark.example"] },
+}));
+
 /** A declaration of a model provider as the manifest rules ask for it. */
 const LLM_PROVIDER = {
   abiVersion: 2,
@@ -699,27 +702,33 @@ const LLM_PROVIDER = {
   wizardEligible: false,
 };
 
-describe("install road × the connector model rule with the list of the pinned providers (cinatra#7999)", () => {
+describe("install road × the connector model rule (cinatra#7999)", () => {
   const ask = (library: string) => ({ "src/ask.ts": `// made up\nimport Client from ${JSON.stringify(library)};\nexport default Client;\n` });
 
-  it("refuses a library of a pinned provider, with the file", async () => {
-    const [library] = PINNED_MODEL_FACTS.libraries;
-    const r = await install(madeUpPackage(base(NAME, "connector"), ask(library!)), NAME);
-    expect((r.error as Error | null)?.message).toContain(`[${MORE_ROLE_RULES.connectorModel}] src/ask.ts: this connector uses the library `);
+  it("refuses a library of the list, with the file", async () => {
+    // red-first-expect: to contain
+    const r = await install(madeUpPackage(base(NAME, "connector"), ask("@spark/sdk")), NAME);
+    expect(String((r.error as Error | null)?.message)).toContain(`[${MORE_ROLE_RULES.connectorModel}] src/ask.ts: this connector uses the library `);
     expect(r.begun).toBe(0);
   });
 
-  it.each([["a declared provider", { llmProvider: LLM_PROVIDER }], ["any other connector", {}]])("refuses %s with a published file that does not parse, also one that nothing imports", async (_who, more) => {
-    // red-first-expect: to contain
-    const manifest = { ...base(NAME, "connector"), cinatra: { ...base(NAME, "connector").cinatra as object, ...more } };
-    const r = await install(madeUpPackage(manifest, { "src/broken.ts": "export const x = ;\n" }), NAME);
-    expect(String((r.error as Error | null)?.message)).toContain("src/broken.ts does not parse");
-    expect(r.begun).toBe(0);
+  const installBroken = async (more: Record<string, unknown>) => {
+    const r = await install(madeUpPackage(base(NAME, "connector", more), { "src/broken.ts": "export const x = ;\n" }), NAME);
+    return { message: String((r.error as Error | null)?.message), begun: r.begun };
+  };
+  it("refuses a connector with a published file that does not parse, also one that nothing imports", async () => {
+    // red-first-expect: to deeply equal
+    expect(await installBroken({})).toEqual({ message: expect.stringContaining("src/broken.ts does not parse"), begun: 0 });
+  });
+  // The assistant rule parses the files of a declared provider too, so it was refused before.
+  // red-first-pin: refuses a declared provider with a published file that does not parse, also one that nothing imports
+  it("refuses a declared provider with a published file that does not parse, also one that nothing imports", async () => {
+    expect(await installBroken({ llmProvider: LLM_PROVIDER })).toEqual({ message: expect.stringContaining("src/broken.ts does not parse"), begun: 0 });
   });
 
   // Each installation stands alone here, so this says nothing about one installed package reaching another: it shows
-  // that both are judged by the list that ships, which does not hold the common library.
-  it("a provider that lists a common library installs, and so does a connector that uses it: the list that ships judges each", async () => {
+  // that both are judged by the list, which does not hold the common library.
+  it("a provider that lists a common library installs, and so does a connector that uses it: the list judges each", async () => {
     const provider = madeUpPackage({ name: "@example-org/spark-connector", version: "1.0.0", dependencies: { zod: "^4.0.0" }, cinatra: { ...base(NAME, "connector").cinatra as object, serverExternalPackages: ["zod"], llmProvider: LLM_PROVIDER } });
     expect((await install(provider, "@example-org/spark-connector")).error).toBeNull();
     const r = await install(madeUpPackage(base(NAME, "connector"), ask("zod")), NAME);
