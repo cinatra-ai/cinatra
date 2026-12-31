@@ -243,6 +243,9 @@ describe("the server log", () => {
 
   const NAME = "@example-org/made-up-connector";
   const LINE = `[extension-check] ${NAME}@0.1.0: `;
+  // Outside `src/` and not published: only the second look parses it. Another file of a connector that does not parse refuses the package (cinatra#7999).
+  const unread = () =>
+    testPackage("connector-good", { "tools/a.mjs": 'export {};\nfetch("/api/chat"' }, (manifest) => void Object.assign(manifest, { files: ["src", "cinatra"] }));
   const roads: Array<[string, boolean | "repository"]> = [["the registry", false], ["an uploaded archive", true], ["a repository", "repository"]];
 
   // red-first-pin: has no line for a package without warnings from the registry
@@ -334,7 +337,7 @@ describe("the server log", () => {
 
   // red-first-expect: expected [] to have a length of 1
   it.each(roads)("has no line about a look that could not run for a package from %s that is refused later", async (_road, supplied) => {
-    const files = testPackage("connector-good", { "src/a.mjs": 'export {};\nfetch("/api/chat"' });
+    const files = unread();
     await expect((await run(files, supplied, { finalizeInstallOp: refuse })).attempt).rejects.toThrow("made-up refusal");
     expect(output.ofTheCheck()).toEqual([]);
     await install(files, supplied);
@@ -343,8 +346,8 @@ describe("the server log", () => {
 
   // red-first-expect: expected [] to deeply equal
   it.each(roads)("says that the look could not run, with the file it stopped at, for a package from %s", async (_road, supplied) => {
-    expect(await install(testPackage("connector-good", { "src/a.mjs": 'export {};\nfetch("/api/chat"' }), supplied)).toEqual({ state: "could-not-run" });
-    expect(output.ofTheCheck()).toEqual([`${LINE}could not run at src/a.mjs:2; this is no clean result`]);
+    expect(await install(unread(), supplied)).toEqual({ state: "could-not-run" });
+    expect(output.ofTheCheck()).toEqual([`${LINE}could not run at tools/a.mjs:2; this is no clean result`]);
   });
 
   // red-first-expect: expected [] to deeply equal
