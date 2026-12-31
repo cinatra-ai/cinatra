@@ -4,6 +4,11 @@ import type { ProjectGrant } from "@/lib/authz/actor-context";
 import { readProjectById } from "@/lib/projects-store-dao";
 import { assertProjectReadAccess } from "@/lib/sealed-room";
 
+/** The project a save or a new chat's turn names. Anything but a text names none. */
+export function readThreadProjectId(value: unknown): string | null {
+  return typeof value === "string" ? value.trim() || null : null;
+}
+
 /**
  * THE PROJECT A CONVERSATION IS CREATED IN IS CHECKED HERE (cinatra#2815 S3).
  *

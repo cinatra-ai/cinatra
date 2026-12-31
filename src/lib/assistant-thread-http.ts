@@ -18,7 +18,7 @@ import {
   isPlatformAdmin,
   resolveActorGrantsForUserInOrg,
 } from "@/lib/auth-session";
-import { refuseUnreachableThreadProject } from "@/lib/assistant-thread-project";
+import { readThreadProjectId, refuseUnreachableThreadProject } from "@/lib/assistant-thread-project";
 import type { ProjectGrant } from "@/lib/authz/actor-context";
 
 // ---------------------------------------------------------------------------
@@ -133,7 +133,7 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
   // The body's project, checked before anything is written. A project this
   // caller cannot reach is REFUSED here rather than frozen or dropped.
   const projectRefusal = await refuseUnreachableThreadProject({
-    projectId: typeof body.projectId === "string" ? body.projectId.trim() || null : null,
+    projectId: readThreadProjectId(body.projectId),
     orgId,
     projectGrants,
     isAdmin,

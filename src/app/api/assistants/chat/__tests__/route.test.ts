@@ -365,6 +365,89 @@ describe("POST /api/assistants/chat — authorization", () => {
     expect(createAssistantThread).toHaveBeenCalledWith(expect.objectContaining({ projectId: "grove" }));
   });
 
+  // Every value of the field, for every kind of signed-in request (cinatra#7070).
+  // Only a chat that this turn creates reads it.
+  const values: Array<[string, Record<string, unknown>]> = [
+    ["absent", {}],
+    ["null", { projectId: null }],
+    ["empty", { projectId: "  " }],
+    ["a number", { projectId: 7 }],
+    ["an object", { projectId: { id: "grove" } }],
+    ["a list", { projectId: ["grove"] }],
+    ["a readable project", { projectId: "grove" }],
+    ["a project without the right to read it", { projectId: "glade" }],
+    ["a project of another organization", { projectId: "forest" }],
+    ["no project", { projectId: "nowhere" }],
+    ["a long text", { projectId: "x".repeat(201) }],
+  ];
+  const requestWith = (field: Record<string, unknown>, assistant?: string) =>
+    chatReq({ threadId: "fern", messages: [{ role: "user", content: "hi" }], ...(assistant ? { assistant } : {}), ...field });
+  const projects = () => {
+    requireActorContext.mockResolvedValue({ projectGrants: [{ projectId: "grove" }, { projectId: "forest" }] });
+    readProjectById.mockImplementation(async (id: string) =>
+      ({ grove: { id, organizationId: "org-1" }, glade: { id, organizationId: "org-1" }, forest: { id, organizationId: "org-2" } })[id] ?? null);
+  };
+
+  it.each(values)("a turn of a stored chat ignores the project: %s", async (_name, field) => {
+    projects();
+    readChatThreadOwnershipById.mockReturnValue({ ownerUserId: "user-1", teamId: null });
+    getAssistantThread.mockReturnValue({ id: "fern", ownerUserId: "user-1", orgId: "org-1" });
+    const res = await POST(requestWith(field));
+    expect(res.status).toBe(200);
+    expect(await readSse(res)).toContain('"type":"RUN_FINISHED"');
+    expect(readProjectById).not.toHaveBeenCalled();
+    expect(createAssistantThread).not.toHaveBeenCalled();
+  });
+
+  it.each(values)("a refused request is refused as before: %s", async (_name, field) => {
+    projects();
+    readChatThreadOwnershipById.mockReturnValue({ ownerUserId: "someone-else", teamId: null });
+    expect((await POST(requestWith(field))).status).toBe(403);
+    getAuthSession.mockResolvedValue(null);
+    expect((await POST(requestWith(field))).status).toBe(401);
+    expect(readProjectById).not.toHaveBeenCalled();
+  });
+
+  it.each(values.flatMap(([name, field]) => [
+    [name, "the built-in assistant", field, undefined] as const,
+    [name, "a chosen assistant", field, "wordpress"] as const,
+  ]))("a new chat with %s, %s", async (name, _who, field, assistant) => {
+    projects();
+    const res = await POST(requestWith(field, assistant));
+    if (["a project without the right to read it", "a project of another organization", "no project", "a long text"].includes(name)) {
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: "Project not found" });
+      expect(createAssistantThread).not.toHaveBeenCalled();
+      expect(appendAssistantTurn).not.toHaveBeenCalled();
+      return;
+    }
+    expect(res.status).toBe(200);
+    expect(await readSse(res)).toContain('"type":"RUN_FINISHED"');
+    expect(createAssistantThread).toHaveBeenCalledTimes(1);
+    expect(createAssistantThread.mock.calls[0][0].projectId ?? null).toBe(name === "a readable project" ? "grove" : null);
+  });
+
+  it.each([
+    ["an administrator without an own right", "org-1", true, "glade", "glade"],
+    ["an administrator, a project of another organization", "org-1", true, "forest", null],
+    ["no active organization", null, false, "grove", null],
+    ["a project without an organization", "org-1", false, "meadow", null],
+    ["blanks around the id", "org-1", false, " grove ", "grove"],
+  ])("a new chat, %s", async (_name, org, admin, projectId, stored) => {
+    projects();
+    requireActorContext.mockResolvedValue({
+      projectGrants: admin ? [] : [{ projectId: "grove" }, { projectId: "meadow" }],
+    });
+    const read = readProjectById.getMockImplementation()!;
+    readProjectById.mockImplementation(async (id: string) => (id === "meadow" ? { id, organizationId: null } : read(id)));
+    getAuthSession.mockResolvedValue(sessionFor("user-1", org));
+    isPlatformAdmin.mockReturnValue(admin);
+    const res = await POST(requestWith({ projectId }));
+    expect(res.status).toBe(stored ? 200 : 404);
+    await readSse(res);
+    expect(createAssistantThread.mock.calls.map(([input]) => input.projectId)).toEqual(stored ? [stored] : []);
+  });
+
   it("claims an absent thread for the caller with the session org anchor", async () => {
     const res = await POST(chatReq({ threadId: "th-new", messages: [{ role: "user", content: "hi" }] }));
     expect(res.status).toBe(200);

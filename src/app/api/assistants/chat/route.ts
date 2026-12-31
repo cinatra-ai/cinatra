@@ -7,7 +7,7 @@ import { z } from "zod";
 // accepts is exactly a ref the resolver could have produced.
 import { LIFECYCLE_VIEW_REF_MAX_LENGTH } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import { getAuthSession, requireActorContext, isPlatformAdmin, resolveOrgRoleForUser } from "@/lib/auth-session";
-import { refuseUnreachableThreadProject } from "@/lib/assistant-thread-project";
+import { readThreadProjectId, refuseUnreachableThreadProject } from "@/lib/assistant-thread-project";
 import { describeLlmRuntimeUnavailability, runChatTurn, type ChatRequestMessage } from "@/app/api/chat/runner";
 import {
   authorizeThreadForTurn,
@@ -146,10 +146,9 @@ const chatMessageSchema = z
 const assistantChatBodySchema = z.object({
   threadId: z.string().max(200).regex(/\S/),
   messages: z.array(chatMessageSchema),
-  // The project a new chat was opened in (cinatra#7070). Read by the signed-in
-  // chat alone, checked as the save checks it, and only when this turn stores
-  // the chat.
-  projectId: z.string().trim().max(200).optional(),
+  // The project a new chat was opened in (cinatra#7070). No value is refused
+  // here: only the turn that creates a signed-in chat reads it, as the save does.
+  projectId: z.unknown().optional(),
   // OPTIONAL assistant selector (cinatra#1823, epic #1037 P4.1): the mention
   // handle of the registered assistant to drive this turn (e.g. "wordpress",
   // "drupal", "cinatra"). ABSENT = the built-in @cinatra binding (backward
@@ -769,7 +768,7 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
     return Response.json({ error: authz.error }, { status: authz.status });
   }
 
-  const projectId = (authz.needsStructuredRow && parsed.data.projectId) || null;
+  const projectId = authz.needsStructuredRow ? readThreadProjectId(parsed.data.projectId) : null;
   const projectRefusal = await refuseUnreachableThreadProject({
     projectId,
     orgId: sessionOrgId,

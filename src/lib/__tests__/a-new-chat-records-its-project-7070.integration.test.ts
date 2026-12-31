@@ -198,12 +198,13 @@ function save(id: string, projectId?: string) {
 async function turn(threadId: string, projectId?: string) {
   state.delivered = [];
   state.prompts = [];
+  const answers = () => listAssistantTurns(threadId).filter(({ role }) => role === "assistant");
+  const before = answers().map(({ id }) => id);
   const response = await POST(request("chat", { threadId, projectId, messages }));
   expect(response.status).toBe(200);
   await response.text();
   // A later answer that failed would still have received the skills.
-  const answers = listAssistantTurns(threadId).filter(({ role }) => role === "assistant");
-  expect(answers.at(-1)?.status).toBe("completed");
+  expect(answers().filter(({ id }) => !before.includes(id)).map(({ status }) => status)).toEqual(["completed"]);
   expect(state.delivered).toHaveLength(1);
   expect(state.prompts).toHaveLength(1);
   expect(state.prompts[0].includes(skill)).toBe(state.delivered[0].includes(skill));
