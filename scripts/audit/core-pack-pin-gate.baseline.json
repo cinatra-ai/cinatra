@@ -545,9 +545,6 @@
     "src/app/configuration/development/__tests__/tunnel-tab.test.tsx": {
       "@cinatra-ai/tailscale-connector": 2
     },
-    "src/app/lifecycle/review-island/__tests__/island-dark-palette-3150.test.tsx": {
-      "@cinatra-ai/json-artifact": 3
-    },
     "src/app/lifecycle/review-island/__tests__/json-value-tree-scroll.test.tsx": {
       "@cinatra-ai/json-artifact": 6
     },

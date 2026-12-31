@@ -69,6 +69,8 @@ export type PublishDecisionDecide = (input: {
   decisionId: string;
   answer: PublishDecisionCardAnswer;
   note: string;
+  /** cinatra#7468: on an Allow, the refs of the items rows the card showed: the answer lands on those revisions only. */
+  shown?: string[];
 }) => Promise<PublishDecisionDecideOutcome>;
 
 /** The BROKER ANSWER (cinatra#4758), for a host that proves itself with its own credential: a POST of the run, the
@@ -82,7 +84,8 @@ async function decidePublishDecisionThroughBroker(
       fetch(LIFECYCLE_PUBLISH_DECISION_DECIDE_PATH, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...auth.headers() },
-        body: JSON.stringify({ runId: input.runId, decisionId: input.decisionId, answer: input.answer, note: input.note }),
+        body: JSON.stringify({ runId: input.runId, decisionId: input.decisionId, answer: input.answer, note: input.note,
+          ...(input.shown ? { shown: input.shown } : {}) }),
         credentials: auth.credentials,
       });
     const response = await sendAcrossRenewal(auth, send);
@@ -312,6 +315,12 @@ type ItemsReadingSink = (key: string, reading: ItemsReading | null) => void;
 
 const ALLOW_WAITS = "Allow waits until the items are shown.";
 
+/** The key one row reports its items reading under. An artifacts row's key names its ref, so a new ref starts unread. */
+function readingKeyOf(row: PublishDecisionCardRow, i: number): string {
+  const ref = publishRowKind(row) === "artifacts" ? (row as PublishDecisionCardArtifactsRow).ref : null;
+  return ref === null ? `${i}-${row.label}` : `${i}-${row.label}-${ref}`;
+}
+
 /** One read-only row (cinatra#4150 W4): its label over its value, as the design draws it (XV.1). Each kind carries its own
  * conformance anchor on the row (publish-row-text, publish-row-list, publish-row-items; an artifacts row that could not be
  * shown carries publish-row-items-refused), so a capture can count what the page drew. The value is a text row's value, a
@@ -520,8 +529,16 @@ function ArtifactsRow({
   // THE CARD'S ALLOW WAITS FOR THESE ITEMS (cinatra#5203): the row tells the card what its panel stands at. A row with no
   // address draws no panel, so it reads "refused" whatever a panel it drew before had reported.
   const refused = row.ref === null || src === null;
-  const [frameState, setFrameState] = useState<"loading" | "loaded" | "timed-out" | "empty">("loading");
-  if (refused && frameState !== "loading") setFrameState("loading");
+  // cinatra#7468: a reading belongs to the ref it was read on. A new ref (the items changed) is loading until its own
+  // frame reports, so Allow never stands on what an earlier ref showed.
+  const [frameRead, setFrameRead] = useState<{ ref: string | null; state: "loading" | "loaded" | "timed-out" | "empty" }>(
+    () => ({ ref: row.ref, state: "loading" }));
+  if (refused && frameRead.state !== "loading") setFrameRead({ ref: row.ref, state: "loading" });
+  const frameState = frameRead.ref === row.ref ? frameRead.state : "loading";
+  const onLoadState = useCallback(
+    (state: "loading" | "loaded" | "timed-out" | "empty") => setFrameRead({ ref: row.ref, state }),
+    [row.ref],
+  );
   const reading: ItemsReading = refused
     ? "refused"
     : frameState === "loaded"
@@ -556,7 +573,7 @@ function ArtifactsRow({
           islandCredentialed={reviewIslandAddressCredential(held.islandSrc, row.ref) !== null}
           onRetryResolve={retry}
           onSettledEmpty={onSettledEmpty}
-          onLoadState={setFrameState}
+          onLoadState={onLoadState}
         />
       </dd>
     </div>
@@ -668,7 +685,7 @@ export function PublishDecisionCard({
   // address, a panel that stayed empty and a panel that did not load also say why. Do not allow is never held.
   const itemsKeys =
     state?.state === "pending" && state.mayDecide
-      ? state.rows.flatMap((row, i) => (publishRowKind(row) === "artifacts" ? [`${i}-${row.label}`] : []))
+      ? state.rows.flatMap((row, i) => (publishRowKind(row) === "artifacts" ? [readingKeyOf(row, i)] : []))
       : [];
   const itemsReads = itemsKeys.map((key) => itemsReadings[key] ?? "loading");
   const itemsWait = itemsReads.some((reading) => reading !== "shown");
@@ -686,7 +703,15 @@ export function PublishDecisionCard({
     const phase = shownResumeOnly;
     onDecision(decisionId, { sending: true, failed: false }, phase);
     const sentNote = answer === "decline" ? note : "";
-    const outcome = await decide({ runId: state.runId, decisionId, answer, note: sentNote }).catch(() => "failed" as const);
+    // cinatra#7468: Allow is live only when every items row has drawn its ref, so these are the refs the person saw.
+    const shown = answer === "approve"
+      ? state.rows.flatMap((row) => {
+        const ref = publishRowKind(row) === "artifacts" ? (row as PublishDecisionCardArtifactsRow).ref : null;
+        return ref === null ? [] : [ref];
+      })
+      : [];
+    const outcome = await decide({ runId: state.runId, decisionId, answer, note: sentNote, ...(shown.length ? { shown } : {}) })
+      .catch(() => "failed" as const);
     // A reply for a decision the card no longer shows is dropped: it never speaks for the decision drawn now. It still
     // ends the send it belongs to, so when a read that briefly drew no decision draws the same decision again its
     // controls are live (onDecision changes nothing when the card holds another decision).
@@ -745,7 +770,7 @@ export function PublishDecisionCard({
         {state.rows.length > 0 ? (
           <dl className="grid grid-cols-[minmax(0,1fr)] gap-2 px-3.5 py-3">
             {state.rows.map((row, i) => (
-              <PublishRow key={`${i}-${row.label}`} readingKey={`${i}-${row.label}`} onReading={reportReading} row={row} onRetry={reload} />
+              <PublishRow key={`${i}-${row.label}`} readingKey={readingKeyOf(row, i)} onReading={reportReading} row={row} onRetry={reload} />
             ))}
           </dl>
         ) : null}

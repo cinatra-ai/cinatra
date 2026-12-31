@@ -64,8 +64,12 @@ vi.mock("@/lib/assistant-thread-store", () => ({
   getAssistantThreadByTeamId: read("getAssistantThreadByTeamId", (id: string) => teamChat(id)),
   setAssistantThreadPauseParticipant: writes.pause,
   renameAssistantThread: writes.rename,
-  listAssistantThreadSummariesForOwnerInOrg: read("listAssistantThreadSummariesForOwnerInOrg", (...args: unknown[]) => listOf(...args)),
+  // The synchronous store lists nothing: the list is an awaited read (cinatra#9008).
+  listAssistantThreadSummariesForOwnerInOrg: () => [],
   reconstructThreadPayload: read("reconstructThreadPayload", (id: string) => (stored(id) ? { id, title: "before", messages: [] } : null)),
+}));
+vi.mock("@/lib/assistant-thread-snapshot", () => ({
+  listAssistantThreadSummariesForOwnerInOrg: read("listAssistantThreadSummariesForOwnerInOrg", async (...args: unknown[]) => listOf(...args)),
 }));
 vi.mock("../../../packages/chat/src/server-audience-resolver", () => ({
   buildAudienceRoutingContext: read("buildAudienceRoutingContext", async () => ({

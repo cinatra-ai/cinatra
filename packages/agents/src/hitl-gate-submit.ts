@@ -1638,7 +1638,63 @@ export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?:
   const isAsked = (name: string) => !isFactProperty(reading.renderSchema.properties, name) && !isDecisionProperty(reading.renderSchema.properties, name);
   if (!reading.fields.some(isAsked)) return values;
   if ((reading.renderSchema.required as string[]).some(isAsked)) throw new GateAnswerMissingError();
-  return { ...given, userResponse: "{}" };
+  const { userResponseFieldName: _named, ...unnamed } = given;
+  void _named;
+  // The `{}` is no typed text, so it is not named as one (cinatra#8711).
+  return { ...(holdsFormsMark(given, schema, xRenderer) ? unnamed : given), userResponse: "{}" };
+}
+
+/**
+ * The name of the question's text field when that is all the question declares,
+ * else null (cinatra#8711). It is decided from the question alone, before any
+ * answer is read. Every declared property counts, a hidden field and a read-only
+ * fact too. A text with a list of answers is no plain text. A question that
+ * names a component of its own (`xRenderer`, else its schema's key), or that is
+ * drawn by a drawing hint, is not a form.
+ */
+function soleTextField(schema: unknown, xRenderer?: unknown): string | null {
+  if (!isPlainSchemaObject(schema) || namesItsComponent(schema, xRenderer) || (ownValue(schema, GATE_DRAWING_HINT) ?? null) !== null) return null;
+  const reading = readSchemaFieldGate(schema);
+  if (reading.kind !== "fields" || Object.keys(schema.properties as object).length !== 1) return null;
+  const name = reading.fields[0]!;
+  const { properties } = schema as { properties: Record<string, unknown> };
+  const field = ownValue(properties, name) as Record<string, unknown>;
+  if (field.type !== "string" || hasAnyKey(field, ["enum", "oneOf"]) || isFactProperty(properties, name)) return null;
+  return name;
+}
+
+/**
+ * What a surface sends when the person answers in the form: where the question's
+ * one field is a text named `userResponse`, that text is named as the answer
+ * (`userResponseFieldName`, cinatra#8711), so the server records it as it was
+ * typed. Every other payload is returned as it is. Only the form's own press goes
+ * through here: words that a surface builds itself (a pick, a fill from the
+ * conversation, a rejection) are never named.
+ */
+export function nameTypedText<T>(gate: { reviewTaskId: string; schema: unknown; xRenderer: string }, payload: T): T {
+  if (isSetupGateTaskId(gate.reviewTaskId) || !isPlainSchemaObject(payload) || !isAnswerText(payload.userResponse)) return payload;
+  return soleTextField(gate.schema, gate.xRenderer) === "userResponse" ? { ...payload, userResponseFieldName: "userResponse" } : payload;
+}
+
+/**
+ * Whether the values hold the mark that `nameTypedText` sets. The question the
+ * server stored decides it: in any other question the name can be a field of its
+ * own. Another name on that question is another sender's (a Try again of a choice).
+ */
+function holdsFormsMark(values: Record<string, unknown>, schema: unknown, xRenderer: unknown): boolean {
+  return soleTextField(schema, xRenderer) === "userResponse" && ownValue(values, "userResponseFieldName") === "userResponse";
+}
+
+/** Whether a text is one with files packed around it, exactly as `wrapUserResponseWithAttachments` writes it. */
+function holdsPackedFiles(text: string): boolean {
+  try {
+    const read: unknown = JSON.parse(text);
+    if (!isPlainSchemaObject(read) || typeof read.text !== "string" || !Array.isArray(read.attachments)) return false;
+    const packed = wrapUserResponseWithAttachments(read.text, read.attachments);
+    return packed.wrapped && packed.userResponse === text;
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1657,6 +1713,10 @@ export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?:
  *     alone - even when the text reads as JSON (`42`, `{"tone":"warm"}`), which
  *     the reading below would otherwise take for the submitted values. A name
  *     whose value is not the resume text is not believed.
+ *     A field that is itself named `userResponse` cannot be told that way, so its
+ *     name is believed only when `question`, the one the server stored at the
+ *     pause, declares that text and nothing else (`soleTextField`, cinatra#8711).
+ *     A text with files packed around it is not that case.
  *  2. Otherwise, as before: a `userResponse` that parses as a JSON object is the
  *     submitted values; one that is not JSON leaves the values without
  *     `userResponse`; no `userResponse` leaves the values themselves; nothing
@@ -1667,12 +1727,19 @@ export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?:
  * every locked route of the route-graph ratchet. The server imports it from
  * this pure module.
  */
-export function readWayflowSubmittedValues(values: unknown): Record<string, unknown> | null {
-  const valuesObj =
-    values !== null && typeof values === "object" && !Array.isArray(values)
-      ? (values as Record<string, unknown>)
-      : null;
-  if (!valuesObj) return null;
+export function readWayflowSubmittedValues(
+  values: unknown,
+  question: { schema: unknown; xRenderer: string } | null = null,
+): Record<string, unknown> | null {
+  if (values === null || typeof values !== "object" || Array.isArray(values)) return null;
+  let valuesObj = values as Record<string, unknown>;
+  if (question !== null && holdsFormsMark(valuesObj, question.schema, question.xRenderer)) {
+    const { userResponseFieldName: _mark, ...others } = valuesObj;
+    void _mark;
+    const text = others.userResponse;
+    if (isAnswerText(text) && !holdsPackedFiles(text)) return { userResponse: text };
+    valuesObj = others;
+  }
   const own = (key: string): unknown =>
     Object.prototype.hasOwnProperty.call(valuesObj, key) ? valuesObj[key] : undefined;
   const userResponseRaw = own("userResponse");

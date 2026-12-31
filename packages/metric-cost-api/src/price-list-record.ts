@@ -11,7 +11,7 @@ export function recordStoredPriceList(): void {
   try {
     writeMetadataValueToDatabase(STORED_PRICE_LIST_KEY, { storedAt: new Date().toISOString() });
   } catch (err) {
-    console.warn("[litellm-sync] The price list is stored, but that could not be recorded:", err);
+    console.warn("[price-list-sync] The price list is stored, but that could not be recorded:", err);
   }
 }
 

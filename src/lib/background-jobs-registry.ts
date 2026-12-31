@@ -11,7 +11,7 @@ import {
   GRAPHITI_PROJECTION_REPAIR_LOOP_JOB_ID,
   ARTIFACT_PROVIDER_CACHE_EVICT_LOOP_JOB_ID,
   AUDIT_RETENTION_ENFORCE_LOOP_JOB_ID,
-  LITELLM_PRICING_SYNC_LOOP_JOB_ID,
+  MODEL_PRICE_LIST_SYNC_LOOP_JOB_ID,
   MARKETPLACE_CATALOG_SYNC_LOOP_JOB_ID,
   VENDOR_APPLICATION_STATE_RECONCILE_LOOP_JOB_ID,
   PM_SCHEDULE_RECONCILE_LOOP_JOB_ID,
@@ -1028,7 +1028,7 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
   // retired; replacements live in `blog-pipeline-agent`.
   // `BLOG_POST_LINKEDIN_DRAFT_CREATION` handler is retired; the replacement is
   // `blog-linkedin-writer-agent` `linkedin_flow`.
-  [BACKGROUND_JOB_NAMES.LITELLM_PRICING_SYNC]: {
+  [BACKGROUND_JOB_NAMES.MODEL_PRICE_LIST_SYNC]: {
     // Reads the installed provider and stores platform prices and the list record.
     authority: { authorityKind: "no-org-write", actorSource: "none" },
     payloadSchema: looseObject(),
@@ -1036,18 +1036,18 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
       const ONE_HOUR_MS = 60 * 60 * 1000;
       await runRecurringLoop({
         job,
-        loopJobId: LITELLM_PRICING_SYNC_LOOP_JOB_ID,
+        loopJobId: MODEL_PRICE_LIST_SYNC_LOOP_JOB_ID,
         delayMs: async () => {
           const { hasStoredPriceList } = await import("@cinatra-ai/metric-cost-api");
           return hasStoredPriceList() ? ONE_WEEK_MS : ONE_HOUR_MS;
         },
-        label: "litellm-sync",
+        label: "price-list-sync",
         run: async () => {
           // Cycle errors propagate to runRecurringLoop, which reports them to
           // the error reporter and always re-delays (cinatra#849).
-          const { runLiteLlmPricingSyncJob } = await import("@cinatra-ai/metric-cost-api");
-          const result = await runLiteLlmPricingSyncJob(job.data as Record<string, never>);
-          console.log("[litellm-sync] BullMQ job complete:", result);
+          const { runPriceListSyncJob } = await import("@cinatra-ai/metric-cost-api");
+          const result = await runPriceListSyncJob(job.data as Record<string, never>);
+          console.log("[price-list-sync] BullMQ job complete:", result);
         },
       });
     },

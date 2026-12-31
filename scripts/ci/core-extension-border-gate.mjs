@@ -6512,6 +6512,7 @@ export const VENDOR_MODULE_CONSTANT_RULE = "vendor-name-in-module-constant";
 export const VENDOR_LOCAL_FUNCTION_RULE = "vendor-name-in-local-function";
 export const VENDOR_PERMITTED_VALUE_RULE = "vendor-name-in-permitted-value";
 export const VENDOR_CALL_ARGUMENT_RULE = "vendor-name-in-call-argument";
+export const VENDOR_CALL_OBJECT_RULE = "vendor-name-in-call-object";
 export const VENDOR_RAW_SQL_TABLE_RULE = "vendor-name-in-raw-sql-table";
 export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
 
@@ -6730,14 +6731,19 @@ function firstArgumentIsExempt(call) {
     ["literal", "default", "describe"].includes(schemaMethod(call));
 }
 
+/** The name a call or a `new` is written with: the last part of a chain, else `a call`. */
+function calledName(call) {
+  const callee = unwrap(call.expression);
+  return ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : "a call";
+}
+
 /** One finding per called name and plain string argument of a file, for calls and `new`. */
 function callArgumentFindings(file, sf, combined, baselineKeys) {
   const out = [];
   const seen = new Set();
   const visit = (n) => {
     if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
-      const callee = unwrap(n.expression);
-      const called = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : "a call";
+      const called = calledName(n);
       for (const arg of (n.arguments ?? []).slice(firstArgumentIsExempt(n) ? 1 : 0)) {
         const value = nameValue(arg);
         if (value === null) continue;
@@ -6757,6 +6763,71 @@ function callArgumentFindings(file, sf, combined, baselineKeys) {
   return out;
 }
 
+/** The property values in an object as written, also in the objects it holds. A list, a function and
+ *  every other value end the reading. */
+function objectValues(node) {
+  const n = unwrap(node);
+  if (!n || !ts.isObjectLiteralExpression(n)) return [];
+  return n.properties.filter(ts.isPropertyAssignment).flatMap((p) => [p.initializer, ...objectValues(p.initializer)]);
+}
+
+/** The code of a node as written, with one space for each run of comments and white space. */
+function writtenText(node, sf) {
+  let text = "";
+  const add = (n) => {
+    if (ts.isJSDoc(n)) return; // A `/** */` comment is a node of its own.
+    const parts = n.getChildren(sf);
+    if (parts.length) return parts.forEach(add);
+    if (text && n.getStart(sf) > n.pos) text += " ";
+    text += n.getText(sf);
+  };
+  add(node);
+  return text;
+}
+
+/** The name of what is called, for the place of an object: the last part of a chain, also in brackets with
+ *  a written string or number, `a call` for a function or class called where it stands, and the written
+ *  text of every other kind. The border document's table has every kind. */
+function objectCallName(node, sf) {
+  const n = unwrap(node);
+  if (ts.isIdentifier(n)) return n.text;
+  if (ts.isPropertyAccessExpression(n)) return n.name.text;
+  if (ts.isElementAccessExpression(n)) {
+    const key = unwrap(n.argumentExpression);
+    return plainStringValue(key) ?? (ts.isNumericLiteral(key) ? key.text : `[${writtenText(key, sf)}]`);
+  }
+  return ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isClassExpression(n) ? "a call" : writtenText(n, sf);
+}
+
+/** One finding per called name and plain string in an object that is written as an argument, for calls
+ *  and `new`. */
+function callObjectFindings(file, sf, combined, baselineKeys) {
+  const values = [];
+  const visit = (n) => {
+    if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
+      for (const node of (n.arguments ?? []).flatMap(objectValues)) values.push({ node, call: n });
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  const out = [];
+  const seen = new Set();
+  // In the order of the file, so that a place points to its first line.
+  for (const { node, call } of values.sort((a, b) => a.node.pos - b.node.pos)) {
+    const value = nameValue(node);
+    if (value === null) continue;
+    const label = `object value ${value} of ${objectCallName(call.expression, sf)}`.replace(/\p{Cc}/gu, "");
+    if (seen.has(label)) continue;
+    seen.add(label);
+    const names = positionMatches(value, combined);
+    if (names.length) out.push(positionFinding({
+      rule: VENDOR_CALL_OBJECT_RULE, file, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+      label, message: "core hands a call an object with a value named after an outside vendor",
+    }, names, combined, baselineKeys));
+  }
+  return out;
+}
+
 /** Read host ids throughout the file and SDK members in declarations and written types. */
 function vendorCodePositions(file, text, combined, baselineKeys) {
   const sf = parseLiteralRuleFile(file, text);
@@ -6766,6 +6837,7 @@ function vendorCodePositions(file, text, combined, baselineKeys) {
   out.push(...localFunctionFindings(file, text, sf, combined, baselineKeys));
   out.push(...permittedValueFindings(file, sf, combined, baselineKeys));
   out.push(...callArgumentFindings(file, sf, combined, baselineKeys));
+  out.push(...callObjectFindings(file, sf, combined, baselineKeys));
   const seen = new Set();
   const add = (node, rule, kind, name) => {
     const label = kind + keyPart(name);
@@ -7235,6 +7307,8 @@ export const KNOWN_RULES = new Set([
   "extension-picture-table-in-core",
   // cinatra#7326: a table that raw SQL declares.
   "vendor-name-in-raw-sql-table",
+  // cinatra#7326: a value in an object that core hands to a call.
+  "vendor-name-in-call-object",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that

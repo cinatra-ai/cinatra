@@ -151,6 +151,7 @@ import {
   wrapPrimitiveSetupPayload,
   type GateValidityStore,
   readSchemaFieldGate,
+  nameTypedText,
 } from "./hitl-gate-submit";
 import { readPassthroughStepRefusal } from "./run-status";
 // `resolveFieldLabel` joins it for cinatra#3532 fix leg 3: the answered step
@@ -1405,7 +1406,7 @@ function HitlApprovalCard({
       // that is not finite) is refused here, the card stays, nothing is sent.
       let gatePayload: Record<string, unknown>;
       try {
-        gatePayload = buildSchemaFieldGatePayload({ schema: interruptContext.schema, next });
+        gatePayload = nameTypedText(interruptContext, buildSchemaFieldGatePayload({ schema: interruptContext.schema, next }));
       } catch (err) {
         toast.error(gateSubmitFailureText(err));
         return;

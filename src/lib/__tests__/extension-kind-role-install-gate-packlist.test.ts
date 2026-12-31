@@ -189,11 +189,12 @@ describe("a name that differs from an expected one only in capitals (cinatra#701
     ["cinatra/Agent.json", "cinatra/agent.json"],
   ])("refuses an agent with a valid assistant beside %s", async (spelled, exact) => {
     const files = { "package.json": JSON.stringify(agent()), "cinatra/config.json": assistant };
-    const install = (storeFiles: Record<string, string>, wholeTree: boolean) =>
+    const gate = (storeFiles: Record<string, string>, wholeTree: boolean) =>
       enforceKindRoleRulesInertly({}, { storeDir: storeDir(storeFiles), packageName: "@example-org/made-up-agent", isLiveDigest: () => false, wholeTree });
     for (const wholeTree of [false, true]) {
-      await expect(install({ ...files, [spelled]: "{}" }, wholeTree)).rejects.toThrow(`[manifest.file-name-case] ${spelled}: "${spelled}" differs only in capitals from "${exact}"`);
-      await expect(install(files, wholeTree)).resolves.toBeUndefined();
+      await expect(gate({ ...files, [spelled]: "{}" }, wholeTree)).rejects.toThrow(`[manifest.file-name-case] ${spelled}: "${spelled}" differs only in capitals from "${exact}"`);
+      // red-first-expect: expected undefined to match object
+      await expect(gate(files, wholeTree)).resolves.toMatchObject({ state: "checked" });
     }
   });
 

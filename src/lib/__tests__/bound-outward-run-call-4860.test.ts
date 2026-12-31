@@ -410,7 +410,8 @@ describe("a bound call's optional belongsTo reference (cinatra#6809)", () => {
   it("asks the store for belongsTo and hands the reference to the tool", async () => {
     store.readBound.mockResolvedValue({ ...drawn, belongsTo: "ref-2" });
     expect((await call(ITEM)).isError).toBeFalsy();
-    expect(store.readBound).toHaveBeenCalledWith(expect.objectContaining({ belongsTo }), { contentFromRevision: true });
+    expect(store.readBound).toHaveBeenCalledWith(expect.objectContaining({ belongsTo }),
+      { contentFromRevision: true, onContentRevision: expect.any(Function) });
     expect(handler.mock.calls[0]?.[0]).toEqual({ ...ITEM, ...drawn, content: REVISION_TEXT, belongsTo: "ref-2" });
   });
 
