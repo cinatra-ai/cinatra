@@ -14,7 +14,9 @@
 // The login never leaves the instance: the response carries only the
 // documented fields of the marketplace's answer, and a failure uses local
 // wording with checked dependency names. State, date and link of a received or
-// refused submission are each checked and passed on. The body is read with a byte
+// refused submission are each checked and passed on. A failed call of the
+// marketplace names a code only when the marketplace could not be reached or
+// answered it with HTTP 413. The body is read with a byte
 // limit enforced while reading. The marketplace client
 // comes from the one shared factory, so this route adds no import of the
 // vendored client.
@@ -31,6 +33,7 @@ import {
   MARKETPLACE_LOGIN_MISSING_CODE,
   MAX_SUBMIT_BODY_BYTES,
   MAX_SUBMIT_PACKAGE_BYTES,
+  NOTHING_ARRIVED_CODES,
   describeSubmitFailure,
   parseSubmitBody,
   projectSubmitResult,
@@ -40,6 +43,7 @@ import {
   createMarketplaceClient,
   marketplaceBaseUrl,
   resolveInstanceToken,
+  whyNothingArrived,
 } from "@/lib/approvals/sources/marketplace-shared";
 
 export const runtime = "nodejs";
@@ -96,7 +100,12 @@ export async function POST(request: Request): Promise<Response> {
   } catch (error) {
     const failure = describeSubmitFailure(error, marketplaceBaseUrl());
     console.error(`[cli-api/extensions/submit] marketplace submit failed: ${failure.label}`);
-    return NextResponse.json({ error: failure.message, ...failure.listing }, { status: 502 });
+    const why = whyNothingArrived(error);
+    // 413 is what this route answers for its own size limit, and what the command line reads as "too large".
+    return NextResponse.json(
+      { error: failure.message, ...(why ? { code: NOTHING_ARRIVED_CODES[why] } : {}), ...failure.listing },
+      { status: why === "too-large" ? 413 : 502 },
+    );
   }
 
   const result = projectSubmitResult(raw, marketplaceBaseUrl());

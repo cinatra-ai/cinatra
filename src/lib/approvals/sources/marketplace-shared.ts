@@ -1,7 +1,11 @@
 import "server-only";
 
 import { MarketplaceMcpError, type MarketplaceRowEligibility } from "@cinatra-ai/marketplace-mcp-client";
-import { createHttpMarketplaceMcpClient, resolveMarketplaceBaseUrl } from "@cinatra-ai/marketplace-mcp-client/http-client";
+import {
+  createHttpMarketplaceMcpClient,
+  resolveMarketplaceBaseUrl,
+  whyNothingArrived,
+} from "@cinatra-ai/marketplace-mcp-client/http-client";
 
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
 import {
@@ -240,6 +244,8 @@ export function anyMarketplaceCredential(): boolean {
 export function createMarketplaceClient(token: string) {
   return createHttpMarketplaceMcpClient({ token });
 }
+
+export { whyNothingArrived };
 
 /** The address of the marketplace that {@link createMarketplaceClient} calls. */
 export function marketplaceBaseUrl(): string {

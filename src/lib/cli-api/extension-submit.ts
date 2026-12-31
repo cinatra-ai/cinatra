@@ -45,6 +45,12 @@ export type ExtensionSubmitResult = {
   notices?: SubmitNotice[];
 } & SubmissionListing;
 
+/** The codes of a failed submit of which nothing arrived at the marketplace. */
+export const NOTHING_ARRIVED_CODES = {
+  unreachable: "marketplace-unreachable",
+  "too-large": "marketplace-too-large",
+} as const;
+
 /** Where the marketplace lists a submission: its state, since when, and the page. */
 type SubmissionListing = { state?: string; since?: string; url?: string };
 

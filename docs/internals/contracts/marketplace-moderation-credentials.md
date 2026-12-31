@@ -39,7 +39,9 @@ So an attached instance needs no `MARKETPLACE_INSTANCE_TOKEN` for these steps:
   its own credential. The credential never leaves the instance: the route
   answers only the documented fields of the marketplace's answer and, for a
   failure, a sentence of its own with the state, date and link of a refused
-  submission; it reads at most 72 MiB of request body. When the
+  submission, or with a code when the marketplace cannot be reached
+  (`marketplace-unreachable`) or answers with HTTP 413 (`marketplace-too-large`, with
+  413); it reads at most 72 MiB of request body. When the
   instance holds none, the route answers 409 with the code
   `marketplace-login-missing`. A marketplace token in the CLI's shell
   environment (`CINATRA_MARKETPLACE_VENDOR_TOKEN` or

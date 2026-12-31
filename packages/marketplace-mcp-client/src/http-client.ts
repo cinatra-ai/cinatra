@@ -596,6 +596,36 @@ export function classifyMarketplaceFailure(err: unknown): MarketplaceFailureOrig
   return "indeterminate";
 }
 
+/** Errors of the connection of {@link callMarketplaceTool}: the tool was not called. */
+const failedBeforeCall = new WeakSet<object>();
+
+/** A server fault or a timeout, also the one that the negotiator wraps. */
+function isServerFaultOrTimeout(err: unknown, depth = 0): boolean {
+  if (err instanceof SdkHttpError) return (err.status ?? 0) >= 500;
+  if (!(err instanceof SdkError)) return false;
+  if (err.code === SdkErrorCode.RequestTimeout) return true;
+  if (depth >= 4 || err.code !== SdkErrorCode.EraNegotiationFailed) return false;
+  return isServerFaultOrTimeout((err.data as { cause?: unknown } | undefined)?.cause, depth + 1);
+}
+
+/**
+ * Why nothing of a failed call arrived at the marketplace, where it is one of
+ * two reasons, else `null`. Read from the failure itself, never from a text.
+ *
+ * - `"unreachable"`: no server answered, or the connection failed with a server
+ *   fault or a timeout before the tool was called.
+ * - `"too-large"`: the server refused the request for its size (HTTP 413).
+ *
+ * `null` says nothing about what arrived: after a timeout or a lost connection
+ * the call may have arrived; after a refused token it has not.
+ */
+export function whyNothingArrived(err: unknown): "unreachable" | "too-large" | null {
+  if (err instanceof SdkHttpError && err.status === 413) return "too-large";
+  if (classifyMarketplaceFailure(err) === "unreachable") return "unreachable";
+  const beforeCall = typeof err === "object" && err !== null && failedBeforeCall.has(err);
+  return beforeCall && isServerFaultOrTimeout(err) ? "unreachable" : null;
+}
+
 /**
  * The vendor's list with each refused attempt cut to what was sent and when;
  * the marketplace's words about the refusal go no further than here. A list of
@@ -656,7 +686,12 @@ async function callMarketplaceTool<TOutput>(
     { versionNegotiation: MARKETPLACE_VERSION_NEGOTIATION },
   );
   try {
-    await client.connect(transport);
+    try {
+      await client.connect(transport);
+    } catch (err) {
+      if (typeof err === "object" && err !== null) failedBeforeCall.add(err);
+      throw err;
+    }
     const result = await client.callTool({ name: mcpToolName(abilityKey), arguments: args });
 
     if ((result as { isError?: boolean }).isError) {

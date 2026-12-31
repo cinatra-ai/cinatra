@@ -41,6 +41,7 @@ import {
   resolveMarketplaceBaseUrl,
   MarketplacePublicCatalogTimeoutError,
   MARKETPLACE_BASE_URL,
+  whyNothingArrived,
 } from "../src/http-client";
 import { MARKETPLACE_CONNECT_FAILURE, MarketplaceMcpError } from "../src/client";
 
@@ -544,6 +545,50 @@ describe("createHttpMarketplaceMcpClient", () => {
       .toStrictEqual({ code: "cinatra.deps_invalid", deps: [], ...told });
     expect(await refusalOf({ code: "cinatra.license_missing", state: 1, since: null, url: ["u"] }))
       .toStrictEqual({ code: "cinatra.license_missing" });
+  });
+
+  describe("why nothing of a call arrived", () => {
+    const failure = async (where: "connect" | "call", error: unknown) => {
+      if (where === "connect") connectMock.mockRejectedValueOnce(error);
+      else callToolMock.mockRejectedValueOnce(error);
+      const client = createHttpMarketplaceMcpClient({ baseUrl: "https://mk.test" });
+      const thrown = await client.extensionSubmissionListSelf().then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(thrown).toBe(error);
+      return whyNothingArrived(thrown);
+    };
+    const unbranded = () => new TypeError("fetch failed");
+    const branded = () => Object.assign(new TypeError("fetch failed"), { [MARKETPLACE_CONNECT_FAILURE]: true });
+    const http = (status: number) =>
+      new SdkHttpError(SdkErrorCode.ClientHttpNotImplemented, "refused", { status, statusText: "x" });
+    const timeout = () => new SdkError(SdkErrorCode.RequestTimeout, "Request timed out");
+    const probe = (cause: unknown) => new SdkError(SdkErrorCode.EraNegotiationFailed, "probe failed", { cause });
+
+    it.each([
+      ["no server answers", "connect" as const, branded()],
+      ["no server answers the probe", "connect" as const, probe(branded())],
+      ["a server fault before the call", "connect" as const, http(502)],
+      ["a timeout before the call", "connect" as const, timeout()],
+      ["a timeout of the probe", "connect" as const, probe(timeout())],
+    ])("is unreachable when %s", async (_what, where, error) => {
+      expect(await failure(where, error)).toBe("unreachable");
+    });
+
+    it.each([
+      ["a timeout after the call was sent", "call" as const, timeout()],
+      ["a connection lost after the call was sent", "call" as const, unbranded()],
+      ["a server fault on the call", "call" as const, http(502)],
+      ["a refusal of the token before the call", "connect" as const, http(401)],
+      ["an answer before the call that is no fault of the server", "connect" as const, new SyntaxError("not JSON")],
+    ])("names no reason after %s", async (_what, where, error) => {
+      expect(await failure(where, error)).toBeNull();
+    });
+
+    it("is the size when the server refuses the call with 413", async () => {
+      expect(await failure("call", http(413))).toBe("too-large");
+    });
   });
 
   it("extensionSubmissionListAdmin forwards status filter and defaults to empty input", async () => {
