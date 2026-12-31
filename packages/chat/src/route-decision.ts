@@ -162,15 +162,10 @@ export function decideMessageRouting(input: RouteDecisionInput): MessageRoutingR
       // table). Last mention wins the single in-band stream slot (mirrors the
       // retired lastExternal preference).
       //
-      // The in-band stream occupies the message's single `mentions` slot (the UI
-      // attaches `hostRuntimeMention` as the user message's sole mention), so we
-      // do NOT ALSO surface co-mentioned webhook/mcp-poll pushes here — that would
-      // hand the client a contradictory `mentions`/`mentionState` pair (the
-      // host-runtime replace clobbers the push's id→handle mapping while its
-      // pending state lingers). This matches the retired built-in branch, which
-      // likewise took priority and did not co-dispatch externals. (@cinatra +
-      // webhook — the common co-mention — is unaffected: it flows through the
-      // `cinatra` branch below, which carries no `hostRuntimeMention`.)
+      // Outside assistants that the same message names are not asked here: the one
+      // that answers in the chat takes the message alone, as in the retired built-in
+      // branch. (@cinatra with an outside assistant goes through the `cinatra`
+      // branch below, which asks both.)
       const active = plan.hostRuntime[plan.hostRuntime.length - 1];
       return {
         shouldCallLlm: true,
