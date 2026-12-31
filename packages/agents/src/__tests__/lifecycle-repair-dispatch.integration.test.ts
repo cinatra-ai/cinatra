@@ -122,8 +122,8 @@ async function seedRun(
 ): Promise<string> {
   const runId = `run-${randomUUID()}`;
   await pool(
-    `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs" (id, template_id, org_id, run_by, input_params, launch_scope_anchor)
-     VALUES ($1,$2,$3,$4,'{}',$5)`,
+    `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs" (id, template_id, org_id, run_by, input_params, launch_scope_anchor, obo_ceiling)
+     VALUES ($1,$2,$3,$4,'{}',$5, json_build_array(json_build_object('tier','organization','id',$3::text))::text)`,
     [runId, templateId, ORG, runBy, startPlace && JSON.stringify(startPlace)],
   );
   return runId;
@@ -657,6 +657,28 @@ describe.skipIf(!HAS_DB)("cinatra#2047 D-1 — the repair round-trip is reachabl
       dispatchStore.repairRunId(cr.repairId),
     ]);
     expect(runs.rows.length).toBe(0);
+  });
+
+  it("PLACE: a producing run without a valid stored place is escalated, never dispatched (cinatra#7659)", async () => {
+    const templateId = await seedTemplate(`@cinatra-ai/declared-${randomUUID()}-agent`, MANIFEST_REPAIR_CAPABLE);
+    const producerRunId = await seedRun(templateId);
+    await pool(`UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET obo_ceiling = NULL WHERE id=$1`, [producerRunId]);
+    const ev = await produce({ producerRunId });
+    await orch.sweepReviewOrchestration({ limit: 50 });
+    const cr = await crStore.recordReviewSurfaceChangesRequested({
+      runId: producerRunId,
+      reviewTaskId: autoReviewTaskId(ev.eventId),
+      baseTarget: { artifactId: ev.artifactId, representationRevisionId: ev.representationRevisionId },
+      currentBaseRevisionId: ev.representationRevisionId,
+      feedback: "tighten the headline",
+    });
+    if (!cr.ok) throw new Error("the change request was not recorded");
+
+    expect(await dispatchStore.dispatchPendingProducerRepairs()).toMatchObject({ dispatched: 0, failed: 0 });
+    const row = await repairRow(cr.repairId);
+    expect(dispatchStore.dispatchEscalationReason({ status: row!.status, changeSummary: row!.change_summary })).toContain("no valid stored place");
+    const runs = await pool(`SELECT id FROM "${q(TEST_SCHEMA)}"."agent_runs" WHERE id=$1`, [dispatchStore.repairRunId(cr.repairId)]);
+    expect(runs.rows).toEqual([]);
   });
 
   it("PRINCIPAL (stale runBy): a runBy that no longer resolves a live org membership is escalated, never dispatched (cinatra#2286 S10 PR2)", async () => {

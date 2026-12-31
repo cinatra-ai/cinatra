@@ -365,7 +365,8 @@ describe("repair start inputs satisfy the actual producing root contracts", () =
       await dispatchPendingProducerRepairs();
       const created = ports.created[0].input;
       expect(created).toMatchObject({ orgId: "repair-org", runBy: "human-origin", templateId: "template-producing",
-        parentRunId: "producer-original", parentOboCeiling: null, idempotencyKey: "lifecycle-repair:repair-current" });
+        parentRunId: "producer-original", idempotencyKey: "lifecycle-repair:repair-current" });
+      expect(created.parentOboCeiling).toBeUndefined();
       expect(inputParams()[name]).toBe(FINDINGS_TEXT);
       expect(inputParams().lifecycleRepairRequest).toEqual(deliveredRequest());
     }
@@ -395,15 +396,15 @@ describe("repair start inputs satisfy the actual producing root contracts", () =
 
 describe("input data cannot become repair authorization", () => {
   it("keeps the server's human, organization, authority, producer and OBO ceiling outside inherited input data", async () => {
-    const parentCeiling = { marker: "original-parent-ceiling" };
     arrangeProducer({ instructions: "Old", orgId: "forged-org", runBy: "forged-user", authority: "forged-authority", parentRunId: "forged-parent",
-      launchScopeAnchor: { v: 1, kind: "workspace" } },
-      { oboCeiling: JSON.stringify(parentCeiling) });
+      parentOboCeiling: "forged-place", launchScopeAnchor: { v: 1, kind: "workspace" } });
     await dispatchPendingProducerRepairs();
     const created = ports.created[0];
     expect(created.input).toMatchObject({ orgId: "repair-org", runBy: "human-origin", parentRunId: "producer-original",
-      parentOboCeiling: parentCeiling, templateId: "template-producing", idempotencyKey: "lifecycle-repair:repair-current", launchProducer: "lifecycle_repair",
+      templateId: "template-producing", idempotencyKey: "lifecycle-repair:repair-current", launchProducer: "lifecycle_repair",
       launchScopeAnchor: { v: 1, kind: "team", id: "repair-team" } });
+    // The place is read from the run named above, never handed over.
+    expect(created.input.parentOboCeiling).toBeUndefined();
     const authority = created.authority as { orgId: string; can: (capability: string) => boolean };
     expect(authority.orgId).toBe("repair-org");
     expect(authority.can("run.execute")).toBe(true);

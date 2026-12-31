@@ -20,11 +20,12 @@
  *      classification. A newly-added call site in an unlisted file FAILS the
  *      completeness assertion — forcing the author to classify it.
  *   3. Every site classified "child-dispatch" (spawns a child run under an
- *      active parent agent run) MUST pass `parentOboCeiling` in its call — the
- *      store folds it onto the freshly-derived child anchor via the shared
- *      compose primitive and throws OboCeilingCompositionError on a
- *      provably-disjoint chain (fail-closed). A "child-dispatch" site missing
- *      `parentOboCeiling` FAILS.
+ *      active parent agent run) MUST name that run in its call (`startedByRunId`,
+ *      `parentRunId`: the store reads its persisted chain) or pass
+ *      `parentOboCeiling` when it knows no id. The store folds the chain onto the
+ *      freshly-derived child anchor via the shared compose primitive and throws
+ *      OboCeilingCompositionError on a provably-disjoint chain (fail-closed). A
+ *      "child-dispatch" site with none of the three FAILS.
  *   4. `db.insert(agentRuns)` may live ONLY in the store (the primitive), so no
  *      code can bypass createAgentRun to mint an un-ceilinged child run.
  *
@@ -60,7 +61,7 @@ const DISPATCH_SITES: Record<string, { role: "child-dispatch" | "top-level"; why
     role: "child-dispatch",
     why:
       "cinatra#2047 D-1: the lifecycle repair DELIVERY mints a repair run under the " +
-      "PRODUCING run — threads that run's server-read persisted oboCeiling.",
+      "PRODUCING run — names that run, whose persisted oboCeiling the store reads.",
   },
   "src/lib/a2a-server.ts": {
     role: "child-dispatch",
@@ -87,7 +88,7 @@ const DISPATCH_SITES: Record<string, { role: "child-dispatch" | "top-level"; why
     role: "child-dispatch",
     why:
       "the agent_run MCP tool — a chat/API entry with no starter is top-level; a start from a verified " +
-      "starter run threads that run's server-read persisted oboCeiling (cinatra#6285).",
+      "starter run names that run, whose persisted oboCeiling the store reads (cinatra#6285).",
   },
   // cinatra#2928 — the coordinator's launch entry and the surfaces that reach it.
   // `packages/agents/src/trigger-service.ts` was classified here until
@@ -221,11 +222,11 @@ describe("child-dispatch OBO-ceiling structural guard (#1035)", () => {
     for (const s of sites) {
       const entry = DISPATCH_SITES[s.file];
       if (!entry || entry.role !== "child-dispatch") continue;
-      if (!/parentOboCeiling/.test(s.args)) offenders.push(s.file);
+      if (!/parentOboCeiling|startedByRunId|parentRunId/.test(s.args)) offenders.push(s.file);
     }
     expect(
       offenders,
-      `child-dispatch createAgentRun call(s) missing parentOboCeiling (the un-ceilinged path #1035 forbids):\n  ${offenders.join("\n  ")}`,
+      `child-dispatch createAgentRun call(s) that name no run above and pass no parentOboCeiling (the un-ceilinged path #1035 forbids):\n  ${offenders.join("\n  ")}`,
     ).toEqual([]);
   });
 

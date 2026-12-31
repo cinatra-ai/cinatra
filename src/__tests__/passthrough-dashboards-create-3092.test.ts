@@ -284,6 +284,18 @@ describe("POST /api/agents/passthrough — dashboards_create (cinatra#3092)", ()
     expect(dashboardsCreateMock.mock.calls[0][0].actor.oboCeiling).toEqual(ceiling);
   });
 
+  it("admits the agent of a team that a personal run started (cinatra#7659)", async () => {
+    readAgentTemplateByIdMock.mockResolvedValue(TEAM_TEMPLATE);
+    const ceiling = [
+      { tier: "user", id: "user-1", within: [{ tier: "team", id: "team-1" }] },
+      { tier: "organization", id: "org-a" },
+    ];
+    readAgentRunByIdMock.mockResolvedValue({ ...RUN, oboCeiling: ceiling });
+    const res = await POST(post(createBody()));
+    expect(res.status).toBe(200);
+    expect(dashboardsCreateMock.mock.calls[0][0].actor.oboCeiling).toEqual(ceiling);
+  });
+
   it("refuses when the template read fails, before the mint", async () => {
     readAgentTemplateByIdMock.mockRejectedValue(new Error("db down"));
     const res = await POST(post(createBody()));

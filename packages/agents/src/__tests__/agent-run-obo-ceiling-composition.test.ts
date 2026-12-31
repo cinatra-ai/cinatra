@@ -52,7 +52,7 @@ vi.mock("../db", () => ({
 }));
 
 // Import AFTER vi.mock so the db mock is installed first.
-import { deriveRunOboCeilingJson } from "../agent-run-serde";
+import { deriveRunOboCeilingJson, placeOfNewRun } from "../agent-run-serde";
 import {
   publishOwnerContainmentResolver,
   type OwnerContainmentResolver,
@@ -208,7 +208,7 @@ describe("deriveRunOboCeilingJson — child-run composition (W5)", () => {
     const chain = parse(json)!;
     expect(chain).toEqual(
       expect.arrayContaining([
-        { tier: "user", id: "u1" },
+        { tier: "user", id: "u1", within: [{ tier: "team", id: "t1" }] },
         { tier: "organization", id: ORG },
       ]),
     );
@@ -248,7 +248,7 @@ describe("deriveRunOboCeilingJson — child-run composition (W5)", () => {
       expect(resolver).toHaveBeenCalledOnce();
       expect(chain).toEqual(
         expect.arrayContaining([
-          { tier: "user", id: "u1" },
+          { tier: "user", id: "u1", within: [{ tier: "team", id: "t1" }] },
           { tier: "organization", id: ORG },
         ]),
       );
@@ -332,5 +332,20 @@ describe("deriveRunOboCeilingJson — child-run composition (W5)", () => {
       ]),
     );
     expect(chain).toHaveLength(3);
+  });
+});
+
+describe("placeOfNewRun — the stored run above and place of a new run (cinatra#7659)", () => {
+  const child = { id: "child", templateId: "tmpl-child", orgId: ORG };
+
+  it.each(["parentRunId", "startedByRunId"])("refuses %s when the agent names no complete owner, so the new run would have no place", async (id) => {
+    // The one canned row answers for the run above and for the agent.
+    queryState.rows = [{ ownerLevel: "team", ownerId: null, orgId: ORG, oboCeiling: JSON.stringify([{ tier: "organization", id: ORG }]) } as never];
+    await expect(placeOfNewRun({ ...child, [id]: "above" } as never)).rejects.toThrow(/names no complete owner/);
+  });
+
+  it("a run without one above keeps the place it has today, also none", async () => {
+    queryState.rows = [{ ownerLevel: "team", ownerId: null }];
+    await expect(placeOfNewRun(child)).resolves.toEqual({ parentRunId: null, startedByRunId: null, oboCeiling: null });
   });
 });

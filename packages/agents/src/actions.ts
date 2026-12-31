@@ -86,9 +86,8 @@ import type {
   AgentRunStatus,
   AgentRunRecord,
   AgentTemplateRecord,
-  CreateAgentRunInput,
 } from "./store";
-import { launchAgentRun } from "./lifecycle-coordinator";
+import { launchAgentRun, type LaunchCreateInput } from "./lifecycle-coordinator";
 import type { AgentRunEnqueueOptions } from "@/lib/agent-run-enqueue";
 import { resolveRunCreationAuthority, type RunCreationFrameHints } from "@/lib/org-write/run-creation-authority";
 import { compileWorkflow } from "./compiler";
@@ -1430,10 +1429,7 @@ export function isChatLaunchFrame(frame: unknown): boolean {
 /** The creation inputs the caller owns. Presence and initial status are NOT
  *  among them: this module derives both from the launch frame, so no caller can
  *  hand in a presence claim. */
-export type LaunchFrameCreateInput = Omit<
-  CreateAgentRunInput,
-  "initialStatus" | "humanPresent"
->;
+export type LaunchFrameCreateInput = LaunchCreateInput;
 
 export type LaunchedRun = {
   run: AgentRunRecord;

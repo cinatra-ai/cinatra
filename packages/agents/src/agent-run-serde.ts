@@ -98,14 +98,10 @@ export function oboCeilingStartFailure(err: unknown): { error: string; code: str
  * own anchor and folds this chain in, and a provably-disjoint chain fails
  * closed before any insert.
  *
- * The stored column is read RAW, because the record reader turns a malformed
- * chain into null and so cannot tell it from no chain at all:
+ * What the starter's row says decides:
  *   - no starter row in this organization: refused, nothing is started;
- *   - no ceiling recorded (SQL NULL): the meaning project dispatch gave a null
- *     parent ceiling, nothing to compose; the child keeps its own agent's
- *     ceiling, narrowed by the frame's own ceiling when the frame has one;
- *   - a stored value that is not a valid chain (unparseable, empty, wrong
- *     shape): refused, nothing is started.
+ *   - no valid chain stored (none recorded, unparseable, empty, wrong shape):
+ *     refused, nothing is started.
  * Without a starter only the frame's own ceiling is passed (set for agent-run
  * OBO frames only), so a call outside a run frame carries none and is
  * unchanged.
@@ -115,18 +111,67 @@ export async function starterRunCeiling(
   organizationId: string,
   frameCeiling: OboCeilingChain | null | undefined,
 ): Promise<OboCeilingChain | null> {
-  if (!starterRunId) return frameCeiling ?? null;
-  const starter = await readAgentRunRowForOrgWriteAuthority(starterRunId);
-  if (!starter || starter.orgId !== organizationId) {
-    throw new Error("The verified starter run could not be read in this organization; no child was started.");
+  return starterRunId ? placeOfRunAbove(starterRunId, organizationId) : (frameCeiling ?? null);
+}
+
+/** The run above a new one has no valid place in this organization, so nothing starts from it. */
+export class RunAboveHasNoPlaceError extends Error {
+  override readonly name = "RunAboveHasNoPlaceError";
+}
+
+async function placeOfRunAbove(runId: string, organizationId: string): Promise<OboCeilingChain> {
+  const above = await readAgentRunRowForOrgWriteAuthority(runId);
+  if (!above || above.orgId !== organizationId) {
+    throw new RunAboveHasNoPlaceError("The verified starter run could not be read in this organization; no child was started.");
   }
-  const raw = starter.oboCeiling;
-  if (raw === null || raw === undefined) return frameCeiling ?? null;
-  const chain = typeof raw === "string" ? parseOboCeilingChain(raw) : null;
+  const chain = typeof above.oboCeiling === "string" ? parseOboCeilingChain(above.oboCeiling) : null;
   if (!chain) {
-    throw new Error("The verified starter run's stored scope ceiling is not a valid chain; no child was started.");
+    throw new RunAboveHasNoPlaceError("The verified starter run's stored scope ceiling is not a valid chain; no child was started.");
   }
   return chain;
+}
+
+/**
+ * What a creation says about the run above the new one: the id of that run, or
+ * its place when the id is not known (an agent as a tool of another, the
+ * agent-to-agent protocol). Never both: the place that belongs to an id is read
+ * from the stored run, so no caller can give another one or leave it out.
+ */
+export type RunStarter =
+  | { startedByRunId?: null; parentRunId?: null; parentOboCeiling?: OboCeilingChain | null }
+  | { startedByRunId: string; parentRunId?: null; parentOboCeiling?: null }
+  | { startedByRunId?: null; parentRunId: string; parentOboCeiling?: null };
+
+/**
+ * The run above a new run and the place of the new run, as the row stores them.
+ * Both creators store these three columns only from here. Refused before any
+ * insert: a run above without a valid place, more than one answer to which place
+ * is above, and a run that would name a run above and have no place itself.
+ */
+export async function placeOfNewRun(
+  input: { id: string; templateId: string; orgId: string; projectId?: string | null } & RunStarter,
+): Promise<{ parentRunId: string | null; startedByRunId: string | null; oboCeiling: string | null }> {
+  const parentRunId = input.parentRunId ?? null;
+  const startedByRunId = input.startedByRunId ?? null;
+  const runAbove = startedByRunId ?? parentRunId;
+  let parentOboCeiling = input.parentOboCeiling ?? null;
+  if (runAbove !== null) {
+    if (parentOboCeiling || (startedByRunId !== null && parentRunId !== null)) {
+      throw new Error("A new run names one run above it, and no place beside it; no child was created.");
+    }
+    await assertStarterRun(input);
+    parentOboCeiling = await placeOfRunAbove(runAbove, input.orgId);
+  }
+  const oboCeiling = await deriveRunOboCeilingJson({
+    templateId: input.templateId,
+    orgId: input.orgId,
+    projectId: input.projectId,
+    parentOboCeiling,
+  });
+  if (runAbove !== null && oboCeiling === null) {
+    throw new Error("The agent of the new run names no complete owner; no child was created.");
+  }
+  return { parentRunId, startedByRunId, oboCeiling };
 }
 
 // ---------------------------------------------------------------------------

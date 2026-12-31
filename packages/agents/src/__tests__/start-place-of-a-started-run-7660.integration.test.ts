@@ -70,8 +70,8 @@ const placeOf = async (id: string) => (await readLaunch(id)).launch_scope_anchor
 async function startingRun(place: unknown, orgId = ORG): Promise<string> {
   const id = `r_${randomUUID()}`;
   await db.query(
-    `INSERT INTO "${SCHEMA}"."agent_runs" (id, template_id, org_id, run_by, input_params, status, launch_scope_anchor)
-     VALUES ($1, $2, $3, $4, '{}', 'running', $5)`,
+    `INSERT INTO "${SCHEMA}"."agent_runs" (id, template_id, org_id, run_by, input_params, status, launch_scope_anchor, obo_ceiling)
+     VALUES ($1, $2, $3, $4, '{}', 'running', $5, json_build_array(json_build_object('tier','organization','id',$3::text))::text)`,
     [id, templateId, orgId, PERSON, place === null ? null : JSON.stringify(place)],
   );
   return id;
@@ -182,8 +182,8 @@ describe.skipIf(!hasDb)("launch scope inheritance", () => {
   it("requires an existing parent in the same organization for inheritance", async () => {
     const handedOver = { launchScopeAnchor: { v: 1, kind: "workspace" } };
     const foreign = await startingRun(TEAM_PLACE, OTHER_ORG);
-    expect(await placeOf(await startBy("lifecycle_repair", { parentRunId: foreign }, handedOver))).toBeNull();
-    expect(await placeOf(await startBy("lifecycle_repair", { parentRunId: `r_${randomUUID()}` }, handedOver))).toBeNull();
+    await expect(startBy("lifecycle_repair", { parentRunId: foreign }, handedOver)).rejects.toThrow("could not be read in this organization");
+    await expect(startBy("lifecycle_repair", { parentRunId: `r_${randomUUID()}` }, handedOver)).rejects.toThrow("could not be read in this organization");
     await expect(startBy("chat_or_widget_dispatch", { startedByRunId: foreign })).rejects.toThrow("absent from this organization");
   });
 

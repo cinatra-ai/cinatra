@@ -87,6 +87,7 @@ import "server-only";
 
 import { and, asc, eq, isNotNull, or, sql } from "drizzle-orm";
 
+import { RunAboveHasNoPlaceError } from "./agent-run-serde";
 import { agentBuilderPool, db } from "./db";
 import { agentRuns, agentTemplates, artifactReviewGates, lifecycleRepair } from "./schema";
 import { advanceAgentRun, clearRunLifecycleMomentOrThrow, launchAgentRun } from "./lifecycle-coordinator";
@@ -94,8 +95,6 @@ import { carryDeclaredReviewDecision, markRepairDispatched } from "./lifecycle-r
 import { RunTransitionError, TERMINAL_RUN_STATUSES, runExecutionIsOver, type AgentRunStatus } from "./run-status";
 import { REPAIR_ENDED_NOTICE_NONE, REPAIR_ENDED_NOTICE_OWED } from "./run-wait-notifier";
 import { stopRunRespectingPauseClaim } from "./run-resume-under-claim";
-
-import type { OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
 
 import type { ChangesRequestedRequest, RepairFinding } from "@/lib/lifecycle/lifecycle-repair";
 import {
@@ -627,11 +626,11 @@ async function deliverRepair(row: typeof lifecycleRepair.$inferSelect): Promise<
           // the enqueue below (cinatra#2286 S10 PR2, the principal fix).
           runBy: originatingRunBy,
           // CHILD DISPATCH (#1035): the repair run runs under the producing
-          // run. Its own ceiling is server-derived inside the primitive; the
-          // parent's PERSISTED chain is the compose operand only, never copied.
+          // run. Its own ceiling is server-derived inside the primitive, which
+          // reads the PERSISTED chain of the parent named here as the compose
+          // operand only, never copied.
           // cinatra#4264 B1b: a Regenerate's parent is the provenance run.
-          parentRunId: segmentParentRunId ?? row.producerRunId ?? null,
-          parentOboCeiling: producer.parentOboCeiling,
+          parentRunId: segmentParentRunId ?? producer.runId,
           // A re-drain re-derives the same key, so an at-least-once delivery
           // converges on the SAME repair run.
           idempotencyKey: `lifecycle-repair:${row.id}`,
@@ -639,6 +638,11 @@ async function deliverRepair(row: typeof lifecycleRepair.$inferSelect): Promise<
         },
       });
     } catch (err) {
+      // The run it would work under has no valid place: no later pass changes that.
+      if (err instanceof RunAboveHasNoPlaceError) {
+        const escalated = await escalateRepair(row.id, "the run it would work under has no valid stored place");
+        return escalated ? "escalated" : "raced";
+      }
       // A concurrent drain won the insert — the delivery is already durable.
       if ((err as { code?: string } | null)?.code !== "23505") throw err;
     }
@@ -729,11 +733,9 @@ async function stopRunAtEndedPause(
 
 /** Resolve the producing run's template (the agent that must repair). */
 async function resolveProducingTemplate(producerRunId: string | null, orgId: string): Promise<{
+  runId: string;
   templateId: string;
   packageName: string | null;
-  /** The producing run's PERSISTED OBO ceiling chain — the compose operand for
-   * the child repair run (server-read, never caller input). */
-  parentOboCeiling: OboCeilingChain | null;
   /**
    * The ORIGINATING producing run's `runBy` (cinatra#2286 S10 PR2, the
    * principal fix) — read off the SAME already-open run row (a one-line
@@ -755,7 +757,6 @@ async function resolveProducingTemplate(producerRunId: string | null, orgId: str
   const [run] = await db
     .select({
       templateId: agentRuns.templateId,
-      oboCeiling: agentRuns.oboCeiling,
       runBy: agentRuns.runBy,
       inputParams: agentRuns.inputParams,
     })
@@ -773,14 +774,6 @@ async function resolveProducingTemplate(producerRunId: string | null, orgId: str
     .where(eq(agentTemplates.id, run.templateId))
     .limit(1);
   if (!tmpl) return null;
-  let parentOboCeiling: OboCeilingChain | null = null;
-  if (run.oboCeiling) {
-    try {
-      parentOboCeiling = JSON.parse(run.oboCeiling) as OboCeilingChain;
-    } catch {
-      parentOboCeiling = null;
-    }
-  }
   let originatingInputParams: Record<string, unknown> = {};
   if (run.inputParams) {
     try {
@@ -793,9 +786,9 @@ async function resolveProducingTemplate(producerRunId: string | null, orgId: str
     }
   }
   return {
+    runId: producerRunId,
     templateId: tmpl.id,
     packageName: tmpl.packageName ?? null,
-    parentOboCeiling,
     originatingRunBy: run.runBy ?? null,
     originatingInputParams,
     lifecycle: parseLifecycleConfigText(tmpl.lifecycleConfig ?? null),

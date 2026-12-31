@@ -131,8 +131,8 @@ type Paused = { runId: string; task: string; gateId: string; reviewTaskId: strin
 async function seedRun(opts: { generation?: number; task: string; column?: string }): Promise<string> {
   const runId = `run-${randomUUID()}`;
   await pool(
-    `INSERT INTO ${S()}."agent_runs" (id, template_id, org_id, status, input_params, run_by, pause_generation, a2a_task_id)
-     VALUES ($1, $2, $3, 'pending_approval', '{}', $4, $5, $6)`,
+    `INSERT INTO ${S()}."agent_runs" (id, template_id, org_id, status, input_params, run_by, pause_generation, a2a_task_id, obo_ceiling)
+     VALUES ($1, $2, $3, 'pending_approval', '{}', $4, $5, $6, json_build_array(json_build_object('tier','organization','id',$3::text))::text)`,
     [runId, templateId, ORG, USER, opts.generation ?? 3, opts.column ?? opts.task],
   );
   return runId;

@@ -1,7 +1,7 @@
 import "server-only";
 
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
-import { deriveOboCeilingChain, oboCeilingContains } from "@cinatra-ai/mcp-server/obo-ceiling";
+import { deriveOboCeilingChain, runPlaceHoldsAgent } from "@cinatra-ai/mcp-server/obo-ceiling";
 import type { McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
 
 import type { ConnectorInstancePendingCallRecord } from "@/lib/connector-instance-pending-call-store";
@@ -37,7 +37,7 @@ export async function buildHeldRunCallFrame(row: ConnectorInstancePendingCallRec
   const template = await readAgentTemplateById(run.templateId);
   const scope = deriveOboCeilingChain({ ownerLevel: template?.ownerLevel ?? null, ownerId: template?.ownerId ?? null,
     orgId: visit.orgId, projectId: run.projectId });
-  if (!run.oboCeiling || !scope || !oboCeilingContains(run.oboCeiling, scope)) return null;
+  if (!run.oboCeiling || !scope || !runPlaceHoldsAgent(run.oboCeiling, scope)) return null;
   const { mintRunWriteAuthorityForMcp } = await import("@/lib/org-write/run-authority-mint");
   const orgWriteAuthority = await mintRunWriteAuthorityForMcp({ runId: run.id, orgId: visit.orgId, executionAttemptId: visit.attemptId });
   if (!orgWriteAuthority) return null;

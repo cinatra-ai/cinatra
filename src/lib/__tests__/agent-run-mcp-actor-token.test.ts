@@ -361,12 +361,13 @@ describe("agent-run-mcp-actor-token verify", () => {
       return `${signingInput}.${signature}`;
     };
     // Every invalid `cl` shape must fail closed: omitted, empty array, unknown
-    // tier, blank id, non-array.
+    // tier, blank id, a `within` that names no wider owner, non-array.
     const invalidCeilings: Array<Record<string, unknown>> = [
       { ...baseClaims }, // cl omitted entirely
       { ...baseClaims, cl: [] },
       { ...baseClaims, cl: [{ tier: "galaxy", id: "x" }] },
       { ...baseClaims, cl: [{ tier: "user", id: "" }] },
+      { ...baseClaims, cl: [{ tier: "user", id: "u-test", within: [{ tier: "project", id: "p" }] }] },
       { ...baseClaims, cl: "not-an-array" },
     ];
     for (const claims of invalidCeilings) {

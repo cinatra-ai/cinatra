@@ -146,7 +146,8 @@ async function buildA2AMount(): Promise<A2AMount> {
         },
         create: {
           kind: "full",
-          input: { ...input, parentOboCeiling: input.parentOboCeiling, scopeActor: actorCtx ?? null },
+          // A peer names no run above; the place alone is handed on.
+          input: { ...input, startedByRunId: null, parentRunId: null, parentOboCeiling: input.parentOboCeiling, scopeActor: actorCtx ?? null },
         },
       });
       if (launched.carrier.kind !== "run") {

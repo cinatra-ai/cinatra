@@ -162,8 +162,8 @@ async function parkRunBehindRepair(user: string) {
     [templateId, ORG, `@example-org/seed-${templateId}`, JSON.stringify({ repairCapable: true })],
   );
   await pool(
-    `INSERT INTO ${T("agent_runs")} (id, template_id, org_id, run_by, input_params, status, title, package_version, a2a_task_id, a2a_context_id)
-     VALUES ($1,$2,$3,$4,'{}','pending_approval','The parked run','1.0.0',$5,$6)`,
+    `INSERT INTO ${T("agent_runs")} (id, template_id, org_id, run_by, input_params, status, title, package_version, a2a_task_id, a2a_context_id, obo_ceiling)
+     VALUES ($1,$2,$3,$4,'{}','pending_approval','The parked run','1.0.0',$5,$6, json_build_array(json_build_object('tier','organization','id',$3::text))::text)`,
     [parkedRunId, templateId, ORG, user, taskId, `ctx-${randomUUID()}`],
   );
   const post = { artifactId: `art-post-${randomUUID()}`, representationRevisionId: `rev-post-${randomUUID()}` };
@@ -215,8 +215,8 @@ async function finishedRepairRun(args: {
   };
   await pool(
     `INSERT INTO ${T("agent_runs")} (id, template_id, org_id, run_by, input_params, status, execution_attempt_id, execution_leg,
-       execution_leg_ended_at)
-     VALUES ($1,$2,$3,$4,$5,'completed','att-1',1,now())`,
+       execution_leg_ended_at, obo_ceiling)
+     VALUES ($1,$2,$3,$4,$5,'completed','att-1',1,now(), json_build_array(json_build_object('tier','organization','id',$3::text))::text)`,
     [repairRunId, args.templateId, ORG, args.requester, JSON.stringify({ lifecycleRepairRequest: request })],
   );
   if (args.produced) {
@@ -257,8 +257,8 @@ describe.skipIf(!HAS_DB)("cinatra#6007 — a repair whose requester lost access 
     };
     await pool(
       `INSERT INTO ${T("agent_runs")} (id, template_id, org_id, run_by, input_params, status, execution_attempt_id, execution_leg,
-         execution_leg_ended_at)
-       VALUES ($1,$2,$3,$4,$5,'completed','att-1',1,now())`,
+         execution_leg_ended_at, obo_ceiling)
+       VALUES ($1,$2,$3,$4,$5,'completed','att-1',1,now(), json_build_array(json_build_object('tier','organization','id',$3::text))::text)`,
       [repairRunId, templateId, ORG, user, JSON.stringify({ lifecycleRepairRequest: request })],
     );
     await pool(
@@ -311,7 +311,7 @@ describe.skipIf(!HAS_DB)("cinatra#6007 — a repair whose requester lost access 
     const repairRunId = dispatchStore.repairRunId(repairId);
     // An earlier pass created and enqueued the run, then stopped before it marked the repair dispatched.
     await pool(
-      `INSERT INTO ${T("agent_runs")} (id, template_id, org_id, run_by, input_params, status) VALUES ($1,$2,$3,$4,'{}','queued')`,
+      `INSERT INTO ${T("agent_runs")} (id, template_id, org_id, run_by, input_params, status, obo_ceiling) VALUES ($1,$2,$3,$4,'{}','queued', json_build_array(json_build_object('tier','organization','id',$3::text))::text)`,
       [repairRunId, templateId, ORG, user],
     );
     const intentsBefore = await resumeIntents(parkedRunId);
@@ -366,7 +366,7 @@ describe.skipIf(!HAS_DB)("cinatra#6007 — a repair whose requester lost access 
     const producerRunId = `run-${randomUUID()}`;
     const successorGateId = `gate-${randomUUID()}`;
     await pool(
-      `INSERT INTO ${T("agent_runs")} (id, template_id, org_id, run_by, input_params, status) VALUES ($1,$2,$3,$4,'{}','completed')`,
+      `INSERT INTO ${T("agent_runs")} (id, template_id, org_id, run_by, input_params, status, obo_ceiling) VALUES ($1,$2,$3,$4,'{}','completed', json_build_array(json_build_object('tier','organization','id',$3::text))::text)`,
       [producerRunId, templateId, ORG, user],
     );
     await pool(

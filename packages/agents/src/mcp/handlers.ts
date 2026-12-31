@@ -90,7 +90,7 @@ import { AGENT_TEMPLATE_TYPE_ID } from "../agent-builder-ids";
 // at insert time. Project-context propagation re-establishes the frame in the run-worker
 // entry for every artifact/object write.
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
-import { starterRunCeiling, oboCeilingStartFailure } from "../agent-run-serde";
+import { oboCeilingStartFailure } from "../agent-run-serde";
 import {
   validateOasAgentJson,
   type ReviewFinding,
@@ -1017,8 +1017,8 @@ async function handleAgentBuilderRun(
       frame: request.actor,
       waitsForItsTime: laterStart !== null,
       create: {
-        // A run started by another run is never wider than that run (see starterRunCeiling).
-        id: runId, startedByRunId: starterRunId, parentOboCeiling: await starterRunCeiling(starterRunId, organizationId, actor.oboCeiling),
+        // A run started by another run is never wider than that run: the creation reads its place (see placeOfNewRun).
+        id: runId, ...(starterRunId ? { startedByRunId: starterRunId } : { startedByRunId: null, parentOboCeiling: actor.oboCeiling }),
         templateId: resolvedTemplateId,
         versionId: latestVersionId,
         inputParams: inputParamsParsed,

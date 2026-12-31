@@ -548,8 +548,9 @@ describe("a run started by another run is never wider than that run", () => {
   });
   let childAnchor: Chain = [ORG];
   const minted = new Map<string, Chain>();
-  const createdWith = () =>
-    (storeMock.createAgentRun.mock.calls as unknown as Array<[{ parentOboCeiling?: Chain | null }]>).map(([input]) => input.parentOboCeiling);
+  // The place each creation composes onto: of the run it names, as the store reads it, else the one it hands over.
+  let composedOnto: Array<Chain | null> = [];
+  const createdWith = () => composedOnto;
 
   beforeAll(async () => {
     await import("../mcp/handlers");
@@ -563,12 +564,16 @@ describe("a run started by another run is never wider than that run", () => {
     installRunTable();
     childAnchor = [ORG];
     minted.clear();
+    composedOnto = [];
+    const { starterRunCeiling } = await import("../agent-run-serde");
     const { composeOboCeilingChain, OboCeilingCompositionError } = await import("@cinatra-ai/mcp-server/obo-ceiling");
     const insert = storeMock.createAgentRun.getMockImplementation()!;
-    storeMock.createAgentRun.mockImplementation((async (input: { id: string; templateId: string; parentOboCeiling?: Chain | null }) => {
+    storeMock.createAgentRun.mockImplementation((async (input: { id: string; templateId: string; orgId: string; startedByRunId?: string | null; parentOboCeiling?: Chain | null }) => {
       let chain: Chain = childAnchor;
-      if (input.parentOboCeiling && input.parentOboCeiling.length > 0) {
-        const composed = composeOboCeilingChain(input.parentOboCeiling, childAnchor);
+      const above = await starterRunCeiling(input.startedByRunId ?? null, input.orgId, input.parentOboCeiling);
+      composedOnto.push(above);
+      if (above && above.length > 0) {
+        const composed = composeOboCeilingChain(above, childAnchor);
         if (!composed.ok) throw new OboCeilingCompositionError(composed);
         chain = composed.chain;
       }
@@ -615,32 +620,20 @@ describe("a run started by another run is never wider than that run", () => {
     const refused = await run({}, { frame: signedFrame() });
     expect(refused).toHaveProperty("error");
     expect(refused).not.toHaveProperty("runId");
-    expect(storeMock.createAgentRun).not.toHaveBeenCalled();
+    expect(inserts).toBe(0);
     rows.length = 0;
     expect(await run({}, { frame: { verifiedRunScopeId: STARTER } })).not.toHaveProperty("runId");
-    expect(storeMock.createAgentRun).not.toHaveBeenCalled();
+    expect(inserts).toBe(0);
   });
 
-  it("a starting run with no ceiling recorded: nothing to compose, the child keeps its own agent's ceiling", async () => {
-    (rows[0] as { oboCeiling?: unknown }).oboCeiling = null;
-    const child = await run({}, { frame: { verifiedRunScopeId: STARTER } });
-    expect(child).toMatchObject({ status: "queued" });
-    expect(createdWith()).toEqual([null]);
-    expect(minted.get(String(child.runId))).toEqual([ORG]);
-    // A frame that carries its own ceiling still narrows the child.
-    const framed = await run({}, { frame: signedFrame(), oboCeiling: TEAM_A });
-    expect(framed).toMatchObject({ status: "queued" });
-    expect(createdWith()[1]).toEqual(TEAM_A);
-  });
-
-  it.each(["not json", "", "[]", "null", JSON.stringify({ tier: "team", id: "team-a" }), JSON.stringify([{ tier: "galaxy", id: "x" }])])(
+  it.each([null, "not json", "", "[]", "null", JSON.stringify({ tier: "team", id: "team-a" }), JSON.stringify([{ tier: "galaxy", id: "x" }])])(
     "a starting run whose stored ceiling %j is not a valid chain starts nothing",
     async (stored) => {
       (rows[0] as { oboCeiling?: unknown }).oboCeiling = stored;
       const refused = await run({}, { frame: signedFrame() });
       expect(refused).toMatchObject({ error: expect.stringContaining("not a valid chain") });
       expect(refused).not.toHaveProperty("runId");
-      expect(storeMock.createAgentRun).not.toHaveBeenCalled();
+      expect(inserts).toBe(0);
       expect(enqueueMock).not.toHaveBeenCalled();
     },
   );
@@ -718,5 +711,9 @@ describe("the start key helpers", () => {
     expect(key([org, team("a"), org])).toBe(base);
     for (const other of [[team("b"), org], [org], null]) expect(key(other)).not.toBe(base);
     expect(key(undefined)).toBe(key(null));
+    // The runs above count too: one person, started under two teams, has two keys.
+    const person = (...within: Array<ReturnType<typeof team>>) => [{ tier: "user", id: "u", within } as const, org];
+    expect(key(person(team("a"), team("b")))).toBe(key(person(team("b"), team("a"))));
+    expect(new Set([person(), person(team("a")), person(team("b")), person(team("a"), team("b"))].map(key)).size).toBe(4);
   });
 });

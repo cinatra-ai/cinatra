@@ -1084,8 +1084,8 @@ export async function enforceRunAccess(
   // the agent's anchor) while a team-anchored agent stays confined to
   // team-anchored runs. `oboCeilingContains(run.oboCeiling, actor.oboCeiling)`
   // holds iff every element of the agent's ceiling is contained in the run's
-  // chain (agent ⊆ run) — the containment form of "the run is within the
-  // agent's ceiling".
+  // chain (agent ⊆ run), the places it is within included — the containment form
+  // of "the run is within the agent's ceiling".
   //
   //   - run.oboCeiling === undefined → a synthetic probe (template-execute /
   //     connector), NOT a real persisted run — SKIP (the probe gates a

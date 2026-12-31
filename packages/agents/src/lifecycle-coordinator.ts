@@ -61,8 +61,10 @@ import {
   RunTransitionError,
   type AgentRunRecord,
   type AgentTemplateRecord,
+  type CreateAgentRunFields,
   type CreateAgentRunInput,
 } from "./store";
+import type { RunStarter } from "./agent-run-serde";
 import type { GuardedRunCompanionWrite } from "./org-write-run-seam";
 import type { AgentStartPermit } from "./agent-start-access";
 import { maybeHoldRunForRecommendation } from "./recommendation-hold";
@@ -543,9 +545,10 @@ export function runIdFromFailedLaunch(err: unknown): string | null {
 /** The creation inputs a caller owns. Presence and initial status are NOT among
  *  them: this module derives both, so no caller can hand in a presence claim. */
 export type LaunchCreateInput = Omit<
-  CreateAgentRunInput,
+  CreateAgentRunFields,
   "initialStatus" | "humanPresent"
->;
+> &
+  RunStarter;
 
 /** The pre-dispatch creator's own inputs, minus the presence claim. */
 export type LaunchPendingInput = {

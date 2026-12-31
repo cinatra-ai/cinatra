@@ -142,7 +142,8 @@ import {
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import {
   deserializeRun,
-  deriveRunOboCeilingJson,
+  placeOfNewRun,
+  type RunStarter,
 } from "./agent-run-serde";
 // cinatra#2485 C — the shared run-scope guard rides the run-serde slice; it is
 // re-exported here so `./store` importers (incl. the host enqueue chokepoint)
@@ -387,7 +388,9 @@ export type CreateAgentVersionInput = {
   snapshot: Record<string, unknown>;
 };
 
-export type CreateAgentRunInput = {
+export type CreateAgentRunInput = CreateAgentRunFields & RunStarter;
+
+export type CreateAgentRunFields = {
   id: string;
   templateId: string;
   versionId?: string;
@@ -398,17 +401,13 @@ export type CreateAgentRunInput = {
   sourceId?: string;     // reference to config record id for legacy agents
   packageVersion?: string; // pinned at request time (A2A version pinning)
   a2aTaskId?: string;    // A2A task id (when run created via A2A path)
-  startedByRunId?: string | null;
-  parentRunId?: string | null; // orchestrator parent run id; only accepted at create time.
-                               // updateAgentRun* helpers refuse to mutate it.
-  // Child-run OBO ceiling composition (epic W5). When a dispatch site creates a
-  // CHILD run under an active agent run it passes the PARENT run's persisted
-  // ceiling chain (read from the dispatching run's actor frame). The store folds
-  // it into the freshly-derived child anchor via the shared compose primitive
-  // (satisfy-all). Omitted by top-level and recurring-clone paths → the child
-  // anchor is derived un-composed (copy-trap-safe). A provably-disjoint
-  // composition throws OboCeilingCompositionError → the dispatch fails closed.
-  parentOboCeiling?: OboCeilingChain | null;
+  // The run above is said by `RunStarter`: its id, or its place when the id is not
+  // known. Only accepted at create time. The place that belongs to an id is read
+  // from the stored run. The store folds the place into the freshly-derived
+  // child anchor via the shared compose primitive (satisfy-all). Omitted by
+  // top-level and recurring-clone paths → the child anchor is derived un-composed
+  // (copy-trap-safe). A provably-disjoint composition throws
+  // OboCeilingCompositionError → the dispatch fails closed.
   timeoutSeconds?: number | null; // server-side timeout (seconds); null = no timeout
   // org id resolved by every entry point before insert.
   // Required at the store layer; runtime PG NOT NULL enforces.
@@ -1522,7 +1521,7 @@ export async function createAgentRun(
   // Asserted BEFORE any derivation or insert, so an out-of-scope actor's run
   // never exists. Imported dynamically: `store.ts` is reachable from every
   // locked route, and this is only ever needed on a run WRITE.
-  const { assertAgentRunScopeAuthorized, assertStarterRun } = await import("./agent-run-serde");
+  const { assertAgentRunScopeAuthorized } = await import("./agent-run-serde");
   await assertAgentRunScopeAuthorized({
     stage: "create",
     templateId: input.templateId,
@@ -1531,16 +1530,10 @@ export async function createAgentRun(
     runBy: input.runBy ?? null,
     actor: input.scopeActor ?? null,
   });
-  await assertStarterRun(input);
-  const oboCeilingJson = await deriveRunOboCeilingJson({
-    templateId: input.templateId,
-    orgId: input.orgId,
-    projectId: input.projectId,
-    // Child-run composition (W5): folds the parent run's chain onto the freshly
-    // derived child anchor. Throws OboCeilingCompositionError on a provably-
-    // disjoint chain BEFORE any insert → the dispatch creates no child run.
-    parentOboCeiling: input.parentOboCeiling ?? null,
-  });
+  // Child-run composition (W5): folds the parent run's chain onto the freshly
+  // derived child anchor. Throws OboCeilingCompositionError on a provably-
+  // disjoint chain BEFORE any insert → the dispatch creates no child run.
+  const place = await placeOfNewRun(input);
   const values = {
     id: input.id,
     templateId: input.templateId,
@@ -1555,8 +1548,6 @@ export async function createAgentRun(
     sourceId: input.sourceId ?? null,
     packageVersion: input.packageVersion ?? null,
     a2aTaskId: input.a2aTaskId ?? null,
-    parentRunId: input.parentRunId ?? null,
-    startedByRunId: input.startedByRunId ?? null,
     // all new runs created via this path have AG-UI SSE capability.
     // This discriminator routes SSE vs. legacy polling.
     agUiEnabled: true,
@@ -1580,9 +1571,9 @@ export async function createAgentRun(
     // why the scopes are decided HERE, at the primitive, and not at each
     // producer, and for why only an explicit human contributes a personal tier.
     assignmentScopeSnapshot: buildRunCreationAssignmentScopeSnapshot(input), launchProducer: input.launchProducer ?? null, launchScopeAnchor: input.launchScopeAnchor ?? null, // cinatra#3450 — launchProducer is stamped here ONCE from the key the launch fence received, so the run's record names what started it; never inferred from another column, never backfilled and never updated afterwards (the run-update helpers use explicit column whitelists and this one is on none of them). cinatra#2809 — the IMMUTABLE vantage this run was LAUNCHED from, stamped from the launch route, minted by the launching route and stamped here once, never updated afterwards. Rides this line for the same reason the type fields above do: this module is at its file-size ceiling.
-    // persist-at-dispatch OBO scope-ceiling chain (JSON-as-text; null = corrupt
-    // anchor → fails closed at mint).
-    oboCeiling: oboCeilingJson,
+    // The run above, and the persist-at-dispatch OBO scope-ceiling chain
+    // (JSON-as-text; null = corrupt anchor → fails closed at mint).
+    ...place,
     dependentInstallId: input.dependentInstallId ?? null, // server-only trusted id (cinatra#1392 Gap 2)
     humanPresent: input.humanPresent ?? null, // cinatra#2067 presence discriminator
   } as const;
@@ -3114,7 +3105,6 @@ export async function createAgentRunPendingInput(
     templateId: string;
     runBy: string | null;
     orgId: string;
-    startedByRunId?: string | null;
     inputParams?: Record<string, unknown>;
     // nullable project refinement. Pending
     // runs inherit projectId from the same boundary as createAgentRun (chat
@@ -3134,7 +3124,7 @@ export async function createAgentRunPendingInput(
   const id = randomUUID();
   // cinatra#2485 C (layer 1): the SAME gate — a `pending_input` run is a run,
   // and the Run button dispatches it later without re-entering `createAgentRun`.
-  const { assertAgentRunScopeAuthorized, assertStarterRun } = await import("./agent-run-serde");
+  const { assertAgentRunScopeAuthorized } = await import("./agent-run-serde");
   await assertAgentRunScopeAuthorized({
     stage: "create",
     templateId: input.templateId,
@@ -3147,12 +3137,8 @@ export async function createAgentRunPendingInput(
   // persist-at-dispatch OBO ceiling — same derivation as createAgentRun, so a
   // pending-input run (incl. the recurring-trigger clone) carries the chain the
   // mint path re-derives. A copied projectId (recurring clone) flows in here.
-  await assertStarterRun({ ...input, id });
-  const oboCeilingJson = await deriveRunOboCeilingJson({
-    templateId: input.templateId,
-    orgId: input.orgId,
-    projectId: input.projectId,
-  });
+  // No run above is said here; one that is handed over untyped is refused there.
+  const place = await placeOfNewRun({ ...input, id });
   await guardedRunWrite(
     authority,
     { orgId: input.orgId, runId: id, capability: "run.execute" },
@@ -3166,7 +3152,6 @@ export async function createAgentRunPendingInput(
         // propagate org boundary; column is NOT NULL after the DDL.
         orgId: input.orgId,
         status: "pending_input",
-        startedByRunId: input.startedByRunId ?? null,
         inputParams: JSON.stringify(input.inputParams ?? {}),
         // pending-input runs share the same AG-UI capability marker as
         // the main createAgentRun path. Without this, a setup → run transition
@@ -3176,7 +3161,7 @@ export async function createAgentRunPendingInput(
         // create time so the eventual queued→running transition's worker sees
         // the same project frame.
         projectId: input.projectId ?? null,
-        oboCeiling: oboCeilingJson,
+        ...place,
         // Same derivation as createAgentRun — a pending-input run is a run,
         // and it must not reach dispatch with an undecided scope.
         assignmentScopeSnapshot: buildRunCreationAssignmentScopeSnapshot(input), launchProducer: input.launchProducer ?? null, launchScopeAnchor: input.launchScopeAnchor ?? null, // cinatra#3450 — the same stamp as createAgentRun: a pending-input run is a run, and it must reach dispatch already knowing what started it. cinatra#2809 — the same stamp as createAgentRun: a pending-input run is a run, and it must reach dispatch already knowing where it lives.

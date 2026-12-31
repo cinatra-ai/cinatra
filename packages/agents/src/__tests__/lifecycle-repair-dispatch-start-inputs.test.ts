@@ -321,14 +321,22 @@ describe("generic producing-run input inheritance", () => {
 });
 
 describe("input data cannot become repair authorization", () => {
+  it("a repair whose run above has no valid place is escalated, not tried again (cinatra#7659)", async () => {
+    const { RunAboveHasNoPlaceError } = await import("../agent-run-serde");
+    arrangeProducer({ custom: "kept" });
+    ports.createFailure = new RunAboveHasNoPlaceError("no place");
+    expect(await dispatchPendingProducerRepairs()).toMatchObject({ dispatched: 0, failed: 0, escalated: 1 });
+    expect(ports.queued).not.toHaveBeenCalled();
+  });
+
   it("keeps the server's human, organization, authority, producer and OBO ceiling outside inherited input data", async () => {
-    const parentCeiling = { marker: "original-parent-ceiling" };
-    arrangeProducer({ instructions: "Old", orgId: "forged-org", runBy: "forged-user", authority: "forged-authority", parentRunId: "forged-parent" },
-      { oboCeiling: JSON.stringify(parentCeiling) });
+    arrangeProducer({ instructions: "Old", orgId: "forged-org", runBy: "forged-user", authority: "forged-authority", parentRunId: "forged-parent", parentOboCeiling: "forged-place" });
     await dispatchPendingProducerRepairs();
     const created = ports.created[0];
     expect(created.input).toMatchObject({ orgId: "repair-org", runBy: "human-origin", parentRunId: "producer-original",
-      parentOboCeiling: parentCeiling, templateId: "template-producing", idempotencyKey: "lifecycle-repair:repair-current", launchProducer: "lifecycle_repair" });
+      templateId: "template-producing", idempotencyKey: "lifecycle-repair:repair-current", launchProducer: "lifecycle_repair" });
+    // The place is read from the run named above, never handed over.
+    expect(created.input.parentOboCeiling).toBeUndefined();
     const authority = created.authority as { orgId: string; can: (capability: string) => boolean };
     expect(authority.orgId).toBe("repair-org");
     expect(authority.can("run.execute")).toBe(true);

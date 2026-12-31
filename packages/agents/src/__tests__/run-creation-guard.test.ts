@@ -9,7 +9,7 @@
  * drizzle tx wrapped by `wrapTxWithOrgWriteKernel` (answers the kernel's own
  * queries — org locks, lifecycle read — from `shared.kernelAnswers`); a
  * top-level `select`/`insert` fake (used both outside the guard, by
- * `deriveRunOboCeilingJson`/`readLatestAgentVersionIdForTemplate`/
+ * `placeOfNewRun`/`readLatestAgentVersionIdForTemplate`/
  * `readAgentRunById`, and inside it, via the wrapped tx) answers by table
  * identity. No live Postgres.
  *
@@ -329,22 +329,38 @@ describe("createAgentRunPendingInput — the guarded creation perimeter", () => 
 
 
 describe("the real guarded create writers retain independent starter provenance (#3749)", () => {
-  it("the full writer inserts and deserializes the starter without replacing an orchestrator parent", async () => {
-    shared.runRows = [{ ...fakeRunRowDefaults(), id: "curator", orgId: ORG }];
-    const run = await createAgentRun({ id: "child", templateId: "tmpl-1", orgId: ORG, inputParams: {}, startedByRunId: "curator", parentRunId: "orchestrator" }, SESSION);
-    expect(shared.insertedValues[0]).toMatchObject({ startedByRunId: "curator", parentRunId: "orchestrator" });
-    expect(run).toMatchObject({ startedByRunId: "curator", parentRunId: "orchestrator" });
+  const PLACE = JSON.stringify([{ tier: "organization", id: ORG }]);
+  const child = { id: "child", templateId: "tmpl-1", orgId: ORG, inputParams: {} };
+  it.each([
+    [{ startedByRunId: "above" }, { startedByRunId: "above", parentRunId: null }],
+    [{ parentRunId: "above" }, { startedByRunId: null, parentRunId: "above" }],
+  ])("the full writer stores %j in its own column, with the place of that run (#7659)", async (above, stored) => {
+    shared.runRows = [{ ...fakeRunRowDefaults(), id: "above", orgId: ORG, oboCeiling: PLACE }];
+    const run = await createAgentRun({ ...child, ...above } as never, SESSION);
+    expect(shared.insertedValues[0]).toMatchObject({ ...stored, oboCeiling: PLACE });
+    expect(run).toMatchObject(stored);
   });
-  it("the pending-input writer also retains and deserializes its starter", async () => {
-    shared.runRows = [{ ...fakeRunRowDefaults(), id: "curator", orgId: ORG }];
-    const run = await createAgentRunPendingInput({ templateId: "tmpl-1", runBy: null, orgId: ORG, startedByRunId: "curator" }, SESSION);
-    expect(shared.insertedValues[0]).toMatchObject({ startedByRunId: "curator" });
-    expect(run.startedByRunId).toBe("curator");
-    expect(run.parentRunId).toBeNull();
+  it("a missing starter is refused before the writer inserts", async () => {
+    await expect(createAgentRun({ ...child, startedByRunId: "absent" }, SESSION)).rejects.toThrow(/starter run is absent/);
+    expect(shared.insertCalls).toBe(0);
   });
-  it("a missing starter is refused before either writer inserts", async () => {
-    await expect(createAgentRun({ id: "child", templateId: "tmpl-1", orgId: ORG, inputParams: {}, startedByRunId: "absent" }, SESSION)).rejects.toThrow(/starter run is absent/);
-    await expect(createAgentRunPendingInput({ templateId: "tmpl-1", runBy: null, orgId: ORG, startedByRunId: "absent" }, SESSION)).rejects.toThrow(/starter run is absent/);
+  it.each([
+    ["startedByRunId", null],
+    ["parentRunId", null],
+    ["startedByRunId", "[]"],
+    ["parentRunId", "not json"],
+  ])("neither writer stores %s of a run whose stored place is %j (#7659)", async (id, oboCeiling) => {
+    shared.runRows = [{ ...fakeRunRowDefaults(), id: "above", orgId: ORG, oboCeiling }];
+    await expect(createAgentRun({ ...child, [id]: "above" } as never, SESSION)).rejects.toThrow(/not a valid chain/);
+    await expect(createAgentRunPendingInput({ templateId: "tmpl-1", runBy: null, orgId: ORG, [id]: "above" } as never, SESSION)).rejects.toThrow(/not a valid chain/);
+    expect(shared.insertCalls).toBe(0);
+  });
+  it.each([
+    [{ startedByRunId: "above", parentRunId: "above" }],
+    [{ startedByRunId: "above", parentOboCeiling: JSON.parse(PLACE) }],
+  ])("a creation that says %j is refused: one run above, and its own place only (#7659)", async (above) => {
+    shared.runRows = [{ ...fakeRunRowDefaults(), id: "above", orgId: ORG, oboCeiling: PLACE }];
+    await expect(createAgentRun({ ...child, ...above } as never, SESSION)).rejects.toThrow(/names one run above it/);
     expect(shared.insertCalls).toBe(0);
   });
 });
