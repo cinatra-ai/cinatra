@@ -8,8 +8,8 @@
 // One run at a time: while one is read or checked, a second POST /check with an
 // acceptable length is answered 503. The run has its own limits (run-check.mjs). A request that does not
 // arrive in time is ended by Node's request and header timeouts. Each answer of
-// the service closes the connection, and only the first request of a connection
-// is taken.
+// the service closes the connection, and of the requests of one connection only
+// the first that reaches the service is taken.
 //
 // Node drops no header here (no limit on their number; the one on their bytes
 // stays), and a client that sent "Expect: 100-continue" is asked for its body
@@ -19,8 +19,9 @@
 // keeps both folders at their places in the repository and installs the lock
 // file of this folder at their common root, where both find the libraries.
 //
-// Logged: the port at the start, the state of a run that could not check, and for a failed request the
-// class of the error and its code. No message of an error: it can quote a file of
+// Logged: the port at the start, the state of a run that could not check, an answer
+// of a run that could not be sent, and for a failed request the class of the error
+// and its code. No message of an error: it can quote a file of
 // a package, and that file can hold a key.
 
 import { readdirSync, readFileSync, realpathSync } from "node:fs";
@@ -98,14 +99,16 @@ export function createCheckServer({ run = runExtensionCheck, log = console.error
   const taken = new WeakSet();
   // `asks`: the client sends its body only when told to.
   const answer = async (request, response, asks) => {
-    // The first answer closes the connection, so a request behind it would be run unheard.
-    if (taken.has(request.socket)) return;
-    taken.add(request.socket);
     const send = (status, body) => {
       const text = JSON.stringify(body);
       response.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), connection: "close" });
       response.end(text);
     };
+    // The first answer closes the connection, so this one is never sent. It is made all
+    // the same: Node keeps each request until then, and stops reading the connection
+    // only when answers wait.
+    if (taken.has(request.socket)) return send(503, { error: "busy" });
+    taken.add(request.socket);
     if (request.url === "/version" && request.method === "GET") return send(200, version);
     if (request.url !== "/check" || request.method !== "POST") return send(404, { error: "not-found" });
     // Node has refused a length that is no number, and ends the body at this one.
@@ -124,6 +127,8 @@ export function createCheckServer({ run = runExtensionCheck, log = console.error
       for await (const part of request) at += part.copy(body, at);
       const result = await run({ bytes: body });
       if (result.state !== "checked") log(`The run answered ${result.state}.`);
+      // So where the client ended its side: Node then ends the connection by itself.
+      if (!request.socket.writable) log("The answer could not be sent: the connection had closed.");
       send(200, { state: result.state, version, ...(result.state === "checked" ? { findings: bounded(result.findings) } : {}) });
     } catch (error) {
       // A request that was torn down before it arrived whole has no one left to answer.

@@ -172,6 +172,7 @@ describe("POST /check", () => {
   });
 
   it.each([
+    ["413 to the largest length the parser takes", () => head("Content-Length: 18446744073709551615\r\n"), 413, "too-large"],
     ["413 to a declared length of one byte more", () => head(`Content-Length: ${BODY_LIMIT_BYTES + 1}\r\n`), 413, "too-large"],
     ["411 to a body without a declared length", () => head("Transfer-Encoding: chunked\r\n"), 411, "length-required"],
     ["411 to no length at all", () => head(""), 411, "length-required"],
@@ -212,6 +213,7 @@ describe("POST /check", () => {
     ["a length of -1", "Content-Length: -1\r\n", "abcd", "HPE_INVALID_CONTENT_LENGTH"],
     ["a length of 1e3", "Content-Length: 1e3\r\n", "abcd", "HPE_INVALID_CONTENT_LENGTH"],
     ["a length of 0x10", "Content-Length: 0x10\r\n", "abcd", "HPE_INVALID_CONTENT_LENGTH"],
+    ["a length too large for the parser", "Content-Length: 99999999999999999999\r\n", "abcd", "HPE_INVALID_CONTENT_LENGTH"],
     ["a length of +4", "Content-Length: +4\r\n", "abcd", "HPE_INVALID_CONTENT_LENGTH"],
     ["two lengths that differ", "Content-Length: 4\r\nContent-Length: 5\r\n", "abcd", "HPE_UNEXPECTED_CONTENT_LENGTH"],
     ["two lengths that agree", "Content-Length: 4\r\nContent-Length: 4\r\n", "abcd", "HPE_UNEXPECTED_CONTENT_LENGTH"],
@@ -254,7 +256,10 @@ describe("POST /check", () => {
     expect(given).toEqual([small().toString("latin1")]);
   });
 
-  it("answers 500 where the buffer for the body cannot be made, though the body is not all there", async () => {
+  it.each([
+    ["though the body is not all there", "", "ab"],
+    ["without asking a client that waits for it", "Expect: 100-continue\r\n", ""],
+  ])("answers 500 where the buffer for the body cannot be made, %s", async (_label, expecting, part) => {
     const { run, given } = recorded();
     const { port, logged } = await serve({ run });
     const alloc = Buffer.alloc;
@@ -262,7 +267,7 @@ describe("POST /check", () => {
       if (size === 4321) throw new RangeError("no room");
       return alloc(size, ...rest);
     });
-    const text = await open(port, `${head("Content-Length: 4321\r\n")}ab`).answer;
+    const text = await open(port, `${head(`${expecting}Content-Length: 4321\r\n`)}${part}`).answer;
     expect(status(text)).toBe(500);
     expect(made).toHaveBeenCalledWith(4321);
     expect([given, logged]).toEqual([[], ["The request failed: RangeError"]]);
@@ -419,6 +424,7 @@ describe("POST /check", () => {
   });
 
   const KEY = "made-up-key-0000";
+  const UNSENT = "The answer could not be sent: the connection had closed.";
 
   const worker = (code) => new URL(`data:text/javascript,${encodeURIComponent(code)}`);
   const supervised = (limits) => (input) => superviseRun(input, limits);
@@ -472,8 +478,64 @@ describe("POST /check", () => {
     const next = ask(port, { body: small() });
     (await started())({ state: "checked", findings: [] });
     expect((await next).body).toEqual(clean);
-    expect(logged).toEqual([]);
+    expect(logged).toEqual([UNSENT]);
   });
+
+  const FIRST = `${head("Content-Length: 4\r\n")}abcd`;
+  it.each([
+    ["ends its sending side after the body", (socket) => socket.end()],
+    ["sends a CONNECT behind it", (socket) => socket.write("CONNECT localhost:443 HTTP/1.1\r\nHost: x\r\n\r\n")],
+  ])("sends no answer to a client that %s during the run, and logs that", async (_label, then) => {
+    const { run, started } = heldRun();
+    const { port, logged } = await serve({ run });
+    const socket = open(port, FIRST);
+    const finish = await started();
+    then(socket);
+    expect(await socket.answer).toBe("");
+    finish({ state: "checked", findings: [] });
+    await vi.waitFor(() => expect(logged).toEqual([UNSENT]));
+  });
+
+  it("stops reading a connection that sends further requests during its run, and still answers the first", async () => {
+    const { run, started } = heldRun();
+    const { port, server } = await serve({ run });
+    let seen = 0;
+    let held;
+    server.prependListener("request", () => (seen += 1));
+    server.once("connection", (socket) => (held = socket));
+    const socket = open(port, FIRST);
+    const finish = await started();
+    socket.write("GET / HTTP/1.1\r\nHost: x\r\n\r\n".repeat(100_000));
+    // Until the server has stopped reading, or has seen far more than it may.
+    await vi.waitFor(() => expect(held.isPaused() || seen >= 10_000).toBe(true), { timeout: 30_000, interval: 50 });
+    expect(seen).toBeGreaterThan(1);
+    expect(seen).toBeLessThan(10_000);
+    finish({ state: "checked", findings: [] });
+    const text = await socket.answer;
+    expect(text.split("HTTP/1.1 ")).toHaveLength(2);
+    expect(status(text)).toBe(200);
+  }, 60_000);
+
+  it("takes a request behind one that Node answers 417 itself", async () => {
+    const { run, given } = recorded();
+    const { port } = await serve({ run });
+    const text = await open(port, `${head("Expect: other\r\nContent-Length: 0\r\n")}${FIRST}`).answer;
+    expect(text.match(/^HTTP\/1\.1 \d{3}|(?<=\})HTTP\/1\.1 \d{3}|(?<=\r\n0\r\n\r\n)HTTP\/1\.1 \d{3}/gm)).toEqual(["HTTP/1.1 417", "HTTP/1.1 200"]);
+    expect(given).toEqual(["abcd"]);
+  });
+
+  it("keeps the one run for a client that declares a body and sends none, until its time is up", async () => {
+    const { run, given } = recorded();
+    const { port, server } = await serve({ run, requestTimeMs: 5_000, checkEveryMs: 100 });
+    const arrived = new Promise((done) => server.once("checkContinue", done));
+    const socket = open(port, head("Expect: 100-continue\r\nContent-Length: 4\r\n"));
+    await arrived;
+    expect((await ask(port, { body: small() })).status).toBe(503);
+    const text = await socket.answer;
+    expect(text.match(/HTTP\/1\.1 \d{3}/g)).toEqual(["HTTP/1.1 100", "HTTP/1.1 408"]);
+    expect((await ask(port, { body: small() })).status).toBe(200);
+    expect(given).toEqual([small().toString("latin1")]);
+  }, 30_000);
 
   it.each(["could-not-run", "stopped-after-20-seconds"])("answers %s without findings, and logs the state without the reason", async (state) => {
     const { port, logged } = await serve({ run: async () => ({ state, reason: `The check failed. ${KEY}` }) });
@@ -597,6 +659,25 @@ describe("the service as a process", () => {
       const ended = new Promise((done) => child.on("exit", (code, signal) => done([code, signal])));
       child.kill("SIGTERM");
       expect(await ended).toEqual([0, null]);
+    } finally {
+      child.kill("SIGKILL");
+    }
+  });
+
+  it("ends at once on SIGTERM also with a request under way, which gets no answer", async () => {
+    const child = spawn(process.execPath, [join(SERVICE, "server.mjs")], { env: { ...process.env, PORT: "0", HOST: "localhost" } });
+    try {
+      const port = await new Promise((done, failed) => {
+        child.stdout.on("data", (data) => done(Number(/port (\d+)/.exec(String(data))?.[1])));
+        child.on("exit", () => failed(new Error("the service ended")));
+      });
+      const socket = open(port, head("Expect: 100-continue\r\nContent-Length: 4\r\n"));
+      // Asked for its body: the request has passed the checks and has the run.
+      await new Promise((done) => socket.once("data", done));
+      const ended = new Promise((done) => child.on("exit", (code, signal) => done([code, signal])));
+      child.kill("SIGTERM");
+      expect(await ended).toEqual([0, null]);
+      expect(await socket.answer).toBe("HTTP/1.1 100 Continue\r\n\r\n");
     } finally {
       child.kill("SIGKILL");
     }
