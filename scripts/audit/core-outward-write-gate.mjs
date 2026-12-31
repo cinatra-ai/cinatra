@@ -510,10 +510,10 @@ export function scan(repoRoot = REPO_ROOT) {
   /** The key that stands for one that is only known as a `string` or a `number`: no member has it, so it leads to the index signature, as in TypeScript. */
   const indexKeyOf = (type) => (type.flags & ts.TypeFlags.String ? "\0" : type.flags & ts.TypeFlags.Number ? String(-Number.MAX_VALUE) : undefined);
   /**
-   * What is read for a key. The type behind `satisfies` says whether a text in the value stays that text or is any `string`, so
-   * there one from outside counts: `isOutside` tells it. For the members of the value it says nothing.
+   * What is read for a key. The type behind `satisfies` says whether a text in the value stays that text or is any `string`, at
+   * whatever depth. So a text that comes out of such a value is no key that is known, unless `as const` stands before it: `isAsked` tells it. For the members of the value that type says nothing.
    */
-  const asKey = (seen) => ({ ...seen, keys: [], kept: { isOutside: false } });
+  const asKey = (seen) => ({ ...seen, keys: [], kept: { isAsked: false } });
   /** What is read below the key that was taken. */
   const below = (seen) => ({ ...seen, keys: seen.keys.slice(1) });
   /** True when the next key is not given by a member that this type writes: it has none, or what was made of it (`Omit`) has none any more. */
@@ -558,13 +558,14 @@ export function scan(repoRoot = REPO_ROOT) {
     if (ts.isAssertionExpression(node) && !ts.isConstTypeReference(node.type)) return hasUnread(node.type, seen, open);
     if (ts.isAssertionExpression(node) || ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)) return valueUnread(node.expression, seen, open);
     if (ts.isSatisfiesExpression(node)) {
-      if (seen.kept && hasUnread(node.type, unseen(), true)) seen.kept.isOutside = true;
-      return Boolean(seen.kept?.isOutside) || valueUnread(node.expression, seen, open);
+      const isFixed = ts.isAssertionExpression(node.expression) && ts.isConstTypeReference(node.expression.type); // each text in it stays that text
+      if (seen.kept && !isFixed) return (seen.kept.isAsked = true);
+      return valueUnread(node.expression, seen, open);
     }
     // A text, a number, `true` or `null`: no other part stands in its type.
     if (ts.isLiteralExpression(node) || ts.isPrefixUnaryExpression(node) || VALUE_WORDS.includes(node.kind)) return false;
     // A template is a text; only one that is known as a written text (`as const`) depends on what is put into it.
-    if (ts.isTemplateExpression(node)) return !(checker.getTypeAtLocation(node).flags & ts.TypeFlags.String) && node.templateSpans.some((span) => valueUnread(span.expression, unseen(), false));
+    if (ts.isTemplateExpression(node)) return !(checker.getTypeAtLocation(node).flags & ts.TypeFlags.String) && node.templateSpans.some((span) => valueUnread(span.expression, { ...unseen(), kept: seen.kept }, false));
     if (ts.isArrayLiteralExpression(node)) return node.elements.some((e) => eachUnread(ts.isSpreadElement(e) ? e.expression : e, seen, open));
     if (ts.isObjectLiteralExpression(node)) {
       // As in a type in braces, what a member holds counts only when members are taken out. What is spread in can take the place of a member, so it is read with its bases.
@@ -584,7 +585,7 @@ export function scan(repoRoot = REPO_ROOT) {
   const keyUnread = (key) => {
     const seen = asKey(unseen());
     const isUnread = valueUnread(key, seen, false);
-    return seen.kept.isOutside || (isUnread && waysOf(checker.getTypeAtLocation(key)).some((t) => t.isStringLiteral() || t.isNumberLiteral() || t.flags & ts.TypeFlags.Any));
+    return seen.kept.isAsked || (isUnread && waysOf(checker.getTypeAtLocation(key)).some((t) => t.isStringLiteral() || t.isNumberLiteral() || t.flags & ts.TypeFlags.Any));
   };
   /** The same for the name of a member that is put together, in an object, in braces of a type, in an interface or in a class. */
   const isNameUnread = ({ name }) => name !== undefined && ts.isComputedPropertyName(name) && keyUnread(name.expression);

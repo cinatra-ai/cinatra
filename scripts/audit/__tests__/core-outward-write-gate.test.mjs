@@ -1635,21 +1635,26 @@ it("53 an element that is taken out of a list is read, for each way to take it a
   expectReadByPart(lists.flatMap((list) => ways.filter((way) => !(list.includes(": [") && way.includes("at: number"))).map((way) => `${list} ${way} ${LATER}`)));
 }, 240_000);
 
-it("59 a type from outside behind `satisfies` counts for a text that is a key, and not for the members of the value", () => {
-  const kept = (type) => `const at = { row: 'button', one: 1 } satisfies ${type};`;
-  const outside = kept("{ row: React.ButtonHTMLAttributes<HTMLButtonElement>['type']; one: React.AriaAttributes['aria-level'] }");
-  const own = kept("{ row: string; one: number }");
+it("59 a text out of a value with `satisfies` is no known key, and the members of such a value are read", () => {
+  const kept = (type) => `const at = { row: 'button', one: 1, end: 'ton', deep: { row: 'button' }, list: [{ row: 'button' }] } satisfies ${type};`;
+  const outside = kept("{ row: React.ButtonHTMLAttributes<HTMLButtonElement>['type']; one: React.AriaAttributes['aria-level']; end: React.HTMLAttributes<HTMLElement>['role']; deep: { row: React.ButtonHTMLAttributes<HTMLButtonElement>['type'] }; list: { row: React.ButtonHTMLAttributes<HTMLButtonElement>['type'] }[] }");
   const held = "declare const held: { [key: string]: { text: string } | { dueDate: string }; button: { text: string }; 1: { text: string } };";
   const keyed = [
     `${held} const taken = held[at.row]; export type T = typeof taken & { title: string };`,
     `${held} const taken = held[at.one]; export type T = typeof taken & { title: string };`,
     `${held} const AT = at.row; const taken = held[AT]; export type T = typeof taken & { title: string };`,
     `${held} export type T = (typeof held)[typeof at.row] & { title: string };`,
+    `${held} const AT = \`but\${at.end}\` as const; const taken = held[AT]; export type T = typeof taken & { title: string };`,
+    `${held} const taken = held[at.deep.row]; export type T = typeof taken & { title: string };`,
+    `${held} const taken = held[at.list[0].row]; export type T = typeof taken & { title: string };`,
   ];
-  expect(typesIn(inFiles(keyed.map((form) => `${outside} ${form}`)))).toEqual(["src/lib/parts.ts type Both"]);
-  // With a type of core there, TypeScript knows what the text is; and what the value holds is known in either case.
+  const deep = "const at = { deep: { row: 'button' }, list: [{ row: 'button' }] } satisfies { deep: { row: React.ButtonHTMLAttributes<HTMLButtonElement>['type'] }; list: { row: React.ButtonHTMLAttributes<HTMLButtonElement>['type'] }[] };";
+  expect(typesIn(inFiles(keyed.map((form) => `${form.includes("at.deep") || form.includes("at.list") ? deep : outside} ${form}`)))).toEqual(["src/lib/parts.ts type Both"]);
+  // Without `satisfies` such a text is any `string`; and what a value with it holds is known in either case.
   const members = [
-    ...keyed.map((form) => `${own} ${form}`),
+    `const at = { row: 'other' } as const satisfies { row: string }; ${held} const taken = held[at.row]; export type T = typeof taken & { title: string };`,
+    "const KEYS = ['title', 'dueDate'] as const satisfies readonly string[]; export type T = { [K in (typeof KEYS)[number]]: string };",
+    ...keyed.map((form) => `const at = { row: 'button', one: 1, end: 'ton', deep: { row: 'button' }, list: [{ row: 'button' }] }; ${form}`),
     "const held = { title: '', dueDate: '' } satisfies { title: string; dueDate: React.ReactNode }; export type T = typeof held;",
     "const names = { title: '', dueDate: '' } satisfies Record<string, React.ReactNode>; export type T = { [K in keyof typeof names]: string };",
     "const names = { title: '', dueDate: '' } satisfies Record<string, React.ReactNode>; export type T = Record<keyof typeof names, string>;",
