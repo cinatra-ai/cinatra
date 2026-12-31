@@ -31,6 +31,12 @@
  * Limit: the walk takes the first two setup routes of the catalog. A connector
  * that comes to stand there and draws no tab named "Setup" fails the smoke.
  *
+ * Each browser visit has its own browser tab. The dev server tells a page that
+ * was served before a change, and connects its socket after it, to load itself
+ * again (cinatra#8777). In a shared tab that load can abort the next visit.
+ * Limit: such a page can still be told to reload while the smoke checks it, and
+ * that visit can then fail.
+ *
  * The workflow additionally scans the captured dev-server log for the
  * server-reference redefine stack (scripts/ci/hmr-smoke-scan.mjs).
  *
@@ -42,7 +48,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { errors, test, expect } from "@playwright/test";
-import type { Page, Response } from "@playwright/test";
+import type { BrowserContext, Page, Response } from "@playwright/test";
 import { readPostgresLocks } from "./postgres-locks";
 import { withSmokeResourcePhase } from "./smoke-resources";
 import {
@@ -153,7 +159,21 @@ async function checkSurface(page: Page, route: string, navigationTimeout: number
   });
 }
 
-async function walk(page: Page, phase: SmokePhase, routes: readonly string[], deadline: number, visitedRoutes: Set<string>): Promise<string[]> {
+/**
+ * Visits one surface in a tab of its own. The tab before it stays open during
+ * the visit, so that the page from before the edit lives through the edit.
+ */
+async function visitInOwnTab(context: BrowserContext, route: string, navigationTimeout: number): Promise<string | null> {
+  const earlierTabs = context.pages();
+  const tab = await context.newPage();
+  try {
+    return await checkSurface(tab, route, navigationTimeout);
+  } finally {
+    for (const earlier of earlierTabs) await earlier.close();
+  }
+}
+
+async function walk(context: BrowserContext, phase: SmokePhase, routes: readonly string[], deadline: number, visitedRoutes: Set<string>): Promise<string[]> {
   return withSmokeResourcePhase(phase, () => walkSmokeSurfaces({
     phase,
     routes,
@@ -168,10 +188,10 @@ async function walk(page: Page, phase: SmokePhase, routes: readonly string[], de
       read: readPostgresLocks,
       print: (reading) => process.stdout.write(`[hmr-smoke] ${JSON.stringify({ phase, route, state: "slow", ...reading })}\n`),
       visit: () => test.step(`${phase}: ${route}`, async () => {
-        if (phase !== "precompile") return checkSurface(page, route, timeoutMs);
+        if (phase !== "precompile") return visitInOwnTab(context, route, timeoutMs);
         // Use the authenticated browser context to compile cold routes before
         // measuring their warm browser visit. This still spends the shared budget.
-        const response = await page.request.get(route, { timeout: timeoutMs });
+        const response = await context.request.get(route, { timeout: timeoutMs });
         try {
           return response.ok() ? null : `precompile HTTP ${response.status()}`;
         } finally {
@@ -186,7 +206,7 @@ async function walk(page: Page, phase: SmokePhase, routes: readonly string[], de
 // ---------------------------------------------------------------------------
 
 test.describe("warm dev-session HMR smoke", () => {
-  test("every visited route answers at its own address, without an error marker, before and after a server-action module is edited", async ({ page }) => {
+  test("every visited route answers at its own address, without an error marker, before and after a server-action module is edited", async ({ context }) => {
     const deadline = performance.now() + SMOKE_WALK_BUDGET_MS;
     const visitedRoutes = new Set<string>();
     expect(CONNECTOR_SETUP_ROUTES.length, "the smoke needs a setup route that imports the edited module").toBeGreaterThan(0);
@@ -203,11 +223,11 @@ test.describe("warm dev-session HMR smoke", () => {
     // Precompilation and both walks share 540s, leaving 60s of the test budget
     // for failure reporting and cleanup rather than losing the trace to the job
     // limit. Two sampled setup routes avoid compiling four separate setup pages.
-    const entryFailures = await walk(page, "warm", SURFACES.slice(0, 1), deadline, visitedRoutes);
+    const entryFailures = await walk(context, "warm", SURFACES.slice(0, 1), deadline, visitedRoutes);
     expect(entryFailures, `cold-entry floor failures:\n${entryFailures.join("\n")}`).toEqual([]);
-    const precompileFailures = await walk(page, "precompile", SURFACES.slice(1), deadline, visitedRoutes);
+    const precompileFailures = await walk(context, "precompile", SURFACES.slice(1), deadline, visitedRoutes);
     expect(precompileFailures, `bounded precompile failures:\n${precompileFailures.join("\n")}`).toEqual([]);
-    const warmFailures = await walk(page, "warm", SURFACES.slice(1), deadline, visitedRoutes);
+    const warmFailures = await walk(context, "warm", SURFACES.slice(1), deadline, visitedRoutes);
     expect(warmFailures, `warm-walk floor failures (baseline broken, independent of HMR):\n${warmFailures.join("\n")}`).toEqual([]);
 
     // 2. EDIT — benign, restored change of the server-action module.
@@ -221,12 +241,12 @@ test.describe("warm dev-session HMR smoke", () => {
           "utf8",
         );
         // Give the file watcher time to notice the change before the next request.
-        await page.waitForTimeout(2_000);
+        await context.pages()[0].waitForTimeout(2_000);
       });
       // 3. RE-WALK — request a setup route FIRST, because it
       // imports the edited module, and assert the floor on that response itself:
       // an HTTP 5xx or an error marker there is not lost behind a later visit.
-      reWalkFailures = await walk(page, "post-recompile", [...CONNECTOR_SETUP_ROUTES, "/connectors", "/agents"], deadline, visitedRoutes);
+      reWalkFailures = await walk(context, "post-recompile", [...CONNECTOR_SETUP_ROUTES, "/connectors", "/agents"], deadline, visitedRoutes);
     } finally {
       writeFileSync(ACTION_FILE, original, "utf8");
     }
