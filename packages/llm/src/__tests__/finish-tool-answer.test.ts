@@ -314,8 +314,12 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
         return all;
       };
       const othersBefore = others();
+      const enumerable = Object.getOwnPropertyDescriptor(given, key)!.enumerable;
       (given as Record<string, unknown>)[key] = value;
-      expect(given[key]).toBe(value);
+      // An ordinary field now, listed as it was before.
+      const written = Object.getOwnPropertyDescriptor(given, key)!;
+      expect(written).toStrictEqual({ value, writable: true, configurable: true, enumerable });
+      expect(written.value).toBe(value);
       sameState(othersBefore, others());
       sameState(before, stateOf(input));
     }
@@ -324,7 +328,8 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     expect(input.prompt).toBe("from a private field");
     expect(input.tools).toHaveLength(1);
     // A connector that copies the call keeps the function and the caller's own fields.
-    const { finishToolAnswer, reduced, onOwn } = { ...given };
+    const { finishToolAnswer, reduced, onOwn, tools } = { ...given };
+    expect(tools).toBe(given.tools);
     expect(finishToolAnswer).toBe(given.finishToolAnswer);
     expect(reduced).toBe(input.reduced);
     expect(onOwn).toBe(input.onOwn);
@@ -348,6 +353,11 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
       answer: [{ type: "text", text: `"${"x".repeat(40_000)}"` }],
       message: [],
     });
+    // Its JSON is 60,000 characters long, which is the limit itself.
+    expect(await answerOf(road, plain("x".repeat(59_998)))).toEqual(textAnswer(`"${"x".repeat(59_998)}"`));
+    expect(await answerOf(road, plain("x".repeat(59_999)))).toEqual(
+      textAnswer(`"${"x".repeat(59_999)}\nThe tool answer was cut. Showing 60000 of 60001 characters.`),
+    );
     // The JSON of the text starts with a quotation mark, which counts.
     const text = `"${"x".repeat(59_999)}\nThe tool answer was cut. Showing 60000 of 70002 characters.`;
     expect(await answerOf(road, plain("x".repeat(70_000)))).toEqual({ answer: [{ type: "text", text }], message: [] });
@@ -362,6 +372,10 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     expect(finished(finishToolAnswer!, tool, '# A "skill"\n')).toEqual({ answer: [{ type: "text", text: '# A "skill"\n' }], message: [] });
     const text = `${"x".repeat(60_000)}\nThe tool answer was cut. Showing 60000 of 70000 characters.`;
     expect(finished(finishToolAnswer!, tool, "x".repeat(70_000))).toEqual({ answer: [{ type: "text", text }], message: [] });
+    expect(finished(finishToolAnswer!, tool, "x".repeat(60_000))).toEqual(textAnswer("x".repeat(60_000)));
+    expect(finished(finishToolAnswer!, tool, "x".repeat(60_001))).toEqual(
+      textAnswer(`${"x".repeat(60_000)}\nThe tool answer was cut. Showing 60000 of 60001 characters.`),
+    );
     // A result that is no text yet becomes its JSON.
     const outputs = [{ stdout: "out", stderr: "", outcome: { type: "exit", exitCode: 0 } }];
     expect(finished(finishToolAnswer!, tool, outputs)).toEqual({
@@ -438,17 +452,17 @@ it.each([
   ["of its own, without file forms", ordinary, undefined],
 ])("a stream runs the caller's own usage report on the caller's input: %s", async (_which, make, forms) => {
   const input = make();
-  const counts = (): Required<LlmUsageData> => ({
-    inputTokens: 1,
-    outputTokens: 2,
-    cachedInputTokens: 3,
-    reasoningOutputTokens: 4,
-    cacheReadInputTokens: 5,
-    cacheCreationInputTokens: 6,
+  const counts = (first: number): Required<LlmUsageData> => ({
+    inputTokens: first,
+    outputTokens: first + 1,
+    cachedInputTokens: first + 2,
+    reasoningOutputTokens: first + 3,
+    cacheReadInputTokens: first + 4,
+    cacheCreationInputTokens: first + 5,
   });
   // Two steps of one stream, each with a report of its own.
-  const steps = [counts(), { ...counts(), inputTokens: 10, outputTokens: 20 }];
-  const fresh = [counts(), { ...counts(), inputTokens: 10, outputTokens: 20 }];
+  const steps = [counts(1), counts(11)];
+  const fresh = [counts(1), counts(11)];
   const areReported = (many: number) => {
     // Each report itself, and what it held when the caller got it.
     expect(input.usage).toStrictEqual(fresh.slice(0, many).flatMap((usage) => ["from a private field", usage, usage]));
