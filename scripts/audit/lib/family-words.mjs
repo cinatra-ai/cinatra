@@ -80,28 +80,43 @@ export function wordForms(word) {
   return singular.replaceAll(" ", "").length < 4 ? [word] : [word, singular];
 }
 
-const GENERAL_FORMS = new Set(GENERAL_WORDS.flatMap(({ word, only }) => only ? [word] : wordForms(word)));
-const familyForms = (word) => wordForms(word).filter((form) => !GENERAL_FORMS.has(form));
+const closed = (word) => word.replaceAll(" ", "");
+const GENERAL_FORMS = new Set(GENERAL_WORDS.flatMap(({ word, only }) => only ? [word] : wordForms(word)).map(closed));
+const familyForms = (word) => wordForms(word).filter((form) => !GENERAL_FORMS.has(closed(form)));
+
+/** The words of a name in camel, Pascal, snake or kebab case. An acronym is one word, a number too. */
+const nameWords = (name) => name
+  .replace(/(?<=\p{Ll})(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})|(?<=\p{L})(?=\p{Nd})|(?<=\p{Nd})(?=\p{L})/gu, " ");
+
+/** The keywords of a JSON schema that hold schemas, by the form of their value. Every other keyword
+ *  holds data (`const`, `enum`, `default`, `examples`, `required`, ...) and is not entered. A name in
+ *  a map is a name, whatever keyword it is spelled like. */
+const SCHEMA_MAPS = ["properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies"];
+const SCHEMAS = [
+  "items", "prefixItems", "additionalItems", "unevaluatedItems", "contains", "additionalProperties", "unevaluatedProperties",
+  "propertyNames", "allOf", "anyOf", "oneOf", "not", "if", "then", "else", "contentSchema",
+];
 
 /** The nouns of the `<noun>Id` properties of a JSON schema, at any depth. */
 function* idNouns(schema) {
   if (Array.isArray(schema)) {
     for (const part of schema) yield* idNouns(part);
   } else if (isObject(schema)) {
-    for (const [key, value] of Object.entries(schema)) {
-      if (["const", "enum", "default", "examples"].includes(key)) continue;
-      if (key !== "properties" || !isObject(value)) {
-        yield* idNouns(value);
-        continue;
-      }
-      for (const [name, property] of Object.entries(value)) {
-        const noun = /^(.+)Id$/u.exec(name)?.[1];
-        if (noun) yield noun.replace(/([\p{Ll}\p{Nd}])(\p{Lu})/gu, "$1 $2");
-        yield* idNouns(property);
+    for (const keyword of SCHEMAS) if (Object.hasOwn(schema, keyword)) yield* idNouns(schema[keyword]);
+    for (const keyword of SCHEMA_MAPS) {
+      if (!Object.hasOwn(schema, keyword) || !isObject(schema[keyword])) continue;
+      for (const [name, part] of Object.entries(schema[keyword])) {
+        const noun = keyword === "properties" && /^(.*[^_-])(?:(?<=[\p{Ll}\p{Nd}])ID|Id|[_-]+(?:id|ID|Id))$/u.exec(name)?.[1];
+        if (noun) yield nameWords(noun);
+        yield* idNouns(part);
       }
     }
   }
 }
+
+/** A display name with another sign, such as "A/B test", would need that sign in every form a source
+ *  can write it. It gives no word. */
+const PLAIN_NAME = /^[\p{L}\p{Nd}\s-]*$/u;
 
 /** The family words an artifact pack declares. A pack of another kind declares none. */
 export function declaredFamilyWords(name, cinatra) {
@@ -111,34 +126,23 @@ export function declaredFamilyWords(name, cinatra) {
   if (!isObject(artifact)) throw new Error(`${name}: cinatra.artifact must be an object`);
   const types = artifact.objectTypes ?? [];
   if (!Array.isArray(types)) throw new Error(`${name}: artifact.objectTypes must be a list`);
-  const texts = [(displayName ?? "").replace(/(?:^|\s+)(?:artifacts?|records?)\s*$/iu, "")];
+  const shownName = PLAIN_NAME.test(displayName ?? "") ? displayName ?? "" : "";
+  const texts = [shownName.replace(/(?:^|\s+)(?:artifacts?|records?)\s*$/iu, "")];
   for (const entry of types) {
     const local = /^@[^/]+\/[^:]+:(.+)$/u.exec(typeof entry?.type === "string" ? entry.type : "")?.[1];
     if (!local) throw new Error(`${name}: artifact.objectTypes needs entries with a type like @vendor/name:record`);
-    texts.push(local, ...idNouns(entry.schema));
+    texts.push(nameWords(local), ...idNouns(entry.schema));
   }
-  return [...new Set(texts.map(plain))].filter((word) => word && familyForms(word).length);
+  return [...new Set(texts.map(plain))].filter((word) => closed(word).length > 2 && familyForms(word).length);
 }
 
 const NOTHING = [[]];
+/** An element ends a text. A value stands in the text as one character that no word holds. */
 const BREAK = null;
-const ALWAYS_BREAK = [[BREAK]];
+const VALUE = "\uFFFC";
 const RENDERS_NOTHING = [ts.SyntaxKind.NullKeyword, ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword];
 
-/** Fixed text as a list of characters with their places in the source. */
-function fixed(text, at) {
-  const spaced = text.replace(/&(?:nbsp|#160|#xa0);/giu, (entity) => " ".repeat(entity.length));
-  // An address or a package name is no text: what stands before it and after it is not one phrase.
-  const pieces = spaced.split(/(\S*(?::\/\/|@)\S*)/u);
-  const parts = [];
-  let from = at;
-  pieces.forEach((piece, index) => {
-    if (index % 2) parts.push(BREAK);
-    else if (piece) parts.push({ text: piece, at: from });
-    from += piece.length;
-  });
-  return [parts];
-}
+const fixed = (text, at) => [[{ text: text.replace(/&(?:nbsp|#160|#xa0);/giu, (entity) => " ".repeat(entity.length)), at }]];
 
 /** JSX drops the space at the start and the end of a text when a line break stands in it. */
 function jsxText(node) {
@@ -154,7 +158,7 @@ function choices(node) {
   if (ts.isJsxText(node)) return jsxText(node);
   if (ts.isStringLiteralLike(node)) return node.text ? fixed(node.text, node.getStart() + 1) : NOTHING;
   if (RENDERS_NOTHING.includes(node.kind) || (ts.isIdentifier(node) && node.text === "undefined")) return NOTHING;
-  if (ts.isJsxExpression(node)) return node.dotDotDotToken ? ALWAYS_BREAK : choices(node.expression);
+  if (ts.isJsxExpression(node)) return choices(node.expression);
   if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)
     || ts.isNonNullExpression(node)) return choices(node.expression);
   if (ts.isConditionalExpression(node)) return [...choices(node.whenTrue), ...choices(node.whenFalse)];
@@ -170,7 +174,7 @@ function choices(node) {
       case ts.SyntaxKind.QuestionQuestionToken: return [...choices(node.left), ...choices(node.right)];
     }
   }
-  return ALWAYS_BREAK;
+  return ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxFragment(node) ? [[BREAK]] : [[{ text: VALUE, at: 0 }]];
 }
 
 const partKey = (part) => (part === BREAK ? "|" : `${part.at}+${part.text.length}`);
@@ -179,6 +183,19 @@ const distinct = (lists) => [...new Map(lists.map((list) => [list.map(partKey).j
 /** Texts that are put together inside one expression: every choice with every other. */
 function inOrder(parts) {
   return parts.reduce((lists, next) => distinct(lists.flatMap((list) => next.map((choice) => [...list, ...choice]))), NOTHING);
+}
+
+/** An address (`://`) or a handle, a package name or an email address (`@`) is no text. It is looked
+ *  for in the text as it is put together, and hidden behind values: no word and no phrase is in it. */
+const withoutAddresses = (text) => text.replace(/\S*(?::\/\/|@)\S*/gu, (run) => VALUE.repeat(run.length));
+
+/** A last run of characters that ends in a value and holds no letter or digit says only whether it
+ *  is an address. States that differ in nothing else become one. */
+function shortened({ text, at }) {
+  const run = /[^\s\p{L}\p{Nd}]*\uFFFC$/u.exec(text);
+  if (!run || (run.index && !/\s/u.test(text[run.index - 1]))) return { text, at };
+  const end = /@|:\/\//u.test(run[0]) ? `@${VALUE}` : VALUE;
+  return { text: text.slice(0, run.index) + end, at: [...at.slice(0, run.index), ...Array(end.length).fill(0)] };
 }
 
 /** Every text the parts can give, each as `{ text, at }` with the source place of every character.
@@ -205,7 +222,7 @@ function* textsOf(parts, words) {
         const cut = tail.exec(text)?.index ?? 0;
         // The last word may go on in the next part. It stays in the tail and is not judged here.
         if (cut > 0) yield { text: text.replace(/\S+$/u, ""), at };
-        keep({ text: text.slice(cut), at: at.slice(cut) });
+        keep(shortened({ text: text.slice(cut), at: at.slice(cut) }));
       }
     }
     open = [...next.values()];
@@ -238,8 +255,9 @@ const escaped = (word) => word.replace(/[$()*+.?[\\\]^{|}]/gu, "\\$&");
 function placesOf(parts, patterns, words) {
   const found = new Map();
   for (const { text, at } of textsOf(parts, words)) {
+    const shown = withoutAddresses(text);
     for (const { word, re } of patterns) {
-      for (const match of text.matchAll(re)) {
+      for (const match of shown.matchAll(re)) {
         const chars = at.slice(match.index, match.index + match[0].length);
         const key = `${word} ${chars[0]}`;
         if (!(found.get(key)?.chars.size >= chars.length)) found.set(key, { word, from: chars[0], chars: new Set(chars) });
@@ -256,7 +274,7 @@ function placesOf(parts, patterns, words) {
  *  recorded words that no pack declares any more. */
 export function familyReader(words, recorded) {
   const pattern = (word) => {
-    const forms = familyForms(word).map((form) => form.split(" ").map(escaped).join("(?:\\s|-)+"));
+    const forms = familyForms(word).map((form) => form.split(" ").map(escaped).join("(?:\\s|-)*"));
     return forms.length ? [{ word, re: new RegExp(`(?<![\\p{L}\\p{Nd}_])(?:${forms.join("|")})(?![\\p{L}\\p{Nd}_])`, "giu") }] : [];
   };
   const declared = [...words.keys()].flatMap(pattern);

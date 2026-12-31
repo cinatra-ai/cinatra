@@ -738,6 +738,7 @@ describe("family words", () => {
       ["a line break inside a text", "const x = <p>Shell\n  log</p>;", phrase],
       ["a fixed space", "const x = <p>Shell&nbsp;log</p>;", phrase],
       ["as const", 'const x = <p>Shell {("log" as const)}</p>;', phrase],
+      ["words that a dropped line break puts together", 'const x = <p>Shell\n  {"log"}</p>;', phrase],
       // Each choice joined.
       ["the second branch", 'const x = <p>Shell {n === 1 ? "box" : "logs"}</p>;', phrase],
       ["the first branch", 'const x = <p>Shell {n === 1 ? "log" : "box"}</p>;', phrase],
@@ -773,7 +774,6 @@ describe("family words", () => {
       ["a script", "const x = <script>{`a shell log`}</script>;", []],
       ["two texts side by side", "const x = <ul><li>Shell</li><li>log</li></ul>;", []],
       ["branches of one condition", 'const x = <p>{a ? "Shell" : "log"}</p>;', []],
-      ["words that a line break joins", 'const x = <p>Shell\n  {"log"}</p>;', []],
     ])("%s", async (_, source, expected) => expect(await found(["shell log", "contact"], source)).toEqual(expected));
 
     it("reads the text inside an element and in each branch by itself", async () => {
@@ -788,6 +788,113 @@ describe("family words", () => {
       expect(await found(words, "const x = <p>A voyage log of a voyage</p>;")).toEqual(["voyage log", "voyage"]);
       expect(await found(words, 'const x = <p>A voyage {a ? "log" : "box"}</p>;')).toEqual(["voyage log"]);
     });
+  });
+
+  /** The words an artifact with this display name, row schema or record name declares. */
+  const declared = async ({ displayName, schema, record = "zz" }) => {
+    const { declaredFamilyWords } = await import("../lib/family-words.mjs");
+    const words = declaredFamilyWords(PACK, { kind: "artifact", displayName, artifact: { objectTypes: [{ type: `${PACK}:${record}`, schema }] } });
+    return record === "zz" ? words.filter((word) => word !== "zz") : words;
+  };
+
+  describe("where a schema declares properties", () => {
+    const row = { properties: { voyageId: { type: "string" } } };
+    const DATA = ["const", "enum", "default", "examples", "required", "x-anything"];
+    const MAPS = ["properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies"];
+    const HOLDERS = [
+      "items", "prefixItems", "additionalItems", "unevaluatedItems", "contains", "additionalProperties", "unevaluatedProperties",
+      "propertyNames", "allOf", "anyOf", "oneOf", "not", "if", "then", "else", "contentSchema",
+    ];
+    const NAMES = [...DATA, ...HOLDERS, ...MAPS];
+
+    it.each(DATA)("%s as a keyword holds data", async (keyword) => {
+      expect(await declared({ schema: { [keyword]: row } })).toEqual([]);
+      expect(await declared({ schema: { [keyword]: [row] } })).toEqual([]);
+      expect(await declared({ schema: { properties: { note: { [keyword]: row } } } })).toEqual([]);
+    });
+    it.each(HOLDERS)("%s as a keyword holds a schema", async (keyword) =>
+      expect(await declared({ schema: { [keyword]: ["prefixItems", "allOf", "anyOf", "oneOf"].includes(keyword) ? [row] : row } })).toEqual(["voyage"]));
+    it.each(MAPS.flatMap((map) => NAMES.map((name) => [name, map])))("%s as a name in %s is a name", async (name, map) =>
+      expect(await declared({ schema: { [map]: { [name]: row } } })).toEqual(["voyage"]));
+    it("a name that is a keyword at two depths", async () =>
+      expect(await declared({ schema: { $defs: { default: { properties: { enum: { items: row } } } } } })).toEqual(["voyage"]));
+  });
+
+  describe("words of a name", () => {
+    it.each([
+      ["camel", "crmLeadId", "crm lead", ["CRM lead", "crm-lead"]],
+      ["Pascal", "ShellLogId", "shell log", ["Shell log", "ShellLog"]],
+      ["one word", "voyageId", "voyage", ["Voyage"]],
+      ["an acronym first", "CRMLeadId", "crm lead", ["CRM lead"]],
+      ["an acronym in the middle", "tideCRMLeadId", "tide crm lead", ["Tide CRM lead"]],
+      ["an acronym last", "tideCRMId", "tide crm", ["Tide CRM"]],
+      ["one letter in the middle", "tideXLogId", "tide x log", ["Tide X log", "Tide X-Log"]],
+      ["one letter first", "xLogEntryId", "x log entry", ["X log entry", "xLog entry"]],
+      ["one letter last", "tidePlanBId", "tide plan b", ["Tide plan B"]],
+      ["two single letters", "planABoxId", "plan a box", ["Plan A box"]],
+      ["one letter between digits", "tide2B3LogId", "tide 2 b 3 log", ["Tide 2B3 log"]],
+      ["an inner capital", "linkedInNoteId", "linked in note", ["LinkedIn note"]],
+      ["digits in the middle", "web2LeadId", "web 2 lead", ["Web2 lead", "web 2 lead", "Web2Lead"]],
+      ["digits last", "tide7Id", "tide 7", ["Tide 7", "tide7"]],
+      ["snake", "shell_log_id", "shell log", ["Shell log"]],
+      ["kebab", "shell-log-id", "shell log", ["Shell log"]],
+      ["a doubled separator", "shell__log__id", "shell log", ["Shell log"]],
+      ["ID in capitals", "voyageID", "voyage", ["voyages"]],
+      ["snake in capitals", "SHELL_LOG_ID", "shell log", ["Shell log"]],
+    ])("%s", async (_, name, word, texts) => {
+      expect(await declared({ schema: { properties: { [name]: {} } } })).toEqual([word]);
+      for (const text of texts) expect(await found([word], `const x = <p>The ${text} here</p>;`), text).toEqual([word]);
+      const record = name.replace(/[_-]*id$/iu, "");
+      expect(await declared({ record })).toEqual([word]);
+    });
+
+    it.each(["Voyage", "Shell Log", "Shell-Log", "Web2 Log", "  Shell   Log  Artifacts"])("the display name %s matches its own text", async (displayName) => {
+      const [word, ...more] = await declared({ displayName });
+      expect(more).toEqual([]);
+      expect(await found([word], `const x = <p>The ${displayName.replace("Artifacts", "")} here</p>;`)).toEqual([word]);
+    });
+    it.each(["A/B Shell Log", "Q&A Voyage", "Captain's Voyage", "Captain’s Voyage", "Voyage.js Log", "C++ Voyage", "Voyage (draft)", "Voyage_Log"])(
+      "the display name %s has another sign and gives no word", async (displayName) => {
+        expect(await declared({ displayName })).toEqual([]);
+        expect(await declared({ displayName, record: "shell-log" })).toEqual(["shell log"]);
+      });
+
+    it.each(["id", "ID", "_id", "__id", "paid", "GRID", "CRMID", "toId", "eMailId", "createdByRunId"])("%s gives no word", async (name) =>
+      expect(await declared({ schema: { properties: { [name]: {} } } })).toEqual([]));
+  });
+
+  describe("an address or a handle, however it is put together", () => {
+    // Left: one run of characters. Right: the same parts with a space, so the word stands alone.
+    it.each([
+      ["one text", "<p>@voyage</p>", "<p>@ voyage</p>"],
+      ["a string in braces", '<p>@{"voyage"}</p>', '<p>@ {"voyage"}</p>'],
+      ["parentheses and as", '<p>@{("voyage" as const)}</p>', '<p>@ {("voyage" as const)}</p>'],
+      ["a template", "<p>{`@${\"voyage\"}`}</p>", "<p>{`@ ${\"voyage\"}`}</p>"],
+      ["joined strings", '<p title={"@" + "voyage"} />', '<p title={"@ " + "voyage"} />'],
+      ["nothing between", "<p>@{null}{/* a */}voyage</p>", "<p>@{null}{/* a */} voyage</p>"],
+      ["each branch", '<p>@{a ? "voyage" : "voyages"}</p>', '<p>@ {a ? "voyage" : "box"}</p>'],
+      ["the sign in a branch", '<p>{a ? "@" : "https://"}voyage</p>', '<p>{a ? "@ " : "https:// "}voyage</p>'],
+      ["the text after &&", '<p>@{a && "voyage"}</p>', '<p>@ {a && "voyage"}</p>'],
+      ["both sides of ||", '<p>@{a || "voyage"}</p>', '<p>@ {a || "voyage"}</p>'],
+      ["a fallback", '<p>@{a ?? "voyage"}</p>', '<p>@ {a ?? "voyage"}</p>'],
+      ["a value before the word", "<p>@{scope}/voyage</p>", "<p>@{scope} voyage</p>"],
+      ["a value in a template", "<p>{`@${scope}/voyage`}</p>", "<p>{`@${scope} voyage`}</p>"],
+      ["a value and joined strings", '<p title={"https://" + host + "/voyage"} />', '<p title={"https://" + host + " voyage"} />'],
+      ["the sign after the word", "<p>voyage-{n}@{host}</p>", "<p>voyage {n}@{host}</p>"],
+      ["an address over two parts", '<p>https:{"//"}voyage</p>', '<p>https:{"//"} voyage</p>'],
+      ["a line break that JSX drops", '<p>\n  @\n  {"voyage"}\n</p>', '<p>\n  @{" "}\n  {"voyage"}\n</p>'],
+      ["a line break in a text", "<p>@voyage\n  box</p>", "<p>@box\n  voyage</p>"],
+      ["a fixed space", "<p>@voyage&nbsp;box</p>", "<p>@box&nbsp;voyage</p>"],
+      ["many conditions", `<p>@${'{a && f()}'.repeat(30)}/voyage</p>`, `<p>@${'{a && f()}'.repeat(30)} voyage</p>`],
+      ["a long text before it", '<p>Open one two three four @{"voyage"}</p>', '<p>Open one two three four {"voyage"}</p>'],
+      ["an element ends it", "<p>@<b>box</b></p>", "<p>me@example.com<br />voyage</p>"],
+    ])("%s", async (_, address, word) => {
+      expect(await found(["voyage"], `const x = ${address};`)).toEqual([]);
+      expect(await found(["voyage"], `const x = ${word};`)).toEqual(["voyage"]);
+    });
+
+    it("reads the word when only one choice makes an address", async () =>
+      expect(await found(["voyage"], 'const x = <p>{a && "@"}voyage</p>;')).toEqual(["voyage"]));
   });
 
   it.each([

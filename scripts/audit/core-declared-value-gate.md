@@ -202,6 +202,36 @@ those packs name kinds of content, such as an image or a PDF, that every install
 | The record name in `cinatra.artifact.objectTypes[].type` | `@vendor/pack:sent-email` | sent email |
 | The noun of each `<noun>Id` property in the `schema` of such an entry, at any depth | `campaignId` | campaign |
 
+A property name ends in `Id`, `_id` or `-id`, or in `ID` after a small letter or a digit. In
+a name such as `CRMID` the noun has no clear end, and it gives no word. The record name and the
+noun are split into words like this:
+
+| Case | Example | Words |
+|---|---|---|
+| Camel and Pascal | `sentEmailId`, `SentEmailId` | sent email |
+| An acronym first, in the middle, last | `CRMLeadId`, `newCRMLeadId`, `newCRMId` | crm lead, new crm lead, new crm |
+| Digits | `web2LeadId` | web 2 lead |
+| Snake and kebab | `sent_email_id`, `sent-email-id` | sent email |
+
+One letter between two words is a word too: `draftXPostId` gives "draft x post". More than one
+`_` or `-` reads like one. A word shorter than three letters is not taken.
+
+A display name gives a word only when it holds nothing but letters, digits, spaces and hyphens.
+A name with another sign, such as "A/B Test" or "Buyer's Guide", gives none; the record name
+and the `<noun>Id` properties of that pack are still read.
+
+In the schema the check enters only the keywords that hold schemas:
+
+- each entry of `properties`, `patternProperties`, `$defs`, `definitions`, `dependentSchemas`
+  and `dependencies`. The key there is a name, also when it is spelled like a keyword, such as
+  `default`. Only the names in `properties` give words;
+- the value, or each value of a list, of `items`, `prefixItems`, `additionalItems`,
+  `unevaluatedItems`, `contains`, `additionalProperties`, `unevaluatedProperties`,
+  `propertyNames`, `allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`, `else` and `contentSchema`.
+
+Every other keyword (`const`, `enum`, `default`, `examples`, `required` and unknown ones) holds
+data and is not entered. A `$ref` is not followed; the definitions of the same schema are read.
+
 A package name gives no word. An extension may have any name, so words from names cannot be
 the border (cinatra#5060). A pack fails the check when its `displayName` is no string, its
 `artifact` no object, its `objectTypes` no list or a `type` there not of this form.
@@ -231,18 +261,26 @@ text. A part that can be one of several texts is read with each of them.
 | `a ? x : y` | Each branch joined. |
 | `a && x` | Joined with `x`, and joined with nothing. |
 | `a \|\| x`, `a ?? x` | Each side joined. |
-| A run of characters with `://` or `@` in it (an address, a package name) | A break. |
-| Any other value: a name, a number, a call, a list | A break. |
-| An element, also `<b>` or `<br />` | A break. Its own text is read by itself. |
+| Any other value: a name, a number, a call, a list | Stands in the text as an unknown character. |
+| An element, also `<b>` or `<br />` | Ends the text. Its own text is read by itself. |
 
-No phrase reaches over a break. A line break between a text and the next part joins them
-without a space, as JSX does. A line break inside a text is a space, and so is `&nbsp;`.
+No phrase reaches over a value or an element. A line break between a text and the next part
+joins them without a space, as JSX does. A line break inside a text is a space, and so is
+`&nbsp;`, also written `&#160;` or `&#xa0;`. Any other entity, such as `&ensp;` or `&#8209;`, stands as it is written, so no phrase
+reaches over it.
+
+Then addresses and handles are left out of the text that was put together. A run of characters
+without a space that holds `://` or `@` is an address, an email address, a handle or a package
+name, and no word is read in it. So `@{a ? "campaign" : "sales"}` and `@{scope}/campaign` pass,
+and `@{scope} campaign` does not. An element ends such a run. A path without these signs, such as
+`/campaign`, is text.
+
 So `Shell {n === 1 ? "log" : "logs"}` holds "shell log", and
 `{n} contact{n === 1 ? "" : "s"}` holds "contacts".
 
 A word counts in any letter case and only as a whole word: a letter, a digit or an
 underscore beside it continues it. The words of a phrase may stand apart by spaces, line
-breaks or hyphens. A place is known by its first character in the source and counts once,
+breaks or hyphens, or be written together ("LinkedIn"). A place is known by its first character in the source and counts once,
 also when two choices give it. When two words cover one place, the longer counts. Each
 condition is read as independent of the others. The report names the declared word.
 
@@ -271,7 +309,7 @@ The first row that fits decides.
 "News", "series", "species", "goods" and "basics" have one form. "Alias", "atlas", "bias",
 "canvas", "chaos", "gas" and "lens" are singulars, and so are "calorie", "cookie" and "movie";
 their plurals give them back. A singular shorter than four letters is not made, because it is too
-likely another word: "logs" does not give "log". A form that is a general word is not read.
+likely another word: "logs" does not give "log". A form that is a general word, also written together, is not read.
 Irregular plurals, such as "people" and "heroes", are not made.
 
 ### General words
