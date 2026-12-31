@@ -1131,7 +1131,7 @@ export async function upsertSkill(input: {
   bundleFiles?: readonly UpsertBundleFile[];
   // EXTENSION REGISTRATION (cinatra#2398): an extension package's co-located
   // skill, not a user-authored one. Passed ONLY by register-extension-skill.ts.
-  extensionRegistered?: boolean; ownerOnly?: boolean; level?: SkillLevel; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>; // level: recorded in place of `type` when there is no access rule; guardWrite: called last before the write, under whose lock its statements run
+  extensionRegistered?: boolean; ownerOnly?: boolean; level?: SkillLevel; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>; // level: recorded in place of `type`, for the skill only when it has no access rule; guardWrite: called last before the write, under whose lock its statements run
 }): Promise<PersistedSkill> {
   const [unmoved, existingCatalog] = input.guardWrite ? [await readSkillCatalogUnmovedGuard(), await readSkillsCatalogSnapshot()] : [[], await readSkillsCatalog()]; // guarded: snapshot read after its token
   const updatedAt = new Date().toISOString();
@@ -1193,7 +1193,7 @@ export async function upsertSkill(input: {
   // packages NOT user-removable (`isRemovable = pkg.isCustom === true`) — the
   // chat assistant-skills extension is infra, not a user-installed/removable
   // package.
-  const isInfraLevel = input.type === "workspace" || input.type === "system";
+  const isInfraLevel = ["workspace", "system"].includes(input.level ?? input.type);
   const packageRecord: PersistedSkillPackage = existingPackage ?? {
     id: packageId,
     packageId,
@@ -1207,7 +1207,7 @@ export async function upsertSkill(input: {
           ? `Workspace skills provided by the ${packageName} package.`
           : "User-created skills package.",
     isCustom: !isInfraLevel,
-    level: input.type,
+    level: input.level ?? input.type,
   };
 
   // Compose disk path — fully internal, never exposed to callers.

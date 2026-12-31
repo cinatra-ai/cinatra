@@ -340,8 +340,8 @@ function ownSkillFolder(skill: PersistedSkill, packageName: string, skills: read
     return folder!;
   }
   const own = packageName.replace(/^@/, "");
-  // No vendor name starts with "~". The folder of an agent has a vendor first.
-  return skill.id.startsWith("github:") && skill.level !== "agent" ? `~github/${own}` : own;
+  // No vendor name starts with "_".
+  return skill.id.startsWith("github:") ? `_github/${own}` : own;
 }
 
 export function createSkillsPrimitiveHandlers() {
@@ -1053,15 +1053,16 @@ export function createSkillsPrimitiveHandlers() {
 
         // An own skill stays an installed skill of the package that was checked. The
         // row's package can be another one with the same short name. An agent's
-        // skill stays with its agent, and one of the level "personal" is not saved as
-        // a personal skill.
+        // skill stays with its agent. The level is kept, but only a skill of an agent
+        // is saved as one, and none is saved as a personal skill.
         const ownPackage = ownership === "own" ? installedSkillPackageName(existing) : null;
         const level = existing.level ?? "system";
+        const ofAgent = Boolean(existing.agentId) || (level === "agent" && !existing.id.startsWith("github:"));
         const updated = await upsertSkill({
           skillId: existing.id,
           ...(ownPackage
             ? {
-                type: existing.agentId ? "agent" : level === "personal" ? "workspace" : level,
+                type: ofAgent ? "agent" : level === "personal" || level === "agent" ? "workspace" : level,
                 level,
                 packageName: ownPackage.startsWith("@") ? ownPackage : existing.packageName,
                 storagePackagePath: ownSkillFolder(existing, ownPackage, catalog.skills),

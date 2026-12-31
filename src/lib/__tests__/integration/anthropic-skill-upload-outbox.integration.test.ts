@@ -1144,9 +1144,9 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     }, 120_000);
 
     it("changes no skill of an extension in an instance without a namespace", async () => {
-      const { id } = await fromExtension("cinatra-ai", "outlines");
+      const ids = [(await fromExtension("cinatra-ai", "outlines")).id, (await fromExtension("acme", "no-namespace")).id];
       await setNamespace(null);
-      await expectUnchanged(id, otherVendor);
+      for (const id of ids) await expectUnchanged(id, otherVendor);
     }, 120_000);
 
     it("still saves the text of an own extension's skill and of skills that people wrote", async () => {
@@ -1187,8 +1187,8 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     it.each([
       ["extension", "acme/notes-extension/outline"],
       ["private extension", "acme/notes-private-extension/outline"],
-      ["repository", "~github/acme/notes-repository/outline"],
-      ["private repository", "~github/acme/notes-private-repository/outline"],
+      ["repository", "_github/acme/notes-repository/outline"],
+      ["private repository", "_github/acme/notes-private-repository/outline"],
       ["agent", "~agents/acme/notes-agent/agent"],
       ["shared agent", "~agents/acme/notes-shared-agent/shared-agent"],
     ])("saves an own %s's skill in the folder of its own package", async (kind, folder) => {
@@ -1242,22 +1242,33 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       // Another skill with the same file keeps it.
       const { content } = stored(id);
       const other = await (await store()).createSkillFromTemplate({ name: "Outline", packageName: "Acme short", content: delivered });
+      patchSkill(other.id, { packageId: "custom:another" });
       expect(other.sourcePath).toBe(sourcePath);
       expect(await edit(id)).toMatchObject({ content, sourcePath: join(storePath, "workspace", "acme", "short", "outline", "SKILL.md") });
       expect(await readFile(String(sourcePath), "utf8")).toBe(delivered);
     }, 120_000);
 
     it("keeps the level of an own skill that has no access rule, in the folder of its package", async () => {
-      const [extension, repository] = [await fromExtension("acme", "levels"), await fromGitHub("acme/levels")];
+      const { registerPackageAgentSkill } = await import("../../../../packages/skills/src/register-extension-skill");
+      const [extension, repository] = [await fromExtension("acme", "levels"), await fromGitHub("acme/level-notes")];
+      const agentSkill = await registerPackageAgentSkill({
+        skillId: "@acme/levels:agent-outline", packageName: "@acme/levels", agentId: "@acme/levels", skillMdPath: join(extension.dir, "SKILL.md"),
+      });
       for (const [id, level, folder] of [
         [extension.id, "personal", "acme/levels/outline"],
-        [repository.id, "personal", "~github/acme/levels/outline"],
-        [repository.id, "agent", "~agents/acme/levels/outline"],
+        [repository.id, "personal", "_github/acme/level-notes/outline"],
+        [repository.id, "agent", "_github/acme/level-notes/outline"],
+        [agentSkill.id, "agent", "~agents/acme/levels/agent-outline"],
+        [agentSkill.id, "team", "~agents/acme/levels/agent-outline"],
       ] as const) {
         patchSkill(id, { level });
         expect(await edit(id)).toMatchObject({ content: text, level });
         expect(stored(id)).toMatchObject({ content: text, level, sourcePath: join(storePath, "workspace", folder, "SKILL.md") });
         expect(stored(id).isCustomSkill).toBeFalsy();
+        // The new package of a repository skill stays in the list after a rebuild.
+        const { packageId } = stored(id);
+        await sync();
+        if (id === repository.id) expect(db.readSkillCatalogFromDatabase().skillPackages.map((pkg) => pkg.packageId)).toContain(packageId);
       }
     }, 120_000);
 
@@ -1265,6 +1276,13 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       const { id } = await fromExtension("acme", "renamed");
       beforeNextReplace = () => db.writeMetadataValueToDatabase("instance_identity", { instanceNamespace: "other", instanceDisplayName: "Example" });
       await expectUnchanged(id, otherVendor);
+      expect(beforeNextReplace).toBeUndefined();
+    }, 120_000);
+
+    it("decides again and saves when a change before the save leaves the answer the same", async () => {
+      const { id } = await fromExtension("acme", "moved");
+      beforeNextReplace = () => patchSkill(id, { description: "Changed meanwhile" });
+      expect(await edit(id)).toMatchObject({ content: text, description: "Changed meanwhile" });
       expect(beforeNextReplace).toBeUndefined();
     }, 120_000);
 
