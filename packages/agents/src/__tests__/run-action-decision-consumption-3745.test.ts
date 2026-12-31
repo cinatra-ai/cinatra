@@ -19,7 +19,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import { and, desc, eq, getTableName, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, lt, getTableName, sql, type SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 
 import {
@@ -104,7 +104,9 @@ vi.mock("../org-write-run-seam", () => ({
                 if (table === agentRuns && lock === "update" && h.lockRuns && !holdsRun) { await lockRun("update"); holdsRun = true; }
                 if (table === artifactReviewActionConsumptions && h.barrier) await h.barrier.arrive();
                 if (isRevisionTable(table) && columns?.currentId) {
-                  return resolve(h.revisions.map(r => ({ currentId: r.id, artifactId: r.artifactId })));
+                  // As the store's own predicate: only the newest revision of an artifact, here the last one listed, is current.
+                  const newest = h.revisions.filter((r, i) => !h.revisions.slice(i + 1).some(n => n.orgId === r.orgId && n.artifactId === r.artifactId));
+                  return resolve(newest.map(r => ({ currentId: r.id, artifactId: r.artifactId })));
                 }
                 if (isRevisionTable(table)) return resolve(revisionRead(where));
                 let rows = rowsOf(table).map((r) => ({ ...r }));
@@ -112,13 +114,21 @@ vi.mock("../org-write-run-seam", () => ({
                 if (table === agentRunPublishDecisions && h.afterDecisionRead) {
                   const hook = h.afterDecisionRead; h.afterDecisionRead = null; await hook();
                 }
-                return resolve(columns ? rows.map((r) => ({ gateId: r.gateId })) : rows);
+                return resolve(columns ? rows.map((r) => Object.fromEntries(Object.keys(columns).map((key) => [key, r[key]]))) : rows);
               } catch (e) { return reject(e); }
             },
           };
           return chain;
         },
       }),
+      update: (table: unknown) => ({ set: (patch: Row) => ({ where: (cond: SQL) => ({
+        returning: async () => {
+          if (h.fail) throw h.fail;
+          const { params } = new PgDialect().sqlToQuery(cond);
+          return rowsOf(table).filter((r) => [r.gateId, r.runId, r.orgId].every((v) => params.includes(v)) && r.outcome === null)
+            .map((r) => Object.assign(r, patch));
+        },
+      }) }) }),
       insert: (table: unknown) => ({
         values: (value: Row) => ({
           onConflictDoNothing: () => ({
@@ -126,7 +136,7 @@ vi.mock("../org-write-run-seam", () => ({
               const rows = h.tables.get(table) ?? [];
               h.tables.set(table, rows);
               if (rows.some((r) => r.gateId === value.gateId)) return [];
-              rows.push({ ...value, consumedAt: new Date() });
+              rows.push({ outcome: null, ...value, consumedAt: new Date() });
               h.calls.push("insert:consumption");
               return [{ gateId: value.gateId }];
             },
@@ -173,6 +183,12 @@ function databaseDecisionRead(rows: Row[], where: unknown, order: unknown[] | nu
   const dialect = new PgDialect();
   const asked = dialect.sqlToQuery(where as SQL);
   const [runId, nodeId] = asked.params;
+  // The read of the node's releases of earlier attempts (cinatra#7272), unordered.
+  const generation = asked.params[2] as number;
+  if (order === null && asked.sql === dialect.sqlToQuery(and(eq(agentRunPublishDecisions.runId, runId as string),
+    eq(agentRunPublishDecisions.nodeId, nodeId as string), lt(agentRunPublishDecisions.runGeneration, generation))!).sql) {
+    return rows.filter((r) => r.runId === runId && r.nodeId === nodeId && r.runGeneration !== null && (r.runGeneration as number) < generation);
+  }
   const known = dialect.sqlToQuery(and(eq(agentRunPublishDecisions.runId, runId as string),
     eq(agentRunPublishDecisions.nodeId, nodeId as string), CURRENT_ATTEMPT)!);
   if (asked.sql !== known.sql || JSON.stringify(asked.params) !== JSON.stringify(known.params)) {
@@ -277,7 +293,7 @@ describe("the person's affirmative decision for the run's action, used once", ()
   it("consumes the released decision of exactly this run, step and action once, in one guarded transaction", async () => {
     await loadModule();
     const result = await consume(input());
-    expect(result).toEqual({ consumptionKey: "publish_decision:decision-1", decisionId: "decision-1", decidedBy: "user-7",
+    expect(result).toEqual({ recordOutcome: expect.any(Function), consumptionKey: "publish_decision:decision-1", decisionId: "decision-1", decidedBy: "user-7",
       stepId: SEND_STEP, decisionNodeId: SEND_STEP, action });
     expect(consumptions()).toEqual([expect.objectContaining({ gateId: "publish_decision:decision-1", runId: "run-1",
       orgId: "org-1", stepId: SEND_STEP, toolIdentity: { ...action, decisionNodeId: SEND_STEP }, executedSourceSha256: sha })]);
@@ -987,7 +1003,6 @@ describe("the values a bound outward call takes from the released decision (cina
 
   const belongsTo = { input: "reference" };
 
-  // red-first-expect: expected undefined to be 'ref-2'
   it("reads belongsTo from the stored input without a declared row", async () => {
     h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, reference: "ref-2" })]);
     const values = await readBound(readInput({ belongsTo })) as Record<string, string>;
@@ -1002,7 +1017,6 @@ describe("the values a bound outward call takes from the released decision (cina
     }
   });
 
-  // red-first-expect: expected null to be 'action_bound_value_not_text'
   it("refuses a stored reference that is not text", async () => {
     for (const reference of [{ id: "ref-2" }, ["ref-2"], 42, 0, true, false]) {
       h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, reference })]);
@@ -1010,7 +1024,6 @@ describe("the values a bound outward call takes from the released decision (cina
     }
   });
 
-  // red-first-expect: expected null to be 'action_decision_input_invalid'
   it("refuses malformed reference sources and duplicate belongsTo arguments", async () => {
     for (const source of [null, { input: "" }, { input: "reference", extra: true },
       { get input() { throw new Error("unreadable"); } }]) {
@@ -1205,6 +1218,233 @@ describe("the values a bound outward call takes from the released decision (cina
     const itemKey = (item: { artifactId: string; representationRevisionId: string }) =>
       `publish_decision:decision-1/item/${JSON.stringify([item.artifactId, item.representationRevisionId])}`;
     const codeOf = (input: unknown) => consume(input).then(() => null, (e: unknown) => (e as { code?: unknown }).code);
+
+    // cinatra#7272: after a person retried a failed run, an item that an earlier attempt used is not used again.
+    describe("a named item after the failed run was retried (cinatra#7272)", () => {
+      const namedInput = (over: Record<string, unknown> = {}) => wholeInput({ subject: ITEM, ...over });
+      const USED = "action_already_used_in_run";
+      const outcomes = () => consumptions().map((use) => use.outcome);
+      const releases = () => h.tables.get(agentRunPublishDecisions)!;
+
+      /** The retry, as its reset writes it: the next generation, and the ended one on every release that had none. The
+       *  run then runs under its next attempt, and the person releases a new card. */
+      function retry(next = row()) {
+        const run = h.tables.get(agentRuns)![0]!;
+        const ended = Number(run.resetGeneration);
+        for (const release of releases()) release.runGeneration ??= ended;
+        const executionAttemptId = `attempt-${ended + 2}`;
+        Object.assign(run, { resetGeneration: ended + 1, executionAttemptId });
+        h.tables.get(agentRunOutwardActionPolicies)![0]!.executionAttemptId = executionAttemptId;
+        const publishDecisionId = `retry-${ended + 1}`;
+        releases().push({ ...next, id: publishDecisionId, gateTaskId: `gate-${publishDecisionId}`, runGeneration: ended + 1 });
+        return { proof: { ...boundProof(), executionAttemptId }, publishDecisionId };
+      }
+      const newRevision = () => {
+        h.revisions.push({ id: "rev-3", orgId: "org-1", artifactId: ITEM.artifactId, createdByRunId: "run-1" });
+        return { ...ITEM, representationRevisionId: "rev-3" };
+      };
+
+      describe.each([{ name: "per item", make: itemInput }, { name: "whole decision", make: namedInput }])("used $name", ({ make }) => {
+        it("refuses the item under the release after the retry, on both kinds of call", async () => {
+          await consume(make());
+          const again = retry();
+          expect(await codeOf(itemInput(again))).toBe(USED);
+          expect(await codeOf(namedInput(again))).toBe(USED);
+          expect(consumptions()).toHaveLength(1);
+        });
+
+        it("admits the item after the retry when the application refused the first call before the handler ran", async () => {
+          const first = await consume(make());
+          await first.recordOutcome();
+          expect(outcomes()).toEqual(["refused_before_run"]);
+          expect(await codeOf(make())).toMatch(/already_consumed$/); // Its own release stays used.
+          expect(await codeOf(make(retry()))).toBeNull();
+        });
+
+        it("admits the item again under a new release of the same attempt", async () => {
+          await consume(make());
+          releases().push(row(SURFACED, ROWS, { id: "another", gateTaskId: "another-gate" }));
+          expect(await codeOf(make({ publishDecisionId: "another" }))).toBeNull();
+        });
+
+        it("leaves the other item of the card open", async () => {
+          await consume(make());
+          expect(await codeOf(make({ ...retry(), subject: ITEMS[0] }))).toBeNull();
+        });
+      });
+
+      // The version that counts is the one that was sent: the corrected one where the card released a correction.
+      // `at`: the version the card recorded. `as`: the version it was corrected to, if any.
+      describe("compares the version that was sent", () => {
+        type Card = { at: string; as?: string };
+        const CONSUMED = "action_bound_item_already_consumed";
+        const known = (id: string) => { if (!h.revisions.some((r) => r.id === id)) {
+          h.revisions.push({ id, orgId: "org-1", artifactId: ITEM.artifactId, createdByRunId: "run-1" }); } };
+        /** The release of a card over the item as `card` says, and the item its call names. */
+        function released({ at, as }: Card) {
+          known(at);
+          if (as) known(as);
+          const subject = { ...ITEM, representationRevisionId: at };
+          return { subject, row: row({ ...SURFACED, items: [ITEMS[0], subject] }, ROWS, as ? { releasedItems: JSON.stringify({ [at]: as }) } : {}) };
+        }
+        const call = (card: { subject: object }, over: Record<string, unknown> = {}) =>
+          itemInput({ subject: card.subject, contentFromRevision: true, ...over });
+
+        it.each<[string, Card, "before" | "not before", string | null]>([
+          ["the recorded version", { at: "rev-2" }, "not before", null],
+          ["the corrected version", { at: "rev-2", as: "rev-3" }, "not before", null],
+          ["the recorded version", { at: "rev-2" }, "before", CONSUMED],
+          ["the corrected version", { at: "rev-2", as: "rev-3" }, "before", CONSUMED],
+        ])("first attempt, %s %j, sent %s: %s", async (_name, card, sent, answer) => {
+          const first = released(card);
+          h.tables.set(agentRunPublishDecisions, [first.row]);
+          if (sent === "before") await consume(call(first));
+          expect(await codeOf(call(first))).toBe(answer);
+        });
+
+        it.each<[string, Card | null, Card, string | null]>([
+          ["the recorded version, not sent before", null, { at: "rev-2" }, null],
+          ["the corrected version, not sent before", null, { at: "rev-2", as: "rev-3" }, null],
+          ["the recorded version, sent before", { at: "rev-2" }, { at: "rev-2" }, USED],
+          ["the corrected version, sent before under the same recorded one", { at: "rev-2", as: "rev-3" }, { at: "rev-2", as: "rev-3" }, USED],
+          ["a correction of the version sent before", { at: "rev-2" }, { at: "rev-2", as: "rev-3" }, null],
+          ["a later correction than the one sent before", { at: "rev-2", as: "rev-3" }, { at: "rev-2", as: "rev-4" }, null],
+          ["the version sent before as a correction, now the recorded one", { at: "rev-2", as: "rev-3" }, { at: "rev-3" }, USED],
+          ["the version sent before as the recorded one, now a correction", { at: "rev-3" }, { at: "rev-2", as: "rev-3" }, USED],
+        ])("after the retry, %s: %j then %j: %s", async (_name, before, now, answer) => {
+          const first = released(before ?? { at: "rev-2" });
+          h.tables.set(agentRunPublishDecisions, [first.row]);
+          if (before) await consume(call(first));
+          const next = released(now);
+          const again = retry(next.row);
+          expect(await codeOf(call(next, again))).toBe(answer);
+          expect(consumptions()).toHaveLength((before ? 1 : 0) + (answer === null ? 1 : 0));
+          // The other item of the card is open in every row.
+          expect(await codeOf(itemInput({ ...again, subject: ITEMS[0], contentFromRevision: true }))).toBeNull();
+        });
+
+        it("refuses when an earlier release cannot be read", async () => {
+          await consume(itemInput());
+          releases()[0]!.releasedItems = "{";
+          expect(await codeOf(itemInput(retry()))).toBe("action_person_decision_unavailable");
+        });
+      });
+
+      it("refuses the item under a release after the retry that has no generation", async () => {
+        await consume(itemInput());
+        const again = retry();
+        releases().at(-1)!.runGeneration = null;
+        expect(await codeOf(itemInput(again))).toBe(USED);
+      });
+
+      it("refuses an item used two retries ago", async () => {
+        await consume(itemInput());
+        await consume(itemInput({ ...retry(), subject: ITEMS[0] }));
+        const again = retry();
+        expect(await codeOf(itemInput(again))).toBe(USED);
+        expect(await codeOf(itemInput({ ...again, subject: ITEMS[0] }))).toBe(USED);
+      });
+
+      it("counts a use under a release that had no generation from the first retry on, and not before", async () => {
+        h.tables.set(agentRunPublishDecisions, [row(SURFACED, ROWS, { runGeneration: null })]);
+        await consume(itemInput());
+        releases().push(row(SURFACED, ROWS, { id: "another", gateTaskId: "another-gate" }));
+        expect(await codeOf(itemInput({ publishDecisionId: "another", subject: ITEM }))).toBeNull();
+        expect(await codeOf(itemInput(retry()))).toBe(USED);
+      });
+
+      it("admits a new revision of the item, and refuses the unchanged neighbour", async () => {
+        await consume(itemInput({ subject: ITEMS[0] }));
+        await consume(itemInput());
+        const changed = newRevision();
+        const again = retry(row({ ...SURFACED, items: [ITEMS[0], changed] }));
+        expect(await codeOf(itemInput({ ...again, subject: changed }))).toBeNull();
+        expect(await codeOf(itemInput({ ...again, subject: ITEMS[0] }))).toBe(USED);
+      });
+
+      it("does not compare calls that name no item", async () => {
+        await consume(wholeInput());
+        expect(await codeOf(wholeInput(retry()))).toBeNull();
+      });
+
+      it("does not count the use of another publishing step", async () => {
+        const both = structuredClone(bound) as Doc;
+        both.nodes.push({ $component_ref: OTHER_STEP });
+        both.$referenced_components[OTHER_STEP]!.metadata = { cinatra: { tools: [BOUND_TOOL], publishes: true } };
+        const source = JSON.stringify(both);
+        const hash = createHash("sha256").update(source).digest("hex");
+        const hashes = { sourceSha256: hash, executedSourceSha256: hash, declarationSourceSha256: hash };
+        h.tables.get(agentRunOutwardActionPolicies)![0]!.policy = { ...policy, source, ...hashes };
+        await consume(itemInput({ proof: { ...boundProof(), ...hashes } }));
+        const again = retry();
+        const proof = { ...again.proof, ...hashes };
+        releases().push(row(SURFACED, ROWS, { nodeId: OTHER_STEP, id: "other", gateTaskId: "other-gate", runGeneration: 1 }));
+        expect(await codeOf(itemInput({ ...again, proof }))).toBe(USED);
+        expect(await codeOf(itemInput({ publishDecisionId: "other", proof: { ...proof, stepId: OTHER_STEP } }))).toBeNull();
+      });
+
+      it("keeps the item used when the refusal could not be recorded", async () => {
+        const { recordPreDispatchRefusal } = await import("@/lib/outward-call-outcome");
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const first = await consume(itemInput());
+        h.fail = Error("offline");
+        await recordPreDispatchRefusal(first.recordOutcome);
+        expect(warn).toHaveBeenCalledOnce();
+        warn.mockRestore();
+        h.fail = null;
+        expect(await codeOf(itemInput(retry()))).toBe(USED);
+      });
+
+      /** One call on the road an extension's tool runs on: the use, then the dispatch the use is settled by. */
+      async function send(handler: () => unknown, live: boolean | "until the last read" = true) {
+        const registry = await import("@/lib/extension-mcp-registry");
+        const { dispatchAuthorizedExtensionPrimitive } = await import("@/lib/extension-authorized-dispatch");
+        const { observeOutwardCall } = await import("@/lib/outward-call-outcome");
+        const first = await consume(itemInput());
+        const registration = { name: BOUND_TOOL, packageName: boundAction.packageName, resolvedVersion: "1", handler };
+        const listed = vi.spyOn(registry, "listExtensionMcpTools").mockReturnValue(live ? [registration] : []);
+        if (live === "until the last read") listed.mockReturnValueOnce([registration]).mockReturnValue([]);
+        try {
+          return await observeOutwardCall(first.recordOutcome)(() => dispatchAuthorizedExtensionPrimitive({
+            kind: "extension-default", name: BOUND_TOOL, packageName: boundAction.packageName, version: "1", registration }, ITEM));
+        } finally {
+          listed.mockRestore();
+        }
+      }
+
+      it.each([false, "until the last read" as const])("opens the item again when the tool was gone before its handler could run (listed: %s)", async (live) => {
+        const handler = vi.fn();
+        await expect(send(handler, live)).rejects.toThrow("is no longer the registered");
+        expect(handler).not.toHaveBeenCalled();
+        expect(outcomes()).toEqual(["refused_before_run"]);
+        expect(await codeOf(itemInput(retry()))).toBeNull();
+      });
+
+      it.each([
+        { name: "answers", answer: () => ({ sent: true }), result: { structuredContent: { sent: true } } },
+        { name: "answers with an error", answer: () => ({ isError: true, content: [{ type: "text", text: "no answer" }] }),
+          result: { isError: true, content: [{ type: "text", text: "no answer" }] } },
+        { name: "throws", answer: () => { throw new Error("connection lost"); }, error: "connection lost" },
+        { name: "gives an answer that cannot be written down", answer: () => ({ toJSON() { throw new Error("unreadable"); } }),
+          error: "unreadable" },
+      ])("keeps the item used when the handler $name", async ({ answer, result, error }) => {
+        const handler = vi.fn(answer);
+        const sent = send(handler);
+        if (error) await expect(sent).rejects.toThrow(error);
+        else await expect(sent).resolves.toMatchObject(result!);
+        expect(handler).toHaveBeenCalledExactlyOnceWith(ITEM);
+        expect(outcomes()).toEqual([null]);
+        expect(await codeOf(itemInput(retry()))).toBe(USED);
+      });
+
+      it("keeps the item used when the entered handler passes on the refusal of a tool that was gone", async () => {
+        const { dispatchAuthorizedExtensionPrimitive } = await import("@/lib/extension-authorized-dispatch");
+        await expect(send(() => dispatchAuthorizedExtensionPrimitive({ kind: "extension-default", name: "another_tool",
+          packageName: boundAction.packageName, version: "1" }, {}))).rejects.toThrow("no authorized registration");
+        expect(outcomes()).toEqual([null]);
+        expect(await codeOf(itemInput(retry()))).toBe(USED);
+      });
+    });
 
     it("lets each drawn item through once: N items, N calls, each under its own key", async () => {
       expect(await codeOf(itemInput({ subject: ITEMS[0] }))).toBeNull();

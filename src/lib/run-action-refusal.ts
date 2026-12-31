@@ -16,9 +16,16 @@
 // (`@/lib/passthrough-refusal`) answers it from its issues or with its fixed
 // sentence.
 
+import { RUN_ACTION_REFUSED, passthroughStepRefusalText as stepRefusalText } from "@cinatra-ai/agents/run-status";
+import { EARLIER_RELEASE, SETTLED_ITEM } from "@/lib/outward-call-outcome";
 import { carriesZodMarker } from "@/lib/passthrough-refusal";
 
-export { passthroughStepRefusalText, RUN_ACTION_REFUSED } from "@cinatra-ai/agents/run-status";
+export { RUN_ACTION_REFUSED };
+
+/** The sentence that answers a refused call of that road; the settled item has its own, every other code the shared one. */
+export function passthroughStepRefusalText(code: string): string {
+  return code === EARLIER_RELEASE ? SETTLED_ITEM : stepRefusalText(code);
+}
 
 const REFUSAL_CLASS_NAMES: ReadonlySet<string> = new Set([
   "OutwardActionRefusal", "ArtifactActionCheckRefusal", "RunStepToolPolicyRefusal",

@@ -8,7 +8,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createHmac } from "node:crypto";
 
-const h = vi.hoisted(() => ({ claim: null as string | null, used: new Set<string>(), calls: [] as Array<{ tool: string; input: unknown }>, source: "", refusalData: {} as Record<string, unknown> }));
+const h = vi.hoisted(() => ({ recordOutcome: vi.fn(async () => undefined), onUse: undefined as (() => void) | undefined, claim: null as string | null, used: new Set<string>(), calls: [] as Array<{ tool: string; input: unknown }>, source: "", refusalData: {} as Record<string, unknown> }));
 
 vi.mock("server-only", () => ({}));
 vi.mock("@cinatra-ai/agents", () => ({
@@ -38,11 +38,13 @@ vi.mock("@cinatra-ai/agents/store", async () => {
       listed(h.source, i.proof.stepId, i.toolName);
       return i.sent;
     },
-    consumeRunActionDecision: async (i: { publishDecisionId: string; passthroughStep?: boolean }) => {
+    consumeRunActionDecision: async (i: { publishDecisionId: string; passthroughStep?: boolean; subject: unknown }) => {
       if (i.passthroughStep !== true) throw new RunStepToolPolicyRefusal("action_decision_step_undeclared");
       if (h.used.has(i.publishDecisionId)) throw new RunStepToolPolicyRefusal("action_person_decision_already_consumed");
+      if (i.subject && i.publishDecisionId === "decision-after-retry") throw new RunStepToolPolicyRefusal("action_already_used_in_run");
       h.used.add(i.publishDecisionId);
-      return {};
+      h.onUse?.();
+      return { recordOutcome: h.recordOutcome };
     },
   };
 });
@@ -69,6 +71,7 @@ vi.mock("@/lib/mcp-server", () => ({
     const server = createSelfPrimitiveRecordingServer(handlers);
     const unreadable = Object.defineProperty({ passthroughStep: "read" }, "inputSchema", { get: () => { throw new Error("no"); } });
     for (const [name, config] of Object.entries({ example_read: { passthroughStep: "read" }, example_write: { passthroughStep: "publishing" },
+      example_item: { passthroughStep: "publishing", outward: { subject: { artifactId: "itemId", representationRevisionId: "revisionId" } } },
       example_silent: {}, example_malformed: { passthroughStep: "Publishing" }, example_shape: { passthroughStep: "read", inputSchema: { a: 1 } },
       example_unreadable: unreadable, example_failing: { passthroughStep: "read" } })) {
       (server.registerTool as (...a: unknown[]) => unknown)(name, config, async (input: unknown) => {
@@ -97,7 +100,7 @@ import { POST } from "@/app/api/agents/passthrough/route";
 
 const KEY = "step-attest-key-under-test";
 const HASHES = ["a", "b", "c"].map((c) => c.repeat(64));
-const INPUT = { site: "site-1" };
+const INPUT = { site: "site-1", itemId: "item-1", revisionId: "rev-1" };
 
 async function call(step: string, tool: string, decision?: string, signed = true) {
   const exp = Math.floor(Date.now() / 1000) + 300;
@@ -119,9 +122,11 @@ beforeEach(() => {
   vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", KEY);
   h.claim = null;
   h.refusalData = {};
+  h.recordOutcome.mockClear();
+  h.onUse = undefined;
   h.used.clear();
   h.calls.length = 0;
-  h.source = JSON.stringify(Object.fromEntries(["read", "write", "silent", "malformed", "shape", "unreadable", "failing", "refusing"].map((n) => [n, `example_${n}`])));
+  h.source = JSON.stringify(Object.fromEntries(["read", "write", "item", "silent", "malformed", "shape", "unreadable", "failing", "refusing"].map((n) => [n, `example_${n}`])));
 });
 
 describe("a connector's tool declared for a flow step", () => {
@@ -142,6 +147,30 @@ describe("a connector's tool declared for a flow step", () => {
     expect((await call("write", "example_write", "decision-1")).body.code).toBe("action_person_decision_already_consumed");
     expect(h.calls).toEqual([{ tool: "example_write", input: INPUT }]);
     expect([...h.used]).toEqual(["decision-1"]);
+  });
+
+  // cinatra#7272
+  it("tells the step that the item was already sent before the retry, with the refusal's code", async () => {
+    h.claim = "decision-after-retry";
+    expect(await call("item", "example_item", h.claim)).toEqual({ status: 403, body: { code: "action_already_used_in_run",
+      error: "This item was already sent, or sending it was tried, earlier in this run. It is settled. Do not call again for this item. It can be sent in a new run." } });
+    expect(h.calls).toEqual([]);
+  });
+
+  it("records a connector's tool that was gone before its handler ran, and nothing once the handler ran", async () => {
+    h.claim = "decision-1";
+    expect((await call("refusing", "example_refusing", h.claim)).status).toBe(500);
+    expect(h.calls).toHaveLength(1);
+    expect(h.recordOutcome).not.toHaveBeenCalled();
+
+    const registry = await import("@/lib/extension-mcp-registry");
+    const gone = vi.spyOn(registry, "listExtensionMcpTools");
+    h.onUse = () => gone.mockReturnValue([]);
+    h.claim = "decision-2";
+    expect((await call("refusing", "example_refusing", h.claim)).status).toBe(500);
+    gone.mockRestore();
+    expect(h.calls).toHaveLength(1);
+    expect(h.recordOutcome).toHaveBeenCalledOnce();
   });
 
   it("refuses a schema that cannot be asked or read, and fails a step whose tool tells a failure in words, without its text", async () => {
