@@ -65,19 +65,22 @@ const HAS_DB = typeof DB_URL === "string" && DB_URL.length > 0 && !isPlaceholder
 const TEST_SCHEMA = `cinatra_test_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
 const q = (s: string) => s.replaceAll('"', '""');
 
-// THE FIXTURE — a generated-catalog opt-in agent and its one required pack
-// dependency, chosen from the catalog by that shape rather than by name, so a
-// pin move that changes one agent's edges does not take the fixture away: the
-// first guarded-optional agent (by package name) with exactly one required,
-// non-peer dependency, where that dependency is in the catalog and has a
-// required dependency of its own (so the registry step installs a closure and
-// the saga writes its durable batch; a lone package takes the root-only fast
-// path, which writes no ledger row). Set in `beforeAll` once the catalog is
-// loaded; the premise case asserts the shape.
+// THE FIXTURE — a generated-catalog opt-in agent and one of its required pack
+// dependencies, chosen from the catalog by shape rather than by name, so a pin
+// move that changes one agent's edges does not take the fixture away: of the
+// guarded-optional agents with a required, non-peer dependency that is in the
+// catalog and has a required dependency of its own (so the registry step
+// installs a closure and the saga writes its durable batch; a lone package takes
+// the root-only fast path, which writes no ledger row), the one with the fewest
+// required dependencies, then the first by package name. That dependency is the
+// one each arm is about. The agent's other required dependencies are installed
+// beforehand, so it is the only one that is missing or archived. Set in
+// `beforeAll` once the catalog is loaded; the premise case asserts the shape.
 let AGENT = "";
 let AGENT_VERSION = "";
 let DEP = "";
 let DEP_LABEL = "";
+let OTHER_DEPS: string[] = [];
 
 function requiredEdges(record: CatalogRecord | undefined): CatalogDependency[] {
   return (record?.dependencies ?? []).filter((d) => d.requirement === "required" && d.edgeType !== "peer");
@@ -359,6 +362,46 @@ function uploadRepository(packageName: string, version?: string) {
   });
 }
 
+/** The agent's other required dependencies, each with its closure, as active
+ *  rows of the organization, so that only DEP is left to install. Written
+ *  through the lifecycle primitive, like the member seam writes a row. */
+async function installOtherDependencies(): Promise<void> {
+  const { installExtensionManifest } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+  const wanted = [...OTHER_DEPS];
+  const names: string[] = [];
+  while (wanted.length > 0) {
+    const name = wanted.shift()!;
+    if (names.includes(name) || name === DEP) continue;
+    names.push(name);
+    wanted.push(...requiredEdges(catalog[name]).map((d) => d.packageName));
+  }
+  for (const name of names) {
+    const record = catalog[name];
+    if (!record) throw new Error(`fixture: ${name} is not in the generated catalog`);
+    await installExtensionManifest(
+      {
+        id: `iext_${randomUUID()}`,
+        packageName: name,
+        kind: record.kind,
+        ownerLevel: "organization",
+        ownerId: ORG,
+        organizationId: ORG,
+        requiredInProd: false,
+        manifestHash: null,
+        dependencies: [],
+        version: record.version,
+        source: {
+          type: "local",
+          path: `${name.split("/")[1]}.zip`,
+          resolvedCommitOrTreeHash: "c".repeat(64),
+          contentDigest: "c".repeat(64),
+        },
+      } as never,
+      { actor: { source: "worker" }, reason: "installed dependency fixture" },
+    );
+  }
+}
+
 /** The canonical rows of `names`, by named columns. */
 async function canonicalRows(names: string[]) {
   const { rows } = await admin.query<{
@@ -427,17 +470,21 @@ beforeAll(async () => {
   seams.session.session.activeOrganizationId = ORG;
 
   catalog = (await import("@/lib/generated/extensions.server")).STATIC_EXTENSION_MANIFEST as unknown as Catalog;
+  const withClosure = (record: CatalogRecord) =>
+    requiredEdges(record).find((d) => requiredEdges(catalog[d.packageName]).length > 0)?.packageName;
   const fixture = Object.values(catalog)
-    .filter((record) => record.kind === "agent" && record.resolution === "guardedOptional")
-    .sort((a, b) => a.packageName.localeCompare(b.packageName))
-    .find((record) => {
-      const edges = requiredEdges(record);
-      return edges.length === 1 && requiredEdges(catalog[edges[0]!.packageName]).length > 0;
-    });
+    .filter((record) => record.kind === "agent" && record.resolution === "guardedOptional" && withClosure(record))
+    .sort(
+      (a, b) =>
+        requiredEdges(a).length - requiredEdges(b).length || a.packageName.localeCompare(b.packageName),
+    )[0];
   if (fixture) {
     AGENT = fixture.packageName;
     AGENT_VERSION = fixture.version;
-    DEP = requiredEdges(fixture)[0]!.packageName;
+    DEP = withClosure(fixture)!;
+    OTHER_DEPS = requiredEdges(fixture)
+      .map((d) => d.packageName)
+      .filter((name) => name !== DEP);
     DEP_LABEL = `${catalog[DEP]?.displayName ?? DEP} (${DEP})`;
   }
   actions = await import("../supplied-install-actions");
@@ -502,12 +549,12 @@ afterAll(async () => {
 });
 
 describe.skipIf(!HAS_DB)("cinatra#3204 criterion 25 — an uploaded agent with its dependency is runnable and listed (real Postgres)", () => {
-  it("premise: the generated catalog governs the fixture agent at the installed version with one required edge to its dependency", () => {
-    expect(AGENT, "the catalog holds no opt-in agent with exactly one required dependency that has a closure").not.toBe("");
+  it("premise: the generated catalog governs the fixture agent at the installed version with a required edge to its dependency", () => {
+    expect(AGENT, "the catalog holds no opt-in agent with a required dependency that has a closure").not.toBe("");
     const record = catalog[AGENT];
     expect(record?.version).toBe(AGENT_VERSION);
     expect(record?.resolution).toBe("guardedOptional");
-    expect(requiredEdges(record).map((d) => d.packageName)).toEqual([DEP]);
+    expect(requiredEdges(record).map((d) => d.packageName).sort()).toEqual([DEP, ...OTHER_DEPS].sort());
     expect(requiredEdges(catalog[DEP]).length).toBeGreaterThan(0);
     expect(catalog[DEP]?.displayName).toBeTruthy();
   });
@@ -515,6 +562,7 @@ describe.skipIf(!HAS_DB)("cinatra#3204 criterion 25 — an uploaded agent with i
   it("ARM A — from the registry, on the file road: the dependency is installed first and the gate admits the agent, which agent_list returns", async () => {
     const closure = publishClosure(DEP);
     expect(await canonicalRows([AGENT, ...closure])).toEqual([]);
+    await installOtherDependencies();
 
     const result = await uploadFile(AGENT, AGENT_VERSION);
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, packageName: AGENT, version: AGENT_VERSION });
@@ -547,6 +595,7 @@ describe.skipIf(!HAS_DB)("cinatra#3204 criterion 25 — an uploaded agent with i
 
   it("ARM B — from the registry, on the repository road: the dependency is installed first and the gate admits the agent, which agent_list returns", async () => {
     publishClosure(DEP);
+    await installOtherDependencies();
 
     const result = await uploadRepository(AGENT, AGENT_VERSION);
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, packageName: AGENT, version: AGENT_VERSION });
@@ -567,6 +616,7 @@ describe.skipIf(!HAS_DB)("cinatra#3204 criterion 25 — an uploaded agent with i
     // The dependency's OWN declared closure still comes from the registry.
     publishClosure(DEP);
     seams.registry.delete(DEP);
+    await installOtherDependencies();
 
     const depResult = await uploadFile(DEP);
     expect(depResult, JSON.stringify(depResult)).toMatchObject({ ok: true, packageName: DEP });
@@ -590,6 +640,7 @@ describe.skipIf(!HAS_DB)("cinatra#3204 criterion 25 — an uploaded agent with i
 
   it("ARM R — the refusal: the agent's row active, its dependency archived through the lifecycle road — the gate names the dependency and agent_list drops the agent", async () => {
     publishClosure(DEP);
+    await installOtherDependencies();
     const result = await uploadFile(AGENT, AGENT_VERSION);
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
 
