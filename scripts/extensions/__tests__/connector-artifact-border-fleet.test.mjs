@@ -11,7 +11,8 @@
 //     package that is not read here would never be proven);
 // and it FAILS CLOSED when it finds no connector at all.
 //
-// It calls the exported checks directly, so it needs no `npm pack` per package.
+// It calls the exported checks directly. The source files are the ones npm publishes
+// (cinatra#8725), so npm runs once for each connector.
 
 import { describe, it, expect } from "vitest";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -23,6 +24,9 @@ import { loadLiveRules, CONNECTOR_ARTIFACT_BORDER_FLOOR, CONNECTOR_OBJECT_WRITE_
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..", "..", "..");
 const EXT_ROOT = join(REPO_ROOT, "extensions", "cinatra-ai");
+
+// npm runs once for each of about 30 connectors: 3 seconds each beside installed packages, more on a busy machine.
+const LIMIT_MS = 600_000;
 
 /** The package name of a `cinatra.extensions` entry (`@scope/name`, with or without a version). */
 function packageNameOf(entry) {
@@ -48,7 +52,7 @@ function readConnectors() {
 }
 
 describe("connector border over the materialized tree", () => {
-  it("F: every materialized connector stays inside the floor, and the floor holds no stale entry", () => {
+  it("F: every materialized connector stays inside the floor, and the floor holds no stale entry", { timeout: LIMIT_MS }, () => {
     expect(CONNECTOR_OBJECT_WRITE_FLOOR).toBeDefined();
     const rules = loadLiveRules(REPO_ROOT);
     expect(rules.ok).toBe(true);
