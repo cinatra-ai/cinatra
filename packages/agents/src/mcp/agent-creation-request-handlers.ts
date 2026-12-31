@@ -775,7 +775,7 @@ async function notifyAuthorOfDecision(after: AgentCreationRequestRow): Promise<v
       },
     );
     if (claim) {
-      markAgentCreationRequestNotificationSent({
+      await markAgentCreationRequestNotificationSent({
         id: after.id,
         orgId: after.orgId,
         decision: claim.decision,

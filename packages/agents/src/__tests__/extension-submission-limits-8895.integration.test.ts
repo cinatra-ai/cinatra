@@ -10,7 +10,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 // run at the same moment would stand under them too.
 const schema = vi.hoisted(() => (process.env.SUPABASE_SCHEMA = `limits_8895_${crypto.randomUUID().replaceAll("-", "")}`));
 const hooks = vi.hoisted(() => ({ duringCheck: null as null | (() => Promise<void>), blockers: [] as unknown[], ran: 0, refusedAtTheWrite: false, wrong: [] as unknown[], check: () => {} }));
-vi.mock("../agent-creation-review", () => ({
+vi.mock("../agent-creation-review", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agent-creation-review")>()),
   handleAgentCreationReview: vi.fn(async () => {
     hooks.check();
     await hooks.duringCheck?.();
@@ -475,6 +476,22 @@ RETURNING date_trunc('minute', now()) + interval '21 hours' AS minute`,
     expect([await openCount(), ran, (await checkCount()) - before]).toEqual([0, 2, 2]);
     hooks.duringCheck = null;
     expect((await submit(kind)).code).toBeUndefined();
+  });
+
+  it("without a limit an administrator still finds the oldest open agent, also behind more than 200 of the own ones", async () => {
+    const { agentCreationRequestsSource: inbox } = await import("@/lib/approvals/sources/agent-creation-requests");
+    expect((await submit("agent", "user-sorrel")).code).toBeUndefined();
+    const [{ id }] = await sql(`SELECT id FROM ${tableOf("agent")} WHERE org_id = $1`, [org]);
+    const columns = (await sql(`SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'agent_creation_request'`, [schema]))
+      .map(({ column_name }) => `"${column_name}"`);
+    const other: Record<string, string> = { '"id"': "gen_random_uuid()::text", '"author_id"': "'user-admin'", '"created_at"': "created_at + interval '1 minute'" };
+    await sql(
+      `INSERT INTO ${tableOf("agent")} (${columns.join(", ")}) SELECT ${columns.map((column) => other[column] ?? column).join(", ")} FROM ${tableOf("agent")}, generate_series(1, 201) WHERE id = $1`,
+      [id],
+    );
+    const viewer = { userId: "user-admin", orgId: org, isAdmin: true };
+    expect((await inbox.fetchInbox(viewer)).rows.map((row) => row.id)).toEqual([id]);
+    expect(await inbox.counts(viewer)).toEqual({ inbox: 1, mine: 201 });
   });
 
   it.each(WRITERS)("a stored limit that cannot be read is an error, never no limit, and no check runs: %s", async (writer) => {

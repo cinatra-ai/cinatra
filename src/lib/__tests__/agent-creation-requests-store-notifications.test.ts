@@ -50,6 +50,15 @@ vi.mock("@/lib/extension-submission-limits", () => ({
     }),
 }));
 
+vi.mock("@/lib/db/pooled", () => ({
+  getPooledDb: () => ({
+    query: async (text: string, values: unknown[]) => {
+      capturedQueries.push({ text, values });
+      return cannedResults.shift() ?? { rows: [], rowCount: 0 };
+    },
+  }),
+}));
+
 vi.mock("@/lib/database", () => ({
   ensurePostgresSchema: vi.fn(),
   postgresSchema: "cinatra_test",
@@ -168,9 +177,9 @@ describe("decideAgentCreationRequestCas — atomic notification claim", () => {
 });
 
 describe("markAgentCreationRequestNotificationSent", () => {
-  it("merges sentAt into the EXACT claim being acknowledged (never replaces, never creates, never a later cycle's claim)", () => {
+  it("merges sentAt into the EXACT claim being acknowledged (never replaces, never creates, never a later cycle's claim)", async () => {
     cannedResults = [{ rows: [], rowCount: 1 }];
-    markAgentCreationRequestNotificationSent({
+    await markAgentCreationRequestNotificationSent({
       id: "req-1",
       orgId: "org-1",
       decision: "rejected",

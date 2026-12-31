@@ -7,6 +7,7 @@ import {
   ensurePostgresSchema,
   postgresSchema,
 } from "@/lib/database";
+import { getPooledDb } from "@/lib/db/pooled";
 import { writeSubmission, type SubmissionLimitRefusal } from "@/lib/extension-submission-limits";
 
 // ---------------------------------------------------------------------------
@@ -246,7 +247,8 @@ export function listAgentCreationRequests(input: {
     values.push(input.authorId);
     where.push(`author_id = $${values.length}`);
   }
-  const limit = input.limit ?? 200;
+  // The open ones are never cut: without a limit on submissions there can be more than 200 (cinatra#8895).
+  const limit = input.limit ?? (input.status === "proposed" ? null : 200);
   values.push(limit);
   const limitParam = `$${values.length}`;
   const [res] = runPostgresQueriesSync({
@@ -427,34 +429,24 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`
  *  (decision + claimedAt): a stalled cycle-1 notifier that resumes after an
  *  author edit + re-decision finds a DIFFERENT claim on the row and no-ops —
  *  it can never make the new cycle look delivered. */
-export function markAgentCreationRequestNotificationSent(input: {
+export async function markAgentCreationRequestNotificationSent(input: {
   id: string;
   orgId: string;
   decision: "approved" | "rejected";
   claimedAt: string;
-}): void {
+}): Promise<void> {
   ensurePostgresSchema();
-  const schema = q();
-  runPostgresQueriesSync({
-    connectionString: conn(),
-    queries: [
-      {
-        text: `UPDATE "${schema}"."agent_creation_request"
+  // Not over the blocking bridge: an edit of this process can hold the row while it is
+  // written, and its commit needs the process. This statement waits for the edit alone.
+  await getPooledDb({ name: "agent-creation-requests-store" }).query(
+    `UPDATE "${q()}"."agent_creation_request"
 SET notification_state = notification_state || $3::jsonb, updated_at = now()
 WHERE id = $1 AND org_id = $2
   AND notification_state IS NOT NULL
   AND notification_state->>'decision' = $4
   AND notification_state->>'claimedAt' = $5`,
-        values: [
-          input.id,
-          input.orgId,
-          JSON.stringify({ sentAt: new Date().toISOString() }),
-          input.decision,
-          input.claimedAt,
-        ],
-      },
-    ],
-  });
+    [input.id, input.orgId, JSON.stringify({ sentAt: new Date().toISOString() }), input.decision, input.claimedAt],
+  );
 }
 
 /** Promote approved → published after the gated publish has materialized the

@@ -30,6 +30,7 @@ import {
   createAgentCreationRequest,
   decideAgentCreationRequestCas,
   editRejectedRequest,
+  markAgentCreationRequestNotificationSent,
   readAgentCreationRequestById,
 } from "@/lib/agent-creation-requests-store";
 import { getPooledDb } from "@/lib/db/pooled";
@@ -176,5 +177,34 @@ describe.skipIf(!process.env.CINATRA_TEST_DB_URL)("an edit and what happens to i
     expect(readAgentCreationRequestById(id, ORG)).toMatchObject({ status: "approved", packageVersion: "0.2.0", decidedBy: "user-admin" });
     expect(await checks()).toBe(before + 1);
     expect(answer).toEqual({ error: CHANGED_AND_CLOSED });
+  });
+
+  it.each([
+    { ends: "ROLLBACK", what: "is not saved: the record is written then", kept: true },
+    { ends: "COMMIT", what: "is saved: its next decision sends a notice of its own", kept: false },
+  ])("the record of a sent notice waits for an edit that is being written, and the process goes on; the edit $what", async ({ ends, kept }) => {
+    const id = await rejected();
+    const { decision, claimedAt } = readAgentCreationRequestById(id, ORG)!.notificationState as { decision: "rejected"; claimedAt: string };
+    const writing = await getPooledDb({ name: "edit-state-8422-test" }).connect();
+    let stored: Promise<void> | undefined;
+    let recorded = false;
+    try {
+      await writing.query("BEGIN");
+      await writing.query(
+        `UPDATE "${process.env.SUPABASE_SCHEMA?.trim() || "cinatra"}"."agent_creation_request" SET status = 'proposed', notification_state = NULL WHERE id = $1`,
+        [id],
+      );
+      const start = performance.now();
+      stored = markAgentCreationRequestNotificationSent({ id, orgId: ORG, decision, claimedAt });
+      expect(performance.now() - start, "the call gives the process back at once").toBeLessThan(1_000);
+      void stored.then(() => (recorded = true));
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(recorded, "the record waits for the edit").toBe(false);
+    } finally {
+      await writing.query(ends);
+      writing.release();
+    }
+    await stored;
+    expect(readAgentCreationRequestById(id, ORG)!.notificationState).toEqual(kept ? { decision, claimedAt, sentAt: expect.any(String) } : null);
   });
 });
