@@ -13,19 +13,24 @@
 //   under `__tests__`;
 // - private keys: the opening words of a private key, and in the same text behind them the
 //   closing words of the same type, before another private key opens. The type is any words
-//   that end in "PRIVATE KEY". Between the two stand 40 or more signs of the base64 alphabet,
-//   letters and digits among them. Only lines that hold nothing but that alphabet and `=`
-//   count, and `=` itself does not; a line can stand in quotes of its own or behind one of the
-//   comment marks `#`, `//` and `*`. What stands beside the opening or the closing words counts
-//   as a line. Every other line between the two is skipped. A key is reported in a README and
-//   a test file as well, also when it is marked as an example;
+//   that end in "PRIVATE KEY", or in "PRIVATE KEY BLOCK" as for PGP. Between the two stand 40
+//   or more signs of the base64 alphabet, letters and digits among them. Only lines that hold
+//   nothing but that alphabet and `=` count, and `=` itself does not; a line can stand in quotes
+//   of its own, with one joining sign on each side of them, or behind one of the comment marks
+//   `#`, `//` and `*`. A written line end (`\n` or `\r`, with one backslash or two) ends a line
+//   as well, so a key in one text of a JSON file is read. What stands beside the opening or the
+//   closing words counts as a line. Every other line between the two is skipped.
+//   Without its closing words a key is reported when the first line behind the opening words
+//   that is neither blank nor a header (`Name: value`) holds those 40 signs by itself.
+//   A key is reported in a README and a test file as well, also when it is marked as an example;
 // - install scripts: `scripts.preinstall`, `install`, `postinstall` and
 //   `prepare` of every package.json, at any depth;
 // - machine code: `binding.gyp` and `*.node` by their names, and a compiled
 //   program by the first bytes of the file, whatever it is called.
-// Nothing beyond these forms is found. Known and not read: a PGP private key block, a key
-// in one text with written line ends (`\n`), a key without its closing words, a password in
-// an address (`scheme://user:password@host`), and native build files other than `binding.gyp`.
+// Nothing beyond these forms is found. Known and not read: a key whose slashes or line ends
+// are written in another way (`\/`, `\u000a`), a key without its closing words whose first line
+// is shorter, a password in an address (`scheme://user:password@host`), and native build files
+// other than `binding.gyp`.
 //
 // A file is read in parts, so that no list of all its lines is held. A part ends at the
 // first line end behind 65,536 characters, and is read with at least 4,096 of what follows.
@@ -82,11 +87,16 @@ const AHEAD = 4 * 1024;
 const MOST = 1000;
 const LINE_END = /\r\n|[\r\n\u2028\u2029]/g;
 
-const KEY_OPENS = /-{5}BEGIN ((?:(?:(?!-{5}).)*? )?PRIVATE KEY)-{5}/g;
+const KEY_OPENS = /-{5}BEGIN ((?:(?:(?!-{5}).)*? )?PRIVATE KEY(?: BLOCK)?)-{5}/g;
 const COMMENT_MARK = /^(?:#|\/\/|\*)\s*/;
-// The text in a pair of the same quotes, without the line ends written at its end. Behind the quotes stands at most one
-// sign that joins it to the next text: a comma, a plus, a semicolon, a point or a backslash.
-const QUOTED = /^(["'`])([A-Za-z0-9+/=]*)(?:\\[rn])*\1\s*[,+;.\\]?$/;
+// The text in a pair of the same quotes. In front of the quotes stands at most one sign that joins it to the text before: a
+// plus, a point or a comma. Behind them stands at most one that joins it to the next: one of these, a semicolon or a backslash.
+const QUOTED = /^(?:[+.,]\s*)?(["'`])([^"'`]*)\1\s*[,+;.\\]?$/;
+// What stands behind the opening words of a key in quotes when the next line can go on with it.
+const QUOTE_ENDS = /^["'`]\s*[,+;.\\]?$/;
+// A line end as a text in quotes writes it, also when that text stands in another one.
+const WRITTEN_LINE_END = /\\{1,2}[rn]/g;
+const HEADER = /^[A-Za-z][\w.-]*:(?:\s|$)/;
 const KEY_TEXT = /^[A-Za-z0-9+/=]*$/;
 const SHORTEST_KEY = 40;
 
@@ -96,26 +106,56 @@ function behindLineEnd(text, from) {
   return LINE_END.exec(text) ? LINE_END.lastIndex : text.length;
 }
 
-/** The text of a key in one line: behind at most one comment mark, bare or in one pair of quotes, and nothing else. A line
- * that itself begins with two slashes loses them. */
-function keyText(line) {
-  const text = line.trim().replace(COMMENT_MARK, "");
-  const bare = QUOTED.exec(text)?.[2] ?? text;
-  return KEY_TEXT.test(bare) ? bare : "";
+/** The lines of a text whose line ends are written. */
+function* writtenLines(text) {
+  let from = 0;
+  for (const { 0: end, index } of text.matchAll(WRITTEN_LINE_END)) {
+    yield text.slice(from, index);
+    from = index + end.length;
+  }
+  yield text.slice(from);
 }
 
-/** Whether the text between the opening and the closing words is that of a key. */
-function holdsKey(text) {
-  let [signs, letter, digit] = [0, false, false];
+/** The lines of a text, each without at most one comment mark and one pair of quotes around it. A line that itself begins
+ * with two slashes loses them. One at a time: a text can have very many. */
+function* linesOf(text) {
   for (let at = 0, end; at < text.length; at = end) {
     end = behindLineEnd(text, at);
-    for (const sign of keyText(text.slice(at, end))) {
+    const line = text.slice(at, end).trim().replace(COMMENT_MARK, "");
+    if (line !== "") yield* writtenLines(QUOTED.exec(line)?.[2] ?? line);
+  }
+}
+
+/** Whether these lines hold the text of a key. A line with any other sign in it does not count. */
+function holdsKey(lines) {
+  let [signs, letter, digit] = [0, false, false];
+  for (const line of lines) {
+    if (!KEY_TEXT.test(line)) continue;
+    for (const sign of line) {
       if (sign === "=") continue;
       signs += 1;
       if (/[A-Za-z]/.test(sign)) letter = true;
       else if (/[0-9]/.test(sign)) digit = true;
       if (signs >= SHORTEST_KEY && letter && digit) return true;
     }
+  }
+  return false;
+}
+
+/** The lines behind opening words that have no closing words: those of their own text, up to its quote, and the next ones
+ * when nothing but a joining sign stands behind that quote. */
+function* linesBehind(text) {
+  const end = behindLineEnd(text, 0);
+  const beside = text.slice(0, end).trim();
+  const quote = beside.search(/["'`]/);
+  yield* writtenLines(quote === -1 ? beside : beside.slice(0, quote));
+  if (quote === -1 || QUOTE_ENDS.test(beside.slice(quote))) yield* linesOf(text.slice(end));
+}
+
+/** Whether a key begins here: its first line behind blank ones and headers is long enough by itself. */
+function beginsKey(text) {
+  for (const line of linesBehind(text)) {
+    if (line.trim() !== "" && !HEADER.test(line)) return holdsKey([line]);
   }
   return false;
 }
@@ -132,7 +172,7 @@ function privateKeyLines(text, most) {
     for (; next <= index; line += 1) next = behindLineEnd(text, next);
     const key = text.slice(index + words.length, then?.index);
     const closes = key.indexOf(`-----END ${type}-----`);
-    if (closes !== -1 && holdsKey(key.slice(0, closes))) lines.push(line);
+    if (closes === -1 ? beginsKey(key) : holdsKey(linesOf(key.slice(0, closes)))) lines.push(line);
   }
   return lines;
 }
