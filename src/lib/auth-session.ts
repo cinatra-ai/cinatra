@@ -276,12 +276,14 @@ export async function resolveOrgRoleForSession(
  * (e.g. the MCP token context, which carries platformRole only). Per-request
  * cached. The artifact/workflow extension-access gates use this so the
  * owner-aware `admin` tier recognizes org admins/owners on the MCP path.
+ * With `tx` it is read on the caller's open transaction, not from the cache.
  */
 export async function resolveOrgRoleForUser(
   orgId: string,
   userId: string,
+  tx?: AuthReadExecutor,
 ): Promise<AuthzOrgRole | undefined> {
-  return cachedResolveOrgRole(orgId, userId);
+  return tx ? readOrgRole(orgId, userId, tx) : cachedResolveOrgRole(orgId, userId);
 }
 
 /**

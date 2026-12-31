@@ -288,6 +288,12 @@ describe("canonical lifecycle status reachability guard", () => {
         // INSERTs are fixture seeding only; the writers touch assistant_audience
         // and assistant_pause, never installed_extension).
         "src/lib/__tests__/integration/assistant-audience-pause.integration.test.ts",
+        // Audience of a save (cinatra#7877): the same fixture class as the entry
+        // above. Its FIXTURE seeds live install rows with raw INSERTs into a
+        // database of its own, and changes or removes them there while the real
+        // save routes read whom the person may see. That database is dropped in
+        // afterAll; the code under test never writes installed_extension.
+        "src/lib/__tests__/outside-answer-audience.integration.test.ts",
         // Image tool integration test (cinatra#5559): its FIXTURE seeds the
         // install rows of an uploaded agent into the test's own schema, so the
         // real tool reads them. Nothing outside the test writes through it.
