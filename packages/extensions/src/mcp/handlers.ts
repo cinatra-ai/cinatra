@@ -5,6 +5,8 @@ import {
   resolveExtensionPackageForLifecycle,
 } from "../utils";
 import { assertPackageVisible } from "../package-visibility";
+import { resolveInstallRowAnchor } from "../canonical-types";
+import { readNotInstalledDependencies, type NotInstalledDependencies } from "../manifest-dependencies";
 import type { Actor } from "@cinatra-ai/extension-types";
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
 import { getEffectiveViewerScope } from "@/lib/marketplace-credentials";
@@ -128,7 +130,7 @@ function surfaceContractViolation(
  * (NOT a key on the handlers object) so it never surfaces as an MCP tool.
  */
 type ExtensionsInstallResult =
-  | { success: true; packageName: string; packageVersion: string }
+  | ({ success: true; packageName: string; packageVersion: string } & NotInstalledDependencies)
   | {
       success: false;
       requiresRebuild: true;
@@ -201,6 +203,16 @@ async function extensionsInstallBody(
     success: true,
     packageName: input.packageName,
     packageVersion: dispatchVersion,
+    ...(await readNotInstalledDependencies(
+      input.packageName,
+      async () => {
+        if (resolution.manifest) return resolution.manifest;
+        // The marketplace's answer holds no manifest; read under the same grant.
+        const { fetchRegistryExtensionSummary } = await import("@/lib/extension-install-batch");
+        return (await fetchRegistryExtensionSummary(input.packageName, dispatchVersion)).manifest;
+      },
+      resolveInstallRowAnchor(actor.orgId ?? null),
+    )),
   };
 }
 

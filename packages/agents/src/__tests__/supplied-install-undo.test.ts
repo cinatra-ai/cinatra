@@ -7,7 +7,8 @@
  * NOT MOCKED, because it is what is measured: the extension dispatcher, its
  * lifecycle authorization, the lifecycle primitive and the agent handler's own
  * uninstall, which deletes real files in a temporary runtime folder. The row
- * table, the template table and the install step itself stand in memory.
+ * table, the template table, the names of the agents with attached context and
+ * the install step itself stand in memory.
  */
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -143,6 +144,10 @@ vi.mock("@cinatra-ai/skills", () => ({
   enqueueInlineForAgent: vi.fn(),
   cleanupForAgent: vi.fn(async () => undefined),
 }));
+const attached = vi.hoisted(() => ({ agents: new Set<string>() }));
+vi.mock("@/lib/agent-assigned-context-store", () => ({
+  deleteAssignedContextForAgentPackage: async (name: string) => (attached.agents.delete(name), { removed: [] }),
+}));
 vi.mock("@/lib/agent-assigned-skills-store", () => ({
   deleteAssignedSkillsForAgentPackage: vi.fn(async () => ({ deletedCount: 0 })),
 }));
@@ -175,7 +180,7 @@ const road = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/supplied-package-install", () => road);
 
-import { extensionRegistry } from "@cinatra-ai/extensions";
+import { extensionRegistry, setExtensionDataTeardownHook } from "@cinatra-ai/extensions";
 import { supersedeOrganizationRowsForWorkspaceInstall } from "@cinatra-ai/extensions/lifecycle-primitive";
 import { createAgentExtensionHandler } from "../extension-handler";
 import { installSuppliedArchiveAction } from "../supplied-install-actions";
@@ -226,6 +231,8 @@ beforeEach(() => {
   Object.assign(auth, { role: "admin", admitted: true, targetAllowed: true });
   extensionRegistry._resetForTesting();
   extensionRegistry.register(createAgentExtensionHandler());
+  // As in a server: without a hook an uninstall that deletes fails.
+  setExtensionDataTeardownHook(() => {});
   access.setExtensionInstallAccess.mockRejectedValue(new Error("access store down"));
   road.prepareSuppliedArchiveSnapshot.mockResolvedValue({ package: {} });
   road.candidateFromPreparedArchive.mockReturnValue({
@@ -260,13 +267,15 @@ describe("a first install whose access write fails is undone", () => {
   it.each([
     ["organization", ORGANIZATION],
     ["workspace", WORKSPACE],
-  ])("%s install: no row, no agent and no runtime files are left", async (_name, target) => {
+  ])("%s install: no row, no agent, no attached context and no runtime files are left", async (_name, target) => {
+    attached.agents.add(PACK);
     const result = await install(target);
 
     expect(result).toMatchObject({ ok: false, stage: "access" });
     expect(!result.ok && result.error).toContain("the install was rolled back");
     expect(db.rows).toEqual([]);
     expect(db.template).toBeNull();
+    expect([...attached.agents]).toEqual([]);
     expect(existsSync(agentDir())).toBe(false);
   });
 });
@@ -510,6 +519,15 @@ describe("the undo module: each way an undo can end, and what it says is left", 
     expect(undoModule.incompleteUndoMessage("archived")).toBe(
       "The install could not be removed completely, so it was taken out of use. Files of the version you uploaded may still be on the server. If the package is on the archived extensions list, uninstall it there before retrying.",
     );
+  });
+
+  it("archived: the settings cannot be deleted, so the entry stays, archived; the agent and its files are gone", async () => {
+    setExtensionDataTeardownHook(() => ({ dataDeleted: false }));
+
+    expect(await installAndUndo("org-1")).toBe("archived");
+    expect(statuses()).toEqual({ "iext-new": "archived" });
+    expect(db.template).toBeNull();
+    expect(existsSync(agentDir())).toBe(false);
   });
 
   it("replaced-left: the install is gone, the installation it replaced is still archived", async () => {

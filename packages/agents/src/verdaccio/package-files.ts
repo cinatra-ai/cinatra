@@ -1,4 +1,5 @@
 import { SDK_EXTENSIONS_ABI_VERSION } from "@cinatra-ai/sdk-extensions/register";
+import { llmRequirementsFromFlow } from "../../../extensions/check/src/llm-requirements.mjs";
 import type { AgentTemplateRecord, AgentVersionRecord } from "../store";
 import type { VerdaccioConfig } from "./config";
 import {
@@ -381,7 +382,8 @@ function buildReadme(
     "",
     description,
     "",
-    `Published package: \`${packageName}@${input.semver}\``,
+    // Two words: joined to its version a harmless name can look random (cinatra#8339).
+    `Published package: \`${packageName}\`, version \`${input.semver}\``,
     "",
     "## Package Metadata",
     "",
@@ -415,6 +417,11 @@ export function buildAgentPackageFiles(
   const packageName = input.packageName ?? [config.packageScope, fallbackSlug].join("/");
   const publishedAt = (input.publishedAt ?? new Date()).toISOString();
   const metadata = buildAgentMetadata(input.template, input.version, input);
+
+  // The flow is built first: the manifest states what it needs (cinatra#7022).
+  const oas = buildAgentOasFromTemplate(input.template);
+  const llmRequirements = llmRequirementsFromFlow(oas);
+  if (llmRequirements.length > 0) metadata.llmRequirements = llmRequirements;
 
   const manifest = parseAgentPackageManifest({
     name: packageName,
@@ -488,7 +495,7 @@ export function buildAgentPackageFiles(
       // Synthesize the OAS Flow document from the DB template so the published
       // package carries cinatra/oas.json, its one definition file. Without it
       // the post-engineering#378 installer throws; no root agent.json ships.
-      "cinatra/oas.json": `${JSON.stringify(buildAgentOasFromTemplate(input.template), null, 2)}\n`,
+      "cinatra/oas.json": `${JSON.stringify(oas, null, 2)}\n`,
     },
   };
 }

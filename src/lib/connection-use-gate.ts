@@ -618,39 +618,55 @@ function refusalCooldown(runId: string | undefined, ...parts: Array<string | nul
 }
 
 /**
+ * The person a connection is judged for: the role in the organization, the teams
+ * and the projects, read now on the database itself, so that nothing comes from
+ * the cache of the request. Without a role the person is not in the organization:
+ * null, and whoever asks gives that person no connection, their own included.
+ */
+export async function connectionPerson(input: {
+  userId: string;
+  organizationId: string | null;
+  authSource: ActorContext["authSource"];
+}): Promise<ActorContext | null> {
+  const { userId, organizationId, authSource } = input;
+  const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
+  const { betterAuthDb } = await import("@/lib/better-auth-db");
+  const { POLICY_VERSION } = await import("@/lib/authz/actor-context");
+  const grants = organizationId ? await resolveActorGrantsForUserInOrg(userId, organizationId, betterAuthDb) : null;
+  if (!organizationId || !grants?.orgRole) return null;
+  return {
+    principalType: "HumanUser",
+    principalId: userId,
+    organizationId,
+    orgRole: grants.orgRole,
+    teamIds: grants.teamIds,
+    projectGrants: grants.projectGrants,
+    projectIds: grants.projectGrants.map((grant) => grant.projectId),
+    authSource,
+    policyVersion: POLICY_VERSION,
+  };
+}
+
+/**
  * Decide, record and enforce the use of one saved connection for one call. The
  * connection was made in the organization of the call; one without an
  * organization serves its owner only. Its own setting allows the person: teams
  * and projects are read now, and the platform administrator role adds nothing.
- * `orgRole` is the role the person has in that organization, as just read.
+ * Check membership again with the grants used for this decision.
  */
 export async function enforceConnectionUseForCall(input: {
   identity: NangoConnectionIdentity;
   call: ConnectionCall;
-  orgRole: NonNullable<ActorContext["orgRole"]>;
+  refuseNotMember: () => Promise<never>;
   source: string;
 }): Promise<ConnectionUseDecision> {
-  const { identity, call, orgRole, source } = input;
+  const { identity, call, refuseNotMember, source } = input;
   const { userId, organizationId } = call;
   if (!userId || !organizationId) throw connectionCallMissing();
 
   const sameOrganization = identity.organizationId === organizationId;
-  const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
-  const { betterAuthDb } = await import("@/lib/better-auth-db");
-  const { POLICY_VERSION } = await import("@/lib/authz/actor-context");
-  // Read on the database itself, so that nothing comes from the cache of the request.
-  const grants = await resolveActorGrantsForUserInOrg(userId, organizationId, betterAuthDb);
-  const actor: ActorContext = {
-    principalType: "HumanUser",
-    principalId: userId,
-    organizationId,
-    orgRole,
-    teamIds: grants.teamIds,
-    projectGrants: grants.projectGrants,
-    projectIds: grants.projectGrants.map((grant) => grant.projectId),
-    authSource: call.authSource ?? "worker",
-    policyVersion: POLICY_VERSION,
-  };
+  const actor = await connectionPerson({ userId, organizationId, authSource: call.authSource ?? "worker" });
+  if (!actor) return refuseNotMember();
 
   let decision: ConnectionUseDecision;
   if (identity.organizationId !== null && !sameOrganization) {
@@ -809,6 +825,33 @@ export async function readStoredConnectionRecords(): Promise<Record<string, unkn
   return records as Record<string, unknown> | undefined;
 }
 
+/**
+ * Whether a connection left its registration behind: the list of the connector's records was read and does not hold it.
+ * An external MCP server never has a saved record, so its registration is never one.
+ */
+export function isLeftRegistration(
+  records: Record<string, unknown> | undefined,
+  connectorKey: string,
+  connectionId: string,
+): boolean {
+  const saved = records && Object.hasOwn(records, connectorKey) ? records[connectorKey] : undefined;
+  if (connectorKey === "externalMcp" || !Array.isArray(saved)) return false;
+  return saved.every((record: { connectionId?: unknown } | null) => {
+    const id = record?.connectionId;
+    return typeof id === "string" && id !== "" && id !== connectionId;
+  });
+}
+
+/**
+ * The rows without the registrations that were left behind, so that such a row does not stand beside a usable one.
+ * When the records cannot be read, every row stays.
+ */
+export async function rowsNotLeftBehind(rows: readonly NangoConnectionIdentity[]): Promise<NangoConnectionIdentity[]> {
+  if (rows.length < 2) return [...rows];
+  const records = await readStoredConnectionRecords().catch(() => undefined);
+  return rows.filter((row) => !isLeftRegistration(records, row.connectorKey, row.connectionId));
+}
+
 /** Required start predicate, separate from token fetching. Caller has already
  * authorized the connector PACKAGE. Discovery uses trusted human/runAs and the
  * existing grant/ceiling predicate, before any provider metadata query. */
@@ -870,7 +913,7 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
     const discovered = await listNangoConnectionsForScopeFilter(actor.organizationId ?? null,subjectUserId ?? "");
     // Only the package's OWN rows: a connection saved for another package never
     // counts, also when both declare its key (the decision below then refuses it).
-    const candidates = [...new Map(discovered.filter(row => !row.deletedAt && row.connectorPackageId === packageId).map(row => [row.id,row])).values()];
+    const candidates = await rowsNotLeftBehind([...new Map(discovered.filter(row => !row.deletedAt && row.connectorPackageId === packageId).map(row => [row.id,row])).values()]);
     const authorized: NangoConnectionIdentity[] = [];
     for (const row of candidates) {
       // Row grants, org and only:user ceilings remain load-bearing for admins.

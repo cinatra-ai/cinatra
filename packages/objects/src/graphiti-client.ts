@@ -294,7 +294,7 @@ export async function getStatus(): Promise<{ status: "connected" | "not_connecte
     const msg = err instanceof Error ? err.message : String(err);
     return {
       status: "not_connected",
-      detail: `Cannot reach Graphiti MCP at ${url}/mcp. Run \`docker compose up graphiti\`. Error: ${msg}`,
+      detail: `Cannot reach Graphiti MCP at ${url}/mcp. Run \`npm run kg:up\` (production: \`npm run kg:up:prod\`). Error: ${msg}`,
     };
   }
 }

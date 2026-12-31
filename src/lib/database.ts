@@ -46,6 +46,7 @@ import {
   // cinatra#2581: body-logging default for the `openai_connection` row.
   resolveOpenAIBodyLoggingDefault,
 } from "@/lib/connector-config-secret-fields";
+import { readsConnectorConfigFresh } from "@/lib/connector-config-fresh-scope";
 import {
   buildBumpSkillCatalogGenerationQuery,
   buildCatalogWriteLeaseGuardQuery,
@@ -757,6 +758,10 @@ const CONNECTOR_CONFIG_CACHE_TTL_MS = 10_000;
 
 export function readConnectorConfigFromDatabase<T>(connectorId: string, fallback: T): T {
   const cacheKey = `connector_config:${connectorId}`;
+  if (readsConnectorConfigFresh()) {
+    const value = readMetadataValueInternal(cacheKey, fallback);
+    return unsealConnectorConfigForReturn(connectorId, clonePersistedValue(value));
+  }
   const cache = getConnectorConfigCache();
   const cached = cache.get(cacheKey);
 
@@ -839,7 +844,7 @@ export function readConnectorConfigFromDatabase<T>(connectorId: string, fallback
   return unsealed as T;
 }
 
-/** Unseal a cache-HIT clone for return without re-running the migration path. */
+/** Unseal a cloned value without writing to the store. */
 function unsealConnectorConfigForReturn<T>(connectorId: string, value: T): T {
   if (!hasSecretFields(connectorId)) return value;
   return unsealSecretFields(connectorId, value).value as T;
@@ -877,7 +882,7 @@ export function deleteConnectorConfig(connectorId: string) {
 // (e.g. `ext:<pkg>:` settings or `ext-secret:<pkg>:` secrets for an uninstalled
 // extension, across all orgs). Evicts matching cache entries. The underlying
 // query escapes LIKE wildcards in the prefix so it can only ever match the
-// literal prefix. Returns nothing — callers treat teardown as best-effort.
+// literal prefix. Returns nothing, and throws when the deletion fails.
 export function deleteConnectorConfigByPrefix(connectorIdPrefix: string) {
   const cacheKeyPrefix = `connector_config:${connectorIdPrefix}`;
   deleteMetadataByPrefixInternal(cacheKeyPrefix);
@@ -889,23 +894,6 @@ export function deleteConnectorConfigByPrefix(connectorIdPrefix: string) {
 
 export function readAnthropicConnectionFromDatabase() {
   return readConnectorConfigFromDatabase<{ apiKey?: string; lastValidatedAt?: string } | null>("anthropic_connection", null);
-}
-
-// Anthropic request-logging enabled flag — the PERSISTED authority (#1715 D2).
-//
-// Historically the enabled flag was core MODULE STATE (anthropic-logging-state.ts)
-// toggled from the admin UI. Once the Anthropic adapter relocates into its
-// connector (epic #1711) that module state lives in a DIFFERENT realm than the
-// host toggle, so the admin switch stops reaching the log writer. The flag now
-// lives in the connector-config store — a single process-wide authority every
-// realm reads through this host accessor, mirroring OpenAI's stateless
-// connection-config-driven logging. Default ENABLED (absent/`{}` ⇒ true); only
-// an explicit `enabled === false` disables — identical to the prior default.
-export const ANTHROPIC_LOGGING_CONFIG_KEY = "anthropic-logging";
-
-export function readAnthropicLoggingEnabledFromDatabase(): boolean {
-  const config = readConnectorConfigFromDatabase<{ enabled?: boolean }>(ANTHROPIC_LOGGING_CONFIG_KEY, {});
-  return config.enabled !== false;
 }
 
 export function readDefaultLlmProviderFromDatabase() {

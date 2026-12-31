@@ -678,6 +678,9 @@ export const SAVE_SCHEDULE_REFUSALS = {
   /** cinatra#2972 — the schedule was stopped with **Cancel schedule**. */
   stopped:
     "This schedule was stopped, so it can't be changed. Ask for a new schedule instead of changing this one.",
+  /** A one-off that fired keeps its row while the run it started goes on. */
+  startedCannotRemove:
+    "This schedule has started the run, so it can't be removed while the run goes on.",
   /** cinatra#3004 — a schedule that is OVER, asked to be REMOVED rather than
    *  changed. The row is the record of the ending, so it stays. */
   overCannotRemove:

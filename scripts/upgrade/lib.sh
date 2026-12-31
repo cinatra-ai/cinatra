@@ -87,15 +87,17 @@ uf_die() {
 # uf_resolve <serviceId> <from> <to> — resolve the transition against the
 # committed upgrade matrix (scripts/upgrade/resolve-transition.mjs, which
 # fail-closes on skew and on any unlisted tuple). On support: prints the
-# verdict JSON on stdout and returns 0. On refusal: prints the verdict and
-# EXITS 3 — a family path can never proceed past an unsupported hop.
+# verdict JSON on stdout and returns 0. On refusal: prints the verdict on stderr
+# (the callers capture stdout) and EXITS 3 — a family path can never proceed
+# past an unsupported hop.
 uf_resolve() {
   local svc="$1" from="$2" to="$3" out rc=0
   out="$(node "${UF_LIB_DIR}/resolve-transition.mjs" "$svc" "$from" "$to" 2>&1)" || rc=$?
-  echo "$out"
   if [ "$rc" -ne 0 ]; then
+    echo "$out" >&2
     uf_die 3 "matrix refuses ${svc}: ${from} -> ${to} (fail-closed; see verdict above). No mutation was performed."
   fi
+  echo "$out"
 }
 
 # uf_matrix_image_repo <serviceId> — the image repo of the service's baseline

@@ -348,6 +348,16 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
     // The boundary's other rules; a call they refuse never uses the decision up.
     const decision = await decideMcpBoundary(req, true);
     if (!decision.allowed && decision.shouldBlock) return decision;
+    // cinatra#6470: a held call of this run that a person confirmed carries its own release, for exactly this tool
+    // and these arguments, once. It stands in the place of the recorded decision below.
+    const { takeOutwardHoldRelease } = await import("@/lib/connector-instance-pending-call-store");
+    const releasedCallId = takeOutwardHoldRelease(req.primitiveName, req.toolArguments, req.ctx?.runId ?? undefined);
+    if (releasedCallId !== null) {
+      await audit(req, "agent_run", "allowed", {
+        mode: "enforced", boundary: perimeter, via: "held_call_release", pendingCallId: releasedCallId,
+      });
+      return decision;
+    }
     // 3: the person's decision, consumed once before the effect.
     const consumption = await host.consumeOutwardRunAction(checked);
     // 4: this one call is admitted.

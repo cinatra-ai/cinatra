@@ -1204,7 +1204,7 @@ What the check reads.
   read with `JSON.parse`; its passthrough
   steps are read by the check's own step reader (`collectPassthroughSteps` in
   `scripts/ci/lib/passthrough-steps.mjs`): the nodes the product's own traversal reaches
-  (`walkFlowComponents` of `packages/agents/src/validate-oas-runtime-invariants.ts`, mirrored:
+  (`walkFlowComponents` of `packages/extensions/check/src/agent-flow.mjs`, mirrored:
   `$referenced_components`, a node's `subflow`, a ParallelFlowNode's `subflows`); a node's payload
   (`data`, `metadata`, `inputs`, `outputs`) is not entered. Of these, an `ApiNode` is a step when its
   `url` is exactly `{{CINATRA_BASE_URL}}/api/agents/passthrough`, the one form the product counts as
@@ -1885,16 +1885,9 @@ Stated limits:
 - A schema object that reaches a call through a parameter, an import from another module or an
   object property is not followed; on main every `.table` receiver is a `const` of the same file.
 - A table name built at run time or passed through a variable (`pgTable(NAME, ...)`) is not read.
-- A table declared in raw SQL is not read: the `CREATE TABLE` statements in template literals of
-  core's schema modules (`src/lib/drizzle-store.ts`, `src/lib/*-schema.ts`) and of
-  `migrations/core/*.mjs`. They write the schema name as a substitution, and SQL text is not parsed
-  by a platform parser here. On main two vendor-named tables exist only there: `nango_connection`
-  (`src/lib/drizzle-store.ts`) and `anthropic_skill_reconcile_outbox`
-  (`src/lib/skill-lifecycle-schema.ts`).
+- A table declared in raw SQL is read by `vendor-name-in-raw-sql-table`.
 - A namespace import of drizzle (`import * as pg from "drizzle-orm/pg-core"`) is not read; main has
   none.
-
-Next stage: the `CREATE TABLE` statements in core's raw SQL, once a parser for them is in the gate.
 
 #### `vendor-short-name-in-core-job`
 
@@ -1973,8 +1966,6 @@ Stated limits:
 - This rule reads only the module's own exported names. Nested namespace declarations are
   outside its scope. `vendor-name-in-sdk-member` reads SDK type members.
 
-Next stage: the `CREATE TABLE` statements in core's raw SQL (see the table rule above).
-
 ### `brand-icon-import-in-core` (cinatra#4517)
 
 Core holds no extension's logo: each extension declares its own (`cinatra.logo`). `pack-slug-in-core`
@@ -2032,8 +2023,10 @@ Next stage:
 - Vendor marks in the other react-icons entries, for example `FcGoogle` in `react-icons/fc`,
   `BsGithub` in `react-icons/bs`, the marks of Remix, Ant Design and css.gg, and in Line Awesome every
   mark under another name than one of Font Awesome's brands. Core imports none of them today.
-- Vendor marks drawn by hand as inline SVG (five in `connector-brand-icons.tsx`, one in
-  `chat-messages-view.tsx`): an import rule cannot read them.
+- Marks of outside products that are no connector, drawn by hand as inline SVG: an import rule cannot read
+  them. A connector's mark drawn by hand is read by its name (`vendor-name-in-local-function`,
+  `vendor-short-name-in-core-export` and the other name rules) and in a table by
+  `extension-picture-table-in-core`.
 - Files outside `src/` and `packages/`.
 
 ### `extension-picture-table-in-core` (cinatra#7997)
@@ -2057,7 +2050,11 @@ picture:
 - a condition that asks for the name with `===` or `==`, alone or joined by `&&` and `||`, and gives a
   picture: `name === "LinkedIn" ? <Mark /> : null`, `name === "LinkedIn" && <Mark />`,
   `if (name === "LinkedIn") return <Mark />`. Only a name with a capital letter in it is read here;
-  the vendor short-name rules read short names in a condition. Of an `if`, what it returns is read.
+  the vendor short-name rules read short names in a condition. Of an `if`, three things are read:
+  what it returns, what it assigns with `=`, `??=` or `||=` (`icon = <Mark />`, `row.icon = Mark`), and what it
+  hands to a call that is a statement of its own (`rows.push({ icon: <Mark /> })`, `setIcon(<Mark />)`), except to
+  one of `console`. Arguments that are spread are read too: `rows.push(...icons)`. A function written inside the `if` is not read, wherever it stands in what is
+  assigned or handed over: `register({ render: () => <Mark /> })` and `row.render = () => <Mark />` pass.
   A picture that is only asked for is not given, so
   `if (name === "LinkedIn" && mark.blurDataURL) return "available"` and
   `(name === "LinkedIn" ? mark.src : null) === undefined` pass. Only asked for means: in the condition of
@@ -2075,12 +2072,17 @@ A picture is one of these, written beside the name or behind a name there:
 
 - JSX, an inline `<svg>` included, and a text or a link too: the check cannot see what JSX draws
 - an image address: `data:image/…`, or a text that ends in an image file extension
+- SVG path data: `{ linkedin: "M22 12a10 …" }`, read by the grammar of path data
+  (`scripts/ci/lib/svg-path-data.mjs`): a move first, the right count of numbers behind every command, at
+  least one line or curve, and nothing else
 - a name imported from an image file (`import mark from "./quill.svg"`)
 - a name imported from an icon package: `lucide-react`, `react-icons`, `@icons-pack/react-simple-icons`
 - a call that gives a picture: `createElement(…)` of React, a call of an icon package such as
   `createLucideIcon(…)`, and a call of a product function that returns a picture, with `await` or without
+- a call of `memo(…)`, `forwardRef(…)` or `useMemo(…)` of React whose first argument is, or returns, one of these
+- a component that `lazy(…)` of React or `dynamic(…)` of `next/dynamic` makes, whatever it draws
 
-It is also read inside a nested object, an array, a condition (`a ? b : c`, `a && b`, `a || b`,
+It is also read inside a nested object, an array, a list that is spread into one (`[...icons]`), a condition (`a ? b : c`, `a && b`, `a || b`,
 `a ?? b`), and a function, method or getter that returns it. Of `a && b` only `b` is read, because a
 picture on the left is only the condition there.
 
@@ -2112,13 +2114,20 @@ What passes on purpose:
   connectors are read like all others.
 - The short and display names of agents, skills and artifacts, which are common words too (`planner`).
 - A logo read from a record at run time (`logo: connector.logo`): it holds no name.
+- The row `linkedin` in the table `SHARE_NETWORK_PATHS` of
+  `src/components/svg-icons/share-network-icons.tsx` (`SHARE_ROW` in the check): the approved design draws the marks of the share row of the extension detail
+  (`specs/app-extensions.html`), and there the mark stands for a link to share a page, not for the
+  connector. Another connector in that table, and `linkedin` in any other table or file, is refused.
 
 Each finding is keyed `<path>::<name> (<place>)`, with no line number. The rule landed with the 18 rows
 of `src/components/connector-brand-icons.tsx`, each recorded with cinatra#4517, which removes them. The
 list only shrinks.
 
-Stated limits: a name or an image address put together at run time, an extension that no lock pins, and
-the name of an outside system that no pinned connector declares as one of the names above.
+Stated limits: a name, an image address or path data put together at run time, an extension that no lock
+pins, and the mark of an outside product that no pinned connector declares as one of the names above. A
+drawing that stands in no row is not read here: the name rules read a function, a constant of the module,
+an export and a file that carry a connector's name, but no rule reads a `const` inside a function
+(`const apifyIcon = <svg />`).
 
 Stated costs: the icon of a share network written as JSX beside `linkedin` is refused as well, because the
 check cannot tell the network from the connector. So is an icon beside `Google` on a button to sign in:
@@ -2126,7 +2135,11 @@ that is the display name of a pinned connector. A component or a function of cor
 refused beside a name whatever it draws, a whole page too, and so is a constant that holds a picture
 somewhere inside. A condition that gives a picture to a name or to a function is refused as well, even when
 that name or function only asks for it: `const has = name === "LinkedIn" && mark.src`. So is one whose result
-is compared with `<` or `>`.
+is compared with `<` or `>`. In an `if` on a name, a text written as JSX
+is refused where it is assigned or handed over, as it is where it is returned, and so is a picture handed to a
+call that only loads, checks or logs it: `preload(mark.src);`, `logger.debug(mark.src);`. A call of `console` under a name of the program is taken
+for such a call: `console[level](mark.src)`, `console["debug"](mark.src)`. And `createElement`, `lazy` or `dynamic` beside a name counts as a
+picture also where it is not called: `{ name: "LinkedIn", load: lazy }`.
 
 Path data as text (`"M4.98 3.5…"`) is not read either. The one table that core holds in this form is the
 row of share buttons (`src/components/svg-icons/share-network-icons.tsx`). It draws the networks a page can
@@ -2135,11 +2148,10 @@ be shared on, `linkedin` among them, and gives no extension a logo.
 Stated limits. In product code no extension's name stands beside a picture in one of these forms (searched by
 syntax in all files this rule reads):
 
-- An image address in a JSON file, a picture from a `.cjs` module, or one from `require(…)`, `import(…)` or
-  `new URL(…)`.
-- A picture that a library function hands on: `memo(…)`, `forwardRef(…)`, `lazy(…)`, `useMemo(…)`,
-  `Object.freeze(…)`, `React.cloneElement(…)`, `Promise.all(…)`, `Promise.resolve(…)`, `.then(…)`,
-  `list.map(…)`. And one behind a comma, `(log(), <Mark />)`.
+- An image address in a JSON file, a picture from a `.cjs` module, or one from `require(…)`, `import(…)` (outside
+  `lazy(…)` and `dynamic(…)`) or `new URL(…)`. No product code file takes an image in one of these ways today.
+- A picture that another library function hands on: `useCallback(…)`, `Object.freeze(…)`,
+  `React.cloneElement(…)`, `Promise.all(…)`, `Promise.resolve(…)`, `.then(…)`, `list.map(…)`. And one behind a comma, `(log(), <Mark />)`.
 - Next stage: a property picked from an expression with a condition (a choice, `&&`, `||` or `??`):
   `(name === "LinkedIn" ? { icon: <Mark /> } : other).icon`. It needs the property in the branch of that name.
   Also when the condition stands behind a name, `const m = dark ? a : b; m.src`, or in what a called function
@@ -2150,9 +2162,16 @@ syntax in all files this rule reads):
 - A name that two `export *` of one file both pass on: the first product file is read. One from a file that this
   rule does not read counts as an icon when an icon package stands beside it.
 - The source of an SVG as text (`"<svg …>"`), or an image address put together in a template (`${name}.png`).
-- A picture put into a table later (`.set("linkedin", …)`, `LOGOS.linkedin = …`) or spread into a row.
+- A picture put into a table later (`.set("linkedin", …)`, `LOGOS.linkedin = …`) or an object spread
+  into a row (`{ name: "LinkedIn", ...marks }`).
 - A `switch` on a display name that returns a picture.
-- A picture that an `if` on a display name puts into a variable (`icon = <Mark />`).
+- A property of what `useMemo(…)` gives, `useMemo(() => marks, []).site`.
+- In an `if` on a display name: a picture that a function written there gives (`setRows((all) => [...all, <Mark />])`),
+  one that a call hands on whose result is used (`rows = add(rows, <Mark />)`), and one put somewhere after `&&`
+  (`name === "LinkedIn" && rows.push(<Mark />)`) or in a choice (`name === "LinkedIn" ? setIcon(<Mark />) : clear()`).
+  Nor one handed to a call that is returned (`return setIcon(<Mark />)`) or has another call behind it
+  (`save(mark.src).catch(log)`), one inside `new …(…)`, and one assigned with `&&=` or as a default.
+- A getter of an object literal that has a setter of the same name before it.
 - A condition that asks for the name inside a call: `Boolean(name === "LinkedIn") && <Mark />`.
 - A condition with `!==`, `!` or a list (`["LinkedIn"].includes(name)`), and the picture in its other branch.
 - An extension's name that a constant holds (`const SLUG = "linkedin"; [SLUG, <svg />]`).
@@ -2246,8 +2265,8 @@ comparison and the same limits:
 - file, folder, route, table, job and export names, and the imports of modules so named, carry the name
   as whole word parts
 - so do the positions of the next sections: SDK members, host service ids, package folders, module
-  imports, module constants, local functions, permitted values, call arguments, type unions and stack
-  files
+  imports, module constants, local functions, permitted values, call arguments, type unions, tables in
+  raw SQL and stack files
 - an address in core names it as a segment
 
 Stated limit: a plain name that is also an English word, such as `twenty`, is reported in these places
@@ -2426,8 +2445,56 @@ lists, and goes from both when it is removed.
 
 Unresolved addresses are outside the rule. The next stage covers the rows that are not read,
 `import.meta.resolve`, `new URL`, an address of `import(…)` in brackets, `declare module`,
-triple-slash references, JSDoc imports, imports past the first step, raw SQL table names, and the
-route entries that Next.js serves from a folder the walk skips.
+triple-slash references, JSDoc imports, imports past the first step, and the route entries that
+Next.js serves from a folder the walk skips.
+
+### `vendor-name-in-raw-sql-table` (cinatra#7326)
+
+Core declares no table after an outside vendor in raw SQL either. The rule uses the names and the
+whole word comparison of the positions above. It reads every string and every template, tagged ones
+and nested ones included, in two groups of files:
+
+- the product code under `src/` and `packages/<name>/src/`
+- the code files under `migrations/core/`
+
+The product walk leaves out tests, tooling, fixtures, declaration files and generated maps. Only the
+written form of a statement counts. Upper and lower case, line breaks and quotes around a name
+change nothing. `${…}` stands for a substitution.
+
+| Written form | Example | Result |
+| --- | --- | --- |
+| A new table with a column list | `CREATE TABLE IF NOT EXISTS "${schema}".quill_notes (id int)` | finding |
+| A new temporary or unlogged table | `CREATE TEMP TABLE quill_notes (id int)` | finding |
+| A new table with `AS` and a query, `PARTITION OF` or `ON COMMIT` | `CREATE TABLE quill_notes AS SELECT 1` | finding |
+| A new table with a substitution as its definition | `CREATE TABLE quill_notes ${columns}` | finding |
+| A new name for a table | `ALTER TABLE notes RENAME TO quill_notes` | finding |
+| A name from a plain string or a constant with one in the same file, alone or as the only argument of a call | `CREATE TABLE ${quoteIdent(TABLE)} (id int)` | finding |
+| A name from any other substitution | `CREATE TABLE ${names.notes} (id int)` | not read |
+| A statement in a comment, a body or a string of the SQL | `DO $$ BEGIN CREATE TABLE quill_notes (id int); END $$` | finding |
+| The vendor's name as a whole word beside a substitution | `CREATE TABLE quill_${kind} (id int)` | finding |
+| A substitution that touches the vendor's name | `CREATE TABLE quill${kind} (id int)` | none |
+| A longer word | `CREATE TABLE quilled_notes (id int)` | none |
+| The vendor's name in the schema, a column or a constraint only | `CREATE TABLE quill.notes (quill_id int)` | none |
+| A statement that only uses, changes or drops a table | `ALTER TABLE quill_notes ADD id int` | none |
+| A sentence about a table | `Create table quill first` | none |
+| A sentence with the form of a statement | `Create table quill (first)` | finding |
+| `CREATE FOREIGN TABLE`, `SELECT INTO`, or a substitution between `TABLE` and the name | `CREATE FOREIGN TABLE quill_notes (id int)` | not read |
+| A definition behind a comment, or `OF`, `USING` or `WITH` behind the name | `CREATE TABLE quill_notes USING heap AS SELECT 1` | not read |
+| A statement put together from separate texts | `"CREATE TABLE " + "quill_notes (id int)"` | not read |
+| Spaces around the dot behind a schema | `CREATE TABLE app . quill_notes (id int)` | not read |
+
+A constant or a plain string counts with its text in any part of a name. The nearest declaration of a
+name decides: a parameter, a `let` and an import are unknown parts, also beside a constant of the
+same name. A schema in such a text is left out as well; a dot inside quotes belongs to the table.
+Two known parts with an unknown one between them are compared apart from each other, and a word
+that touches an unknown part does not count.
+
+A place is `<file>::table <name>`, with the complete table name. A name counts once for each file, also
+when it carries several vendors; the message names them all, but an outside system only when no other
+vendor stands in the name.
+
+The next stage covers the rows that are not read, column, index, constraint, trigger, function, type,
+view and sequence names in raw SQL, and `.sql` files.
 
 ### `vendor-name-in-module-constant`
 

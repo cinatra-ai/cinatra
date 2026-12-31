@@ -45,6 +45,7 @@ const mocks = vi.hoisted(() => {
     resolveAssistantHandles: vi.fn(),
     lookupAssistantHandlesByIds: vi.fn(),
     createAssistantThread: vi.fn(),
+    freezeAssistantThreadAssignmentScopeIfAbsent: vi.fn(),
     getAssistantThread: vi.fn(),
     listAssistantThreadsForOrg: vi.fn(),
     listAssistantThreadsForOrgVisibleTo: vi.fn(),
@@ -58,7 +59,7 @@ const mocks = vi.hoisted(() => {
     xaddRunEvent: vi.fn(),
     readRecentRunEventsReverse: vi.fn(),
     expireRunStream: vi.fn(),
-    readAssistantConfigByPrincipalId: vi.fn(),
+    readAssistantRecordByPrincipalId: vi.fn(),
     isAssistantInCallerAudience: vi.fn(),
     cinatraConfig,
   };
@@ -70,6 +71,7 @@ vi.mock("@/lib/better-auth-db", () => ({
 }));
 vi.mock("@/lib/assistant-thread-store", () => ({
   createAssistantThread: mocks.createAssistantThread,
+  freezeAssistantThreadAssignmentScopeIfAbsent: mocks.freezeAssistantThreadAssignmentScopeIfAbsent,
   getAssistantThread: mocks.getAssistantThread,
   listAssistantThreadsForOrg: mocks.listAssistantThreadsForOrg,
   listAssistantThreadsForOrgVisibleTo: mocks.listAssistantThreadsForOrgVisibleTo,
@@ -93,10 +95,12 @@ vi.mock("@cinatra-ai/a2a", () => ({
   readRecentRunEventsReverse: mocks.readRecentRunEventsReverse,
   expireRunStream: mocks.expireRunStream,
 }));
-// P1.3: the template<->principal linked-config lookup behind the handle-generic
-// runtime binding (resolveTemplateLinkedAssistantConfig).
+vi.mock("@/lib/assistant-users", () => ({
+  BUILT_IN_CINATRA_ASSISTANT_USERNAME: "cinatra",
+  isBuiltInCinatraAssistantUserId: async (id: string) => id === CINATRA_ID,
+}));
 vi.mock("@cinatra-ai/agents", () => ({
-  readAssistantConfigByPrincipalId: mocks.readAssistantConfigByPrincipalId,
+  readAssistantRecordByPrincipalId: mocks.readAssistantRecordByPrincipalId,
 }));
 // cinatra#1875 W2 AC#6: the MCP audience closure. Mocked here (its own decision
 // is proven by assistant-audience-closure.test.ts); default-allow in beforeEach
@@ -154,6 +158,9 @@ async function call(tool: string, input: unknown, frame: Frame | null): Promise<
 const memberFrame: Frame = { userId: USER, orgId: ORG, platformRole: "member" };
 const adminFrame: Frame = { userId: "admin-1", orgId: ORG, platformRole: "platform_admin" };
 
+/** The end of an answer as its row gets it: the state and the text. */
+const ended = (text: string) => ({ status: "completed", content: { format: "assistant-send-v1", text } });
+
 function thread(overrides: Record<string, unknown> = {}) {
   return {
     id: "thread-1",
@@ -194,6 +201,8 @@ beforeEach(() => {
   mocks.listAssistantThreadsForOrg.mockReturnValue([]);
   mocks.listAssistantThreadsForOrgVisibleTo.mockReturnValue([]);
   mocks.listAssistantTurns.mockReturnValue([]);
+  mocks.touchAssistantThread.mockReturnValue(undefined);
+  mocks.updateAssistantTurn.mockReturnValue(undefined);
   let turnSeq = 0;
   mocks.appendAssistantTurn.mockImplementation((input: Record<string, unknown>) => ({
     id: `turn-${++turnSeq}`,
@@ -209,6 +218,7 @@ beforeEach(() => {
     thread({ id: "thread-new", ...input }),
   );
   mocks.getCinatraAssistantRuntimeConfig.mockResolvedValue({
+    assistantPackageName: "@cinatra-ai/cinatra-assistant",
     skillIdNamespace: "@cinatra-ai/chat",
     skillIds: ["@cinatra-ai/chat:chat-assistant-core"],
     systemSkillId: "@cinatra-ai/chat:chat-assistant-core",
@@ -232,7 +242,7 @@ beforeEach(() => {
   // Default: no principal has a linked assistant template (the built-in Cinatra
   // handle then falls back to the reference config; every other principal fails
   // closed). Individual tests override for the linked-config / corrupt-config paths.
-  mocks.readAssistantConfigByPrincipalId.mockResolvedValue(null);
+  mocks.readAssistantRecordByPrincipalId.mockResolvedValue(null);
 });
 
 // ── registration + schema pin ────────────────────────────────────────────────
@@ -325,6 +335,14 @@ describe("caller identity", () => {
     );
     expect(out.status).toBe("rejected");
     expect(out.code).toBe("AUTH_REQUIRED");
+  });
+
+  it("rejects blank thread ids on send and read", async () => {
+    const threadId = " \t ";
+    const send = await call("assistant_send", { handle: "cinatra", message: "hi", threadId }, memberFrame);
+    const read = await call("assistant_thread_get", { threadId }, memberFrame);
+    expect(send.code).toBe("INVALID_INPUT");
+    expect(read.code).toBe("INVALID_INPUT");
   });
 
   it("REFUSES a spoofed identity operand in tool input (no self-assertion carried forward)", async () => {
@@ -452,6 +470,54 @@ describe("assistant-level MCP target policy", () => {
 // ── handle-generic config resolution (P1.3 LANDED — linked-config lookup) ─────
 
 describe("runtime-config resolution", () => {
+  it("checks the linked policy before starting a turn", async () => {
+    mocks.readAssistantRecordByPrincipalId.mockResolvedValue({
+      packageName: "@acme/helper",
+      assistantConfig: JSON.stringify({
+        ...mocks.cinatraConfig,
+        mcp: { enabled: false, restriction: "org-members" },
+      }),
+    });
+    const out = await call("assistant_send", { handle: "helper", message: "hi" }, memberFrame);
+    expect(out.code).toBe("NOT_FOUND");
+    expect(mocks.createAssistantThread).not.toHaveBeenCalled();
+  });
+
+  it("runs the package checked by the access policy", async () => {
+    mocks.readAssistantRecordByPrincipalId.mockResolvedValueOnce({
+      packageName: "@acme/helper",
+      assistantConfig: JSON.stringify(mocks.cinatraConfig),
+    });
+    const out = await call("assistant_send", { handle: "helper", message: "hi" }, memberFrame);
+    expect(out.status).toBe("completed");
+    expect(mocks.runAssistantTurn.mock.calls[0][0].assistantPackageName).toBe("@acme/helper");
+    expect(mocks.readAssistantRecordByPrincipalId).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires the built-in principal for the reference package", async () => {
+    mocks.resolveAssistantHandles.mockResolvedValue(new Map([["cinatra", HELPER_ID]]));
+    const out = await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
+    expect(out.code).toBe("NOT_FOUND");
+    expect(mocks.createAssistantThread).not.toHaveBeenCalled();
+  });
+
+  it("requires a successful template read", async () => {
+    mocks.readAssistantRecordByPrincipalId.mockRejectedValue(new Error("unavailable"));
+    const out = await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
+    expect(out.code).toBe("NOT_FOUND");
+    expect(mocks.createAssistantThread).not.toHaveBeenCalled();
+  });
+
+  it("rejects a linked template with no system skill", async () => {
+    mocks.readAssistantRecordByPrincipalId.mockResolvedValue({
+      packageName: "@acme/helper",
+      assistantConfig: JSON.stringify({ persona: "x", skillBundle: [] }),
+    });
+    const out = await call("assistant_send", { handle: "helper", message: "hi" }, memberFrame);
+    expect(out.code).toBe("NOT_FOUND");
+    expect(mocks.createAssistantThread).not.toHaveBeenCalled();
+  });
+
   it("404-hides a resolvable handle with no linked config, BYTE-IDENTICAL with an unresolvable one (no handle-existence oracle)", async () => {
     const noConfig = await call("assistant_send", { handle: "helper", message: "hi" }, memberFrame);
     const unknown = await call("assistant_send", { handle: "nope", message: "hi" }, memberFrame);
@@ -463,22 +529,25 @@ describe("runtime-config resolution", () => {
   });
 
   it("resolves the built-in Cinatra principal through the reference config when NO link is resolvable yet", async () => {
-    // readAssistantConfigByPrincipalId -> null (default) => kind:none => built-in fallback.
+    // readAssistantRecordByPrincipalId -> null (default) => kind:none => built-in fallback.
     const out = await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
     expect(out.status).toBe("completed");
     expect(mocks.getCinatraAssistantRuntimeConfig).toHaveBeenCalledTimes(1);
   });
 
   it("P1.3 forward path: a NON-built-in principal with a valid LINKED config resolves (handle-generic, no reference fallback)", async () => {
-    mocks.readAssistantConfigByPrincipalId.mockImplementation(async (id: string) =>
+    mocks.readAssistantRecordByPrincipalId.mockImplementation(async (id: string) =>
       id === HELPER_ID
-        ? JSON.stringify({
-            persona: "You are the Helper assistant.",
-            skillBundle: ["helper-core"],
-            allowedTools: [],
-            allowedAgents: [],
-            modelPrefs: {},
-          })
+        ? {
+            packageName: "@acme/helper-assistant",
+            assistantConfig: JSON.stringify({
+              persona: "You are the Helper assistant.",
+              skillBundle: ["helper-core"],
+              allowedTools: [],
+              allowedAgents: [],
+              modelPrefs: {},
+            }),
+          }
         : null,
     );
     const out = await call("assistant_send", { handle: "helper", message: "hi" }, memberFrame);
@@ -486,11 +555,21 @@ describe("runtime-config resolution", () => {
     // The linked config drove the turn — the Cinatra reference builder was NOT used.
     expect(mocks.getCinatraAssistantRuntimeConfig).not.toHaveBeenCalled();
     expect(mocks.runAssistantTurn).toHaveBeenCalledTimes(1);
+    // The turn runs under the assistant's OWN package and in its own thread:
+    // the two names its assigned skills are read by.
+    const [config, args] = mocks.runAssistantTurn.mock.calls[0];
+    expect(config.assistantPackageName).toBe("@acme/helper-assistant");
+    expect(args.sessionId).toBe(out.threadId);
   });
 
   it("a linked-but-CORRUPT sidecar fails CLOSED (NOT_FOUND) — never a silent reference fallback", async () => {
-    mocks.readAssistantConfigByPrincipalId.mockImplementation(async (id: string) =>
-      id === HELPER_ID ? '{"persona":"x"}' /* missing required skillBundle => invalid */ : null,
+    mocks.readAssistantRecordByPrincipalId.mockImplementation(async (id: string) =>
+      id === HELPER_ID
+        ? {
+            packageName: "@acme/helper-assistant",
+            assistantConfig: '{"persona":"x"}' /* missing required skillBundle => invalid */,
+          }
+        : null,
     );
     const out = await call("assistant_send", { handle: "helper", message: "hi" }, memberFrame);
     expect(out.status).toBe("rejected");
@@ -518,11 +597,19 @@ describe("assistant_send", () => {
     // One user turn + one running assistant turn, then finalized completed.
     const roles = mocks.appendAssistantTurn.mock.calls.map((c) => c[0].role);
     expect(roles).toEqual(["user", "assistant"]);
-    expect(mocks.updateAssistantTurn).toHaveBeenCalledWith("turn-2", { status: "completed" });
+    expect(mocks.updateAssistantTurn).toHaveBeenCalledWith("turn-2", ended("hello from the assistant"));
     // Durable trail: user_message then final_message on the SAME run stream.
     const types = mocks.xaddRunEvent.mock.calls.map((c) => c[1].type);
     expect(types).toEqual(["user_message", "final_message"]);
     expect(mocks.expireRunStream).toHaveBeenCalledWith(out.runId);
+  });
+
+  it("creates no thread when the caller's teams cannot be read, and says nothing of the cause", async () => {
+    mocks.resolveUserContextForUserId.mockRejectedValue(new Error("secret store detail"));
+    const out = await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
+    expect(out.status).toBe("failed");
+    expect(JSON.stringify(out)).not.toContain("secret store detail");
+    expect(mocks.createAssistantThread).not.toHaveBeenCalled();
   });
 
   it("times out into status running + runId + streamRef, then STILL finalizes server-side", async () => {
@@ -547,7 +634,7 @@ describe("assistant_send", () => {
     // Let the turn finish AFTER the bounded wait returned.
     release();
     await vi.waitFor(() => {
-      expect(mocks.updateAssistantTurn).toHaveBeenCalledWith("turn-2", { status: "completed" });
+      expect(mocks.updateAssistantTurn).toHaveBeenCalledWith("turn-2", ended("late answer"));
     });
     const types = mocks.xaddRunEvent.mock.calls.map((c) => c[1].type);
     expect(types).toContain("final_message");
@@ -619,7 +706,7 @@ describe("assistant_send", () => {
       // …and never in the durable event log (the terminal frame is the final text).
       const frames = mocks.xaddRunEvent.mock.calls.map((c) => JSON.stringify(c[1])).join("|");
       expect(frames).not.toContain("sk-LATE-SECRET");
-      expect(mocks.updateAssistantTurn).toHaveBeenCalledWith("turn-2", { status: "completed" });
+      expect(mocks.updateAssistantTurn).toHaveBeenCalledWith("turn-2", ended("partial answer"));
     } finally {
       warnSpy.mockRestore();
     }
@@ -723,7 +810,7 @@ describe("assistant_thread_get", () => {
     expect(turns[0].status).toBe("completed");
     expect(turns[0].text).toBe("late but done");
     // ...and the row is best-effort repaired.
-    expect(mocks.updateAssistantTurn).toHaveBeenCalledWith("t2", { status: "completed" });
+    expect(mocks.updateAssistantTurn).toHaveBeenCalledWith("t2", ended("late but done"));
   });
 
   it("leaves a genuinely running turn as 'running' (no terminal frame yet)", async () => {
@@ -747,6 +834,174 @@ describe("assistant_thread_get", () => {
     const denied = await call("assistant_thread_get", { threadId: "thread-1" }, memberFrame);
     expect(missing).toEqual(denied);
     expect(missing.code).toBe("NOT_FOUND");
+  });
+});
+
+// ── the text of an answer in its row (cinatra#7964) ──────────────────────────
+
+describe("the text of an answer in its row", () => {
+  type Entry = { id: string; event: Record<string, unknown> };
+  const frame = (type: string, more: Record<string, unknown> = {}): Entry => ({ id: "1-1", event: { channel: "assistant-mcp", type, ...more } });
+
+  /** One answer for each letter. The two sources give different texts, so a text says where it is from. */
+  const ANSWERS: Record<string, (n: number) => { status: string; content: unknown; log: Entry[] | null; noRun?: boolean }> = {
+    r: (n) => ({ ...ended(`row ${n}`), log: [] }),
+    l: (n) => ({ status: "completed", content: null, log: [frame("final_message", { content: `log ${n}` })] }),
+    b: (n) => ({ ...ended(`row ${n}`), log: [frame("final_message", { content: `log ${n}` })] }),
+    "-": () => ({ status: "completed", content: null, log: [] }),
+    e: () => ({ status: "error", content: null, log: [frame("turn_error", { message: "failed" })] }),
+    w: () => ({ status: "running", content: null, log: [frame("user_message", { content: "hi" })] }),
+    f: (n) => ({ status: "running", content: null, log: [frame("final_message", { content: `log ${n}` })] }),
+    x: () => ({ status: "running", content: null, log: [frame("turn_error", { message: "failed" })] }),
+    p: (n) => ({ status: "completed", content: { format: "assistant-turn-v1", text: `page ${n}` }, log: [] }),
+    // A page saved this message: its content claims to be an answer, but its row has no run.
+    c: (n) => ({ ...ended(`row ${n}`), log: [frame("final_message", { content: `log ${n}` })], noRun: true }),
+    // null: the read of the log fails.
+    "!": () => ({ status: "completed", content: null, log: null }),
+  };
+  const READS: Array<{ name: string; answers: string; gives: string; reads: number[]; stores?: unknown[] }> = [
+    { name: "eleven, and every log is gone", answers: "r".repeat(11), gives: "R".repeat(11), reads: [] },
+    { name: "twelve, and every log is gone", answers: "r".repeat(12), gives: "R".repeat(12), reads: [] },
+    { name: "eleven only in the log: ten reads, as before", answers: "l".repeat(11), gives: "." + "L".repeat(10), reads: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
+    { name: "three only in the log, before nine with a text", answers: "lll" + "r".repeat(9), gives: "LLL" + "R".repeat(9), reads: [1, 2, 3] },
+    { name: "eleven only in the log, one before each of eleven with a text", answers: "lr".repeat(11), gives: ".R" + "LR".repeat(10), reads: [3, 5, 7, 9, 11, 13, 15, 17, 19, 21] },
+    { name: "a text in both places", answers: "bb", gives: "RR", reads: [] },
+    { name: "messages of a page that claim to be answers, beside two answers", answers: "crcl", gives: ".R.L", reads: [4] },
+    {
+      name: "one of each kind", answers: "rl-ewfxp!", gives: "RL.ewLe..", reads: [2, 3, 4, 5, 6, 7, 8, 9],
+      stores: [["turn 6", ended("log 6")], ["turn 7", { status: "error" }]],
+    },
+  ];
+
+  it("assistant_thread_get reads the row of every answer, and the log only of the last ten without a text", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    mocks.getAssistantThread.mockReturnValue(thread());
+    const found: unknown[] = [];
+    for (const { name, answers } of READS) {
+      const given = [...answers].map((letter, at) => ANSWERS[letter](at + 1));
+      // Each question claims to be an answer too: the first without a run, the next with one, and so on.
+      mocks.listAssistantTurns.mockReturnValue(given.flatMap(({ status, content, noRun }, at) => [
+        { id: `question ${at + 1}`, runId: at % 2 === 0 ? null : `run of question ${at + 1}`, role: "user", ...ended(`question ${at + 1}`) },
+        { id: `turn ${at + 1}`, runId: noRun ? null : `run ${at + 1}`, role: "assistant", status, content },
+      ]));
+      const reads: number[] = [];
+      mocks.readRecentRunEventsReverse.mockImplementation(async (runId: string) => {
+        const n = Number(runId.slice("run ".length));
+        reads.push(n);
+        const { log } = given[n - 1];
+        if (log === null) throw new Error("no log");
+        return log;
+      });
+      mocks.updateAssistantTurn.mockClear();
+      const out = await call("assistant_thread_get", { threadId: "thread-1" }, memberFrame);
+      const turns = out.turns as Array<{ role: string; status: string; text?: string }>;
+      const letters = turns.filter((turn) => turn.role === "assistant").map(({ status, text }, at) => {
+        if (status === "completed" && text === `row ${at + 1}`) return "R";
+        if (status === "completed" && text === `log ${at + 1}`) return "L";
+        if (text !== undefined) return `<${status} ${text}>`;
+        return { completed: ".", error: "e", running: "w" }[status];
+      });
+      const stores = mocks.updateAssistantTurn.mock.calls;
+      expect(turns.filter((turn) => turn.role === "user" && "text" in turn)).toEqual([]);
+      found.push({ name, answers, gives: letters.join(""), reads, ...(stores.length > 0 ? { stores } : {}) });
+    }
+    expect(found).toEqual(READS);
+  });
+
+  type Send = (event: string, data: unknown) => void;
+  const says = (send: Send) => send("text", { content: "hello" });
+  const ENDS: Array<{ name: string; assistant: (send: Send) => void; refuses?: (attempt: number, text: boolean) => boolean; steps: string[] }> = [
+    {
+      name: "a text", assistant: says,
+      steps: ["stored: completed hello", "log: final_message", "read: completed hello", "log is gone", "read: completed hello"],
+    },
+    {
+      name: "tools and no word", assistant: (send) => send("tool_result", { name: "search", resultLabel: "3 found" }),
+      steps: [
+        "stored: completed The assistant completed the following actions:\n- search: 3 found", "log: final_message",
+        "read: completed The assistant completed the following actions:\n- search: 3 found", "log is gone",
+        "read: completed The assistant completed the following actions:\n- search: 3 found",
+      ],
+    },
+    {
+      name: "a text, then an error", assistant: (send) => { says(send); send("error", { message: "late" }); },
+      steps: ["stored: completed hello", "log: final_message", "read: completed hello", "log is gone", "read: completed hello"],
+    },
+    {
+      name: "nothing at all", assistant: () => {},
+      steps: ["stored: completed", "log: final_message", "read: completed ", "log is gone", "read: completed"],
+    },
+    {
+      name: "a failure", assistant: () => { throw new Error("broken"); },
+      steps: ["stored: error", "log: turn_error", "read: error", "log is gone", "read: error"],
+    },
+    {
+      name: "the database refuses the text", assistant: says, refuses: (_attempt, text) => text,
+      steps: ["refused: completed hello", "stored: completed", "log: final_message", "read: completed hello", "log is gone", "read: completed"],
+    },
+    {
+      name: "the database refuses the end twice, and the next read stores it", assistant: says, refuses: (attempt) => attempt <= 2,
+      steps: ["refused: completed hello", "refused: completed", "log: final_message", "stored: completed hello", "read: completed hello", "log is gone", "read: completed hello"],
+    },
+    {
+      name: "the same, and the read cannot store the text", assistant: says, refuses: (attempt, text) => text || attempt <= 2,
+      steps: ["refused: completed hello", "refused: completed", "log: final_message", "refused: completed hello", "stored: completed", "read: completed hello", "log is gone", "read: completed"],
+    },
+    {
+      name: "the database refuses everything", assistant: says, refuses: () => true,
+      steps: ["refused: completed hello", "refused: completed", "log: final_message", "refused: completed hello", "refused: completed", "read: completed hello", "log is gone", "read: running"],
+    },
+  ];
+
+  it("assistant_send stores the text with the end, and a text that is refused never keeps an answer open", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const found: unknown[] = [];
+    for (const { name, assistant, refuses = () => false } of ENDS) {
+      const steps: string[] = [];
+      const rows: Array<Record<string, unknown>> = [];
+      let log: Entry[] = [];
+      let attempt = 0;
+      mocks.appendAssistantTurn.mockImplementation((input: Record<string, unknown>) => {
+        const row = { id: `turn-${rows.length + 1}`, content: null, ...input };
+        rows.push(row);
+        return row;
+      });
+      mocks.updateAssistantTurn.mockImplementation((id: string, patch: { status: string; content?: { text: string } }) => {
+        attempt += 1;
+        const what = [patch.status, patch.content?.text].filter((part) => part !== undefined).join(" ");
+        if (refuses(attempt, patch.content !== undefined)) {
+          steps.push(`refused: ${what}`);
+          throw new Error("refused");
+        }
+        Object.assign(rows.find((row) => row.id === id) as object, patch);
+        steps.push(`stored: ${what}`);
+      });
+      mocks.xaddRunEvent.mockImplementation(async (_runId: string, event: Record<string, unknown>) => {
+        if (event.type !== "user_message") steps.push(`log: ${String(event.type)}`);
+        log.unshift({ id: `${log.length + 1}-1`, event });
+        return "1-1";
+      });
+      mocks.readRecentRunEventsReverse.mockImplementation(async () => log);
+      mocks.runAssistantTurn.mockImplementation(async (_config: unknown, args: { send: Send }) => assistant(args.send));
+      mocks.getAssistantThread.mockReturnValue(null);
+      await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
+
+      mocks.getAssistantThread.mockReturnValue(thread());
+      mocks.listAssistantTurns.mockImplementation(() => rows.map((row) => ({ ...row })));
+      const read = async () => {
+        const out = await call("assistant_thread_get", { threadId: "thread-1" }, memberFrame);
+        const { status, text } = (out.turns as Array<{ status: string; text?: string }>)[1];
+        steps.push(`read: ${[status, text].filter((part) => part !== undefined).join(" ")}`);
+      };
+      await read();
+      log = [];
+      steps.push("log is gone");
+      await read();
+      found.push({ name, steps });
+    }
+    expect(found).toEqual(ENDS.map(({ name, steps }) => ({ name, steps })));
   });
 });
 
