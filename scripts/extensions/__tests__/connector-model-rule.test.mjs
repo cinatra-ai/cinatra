@@ -561,9 +561,10 @@ describe.each([
     expect(refused(connector(code(names.library, names.host)))).toEqual([["src/index.ts", `${kind} ${names[kind]}`]]);
   });
 
-  it("passes with a sentence that begins with an address, also one whose first part ends in a blank", async () => {
-    // red-first-pin: a sentence is not an address
-    const code = 'export const help = (d: string) => `https://api.spark.example/help ${d}`;\n';
+  it("passes with a sentence that begins with an address of a listed host, also one whose first part ends in a blank", async () => {
+    // red-first-expect: Cannot find module
+    const { host } = await named();
+    const code = "export const help = (d: string) => `https://" + host + "/help ${d}`;\n";
     expect(refused(connector(code))).toEqual([]);
   });
 

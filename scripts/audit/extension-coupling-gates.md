@@ -560,6 +560,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      writes a load of a listed library (`from "x"`, `import "x"`, `import("x")`), a
      listed host or a service id, and that run fails closed. A
      `files` entry that starts with `!` is dropped, also a pattern like `!(...)`.
+     Not read are the plain quoted value of an attribute of a page element and the
+     name of a class field without a value. A published CommonJS file with an old
+     form that the TypeScript parser rejects (an octal number or escape) does not
+     parse, so it is an error.
      The next stage and the limits stand at the rule. No pinned package breaks it.
    - The assistant chat rule (`assistant.chat-port`, `assistant.chat-provider`,
      `assistant.chat-manifest-field`, cinatra#8000, `assistantChatFindings`, run by
