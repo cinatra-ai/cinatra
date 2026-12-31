@@ -13,7 +13,7 @@
     "@cinatra-ai/mcp-server-connector": "Its form adds single servers and deletes one by its id, which the run cannot name yet.",
     "@cinatra-ai/plane-connector": "It saves with a function of its page. The made-up services have no answers for it yet.",
     "@cinatra-ai/tailscale-connector": "It saves with functions that take an object, and the run sends a form.",
-    "@cinatra-ai/twenty-connector": "It saves with a function of its page. The made-up services have no answers for it yet.",
+    "@cinatra-ai/twenty-connector": "Its page hands the save on to a function of core. The made-up services have no answers for it yet.",
     "@cinatra-ai/wordpress-assistant-connector": "Its page makes new credentials with a function that it does not export, and the run calls exported functions only.",
     "@cinatra-ai/wordpress-mcp-connector": "It saves many sites, each over the route with its address. The made-up services have no answers for a site yet."
   },
