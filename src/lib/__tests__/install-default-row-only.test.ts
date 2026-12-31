@@ -144,6 +144,7 @@ import { extensionRegistry, setExtensionActivateHook, type Actor } from "@cinatr
 import { installExtensionPackageFormAction, reinstallLatestExtensionPackage } from "@cinatra-ai/extensions/actions";
 import { setExtensionArtifactClaimArchivalHook } from "../../../packages/extensions/src/artifact-claim-lifecycle-hook";
 import { setExtensionCapabilityTeardownHook } from "../../../packages/extensions/src/capability-teardown-hook";
+import { setExtensionDataTeardownHook } from "../../../packages/extensions/src/data-teardown-hook";
 import { pickSingleActiveRow, pickSingleWorkspaceAnchoredActiveRow } from "@/lib/extension-install-anchor";
 import { runHostExtensionInstallAndActivate } from "@/lib/extension-runtime-activate";
 
@@ -190,6 +191,8 @@ beforeEach(() => {
   agent.runs = 0;
   journal.ops = [];
   setExtensionCapabilityTeardownHook(teardown);
+  // These packages stored no settings; an uninstall that deletes them asks for this to have run.
+  setExtensionDataTeardownHook(async () => undefined);
   setExtensionArtifactClaimArchivalHook(async () => undefined as never);
   handler.install.mockResolvedValue(undefined);
   handler.update.mockResolvedValue(undefined);
