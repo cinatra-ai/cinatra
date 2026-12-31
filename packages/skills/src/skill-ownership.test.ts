@@ -55,10 +55,10 @@ describe("the description of skills_installed_upsert", () => {
   });
 
   it("says that a skill of an extension is changed in the extension, and how long a change here stays", () => {
-    expect(description).toContain("the next start replaces the change. To keep such a change, change the skill in the extension itself.");
+    expect(description).toContain("the next start or the next version of the extension replaces the change. To keep such a change, change the skill in the extension itself.");
   });
 
   it("says that a skill from a repository or a registry can't be changed here", () => {
-    expect(description).toContain("A skill that was installed from a repository or a registry can't be changed here.");
+    expect(description).toContain("A skill package that was installed from a repository or a registry can't be changed here.");
   });
 });

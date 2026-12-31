@@ -19,6 +19,7 @@ import {
 // it makes, so it writes no row and queues no job (cinatra#6471).
 import {
   editSkillText,
+  isExtensionRegisteredSkill,
   readSkillCatalogUnmovedGuard,
   readSkillsCatalogSnapshot,
   rebuildSkillsCatalog,
@@ -979,14 +980,13 @@ export function createSkillsPrimitiveHandlers() {
     "skills_installed_upsert": async (request: PrimitiveInvocationRequest<unknown>) => {
       const { skillId, content, description } = upsertInstalledSkillSchema.parse(request.input);
       const notFound = { error: `Skill '${skillId}' not found. Only existing installed skills can be updated via this tool.` };
-      // Brings the catalog in line with the disk first, as every save does.
-      if (!(await getInstalledSkillById(skillId))) return notFound;
       const orgId = await resolveOrgIdFromSession(
         request.actor as { orgId?: string | null } | undefined,
       );
       const actorCtx = await actorContextFromMcpRequest(request.actor as PrimitiveActorContext, orgId);
 
-      // Everything is decided on one reading of the catalog and of the namespace.
+      // Everything is decided on one reading of the catalog and of the namespace,
+      // and that reading writes nothing.
       // The transaction of the write stops when either has changed since, and
       // then all of it is decided again.
       return retryWhileSkillCatalogMoves(async () => {
@@ -1046,7 +1046,11 @@ export function createSkillsPrimitiveHandlers() {
         return {
           ...updated,
           body: body.trim(),
-          ...(ownership === "own" ? { message: "The next start replaces this change." } : {}),
+          // A start registers only the skills that an extension registered. Those
+          // of an installed agent are stored again with its next version.
+          ...(ownership === "own"
+            ? { message: `The next ${isExtensionRegisteredSkill(existing) ? "start" : "version of the extension"} replaces this change.` }
+            : {}),
         };
       });
     },

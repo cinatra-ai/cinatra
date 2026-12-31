@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { access, constants, lstat, mkdir, writeFile } from "node:fs/promises";
+import { access, constants, lstat, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { SkillPackageDefinition } from "@cinatra-ai/sdk-extensions";
 import { AgentAuthPolicySchema } from "@cinatra-ai/agents/auth-policy";
@@ -1095,6 +1095,28 @@ export async function retryWhileSkillCatalogMoves<T>(write: () => Promise<T>, at
   }
 }
 
+/** True when this process can write the file, or create it and the folders it still needs. */
+async function canWriteFile(file: string): Promise<boolean> {
+  try {
+    let entry = file;
+    for (;;) {
+      const found = await lstat(entry).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === "ENOENT") return null; // only this error means that nothing is there
+        throw err;
+      });
+      if (!found) {
+        entry = path.dirname(entry);
+        continue;
+      }
+      if (entry === file ? !found.isFile() : !(await stat(entry)).isDirectory()) return false;
+      await access(entry, entry === file ? constants.W_OK : constants.W_OK | constants.X_OK);
+      return true;
+    }
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Change the text of a stored skill, and nothing else: its package, access,
  * owner, agent, origin, prompt text, folder and other files stay.
@@ -1108,8 +1130,9 @@ export async function retryWhileSkillCatalogMoves<T>(write: () => Promise<T>, at
  * package from a repository or a registry the folder holds the files, and a
  * write there can't be one step with the write of the catalog.
  *
- * Returns null, and writes nothing, for such a package, and when the file is
- * read-only or outside the skill folders.
+ * Returns null, and writes nothing, for such a package, and when the file can't
+ * be written or is outside the skill folders. An error of the file after the
+ * transaction says that the text is saved.
  */
 export async function editSkillText(input: {
   catalog: SkillsCatalogSnapshot;
@@ -1128,11 +1151,7 @@ export async function editSkillText(input: {
   } catch {
     return null;
   }
-  const onDisk = await lstat(file).catch(() => null);
-  if (onDisk) {
-    const writable = await access(file, constants.W_OK).then(() => true, () => false);
-    if (!onDisk.isFile() || !writable) return null;
-  }
+  if (!(await canWriteFile(file))) return null;
 
   const digest = computeSkillSourceRevision(content);
   const edited: PersistedSkill = {
@@ -1155,14 +1174,20 @@ export async function editSkillText(input: {
       ),
     ],
   });
-  await mkdir(path.dirname(file), { recursive: true });
-  // Another save can commit before this file is written. So the stored text is
-  // read again after each write, until the file has it.
-  let text: string | undefined = content;
-  while (text !== undefined) {
-    await writeFile(file, text, "utf8");
-    const stored: PersistedSkill | undefined = (await readSkillsCatalogSnapshot()).skills.find((entry) => entry.id === skill.id);
-    text = stored?.sourcePath === skill.sourcePath && stored?.content !== text ? stored?.content : undefined;
+  // Another save, or a deletion, can commit before this file is written. So the
+  // stored row is read before and after each write, until the file agrees with it.
+  try {
+    let written: string | null = null;
+    for (;;) {
+      const stored = (await readSkillsCatalogSnapshot()).skills.find((entry) => entry.id === skill.id);
+      if (!stored && written !== null) await rm(file, { force: true });
+      if (stored?.sourcePath !== skill.sourcePath || stored.content === written) break;
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, stored.content, "utf8");
+      written = stored.content;
+    }
+  } catch (cause) {
+    throw new Error("The new text is saved, but the file of the skill could not be written. Save it again.", { cause });
   }
   const { commitSkillChange } = await import("./storage/git-commit");
   commitSkillChange(`skill: edit '${skill.name}'`).catch(() => undefined);
