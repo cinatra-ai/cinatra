@@ -4,7 +4,7 @@ import "server-only";
 import { sql } from "drizzle-orm";
 import { rowsOf } from "@cinatra-ai/org-write-kernel";
 import { rememberLatestWayflowGateTask, rememberWayflowGateNodeClaim } from "@cinatra-ai/a2a";
-import { verifyGateNodeClaim } from "@/lib/agent-run-token";
+import { readAnswerText, verifyGateNodeClaim } from "@/lib/agent-run-token";
 import { orgWriteLeaseSchemaName } from "@/lib/org-write/schema-name";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import type { db } from "./db";
@@ -53,6 +53,17 @@ const changesNothing = (err: unknown): boolean =>
   err instanceof StopRefused ? err.code === "late" : (err as { code?: unknown } | null)?.code === "stale_from_status";
 
 /**
+ * Whom the report names, each field read by `readAnswerText`, or null when it is no stop: the task has an id and waits,
+ * and its conversation is a text or left out. Only then the run's own conversation stands in, the one that was sent.
+ */
+function readStopReport(task: { id: unknown; contextId?: unknown; status?: { state?: unknown } }, sentContextId: string | null | undefined) {
+  const [taskId, conversation, state] = [readAnswerText(task.id)?.text, readAnswerText(task.contextId), readAnswerText(task.status?.state)?.text];
+  // The runtime waits at its stop: no other state of the task is one, whatever is signed.
+  if (!taskId || !conversation || state !== "input-required") return null;
+  return { taskId, contextId: conversation.text ?? sentContextId };
+}
+
+/**
  * cinatra#6469: the runtime says, by an `h1` claim (src/lib/agent-run-token.ts), that the run stands at its stop after the
  * AI step `claim.node`. ONE transaction moves the run to pending_approval, reads the calls of that step that wait,
  * records the decision that names exactly those calls, and names the task and the conversation of the stop on the run's
@@ -66,13 +77,14 @@ const changesNothing = (err: unknown): boolean =>
  * pause overwrites the one for the latest task, and the other is only read for its own.
  *
  * A stop that cannot be recorded ends the run as failed. Both moves land only while the run stands as the report found
- * it, at the same attempt and leg, with no stop of this leg recorded; any other report changes nothing. A fault
+ * it, at the same attempt and leg, with no stop of this leg or of a later one recorded; any other report changes nothing. A fault
  * in the end itself is a StopReportNotEndedError.
  */
 export async function tellStopForHeldCalls(args: {
   run: AgentRunRecord;
   fromStatus: Parameters<typeof transitionRunStatus>[1];
-  task: { id: string; contextId?: string | null; status?: { state?: unknown } };
+  /** The answer, raw: any field of it can be missing or malformed. */
+  task: Parameters<typeof readStopReport>[0];
   /** What the pause claims, raw: any part of it can be missing or wrong. */
   claim: unknown;
   attemptGeneration: number;
@@ -87,27 +99,28 @@ export async function tellStopForHeldCalls(args: {
     if (await reportComesAfterStop(run.id, leg, tx)) throw new StopRefused("late");
   };
   try {
-    const contextId = task.contextId || run.a2aContextId;
-    const stepId = verifyGateNodeClaim({ key: process.env.CINATRA_CONTEXT_ATTEST_KEY, contextId, taskId: task.id, claim, form: "h1" });
-    // The runtime waits at its stop: no other state of the task is one, whatever is signed.
-    if (stepId === null || task.status?.state !== "input-required") throw new StopRefused("unverified_claim");
+    const report = readStopReport(task, run.a2aContextId);
+    const stepId = report && verifyGateNodeClaim({ key: process.env.CINATRA_CONTEXT_ATTEST_KEY, ...report, claim, form: "h1" });
+    // A verified claim has a conversation: the signature is over it.
+    if (!report?.contextId || !stepId) throw new StopRefused("unverified_claim");
+    const { taskId, contextId } = report;
     await transitionRunStatus(run.id, fromStatus, "pending_approval", {
       attemptGeneration,
-      pauseTaskId: task.id,
+      pauseTaskId: taskId,
       inTransaction: async (tx) => {
         await refuseIfLate(tx);
         const heldCallIds = await waitingCallIdsInTx(tx, { runId: run.id, orgId: run.orgId, stepId });
         if (heldCallIds.length === 0) throw new StopRefused("no_waiting_call");
         const { inserted } = await insertParkedDecision({
           // A name of its own beside the column: this is not the decision of a publishing step.
-          orgId: run.orgId, runId: run.id, nodeId: `held_calls:${stepId}`, gateTaskId: task.id, a2aContextId: contextId ?? null,
+          orgId: run.orgId, runId: run.id, nodeId: `held_calls:${stepId}`, gateTaskId: taskId, a2aContextId: contextId,
           surfacedValues: { heldCallIds }, heldCallsLeg: leg, attemptGeneration,
         }, tx);
         if (!inserted) throw new Error("a decision of another leg stands at this step and task");
         // Always written: another answer may have named another conversation since this run was read. The resume reads it here.
-        if (contextId) await updateAgentRunA2AContextId(run.id, contextId, tx);
-        await rememberLatestWayflowGateTask(run.id, task.id);
-        await rememberWayflowGateNodeClaim(run.id, task.id, claim as { node: string; attestation: string }); // verified above
+        await updateAgentRunA2AContextId(run.id, contextId, tx);
+        await rememberLatestWayflowGateTask(run.id, taskId);
+        await rememberWayflowGateNodeClaim(run.id, taskId, claim as { node: string; attestation: string }); // verified above
       },
     }, authority);
   } catch (err) {

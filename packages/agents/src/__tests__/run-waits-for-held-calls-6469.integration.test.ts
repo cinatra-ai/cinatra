@@ -359,29 +359,41 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     }
   });
 
-  const claimIn = (task: Report) => task.history![0]!.metadata!.cinatra_gate_node as { node?: unknown; attestation: unknown };
-  // Every part of the report that a reading of the claim can miss or drop. What says h1 is verified or fails: it is never a pause.
-  it.each<[string, (task: Report, run: Seeded) => void]>([
-    ["the step is missing", (task) => { delete claimIn(task).node; }],
-    ["the step is empty, and signed so", (task, run) => { task.history![0]!.metadata!.cinatra_gate_node = claimOf(run, { step: "" }); }],
-    ["the step is null", (task) => { claimIn(task).node = null; }],
-    ["the step is a number, and signed as its text", (task, run) => { task.history![0]!.metadata!.cinatra_gate_node = { ...claimOf(run, { step: "42" }), node: 42 }; }],
-    ["the form is in capitals", (task) => { claimIn(task).attestation = String(claimIn(task).attestation).replace("h1", "H1"); }],
-    ["a blank stands before the form", (task) => { claimIn(task).attestation = ` ${claimIn(task).attestation}`; }],
-    ["a line feed stands after the signature", (task) => { claimIn(task).attestation = `${claimIn(task).attestation}\n`; }],
-    ["the task has no id", (task) => { delete task.id; }],
-    ["the id of the task is a number, and signed as its text", (task, run) => { task.id = 42; task.history![0]!.metadata!.cinatra_gate_node = claimOf(run, { task: "42" }); }],
-    ["the conversation is a number, and signed as its text", (task, run) => { task.contextId = 42; task.history![0]!.metadata!.cinatra_gate_node = claimOf(run, { context: "42" }); }],
-    ["the task is completed", (task) => { task.status.state = "completed"; }],
-    ["the task still works", (task) => { task.status.state = "working"; }],
-    ["the task names no state", (task) => { delete task.status.state; }],
-    ["the claim stands on the message of its status only", (task) => { task.status.message = task.history!.pop(); }],
-    ["its history is no list, and the claim stands on the message of its status", (task) => { task.status.message = task.history!.pop(); task.history = {} as never; }],
-    ["the claim stands on a message before the last one", (task) => { task.history!.push({ role: "agent", parts: [] }); }],
+  // Every field of the report that a reading of it takes, each with every value that a loose reading (`||`, `??`, a test for
+  // truth, a conversion to text) would mix up. What says h1 is recorded or fails: it is never an ordinary pause.
+  type Claim = { node?: unknown; attestation?: unknown };
+  const claimIn = (task: Report) => task.history![0]!.metadata!.cinatra_gate_node as Claim;
+  /** Puts `value` at `field`; a missing one is not there at all. */
+  const put = (on: object, field: string, value: unknown) => { if (value === undefined) delete (on as Record<string, unknown>)[field]; else (on as Record<string, unknown>)[field] = value; };
+  const LEFT_OUT: Array<[string, unknown]> = [["missing", undefined], ["null", null], ["an empty text", ""]];
+  const FALSE_OR_ZERO: Array<[string, unknown]> = [["false", false], ["zero", 0]];
+  const NO_TEXT: Array<[string, unknown]> = [...FALSE_OR_ZERO, ["true", true], ["a number", 42], ["an object", {}], ["an empty list", []]];
+  type Bend = (task: Report, run: Seeded) => void;
+  const rows = (field: string, values: Array<[string, unknown]>, bend: (value: unknown) => Bend) => values.map(([name, value]): [string, Bend] => [`${field}: ${name}`, bend(value)]);
+  /** The claim is signed for the text the value turns into, so only the look at the value itself refuses it. */
+  const signedAs = (over: Stop): Bend => (task, run) => { claimIn(task).attestation = signed(run, over); };
+  const both = (...bends: Bend[]): Bend => (task, run) => bends.forEach((bend) => bend(task, run));
+  const FAILS: Array<[string, Bend]> = [
+    ...rows("the step", [...LEFT_OUT, ...NO_TEXT, ["a list with its name", [STEP]]], (value) => both((task) => put(claimIn(task), "node", value), signedAs({ step: String(value) }))),
+    ...rows("the id of the task", [...LEFT_OUT, ...NO_TEXT, ["a list with an id", ["task"]]], (value) => both((task) => put(task, "id", value), signedAs({ task: String(value) }))),
+    ...rows("the state of the task", [...LEFT_OUT, ...NO_TEXT, ["completed", "completed"], ["working", "working"], ["in capitals", "INPUT-REQUIRED"], ["a list with it", ["input-required"]]], (value) => (task) => put(task.status, "state", value)),
+    // Signed for the conversation that was sent: core's own may stand in for one that is left out, and for no other.
+    ...rows("the conversation", NO_TEXT, (value) => (task) => put(task, "contextId", value)),
+    ...rows("the conversation, signed as its text", [...NO_TEXT, ["a list with it", ["ctx"]]], (value) => both((task) => put(task, "contextId", value), signedAs({ context: String(value) }))),
+    ["the conversation: a blank", (task) => { task.contextId = " "; }],
+    ...rows("the role of its message", [...LEFT_OUT, ...NO_TEXT, ["the user", "user"], ["in capitals", "AGENT"], ["a list with it", ["agent"]]], (value) => (task) => put(task.history![0]!, "role", value)),
+    ...rows("the history, and the claim is on the message of the status", [...LEFT_OUT, ...NO_TEXT], (value) => (task) => { task.status.message = task.history!.pop(); put(task, "history", value); }),
+    ...rows("the status", [...LEFT_OUT, ...NO_TEXT, ["a text", "input-required"]], (value) => (task) => put(task, "status", value)),
+    ["the claim is on the message of the status, and the last message has none", (task) => { task.status.message = task.history!.pop(); task.history!.push({ role: "agent", parts: [] }); }],
+    ["the claim is on the message of the status, and the last message has a pause of the other form", (task, run) => { task.status.message = task.history!.pop(); task.history!.push({ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: STEP, attestation: signed(run, {}, "g1") } } }); }],
+    ["the claim is on a message before the last one", (task) => { task.history!.push({ role: "agent", parts: [] }); }],
     ["the last message has a pause of the other form, rightly signed", (task, run) => { task.history!.push({ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: STEP, attestation: signed(run, {}, "g1") } } }); }],
-    ["its message names no role", (task) => { delete task.history![0]!.role; }],
-    ["its message is one of the user", (task) => { task.history![0]!.role = "user"; }],
-  ])("a report that says h1 is never an ordinary pause. %s: the run ends as failed, and its call with it", async (_name, bent) => {
+    ["the form: in capitals", (task) => { claimIn(task).attestation = String(claimIn(task).attestation).replace("h1", "H1"); }],
+    ["the form: a blank before it", (task) => { claimIn(task).attestation = ` ${claimIn(task).attestation}`; }],
+    ["the attestation: a list with it", (task) => { claimIn(task).attestation = [claimIn(task).attestation]; }],
+    ["the signature: a line feed after it", (task) => { claimIn(task).attestation = `${claimIn(task).attestation}\n`; }],
+  ];
+  it.each(FAILS)("a report that says h1 is never an ordinary pause. %s: the run ends as failed, and its call with it", async (_name, bent) => {
     const run = await seedRun();
     const id = await leaveCall(run);
     await stopAfterStep(run, { bent });
@@ -390,12 +402,15 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
       .toEqual([[], { status: "cancelled", args: null }, [null, null], null, 1]);
   });
 
-  it.each<[string, (task: Report, run: Seeded) => void]>([
+  // The other side: what may stand beside a right claim, or be left out, without a word on the stop.
+  it.each<[string, Bend]>([
+    ...rows("the conversation", LEFT_OUT, (value) => (task) => put(task, "contextId", value)),
+    ...rows("the message of the status", [...LEFT_OUT, ...NO_TEXT], (value) => (task) => put(task.status, "message", value)),
+    ...rows("a further entry of the history", [["null", null], ["an empty text", ""], ...NO_TEXT], (value) => (task) => { task.history!.push(value as never); }),
     ["a message with a pause of the other form stands before it", (task, run) => { task.history!.unshift({ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: STEP, attestation: signed(run, {}, "g1") } } }); }],
     ["a message of the user stands after it", (task) => { task.history!.push({ role: "user", parts: [] }); }],
     ["its message is one of the assistant", (task) => { task.history![0]!.role = "assistant"; }],
     ["its status has the message too", (task) => { task.status.message = task.history![0]; }],
-    ["its status has no message", (task) => { delete task.status.message; }],
   ])("the stop is known by the last message of the agent. %s: the run stops", async (_name, bent) => {
     const run = await seedRun();
     const id = await leaveCall(run);
@@ -416,12 +431,14 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     expect([await runRow(run), await decisionsOf(run), (await callRow(id))?.status]).toEqual([{ status: "failed", error: expect.stringMatching(/^publish_gate_unverified: /) }, [], "cancelled"]);
   });
 
-  it.each<[string, (task: Report) => void]>([
+  it.each<[string, Bend]>([
     ["it has no history", (task) => { delete task.history; }],
-    ["its message has no metadata", (task) => { delete task.history![0]!.metadata; }],
-    ["its message has no claim", (task) => { delete task.history![0]!.metadata!.cinatra_gate_node; }],
-    ["its claim has no attestation", (task) => { delete (claimIn(task) as { attestation?: unknown }).attestation; }],
-    ["its attestation is no text", (task) => { claimIn(task).attestation = [claimIn(task).attestation]; }],
+    ["its history is null", (task) => { task.history = null as never; }],
+    ...rows("the metadata of its message", [...LEFT_OUT, ...NO_TEXT], (value) => (task) => put(task.history![0]!, "metadata", value)),
+    ...rows("its claim", [...LEFT_OUT, ...NO_TEXT, ["a text", "h1:"]], (value) => (task) => put(task.history![0]!.metadata!, "cinatra_gate_node", value)),
+    ["the metadata of its message: a list with them", (task) => { put(task.history![0]!, "metadata", [task.history![0]!.metadata]); }],
+    ["its claim: a list with it", (task) => { put(task.history![0]!.metadata!, "cinatra_gate_node", [claimIn(task)]); }],
+    ...rows("the attestation of its claim", [...LEFT_OUT, ...NO_TEXT], (value) => (task) => put(claimIn(task), "attestation", value)),
     ["only the step is called h1", (task) => { task.history![0]!.metadata!.cinatra_gate_node = { node: "h1:", attestation: "" }; }],
   ])("a report that says no form is an ordinary pause, as before. %s: the run waits, with no decision", async (_name, bent) => {
     const run = await seedRun();

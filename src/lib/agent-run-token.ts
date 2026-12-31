@@ -233,6 +233,16 @@ export function verifyRunStepAttestation(input: {
 }
 
 /**
+ * How a text field of the runtime's answer is read: `{ text }`, with null when the field is left out (missing, null or
+ * the empty text), or null when it is malformed: every other value that is no text, `false` and `0` too. Only a field
+ * that is left out may be filled in from what core knows itself, and only where the caller says so.
+ */
+export function readAnswerText(value: unknown): { text: string | null } | null {
+  if (value === undefined || value === null || value === "") return { text: null };
+  return typeof value === "string" ? { text: value } : null;
+}
+
+/**
  * Verify a recorded pause claim `{ node, attestation: "<form>:<hex>" }` for the
  * gate task it was recorded for. Answers the verified node id, or null for a
  * missing key, context id or task id, a claim of any other shape or form, or a
@@ -251,8 +261,9 @@ export function verifyGateNodeClaim(input: {
     return null;
   }
   if (!claim || typeof claim !== "object" || Array.isArray(claim)) return null;
-  const { node, attestation } = claim as { node?: unknown; attestation?: unknown };
-  if (!nonEmptyString(node) || !nonEmptyString(attestation)) return null;
+  const fields = claim as { node?: unknown; attestation?: unknown };
+  const [node, attestation] = [readAnswerText(fields.node)?.text, readAnswerText(fields.attestation)?.text];
+  if (!node || !attestation) return null;
   const match = GATE_NODE_CLAIM_PATTERN.exec(attestation);
   if (!match || match[1] !== form) return null;
   const expected = hmacHex(key, `${form}\n${contextId}\n${taskId}\n${node}`);
@@ -262,11 +273,13 @@ export function verifyGateNodeClaim(input: {
 /**
  * The form a pause's claim says it has, `g1` or `h1`, or null when it says neither. Read from the raw claim and from its
  * attestation alone, before any other field is looked at, so a claim that says `h1` but is incomplete is still known as
- * one. It is generous (case, blanks in front, nothing behind) and proves nothing: verify the claim.
+ * one. It is generous (case, blanks in front, nothing behind, a list by its first entry) and proves nothing: verify the claim.
  */
 export function gateNodeClaimForm(claim: unknown): "g1" | "h1" | null {
   const attestation = claim && typeof claim === "object" ? (claim as { attestation?: unknown }).attestation : null;
-  const said = typeof attestation === "string" ? /^\s*(g1|h1)/i.exec(attestation) : null;
+  let first: unknown = attestation;
+  while (Array.isArray(first)) first = first[0];
+  const said = typeof first === "string" ? /^\s*(g1|h1)/i.exec(first) : null;
   return said ? (said[1]!.toLowerCase() as "g1" | "h1") : null;
 }
 

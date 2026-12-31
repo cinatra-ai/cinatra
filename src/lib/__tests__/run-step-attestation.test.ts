@@ -59,6 +59,7 @@ const api = runToken as unknown as {
   verifyRunStepAttestation: (input: StepVerifyInput) => string | null;
   verifyGateNodeClaim: (input: GateVerifyInput) => string | null;
   gateNodeClaimForm: (claim: unknown) => "g1" | "h1" | null;
+  readAnswerText: (value: unknown) => { text: string | null } | null;
   verifySourceBoundRunStep?: (input: SourceVerifyInput) => Record<string, string> | null;
   RUN_STEP_NODE_HEADER: string;
   RUN_STEP_ATTESTATION_HEADER: string;
@@ -274,12 +275,19 @@ describe("the stop for held calls (h1, cinatra#6469)", () => {
 
   // red-first-expect: api.gateNodeClaimForm is not a function
   it("the form is read from the attestation alone, whatever the signature and the other fields are", () => {
-    for (const attestation of [`h1:${H1}`, "h1:", "h1", "h1:wrong", `H1:${H1}`, ` h1:${H1}`]) {
+    for (const attestation of [`h1:${H1}`, "h1:", "h1", "h1:wrong", `H1:${H1}`, ` h1:${H1}`, [`h1:${H1}`], [["h1"]], Array.from({ length: 20_000 }).reduce((inner) => [inner], "h1:")]) {
       for (const rest of [{ node: NODE }, {}, { node: "" }, { node: 42 }, { node: "g1:" }]) expect(api.gateNodeClaimForm({ ...rest, attestation })).toBe("h1");
     }
     for (const attestation of [`g1:${G1}`, "g1:", "g1"]) expect(api.gateNodeClaimForm({ node: "h1", attestation })).toBe("g1");
-    for (const attestation of ["", "h", "made-up h1:", `s1:1:${H1}`, 42, null, undefined, [`h1:${H1}`]]) expect(api.gateNodeClaimForm({ node: "h1", attestation })).toBeNull();
+    for (const attestation of ["", "h", "made-up h1:", `s1:1:${H1}`, 0, 42, false, true, null, undefined, {}, [], [{ attestation: `h1:${H1}` }]]) expect(api.gateNodeClaimForm({ node: "h1", attestation })).toBeNull();
     for (const claim of [null, undefined, `h1:${H1}`, 42, [], {}]) expect(api.gateNodeClaimForm(claim)).toBeNull();
+  });
+
+  // red-first-expect: api.readAnswerText is not a function
+  it("a field of the answer is a text, left out, or malformed: false and zero are malformed, not left out", () => {
+    for (const text of ["a", " ", "false", "0"]) expect(api.readAnswerText(text)).toEqual({ text });
+    for (const leftOut of [undefined, null, ""]) expect(api.readAnswerText(leftOut)).toEqual({ text: null });
+    for (const malformed of [false, true, 0, 42, NaN, {}, [], ["a"], new String("a")]) expect(api.readAnswerText(malformed)).toBeNull();
   });
 });
 
