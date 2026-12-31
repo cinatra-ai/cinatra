@@ -141,7 +141,7 @@ export type PublishDecisionCardState =
    *  was already allowed, but its run did not go on and still waits at this gate; only Allow is offered, and it resumes
    *  the run without a second decision. */
   | (PublishDecisionCardCommon & { state: "pending"; decisionId: string; mayDecide: boolean; resumeOnly?: true })
-  | (PublishDecisionCardCommon & { state: "approved"; deciderName: string | null })
+  | (PublishDecisionCardCommon & { state: "approved"; deciderName: string | null; runEnded?: true })
   | (PublishDecisionCardCommon & { state: "declined"; deciderName: string | null; reason: string | null })
   | (PublishDecisionCardCommon & { state: "expired" });
 

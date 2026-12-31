@@ -24,6 +24,7 @@ const decisions = vi.hoisted(() => ({
   decide: vi.fn(),
   readDecisionForRunNode: vi.fn(),
   readLatestDecisionForRun: vi.fn(),
+  readAllowedRunEnd: vi.fn(),
   readOpenDecisionForRun: vi.fn(),
   listDueParked: vi.fn(async () => [] as unknown[]),
   listSettledWithWaitingRun: vi.fn(async () => [] as unknown[]),
@@ -153,6 +154,7 @@ beforeEach(() => {
   storeMock.transitionRunStatus.mockResolvedValue(undefined);
   decisions.readOpenDecisionForRun.mockResolvedValue(decision());
   decisions.readLatestDecisionForRun.mockResolvedValue(null);
+  decisions.readAllowedRunEnd.mockResolvedValue("other");
   decisions.decide.mockImplementation(async (id: string, change: { to: string }) => ({
     outcome: "won", decision: decision({ id, status: change.to }),
   }));
