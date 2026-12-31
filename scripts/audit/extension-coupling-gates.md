@@ -206,6 +206,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      Vitest suite checks SDK capability ids against core and pinned pack
      code. The recorded list may only shrink within a stage. See
      `scripts/audit/capability-lookup-gate.md` for scope and limits.
+   - `scripts/audit/core-app-address-gate.mjs` (cinatra#8996). The root
+     Vitest suite checks that the lists of app addresses in core name only
+     addresses the app serves. The recorded list may only shrink. See
+     `scripts/audit/core-app-address-gate.md` for scope and limits.
    - `scripts/audit/core-declared-value-gate.mjs` (cinatra#7327). It reads
      model ids, skill names and tool prefixes from pinned extensions.
      For skills it skips names made of letters and digits alone and exact
@@ -546,13 +550,40 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
    - The connector model rule (`connector.asks-model`, cinatra#7999,
      `connectorModelFindings`): a connector asks no model unless its manifest
      declares `cinatra.llmProvider`. `checkMoreRoleRules` runs it over one
-     package, in CI and at the installation, and reads there the ids of the two
-     host services that reach a model. Core's tests run it over all pinned
-     extensions together (`connectorModelFindingsTogether`) and read the
-     libraries and hosts too. The rule holds no name of a provider: the libraries
-     are what the declared providers list in `cinatra.serverExternalPackages` and
-     depend on, the hosts are the addresses in their code. The next stage and the limits stand at
-     the rule. No pinned package breaks it.
+     package, on the command line, for a submitted package and at the
+     installation, with the libraries and hosts of the model providers that core
+     pins and the ids of the two host services that reach a model. The list ships
+     with the check (`model-provider-facts.mjs`), a plain committed file. A test
+     (`connector-model-rule.test.mjs`) compares it with the commits that the locks
+     pin, never with the working tree, and fails when a checkout or a commit is
+     missing or a provider's code does not parse. Only in the required-only run
+     (`requiredOnlyTree()`) may an optional package be absent; what the packages
+     there name must still stand in the list. A pin that changes a provider's
+     libraries or hosts turns that test red until the list is edited; the test
+     prints the right values. Core's tests also run the rule over all pinned
+     extensions together.
+     The rule holds no name of a provider: the libraries are what the declared
+     providers list in `cinatra.serverExternalPackages` and depend on, the hosts
+     are the addresses in their code.
+     What it reads: a library as a key of `dependencies`,
+     `optionalDependencies` or `peerDependencies`; in the code under `src/` or
+     published by `files`, a static `import` or `export ... from` of a library or
+     a subpath (not of types only), the same by `import()` of a plain string, a
+     string or the start of a template that is as a whole an address with a model
+     host and holds no blank, a model host as a whole string (not a word without
+     a dot, not digits and dots only), and the ids of the two services. With the
+     TypeScript parser every such file is parsed, also in a connector that declares a
+     model provider: only the question who asks a model leaves that one out. Without it (the product and both
+     workflows have it) only one that writes a service id is parsed, and that run
+     fails closed; libraries and hosts in code are not read there, and a library is
+     refused as a dependency. A
+     `files` entry that starts with `!` is dropped, also a pattern like `!(...)`.
+     An empty `files` list publishes nothing, no `files` everything; `src/` is always read.
+     Not read are the plain quoted value of an attribute of a page element and the
+     name of a class field without a value. A published CommonJS file with an old
+     form that the TypeScript parser rejects (an octal number or escape) does not
+     parse, so it is an error.
+     The next stage and the limits stand at the rule. No pinned package breaks it.
    - The assistant chat rule (`assistant.chat-port`, `assistant.chat-provider`,
      `assistant.chat-manifest-field`, cinatra#8000, `assistantChatFindings`, run by
      `checkMoreRoleRules`): what is the same for every assistant is built once, in
@@ -3095,8 +3126,7 @@ pack stays in the universe after it leaves the locks until its kind is gone.
 A tree with no kind table fails closed. The `unused-step-kind` rule reads the
 same keys and requires each to appear in `cinatra.fieldRenderers[].kind` in
 a manifest pinned by either lock. The ledger records `wayflow-setup-form`,
-which agents installed at runtime declare to identify setup forms, and
-`final-list-review` and `scrape-schema-review`, which no pinned agent declares any more
+which agents installed at runtime declare to identify setup forms
 (cinatra#5849).
 The ledger's `rules` list names the rules it ratchets. A rule missing from the base's list is
 seeded once in the pull request that adds it, and a listed rule never gains an
@@ -3108,8 +3138,8 @@ seeding them under the new name) would otherwise reset its floor. A rule is
 retired only by a change to the guard itself. A listed rule whose rows all
 leave is a full shrink and stays listed, so it can never gain a row again;
 removing its scanner while keeping the id is a change to the gate's code,
-which the ledger ratchet does not judge. The rule reads names only: a pack-specific kind whose
-words match no pack (`final-list-review`) is not seen.
+which the ledger ratchet does not judge. The rule reads names only, so it
+misses a pack-specific kind whose words match no pack.
 
 **Files outside `src/` and `packages/` (cinatra#5360, stage 1).** The same
 gate has the rule `pack-identity-outside-product-roots`. It runs the identity

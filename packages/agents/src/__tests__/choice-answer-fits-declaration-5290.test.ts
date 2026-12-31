@@ -38,6 +38,7 @@ vi.mock("../run-pause-claim", async () => ({
   ...(await import("./pause-claim-test-fake")).pauseClaimFake,
   PauseClaimReleaseError: class extends Error {},
 }));
+const capture = vi.hoisted(() => vi.fn(async (_row: unknown) => "captured-prompt"));
 vi.mock("../agent-run-hitl-prompts", () => ({
   readDurableHitlGateForContinue: async (runId: string, reviewTaskId: string) => gate.absent ? null : ({
     runId,
@@ -48,7 +49,7 @@ vi.mock("../agent-run-hitl-prompts", () => ({
     values: { ...gate.values, output: JSON.stringify({ quills: gate.values.quills ?? QUILLS }) },
     materializedAt: new Date(0).toISOString(),
   }),
-  captureHitlPromptForContinue: async () => "captured-prompt",
+  captureHitlPromptForContinue: capture,
   recordSuccessfulContinue: async () => {},
   continueBindingDigest: () => "",
   continueGateDigest: () => "",
@@ -358,6 +359,7 @@ describe("the widget's submit reaches the same check", () => {
       values,
       actorId: "reader-a",
       who: { actor: undefined as never, roleHints: undefined as never },
+      answeredBy: "person",
     });
 
   it("refuses picks on the values that the text sent does not carry, and sends nothing", async () => {
@@ -371,6 +373,7 @@ describe("the widget's submit reaches the same check", () => {
     useStep({ selection: "one", minSelected: 1 });
     const outcome = await submit(answer([{ id: "q1", title: "Quill one" }]));
     expect(outcome.ok).toBe(true);
+    expect(capture).toHaveBeenLastCalledWith(expect.objectContaining({ answeredBy: "person" }));
     expect(sendTask).toHaveBeenCalledTimes(1);
   });
 });

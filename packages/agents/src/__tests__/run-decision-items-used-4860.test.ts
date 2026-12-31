@@ -10,7 +10,7 @@
  *   pnpm exec vitest run packages/agents/src/__tests__/run-decision-items-used-4860.test.ts
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { and, desc, eq, getTableName, inArray, lt, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, getTableName, inArray, isNull, lt, sql, type SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 
 import { agentRunPublishDecisions, artifactReviewActionConsumptions } from "../schema";
@@ -31,7 +31,7 @@ const isRevisionTable = (table: unknown) => {
   try { return getTableName(table as Parameters<typeof getTableName>[0]) === "representation"; } catch { return false; }
 };
 
-/** The decision read: the run, the node, the released status and the current attempt, newest first, one row. */
+/** The decision read: the run, the node, no stop for held calls, the released status and the current attempt, newest first, one row. */
 function decisionRead(columns: Row | undefined, where: unknown, order: unknown[] | null, limit: number): Row[] {
   const asked = dialect.sqlToQuery(where as SQL);
   const [runId, nodeId] = asked.params as string[];
@@ -43,7 +43,7 @@ function decisionRead(columns: Row | undefined, where: unknown, order: unknown[]
       (r.runGeneration as number) < generation);
   }
   const known = dialect.sqlToQuery(and(eq(agentRunPublishDecisions.runId, runId!), eq(agentRunPublishDecisions.nodeId,
-    nodeId!), eq(agentRunPublishDecisions.status, "released"), CURRENT_ATTEMPT)!);
+    nodeId!), isNull(agentRunPublishDecisions.heldCallsLeg), eq(agentRunPublishDecisions.status, "released"), CURRENT_ATTEMPT)!);
   if (asked.sql !== known.sql || JSON.stringify(asked.params) !== JSON.stringify(known.params)) {
     throw Error("the stand-in cannot run this decision read's where");
   }
@@ -54,7 +54,7 @@ function decisionRead(columns: Row | undefined, where: unknown, order: unknown[]
   }
   const run = t.runs.find((r) => r.id === runId);
   return t.decisions
-    .filter((r) => r.runId === runId && r.nodeId === nodeId && r.status === "released" && run !== undefined &&
+    .filter((r) => r.runId === runId && r.nodeId === nodeId && (r.heldCallsLeg ?? null) === null && r.status === "released" && run !== undefined &&
       (r.runGeneration ?? run.resetGeneration) === run.resetGeneration)
     .sort((a, b) => (b.createdAt as Date).getTime() - (a.createdAt as Date).getTime())
     .slice(0, limit)

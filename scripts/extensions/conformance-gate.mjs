@@ -110,6 +110,7 @@ import {
 } from "./lib/conformance-rules.mjs";
 import { connectorArtifactBorder } from "../../packages/extensions/check/src/connector-border.mjs";
 import { manifestValueFindings } from "../../packages/extensions/check/src/manifest-values.mjs";
+import { PINNED_MODEL_FACTS } from "../../packages/extensions/check/src/model-provider-facts.mjs";
 import { fileNameCaseFindings } from "../../packages/extensions/check/src/file-name-case.mjs";
 import { contextPortFindings, fsAndEnvFindings, importFindings } from "../../packages/extensions/check/src/source-rules.mjs";
 import { stripComments } from "../audit/lib/strip-comments.mjs";
@@ -867,7 +868,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
     // cinatra#3828: five more role rules (extension tool steps, UI dependencies, HITL
     // declarations outside an agent, design primitive copies, screen files of a skill or workflow).
-    findings.push(...checkMoreRoleRules(pkg, regularFiles, readText));
+    findings.push(...checkMoreRoleRules(pkg, regularFiles, readText, undefined, PINNED_MODEL_FACTS));
     // cinatra#3828: an agent ships no program file, declared or not.
     findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, published)));
     // cinatra#7020: what an installation refuses in the agent's flow document, as warnings.
