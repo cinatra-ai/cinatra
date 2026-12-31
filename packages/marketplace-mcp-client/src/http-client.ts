@@ -890,7 +890,7 @@ function mapExtensionGetWire(
     longDescription: wire.long_description ?? wire.longDescription ?? null,
     readmeMarkdown: wire.readme_markdown ?? wire.readmeMarkdown ?? null,
     marketplaceAssets: wire.marketplace_assets ?? wire.marketplaceAssets ?? [],
-    license: wire.license ?? null,
+    license: normDetailString(wire.license),
     versionHistory,
     sdkAbiRange: wire.sdk_abi_range ?? wire.sdkAbiRange ?? null,
     bannerUrl: wire.banner_url ?? wire.bannerUrl ?? null,
