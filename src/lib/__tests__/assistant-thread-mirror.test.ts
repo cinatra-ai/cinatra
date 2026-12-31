@@ -270,9 +270,11 @@ describe("buildAssistantThreadMirrorUpsertQuery", () => {
     expect(q.text).toContain("origin        = COALESCE(assistant_threads.origin, EXCLUDED.origin)");
   });
 
-  it("a named project moves the thread and none keeps its own; scalars mirror the payload wholesale", () => {
+  it("a named project moves the thread and none keeps its own; scalars mirror the payload, and who takes part only grows", () => {
     expect(q.text).toContain("project_id    = COALESCE(EXCLUDED.project_id, assistant_threads.project_id)");
-    expect(q.text).toContain("scalars       = EXCLUDED.scalars");
+    // red-first-expect: to contain
+    expect(q.text).toContain("scalars       = CASE WHEN jsonb_typeof(assistant_threads.scalars->'taggedAssistantUserIds') = 'array' THEN");
+    expect(q.text).toContain("ELSE EXCLUDED.scalars END,");
   });
 
   it("created_at is immutable post-INSERT; updated_at mirrors the payload", () => {

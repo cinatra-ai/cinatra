@@ -214,18 +214,29 @@ describe("a save adds only assistants that its sender may see", () => {
       expect(upsertChatThreadInDatabase.mock.calls[0][0]).toMatchObject({ messages });
     });
 
+  it("adds nobody, and stores the chat, when it cannot be read whom that person may see", async () => {
+    // red-first-expect: to deeply equal
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    reconstructThreadPayload.mockReturnValue({ taggedAssistantUserIds: ["id-hidden"] });
+    readAssistantRegistryForActor.mockRejectedValueOnce(new Error("no connection"));
+    expect((await save({ taggedAssistantUserIds: ["id-hidden", "id-seen"] })).status).toBe(200);
+    expect(added()).toEqual([["id-hidden"]]);
+    logged.mockRestore();
+  });
+
   it("looks them up as that person in that organization", async () => {
     // red-first-expect: to deeply equal
     await save({ taggedAssistantUserIds: ["id-seen"] });
     expect(readAssistantRegistryForActor.mock.calls).toEqual([[{ userId: "u1", activeOrgId: "org-A", isPlatformAdmin: false }]]);
   });
 
-  it("keeps one that takes part already, also when it can no longer be seen, and asks nothing then", async () => {
+  // The stored list only grows: what a save leaves out stays, in the upsert itself (outside-answer-save.integration.test.ts).
+  it("lets a save name one that takes part already, also when it can no longer be seen, and asks nothing then", async () => {
     // red-first-expect: to deeply equal
     reconstructThreadPayload.mockReturnValue({ taggedAssistantUserIds: ["id-hidden"] });
-    for (const taggedAssistantUserIds of [["id-hidden"], [], undefined]) await save({ taggedAssistantUserIds });
+    for (const taggedAssistantUserIds of [["id-hidden"], undefined]) await save({ taggedAssistantUserIds });
     expect(readAssistantRegistryForActor).not.toHaveBeenCalled();
     await save({ taggedAssistantUserIds: ["id-hidden", "id-other"] });
-    expect(added()).toEqual([["id-hidden"], [], undefined, ["id-hidden"]]);
+    expect(added()).toEqual([["id-hidden"], undefined, ["id-hidden"]]);
   });
 });

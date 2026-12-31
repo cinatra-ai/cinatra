@@ -296,7 +296,7 @@ describe("cinatra#2820 — the guards that must survive the router change", () =
     const classified = await classifyMentions(AGENT_ONLY, HOST_ONLY_REGISTRY);
     const r = decideMessageRouting({
       classified,
-      deliveryFor: NO_DELIVERY,
+      deliveryFor: (ref) => (ref.assistantUserId === "sb-1" ? "webhook" : undefined),
       cinatraHostId: CINATRA_HOST_ID,
       broadcastContext: {
         taggedAssistantUserIds: ["sb-1"],

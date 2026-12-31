@@ -374,7 +374,7 @@ export function extractPausedParticipantsFromThread(
  * Only present, well-typed fields are captured (defensive against payload drift);
  * returns null when NONE are present so the column stays NULL for a plain thread.
  * The full-snapshot /chat POST always carries the current values, so the mirror's
- * wholesale-overwrite keeps the column a lockstep twin of the payload.
+ * overwrite keeps the column a lockstep twin of the payload; the tagged set only grows.
  */
 export function extractThreadScalarsFromThread(
   thread: Record<string, unknown>,
@@ -515,7 +515,7 @@ export function buildAssistantThreadMirrorUpsertQuery(args: {
    *  extension). SET-ONCE on conflict (authz axis, never wholesale-cleared). */
   teamId: string | null;
   /** Durable thread-level render-state scalars (extractThreadScalarsFromThread);
-   *  null → the column is NULL. Mirrored WHOLESALE. */
+   *  null → the column is NULL. Mirrored WHOLESALE but for who takes part. */
   scalars: Record<string, unknown> | null;
   title: string | null;
   createdAt: string | null;
@@ -543,8 +543,15 @@ ON CONFLICT (id) DO UPDATE SET
   -- origin — an assistant-native thread that a legacy write ever touches keeps
   -- its provenance, so the delete-all legacy-scope can never mis-erase it.
   origin        = COALESCE(assistant_threads.origin, EXCLUDED.origin),
-  -- durable render-state scalars mirror the payload wholesale (lockstep twin)
-  scalars       = EXCLUDED.scalars,
+  -- durable render-state scalars mirror the payload wholesale (lockstep twin), except
+  -- who takes part: nobody leaves a conversation, so a save from an older copy of the
+  -- page only adds to them (cinatra#7877)
+  scalars       = CASE WHEN jsonb_typeof(assistant_threads.scalars->'taggedAssistantUserIds') = 'array' THEN
+      COALESCE(EXCLUDED.scalars, '{}'::jsonb) || jsonb_build_object('taggedAssistantUserIds',
+        (assistant_threads.scalars->'taggedAssistantUserIds') || COALESCE((
+          SELECT jsonb_agg(added.id) FROM jsonb_array_elements(EXCLUDED.scalars->'taggedAssistantUserIds') AS added(id)
+          WHERE NOT (assistant_threads.scalars->'taggedAssistantUserIds') @> jsonb_build_array(added.id)), '[]'::jsonb))
+    ELSE EXCLUDED.scalars END,
   title         = EXCLUDED.title,
   -- created_at is immutable post-INSERT
   updated_at    = EXCLUDED.updated_at`,
@@ -644,6 +651,10 @@ export const isSameQuestion = (stored: string, other: string): string =>
 export const mentionStateIs = (state: "pending" | "handled", message: string, assistantUserId: string): string =>
   `${message}->'mentionState'->${assistantUserId} = '"${state}"'::jsonb`;
 
+/** SQL: whether a message (jsonb) is a question that an outside assistant still has to answer. */
+const stillWaits = (message: string): string =>
+  `(${message}->>'role' = 'user' AND COALESCE(${message} @? 'strict $.mentionState.* ? (@ == "pending")', false))`;
+
 /**
  * Build the assistant_turns mirror reconcile queries for one thread write:
  *   0. SUPERSEDE the run-bound turns this save ASSERTS it removed — the rows the
@@ -661,6 +672,9 @@ export const mentionStateIs = (state: "pending" | "handled", message: string, as
  *      writing a reply, so a page's copy can lack it. It is known by the question it
  *      names (`answerTo`) and by its author, whose mention on that question is "handled",
  *      and stays while the save keeps the question. A save that names it as removed and does not hold it removes it.
+ *      A QUESTION THAT STILL WAITS for an outside assistant stays too, with its answers, unless
+ *      the save names it as removed: an older copy of the chat lacks it, and no later save
+ *      could mark it again.
  *      What a save holds stays, whatever it names: an edit can name a reply that it keeps.
  *      Role and author are read from the message itself: the columns keep what was first
  *      stored under an id.
@@ -672,7 +686,7 @@ export const mentionStateIs = (state: "pending" | "handled", message: string, as
  *      durable content. While the message stays the same question, its stored marks stay,
  *      and so do its stored mentions, which name whom the marks are for: a save brings no marks. The identity metadata
  *      (role/created_at/attribution) is immutable and left as first inserted.
- *      The outside answers that the DELETE kept and the save does not contain get new
+ *      The messages that the DELETE kept and the save does not contain get new
  *      numbers with it: they stand behind the saved messages, in the order they had.
  * Returns [delete] / [delete, insert], with the supersede PREPENDED when — and
  * only when — the save carried an explicit truncation intent.
@@ -726,10 +740,13 @@ export function buildAssistantTurnMirrorReconcileQueries(args: {
 WHERE thread_id = $1
   AND id LIKE '${LEGACY_MIRROR_TURN_ID_PREFIX}%'
   AND NOT (id = ANY($2::text[]))
+  AND (id = ANY($3::text[]) OR NOT ${stillWaits('"assistant_turns".content')})
   AND (id = ANY($3::text[]) OR content->>'role' IS DISTINCT FROM 'assistant' OR content->>'authorUserId' IS NULL OR NOT EXISTS (
     SELECT 1 FROM "${schema}"."assistant_turns" AS asked
-    JOIN unnest($4::text[], $5::text[]) AS saved(id, content) ON saved.id = asked.id
-    WHERE asked.thread_id = $1 AND asked.run_id IS NULL AND ${isSameQuestion("asked.content", "saved.content::jsonb")}
+    LEFT JOIN unnest($4::text[], $5::text[]) AS saved(id, content) ON saved.id = asked.id
+    WHERE asked.thread_id = $1 AND asked.run_id IS NULL
+      AND ((${isSameQuestion("asked.content", "saved.content::jsonb")})
+        OR (NOT (asked.id = ANY($2::text[] || $3::text[])) AND ${stillWaits("asked.content")}))
       AND asked.content->>'id' = "assistant_turns".content->>'answerTo'
       AND ${mentionStateIs("handled", "asked.content", `("assistant_turns".content->>'authorUserId')`)}
   ))`,

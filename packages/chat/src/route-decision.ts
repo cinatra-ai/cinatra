@@ -173,15 +173,17 @@ export function decideMessageRouting(input: RouteDecisionInput): MessageRoutingR
   const handleMap = broadcastContext?.handleMap ?? {};
 
   if (tagged.length > 0) {
-    // Broadcast: fire every non-paused tagged assistant; Cinatra also replies
-    // unless paused. Unchanged from the retired broadcast branch (the
+    // Broadcast: fire every non-paused tagged outside assistant; Cinatra also replies
+    // unless paused (the
     // silent-reply-bug fix: an explicit human/unresolved mention still honors
     // pausedParticipants + taggedAssistantUserIds).
     const activeExternalIds = tagged.filter((id) => !paused.includes(id));
     const externalMentions: Mention[] = activeExternalIds
       .map((id): Mention | null => {
         const handle = handleMap[id];
-        return handle ? { handle, assistantUserId: id, offset: 0, length: 0 } : null;
+        // An assistant that answers in the chat is told by no mark: nothing outside polls for it.
+        const delivery = handle && deliveryFor({ assistantUserId: id, handle, packageName: null });
+        return delivery === "webhook" || delivery === "mcp-poll" ? { handle, assistantUserId: id, offset: 0, length: 0 } : null;
       })
       .filter((m): m is Mention => m !== null);
     // The host is paused when the client listed EITHER its principal id (an

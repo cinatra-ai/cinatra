@@ -357,6 +357,16 @@ describe("who answers a message, and which outside assistant is told on it", () 
     expect(writes.tell).not.toHaveBeenCalled();
   });
 
+  it("tells no assistant that answers in the chat itself, also when it takes part", async () => {
+    // red-first-expect: to deeply equal
+    const routing = await who("what is new?", MINE, ASKED, ["id-inside", "id-acme"]);
+    expect(routing).toMatchObject({ shouldCallLlm: true, externalMentions: [mention("acme")] });
+    expect(writes.tell.mock.calls).toEqual([told(MINE, { ownerUserId: "user-1" }, "what is new?", "acme")]);
+    writes.tell.mockClear();
+    expect(await who("what is new?", MINE, ASKED, ["id-inside"])).toMatchObject({ shouldCallLlm: true, externalMentions: undefined });
+    expect(writes.tell).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["the chat is of another person", "@acme hi", OF_ANOTHER, ASKED], ["the chat is of another team", "@acme hi", OF_ANOTHER_TEAM, ASKED],
     ["there is no chat", "@acme hi", null, ASKED], ["the chat is not stored", "@acme hi", "not-stored", ASKED],

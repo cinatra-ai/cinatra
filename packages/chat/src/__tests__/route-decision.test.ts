@@ -286,7 +286,7 @@ describe("decideMessageRouting — the turn always answers (the retired @chatgpt
   it("an unknown handle STILL honors tagged broadcast participants (silent-reply-bug fix)", () => {
     const r = decideMessageRouting({
       classified: [unresolved("alice")],
-      deliveryFor: NO_DELIVERY,
+      deliveryFor: deliveryFrom({ "sb-1": "webhook" }),
       cinatraHostId: "cin-host",
       broadcastContext: {
         taggedAssistantUserIds: ["sb-1"],
@@ -303,11 +303,11 @@ describe("decideMessageRouting — the turn always answers (the retired @chatgpt
   });
 });
 
-describe("decideMessageRouting — broadcast branch (unchanged)", () => {
+describe("decideMessageRouting — broadcast branch", () => {
   it("tagged participants, Cinatra paused by the legacy sentinel → external fire only, no host reply", () => {
     const r = decideMessageRouting({
       classified: [],
-      deliveryFor: NO_DELIVERY,
+      deliveryFor: deliveryFrom({ "sb-1": "webhook" }),
       cinatraHostId: CINATRA_HOST_ID,
       broadcastContext: {
         taggedAssistantUserIds: ["sb-1"],
@@ -329,7 +329,7 @@ describe("decideMessageRouting — broadcast branch (unchanged)", () => {
     // anyway — the same identify-the-host-by-principal class as the mention split.
     const r = decideMessageRouting({
       classified: [],
-      deliveryFor: NO_DELIVERY,
+      deliveryFor: deliveryFrom({ "sb-1": "webhook" }),
       cinatraHostId: CINATRA_HOST_ID,
       broadcastContext: {
         taggedAssistantUserIds: ["sb-1"],
@@ -344,10 +344,23 @@ describe("decideMessageRouting — broadcast branch (unchanged)", () => {
     ]);
   });
 
+  it("fires only the tagged participants behind an outside service, by webhook or by poll", () => {
+    // red-first-expect: to deeply equal
+    const tagged = ["wh-1", "in-1", "pl-1", "no-1", CINATRA_HOST_ID];
+    const r = decideMessageRouting({
+      classified: [],
+      deliveryFor: deliveryFrom({ "wh-1": "webhook", "in-1": "host-runtime", "pl-1": "mcp-poll", [CINATRA_HOST_ID]: "host-runtime" }),
+      cinatraHostId: CINATRA_HOST_ID,
+      broadcastContext: { taggedAssistantUserIds: tagged, pausedParticipants: [], handleMap: Object.fromEntries(tagged.map((id) => [id, id])) },
+    });
+    expect(r.externalMentions?.map((m) => m.assistantUserId)).toEqual(["wh-1", "pl-1"]);
+    expect(r).toMatchObject({ shouldCallLlm: true, isBroadcast: true, hostAssistantUserId: CINATRA_HOST_ID });
+  });
+
   it("tagged participant paused → dropped from the broadcast set", () => {
     const r = decideMessageRouting({
       classified: [],
-      deliveryFor: NO_DELIVERY,
+      deliveryFor: deliveryFrom({ "sb-1": "webhook" }),
       cinatraHostId: "cin-host",
       broadcastContext: {
         taggedAssistantUserIds: ["sb-1"],

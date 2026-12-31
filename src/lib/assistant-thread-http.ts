@@ -105,7 +105,8 @@ type ThreadSummary = {
 };
 
 /** The assistants that a save may name as taking part: those that are stored already, and
- *  those that its caller may see. */
+ *  those that its caller may see. When that cannot be read, nobody is added and the chat is
+ *  still saved. */
 async function allowedParticipants(
   threadId: string,
   named: readonly unknown[],
@@ -114,8 +115,12 @@ async function allowedParticipants(
   const persisted = named.length > 0 ? reconstructThreadPayload(threadId)?.taggedAssistantUserIds : undefined;
   const allowed = new Set<unknown>(Array.isArray(persisted) ? persisted : []);
   if (named.some((id) => !allowed.has(id))) {
-    const visible = await readAssistantRegistryForActor(await resolveAssistantAudienceContext(caller));
-    for (const { assistantUserId } of visible) if (assistantUserId) allowed.add(assistantUserId);
+    try {
+      const visible = await readAssistantRegistryForActor(await resolveAssistantAudienceContext(caller));
+      for (const { assistantUserId } of visible) if (assistantUserId) allowed.add(assistantUserId);
+    } catch (error) {
+      console.error("[assistant-threads] the assistants of the caller could not be read:", error);
+    }
   }
   return named.filter((id) => allowed.has(id));
 }
@@ -359,9 +364,9 @@ export async function handleSaveAssistantThreadForWidget(
 
   // OMISSION IS A MUTATION HERE, so the fields this caller does not own are
   // CARRIED FORWARD rather than left out (codex round 1). The mirror upsert
-  // writes `scalars` WHOLESALE from the payload, so a body that simply omitted
-  // them would erase the thread's `/chat` render state (the tagged assistants,
-  // the Slack mode) on every widget turn. The project is stated as it is stored;
+  // writes `scalars` WHOLESALE from the payload (but for the tagged assistants, which
+  // only grow), so a body that simply omitted them would erase the thread's `/chat`
+  // render state (the Slack mode) on every widget turn. The project is stated as it is stored;
   // the upsert keeps it for a payload that names none. The values come from the
   // PERSISTED row, never from the request: the caller cannot set them and
   // cannot clear them.

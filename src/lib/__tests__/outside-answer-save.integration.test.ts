@@ -123,8 +123,8 @@ async function elsewhere(run: () => void): Promise<boolean> {
 }
 
 /** Waits until this many calls wait for a lock in the schema of the suite. */
-async function untilWaiting(count: number): Promise<void> {
-  await expect.poll(async () => (await admin.query(
+async function untilWaiting(count: number, by = admin): Promise<void> {
+  await expect.poll(async () => (await by.query(
     "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%' || $1 || '%'", [SCHEMA],
   )).rowCount, { timeout: 20_000 }).toBe(count);
 }
@@ -729,9 +729,98 @@ describe.skipIf(!RUN)("an outside assistant is told by the server (real Postgres
     expect(offered("edited")).toBe(0);
   });
 
+  // A save that the page sent before it knew: it holds the list from before, or none at all.
+  it("everyone who takes part stays when an older copy of the chat is saved after the tell", async () => {
+    await save(chat("older", [asked], { taggedAssistantUserIds: ["first"], slackMode: true }));
+    expect(tell("older")).toBe(true);
+    const both = ["first", OTHER];
+    for (const older of [{ taggedAssistantUserIds: ["first"] }, { taggedAssistantUserIds: [] }, {}, { taggedAssistantUserIds: [OTHER] }]) {
+      await save(chat("older", [asked, reply], older));
+      expect(stored("older").taggedAssistantUserIds).toEqual(both);
+    }
+    // The other states of the page are still the ones of the last save, and a new assistant is added.
+    expect(stored("older").slackMode).toBeUndefined();
+    await save(chat("older", [asked], { taggedAssistantUserIds: ["third", "first"], slackMode: false }));
+    expect(stored("older")).toMatchObject({ taggedAssistantUserIds: [...both, "third"], slackMode: false });
+  });
+
+  it("everyone who takes part stays when the older copy is saved at the same moment as the tell", async () => {
+    await save(chat("meet", [asked], { taggedAssistantUserIds: ["first"] }));
+    await other.query("BEGIN");
+    for (const q of inheritance.buildAssistantThreadMirrorQueries({
+      schemaName: SCHEMA, thread: chat("meet", [asked, reply], { taggedAssistantUserIds: ["first"] }), explicitMirrorOrgId: null,
+    })) await other.query(q.text, q.values);
+    const call = elsewhere(() => void tell("meet"));
+    await untilWaiting(1);
+    await other.query("COMMIT");
+    expect(await call).toBe(true);
+    await save(chat("meet", [asked, reply], { taggedAssistantUserIds: ["first"] }));
+    expect(stored("meet").taggedAssistantUserIds).toEqual(["first", OTHER]);
+    expect(offered("meet")).toBe(1);
+  });
+
+  it("everyone who takes part stays when the older copy waits for the tell", async () => {
+    await save(chat("behind", [asked], { taggedAssistantUserIds: ["first"] }));
+    const watch = new Client({ connectionString: CONNECTION, connectionTimeoutMillis: 5_000 });
+    await watch.connect();
+    onTestFinished(() => watch.end());
+    h.taken = [];
+    void tell("behind");
+    const [call] = h.taken;
+    h.taken = null;
+    await other.query("BEGIN");
+    for (const q of call.queries) await other.query(q.text, q.values);
+    const late = save(chat("behind", [asked, reply], { taggedAssistantUserIds: ["first"] }));
+    await untilWaiting(1, watch);
+    await other.query("COMMIT");
+    await late;
+    expect(stored("behind").taggedAssistantUserIds).toEqual(["first", OTHER]);
+    expect(offered("behind")).toBe(1);
+  });
+
+  // Another page of the same chat has not read the message yet and saves its own copy.
+  it("a message that waits stays when an older copy of the chat that lacks it is saved", async () => {
+    const [before, later]: Message[] = [{ id: "u0", role: "user", content: "hello" }, { id: "u2", role: "user", content: "and me?" }];
+    await save(chat("lacks", [before, asked]));
+    expect(tell("lacks", { assistantUserIds: [OTHER, "second"] })).toBe(true);
+    expect(await answerNow("lacks", "one", "second")).toBe(true);
+    const text = () => stored("lacks").messages.map((m) => m.content);
+    await save(chat("lacks", [before, later]));
+    expect(text()).toEqual([before.content, later.content, asked.content, "one"]);
+    expect([offered("lacks"), offered("lacks", "second")]).toEqual([1, 0]);
+    // The page that sent it saves its whole copy: the order is the one of that copy.
+    await save(chat("lacks", [before, asked, later]));
+    expect(text()).toEqual([before.content, asked.content, later.content, "one"]);
+    expect(stored("lacks").messages[1].mentionState).toEqual({ [OTHER]: "pending", second: "handled" });
+    expect(await answerNow("lacks", "two")).toBe(true);
+    // Answered, it waits no more: a copy that lacks it takes it away, with its answers, as any other message.
+    await save(chat("lacks", [before]));
+    expect(text()).toEqual([before.content]);
+  });
+
+  it("a message that waits goes with its answers when a save names it as removed", async () => {
+    await save(chat("lifted", [asked]));
+    tell("lifted", { assistantUserIds: [OTHER, "second"] });
+    expect(await answerNow("lifted", "one", "second")).toBe(true);
+    await save(chat("lifted", [reply], { removedMessageIds: ["u1"] }));
+    expect(ids("lifted")).toEqual(["a1"]);
+    expect(offered("lifted")).toBe(0);
+  });
+
   it("a mark that is no mark and a list that is no list stand in nobody's way", async () => {
     // red-first-expect: is not a function
-    await saveMarked(chat("oddities", [{ ...asked, mentionState: ["x"], mentions: "y" }], { taggedAssistantUserIds: "z" }));
+    await saveMarked(chat("oddities", [{ ...asked, mentionState: ["x"], mentions: "y" }], { taggedAssistantUserIds: ["z"] }));
+    // No save stores such a list, so it goes in by hand; the tell mends it, and a save does too.
+    for (const list of ['"z"', '{"z": 1}', "null"]) {
+      const spoil = () => admin.query(`UPDATE "${SCHEMA}"."assistant_threads" SET scalars = jsonb_build_object('taggedAssistantUserIds', $1::jsonb) WHERE id = 'oddities'`, [list]);
+      await spoil();
+      await save(chat("oddities", [asked], { taggedAssistantUserIds: ["first"] }));
+      expect(stored("oddities").taggedAssistantUserIds).toEqual(["first"]);
+      await spoil();
+      expect(tell("oddities")).toBe(true);
+      expect(stored("oddities").taggedAssistantUserIds).toEqual([OTHER]);
+    }
+    await admin.query(`UPDATE "${SCHEMA}"."assistant_turns" SET content = content || '{"mentionState": ["x"], "mentions": "y"}' WHERE thread_id = 'oddities'`);
     expect(tell("oddities")).toBe(true);
     expect(stored("oddities").messages[0]).toMatchObject({ mentions: [MENTION], mentionState: { [OTHER]: "pending" } });
     expect(stored("oddities").taggedAssistantUserIds).toEqual([OTHER]);
