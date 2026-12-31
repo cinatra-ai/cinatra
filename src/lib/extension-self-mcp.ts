@@ -179,6 +179,17 @@ async function resolveCallerBoundIdentity(
 }
 
 /**
+ * A tool of the host has no registration object of its own: its entry of the captured map, made anew by each
+ * registration pass, stands for it, so a confirmed call runs the function that was checked (cinatra#6324).
+ */
+function pinnedToEntry(
+  entry: CapturedHostPrimitive,
+  target: NonNullable<PlannedPrimitive["dispatchTarget"]>,
+): NonNullable<PlannedPrimitive["dispatchTarget"]> {
+  return target.kind === "host" ? { ...target, registration: entry } : target;
+}
+
+/**
  * The current planned owner and outward declaration of a host primitive, bound
  * to the caller of the current request frame as `callHostPrimitive` binds it
  * (cinatra#6324: the resume of a held outward call checks them against the
@@ -193,7 +204,7 @@ export async function readCallerBoundToolPlan(primitiveName: string): Promise<{
   if (!captured) return null;
   const identity = await resolveCallerBoundIdentity(captured.planned);
   if (!identity?.dispatchTarget) return null;
-  return { dispatchTarget: identity.dispatchTarget, declaredOutward: identity.declaredOutward };
+  return { dispatchTarget: pinnedToEntry(captured, identity.dispatchTarget), declaredOutward: identity.declaredOutward };
 }
 
 /**
@@ -276,7 +287,7 @@ export async function callHostPrimitive(
     // What serves the call when that line is reached: the planned target, or the one a dispatch below is pinned to.
     let runs = captured.planned.dispatchTarget;
     const starts = (stillRegistered = true) => {
-      if (stillRegistered) markOutwardHoldReleaseStarted(primitiveName, runs);
+      if (stillRegistered) markOutwardHoldReleaseStarted(primitiveName, runs && pinnedToEntry(captured, runs));
     };
     // (a) THE SHARED EVALUATOR — parity with the live transport's registration
     // choke point and call-time guard: the same pure function, the same planned

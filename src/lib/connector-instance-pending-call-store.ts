@@ -1487,8 +1487,8 @@ export function outwardHoldReleaseAwaits(toolName: string): boolean {
 
 /**
  * Says that the handler of the released call of `toolName` starts now, served by `runs`; nothing for any other call.
- * It throws, so that the handler does not start, when `runs` is not what the call was checked against: an extension's
- * tool is the very registration that was checked, never a later one under the same name (cinatra#6324).
+ * It throws, so that the handler does not start, when `runs` is not what the call was checked against: the tool is the
+ * very registration that was checked, never a later one under the same name (cinatra#6324).
  */
 export function markOutwardHoldReleaseStarted(toolName: string, runs: PrimitiveDispatchTarget | null): void {
   const state = releaseStorage.getStore();
@@ -1501,7 +1501,7 @@ export function markOutwardHoldReleaseStarted(toolName: string, runs: PrimitiveD
       runs.packageName === checked.packageName &&
       runs.name === checked.name &&
       runs.version === checked.version &&
-      (checked.kind === "host" || runs.registration === checked.registration));
+      runs.registration === checked.registration);
   if (!same) throw new Error(`target_changed: "${toolName}" is no longer served by the registration that was checked`);
   startedReleases.add(state.source);
 }

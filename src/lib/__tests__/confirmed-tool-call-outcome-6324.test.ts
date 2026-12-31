@@ -269,6 +269,31 @@ it.each(["session", "chat"] as const)(
   },
 );
 
+describe.each(["session", "chat"] as const)("a confirmed %s call of a tool of the host (cinatra#6324)", (surface) => {
+  it("runs the registration that was checked", async () => {
+    expect(await confirm(HOST, surface)).toMatchObject({ status: "executed" });
+    expect(hoisted.ran).toEqual(["host"]);
+  });
+
+  it("is told as not executed, with no function run, when the tool is registered anew between the check and the call", async () => {
+    const registeredAnew = (async (name: string) => {
+      const plan = await readCallerBoundToolPlan(name);
+      // The same owner, name and version with another function, as after the next registration pass.
+      register(HOST, { kind: "host", packageName: "@cinatra-ai/host" }, async () => {
+        hoisted.ran.push("replacement");
+        return { structuredContent: { ok: true } };
+      });
+      bumpActivationGeneration("hot-update", "@acme/records");
+      return plan;
+    }) as typeof readCallerBoundToolPlan;
+    const end = await confirm(HOST, surface, {
+      hostPrimitives: { callHostPrimitive, readCallerBoundToolPlan: registeredAnew },
+    });
+    expect(end).toMatchObject({ status: "failed", failureCode: "error" });
+    expect(hoisted.ran).toEqual([]);
+  });
+});
+
 it("leaves a call that nobody confirmed on the captured function (cinatra#6324)", async () => {
   await expect(callHostPrimitive(OWN, {})).resolves.toEqual({ ok: true });
   expect(hoisted.ran).toEqual(["captured"]);
