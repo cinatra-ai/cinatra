@@ -100,11 +100,11 @@ const write = async (key = "k-1") =>
   createExtensionHostContext("@example/connector", ["objects"]).objects.write(TYPE, { key });
 const inFrame = <T>(frame: object, run: () => Promise<T>) => mcpRequestContextStorage.run(frame as never, run);
 const rows = () => [...store.values()].map((row) => [row.ownerLevel, row.ownerId, row.visibility]);
-const read = (userId: string, objectId: string, teamIds: string[] = []) =>
+const read = (userId: string, objectId: string, teamIds: string[] = [], projectGrants: object[] = []) =>
   createObjectsPrimitiveHandlers()["objects_get"]({
     primitiveName: "objects_get",
     input: { objectId },
-    actor: actorContextToObjectsEnvelope({ ...human(userId), teamIds } as never),
+    actor: actorContextToObjectsEnvelope({ ...human(userId), teamIds, projectGrants } as never),
     mode: "agentic",
   } as never) as Promise<{ object: unknown }>;
 
@@ -216,21 +216,37 @@ describe("a record an extension writes inside an agent run", () => {
   it("of a team run is not read back by a person who has left that team", async () => {
     const port = () => createExtensionHostContext("@example/connector", ["objects"]).objects;
     const saved = await inFrame(run("team", "team-1"), () => port().write(TYPE, { key: "k-1" }));
+    expect(await inFrame(run("team", "team-1"), () => port().read(TYPE, saved.id))).toBeTruthy();
     host.teams = ["team-2"];
     expect(await inFrame(run("team", "team-1"), () => port().read(TYPE, saved.id))).toBeNull();
   });
 
-  // The person has both teams and a grant on the project; a run reads back what its own scope names.
+  // The person reads this row outside a run, on the team membership. The run reads it on its
+  // project grant; its scope names no team, so the membership alone opens nothing.
+  it("of a project run is not read back on a team membership its scope does not name", async () => {
+    const port = () => createExtensionHostContext("@example/connector", ["objects"]).objects;
+    const saved = await inFrame(run("team", "team-1"), () => port().write(TYPE, { key: "k-1" }));
+    Object.assign(store.get(saved.id)!, { ownerLevel: "team", ownerId: "team-2", visibility: "team", projectId: "project-1" });
+    const reread = () => inFrame(run("project", "project-1"), () => port().read(TYPE, saved.id));
+    expect(await reread()).toBeTruthy();
+    host.grants = [];
+    expect((await read("user-1", saved.id, host.teams)).object).toBeTruthy();
+    expect(await reread()).toBeNull();
+  });
+
+  // Outside a run the person reads every one of these rows, so that only the run's scope can refuse.
   it.each([
     ["an organization", "organization", "org-1", { ownerLevel: "team", ownerId: "team-2", visibility: "team" }],
     ["an organization", "organization", "org-1", { ownerLevel: "user", ownerId: "user-1", visibility: "private" }],
     ["an organization", "organization", "org-1", { ownerLevel: "user", ownerId: "user-1", visibility: "private", projectId: "project-1" }],
-    ["a project", "project", "project-1", { ownerLevel: "team", ownerId: "team-2", visibility: "team", projectId: "project-1" }],
+    ["a project", "project", "project-1", { ownerLevel: "team", ownerId: "team-2", visibility: "team", projectId: "project-2" }],
+    ["a project", "project", "project-1", { ownerLevel: "user", ownerId: "user-1", visibility: "private", projectId: "project-2" }],
   ])("is not read back by %s run beyond its scope (%#)", async (_name, tier, id, scope) => {
     const port = () => createExtensionHostContext("@example/connector", ["objects"]).objects;
     const saved = await inFrame(run("team", "team-1"), () => port().write(TYPE, { key: "k-1" }));
     Object.assign(store.get(saved.id)!, scope);
-    if (tier === "project") host.grants = [];
+    host.grants = [grant("write"), { ...grant("write"), projectId: "project-2" }];
+    expect((await read("user-1", saved.id, host.teams, host.grants)).object).toBeTruthy();
     expect(await inFrame(run(tier, id), () => port().read(TYPE, saved.id))).toBeNull();
   });
 
