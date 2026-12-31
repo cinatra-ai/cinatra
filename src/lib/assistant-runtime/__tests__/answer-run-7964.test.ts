@@ -170,6 +170,7 @@ const ask = (runProducer: Asked["runProducer"], signal?: AbortSignal) => streamA
 /** Plays one case, and gives what each step brought. */
 async function play(steps: string[]): Promise<Array<[string, string, string]>> {
   const kept: Event[] = [];
+  /** The readings that are open. */
   const readings = new Set<AbortSignal>();
   const page = new AbortController();
   const does = { append: "takes", reads: "well", expires: true, rows: "takes" };
@@ -207,25 +208,29 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
     signal.addEventListener("abort", wake, { once: true });
     readings.add(signal);
     if (signal.aborted) gets.push("read again");
-    for (;;) {
-      if (does.reads === "never") throw new Error("redis away");
-      if (does.reads === "hangs") await new Promise(() => {});
-      if (signal.aborted) return;
-      if (does.reads === "breaks" || does.reads === "ends") {
-        const how = does.reads;
-        does.reads = "well";
-        if (how === "breaks") throw new Error("redis away");
-        return;
+    try {
+      for (;;) {
+        if (does.reads === "never") throw new Error("redis away");
+        if (does.reads === "hangs") await new Promise(() => {});
+        if (signal.aborted) return;
+        if (does.reads === "breaks" || does.reads === "ends") {
+          const how = does.reads;
+          does.reads = "well";
+          if (how === "breaks") throw new Error("redis away");
+          return;
+        }
+        if (at === kept.length) {
+          await new Promise<void>((resolve) => { woken = [...woken, resolve]; });
+          continue;
+        }
+        if (does.reads === "slow") await wait(6_000);
+        const event = kept[at]!;
+        at += 1;
+        yield { id: `${at}-0`, event };
+        if (event.type === "RUN_FINISHED" || event.type === "RUN_ERROR") return;
       }
-      if (at === kept.length) {
-        await new Promise<void>((resolve) => { woken = [...woken, resolve]; });
-        continue;
-      }
-      if (does.reads === "slow") await wait(6_000);
-      const event = kept[at]!;
-      at += 1;
-      yield { id: `${at}-0`, event };
-      if (event.type === "RUN_FINISHED" || event.type === "RUN_ERROR") return;
+    } finally {
+      readings.delete(signal);
     }
   });
   store.appendAssistantTurn.mockReturnValue({ id: "turn-1" });
