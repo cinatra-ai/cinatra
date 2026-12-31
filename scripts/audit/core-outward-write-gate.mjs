@@ -18,7 +18,7 @@
  * PROJECT_TABLES counts too, as `table <name>`; a further one in the same file as `table <name> #2`
  * (cinatra#8001). So does a table for tasks (TASK_NAMES with one of
  * TASK_FIELDS), as `task table <name>`. Both are read from drizzle and from the `CREATE TABLE` texts of a
- * file. So does each place that declares an operation of TASK_OPERATIONS or takes
+ * `.ts` or `.tsx` file. So does each place that declares an operation of TASK_OPERATIONS or takes
  * one out of an object, as `operation <name>`. A type for tasks fails too, as `type <name>`, with a name or without one; it cannot be listed.
  *
  * THE LIST (core-outward-write-gate.recorded.json). `allowed`: files that may hold the import, each
@@ -54,13 +54,10 @@ export const WRITERS = Object.freeze({
   invokeConnectorInstanceTool: "src/lib/connector-instance-invoker.ts",
   callConnectorInstanceMcpTool: "src/lib/connector-instance-mcp-transport.ts",
   sendPlatformEmail: "src/lib/email-system.ts",
-  sendEmailThroughSystem: "src/lib/email-system.ts",
   syncRunTriggerPmTask: "src/lib/pm-integration-providers.ts",
   deleteRunTriggerPmTask: "src/lib/pm-integration-providers.ts",
   pushSkillStoreToGitHub: "packages/skills/src/github.ts",
-  deliverOutbound: "packages/webhooks/src/outbound.ts",
   googleApiFetch: "packages/google-oauth-connection/src/index.ts",
-  deliverMentionWebhook: "src/lib/assistant-webhook.ts",
 });
 
 /** The connector contracts that can write: their types, their capability ids and the functions that hand out a client. */
@@ -153,6 +150,7 @@ const DRIZZLE = "drizzle-orm/pg-core";
  * The tables a file declares through drizzle, `{ name, columns }`: a call of `pgTable`, or of `table` on
  * `pgSchema(...)` or on a `const` that holds it, with the name written out. What `pgTable`, `pgSchema` and
  * the `const` stand for is read in the scope of the call, so the same name elsewhere in the file changes nothing.
+ * A `.d.ts` file only declares and runs nothing, so it has no table.
  */
 function tablesOf({ file, text }) {
   if (/\.d\.ts$/.test(file) || !text.includes(DRIZZLE)) return [];
@@ -229,7 +227,7 @@ function sqlTables(sql) {
 /**
  * The tables a file makes by SQL text, `{ name, columns }`: each text and each template that holds a
  * `CREATE TABLE`. A `const` of the file with a written-out text that is put into a template is read as that
- * text; any other value stands as `${...}`, as the file writes it.
+ * text; any other value stands as `${...}`, as the file writes it. A `.d.ts` file has no table here either.
  */
 function textTablesOf({ file, text }) {
   if (/\.d\.ts$/.test(file) || !/create/i.test(text) || !/table/i.test(text)) return [];
@@ -256,9 +254,11 @@ const TASK_WORDS = new Set([...TASK_NAMES, ...TASK_FIELDS].map(plain));
 const forTasks = (columns) => [TASK_NAMES, TASK_FIELDS].every((names) => names.some((n) => columns.some((c) => plain(c) === plain(n))));
 /** The columns of a drizzle table: each key, and the database name its column is given (`text("due_date")`). */
 function columnNames(columns) {
-  let body = columns;
-  if (body && ts.isArrowFunction(body)) body = ts.isBlock(body.body) ? body.body.statements.find(ts.isReturnStatement)?.expression : body.body;
-  while (body && ts.isParenthesizedExpression(body)) body = body.expression;
+  let body = columns && ts.skipOuterExpressions(columns); // brackets, `as` and `satisfies`
+  if (body && (ts.isArrowFunction(body) || ts.isFunctionExpression(body))) {
+    const given = ts.isBlock(body.body) ? body.body.statements.find(ts.isReturnStatement)?.expression : body.body;
+    body = given && ts.skipOuterExpressions(given);
+  }
   if (!body || !ts.isObjectLiteralExpression(body)) return [];
   return body.properties.flatMap((p) => {
     let call = p.initializer; // `text("a").notNull()`: the innermost call makes the column
@@ -267,16 +267,28 @@ function columnNames(columns) {
   });
 }
 const DECLARES = [ts.isFunctionDeclaration, ts.isFunctionExpression, ts.isMethodDeclaration, ts.isMethodSignature, ts.isPropertyDeclaration, ts.isPropertySignature, ts.isPropertyAssignment, ts.isShorthandPropertyAssignment, ts.isGetAccessorDeclaration, ts.isSetAccessorDeclaration, ts.isPropertyAccessExpression];
-/** Whether a variable is declared with a function as its value. */
-const holdsFunction = (n) => {
-  const value = ts.isVariableDeclaration(n) && n.initializer && ts.skipOuterExpressions(n.initializer);
-  return Boolean(value) && (ts.isArrowFunction(value) || ts.isFunctionExpression(value));
+const EITHER = [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken];
+const ASSIGNS = [ts.SyntaxKind.EqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.BarBarEqualsToken, ts.SyntaxKind.AmpersandAmpersandEqualsToken];
+const LAST = [...EITHER, ...ASSIGNS, ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.CommaToken];
+/** Whether a value can be a function that is written in it: the value itself, or a side of a fallback or a choice. */
+const isFunction = (n) => {
+  const value = ts.skipOuterExpressions(n);
+  if (ts.isConditionalExpression(value)) return isFunction(value.whenTrue) || isFunction(value.whenFalse);
+  if (!ts.isBinaryExpression(value)) return ts.isArrowFunction(value) || ts.isFunctionExpression(value);
+  const operator = value.operatorToken.kind;
+  return (LAST.includes(operator) && isFunction(value.right)) || (EITHER.includes(operator) && isFunction(value.left));
 };
-/** The operation a node declares or takes out of an object. Of the variables only one that is declared with a function is read. */
+/** The variable that a node gives a function, where it is declared or later. */
+const givenFunction = (n) => {
+  if (ts.isVariableDeclaration(n)) return n.initializer && isFunction(n.initializer) ? n.name : undefined;
+  const gives = ts.isBinaryExpression(n) && ASSIGNS.includes(n.operatorToken.kind) && isFunction(n.right);
+  return gives ? ts.skipOuterExpressions(n.left) : undefined;
+};
+/** The operation a node declares or takes out of an object. Of the variables only one that gets a function is read. */
 function operationAt(n) {
-  const name = DECLARES.some((is) => is(n)) || ts.isParameterPropertyDeclaration(n, n.parent) || holdsFunction(n) ? nameText(n.name)
+  const name = DECLARES.some((is) => is(n)) || ts.isParameterPropertyDeclaration(n, n.parent) ? nameText(n.name)
     : ts.isElementAccessExpression(n) ? stringText(n.argumentExpression)
-    : ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent) && !n.dotDotDotToken && !inSignatureOnly(n) ? nameInPattern(n) : undefined;
+    : ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent) && !n.dotDotDotToken && !inSignatureOnly(n) ? nameInPattern(n) : nameText(givenFunction(n));
   return TASK_OPERATIONS.includes(name) ? name : undefined;
 }
 /** What a file has of its own for the tasks of a project tool: `task table <name>`, `operation <name>` (cinatra#8001). */
@@ -436,8 +448,16 @@ export function scan(repoRoot = REPO_ROOT) {
     const name = watched.get(declared(symbol));
     return name && (isContract(name) || !(symbol.flags & ts.SymbolFlags.Alias) || !checker.getTypeOnlyAliasDeclaration(symbol)) ? name : undefined;
   };
-  /** The watched names a module declares itself. What it passes on from another file is not followed. */
-  const holds = (module) => moduleExports(module).filter((s) => declared(s).declarations?.some((d) => d.getSourceFile() === module.declarations[0].getSourceFile())).map(nameOf).filter(Boolean);
+  /** True when a module gives this export as a value: its own, or over an `export *` that is not `export type *`. */
+  const givesValue = (module, symbol, seen = new Set()) => {
+    if (!module || seen.has(module)) return false;
+    seen.add(module);
+    return module.exports.has(symbol.escapedName) || (module.exports.get("__export")?.declarations ?? [])
+      .some((d) => !d.isTypeOnly && givesValue(moduleOf(d.moduleSpecifier, fileOf(module)), symbol, seen));
+  };
+  /** The watched names a module declares or passes on, over as many files as there are. An `export *` leaves the default out. */
+  const holds = (module, overStar = false) => moduleExports(module).filter((s) => !(overStar && s.name === "default"))
+    .filter((s) => isContract(nameOf(s)) || givesValue(module, s)).map(nameOf).filter(Boolean);
 
   const waysOf = (type) => (type.isUnion() ? type.types : [type]);
   const isTypeScripts = (d) => program.isSourceFileDefaultLibrary(d.getSourceFile());
@@ -486,6 +506,8 @@ export function scan(repoRoot = REPO_ROOT) {
     const written = [checker.getStringLiteralType(key), ...(String(Number(key)) === key ? [checker.getNumberLiteralType(Number(key))] : [])];
     return !checker.getPropertyOfType(checker.getTypeFromTypeNode(part), key) && !written.some((k) => checker.isTypeAssignableTo(k, type));
   };
+  /** True for a member that these interfaces or classes write in their own body: it does not depend on their bases. */
+  const isOwnOf = (owners) => (d) => owners?.includes(ts.isParameter(d) ? d.parent.parent : d.parent);
   /** `hasUnread` for the member that a written key takes out of a type. */
   const memberUnread = (object, key, seen, open) => {
     const from = checker.getTypeFromTypeNode(object);
@@ -495,7 +517,7 @@ export function scan(repoRoot = REPO_ROOT) {
     const types = written.flatMap((d) => [d.type, ...(d.parameters ?? []).map((p) => p.type)]);
     if (open && !written.length) return true; // a member of a member that no source writes
     // What an interface or a class writes itself does not depend on its bases: only a value or a generic type on the way there counts.
-    const isOwn = written.length > 0 && written.every((d) => from.symbol?.declarations?.includes(ts.isParameter(d) ? d.parent.parent : d.parent));
+    const isOwn = written.length > 0 && written.every(isOwnOf(from.symbol?.declarations));
     const keys = [key, ...seen.keys];
     // What a mapped type gives is written in it, not in the type it maps over.
     if (from.symbol?.declarations?.some((d) => ts.isMappedTypeNode(d) && !isTypeScripts(d))) return open || hasUnread(object, { ...seen, keys });
@@ -557,7 +579,7 @@ export function scan(repoRoot = REPO_ROOT) {
       return [...(ts.isTypeAliasDeclaration(d) ? [d.type] : seen.onTheWay ? [] : bases), ...members].some((part) => hasUnread(part, seen, open));
     });
   };
-  const isForTasks = (type) => waysOf(type).some((t) => forTasks(checker.getPropertiesOfType(t).filter(isField).map((m) => m.name)));
+  const isForTasks = (type, counts = isField) => waysOf(type).some((t) => forTasks(checker.getPropertiesOfType(t).filter(counts).map((m) => m.name)));
   /** True for a part of an `A & B` that is read, or of a condition that is decided: there the whole says which members there are. */
   const isPartOfRead = ({ parent }) => (ts.isIntersectionTypeNode(parent) || ts.isConditionalTypeNode(parent)
     ? !hasUnread(parent, unseen())
@@ -568,8 +590,11 @@ export function scan(repoRoot = REPO_ROOT) {
       return isForTasks(checker.getTypeFromTypeNode(n)) && !hasUnread(n, unseen()) && !isPartOfRead(n);
     }
     if (!(ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n) || ts.isClassLike(n))) return false;
-    const symbol = n.name ? checker.getSymbolAtLocation(n.name) : checker.getTypeAtLocation(n).symbol;
-    return isForTasks(checker.getDeclaredTypeOfSymbol(symbol)) && !takesUnread(symbol);
+    const symbol = n.name ? checker.getSymbolAtLocation(n.name) : n.symbol;
+    const type = checker.getDeclaredTypeOfSymbol(symbol);
+    // What an interface or a class writes in its own body is known, whatever its base or its type parameters are.
+    const isWrittenHere = (member) => isField(member) && Boolean(member.declarations?.some(isOwnOf(symbol.declarations)));
+    return isForTasks(type) && (!takesUnread(symbol) || isForTasks(type, isWrittenHere));
   };
 
   const imports = [];
@@ -604,7 +629,7 @@ export function scan(repoRoot = REPO_ROOT) {
       if (ts.isImportSpecifier(n) || ts.isExportSpecifier(n)) take(checker.getSymbolAtLocation(n.name), false);
       else if (ts.isImportClause(n) && n.name) take(checker.getSymbolAtLocation(n.name), false);
       else if (ts.isNamespaceImport(n)) takeWhole(n.parent.parent.moduleSpecifier, n.parent.isTypeOnly);
-      else if (ts.isExportDeclaration(n) && n.moduleSpecifier && !n.exportClause) for (const name of holds(moduleOf(n.moduleSpecifier, rel))) { if (!n.isTypeOnly || isContract(name)) found.add(name); }
+      else if (ts.isExportDeclaration(n) && n.moduleSpecifier && !n.exportClause) for (const name of holds(moduleOf(n.moduleSpecifier, rel), true)) { if (!n.isTypeOnly || isContract(name)) found.add(name); }
       else if (ts.isExportDeclaration(n) && n.moduleSpecifier && ts.isNamespaceExport(n.exportClause)) takeWhole(n.moduleSpecifier, n.isTypeOnly);
       else if (ts.isExternalModuleReference(n)) takeWhole(n.expression, n.parent.isTypeOnly);
       else if (ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument)) {

@@ -145,7 +145,7 @@ describe("what the check refuses in lifecycle code", () => {
   });
 
   it("each place the check reads", () => {
-    const names = ["publish-decision", "review", "agent-hitl", "agentic-run", "hitl", "run", "verification", "lifecycle", "a2ui", "schema-field"];
+    const names = ["publish-decision", "review", "agent-hitl", "agentic-run", "hitl", "run", "verification", "lifecycle", "a2ui", "schema-field", "orchestrator"];
     const places = [
       ...names.map((n) => `packages/agents/src/${n}-x.tsx`),
       "packages/agents/src/result-renderers/a/b.tsx",
@@ -173,6 +173,13 @@ describe("what the check refuses in lifecycle code", () => {
     expect(placesIn('import { D } from "../../../agents/src/result-renderers";\n', "packages/chat/src/result-renderers/x.tsx")).toEqual(["import of a run result drawing"]);
   });
 
+  it("rows and raw data of a run in the stepper of the run page", () => {
+    const file = "packages/agents/src/orchestrator-stepper-panel.tsx";
+    const drawn = "export const C = ({ rows, data }) => <><Table>{rows}</Table><pre>{JSON.stringify(data)}</pre></>;\n";
+    const r = refused(check({ files: { [file]: drawn } }));
+    for (const what of ["<Table>", "<pre>"]) expect(r).toContain(`+ ${file} :: ${what} (1 found, 0 listed)`);
+  });
+
   it("a file at any depth under the result renderers", () => {
     const file = "packages/agents/src/result-renderers/cards/detail.tsx";
     const r = check({ files: { [file]: "export const C = () => <Ui.Table />;\n" } });
@@ -187,7 +194,7 @@ describe("what the check refuses in lifecycle code", () => {
   });
 
   it("nothing outside the lifecycle files, in tests or under node_modules", () => {
-    for (const file of ["packages/agents/src/version-diff-view.tsx", "src/app/artifacts/[id]/page.tsx", "packages/agents/src/__tests__/review.tsx", "src/lib/lifecycle/a.test.ts"]) {
+    for (const file of ["packages/agents/src/version-diff-view.tsx", "packages/agents/src/instance-screens.tsx", "src/app/artifacts/[id]/page.tsx", "packages/agents/src/__tests__/review.tsx", "src/lib/lifecycle/a.test.ts"]) {
       expect(isLifecycleFile(file), file).toBe(false);
     }
     const drawn = "export const C = () => <pre>x</pre>;\n";

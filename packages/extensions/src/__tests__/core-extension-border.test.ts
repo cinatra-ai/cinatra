@@ -1654,7 +1654,7 @@ describe("core/extension border — pack-step-kind-in-core", () => {
   it("the real table has no pack-named kind and only the recorded kinds are unused", () => {
     const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
     const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
-    const keys = ["final-list-review", "scrape-schema-review", "wayflow-setup-form"].map((k) => `packages/agents/src/register-default-renderers.ts::${k}`);
+    const keys = ["wayflow-setup-form"].map((k) => `packages/agents/src/register-default-renderers.ts::${k}`);
     for (const rule of ["pack-step-kind-in-core", "unused-step-kind"]) {
       const expected = rule === "unused-step-kind" ? keys : [];
       expect(doc.rules).toContain(rule);
@@ -9651,7 +9651,8 @@ describe("core/extension border — more vendor name positions", () => {
   const FUNCTION = "vendor-name-in-local-function";
   const VALUE = "vendor-name-in-permitted-value";
   const ARGUMENT = "vendor-name-in-call-argument";
-  const rules = [MEMBER, HOST, FOLDER, IMPORT, CONSTANT, FUNCTION, VALUE, ARGUMENT];
+  const OBJECT = "vendor-name-in-call-object";
+  const rules = [MEMBER, HOST, FOLDER, IMPORT, CONSTANT, FUNCTION, VALUE, ARGUMENT, OBJECT];
   const inspect = inspectVendorPositions;
   const scan = (rule: string, files: Record<string, string>) =>
     inspect(files).violations.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
@@ -10361,6 +10362,8 @@ describe("core/extension border — more vendor name positions", () => {
     `${ARGUMENT}::packages/skills/src/skill-source.ts::argument github: of startsWith carries github`,
     `${ARGUMENT}::packages/skills/src/mcp/client/deterministic-client.ts::argument skills_packages_install_from_github of invoke carries github`,
     ...["ARCHIVE_HOSTS", "OWNER_PATTERN", "REPO_PATTERN", "SYNC_MARKER"].map((name) => `${CONSTANT}::packages/skills/src/github.ts::constant GITHUB_${name} carries github`),
+    // The origin that core records for an imported agent.
+    ...["agent-creation-request-handlers", "handlers"].map((name) => `${OBJECT}::packages/agents/src/mcp/${name}.ts::object value github of updateAgentTemplateOrigin carries github`),
     ...["cloneGitHubRepoToDirectory", "getGitHubSyncMarkerPath", "readGitHubSyncMarker", "writeGitHubSyncMarker"].map((name) => `${FUNCTION}::packages/skills/src/github.ts::function ${name} carries github`),
     `${FUNCTION}::packages/skills/src/extension-handler.ts::function takesLegacyGitHubRoad carries github`,
     ...["extension-handler", "index", "mcp/handlers", "skills-store", "storage/git-commit"].map((name) => `${IMPORT}::packages/skills/src/${name}.ts::imports packages/skills/src/github.ts (file github carries github)`),

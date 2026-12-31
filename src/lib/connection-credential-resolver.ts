@@ -38,6 +38,7 @@ import {
   type NangoConnectionIdentity,
 } from "@cinatra-ai/extensions/connection-identity-store";
 import {
+  addressInRecords,
   auditSentinelDeny,
   AmbiguousSharedConnectionError,
   connectionSubjectUserId,
@@ -51,7 +52,6 @@ import {
   listSavedNangoConnections,
   CINATRA_NANGO_PROVIDER_CONFIG_KEYS,
   type NangoConnectorKey,
-  type SavedNangoConnection,
 } from "@/lib/nango-system";
 
 export class NoUsableConnectionError extends AuthzError {}
@@ -65,43 +65,35 @@ export type ResolvedConnectionForUse = {
   delegated: boolean;
 };
 
-/**
- * Scope-BLIND connection-addressed blob-record read: `listSavedNangoConnections`
- * with no options returns every record for the key, so no scope filter is
- * re-implemented here. Token-vault POINTER only — never credentials.
- */
-function getSavedNangoConnectionRecord(
-  connectorKey: NangoConnectorKey,
-  connectionId: string,
-): SavedNangoConnection | null {
-  return (
-    listSavedNangoConnections(connectorKey).find((r) => r.connectionId === connectionId) ?? null
-  );
-}
-
 /** Resolve the blob address for an AUTHORIZED identity row. A live identity
- * row with no blob record HARD-FAILS (fail-closed) — never a silent skip. */
+ * row with no blob record HARD-FAILS (fail-closed) — never a silent skip.
+ * `listSavedNangoConnections` with no options returns every record for the key,
+ * so no scope filter is re-implemented here. Token-vault POINTER only — never
+ * credentials. */
 function blobAddressFor(identity: NangoConnectionIdentity): {
   providerConfigKey: string;
   connectionId: string;
 } {
   const key = identity.connectorKey as NangoConnectorKey;
-  const record = getSavedNangoConnectionRecord(key, identity.connectionId);
-  const providerConfigKey =
-    record?.providerConfigKey ?? CINATRA_NANGO_PROVIDER_CONFIG_KEYS[key];
-  if (!record) {
+  const address = addressInRecords(
+    listSavedNangoConnections(key),
+    identity.connectionId,
+    CINATRA_NANGO_PROVIDER_CONFIG_KEYS[key],
+  );
+  if (!address) {
     throw new ConnectionRecordMissingError(
       `The ${identity.connectorKey} connection ${identity.id} is registered but its ` +
         `saved-connection record is missing — reconnect the connector or remove the ` +
         `stale connection.`,
     );
   }
+  const { providerConfigKey, connectionId } = address;
   if (!providerConfigKey) {
     throw new ConnectionRecordMissingError(
       `No provider config key is known for connector "${identity.connectorKey}".`,
     );
   }
-  return { providerConfigKey, connectionId: identity.connectionId };
+  return { providerConfigKey, connectionId };
 }
 
 /**
@@ -144,8 +136,9 @@ export async function resolveConnectionForUse(input: {
     let ownPick = ownRows[0];
     if (ownRows.length > 1) {
       const blobOrder = listSavedNangoConnections(connectorKey);
+      // An empty entry of the list is no record.
       const first = blobOrder.find((record) =>
-        ownRows.some((r) => r.connectionId === record.connectionId),
+        ownRows.some((r) => r.connectionId === record?.connectionId),
       );
       ownPick = first
         ? ownRows.find((r) => r.connectionId === first.connectionId) ?? ownRows[0]

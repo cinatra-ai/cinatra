@@ -323,7 +323,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   },
   "agent_source_read": {
     description:
-      "Exploration tool — use before agent_source_write to inspect the current definition. Reads the OAS Flow file <vendor>/<packageSlug>/cinatra/oas.json from the extension source directory, in the operator's own vendor directory first, then in cinatra-ai. Only cinatra/oas.json is read: when the first directory that holds a definition file for the slug has only an old-layout file (cinatra/agent.json or agent.json), the call returns an error that names that file and the exact place to move it. Returns the parsed content and file path.",
+      "Exploration tool — use before agent_source_write to inspect the current definition. Reads the OAS Flow file <vendor>/<packageSlug>/cinatra/oas.json from the extension source directory, in the operator's own vendor directory first, then in cinatra-ai. Only cinatra/oas.json is read: when the first directory that holds a definition file for the slug has only an old-layout file (cinatra/agent.json or agent.json), the call returns an error that names that file and the exact place to move it. Returns the parsed content and file path. For platform administrators; for anyone else no file is found.",
     inputSchema: z.object({
       packageSlug: z
         .string()
@@ -419,7 +419,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         .string()
         .optional()
         .describe(
-          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-test-delivery-agent'). When provided without `content`, validate auto-loads the on-disk oas.json. Must not contain path separators.",
+          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-test-delivery-agent'). When provided without `content`, validate auto-loads the on-disk oas.json, for platform administrators; for anyone else no file is found. Must not contain path separators.",
         ),
     }),
     annotations: { title: "Validate an agent definition", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -741,11 +741,22 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     annotations: { title: "Set an agent run's trigger", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "agent_run_trigger_get": {
-    description: "Get the trigger configuration for a run.",
+    description:
+      "Get the trigger configuration of a run you may read, or null when the run has none. The error 'run not found' means that the run no longer exists, 'forbidden' that you may not read it.",
     inputSchema: z.object({
       runId: z.string().describe("ID of the run."),
     }),
     annotations: { title: "Read an agent run's trigger", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  "agent_run_trigger_list": {
+    description:
+      "List the schedules of the agent runs you may read, newest run first: one-time starts and repeated ones. runId is the id of the run that holds the schedule; it never changes, so use it as the key of the schedule. scheduledAt is the time of a one-time start (null for a repetition), cronExpression the repetition (five fields, read in timezone; null for a one-time start), nextRunAt the next start of an active schedule. state is 'active' (it will start a run), 'paused' (switched off, it can be switched on again) or 'ended' (cancelled, or a one-time start that was made or whose run ended before it). A one-time start whose time has passed but that was not made yet is overdue, not ended: its state stays 'active' and its nextRunAt is null. An ended schedule stays in the list as long as its run exists; a schedule that was removed from its run is not listed. If nextCursor is present, call again with cursor=<nextCursor> to retrieve the next page. `total` counts all schedules you may read.",
+    inputSchema: z.object({
+      limit: z.number().int().min(1).max(200).optional().describe("Max results per page (default 50, max 200)."),
+      cursor: z.string().optional().describe("Opaque cursor token from a previous response's nextCursor field. Omit to start from the first page."),
+    }),
+    outward: "none",
+    annotations: { title: "List the schedules of agent runs", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_run_trigger_delete": {
     description:

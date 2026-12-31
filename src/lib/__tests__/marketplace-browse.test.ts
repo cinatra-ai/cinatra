@@ -559,3 +559,25 @@ describe("loadPublicMarketplaceDetail", () => {
     expect(res).toEqual({ ok: false, reason: "error" });
   });
 });
+
+describe("the license of the details window", () => {
+  it.each([
+    ["the declared license, not the badge's", { license: "MIT OR Apache-2.0" }, "MIT OR Apache-2.0"],
+    ["no license when none is declared, whatever the badge says", { license: null }, null],
+  ])("gives %s", async (_case, declared, expected) => {
+    publicDetailMock.mockResolvedValue({
+      packageName: "@vendor/weather-agent",
+      name: "@vendor/weather-agent",
+      kind: "agent",
+      currentVisibility: "public",
+      commerceBadge: { text: "Open source", variant: "oss", license: "BUSL-1.1" },
+      ...declared,
+    });
+
+    const res = await loadPublicMarketplaceDetail("@vendor/weather-agent");
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.detail.license).toBe(expected);
+  });
+});

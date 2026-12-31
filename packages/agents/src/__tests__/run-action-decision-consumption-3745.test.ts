@@ -19,7 +19,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import { and, desc, eq, getTableName, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, getTableName, isNull, sql, type SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 
 import {
@@ -167,14 +167,14 @@ h.park = async (table, value) => {
 };
 
 /** The decision read, run from the query's own where and order. The one where shape known is the run and node (taken
- *  from the query's parameters) and the store's current-attempt predicate; the one order known is created_at then id,
+ *  from the query's parameters), no stop for held calls, and the store's current-attempt predicate; the one order known is created_at then id,
  *  newest first. Anything else throws. The current attempt is the run's reset generation, or no generation at all. */
 function databaseDecisionRead(rows: Row[], where: unknown, order: unknown[] | null): Row[] {
   const dialect = new PgDialect();
   const asked = dialect.sqlToQuery(where as SQL);
   const [runId, nodeId] = asked.params;
   const known = dialect.sqlToQuery(and(eq(agentRunPublishDecisions.runId, runId as string),
-    eq(agentRunPublishDecisions.nodeId, nodeId as string), CURRENT_ATTEMPT)!);
+    eq(agentRunPublishDecisions.nodeId, nodeId as string), isNull(agentRunPublishDecisions.heldCallsLeg), CURRENT_ATTEMPT)!);
   if (asked.sql !== known.sql || JSON.stringify(asked.params) !== JSON.stringify(known.params)) {
     throw Error("the stand-in cannot run this decision read's where");
   }
@@ -185,7 +185,7 @@ function databaseDecisionRead(rows: Row[], where: unknown, order: unknown[] | nu
   }
   const run = (h.tables.get(agentRuns) ?? []).find((r) => r.id === runId);
   const micros = (r: Row) => (r.createdAtMicros as number | undefined) ?? (r.createdAt as Date).getTime() * 1000;
-  const kept = rows.filter((r) => r.runId === runId && r.nodeId === nodeId && run !== undefined &&
+  const kept = rows.filter((r) => r.runId === runId && r.nodeId === nodeId && (r.heldCallsLeg ?? null) === null && run !== undefined &&
     (r.runGeneration ?? run.resetGeneration) === run.resetGeneration);
   if (order === null) return kept;
   return kept.sort((a, b) => {
@@ -352,6 +352,19 @@ describe("the person's affirmative decision for the run's action, used once", ()
     h.tables.set(agentRunPublishDecisions, []);
     await expect(consume(input())).rejects.toMatchObject({ code: "action_person_decision_missing" });
     expect(consumptions()).toEqual([]);
+  });
+
+  // red-first-expect: action_person_decision_unavailable
+  it("a released stop for held calls is no decision of the step, also when it has the step's name", async () => {
+    // cinatra#6469. Alone it permits nothing; beside the step's own decision it makes that one no less clear.
+    await loadModule();
+    const stop = decision({ id: "decision-of-a-stop", gateTaskId: "gate-task-of-a-stop", heldCallsLeg: 1 });
+    h.tables.set(agentRunPublishDecisions, [stop]);
+    await expect(consume(input())).rejects.toMatchObject({ code: "action_person_decision_missing" });
+    expect(consumptions()).toEqual([]);
+    h.tables.set(agentRunPublishDecisions, [decision(), stop]);
+    await consume(input());
+    expect(consumptions()).toEqual([expect.objectContaining({ gateId: "publish_decision:decision-1" })]);
   });
 
   it("refuses an open decision", async () => {

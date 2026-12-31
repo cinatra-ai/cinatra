@@ -545,9 +545,6 @@
     "src/app/configuration/development/__tests__/tunnel-tab.test.tsx": {
       "@cinatra-ai/tailscale-connector": 2
     },
-    "src/app/lifecycle/review-island/__tests__/island-dark-palette-3150.test.tsx": {
-      "@cinatra-ai/json-artifact": 3
-    },
     "src/app/lifecycle/review-island/__tests__/json-value-tree-scroll.test.tsx": {
       "@cinatra-ai/json-artifact": 6
     },
@@ -611,14 +608,7 @@
       "@cinatra-ai/openai-connector": 3
     },
     "src/lib/__tests__/connectors-registry-schema-config.test.ts": {
-      "@cinatra-ai/anthropic-connector": 1,
-      "@cinatra-ai/apify-connector": 1,
-      "@cinatra-ai/apollo-connector": 1,
-      "@cinatra-ai/gemini-connector": 1,
       "@cinatra-ai/github-connector": 3,
-      "@cinatra-ai/google-appointment-schedules-connector": 1,
-      "@cinatra-ai/mcp-server-connector": 1,
-      "@cinatra-ai/openai-connector": 1,
       "@cinatra-ai/tailscale-connector": 4
     },
     "src/lib/__tests__/dev-auto-setup-twenty-hook-owner-4112.test.ts": {

@@ -32,6 +32,7 @@
 // ---------------------------------------------------------------------------
 
 import { requireAdminSession } from "@/lib/auth-session";
+import { agentInstallPlace } from "./auth-policy-types";
 import {
   accessTargetToInstallPolicyForKind,
   InstallAccessTargetSchema,
@@ -648,13 +649,6 @@ async function installAtScope(
     orgId: scope.orgId,
   };
 
-  // The package's declared pack dependencies, BEFORE anything of the package
-  // itself is written (cinatra#3204 criterion 24): a dependency the registry
-  // does not carry refuses the upload here, and the missing ones the registry
-  // does carry are installed through the store's own road first.
-  const dependencyRefusal = await installMissingPackDependencies(scope, candidate, actor);
-  if (dependencyRefusal) return dependencyRefusal;
-
   const { installSuppliedCandidate } = await import("@/lib/supplied-package-install");
   const { readInstalledExtensionByIdentity } = await import(
     "@cinatra-ai/extensions/canonical-store"
@@ -671,7 +665,22 @@ async function installAtScope(
   const isSkill = candidate.kind === "skill";
 
   const installUnderLock = async (): Promise<SuppliedInstallResult> => {
-    // Decided again now that no other install can come between.
+    // Decided again now that no other install can come between, before a dependency is
+    // written.
+    const early = await decide();
+    if (early.answer === "refuse") return { ok: false, error: early.error };
+    if (early.answer === "ask") return askToReplace(candidate.packageName, early.question);
+
+    // The package's declared pack dependencies, BEFORE anything of the package
+    // itself is written (cinatra#3204 criterion 24): a dependency the registry
+    // does not carry refuses the upload here, and the missing ones the registry
+    // does carry are installed through the store's own road first. They share the
+    // package's turn, so no other install can change one before the package has it.
+    const dependencyRefusal = await installMissingPackDependencies(scope, candidate, actor);
+    if (dependencyRefusal) return dependencyRefusal;
+
+    // And once more: a run of the agent can start while its dependencies are installed,
+    // because a run takes no turn. Replacing the agent would lose it.
     const now = await decide();
     if (now.answer === "refuse") return { ok: false, error: now.error };
     if (now.answer === "ask") return askToReplace(candidate.packageName, now.question);
@@ -892,6 +901,7 @@ async function installAtScope(
         kind: accessKind,
         resourceId,
         ...(policy ? { policy } : {}),
+        ...(accessKind === "agent_template" ? { installedFor: agentInstallPlace(scope.target) } : {}),
         installedByUserId: session.user?.id ?? null,
       });
     } catch (accessErr) {

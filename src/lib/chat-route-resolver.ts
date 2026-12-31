@@ -419,8 +419,8 @@ async function resolveThreadIdByIdForContainer(
   instanceId: string | null,
   threadId: string,
 ): Promise<string | null> {
-  const { getAssistantThreadByIdInContainer } = await import("@/lib/assistant-thread-store");
-  return getAssistantThreadByIdInContainer(packageName, instanceId, threadId)?.id ?? null;
+  const { getAssistantThreadByIdInContainer } = await import("@/lib/assistant-thread-snapshot");
+  return (await getAssistantThreadByIdInContainer(packageName, instanceId, threadId))?.id ?? null;
 }
 
 /** The CURRENT actor for an implicit-default unbound lookup (cinatra#2642):
@@ -514,7 +514,7 @@ export async function readChatThreadNameForCurrentActor(threadId: string): Promi
     const actorUserId = session?.user?.id ?? "";
     if (!session || !actorUserId) return unavailable;
     const { readAssistantThreadPayloadForActor } = await import("@/lib/assistant-thread-read");
-    const payload = readAssistantThreadPayloadForActor({
+    const payload = await readAssistantThreadPayloadForActor({
       threadId,
       actorUserId,
       isPlatformAdmin: isPlatformAdmin(session),

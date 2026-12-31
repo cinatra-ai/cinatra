@@ -16,7 +16,8 @@
 // carries its own, an assistant turn resolves the THREAD's. It resolves through
 // the thread id the surface vetted as the session — never through
 // `assistant_threads.project_id`, which is mutable, and never through the live
-// membership of the person typing.
+// membership of the person typing. The stored project counts only while that
+// person can read it.
 //
 // ASSISTANTS TAKE NO CONTEXT ARTIFACTS. There is no artifact read here and the
 // injection contract has no context port, so there is no path for one to arrive
@@ -31,10 +32,14 @@
 // ---------------------------------------------------------------------------
 import "server-only";
 
+import { parseAssignmentScopeSnapshot } from "@cinatra-ai/agents/assignment-scope-snapshot";
 import { resolveAssignedSkillTier } from "@/lib/agent-assigned-skills-injection";
+import { resolveActorGrantsForUserInOrg } from "@/lib/auth-session";
+import { AuthzError } from "@/lib/authz/errors";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
+import { assertProjectReadAccess } from "@/lib/sealed-room";
 
 // ---------------------------------------------------------------------------
 // The THREAD's frozen assignment scopes, as a read (cinatra#2815 S3, epic
@@ -78,9 +83,11 @@ export type ThreadAssignmentScope = {
  */
 export function readThreadAssignmentScope(
   threadId: string,
+  preview?: (row: { owner_user_id: string | null; org_id: string | null }) => string | null,
 ): ThreadAssignmentScope | null {
-  const id = typeof threadId === "string" ? threadId.trim() : "";
-  if (id === "") return null;
+  // The id is used exactly as the caller checked it. A changed id could name a
+  // thread that nobody checked.
+  if (typeof threadId !== "string" || threadId === "") return null;
   try {
     ensurePostgresSchema();
     const schema = postgresSchema.replaceAll('"', '""');
@@ -88,17 +95,25 @@ export function readThreadAssignmentScope(
       connectionString: getPostgresConnectionString(),
       queries: [
         {
-          text: `SELECT assignment_scope_snapshot, org_id
+          text: `SELECT assignment_scope_snapshot, org_id, owner_user_id,
+                        assignment_scope_snapshot IS NULL AS can_freeze
                    FROM "${schema}"."assistant_threads" WHERE id = $1 LIMIT 1`,
-          values: [id],
+          values: [threadId],
         },
       ],
     });
     const row = res?.rows?.[0] as Record<string, unknown> | undefined;
     if (!row) return null;
     const orgId =
-      typeof row.org_id === "string" && row.org_id.trim() !== "" ? row.org_id.trim() : null;
-    return { snapshot: row.assignment_scope_snapshot ?? null, orgId };
+      typeof row.org_id === "string" && row.org_id.trim() !== "" ? row.org_id : null;
+    // SQL NULL and JSON null both decode to null. Only SQL NULL permits a freeze.
+    const snapshot = preview && row.can_freeze === true
+      ? preview({
+          owner_user_id: typeof row.owner_user_id === "string" ? row.owner_user_id : null,
+          org_id: orgId,
+        })
+      : row.assignment_scope_snapshot;
+    return { snapshot, orgId };
   } catch (err) {
     console.warn(
       "[assistant-assignment-scope] thread scope read failed — the delivery seam " +
@@ -114,10 +129,53 @@ export type AssistantAssignedSkillsDeps = {
   readThreadScope?: (threadId: string) => ThreadAssignmentScope | null;
   /** The shared assigned-skill tier. Default = the real one. NEVER re-derived. */
   resolveTier?: typeof resolveAssignedSkillTier;
+  /** The person's current grants in one organization. Default = the real read. */
+  readGrants?: typeof resolveActorGrantsForUserInOrg;
 };
+
+/** The person whose turn it is. */
+type TurnPerson = { userId: string; platformRole: "platform_admin" | "member" };
+
+/**
+ * The stored scopes, without the project unless the person can read it now.
+ * A read of the grants that fails leaves the project out too; the other scopes
+ * stay as they were stored.
+ */
+async function scopesForPerson(
+  snapshot: unknown,
+  { userId, platformRole }: TurnPerson,
+  readGrants: typeof resolveActorGrantsForUserInOrg,
+): Promise<unknown> {
+  const scopes = parseAssignmentScopeSnapshot(snapshot);
+  if (!scopes?.projectId) return snapshot;
+  const { projectId, ...others } = scopes;
+  try {
+    const projectGrants =
+      platformRole === "platform_admin" ? [] : (await readGrants(userId, scopes.orgId)).projectGrants;
+    assertProjectReadAccess({ projectGrants, platformRole }, projectId);
+    return snapshot;
+  } catch (err) {
+    if (!(err instanceof AuthzError)) {
+      console.warn(
+        "[assistant-assignment-scope] the person's rights could not be read; the turn " +
+          "proceeds without the project's skills. cause:",
+        err instanceof Error ? err.message : err,
+      );
+    }
+    return others;
+  }
+}
 
 /**
  * The assigned skill ids one assistant turn receives.
+ *
+ * `agentId` is the assistant's own package, read from its own record
+ * (`AssistantRuntimeConfig.assistantPackageName`): already the key the
+ * assignments are stored under. It is therefore handed to the tier as
+ * resolved. The tier's own lookup turns a run's raw agent reference into a
+ * package through the INSTALLED agents, and the built-in assistant is not one
+ * of them (its boot-seeded record is a draft with no install row), so that
+ * lookup would refuse the very name its settings page writes.
  *
  * `sessionId` is the session the surface vetted. When it names a durable thread
  * the thread's frozen snapshot is what the chain walks; when it names a
@@ -126,20 +184,29 @@ export type AssistantAssignedSkillsDeps = {
  * narrowest answer rather than inventing scopes for a conversation that has
  * none. That is the same rule the run path applies to an unattributable
  * dispatch.
+ *
+ * `userId` and `platformRole` are the person whose turn it is: the skills of
+ * the stored project are offered only while this person can read the project.
  */
 export async function resolveAssistantAssignedSkillIds(
-  input: { agentId: string; sessionId: string },
+  input: { agentId: string; sessionId: string } & TurnPerson,
   deps: AssistantAssignedSkillsDeps = {},
 ): Promise<string[]> {
-  const agentId = typeof input?.agentId === "string" ? input.agentId.trim() : "";
-  const sessionId = typeof input?.sessionId === "string" ? input.sessionId.trim() : "";
-  if (agentId === "" || sessionId === "") return [];
+  // Blank names are refused; every other id goes on exactly as it was checked.
+  const { agentId, sessionId } = input;
+  if (!agentId?.trim() || !sessionId?.trim()) return [];
 
   const scope = (deps.readThreadScope ?? readThreadAssignmentScope)(sessionId);
+  const snapshot = await scopesForPerson(
+    scope?.snapshot,
+    input,
+    deps.readGrants ?? resolveActorGrantsForUserInOrg,
+  );
 
   const outcome = await (deps.resolveTier ?? resolveAssignedSkillTier)(agentId, null, {
+    resolveAgentPackage: async () => ({ ok: true, packageName: agentId, via: "exact" }),
     runScope: {
-      snapshot: scope?.snapshot ?? undefined,
+      snapshot: snapshot ?? undefined,
       // The thread's own organization is the fallback's organization floor —
       // the one layer every conversation in this instance has always had. It is
       // read from the SAME row as the snapshot, so a thread cannot end up

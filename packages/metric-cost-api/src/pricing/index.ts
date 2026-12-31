@@ -94,11 +94,6 @@ export function readStatedModelPrice(
 // Core counts this free catalog read as a usage event.
 const FREE_CATALOG_READ = "models.list";
 
-export const APOLLO_PRICING = {
-  peopleSearchPerRequest: 0,
-  peopleEnrichmentPerCredit: 0.04,  // TODO: Verify against current Apollo plan
-};
-
 /**
  * Cost of an image invocation: images x the per-image rate, PLUS the prompt
  * charge when the provider bills one. Both rates are what the provider's own
@@ -313,15 +308,4 @@ export async function computeLlmCostUsd(params: {
   const multiplier =
     Number.isFinite(rateMultiplier) && rateMultiplier > 0 ? rateMultiplier : 1;
   return (inputCost + outputCost) * multiplier;
-}
-
-/**
- * Compute cost for an Apollo API call.
- */
-export function computeApolloCostUsd(params: {
-  operation: string;
-  creditsConsumed: number;
-}): number {
-  if (params.creditsConsumed === 0) return 0;
-  return params.creditsConsumed * APOLLO_PRICING.peopleEnrichmentPerCredit;
 }

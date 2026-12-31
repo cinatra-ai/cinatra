@@ -12,14 +12,14 @@ import { invalidateProvidersForPackage } from "@/lib/extension-capabilities-regi
 import { createExtensionHostContext } from "@/lib/extension-host-context";
 import APIsPage from "../apis-page";
 
-const stored = vi.hoisted(() => ({ provider: "" }));
+const stored = vi.hoisted(() => ({ provider: "", agentCreationActive: false, agentCreationProvider: "" }));
 vi.mock("@/lib/database", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   readDefaultLlmProviderFromDatabase: () => stored.provider,
   readDefaultImageProviderFromDatabase: () => null,
-  readAgentCreationLlmProviderFromDatabase: () => null,
+  readAgentCreationLlmProviderFromDatabase: () => stored.agentCreationProvider,
   readAgentCreationModelFromDatabase: () => null,
-  isAgentCreationPinActive: () => false,
+  isAgentCreationPinActive: () => stored.agentCreationActive,
 }));
 const sent = vi.hoisted(() => vi.fn());
 vi.mock("@/app/campaigns/actions", () => ({
@@ -43,6 +43,7 @@ Element.prototype.scrollIntoView ??= () => {};
 
 const [FIRST, SECOND, THIRD] = LLM_PROVIDERS;
 const packageOf = (provider: string) => `@example/${provider}-list-connector`;
+const modelsOf = (provider: string) => ["large", "small", "tiny"].map((size) => `${provider}-${size}`);
 
 function activate(provider: string, defaultCapable = true) {
   const packageName = packageOf(provider);
@@ -52,7 +53,7 @@ function activate(provider: string, defaultCapable = true) {
       abiVersion: LLM_PROVIDER_ABI_VERSION,
       provider,
       capabilities: { function_tools: true, media_input: false, native_mcp: { status: "unsupported" } },
-      models: { default: "vellith-model", allowed: ["vellith-model"] },
+      models: { default: modelsOf(provider)[0], allowed: modelsOf(provider) },
       defaultCapable,
       wizardEligible: false,
     },
@@ -111,6 +112,7 @@ async function open() {
 beforeEach(() => {
   for (const provider of LLM_PROVIDERS) invalidateProvidersForPackage(packageOf(provider));
   stored.provider = FIRST;
+  stored.agentCreationActive = false;
   sent.mockClear();
 });
 
@@ -181,4 +183,20 @@ it("a chosen provider cannot be sent once its connector has stopped", async () =
   expect(await page.read()).toEqual({ field: "Gemini", options: [FIRST], checked: [], canChange: false });
   await page.send();
   expect(sent).not.toHaveBeenCalled();
+});
+
+it.each([
+  { provider: FIRST, defaultCapable: true },
+  { provider: FIRST, defaultCapable: false },
+  { provider: SECOND, defaultCapable: true },
+  { provider: SECOND, defaultCapable: false },
+])("the agent creation row offers every model $provider declares and no other (default-capable: $defaultCapable)", async ({ provider, defaultCapable }) => {
+  stored.agentCreationActive = true;
+  stored.agentCreationProvider = provider;
+  for (const each of LLM_PROVIDERS) activate(each, each === provider ? defaultCapable : true);
+  await open();
+  const model = [...document.querySelectorAll('[role="combobox"]')].at(-1)!;
+  expect(model.textContent).toBe(modelsOf(provider)[0]);
+  await press(model, "ArrowDown");
+  expect(entries().map((entry) => entry.textContent)).toEqual(modelsOf(provider));
 });

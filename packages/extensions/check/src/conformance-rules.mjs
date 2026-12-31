@@ -41,6 +41,7 @@ import {
 import { contextSlotProblemsInFlow, SCOPED_PACKAGE_NAME_RE } from "./context-slots.mjs";
 import { authoredCatchFindings, environmentPlaceholderFindings, modelStepPlaceFindings } from "./agent-flow.mjs";
 import { visibleInputFindings } from "./agent-flow-inputs.mjs";
+import { scanForCinatraLlmInSource, scanForStepToolDeclarations, scanForToolboxIdsInSource } from "./agent-flow-model-steps.mjs";
 import { listRows, readSteps, stepsWithoutItem } from "./agent-flow-steps.mjs";
 import { reviewTargetFindings } from "./agent-flow-review.mjs";
 import { builtInRules } from "./constants.mjs";
@@ -151,13 +152,21 @@ export const PRIVATE_ORG_REPO_SLUGS = [
   "cinatra-ai/ops",
 ];
 
+/** An address in a text: no letter from A to Z and no digit stands beside it, but the end of an escape (`\n`, `\u003c`) or of a percent
+ *  code (`%2F`) before it is no part of it. An underscore may stand there (`_..._` is emphasis in Markdown), so this is not `\b`. */
+const address = (parts) => new RegExp(String.raw`(?:(?<![0-9A-Za-z])|(?<=\\[nrt]|\\u[0-9A-Fa-f]{4}|%[0-9A-Fa-f]{2}))${parts}(?![0-9A-Za-z])`);
+
 /** Internal-infra hostname fragments that must never leak into a public repo. */
 export const INTERNAL_HOSTNAME_PATTERNS = [
   /\.internal\.cinatra\.ai\b/,
   /konsoleh/i,
   /coolify/i,
-  /\b10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/,
-  /\b192\.168\.\d{1,3}\.\d{1,3}\b/,
+  address(String.raw`10\.\d{1,3}\.\d{1,3}\.\d{1,3}`),
+  // The private range 172.16/12
+  address(String.raw`172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}`),
+  address(String.raw`192\.168\.\d{1,3}\.\d{1,3}`),
+  // The shared range of network providers, 100.64/10
+  address(String.raw`100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}`),
 ];
 
 // ---------------------------------------------------------------------------
@@ -394,6 +403,14 @@ export const RULE_DAYS = Object.freeze({
     "manifest.start-file-not-built",
     "secrets.key-in-package",
   ],
+  "2026-12-31": [
+    "flow.model-step-without-model",
+    "flow.model-step-without-toolboxes",
+    "flow.step-tools-invalid",
+    "manifest.skill-file-at-another-place",
+    "manifest.skill-more-than-one",
+    "manifest.skill-not-in-package",
+  ],
 });
 
 /** The rules for a submitted package; their names stand here, beside their day. */
@@ -619,8 +636,23 @@ const textOrEmpty = (value) => (typeof value === "string" ? value : "");
  * A finding. `item` (cinatra#5424) names the one crossing inside `file` when a
  * rule can report several crossings in the same file: the known-findings key
  * is then `rule::file::item`, so a recorded crossing never covers another one.
+ * `line` is where the first crossing stands in `file`, counted from 1; it is no
+ * part of that key, and a rule that only knows the file gives none.
  */
-const finding = (rule, file, detail, item) => (item === undefined ? { rule, file, detail } : { rule, file, detail, item });
+const finding = (rule, file, detail, item, line) => {
+  const made = { rule, file, detail };
+  if (item !== undefined) made.item = item;
+  if (line !== undefined) made.line = line;
+  return made;
+};
+
+/** The line of the parsed file `sf` on which `node` starts, after its comments, counted from 1. */
+const lineOf = (sf, node) => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+
+/** Keep the first line of `key`. The keys keep the order in which they came. */
+function keepFirst(lines, key, line) {
+  if (!(lines.get(key) <= line)) lines.set(key, line);
+}
 
 /** Only an artifact declares a display: `cinatra.artifact` that carries `ui`. */
 export function artifactDisplayFindings(pkg) {
@@ -1238,6 +1270,9 @@ export const MANIFEST_VALUE_RULES = Object.freeze({
   migrationsFolder: "manifest.migrations-folder-invalid",
   startFile: "manifest.connector-start-file-missing",
   visibility: "manifest.connector-visibility",
+  skill: "manifest.skill-not-in-package",
+  moreSkills: "manifest.skill-more-than-one",
+  straySkillFile: "manifest.skill-file-at-another-place",
 });
 
 /** The rules of ./finished-package.mjs. */
@@ -1379,7 +1414,8 @@ function parseCodeFile(ts, rel, text, label) {
   if (diag.length) {
     const d = diag[0];
     const { line, character } = sf.getLineAndCharacterOfPosition(d.start ?? 0);
-    throw new ScannerError(`${label} does not parse (${ts.flattenDiagnosticMessageText(d.messageText, " ")} at ${line + 1}:${character + 1}); the check fails closed`);
+    const failed = new ScannerError(`${label} does not parse (${ts.flattenDiagnosticMessageText(d.messageText, " ")} at ${line + 1}:${character + 1}); the check fails closed`);
+    throw Object.assign(failed, { file: label, line: line + 1 });
   }
   return sf;
 }
@@ -1559,16 +1595,21 @@ export function episodeWriteLines(rel, text, label = rel) {
  * ScannerError naming `label`.
  */
 export function uiImportSpecifiers(rel, text, label = rel) {
+  return [...uiImportLines(rel, text, label).keys()].sort();
+}
+
+/** The same specifiers, each with the first line that writes it. */
+function uiImportLines(rel, text, label) {
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, label);
-  const found = new Set();
+  const found = new Map();
   const visit = (node) => {
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
-      if (isUiSpecifier(node.moduleSpecifier.text)) found.add(node.moduleSpecifier.text);
+      if (isUiSpecifier(node.moduleSpecifier.text)) keepFirst(found, node.moduleSpecifier.text, lineOf(sf, node.moduleSpecifier));
     }
   };
   walkTree(ts, sf, visit);
-  return [...found].sort();
+  return found;
 }
 
 export const UI_IMPORT_RULES = Object.freeze({
@@ -1589,9 +1630,10 @@ export function uiImportFindings(pkg, files, readText) {
   loadTypeScriptParser();
   const found = [];
   for (const rel of files.filter(isUiImportFile).sort()) {
-    for (const spec of uiImportSpecifiers(rel, readText(rel))) {
+    const lines = uiImportLines(rel, readText(rel), rel);
+    for (const spec of [...lines.keys()].sort()) {
       // cinatra#5424: the item is the imported specifier as a JSON string (`imports[<specifier>]`); one finding per file and specifier.
-      found.push(finding(UI_IMPORT_RULES.uiImport, rel, `a package of kind ${kindLabel(pkg)} imports or re-exports the UI package ${JSON.stringify(spec)} (${rel} -> ${spec}). An agent, a skill or a workflow ships no screen: core draws an agent's HITL step from its declaration.`, `imports[${JSON.stringify(spec)}]`));
+      found.push(finding(UI_IMPORT_RULES.uiImport, rel, `a package of kind ${kindLabel(pkg)} imports or re-exports the UI package ${JSON.stringify(spec)} (${rel} -> ${spec}). An agent, a skill or a workflow ships no screen: core draws an agent's HITL step from its declaration.`, `imports[${JSON.stringify(spec)}]`, lines.get(spec)));
     }
   }
   return found;
@@ -1620,7 +1662,8 @@ const DISPATCH_ID = "@cinatra-ai/host:content-editor-dispatch";
 const DISPATCH_KEY = "contentEditorDispatch";
 const CHAT_ROUTES = ["/api/chat", "/api/assistants/chat"];
 
-function connectorWorkInFile(rel, text) {
+/** The rules the file breaks; `lines` gets the first line of each. */
+function connectorWorkInFile(rel, text, lines) {
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, rel);
   const literal = (node) => ts.isStringLiteralLike(node) ? node.getText(sf).slice(1, -1) : undefined;
@@ -1635,10 +1678,12 @@ function connectorWorkInFile(rel, text) {
     const value = literal(node);
     if (value === DISPATCH_ID || (ts.isIdentifier(node) ? node.getText(sf) : value) === DISPATCH_KEY) {
       found.add(CONNECTOR_WORK_RULES.startsAgent);
+      keepFirst(lines, CONNECTOR_WORK_RULES.startsAgent, lineOf(sf, node));
     }
     if (ts.isCallExpression(node) && node.arguments.length &&
       CHAT_ROUTES.includes(literal(unwrap(node.arguments[0]))) && isFetch(unwrap(node.expression))) {
       found.add(CONNECTOR_WORK_RULES.callsChatRoute);
+      keepFirst(lines, CONNECTOR_WORK_RULES.callsChatRoute, lineOf(sf, unwrap(node.arguments[0])));
     }
   };
   walkTree(ts, sf, visit);
@@ -1653,11 +1698,12 @@ export function connectorWorkFindings(pkg, files, readText) {
     const text = readText(rel);
     // Only files that spell a capability or a chat path need the parser.
     if (!text.includes(DISPATCH_ID) && !text.includes(DISPATCH_KEY) && !CHAT_ROUTES.some((route) => text.includes(route))) continue;
-    for (const rule of connectorWorkInFile(rel, text)) {
+    const lines = new Map();
+    for (const rule of connectorWorkInFile(rel, text, lines)) {
       const detail = rule === CONNECTOR_WORK_RULES.startsAgent
         ? "This file references content editor dispatch. Leave agent starts to the platform."
         : "This file calls a chat route with fetch. Leave chat calls to an agent or the platform.";
-      found.push(finding(rule, rel, detail));
+      found.push(finding(rule, rel, detail, undefined, lines.get(rule)));
     }
   }
   return found;
@@ -1705,7 +1751,7 @@ export const AGENT_HOST_READ_DIRS = Object.freeze(["cinatra", "src", "skills"]);
 // whole repository (an install from a repository or an uploaded archive), so
 // this reads the manifest's `files` itself. It errs to one side only: what it
 // cannot read counts as shipped. A file outside AGENT_HOST_READ_DIRS counts when
-//   - `files` lists it or a folder above it. No `files`, or an entry with a
+//   - `files` lists it or a folder above it (an empty list lists nothing). No `files`, or an entry with a
 //     pattern other than a trailing `/*`, `/**` or `/**/*`, ships every file; an entry
 //     with a leading `!` and an ignore file take nothing out. Names npm never
 //     publishes (NEVER_PUBLISHED) do not count;
@@ -1733,10 +1779,10 @@ const isBlank = (char) => char !== undefined && /\s/.test(char);
 /** A line terminator: a heading or a bullet text holds none. */
 const LINE_END = /[\n\r\u2028\u2029]/;
 
-/** Does the manifest's `files` publish `rel`? Compared without case, as npm does. */
+/** Does the manifest's `files` publish `rel`? Compared without case, as npm does. An empty list publishes nothing, as for npm; no list publishes everything. */
 function filesFieldReader(pkg) {
   const field = pkg?.files;
-  if (!Array.isArray(field) || field.length === 0 || field.some((e) => typeof e !== "string")) return () => true;
+  if (!Array.isArray(field) || field.some((e) => typeof e !== "string")) return () => true;
   const entries = field
     .filter((e) => !e.startsWith("!"))
     .map((e) => withoutTrailingSlashes(e.replace(/\/{2,}/g, "/").replace(/^\.?\/+/, "").replace(/\/(?:\*|\*\*|\*\*\/\*)$/, "")).toLowerCase());
@@ -1825,21 +1871,28 @@ export function programFileInAgentFindings(pkg, shipped) {
     .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
 
-/** The rules of a flow document the app refuses at an installation, by the code it shows (./agent-flow.mjs, ./agent-flow-inputs.mjs, ./agent-flow-review.mjs). */
+/**
+ * The rules of a flow document, by the code the app shows: those it refuses at an installation
+ * (./agent-flow.mjs, ./agent-flow-inputs.mjs, ./agent-flow-review.mjs) and those it refuses only
+ * where an agent is written (./agent-flow-model-steps.mjs).
+ */
 export const AGENT_FLOW_RULES = Object.freeze({
   "visible_input_setup_omission": "flow.visible-input-not-asked",
+  "OAS-RUNTIME-006": "flow.model-step-without-model",
+  "OAS-RUNTIME-007": "flow.model-step-without-toolboxes",
   "OAS-RUNTIME-013": "flow.review-targets-not-supplied",
+  "OAS-RUNTIME-015": "flow.step-tools-invalid",
   "OAS-RUNTIME-016": "flow.model-step-not-read",
   "OAS-RUNTIME-017": "flow.environment-placeholder",
   "OAS-RUNTIME-018": "flow.catch-node-or-reserved-name",
 });
 
 /**
- * What the app refuses in the flow document of an agent package (cinatra#7020),
- * as warnings: the installation still refuses it by the same functions. A
- * package of another kind, one without the document (an assistant) and a
- * document that is no JSON object give nothing here; the manifest rules judge
- * those. A finding of one component names its place as `item`.
+ * What the app refuses in the flow document of an agent package, as warnings: at an
+ * installation (cinatra#7020), or only where an agent is written (cinatra#7021), by the
+ * same functions. A package of another kind, one without the document (an
+ * assistant) and a document that is no JSON object give nothing here; the manifest
+ * rules judge those. A finding of one component names its place as `item`.
  * @param {any} pkg
  * @param {readonly string[]} files
  * @param {(rel: string) => string} readText
@@ -1859,14 +1912,23 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
     if (document === null || typeof document !== "object" || Array.isArray(document)) return [];
     // The placeholders of the file's text and of the parsed document, as the compile reads both: a
     // repeated key leaves its first value in the text only, a JSON escape shows its name when parsed.
-    const refused = [
+    const atInstall = [
       ...visibleInputFindings(document, textOrEmpty(pkg.name)),
       ...reviewTargetFindings(document),
       ...modelStepPlaceFindings(document),
       ...environmentPlaceholderFindings([text, document], textOrEmpty(pkg.name)),
       ...authoredCatchFindings(document),
+    ];
+    const whereWritten = [
+      ...scanForCinatraLlmInSource(document),
+      ...scanForToolboxIdsInSource(document),
+      ...scanForStepToolDeclarations(document),
+    ];
+    const refused = [
+      ...atInstall.map((f) => ({ ...f, by: "An installation refuses this flow" })),
+      ...whereWritten.map((f) => ({ ...f, by: "The application refuses this flow when an agent is written or changed there" })),
     ].map((f) => ({
-      ...finding(AGENT_FLOW_RULES[f.code], rel, `An installation refuses this flow (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location),
+      ...finding(AGENT_FLOW_RULES[f.code], rel, `${f.by} (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location),
       severity: "advisory",
     }));
     const unread = templateTextDataPlaces(document).map((place) => ({
@@ -2453,19 +2515,24 @@ export function connectorSkillFindings(pkg, files) {
 //   - its HOSTS: the host of every address in its code.
 // The host's own two services that reach a model are MODEL_SERVICES.
 //
-// WHERE: the services are read wherever this check runs. The libraries and hosts
-// need the providers' packages, so they are read only where all connectors stand
-// together: core's tests over the pinned extensions
+// WHERE: wherever this check runs: on the command line, for a submitted package
+// and at an installation. The libraries and hosts are those of the providers that
+// core pins, and ship with the check (`model-provider-facts.mjs`, a plain committed
+// list that the callers hand in). A test compares the list with the pinned commits
 // (scripts/extensions/__tests__/connector-model-rule.test.mjs).
 //
 // WHICH FILES: package.json, and every code file under `src/` or that the
 // manifest's `files` publishes (`filesFieldReader`: `dist/*`, `dist/**` and
 // `dist/**/*` are the folder `dist`, as npm packs them; an entry with any other
-// pattern, or no `files`, counts as everything; a `!` entry takes nothing out).
+// pattern, or no `files`, counts as everything, an empty list as nothing; an entry that starts with `!` is
+// dropped before that is asked, also one that npm reads as a pattern, `!(...)`).
 // Not read: declaration files, `node_modules`, and tests (`*.test.*`,
-// `*.spec.*`, `__tests__/`, `tests/`, `test/`). Where all connectors
-// stand together every one of these files is parsed; in one package alone only a
-// file that spells a service. One of them that does not parse is an error.
+// `*.spec.*`, `__tests__/`, `tests/`, `test/`). With the TypeScript parser every
+// one of these files is parsed, also a declared provider's, and one that does not
+// parse is an error. Without
+// it (the product and both workflows have it) only a file that writes a service id
+// is parsed, and that run fails closed; libraries and hosts in code are not read
+// there, and a library is refused as a dependency.
 // WHAT IT REFUSES, compared exactly:
 //   - a library as a key of `dependencies`, `optionalDependencies` or
 //     `peerDependencies`;
@@ -2485,17 +2552,20 @@ export function connectorSkillFindings(pkg, files) {
 // method or constructor without a body (an overload). So do the name of a class
 // field without a value, in quotes or in brackets, and the plain quoted value of
 // an attribute of a page element (a link).
-// `require(...)` is not read by this rule; extension packages are ES modules.
-// NEXT STAGE: a library or host that no pinned provider names; libraries and hosts in an
-// extension's own repository and at the installation; an alias in the
-// dependencies; a host with a blank in it, or put together from parts, or
-// without its scheme in other letters or with more text beside it; an address in JSON or
-// another field of the manifest; code of a bundled package, of an unpublished file
-// outside `src/` that other code loads, or of a file that `main`, `bin`, `browser`
-// or `serverEntry` names and `files` leaves out; a service id taken from a constant of the SDK.
+// NEXT STAGE: a load by `require`, `module.require`, what `createRequire` answers
+// or `import x = require()`; an address with a blank anywhere, without its `//`,
+// after a control character or with a dot after the host; a name or a host put
+// together from parts, or a host without its scheme in other letters or with more
+// text beside it; an address in JSON or another field of the manifest; a `files`
+// entry that starts with `!` and npm reads as a pattern; a library or host that no
+// pinned provider names; an alias in the dependencies; code of a bundled package, of
+// an unpublished file outside `src/` that other code loads, or of a file that
+// `main`, `bin`, `browser` or `serverEntry` names and `files` leaves out; a
+// service id taken from a constant of the SDK.
 // LIMITS: an address that no provider writes in its own code cannot be learned (one
-// pinned provider has its address only inside its library); `import()` of a name that stands in a constant or is put together from
-// parts; in one package alone, a service spelled with an escape in its string;
+// pinned provider has its address only inside its library); `import()` of a name that stands in a constant;
+// without the parser, a library or host that only the code names, and a service id
+// written with an escape;
 // every address in a provider's code counts as its host, also one that
 // is no model's; an address that is a setting; the model of a connected MCP
 // client; instruction text in code, which the review judges; a connector that
@@ -2522,10 +2592,10 @@ function addressHostOf(text) {
   return /^(?:https?|wss?):\/\/\S+$/i.test(text) && URL.canParse(text) ? new URL(text).hostname : undefined;
 }
 
-/** What the code file `rel` uses: `modules` it imports as a value or loads with `import()`, `hosts` of its addresses, `texts` it writes as a string of their own, `services` of the host that reach a model. */
+/** What the code file `rel` uses: `modules` it imports as a value or loads with `import()`, `hosts` of its addresses, `texts` it writes as a string of their own, `services` of the host that reach a model; each with the first line that writes it. */
 function modelUses(rel, text) {
   const ts = loadTypeScriptParser();
-  const uses = { modules: new Set(), hosts: new Set(), texts: new Set(), services: new Set() };
+  const uses = { modules: new Map(), hosts: new Map(), texts: new Map(), services: new Map() };
   const typesOnly = (node) => {
     const clause = ts.isImportDeclaration(node) ? node.importClause : node;
     if (!clause) return false;
@@ -2550,7 +2620,8 @@ function modelUses(rel, text) {
     return ts.isStringLiteralLike(name);
   };
   // A list of its own, no recursion: a packed file joins thousands of calls in one expression, each one level deeper.
-  const open = [parseCodeFile(ts, rel, text, rel)];
+  const sf = parseCodeFile(ts, rel, text, rel);
+  const open = [sf];
   const add = (node) => void open.push(node);
   while (open.length > 0) {
     const node = open.pop();
@@ -2561,16 +2632,16 @@ function modelUses(rel, text) {
     }
     if (node.parent && isEmptyFieldName(node)) continue;
     if (ts.isJsxAttribute(node) && node.initializer && ts.isStringLiteral(node.initializer)) continue;
-    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) uses.modules.add(node.moduleSpecifier.text);
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) keepFirst(uses.modules, node.moduleSpecifier.text, lineOf(sf, node.moduleSpecifier));
     if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
       const name = unwrapped(ts, node.arguments[0]);
-      if (name && ts.isStringLiteralLike(name)) uses.modules.add(name.text);
+      if (name && ts.isStringLiteralLike(name)) keepFirst(uses.modules, name.text, lineOf(sf, name));
     }
     if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node)) {
       const host = addressHostOf(node.text);
-      if (host) uses.hosts.add(host);
-      if (ts.isStringLiteralLike(node)) uses.texts.add(node.text);
-      if (ts.isStringLiteralLike(node) && MODEL_SERVICES.includes(node.text)) uses.services.add(node.text);
+      if (host) keepFirst(uses.hosts, host, lineOf(sf, node));
+      if (ts.isStringLiteralLike(node)) keepFirst(uses.texts, node.text, lineOf(sf, node));
+      if (ts.isStringLiteralLike(node) && MODEL_SERVICES.includes(node.text)) keepFirst(uses.services, node.text, lineOf(sf, node));
     }
     ts.forEachChild(node, add);
   }
@@ -2582,36 +2653,61 @@ export function modelFactsOf(pkg, files, readText) {
   if (!declaresModelProvider(pkg)) return NO_MODEL_FACTS;
   const declared = pkg.cinatra.serverExternalPackages;
   const dependsOn = (name) => MODEL_DEPENDENCY_FIELDS.some((field) => isPlainObject(pkg[field]) && hasOwn(pkg[field], name));
-  const hosts = modelRuleFiles(pkg, files).flatMap((rel) => [...modelUses(rel, readText(rel)).hosts]);
+  const hosts = modelRuleFiles(pkg, files).flatMap((rel) => [...modelUses(rel, readText(rel)).hosts.keys()]);
   const libraries = Array.isArray(declared) ? declared.map(textOrEmpty).filter((name) => name !== "" && dependsOn(name)) : [];
   return { libraries, hosts: [...new Set(hosts)].sort() };
 }
 
-/** RULE: a connector that declares no model provider asks no model. `facts` are given, also empty ones, when all connectors stand together; without them one package is read alone, and only for the host's services. */
-export function connectorModelFindings(pkg, files, readText, facts) {
-  if (kindOf(pkg) !== CONNECTOR_KIND || declaresModelProvider(pkg)) return [];
-  const refused = (file, what, item) =>
-    finding(MORE_ROLE_RULES.connectorModel, file, `this connector ${what}, with which a model is asked. Work that needs a model is done by an agent with a skill; only a connector that declares cinatra.llmProvider is the connection to one.`, item);
-  const together = facts !== undefined;
-  const { libraries, hosts } = facts ?? NO_MODEL_FACTS;
+function hasTypeScriptParser() {
+  try {
+    loadTypeScriptParser();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** RULE: every file of a connector that this rule reads parses, and a connector that declares no model provider asks no model. `facts` are what the model providers name; the host's services are looked for without them too. */
+export function connectorModelFindings(pkg, files, readText, facts = NO_MODEL_FACTS) {
+  if (kindOf(pkg) !== CONNECTOR_KIND) return [];
+  const isProvider = declaresModelProvider(pkg);
+  // First every file is parsed, also a provider's and also one that nothing imports: a string can write an address in more than one form, and a
+  // file that does not parse is an error, never a pass. A connector's own run may have no TypeScript parser. No text search tells a load or an
+  // address from a comment or a string, so then only a file that writes the id of a model service is parsed, and only where the id is refused.
+  const canParse = hasTypeScriptParser();
+  const mustParse = (text) => canParse || (!isProvider && MODEL_SERVICES.some((id) => text.includes(id)));
+  const parsed = [];
+  for (const rel of modelRuleFiles(pkg, files)) {
+    const text = readText(rel);
+    if (mustParse(text)) parsed.push([rel, modelUses(rel, text)]);
+  }
+  // Only then the question who asks a model, from which a declared provider is exempt.
+  if (isProvider) return [];
+  const refused = (file, what, item, line) =>
+    finding(MORE_ROLE_RULES.connectorModel, file, `this connector ${what}, with which a model is asked. Work that needs a model is done by an agent with a skill; only a connector that declares cinatra.llmProvider is the connection to one.`, item, line);
+  const { libraries, hosts } = facts;
   const found = [];
   for (const field of MODEL_DEPENDENCY_FIELDS) {
     for (const name of isPlainObject(pkg[field]) ? Object.keys(pkg[field]) : []) {
       if (libraries.includes(name)) found.push(refused("package.json", `declares the library ${name} in ${field}`, `${field} ${name}`));
     }
   }
-  // Beside the others every file is parsed, as a provider's are: a string can write an address in more than one form, and a file that does not parse is an error, never a pass.
-  const mayUse = (text) => together || MODEL_SERVICES.some((id) => text.includes(id));
-  for (const rel of modelRuleFiles(pkg, files)) {
-    const text = readText(rel);
-    if (!mayUse(text)) continue;
-    const uses = modelUses(rel, text);
+  for (const [rel, uses] of parsed) {
+    // The first line that writes the host, in an address or as a string of its own.
+    const hostLine = (host) => Math.min(uses.hosts.get(host) ?? Infinity, (host.includes(".") && !/^[\d.]+$/.test(host) && uses.texts.get(host)) || Infinity);
+    // The first line that loads the library or one of its subpaths.
+    // A loop, not a spread into Math.min: the package decides how many specifiers there are.
+    const libraryLine = (name) => {
+      let first = Infinity;
+      for (const [spec, line] of uses.modules) if (line < first && (spec === name || spec.startsWith(`${name}/`))) first = line;
+      return first;
+    };
     const items = [
-      ...libraries.filter((name) => [...uses.modules].some((spec) => spec === name || spec.startsWith(`${name}/`))).map((name) => `library ${name}`),
-      ...hosts.filter((host) => uses.hosts.has(host) || (host.includes(".") && !/^[\d.]+$/.test(host) && uses.texts.has(host))).map((host) => `host ${host}`),
-      ...[...uses.services].map((id) => `service ${id}`),
+      ...libraries.map((name) => [`library ${name}`, libraryLine(name)]).filter(([, line]) => line !== Infinity),
+      ...hosts.map((host) => [`host ${host}`, hostLine(host)]).filter(([, line]) => line !== Infinity),
+      ...[...uses.services].map(([id, line]) => [`service ${id}`, line]),
     ];
-    for (const item of items.sort()) found.push(refused(rel, `uses the ${item}`, item));
+    for (const [item, line] of items.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) found.push(refused(rel, `uses the ${item}`, item, line));
   }
   return found;
 }
@@ -2649,8 +2745,8 @@ export function screenFileFindings(pkg, files) {
 }
 
 /** The five rules, the two connector rules and the assistant rule over one package: its manifest, its regular files and their text. */
-export function checkMoreRoleRules(pkg, files, readText, stepReading) {
-  return [...connectorSkillFindings(pkg, files), ...connectorModelFindings(pkg, files, readText), ...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files), ...assistantChatFindings(pkg, files, readText)];
+export function checkMoreRoleRules(pkg, files, readText, stepReading, modelFacts) {
+  return [...connectorSkillFindings(pkg, files), ...connectorModelFindings(pkg, files, readText, modelFacts), ...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files), ...assistantChatFindings(pkg, files, readText)];
 }
 
 // ---------------------------------------------------------------------------
@@ -2854,7 +2950,7 @@ function refusedRegistrations(rel, text, readImported) {
 export function assistantChatFindings(pkg, files, readText) {
   const mark = assistantMarkOf(pkg, files, readText);
   if (mark === null) return [];
-  const refused = (rule, file, what, reason, item) => finding(rule, file, `This package is an assistant (${mark}) and ${what}: ${reason}. ${CHAT_IS_CORES}`, item);
+  const refused = (rule, file, what, reason, item, line) => finding(rule, file, `This package is an assistant (${mark}) and ${what}: ${reason}. ${CHAT_IS_CORES}`, item, line);
   const { requestedHostPorts: ports, views } = pkg.cinatra;
   const found = [];
   if (!absent(views)) found.push(refused(ASSISTANT_RULES.manifestField, "package.json", "declares cinatra.views", VIEWS_REASON, "cinatra.views"));
@@ -2873,7 +2969,7 @@ export function assistantChatFindings(pkg, files, readText) {
       return target !== null && CODE_FILE_RE.test(target) ? { rel: target, text: readText(target) } : null;
     };
     const uses = new Map(refusedRegistrations(rel, readText(rel), readImported).reverse().map(({ id, line }) => [id, line]));
-    for (const [id, line] of uses) found.push(refused(ASSISTANT_RULES.provider, rel, `registers the capability ${id} (line ${line})`, ASSISTANT_REFUSED_PROVIDERS[id], id));
+    for (const [id, line] of uses) found.push(refused(ASSISTANT_RULES.provider, rel, `registers the capability ${id} (line ${line})`, ASSISTANT_REFUSED_PROVIDERS[id], id, line));
   }
   return found;
 }
@@ -2933,11 +3029,16 @@ export const SHARING_PANELS_RULES = Object.freeze({
  * not parse is a ScannerError naming `label`.
  */
 export function moduleSpecifiers(rel, text, label = rel) {
+  return [...moduleSpecifierLines(rel, text, label).keys()].sort();
+}
+
+/** The same specifiers, each with the first line that writes it. */
+function moduleSpecifierLines(rel, text, label) {
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, label);
-  const found = new Set();
+  const found = new Map();
   const take = (node) => {
-    if (node && ts.isStringLiteralLike(node)) found.add(node.text);
+    if (node && ts.isStringLiteralLike(node)) keepFirst(found, node.text, lineOf(sf, node));
   };
   const isRequire = (callee) =>
     (ts.isIdentifier(callee) && callee.text === "require") ||
@@ -2949,7 +3050,7 @@ export function moduleSpecifiers(rel, text, label = rel) {
     else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) take(node.argument.literal);
   };
   walkTree(ts, sf, visit);
-  return [...found].sort();
+  return found;
 }
 
 /**
@@ -3005,7 +3106,8 @@ export function ruleNamesInCode(rel, text) {
  * parsed; one that holds one is parsed, and only a parsed specifier is a
  * finding, compared after `normalizedModuleSpecifier`. One finding per file
  * and specifier, its `file` `<path> -> <specifier>` (the specifier as written),
- * so each crossing has a key of its own in the known-findings list.
+ * so each crossing has a key of its own in the known-findings list;
+ * `sourceFile` is the path alone.
  */
 export function sharingPanelsImportFindings(pkg, files, readText, specifiers) {
   if (!Array.isArray(specifiers) || specifiers.length === 0) return [];
@@ -3014,9 +3116,10 @@ export function sharingPanelsImportFindings(pkg, files, readText, specifiers) {
   for (const rel of files.filter(isUiImportFile).sort()) {
     const text = readText(rel);
     if (!specifiers.some((s) => text.includes(s))) continue;
-    for (const spec of moduleSpecifiers(rel, text)) {
+    const lines = moduleSpecifierLines(rel, text, rel);
+    for (const spec of [...lines.keys()].sort()) {
       if (!wanted.has(normalizedModuleSpecifier(spec))) continue;
-      found.push(finding(SHARING_PANELS_RULES.sharingPanelsImport, `${rel} -> ${spec}`, `a package of kind ${kindLabel(pkg)} imports the sharing panels ${JSON.stringify(spec)} (${rel}). The application draws a connector's Sharing tab; an extension package draws no Sharing page of its own.`));
+      found.push({ ...finding(SHARING_PANELS_RULES.sharingPanelsImport, `${rel} -> ${spec}`, `a package of kind ${kindLabel(pkg)} imports the sharing panels ${JSON.stringify(spec)} (${rel}). The application draws a connector's Sharing tab; an extension package draws no Sharing page of its own.`, undefined, lines.get(spec)), sourceFile: rel });
     }
   }
   return found;
@@ -3305,12 +3408,18 @@ export function sdkCopyFindings(pkg, shipped, roleFiles = shipped) {
  * Without `byRequire` only what is loaded as an import: neither `require()` in both its
  * forms, nor the static imports of a `.cts` file, which TypeScript builds into calls of it.
  */
-export function runtimeModuleSpecifiers(rel, text, { byRequire = true } = {}) {
+export function runtimeModuleSpecifiers(rel, text, options) {
+  return [...runtimeModuleLines(rel, text, options).keys()].sort();
+}
+
+/** The same specifiers, each with the first line that loads it. */
+function runtimeModuleLines(rel, text, { byRequire = true } = {}) {
   const ts = loadTypeScriptParser();
-  const found = new Set();
+  const sf = parseCodeFile(ts, rel, text, rel);
+  const found = new Map();
   const take = (written) => {
     const node = unwrapped(ts, written);
-    if (node && ts.isStringLiteralLike(node)) found.add(node.text);
+    if (node && ts.isStringLiteralLike(node)) keepFirst(found, node.text, lineOf(sf, node));
   };
   const staticallyRead = byRequire || !/\.cts$/i.test(rel);
   const isRequire = (callee) =>
@@ -3325,8 +3434,8 @@ export function runtimeModuleSpecifiers(rel, text, { byRequire = true } = {}) {
       if (byRequire && !node.isTypeOnly) take(node.moduleReference.expression);
     } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (byRequire && isRequire(node.expression)))) take(node.arguments[0]);
   };
-  walkTree(ts, parseCodeFile(ts, rel, text, rel), visit);
-  return [...found].sort();
+  walkTree(ts, sf, visit);
+  return found;
 }
 
 const RUNTIME_EXTENSIONS = Object.freeze([".ts", ".tsx", ".mts", ".cts", ".mjs", ".cjs", ".js", ".jsx"]);
@@ -3405,9 +3514,10 @@ export function hostPeerValueImportFindings(pkg, files, readText) {
   const found = [];
   for (const rel of queue) {
     if (!CODE_FILE_RE.test(rel)) continue;
-    for (const spec of runtimeModuleSpecifiers(rel, readText(rel))) {
+    const lines = runtimeModuleLines(rel, readText(rel));
+    for (const spec of [...lines.keys()].sort()) {
       if (HOST_PEER_PACKAGES.some((p) => spec === p || spec.startsWith(`${p}/`))) {
-        found.push(finding(MANIFEST_SHAPE_RULES.hostPeerValueImport, rel, `${rel} loads ${spec} at run time, from the server entry. The host keeps this package to itself: import types only ("import type"), and take values from the register context.`, spec));
+        found.push(finding(MANIFEST_SHAPE_RULES.hostPeerValueImport, rel, `${rel} loads ${spec} at run time, from the server entry. The host keeps this package to itself: import types only ("import type"), and take values from the register context.`, spec, lines.get(spec)));
       }
       const next = packageFileOf(pkg, all, rel, spec);
       if (next !== null && !queue.includes(next)) queue.push(next);

@@ -57,7 +57,7 @@ export function systemLoopPhases(): BootPhase[] {
       },
     },
     {
-      name: "seed-litellm-pricing-sync",
+      name: "seed-model-price-list-sync",
       policy: "retryable",
       run: async () => {
         // Boot only schedules the job. BullMQ keeps an existing job's due time.
@@ -73,13 +73,13 @@ export function systemLoopPhases(): BootPhase[] {
         const {
           enqueueBackgroundJob,
           BACKGROUND_JOB_NAMES,
-          LITELLM_PRICING_SYNC_LOOP_JOB_ID,
+          MODEL_PRICE_LIST_SYNC_LOOP_JOB_ID,
         } = await import("@/lib/background-jobs");
         await enqueueBackgroundJob(
-          BACKGROUND_JOB_NAMES.LITELLM_PRICING_SYNC,
+          BACKGROUND_JOB_NAMES.MODEL_PRICE_LIST_SYNC,
           {},
           {
-            jobId: LITELLM_PRICING_SYNC_LOOP_JOB_ID,
+            jobId: MODEL_PRICE_LIST_SYNC_LOOP_JOB_ID,
             delay: listStored ? 7 * 24 * 60 * 60 * 1000 : 60_000, // 7 days, or 1 minute
             overwriteIfStale: true,
             skipWorker: true,
@@ -88,7 +88,7 @@ export function systemLoopPhases(): BootPhase[] {
         );
         console.log(
           listStored
-            ? "[metric-cost-api] LiteLLM weekly sync scheduled (7-day delay)"
+            ? "[metric-cost-api] weekly price list sync scheduled (7-day delay)"
             : "[metric-cost-api] no price list stored: the weekly sync is due in 1 minute unless a job already waits",
         );
       },

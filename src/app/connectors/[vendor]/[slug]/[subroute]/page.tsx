@@ -134,9 +134,10 @@ export default async function ConnectorDispatchPage(props: DispatchPageProps) {
   // wordpress-assistant-connector#36 ask-6 and design/specs/app-connectors.html
   // §II, the connection-status BADGE no longer sits top-right of any setup page
   // ("the status badge that once sat top-right now lives in that card" — the
-  // spec shows no top-right badge anywhere). `badgeState` survives only to SEED
-  // the right-column Connection status card of the schema-config path: state +
-  // count come from the SAME readiness probe that feeds the connector's
+  // spec shows no top-right badge anywhere). `badgeState` is the
+  // reading that the right-column Connection status card and the buttons of the
+  // schema-config path start from, and that every refresh renews: state + count
+  // come from the SAME readiness probe that feeds the connector's
   // `/connectors` card badge, so the two stay identical. Resolution is fail-soft
   // (a throwing/absent probe → "not connected"); for a user-scoped connector the
   // count comes from the actor's own saved connections, so we thread the human
@@ -294,8 +295,7 @@ export default async function ConnectorDispatchPage(props: DispatchPageProps) {
         isAdmin={isAdmin}
         initialValues={initialValues}
         {...(statusProbeActionId ? { statusProbeActionId } : {})}
-        connected={badgeState.connected}
-        connectedLabel={badgeState.connectedLabel}
+        reading={badgeState}
         {...(hasConnectorReadinessProbe(packageId)
           ? { recheck: recheckConnectorReadiness.bind(null, packageId) }
           : {})}

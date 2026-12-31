@@ -852,21 +852,6 @@
     ],
     [
       "exports",
-      "src/lib/assistant-profiles.ts",
-      "deleteAssistantProfile"
-    ],
-    [
-      "exports",
-      "src/lib/assistant-profiles.ts",
-      "upsertAssistantProfile"
-    ],
-    [
-      "exports",
-      "src/lib/auth-route-guard.ts",
-      "authRouteGuardConfig"
-    ],
-    [
-      "exports",
       "src/lib/authz/__tests__/fixtures.ts",
       "FIXT_MEMBER_B"
     ],
@@ -1554,16 +1539,6 @@
       "types",
       "packages/trigger/src/mcp/schemas.ts",
       "TriggerConfigSetInput"
-    ],
-    [
-      "types",
-      "packages/webhooks/src/schema.ts",
-      "WebhookIdempotencyRow"
-    ],
-    [
-      "types",
-      "packages/webhooks/src/schema.ts",
-      "WebhookSecretBindingRow"
     ],
     [
       "types",
