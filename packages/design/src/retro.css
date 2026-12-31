@@ -2832,3 +2832,9 @@
   line-height: var(--text-sm--line-height);
   font-weight: var(--font-weight-bold);
 }
+
+/* The number of a rating. The default theme draws it in the grey of its stars;
+   the retro theme keeps the ink beside its own star colour. */
+[data-theme="retro"] :is([data-slot="marketplace-rating-average"], [data-slot="marketplace-rating-value"]) {
+  color: var(--foreground);
+}
