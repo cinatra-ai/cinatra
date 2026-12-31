@@ -247,22 +247,19 @@ export function listAgentCreationRequests(input: {
     values.push(input.authorId);
     where.push(`author_id = $${values.length}`);
   }
-  // The open ones are never cut: without a limit on submissions there can be more than 200 (cinatra#8895).
-  const limit = input.limit ?? (input.status === "proposed" ? null : 200);
-  values.push(limit);
-  const limitParam = `$${values.length}`;
-  const [res] = runPostgresQueriesSync({
-    connectionString: conn(),
-    queries: [
-      {
-        text: `SELECT * FROM "${schema}"."agent_creation_request"
-WHERE ${where.join(" AND ")}
-ORDER BY created_at DESC
-LIMIT ${limitParam}`,
-        values,
-      },
-    ],
-  });
+  const table = `"${schema}"."agent_creation_request"`;
+  const wanted = where.join(" AND ");
+  // A named limit cuts the whole list. Without one, only the decided requests are cut, at the
+  // newest 200: more open ones than that can wait where no limit on submissions is set (cinatra#8895).
+  values.push(input.limit ?? 200);
+  const newest = `ORDER BY created_at DESC LIMIT $${values.length}`;
+  const text =
+    input.limit !== undefined
+      ? `SELECT * FROM ${table} WHERE ${wanted} ${newest}`
+      : `SELECT * FROM ${table} WHERE ${wanted} AND (status = 'proposed'
+  OR id IN (SELECT id FROM ${table} WHERE ${wanted} AND status <> 'proposed' ${newest}))
+ORDER BY created_at DESC`;
+  const [res] = runPostgresQueriesSync({ connectionString: conn(), queries: [{ text, values }] });
   return ((res?.rows ?? []) as Row[]).map(rowToRecord);
 }
 

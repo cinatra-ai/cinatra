@@ -492,11 +492,26 @@ RETURNING date_trunc('minute', now()) + interval '21 hours' AS minute`,
     const viewer = { userId: "user-admin", orgId: org, isAdmin: true };
     expect((await inbox.fetchInbox(viewer)).rows.map((row) => row.id)).toEqual([id]);
     expect(await inbox.counts(viewer)).toEqual({ inbox: 1, mine: 201 });
+    // The own list holds every open one too, and still the older decided one.
+    const [{ id: decided }] = await sql(
+      `UPDATE ${tableOf("agent")} SET status = 'rejected', decided_at = now(), created_at = created_at - interval '1 hour'
+WHERE id = (SELECT id FROM ${tableOf("agent")} WHERE org_id = $1 AND author_id = 'user-admin' LIMIT 1) RETURNING id`,
+      [org],
+    );
+    await sql(
+      `INSERT INTO ${tableOf("agent")} (${columns.join(", ")}) SELECT ${columns.map((column) => (column === '"id"' ? other[column] : column)).join(", ")} FROM ${tableOf("agent")} WHERE org_id = $1 AND author_id = 'user-admin' AND status = 'proposed' LIMIT 1`,
+      [org],
+    );
+    for (const status of [undefined, "all"]) {
+      const mine = (await inbox.fetchMine(viewer, { status } as never)).rows;
+      expect([mine.length, mine.at(-1)?.id], String(status)).toEqual([202, decided]);
+    }
+    expect((await inbox.fetchMine(viewer, { status: "proposed" } as never)).rows).toHaveLength(201);
   });
 
   it.each(WRITERS)("a stored limit that cannot be read is an error, never no limit, and no check runs: %s", async (writer) => {
     const send = await ready(writer, "user-fennel");
-    for (const value of ["{", '{"openPerPerson":0}', '{"openPerPerson":"5"}', '{"openPerPerson":2.5}', "[]"]) {
+    for (const value of ["{", "null", '{"openPerPerson":0}', '{"openPerPerson":"5"}', '{"openPerPerson":2.5}', "[]"]) {
       await sql(`INSERT INTO "${schema}"."metadata" (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [SETTING, value]);
       expect(await refusedAtOnce(() => send().catch(String)), value).toMatch(
         /^Error: The stored limit(s on submissions| "Open submissions per person") cannot be read\.$/,
