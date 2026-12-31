@@ -51,6 +51,7 @@ import * as core from "../publish-decision-card-core";
 import {
   publishDecisionCardStateForRun,
   publishDecisionCardStateForWidgetRun,
+  readPublishStepWait,
   resolvePublishDecisionCardStateForActor,
 } from "../publish-decision-card-core";
 import { decodeLifecycleGateRef, decodePublishDecisionIslandRef } from "@/lib/lifecycle/lifecycle-card-ref";
@@ -646,5 +647,67 @@ describe("the card's answer (cinatra#4758)", () => {
     expect((access.declinePublishDecisionAsWidgetReader.mock.calls[0]![0] as { note: unknown }).note).toBe("Not ready yet.");
     expect(access.approvePublishDecision).not.toHaveBeenCalled();
     expect(access.declinePublishDecision).not.toHaveBeenCalled();
+  });
+});
+
+// cinatra#7458: what a prompt window's assistant is told of the publish step. Unlike the card, which draws nothing when
+// it cannot be read, this read tells "does not wait there" (null) apart from "cannot be told" (it throws).
+describe("whether a run waits at its publish card, for one reader", () => {
+  const wait = (run: Record<string, unknown> = {}) => readPublishStepWait({ ...RUN, ...run } as unknown as Run, WHO);
+  const released = () => decision({ status: "released", decidedBy: "user-b", gateTaskId: "task-1" });
+
+  it("an open request waits, also when the hold has not moved the run's status yet", async () => {
+    expect(await wait()).toEqual({ allowAgain: false, mayDecide: true });
+    expect(await wait({ status: "running" })).toEqual({ allowAgain: false, mayDecide: true });
+  });
+
+  it("a request without card rows waits the same way", async () => {
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows: null, surfacedValues: {} }));
+    expect(await wait()).toEqual({ allowAgain: false, mayDecide: true });
+  });
+
+  it("asks the card's own decide check for this reader", async () => {
+    access.enforcePublishDecisionAccess.mockRejectedValue(new Error("Forbidden"));
+    expect(await wait()).toEqual({ allowAgain: false, mayDecide: false });
+    expect(access.enforcePublishDecisionAccess).toHaveBeenCalledWith({
+      runId: "run-1",
+      actorContext: WHO.actor,
+      roleHints: WHO.roleHints,
+    });
+  });
+
+  it("an allowed change whose run did not go on waits for Allow again", async () => {
+    decisions.readLatestDecisionForRun.mockResolvedValue(released());
+    access.releasedPublishAwaitsResume.mockResolvedValue(true);
+    expect(await wait()).toEqual({ allowAgain: true, mayDecide: true });
+    access.enforcePublishDecisionAccess.mockRejectedValue(new Error("Forbidden"));
+    expect(await wait()).toEqual({ allowAgain: true, mayDecide: false });
+  });
+
+  it("no request, an answered one the run went on from, and an ended run wait for nothing", async () => {
+    for (const row of [null, ...["run_ended", "declined", "expired"].map((status) => decision({ status })), released()]) {
+      decisions.readLatestDecisionForRun.mockResolvedValue(row);
+      expect(await wait()).toBeNull();
+    }
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision());
+    expect(await wait({ status: "failed" })).toBeNull();
+    decisions.readLatestDecisionForRun.mockResolvedValue(released());
+    decisions.readAllowedRunEnd.mockResolvedValue("ended_unchanged");
+    access.releasedPublishAwaitsResume.mockResolvedValue(true);
+    expect(await wait()).toBeNull();
+  });
+
+  it("throws when it cannot be told, never null", async () => {
+    decisions.readLatestDecisionForRun.mockRejectedValueOnce(new Error("db down"));
+    await expect(wait()).rejects.toThrow();
+    decisions.readLatestDecisionForRun.mockResolvedValue(released());
+    decisions.readAllowedRunEnd.mockResolvedValueOnce(null);
+    await expect(wait()).rejects.toThrow();
+    decisions.readAllowedRunEnd.mockRejectedValueOnce(new Error("db down"));
+    await expect(wait()).rejects.toThrow();
+    access.releasedPublishAwaitsResume.mockResolvedValueOnce(null);
+    await expect(wait()).rejects.toThrow();
+    access.releasedPublishAwaitsResume.mockRejectedValueOnce(new Error("redis down"));
+    await expect(wait()).rejects.toThrow();
   });
 });

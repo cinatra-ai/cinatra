@@ -137,6 +137,11 @@ vi.mock("@cinatra-ai/agents/hitl-context", () => ({
     return hitlByRun[run.id] ?? null;
   },
 }));
+// Whether the run waits at its publish card (cinatra#7458). Default: it does not.
+const readPublishStepWait = vi.fn<(run: unknown, who: unknown) => Promise<unknown>>(async () => null);
+vi.mock("@cinatra-ai/agents/publish-decision-card-core", () => ({
+  readPublishStepWait: (run: unknown, who: unknown) => readPublishStepWait(run, who),
+}));
 vi.mock("@cinatra-ai/agents/trigger-store", () => ({
   readRunTriggerByRunId: async (runId: string) => {
     triggerReads.push(runId);
@@ -211,6 +216,7 @@ beforeEach(() => {
   gateReads.length = 0;
   artifactReads.length = 0;
   frameThrows = false;
+  readPublishStepWait.mockReset().mockResolvedValue(null);
   for (const key of Object.keys(triggerByRun)) delete triggerByRun[key];
   for (const key of Object.keys(reviewGatesByRun)) delete reviewGatesByRun[key];
   appended.length = 0;
@@ -842,6 +848,61 @@ describe("the window is bound to the run's own waiting screen", () => {
     expect(claim?.screenRunIds).toBeUndefined();
     expect(claim?.candidateRefs).toEqual(["gate-ref"]);
     expect(claim?.focusedRef).toBe("gate-ref");
+  });
+});
+
+// cinatra#7458. The run's stored question is the newest one it ASKED, so at the publish step it is an answered form
+// (`hitlByRun["run-1"]`). The window must neither describe that form as the wait nor lend its controls.
+describe("a run that waits at its publish card", () => {
+  const sent = () => lastTurnArgs as unknown as {
+    boundCard?: { screenRunIds?: string[]; candidateRefs: string[] };
+    runFrame?: string;
+  };
+
+  it.each([
+    ["an open request", { allowAgain: false, mayDecide: true }, "Allow or Do not allow"],
+    ["a request this person may not decide", { allowAgain: false, mayDecide: false }, "may not decide it"],
+    ["an allowed change that did not go on", { allowAgain: true, mayDecide: true }, "Allow again"],
+  ])("%s: the assistant is told so and is lent no control", async (_name, wait, words) => {
+    readPublishStepWait.mockResolvedValue(wait);
+    for (const surface of ["run-page", "step-by-step"] as const) {
+      const out = await mod.runWindowTurn({
+        runId: "run-1",
+        surface,
+        prompt: "what is this step waiting for?",
+        boundCard: { candidateRefs: ["ref-from-the-page"], focusedRef: "ref-from-the-page" },
+      });
+      expect(sent().boundCard, surface).toBeUndefined();
+      expect(sent().runFrame).toContain("- Waiting on: publish card.");
+      expect(sent().runFrame).toContain(words);
+      expect(sent().runFrame).not.toContain("campaign-setup");
+      expect(out.entries.at(-1)?.text).toBe("Here is what I found.");
+    }
+    expect(readPublishStepWait).toHaveBeenCalledWith(
+      RUN_ROW,
+      expect.objectContaining({
+        actor: expect.objectContaining({ userId: "u-owner", source: "ui" }),
+        roleHints: expect.objectContaining({ actorOrganizationId: "org-1" }),
+      }),
+    );
+  });
+
+  it("a read that fails lends no control either, and is told as a failed read", async () => {
+    readPublishStepWait.mockRejectedValue(new Error("db down"));
+    for (const surface of ["run-page", "step-by-step"] as const) {
+      const out = await mod.runWindowTurn({ runId: "run-1", surface, prompt: "make it say hello" });
+      expect(sent().boundCard, surface).toBeUndefined();
+      expect(sent().runFrame).toContain("could not be read");
+      expect(sent().runFrame).not.toContain("- Waiting on: nothing");
+      expect(out.entries.at(-1)?.text).toBe("Here is what I found.");
+    }
+  });
+
+  it("the schedule keeps its own form's controls: the publish step does not lock it", async () => {
+    readPublishStepWait.mockResolvedValue({ allowAgain: false, mayDecide: true });
+    await mod.runWindowTurn({ runId: "run-1", surface: "armed-trigger", prompt: "move it to Tuesdays at 9" });
+    expect(sent().boundCard?.candidateRefs).toHaveLength(1);
+    expect(sent().runFrame).toContain("- Waiting on: publish card.");
   });
 });
 
