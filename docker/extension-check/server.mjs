@@ -15,6 +15,9 @@
 // stays), and a client that sent "Expect: 100-continue" is asked for its body
 // only once the request has passed every check made before the body.
 //
+// What a connection can keep is bounded, and so is their number: one above the
+// limit is closed with no answer. One on which nothing moves is ended.
+//
 // The check is read from packages/extensions/check, two folders up: an image
 // keeps both folders at their places in the repository and installs the lock
 // file of this folder at their common root, where both find the libraries.
@@ -35,6 +38,10 @@ export const BODY_LIMIT_BYTES = 16 * 1024 * 1024;
 export const REQUEST_TIME_LIMIT_MS = 30_000;
 // How often Node looks for requests over their time.
 export const TIMEOUT_CHECK_MS = 1_000;
+// The one caller needs a few at once: a run, the version, and requests told "busy".
+export const CONNECTION_LIMIT = 8;
+// Longer than a run, during which nothing moves on its connection.
+export const IDLE_TIME_LIMIT_MS = 60_000;
 // The caller reads less than 1 MiB and lists 500 findings.
 export const ANSWER_FINDINGS_LIMIT = 500;
 export const ANSWER_FINDINGS_BYTES = 900_000;
@@ -91,8 +98,8 @@ function bounded(findings) {
   }];
 }
 
-/** The server, not yet listening. A test gives `run`, `log` or the two times. */
-export function createCheckServer({ run = runExtensionCheck, log = console.error, requestTimeMs = REQUEST_TIME_LIMIT_MS, checkEveryMs = TIMEOUT_CHECK_MS } = {}) {
+/** The server, not yet listening. A test gives `run`, `log` or the times. */
+export function createCheckServer({ run = runExtensionCheck, log = console.error, requestTimeMs = REQUEST_TIME_LIMIT_MS, checkEveryMs = TIMEOUT_CHECK_MS, idleTimeMs = IDLE_TIME_LIMIT_MS } = {}) {
   const version = versionOfCheck();
   let busy = false;
   const times = { requestTimeout: requestTimeMs, headersTimeout: requestTimeMs, connectionsCheckingInterval: checkEveryMs };
@@ -144,6 +151,9 @@ export function createCheckServer({ run = runExtensionCheck, log = console.error
   server.on("checkContinue", (request, response) => answer(request, response, true));
   // Else Node refuses a request of more than 1,000 headers, or drops the ones behind.
   server.maxHeadersCount = 0;
+  server.maxConnections = CONNECTION_LIMIT;
+  // Else a client that reads nothing keeps its connection, and its place, for ever.
+  server.timeout = idleTimeMs;
   return server;
 }
 

@@ -10,12 +10,12 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { Header } from "tar";
-import { runExtensionCheck } from "../../../packages/extensions/check/src/run-check.mjs";
+import { RUN_TIME_LIMIT_MS, runExtensionCheck } from "../../../packages/extensions/check/src/run-check.mjs";
 import { rulesVersion } from "../../../packages/extensions/check/src/version.mjs";
 import { superviseRun } from "../../../packages/extensions/check/src/run-supervisor.mjs";
 
 // Loaded so that, where the service is not there, each test fails by its own assertion.
-const { ANSWER_FINDINGS_BYTES, BODY_LIMIT_BYTES, REQUEST_TIME_LIMIT_MS, TIMEOUT_CHECK_MS, createCheckServer, plainPath } = await import("../../../docker/extension-check/server.mjs").catch(() => ({}));
+const { ANSWER_FINDINGS_BYTES, BODY_LIMIT_BYTES, CONNECTION_LIMIT, IDLE_TIME_LIMIT_MS, REQUEST_TIME_LIMIT_MS, TIMEOUT_CHECK_MS, createCheckServer, plainPath } = await import("../../../docker/extension-check/server.mjs").catch(() => ({}));
 beforeEach(() => expect(createCheckServer, "the check has its service").toBeTypeOf("function"));
 
 const ROOT = resolve(fileURLToPath(import.meta.url), "../../../..");
@@ -280,8 +280,11 @@ describe("POST /check", () => {
     expect(status(await open(port, "POST /check HTTP/1.1\r\nHost: x\r\n").answer)).toBe(408);
   }, 20_000);
 
-  it("sets Node's request and header timeouts, checked once a second", async () => {
+  it("sets Node's request, header and idle timeouts, the first two checked once a second", async () => {
     const { server } = await serve();
+    // Nothing moves on the connection while a run is on, so this stands well above the time of a run.
+    expect([IDLE_TIME_LIMIT_MS, server.timeout]).toEqual([60_000, 60_000]);
+    expect(IDLE_TIME_LIMIT_MS).toBeGreaterThan(2 * RUN_TIME_LIMIT_MS);
     expect([REQUEST_TIME_LIMIT_MS, TIMEOUT_CHECK_MS]).toEqual([30_000, 1_000]);
     expect([server.requestTimeout, server.headersTimeout, server.connectionsCheckingInterval]).toEqual([REQUEST_TIME_LIMIT_MS, REQUEST_TIME_LIMIT_MS, TIMEOUT_CHECK_MS]);
   });
@@ -406,6 +409,31 @@ describe("POST /check", () => {
     expect(status(await open(port, `${head("Content-Length: 4\r\n", "/check", "PUT")}abcd`).answer)).toBe(404);
     expect(given).toEqual([]);
   });
+
+  it("takes eight connections, drops the next without an answer, and takes one again when one has closed", async () => {
+    const { port, server } = await serve();
+    const accepted = [];
+    server.on("connection", (socket) => accepted.push(socket));
+    const open8 = Array.from({ length: 8 }, () => open(port, ""));
+    await vi.waitFor(() => expect(accepted).toHaveLength(8));
+    expect(await open(port, head("", "/version", "GET")).answer).toBe("");
+    const closed = Promise.race(accepted.map((socket) => new Promise((done) => socket.once("close", done))));
+    open8[0].destroy();
+    await closed;
+    expect((await ask(port, { method: "GET", path: "/version" })).status).toBe(200);
+    expect([CONNECTION_LIMIT, server.maxConnections]).toEqual([8, 8]);
+  });
+
+  it("ends a connection whose client reads nothing, once nothing moves on it", async () => {
+    const { port, server } = await serve({ idleTimeMs: 1_000 });
+    const closed = new Promise((done) => server.once("connection", (socket) => socket.once("close", () => done(socket.bytesWritten))));
+    const socket = open(port, "");
+    socket.pause();
+    // Each is answered by Node, and the answers fill what the system takes for the client.
+    socket.write("POST /check HTTP/1.1\r\nHost: x\r\nExpect: other\r\nContent-Length: 0\r\n\r\n".repeat(100_000));
+    expect(await closed).toBeGreaterThan(0);
+    socket.destroy();
+  }, 30_000);
 
   it("answers 503 while a run is under way, and the next request after it", async () => {
     const { run, started } = heldRun();
