@@ -392,10 +392,9 @@ describe("core/extension border — the repository itself", () => {
     }
   });
 
-  it("carries the standing debt the audit named", () => {
-    const baseline = gate.readBaseline(BASELINE_PATH);
-    const keys = [...baseline.keys].join("\n");
-    expect(keys).toContain("src/lib/blog");
+  it("records the blog domain no longer: the folder left core (cinatra#4864)", () => {
+    expect(existsSync(path.join(REPO_ROOT, "src/lib/blog"))).toBe(false);
+    expect([...gate.readBaseline(BASELINE_PATH).keys].join("\n")).not.toContain("src/lib/blog");
   });
 
   it("records the drafts review screen no longer: the screen left core (cinatra#4852)", () => {
