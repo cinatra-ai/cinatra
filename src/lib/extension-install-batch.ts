@@ -1170,12 +1170,12 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
       const { readInstalledExtensionsByPackageName } = await import(
         "@cinatra-ai/extensions/canonical-store"
       );
-      const { defaultInstallRows, rowsAtInstallPlace } = await import(
+      const { defaultRowsForInstall } = await import(
         "@cinatra-ai/extensions/static-bundle-anchor"
       );
       const rows = await readInstalledExtensionsByPackageName(packageName);
       const live = rows.filter((r) => r.status === "active" || r.status === "locked");
-      const defaults = place ? rowsAtInstallPlace(defaultInstallRows(rows), place) : [];
+      const defaults = place ? defaultRowsForInstall(rows, place) : [];
       const row = place
         ? defaults.find((r) => live.includes(r))
         : (live.find((r) => (r.organizationId ?? null) === (orgId ?? null)) ??

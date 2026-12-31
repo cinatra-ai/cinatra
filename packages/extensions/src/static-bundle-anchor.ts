@@ -143,6 +143,27 @@ export function rowsAtInstallPlace<T extends { organizationId?: string | null; o
   );
 }
 
+/** The default rows an install works on at its place. A copy that is made beside the
+ *  WORKSPACE's default is stored at the platform's place, so when only copies stand
+ *  there, the live default of the workspace is the one they belong to. An archived one
+ *  is not brought back from there: that would install for the whole workspace. */
+export function defaultRowsForInstall<
+  T extends { organizationId?: string | null; ownerLevel?: string | null; isDefault?: boolean; status: string },
+>(all: readonly T[], rowAnchor: { organizationId?: string | null; ownerLevel: string }): T[] {
+  const atPlace = rowsAtInstallPlace(all, rowAnchor);
+  const defaults = defaultInstallRows(atPlace);
+  const onlyCopies = atPlace.length > 0 && defaults.length === 0;
+  if (!onlyCopies || (rowAnchor.organizationId ?? null) !== null || rowAnchor.ownerLevel !== "platform") return defaults;
+  return workspaceDefaultRows(all).filter((r) => r.status === "active" || r.status === "locked");
+}
+
+/** The default rows of the workspace, archived ones included. */
+export function workspaceDefaultRows<
+  T extends { organizationId?: string | null; ownerLevel?: string | null; isDefault?: boolean },
+>(all: readonly T[]): T[] {
+  return defaultInstallRows(all).filter((r) => (r.organizationId ?? null) === null && r.ownerLevel === "workspace");
+}
+
 /** A live DEFAULT marketplace row: the override candidate. */
 function isMarketplaceOverrideRow(row: InstallRowForPrecedence): boolean {
   return row.isDefault !== false && row.source?.type === "verdaccio";

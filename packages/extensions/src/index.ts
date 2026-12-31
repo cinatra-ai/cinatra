@@ -39,7 +39,7 @@ import type { InstallRowOwnership } from "./canonical-types";
 import type { LifecycleRowSelector } from "./lifecycle-target-resolver";
 import { assertNobodyOnlySignsInThrough } from "./sign-in-use";
 import { isNonFinalizedLiveRowAware } from "./non-finalized-row";
-import { defaultInstallRows, rowsAtInstallPlace } from "./static-bundle-anchor";
+import { defaultInstallRows, defaultRowsForInstall, rowsAtInstallPlace, workspaceDefaultRows } from "./static-bundle-anchor";
 
 // ---------------------------------------------------------------------------
 // ActiveDependentError: thrown when an active dependent
@@ -873,14 +873,16 @@ async function readRowsAndAnchorForUpdate(
   }
 }
 
-/** Throws, and writes nothing, when only copies are left at the place (cinatra#8353). */
-function assertDefaultRowAtPlace(packageName: string, atPlace: InstalledExtension[]): void {
-  if (atPlace.length === 0 || defaultInstallRows(atPlace).length > 0) return;
-  const kept = atPlace.length === 1 ? "a version that was" : "versions that were";
-  throw new Error(
+/** The refusal of an install where only copies are left at its place (cinatra#8353).
+ *  `archivedForWorkspace`: they belong to a default of the workspace that is archived. */
+function onlyCopiesLeft(packageName: string, copies: number, archivedForWorkspace = false): Error {
+  const kept = copies === 1 ? "a version that was" : "versions that were";
+  return new Error(
     `"${packageName}" is here only in ${kept} kept beside the main one, and the main version ` +
-      `is gone — refusing to install it. Force-delete the extension, then ` +
-      `install it again; that removes it everywhere in Cinatra.`,
+      (archivedForWorkspace
+        ? `is archived for the workspace — refusing to install it. Install it for the workspace instead.`
+        : `is gone — refusing to install it. Force-delete the extension, then ` +
+          `install it again; that removes it everywhere in Cinatra.`),
   );
 }
 
@@ -891,7 +893,8 @@ async function assertInstallCanFollow(packageName: string, row: InstalledExtensi
   const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
   const { lifecycleRowAnchor } = await import("./lifecycle-target-resolver");
   const all = await readInstalledExtensionsByPackageName(packageName);
-  assertDefaultRowAtPlace(packageName, rowsAtInstallPlace(all, lifecycleRowAnchor(row)));
+  const atPlace = rowsAtInstallPlace(all, lifecycleRowAnchor(row));
+  if (atPlace.length > 0 && defaultInstallRows(atPlace).length === 0) throw onlyCopiesLeft(packageName, atPlace.length);
 }
 
 // Ensure EXACTLY ONE canonical row (at the install's RESOLVED ROW ANCHOR) before
@@ -993,8 +996,11 @@ async function syncCanonicalManifestInstall(
   // left, it is refused. Outside the try/catch for the reason given above. An update
   // still chooses among all rows of the place.
   const atPlace = rowsAtInstallPlace(all, rowAnchor);
-  if (op === "install") assertDefaultRowAtPlace(packageName, atPlace);
-  const existing = op === "install" ? defaultInstallRows(atPlace) : atPlace;
+  const existing = op === "install" ? defaultRowsForInstall(all, rowAnchor) : atPlace;
+  if (atPlace.length > 0 && existing.length === 0) {
+    const atPlatform = rowAnchor.organizationId === null && rowAnchor.ownerLevel === "platform";
+    throw onlyCopiesLeft(packageName, atPlace.length, atPlatform && workspaceDefaultRows(all).length > 0);
+  }
 
   try {
     const { installExtensionManifest, transitionExtensionLifecycle } = await import(

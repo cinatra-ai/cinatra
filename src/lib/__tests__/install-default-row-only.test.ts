@@ -358,6 +358,43 @@ describe("an install works on the default row only (cinatra#8353)", () => {
     expect(defaults()).toMatchObject([{ version: "0.9.0", status: "active", ...ORGANIZATION }]);
   });
 
+  // A copy that is made beside the workspace's default is stored at the platform's
+  // place. An install without an organization looks there, and its default is the
+  // workspace's: it is not gone.
+  const noOrganization: Actor = { ...actor, orgId: undefined, orgRole: undefined, platformRole: "platform_admin" };
+  const finished = COPIES.filter((copy) => copy !== "never finished");
+  it.each(KINDS.flatMap((kind) => finished.map((copy) => ({ kind, copy }))))(
+    "without an organization, a $kind, a $copy copy of the workspace's live default: the install works on that default",
+    async ({ kind, copy }) => {
+      store.rows = [row("copy", "0.9.0", kind, copy, PLATFORM), row("default", "1.0.0", kind, "live", WORKSPACE)];
+      registerKind(kind);
+      await extensionRegistry.install(kind, ref("3.0.0"), noOrganization);
+      // As over any live default: a connector is loaded again, for the others it is there already.
+      const version = kind === "connector" ? "3.0.0" : "1.0.0";
+      const now = row("default", "1.0.0", kind, "live", WORKSPACE);
+      expect(store.rows).toEqual([row("copy", "0.9.0", kind, copy, PLATFORM), { ...now, source: { ...now.source, version } }]);
+    },
+  );
+
+  it.each(KINDS.flatMap((kind) => finished.map((copy) => ({ kind, copy }))))(
+    "without an organization, a $kind, a $copy copy of the workspace's archived default: refused with that reason, and what it tells to do works",
+    async ({ kind, copy }) => {
+      const before = [row("copy", "0.9.0", kind, copy, PLATFORM), row("default", "1.0.0", kind, "archived", WORKSPACE)];
+      store.rows = structuredClone(before);
+      registerKind(kind);
+      const error = await extensionRegistry.install(kind, ref("3.0.0"), noOrganization).then(() => null, (e: Error) => e);
+      expect(error?.message).toBe(
+        '"@acme/harbor-thing" is here only in a version that was kept beside the main one, and the main version ' +
+          "is archived for the workspace — refusing to install it. Install it for the workspace instead.",
+      );
+      expect(store.rows).toEqual(before);
+      expect(pipeline).not.toHaveBeenCalled();
+      await extensionRegistry.install(kind, ref("3.0.0"), noOrganization, { rowOwnership: WORKSPACE });
+      expect(copyNow()).toEqual(before[0]);
+      expect(defaults()).toMatchObject([{ id: "default", status: "active", source: { version: "3.0.0" }, ...WORKSPACE }]);
+    },
+  );
+
   // An install that cannot save who may use the extension is undone. The undo takes
   // back the default it brought back, by its id: beside a copy the package's name
   // alone means two rows, and the default stayed live with the rights it had before.
@@ -519,5 +556,8 @@ describe("an install works on the default row only (cinatra#8353)", () => {
     expect(await deps.readLiveRowVersion(PACKAGE, "org-1", ORGANIZATION)).toEqual({ present: false });
     given("agent", "archived", "live");
     expect(await deps.readLiveRowVersion(PACKAGE, "org-1", ORGANIZATION)).toEqual({ present: false, archived: true });
+    // A copy of the workspace's default stands at the platform's place; the install works on that default.
+    store.rows = [row("copy", "0.9.0", "agent", "live", PLATFORM), row("default", "1.0.0", "agent", "live", WORKSPACE)];
+    expect(await deps.readLiveRowVersion(PACKAGE, null, PLATFORM as never)).toEqual({ present: true, version: "1.0.0" });
   });
 });
