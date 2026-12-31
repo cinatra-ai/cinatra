@@ -145,6 +145,7 @@ describe("the manifest generator when a file it writes is missing", () => {
   const FACTS = "packages/extensions/check/src/model-provider-facts.mjs";
 
   it("writes the list of the pinned model providers again", () => {
+    // red-first-expect: ENOENT: no such file or directory
     const root = scratchTree({ shortNames: {} });
     rmSync(path.join(root, FACTS), { force: true });
     for (const kind of ["dev", "required"]) write(root, `cinatra-${kind}-extensions.lock.json`, JSON.stringify({ packages: [] }));
