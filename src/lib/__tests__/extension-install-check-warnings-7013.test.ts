@@ -369,9 +369,10 @@ describe("the server log", () => {
   it.each([
     ["file", { lstat: "/src/a.mjs" }, "src/a.mjs"],
     ["folder", { readdir: "/src" }, "src"],
+    ["folder of the package", { readdir: "/listed" }, "."],
   ])("names the %s that cannot be listed", async (_what, at, path) => {
-    const storeDir = mkdtempSync(join(root, "listed-"));
-    mkdirSync(join(storeDir, "src"));
+    const storeDir = join(mkdtempSync(join(root, "listed-")), "listed");
+    mkdirSync(join(storeDir, "src"), { recursive: true });
     writeFileSync(join(storeDir, "package.json"), "{}");
     writeFileSync(join(storeDir, "src/a.mjs"), "");
     Object.assign(broken, at);

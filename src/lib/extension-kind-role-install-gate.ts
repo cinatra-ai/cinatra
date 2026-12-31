@@ -204,7 +204,7 @@ const failedAt = (rel: string, failure: unknown) => Object.assign(failure as Err
  */
 async function regularFilesUnder(storeDir: string, rel: string, sizes: Map<string, number>, out: string[] = []): Promise<string[]> {
   const read = <T>(entry: Promise<T>) => entry.catch((err: unknown): never => {
-    throw rel ? failedAt(rel, err) : err;
+    throw failedAt(rel || ".", err);
   });
   const st = await read(lstat(path.join(storeDir, rel)));
   if (st.isFile()) {
