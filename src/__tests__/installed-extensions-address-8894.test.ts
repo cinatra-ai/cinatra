@@ -11,8 +11,8 @@ import { describe, expect, it } from "vitest";
 
 const ROOT = path.resolve(__dirname, "..", "..");
 const SKIP_DIRS = new Set(["node_modules", ".next", "__tests__", "dist", ".git"]);
-/** The old address itself, with or without a query or a last slash, also in a pattern (\\/); not an address below it. */
-const OLD_ADDRESS = /\\?\/configuration\\?\/extensions(?![\w-]|\\?\/[\w$[{])/;
+/** The old address itself, with or without a query or a last slash, also in a pattern (\\/); not an address below it, nor a group of them. */
+const OLD_ADDRESS = /\\?\/configuration\\?\/extensions(?![\w-]|\\?\/(?:[\w$[{]|\((?:\?:)?\w))/;
 /** The references of a text to the old address, each with all that follows it in its string: a query, a part put in. */
 const referencesIn = (text: string) => text.match(new RegExp(`${OLD_ADDRESS.source}[^\\s"'\`]*`, "g")) ?? [];
 
@@ -57,10 +57,10 @@ describe("the address of the installed extensions", () => {
   });
 
   it("tells the old address from the addresses below it", () => {
-    for (const old of ['"/configuration/extensions"', "/configuration/extensions?tab=archived", "/configuration/extensions#x", "/configuration/extensions/", String.raw`/\/configuration\/extensions\/?$/`]) {
+    for (const old of ['"/configuration/extensions"', "/configuration/extensions?tab=archived", "/configuration/extensions#x", "/configuration/extensions/", String.raw`/\/configuration\/extensions\/?$/`, String.raw`/\/configuration\/extensions(?:\/|$)/`, String.raw`/\/configuration\/extensions\/(?:[?#].*)?$/`]) {
       expect(OLD_ADDRESS.test(old)).toBe(true);
     }
-    for (const other of ["/configuration/extensions/installations", "/configuration/extensions/upload", String.raw`\/configuration\/extensions\/installations`]) {
+    for (const other of ["/configuration/extensions/installations", "/configuration/extensions/upload", String.raw`\/configuration\/extensions\/installations`, String.raw`/\/configuration\/extensions\/(installations|submissions)$/`, String.raw`/\/configuration\/extensions\/(?:upload|settings)/`]) {
       expect(OLD_ADDRESS.test(other)).toBe(false);
     }
   });
