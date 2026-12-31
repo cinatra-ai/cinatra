@@ -53,11 +53,15 @@ const BOOTSTRAP = ["--import", "tsx", "scripts/schema-bootstrap.mts"];
 const PROVISION = ["--import", "tsx", "scripts/ci/apply-store-schema.mjs"];
 const MIGRATE = `import("./packages/migrations/src/core-migrations.mjs").then((m) => m.runCoreMigrations({
   connectionString: process.env.SUPABASE_DB_URL, schemaName: process.env.SUPABASE_SCHEMA, rootDir: process.argv[1] }));`;
-/** Notes each command on the schema with the session that ran it. */
+/** Notes each command on the schema with the session that ran it. A block that catches an error takes
+ *  the note back with the command; the step of the program's own sequence stays. */
 const NOTES = `
   CREATE SCHEMA x9008_notes;
   CREATE TABLE x9008_notes.ran (id bigint GENERATED ALWAYS AS IDENTITY, app text, pid int, tag text);
   CREATE FUNCTION x9008_notes.note() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN
+    IF tg_tag = 'ALTER TABLE' THEN
+      PERFORM nextval(oid) FROM pg_class WHERE relnamespace = 'x9008_notes'::regnamespace AND relkind = 'S' AND relname = current_setting('application_name');
+    END IF;
     INSERT INTO x9008_notes.ran (app, pid, tag) VALUES (current_setting('application_name'), pg_backend_pid(), tg_tag);
   END $$;
   CREATE EVENT TRIGGER x9008_note ON ddl_command_start EXECUTE FUNCTION x9008_notes.note();
@@ -114,8 +118,7 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
   let givenDatabase: string[];
 
   /** Starts another program on this database. `said` is the end of what it wrote as an error. */
-  function run(args: string[], name = schema) {
-    const app = `x9008-${randomUUID()}`;
+  function run(args: string[], name = schema, app = `x9008-${randomUUID()}`) {
     const child = spawn(process.execPath, args, {
       cwd: root,
       env: { ...process.env, SUPABASE_SCHEMA: name, PGAPPNAME: app },
@@ -127,14 +130,29 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
     return { app, child, end: once(child, "close").then(([code, signal]) => ({ code, signal, said: errors.replaceAll(ownUrl, "<database>").slice(-2000) })) };
   }
 
+  /** The name of a program whose attempts to alter a table are counted. */
+  async function newProgram() {
+    const app = `x9008-${randomUUID()}`;
+    await db.query(`CREATE SEQUENCE x9008_notes."${app}"`);
+    return app;
+  }
+
+  /** What each connection of a program did, and what no note is left of. */
+  async function whatDid(app: string): Promise<string[]> {
+    const did = (await rows(`SELECT array_agg(tag ORDER BY id) AS tags FROM x9008_notes.ran WHERE app = '${app}' GROUP BY pid ORDER BY min(id)`)).map(({ tags }) => nameOf(tags));
+    const [{ tried }] = await rows(`SELECT is_called AS tried FROM x9008_notes."${app}"`);
+    return tried && !did.includes("runs the list") ? [...did, "tries to alter a table"] : did;
+  }
+
   /** `failure`: what the process has to end with, when it is not to finish. */
   async function start(name = schema, failure?: string): Promise<string[]> {
-    const { app, child, end } = run(["--import", "tsx", "-e", PROCESS], name);
+    const app = await newProgram();
+    const { child, end } = run(["--import", "tsx", "-e", PROCESS], name, app);
     const { code, signal, said } = await end;
     rmSync(path.join(tmpdir(), `cinatra-schema-init-${name}-${child.pid}.done`), { force: true });
     expect({ code, signal }, said).toEqual({ code: failure === undefined ? 0 : 1, signal: null });
     if (failure !== undefined) expect(said).toContain(failure);
-    return (await rows(`SELECT array_agg(tag ORDER BY id) AS tags FROM x9008_notes.ran WHERE app = '${app}' GROUP BY pid ORDER BY min(id)`)).map(({ tags }) => nameOf(tags));
+    return whatDid(app);
   }
 
   type Migrate = { (direction?: "up" | "down"): Promise<{ ranNames: string[] }>; rootDir: string };
@@ -309,6 +327,21 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
     const sends = await startBehindTheLock(1, () => db.query(`UPDATE "${schema}".schema_setup SET statements_hash = $1`, [ofThisList]));
     expect(sends).toEqual([ROWS]);
     await expectUpToDate();
+  });
+
+  it("an ALTER TABLE in a block that catches its error is noted too", async () => {
+    await startHere();
+    const block = listOf(schema).find(({ text }) => text.includes("dashboards_owner_level_check") && text.includes("duplicate_object"))!;
+    const app = await newProgram();
+    const program = new Client({ connectionString: ownUrl, application_name: app });
+    await program.connect();
+    try {
+      expect(await whatDid(app)).toEqual([]);
+      await program.query(block.text);
+    } finally {
+      await program.end();
+    }
+    expect(await whatDid(app)).toEqual(["tries to alter a table"]);
   });
 
   // A dump that is loaded makes each table anew and puts its rows in; the load can lose an index
