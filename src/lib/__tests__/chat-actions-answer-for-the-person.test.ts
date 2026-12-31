@@ -287,9 +287,9 @@ describe("a chat that this person may use", () => {
     expect(nothingWritten()).toBe(true);
   });
 
-  it("deleteChatThread deletes the chat of a team for an administrator of its organization", async () => {
+  it.each(["org_admin", "org_owner"])("deleteChatThread deletes the chat of a team for the role %s in its organization", async (role) => {
     // red-first-expect: to be called once with arguments
-    reads.resolveOrgRoleForUser.mockResolvedValue("org_admin");
+    reads.resolveOrgRoleForUser.mockResolvedValue(role);
     await run("deleteChatThread", [OF_MY_TEAM]);
     expectOneWrite("delete", OF_MY_TEAM, { ownerUserId: null, teamId: "team-1" });
   });

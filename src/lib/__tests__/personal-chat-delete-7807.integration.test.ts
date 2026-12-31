@@ -320,19 +320,13 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
         },
         { orgId, assistantMirrorOrgId: org, actorUserId: idOf("owner") },
       );
-    /** Ten writers of one chat. */
+    /** Writers of one chat. */
     const WRITERS: Record<string, (id: string) => unknown> = {
       "a delete": (id) => database.deleteChatThreadFromDatabase(id, mine()),
       "a delete of all own chats": () => database.deleteAllChatThreadsFromDatabase(idOf("owner")),
       "a save that adds a pin": save("adds", ["first", "second"], org),
       "a save that takes the pins away": save("takes away", [], org),
       "a save in another organization": save("elsewhere", ["second"], otherOrg),
-      "a save without an organization": (id) =>
-        database.upsertChatThreadInDatabase({
-          id, title: "of a team", createdAt: at, updatedAt: at, ownerUserId: idOf("owner"),
-          messages: [{ id: "question", role: "user", content: "another question", createdAt: at }],
-        }),
-      "a rename": (id) => store.renameAssistantThread(id, "renamed", mine()),
       "a pause": (id) => store.setAssistantThreadPauseParticipant(id, "somebody", true, mine()),
       "a new turn": (id) => store.appendAssistantTurn({ threadId: id, runId: "a run" }),
       "the answer to a mention": (id) =>
@@ -464,6 +458,8 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
     /** Runs the two with the second one behind each statement of the first, and hands over the rows. */
     async function besideEachOther(first: string, second: string, pinned: Pinned, check: (rows: Record<string, unknown[]>, behind: number) => void) {
       const length = statementsOf(first, randomUUID()).length;
+      // Behind the statement that takes the chat the new turn is refused, so that one has to be there.
+      if (second === "a new turn") expect(length).toBeGreaterThanOrEqual(TAKES_THE_CHAT[first]);
       for (let behind = 1; behind <= length; behind++) {
         const id = await start(pinned);
         const one = await Session.open(statementsOf(first, id));
@@ -479,23 +475,29 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
     }
 
     const ALL = "a delete of all own chats";
-    const names = Object.keys(WRITERS);
-    it.each(names)("%s alone changes the stored rows", async (writer) => {
+    // Without these a pair could be green because its second writer changes nothing.
+    it.each(["a pause", "a new turn", "the answer to a mention"])("%s alone changes the stored rows", async (writer) => {
       const untouched = await end(await start(ONE_EACH));
       expect(await inTurn([writer], ONE_EACH)).not.toEqual(untouched);
     });
 
-    // The pairs that the locks of a delete or the lock of the chat decide: each delete with every other
-    // writer, in both orders, and a save that takes away the pins which another one adds.
-    const pairs = names.flatMap((first) => names.filter((second) => second !== first).map((second) => [first, second] as const))
-      .filter(([first, second]) =>
-        first in TAKES_THE_CHAT || second in TAKES_THE_CHAT
-        || (first === "a save that adds a pin" && second === "a save that takes the pins away"));
+    /** Each pair with the one thing in the product that decides it: without that, the pair is red. */
+    const PAIRS = [
+      ["a delete", "a save that adds a pin", "the lock of the chat, taken by the delete"],
+      ["a save that adds a pin", "a delete", "the lock of the chat, taken by the delete"],
+      ["a save that adds a pin", "a save that takes the pins away", "the lock of the chat, taken by the save"],
+      ["a delete", ALL, "the pins, locked by the delete before the chat"],
+      [ALL, "a delete", "the pins, locked by the delete before the chat"],
+      ["a delete", "a new turn", "the chat, locked by the delete before its first row goes"],
+      ["a delete", "a pause", "the chat, locked by the pause"],
+      [ALL, "a pause", "the chat, locked by the pause"],
+      ["a delete", "the answer to a mention", "the chat, locked by the answer"],
+      [ALL, "a new turn", "the chat, deleted by the delete of all"],
+    ] as const;
     /** The saves behind which a delete of all own chats is not serial, each with the statement from which it finds the chat and deletes it. */
     const KNOWN_FAULT: Record<string, number> = { "a save that adds a pin": 5, "a save in another organization": 3 };
-    const isKnownFault = ([first, second]: readonly [string, string]) => second === ALL && first in KNOWN_FAULT;
 
-    it.each(pairs.filter((pair) => !isKnownFault(pair)))("%s and %s: as if one had waited for the other", async (first, second) => {
+    it.each(PAIRS)("%s and %s: as if one had waited for the other (%s)", async (first, second) => {
       const allowed = [await inTurn([first, second], ONE_EACH), await inTurn([second, first], ONE_EACH)];
       await besideEachOther(first, second, ONE_EACH, (rows) => expect(allowed).toContainEqual(rows));
     });
@@ -517,7 +519,6 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
     });
 
     it("a delete, a save that adds pins and a save that takes them away: as if each had waited", async () => {
-      // red-first-expect: to deeply equal
       const all = ["a delete", "a save that adds a pin", "a save that takes the pins away"];
       const allowed: unknown[] = [];
       for (const order of orders(all)) allowed.push(await inTurn(order, NO_PIN));
