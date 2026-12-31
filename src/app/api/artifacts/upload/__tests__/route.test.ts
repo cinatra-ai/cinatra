@@ -8,6 +8,7 @@ const getAuthSession = vi.fn();
 const writeUploadedArtifact = vi.fn();
 const notifyUploadRefusal = vi.fn();
 const authenticateWidget = vi.fn();
+const authorizeThread = vi.fn(() => ({ ok: true }));
 
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: () => getAuthSession(),
@@ -16,7 +17,7 @@ vi.mock("@/lib/auth-session", () => ({
 // The chat of these uploads is not stored. Its place and who may add a file to it are proven on a real
 // database: src/lib/artifacts/__tests__/a-file-of-a-chat-in-its-project-7751.integration.test.ts.
 vi.mock("@/lib/assistant-runtime/ag-ui-stream-route", () => ({
-  authorizeThreadForTurn: () => ({ ok: true, mirrorOrgId: null, needsStructuredRow: true }),
+  authorizeThreadForTurn: () => authorizeThread(),
 }));
 vi.mock("@/lib/assistant-thread-store", () => ({ getAssistantThread: () => null }));
 vi.mock("@/lib/widget-conversation-branch", () => ({
@@ -165,6 +166,14 @@ describe("POST /api/artifacts/upload", () => {
     const call = writeUploadedArtifact.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(call?.maxBytes).toBe(50 * 1024 * 1024);
     expect((await res.json()).error).toBe("The file is larger than the 50 MB limit.");
+  });
+
+  it("403 when the send of the chat would be refused, and nothing is stored", async () => {
+    getAuthSession.mockResolvedValue({ user: { id: "u1" }, session: { activeOrganizationId: "org1" } });
+    authorizeThread.mockReturnValueOnce({ ok: false });
+    const res = await POST("hi", { filename: "a.txt", chatThreadId: "thread-1" });
+    expect(res.status).toBe(403);
+    expect(writeUploadedArtifact).not.toHaveBeenCalled();
   });
 
   it("201 + ref on success", async () => {
