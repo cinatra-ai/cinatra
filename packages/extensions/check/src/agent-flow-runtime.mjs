@@ -6,7 +6,7 @@
 // (cinatra#7021).
 
 import { gateLabel } from "./agent-flow.mjs";
-import { inferPlaceholderSet, isPlainObject, outputTitlesOf, walkComponentObjects } from "./agent-flow-graph.mjs";
+import { edgeSourceOf, inferPlaceholderSet, isPlainObject, walkComponentObjects } from "./agent-flow-graph.mjs";
 
 /** @typedef {import("./agent-flow.mjs").FlowFinding} FlowFinding */
 /** @typedef {import("./agent-flow-graph.mjs").FlowComponent} FlowComponent */
@@ -398,18 +398,19 @@ export function scanEndNodeOutputSources(flow) {
   for (const edge of flow.dfes) {
     if (edge.destinationNodeRef === flow.endNodeRef) addTo(edgesInto, edge.destinationInput, edge);
   }
-  /** @type {Map<string, Set<string> | null | undefined>} */
-  const outputsOf = new Map();
-  /** @type {(name: string) => Set<string> | null | undefined} */
-  const outputsOfStep = (name) => {
-    if (!outputsOf.has(name)) outputsOf.set(name, outputTitlesOf(flow.components, name));
-    return outputsOf.get(name);
+  /** @type {Map<string, import("./agent-flow-graph.mjs").EdgeSource>} */
+  const sources = new Map();
+  /** @type {(name: string) => import("./agent-flow-graph.mjs").EdgeSource} */
+  const sourceOf = (name) => {
+    const source = sources.get(name) ?? edgeSourceOf(flow, name);
+    sources.set(name, source);
+    return source;
   };
   /** @type {(edge: FlowComponent["dfes"][number]) => boolean} */
   const isBroken = (edge) => {
     if (!edge.sourceNamed) return false;
-    const outputs = outputsOfStep(edge.sourceNodeRef);
-    return outputs === null || (outputs !== undefined && !outputs.has(edge.sourceOutput));
+    const source = sourceOf(edge.sourceNodeRef);
+    return source.kind !== "step" || source.outputs?.has(edge.sourceOutput) === false;
   };
   /** The first broken edge into each output that has edges; undefined when all are sound. */
   const brokenInto = new Map([...edgesInto].map(([output, edges]) => [output, edges.find(isBroken)]));
@@ -419,15 +420,20 @@ export function scanEndNodeOutputSources(flow) {
     // source has: pyagentspec refuses the whole flow for one that does not.
     const broken = brokenInto.get(output);
     if (broken) {
-      const [missing, cure] =
-        outputsOfStep(broken.sourceNodeRef) === null
-          ? [`the flow has no component "${broken.sourceNodeRef}"`, "Point source_node at the component that produces the value."]
-          : [
-              `"${broken.sourceNodeRef}" has no output of that name`,
-              `Either name an output that the source node has in source_output, or declare ` +
-                `"${broken.sourceOutput}" in the outputs[] of the source node if it produces that value. ` +
-                `An ApiNode without outputs[] has the one output "response".`,
-            ];
+      const source = broken.sourceNodeRef;
+      const { kind } = sourceOf(source);
+      const missing = {
+        missing: `the flow has no component "${source}"`,
+        "no-step": `"${source}" is not a step`,
+        "not-listed": `the flow does not list "${source}" in its nodes[]`,
+        step: `"${source}" has no output of that name`,
+      }[kind];
+      const cure =
+        kind === "step"
+          ? `Either name an output that the source node has in source_output, or declare ` +
+            `"${broken.sourceOutput}" in the outputs[] of the source node if it produces that value. ` +
+            `An ApiNode without outputs[] has the one output "response".`
+          : `Point source_node at a step in the nodes[] of the flow that produces the value.`;
       findings.push({
         code: "OAS-RUNTIME-005",
         severity: "blocker",
@@ -522,6 +528,7 @@ function walkStrings(obj, visit, path = "$") {
     }
   } else if (isPlainObject(obj)) {
     for (const [k, v] of Object.entries(obj)) {
+      visit(k, `${path}.${k}`);
       walkStrings(v, visit, `${path}.${k}`);
     }
   }

@@ -599,21 +599,22 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `$referenced_components`: `flow.step-inputs-not-as-used` (OAS-RUNTIME-001) and
      `flow.run-id-not-supplied` (OAS-RUNTIME-004) the ApiNodes,
      `flow.output-without-source` (OAS-RUNTIME-005) the first end node. The last one also
-     looks whether each edge into an output names an output that its source step has:
-     one the step declares, an input of a start step, or the output that the flow
-     service gives an ApiNode, InputMessageNode or LlmNode that declares none (a
-     BranchingNode or OutputMessageNode then has none). It
-     takes the edge as good when the step declares no outputs and has them from the
-     flow, the agent or the tool it holds. A condition is also found when it holds
+     looks whether each edge into an output names a step that the flow lists in its
+     `nodes`, and an output that this step has: one of those it declares, or, when it
+     has no `outputs`, the inputs of a start step or the output that the flow service
+     gives an ApiNode, InputMessageNode or LlmNode. It takes the edge as good when a step
+     without `outputs` has them from the flow, the agent or the tool it holds, or is of
+     another type. The placeholders of an ApiNode are read in each text and key as it
+     stands, with line breaks. A condition is also found when it holds
      braces or a quoted brace, as in `{{ ready ? {} : fallback }}`; a placeholder that
      never ends, and what follows it, is not. They judge as
      those roads do. So they do not read a flow or a step written in place elsewhere, nor
      a second end node, and they warn for some flows that the flow service may take: an
      output or a run id from a start step that does not stand in the
-     `$referenced_components` of the same flow, a placeholder with a line break inside its
-     braces, a condition whose own texts hold a question mark and then a colon, a
+     `$referenced_components` of the same flow, a condition whose own texts hold a question mark and then a colon, a
      condition in a text that no step fills in, such as a description, a flow without any
-     data edge, which the flow service connects by the names, and a
+     data edge, which the flow service connects by the names, a step whose `agent_run_id`
+     has no edge and stands under that name in the start step, and a
      default written `10.0`, which is read as the whole number 10.
    - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):
      `flow.publish-list-row`, `flow.step-reached-again`, `flow.two-steps-of-one-kind`,

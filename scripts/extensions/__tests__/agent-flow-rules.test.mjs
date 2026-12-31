@@ -312,6 +312,11 @@ const sending = ({ call = {}, inputs = FILLED_BY_PLATFORM, start = inputs, end =
     end: { component_type: "EndNode", id: "end", name: "end", outputs: end },
     ...components,
   }, { inputs, data_flow_connections: edges, ...more });
+/** The flow with these further steps, which it lists in its nodes. */
+const withSteps = (components, change = {}) =>
+  sending({ ...change, components, more: { nodes: ["start", "call", ...Object.keys(components), "end"].map((name) => ({ $component_ref: name })), ...change.more } });
+/** The flow whose answer comes from this output of a step `ask` of this form. */
+const answering = (node, output) => withSteps({ ask: { id: "ask", name: "ask", ...node } }, { edges: [RUN_EDGE, edge("ask", output, "end", "answer")] });
 const inside = (subflow) => ({ inner: { component_type: "FlowNode", id: "inner", subflow: { ...subflow, id: "sub" } } });
 const at = (key, id = "made-up-agent") => `$referenced_components.${key} (Flow "${id}")`;
 const NOTE = "{{ note ? note : 'none' }}";
@@ -336,7 +341,6 @@ const LOAD_CASES = [
   ["an output from a step that declares an empty list of outputs", sending({ call: { outputs: [] } }), [[OUTPUT, at("end")]]],
   ["an output from another output than the one a call has by default", sending({ call: { outputs: undefined } }), [[OUTPUT, at("end")]]],
   ["an output from an input that the start step does not take", sending({ edges: [RUN_EDGE, edge("start", "answer", "end", "answer")] }), [[OUTPUT, at("end")]]],
-  ["an output from a message step, which has none", sending({ components: { tell: { component_type: "OutputMessageNode", id: "tell", name: "tell", message: "Done" } }, edges: [RUN_EDGE, edge("tell", "message", "end", "answer")] }), [[OUTPUT, at("end")]]],
   ["an output from a step that is not there", sending({ edges: [RUN_EDGE, edge("constructor", "body", "end", "answer")] }), [[OUTPUT, at("end")]]],
   ["an output with a sound edge and one from nowhere", sending({ edges: [RUN_EDGE, edge("call", "body", "end", "answer"), edge("call", "text", "end", "answer")] }), [[OUTPUT, at("end")]]],
   ["an output that is an input of the flow, with an edge from nowhere", sending({ end: [input("cinatra_run_id")], edges: [RUN_EDGE, edge("call", "text", "end", "cinatra_run_id")] }), [[OUTPUT, at("end")]]],
@@ -356,17 +360,114 @@ const LOADS_WELL = [
   ["the output that a call has by default", sending({ call: { outputs: undefined }, edges: [RUN_EDGE, edge("call", "response", "end", "answer")] })],
   ["an output from an input of the start step", sending({ edges: [RUN_EDGE, edge("start", "cinatra_run_id", "end", "answer")] })],
   ["an output from an output that the start step declares", sending({ components: { start: { component_type: "StartNode", id: "start", name: "start", inputs: FILLED_BY_PLATFORM, outputs: [input("cinatra_run_id"), input("other")] } }, edges: [RUN_EDGE, edge("start", "other", "end", "answer")] })],
-  ["outputs that an input step and a model step have by default", sending({ components: { ask: { component_type: "InputMessageNode", id: "ask", name: "ask" }, write: { component_type: "LlmNode", id: "write", name: "write", outputs: [] } }, end: [input("answer"), input("text")], edges: [RUN_EDGE, edge("ask", "user_input", "end", "answer"), edge("write", "generated_text", "end", "text")] })],
-  ["the output that an input step with inputs has once the loader has changed it", sending({ components: { ask: { component_type: "InputMessageNode", id: "ask", name: "ask", inputs: [input("body")] } }, edges: [RUN_EDGE, edge("ask", "user_provided_input", "end", "answer")] })],
-  ["an output from a step that has its outputs from the flow it holds", sending({ components: inside(sending()), edges: [RUN_EDGE, edge("inner", "answer", "end", "answer")] })],
-  ["an output in a flow inside the flow from a step of the flow around it", sending({ components: { ...inside(sending({ edges: [RUN_EDGE, edge("outer", "text", "end", "answer")] })), outer: step({ id: "outer", outputs: [input("text")] }) } })],
+  ["an output from a step that has its outputs from the flow it holds", withSteps(inside(sending()), { edges: [RUN_EDGE, edge("inner", "answer", "end", "answer")] })],
+  ["an output in a flow inside the flow from a step of the flow around it", sending({ components: { ...inside(sending({ edges: [RUN_EDGE, edge("outer", "text", "end", "answer")], more: { nodes: ["start", "call", "outer", "end"].map((name) => ({ $component_ref: name })) } })), outer: step({ id: "outer", outputs: [input("text")] }) } })],
   ["an output from a step written in place", sending({ edges: [RUN_EDGE, { ...edge("call", "text", "end", "answer"), source_node: step({ outputs: [input("text")] }) }] })],
   ["an output that is an input of the flow", sending({ end: [input("cinatra_run_id")] })],
   ["parts of another type than expected", sending({ call: { inputs: [null, 1, "a", { title: 1 }, input("agent_run_id")] }, edges: [null, 1, { component_type: "DataFlowEdge", source_node: 1 }, RUN_EDGE], end: [null, 1, { title: ODD }], components: { odd: null, text: "a", list: [] } })],
 ];
 const ofLoaded = (findings) => findings.filter((f) => Object.values(LOADED).includes(f.rule));
 
+/** What each type of step has as its outputs: the form of the step, one that it has, and names that it has not. */
+const OUTPUTS_OF_STEPS = [
+  ["a start step without outputs has its inputs", { component_type: "StartNode", inputs: [input("topic")] }, "topic", ["answer"]],
+  ["a start step with outputs has these", { component_type: "StartNode", inputs: [input("topic")], outputs: [input("tone")] }, "tone", ["topic"]],
+  ["an end step without outputs has its inputs", { component_type: "EndNode", inputs: [input("topic")] }, "topic", ["answer"]],
+  ["a call without outputs has one", { component_type: "ApiNode" }, "response", ["body"]],
+  ["a call whose outputs are null has the same one", { component_type: "ApiNode", outputs: null }, "response", ["body"]],
+  ["a call with an empty list has none", { component_type: "ApiNode", outputs: [] }, null, ["response"]],
+  ["a model step without outputs has one", { component_type: "LlmNode" }, "generated_text", ["output"]],
+  ["a model step with an empty list has none", { component_type: "LlmNode", outputs: [] }, null, ["generated_text"]],
+  ["an input step without inputs", { component_type: "InputMessageNode" }, "user_input", ["user_provided_input"]],
+  ["an input step with an empty list of inputs", { component_type: "InputMessageNode", inputs: [] }, "user_input", ["user_provided_input"]],
+  ["an input step with inputs, which the loader changes", { component_type: "InputMessageNode", inputs: [input("body")] }, "user_provided_input", ["user_input"]],
+  ["an input step with inputs and its own message, which the loader leaves", { component_type: "InputMessageNode", inputs: [input("body")], message_template: "Well?" }, "user_input", ["user_provided_input"]],
+  ["an input step with an input whose name is no plain word, which the loader leaves", { component_type: "InputMessageNode", inputs: [input("the body")] }, "user_input", ["user_provided_input"]],
+  ["an input step with one input twice, which the loader leaves", { component_type: "InputMessageNode", inputs: [input("body"), input("body")] }, "user_input", ["user_provided_input"]],
+  ["an input step with an input without a name, which the loader leaves", { component_type: "InputMessageNode", inputs: [input("body"), {}] }, "user_input", ["user_provided_input"]],
+  ["an input step with an output has this one", { component_type: "InputMessageNode", inputs: [input("body")], outputs: [input("reply")] }, "reply", ["user_input", "user_provided_input"]],
+  ["a message step has none", { component_type: "OutputMessageNode", message: "Done" }, null, ["message", "output_message"]],
+  ["a branching step has none", { component_type: "BranchingNode", outputs: [] }, null, ["branch"]],
+  ["a branching step without the list has none", { component_type: "BranchingNode" }, null, ["branch"]],
+  ["a step of another type with outputs has these", { component_type: "PluginTemplateNode", outputs: [input("text")] }, "text", ["output"]],
+  // Their outputs stand elsewhere, so each name is taken as good (a stated limit).
+  ...["FlowNode", "AgentNode", "ToolNode", "MapNode", "ParallelMapNode", "ParallelFlowNode", "CatchExceptionNode", "PluginInputMessageNode", "PluginOutputMessageNode", "PluginTemplateNode"].map((type) => [`a ${type} without outputs does not say them`, { component_type: type }, "whatever", []]),
+];
+
+/** Edges whose source is not a step of the flow. */
+const helper = sending();
+const NO_STEP_OF_THE_FLOW = [
+  ["a flow beside its step", withSteps({ inner: { component_type: "FlowNode", id: "inner", name: "inner", subflow: { $component_ref: "helper" } } }, { edges: [RUN_EDGE, edge("helper", "answer", "end", "answer")] }), '"helper" is not a step'],
+  ["a flow that the nodes list too", withSteps({ helper: { ...helper, outputs: [input("answer")] } }, { edges: [RUN_EDGE, edge("helper", "answer", "end", "answer")] }), '"helper" is not a step'],
+  ["an agent", withSteps({ helper: { component_type: "Agent", id: "helper", outputs: [input("answer")] } }, { edges: [RUN_EDGE, edge("helper", "answer", "end", "answer")] }), '"helper" is not a step'],
+  ["a component without a type", withSteps({ helper: { id: "helper", outputs: [input("answer")] } }, { edges: [RUN_EDGE, edge("helper", "answer", "end", "answer")] }), '"helper" is not a step'],
+  ["a step that the flow does not list", sending({ components: { other: step({ id: "other", outputs: [input("answer")] }) }, edges: [RUN_EDGE, edge("other", "answer", "end", "answer")] }), 'the flow does not list "other" in its nodes[]'],
+];
+NO_STEP_OF_THE_FLOW[0][1].$referenced_components.helper = { ...helper, outputs: [input("answer")] };
+
+/** Placeholders of a call that declares no inputs; `true` when it uses agent_run_id. */
+const RUN_ID_TEXTS = [
+  ["a line break before the name", { data: { run: "{{\n  agent_run_id }}" } }, true],
+  ["a tab and a line break after the name", { data: { run: "{{ agent_run_id\t\r\n}}" } }, true],
+  ["in a key", { data: { "{{ agent_run_id }}": 1 } }, true],
+  ["in a list in an object of the query", { query_params: { a: [{ b: "{{agent_run_id}}" }] } }, true],
+  ["in a header", { headers: { run: "{{\nagent_run_id}}" } }, true],
+  ["in the url", { url: "{{CINATRA_BASE_URL}}/{{ agent_run_id }}" }, true],
+  ["split over two texts", { data: { a: ["{{ ", " agent_run_id }}"] } }, false],
+  ["a written backslash and n", { data: { run: "{{\\nagent_run_id}}" } }, false],
+];
+
 describe("what the flow service does not load or run is a warning of the check", () => {
+  /** The findings of the check on this flow, once they are the same as what authoring refuses. */
+  const both = (oas) => {
+    const said = ofLoaded(fromList(pack(oas)));
+    const refused = scanOasForRuntimeInvariantFindings(oas).filter((f) => f.code in LOADED);
+    expect(said.map((f) => f.rule)).toEqual(refused.map((f) => LOADED[f.code]));
+    return said;
+  };
+
+  it.each(OUTPUTS_OF_STEPS)("the outputs of a step: %s", (_, node, has, hasNot) => {
+    if (has !== null) expect(both(answering(node, has))).toEqual([]);
+    // red-first-expect: expected [] to deeply equal
+    for (const name of hasNot) expect(seen(both(answering(node, name)))).toEqual([[OUTPUT, at("end")]]);
+  });
+
+  it.each(NO_STEP_OF_THE_FLOW)("an output from what is no step of the flow: %s", (_, oas, why) => {
+    const found = both(oas);
+    // red-first-expect: expected [] to deeply equal
+    expect(seen(found)).toEqual([[OUTPUT, at("end")]]);
+    expect(found[0].detail).toContain(`but ${why}. `);
+  });
+
+  it.each(RUN_ID_TEXTS)("a run id without an edge in a call without inputs: %s", (_, call, uses) => {
+    const found = both(sending({ call: { data: {}, inputs: undefined, ...call }, edges: [edge("call", "body", "end", "answer")] }));
+    // red-first-expect: expected [] to deeply equal
+    expect(seen(found)).toEqual(uses ? [[RUN, at("call")]] : []);
+  });
+
+  it.each([
+    ["with a line break", "{{\n note\n}}", "note"],
+    ["in capitals with spaces, which is an input", "{{ NOTE }}", "NOTE"],
+    ["with a letter outside ASCII", "{{ année }}", "année"],
+  ])("a name of an input %s", (_, note, name) => {
+    const data = { run: "{{ agent_run_id }}", note };
+    expect(both(sending({ call: { data, inputs: [input("agent_run_id"), input(name)] } }))).toEqual([]);
+    // red-first-expect: expected [] to deeply equal
+    expect(seen(both(sending({ call: { data } })))).toEqual([[INPUTS, at("call")]]);
+  });
+
+  it("a run id from a component that is no start step", () => {
+    const oas = sending();
+    oas.$referenced_components.start = { ...oas.$referenced_components.start, component_type: "InputMessageNode" };
+    // red-first-expect: expected [] to deeply equal
+    expect(seen(both(oas))).toEqual([[RUN, at("call")]]);
+  });
+
+  it("a condition of another language in a key", () => {
+    // red-first-expect: expected [] to deeply equal
+    expect(seen(both(sending({ call: { data: { run: "{{ agent_run_id }}", [NOTE]: 1 } } })))).toEqual([[CONDITION, `${REFS}.call.data.${NOTE}`]]);
+  });
+
   // red-first-expect: expected [] to deeply equal
   it.each(LOAD_CASES)("%s", (_, oas, expected) => {
     const listed = ofLoaded(fromList(pack(oas)));

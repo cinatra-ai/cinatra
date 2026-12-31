@@ -12,7 +12,8 @@ import { extractDefaultedTitles, extractStartStringList, resolveComponentRef } f
 // placeholders (`{{ x | tojson }}`), dotted forms (`{{ obj.field }}`),
 // and JS-ternaries (`{{ x ? a : b }}`) are intentionally INVISIBLE — the
 // inferred placeholder set match must mirror pyagentspec exactly.
-const PLACEHOLDER_REGEX = /\{\{\s*(\w+)\s*\}\}/g;
+// Python counts the letters and digits of every script as `\w`.
+const PLACEHOLDER_REGEX = /\{\{\s*([\p{L}\p{N}_]+)\s*\}\}/gu;
 
 // `docker/wayflow/agent_loader.py::_substitute_placeholders` fills
 // `{{CINATRA_BASE_URL}}` BEFORE pyagentspec sees the OAS and refuses any other
@@ -49,6 +50,9 @@ const APINODE_PLACEHOLDER_SOURCES = [
  *   compiler marks `x-hidden` and the setup form never renders
  *   (`oas-compiler.ts` step 7).
  * - `url` of an ApiNode: null when absent/non-string — passthrough-route detection.
+ * - `placeholderSourceText`: every text in which pyagentspec looks for the ApiNode's
+ *   placeholders, as it stands, with a NUL between two texts.
+ * - `listedNodes`: the names of the steps in the flow's `nodes`; null when it is no list.
  * - `tool`: the literal `data.tool` selection (null when absent/non-string/templated).
  * @typedef {{
  *   flowId: string,
@@ -76,6 +80,7 @@ const APINODE_PLACEHOLDER_SOURCES = [
  *     destinationInput: string,
  *   }>,
  *   components: ComponentScope,
+ *   listedNodes: Set<string> | null,
  * }} FlowComponent
  */
 
@@ -157,9 +162,11 @@ export function extractFlow(raw, around = null) {
     ? raw.$referenced_components
     : {};
 
-  const startNode = isPlainObject(refs[startNodeRef])
-    ? extractIoNode(refs[startNodeRef])
-    : null;
+  const startComponent = refs[startNodeRef];
+  const startNode =
+    isPlainObject(startComponent) && startComponent.component_type === "StartNode"
+      ? extractIoNode(startComponent)
+      : null;
   const startHidden = extractStartStringList(refs[startNodeRef], "hidden");
   const endNode = endNodes[0] ?? null;
 
@@ -239,46 +246,84 @@ export function extractFlow(raw, around = null) {
     apiNodes,
     dfes,
     components: { own: refs, around },
+    listedNodes: Array.isArray(raw.nodes) ? new Set(raw.nodes.flatMap(nameOfListedNode)) : null,
   };
 }
 
 /**
- * The outputs that a step of this type has when it declares none. An InputMessageNode
- * has one of two: the loader makes one with inputs a PluginInputMessageNode
- * (`_reconcile_input_message_gates` in docker/wayflow/agent_loader.py), whose output
- * has the second name.
- * @type {Map<unknown, string[]>}
+ * The name under which an entry of a flow's `nodes` stands there: its reference, or
+ * the id of a step that is written in place.
+ * @param {unknown} entry
+ * @returns {string[]}
+ */
+function nameOfListedNode(entry) {
+  const name = resolveComponentRef(entry) ?? (isPlainObject(entry) ? entry.id : null);
+  return typeof name === "string" ? [name] : [];
+}
+
+/** The titles that the loader takes over into a gate's message (`_GATE_INPUT_TITLE_RE`). */
+const GATE_INPUT_TITLE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Whether the loader makes this InputMessageNode a PluginInputMessageNode before
+ * pyagentspec reads it (`_reconcile_input_message_gates` in docker/wayflow/agent_loader.py).
+ * @param {Record<string, unknown>} node
+ * @returns {boolean}
+ */
+function becomesPluginGate(node) {
+  if (!Array.isArray(node.inputs) || node.inputs.length === 0 || node.message_template) return false;
+  const titles = titlesOf(node.inputs);
+  return (
+    titles.length === node.inputs.length &&
+    new Set(titles).size === titles.length &&
+    titles.every((title) => GATE_INPUT_TITLE.test(title))
+  );
+}
+
+/**
+ * The outputs that a step of each type has when it declares none
+ * (`_get_inferred_outputs` of the type). A type that is not listed has them from the
+ * flow, the agent or the tool it holds, or from its other settings.
+ * @type {Map<unknown, (node: Record<string, unknown>) => string[]>}
  */
 const DEFAULT_OUTPUTS = new Map([
-  ["ApiNode", ["response"]],
-  ["BranchingNode", []],
-  ["InputMessageNode", ["user_input", "user_provided_input"]],
-  ["LlmNode", ["generated_text"]],
-  ["OutputMessageNode", []],
+  ["StartNode", (node) => titlesOf(node.inputs)],
+  ["EndNode", (node) => titlesOf(node.inputs)],
+  ["ApiNode", () => ["response"]],
+  ["LlmNode", () => ["generated_text"]],
+  ["InputMessageNode", (node) => [becomesPluginGate(node) ? "user_provided_input" : "user_input"]],
+  ["OutputMessageNode", () => []],
+  ["BranchingNode", () => []],
 ]);
 
 /**
- * The names of the outputs that the component with this name has when pyagentspec
- * loads the flow (`_get_inferred_outputs` of each node type). Null when no component
- * has the name. Undefined when the document alone does not say it here: a step that
- * declares no outputs and takes them from the flow, the agent or the tool it holds,
- * or a step of a type that is not known here.
- * @param {ComponentScope | null} components
- * @param {string} name
- * @returns {Set<string> | null | undefined}
+ * What the source of a data edge is. `outputs` is absent when the step does not say
+ * them itself. A step that declares a list of outputs has these and no other, an
+ * empty list too.
+ * @typedef {{ kind: "missing" | "no-step" | "not-listed" } | { kind: "step", outputs?: Set<string> }} EdgeSource
  */
-export function outputTitlesOf(components, name) {
-  for (let scope = components; scope !== null; scope = scope.around) {
-    const node = Object.hasOwn(scope.own, name) ? scope.own[name] : undefined;
-    if (!isPlainObject(node)) continue;
-    const type = node.component_type;
-    const declared = Array.isArray(node.outputs) ? titlesOf(node.outputs) : undefined;
-    if (declared !== undefined && (declared.length > 0 || type === "ApiNode")) return new Set(declared);
-    if (type === "StartNode") return new Set(titlesOf(node.inputs));
-    const byDefault = DEFAULT_OUTPUTS.get(type);
-    return byDefault && new Set(byDefault);
+
+/**
+ * The component that a data edge of this flow names as its source, as pyagentspec
+ * takes it: a step that the flow lists in its nodes.
+ * @param {FlowComponent} flow
+ * @param {string} name
+ * @returns {EdgeSource}
+ */
+export function edgeSourceOf(flow, name) {
+  /** @type {Record<string, unknown> | undefined} */
+  let node;
+  for (let scope = /** @type {ComponentScope | null} */ (flow.components); scope !== null && !node; scope = scope.around) {
+    const value = Object.hasOwn(scope.own, name) ? scope.own[name] : undefined;
+    if (isPlainObject(value)) node = value;
   }
-  return null;
+  if (!node) return { kind: "missing" };
+  // The name of every type of step ends so, and that of no other component.
+  if (typeof node.component_type !== "string" || !node.component_type.endsWith("Node")) return { kind: "no-step" };
+  if (flow.listedNodes && !flow.listedNodes.has(name)) return { kind: "not-listed" };
+  if (Array.isArray(node.outputs)) return { kind: "step", outputs: new Set(titlesOf(node.outputs)) };
+  const byDefault = DEFAULT_OUTPUTS.get(node.component_type);
+  return byDefault ? { kind: "step", outputs: new Set(byDefault(node)) } : { kind: "step" };
 }
 
 /**
@@ -331,18 +376,24 @@ function listEndNodes(raw) {
  * @returns {string}
  */
 function serializeApiNodePlaceholderSources(apiNode) {
+  // pyagentspec reads each text by itself, the keys of an object too
+  // (`get_placeholders_from_json_object`). A NUL can stand in no placeholder, so
+  // none is read across two texts.
   /** @type {string[]} */
-  const parts = [];
-  for (const key of APINODE_PLACEHOLDER_SOURCES) {
-    const value = apiNode[key];
-    if (value === undefined) continue;
-    // Serialize JSON so nested fields like `data.user` and `headers["X-Foo"]`
-    // contribute their string values. pyagentspec walks the same nested
-    // structures; JSON.stringify gives a stable text representation that
-    // catches every placeholder regardless of nesting depth.
-    parts.push(JSON.stringify(value));
-  }
-  return parts.join("\n");
+  const texts = [];
+  /** @type {(value: unknown) => void} */
+  const collect = (value) => {
+    if (typeof value === "string") texts.push(value);
+    else if (Array.isArray(value)) value.forEach(collect);
+    else if (isPlainObject(value)) {
+      for (const [key, held] of Object.entries(value)) {
+        texts.push(key);
+        collect(held);
+      }
+    }
+  };
+  for (const key of APINODE_PLACEHOLDER_SOURCES) collect(apiNode[key]);
+  return texts.join("\0");
 }
 
 /**
@@ -361,7 +412,8 @@ export function inferPlaceholderSet(text) {
     // Env-var placeholders (`{{CINATRA_BASE_URL}}`, `{{SOME_ENV}}`) are
     // substituted by agent_loader.py BEFORE pyagentspec sees the OAS,
     // so they must NOT be treated as flow input descriptors.
-    if (ENV_VAR_PLACEHOLDER.test(name)) continue;
+    // The loader reads the form without spaces only; `{{ TOPIC }}` is an input.
+    if (m[0] === `{{${name}}}` && ENV_VAR_PLACEHOLDER.test(name)) continue;
     result.add(name);
   }
   return result;
