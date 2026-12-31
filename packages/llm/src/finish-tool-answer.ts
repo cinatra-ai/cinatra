@@ -34,7 +34,8 @@ export function withCallFields<I extends object>(input: I, added: Partial<I>): I
   };
   for (let from: object | null = input; from && from !== Object.prototype; from = Object.getPrototypeOf(from)) {
     for (const key of Reflect.ownKeys(from)) {
-      if (key === "constructor" || Object.hasOwn(call, key)) continue;
+      const isOfItsClass = key === "constructor" && from !== input;
+      if (isOfItsClass || Object.hasOwn(call, key)) continue;
       const field = Reflect.getOwnPropertyDescriptor(from, key);
       const isValue = field !== undefined && "value" in field;
       Object.defineProperty(call, key, {

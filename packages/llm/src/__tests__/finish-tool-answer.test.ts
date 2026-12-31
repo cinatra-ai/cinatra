@@ -30,10 +30,11 @@ function stateOf(root: object): Map<string, unknown> {
   const state = new Map<string, unknown>();
   const visited = new Set<object>();
   const visit = (value: unknown, place: string) => {
-    if (typeof value !== "object" || value === null) return;
+    if ((typeof value !== "object" && typeof value !== "function") || value === null) return;
     const from = behind.get(value) ?? value;
     if (visited.has(from)) return;
     visited.add(from);
+    state.set(`${place} takes new fields`, Object.isExtensible(from));
     for (const key of Reflect.ownKeys(from)) {
       const field = Reflect.getOwnPropertyDescriptor(from, key)!;
       for (const [part, given] of Object.entries(field)) state.set(`${place}.${String(key)} ${part}`, given);
@@ -47,13 +48,17 @@ function stateOf(root: object): Map<string, unknown> {
 /**
  * What the adapter is called with. Every call also checks here, while the adapter has the
  * input and once more after the call, that the input of the caller and all that it holds are
- * what they were, and that the adapter sees each own field as the same value, listed as before.
+ * what they were, and that the adapter sees each own field as the same value, listed as before. The function to
+ * finish answers is the one of core, or none, at each of the two moments.
  */
 async function seenBy(road: Road | (typeof NO_TOOLS)[number], input: Input, toolAnswerInput: unknown): Promise<Input> {
   const seen: Input[] = [];
   const before = stateOf(input);
   const fields = Object.entries(Object.getOwnPropertyDescriptors(input)).filter(([key]) => !OF_CORE.includes(key));
+  const hasFunction = toolAnswerInput !== undefined && (ROADS as readonly string[]).includes(road);
   const check = (given: Input) => {
+    expect(typeof given.finishToolAnswer).toBe(hasFunction ? "function" : "undefined");
+    if (hasFunction) expect(given.finishToolAnswer!(plain(1), 1)).toEqual({ answer: [{ type: "text", text: "1" }], message: [] });
     const now = stateOf(input);
     expect([...now.keys()]).toEqual([...before.keys()]);
     for (const [place, value] of before) expect(now.get(place), place).toBe(value);
@@ -195,6 +200,13 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     expect(typeof given.finishToolAnswer).toBe(forms ? "function" : "undefined");
   });
 
+  it("hands over a field of the input's own that is named constructor", async () => {
+    const input = { tools: [plain(1)], constructor: "of the caller" } as unknown as Input;
+    const given = await seenBy(road, input, FORMS);
+    expect(given.finishToolAnswer).toBeTypeOf("function");
+    expect(given.constructor).toBe("of the caller");
+  });
+
   it("keeps what a connector writes with the call, also over a getter and on a frozen input", async () => {
     const input = Object.freeze(new InputOfClass([plain(1)]));
     const given = await seenBy(road, input as unknown as Input, FORMS);
@@ -276,18 +288,13 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
   ])("never hands a function that the caller brought to a connector %s", async (_which, forms) => {
     const brought = vi.fn<LlmFinishToolAnswer>(() => ({ answer: [{ type: "text", text: "of the caller" }], message: [] }));
     const input: Input = { tools: [plain(1)], finishToolAnswer: brought };
-    const isOfCore = (finish: Input["finishToolAnswer"]) => {
-      if (!forms) expect(finish).toBeUndefined();
-      else expect(finish!(plain(1), 1)).toEqual({ answer: [{ type: "text", text: "1" }], message: [] });
-    };
-    isOfCore((await seenBy(road, input, forms)).finishToolAnswer);
+    // Whose function the adapter has is checked in seenBy, during the call and after it.
+    await seenBy(road, input, forms);
     expect(input.finishToolAnswer).toBe(brought);
     // Also not one that a getter gives only at a later read.
     let reads = 0;
     const late = { tools: [plain(1)], get finishToolAnswer() { return ++reads === 1 ? undefined : brought; } };
-    const given = await seenBy(road, late, forms);
-    isOfCore(given.finishToolAnswer);
-    isOfCore(given.finishToolAnswer);
+    await seenBy(road, late, forms);
     expect(brought).not.toHaveBeenCalled();
   });
 });
@@ -298,9 +305,12 @@ it.each(NO_TOOLS)("%s takes no tools and gets the input of the caller", async (m
   expect(input).toStrictEqual({ system: "Be brief", model: "m-2" });
 });
 
-it("the usage report of a stream runs the report of the caller on the input of the caller", async () => {
+it.each([
+  ["that states its file forms", FORMS],
+  ["that states none", undefined],
+])("the usage report of a stream to a connector %s runs the caller's own on the caller's input", async (_which, forms) => {
   const input = new InputOfClass([]);
-  const given = await seenBy("stream", input as unknown as Input, undefined);
+  const given = await seenBy("stream", input as unknown as Input, forms);
   const usage = { inputTokens: 1, outputTokens: 2, totalTokens: 3 };
   expect(() => (given.onUsageData as (usage: unknown) => void)(usage)).not.toThrow();
   expect(input.usage).toStrictEqual(["from a private field", { inputTokens: 1, outputTokens: 2, totalTokens: 3 }]);
