@@ -669,13 +669,14 @@ export const isSameQuestion = (stored: string, other: string): string =>
   `${stored}->>'role' = 'user' AND ${other}->>'role' = 'user' AND ${stored}->'content' = ${other}->'content'`;
 
 /** SQL: the names of a message (jsonb) that is saved again: those of the save, and behind them
- *  each stored one of an assistant that the save does not name. A list that is none counts as
+ *  each stored one of an assistant that the save does not name. An entry without an
+ *  assistant stays only with the list that brings it. A list that is none counts as
  *  empty, and without a stored list the save's own value stands. */
 const allNames = (stored: string, saved: string): string => {
   const list = (message: string) => `CASE WHEN jsonb_typeof(${message}->'mentions') = 'array' THEN ${message}->'mentions' ELSE '[]'::jsonb END`;
   return `CASE WHEN jsonb_typeof(${stored}->'mentions') = 'array' THEN jsonb_build_object('mentions', ${list(saved)} || COALESCE((
            SELECT jsonb_agg(name.value ORDER BY name.place) FROM jsonb_array_elements(${stored}->'mentions') WITH ORDINALITY AS name(value, place)
-           WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(${list(saved)}) AS own(value) WHERE own.value->'assistantUserId' IS NOT DISTINCT FROM name.value->'assistantUserId')), '[]'::jsonb))
+           WHERE jsonb_typeof(name.value->'assistantUserId') = 'string' AND name.value->>'assistantUserId' <> '' AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(${list(saved)}) AS own(value) WHERE own.value->'assistantUserId' IS NOT DISTINCT FROM name.value->'assistantUserId')), '[]'::jsonb))
          ELSE '{}'::jsonb END`;
 };
 

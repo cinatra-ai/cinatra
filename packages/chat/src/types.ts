@@ -132,6 +132,8 @@ export type UiMessage = {
   // Mention tracking — set on user messages directed at external assistants
   mentions?: Array<{ handle: string; assistantUserId: string; offset: number; length: number }>;
   mentionState?: Record<string, "pending" | "handled">;
+  // Who brought each name, as the server stores it; null: that assistant is not asked
+  askedBy?: Record<string, string | null>;
   // Set on assistant messages from external assistants (not Cinatra's own LLM)
   authorUserId?: string;
 };

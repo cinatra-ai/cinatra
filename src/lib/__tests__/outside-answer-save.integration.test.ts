@@ -721,6 +721,14 @@ describe.skipIf(!RUN)("the mark that a save of the chat page leaves (real Postgr
       expect(store.scanPendingMentionsForAssistant(who).map((item) => item.mentions)).toEqual(before === "pending" ? [names(who)] : []);
     });
 
+  it.each([["is null", null], ["is empty", {}], ["names a number", { assistantUserId: 1 }], ["has an empty name", { assistantUserId: "" }]])("a stored entry that %s goes with the next list", async (what, entry) => {
+    // red-first-expect: to deeply equal
+    const id = `entry ${what}`;
+    await pageSaves(id, [{ ...ASKED, mentions: [entry, NAME("another")] }]);
+    await pageSaves(id, [named("poll")]);
+    expect(stored(id).messages[0].mentions).toEqual([NAME("poll"), NAME("another")]);
+  });
+
   it("a copy that names the assistant at another place has its own place", async () => {
     // red-first-pin: at another place has its own place
     await pageSaves("place", [named("poll")]);
@@ -750,6 +758,12 @@ describe.skipIf(!RUN)("the mark that a save of the chat page leaves (real Postgr
     // red-first-expect: to be undefined
     await pageSaves(what, [{ ...read("poll", "pending"), ...over }]);
     expect(stored(what).messages[0].mentionState).toBeUndefined();
+  });
+
+  it.each([["a list", ["handled"]], ["a text", "handled"], ["null", null]])("a mark that is %s is none", async (what, mentionState) => {
+    // red-first-expect: to be undefined
+    await pageSaves(`mark ${what}`, [{ ...ASKED, mentionState }]);
+    expect(stored(`mark ${what}`).messages[0].mentionState).toBeUndefined();
   });
 
   it("saves the chat and marks nobody when it cannot be read whom the person may see, and the next save marks", async () => {

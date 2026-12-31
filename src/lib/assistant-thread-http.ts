@@ -113,25 +113,27 @@ type Caller = Parameters<typeof readNamedAssistantsForActor>[0];
 type SaveOptions = NonNullable<Parameters<typeof upsertChatThreadInDatabase>[1]>;
 type SavedMessage = { role?: unknown; content?: unknown; mentions?: unknown; mentionState?: unknown; askedBy?: unknown };
 
-/** Whom a user message with a text names (`Mention`). */
+/** Whom a user message names (`Mention`). */
 function namedIn(message: SavedMessage | null): string[] {
-  if (message?.role !== "user" || typeof message.content !== "string" || message.content === "" || !Array.isArray(message.mentions)) return [];
+  if (message?.role !== "user" || !Array.isArray(message.mentions)) return [];
   return message.mentions.map((mention) => mention?.assistantUserId).filter((id) => typeof id === "string" && id !== "");
 }
 
 /**
  * What a save says about assistants, as the server lets it stand (cinatra#7877).
  *
- * THE MARKS. A save brings names and no marks. A message waits for each assistant that it
+ * THE MARKS. A save brings names and no marks. A message with a text waits for each assistant that it
  * names, that this caller may see, and that is told by webhook or by poll; the upsert keeps
  * a mark that is stored already. A copy that says "handled" was read after the answer: it
- * does not ask again, and it settles a mark that waits, as before, whoever saves it.
+ * does not ask again, and it settles a mark that waits, as before, whoever saves it and also
+ * when the copy lacks the name.
  *
  * WHO ASKS. `askedBy` says for each name whose save brought it, and only a save of that
  * person makes the message wait for that assistant: in a chat of several people nobody else's
  * rights count. The server writes it; what is stored first stays (the upsert). When a copy
  * brings back a message that is gone, a name that somebody else brought is asked by nobody
- * (`null`).
+ * (`null`). A name without `askedBy` is one that this caller's page has just written: a copy
+ * of a stored message has it for each name.
  *
  * WHO TAKES PART is told later messages. A save adds those that this caller may see and
  * passes on no other one. Those that are stored stay, by the upsert.
@@ -165,11 +167,15 @@ async function namedAssistants(
   }
   const marked = messages.map((message) => {
     if (typeof message !== "object" || message === null) return message;
-    const copy = message.mentionState as Record<string, unknown> | null | undefined;
     const names = namedIn(message);
     const asked = message.askedBy as Record<string, unknown> | null | undefined;
     const asks = (id: string) => asked?.[id] === undefined || asked[id] === caller.userId;
-    const marks = names.flatMap((id) => copy?.[id] === "handled" ? [[id, "handled"]] : outside.has(id) && asks(id) ? [[id, "pending"]] : []);
+    const says = typeof message.content === "string" && message.content !== "";
+    const waits = names.filter((id) => says && outside.has(id) && asks(id)).map((id) => [id, "pending"]);
+    const copy = message.mentionState;
+    const read = message.role === "user" && typeof copy === "object" && copy !== null && !Array.isArray(copy) ? Object.entries(copy) : [];
+    const answered = read.filter(([, state]) => state === "handled");
+    const marks = [...waits, ...answered];
     return {
       ...message,
       mentionState: marks.length > 0 ? Object.fromEntries(marks) : undefined,

@@ -10,9 +10,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 
 /**
  * `changes` are committed one by one, each just before a save of messages is written.
+ * `afterCheck` is run in the transaction of the save, behind its check of whom the person may
+ * see: what follows there sees it as it sees what others commit then.
  * `asRead` is committed as the assistants are read, after what a save notes before that.
  */
-const h = vi.hoisted(() => ({ user: "bea", admin: false, changes: [] as string[], asRead: undefined as (() => void) | undefined, saves: 0 }));
+const h = vi.hoisted(() => ({ user: "bea", admin: false, changes: [] as string[], afterCheck: undefined as string | undefined, asRead: undefined as (() => void) | undefined, saves: 0 }));
 vi.mock("@/lib/postgres-sync", async (original) => {
   const real = await original<typeof import("@/lib/postgres-sync")>();
   return {
@@ -22,6 +24,12 @@ vi.mock("@/lib/postgres-sync", async (original) => {
         h.saves++;
         const text = h.changes.shift();
         if (text) real.runPostgresQueriesSync({ connectionString: input.connectionString, queries: [{ text }] });
+        const check = input.queries.findIndex((q) => q.text.includes("cinatra.audience_moved', CASE"));
+        if (h.afterCheck && check >= 0) {
+          const queries = input.queries.toSpliced(check + 1, 0, { text: h.afterCheck });
+          h.afterCheck = undefined;
+          return real.runPostgresQueriesSync({ ...input, queries }).toSpliced(check + 1, 1);
+        }
       }
       return real.runPostgresQueriesSync(input);
     },
@@ -157,7 +165,7 @@ describe.skipIf(!enabled)("whom a save marks and adds, when that changes as it i
   });
 
   beforeEach(async () => {
-    Object.assign(h, { user: "bea", admin: true });
+    Object.assign(h, { user: "bea", admin: true, afterCheck: undefined });
     await db.query(rows);
     await save("page", [HELLO]);
   });
@@ -285,6 +293,16 @@ describe.skipIf(!enabled)("whom a save marks and adds, when that changes as it i
     expect([stored("team").mark, stored("workspace").mark]).toEqual(["handled", "none"]);
   });
 
+  it.each(ROUTES)("a change behind the check of a save of the %s counts as later than the save", async (route) => {
+    // red-first-pin: counts as later than the save
+    h.afterCheck = pause;
+    await save(route, [HELLO, named("workspace")], ["workspace"]);
+    expect(h.afterCheck).toBeUndefined();
+    expect(stored("workspace")).toEqual({ ...MARKED, takesPart: route === "page" });
+    await save(route, [HELLO, { ...named("workspace"), id: "u2" }], ["workspace"]);
+    expect(stored("workspace")).toMatchObject({ messages: ["u0", "u2"], mark: "none", offered: 0 });
+  });
+
   it("marks when another person gets access to the project", async () => {
     // red-first-expect: to deeply equal
     await save("page", [HELLO, named("project by access")], ["project by access"],
@@ -313,6 +331,96 @@ describe.skipIf(!enabled)("whom a save marks and adds, when that changes as it i
     expect([stored("workspace").mark, stored("team").mark]).toEqual(["pending", "none"]);
     await save("page", [HELLO, both], ["workspace", "team"]);
     expect([stored("workspace").mark, stored("team").mark]).toEqual(["pending", "pending"]);
+  });
+
+  it.each(ROUTES)("a save of the %s with another text marks it only for whom that text asks", async (route) => {
+    // red-first-expect: to deeply equal
+    await save(route, [HELLO, named("workspace")], [], [pause]);
+    await db.query(resume);
+    const [hello, asked] = ((await (await http.handleGetAssistantThreadById("chat")).json()) as { messages: Message[] }).messages;
+    const other = { ...asked, content: "something else" };
+    await save(route, [hello, { ...other, askedBy: { workspace: null } }]);
+    expect(stored("workspace")).toEqual(NOT_MARKED);
+    await save(route, [hello, { ...other, content: "and you?", askedBy: undefined }]);
+    expect(stored("workspace")).toEqual({ ...MARKED, takesPart: false });
+  });
+
+  it.each(ROUTES)("every message with names that the %s saves says for each name who asked, stored and read", async (route) => {
+    // red-first-pin: says for each name who asked
+    const names = (...ids: string[]) => ids.map((assistantUserId) => ({ handle: "x", assistantUserId, offset: 0, length: 0 }));
+    const first: Message = { ...named("workspace"), mentions: names("workspace", "admin", "unknown") };
+    const saves: ReadonlyArray<readonly [string, Message, string?]> = [
+      ["a new message", first],
+      ["its copy without names", { ...first, mentions: undefined }],
+      ["its copy with one name more", { ...first, mentions: names("workspace", "admin", "unknown", "team") }],
+      ["its copy that another person asked", { ...first, askedBy: { workspace: "cy" } }],
+      ["another text", { ...first, content: "and now?", askedBy: { workspace: "cy", admin: null } }],
+      ["another text while the assistant is paused", { ...first, content: "and then?", askedBy: "x" }, pause],
+      ["a new message without names", { ...first, id: "u2", mentions: undefined }],
+      ["the names of that message", { ...first, id: "u2" }],
+      ["a message without a text", { ...first, id: "u4", content: "" }],
+      ["a message whose text is none", { ...first, id: "u5", content: null as unknown as string }],
+      ["a message with a mark", { ...first, id: "u3", askedBy: null, mentionState: { workspace: "handled", team: "handled" } }],
+    ];
+    for (const [what, message, change] of saves) {
+      await save(route, [HELLO, message], ["workspace"], change ? [change] : []);
+      const [{ rows }, page, widget] = await Promise.all([
+        db.query("SELECT content FROM cinatra.assistant_turns WHERE thread_id = 'chat' ORDER BY ordinal"),
+        http.handleGetAssistantThreadById("chat").then((r) => r.json() as Promise<{ messages: Message[] }>),
+        http.handleGetAssistantThreadByIdForWidget("chat", { userId: "bea", orgId: "studio" }).then((r) => r.json() as Promise<{ messages: Message[] }>),
+      ]);
+      const withoutAsker = (messages: Message[]) => messages.flatMap((m) => (Array.isArray(m.mentions) ? (m.mentions as Array<{ assistantUserId: string }>) : [])
+        .map((name) => name.assistantUserId).filter((id) => (m.askedBy as Record<string, unknown> | undefined)?.[id] === undefined));
+      const all = [rows.map((row) => row.content as Message), page.messages, widget.messages];
+      expect([what, ...all.map((messages) => [messages.length, withoutAsker(messages)])]).toEqual([what, [2, []], [2, []], [2, []]]);
+    }
+    await db.query(resume);
+    await save(route, [HELLO, named("workspace")], ["workspace"]);
+    expect(store.answerWaitingMention({ threadId: "chat", messageId: "u1", question: "what is new?", assistantUserId: "workspace", text: "this", orgId: null })).toBe(true);
+    expect((await (await http.handleGetAssistantThreadById("chat")).json() as { messages: Message[] }).messages[1]).toMatchObject({ mentionState: { workspace: "handled" }, askedBy: { workspace: "bea" } });
+  });
+
+  describe("every pair of conditions of a save by the person", () => {
+    const STATES = ["none", "pending", "handled"] as const;
+    type State = (typeof STATES)[number];
+    const NAMES = { present: named("workspace").mentions, empty: [], omitted: undefined };
+    const ASKED_BY = { "that person": { workspace: "bea" }, "another person": { workspace: "cy" }, "nobody": { workspace: null }, "nobody that is stored": undefined };
+    /** What is stored after the save, by the mark that was stored before it, for a copy that does not say "handled". */
+    const KEPT = { none: "none", pending: "pending", handled: "handled" };
+    const MARKS = { none: "pending", pending: "pending", handled: "handled" };
+    const NOBODY = { none: "none", pending: "none", handled: "none" };
+    const ASKS = { none: "pending", pending: "pending", handled: "pending" };
+    const TABLE: ReadonlyArray<readonly [keyof typeof ASKED_BY, "stored" | "deleted", keyof typeof NAMES, Record<State, string>]> = [
+      ["that person", "stored", "present", MARKS], ["that person", "stored", "empty", KEPT], ["that person", "stored", "omitted", KEPT],
+      ["that person", "deleted", "present", ASKS], ["that person", "deleted", "empty", NOBODY], ["that person", "deleted", "omitted", NOBODY],
+      ["another person", "stored", "present", KEPT], ["another person", "stored", "empty", KEPT], ["another person", "stored", "omitted", KEPT],
+      ["another person", "deleted", "present", NOBODY], ["another person", "deleted", "empty", NOBODY], ["another person", "deleted", "omitted", NOBODY],
+      ["nobody", "stored", "present", KEPT], ["nobody", "stored", "empty", KEPT], ["nobody", "stored", "omitted", KEPT],
+      ["nobody", "deleted", "present", NOBODY], ["nobody", "deleted", "empty", NOBODY], ["nobody", "deleted", "omitted", NOBODY],
+      ["nobody that is stored", "stored", "present", KEPT], ["nobody that is stored", "stored", "empty", KEPT], ["nobody that is stored", "stored", "omitted", KEPT],
+      ["nobody that is stored", "deleted", "present", ASKS], ["nobody that is stored", "deleted", "empty", NOBODY], ["nobody that is stored", "deleted", "omitted", NOBODY],
+    ];
+    const CHATS = ["one person", "several people"] as const;
+
+    it.each(CHATS.flatMap((people) => TABLE.map((row) => [people, ...row] as const)))(
+      "in a chat of %s, asked by %s, the message is %s, the copy has its names %s", async (people, asker, place, names, expected) => {
+        // red-first-expect: to deeply equal
+        if (people === "several people") await db.query("UPDATE cinatra.assistant_threads SET owner_user_id = NULL, team_id = 'crew'");
+        // A message for each pair of a stored mark and a mark in the copy.
+        const pairs = STATES.flatMap((before) => STATES.map((says) => ({ before, says, id: `${before}, the copy says ${says}` })));
+        const mark = (state: State) => (state === "none" ? undefined : { workspace: state });
+        const messages = pairs.map(({ before, id }) => ({ ...named("workspace"), id, mentionState: mark(before), askedBy: ASKED_BY[asker] }));
+        await save("page", messages);
+        for (const message of messages) {
+          await db.query("UPDATE cinatra.assistant_turns SET content = $1 WHERE thread_id = 'chat' AND content->>'id' = $2", [JSON.stringify(message), message.id]);
+        }
+        const read = ((await (await http.handleGetAssistantThreadById("chat")).json()) as { messages: Message[] }).messages;
+        if (place === "deleted") await save("page", [HELLO]);
+        await save("page", read.map((message, n) => ({ ...message, mentions: NAMES[names], mentionState: mark(pairs[n].says) })));
+        const after = (store.reconstructThreadPayload("chat") as { messages: Message[] }).messages
+          .map((message) => [message.id, (message.mentionState as Record<string, string> | undefined)?.workspace ?? "none"]);
+        expect(after).toEqual(pairs.map(({ before, says, id }) => [id, says === "handled" ? "handled" : expected[before]]));
+      });
   });
 
   describe("in a chat of several people", () => {

@@ -966,6 +966,12 @@ export function useConversationColumnTurns({
         ...(original.attachments && original.attachments.length > 0
           ? { attachments: original.attachments }
           : {}),
+        // The names were written for the old text. One without a mark asks nobody with the
+        // new text (cinatra#7877); a mark stays with the message, as before. A stored
+        // message has `askedBy` for each name.
+        ...(newContent !== original.content && original.askedBy
+          ? { askedBy: Object.fromEntries(Object.entries(original.askedBy).map(([id, by]) => [id, original.mentionState?.[id] ? by : null])) }
+          : {}),
       };
       const history = [...current.slice(0, idx), edited];
       // Everything from the edit point down is deliberately gone, and the host's

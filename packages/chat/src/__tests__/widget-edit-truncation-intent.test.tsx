@@ -82,6 +82,33 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
+describe("the names of a message that is edited in place (cinatra#7877)", () => {
+  const name = (assistantUserId: string) => ({ handle: "x", assistantUserId, offset: 0, length: 0 });
+  const NAMED = { ...msg("u2", "user"), mentions: [name("unmarked"), name("waits"), name("answered")],
+    mentionState: { waits: "pending", answered: "handled" }, askedBy: { unmarked: "bea", waits: "bea", answered: "bea" } } as UiMessage;
+
+  it.each([
+    ["another text asks no assistant that the old text did not reach", "something else", { ...NAMED.askedBy, unmarked: null }],
+    ["the same text asks as before", NAMED.content, NAMED.askedBy],
+  ])("%s", (_what, text, askedBy) => {
+    // red-first-expect: to deeply equal
+    const { result } = mountTurns([msg("u1", "user"), msg("a1", "assistant"), NAMED]);
+    act(() => {
+      result.current.onEditAndResend("u2", text);
+    });
+    expect(result.current.messages[2]).toEqual({ ...NAMED, content: text, askedBy });
+  });
+
+  it.each([["is none", "poll"], ["has entries that are no names", [null, {}, { assistantUserId: 1 }]]])("a list of names that %s does not stop the edit", (_what, mentions) => {
+    // red-first-pin: does not stop the edit
+    const { result } = mountTurns([{ ...msg("u2", "user"), mentions } as unknown as UiMessage]);
+    act(() => {
+      result.current.onEditAndResend("u2", "something else");
+    });
+    expect(result.current.messages[0]).toMatchObject({ content: "something else", mentions });
+  });
+});
+
 describe("the conversation column's edit carries a truncation intent", () => {
   it("names every message the edit dropped, and NOT the one it rewrote", () => {
     const { result } = mountTurns();
