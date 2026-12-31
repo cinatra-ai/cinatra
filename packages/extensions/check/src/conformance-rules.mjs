@@ -1407,9 +1407,15 @@ function scriptKindOf(ts, rel) {
   return ts.ScriptKind.TS;
 }
 
-/** `text` parsed as the code file `rel`; a file that does not parse is a ScannerError naming `label`. */
+/** `text` parsed as the code file `rel`; a file that does not parse is a ScannerError naming `label`. A failure of the parser itself names it too. */
 function parseCodeFile(ts, rel, text, label) {
-  const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKindOf(ts, rel));
+  let sf;
+  try {
+    sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKindOf(ts, rel));
+  } catch (err) {
+    // A file that is nested too deep runs the parser out of stack.
+    throw Object.assign(err, { file: label });
+  }
   const diag = sf.parseDiagnostics ?? [];
   if (diag.length) {
     const d = diag[0];
