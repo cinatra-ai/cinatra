@@ -151,10 +151,10 @@ export const PRIVATE_ORG_REPO_SLUGS = [
   "cinatra-ai/ops",
 ];
 
-/** Internal-infra hostname fragments that must never leak into a public repo. No letter and no digit stands beside a
+/** Internal-infra hostname fragments that must never leak into a public repo, in capitals or not. No letter and no digit stands beside a
  *  name or an address; an underscore may (`_..._` is emphasis in Markdown), so this is not `\b`. */
 export const INTERNAL_HOSTNAME_PATTERNS = [
-  /\.internal\.cinatra\.ai(?![0-9A-Za-z])/,
+  /\.internal\.cinatra\.ai(?![0-9A-Za-z])/i,
   /konsoleh/i,
   /coolify/i,
   /(?<![0-9A-Za-z])10\.\d{1,3}\.\d{1,3}\.\d{1,3}(?![0-9A-Za-z])/,
@@ -5804,11 +5804,12 @@ function escapeRegExp(s) {
 // "-primitives" or by ".pages"). The one dotted suffix that still ends
 // the name is ".git". Everything else after it ends the name: the end of the
 // text, a slash, a quote, white space, a fragment or query mark, a closing
-// bracket, and also any other punctuation (fail closed).
+// bracket, and also any other punctuation (fail closed). Capitals make no other name:
+// the host of the repositories reads both the same.
 const REPO_NAME_CHAR = "[A-Za-z0-9_-]";
 const PRIVATE_REPO_NAME_MATCHERS = PRIVATE_ORG_REPO_SLUGS.map((slug) => ({
   slug,
-  re: new RegExp(`${escapeRegExp(slug)}(?!${REPO_NAME_CHAR})(?!\\.(?!git(?!${REPO_NAME_CHAR}))${REPO_NAME_CHAR})`),
+  re: new RegExp(`${escapeRegExp(slug)}(?!${REPO_NAME_CHAR})(?!\\.(?!git(?!${REPO_NAME_CHAR}))${REPO_NAME_CHAR})`, "i"),
 }));
 
 export function checkHygiene(readText, allRelFiles) {

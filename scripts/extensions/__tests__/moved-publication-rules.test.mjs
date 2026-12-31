@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { readSharedRules } from "../../ci/extension-suite-gate.mjs";
@@ -90,6 +92,35 @@ it("reads an address and the internal host name between the signs of a text, and
   }
   for (const name of names) for (const text of [`v${name}`, `5${name}`, `${name}234`]) expect(refused(text), text).toEqual([]);
 });
+
+it("reads the internal host name and a private repository name in capitals too (cinatra#8725)", async () => {
+  const { checkHygiene } = await rules();
+  const refused = (text) => checkHygiene(() => text, ["README.md"]).map((f) => f.rule);
+  for (const text of ["MADE-UP.INTERNAL.CINATRA.AI", "_made-up.Internal.Cinatra.ai_"]) expect(refused(text), text).toEqual(["hygiene.internal-hostname-reference"]);
+  for (const slug of PRIVATE_ORG_REPO_SLUGS) {
+    expect(refused(`see ${slug.toUpperCase()}.`), slug).toEqual(["hygiene.private-repo-reference"]);
+    expect(refused(`see ${slug.toUpperCase()}-PRIMITIVES.`), slug).toEqual([]);
+  }
+});
+
+it("reads a published text in UTF-16, with and without a mark, and no file that is no text (cinatra#8725)", async () => {
+  const { runConformanceGate } = await import("../conformance-gate.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "published-texts-"));
+  try {
+    const address = [172, 16, 0, 1].join(".");
+    const [marked, plain] = ["\uFEFF\u0100 ", ""].map((start) => Buffer.from(`${start}see ${address}`, "utf16le"));
+    const swapped = (bytes) => Buffer.from(bytes).swap16();
+    const files = { "le-mark.md": marked, "le.md": plain, "be-mark.md": swapped(marked), "be.md": swapped(plain), "utf8.md": Buffer.from(address),
+      "clean.md": Buffer.from("\uFEFFsee nothing", "utf16le"), "image.bin": Buffer.concat([Buffer.from([1, 0, 0, 0, 7]), Buffer.from(address)]), "zero.bin": Buffer.from([0]) };
+    for (const [rel, bytes] of Object.entries({ ...files, "package.json": Buffer.from(JSON.stringify({ name: "@example-org/made-up-skills", version: "0.0.1", cinatra: { apiVersion: "cinatra.ai/v1", kind: "skill" } })) })) writeFileSync(join(dir, rel), bytes);
+    const { infra, message, blocking } = runConformanceGate({ packageDir: dir, sdkRoot: resolve(import.meta.dirname, "../../..") });
+    expect(infra, message).toBe(false);
+    expect(blocking.map((f) => f.rule)).not.toContain("packlist.pack-dry-run-failed");
+    expect(blocking.filter((f) => f.rule === "hygiene.internal-hostname-reference").map((f) => f.file).sort()).toEqual(["be-mark.md", "be.md", "le-mark.md", "le.md", "utf8.md"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
 
 it("holds only the recorded connector finding and marks an unused entry stale", async () => {
   const { applyConnectorKnownFindingsFloor, staleKnownFinding } = await rules();
