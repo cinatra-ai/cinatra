@@ -259,6 +259,10 @@ item and `wrap(async () => ...)` a function, and both are a call that takes in a
   `ALTER TABLE` adds, a statement that is itself a text in SQL (`EXECUTE '...'`), and a text that is put together with
   `+` or `join`. A name from another file or from a call (`${quoteIdent(NAME)}`) is not known, so one of the four tables written that way is
   not seen; a table for tasks is. The `.mjs` files, the migrations among them, are no source the check reads.
+- What a member itself is comes from what core writes of it, in a written type and in the type of a value alike. An interface of core
+  with an outside base (`interface Renderer extends React.FC { label: string }`) could be a function, which the check does not see, so
+  `{ title: string; assignee: Renderer }` fails. Core has no planning field of such a type. Passing each one would also pass an
+  `assignee` whose type is a person with an outside base.
 - A type that takes in a part from an outside package is not read as one for tasks, also when one of the two fields stands in core's own
   base: `interface Row extends Dated { title: string }`, where `Dated` writes `dueDate` and has an outside base. The check does not read those
   packages, so it does not know what such a type holds. Only braces, or the body of an interface or a class, that hold both by themselves are read there. A `.mjs` file of core is not read either and counts the same.
