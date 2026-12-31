@@ -3328,11 +3328,10 @@ const POINTS: Record<string, () => Promise<void>> = {
     expect(await railRows(`${SCOPE}/unknown-${SLUG}-agent`), "no mounted flow, no row").toEqual([]);
   },
 
-  // The class of a gate without a special id ending. Core classes some ids by
-  // their ending (packages/agents/src/hitl-gate-submit.ts:
-  // `:setup-form`, `:scrape-schema-review`, `:final-list-review`,
-  // `:context-selector`; orchestrator-mid-run-hitl.ts: `:output`, `-output`
-  // and some of those). The made-up gate's id has none of them. The point reads
+  // The class of a gate without a special id ending. Core classes one id by
+  // its ending (packages/agents/src/hitl-gate-submit.ts: `:context-selector`);
+  // orchestrator-mid-run-hitl.ts reads no ending. The made-up gate's id does
+  // not have that one. The point reads
   // the classifiers the panels call: the grouped setup form (`isGroupedSetupRenderer`)
   // and the orchestrator stepper's mid-run class (`classifyMidRunHitl`,
   // orchestrator-stepper-panel.tsx). They give the made-up id the generic
@@ -3346,7 +3345,9 @@ const POINTS: Record<string, () => Promise<void>> = {
     expect(isGroupedSetupRenderer(GATE_RENDERER, { includeSetupFormSuffix: true }), "the made-up id is no grouped setup form").toBe(false);
     expect(classifyMidRunHitl(GATE_RENDERER), "its manifest makes it a mid-run gate").toBe(true);
     expect(classifyMidRunHitl(`${AGENT}:unknown-${SLUG}`), "an id with no declaration and no ending is not").toBe(false);
-    expect(classifyMidRunHitl(`${AGENT}:list-picker`), "no step is classed by the name of one pack's step").toBe(false);
+    for (const ending of ["list-picker", "scrape-schema-review", "final-list-review"]) {
+      expect(classifyMidRunHitl(`${AGENT}:${ending}`), "no step is classed by the name of one pack's step").toBe(false);
+    }
   },
 
   // (g) The family contracts: the made-up SECOND provider registers and a

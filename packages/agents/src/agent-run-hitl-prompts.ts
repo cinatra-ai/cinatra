@@ -29,6 +29,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { db, agentBuilderPool } from "./db";
 import { agentRunHitlPrompts, artifactReviewGates } from "./schema";
 
+/**
+ * Who gave an answer (cinatra#6472): `person` is a person in Cinatra, in the form of the app or on the screen in the chat.
+ * `service` is every other caller, also an assistant that acts for a person. The entry says it, never the answer.
+ */
+export type AnswerGiver = "person" | "service";
+
 export type WriteHitlPromptInput = {
   runId: string;
   agentId: string;
@@ -37,6 +43,7 @@ export type WriteHitlPromptInput = {
   submittedValues?: Record<string, unknown> | null;   //
   schemaSnapshot?: Record<string, unknown> | null;
   excluded?: boolean;                                  // Pattern 4(b): bare-approval rows pass true so autosave skips them
+  answeredBy?: AnswerGiver;                            // none given: stored empty, which counts as no person
 };
 
 async function insertHitlPrompt(input: WriteHitlPromptInput): Promise<string> {
@@ -62,6 +69,7 @@ async function insertHitlPrompt(input: WriteHitlPromptInput): Promise<string> {
     submittedValues: input.submittedValues ?? null,   //
     schemaSnapshot: input.schemaSnapshot ? storeGateSchema(input.schemaSnapshot) : null,
     excluded: input.excluded ?? false,                //
+    answeredBy: input.answeredBy ?? null,
   });
   return id;
 }
@@ -72,7 +80,7 @@ export async function writeHitlPrompt(input: WriteHitlPromptInput): Promise<void
 }
 
 /** Internal approval capture: same insert, with its exact immutable ID. */
-export async function captureHitlPromptForContinue(input: WriteHitlPromptInput): Promise<string> {
+export async function captureHitlPromptForContinue(input: WriteHitlPromptInput & { answeredBy: AnswerGiver }): Promise<string> {
   return insertHitlPrompt(input);
 }
 

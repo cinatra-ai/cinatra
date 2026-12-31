@@ -409,16 +409,11 @@ export const AGENT_FIXTURES: ReadonlyArray<AgentFixture> = [
   // ---------------------------------------------------------------------
   // NOTE — list-curator-agent: attempted in an earlier dev session. The run
   // completes (status: 'completed', no error) but the LLM-driven `curate`
-  // step is BYPASSING its declared HITL gates (scrape-schema-review +
-  // final-list-review per the SKILL.md) AND not calling the CRM list
+  // step bypassed both approval gates and skipped the CRM list
   // creation step at the end. Verified via DB query: zero matching CRM list
   // rows after a 'completed' run. The agent's ApiNode prompt explicitly
   // says "pause at HITL Gate 1 ... HITL Gate 2 ... then call crm_list_create"
-  // but the LLM is short-circuiting. This is an agent-flow correctness bug —
-  // the harness side is correct (renderer helpers wired in
-  // hitl-actions.ts:advanceListCuratorApprove + driveCustomRenderer dispatch
-  // are kept for future sub-flow fixtures). Filed as
-  // DEFER-LIST-CURATOR-LLM-FLOW.
+  // but the LLM is short-circuiting. Filed as DEFER-LIST-CURATOR-LLM-FLOW.
   //
   // NOTE — blog-linkedin-publish-agent: LinkedIn connector has
   // `accounts: []` in connector_config:linkedin (no connected account).
