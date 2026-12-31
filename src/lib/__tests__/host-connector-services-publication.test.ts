@@ -381,14 +381,19 @@ import {
   resolveCapabilityProviders,
   snapshotCapabilityProviders,
 } from "@/lib/extension-capabilities-registry";
+import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 
-// The owning connector package names — in TEST code only (the coupling gates
-// exempt tests); production core derives them from the connectors-catalog
-// (see @/lib/connector-client-providers).
-const WORDPRESS_CONNECTOR_PKG = "@cinatra-ai/wordpress-mcp-connector";
-const DRUPAL_CONNECTOR_PKG = "@cinatra-ai/drupal-mcp-connector";
-const LINKEDIN_CONNECTOR_PKG = "@cinatra-ai/linkedin-connector";
-const YOUTUBE_CONNECTOR_PKG = "@cinatra-ai/youtube-connector";
+// The owning connector package names, read from the connectors-catalog by slug as
+// production core reads them (see @/lib/connector-client-providers).
+function ownerOf(slug: string): string {
+  const owner = getConnectorDescriptorBySlug(slug)?.packageId;
+  if (!owner) throw new Error(`the connectors-catalog holds no connector "${slug}"`);
+  return owner;
+}
+const WORDPRESS_CONNECTOR_PKG = ownerOf("wordpress-mcp-connector");
+const DRUPAL_CONNECTOR_PKG = ownerOf("drupal-mcp-connector");
+const LINKEDIN_CONNECTOR_PKG = ownerOf("linkedin-connector");
+const YOUTUBE_CONNECTOR_PKG = ownerOf("youtube-connector");
 
 /** Register the fake CONNECTOR-owned relocated clients the host publication
  * delegates to (cinatra#975 Wave 3) under their owning package names. */
@@ -836,7 +841,7 @@ describe("per-user/per-instance write authority service (cinatra#409)", () => {
     // exercise the RUNTIME guard against an off-union string.
     const selectAny = authority.selectForConnector as (kind: string) => unknown;
     expect(() => selectAny("@attacker/evil")).toThrow();
-    expect(() => selectAny("@cinatra-ai/wordpress-mcp-connector")).toThrow();
+    expect(() => selectAny(WORDPRESS_CONNECTOR_PKG)).toThrow(/unsupported_connector_kind/);
   });
 });
 

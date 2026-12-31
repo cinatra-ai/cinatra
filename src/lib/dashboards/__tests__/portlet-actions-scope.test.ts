@@ -22,7 +22,7 @@ const h = vi.hoisted(() => ({
     artifactId: "art-current",
     title: "Current",
     mime: "text/markdown",
-    primaryExtension: "@cinatra-ai/blog-post-artifact",
+    primaryExtension: "@example/field-note-artifact",
     eligibleExtensions: [],
   })),
   authorSpy: vi.fn(async () => ({ ok: true, artifactId: "art-new", representationRevisionId: "rev-new", depth: 0, authoringStepId: "s1" })),
@@ -73,7 +73,7 @@ describe("editArtifactTextAction — gate before effect + server-derived refs", 
     expect(h.enforceSpy).toHaveBeenCalledWith(expect.anything(), expect.anything(), "object.update", expect.anything());
     // extension + mime derived from the CURRENT artifact (server), content from client
     expect(h.authorSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ orgId: "sess-org", extension: "@cinatra-ai/blog-post-artifact", declaredMime: "text/markdown", content: "hello" }),
+      expect.objectContaining({ orgId: "sess-org", extension: "@example/field-note-artifact", declaredMime: "text/markdown", content: "hello" }),
     );
     // swap writes only the configured field on the gated object
     expect(h.objectsUpdateSpy).toHaveBeenCalledWith({ objectId: "obj1", data: { body: "art-new" } });
