@@ -39,6 +39,7 @@ export default async function InstallationsPage({
           label="Extensions"
           title="Installations"
           description="Manage installed agents, skills, connectors, and artifacts."
+          descriptionWraps
           divider={false}
         />
         <PageContent className="flex flex-col gap-6 pb-8">

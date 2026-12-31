@@ -411,6 +411,7 @@ export async function RegistryCatalogScreen({
         label="Extensions"
         title="Installations"
         description="Manage installed agents, skills, connectors, and artifacts."
+        descriptionWraps
         divider={false}
       />
       <PageContent className="flex flex-col gap-6 pb-8">
