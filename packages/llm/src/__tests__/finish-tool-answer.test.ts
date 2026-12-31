@@ -62,7 +62,9 @@ function finished(finish: LlmFinishToolAnswer, tool: LlmTool, result: unknown) {
 /** The tool behind each watched one, so that the checks below leave no trace on it. */
 const behind = new WeakMap<object, object>();
 
-/** Every own field in an object and in all that it holds: its place, its flags and the very value. */
+const isNative = (of: unknown) => typeof of !== "function" || Function.prototype.toString.call(of).includes("[native code]");
+
+/** Every field in an object, in its class and in all that it holds: its place, its flags and the very value. */
 function stateOf(root: object): Map<string, unknown> {
   const state = new Map<string, unknown>();
   const visited = new Set<object>();
@@ -72,7 +74,10 @@ function stateOf(root: object): Map<string, unknown> {
     if (visited.has(from)) return;
     visited.add(from);
     state.set(`${place} takes new fields`, Object.isExtensible(from));
-    state.set(`${place} prototype`, Object.getPrototypeOf(from));
+    const prototype = Object.getPrototypeOf(from);
+    state.set(`${place} prototype`, prototype);
+    // The fields that a class of the test gives count too; those of the language stay out.
+    if (prototype && !isNative(prototype.constructor)) visit(prototype, `${place} (class)`);
     for (const key of Reflect.ownKeys(from)) {
       const field = Reflect.getOwnPropertyDescriptor(from, key)!;
       for (const [part, given] of Object.entries(field)) state.set(`${place}.${String(key)} ${part}`, given);
@@ -309,7 +314,7 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     ["without file forms", undefined],
   ])("hands over a getter of the input's own, which runs at each read and not before, %s", async (_forms, forms) => {
     let reads = 0;
-    const input = { tools: [plain(1)], get prompt() { return `read ${reads += 1}`; }, get later() { return this.tools; } };
+    const input = { tools: [plain(1)], get prompt() { return `read ${reads += 1}`; }, get isRunOnInput(): boolean { return this === input; } };
     const readsBefore: number[] = [];
     const adapter = {
       provider: "test",
@@ -319,8 +324,8 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
         readsBefore.push(reads);
         expect(given.prompt).toBe("read 1");
         expect(given.prompt).toBe("read 2");
-        expect(given.later).toBe(input.tools);
-        expect(Object.keys(given).slice(-3)).toEqual(expect.arrayContaining(["prompt", "later"]));
+        expect(given.isRunOnInput).toBe(true);
+        expect(Object.keys(given).slice(-3)).toEqual(expect.arrayContaining(["prompt", "isRunOnInput"]));
         expect(typeof given.finishToolAnswer).toBe(forms ? "function" : "undefined");
       },
     };
