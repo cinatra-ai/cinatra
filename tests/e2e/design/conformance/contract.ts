@@ -1223,8 +1223,10 @@ export function scheduleCardDriver(fixture: LifecycleScheduleCardFixture): Surfa
             await expect(dialog).toHaveCount(0);
             await expect(decisionRoads(root)).toHaveCount(0);
             await expect(cancel).toBeEnabled();
-            await cancel.click();
-            await expect(dialog).toBeVisible();
+            // The dialog is gone, so a press that has no effect is made again.
+            await clickUntil(cancel, async () => {
+              await expect(dialog).toBeVisible({ timeout: 5_000 });
+            });
             const confirm = dialog.getByRole("button", { name: "Cancel schedule" });
             await expect(confirm).toHaveClass(/bg-destructive/);
             // A second press would cancel again, so wait and press once.
@@ -5798,14 +5800,27 @@ const INSTALL_PANEL_DRIVER: SurfaceDriver = {
         // carries no separating space and the pair must be matched.
         const trigger = picker.getByRole("combobox");
         await expect(trigger).toContainText(typeNamePairPattern(CONFORMANCE_INSTALL_PANEL_DEFAULT_LABEL));
-        await trigger.click();
+        const options = page.getByRole("option");
+        // A press on the open trigger closes the list, so it is pressed again
+        // only while it reads closed. The first try always presses, so the step
+        // cannot pass without a press.
+        await expect(trigger).toHaveAttribute("aria-expanded", "false");
+        let pressed = false;
+        await expect(async () => {
+          if (!pressed || (await trigger.getAttribute("aria-expanded")) === "false") {
+            await trigger.click({ timeout: 5_000 });
+            pressed = true;
+          }
+          // The harness page has options of its own, so the sign that the list
+          // opened is a row of this picker.
+          await expect(options.filter({ hasText: /Workspace:\s*All/ })).toBeVisible({ timeout: 5_000 });
+        }).toPass({ timeout: 30_000 });
         // Outcome "options-listed": the server-offered rows are listed. The
         // popover is PORTALLED, so it is searched on the page, not in the card
         // — which is also the proof it escapes the panel's overflow.
         //
         // A ROW renders its `<Type>:` prefix and its name as two elements with
         // a CSS gap, so its text carries no separating space; match the pair.
-        const options = page.getByRole("option");
         await expect(options.filter({ hasText: /Workspace:\s*All/ })).toBeVisible();
         await expect(options.filter({ hasText: /Workspace:\s*Admins only/ })).toBeVisible();
         await expect(options.filter({ hasText: /Team:\s*Finance/ })).toBeVisible();

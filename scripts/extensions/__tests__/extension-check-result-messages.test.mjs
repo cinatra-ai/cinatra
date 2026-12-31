@@ -5,7 +5,7 @@ import { FIXES, formatFindings } from "../../../packages/extensions/check/src/re
 
 const config = "cinatra/config.json";
 const required = {
-  agent: { "cinatra/oas.json": {} },
+  agent: { "cinatra/oas.json": { component_type: "Flow", $referenced_components: { start: { component_type: "StartNode" }, end: { component_type: "EndNode" } } } },
   assistant: { [config]: JSON.parse(FIXES["manifest.agent-assistant-config-invalid"].match(/\{.*\}/)[0]) },
   connector: { [config]: { formatVersion: 1, access: { scope: { default: "user" } } } },
   skill: { "skills/sample/SKILL.md": "# Sample\n" },
