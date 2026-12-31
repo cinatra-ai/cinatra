@@ -24,8 +24,8 @@ const UNREADABLE = "a form that this file does not read";
  *
  *  This is no full reader of SQL. It knows the forms that the list uses, and a text with any
  *  other one (a block comment, an escape string, a quoted name that is not made of letters,
- *  digits, _, - and $, a body that is not in dollar quotes, a dollar quote in a body, a sign
- *  outside ASCII, a carriage return) is UNREADABLE and fails both checks below. */
+ *  digits, _, - and $, a body that is not in dollar quotes, a dollar quote, a block or a
+ *  function in a body, a sign outside ASCII, a carriage return) is UNREADABLE and fails both checks below. */
 function statementsOf(sql: string, inBody = false): string[] {
   const found: string[] = [""];
   for (let at = 0; at < sql.length; ) {
@@ -55,6 +55,7 @@ function statementsOf(sql: string, inBody = false): string[] {
     }
   }
   const statements = found.map((statement) => statement.trim()).filter(Boolean);
+  if (inBody && statements.some((one) => /\bdo\b(?!\s+(update|nothing)\b)|\bcreate\s+(or\s+replace\s+)?(function|procedure)\b/i.test(one))) return [UNREADABLE];
   // A block or a function whose body was not found is not read either.
   return statements.some((one) => (/^do\b/i.test(one) || isFunction(one)) && !one.includes("{")) ? [UNREADABLE] : statements;
 }
@@ -68,8 +69,9 @@ const mayChangeRows = (text: string) =>
       /\b(perform|call)\b|\bexecute\b(?!\s+(function|procedure)\b)/i.test(sql) ||
       !/^(create|alter|drop|comment|do)\b/i.test(sql),
   );
+/** A command that changes the schema, takes a lock of its own on a table, or runs something else. */
 const changesSchema = (text: string) =>
-  statementsOf(text).some((sql) => sql === UNREADABLE || /\b(alter|create|drop|truncate|reindex|execute|comment\s+on|lock\s+table)\b/i.test(sql));
+  statementsOf(text).some((sql) => sql === UNREADABLE || /\b(alter|create|drop|truncate|reindex|cluster|vacuum|refresh|lock|grant|revoke|comment\s+on|execute|perform|call)\b/i.test(sql));
 
 /** The statements of a list that may change rows: also one that names, wherever it does, a
  *  function of the list that changes them, or a function that names such a one. */
@@ -144,6 +146,14 @@ describe("the statements of the setup that every new process sends", () => {
     expect(marked.filter(changesSchema)).toEqual([]);
   });
 
+  it.each(["LOCK t IN ACCESS EXCLUSIVE MODE", "lock table t", "VACUUM FULL t", "CLUSTER t", "REFRESH MATERIALIZED VIEW v", "GRANT SELECT ON t TO r", "PERFORM f()", "EXECUTE a", "CALL f()"])(
+    "a marked entry may not hold %j",
+    (command) => {
+      expect(changesSchema(`DO $$ BEGIN ${command}; UPDATE t SET a = 1; END $$`)).toBe(true);
+      expect(changesSchema(`${command}; UPDATE t SET a = 1`)).toBe(true);
+    },
+  );
+
   it("would each be seen without the mark, in upper and in lower case", () => {
     expect(marked.filter((text) => !mayChangeRows(text) || !mayChangeRows(text.toLowerCase()))).toEqual([]);
   });
@@ -185,6 +195,8 @@ describe("the statements of the setup that every new process sends", () => {
     "COMMENT ON TABLE t IS U&'\\0027'",
     'DO $$ DECLARE a text; BEGIN a := U&"repair\\005frows"(); END $$',
     "DO $$ BEGIN RAISE NOTICE $m$--$m$; ALTER TABLE t ADD COLUMN a text; END $$",
+    "DO $$ BEGIN DO 'BEGIN DELETE FROM t; END'; END $$",
+    "DO $$ BEGIN CREATE FUNCTION f() RETURNS void LANGUAGE sql AS 'DELETE FROM t'; END $$",
     "DO $$ BEGIN DO $b$ BEGIN DELETE FROM t; END $b$; END $$",
     'CREATE FUNCTION f("returns trigger" int) RETURNS void LANGUAGE sql AS $$ DELETE FROM t $$',
     'CREATE FUNCTION "f{}"() RETURNS void LANGUAGE sql AS \'DELETE FROM t\'',
