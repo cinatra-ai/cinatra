@@ -691,7 +691,7 @@ for (const palette of PALETTES) {
         const observable = {
           agent: "/agents",
           skill: "/skills",
-          artifact: "/configuration/extensions",
+          artifact: "/configuration/extensions/installations",
         }[kind];
         // Anchored at the END of the path on purpose: the upload screen itself
         // lives at /configuration/extensions/upload, so a prefix match would
@@ -1284,7 +1284,7 @@ for (const palette of PALETTES) {
         page,
         "artifact",
         palette,
-        /\/configuration\/extensions\/?(?:[?#].*)?$/,
+        /\/configuration\/extensions\/installations\/?(?:[?#].*)?$/,
       );
 
       // A taller window for this cell alone: the picker lists EVERY installed

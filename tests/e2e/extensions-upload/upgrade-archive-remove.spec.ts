@@ -252,7 +252,7 @@ async function asksForItsInput(page: Page, version: string): Promise<void> {
 
 const settings = (kind: string) =>
   `/configuration/extensions/settings/${kind}/${encodeURIComponent(`@${VENDOR}`)}/${SLUG}-${kind}`;
-const onInstalledList = (url: URL) => url.pathname.replace(/\/$/, "") === "/configuration/extensions";
+const onInstalledList = (url: URL) => url.pathname.replace(/\/$/, "") === "/configuration/extensions/installations";
 const onAgentsList = (url: URL) => /^\/agents\/?$/.test(url.pathname);
 
 async function archive(page: Page, kind: string): Promise<void> {

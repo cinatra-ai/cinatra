@@ -686,7 +686,7 @@ async function installRegistryPackageForTarget(
   const dest = parsed.destination ?? "extensions";
   if (dest === "run") redirect(buildAgentWorkspacePath(parsed.packageName));
   if (dest === "builder") redirect("/agents");
-  redirect("/configuration/extensions");
+  redirect("/configuration/extensions/installations");
 }
 
 // ---------------------------------------------------------------------------
@@ -796,7 +796,7 @@ export async function updateRegistryPackage(input: {
   // Idempotent no-op when target version equals installed version.
   // Short-circuits before any tarball extract or DB write.
   if (parsed.packageVersion && existing.packageVersion === parsed.packageVersion) {
-    redirect("/configuration/extensions");
+    redirect("/configuration/extensions/installations");
   }
 
   // Route update through resolveInstallEnvironment.
@@ -879,7 +879,7 @@ export async function updateRegistryPackage(input: {
     updateConfig,
   );
 
-  redirect("/configuration/extensions");
+  redirect("/configuration/extensions/installations");
 }
 
 // ---------------------------------------------------------------------------
@@ -1048,7 +1048,7 @@ export async function uninstallRegistryPackage(input: {
       },
     });
 
-    redirect("/configuration/extensions");
+    redirect("/configuration/extensions/installations");
   });
 }
 
