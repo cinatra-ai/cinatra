@@ -38,7 +38,7 @@ import type { InstallRowOwnership } from "./canonical-types";
 // itself stays behind its existing dynamic imports.
 import type { LifecycleRowSelector } from "./lifecycle-target-resolver";
 import { assertNobodyOnlySignsInThrough } from "./sign-in-use";
-import { isNonFinalizedLiveRowAware } from "./non-finalized-row";
+import { isNonFinalizedLiveRowAware, withInstallLogHeld } from "./non-finalized-row";
 
 // ---------------------------------------------------------------------------
 // ActiveDependentError: thrown when an active dependent
@@ -1689,7 +1689,6 @@ class ExtensionRegistryImpl {
     // Dynamic import: @cinatra-ai/agents → @cinatra-ai/extensions is a static cycle.
     const { withInstallLock } = await import("@cinatra-ai/agents");
     // Each step here can still refuse after the pipeline: what the check says of the package waits for the last one (cinatra#7013).
-    const { withInstallLogHeld } = await import("./install-log-scope");
     return withInstallLock(ref.packageName, () => withInstallLogHeld(async () => {
       const declared = await this.runHostInstallLocked(typeId, ref, actor, op, options);
       // cinatra#2698 (S4, change 2) — SUPERSESSION ON INSTALL. A "Workspace:

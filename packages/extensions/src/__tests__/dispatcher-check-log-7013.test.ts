@@ -27,11 +27,10 @@ import { extensionRegistry, type Actor } from "../index";
 import { makeHandler, makeRef } from "./__mocks__/extension-handler";
 
 // The startup sets the hook, so the pipeline can log through another copy of the module than the
-// dispatcher. The second reset makes the dispatcher load a copy of its own.
-const load = () => import("../install-log-scope").catch(() => ({ logWhenInstalled: (log: () => void) => log() }));
+// dispatcher, which has loaded its own above.
+const load = () => import("../non-finalized-row").then((module) => ({ logWhenInstalled: (log: () => void) => log(), ...module }));
 vi.resetModules();
 const { logWhenInstalled } = await load();
-vi.resetModules();
 
 const actor: Actor = { actorType: "system", userId: "u1", source: "worker", orgId: "org-1", orgRole: "org_admin" };
 const installed = { finalized: true, activated: true };

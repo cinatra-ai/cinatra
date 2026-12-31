@@ -29,7 +29,7 @@ import {
 import {
   enforceSkillPackagingGateInertly,
 } from "@/lib/skill-packaging-install-gate";
-import { logWhenInstalled } from "@cinatra-ai/extensions/install-log-scope";
+import { logWhenInstalled } from "@cinatra-ai/extensions/non-finalized-row";
 import { enforceKindRoleRulesInertly } from "@/lib/extension-kind-role-install-gate";
 import { resolveSignatureVerdict } from "@/lib/extension-signature";
 import {
