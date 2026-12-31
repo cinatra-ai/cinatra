@@ -52,7 +52,7 @@ function stateOf(root: object): Map<string, unknown> {
  * what they were, and that the adapter sees each own field as the same value, listed as before. The function to
  * finish answers is the one of core, or none, at each of the two moments.
  */
-async function seenBy(road: Road | (typeof NO_TOOLS)[number], input: Input, toolAnswerInput: unknown): Promise<Input> {
+async function seenBy(road: Road | (typeof NO_TOOLS)[number], input: Input, toolAnswerInput: unknown, during?: (given: Input) => void): Promise<Input> {
   const seen: Input[] = [];
   const before = stateOf(input);
   const fields = Object.entries(Object.getOwnPropertyDescriptors(input)).filter(([key]) => !OF_CORE.includes(key));
@@ -68,6 +68,10 @@ async function seenBy(road: Road | (typeof NO_TOOLS)[number], input: Input, tool
     expect([...now.keys()]).toEqual([...before.keys()]);
     for (const [place, value] of before) expect(now.get(place), place).toBe(value);
     for (const [key, field] of fields) if ("value" in field) expect(given[key], key).toBe(field.value);
+    // No field is new but the ones that core sets here, listed or not.
+    const set = [...(hasFunction ? ["finishToolAnswer"] : []), ...(road === "stream" ? ["onUsageData"] : [])];
+    expect(Reflect.ownKeys(given).filter((key) => !(key in input) && !set.includes(String(key)))).toEqual([]);
+    expect(Object.getPrototypeOf(given)).toBe(Object.getPrototypeOf(input));
     expect(Object.keys(given).filter((key) => !OF_CORE.includes(key))).toEqual(
       fields.filter(([, field]) => field.enumerable).map(([key]) => key),
     );
@@ -75,6 +79,7 @@ async function seenBy(road: Road | (typeof NO_TOOLS)[number], input: Input, tool
   const take = async (given: Input) => {
     seen.push(given);
     check(given);
+    during?.(given);
   };
   const adapter = { provider: "test", defaultModel: "m-1", [road]: take, toolAnswerInput };
   const metered = meterLlmProviderAdapter(adapter as unknown as LlmProviderAdapter);
@@ -104,7 +109,8 @@ function watched(tool: LlmTool): { tool: LlmTool; seen: string[] } {
 class InputOfClass {
   readonly #text = "from a private field";
   reduced: unknown[] = [];
-  usage: unknown[] = [];
+  /** What was reported: private, so a report is no change that the check in seenBy sees. */
+  readonly #usage: unknown[] = [];
   readonly tools: LlmTool[];
   readonly onOwn = () => this.#text;
   constructor(tools: LlmTool[]) {
@@ -115,7 +121,8 @@ class InputOfClass {
   get system() { return `system ${this.#text}`; }
   get maxSteps(): number { throw new Error("read too early"); }
   onToolsReduced(reduction: unknown) { this.reduced.push(this.#text, reduction); }
-  onUsageData(usage: unknown) { this.usage.push(this.#text, usage); }
+  onUsageData(usage: unknown) { this.#usage.push(this.#text, usage); }
+  get usage() { return this.#usage; }
 }
 
 /** Runs the first tool as a connector does: `execute`, then the function of the call. */
@@ -315,9 +322,13 @@ it.each([
   ["that states none", undefined],
 ])("the usage report of a stream to a connector %s runs the caller's own on the caller's input", async (_which, forms) => {
   const input = new InputOfClass([]);
-  const given = await seenBy("stream", input as unknown as Input, forms);
   const usage = { inputTokens: 1, outputTokens: 2, totalTokens: 3 };
-  expect(() => (given.onUsageData as (usage: unknown) => void)(usage)).not.toThrow();
+  // The connector reports while it streams.
+  await seenBy("stream", input as unknown as Input, forms, (given) => {
+    const report = given.onUsageData as undefined | ((usage: unknown) => void);
+    expect(report).toBeTypeOf("function");
+    expect(() => report!(usage)).not.toThrow();
+  });
   expect(input.usage).toStrictEqual(["from a private field", { inputTokens: 1, outputTokens: 2, totalTokens: 3 }]);
   expect(input.usage[1]).toBe(usage);
 });
