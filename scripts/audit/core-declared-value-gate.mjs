@@ -116,7 +116,7 @@ function declarations(root, jobs) {
     }
     for (const prefix of declaredPrefixes(name, pkg) ?? []) add(prefixes, prefix, "mcpPrimitivePrefixes");
     for (const line of declaredPersonaLines(dir, sha, files, rel)) add(personas, line, "assistant.persona");
-    if (!required.has(name)) for (const word of declaredFamilyWords(name, c)) add(families, word, "artifact");
+    if (!required.has(name)) for (const word of declaredFamilyWords(c)) add(families, word, "artifact");
   }
   return { models, skills, prefixes, personas, families, packsRead: pinned.length - notRead.length, notRead, pinned };
 }

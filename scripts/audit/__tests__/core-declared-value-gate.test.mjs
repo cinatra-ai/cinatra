@@ -625,7 +625,7 @@ describe("family words", () => {
   });
 
   describe("the words a pack declares", () => {
-    const declared = async (cinatra) => (await import("../lib/family-words.mjs")).declaredFamilyWords(PACK, { kind: "artifact", ...cinatra });
+    const declared = async (cinatra) => (await import("../lib/family-words.mjs")).declaredFamilyWords({ kind: "artifact", ...cinatra });
     const record = (local, schema) => ({ artifact: { objectTypes: [{ type: `${PACK}:${local}`, schema }] } });
 
     it.each([
@@ -655,19 +655,43 @@ describe("family words", () => {
       ]) expect(await declared(record("run", schema)), JSON.stringify(schema)).toEqual([]);
     });
 
+    it.each([
+      "Artifact", "Run", "Connector", "Thread", "Audit", "Profile", "Recipient", "Body", "Contract", "Screenshot", "Guide", "Post", "Contact", "Company",
+    ])("the general word %s is no family word, and a phrase with it is one", async (displayName) => {
+      expect(await declared({ displayName })).toEqual([]);
+      expect(await declared({ displayName: `Voyage ${displayName}` })).toEqual([`voyage ${displayName.toLowerCase()}`]);
+    });
+
     it("gives a word once", async () =>
       expect(await declared({ displayName: "Voyage", ...record("voyage", { properties: { voyageId: {} } }) })).toEqual(["voyage"]));
 
     it("no pack needs a display name or an artifact block", async () => expect(await declared({})).toEqual([]));
 
-    it.each([
-      [{ displayName: 1 }, "cinatra.displayName must be a string"],
-      [{ artifact: [] }, "cinatra.artifact must be an object"],
-      [{ artifact: { objectTypes: {} } }, "artifact.objectTypes must be a list"],
-      [{ artifact: { objectTypes: [{ type: "voyage" }] } }, "needs entries with a type like"],
-      [{ artifact: { objectTypes: [null] } }, "needs entries with a type like"],
-    ])("fails on %j", async (cinatra, message) => {
-      await expect(declared(cinatra)).rejects.toThrow(message);
+    // The product judges a manifest. Here a field in another form gives no word, and the others are still read.
+    describe("a field in another form", () => {
+      const [NAME, RECORD, NOUN] = ["tide almanac", "shell log", "voyage"];
+      const FIELDS = [
+        ["kind", (c, v) => ({ ...c, kind: v }), []],
+        ["displayName", (c, v) => ({ ...c, displayName: v }), [RECORD, NOUN]],
+        ["artifact", (c, v) => ({ ...c, artifact: v }), [NAME]],
+        ["objectTypes", (c, v) => ({ ...c, artifact: { objectTypes: v } }), [NAME]],
+        ["an entry of objectTypes", (c, v) => ({ ...c, artifact: { objectTypes: [v, ...c.artifact.objectTypes] } }), [NAME, RECORD, NOUN]],
+        ["type", (c, v) => ({ ...c, artifact: { objectTypes: [{ ...c.artifact.objectTypes[0], type: v }] } }), [NAME, NOUN]],
+        ["schema", (c, v) => ({ ...c, artifact: { objectTypes: [{ ...c.artifact.objectTypes[0], schema: v }] } }), [NAME, RECORD]],
+        ["properties", (c, v) => ({ ...c, artifact: { objectTypes: [{ ...c.artifact.objectTypes[0], schema: { properties: v } }] } }), [NAME, RECORD]],
+        ["a property", (c, v) => ({ ...c, artifact: { objectTypes: [{ ...c.artifact.objectTypes[0], schema: { properties: { voyageId: v } } }] } }), [NAME, RECORD, NOUN]],
+      ];
+      const VALUES = [["missing", undefined], ["null", null], ["a number", 7], ["an empty string", ""], ["an empty object", {}], ["a list", ["voyageId"]], ["true", true]];
+      it.each(FIELDS.flatMap(([field, change, words]) => VALUES.map(([form, value]) => 
+        [field, form, change(family, value), field === "a property" && value === undefined ? [NAME, RECORD] : words])))(
+        "%s: %s", async (_, __, cinatra, words) => {
+          const r = await check(screen("const x = <p>Tide almanac, shell log, voyage</p>;", { cinatra }));
+          expect(text(r)).not.toContain("cannot read what it needs");
+          expect([...text(r).matchAll(/family word :: \S+ :: (.+?) at /gu)].map((match) => match[1]).sort()).toEqual([...words].sort());
+          expect(r.ok).toBe(words.length === 0);
+        });
+      it.each(["voyage", "@example-org/example-pack", "@example-org/example-pack:"])("type %j", async (type) =>
+        expect(await declared({ artifact: { objectTypes: [{ type }] } })).toEqual([]));
     });
   });
 
@@ -715,7 +739,7 @@ describe("family words", () => {
     });
 
     it("counts a place with a longer lower case on its own line", () =>
-      refuses(screen("const x = <p>\n  \u0130\u0130\u0130\n  \u0130lan\n</p>;", pack("\u0130lan")), ` at ${SCREEN}:3 (${PACK})`));
+      refuses(screen(`const x = <p>\n  ${"\u0130".repeat(10)}\n  \u0130lan\n</p>;`, pack("\u0130lan")), ` at ${SCREEN}:3 (${PACK})`));
   });
 
   describe("the texts of a screen", () => {
@@ -731,7 +755,13 @@ describe("family words", () => {
       ["a fragment", "const x = <>A voyage</>;", ["voyage:1"]],
       ["an element in a condition", "const x = a ? <p>A voyage</p> : <p>{b && <i>voyage</i>}</p>;", ["voyage:1", "voyage:1"]],
       ["a text over several lines", "const x = <p>\n  Outgoing\n  voyage emails\n</p>;", ["voyage:3"]],
-      ["Windows line ends", "const x = <p>\r\n  Outgoing\r\n  voyage emails\r\n</p>;", ["voyage:3"]],
+      ["Windows line ends", `const x = <p>\r\n${"  a\r\n".repeat(20)}  voyage emails\r\n</p>;`, ["voyage:22"]],
+      ["a line after an address", `const x = <p>\n  https://example.com/${"a".repeat(40)}\n  voyage\n</p>;`, ["voyage:3"]],
+      ["a line after an entity", `const x = <p>\n  ${"&rsquo;".repeat(8)}\n  voyage\n</p>;`, ["voyage:3"]],
+      ["a line after a run that touches braces", `const x = <p>{n}\n  ${"a".repeat(40)}\n  voyage\n</p>;`, ["voyage:3"]],
+      ["a line after another text", `const x = <p>${"a".repeat(40)}</p>;\nconst y = <p>\n  voyage</p>;`, ["voyage:3"]],
+      ["an attribute over two lines", 'const x = <input\n  title="Search\n  voyage" />;', ["voyage:3"]],
+      ["an object key on the next line", 'const x = {\n  label:\n    "Voyage" };', ["voyage:3"]],
       ["an attribute", 'const x = <input placeholder="Search voyage" />;', ["voyage:1"]],
       ["an attribute with a listed ending", 'const x = <Form submitLabel="Save voyage" />;', ["voyage:1"]],
       ["an object key", 'const x = [{ label: "Voyage", href: "/x" }];', ["voyage:1"]],
@@ -751,6 +781,20 @@ describe("family words", () => {
       ["the longer of two words at one start", "const x = <p>A voyage log of a voyage</p>;", ["voyage log:1", "voyage:1"]],
     ])("reads %s", async (_, source, places) => expect(await found(source)).toEqual(places));
 
+    // Written out, so a name that leaves the list turns its row red.
+    it.each([
+      "title", "subtitle", "heading", "label", "description", "placeholder", "hint", "tooltip", "caption", "blurb", "badge", "message",
+      "text", "body", "error", "alt", "aria-label", "aria-description", "aria-roledescription", "aria-placeholder", "aria-valuetext",
+      "pageTitle", "submitLabel", "emptyDescription", "searchPlaceholder", "errorMessage", "helpText",
+    ])("reads the attribute and the key %s", async (name) => {
+      expect(await found(`const x = <Box ${name}="A voyage" />;`)).toEqual(["voyage:1"]);
+      expect(await found(`const x = { "${name}": "A voyage" };`)).toEqual(["voyage:1"]);
+    });
+    it.each(["name", "value", "href", "className", "reason", "titles", "labelled", "Titled"])("does not read the attribute and the key %s", async (name) => {
+      expect(await found(`const x = <Box ${name}="A voyage" />;`)).toEqual([]);
+      expect(await found(`const x = { ${name}: "A voyage" };`)).toEqual([]);
+    });
+
     it.each([
       ["a longer word", "const x = <p>Voyager, prevoyage, voyage_id, voyage2</p>;"],
       ["another form of the word", "const x = <p>All voyages</p>;"],
@@ -763,6 +807,7 @@ describe("family words", () => {
       ["a run before braces", "const x = <p>A voyage{ending}</p>;"],
       ["a run before braces on the next line", "const x = <p>\n  A voyage\n  {ending}\n</p>;"],
       ["a run after braces on the line before", "const x = <p>\n  {prefix}\n  voyage\n</p>;"],
+      ["a run beside braces, with old line ends", "const x = <p>\r  A voyage\r  {ending}\r  voyage\r</p>;"],
       ["a run beside a comment in braces", "const x = <p>voyage{/* a */}</p>;"],
       ["an entity", "const x = <p>&copy; 2026</p>;"],
       ["a phrase over an entity", "const x = <p>Shell&nbsp;log</p>;"],

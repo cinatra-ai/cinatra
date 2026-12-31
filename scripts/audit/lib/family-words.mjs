@@ -47,19 +47,16 @@ const lengthOf = (key) => [...key].filter((sign) => /[\p{L}\p{Nd}]/u.test(sign))
 const NAME = /^\s*[\p{L}\p{M}\p{Nd}]+(?:(?:\s+|-)[\p{L}\p{M}\p{Nd}]+)*\s*$/u;
 
 /** The family words an artifact pack declares, as they stand. A pack of another kind declares none.
- *  A name in a form that is not listed here gives no word; the documentation names those forms. */
-export function declaredFamilyWords(name, cinatra) {
+ *  Each field is read by itself. A field or a name in another form gives no word and is no fault: the
+ *  product judges the manifest. */
+export function declaredFamilyWords(cinatra) {
   if (cinatra.kind !== "artifact") return [];
-  const { displayName = "", artifact = {} } = cinatra;
-  if (typeof displayName !== "string") throw new Error(`${name}: cinatra.displayName must be a string`);
-  if (!isObject(artifact)) throw new Error(`${name}: cinatra.artifact must be an object`);
-  const types = artifact.objectTypes ?? [];
-  if (!Array.isArray(types)) throw new Error(`${name}: artifact.objectTypes must be a list`);
-  const names = NAME.test(displayName) ? [displayName] : [];
-  for (const entry of types) {
-    const record = /^@[^/]+\/[^:]+:(.+)$/u.exec(typeof entry?.type === "string" ? entry.type : "")?.[1];
-    if (!record) throw new Error(`${name}: artifact.objectTypes needs entries with a type like @vendor/name:record`);
-    if (/^[\p{Ll}\p{Nd}_-]+$/u.test(record)) names.push(record.replaceAll("_", " "));
+  const { displayName, artifact } = cinatra;
+  const names = typeof displayName === "string" && NAME.test(displayName) ? [displayName] : [];
+  for (const entry of Array.isArray(artifact?.objectTypes) ? artifact.objectTypes : []) {
+    if (!isObject(entry)) continue;
+    const record = typeof entry.type === "string" && /^@[^/]+\/[^:]+:([\p{Ll}\p{Nd}_-]+)$/u.exec(entry.type)?.[1];
+    if (record) names.push(record.replaceAll("_", " "));
     for (const property of Object.keys(isObject(entry.schema?.properties) ? entry.schema.properties : {})) {
       const noun = /^((?:\p{Ll}\p{M}*)+)Id$/u.exec(property)?.[1];
       if (noun) names.push(noun);
@@ -83,8 +80,8 @@ function jsxText(node) {
   const index = children.indexOf(node);
   const touch = (run) => VALUE.repeat(run.length);
   let text = node.text;
-  if (continues(children[index - 1])) text = text.replace(/^(?:\s*\n\s*|(?=\S))\S*/u, touch);
-  if (continues(children[index + 1])) text = text.replace(/(?<!\S)\S*(?:\s*\n\s*|(?<=\S))$/u, touch);
+  if (continues(children[index - 1])) text = text.replace(/^(?:\s*[\r\n]\s*|(?=\S))\S*/u, touch);
+  if (continues(children[index + 1])) text = text.replace(/(?<!\S)\S*(?:\s*[\r\n]\s*|(?<=\S))$/u, touch);
   return text;
 }
 

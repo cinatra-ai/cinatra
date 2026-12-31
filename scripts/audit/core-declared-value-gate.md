@@ -208,8 +208,11 @@ sign is no letter of its own, and a letter outside the basic plane, such as "ð ®
 added to a name and nothing is taken from it: "Voyage Records" gives "voyage records" and not "voyage".
 
 A package name gives no word. An extension may have any name, so words from names cannot be
-the border (cinatra#5060). A pack fails the check when its `displayName` is no string, its
-`artifact` no object, its `objectTypes` no list or a `type` there not of this form.
+the border (cinatra#5060).
+
+Each of these fields is read by itself. A field that is missing or in another form, such as a
+`displayName` that is `null`, gives no word and does not fail the check; the other fields are still
+read. The product judges the manifest, not this check.
 
 ### Which texts are read
 
