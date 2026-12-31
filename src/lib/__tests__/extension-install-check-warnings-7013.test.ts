@@ -47,15 +47,17 @@ const manifest = (kind: string, more: Record<string, unknown> = {}, top: Record<
 const access = JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } });
 const connector = (source: string) => ({ "package.json": manifest("connector", { sdkAbiRange: "^2" }), "cinatra/config.json": access, "src/a.ts": source });
 
+/** Runs only the gate, for what an installation does not show: a repository, and the lines in the log. */
 const gated = (files: Record<string, string>, wholeTree = false) =>
   enforceKindRoleRulesInertly({}, { storeDir: store(files), packageName: NAME, isLiveDigest: () => false, wholeTree }) as unknown as Promise<Checked>;
 
-/** The whole install pipeline, over a package that stands in the store. */
+/** Runs the whole install pipeline over a package that stands in the store, shows that it is installed, and gives its warnings. */
 async function install(files: Record<string, string>) {
   const calls = { begun: 0, removed: 0 };
   const integrity = sriForBytes(Buffer.from("made-up-tarball"));
+  const { name, version } = JSON.parse(files["package.json"]) as { name: string; version: string };
   const result = await installExtensionFromRegistry(
-    { packageName: NAME, version: "1.2.3", orgId: null },
+    { packageName: name, version, orgId: null },
     {
       ...makeTestInstallPipelineDeps(),
       resolveIntegrity: async () => ({ integrity, registryUrl: "https://registry.cinatra.ai" }),
@@ -64,7 +66,9 @@ async function install(files: Record<string, string>) {
       gcStoreDir: async () => void (calls.removed += 1),
     },
   );
-  return { ...calls, result: result as typeof result & { checkWarnings?: Checked } };
+  // A refusal after the check, too, would leave no result, begin nothing or remove the package.
+  expect({ ...calls, installed: result.installed }).toEqual({ begun: 1, removed: 0, installed: true });
+  return (result as typeof result & { checkWarnings?: Checked }).checkWarnings as Checked;
 }
 
 describe("a package that breaks a rule which refuses no installation", () => {
@@ -75,7 +79,7 @@ describe("a package that breaks a rule which refuses no installation", () => {
     ["artifact", { "package.json": manifest("artifact", { artifact: { accepts: { dashboard: true } } }) }, "manifest.license-missing", " package.json"],
     ["skill", { "package.json": manifest("skill", { sdkAbiRange: "^2" }), "skills/warned/SKILL.md": "---\nname: warned\ndescription: Made up.\n---\n" }, "manifest.license-missing", " package.json"],
   ])("installs as %s, and the warning is returned and logged", async (_kind, files, rule, place) => {
-    const checked = await gated(files);
+    const checked = await install(files);
     expect(checked?.state).toBe("checked");
     const found = checked.warnings?.find((warning) => warning.rule === rule);
     expect(found).toMatchObject({ severity: "warning", message: expect.stringMatching(/\S/), fix: expect.stringMatching(/\S/) });
@@ -83,17 +87,10 @@ describe("a package that breaks a rule which refuses no installation", () => {
     expect(new Set(checked.warnings?.map((warning) => warning.severity))).toEqual(new Set(["warning"]));
   });
 
-  // red-first-expect: expected undefined to match object
-  it("is in the result of the install pipeline", async () => {
-    const { begun, removed, result } = await install(connector('fetch("/api/chat");\n'));
-    expect({ begun, removed, installed: result.installed }).toEqual({ begun: 1, removed: 0, installed: true });
-    expect(result.checkWarnings).toMatchObject({ state: "checked", warnings: expect.arrayContaining([expect.objectContaining({ rule: "connector.calls-chat-route" })]) });
-  });
-
   // red-first-expect: expected undefined to deeply equal
   it("gives the name in an import that differs in capitals, which refuses nothing at install", async () => {
     const files = { "package.json": manifest("connector", { sdkAbiRange: "^2", serverEntry: "./src/register.ts" }), "cinatra/config.json": access, "src/register.ts": 'import "./Helper";\nexport function register() {}\n', "src/helper.ts": "export {};\n" };
-    const checked = await gated(files);
+    const checked = await install(files);
     expect(checked?.warnings?.filter((warning) => warning.rule === "manifest.file-name-case").map((warning) => warning.file)).toEqual(["src/helper.ts"]);
   });
 });
@@ -116,7 +113,7 @@ describe("a rule whose values the installation did not give to the check", () =>
     ["the port that writes artifacts", { requestedHostPorts: ["objects"] }, access, "border.connector-requests-artifact-writing-port"],
     ["the scopes of the SDK", {}, JSON.stringify({ formatVersion: 1, access: { scope: { default: "nobody" } } }), "manifest.connector-access-config-invalid"],
   ])("warns and does not refuse: %s", async (_what, block, config, rule) => {
-    const checked = await gated({ ...connector("export {};\n"), "package.json": manifest("connector", { sdkAbiRange: "^2", ...block }), "cinatra/config.json": config });
+    const checked = await install({ ...connector("export {};\n"), "package.json": manifest("connector", { sdkAbiRange: "^2", ...block }), "cinatra/config.json": config });
     expect(checked?.state).toBe("checked");
     expect(checked.warnings?.map((warning) => warning.rule)).toContain(rule);
     expect(RULES_THAT_ONLY_WARN_AT_INSTALL.flatMap(({ rules }) => rules)).toContain(rule);
@@ -155,7 +152,7 @@ describe("a package that is refused", () => {
   // red-first-pin: connector-good installs
   // red-first-pin: skill-good installs
   it.each(["agent-good", "artifact-good", "connector-good", "skill-good"])("%s installs", async (folder) => {
-    await gated(testPackage(folder));
+    await install(testPackage(folder));
   });
 });
 
@@ -187,16 +184,13 @@ describe("a look for warnings that fails", () => {
     ["gives what cannot be read", () => hostile],
   ])("never stops an installation: it %s", async (_what, run) => {
     second.run = run;
-    const { begun, removed, result } = await install(connector("export {};\n"));
-    expect({ begun, removed, installed: result.installed }).toEqual({ begun: 1, removed: 0, installed: true });
-    expect(result.checkWarnings).toEqual({ state: "could-not-run" });
+    expect(await install(connector("export {};\n"))).toEqual({ state: "could-not-run" });
     expect(logged()).toEqual([`[extension-check] ${NAME}@1.2.3: could not run; this is no clean result`]);
   });
 
   // red-first-expect: to deeply equal { state: 'could-not-run' }
   it("installs a connector whose file only the look for warnings parses, and names the file", async () => {
-    const { result } = await install(connector('export {};\nfetch("/api/chat"'));
-    expect(result.checkWarnings).toEqual({ state: "could-not-run" });
+    expect(await install(connector('export {};\nfetch("/api/chat"'))).toEqual({ state: "could-not-run" });
     expect(logged()).toHaveLength(1);
     expect(logged()[0]).toMatch(/^\[extension-check\] @made-up\/warned@1\.2\.3: could not run at src\/a\.ts:2; this is no clean result$/);
   });
@@ -207,7 +201,7 @@ describe("a look for warnings that fails", () => {
     const looked = vi.fn(() => []);
     second.run = looked;
     const large = "a".repeat(4 * 1024 * 1024);
-    const results = [await gated({ ...connector("export {};\n"), "notes.txt": large }), await gated({ ...connector("export {};\n"), "picture.png": large })];
+    const results = [await install({ ...connector("export {};\n"), "notes.txt": large }), await install({ ...connector("export {};\n"), "picture.png": large })];
     expect(results).toEqual([{ state: "could-not-run" }, { state: "checked", warnings: [] }]);
     expect(looked).toHaveBeenCalledTimes(1);
     expect(logged()).toEqual([`[extension-check] ${NAME}@1.2.3: could not run; this is no clean result`]);
@@ -218,12 +212,21 @@ describe("a look for warnings that fails", () => {
     warn.mockImplementation(() => {
       throw new Error("the log is gone");
     });
-    const checked = await gated(connector('fetch("/api/chat");\n'));
+    const checked = await install(connector('fetch("/api/chat");\n'));
     expect(checked?.state).toBe("checked");
   });
 });
 
 describe("the lines in the log", () => {
+  // red-first-expect: to be 2
+  it("are one for each warning, also for two of one rule on one line", async () => {
+    const source = 'import { a } from "@cinatra-ai/sdk-extensions"; import { b } from "@cinatra-ai/sdk-ui"; export const register = () => [a, b];\n';
+    const checked = await install({ ...connector(source), "package.json": manifest("connector", { sdkAbiRange: "^2", serverEntry: "./src/a.ts" }) });
+    const line = `[extension-check] ${NAME}@1.2.3: warning [imports.host-peer-value-import] src/a.ts:1`;
+    expect(logged().filter((entry) => entry === line).length).toBe(2);
+    expect(logged()).toHaveLength(checked.warnings?.length ?? 0);
+  });
+
   const LINE = /^\[extension-check\] (?:@?[\w.~/-]+|unknown package)@(?:[\w.+-]+|unknown version): (?:warning \[[\w.-]+\](?: .+)?|could not run(?: at .+)?; this is no clean result)$/;
 
   // red-first-expect: expected 0 to be greater than 0

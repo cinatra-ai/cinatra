@@ -438,7 +438,8 @@ export async function installCheckWarnings(input: { storeDir: string; packageNam
     const warnings = formatFindings(found as unknown[]).map((finding): InstallCheckWarning => ({ ...finding, severity: "warning" }));
     // The limits of the file list are in the log already, from the reading that refuses.
     const lines = warnings.filter(({ rule }) => !FILE_LIMITS.has(rule)).map(({ rule, file, line }) => warningLine(label, rule, placeInPackage(files, file, line)));
-    new Set(lines).forEach(logLine);
+    // One line for each warning, also where two of them give the same line.
+    lines.forEach((line) => logLine(line));
     return { state: "checked", warnings };
   } catch (err) {
     let place = "";
