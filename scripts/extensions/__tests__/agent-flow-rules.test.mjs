@@ -9,7 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
 import { runConformanceGate } from "../conformance-gate.mjs";
-import { scanOasForInstallFindings } from "../../../packages/agents/src/validate-oas-runtime-invariants";
+import { scanOasForInstallFindings, scanOasForRuntimeInvariantFindings } from "../../../packages/agents/src/validate-oas-runtime-invariants";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const NAME = "@example-org/made-up-agent";
@@ -206,5 +206,74 @@ describe("what an installation refuses in a flow is a warning of the check", () 
     const inPlace = { nodes: [{ $component_ref: "call" }, model()] };
     expect(detail(flow({}, inPlace))).toContain("Its calls are refused at run time (step_tool_step_unknown).");
     expect(detail(flow({ call: model() }, inPlace))).toContain(`Its id is also carried by the step at ${REFS}.call`);
+  });
+});
+
+// The rules on model steps that only the roads on which an agent is written refuse by (cinatra#7021).
+const NO_MODEL = "flow.model-step-without-model";
+const NO_BOXES = "flow.model-step-without-toolboxes";
+const TOOLS = "flow.step-tools-invalid";
+const WRITTEN = { "OAS-RUNTIME-006": NO_MODEL, "OAS-RUNTIME-007": NO_BOXES, "OAS-RUNTIME-015": TOOLS };
+/** The flow with this `metadata.cinatra` beside the name and the type. */
+const stating = (cinatra, components, more = {}) => flow(components, { metadata: { cinatra: { packageName: NAME, type: "leaf", ...cinatra } }, ...more });
+const LLM = { llm: { preferredProvider: "made-up" } };
+const BOXES = { toolboxes: ["web_search"] };
+const tools = (value) => ({ metadata: { cinatra: { tools: value } } });
+/** A name that throws when it is written as text. */
+const ODD = { toString: 1 };
+
+const WRITTEN_CASES = [
+  ["a model step without the model that the flow states", stating(LLM, { call: model() }), [[NO_MODEL, `${REFS}.call`]]],
+  ["a model written as a text", stating(LLM, { call: model({ data: { cinatra_llm: "made-up" } }) }), [[NO_MODEL, `${REFS}.call`]]],
+  ["a model step without the toolboxes that the flow states", stating(BOXES, { call: model() }), [[NO_BOXES, `${REFS}.call`]]],
+  ["a model step without both, in a flow inside the flow", stating({ ...LLM, ...BOXES }, { inner: { component_type: "FlowNode", id: "inner", subflow: { component_type: "Flow", id: "sub", nodes: [{ $component_ref: "deep" }], $referenced_components: { deep: model() } } } }), [[NO_MODEL, `${REFS}.inner.subflow.$referenced_components.deep`], [NO_BOXES, `${REFS}.inner.subflow.$referenced_components.deep`]]],
+  ["a tool list that is a text", flow({ call: model(tools("web_search")) }), [[TOOLS, `${REFS}.call`]]],
+  ["a tool list on a step that calls no model", flow({ call: step(tools(["web_search"])) }), [[TOOLS, `${REFS}.call`]]],
+  ["two model steps with one id, one with a tool list", flow({ call: model(tools(["web_search"])), other: model() }), [[TOOLS, `${REFS}.call`]]],
+  ["steps whose name is no text", stating({ ...LLM, ...BOXES }, { call: model({ id: undefined, name: ODD, ...tools("web_search") }), other: step({ id: undefined, name: ODD, ...tools([]) }) }), [[NO_MODEL, `${REFS}.call`], [NO_BOXES, `${REFS}.call`], [TOOLS, `${REFS}.call`], [TOOLS, `${REFS}.other`]]],
+];
+const WRITTEN_WELL = [
+  ["a model step with the model and the toolboxes that the flow states", stating({ ...LLM, ...BOXES }, { call: model({ data: { cinatra_llm: { preferredProvider: "made-up" }, toolbox_ids: ["web_search"] } }) })],
+  ["a model step of a flow that states no model and no toolbox", stating({ toolboxes: [] }, { call: model() })],
+  ["a step that calls another address", stating({ ...LLM, ...BOXES }, { call: step() })],
+  ["tool lists of two model steps with their own ids, one empty", flow({ call: model(tools(["web_search", "seed"])), other: model({ id: "read", ...tools([]) }) })],
+  ["an object in a payload that looks like a step with a tool list", flow({ call: step({ data: { held: step(tools("web_search")) } }) })],
+];
+const ofWritten = (findings) => findings.filter((f) => Object.values(WRITTEN).includes(f.rule));
+
+describe("what is refused only where an agent is written is a warning of the check", () => {
+  // red-first-expect: expected [] to deeply equal
+  it.each(WRITTEN_CASES)("%s", (_, oas, expected) => {
+    const listed = ofWritten(fromList(pack(oas)));
+    expect(seen(listed)).toEqual(expected);
+    for (const f of listed) expect(f).toMatchObject({ severity: "advisory", file: "cinatra/oas.json" });
+    expect(ofWritten(fromGate(pack(oas)))).toEqual(listed);
+  });
+
+  // red-first-expect: expected [] to deeply equal
+  it.each(WRITTEN_CASES)("the roads on which an agent is written refuse the same, and an installation does not: %s", (_, oas, expected) => {
+    const said = ofWritten(fromList(pack(oas)));
+    expect(seen(said)).toEqual(expected);
+    const refused = scanOasForRuntimeInvariantFindings(oas).filter((f) => f.code in WRITTEN);
+    expect(said.map((f) => [f.rule, f.detail])).toEqual(
+      refused.map((f) => [WRITTEN[f.code], `The application refuses this flow when an agent is written or changed there (${f.code}): ${f.message}`]),
+    );
+    expect(refused.every((f) => f.severity === "blocker")).toBe(true);
+    expect(scanOasForInstallFindings(oas).filter((f) => f.code in WRITTEN)).toEqual([]);
+  });
+
+  it.each(WRITTEN_WELL)("nothing for %s", (_, oas) => {
+    expect(ofWritten(fromList(pack(oas)))).toEqual([]);
+    expect(ofWritten(fromGate(pack(oas)))).toEqual([]);
+  });
+
+  it("nothing for a package of another kind", () => {
+    expect(fromList(pack(WRITTEN_CASES[0][1], { kind: "skill" }))).toEqual([]);
+  });
+
+  it("names a step without a usable id or name as unknown", () => {
+    const [found] = ofWritten(fromList(pack(stating(LLM, { call: model({ id: undefined, name: ODD }) }))));
+    // red-first-expect: Cannot read properties of undefined
+    expect(found.detail).toContain(`ApiNode "<unknown>" at ${REFS}.call`);
   });
 });

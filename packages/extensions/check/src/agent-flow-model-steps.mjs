@@ -1,7 +1,8 @@
 // The steps of an agent's flow document (cinatra/oas.json) that call the model,
 // read from the document alone: OAS-RUNTIME-006, 007 and 015.
-// The app's authoring roads read the rules from here, and its run reads a step's
-// tool list with the same reader
+// The app's authoring roads refuse by these rules, and the check of a file list and
+// the CI gate give them as warnings. The app's run reads a step's tool list with the
+// same reader
 // (packages/agents/src/validate-oas-runtime-invariants.ts, which describes each
 // code; cinatra#7021).
 
@@ -39,6 +40,17 @@ export function walkBridgeApiNodes(parsed, visit) {
     }
   });
 }
+
+/**
+ * The id of a step for a message, else its name. A value of another type is not
+ * shown: a package can hold one that cannot be written as text.
+ * @param {Record<string, unknown>} node
+ * @returns {string}
+ */
+const stepLabel = (node) => {
+  if (typeof node.id === "string") return node.id;
+  return typeof node.name === "string" ? node.name : "<unknown>";
+};
 
 // Invariant 6 — cinatra_llm in source for every /api/llm-bridge ApiNode
 // (OAS-RUNTIME-006).
@@ -87,13 +99,11 @@ export function scanForCinatraLlmInSource(parsed) {
     const hasCinatraLlm =
       data !== null && isPlainObject(data.cinatra_llm);
     if (hasCinatraLlm) return;
-    const id =
-      typeof node.id === "string" ? node.id : /** @type {string} */ (node.name) ?? "<unknown>";
     findings.push({
       code: "OAS-RUNTIME-006",
       severity: "blocker",
       message:
-        `ApiNode "${id}" at ${path} targets /api/llm-bridge and the agent ` +
+        `ApiNode "${stepLabel(node)}" at ${path} targets /api/llm-bridge and the agent ` +
         `declares top-level metadata.cinatra.llm, but the ApiNode does ` +
         `not carry data.cinatra_llm in source. WayFlow loads source OAS ` +
         `directly; the compile-time ` +
@@ -141,13 +151,11 @@ export function scanForToolboxIdsInSource(parsed) {
     const hasToolboxIds =
       data !== null && Array.isArray(data.toolbox_ids);
     if (hasToolboxIds) return;
-    const id =
-      typeof node.id === "string" ? node.id : /** @type {string} */ (node.name) ?? "<unknown>";
     findings.push({
       code: "OAS-RUNTIME-007",
       severity: "blocker",
       message:
-        `ApiNode "${id}" at ${path} targets /api/llm-bridge and the agent ` +
+        `ApiNode "${stepLabel(node)}" at ${path} targets /api/llm-bridge and the agent ` +
         `declares top-level metadata.cinatra.toolboxes, but the ApiNode ` +
         `does not carry data.toolbox_ids in source. WayFlow loads source ` +
         `OAS directly; the compile-time ` +
@@ -230,9 +238,6 @@ export function readStepToolDeclaration(node) {
 export function scanForStepToolDeclarations(parsed) {
   /** @type {FlowFinding[]} */
   const findings = [];
-  /** @param {Record<string, unknown>} node */
-  const idOf = (node) =>
-    typeof node.id === "string" ? node.id : /** @type {string} */ (node.name) ?? "<unknown>";
 
   // (a) a model-bridge step whose declaration is not of the accepted form,
   // and the ids the model-bridge steps carry.
@@ -245,7 +250,7 @@ export function scanForStepToolDeclarations(parsed) {
         code: "OAS-RUNTIME-015",
         severity: "blocker",
         message:
-          `ApiNode "${idOf(node)}" at ${path} targets /api/llm-bridge and its ` +
+          `ApiNode "${stepLabel(node)}" at ${path} targets /api/llm-bridge and its ` +
           `metadata.cinatra.tools declaration is not accepted: ${reading.reason}. ` +
           `The form is metadata.cinatra.tools: a list of distinct lower-case ` +
           `tool names of the application.`,
@@ -274,7 +279,7 @@ export function scanForStepToolDeclarations(parsed) {
         code: "OAS-RUNTIME-015",
         severity: "blocker",
         message:
-          `Node "${idOf(node)}" at ${path} carries metadata.cinatra.tools; the ` +
+          `Node "${stepLabel(node)}" at ${path} carries metadata.cinatra.tools; the ` +
           `key is read on model-bridge steps only (an ApiNode whose url targets ` +
           `/api/llm-bridge). Declare the tools on the model-bridge step that uses them.`,
         location: path,

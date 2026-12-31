@@ -574,7 +574,13 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      warnings too: `manifest.agent-llm-requirements-missing` and
      `manifest.agent-llm-requirements-differs`. `flow.model-step-data-as-text`, a
      warning as well, names each model step whose `data` is a text with `{{`, `{%`
-     or `{#`, since a need stated there is not read.
+     or `{#`, since a need stated there is not read. Three more warnings (cinatra#7021)
+     name what no installation refuses, only the roads on which an agent is written
+     (`agent-flow-model-steps.mjs`): `flow.model-step-without-model` (OAS-RUNTIME-006)
+     and `flow.model-step-without-toolboxes` (OAS-RUNTIME-007) read the `data` of each
+     model step when the flow states a model or toolboxes for the whole agent;
+     `flow.step-tools-invalid` (OAS-RUNTIME-015) reads `metadata.cinatra.tools` of
+     each step.
    - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):
      `flow.publish-list-row`, `flow.step-reached-again`, `flow.two-steps-of-one-kind`,
      `flow.publish-step-without-item` and `flow.name-defined-twice`. They read every `cinatra/*.json` whose root is
