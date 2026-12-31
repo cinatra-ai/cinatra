@@ -45,7 +45,7 @@ import { scanForCinatraLlmInSource, scanForStepToolDeclarations, scanForToolboxI
 import { iterFlowComponents } from "./agent-flow-graph.mjs";
 import { scanApiNodePlaceholderInputsParity, scanForFloatPropertyIntegerDefault, scanForJsTernaryPlaceholders } from "./agent-flow-runtime.mjs";
 import { flowStructureFindings } from "./agent-flow-structure.mjs";
-import { listRows, readSteps, stepsWithoutItem } from "./agent-flow-steps.mjs";
+import { itemRowFaults, listRows, readSteps, stepsWithoutItem } from "./agent-flow-steps.mjs";
 import { reviewTargetFindings } from "./agent-flow-review.mjs";
 import { builtInRules } from "./constants.mjs";
 import { UnreadableNeed, llmRequirementsFromFlow, sameNeeds, templateTextDataPlaces } from "./llm-requirements.mjs";
@@ -415,6 +415,8 @@ export const RULE_DAYS = Object.freeze({
     "flow.number-default-whole",
     "flow.old-field",
     "flow.placeholder-condition-form",
+    "flow.publish-item-not-filled",
+    "flow.publish-item-not-sent",
     "flow.reference-without-target",
     "flow.start-step-not-one",
     "flow.step-inputs-not-as-used",
@@ -1991,6 +1993,8 @@ export const FLOW_STEP_RULES = Object.freeze({
   returns: "flow.step-reached-again",
   pairs: "flow.two-steps-of-one-kind",
   withoutItem: "flow.publish-step-without-item",
+  notFilled: "flow.publish-item-not-filled",
+  notSent: "flow.publish-item-not-sent",
 });
 /** Core's file with what is recorded for a package, each step with its reason. A caller hands its content over. */
 export const FLOW_RECORDED_REL = "scripts/audit/lifecycle-content-gate.recorded.json";
@@ -1999,7 +2003,7 @@ export { readRecorded } from "./agent-flow-recorded.mjs";
 /**
  * What the review and publish steps of a package's flow files break and `recorded`, the list of
  * FLOW_RECORDED_REL as `readRecorded` gives it without a problem, does not hold for this package and file. Without `recorded` nothing is known to be
- * recorded, so the findings are warnings, except a name with two definitions, which cannot be recorded. A file that is no JSON, or whose root is
+ * recorded, so the findings are warnings, except a name with two definitions and an item row that nothing fills, which cannot be recorded. A file that is no JSON, or whose root is
  * no Flow, gives nothing here. An entry that matches nothing is no finding: the package may be ahead
  * of core's pin of it, and core's own check fails such an entry.
  */
@@ -2033,10 +2037,18 @@ export function flowStepFindings(pkg, files, readText, recorded = null) {
       if (listed("withoutItem").some((e) => e.step === step)) continue;
       out.push(finding(FLOW_STEP_RULES.withoutItem, rel, `the publish step ${step} shows no item. File the item and give the step a publish row of kind "artifacts" with it. When the step releases no item, the change of core that pins this commit records it, with an issue and the reason, under "withoutItem" in ${FLOW_RECORDED_REL}.`, `withoutItem[${step}]`));
     }
+    const { notFilled, notSent } = itemRowFaults(flow);
+    for (const { step, input, why } of notFilled) {
+      out.push(finding(FLOW_STEP_RULES.notFilled, rel, `the publish card of ${step} shows no item in its row over the input ${input}: ${why}. Declare the input as a list of items, each with its artifactId and representationRevisionId, and lead a data edge into it.`, `notFilled[${step}, ${input}]`));
+    }
+    for (const { step, input } of notSent) {
+      if (listed("notSent").some((e) => e.step === step && e.input === input)) continue;
+      out.push(finding(FLOW_STEP_RULES.notSent, rel, `the publish step ${step} shows the item in its input ${input}, but its call does not hand that input on. Use the input in the call: in data.input of a passthrough call, in data.user or data.system of a call of the model. When the call names the item in another way, the change of core that pins this commit records it, with an issue and the reason, under "notSent" in ${FLOW_RECORDED_REL}.`, `notSent[${step}, ${input}]`));
+    }
     return out;
   });
   if (recorded !== null) return found;
-  return found.map((f) => f.rule === FLOW_STEP_RULES.definedTwice ? f : ({ ...f, detail: `${f.detail} This is a warning, because core's recorded exceptions are not at hand here. Core refuses it when it pins this commit, unless it is recorded.`, severity: "advisory" }));
+  return found.map((f) => [FLOW_STEP_RULES.definedTwice, FLOW_STEP_RULES.notFilled].includes(f.rule) ? f : ({ ...f, detail: `${f.detail} This is a warning, because core's recorded exceptions are not at hand here. Core refuses it when it pins this commit, unless it is recorded.`, severity: "advisory" }));
 }
 
 /** The rules that compare `cinatra.llmRequirements` with the flow, and the one for step data that is not read for it (cinatra#7022). */

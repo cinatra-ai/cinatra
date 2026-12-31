@@ -13,7 +13,7 @@ export type ExtensionResolutionPanelProps = {
   /** Fully-qualified package identifier, e.g. "@cinatra/my-agent@1.0.0". */
   packageRef: string;
   status: "active" | "archived";
-  /** Deep link target, e.g. "/configuration/extensions" or "/configuration/extensions?tab=archived". */
+  /** Deep link target, e.g. "/configuration/extensions/installations" or "/configuration/extensions/installations?tab=archived". */
   extensionsHref: string;
 };
 
