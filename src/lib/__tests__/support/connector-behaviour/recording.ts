@@ -77,10 +77,12 @@ export function leaveOut(database: Database, list: Record<string, string>) {
           used.add(entry)
           return prefix + '"not compared"'
         })
+        // Such an entry names the one row it is for: "<table>.<column> of <key>: <field>: []".
+        const start = field + " of " + row.key + ": "
         for (const entry of Object.keys(list)) {
-          if (!entry.startsWith(field + ": ") || !entry.endsWith(emptyLists)) continue
+          if (!entry.startsWith(start) || !entry.endsWith(emptyLists)) continue
           const text = String(row[column])
-          row[column] = withoutEmptyLists(text, entry.slice(field.length + 2, -emptyLists.length))
+          row[column] = withoutEmptyLists(text, entry.slice(start.length, -emptyLists.length))
           if (row[column] !== text) used.add(entry)
         }
       }

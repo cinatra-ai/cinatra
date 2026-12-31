@@ -1,14 +1,18 @@
+import "next/dist/server/node-environment-baseline"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { ExtensionHostContext } from "@cinatra-ai/sdk-extensions"
+import { actionAsyncStorage } from "next/dist/server/app-render/action-async-storage.external"
 import { credentials } from "./made-up-keys"
 import { signIn } from "./headers"
 import { connect, freshDatabase } from "./database"
 import * as ink from "./ink"
+import { pageAnswer } from "./page-answer"
+import type { Step } from "./steps"
 
 async function main() {
   const db = freshDatabase()
-  const seed = !process.env.ACTION
+  const seed = !process.env.STEP
   if (seed) await connect(db, async client => {
     await client.query(readFileSync("tests/e2e/rbac/fixtures/public-schema.sql", "utf8"))
     const now = new Date()
@@ -84,13 +88,32 @@ async function main() {
     await register(createExtensionHostContext(name, record.requestedHostPorts,
       { envOverrides: record.envOverrides, resolution: record.resolution }, { imageCode: true }))
   }
+  const step: Step = JSON.parse(process.env.STEP!)
+  if ("function" in step) return callFunction(connector + "/" + step.function, step)
+  const post = (path: string) => new Request("http://localhost" + path, { method: "POST", body: JSON.stringify(step.body) })
+  if ("route" in step) {
+    if (step.route !== "/api/nango/connections/save") throw new Error("No such route in this test: " + step.route)
+    const { POST: save } = await import("@/app/api/nango/connections/save/route")
+    const response = await save(post(step.route))
+    return { status: response.status, body: await response.text() }
+  }
   const installId = install(connector)
-  const actionId = process.env.ACTION!
-  const request = new Request(`http://localhost/api/extensions/${installId}/actions/${actionId}`, {
-    method: "POST", body: process.env.BODY,
-  })
+  const actionId = step.action
+  const request = post(`/api/extensions/${installId}/actions/${actionId}`)
   const response = await POST(request, { params: Promise.resolve({ installId, actionId }) })
   return { status: response.status, body: await response.text() }
+}
+
+/**
+ * Calls a function of a connector's own page with a form, also one that takes none. Such a function is a server action, in which
+ * the framework takes another kind of move for a `redirect` that names none.
+ */
+async function callFunction(name: string, step: Extract<Step, { function: string }>) {
+  const { functions } = await import("connector-functions")
+  const form = new FormData()
+  for (const [field, value] of Object.entries(step.form ?? {})) form.set(field, value)
+  const run = name.startsWith(ink.record.packageName + "/") ? ink.pageFunctions[step.function] : await functions[name]()
+  return actionAsyncStorage.run({ isAction: true }, () => pageAnswer(() => run(form)))
 }
 
 declare const __CONNECTOR_RUN_ID__: string

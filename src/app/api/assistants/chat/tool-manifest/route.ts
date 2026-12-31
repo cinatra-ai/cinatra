@@ -243,14 +243,15 @@ function createRequestSnapshot() {
     assignedSkillIds(
       agentId: string,
       sessionId: string,
-      newThread: RoadInputs["newThread"],
+      { userId, platformRole, newThread }: RoadInputs,
     ): Promise<readonly string[]> {
-      return memoized(assignedSkills, JSON.stringify([agentId, sessionId]), async () => {
+      const key = JSON.stringify([agentId, sessionId, userId, platformRole]);
+      return memoized(assignedSkills, key, async () => {
         const { readThreadAssignmentScope, resolveAssistantAssignedSkillIds } = await import(
           "@/lib/assistant-assigned-skills-delivery"
         );
         return resolveAssistantAssignedSkillIds(
-          { agentId, sessionId },
+          { agentId, sessionId, userId, platformRole },
           {
             // The turn freezes the scopes of a conversation that has none yet
             // BEFORE it reads the assigned skills. The report derives the same
@@ -307,7 +308,7 @@ async function assembleRoad(
       sessionId: road.sessionId,
       requiredSkillIds: runtimeConfig.skillIds,
       resolveAssignedSkillIdsForSession: (sessionId) =>
-        snapshot.assignedSkillIds(assistantAgentId, sessionId, road.newThread),
+        snapshot.assignedSkillIds(assistantAgentId, sessionId, road),
     }),
     reads: snapshot.assemblyReads,
   });

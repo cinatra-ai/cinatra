@@ -150,7 +150,7 @@ const USER_INITIATED_JOBS = new Set<string>([
 ]);
 
 const SYSTEM_JOBS = new Set<string>([
-  "litellm-pricing-sync",
+  "model-price-list-sync",
   "graphiti-projection-repair",
   // Periodic self-rescheduling maintenance loops (boot-seeded, canonical-id
   // re-delay). Silent on success; unhandled failure fans out to admins.

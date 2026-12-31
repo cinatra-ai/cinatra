@@ -74,7 +74,8 @@
     "vendor-name-in-docker-and-config-file",
     "vendor-name-in-docker-lock-file",
     "extension-picture-table-in-core",
-    "vendor-name-in-raw-sql-table"
+    "vendor-name-in-raw-sql-table",
+    "vendor-name-in-call-object"
   ],
   "entries": [
     {
@@ -3688,11 +3689,6 @@
     },
     {
       "rule": "vendor-name-in-local-function",
-      "key": "src/lib/connection-credential-resolver.ts::function getSavedNangoConnectionRecord carries nango",
-      "reason": "A function named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
-    },
-    {
-      "rule": "vendor-name-in-local-function",
       "key": "src/lib/connector-client-providers.ts::function isWordPressInstanceAdminClient carries wordpress",
       "reason": "A function for the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
     },
@@ -7205,6 +7201,131 @@
       "rule": "vendor-name-in-raw-sql-table",
       "key": "src/lib/skill-lifecycle-schema.ts::table anthropic_skill_reconcile_outbox",
       "reason": "The table of the skill sync stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "packages/agents/src/mcp/agent-creation-request-handlers.ts::object value github of updateAgentTemplateOrigin carries github",
+      "reason": "The value names where an imported agent came from. It stays in core: core records the origin of what it imports (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "packages/agents/src/mcp/handlers.ts::object value github of updateAgentTemplateOrigin carries github",
+      "reason": "The value names where an imported agent came from. It stays in core: core records the origin of what it imports (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "packages/agents/src/preflight-agent-creation.ts::object value anthropic_no_skills_resolved of push carries anthropic",
+      "reason": "A preflight code of the skill upload of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "packages/agents/src/preflight-agent-creation.ts::object value anthropic_opt_in_off of push carries anthropic",
+      "reason": "A preflight code of the skill upload of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "packages/google-oauth-connection/src/disconnect.ts::object value googleOAuth of requireConnectionKeyOwner carries googleOAuth",
+      "reason": "A call of the connection logic of one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "packages/objects/src/integration/register-types.ts::object value @cinatra-ai/linkedin:post-draft of register carries linkedin",
+      "reason": "The registration of the object type of one social network. It stood in core when this rule landed (cinatra#7326). cinatra#4523 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/app/api/nango/connect/session/route.ts::object value nango-connect-session-failed of json carries nango",
+      "reason": "An error code of a route named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/app/api/nango/connect/session/route.ts::object value nango-server-unreachable of json carries nango",
+      "reason": "An error code of a route named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/app/api/nango/connect/session/route.ts::object value nango-system-unavailable of json carries nango",
+      "reason": "An error code of a route named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/app/api/nango/connections/save/route.ts::object value nango-system-unavailable of json carries nango",
+      "reason": "An error code of a route named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/app/api/nango/webhook/route.ts::object value nango-system-unavailable of json carries nango",
+      "reason": "An error code of a route named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/assistant-agent-registration.ts::object value Drupal of registerAssistantAgent carries drupal",
+      "reason": "The name of a site assistant that core seeds, although an extension owns it. It stood in core when this rule landed (cinatra#7326). cinatra#5467 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/assistant-agent-registration.ts::object value WordPress of registerAssistantAgent carries wordpress",
+      "reason": "The name of a site assistant that core seeds, although an extension owns it. It stood in core when this rule landed (cinatra#7326). cinatra#5467 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/assistant-remote-target.ts::object value drupal of freeze carries drupal",
+      "reason": "A table of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/assistant-remote-target.ts::object value wordpress of freeze carries wordpress",
+      "reason": "A table of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/background-jobs-registry.ts::object value anthropic-skill-upload-reconcile-sweep of runRecurringLoop carries anthropic",
+      "reason": "The label of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/dev-instance-provisioning/provision-provider-connection.ts::object value anthropic of beginSetupProviderClaim carries anthropic",
+      "reason": "A call that names one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5114 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/dev-instance-provisioning/provision-provider-connection.ts::object value anthropic of runSetupReadinessSaga carries anthropic",
+      "reason": "A call that names one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5114 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/drupal-mcp-connection.ts::object value drupal of enforceInstanceConnectionUse carries drupal",
+      "reason": "A call for the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/drupal-mcp-connection.ts::object value drupal-mcp-connection of enforceInstanceConnectionUse carries drupal",
+      "reason": "A call for the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/register-host-connector-services.ts::object value wordpress of addManualServerRoute carries wordpress",
+      "reason": "A call for the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/register-host-connector-services.ts::object value wordpress of createConfirmationPolicySurfaceMembers carries wordpress",
+      "reason": "A call for the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/register-host-connector-services.ts::object value wordpress of createInstanceToolPolicySurfaceMembers carries wordpress",
+      "reason": "A call for the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/register-host-connector-services.ts::object value wordpress of listInstanceServersWithHealthRefresh carries wordpress",
+      "reason": "A call for the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/register-host-connector-services.ts::object value wordpress of removeManualServerRoute carries wordpress",
+      "reason": "A call for the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
     }
   ]
 }
