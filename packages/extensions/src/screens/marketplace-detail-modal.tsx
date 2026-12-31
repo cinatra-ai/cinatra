@@ -104,6 +104,8 @@ export interface MarketplaceDetailModalProps {
    * production callers never pass it.
    */
   loadDetail?: (packageName: string) => Promise<MarketplaceDetailLoadResult>;
+  /** The tab that the window opens on. Only a sample page sets it; production callers never pass it. */
+  defaultTab?: "details" | "reviews" | "changelog";
   /**
    * Entry-point trigger override (cinatra#948): the Installed extensions page
    * renders the §VI link-style "More details"; the browse card keeps the
@@ -142,6 +144,7 @@ export function MarketplaceDetailModal({
   card,
   defaultOpen = false,
   loadDetail = getPublicMarketplaceDetailAction,
+  defaultTab = "details",
   trigger,
   initialLoad,
   linkTrigger,
@@ -318,7 +321,7 @@ export function MarketplaceDetailModal({
               onRetry={pinned ? undefined : () => void load()}
             />
           ) : detail ? (
-            <ModalBody card={card} detail={detail} />
+            <ModalBody card={card} detail={detail} defaultTab={defaultTab} />
           ) : null}
         </div>
         {/* cinatra#2406 (owner ruling): no footer renders here — the modal is
@@ -363,14 +366,25 @@ function ModalMessage({
   );
 }
 
-function ModalBody({ card, detail }: { card: MarketplaceCardData; detail: MarketplaceDetailView }) {
+function ModalBody({
+  card,
+  detail,
+  defaultTab,
+}: {
+  card: MarketplaceCardData;
+  detail: MarketplaceDetailView;
+  defaultTab: NonNullable<MarketplaceDetailModalProps["defaultTab"]>;
+}) {
   // detail.iconUrl is scheme-guarded at the projection, but the card fallbacks
   // (iconUrl / vendorLogoUrl) come from the browse card model and are NOT
-  // scheme-checked — guard the resolved URL so only an http(s) src reaches <img>.
+  // scheme-checked — guard each one, so only an http(s) src reaches <img> and a bad
+  // address gives way to the next picture.
   // The logo the extension declares comes first, as on its card.
   const iconUrl =
     safeManifestLogoSrc(card.manifestLogoUrl) ??
-    safeHttpUrl(detail.iconUrl ?? card.iconUrl ?? card.vendorLogoUrl);
+    safeHttpUrl(detail.iconUrl) ??
+    safeHttpUrl(card.iconUrl) ??
+    safeHttpUrl(card.vendorLogoUrl);
   // §V: the tab count is the extension's TOTAL review count (the drawing
   // shows "Reviews (128)" over a sample of rows) — the same source as the
   // "{n} reviews for {name}" heading, never the fetched-row count.
@@ -381,7 +395,7 @@ function ModalBody({ card, detail }: { card: MarketplaceCardData; detail: Market
     <div className="flex flex-col gap-5">
       <ModalHero card={card} detail={detail} iconUrl={iconUrl} />
 
-      <Tabs defaultValue="details" className="gap-5.5">
+      <Tabs defaultValue={defaultTab} className="gap-5.5">
         {/* §V tab row: the three tabs beside the etched paired-line rule that
             fills the remaining width (grid auto/1fr, rule at the baseline). */}
         <div className="grid grid-cols-[auto_1fr] items-end gap-4.5">
@@ -760,13 +774,16 @@ function ReviewsTab({ detail }: { detail: MarketplaceDetailView }) {
         )}
       </div>
       {/* §V rating summary: italic-800 average beside the star row, then the
-          5→1 histogram (amber fills on the muted track). */}
+          5→1 histogram (grey fills on the muted track). */}
       <div className="w-full shrink-0 md:w-[210px]">
         <h3 className="mb-3.5 text-base font-bold text-foreground">Rating summary</h3>
         <div className="flex items-center gap-4">
           {/* §V average numeral: Archivo italic 800 40px ink at line-height 1
               — the named `text-rating-average` token (globals.css @theme). */}
-          <span className="font-display text-rating-average font-extrabold italic text-foreground">
+          <span
+            data-slot="marketplace-rating-average"
+            className="font-display text-rating-average font-extrabold italic text-muted-foreground"
+          >
             {ratingSummary.average.toFixed(1)}
           </span>
           <span>
@@ -838,7 +855,7 @@ function ReviewItem({ review, isLast }: { review: MarketplaceDetailReview; isLas
 }
 
 /**
- * §V rating-summary average stars — a fractional amber fill over the muted
+ * §V rating-summary average stars — a fractional grey fill over the muted
  * base row (the drawing overlays the filled stars clipped to `average/5`,
  * e.g. a 4.7 average fills 94%), never a rounded whole-star count.
  */
@@ -870,7 +887,7 @@ function AverageStarRow({ average }: { average: number }) {
   );
 }
 
-/** §V star row — amber filled stars on the warm-grey empty tone. */
+/** §V star row — grey filled stars on the paler empty tone. */
 function StarRow({
   filled,
   className,

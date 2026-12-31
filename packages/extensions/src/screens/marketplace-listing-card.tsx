@@ -100,7 +100,7 @@ function RatingRow({
           />
         ))}
       </span>
-      <span className="font-mono text-badge-xs font-bold text-foreground">
+      <span data-slot="marketplace-rating-value" className="font-mono text-badge-xs font-bold text-muted-foreground">
         {rating.average.toFixed(1)}
       </span>
       <span className="font-mono text-badge-xs text-muted-foreground">
