@@ -3,7 +3,7 @@
   "routes": {
     "/sign-in": 167,
     "/api/mcp": 1346,
-    "/chat": 1464,
+    "/chat": 1472,
     "/api/a2a": 1354,
     "/api/llm-bridge": 1364
   },
@@ -27,10 +27,10 @@
       "pr": 5921
     },
     "/chat": {
-      "from": 1463,
-      "to": 1464,
-      "reason": "Issue 7807 (the permission for a chat is asked about the row whose messages are returned). One module is new on this route: src/lib/assistant-thread-snapshot.ts, which reads the row, asks the reader's rule about it and reads the messages in one transaction. The /chat page and the upload road both read a chat through it. Measured by scripts/audit/route-graph-ratchet.mjs on the merge of this change with main: 1464, +1 over the main ceiling of 1463.",
-      "pr": 8874
+      "from": 1466,
+      "to": 1472,
+      "reason": "One raise for five changes that each bring modules to this route, so that they do not change this line one after the other. This change (issue 6437) brings 1: packages/agents/src/membership-role-sql.ts, imported by packages/agents/src/run-co-owners-store.ts. The four that follow: pull request 8467 brings 1, src/lib/authz/project-read-gate.ts; pull request 8366 brings 2, src/lib/artifacts/artifact-item-rows.ts and src/lib/lifecycle/review-reader-mark.ts; pull request 8590 brings 1, packages/agents/src/verdaccio/template-license.ts; the change for issue 6469 that replaces pull request 8817 brings 1, packages/agents/src/run-held-calls.ts. No module leaves the route. The route walk follows dynamic imports, so a lazy import does not keep a module off. Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned, on main at 37b7e6586: 1466; with this change 1467, with 8467 too 1468, with 8366 too 1470, with 8590 too 1471, with the module of 8817 too 1472.",
+      "pr": 8733
     },
     "/sign-in": {
       "from": 165,

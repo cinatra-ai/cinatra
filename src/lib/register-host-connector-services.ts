@@ -89,6 +89,7 @@ import {
   authorizeWorkerConnectionUse,
   isConnectionUseDeniedError,
   resolveTrustedSessionBinding,
+  withConnectionForCurrentCall,
 } from "@/lib/instance-connection-actor";
 import { registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
 import {
@@ -1361,7 +1362,7 @@ export function registerHostConnectorServices(): void {
       const saved = await requireWordPressInstanceAdmin().saveWordPressInstance(
         withDevInstallOwnerBinding("wordpress-mcp", input),
       );
-      return { id: saved.id, connectionId: saved.connectionId };
+      return { id: saved.id, connectionId: saved.connectionId, providerConfigKey: saved.providerConfigKey };
     },
     devPersistLocalInstanceUnvalidated: async (input) => {
       assertDevSetupHostOnly("wordpress-mcp.devPersistLocalInstanceUnvalidated");
@@ -1369,7 +1370,7 @@ export function registerHostConnectorServices(): void {
         await requireWordPressInstanceAdmin().persistLocalDevWordPressInstanceUnvalidated(
           withDevInstallOwnerBinding("wordpress-mcp", input),
         );
-      return { id: persisted.id, connectionId: persisted.connectionId };
+      return { id: persisted.id, connectionId: persisted.connectionId, providerConfigKey: persisted.providerConfigKey };
     },
     // The connector's save handler calls this after every shared save, as does
     // the development reconcile. Despite its legacy "dev" name, it evicts site
@@ -1769,6 +1770,13 @@ export function registerHostConnectorServices(): void {
     }),
     authorizeWorkerConnectionUse,
     resolveTrustedSessionBinding,
+    // The third value is the asking package. The capability port sets it for the
+    // caller it hands the service to (`callerBoundConnectionGate`).
+    withConnectionForCurrentCall: <T>(
+      input: { connectorKey: string; connectionId: string; source: string },
+      read: () => Promise<T>,
+      askingPackage?: string,
+    ) => withConnectionForCurrentCall(input, read, askingPackage),
     isConnectionUseDenied: isConnectionUseDeniedError,
   } satisfies HostInstanceConnectionGateService);
 

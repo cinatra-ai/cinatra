@@ -368,7 +368,6 @@ function AttachmentMenu({ autosave, onUploadClick, uploadDisabled = false, remot
       <DropdownMenuContent
         side="top"
         align="start"
-        alignOffset={-8}
         sideOffset={12}
         collisionPadding={overlayCollisionPadding()}
         className="w-56"
@@ -394,14 +393,15 @@ function AttachmentMenu({ autosave, onUploadClick, uploadDisabled = false, remot
               onCheckedChange={(checked) => autosave.onToggle?.(checked === true)}
               onSelect={(e) => e.preventDefault()}
               disabled={!autosave.canToggle || !autosave.onToggle}
-              className="pr-1.5 [&_[data-slot='dropdown-menu-checkbox-item-indicator']]:hidden"
+              // pl-8: the words start in line with the words beside an icon in the rows above.
+              className="pr-1.5 pl-8 [&_[data-slot='dropdown-menu-checkbox-item-indicator']]:hidden"
             >
               {/* An immediate-effect setting draws a switch, not a checkbox
                   (cinatra#4297). The row itself is the control: the switch is
                   its visual only, so it is hidden from the tab order and from
                   assistive technology, which reads the row's aria-checked. */}
-              <Switch checked={autosave.enabled} tabIndex={-1} aria-hidden="true" />
               Skills autosave
+              <Switch checked={autosave.enabled} tabIndex={-1} aria-hidden="true" className="ml-auto" />
             </DropdownMenuCheckboxItem>
           )}
         </DropdownMenuGroup>

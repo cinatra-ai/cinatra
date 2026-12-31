@@ -262,8 +262,8 @@ describe("buildAssistantThreadMirrorUpsertQuery", () => {
     expect(q.text).toContain("origin        = COALESCE(assistant_threads.origin, EXCLUDED.origin)");
   });
 
-  it("project_id + scalars mirror the payload wholesale on conflict (mutable projection, matches chat_threads)", () => {
-    expect(q.text).toContain("project_id    = EXCLUDED.project_id");
+  it("a named project moves the thread and none keeps its own; scalars mirror the payload wholesale", () => {
+    expect(q.text).toContain("project_id    = COALESCE(EXCLUDED.project_id, assistant_threads.project_id)");
     expect(q.text).toContain("scalars       = EXCLUDED.scalars");
   });
 
