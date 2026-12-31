@@ -18,7 +18,8 @@ import {
 // snapshot read; the install/uninstall handlers trigger the EXPLICIT rebuild.
 // A read tool passes `{ snapshot: true }` to every registry and assignment read
 // it makes, so it writes no row and queues no job (cinatra#6471).
-import { readSkillsCatalogSnapshot, rebuildSkillsCatalog } from "../skill-packages";
+import { readSkillCatalogUnmovedGuard, readSkillsCatalogSnapshot, rebuildSkillsCatalog, retryWhileSkillCatalogMoves } from "../skill-packages";
+import { editStoredSkill, SkillEditError } from "../edit-stored-skill";
 // LOCAL_USER_ID stays out of production paths; dev-bypass fallback resolves
 // dynamically inside guarded blocks below.
 import {
@@ -968,9 +969,12 @@ export function createSkillsPrimitiveHandlers() {
       return result;
     },
 
-    "skills_installed_upsert": async (request: PrimitiveInvocationRequest<unknown>) => {
+    // The rights are read under the same guard as the save: when the catalog
+    // changes before the write, all of it runs again. Only stored skills are found.
+    "skills_installed_upsert": async (request: PrimitiveInvocationRequest<unknown>) => retryWhileSkillCatalogMoves(async () => {
       const { skillId, content, description } = upsertInstalledSkillSchema.parse(request.input);
-      const existing = await getInstalledSkillById(skillId);
+      const rowGuard = await readSkillCatalogUnmovedGuard();
+      const existing = await getInstalledSkillById(skillId, { snapshot: true });
       if (!existing) {
         return { error: `Skill '${skillId}' not found. Only existing installed skills can be updated via this tool.` };
       }
@@ -1015,7 +1019,15 @@ export function createSkillsPrimitiveHandlers() {
         throw err;
       }
 
-      const updated = await upsertSkill({
+      let updated;
+      try {
+        updated = await editStoredSkill({ skillId, content, description, rowGuard });
+      } catch (err) {
+        if (err instanceof SkillEditError) return { error: err.message };
+        throw err;
+      }
+      // A skill whose file lies outside the store gets a file in the store.
+      updated ??= await upsertSkill({
         skillId: existing.id,
         type: (existing.level ?? "system") as "system" | "team" | "organization" | "personal",
         packageName: existing.packageName,
@@ -1023,10 +1035,11 @@ export function createSkillsPrimitiveHandlers() {
         description: description ?? existing.description,
         content,
         prefillText: "-",
+        guardWrite: async () => rowGuard,
       });
       const { body } = parseFrontmatter(updated.content);
       return { ...updated, body: body.trim() };
-    },
+    }),
 
     // ---------------------------------------------------------------------
     // Request-aware recommendation (cinatra#2041 S3, Point R).

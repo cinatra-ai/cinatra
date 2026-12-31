@@ -22,9 +22,12 @@
  * container); locally: point SUPABASE_DB_URL at a dev Postgres and run with
  * CINATRA_DB_INTEGRATION_TESTS=1.
  */
-import { mkdtemp, rm } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmod, link, mkdir, mkdtemp, readdir, open as openFile, readFile, readlink, rename, rm, symlink, writeFile, type FileHandle } from "node:fs/promises";
+import { constants, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { Client } from "pg";
 
@@ -866,8 +869,9 @@ vi.mock("@/lib/database", async () => {
   return {
     ...db,
     replaceSkillCatalogInDatabase(input: Parameters<Database["replaceSkillCatalogInDatabase"]>[0]) {
-      const hook = beforeNextReplace;
-      beforeNextReplace = undefined;
+      // Only a guarded write takes the hook: a rebuild of the catalog can come first.
+      const hook = input.rowGuard && beforeNextReplace;
+      if (hook) beforeNextReplace = undefined;
       hook?.();
       return db.replaceSkillCatalogInDatabase(input);
     },
@@ -884,6 +888,31 @@ vi.mock("@cinatra-ai/llm", () => ({
   parseStructuredJson: JSON.parse,
 }));
 
+/** What happens once, right after a file was opened, and right before a text is written into it. */
+const disk = vi.hoisted((): { opened?: () => Promise<unknown>; write?: (handle: FileHandle, data: Buffer) => Promise<unknown> } => ({}));
+vi.mock("node:fs/promises", async (original) => {
+  const actual = await original<typeof import("node:fs/promises")>();
+  const open: typeof actual.open = async (...args) => {
+    const handle = await actual.open(...args);
+    const { opened } = disk;
+    disk.opened = undefined;
+    await opened?.();
+    const writeFile = handle.writeFile.bind(handle);
+    handle.writeFile = async (data, options) => {
+      const { write } = disk;
+      disk.write = undefined;
+      await write?.(handle, data as Buffer);
+      return writeFile(data, options);
+    };
+    return handle;
+  };
+  return { ...actual, open, default: { ...actual, open } };
+});
+
+vi.mock("@/lib/agents-store", () => ({ readAgentsForSkillMatching: async () => [], readAgentSkillMatches: async () => ({ matches: [], matchedAt: "" }) }));
+vi.mock("@/lib/background-jobs", () => ({ enqueueBackgroundJob: async () => undefined, BACKGROUND_JOB_NAMES: {} }));
+vi.mock("../../../../packages/skills/src/llm-matching", () => ({}));
+
 describe.skipIf(!hasDb)("guarded chat saves", () => {
   let storePath: string;
   let db: Database;
@@ -897,7 +926,7 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     expect(db.postgresSchema).toBe(chatSchema);
     db.ensurePostgresSchema();
     const { writeSkillsStorageConfig } = await import("../../../../packages/skills/src/skills-store");
-    writeSkillsStorageConfig({ storePath, dataPath: join(storePath, "legacy") });
+    writeSkillsStorageConfig({ storePath, dataPath: storePath + "-data" });
   }, 120_000);
 
   async function createChatSkill(ownerUserId: string) {
@@ -973,12 +1002,429 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     expect(distill).toHaveBeenCalledTimes(2);
   }, 120_000);
 
+  // cinatra#8059: the tool changes the text and the description of a stored skill, and nothing else.
+  describe("an edit with skills_installed_upsert", () => {
+    const text = "---\nname: outline\ndescription: Write outlines\n---\nUse numbered headings.\n";
+    const delivered = "---\nname: outline\ndescription: Write outlines\n---\nSee [the guide](references/guide.md).\n";
+    const files = { "SKILL.md": delivered, "references/guide.md": "# Guide\n", "references/more/list.md": "- one\n" };
+    const bundleOf = (set: Record<string, string>) => Object.entries(set).map(([path, body]) => ({ path, bytes: Buffer.from(body), isRouter: path === "SKILL.md" }));
+    const teamOnly = {
+      runListVisibility: ["team:group"], runDataVisibility: ["team:group"], runExecuteVisibility: ["team:group"], allowRunSharing: false,
+    } as const;
+    const store = () => import("../../../../packages/skills/src/skills-store");
+    const registrars = () => import("../../../../packages/skills/src/register-extension-skill");
+    /** Builds the catalog again from the folders. */
+    const sync = async () => (await store()).syncInstalledSkillsToDatabase();
+    beforeEach(() => {
+      beforeNextReplace = undefined;
+    });
+
+    const rows = () => {
+      const byId = (left: Record<string, unknown>, right: Record<string, unknown>) => (String(left.id) < String(right.id) ? -1 : 1);
+      const { skills, skillPackages: packages } = db.readSkillCatalogFromDatabase();
+      // A rebuild writes a missing mark of a personal skill as false.
+      return { skills: skills.map((row): Record<string, unknown> => ({ ...row, isCustomSkill: row.isCustomSkill === true })).sort(byId), skillPackages: [...packages].sort(byId) };
+    };
+    function stored(id: string) {
+      const row = rows().skills.find((skill) => skill.id === id);
+      if (!row) throw new Error("Missing skill " + id);
+      return row as Record<string, unknown> & { sourcePath: string };
+    }
+    /** What an edit leaves alone: the row without its text, and the package rows. */
+    function untouched(id: string) {
+      const { content: _content, updatedAt: _updatedAt, source, ...row } = stored(id);
+      const { revision: _revision, ...place } = (source ?? {}) as Record<string, unknown>;
+      return { row, place, packages: rows().skillPackages };
+    }
+    function patchSkill(id: string, patch: Record<string, unknown> | null) {
+      const { skills, skillPackages: packages } = rows();
+      db.replaceSkillCatalogInDatabase({
+        skillPackages: packages as Array<{ id: string }>,
+        skills: (skills as Array<{ id: string }>).flatMap((row) => (row.id !== id ? [row] : patch ? [{ ...row, ...patch, id }] : [])),
+      });
+    }
+    async function writeFiles(dir: string, set: Record<string, string>) {
+      for (const [name, body] of Object.entries(set)) {
+        await mkdir(dirname(join(dir, name)), { recursive: true });
+        await writeFile(join(dir, name), body);
+      }
+    }
+    async function filesOf(id: string) {
+      const dir = dirname(stored(id).sourcePath);
+      const entries = await Promise.all(Object.keys(files).map(async (name) => [name, await readFile(join(dir, name), "utf8")]));
+      return Object.fromEntries(entries) as Record<string, string>;
+    }
+    /** The files of the current revision, as recorded in the database. */
+    async function recorded(id: string) {
+      const { readCurrentSkillBundleFromDatabase } = await import("../../skill-bundle-store");
+      return Object.fromEntries(readCurrentSkillBundleFromDatabase(id)!.files.map((file) => [file.path, file.bytes.toString("utf8")]));
+    }
+    async function edit(skillId: string, input: { userId?: string; platformRole?: string; content?: string; description?: string; atRightsCheck?: () => void } = {}) {
+      const { createSkillsPrimitiveHandlers } = await import("../../../../packages/skills/src/mcp/handlers");
+      const { userId = "admin", platformRole = "platform_admin", content = text, description } = input;
+      let { atRightsCheck } = input;
+      const actor = {
+        actorType: "human", source: "ui", userId, principalId: userId, platformRole,
+        // The rights check reads the organization after it has read the skill.
+        get orgId() {
+          const change = atRightsCheck;
+          atRightsCheck = undefined;
+          change?.();
+          return "org";
+        },
+      };
+      return createSkillsPrimitiveHandlers().skills_installed_upsert({
+        primitiveName: "skills_installed_upsert", actor: actor as never, mode: "deterministic", input: { skillId, content, description },
+      });
+    }
+    /** A skill that an extension brings, registered as at a start. */
+    async function fromExtension(directory: string, skillId: string, root = "extensions") {
+      const dir = join(storePath, "source", root, directory, "skills", skillId.split(":")[1]!);
+      await writeFiles(dir, files);
+      const { registerExtensionSkill } = await registrars();
+      const start = () => registerExtensionSkill({ skillId, packageName: skillId.split(":")[0]!, skillMdPath: join(dir, "SKILL.md") });
+      await start();
+      await sync();
+      return { id: skillId, dir, start };
+    }
+
+    /** Edits the skill and expects its new text at the same place, with all the rest as it was, also after a rebuild. */
+    async function expectOnlyTextChanged(id: string, others: Record<string, string>) {
+      await sync();
+      const before = untouched(id);
+      const recordedBefore = await recorded(id);
+      if (Object.keys(others).length > 0) expect(recordedBefore).toEqual(others);
+      expect(await edit(id)).toMatchObject({ id, content: text });
+      expect(await recorded(id)).toEqual({ ...recordedBefore, "SKILL.md": text });
+      for (const rebuild of [async () => undefined, sync]) {
+        await rebuild();
+        expect(stored(id).content).toBe(text);
+        expect(stored(id).source).toMatchObject({ revision: { value: createHash("sha256").update(text).digest("hex") } });
+        expect(untouched(id)).toEqual(before);
+        expect(await readFile(stored(id).sourcePath, "utf8")).toBe(text);
+        if (Object.keys(others).length > 0) expect(await filesOf(id)).toEqual({ ...others, "SKILL.md": text });
+      }
+      // The recorded revision is the folder as it is now.
+      const { captureSkillBundleFromDisk } = await import("../../skill-bundle-store");
+      expect(await captureSkillBundleFromDisk(id, stored(id).sourcePath)).toMatchObject({ changed: false, authorityOwnedDivergence: false });
+    }
+
+    it("leaves the skills of two chat extensions in the folders of their extensions", async () => {
+      const first = await fromExtension("cinatra-ai/chat-assistant-core-skill", "@cinatra-ai/chat:first");
+      const second = await fromExtension("cinatra-ai/company-research-skill", "@cinatra-ai/chat:second");
+      for (const { id } of [first, second]) await expectOnlyTextChanged(id, files);
+      expect(stored(first.id).sourcePath).toBe(join(storePath, "workspace/cinatra-ai/chat-assistant-core-skill/skills/first/SKILL.md"));
+      expect(stored(second.id).sourcePath).toBe(join(storePath, "workspace/cinatra-ai/company-research-skill/skills/second/SKILL.md"));
+    }, 120_000);
+
+    it.each(["team:group", "owner", "nobody"])("leaves an agent's skill that is shared with %s a skill of that agent", async (token) => {
+      const { upsertSkill, writeSkillAccessPolicy } = await store();
+      const agentId = `@acme/${token.split(":")[0]}-agent`;
+      const { id, sourcePath } = await upsertSkill({
+        type: "agent", packageName: agentId, agentId, name: "outline", content: delivered, prefillText: "-", bundleFiles: bundleOf(files),
+        skillId: `custom:${agentId.slice(1).replace("/", "-")}:outline`,
+      });
+      await writeFiles(dirname(sourcePath!), files);
+      if (token !== "nobody") expect(await writeSkillAccessPolicy(id, { ...teamOnly, runListVisibility: [token] } as never)).toEqual({ ok: true });
+      await expectOnlyTextChanged(id, files);
+      expect(await edit(id, { description: "Outlines for the agent" })).toMatchObject({ id });
+      expect(stored(id).description).toBe("Outlines for the agent");
+      expect(stored(id)).toMatchObject({ agentId, sourcePath });
+    }, 120_000);
+
+    it("leaves a skill that an extension brings for its agent a skill of both", async () => {
+      const agentId = "@acme/brought-agent";
+      const dir = join(storePath, "source/extensions/acme/brought-agent/skills/outline");
+      await writeFiles(dir, files);
+      const { registerPackageAgentSkill } = await registrars();
+      const { id, sourcePath } = await registerPackageAgentSkill({ skillId: `${agentId}:outline`, packageName: agentId, agentId, skillMdPath: join(dir, "SKILL.md") });
+      await expectOnlyTextChanged(id, files);
+      expect(await edit(id, { description: "Outlines for the agent" })).toMatchObject({ id });
+      expect(stored(id)).toMatchObject({ agentId, sourcePath, source: { origin: "extension" }, description: "Outlines for the agent" });
+    }, 120_000);
+
+    it("records the files that a rollback restored, not those in the folder", async () => {
+      const { upsertSkill } = await store();
+      const { readSkillBundleHeadFromDatabase } = await import("../../skill-bundle-store");
+      const save = (set: Record<string, string>, skillId?: string) => upsertSkill({
+        type: "team", packageName: "Rolled", name: "Back", content: set["SKILL.md"]!, prefillText: "-", bundleFiles: bundleOf(set), skillId,
+      });
+      const { id, sourcePath } = await save(files);
+      const { revisionId } = readSkillBundleHeadFromDatabase(id)!;
+      const newer = { "SKILL.md": delivered + "Newer.\n", "references/guide.md": "# Newer guide\n", "references/added.md": "Added.\n" };
+      await save(newer, id);
+      await writeFiles(dirname(sourcePath!), newer);
+      const { rollbackCustomSkill } = await import("../../../../packages/skills/src/rollback");
+      await rollbackCustomSkill({ skillId: id, targetRevisionId: revisionId, actor: { principalId: "admin", principalType: "HumanUser", platformRole: "platform_admin", roles: [], organizationId: "org" } as never });
+      expect(await recorded(id)).toEqual(files);
+
+      expect(await edit(id)).toMatchObject({ id, sourcePath });
+      expect(await recorded(id)).toEqual({ ...files, "SKILL.md": text });
+      expect(await readFile(sourcePath!, "utf8")).toBe(text);
+      expect(await readFile(join(dirname(sourcePath!), "references/added.md"), "utf8")).toBe("Added.\n");
+    }, 120_000);
+
+    /** A team skill, stored at a place of its own that its names do not lead to. */
+    async function atOwnPlace(name: string) {
+      const { id } = await (await store()).createSkillFromTemplate({ name, packageName: "Own place", content: delivered });
+      const folder = join(storePath, "workspace/own-place-moved", name.toLowerCase());
+      const file = join(folder, "SKILL.md");
+      await writeFiles(folder, { "SKILL.md": delivered });
+      patchSkill(id, { sourcePath: file });
+      const [inside, beyond] = [join(storePath, "elsewhere", name), join(outside(), name)];
+      for (const dir of [inside, beyond]) await writeFiles(dir, { "SKILL.md": delivered });
+      return { id, folder, file, inside, beyond };
+    }
+    const outside = () => storePath + "-data/outside";
+    /** `inside` and `beyond`: folders with a skill file, in the store and outside of it, that belong to no skill. */
+    type Place = { id: string; folder: string; file: string; inside: string; beyond: string };
+    const replace = async (path: string, by: (path: string) => Promise<unknown>) => {
+      await rm(path, { recursive: true, force: true });
+      await by(path);
+    };
+    /** The bytes of every file below the folders, and what each link or folder is. */
+    async function bytesBelow(...dirs: string[]) {
+      const found: Record<string, string> = {};
+      for (const dir of dirs) {
+        for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
+          const at = join(entry.parentPath, entry.name);
+          found[at] = entry.isFile() ? await readFile(at, "utf8") : entry.isSymbolicLink() ? "link to " + (await readlink(at)) : "other";
+        }
+      }
+      return found;
+    }
+    /** Edits the skill and expects this refusal, with the catalog, the revisions and every file as they were. */
+    async function expectRefused(id: string, reason: string) {
+      const { readSkillBundleHeadFromDatabase } = await import("../../skill-bundle-store");
+      const revisions = async () => (await cleanup.query(`SELECT count(*)::int AS n FROM "${chatSchema}"."skill_revisions" WHERE skill_id = $1`, [id])).rows[0].n as number;
+      const state = async () => ({ ...rows(), head: readSkillBundleHeadFromDatabase(id), revisions: await revisions(), files: await bytesBelow(storePath, outside()) });
+      const before = await state();
+      expect(await edit(id)).toEqual({ error: `The file of the skill "${String(stored(id).name)}" ${reason}, so the skill was not changed.` });
+      expect(await state()).toEqual(before);
+    }
+    const missing = "is missing at its stored place";
+    const unusable = "cannot be written at its stored place";
+    const notItsOwn = "is not a file of its own at its stored place";
+    const inUse = "is also the file of another skill";
+
+    it.each<[string, string, (place: Place) => Promise<unknown>]>([
+      ["the file is missing", missing, ({ file }) => rm(file)],
+      ["the folder is missing", missing, ({ folder }) => rm(folder, { recursive: true })],
+      ["the folder is a link to nothing", missing, ({ folder, inside }) => replace(folder, (at) => symlink(join(inside, "nothing"), at))],
+      ["the file is a folder", unusable, ({ file }) => replace(file, (at) => mkdir(at))],
+      ["the file is a pipe that nobody reads", unusable, ({ file }) => replace(file, async (at) => execFileSync("mkfifo", [at]))],
+      ["the folder is a file", unusable, ({ folder }) => replace(folder, (at) => writeFile(at, "A file."))],
+      ["the file is a link to a file in the store", unusable, ({ file, inside }) => replace(file, (at) => symlink(join(inside, "SKILL.md"), at))],
+      ["the file is a link to nothing", unusable, ({ file, inside }) => replace(file, (at) => symlink(join(inside, "nothing.md"), at))],
+      ["the name is too long", unusable, async ({ id }) => patchSkill(id, { sourcePath: join(storePath, "workspace", "n".repeat(300), "SKILL.md") })],
+      ["the folder is a link to a folder in the store", notItsOwn, ({ folder, inside }) => replace(folder, (at) => symlink(inside, at))],
+      ["the folder is a link to a folder outside the store", notItsOwn, ({ folder, beyond }) => replace(folder, (at) => symlink(beyond, at))],
+      ["the file has a hard link among its own reference files", notItsOwn, ({ folder, file }) => link(file, join(folder, "guide.md"))],
+    ])("changes nothing when %s", async (state, reason, arrange) => {
+      const place = await atOwnPlace(state.replaceAll(" ", "-"));
+      await arrange(place);
+      await expectRefused(place.id, reason);
+    }, 120_000);
+
+    it("changes nothing when the file is a pipe that somebody reads", async () => {
+      const place = await atOwnPlace("Read pipe");
+      await replace(place.file, async (at) => execFileSync("mkfifo", [at]));
+      const reader = await openFile(place.file, constants.O_RDONLY | constants.O_NONBLOCK);
+      try {
+        await expectRefused(place.id, notItsOwn);
+      } finally {
+        await reader.close();
+      }
+    }, 120_000);
+
+    it("writes neither file when another one takes the place while the file is opened", async () => {
+      const place = await atOwnPlace("Swapped");
+      const before = rows();
+      disk.opened = async () => {
+        await rename(place.file, join(place.folder, "moved.md"));
+        await writeFile(place.file, "Another file.");
+      };
+      expect(await edit(place.id)).toEqual({ error: expect.stringContaining(notItsOwn) });
+      expect(disk.opened).toBeUndefined();
+      expect(rows()).toEqual(before);
+      expect(await readFile(join(place.folder, "moved.md"), "utf8")).toBe(delivered);
+      expect(await readFile(place.file, "utf8")).toBe("Another file.");
+    }, 120_000);
+
+    it("changes nothing when the file cannot be written", async () => {
+      const place = await atOwnPlace("Read only");
+      await chmod(place.file, 0o444);
+      await expectRefused(place.id, unusable);
+    }, 120_000);
+
+    it.each<[string, (one: Place, two: Place) => Promise<unknown>]>([
+      ["the same path", async (one, two) => patchSkill(two.id, { sourcePath: one.file })],
+      ["a link to the file", (one, two) => replace(two.file, (at) => symlink(one.file, at))],
+      ["a link to the folder", (one, two) => replace(two.folder, (at) => symlink(one.folder, at))],
+      ["a link that leads through another link and back up", async (one, two) => {
+        await mkdir(join(one.folder, "below"));
+        await symlink(join(one.folder, "below"), join(two.folder, "alias"));
+        await replace(two.file, (at) => symlink("alias/../SKILL.md", at));
+      }],
+    ])("changes nothing when another skill has the file by %s", async (way, arrange) => {
+      const name = (which: string) => which + "-" + way.replaceAll(" ", "-");
+      const [one, two] = [await atOwnPlace(name("One")), await atOwnPlace(name("Two"))];
+      await arrange(one, two);
+      expect(await readFile(stored(two.id).sourcePath, "utf8")).toBe(delivered);
+      await expectRefused(one.id, inUse);
+    }, 120_000);
+
+    it("saves in a store whose own folder is a link, and in a file that the server can write but not read", async () => {
+      const { getSkillStoreRootPath, writeSkillsStorageConfig } = await store();
+      expect(getSkillStoreRootPath()).toBe(storePath);
+      const place = await atOwnPlace("Through link");
+      const linked = storePath + "-data/linked-store";
+      await mkdir(dirname(linked), { recursive: true });
+      await symlink(storePath, linked);
+      patchSkill(place.id, { sourcePath: place.file.replace(storePath, linked) });
+      await chmod(place.file, 0o200);
+      writeSkillsStorageConfig({ storePath: linked, dataPath: storePath + "-data" });
+      try {
+        expect(await edit(place.id)).toMatchObject({ content: text });
+      } finally {
+        writeSkillsStorageConfig({ storePath, dataPath: storePath + "-data" });
+        await chmod(place.file, 0o600);
+      }
+      expect(await readFile(place.file, "utf8")).toBe(text);
+    }, 120_000);
+
+    const savedBut = (id: string, reason: string) => ({
+      error: `The new text of the skill "${String(stored(id).name)}" was saved in the catalog, but the file of the skill may not hold the text of the catalog (${reason}). Save the skill again.`,
+    });
+
+    it("says so when the text is saved but its file cannot be written, and a second save repairs it", async () => {
+      const place = await atOwnPlace("Full disk");
+      disk.write = async (handle, data) => {
+        await handle.write(data, 0, Math.floor(data.length / 2), 0);
+        throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+      };
+      expect(await edit(place.id)).toEqual(savedBut(place.id, "ENOSPC"));
+      expect(disk.write).toBeUndefined();
+      expect(stored(place.id).content).toBe(text);
+      expect(await recorded(place.id)).toEqual({ "SKILL.md": text });
+      expect(await readFile(place.file, "utf8")).not.toBe(text);
+      expect(await edit(place.id)).toMatchObject({ content: text });
+      expect(await readFile(place.file, "utf8")).toBe(text);
+    }, 120_000);
+
+    it("says so when the file is replaced while the text is saved", async () => {
+      const place = await atOwnPlace("Replaced");
+      beforeNextReplace = () => {
+        renameSync(place.file, join(place.folder, "moved.md"));
+        writeFileSync(place.file, "Another file.");
+      };
+      expect(await edit(place.id)).toEqual(savedBut(place.id, "the file was moved"));
+      expect(beforeNextReplace).toBeUndefined();
+      expect(stored(place.id).content).toBe(text);
+      expect(await readFile(place.file, "utf8")).toBe("Another file.");
+    }, 120_000);
+
+    it("says so when another save overtakes it, and a second save repairs it", async () => {
+      const place = await atOwnPlace("Overtaken");
+      const later = text + "Later.\n";
+      disk.write = async () => expect(await edit(place.id, { content: later })).toMatchObject({ content: later });
+      expect(await edit(place.id)).toEqual(savedBut(place.id, "the skill changed meanwhile"));
+      expect(stored(place.id).content).toBe(later);
+      expect(await edit(place.id, { content: later })).toMatchObject({ content: later });
+      expect(await readFile(place.file, "utf8")).toBe(later);
+    }, 120_000);
+
+    it.each(["custom:own-place", "installed:own-place"])("records the new text of a skill of %s whose row names no source, and still names none", async (packageId) => {
+      const { readSkillBundleHeadFromDatabase } = await import("../../skill-bundle-store");
+      const place = await atOwnPlace("No source " + packageId.split(":")[0]);
+      patchSkill(place.id, { source: null, packageId });
+      const before = untouched(place.id);
+      const { revisionId } = readSkillBundleHeadFromDatabase(place.id)!;
+      expect(await edit(place.id)).toMatchObject({ content: text });
+      expect(readSkillBundleHeadFromDatabase(place.id)!.revisionId).not.toBe(revisionId);
+      expect(await recorded(place.id)).toEqual({ "SKILL.md": text });
+      expect(stored(place.id).source ?? null).toBeNull();
+      expect(untouched(place.id)).toEqual(before);
+    }, 120_000);
+
+    it("does not find a skill that is only on disk", async () => {
+      await writeFiles(join(storePath + "-data", "found", "skills", "outline"), files);
+      const before = rows();
+      expect(await edit("installed:found:outline")).toEqual({ error: expect.stringContaining("not found") });
+      expect(rows()).toEqual(before);
+      // A rebuild finds it there.
+      await sync();
+      expect(stored("installed:found:outline").content).toBe(delivered);
+    }, 120_000);
+
+    it("leaves a personal skill with its owner and its agent when an administrator edits it", async () => {
+      const { id } = await (await store()).upsertCustomSkill({ ownerUserId: "writer", agentId: "@acme/notes-agent", name: "Draft", content: "Mine." });
+      await expectOnlyTextChanged(id, {});
+      expect(stored(id)).toMatchObject({ ownerUserId: "writer", agentId: "@acme/notes-agent", isCustomSkill: true, level: "personal" });
+      const { sourcePath } = stored(id);
+      expect(await edit(id, { userId: "writer", platformRole: "member", description: " Notes " })).toMatchObject({ id, description: "Notes" });
+      expect(stored(id)).toMatchObject({ description: "Notes", sourcePath });
+      expect(await readFile(sourcePath, "utf8")).toBe(text);
+    }, 120_000);
+
+    it("leaves the only skill of an extension under the access rule of its package", async () => {
+      const { id } = await fromExtension("acme/single", "@acme/single:outline");
+      const { writeSkillPackageAccessPolicy, resolveEffectiveSkillAccessPolicy } = await store();
+      expect(await writeSkillPackageAccessPolicy(String(stored(id).packageId), teamOnly as never)).toEqual({ ok: true });
+      await expectOnlyTextChanged(id, files);
+      const { skills, skillPackages: packages } = await skillPackages.readSkillsCatalogSnapshot();
+      expect(resolveEffectiveSkillAccessPolicy(skills.find((skill) => skill.id === id)!, packages)).toMatchObject(teamOnly);
+    }, 120_000);
+
+    it("saves a skill that lies outside the store in the store, as before, and leaves it deleted when it is deleted meanwhile", async () => {
+      const onDisk = join(storePath + "-data", "scanned", "skills");
+      for (const name of ["kept", "removed"]) await writeFiles(join(onDisk, name), files);
+      await sync();
+      expect(await edit("installed:scanned:kept")).toMatchObject({ content: text, sourcePath: expect.stringContaining(storePath + "/workspace/") });
+      expect(await readFile(join(onDisk, "kept", "SKILL.md"), "utf8")).toBe(delivered);
+
+      beforeNextReplace = () => patchSkill("installed:scanned:removed", null);
+      expect(await edit("installed:scanned:removed")).toEqual({ error: expect.stringContaining("not found") });
+      expect(beforeNextReplace).toBeUndefined();
+      expect(rows().skills.some((row) => row.id === "installed:scanned:removed")).toBe(false);
+      // Its folder is still on disk, where a rebuild finds it.
+      await sync();
+      expect(stored("installed:scanned:removed").content).toBe(delivered);
+    }, 120_000);
+
+    it("saves over the skill as it is at the write, and only for a person who may still change it", async () => {
+      const { upsertCustomSkill } = await store();
+      const skill = (name: string) => upsertCustomSkill({ ownerUserId: "writer", agentId: "a", name, content: "Mine." });
+      const [described, given, deleted] = [await skill("Described"), await skill("Given"), await skill("Deleted")];
+      await sync();
+      const writer = { userId: "writer", platformRole: "member" };
+      beforeNextReplace = () => patchSkill(described.id, { description: "Changed meanwhile" });
+      expect(await edit(described.id, writer)).toMatchObject({ content: text, description: "Changed meanwhile" });
+      expect(beforeNextReplace).toBeUndefined();
+
+      beforeNextReplace = () => patchSkill(given.id, { ownerUserId: "someone-else", scope: "someone-else" });
+      expect(await edit(given.id, writer)).toMatchObject({ error: expect.stringContaining("Access denied") });
+      expect(stored(given.id)).toMatchObject({ content: "Mine.", ownerUserId: "someone-else" });
+
+      const moved = await skill("Moved");
+      const atRightsCheck = () => patchSkill(moved.id, { ownerUserId: "someone-else", scope: "someone-else" });
+      expect(await edit(moved.id, { ...writer, atRightsCheck })).toMatchObject({ error: expect.stringContaining("Access denied") });
+      expect(stored(moved.id)).toMatchObject({ content: "Mine.", ownerUserId: "someone-else" });
+
+      const alsoDeleted = await skill("Also deleted");
+      beforeNextReplace = () => patchSkill(deleted.id, null);
+      expect(await edit(deleted.id, writer)).toMatchObject({ error: expect.stringContaining("not found") });
+      expect(await edit(alsoDeleted.id, { ...writer, atRightsCheck: () => patchSkill(alsoDeleted.id, null) })).toMatchObject({ error: expect.stringContaining("not found") });
+      expect(rows().skills.some((row) => [deleted.id, alsoDeleted.id].includes(String(row.id)))).toBe(false);
+    }, 120_000);
+  });
+
   afterAll(async () => {
     beforeNextReplace = undefined;
     try {
       await cleanup.query(`DROP SCHEMA IF EXISTS "${chatSchema}" CASCADE`);
     } finally {
-      await Promise.all([cleanup.end(), rm(storePath, { recursive: true, force: true })]);
+      await Promise.all([cleanup.end(), ...[storePath, storePath + "-data"].map((dir) => rm(dir, { recursive: true, force: true }))]);
     }
   }, 120_000);
 });
