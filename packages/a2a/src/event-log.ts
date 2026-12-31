@@ -339,6 +339,7 @@ export async function* readRunEvents(
 
     while (!closed) {
       missed = false;
+      const askedAt = performance.now();
       const start = lastYieldedId ? `(${lastYieldedId}` : "-";
       const entries = ((await orAborted(reader.xrange(sKey, start, "+"), opts.signal)) ?? []) as Array<
         [string, string[]]
@@ -370,6 +371,9 @@ export async function* readRunEvents(
 
       if (closed) return;
       if (entries.length > 0) quietSince = performance.now();
+      // A read that began after the window and found nothing is the last one, however many
+      // notifies and new connections come. One that began before it may have missed an entry.
+      else if (askedAt >= quietSince + inactivityMs) return;
       if (missed) continue;
 
       // Wait for a notify or the inactivity timeout.

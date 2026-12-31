@@ -12,7 +12,7 @@ import { __disconnectSharedEventLogPublisher, readRunEvents } from "../event-log
 
 type Step =
   | "it begins" | "an entry" | "an entry, no word" | "a word, no entry" | "abort" | "a second"
-  | "the connection breaks" | "it breaks, and an entry comes";
+  | "the connection breaks" | "it breaks, and an entry comes" | "it breaks and is back";
 type Case = {
   name: string;
   /** The server does not reply to this command. */
@@ -24,6 +24,8 @@ type Case = {
   /** The step that happens once at the server: after it looked for entries and before it
    *  replies, or before it takes the subscription of a connection that came back. */
   at?: { read?: Step; again?: Step };
+  /** The same at every read, so each takes 40 ms or more: one step for each, the last again and again. */
+  atEachRead?: Step[];
   /** The caller does not read on after this entry. */
   leavesAfter?: number;
   quietMs?: number;
@@ -78,6 +80,19 @@ const CASES: Case[] = [
       ["the connection breaks", "2 reads, 1 2 3, goes on, 2 open"], ["a second", "2 reads, 1 2 3, ended, 1 open"],
     ],
   },
+  // The third read begins after the quiet time. It is the last one, when it finds nothing.
+  {
+    name: "a word without an entry in every read", quietMs: 30, atEachRead: ["a word, no entry"],
+    steps: [["it begins", "3 reads, 1 2 3, ended, 1 open"]],
+  },
+  {
+    name: "a new connection in every read", quietMs: 30, atEachRead: ["it breaks and is back"],
+    steps: [["it begins", "3 reads, 1 2 3, ended, 1 open"]],
+  },
+  {
+    name: "an entry in the read at the end of the quiet time", quietMs: 30, atEachRead: ["a word, no entry", "an entry", "a word, no entry"],
+    steps: [["it begins", "5 reads, 1 2 3 4, ended, 1 open"]],
+  },
   // An abort ends it at once, whatever it waits for.
   { name: "abort before it begins", steps: [["abort", "0 reads, nothing, not begun, 0 open"], ["it begins", "0 reads, nothing, ended, 1 open"]] },
   { name: "abort before it begins, Redis is silent", silentAt: "subscribe", steps: [["abort", "0 reads, nothing, not begun, 0 open"], ["it begins", "0 reads, nothing, ended, 1 open"]] },
@@ -112,7 +127,7 @@ const text = (value: string) => `$${Buffer.byteLength(value)}\r\n${value}\r\n`;
 const list = (items: string[]) => `*${items.length}\r\n${items.join("")}`;
 
 /** Plays one case with a server of its own, and gives what is so after each step. */
-async function play({ silentAt, refuses, during, at, leavesAfter, quietMs = 60_000, steps }: Case): Promise<Case["steps"]> {
+async function play({ silentAt, refuses, during, at, atEachRead, leavesAfter, quietMs = 60_000, steps }: Case): Promise<Case["steps"]> {
   const sockets = new Set<Socket>();
   const kept = [1, 2, 3];
   const given: number[] = [];
@@ -143,6 +158,11 @@ async function play({ silentAt, refuses, during, at, leavesAfter, quietMs = 60_0
     "a second": () => sleep(1_000),
     "the connection breaks": () => subscribed?.destroy(),
     "it breaks, and an entry comes": () => (subscribed?.destroy(), add()),
+    "it breaks and is back": async () => {
+      const before = subscriptions;
+      subscribed?.destroy();
+      while (subscriptions === before) await sleep(5);
+    },
   };
   /** What is on its way arrives before the step, and the word of the step before the end of it. */
   const slowly = async (step: Step) => {
@@ -167,6 +187,7 @@ async function play({ silentAt, refuses, during, at, leavesAfter, quietMs = 60_0
       const after = args[1] === "-" ? 0 : Number.parseInt(args[1]!.slice(1), 10);
       const found = kept.filter((n) => n > after);
       ({ read: step, ...happens } = happens);
+      step ??= atEachRead?.[Math.min(reads, atEachRead.length) - 1];
       says = refuses ? "-ERR it refuses\r\n" : list(found.map((n) => list([text(`${n}-0`), list([text("data"), text(JSON.stringify({ n }))])])));
     } else if (command === "quit") {
       setTimeout(() => socket.end(), 10);
