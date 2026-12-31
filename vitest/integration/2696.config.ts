@@ -51,6 +51,7 @@ export default defineConfig({
       "src/lib/__tests__/install-semantics-connector-substrate.integration.test.ts",
       "src/lib/__tests__/install-semantics-lifecycle-row-identity.integration.test.ts",
       "src/lib/__tests__/install-semantics-reanchor.integration.test.ts",
+      "src/lib/__tests__/static-bundle-anchor-version.integration.test.ts",
       "src/lib/__tests__/integration/sign-in-use-host.integration.test.ts",
       "src/lib/__tests__/integration/agent-uninstall-records.integration.test.ts",
     ],

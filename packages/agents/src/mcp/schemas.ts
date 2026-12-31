@@ -13,10 +13,11 @@ import { AgentApprovalAccessTargetSchema } from "../auth-policy-types";
  * One tool's registration data. `outward: {}` states that the tool acts outward
  * on a person's behalf (it publishes, or answers a person's pending gate): on an
  * agent run's frame it is served only with the person's recorded decision
- * (src/lib/authz/mcp-boundary.ts). The registry hands it to the registration.
+ * (src/lib/authz/mcp-boundary.ts); `outward: "none"` states that it does not
+ * (cinatra#6423). The registry hands either to the registration.
  * `annotations`: the five markings by what the handler does (scripts/audit/tool-markings-gate.md).
  */
-export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny; outward?: Record<string, never>; annotations?: McpToolMarkings };
+export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny; outward?: Record<string, never> | "none"; annotations?: McpToolMarkings };
 
 export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   "agent_compile": {
