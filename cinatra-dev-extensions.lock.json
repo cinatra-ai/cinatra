@@ -215,7 +215,7 @@
     {
       "packageName": "@cinatra-ai/email-drafting-agent",
       "repo": "cinatra-ai/email-drafting-agent",
-      "resolvedSha": "ea8db8046739bddf77464ee94e070b615f6bc1b8"
+      "resolvedSha": "e129b4c78340ae55c3451aee139956feff8682f6"
     },
     {
       "packageName": "@cinatra-ai/email-follow-up-agent",
