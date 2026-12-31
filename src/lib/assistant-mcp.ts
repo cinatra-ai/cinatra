@@ -10,7 +10,6 @@ import {
   createAssistantThread,
   freezeAssistantThreadAssignmentScopeIfAbsent,
   getAssistantThread,
-  listAssistantThreadsForOrg,
   listAssistantThreadsForOrgVisibleTo,
   appendAssistantTurn,
   updateAssistantTurn,
@@ -19,7 +18,7 @@ import {
   type AssistantThread,
   type AssistantTurn,
 } from "@/lib/assistant-thread-store";
-import { evaluateAssistantThreadAccess } from "@/lib/assistant-thread-access";
+import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
 import type { AssistantRuntimeConfig } from "@/lib/assistant-runtime/ports";
 import { resolveAssistantRuntimeConfigByPrincipal } from "@/lib/assistant-runtime/resolve-runtime-config";
 import { runAssistantTurn } from "@/lib/assistant-runtime/runtime";
@@ -54,9 +53,9 @@ import { isAssistantInCallerAudience } from "@/lib/assistant-audience-closure";
 //   2. target access policy — the assistant-level `mcp.enabled/restriction`
 //      sidecar block (src/lib/assistant-config.ts, new P5.5 ground). A
 //      disabled/restricted target 404-hides.
-//   3. thread/grant — evaluateAssistantThreadAccess (owner / bound-assistant
-//      participant / platform-admin allow; cross-org + cross-user +
-//      legacy-ownerless deny-to-non-admin; EVERY deny 404-hides).
+//   3. thread/grant — mayUseThread: the chat's own table over the row, behind
+//      the caller's organization. A personal thread is its owner's and its
+//      assistant's; EVERY deny 404-hides.
 //   4. NO self-asserted identity: the caller is resolved EXCLUSIVELY from
 //      mcpRequestContextStorage (the transport-verified frame). There is no
 //      assistantClientId analog — the legacy self-assertion path is NOT
@@ -75,8 +74,8 @@ import { isAssistantInCallerAudience } from "@/lib/assistant-audience-closure";
 // principal with a valid linked assistant template resolves.
 //
 // AGENT-RUN OBO CEILING: assistant threads carry ORG scoping only, a sent turn
-// runs with the target user's FULL server-resolved context, the platform-admin
-// thread-access allow fires BEFORE the org seal, and driveTurn drives a NESTED
+// runs with the target user's FULL server-resolved context, a platform admin
+// reaches a thread without an owner in ANY org, and driveTurn drives a NESTED
 // turn under a fresh ceiling-less delegation token (the runtime mints
 // `delegation:"chat"`). So this surface can honor NEITHER a sub-organization
 // bound NOR the org floor itself, and it cannot propagate the ceiling into the
@@ -157,7 +156,7 @@ const TOOL_META = {
   },
   assistant_thread_list: {
     description:
-      "List the assistant threads visible to you in your active organization (owner, bound-assistant participant, or platform admin), most recently updated first. You supply { limit? }; the host derives your identity and organization. Returns { status: 'ok', threads: [{ threadId, title, assistantHandle, createdAt, updatedAt }] }. Read-only.",
+      "List the assistant threads visible to you in your active organization (your own, those you are the assistant of, and, for a platform admin, those without an owner), most recently updated first. You supply { limit? }; the host derives your identity and organization. Returns { status: 'ok', threads: [{ threadId, title, assistantHandle, createdAt, updatedAt }] }. Read-only.",
     inputSchema: listSchema,
     annotations: { title: "List assistant threads", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } satisfies McpToolMarkings,
   },
@@ -281,6 +280,32 @@ function resolveCaller(): CallerResolution {
   };
 }
 
+// ── who may use a thread ─────────────────────────────────────────────────────
+
+/**
+ * The chat's own table decides (`evaluateChatThreadAccess`), with the assistant the
+ * thread is held with as its participant (cinatra#8051). In front of it stands the
+ * organization: a credential bound to one organization reaches the threads of that
+ * organization. Only a thread without an owner is open to a platform admin beyond it.
+ * The members of a team use its thread in the chat, not through these tools.
+ */
+function mayUseThread(thread: AssistantThread, caller: ResolvedCaller): boolean {
+  const isPlatformAdmin = caller.platformRole === "platform_admin";
+  const inOrganization = thread.orgId === caller.orgId || (isPlatformAdmin && !thread.ownerUserId);
+  return (
+    inOrganization &&
+    evaluateChatThreadAccess({
+      ownerUserId: thread.ownerUserId,
+      teamId: thread.teamId,
+      actorUserId: caller.userId,
+      isPlatformAdmin,
+      isActorTeamMember: false,
+      taggedAssistantUserIds: thread.assistantUserId ? [thread.assistantUserId] : [],
+      legacyOwnerlessPolicy: "deny-non-admin",
+    })
+  );
+}
+
 // ── authorizeAssistantMcpTurn (the generalized G2 seam) ──────────────────────
 
 type TurnAuthorization =
@@ -338,16 +363,7 @@ export async function authorizeAssistantMcpTurn(
   // (4) thread/grant — the generalized G2 decision over the structured store.
   if (!threadId) return { ok: true, target, thread: null };
   const thread = getAssistantThread(threadId);
-  if (!thread) return { ok: false, miss: notFound() };
-  const allowed = evaluateAssistantThreadAccess({
-    threadAssistantUserId: thread.assistantUserId,
-    threadOwnerUserId: thread.ownerUserId,
-    threadOrgId: thread.orgId,
-    actorUserId: caller.userId,
-    actorOrgId: caller.orgId,
-    isPlatformAdmin: caller.platformRole === "platform_admin",
-  });
-  if (!allowed) return { ok: false, miss: notFound() };
+  if (!thread || !mayUseThread(thread, caller)) return { ok: false, miss: notFound() };
   // A thread bound to a DIFFERENT assistant principal does not exist "for this
   // handle" — 404-hide rather than cross-bind. An unbound thread (null — e.g.
   // a legacy-mirror row) is targetable; the turn rows carry attribution.
@@ -719,25 +735,13 @@ async function handleThreadList(input: unknown) {
   const { caller } = resolution;
   const limit = parsed.data.limit ?? 50;
 
-  const isAdmin = caller.platformRole === "platform_admin";
-  // Non-admins read through the store-side VISIBILITY predicate (owner OR
-  // bound-assistant participant, org-sealed) so the page can never be crowded
-  // out by newer rows the caller may not see (codex round-1 #1); admins read
-  // the org-wide window. The pure decision is re-applied per row as
-  // defense-in-depth against predicate drift — never the sole gate.
-  const rows = isAdmin
-    ? listAssistantThreadsForOrg(caller.orgId, limit)
-    : listAssistantThreadsForOrgVisibleTo(caller.orgId, caller.userId, limit);
-  const threads = rows.filter((t) =>
-    evaluateAssistantThreadAccess({
-      threadAssistantUserId: t.assistantUserId,
-      threadOwnerUserId: t.ownerUserId,
-      threadOrgId: t.orgId,
-      actorUserId: caller.userId,
-      actorOrgId: caller.orgId,
-      isPlatformAdmin: isAdmin,
-    }),
-  );
+  // The query holds only threads the caller may use, so newer threads of others
+  // take no place in the page. The table is asked again about each row.
+  const threads = listAssistantThreadsForOrgVisibleTo(
+    caller.orgId,
+    { userId: caller.userId, isPlatformAdmin: caller.platformRole === "platform_admin" },
+    limit,
+  ).filter((t) => mayUseThread(t, caller));
 
   // Reverse handle lookup for display (registry-driven, no per-row query).
   const principalIds = [...new Set(threads.map((t) => t.assistantUserId).filter((v): v is string => !!v))];
@@ -766,16 +770,7 @@ async function handleThreadGet(input: unknown) {
   const { caller } = resolution;
 
   const thread = getAssistantThread(parsed.data.threadId);
-  if (!thread) return notFound();
-  const allowed = evaluateAssistantThreadAccess({
-    threadAssistantUserId: thread.assistantUserId,
-    threadOwnerUserId: thread.ownerUserId,
-    threadOrgId: thread.orgId,
-    actorUserId: caller.userId,
-    actorOrgId: caller.orgId,
-    isPlatformAdmin: caller.platformRole === "platform_admin",
-  });
-  if (!allowed) return notFound();
+  if (!thread || !mayUseThread(thread, caller)) return notFound();
 
   const turns = listAssistantTurns(thread.id);
   const texts = new Map<string, string>();
