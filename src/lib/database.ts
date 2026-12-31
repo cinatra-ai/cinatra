@@ -378,6 +378,11 @@ export function readSkillCatalogFromDatabase() {
   return data;
 }
 
+/** Every stored skill row as it is now, past the cache: also one that a writer left without moving the generation token. */
+export function readStoredSkillRowsFromDatabase() {
+  return readSkillCatalogRowsFencedInternal().data.skills;
+}
+
 /**
  * Use UPSERT + targeted-DELETE instead of DELETE-ALL + INSERT.
  *
@@ -471,13 +476,15 @@ export function replaceSkillCatalogInDatabase(input: {
 
 /**
  * Changes the text, and the description when one is given, of ONE stored skill,
- * with the digest its source names. It writes no other row and nothing else of
- * this one, whatever a writer that does not move the generation token left there.
+ * with the digest its source names, the time of the change and its current
+ * revision. It writes no other skill or package row and nothing else of this one,
+ * whatever a writer that does not move the generation token left there.
  * Same lock, guards, token and reconcile request as a write of the whole catalog;
  * the consent projection depends on neither text nor description.
  *
  * The file contents are stored before any row is locked: contents, then the
- * catalog row, then the head row, as `captureSkillBundleFromDisk` takes them.
+ * catalog row, then the head row. `captureSkillBundleFromDisk` takes those it
+ * needs in the same order.
  */
 export function updateSkillTextInDatabase(input: {
   skillId: string;

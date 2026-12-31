@@ -24,7 +24,7 @@ import {
 // snapshot read; the install/uninstall handlers trigger the EXPLICIT rebuild.
 // A read tool passes `{ snapshot: true }` to every registry and assignment read
 // it makes, so it writes no row and queues no job (cinatra#6471).
-import { readSkillCatalogUnmovedGuard, readSkillsCatalogSnapshot, rebuildSkillsCatalog, retryWhileSkillCatalogMoves } from "../skill-packages";
+import { readSkillCatalogUnmovedGuard, readSkillsCatalogSnapshot, rebuildSkillsCatalog, retryWhileSkillCatalogMoves, type SkillsCatalogSnapshot } from "../skill-packages";
 // LOCAL_USER_ID stays out of production paths; dev-bypass fallback resolves
 // dynamically inside guarded blocks below.
 import {
@@ -41,7 +41,7 @@ import { isWidgetChatSkillId } from "../extension-skill-resolver";
 import { buildUpsertRevisionWrite, computeSkillSourceRevision, isRuntimeDeliverableLifecycleState } from "../skill-source";
 import { commitSkillChange } from "../storage/git-commit";
 import { getAssignedSkillIdsForAgent, matchAgentsToSkills } from "@/lib/agents-store";
-import { postgresSchema, readSkillLifecycleStates, updateSkillTextInDatabase } from "@/lib/database";
+import { postgresSchema, readSkillLifecycleStates, readStoredSkillRowsFromDatabase, updateSkillTextInDatabase } from "@/lib/database";
 import { buildSkillBundleHeadUnmovedGuard, readCurrentSkillBundleFromDatabase, readSkillBundleHeadFromDatabase } from "@/lib/skill-bundle-store";
 // Fan out scoped re-evaluation jobs on install / personal-skill upsert events
 // and purge skill_matches rows on package uninstall.
@@ -327,13 +327,16 @@ export const skillMatchBatchCancelSchema = z.object({
 /** An edit that was refused, or whose file was not written. The message is for the person who edits. */
 class SkillEditError extends Error {}
 
+/** `readInstalledSkillAs` for the person who edits. */
+type ReadSkill = (skillId: string, catalog?: SkillsCatalogSnapshot) => ReturnType<typeof readInstalledSkillAs>;
+
 /**
  * Opens the file of a stored skill for writing, without changing it. All that
- * decides is read from the opened file: it is a regular file with one name, and
- * that name is its stored place.
+ * decides is read from the opened file: it is a regular file with one name, that
+ * name is its stored place, and no other stored skill has this file.
  * Undefined when the skill has no `SKILL.md` in the store.
  */
-async function openSkillFile(skill: PersistedSkill): Promise<{ handle: FileHandle; isAtItsPlace: () => Promise<boolean> } | undefined> {
+async function openSkillFile(skill: PersistedSkill, read: ReadSkill): Promise<{ handle: FileHandle; isAtItsPlace: () => Promise<boolean>; sharedWith: () => Promise<string | undefined> } | undefined> {
   const root = path.resolve(getSkillStoreRootPath());
   const file = path.resolve(skill.sourcePath ?? "");
   if (!file.startsWith(root + path.sep) || path.basename(file) !== "SKILL.md") return undefined;
@@ -356,8 +359,22 @@ async function openSkillFile(skill: PersistedSkill): Promise<{ handle: FileHandl
       if (!realRoot || real !== path.join(realRoot, path.relative(root, file))) return false;
       return (await handle.stat({ bigint: true })).nlink === BigInt(1) && (await isOpened(real));
     };
+    // Every row counts, also one that is not readable as a skill, with its path resolved as it is for reading.
+    const sharedWith = async () => {
+      for (const { id, sourcePath } of readStoredSkillRowsFromDatabase() as Array<Record<string, unknown>>) {
+        if (id === skill.id || typeof sourcePath !== "string") continue;
+        const at = path.resolve(sourcePath);
+        if (at === file || (await isOpened(at))) {
+          const other = await read(String(id));
+          return `is also the file of ${other ? `the skill "${other.name}" (${id})` : "another skill"}`;
+        }
+      }
+      return undefined;
+    };
     if (!opened.isFile() || !(await isAtItsPlace())) throw refused("is not a file of its own at its stored place");
-    return { handle, isAtItsPlace };
+    const shared = await sharedWith();
+    if (shared) throw refused(shared);
+    return { handle, isAtItsPlace, sharedWith };
   } catch (err) {
     await handle.close();
     throw err;
@@ -372,27 +389,29 @@ async function openSkillFile(skill: PersistedSkill): Promise<{ handle: FileHandl
  *
  * The file is opened before the catalog is written, and the text goes into that
  * open file afterwards. The error says so when the write fails, when the file is
- * no longer at its place, or when the text, the description, the place or the
- * revision in the catalog is no longer that of this save. The answer is the skill
- * as the catalog has it then.
+ * no longer at its place or also that of another skill, or when the text, the
+ * description, the place or the revision in the catalog is no longer that of this save.
  *
  * The revision names no author.
  *
- * Undefined when the skill is not stored, or has no `SKILL.md` in the store.
+ * The answer is the skill of the catalog that this save was last compared with, or
+ * null for a person who may not read it then. Undefined when the skill has no `SKILL.md` in the store.
  */
 async function editStoredSkill(input: {
-  skillId: string;
+  /** The skill as it was when the rights were checked; the save fails when the catalog has moved since. */
+  stored: PersistedSkill & { id: string };
   content: string;
   description?: string;
+  /** What the person who edits may read of a skill. A message names another skill only from that. */
+  read: ReadSkill;
   /** The statements that run under the lock of the catalog write. */
   rowGuard: Array<{ text: string; values: unknown[] }>;
-}): Promise<PersistedSkill | undefined> {
-  const { skillId, content, rowGuard } = input;
-  const { skills } = await readSkillsCatalogSnapshot();
-  const stored = skills.find((skill) => skill.id === skillId);
-  const opened = stored && (await openSkillFile(stored));
+}): Promise<{ skill: Awaited<ReturnType<ReadSkill>> } | undefined> {
+  const { stored, content, rowGuard } = input;
+  const skillId = stored.id;
+  const opened = await openSkillFile(stored, input.read);
   if (!opened) return undefined;
-  const { handle, isAtItsPlace } = opened;
+  const { handle, isAtItsPlace, sharedWith } = opened;
   try {
     const digest = computeSkillSourceRevision(content);
     const description = input.description?.trim() || undefined;
@@ -409,29 +428,34 @@ async function editStoredSkill(input: {
       lifecycleWrite: { ...revision, bundleFiles },
     });
     let failed: string | undefined;
-    let current: PersistedSkill | undefined;
+    let catalog: SkillsCatalogSnapshot | undefined;
     try {
       const bytes = Buffer.from(content, "utf8");
       await handle.writeFile(bytes);
       await handle.truncate(bytes.length);
       await handle.sync();
-      current = (await readSkillsCatalogSnapshot()).skills.find((skill) => skill.id === skillId);
+      const isMoved = !(await isAtItsPlace());
+      const shared = await sharedWith();
+      // Read last: the answer is taken from this catalog.
+      catalog = await readSkillsCatalogSnapshot();
+      const current = catalog.skills.find((skill) => skill.id === skillId);
       const isThisSave =
         current?.content === content &&
         current.description === (description ?? stored.description) &&
         current.sourcePath === stored.sourcePath &&
         readSkillBundleHeadFromDatabase(skillId)?.revisionId === revision.revisionId;
       if (!isThisSave) failed = "the skill changed meanwhile";
-      else if (!(await isAtItsPlace())) failed = "the file was moved";
+      else if (isMoved) failed = "the file was moved";
+      else if (shared) failed = `the file ${shared}`;
       await handle.close();
     } catch (err) {
       failed = (err as NodeJS.ErrnoException).code ?? String(err);
     }
-    if (failed || !current) {
-      throw new SkillEditError(`The new text of the skill "${stored.name}" was saved in the catalog, but the file of the skill may not hold the text of the catalog (${failed}). Save the skill again.`);
+    if (failed) {
+      throw new SkillEditError(`The new text of the skill "${stored.name}" was saved in the catalog, but the file of the skill may not hold the text of the catalog (${failed}). Make sure which text is right, then save that text again.`);
     }
     commitSkillChange(`skill: save skill '${stored.name}'`).catch(() => undefined);
-    return current;
+    return { skill: await input.read(skillId, catalog) };
   } finally {
     await handle.close();
     try {
@@ -440,6 +464,56 @@ async function editStoredSkill(input: {
       // Outside a request there is no page to refresh.
     }
   }
+}
+
+/** The stored skill for a person who may read it, otherwise null. The skill and the rule of its package are of one catalog, that of now or the given one. */
+async function readInstalledSkillAs(actor: PrimitiveInvocationRequest<unknown>["actor"], skillId: string, given?: SkillsCatalogSnapshot) {
+  const catalog = given ?? (await readSkillsCatalogSnapshot());
+  const skill = await getInstalledSkillById(skillId, { snapshot: true, catalog });
+  if (!skill) return null;
+
+  // Gate on actor visibility before returning content.
+  try {
+    const orgId = await resolveOrgIdFromSession(
+      actor as { orgId?: string | null } | undefined,
+    );
+    const actorCtx = await actorContextFromMcpRequest(actor as PrimitiveActorContext, orgId);
+    // Stamp whether this is an unauthenticated in-CMS widget-chat skill —
+    // the AUTHORITATIVE flag (derived from the active extensions'
+    // `cinatra.capabilities` keyed `widget-chat.*`, NOT a slug naming
+    // convention) that lets `requireResourceAccess` apply the narrow
+    // roleless-internal-model carve-out for the unauthenticated widget SSE
+    // stream. Any other workspace skill stays org-gated.
+    const isWidgetChatSkill = await isWidgetChatSkillId(skill.id);
+    // Effective policy (W4): skill override else parent package's.
+    const effectivePolicy = resolveEffectiveSkillAccessPolicy(
+      skill,
+      catalog.skillPackages ?? [],
+    );
+    // Use the auth-policy resource-ref builder for consistent scope.
+    const skillRef = buildSkillResourceRef({
+      id: skill.id,
+      level: skill.level,
+      scope: skill.scope ?? null,
+      // Durable owner (cinatra#1416, AC7): owner keeps read of a shared personal skill.
+      ownerUserId: skill.ownerUserId ?? null,
+      isWidgetChatSkill,
+      accessPolicy: effectivePolicy,
+    });
+    requireResourceAccess(actorCtx, skillRef);
+    // A3 (cinatra#1363): a non-deliverable (draft/archived/unknown-state)
+    // skill is a runtime-delivery leak here — return its content ONLY to a
+    // `manage` actor (management-plane restore/rollback/history). A read
+    // (runtime) actor gets 404 semantics, identical to a visibility miss.
+    // Fail-closed: an unresolved lifecycle state also requires `manage`.
+    if (!isMcpSkillRuntimeDeliverable(skill.id)) {
+      requireResourceAccess(actorCtx, skillRef, "manage");
+    }
+  } catch (err) {
+    if (err instanceof AuthzError) return null; // 404 semantics — same wire shape as not-found
+    throw err;
+  }
+  return skill;
 }
 
 export function createSkillsPrimitiveHandlers() {
@@ -803,50 +877,8 @@ export function createSkillsPrimitiveHandlers() {
 
     "skills_installed_get": async (request: PrimitiveInvocationRequest<unknown>) => {
       const { skillId } = installedSkillIdSchema.parse(request.input);
-      let skill = await getInstalledSkillById(skillId, { snapshot: true });
+      let skill = await readInstalledSkillAs(request.actor, skillId);
       if (!skill) return null;
-
-      // Gate on actor visibility before returning content.
-      try {
-        const orgId = await resolveOrgIdFromSession(
-          request.actor as { orgId?: string | null } | undefined,
-        );
-        const actorCtx = await actorContextFromMcpRequest(request.actor as PrimitiveActorContext, orgId);
-        // Stamp whether this is an unauthenticated in-CMS widget-chat skill —
-        // the AUTHORITATIVE flag (derived from the active extensions'
-        // `cinatra.capabilities` keyed `widget-chat.*`, NOT a slug naming
-        // convention) that lets `requireResourceAccess` apply the narrow
-        // roleless-internal-model carve-out for the unauthenticated widget SSE
-        // stream. Any other workspace skill stays org-gated.
-        const isWidgetChatSkill = await isWidgetChatSkillId(skill.id);
-        // Effective policy (W4): skill override else parent package's.
-        const effectivePolicy = resolveEffectiveSkillAccessPolicy(
-          skill,
-          (await readSkillsCatalogSnapshot()).skillPackages ?? [],
-        );
-        // Use the auth-policy resource-ref builder for consistent scope.
-        const skillRef = buildSkillResourceRef({
-          id: skill.id,
-          level: skill.level,
-          scope: skill.scope ?? null,
-          // Durable owner (cinatra#1416, AC7): owner keeps read of a shared personal skill.
-          ownerUserId: skill.ownerUserId ?? null,
-          isWidgetChatSkill,
-          accessPolicy: effectivePolicy,
-        });
-        requireResourceAccess(actorCtx, skillRef);
-        // A3 (cinatra#1363): a non-deliverable (draft/archived/unknown-state)
-        // skill is a runtime-delivery leak here — return its content ONLY to a
-        // `manage` actor (management-plane restore/rollback/history). A read
-        // (runtime) actor gets 404 semantics, identical to a visibility miss.
-        // Fail-closed: an unresolved lifecycle state also requires `manage`.
-        if (!isMcpSkillRuntimeDeliverable(skill.id)) {
-          requireResourceAccess(actorCtx, skillRef, "manage");
-        }
-      } catch (err) {
-        if (err instanceof AuthzError) return null; // 404 semantics — same wire shape as not-found
-        throw err;
-      }
 
       // A row without a sourcePath is answered from its stored content. Every
       // catalog writer records a sourcePath, so such a row gets one the next
@@ -865,7 +897,8 @@ export function createSkillsPrimitiveHandlers() {
           const code = (err as NodeJS.ErrnoException)?.code;
           if (code === "ENOENT") {
             return {
-              error: `Skill file missing at ${skill.sourcePath}. Re-create or update this skill to restore it.`,
+              error: `Skill file missing at ${skill.sourcePath}, so the skill cannot be used now. An administrator of the server can put the file back at this path. ` +
+                "For a skill that comes with a skill or artifact extension, a restart of the application also writes the file again, with the text of the extension, if the extension still has its own copy of it.",
             };
           }
           throw err;
@@ -1099,7 +1132,8 @@ export function createSkillsPrimitiveHandlers() {
     "skills_installed_upsert": async (request: PrimitiveInvocationRequest<unknown>) => retryWhileSkillCatalogMoves(async () => {
       const { skillId, content, description } = upsertInstalledSkillSchema.parse(request.input);
       const rowGuard = await readSkillCatalogUnmovedGuard();
-      const existing = await getInstalledSkillById(skillId, { snapshot: true });
+      const catalog = await readSkillsCatalogSnapshot();
+      const existing = await getInstalledSkillById(skillId, { snapshot: true, catalog });
       if (!existing) {
         return { error: `Skill '${skillId}' not found. Only existing installed skills can be updated via this tool.` };
       }
@@ -1132,7 +1166,7 @@ export function createSkillsPrimitiveHandlers() {
             // Effective policy (W4): skill override else parent package's.
             accessPolicy: resolveEffectiveSkillAccessPolicy(
               existing,
-              (await readSkillsCatalogSnapshot()).skillPackages ?? [],
+              catalog.skillPackages ?? [],
             ),
           }),
           "manage",
@@ -1144,15 +1178,20 @@ export function createSkillsPrimitiveHandlers() {
         throw err;
       }
 
-      let updated;
+      // What this person is told about a skill after the check above is what this person may read then.
+      const read: ReadSkill = (id, then) => readInstalledSkillAs(request.actor, id, then);
       try {
-        updated = await editStoredSkill({ skillId, content, description, rowGuard });
+        const saved = await editStoredSkill({ stored: existing, content, description, read, rowGuard });
+        if (saved) {
+          if (!saved.skill) return { error: `The new text of the skill "${existing.name}" was saved, but you can no longer read this skill.` };
+          return { ...saved.skill, body: parseFrontmatter(saved.skill.content).body.trim() };
+        }
       } catch (err) {
         if (err instanceof SkillEditError) return { error: err.message };
         throw err;
       }
       // A skill whose file lies outside the store gets a file in the store.
-      updated ??= await upsertSkill({
+      const updated = await upsertSkill({
         skillId: existing.id,
         type: (existing.level ?? "system") as "system" | "team" | "organization" | "personal",
         packageName: existing.packageName,
