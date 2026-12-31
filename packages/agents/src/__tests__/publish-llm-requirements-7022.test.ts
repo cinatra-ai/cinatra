@@ -1,5 +1,6 @@
 // cinatra#7022: the packaging steps write `cinatra.llmRequirements` from the flow.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CinatraManifest } from "@cinatra-ai/sdk-extensions";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -252,6 +253,29 @@ describe("the manifest schema and cinatra.llmRequirements (cinatra#7022)", () =>
     expect(parse([{ preferredProvider: "a".repeat(64) }])).toHaveLength(1);
     expect(parse([])).toBeUndefined();
     expect(parse([{}])).toBeUndefined();
+  });
+
+  // The type is read by the type check of this file; at run time the same entries go through the schema.
+  // red-first-pin: agrees with the type of the SDK on what an entry can be
+  it("agrees with the type of the SDK on what an entry can be", () => {
+    type Entry = CinatraManifest["llmRequirements"];
+    const kept: Entry[] = [
+      [{ preferredProvider: "gemini" }],
+      [{ capabilityRequired: "native_mcp" }],
+      [{ preferredProvider: "gemini", capabilityRequired: "media_input" }, { capabilityRequired: "function_tools" }],
+    ];
+    for (const entry of kept) expect(parse(entry)).toEqual(entry);
+    const dropped: Entry[] = [
+      // @ts-expect-error an empty list states no need
+      [],
+      // @ts-expect-error an item without a key states no need
+      [{}],
+      // @ts-expect-error a capability that is none
+      [{ capabilityRequired: "other" }],
+      // @ts-expect-error a key that is none
+      [{ preferredProvider: "gemini", preferredModel: "made-up" }],
+    ];
+    for (const entry of dropped) expect(parse(entry)).toBeUndefined();
   });
 });
 

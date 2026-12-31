@@ -52,6 +52,10 @@ The ABI is semantic-versioned independently of the npm package version (see
   include it in that release.
 - **PATCH** — documentation/typing clarifications with no surface change.
 
+An added **optional** manifest field that no host reads differently (every host
+accepts, refuses and does the same with and without it) takes no ABI bump; its
+section below says "NOT part of the ABI".
+
 ### ABI changelog
 
 - **`2.0.0`** — added the `telemetry` host port (metered connectors).
@@ -400,6 +404,22 @@ states its own owner, list at least two different values, each only once.
 The host reads ownership only from this field. A connector that saves nothing
 leaves it out. For a connector with a setup page, the check reports a missing
 field as an advisory. A missing value never implies any of the three owners.
+
+## `cinatra.llmRequirements` — what an agent needs from a model provider (NOT part of the ABI)
+
+An agent package can state in `package.json` what its flow needs: a list with one
+item for each different need, holding `preferredProvider`, `capabilityRequired`
+(`media_input`, `function_tools` or `native_mcp`) or both.
+
+```json
+"llmRequirements": [{ "preferredProvider": "gemini", "capabilityRequired": "media_input" }]
+```
+
+The flow (`cinatra/oas.json`) stays the source of truth. A package that the
+application publishes gets the entry from its flow; a flow that states no need
+gets none. The conformance check reports a missing, different or badly formed
+entry as an advisory; it compares nothing when a need in the flow cannot be read.
+The entry is no dependency on a connector, and no host chooses a model by it.
 
 ## `cinatra.pairedBrand` — a card drawn paired with Cinatra (NOT part of the ABI)
 
