@@ -1,6 +1,6 @@
 // Pins the Environment → Registries tab's existing graceful handling of an
 // unconfigured instance namespace — the pattern cinatra#2753 mirrors onto
-// /configuration/extensions/installations (see
+// /configuration/extensions (see
 // ../../extensions/__tests__/page.test.tsx). `RegistriesTabContent` (in
 // ../page.tsx) never calls anything that would throw
 // `InstanceNamespaceNotConfiguredError`: it reads the instance identity FIRST

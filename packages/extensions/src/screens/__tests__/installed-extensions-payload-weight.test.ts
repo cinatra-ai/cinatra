@@ -2,7 +2,7 @@
 // Installed-extensions list — RSC payload weight (cinatra#2539, page-size half).
 //
 // The companion suite measures /configuration/marketplace. This one measures
-// the OTHER surface the issue names, /configuration/extensions/installations now, so the
+// the OTHER surface the issue names, /configuration/extensions, so the
 // attribution of the residual render cost is grounded on both.
 //
 // It mirrors RegistryCatalogScreen's `renderCard` composition (the screen is an
