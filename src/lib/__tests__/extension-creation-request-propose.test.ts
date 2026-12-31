@@ -480,8 +480,8 @@ describe("cinatra#6304 — each proposal reserves its check (cinatra#8895) and t
     limits.refuse = { code: "extension_submission_limit_reached", limit: "openPerPerson", max: 5, error: "reached" };
     const admin = { ...member(), platformRole: "platform_admin" };
     // No package at all: the file check would refuse it with its own code.
-    expect(await call("skill_creation_request_propose", { files: [] }, admin)).toEqual(limits.refuse);
-    expect(await call("skill_creation_request_edit", { id: "seed-1", files: [] })).toEqual(limits.refuse);
+    await expect(call("skill_creation_request_propose", { files: [] }, admin)).resolves.toEqual(limits.refuse);
+    await expect(call("skill_creation_request_edit", { id: "seed-1", files: [] })).resolves.toEqual(limits.refuse);
     expect(rows.map((r) => r.status)).toEqual(["rejected"]);
   });
 
