@@ -1,12 +1,13 @@
 // cinatra#8422 — an edit is written only to the request it was based on, on Postgres:
 // what happens to the request while the edit is in review stays as it is.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
-const hooks = vi.hoisted(() => ({ ran: 0, duringReview: null as null | (() => Promise<void>), beforeUpdate: null as null | (() => Promise<void>) }));
+const hooks = vi.hoisted(() => ({ ran: 0, wrong: [] as unknown[], review: () => {}, duringReview: null as null | (() => Promise<void>), beforeUpdate: null as null | (() => Promise<void>) }));
 vi.mock("../agent-creation-review", () => ({
   handleAgentCreationReview: vi.fn(async () => {
-    hooks.ran++;
+    hooks.review();
     const run = hooks.duringReview;
     hooks.duringReview = null;
     await run?.();
@@ -63,11 +64,23 @@ const decide = (id: string, decision: "approve" | "reject") =>
     id, orgId: ORG, decidedBy: "user-admin", decision, reason: "no", expectedSnapshotHash: readAgentCreationRequestById(id, ORG)!.snapshotHash,
   });
 const reject = (id: string) => decide(id, "reject");
-const edit = (id: string, packageVersion: string) =>
-  handleAgentCreationRequestEdit({
-    primitiveName: "agent_creation_request_edit", input: { id, packageVersion },
-    actor: { actorType: "human", source: "ui", userId: AUTHOR, organizationId: ORG, platformRole: "member" }, mode: "deterministic",
-  } as never).catch((e: unknown) => ({ thrown: String(e) }));
+const oneEdit = new AsyncLocalStorage<{ ran: number }>();
+hooks.review = () => {
+  hooks.ran++;
+  oneEdit.getStore()!.ran++;
+};
+/** Send an edit; none here is refused before its review, so each runs exactly one, also one inside another. */
+const edit = async (id: string, packageVersion: string) => {
+  const call = { ran: 0 };
+  const answer = await oneEdit.run(call, () =>
+    handleAgentCreationRequestEdit({
+      primitiveName: "agent_creation_request_edit", input: { id, packageVersion },
+      actor: { actorType: "human", source: "ui", userId: AUTHOR, organizationId: ORG, platformRole: "member" }, mode: "deterministic",
+    } as never).catch((e: unknown) => ({ thrown: String(e) })),
+  );
+  if (call.ran !== 1) hooks.wrong.push({ packageVersion, ran: call.ran });
+  return answer;
+};
 /** How many checks the author ran; a late edit whose filing is refused counts too, for every process. */
 const checks = async () => {
   const { rows } = await getPooledDb({ name: "edit-state-8422-test" }).query<{ n: number }>(
@@ -85,7 +98,10 @@ describe.skipIf(!process.env.CINATRA_TEST_DB_URL)("an edit and what happens to i
     counted = await checks();
   });
   // In every test here: a review that ran was counted, and one that was counted ran once.
-  afterEach(async () => expect(hooks.ran, "reviews that ran, against reviews that were counted").toBe((await checks()) - counted));
+  afterEach(async () => {
+    expect(hooks.wrong.splice(0), "edits that did not run exactly one review").toEqual([]);
+    expect(hooks.ran, "reviews that ran, against reviews that were counted").toBe((await checks()) - counted);
+  });
 
   it("control: two edits one after the other are both saved, and each counts as a check", async () => {
     const id = await rejected();

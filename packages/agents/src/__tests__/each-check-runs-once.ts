@@ -12,7 +12,10 @@ export function eachCheckRunsOnce(
   startSubmissionCheck: Mock<() => Promise<Record<string, unknown> | null>>,
   handleAgentCreationReview: { mock: { calls: unknown[] } },
 ): <Request extends { actor: unknown }>(handler: (request: Request) => Promise<unknown>) => (request: Request) => Promise<unknown> {
+  // Read after the test, so a test that expects a call to fail cannot take a wrong cost for that failure.
+  const wrong: unknown[] = [];
   afterEach(async () => {
+    expect(wrong.splice(0), "calls that did not run and count what they should").toEqual([]);
     const refusals = await Promise.all(startSubmissionCheck.mock.results.map((result) => result.value as Promise<unknown>));
     const counted = refusals.filter((refusal) => refusal === null).length;
     expect(handleAgentCreationReview.mock.calls.length, "checks that ran, against checks that were counted").toBe(counted);
@@ -32,11 +35,12 @@ export function eachCheckRunsOnce(
       const [startedNow, ranNow] = calls();
       const cost = { started: startedNow! - started!, ran: ranNow! - ran! };
       // A limit refuses at the start of the check or, after it, at the write.
-      if (answer.limit) expect([{ started: 1, ran: 0 }, { started: 1, ran: 1 }], answer.error).toContainEqual(cost);
+      const atTheWrite = Boolean(answer.limit) && cost.ran === 1;
       // What the check itself refuses, and what is filed, costs one check; every other refusal costs none.
-      else if (!answer.error || answer.request || answer.instantGrant || answer.code === "review_blocked" || answer.code === "review_report_missing")
-        expect(cost, answer.error).toEqual({ started: 1, ran: 1 });
-      else expect(cost, `refused without a check: ${answer.error}`).toEqual({ started: 0, ran: 0 });
+      const checked =
+        !answer.error || answer.request || answer.instantGrant || answer.code === "review_blocked" || answer.code === "review_report_missing";
+      const due = answer.limit ? { started: 1, ran: atTheWrite ? 1 : 0 } : checked ? { started: 1, ran: 1 } : { started: 0, ran: 0 };
+      if (cost.started !== due.started || cost.ran !== due.ran) wrong.push({ answer: answer.error ?? "no refusal", cost, due });
     }
   };
 }

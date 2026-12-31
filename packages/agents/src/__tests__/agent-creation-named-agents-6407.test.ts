@@ -616,6 +616,11 @@ describe("what is refused before the automatic check runs none and counts none (
     expect((await edit({ oas, packageJson, ...(skillMd ? { skillMd } : {}) })).code).toBe(code);
     nothingCounted();
   });
+  it("a proposal and an edit whose input cannot be read", async () => {
+    await expect(propose({ ...noAgents, packageVersion: 1 } as never)).rejects.toThrow(/packageVersion/);
+    await expect(edit({ packageVersion: 1 })).rejects.toThrow(/packageVersion/);
+    nothingCounted();
+  });
   it("an edit of a request that is not there, and one of another author's request", async () => {
     expect((await edit({ packageVersion: "0.2.0" }, { ...NON_ADMIN, userId: "user-other" })).error).toMatch(/original author/);
     storeMock.readAgentCreationRequestById.mockReturnValue(null as never);

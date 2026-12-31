@@ -60,7 +60,7 @@ const NAMES = ["artifact", "skill"].flatMap((k) => ["propose", "edit", "list", "
 
 let rows: Row[];
 /** The checks counted (cinatra#8895); `refuse` stands for a limit reached at the start of a check, `full` for one reached at the write. */
-const limits = vi.hoisted(() => ({ checks: [] as unknown[], fileChecks: 0, allowed: 0, refuse: null as null | Record<string, unknown>, full: null as null | Record<string, unknown> }));
+const limits = vi.hoisted(() => ({ checks: [] as unknown[], wrong: [] as unknown[], fileChecks: 0, allowed: 0, refuse: null as null | Record<string, unknown>, full: null as null | Record<string, unknown> }));
 vi.mock("@/lib/extension-submission-limits", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/extension-submission-limits")>()),
   startSubmissionCheck: async (input: unknown) => {
@@ -87,13 +87,16 @@ const call = async (name: string, input: unknown, actor: Record<string, unknown>
   const handler = handlers[name];
   expect(handler, `the tool ${name}`).toBeTypeOf("function");
   const before = [limits.checks.length, limits.fileChecks];
-  const answer = (await handler!({ primitiveName: name, input, actor, mode: "agentic" })) as Record<string, unknown>;
-  const cost = [limits.checks.length - before[0]!, limits.fileChecks - before[1]!];
-  // cinatra#8895 — only a proposal or an edit that reaches the file check counts one; every other refusal is free.
-  const checked = /_(propose|edit)$/.test(name) && (!answer.error || answer.code === "proposal_refused" || /changed meanwhile/.test(String(answer.error)));
-  if (answer.limit) expect(cost, "a check refused by a limit").toEqual([1, limits.refuse ? 0 : 1]);
-  else expect(cost, `checks counted, file checks that ran: ${answer.error ?? "no refusal"}`).toEqual(checked ? [1, 1] : [0, 0]);
-  return answer;
+  let answer: Record<string, unknown> = { error: "thrown" };
+  try {
+    return (answer = (await handler!({ primitiveName: name, input, actor, mode: "agentic" })) as Record<string, unknown>);
+  } finally {
+    const cost = [limits.checks.length - before[0]!, limits.fileChecks - before[1]!];
+    // cinatra#8895 — only a proposal or an edit that reaches the file check counts one; every other call and refusal is free.
+    const checked = /_(propose|edit)$/.test(name) && (!answer.error || answer.code === "proposal_refused" || /changed meanwhile/.test(String(answer.error)));
+    const due = answer.limit ? [1, limits.refuse ? 0 : 1] : checked ? [1, 1] : [0, 0];
+    if (cost.join() !== due.join()) limits.wrong.push({ name, answer: answer.error ?? "no refusal", cost, due });
+  }
 };
 
 const proposalDirs = () => readdirSync(tmpdir()).filter((d) => d.startsWith("cinatra-proposal-"));
@@ -160,7 +163,11 @@ async function loadHandlers(): Promise<Record<string, Handler>> {
 }
 
 // cinatra#8895 — in every test here: a file check that ran was counted, and one that was counted ran once.
-afterEach(() => expect(limits.fileChecks, "file checks that ran, against those that were counted").toBe(limits.allowed));
+// A call that cost something else is read here, so a test that expects the call to fail cannot take it for that failure.
+afterEach(() => {
+  expect(limits.wrong.splice(0), "calls that did not run and count what they should").toEqual([]);
+  expect(limits.fileChecks, "file checks that ran, against those that were counted").toBe(limits.allowed);
+});
 beforeEach(() => {
   sql.respond = null;
   limits.checks.length = 0;
@@ -339,6 +346,13 @@ describe("cinatra#6304 — the file set of a proposal is untrusted input (securi
       expect((await call("skill_creation_request_edit", { id: rows[0]!.id, files: skillFiles() }, actor)).error).toBe(error);
     }
     expect(limits.checks).toHaveLength(1);
+  });
+
+  it("a proposal and an edit whose input cannot be read fail, and run no file check", async () => {
+    handlers = await loadHandlers();
+    await expect(call("skill_creation_request_propose", { files: "none" })).rejects.toThrow(/files/);
+    await expect(call("skill_creation_request_edit", { id: "req-1", files: "none" })).rejects.toThrow(/files/);
+    expect(limits.checks).toEqual([]);
   });
 
   it("get and edit find nothing of another organization; edit refuses another author", async () => {

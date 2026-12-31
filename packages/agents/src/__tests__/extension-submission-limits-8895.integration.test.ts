@@ -9,7 +9,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 // The limits hold for the whole instance, so this file has a schema of its own: other files that
 // run at the same moment would stand under them too.
 const schema = vi.hoisted(() => (process.env.SUPABASE_SCHEMA = `limits_8895_${process.pid}`));
-const hooks = vi.hoisted(() => ({ duringCheck: null as null | (() => Promise<void>), blockers: [] as unknown[], ran: 0, refusedAtTheWrite: false, check: () => {} }));
+const hooks = vi.hoisted(() => ({ duringCheck: null as null | (() => Promise<void>), blockers: [] as unknown[], ran: 0, refusedAtTheWrite: false, wrong: [] as unknown[], check: () => {} }));
 vi.mock("../agent-creation-review", () => ({
   handleAgentCreationReview: vi.fn(async () => {
     hooks.check();
@@ -73,7 +73,8 @@ async function atItsCost(send: () => Promise<unknown>): Promise<Answer> {
     free = /The stored limit/.test(String(error));
     throw error;
   } finally {
-    expect(call.ran, "checks this call ran").toBe(free ? 0 : 1);
+    // Read after the test, so that no expected failure of a call hides it.
+    if (call.ran !== (free ? 0 : 1)) hooks.wrong.push({ ran: call.ran, free });
   }
 }
 /** Send one submission of a kind; the answer's code is undefined when it was stored. */
@@ -155,10 +156,17 @@ async function hold(text: string, values: unknown[]) {
 const holdOrganization = () => hold("SELECT pg_advisory_xact_lock(hashtext('cinatra-extension-submissions'), hashtext($1))", [org]);
 const soon = { timeout: 10_000, interval: 20 };
 
+/** The triggers on the tables all schemas share; a schema that is set up points them at itself. */
+const sharedTriggers = () =>
+  sql(`SELECT t.tgrelid, t.tgname, t.tgfoid, pg_get_triggerdef(t.oid) AS definition FROM pg_trigger t
+JOIN pg_class c ON c.oid = t.tgrelid WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal`);
+
 describe.skipIf(!url)("cinatra#8895 — the limits on submissions of every kind", () => {
+  let shared: Awaited<ReturnType<typeof sharedTriggers>> = [];
   beforeAll(async () => {
-    ensurePostgresSchema();
     pool = new Pool({ connectionString: url });
+    shared = await sharedTriggers();
+    ensurePostgresSchema();
     // Each check and each submission that is written: does the session that writes it hold the lock of the organization?
     await sql(`
 CREATE TABLE "${schema}"."write_seen" (id serial, org_id text, written text, locked boolean);
@@ -180,6 +188,13 @@ CREATE TRIGGER see_changed BEFORE UPDATE ON ${tableOf(kind)} FOR EACH ROW
   });
   afterAll(async () => {
     await sql(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    // The shared tables get back the triggers they had before this file.
+    const left = await sharedTriggers();
+    const functions = await sql("SELECT oid FROM pg_proc WHERE oid = ANY($1::oid[])", [shared.map((trigger) => trigger.tgfoid)]);
+    for (const { tgrelid, tgname, tgfoid, definition } of shared) {
+      if (left.some((other) => other.tgrelid === tgrelid && other.tgname === tgname)) continue;
+      if (functions.some(({ oid }) => oid === tgfoid)) await sql(definition as string);
+    }
     await pool.end();
   });
   beforeEach(async () => {
@@ -193,6 +208,7 @@ CREATE TRIGGER see_changed BEFORE UPDATE ON ${tableOf(kind)} FOR EACH ROW
   });
   // In every test here: an automatic check that ran was counted, and one that was counted ran once.
   afterEach(async () => {
+    expect(hooks.wrong.splice(0), "calls that did not run one check, or none where a limit refuses at the start").toEqual([]);
     const [{ n }] = await sql(`SELECT count(*)::int AS n FROM "${schema}"."write_seen" WHERE written = 'extension_submission_check'`);
     expect(hooks.ran, "checks that ran, against checks that were counted").toBe(n);
   });
