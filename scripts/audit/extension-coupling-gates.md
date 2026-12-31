@@ -569,7 +569,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      **Next stage:** a load by a call of `require`, `module.require` or what `createRequire` answers. No such call is read, so the check never has to decide what a name means. The dependency of such a library is refused all the same.
 
      **Limits**
-     - A name or a host that stands in a constant or is put together from parts is not read where it is used, nor a host in a JSON file, an alias in the dependencies or a service id taken from a constant of the SDK.
+     - A name or a host that stands in a constant or is put together from parts is not read where it is used, nor a whole host without its scheme written in other letters, a host in a JSON file, an alias in the dependencies or a service id taken from a constant of the SDK.
      - A provider that core does not pin teaches nothing, and an installed package that declares itself a provider changes nothing.
      - The line quoted for a manifest entry is found in a manifest written one key a line.
    - The assistant chat rule (`assistant.chat-port`, `assistant.chat-provider`,

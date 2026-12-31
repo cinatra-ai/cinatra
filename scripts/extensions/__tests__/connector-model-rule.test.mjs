@@ -235,6 +235,8 @@ export const others = [import("@spark/sdk-colors"), import("zod"), import("./lib
     ["a line break after it", "https://api.spark.example/v1\n"],
     ["a dot after its host", "https://api.spark.example./v1"],
     ["backslashes for its slashes", "https:\\\\api.spark.example/v1"],
+    ["no slashes", "https:api.spark.example/v1"],
+    ["a control character before it", "\\u0001https://api.spark.example/v1"],
   ])("is refused with an address that has %s", (_what, address) => {
     // As the source writes it: the line break and the backslashes are escapes of the string.
     const written = address.includes("\n") ? address.replace("\n", "\\n") : address;

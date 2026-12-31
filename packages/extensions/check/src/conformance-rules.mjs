@@ -2537,12 +2537,13 @@ function modelRuleFiles(pkg, files) {
 
 /**
  * The host of `text` when it is an address as a whole, or undefined. Read as the URL parser reads what `fetch` is
- * given: blanks around it, tabs and line breaks do not count, a backslash stands for a slash, and a blank in the query
+ * given: blanks and control characters before it, tabs and line breaks do not count, the slashes may be backslashes
+ * or missing, and a blank in the query
  * or the fragment is encoded. With a blank in its host or path it is taken for a sentence.
  */
 function addressHostOf(text) {
-  const written = text.replace(/[\t\n\r]/g, "").trim();
-  if (!/^(?:https?|wss?):[/\\]+(?![/\\])[^\s?#]*(?:[?#][^]*)?$/i.test(written) || !URL.canParse(written)) return undefined;
+  const written = text.replace(/[\t\n\r]/g, "").replace(/^[\x00-\x20]+/, "").trim();
+  if (!/^(?:https?|wss?):[/\\]*(?![/\\])[^\s?#]*(?:[?#][^]*)?$/i.test(written) || !URL.canParse(written)) return undefined;
   return new URL(written).hostname.replace(/\.$/, "");
 }
 
