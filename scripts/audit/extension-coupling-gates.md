@@ -554,13 +554,13 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
 
      What the check reads:
 
-     **Files.** `package.json`, and every code file (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`) under `src/` or published by the manifest's `files`. An entry of `files` with a pattern other than `dir/*`, `dir/**` or `dir/**/*`, or no `files`, counts as everything. Not read: declaration files, `node_modules`, `*.test.*`, `*.spec.*`, `__tests__/`, `tests/` and `test/`.
+     **Files.** `package.json`, and every code file (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`) under `src/` or published by the manifest's `files`. An entry of `files` with a pattern other than `dir/*`, `dir/**` or `dir/**/*` (also in a `!` entry), or no `files`, counts as everything; a plain `!` entry takes nothing out. Not read: declaration files, `node_modules`, `*.test.*`, `*.spec.*`, `__tests__/`, `tests/` and `test/`.
 
      **Positions**
      - a library as a key of `dependencies`, `optionalDependencies` or `peerDependencies`;
      - a static `import` or `export ... from` of a library or a subpath of it, unless it is of types only;
      - the same loaded by `import x = require()` or `import()`, the name written as one plain string;
-     - a string or the start of a template that is an address with a model host (`http`, `https`, `ws`, `wss`);
+     - a string or the start of a template that is an address with a model host (`http`, `https`, `ws`, `wss`), read as `fetch` reads it: blanks around it, and in its query or fragment, do not matter; with a blank in its host or path it is taken for a sentence;
      - a string that is as a whole a model host, but for a word without a dot and a host of digits and dots;
      - a string that is as a whole `llm-provider-adapter` or `llm-skill-delivery-adapter`.
 

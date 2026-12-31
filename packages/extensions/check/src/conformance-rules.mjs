@@ -1734,14 +1734,20 @@ const isBlank = (char) => char !== undefined && /\s/.test(char);
 /** A line terminator: a heading or a bullet text holds none. */
 const LINE_END = /[\n\r\u2028\u2029]/;
 
+/** An entry of `files` as the folder or file it names, in small letters. */
+const publishedPlace = (entry) => withoutTrailingSlashes(entry.replace(/\/{2,}/g, "/").replace(/^\.?\/+/, "").replace(/\/(?:\*|\*\*|\*\*\/\*)$/, "")).toLowerCase();
+
+/** Is that place a pattern the reader does not take, so that everything counts? */
+const isOpenPlace = (place) => place === "" || place === "." || place.includes("..") || /[*?[\]{}()|\\]/.test(place);
+
 /** Does the manifest's `files` publish `rel`? Compared without case, as npm does. */
 function filesFieldReader(pkg) {
   const field = pkg?.files;
   if (!Array.isArray(field) || field.length === 0 || field.some((e) => typeof e !== "string")) return () => true;
   const entries = field
     .filter((e) => !e.startsWith("!"))
-    .map((e) => withoutTrailingSlashes(e.replace(/\/{2,}/g, "/").replace(/^\.?\/+/, "").replace(/\/(?:\*|\*\*|\*\*\/\*)$/, "")).toLowerCase());
-  if (entries.some((e) => e === "" || e === "." || e.includes("..") || /[*?[\]{}()|\\]/.test(e))) return () => true;
+    .map(publishedPlace);
+  if (entries.some(isOpenPlace)) return () => true;
   return (rel) => entries.some((e) => rel.toLowerCase() === e || rel.toLowerCase().startsWith(`${e}/`));
 }
 
@@ -2466,11 +2472,11 @@ export function connectorSkillFindings(pkg, files) {
 // WHICH FILES: package.json, and every code file under `src/` or that the
 // manifest's `files` publishes (`filesFieldReader`: `dist/*`, `dist/**` and
 // `dist/**/*` are the folder `dist`, as npm packs them; an entry with any other
-// pattern, or no `files`, counts as everything; a `!` entry takes nothing out).
+// pattern, also in a `!` entry, or no `files`, counts as everything; a plain `!`
+// entry takes nothing out).
 // Not read: declaration files, `node_modules`, and tests (`*.test.*`,
-// `*.spec.*`, `__tests__/`, `tests/`, `test/`). Where all connectors
-// stand together, or the facts are given, every one of these files is parsed;
-// without them only a file that spells a service. One of them that does not parse is an error, also at an installation.
+// `*.spec.*`, `__tests__/`, `tests/`, `test/`). Every one of
+// these files is parsed; one that does not parse is an error, also at an installation.
 // WHAT IT REFUSES, compared exactly:
 //   - a library as a key of `dependencies`, `optionalDependencies` or
 //     `peerDependencies`;
@@ -2480,7 +2486,8 @@ export function connectorSkillFindings(pkg, files) {
 //     with brackets or a type around it (`import("x" as const)`), or with
 //     `import x = require("x")`;
 //   - an address with one of the hosts: a string that is an address as a whole,
-//     or a template that begins with one (http, https, ws, wss);
+//     or a template that begins with one (http, https, ws, wss), read as
+//     `addressHostOf` says: with a blank in its host or path it is a sentence;
 //   - one of the hosts as the whole text of a string (`hostname: "api.example.com"`),
 //     but for a word without a dot (`localhost`) and a host of digits and dots only. A
 //     provider's hosts are still learned from its addresses only;
@@ -2504,8 +2511,7 @@ export function connectorSkillFindings(pkg, files) {
 // a service id taken from a constant of the SDK (a value import of the SDK is
 // refused on the server entry's imports).
 // Also: a provider that core does not pin teaches nothing; an address that no provider writes in its own code cannot be learned (one
-// pinned provider has its address only inside its library); in one package alone
-// without facts, a service spelled with an escape in its string; every address in
+// pinned provider has its address only inside its library); every address in
 // a provider's code counts as its host, also one that is no model's; an address
 // that is a setting; the model of a connected MCP client; instruction text in
 // code, which the review judges; a connector that declares a model provider and
@@ -2522,14 +2528,22 @@ const declaresModelProvider = (pkg) => kindOf(pkg) === CONNECTOR_KIND && isPlain
 
 /** The code files of a connector that the model rule reads. */
 function modelRuleFiles(pkg, files) {
-  const published = filesFieldReader(pkg);
+  // A `!` entry with such a pattern counts as everything too: what it takes out, and what it leaves, is not worked out.
+  const open = Array.isArray(pkg.files) && pkg.files.some((e) => typeof e === "string" && e.startsWith("!") && isOpenPlace(publishedPlace(e.slice(1))));
+  const published = open ? () => true : filesFieldReader(pkg);
   const read = files.filter((rel) => isUiImportFile(rel) && !/(?:^|\/)(?:node_modules|tests?|__tests__)\//.test(rel) && (rel.startsWith("src/") || published(rel)));
   return [...new Set(read)].sort();
 }
 
-/** The host of `text` when it is an address as a whole, or undefined. */
+/**
+ * The host of `text` when it is an address as a whole, or undefined. Read as the URL parser reads what `fetch` is
+ * given: blanks around it, tabs and line breaks do not count, a backslash stands for a slash, and a blank in the query
+ * or the fragment is encoded. With a blank in its host or path it is taken for a sentence.
+ */
 function addressHostOf(text) {
-  return /^(?:https?|wss?):\/\/\S+$/i.test(text) && URL.canParse(text) ? new URL(text).hostname : undefined;
+  const written = text.replace(/[\t\n\r]/g, "").trim();
+  if (!/^(?:https?|wss?):[/\\]+(?![/\\])[^\s?#]*(?:[?#][^]*)?$/i.test(written) || !URL.canParse(written)) return undefined;
+  return new URL(written).hostname.replace(/\.$/, "");
 }
 
 function hasTypeScriptParser() {
@@ -2594,7 +2608,7 @@ function modelUses(rel, text) {
     if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node)) {
       const host = addressHostOf(node.text);
       if (host) note(uses.hosts, host, node);
-      if (ts.isStringLiteralLike(node)) note(uses.texts, node.text, node);
+      if (ts.isStringLiteralLike(node)) note(uses.texts, node.text.replace(/\.$/, ""), node);
       if (ts.isStringLiteralLike(node) && MODEL_SERVICES.includes(node.text)) note(uses.services, node.text, node);
     }
     ts.forEachChild(node, add);
@@ -2623,21 +2637,19 @@ function manifestKeyLine(text, field, name) {
   return (at < 0 ? from : at) + 1;
 }
 
-/** RULE: a connector that declares no model provider asks no model. `facts` are given, also empty ones, when the providers' names are at hand; without them one package is read alone, and only for the host's services. */
-export function connectorModelFindings(pkg, files, readText, facts) {
+/** RULE: a connector that declares no model provider asks no model. `facts` are what the model providers name; without them only the host's services are refused. */
+export function connectorModelFindings(pkg, files, readText, facts = NO_MODEL_FACTS) {
   if (kindOf(pkg) !== CONNECTOR_KIND || declaresModelProvider(pkg)) return [];
   const refused = (file, line, what, item) =>
     finding(MORE_ROLE_RULES.connectorModel, file, `line ${line}: this connector ${what}, with which a model is asked. If this connector is the connection to a model, declare cinatra.llmProvider; otherwise take it out and let an agent with a skill do the work.`, item);
-  const together = facts !== undefined;
-  const { libraries, hosts } = facts ?? NO_MODEL_FACTS;
+  const { libraries, hosts } = facts;
   const found = [];
   for (const field of MODEL_DEPENDENCY_FIELDS) {
     for (const name of isPlainObject(pkg[field]) ? Object.keys(pkg[field]) : []) {
       if (libraries.includes(name)) found.push(refused("package.json", manifestKeyLine(readText("package.json"), field, name), `declares the library ${name} in ${field}`, `${field} ${name}`));
     }
   }
-  // Beside the others every file is parsed, as a provider's are: a string can write an address in more than one form, and a file that does not parse is an error, never a pass.
-  const mayUse = (text) => together || MODEL_SERVICES.some((id) => text.includes(id));
+  // Every file is parsed, as a provider's are: a string can write an address in more than one form, and a file that does not parse is an error, never a pass.
   // A run without the parser package passes only a file that writes none of the names, and no escape that could hide one.
   const writesNone = (text) => {
     const lower = text.toLowerCase();
@@ -2645,7 +2657,7 @@ export function connectorModelFindings(pkg, files, readText, facts) {
   };
   for (const rel of modelRuleFiles(pkg, files)) {
     const text = readText(rel);
-    if (!mayUse(text) || (writesNone(text) && !hasTypeScriptParser())) continue;
+    if (writesNone(text) && !hasTypeScriptParser()) continue;
     const uses = modelUses(rel, text);
     const items = [];
     for (const name of libraries) {

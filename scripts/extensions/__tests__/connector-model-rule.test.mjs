@@ -220,14 +220,41 @@ export const others = [import("@spark/sdk-colors"), import("zod"), import("./lib
     expect(beside(connector(SUMMARY + REQUEST), plain, PROVIDER)).toEqual([HOST, LIBRARY]);
   });
 
-  it("a file with an address that does not parse is an error beside the providers, also when they name no host, and is not read in one package alone", () => {
+  it("a file with an address that does not parse is an error beside the providers, also when they name no host", () => {
     const broken = connector('export const ask = () => fetch("https://api.spark.example/v1/ask";\n');
     const hostless = { ...PROVIDER, "src/index.ts": 'import { Spark } from "@spark/sdk";\nexport default Spark;\n' };
     const nameless = connector(NONE, { block: { llmProvider } });
     expect(namedBy(asPackage(hostless))).toEqual({ libraries: ["@spark/sdk"], hosts: [], passing: [] });
     for (const provider of [PROVIDER, hostless, nameless]) expect(() => beside(broken, provider)).toThrow("src/index.ts does not parse");
-    const { pkg, files, readText } = asPackage(broken);
-    expect(rules.connectorModelFindings(pkg, files, readText)).toEqual([]);
+  });
+
+  it.each([
+    ["a blank in its query", "https://api.spark.example/v1/ask?q=hello world"],
+    ["a blank in its fragment", "https://api.spark.example/v1#a part"],
+    ["blanks around it", "  https://api.spark.example/v1 "],
+    ["a line break after it", "https://api.spark.example/v1\n"],
+    ["a dot after its host", "https://api.spark.example./v1"],
+    ["backslashes for its slashes", "https:\\\\api.spark.example/v1"],
+  ])("is refused with an address that has %s", (_what, address) => {
+    // As the source writes it: the line break and the backslashes are escapes of the string.
+    const written = address.includes("\n") ? address.replace("\n", "\\n") : address;
+    expect(beside(connector(`export const ask = () => fetch("${written}");\n`))).toEqual([HOST]);
+  });
+
+  it("is refused with the provider's host with a dot after it", () => {
+    expect(beside(connector('export const options = { hostname: "api.spark.example." };\n'))).toEqual([HOST]);
+  });
+
+  // red-first-pin: passes with a text that has a blank in the path of an address
+  it("passes with a text that has a blank in the path of an address", () => {
+    expect(beside(connector('export const HELP = "https://api.spark.example/v1 answers only with a key";\n'))).toEqual([]);
+  });
+
+  it.each([
+    ["a pattern takes files out", ["src", "!**/*.map"], [["dist/client.js", "library @spark/sdk"]]],
+    ["a plain folder is taken out", ["src", "!dist/private"], []],
+  ])("reads everything that `files` may publish when %s", (_what, files, found) => {
+    expect(beside(connector(NONE, { manifest: { files }, more: { "dist/client.js": 'import "@spark/sdk";\n' } }))).toEqual(found);
   });
 
   it("is refused with an address whose slashes are escaped, and a provider that writes its own so is fine", () => {
