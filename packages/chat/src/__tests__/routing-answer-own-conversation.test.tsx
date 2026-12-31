@@ -403,8 +403,9 @@ describe("a message that asks an outside assistant", () => {
   //   asks nobody outside    | 0, 1            | no: it waits for no save
   //   is stored, and an older copy of the chat takes it away or its mark cannot be written:
   //                                            told on again after each next save of the page
-  //                                            that has it, until it is told; not once it is
-  //                                            edited away
+  //                                            that has it, until it is told, also when
+  //                                            another conversation was opened meanwhile; not
+  //                                            once it is edited away
   // The tests after this one: saves that hang, another conversation opened during the save,
   // and an edit that could not be saved.
   const FAILS = [0, 1, 2, 3];
@@ -489,8 +490,30 @@ describe("a message that asks an outside assistant", () => {
     expect(asks().filter(([text]) => text === about[0])).toEqual(told);
   });
 
-  it("that could not be told on is not asked about again once it is edited away", async () => {
+  it.each(["sent", "edited"])("that was %s and could not be told on is told on after the next save also when another conversation was opened meanwhile", async (how) => {
     // red-first-expect: to deeply equal
+    const view = await mount(true);
+    if (how === "edited") await send(view, "what is new?");
+    const answer = Promise.withResolvers<unknown>();
+    resolveMessageRouting.mockClear();
+    resolveMessageRouting.mockReturnValueOnce(answer.promise as never);
+    if (how === "edited") await submitEdit(view, "@acme what is new?");
+    else await send(view, "@acme what is new?");
+    await pass(400);
+    await openThread(OTHER);
+    answer.resolve({ ...OUTSIDE, untold: true });
+    await pass(200);
+    const about = ["@acme what is new?", THREAD, { messageId: idOf(0), ...(how === "edited" && { edited: true }) }];
+    const whileAway = asks();
+    await openThread(THREAD);
+    await send(view, "@cinatra and then?");
+    await pass(400);
+    expect(whileAway).toEqual([about]);
+    expect(asks().filter(([text]) => text === about[0])).toEqual([about, about]);
+  });
+
+  it("that could not be told on is not asked about again once it is edited away", async () => {
+    // red-first-expect: expected 1 to be greater than 1
     const view = await mount(true);
     // The first question is answered; asked again, the server says no, or does not answer.
     let tries = 0;

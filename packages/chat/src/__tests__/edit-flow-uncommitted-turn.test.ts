@@ -37,6 +37,7 @@ vi.mock("../actions", () => ({
 
 vi.mock("../chat-routing", () => ({
   applyExternalMentionsToMessages: vi.fn((prev: unknown) => prev),
+  tellAfterNextSave: vi.fn(),
 }));
 
 import { resolveMessageRouting } from "../actions";

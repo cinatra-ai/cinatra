@@ -810,8 +810,14 @@ describe.skipIf(!RUN)("an outside assistant is told by the server (real Postgres
     expect(text()).toEqual([before.content, asked.content, later.content, "one"]);
     expect(stored("lacks").messages[1].mentionState).toEqual({ [OTHER]: "pending", second: "handled" });
     expect(await answerNow("lacks", "two")).toBe(true);
-    // Answered, it waits no more: a copy that lacks it takes it away, with its answers, as any other message.
+    // Answered, it stays as well, with its answers: the next save of the page that sent it asks nobody again.
     await save(chat("lacks", [before]));
+    expect(text()).toEqual([before.content, asked.content, "one", "two"]);
+    await save(chat("lacks", [before, asked]));
+    expect(text()).toEqual([before.content, asked.content, "one", "two"]);
+    expect(stored("lacks").messages[1].mentionState).toEqual({ [OTHER]: "handled", second: "handled" });
+    // A save that names it as removed takes it away, with its answers.
+    await save(chat("lacks", [before], { removedMessageIds: ["u1"] }));
     expect(text()).toEqual([before.content]);
   });
 
@@ -865,11 +871,12 @@ describe.skipIf(!RUN)("an outside assistant is told by the server (real Postgres
   // The first page's saves, its question to the server and the tell are the real ones.
   //   the older copy is saved              | the first page then     | offered
   //   not at all, or after the mark        | -                       | once, at once
+  //   after the answer                     | saves the chat          | not again: the answer is kept
   //   between the save and the mark        | saves the chat          | once, after that save
   //   and again before the second mark     | saves the chat twice    | once, after the second
   //   between the save and the mark        | saves without it        | never
   it.each([
-    ["not at all", 0, [], 1], ["after the mark", -1, [], 1],
+    ["not at all", 0, [], 1], ["after the mark", -1, [], 1], ["after the answer", -1, [true], 0],
     ["between the save and the mark", 1, [true], 1], ["there, and before the next mark too", 2, [true, true], 1],
     ["between, and the first page edits the message away", 1, [false, false], 0],
   ] as const)("a message is offered as before when a second page saves its older copy %s", async (when, times, nextSaves, last) => {
@@ -892,19 +899,22 @@ describe.skipIf(!RUN)("an outside assistant is told by the server (real Postgres
       await saveChatThreadInOrder(chat(id, [before, message]));
       const ask = () => resolveMessageRouting(message.content, id, undefined, { taggedAssistantUserIds: [], pausedParticipants: [] }, { messageId: message.id });
       tellAfterNextSave(message.id, await ask(), ask);
+      const answered = when === "after the answer";
+      if (answered) expect(await answerNow(id, "the answer", OTHER, message.content)).toBe(true);
       if (times < 0) await olderCopy();
-      expect(offered(id)).toBe(times > 0 ? 0 : 1);
+      expect(offered(id)).toBe(times > 0 || answered ? 0 : 1);
       for (const has of nextSaves) {
         expect(offered(id)).toBe(0);
         await saveChatThreadInOrder(chat(id, has ? [before, message] : [before]));
         await new Promise((done) => setTimeout(done, 100)); // the question that follows the save
       }
       expect(offered(id)).toBe(last);
-      expect(ids(id).filter((m) => m === "u1")).toHaveLength(last);
+      expect(ids(id).filter((m) => m === "u1")).toHaveLength(last || answered ? 1 : 0);
       // One more save of the first page asks nothing new.
-      if (last) await saveChatThreadInOrder(chat(id, [before, message]));
+      if (last || answered) await saveChatThreadInOrder(chat(id, [before, message]));
       await new Promise((done) => setTimeout(done, 100));
       expect(offered(id)).toBe(last);
+      expect(stored(id).messages.filter((m) => m.content === "the answer")).toHaveLength(answered ? 1 : 0);
     } finally {
       vi.unstubAllGlobals();
     }

@@ -346,6 +346,7 @@ export async function editAndResend(
       { messageId: editedMessage.id, edited: true },
     );
     const routing = await ask();
+    tellAfterNextSave(editedMessage.id, routing, ask); // also when another conversation is open by now
     // THE SECOND SUSPENSION POINT, and the same rule. Routing is an await
     // too, so the switch can land here instead — and everything below it is
     // the edit's: the assistant handle it resolved, the names it draws on the
@@ -353,7 +354,6 @@ export async function editAndResend(
     // thread the user moved to meanwhile, and `streamResponse` would read
     // that thread off the LIVE ref.
     if (!stillOnOriginThread()) return;
-    tellAfterNextSave(editedMessage.id, routing, ask);
     if (routing.chatEndpoint) editEndpoint = routing.chatEndpoint;
     const nextHandle = routing.activeHandle !== undefined ? (routing.activeHandle || undefined) : activeAssistantHandle;
     if (routing.activeHandle !== undefined) deps.setActiveAssistantHandle(nextHandle);
