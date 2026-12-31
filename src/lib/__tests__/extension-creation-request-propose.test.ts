@@ -624,9 +624,12 @@ describe("cinatra#6304 — the proposal tools through the live tool registry (fi
       orgId: "org-example",
     });
     expect(JSON.parse((result.content as { text: string }[])[0]!.text)).toEqual(structured);
-    expect(sql.calls.some((c) => c.text.includes("INSERT INTO"))).toBe(true);
+    // cinatra#8895 — one check, counted once, and one row for one proposal; the list adds none.
+    const cost = () => [limits.checks.length, limits.fileChecks, sql.calls.filter((c) => c.text.includes("INSERT INTO")).length];
+    expect(cost()).toEqual([1, 1, 1]);
 
     const list = await run("skill_creation_request_list", {});
     expect(list.structuredContent).toEqual({ items: [], total: 0 });
+    expect(cost()).toEqual([1, 1, 1]);
   });
 });

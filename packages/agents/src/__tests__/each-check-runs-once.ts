@@ -5,20 +5,25 @@ type Answer = { error?: string; code?: string; limit?: string; request?: unknown
 /**
  * cinatra#8895 — holds in every test of a file: an automatic check that ran was counted, one that
  * was counted ran once, and a call that is refused without a check neither runs nor counts one.
- * The returned function wraps the handler that proposes or edits. Both stand-ins start each test
- * without calls; calls that run at the same moment go to the handler itself.
+ * The returned function wraps the handler that proposes or edits; a call is known by its person, so
+ * calls of different people may run at the same moment. Both stand-ins start each test without calls.
  */
 export function eachCheckRunsOnce(
   startSubmissionCheck: Mock<() => Promise<Record<string, unknown> | null>>,
   handleAgentCreationReview: { mock: { calls: unknown[] } },
-): <Request>(handler: (request: Request) => Promise<unknown>) => (request: Request) => Promise<unknown> {
+): <Request extends { actor: unknown }>(handler: (request: Request) => Promise<unknown>) => (request: Request) => Promise<unknown> {
   afterEach(async () => {
     const refusals = await Promise.all(startSubmissionCheck.mock.results.map((result) => result.value as Promise<unknown>));
     const counted = refusals.filter((refusal) => refusal === null).length;
     expect(handleAgentCreationReview.mock.calls.length, "checks that ran, against checks that were counted").toBe(counted);
   });
-  const calls = () => [startSubmissionCheck.mock.calls.length, handleAgentCreationReview.mock.calls.length];
+  type Person = { actor: { userId?: string } };
+  const callsOf = (userId: string | undefined) => [
+    (startSubmissionCheck.mock.calls as unknown as [{ authorId: string }][]).filter(([check]) => check.authorId === userId).length,
+    (handleAgentCreationReview.mock.calls as [Person][]).filter(([review]) => review.actor.userId === userId).length,
+  ];
   return (handler) => async (request) => {
+    const calls = () => callsOf((request as Person).actor.userId);
     const [started, ran] = calls();
     let answer: Answer = { error: "thrown" };
     try {

@@ -1,6 +1,7 @@
 // cinatra#8895 — the three limits on submissions, on Postgres and through the tools the chat calls:
 // an agent, a skill and an artifact type count together, an empty limit is no limit, and no two
 // writers that add to a count ever pass a limit that has room for one, however long one of them waits.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,10 +9,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 // The limits hold for the whole instance, so this file has a schema of its own: other files that
 // run at the same moment would stand under them too.
 const schema = vi.hoisted(() => (process.env.SUPABASE_SCHEMA = `limits_8895_${process.pid}`));
-const hooks = vi.hoisted(() => ({ duringCheck: null as null | (() => Promise<void>), blockers: [] as unknown[], ran: 0 }));
+const hooks = vi.hoisted(() => ({ duringCheck: null as null | (() => Promise<void>), blockers: [] as unknown[], ran: 0, refusedAtTheWrite: false, check: () => {} }));
 vi.mock("../agent-creation-review", () => ({
   handleAgentCreationReview: vi.fn(async () => {
-    hooks.ran++;
+    hooks.check();
     await hooks.duringCheck?.();
     return { ok: true, blockers: hooks.blockers, warnings: [], suggestions: [], findings: [], ranAdvisoryAgents: [] };
   }),
@@ -30,7 +31,7 @@ type Limits = { openPerPerson?: number; openInOrganization?: number; checksPerPe
 const SETTING = "connector_config:extension_submissions";
 const url = process.env.CINATRA_TEST_DB_URL;
 const checkFiles: NonNullable<Parameters<typeof createExtensionCreationRequestHandlers>[0]>["checkFiles"] = async (kind) => {
-  hooks.ran++;
+  hooks.check();
   await hooks.duringCheck?.();
   return hooks.blockers.length
     ? { ok: false, refusals: [{ rule: "made.up", detail: "refused" }] }
@@ -52,26 +53,49 @@ const request = (primitiveName: string, input: unknown, userId: string) =>
     actor: { actorType: "human", source: "ui", userId, orgId: org, organizationId: org, platformRole: "member" },
   }) as never;
 
+const oneCall = new AsyncLocalStorage<{ ran: number }>();
+hooks.check = () => {
+  hooks.ran++;
+  oneCall.getStore()!.ran++;
+};
+/**
+ * Every submission and every change of this file goes through here, also those at the same moment:
+ * its own check ran once, or not at all when a limit or a damaged setting refuses it at the start.
+ */
+async function atItsCost(send: () => Promise<unknown>): Promise<Answer> {
+  const call = { ran: 0 };
+  let free = false;
+  try {
+    const answer = (await oneCall.run(call, send)) as Answer;
+    free = answer.limit !== undefined && !hooks.refusedAtTheWrite;
+    return answer;
+  } catch (error) {
+    free = /The stored limit/.test(String(error));
+    throw error;
+  } finally {
+    expect(call.ran, "checks this call ran").toBe(free ? 0 : 1);
+  }
+}
 /** Send one submission of a kind; the answer's code is undefined when it was stored. */
 async function submit(
   kind: Kind,
   userId = "user-fennel",
   through: { propose: typeof handleAgentCreationRequestPropose; other: typeof other } = { propose: handleAgentCreationRequestPropose, other },
 ): Promise<Answer> {
-  if (kind !== "agent") return (await through.other[`${kind}_creation_request_propose`]!(request("", { files: [] }, userId))) as Answer;
+  if (kind !== "agent") return atItsCost(() => through.other[`${kind}_creation_request_propose`]!(request("", { files: [] }, userId)));
   const slug = `tide-${randomUUID().slice(0, 8)}-agent`;
-  return (await through.propose(
+  return atItsCost(() => through.propose(
     request("agent_creation_request_propose", {
       packageSlug: slug, packageName: `@quarry/${slug}`, packageVersion: "0.1.0", skillMd: null,
       oas: { agentspec_version: "26.1.0", component_type: "Flow", name: slug },
       packageJson: { name: `@quarry/${slug}`, version: "0.1.0", license: "MIT" },
     }, userId),
-  )) as Answer;
+  ));
 }
 /** Change a rejected submission, which sends it for approval again. */
 async function change(kind: Kind, id: string, userId = "user-fennel"): Promise<Answer> {
-  if (kind !== "agent") return (await other[`${kind}_creation_request_edit`]!(request("", { id, files: [] }, userId))) as Answer;
-  return (await handleAgentCreationRequestEdit(request("agent_creation_request_edit", { id, packageVersion: "0.2.0" }, userId))) as Answer;
+  if (kind !== "agent") return atItsCost(() => other[`${kind}_creation_request_edit`]!(request("", { id, files: [] }, userId)));
+  return atItsCost(() => handleAgentCreationRequestEdit(request("agent_creation_request_edit", { id, packageVersion: "0.2.0" }, userId)));
 }
 const tableOf = (kind: Kind) => `"${schema}"."${kind === "agent" ? "agent" : "extension"}_creation_request"`;
 const openCount = async () =>
@@ -163,6 +187,7 @@ CREATE TRIGGER see_changed BEFORE UPDATE ON ${tableOf(kind)} FOR EACH ROW
     hooks.duringCheck = null;
     hooks.blockers = [];
     hooks.ran = 0;
+    hooks.refusedAtTheWrite = false;
     await sql(`DELETE FROM "${schema}"."write_seen"`);
     await sql(`DELETE FROM "${schema}"."metadata" WHERE key = $1`, [SETTING]);
   });
@@ -214,7 +239,7 @@ CREATE TRIGGER see_changed BEFORE UPDATE ON ${tableOf(kind)} FOR EACH ROW
       expect(decided.status).toBe(decision === "reject" ? "rejected" : "approved");
       await setLimits({ openPerPerson: 1, openInOrganization: 1 });
       expect((await submit("skill")).code, decision).toBeUndefined();
-      expect((await submit("artifact")).limit, decision).toBe("openPerPerson");
+      expect((await refusedAtOnce(() => submit("artifact"))).limit, decision).toBe("openPerPerson");
     }
   });
 
@@ -231,7 +256,7 @@ CREATE TRIGGER see_changed BEFORE UPDATE ON ${tableOf(kind)} FOR EACH ROW
     const { handleAgentCreationRequestPropose: propose } = await import("../mcp/agent-creation-request-handlers");
     const fresh = await import("../mcp/extension-creation-request-handlers");
     const through = { propose, other: fresh.createExtensionCreationRequestHandlers({ checkFiles }) };
-    for (const next of KINDS) expect((await submit(next, "user-fennel", through)).limit, next).toBe("checksPerPersonIn24Hours");
+    for (const next of KINDS) expect((await refusedAtOnce(() => submit(next, "user-fennel", through))).limit, next).toBe("checksPerPersonIn24Hours");
     // Nothing of the process that counted answered: other code, other connections.
     expect(propose).not.toBe(handleAgentCreationRequestPropose);
     expect([before, connections()]).toEqual([expect.anything(), expect.anything()]);
@@ -262,7 +287,7 @@ CREATE TRIGGER see_changed BEFORE UPDATE ON ${tableOf(kind)} FOR EACH ROW
     // A change of a rejected submission is the fifth check.
     await rejectAll();
     const [{ id }] = await sql(`SELECT id FROM "${schema}"."extension_creation_request" WHERE org_id = $1 AND kind = 'skill'`, [org]);
-    expect(((await other.skill_creation_request_edit!(request("", { id, files: [] }, "user-fennel"))) as Answer).error).toBeUndefined();
+    expect((await change("skill", id)).error).toBeUndefined();
     // The first check began three hours before the others, on a whole minute; there is room again when it is 24 hours old.
     const beganAt = (past: string) =>
       sql(
@@ -327,6 +352,7 @@ RETURNING date_trunc('minute', now()) + interval '21 hours' AS minute`,
       const send = [await ready(first, users[0]!), await ready(second, users[1]!)];
       await setLimits({ [limit]: 1 });
       const before = await checkCount();
+      hooks.refusedAtTheWrite = true;
       // Both have started, so both had room; then both reach their write while another session holds the lock.
       let started = 0;
       let open!: () => void;
