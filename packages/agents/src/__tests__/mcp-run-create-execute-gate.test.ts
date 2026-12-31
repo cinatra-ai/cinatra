@@ -134,6 +134,10 @@ const storeMock = vi.hoisted(() => ({
   resolveRunCoOwnerUserIds: vi.fn(async () => []),
 }));
 vi.mock("../store", () => storeMock);
+// What a creation reads before its insert: the starter is a run of this organization, and it owns the agent.
+vi.mock("../db", () => ({
+  db: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ id: "curator-3749", orgId: "org-1", ownerLevel: "organization", ownerId: "org-1" }] }) }) }) },
+}));
 // The verified starter's raw ceiling column (cinatra#6285).
 const runRowMock = vi.hoisted(() => ({ readAgentRunRowForOrgWriteAuthority: vi.fn(async (_id: string): Promise<unknown> => null) }));
 vi.mock("../org-write-run-row", () => runRowMock);
@@ -146,7 +150,7 @@ const authPolicyMock = vi.hoisted(() => ({
   OPERATION_PERMISSION: { execute: "run.resume" },
   enforceRunAccess: vi.fn(async () => undefined) as ReturnType<typeof vi.fn>,
 }));
-vi.mock("../auth-policy", () => authPolicyMock);
+vi.mock("../auth-policy", async (importOriginal) => ({ ...(await importOriginal<typeof import("../auth-policy")>()), ...authPolicyMock }));
 
 // ---------------------------------------------------------------------------
 // authz mock — for logAuditEvent
@@ -212,6 +216,9 @@ const permissionsStoreMock = vi.hoisted(() => ({
 }));
 vi.mock("@cinatra-ai/extensions/permissions-store", () => permissionsStoreMock);
 vi.mock("@/lib/better-auth-db", () => ({
+  readOrgsWithTeamsForUser: vi.fn(async () => [{ id: "org-1", name: "", teams: [] }]),
+  readProjectGrantsForUser: vi.fn(async () => []),
+  readUserIsPlatformAdmin: vi.fn(async () => false),
   readTeamsForUser: vi.fn(async () => []),
   readProjectsForUser: vi.fn(async () => []),
   readUserById: vi.fn(async () => null),
@@ -233,6 +240,13 @@ function seedOwnerSession(): void {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+/** The real creation up to its insert: what it refuses is refused here, and the answer is the place it stores. */
+async function realChecks(input: { id: string }) {
+  const { assertAgentRunScopeAuthorized, placeOfNewRun } = await import("../agent-run-serde");
+  await assertAgentRunScopeAuthorized({ ...input, stage: "create", runId: input.id } as never);
+  return placeOfNewRun(input as never);
+}
+
 describe("agent_run owner-only execute gate", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -242,7 +256,8 @@ describe("agent_run owner-only execute gate", () => {
     seedOwnerSession();
     // Default store state
     storeMock.readAgentVersionsByTemplate.mockResolvedValue([{ id: "ver-1" }]);
-    storeMock.createAgentRun.mockResolvedValue({
+    storeMock.createAgentRun.mockImplementation((async (input: { id: string }) => ({
+      ...(await realChecks(input)),
       id: "run-1",
       templateId: "tpl-1",
       status: "queued",
@@ -268,7 +283,7 @@ describe("agent_run owner-only execute gate", () => {
       completedAt: null,
       error: null,
       title: null,
-    });
+    })) as never);
     storeMock.readAgentTemplateById.mockResolvedValue({
       id: "tpl-1",
       name: "Test Template",
@@ -473,14 +488,18 @@ describe("agent_run owner-only execute gate", () => {
 
 // #3749: stamp every child from a VERIFIED run frame, never caller claims.
 describe("agent_run records its verified starter independently of an orchestrator parent", () => {
+  const STARTER_PLACE = JSON.stringify([{ tier: "organization", id: "org-1" }, { tier: "user", id: "owner-1" }]);
   beforeEach(() => {
     vi.clearAllMocks();
     authPolicyMock.enforceRunAccess.mockResolvedValue(undefined);
     authSessionMock.getAuthSession.mockResolvedValue(SESSION_WITH_ORG);
     authSessionMock.isPlatformAdmin.mockReturnValue(false);
-    // The creation is a stand-in here; the real one reads the place of the starter (run-creation-guard.test.ts).
+    // The insert is a stand-in; what the creation checks before it, and the place it stores, are real.
+    storeMock.createAgentRun.mockImplementation((async (input: { id: string; templateId: string }) => {
+      return { ...input, ...(await realChecks(input)), status: "queued" };
+    }) as never);
     runRowMock.readAgentRunRowForOrgWriteAuthority.mockImplementation(async (id: string) =>
-      id === "curator-3749" ? { orgId: "org-1", status: "running", oboCeiling: JSON.stringify([{ tier: "organization", id: "org-1" }]) } : null);
+      id === "curator-3749" ? { orgId: "org-1", status: "running", oboCeiling: STARTER_PLACE } : null);
   });
 
   it.each(["verified-seam", "signed-obo"] as const)("records each child for %s", async (source) => {
@@ -504,6 +523,9 @@ describe("agent_run records its verified starter independently of an orchestrato
       expect(input).not.toHaveProperty("parentRunId");
       // The creation reads the place of the run named here, so none is handed over (cinatra#7659).
       expect(input).not.toHaveProperty("parentOboCeiling");
+    }
+    for (const { value } of storeMock.createAgentRun.mock.results) {
+      expect(await value).toMatchObject({ startedByRunId: "curator-3749", parentRunId: null, oboCeiling: STARTER_PLACE });
     }
   });
 

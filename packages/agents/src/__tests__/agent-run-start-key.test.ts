@@ -132,6 +132,24 @@ const storeMock = vi.hoisted(() => ({
   resolveRunCoOwnerUserIds: vi.fn(async () => []),
 }));
 vi.mock("../store", () => storeMock);
+// The two reads of the creation's own checks: is the starter a run of this
+// organization, and who owns the agent. Answered from the table and the agent below.
+const dbReads = vi.hoisted(() => ({ rows: [] as { id: string; orgId: string }[], owner: {} as { ownerLevel?: string; ownerId?: string } }));
+vi.mock("../db", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../db")>();
+  const { PgDialect } = await import("drizzle-orm/pg-core");
+  const select = (fields?: Record<string, unknown>) => {
+    if (!fields || !(fields.ownerLevel || (fields.id && Object.keys(fields).length === 1))) return (actual.db.select as (f?: unknown) => unknown)(fields);
+    return { from: () => ({ where: (condition: Parameters<InstanceType<typeof PgDialect>["sqlToQuery"]>[0]) => ({
+      limit: async () => {
+        if (fields.ownerLevel) return [{ id: "tpl-1", orgId: null, creatorId: null, ...dbReads.owner }];
+        const [id, orgId] = new PgDialect().sqlToQuery(condition).params;
+        return dbReads.rows.filter((r) => r.id === id && r.orgId === orgId);
+      },
+    }) }) };
+  };
+  return { ...actual, db: new Proxy(actual.db, { get: (target, key) => (key === "select" ? select : Reflect.get(target, key)) }) };
+});
 // The starter run's raw ceiling column (cinatra#6285): read from the same
 // in-memory table below, so a stored value is seen exactly as it was written.
 const runRowMock = vi.hoisted(() => ({ readAgentRunRowForOrgWriteAuthority: vi.fn(async (_id: string): Promise<unknown> => null) }));
@@ -146,7 +164,7 @@ const authPolicyMock = vi.hoisted(() => ({
   enforceRunAccess: vi.fn(async () => undefined) as ReturnType<typeof vi.fn>,
   startFailureAnswer: vi.fn((err: unknown) => ({ error: `Run failed: ${err instanceof Error ? err.message : String(err)}` })),
 }));
-vi.mock("../auth-policy", () => authPolicyMock);
+vi.mock("../auth-policy", async (importOriginal) => ({ ...(await importOriginal<typeof import("../auth-policy")>()), ...authPolicyMock }));
 
 // ---------------------------------------------------------------------------
 // authz mock — for logAuditEvent
@@ -222,7 +240,11 @@ vi.mock("@/lib/mcp-pagination", () => ({
   decodeCursor: vi.fn(() => 0),
   buildListPage: vi.fn(() => ({ items: [], nextCursor: null })),
 }));
+const membership = vi.hoisted(() => ({ teams: [] as { id: string; name: string }[] }));
 vi.mock("@/lib/better-auth-db", () => ({
+  readOrgsWithTeamsForUser: vi.fn(async () => ["org-1", "org-2"].map((id) => ({ id, name: "", teams: membership.teams }))),
+  readProjectGrantsForUser: vi.fn(async () => []),
+  readUserIsPlatformAdmin: vi.fn(async () => false),
   readTeamsForUser: vi.fn(async () => []),
   readProjectsForUser: vi.fn(async () => []),
   readUserById: vi.fn(async () => null),
@@ -252,14 +274,24 @@ vi.mock("@/lib/agent-run-enqueue", async (importOriginal) => ({
 // ---------------------------------------------------------------------------
 type Row = { id: string; templateId: string; orgId: string; runBy: string | null; status: string; idempotencyKey: string | null };
 const rows: Row[] = [];
+dbReads.rows = rows;
 let inserts = 0;
+/** The place of each new run, as the real creation derives it and the row stores it. */
+const places: Array<{ id: string; place: Awaited<ReturnType<typeof import("../agent-run-serde").placeOfNewRun>> }> = [];
 
 function installRunTable(): void {
   rows.length = 0;
+  places.length = 0;
+  dbReads.owner = { ownerLevel: "organization", ownerId: "org-1" };
+  membership.teams = [];
   inserts = 0;
   storeMock.createAgentRun.mockImplementation((async (input: {
     id: string; templateId: string; orgId: string; runBy?: string; idempotencyKey?: string; initialStatus?: string;
   }) => {
+    // Real: a creation the writer refuses is refused here too.
+    const { assertAgentRunScopeAuthorized, placeOfNewRun } = await import("../agent-run-serde");
+    await assertAgentRunScopeAuthorized({ ...input, stage: "create", runId: input.id });
+    places.push({ id: input.id, place: await placeOfNewRun(input) });
     if (input.idempotencyKey) {
       const hit = rows.find((r) => r.idempotencyKey === input.idempotencyKey);
       if (hit) {
@@ -489,6 +521,8 @@ describe("agent_run optional idempotencyKey (cinatra#6285 step 4)", () => {
 
   it("the same key from another organization does not return the foreign run", async () => {
     const mine = await run({ idempotencyKey: "task-1" }, { org: "org-1" });
+    // Each organization has an agent of its own under this id; the creation refuses an agent of another one.
+    dbReads.owner = { ownerLevel: "organization", ownerId: "org-2" };
     const theirs = await run({ idempotencyKey: "task-1" }, { org: "org-2" });
     expect(theirs).not.toHaveProperty("alreadyStarted");
     expect(theirs.runId).not.toBe(mine.runId);
@@ -536,8 +570,8 @@ describe("agent_run optional idempotencyKey (cinatra#6285 step 4)", () => {
 // cinatra#6285: a rule project dispatch enforced is kept on the generic road.
 // A run started by another run is never wider than that run: the starter's
 // PERSISTED ceiling is the compose operand, read server-side. The store mock
-// below composes with the real shared primitive, so the minted chain is the
-// one createAgentRun would persist.
+// takes the place of a new run from the real function createAgentRun uses, so the
+// chain is the one it would persist, and what it refuses is refused here.
 describe("a run started by another run is never wider than that run", () => {
   type Chain = Array<{ tier: "user" | "team" | "organization" | "workspace" | "project"; id: string }>;
   const ORG = { tier: "organization", id: "org-1" } as const;
@@ -546,11 +580,9 @@ describe("a run started by another run is never wider than that run", () => {
   const signedFrame = (oboCeiling: Chain = TEAM_A) => ({
     delegatedActor: { delegation: "agent_run" as const, runId: STARTER, userId: "owner-1", orgId: "org-1", platformRole: "member" as const, oboCeiling },
   });
-  let childAnchor: Chain = [ORG];
-  const minted = new Map<string, Chain>();
-  // The place each creation composes onto: of the run it names, as the store reads it, else the one it hands over.
-  let composedOnto: Array<Chain | null> = [];
-  const createdWith = () => composedOnto;
+  // An agent of the organization, started by the run of the team.
+  const NARROWED: Chain = [ORG, { tier: "team", id: "team-a" }];
+  const stored = () => places.map(({ place }) => JSON.parse(place.oboCeiling!) as Chain);
 
   beforeAll(async () => {
     await import("../mcp/handlers");
@@ -562,25 +594,6 @@ describe("a run started by another run is never wider than that run", () => {
     seedOwnerSession();
     storeMock.readAgentVersionsByTemplate.mockResolvedValue([{ id: "ver-1" }]);
     installRunTable();
-    childAnchor = [ORG];
-    minted.clear();
-    composedOnto = [];
-    const { starterRunCeiling } = await import("../agent-run-serde");
-    const { composeOboCeilingChain, OboCeilingCompositionError } = await import("@cinatra-ai/mcp-server/obo-ceiling");
-    const insert = storeMock.createAgentRun.getMockImplementation()!;
-    storeMock.createAgentRun.mockImplementation((async (input: { id: string; templateId: string; orgId: string; startedByRunId?: string | null; parentOboCeiling?: Chain | null }) => {
-      let chain: Chain = childAnchor;
-      const above = await starterRunCeiling(input.startedByRunId ?? null, input.orgId, input.parentOboCeiling);
-      composedOnto.push(above);
-      if (above && above.length > 0) {
-        const composed = composeOboCeilingChain(above, childAnchor);
-        if (!composed.ok) throw new OboCeilingCompositionError(composed);
-        chain = composed.chain;
-      }
-      const row = await insert(input as never);
-      if (!minted.has(row.id)) minted.set(row.id, chain);
-      return row;
-    }) as never);
     // The starting run: a team-anchored agent run, live in the same organization.
     rows.push({ id: STARTER, templateId: "tpl-parent", orgId: "org-1", runBy: "owner-1", status: "running", idempotencyKey: null, oboCeiling: JSON.stringify(TEAM_A) } as never);
   });
@@ -597,18 +610,20 @@ describe("a run started by another run is never wider than that run", () => {
     // The frame claims a wider ceiling; the persisted chain of the starter decides.
     const child = await run({}, { frame: signedFrame([ORG]), oboCeiling: [ORG] });
     expect(child).toMatchObject({ status: "queued" });
-    expect(createdWith()).toEqual([TEAM_A]);
-    expect(minted.get(String(child.runId))).toEqual(expect.arrayContaining([{ tier: "team", id: "team-a" }, ORG]));
+    expect(stored()).toEqual([NARROWED]);
+    expect(places[0]).toMatchObject({ id: child.runId, place: { startedByRunId: STARTER, parentRunId: null } });
   });
 
   it("the verified run seam is narrowed the same way", async () => {
     const child = await run({}, { frame: { verifiedRunScopeId: STARTER } });
     expect(child).toMatchObject({ status: "queued" });
-    expect(createdWith()).toEqual([TEAM_A]);
+    expect(stored()).toEqual([NARROWED]);
   });
 
   it("a disjoint chain is refused and starts nothing", async () => {
-    childAnchor = [{ tier: "team", id: "team-b" }, ORG];
+    // The person is in the agent's team, so only the place of the starting run refuses.
+    dbReads.owner = { ownerLevel: "team", ownerId: "team-b" };
+    membership.teams = [{ id: "team-b", name: "" }];
     const refused = await run({}, { frame: signedFrame() });
     expect(refused).toEqual({ error: "The starting run's scope does not cover this agent. Nothing was started.", code: "AGENT_OBO_CEILING_DISJOINT" });
     expect(inserts).toBe(0);
@@ -641,10 +656,9 @@ describe("a run started by another run is never wider than that run", () => {
   it("a call outside a run frame is unchanged: no parent ceiling, the child's own anchor", async () => {
     const child = await run({});
     expect(child).toMatchObject({ status: "queued" });
-    expect(createdWith()).toEqual([null]);
+    expect(stored()).toEqual([[ORG]]);
     expect(storeMock.readAgentRunById).not.toHaveBeenCalled();
     expect(runRowMock.readAgentRunRowForOrgWriteAuthority).not.toHaveBeenCalled();
-    expect(minted.get(String(child.runId))).toEqual([ORG]);
   });
 
   it("the same start key from a run still answers with the first run", async () => {
@@ -653,9 +667,9 @@ describe("a run started by another run is never wider than that run", () => {
     expect(first).toMatchObject({ status: "queued" });
     expect(second).toMatchObject({ runId: first.runId, alreadyStarted: true });
     expect(inserts).toBe(1);
-    // Every start that reaches the store carries the starter ceiling.
-    expect(createdWith().length).toBeGreaterThan(0);
-    for (const ceiling of createdWith()) expect(ceiling).toEqual(TEAM_A);
+    // Every start that reaches the store is narrowed by the starter.
+    expect(stored().length).toBeGreaterThan(0);
+    for (const place of stored()) expect(place).toEqual(NARROWED);
   });
 });
 

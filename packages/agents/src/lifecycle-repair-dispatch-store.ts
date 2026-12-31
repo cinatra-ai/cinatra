@@ -87,7 +87,9 @@ import "server-only";
 
 import { and, asc, eq, isNotNull, or, sql } from "drizzle-orm";
 
-import { RunAboveHasNoPlaceError } from "./agent-run-serde";
+import { oboCeilingStartFailure, type RunAboveHasNoPlaceError } from "./agent-run-serde";
+import type { AgentTemplateScopeError } from "./auth-policy";
+import type { OboCeilingCompositionError } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { agentBuilderPool, db } from "./db";
 import { agentRuns, agentTemplates, artifactReviewGates, lifecycleRepair } from "./schema";
 import { advanceAgentRun, clearRunLifecycleMomentOrThrow, launchAgentRun } from "./lifecycle-coordinator";
@@ -110,6 +112,7 @@ import {
   REGENERATE_RUN_NOT_DECLARED_FORM,
 } from "./regenerate-segment";
 import { regenerateStepRoadDispatches } from "./regenerate-step-road";
+import { readOwnerContainmentResolver } from "./owner-containment-port";
 // cinatra#1940 P3 (Decision 2): the creation perimeter is now guarded — this
 // repair-delivery drain has no session, so it mints the SYSTEM
 // `agent-run-dispatch` authority (a caller the design's caller matrix did not
@@ -638,11 +641,8 @@ async function deliverRepair(row: typeof lifecycleRepair.$inferSelect): Promise<
         },
       });
     } catch (err) {
-      // The run it would work under has no valid place: no later pass changes that.
-      if (err instanceof RunAboveHasNoPlaceError) {
-        const escalated = await escalateRepair(row.id, "the run it would work under has no valid stored place");
-        return escalated ? "escalated" : "raced";
-      }
+      const refused = lastingRefusal(err);
+      if (refused) return endRefusedRepair(row, originatingRunBy, refused);
       // A concurrent drain won the insert — the delivery is already durable.
       if ((err as { code?: string } | null)?.code !== "23505") throw err;
     }
@@ -667,13 +667,57 @@ async function deliverRepair(row: typeof lifecycleRepair.$inferSelect): Promise<
     runBy: originatingRunBy,
     orgId: row.orgId,
   });
-  await enqueueAgentRun(
-    { runId },
-    { jobId: runId.replace(/:/g, "_"), actorContext },
-  );
+  try {
+    await enqueueAgentRun(
+      { runId },
+      { jobId: runId.replace(/:/g, "_"), actorContext },
+    );
+  } catch (err) {
+    // The enqueue asks again whether the agent admits the person: a run an earlier
+    // pass created can be refused here.
+    const refused = lastingRefusal(err);
+    if (!refused) throw err;
+    return endRefusedRepair(row, originatingRunBy, refused);
+  }
 
   const moved = await markRepairDispatched(row.id);
   return moved ? "dispatched" : "raced";
+}
+
+/**
+ * The recorded reason when a refusal of the repair run lasts, else null and the
+ * repair is tried again. By the KIND of the error (its name or code, which hold across
+ * bundles), never its text. Each of the three
+ * is a finding on stored rows; a read that failed throws its own error, not one of
+ * these. Everything else may pass: the database, the queue, an archived organization,
+ * and rows that changed between two reads, which the next pass meets at its own checks.
+ */
+function lastingRefusal(err: unknown): string | null {
+  const kind = err instanceof Error ? err.name : null;
+  if (kind === ("AgentTemplateScopeError" satisfies AgentTemplateScopeError["name"])) {
+    return `the agent does not admit the person the repair runs for (${(err as AgentTemplateScopeError).reason})`;
+  }
+  if (kind === ("RunAboveHasNoPlaceError" satisfies RunAboveHasNoPlaceError["name"])) return "the run it would work under has no valid stored place";
+  if (oboCeilingStartFailure(err)) {
+    // Two kinds of owner need a membership read; while its reader is not published yet, nothing was read.
+    const unread = (err as OboCeilingCompositionError).denial.reason === "unverified_owner_containment" && !readOwnerContainmentResolver();
+    return unread ? null : "the place of the run it would work under does not cover the agent";
+  }
+  return null;
+}
+
+/** End a repair whose run was refused for good: a run an earlier pass created is stopped first. */
+async function endRefusedRepair(
+  row: typeof lifecycleRepair.$inferSelect,
+  requester: string,
+  reason: string,
+): Promise<RepairDispatchOutcome> {
+  // A requester who left the organization since the check above ends it as that check does.
+  if (!(await resolveOrgRoleForUser(row.orgId, requester))) {
+    return (await escalateRepairOfRemovedRequester(row, "requested", requester)) ? "escalated" : "raced";
+  }
+  await stopLiveRun(repairRunId(row.id), row.orgId);
+  return (await escalateRepair(row.id, reason)) ? "escalated" : "raced";
 }
 
 /**

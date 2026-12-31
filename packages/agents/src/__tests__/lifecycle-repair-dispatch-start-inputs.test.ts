@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -18,7 +18,8 @@ const ports = vi.hoisted(() => ({
   readConditions: [] as unknown[],
   updateResults: [] as unknown[][],
   writes: [] as { values: Record<string, unknown>; condition?: unknown }[],
-  created: [] as { input: Record<string, unknown>; authority: unknown }[],
+  created: [] as { input: Record<string, unknown>; authority: unknown; place: unknown }[],
+  owner: { ownerLevel: "organization", ownerId: "repair-org" },
   role: "member" as "member" | undefined,
   createFailure: null as Error | null,
   queued: vi.fn(),
@@ -48,6 +49,8 @@ const ports = vi.hoisted(() => ({
   // People who are still members whatever `role` says (the requester's answer).
   members: new Set<string>(),
 }));
+// The run that filed the reviewed revision works for a place of its own.
+const PLACE_OF_PROVENANCE = vi.hoisted(() => JSON.stringify([{ tier: "organization", id: "repair-org" }, { tier: "project", id: "project-of-provenance" }]));
 vi.mock("server-only", () => ({}));
 // cinatra#4312 — an escalation CASes the repair and, in ONE transaction, carries a
 // declared review's latest decision; the transaction runs on this same fake, and the
@@ -83,6 +86,17 @@ vi.mock("../db", () => ({
   db: {
     async transaction(this: unknown, fn: (tx: unknown) => Promise<unknown>) { return fn(this); },
     select: (fields?: Record<string, unknown>) => {
+      // What the real creation reads: the owner of the agent, and the stored run above.
+      if (fields?.ownerLevel) {
+        const row = { id: "template-producing", orgId: "repair-org", creatorId: null, ...ports.owner };
+        return { from: () => ({ where: () => ({ limit: async () => [row] }) }) };
+      }
+      if (fields?.oboCeiling && fields.executionAttemptId) {
+        return { from: () => ({ where: (condition: Parameters<PgDialect["sqlToQuery"]>[0]) => ({ limit: async () => {
+          const provenance = new PgDialect().sqlToQuery(condition).params[0] === "provenance-run";
+          return [{ orgId: "repair-org", oboCeiling: provenance ? PLACE_OF_PROVENANCE : ports.producer.oboCeiling }];
+        } }) }) };
+      }
       if (fields?.anchor) {
         expect(fields).toEqual({ anchor: agentRuns.launchScopeAnchor });
         return { from: (table: unknown) => {
@@ -156,12 +170,16 @@ vi.mock("../store", (orig) => ({
     return store.readAgentRunLaunchScopeAnchor(id, orgId);
   },
   createAgentRun: async (input: Record<string, unknown>, authority: unknown) => {
+    // Real: everything the creation refuses before it writes. Only the insert is replaced.
+    const { assertAgentRunScopeAuthorized, placeOfNewRun } = await import("../agent-run-serde");
+    await assertAgentRunScopeAuthorized({ ...input, stage: "create", runId: input.id } as never);
+    const place = await placeOfNewRun(input as never);
     if (ports.createFailure) {
       const failure = ports.createFailure;
       ports.createFailure = null;
       throw failure;
     }
-    ports.created.push({ input, authority });
+    ports.created.push({ input, authority, place });
     return { id: input.id, orgId: input.orgId, runBy: input.runBy, status: input.initialStatus };
   },
   createAgentRunPendingInput: () => { throw new Error("Unexpected pending-input creation"); },
@@ -192,7 +210,7 @@ vi.mock("@/lib/auth-session", () => ({
   resolveOrgRoleForUser: vi.fn(async (_orgId: string, userId: string) => (ports.members.has(userId) ? "member" : ports.role)),
 }));
 vi.mock("@/lib/better-auth-db", () => ({
-  readOrgsWithTeamsForUser: async () => [{ id: "repair-org", teams: [] }],
+  readOrgsWithTeamsForUser: vi.fn(async () => [{ id: "repair-org", name: "", teams: [] as { id: string; name: string }[] }]),
   readProjectGrantsForUser: async () => [],
   readUserIsPlatformAdmin: async () => false,
 }));
@@ -256,7 +274,7 @@ function arrangeProducer(input: unknown, overrides: Record<string, unknown> = {}
   const row = pendingRepair();
   const template: Record<string, unknown> = { id: "template-producing", packageName: "@any-vendor/repair-producer" };
   if (lifecycleConfig !== undefined) template.lifecycleConfig = lifecycleConfig;
-  ports.producer = { templateId: "template-producing", orgId: "repair-org", runBy: "human-origin", oboCeiling: null,
+  ports.producer = { templateId: "template-producing", orgId: "repair-org", runBy: "human-origin", oboCeiling: JSON.stringify([{ tier: "organization", id: "repair-org" }]),
     inputParams: typeof input === "string" ? input : JSON.stringify(input), ...overrides };
   ports.reads = [[row], [ports.producer], [template], []];
   ports.updateResults = [[{ id: row.id }]];
@@ -268,7 +286,7 @@ function inputParams() {
 beforeEach(() => {
   ports.producer = { inputParams: "{}" };
   ports.reads = []; ports.readConditions = []; ports.updateResults = []; ports.writes = []; ports.created = [];
-  ports.role = "member"; ports.createFailure = null;
+  ports.role = "member"; ports.createFailure = null; ports.owner = { ownerLevel: "organization", ownerId: "repair-org" };
   ports.run = null; ports.transitions = []; ports.transitionFailure = null; ports.raceTo = null; ports.clears = []; ports.events = [];
   ports.claims = new Set(); ports.claimEvents = []; ports.clientsReleased = 0; ports.selected = []; ports.repairNow = new Map();
   ports.gate = null; ports.reviewed = null; ports.carried = []; ports.members = new Set();
@@ -321,22 +339,93 @@ describe("generic producing-run input inheritance", () => {
 });
 
 describe("input data cannot become repair authorization", () => {
-  it("a repair whose run above has no valid place is escalated, not tried again (cinatra#7659)", async () => {
-    const { RunAboveHasNoPlaceError } = await import("../agent-run-serde");
-    arrangeProducer({ custom: "kept" });
-    ports.createFailure = new RunAboveHasNoPlaceError("no place");
+  const TEAM_AGENT = { ownerLevel: "team", ownerId: "team-of-agent" };
+  const placeOf = (tier: string) => JSON.stringify([{ tier, id: "another" }, { tier: "organization", id: "repair-org" }]);
+  const inTeams = async (...ids: string[]) => {
+    const { readOrgsWithTeamsForUser } = await import("@/lib/better-auth-db");
+    vi.mocked(readOrgsWithTeamsForUser).mockResolvedValue([{ id: "repair-org", name: "", teams: ids.map((id) => ({ id, name: "" })) }]);
+  };
+  afterEach(() => inTeams());
+  // What the creation refuses for good (cinatra#7659). The refusals are the real ones.
+  it.each([
+    ["its run above has no valid place", { oboCeiling: null }, TEAM_AGENT, ["team-of-agent"], "no valid stored place"],
+    ["its run above works for another team", { oboCeiling: placeOf("team") }, TEAM_AGENT, ["team-of-agent"], "does not cover the agent"],
+    ["its person left the agent's team", {}, TEAM_AGENT, [], "does not admit the person the repair runs for (not_team_member)"],
+    ["its agent names no owner", {}, { ownerLevel: null as never, ownerId: "team-of-agent" }, [], "does not admit the person the repair runs for (unknown_scope)"],
+    ["its person left the agent's team and its run above has no valid place", { oboCeiling: null }, TEAM_AGENT, [], "does not admit the person the repair runs for (not_team_member)"],
+  ])("a repair is ended with its reason, not tried again: %s", async (_what, producer, owner, teams, reason) => {
+    arrangeProducer({ custom: "kept" }, producer);
+    ports.owner = owner;
+    await inTeams(...teams);
+    ports.reads.push([]); // no run of an earlier pass to stop
     expect(await dispatchPendingProducerRepairs()).toMatchObject({ dispatched: 0, failed: 0, escalated: 1 });
+    expect(ports.writes[0].values).toMatchObject({ status: "escalated", changeSummary: expect.stringContaining(reason) });
+    expect(ports.created).toEqual([]);
     expect(ports.queued).not.toHaveBeenCalled();
   });
 
+  it("a run above that works for a person outside the agent's team ends the repair, once membership can be read", async () => {
+    const { publishOwnerContainmentResolver } = await import("../owner-containment-port");
+    await inTeams("team-of-agent");
+    const arrange = () => {
+      arrangeProducer({ custom: "kept" }, { oboCeiling: placeOf("user") });
+      ports.owner = TEAM_AGENT;
+      ports.reads.push([]);
+    };
+    try {
+      arrange();
+      publishOwnerContainmentResolver(undefined);
+      expect(await dispatchPendingProducerRepairs()).toMatchObject({ failed: 1, escalated: 0 });
+      expect(ports.writes).toEqual([]);
+      arrange();
+      publishOwnerContainmentResolver(async () => []);
+      expect(await dispatchPendingProducerRepairs()).toMatchObject({ dispatched: 0, failed: 0, escalated: 1 });
+      expect(ports.writes[0].values).toMatchObject({ status: "escalated", changeSummary: expect.stringContaining("does not cover the agent") });
+      expect(ports.created).toEqual([]);
+    } finally {
+      publishOwnerContainmentResolver(undefined);
+    }
+  });
+
+  it("a run an earlier pass created is stopped when the queue refuses its person for good, and the repair ended", async () => {
+    const { AgentTemplateScopeError } = await import("../auth-policy");
+    arrangeProducer({ custom: "kept" });
+    ports.run = { status: "queued" };
+    ports.reads[3] = [{ id: repairRunId("repair-current"), status: "queued", inputParams: "{}", parentRunId: null }];
+    ports.reads.push([{ status: "queued" }]);
+    ports.queued.mockRejectedValueOnce(new AgentTemplateScopeError({ templateId: "template-producing", reason: "not_team_member", level: "team" }));
+    expect(await dispatchPendingProducerRepairs()).toMatchObject({ dispatched: 0, failed: 0, escalated: 1 });
+    expect(ports.run.status).toBe("stopped");
+    expect(ports.writes[0].values).toMatchObject({ status: "escalated", changeSummary: expect.stringContaining("not_team_member") });
+  });
+
+  it("a person who left the organization after the first check ends the repair as that check does", async () => {
+    arrangeProducer({ custom: "kept" });
+    vi.mocked(resolveOrgRoleForUser).mockResolvedValueOnce("member");
+    ports.role = undefined;
+    ports.reads.push([]);
+    expect(await dispatchPendingProducerRepairs()).toMatchObject({ dispatched: 0, failed: 0, escalated: 1 });
+    expect(ports.writes[0].values).toMatchObject({ status: "escalated", changeSummary: expect.stringContaining(dispatchStore.REPAIR_REQUESTER_LOST_ACCESS), endedNotice: "none" });
+  });
+
+  it("a repair whose creation met a failed read or write is tried again", async () => {
+    arrangeProducer({ custom: "kept" });
+    ports.createFailure = new Error("the database did not answer");
+    expect(await dispatchPendingProducerRepairs()).toMatchObject({ dispatched: 0, failed: 1, escalated: 0 });
+    expect(ports.writes).toEqual([]);
+  });
+
   it("keeps the server's human, organization, authority, producer and OBO ceiling outside inherited input data", async () => {
-    arrangeProducer({ instructions: "Old", orgId: "forged-org", runBy: "forged-user", authority: "forged-authority", parentRunId: "forged-parent", parentOboCeiling: "forged-place" });
+    const place = [{ tier: "organization", id: "repair-org" }, { tier: "user", id: "human-origin" }];
+    arrangeProducer({ instructions: "Old", orgId: "forged-org", runBy: "forged-user", authority: "forged-authority", parentRunId: "forged-parent", parentOboCeiling: "forged-place" },
+      { oboCeiling: JSON.stringify(place) });
     await dispatchPendingProducerRepairs();
     const created = ports.created[0];
     expect(created.input).toMatchObject({ orgId: "repair-org", runBy: "human-origin", parentRunId: "producer-original",
       templateId: "template-producing", idempotencyKey: "lifecycle-repair:repair-current", launchProducer: "lifecycle_repair" });
     // The place is read from the run named above, never handed over.
     expect(created.input.parentOboCeiling).toBeUndefined();
+    expect(created.place).toEqual({ parentRunId: "producer-original", startedByRunId: null, oboCeiling: JSON.stringify(place) });
     const authority = created.authority as { orgId: string; can: (capability: string) => boolean };
     expect(authority.orgId).toBe("repair-org");
     expect(authority.can("run.execute")).toBe(true);
@@ -467,6 +556,7 @@ describe("input data cannot become repair authorization", () => {
     expect(ports.created).toHaveLength(1);
     expect(ports.created[0].input).toMatchObject({ parentRunId: "provenance-run", runBy: "human-origin", orgId: "repair-org",
       launchScopeAnchor: { v: 1, kind: "team", id: "team-of-provenance-run" } });
+    expect(ports.created[0].place).toEqual({ parentRunId: "provenance-run", startedByRunId: null, oboCeiling: PLACE_OF_PROVENANCE });
     expect(inputParams()).toEqual(segmentInputs);
     expect(ports.queued).toHaveBeenCalledOnce();
     expect(ports.writes).toHaveLength(1);
@@ -1123,10 +1213,11 @@ describe("input data cannot become repair authorization", () => {
   it("isolates a failed creation so the next pending repair still dispatches", async () => {
     const first = pendingRepair({ id: "repair-first" });
     const second = pendingRepair({ id: "repair-second" });
-    const producer = { templateId: "template-producing", orgId: "repair-org", runBy: "human-origin", oboCeiling: null, inputParams: JSON.stringify({ custom: "retained" }) };
+    const producer = { templateId: "template-producing", orgId: "repair-org", runBy: "human-origin", oboCeiling: JSON.stringify([{ tier: "organization", id: "repair-org" }]), inputParams: JSON.stringify({ custom: "retained" }) };
     const template = { id: "template-producing", packageName: "@any-vendor/repair-producer" };
     ports.reads = [[first, second], [producer], [template], [], [producer], [template], []];
     ports.updateResults = [[{ id: "repair-second" }]];
+    ports.producer = producer;
     ports.createFailure = new Error("Isolated external persistence failure");
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     try {

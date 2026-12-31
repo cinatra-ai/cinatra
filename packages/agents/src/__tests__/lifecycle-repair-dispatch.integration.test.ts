@@ -662,10 +662,16 @@ describe.skipIf(!HAS_DB)("cinatra#2047 D-1 — the repair round-trip is reachabl
     expect(runs.rows.length).toBe(0);
   });
 
-  it("PLACE: a producing run without a valid stored place is escalated, never dispatched (cinatra#7659)", async () => {
+  // Each refusal is the real creation's own, on stored rows, and lasts: the repair ends with its reason.
+  it.each([
+    ["a producing run without a valid stored place", null, null, "no valid stored place"],
+    ["a person who is not in the agent's team, and no valid stored place", null, ["team", "team-left"], "does not admit the person the repair runs for (not_team_member)"],
+    ["a producing run that works for another person than the agent", [{ tier: "user", id: OUTSIDER_USER }, { tier: "organization", id: ORG }], ["user", MEMBER_USER], "does not cover the agent"],
+  ])("REFUSED FOR GOOD: %s is escalated, never dispatched (cinatra#7659)", async (_what, place, owner, reason) => {
     const templateId = await seedTemplate(`@cinatra-ai/declared-${randomUUID()}-agent`, MANIFEST_REPAIR_CAPABLE);
     const producerRunId = await seedRun(templateId);
-    await pool(`UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET obo_ceiling = NULL WHERE id=$1`, [producerRunId]);
+    await pool(`UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET obo_ceiling = $2 WHERE id=$1`, [producerRunId, place && JSON.stringify(place)]);
+    if (owner) await pool(`UPDATE "${q(TEST_SCHEMA)}"."agent_templates" SET owner_level = $2, owner_id = $3 WHERE id=$1`, [templateId, ...owner]);
     const ev = await produce({ producerRunId });
     await orch.sweepReviewOrchestration({ limit: 50 });
     const cr = await crStore.recordReviewSurfaceChangesRequested({
@@ -679,7 +685,7 @@ describe.skipIf(!HAS_DB)("cinatra#2047 D-1 — the repair round-trip is reachabl
 
     expect(await dispatchStore.dispatchPendingProducerRepairs()).toMatchObject({ dispatched: 0, failed: 0 });
     const row = await repairRow(cr.repairId);
-    expect(dispatchStore.dispatchEscalationReason({ status: row!.status, changeSummary: row!.change_summary })).toContain("no valid stored place");
+    expect(dispatchStore.dispatchEscalationReason({ status: row!.status, changeSummary: row!.change_summary })).toContain(reason);
     const runs = await pool(`SELECT id FROM "${q(TEST_SCHEMA)}"."agent_runs" WHERE id=$1`, [dispatchStore.repairRunId(cr.repairId)]);
     expect(runs.rows).toEqual([]);
   });

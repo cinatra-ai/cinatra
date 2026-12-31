@@ -67,6 +67,10 @@ vi.mock("../lifecycle-coordinator", async (orig) => {
     launchAgentRun: vi.fn(async (input: {
       create: { input: { id: string; parentRunId?: string | null; inputParams?: { lifecycleRepairRequest?: { findings?: { message?: string }[] } } } };
     }) => {
+      // Real: what the creation refuses before it writes (cinatra#7659).
+      const { assertAgentRunScopeAuthorized, placeOfNewRun } = await import("../agent-run-serde");
+      await assertAgentRunScopeAuthorized({ ...input.create.input, stage: "create", runId: input.create.input.id } as never);
+      await placeOfNewRun(input.create.input as never);
       const parentRunId = input.create.input.parentRunId ?? null;
       const parentStatus = parentRunId && ctl.statusOf ? await ctl.statusOf(parentRunId) : null;
       const feedback = input.create.input.inputParams?.lifecycleRepairRequest?.findings?.[0]?.message ?? null;
@@ -99,7 +103,7 @@ vi.mock("@/lib/auth-session", async (orig) => ({
 }));
 vi.mock("@/lib/authz/build-actor-context-from-run", async (orig) => ({
   ...(await orig<typeof import("@/lib/authz/build-actor-context-from-run")>()),
-  buildActorContextFromRun: vi.fn(async () => ({})),
+  buildActorContextFromRun: vi.fn(async () => ({ principalType: "HumanUser", principalId: USER, organizationId: ORG })),
 }));
 
 const TEST_SCHEMA = `cinatra_test_declared_cr_4245_${process.pid}`;

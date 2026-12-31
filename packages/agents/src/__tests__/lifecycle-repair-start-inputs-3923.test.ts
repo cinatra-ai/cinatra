@@ -14,7 +14,8 @@ const ports = vi.hoisted(() => ({
   producer: {} as Record<string, unknown>,
   updateResults: [] as unknown[][],
   writes: [] as { values: Record<string, unknown>; condition?: unknown }[],
-  created: [] as { input: Record<string, unknown>; authority: unknown }[],
+  created: [] as { input: Record<string, unknown>; authority: unknown; place: unknown }[],
+  owner: { ownerLevel: "organization", ownerId: "repair-org" },
   role: "member" as "member" | undefined,
   createFailure: null as Error | null,
   queued: vi.fn(),
@@ -62,6 +63,14 @@ vi.mock("../db", () => ({
   db: {
     async transaction(this: unknown, fn: (tx: unknown) => Promise<unknown>) { return fn(this); },
     select: (fields?: Record<string, unknown>) => {
+      // What the real creation reads: the owner of the agent, and the stored run above.
+      if (fields?.ownerLevel) {
+        const row = { id: "template-producing", orgId: "repair-org", creatorId: null, ...ports.owner };
+        return { from: () => ({ where: () => ({ limit: async () => [row] }) }) };
+      }
+      if (fields?.oboCeiling && fields.executionAttemptId) {
+        return { from: () => ({ where: () => ({ limit: async () => [{ orgId: "repair-org", oboCeiling: ports.producer.oboCeiling }] }) }) };
+      }
       if (fields?.anchor) {
         expect(fields).toEqual({ anchor: agentRuns.launchScopeAnchor });
         return { from: (table: unknown) => {
@@ -110,12 +119,16 @@ vi.mock("../store", (orig) => ({
     return store.readAgentRunLaunchScopeAnchor(id, orgId);
   },
   createAgentRun: async (input: Record<string, unknown>, authority: unknown) => {
+    // Real: everything the creation refuses before it writes. Only the insert is replaced.
+    const { assertAgentRunScopeAuthorized, placeOfNewRun } = await import("../agent-run-serde");
+    await assertAgentRunScopeAuthorized({ ...input, stage: "create", runId: input.id } as never);
+    const place = await placeOfNewRun(input as never);
     if (ports.createFailure) {
       const failure = ports.createFailure;
       ports.createFailure = null;
       throw failure;
     }
-    ports.created.push({ input, authority });
+    ports.created.push({ input, authority, place });
     return { id: input.id, orgId: input.orgId, runBy: input.runBy, status: input.initialStatus };
   },
   createAgentRunPendingInput: () => { throw new Error("Unexpected pending-input creation"); },
@@ -241,7 +254,7 @@ function arrangeProducer(input: unknown, overrides: Record<string, unknown> = {}
   const row = pendingRepair();
   const template: Record<string, unknown> = { id: "template-producing", packageName: "@any-vendor/repair-producer" };
   if (lifecycleConfig !== undefined) template.lifecycleConfig = lifecycleConfig;
-  ports.producer = { templateId: "template-producing", runBy: "human-origin", oboCeiling: null,
+  ports.producer = { templateId: "template-producing", runBy: "human-origin", oboCeiling: JSON.stringify([{ tier: "organization", id: "repair-org" }]),
     inputParams: typeof input === "string" ? input : JSON.stringify(input), ...overrides };
   ports.reads = [[row], [ports.producer], [template], [],
     // cinatra#6007: the end of a repair whose requester lost access reads the
@@ -276,7 +289,7 @@ function schemaForRoot(contract: typeof producerContracts[number]) {
 beforeEach(() => {
   ports.producer = { inputParams: "{}" };
   ports.reads = []; ports.updateResults = []; ports.writes = []; ports.created = [];
-  ports.role = "member"; ports.createFailure = null;
+  ports.role = "member"; ports.createFailure = null; ports.owner = { ownerLevel: "organization", ownerId: "repair-org" };
   ports.claims = new Set(); ports.claimEvents = []; ports.clientsReleased = 0; ports.carried = [];
   vi.clearAllMocks();
 });
@@ -487,10 +500,11 @@ describe("input data cannot become repair authorization", () => {
   it("isolates a failed creation so the next pending repair still dispatches", async () => {
     const first = pendingRepair({ id: "repair-first" });
     const second = pendingRepair({ id: "repair-second" });
-    const producer = { templateId: "template-producing", runBy: "human-origin", oboCeiling: null, inputParams: JSON.stringify({ custom: "retained" }) };
+    const producer = { templateId: "template-producing", runBy: "human-origin", oboCeiling: JSON.stringify([{ tier: "organization", id: "repair-org" }]), inputParams: JSON.stringify({ custom: "retained" }) };
     const template = { id: "template-producing", packageName: "@any-vendor/repair-producer" };
     ports.reads = [[first, second], [producer], [template], [], [producer], [template], []];
     ports.updateResults = [[{ id: "repair-second" }]];
+    ports.producer = producer;
     ports.createFailure = new Error("Isolated external persistence failure");
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
