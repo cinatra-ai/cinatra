@@ -1,6 +1,8 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { A2UiMessage } from "../a2ui-messages";
 import { A2UI_FRAME_MAX_BYTES } from "../a2ui-messages";
+import { readA2UiFrame } from "../a2ui-messages";
+import { readA2UiSurface } from "../a2ui-surface-reader";
 import { A2UiAdapter, __disconnectSharedA2UiPublisher, publishA2UiEvent } from "../a2ui-adapter";
 import { translateChoiceStepToA2Ui, type ChoiceStepDeclaration } from "../a2ui-choice-translator";
 
@@ -107,5 +109,49 @@ describe("cinatra#5680 — the A2UI publisher bounds a frame's bytes", () => {
     expect((messages[2] as { updateDataModel: { value: unknown } }).updateDataModel.value).toEqual({ selection: declaration.selection, read: "failed", rows: [] });
     const texts = (messages[1] as { updateComponents: { components: Array<{ text?: string }> } }).updateComponents.components.map((c) => c.text);
     expect(texts).toContain("This list could not be read.");
+  });
+});
+
+describe("cinatra#7457 — the publisher gives no picker for a list the surface reader refuses", () => {
+  type Row = { id: string; title: string; detail?: string };
+  const long = (n: number) => "x".repeat(n);
+  const rowsOf = (n: number): Row[] => Array.from({ length: n }, (_, i) => ({ id: `p-${i}`, title: `Plinth ${i}` }));
+
+  async function published(rows: Row[], step: Partial<ChoiceStepDeclaration> = {}) {
+    const { messages, adapter } = choiceAdapter();
+    adapter.onInterrupt({}, "x", { rowsIn: rows }, "t1", undefined, { declaration: { ...declaration, ...step }, rows });
+    await flush();
+    return {
+      read: (messages[2] as { updateDataModel: { value: { read: string } } }).updateDataModel.value.read,
+      shown: readA2UiSurface(messages.map((m) => readA2UiFrame(m, RUN))).ok,
+    };
+  }
+
+  it.each<{ what: string; rows: Row[]; step?: Partial<ChoiceStepDeclaration> }>([
+    { what: "200 rows", rows: rowsOf(200) },
+    { what: "a row id of 128 characters", rows: [{ id: long(128), title: "Plinth" }] },
+    { what: "a title of 2000 characters", rows: [{ id: "p-1", title: long(2000) }] },
+    { what: "a detail of 2000 characters", rows: [{ id: "p-1", title: "Plinth", detail: long(2000) }] },
+    { what: "a question of 2000 characters", rows: rowsOf(1), step: { question: long(2000) } },
+    { what: "a button label of 2000 characters", rows: rowsOf(1), step: { submitLabel: long(2000) } },
+  ])("$what: the picker is published and the reader shows it", async ({ rows, step }) => {
+    expect(await published(rows, step)).toEqual({ read: "ok", shown: true });
+  });
+
+  it.each<{ what: string; rows: Row[]; step?: Partial<ChoiceStepDeclaration> }>([
+    { what: "201 rows", rows: rowsOf(201) },
+    { what: "a row id of 129 characters", rows: [{ id: long(129), title: "Plinth" }] },
+    { what: "a title of 2001 characters", rows: [{ id: "p-1", title: long(2001) }] },
+    { what: "a detail of 2001 characters", rows: [{ id: "p-1", title: "Plinth", detail: long(2001) }] },
+  ])("$what: the failed read is published and the reader shows it", async ({ rows, step }) => {
+    expect(await published(rows, step)).toEqual({ read: "failed", shown: true });
+  });
+
+  // The failed-read surface holds the question too, so the reader refuses it; no picker goes out.
+  it.each<{ what: string; step: Partial<ChoiceStepDeclaration> }>([
+    { what: "a question of 2001 characters", step: { question: long(2001) } },
+    { what: "a button label of 2001 characters", step: { submitLabel: long(2001) } },
+  ])("$what: no picker is published", async ({ step }) => {
+    expect((await published(rowsOf(1), step)).read).toBe("failed");
   });
 });

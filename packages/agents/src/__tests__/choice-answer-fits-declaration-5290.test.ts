@@ -92,14 +92,15 @@ vi.mock("../wayflow-run-token-carrier", () => ({ mintResumeRunTokenMetadata: vi.
 
 const sendTask = vi.hoisted(() => vi.fn());
 /** The run log as the pause's published choice surface leaves it. */
-const runLog = vi.hoisted(() => ({ events: [] as Array<Record<string, unknown>>, fails: false }));
+const runLog = vi.hoisted(() => ({ events: [] as Array<Record<string, unknown>>, fails: false, asked: [] as unknown[][] }));
 vi.mock("@cinatra-ai/a2a", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   createExternalA2AClient: vi.fn(async () => ({ sendTask })),
   resolveRunIdByWayflowTaskId: vi.fn(async () => null),
   resolveLatestWayflowGateTaskId: vi.fn(async () => null),
   resolveWayflowGateNodeClaim: vi.fn(async () => null),
-  readRecentRunEventsReverse: async () => {
+  readRecentRunEventsReverse: async (...asked: unknown[]) => {
+    runLog.asked.push(asked);
     if (runLog.fails) throw new Error("the run log cannot be read");
     return runLog.events.map((event, i) => ({ id: `${i}-0`, event })).reverse();
   },
@@ -163,6 +164,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   runLog.events = [];
   runLog.fails = false;
+  runLog.asked = [];
   row.status = "pending_approval";
   gate.values = { stepNumber: 2 };
   gate.node = null;
@@ -453,13 +455,13 @@ describe("a paused step that cannot be identified in a flow that declares a choi
   });
 
   /** The record is missing, the node is verified, and the run log holds the surface the pause published. */
-  async function publishedWithoutRecord(rows: Array<{ id: string; title: string }> | null) {
+  async function publishedWithoutRecord(rows: Array<{ id: string; title: string }> | null, taskId = "task-5290") {
     useStep({ selection: "one", minSelected: 1 });
     gate.absent = true;
     gate.node = "pick-quills";
     const { buildA2UiChoiceSurface } = await import("@cinatra-ai/agent-ui-protocol/server");
     const { a2uiGateSurfaceId } = await import("@cinatra-ai/agent-ui-protocol");
-    const { surface } = buildA2UiChoiceSurface(a2uiGateSurfaceId("run-5290", "wayflow-task-5290"), {
+    const { surface } = buildA2UiChoiceSurface(a2uiGateSurfaceId("run-5290", `wayflow-${taskId}`), {
       declaration: { selection: "one", minSelected: 1, question: "Which quill?", rowsFrom: "quills", emptyText: "None.", submitLabel: "Pick" },
       rows,
     } as never);
@@ -468,6 +470,42 @@ describe("a paused step that cannot be identified in a flow that declares a choi
 
   it("with a missing record, a pick of a row the published surface offers goes on", async () => {
     await publishedWithoutRecord([{ id: "q1", title: "Quill one" }]);
+    await approveReviewTaskInternal("wayflow-task-5290", "reader-a", answer([{ id: "q1", title: "Quill one" }]));
+    expect(sendTask).toHaveBeenCalledTimes(1);
+    const { A2UI_FRAME_MAX_BYTES } = await import("@cinatra-ai/agent-ui-protocol");
+    expect(runLog.asked[0]).toEqual(["run-5290", 300, { maxA2uiEntryBytes: A2UI_FRAME_MAX_BYTES }]);
+  });
+
+  it("with a missing record, the surface of another pause of the run offers no row", async () => {
+    await publishedWithoutRecord([{ id: "q1", title: "Quill one" }], "task-earlier");
+    await expectRefused(answer([{ id: "q1", title: "Quill one" }]), /cannot be identified, so the answer cannot be checked/);
+  });
+
+  it("with a missing record, a later surface of another pause does not hide the rows of this one", async () => {
+    await publishedWithoutRecord([{ id: "q9", title: "Quill nine" }], "task-later");
+    const later = runLog.events;
+    await publishedWithoutRecord([{ id: "q1", title: "Quill one" }]);
+    runLog.events = [...runLog.events, ...later];
+    await approveReviewTaskInternal("wayflow-task-5290", "reader-a", answer([{ id: "q1", title: "Quill one" }]));
+    expect(sendTask).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { what: "a row of the newest list", id: "q2", title: "Quill two", sends: 1 },
+    { what: "a row only the older list had", id: "q1", title: "Quill one", sends: 0 },
+  ])("with a missing record and a surface updated with another list, $what is sent $sends times", async ({ id, title, sends }) => {
+    await publishedWithoutRecord([{ id: "q2", title: "Quill two" }]);
+    const newer = runLog.events.slice(1);
+    await publishedWithoutRecord([{ id: "q1", title: "Quill one" }]);
+    runLog.events = [...runLog.events, ...newer];
+    if (sends === 0) await expectRefused(answer([{ id, title }]), /not one of the step's rows/);
+    else await approveReviewTaskInternal("wayflow-task-5290", "reader-a", answer([{ id, title }]));
+    expect(sendTask).toHaveBeenCalledTimes(sends);
+  });
+
+  it("a marked record without a step number finds its step by the signed node when the claim is gone", async () => {
+    useStep({ selection: "one", minSelected: 1 });
+    gate.values = {};
     await approveReviewTaskInternal("wayflow-task-5290", "reader-a", answer([{ id: "q1", title: "Quill one" }]));
     expect(sendTask).toHaveBeenCalledTimes(1);
   });
@@ -534,6 +572,18 @@ describe("a paused step that cannot be identified in a flow that declares a choi
     useStep({ selection: "one", minSelected: 1 });
     gate.rows = [{ id, title }];
     const picked = answer([{ id, title }]);
+    if (sends === 0) await expectRefused(picked, /not one of the step's rows/);
+    else await approveReviewTaskInternal("wayflow-task-5290", "reader-a", picked);
+    expect(sendTask).toHaveBeenCalledTimes(sends);
+  });
+
+  it.each([
+    { length: 2000, sends: 1 },
+    { length: 2001, sends: 0 },
+  ])("a pick of a row with a detail of $length characters is sent $sends times, as the screen shows its rows", async ({ length, sends }) => {
+    useStep({ selection: "one", minSelected: 1 });
+    gate.rows = [{ id: "q1", title: "Quill one", detail: "d".repeat(length) } as { id: string; title: string }];
+    const picked = answer([{ id: "q1", title: "Quill one" }]);
     if (sends === 0) await expectRefused(picked, /not one of the step's rows/);
     else await approveReviewTaskInternal("wayflow-task-5290", "reader-a", picked);
     expect(sendTask).toHaveBeenCalledTimes(sends);
