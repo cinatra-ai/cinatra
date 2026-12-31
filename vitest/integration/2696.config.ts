@@ -48,6 +48,7 @@ export default defineConfig({
     include: [
       "src/lib/__tests__/integration/extension-uninstall-order.integration.test.ts",
       "src/lib/__tests__/install-semantics-write-path.integration.test.ts",
+      "src/lib/__tests__/install-semantics-agent-place.integration.test.ts",
       "src/lib/__tests__/install-semantics-connector-substrate.integration.test.ts",
       "src/lib/__tests__/install-semantics-lifecycle-row-identity.integration.test.ts",
       "src/lib/__tests__/install-semantics-reanchor.integration.test.ts",
