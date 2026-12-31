@@ -210,6 +210,36 @@ export async function resolvePublishDecisionCardStateForActor(input: {
   return publishDecisionCardStateForRun(run, input.who);
 }
 
+/** A run waits at its publish card: for the first answer, or, once allowed, for Allow again (`allowAgain`). */
+export type PublishStepWait = { allowAgain: boolean; mayDecide: boolean };
+
+/**
+ * Does this run wait at its publish card, and may this reader decide there? For the assistant of a prompt window
+ * (cinatra#7458), on a run the caller already read through the access door. The conditions are the card's own
+ * (`cardStateForRun`), with one difference: null says that the run does not wait there, and a reading that cannot tell
+ * THROWS. The card draws nothing in both cases, but an assistant must not take a failed read for "does not wait".
+ * `mayDecide` is the card's own: a check that fails is a no.
+ */
+export async function readPublishStepWait(run: AgentRunRecord, who: PublishDecisionCardActor): Promise<PublishStepWait | null> {
+  const decision = await readLatestDecisionForRun(run.id);
+  if (decision?.status === "parked") {
+    if (run.status !== "pending_approval" && run.status !== "running") return null;
+  } else if (decision?.status === "released") {
+    const end = await readAllowedRunEnd(run.id, decision.id);
+    if (end === "ended_unchanged") return null;
+    const awaits = end === null ? null : await releasedPublishAwaitsResume(run, decision);
+    if (awaits === null) throw new Error("Whether the run waits at its publish card cannot be told.");
+    if (!awaits) return null;
+  } else {
+    return null;
+  }
+  const mayDecide = await enforcePublishDecisionAccess({ runId: run.id, actorContext: who.actor, roleHints: who.roleHints }).then(
+    () => true,
+    () => false,
+  );
+  return { allowAgain: decision.status === "released", mayDecide };
+}
+
 // ---------------------------------------------------------------------------
 // THE CARD'S ANSWER (cinatra#4758): Allow and Do not allow, for one verified actor. No second approval core: Allow is
 // approvePublishDecision and Do not allow is declinePublishDecision, the roads that check run.execute then
