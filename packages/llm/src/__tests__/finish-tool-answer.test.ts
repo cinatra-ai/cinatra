@@ -11,6 +11,7 @@
 // red-first-pin: for stream without file forms neither reads nor changes a frozen tool before the connector has the tools
 // red-first-pin: for stream without file forms neither reads nor changes a search before the connector has the tools
 // red-first-pin: for stream without file forms neither reads nor changes a shell before the connector has the tools
+// red-first-pin: for generate hands over a getter of the input's own, which runs at each read and not before, without file forms
 // red-first-pin: generateWithFileInput takes no tools and gets the input of the caller
 // red-first-pin: generateFromMediaFile takes no tools and gets the input of the caller
 import { describe, expect, it, vi } from "vitest";
@@ -31,6 +32,8 @@ type Input = Record<string, unknown> & { tools: LlmTool[]; finishToolAnswer?: Ll
 
 /** The fields that core may set on a call; every other one is the caller's. */
 const OF_CORE = ["finishToolAnswer", "onUsageData"];
+/** A text of counted numbers of this length, so that a cut shows which part it kept. */
+const long = (length: number) => Array.from({ length: Math.ceil(length / 7) }, (_none, at) => String(at).padStart(6, "0")).join(" ").padEnd(length, "-").slice(0, length);
 const textAnswer = (text: string) => ({ answer: [{ type: "text", text }], message: [] });
 /** The answer of core for each kind of result. The text of a connector stays as it is for the shell and the sandbox. */
 const RESULTS: [result: () => unknown, text: string][] = [
@@ -94,6 +97,15 @@ function namesOf(input: object): Set<PropertyKey> {
   return names;
 }
 
+/** What a read gives, an error included. */
+function readOf(from: object, name: PropertyKey): unknown {
+  try {
+    return Reflect.get(from, name);
+  } catch (error) {
+    return String(error);
+  }
+}
+
 /** The function that core gives a call whose caller brings nothing. It is one for all calls. */
 async function functionOfCore(road: Road): Promise<unknown> {
   let given: unknown;
@@ -130,7 +142,13 @@ async function seenBy(road: Road | (typeof NO_TOOLS)[number], input: Input, tool
       for (const tool of input.tools) expectAnswersOfCore(finish!.value, (behind.get(tool) as LlmTool | undefined) ?? tool);
     }
     sameState(before, stateOf(input));
-    for (const [key, field] of fields) if ("value" in field) expect(given[key], key).toBe(field.value);
+    for (const name of names) {
+      if (OF_CORE.includes(String(name))) continue;
+      const [ofCall, ofInput] = [readOf(given, name), readOf(input, name)];
+      // A method of the class runs on the input through a function of the call.
+      if (typeof ofInput === "function" && !Object.hasOwn(input, name)) expect(ofCall, String(name)).toBeTypeOf("function");
+      else expect(ofCall, String(name)).toBe(ofInput);
+    }
     // No field is new but the ones that core sets here, listed or not.
     const set = [...(hasFunction ? ["finishToolAnswer"] : []), ...(road === "stream" ? ["onUsageData"] : [])];
     expect(Reflect.ownKeys(given).filter((key) => !names.has(key) && !set.includes(String(key)))).toEqual([]);
@@ -286,6 +304,30 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     expect(typeof given.finishToolAnswer).toBe(forms ? "function" : "undefined");
   });
 
+  it.each([
+    ["with file forms", FORMS],
+    ["without file forms", undefined],
+  ])("hands over a getter of the input's own, which runs at each read and not before, %s", async (_forms, forms) => {
+    let reads = 0;
+    const input = { tools: [plain(1)], get prompt() { return `read ${reads += 1}`; }, get later() { return this.tools; } };
+    const readsBefore: number[] = [];
+    const adapter = {
+      provider: "test",
+      defaultModel: "m-1",
+      toolAnswerInput: forms,
+      [road]: async (given: Input) => {
+        readsBefore.push(reads);
+        expect(given.prompt).toBe("read 1");
+        expect(given.prompt).toBe("read 2");
+        expect(given.later).toBe(input.tools);
+        expect(Object.keys(given).slice(-3)).toEqual(expect.arrayContaining(["prompt", "later"]));
+        expect(typeof given.finishToolAnswer).toBe(forms ? "function" : "undefined");
+      },
+    };
+    await (meterLlmProviderAdapter(adapter as unknown as LlmProviderAdapter)[road] as (input: unknown) => Promise<unknown>)(input);
+    expect(readsBefore).toEqual([0]);
+  });
+
   it("hands over a field of the input's own that is named constructor", async () => {
     const input = { tools: [plain(1)], constructor: "of the caller" } as unknown as Input;
     const given = await seenBy(road, input, FORMS);
@@ -307,9 +349,7 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
         for (const name of Reflect.ownKeys(given)) {
           if (name === key) continue;
           for (const [part, is] of Object.entries(Reflect.getOwnPropertyDescriptor(given, name)!)) all.set(`${String(name)} ${part}`, is);
-          let read: unknown;
-          try { read = Reflect.get(given, name); } catch (error) { read = String(error); }
-          all.set(`${String(name)} read`, read);
+          for (const [place, is] of stateOf([readOf(given, name)])) all.set(`${String(name)} read ${place}`, is);
         }
         return all;
       };
@@ -349,18 +389,18 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
   });
 
   it("gives a text of 40,000 characters whole, and cuts a longer one at the common limit", async () => {
-    expect(await answerOf(road, plain("x".repeat(40_000)))).toEqual({
-      answer: [{ type: "text", text: `"${"x".repeat(40_000)}"` }],
+    expect(await answerOf(road, plain(long(40_000)))).toEqual({
+      answer: [{ type: "text", text: `"${long(40_000)}"` }],
       message: [],
     });
     // Its JSON is 60,000 characters long, which is the limit itself.
-    expect(await answerOf(road, plain("x".repeat(59_998)))).toEqual(textAnswer(`"${"x".repeat(59_998)}"`));
-    expect(await answerOf(road, plain("x".repeat(59_999)))).toEqual(
-      textAnswer(`"${"x".repeat(59_999)}\nThe tool answer was cut. Showing 60000 of 60001 characters.`),
+    expect(await answerOf(road, plain(long(59_998)))).toEqual(textAnswer(`"${long(59_998)}"`));
+    expect(await answerOf(road, plain(long(59_999)))).toEqual(
+      textAnswer(`"${long(59_999)}\nThe tool answer was cut. Showing 60000 of 60001 characters.`),
     );
     // The JSON of the text starts with a quotation mark, which counts.
-    const text = `"${"x".repeat(59_999)}\nThe tool answer was cut. Showing 60000 of 70002 characters.`;
-    expect(await answerOf(road, plain("x".repeat(70_000)))).toEqual({ answer: [{ type: "text", text }], message: [] });
+    const text = `"${long(59_999)}\nThe tool answer was cut. Showing 60000 of 70002 characters.`;
+    expect(await answerOf(road, plain(long(70_000)))).toEqual({ answer: [{ type: "text", text }], message: [] });
   });
 
   it.each<[string, LlmTool]>([
@@ -370,11 +410,11 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     const { finishToolAnswer } = await seenBy(road, { tools: [tool] }, FORMS);
     expect(finishToolAnswer).toBeTypeOf("function");
     expect(finished(finishToolAnswer!, tool, '# A "skill"\n')).toEqual({ answer: [{ type: "text", text: '# A "skill"\n' }], message: [] });
-    const text = `${"x".repeat(60_000)}\nThe tool answer was cut. Showing 60000 of 70000 characters.`;
-    expect(finished(finishToolAnswer!, tool, "x".repeat(70_000))).toEqual({ answer: [{ type: "text", text }], message: [] });
-    expect(finished(finishToolAnswer!, tool, "x".repeat(60_000))).toEqual(textAnswer("x".repeat(60_000)));
-    expect(finished(finishToolAnswer!, tool, "x".repeat(60_001))).toEqual(
-      textAnswer(`${"x".repeat(60_000)}\nThe tool answer was cut. Showing 60000 of 60001 characters.`),
+    const text = `${long(60_000)}\nThe tool answer was cut. Showing 60000 of 70000 characters.`;
+    expect(finished(finishToolAnswer!, tool, long(70_000))).toEqual({ answer: [{ type: "text", text }], message: [] });
+    expect(finished(finishToolAnswer!, tool, long(60_000))).toEqual(textAnswer(long(60_000)));
+    expect(finished(finishToolAnswer!, tool, long(60_001))).toEqual(
+      textAnswer(`${long(60_000)}\nThe tool answer was cut. Showing 60000 of 60001 characters.`),
     );
     // A result that is no text yet becomes its JSON.
     const outputs = [{ stdout: "out", stderr: "", outcome: { type: "exit", exitCode: 0 } }];
@@ -385,7 +425,7 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
   });
 
   it("changes nothing for a connector that states no file forms", async () => {
-    const tool = plain("x".repeat(9_000));
+    const tool = plain(long(9_000));
     const { execute } = tool as Extract<LlmTool, { name: string }>;
     const tools = [tool];
     const input: Input = { tools, model: "m-2", system: "Be brief" };
@@ -401,7 +441,7 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     expect(given.tools[0]).toBe(tool);
     expect(input).toStrictEqual({ tools: [{ ...plain(1), execute }], model: "m-2", system: "Be brief" });
     expect((given.tools[0] as { execute: unknown }).execute).toBe(execute);
-    expect(await execute({})).toBe("x".repeat(9_000));
+    expect(await execute({})).toBe(long(9_000));
     expect(Object.keys(input)).toEqual(["tools", "model", "system"]);
   });
 
