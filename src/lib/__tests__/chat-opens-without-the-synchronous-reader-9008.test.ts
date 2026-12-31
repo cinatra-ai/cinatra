@@ -46,6 +46,7 @@ const outcome = (read: Promise<unknown>) => read.catch(String);
 const list = async (): Promise<unknown> => (await handleListAssistantThreads()).json();
 const summary = (id: string, day: string) => ({
   id, title: `chat ${day}`, createdAt: `2026-01-${day}T00:00:00.000Z`, updatedAt: `2026-01-${day}T00:00:00.000Z`,
+  assistantPackage: "@example/helper", instanceId: null,
 });
 
 beforeEach(() => {

@@ -314,3 +314,24 @@ describe("editAndResend carries the SERVER's name for a turn with no mirror row"
     expect(saved[0].removedRunIds).toBeUndefined();
   });
 });
+
+it("a third edit leaves out both earlier ones, also the first when that is shown while the third still waits", async () => {
+  // red-first-expect: to deeply equal
+  let shown = STALE_SNAPSHOT;
+  const asked: string[] = [];
+  const holds = [Promise.withResolvers<void>(), Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const edits = ["first text", "second text", "third text"].map((text, i) =>
+    editAndResend(deps({
+      currentMessages: () => shown,
+      setMessages: (next) => { shown = typeof next === "function" ? next(shown) : next; },
+      settleRemovableRunIds: () => holds[i]!.promise,
+      streamResponse: async (context) => { asked.push(context.at(-1)!.content); },
+    }), "u2", text));
+  holds[0]!.resolve();
+  await edits[0];
+  holds[1]!.resolve();
+  holds[2]!.resolve();
+  await Promise.all(edits);
+  expect(shown.map((m) => m.content).filter((text) => text.endsWith("text"))).toEqual(["third text"]);
+  expect(asked).toEqual(["third text"]);
+});

@@ -5,8 +5,7 @@
  * truncation intent it asserts, the intent save it waits for, the origin-thread
  * guards around both of its suspension points, and the routed regeneration)
  * lives here, and the page keeps only the binding that hands it the state it
- * reads. Nothing about the flow changed in the move; what it does is stated in
- * the comments below, which came across with it.
+ * reads. What it does is stated in the comments below.
  *
  * THE FILENAME IS NOT "edit-and-resend" ON PURPOSE. `resend` is a VENDOR TOKEN
  * (scripts/audit/vendor-token-core-gate.mjs — the email API of that name), and
@@ -29,9 +28,9 @@ const editedAway = new Set<string>();
 /** Whether an edit removes this message (cinatra#8188). */
 export const isEditedAway = (messageId: string) => editedAway.has(messageId);
 
-/** The edited message of each conversation that is not saved yet. The page still shows
+/** The edited messages of each conversation that are not saved yet. The page still shows
  *  the old one, so the person can edit that again (cinatra#7877). */
-const notSavedYet = new Map<string, string>();
+const notSavedYet = new Map<string, string[]>();
 
 /** Everything the flow reads from the page, handed in explicitly so the slice
  *  stays testable without mounting the page. */
@@ -152,12 +151,12 @@ export async function editAndResend(
   const removedMessageIds = buildTruncationIntent(messages, idx, deps.removableTurnIds());
   const removedIdSet = new Set(removedMessageIds);
   removedIdSet.forEach((id) => editedAway.add(id));
-  // Only the last edit gets an answer. An earlier one that is not saved yet is not in the
-  // list that this one removes from.
+  // Only the last edit gets an answer. The earlier ones that are not saved yet are not in
+  // the list that this one removes from.
   const editedIn = deps.activeThreadId ?? deps.currentThreadId() ?? "";
-  const replaced = notSavedYet.get(editedIn);
-  if (replaced) editedAway.add(replaced);
-  notSavedYet.set(editedIn, editedMessage.id);
+  const replaced = notSavedYet.get(editedIn) ?? [];
+  replaced.forEach((id) => editedAway.add(id));
+  notSavedYet.set(editedIn, [...replaced, editedMessage.id]);
   // THE PRE-`RUN_STARTED` HOLD. The page registers a turn BEFORE it dispatches
   // and learns the server's name for it only at `RUN_STARTED`, and Slack mode is
   // exactly the mode that lets a reader edit while a turn streams. An edit
@@ -251,7 +250,7 @@ export async function editAndResend(
   const inSnapshot = new Set(messages.map((m) => m.id));
   const condemned = new Set(deps.condemnedTurnIds(removedIdSet));
   const kept = live.filter((m) => keptIds.has(m.id));
-  const arrived = live.filter((m) => !inSnapshot.has(m.id) && !condemned.has(m.id) && m.id !== replaced);
+  const arrived = live.filter((m) => !inSnapshot.has(m.id) && !condemned.has(m.id) && !replaced.includes(m.id));
   const truncated = [...kept, editedMessage, ...arrived];
 
   // THE INTENT SAVE GOES FIRST, AND THIS FLOW WAITS FOR IT. It used to be
@@ -296,7 +295,7 @@ export async function editAndResend(
       }]);
       return;
     } finally {
-      if (notSavedYet.get(editedIn) === editedMessage.id) notSavedYet.delete(editedIn);
+      notSavedYet.set(editedIn, (notSavedYet.get(editedIn) ?? []).filter((id) => id !== editedMessage.id));
     }
   }
 

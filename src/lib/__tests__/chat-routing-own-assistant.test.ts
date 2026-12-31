@@ -28,15 +28,15 @@ vi.mock("@/lib/chat-thread-store", () => ({
     return chat && { ownerUserId: chat.ownerUserId, teamId: chat.teamId, isActorTeamMember: chat.teamId !== null && actorUserId === "user-1" };
   },
 }));
-vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: {} }));
-vi.mock("@/lib/assistant-thread-store", () => ({
+vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: {}, readTeamsForUser: vi.fn(), readProjectGrantsForUser: vi.fn() }));
+vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
+  // The real reading of whether a stored chat can take a home.
+  classifyThreadContainerBind: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).classifyThreadContainerBind,
   getAssistantThread: (id: string) => getAssistantThread(id),
   getAssistantThreadByTeamId: vi.fn(),
   setAssistantThreadPauseParticipant: vi.fn(),
   listAssistantThreadSummariesForOwnerInOrg: vi.fn(),
   reconstructThreadPayload: vi.fn(),
-  classifyThreadContainerBind: (thread: { assistantPackage: string | null }) =>
-    thread.assistantPackage ? "bound-elsewhere" : "bindable",
 }));
 vi.mock("../../../packages/chat/src/server-audience-resolver", () => ({
   buildAudienceRoutingContext: async () => ({
@@ -117,4 +117,18 @@ describe("who answers a message without a name", () => {
     getAssistantThread.mockReturnValue(stored(OWN.packageName));
     expect(await whoAnswers()).toEqual(CINATRA);
   });
+});
+
+it("the turn looks the assistant up among the ones this person may use, whatever the case of its name", async () => {
+  // red-first-expect: to deeply equal
+  const audience = await vi.importActual<typeof import("@/lib/assistant-selector-audience")>("@/lib/assistant-selector-audience");
+  const asked: unknown[] = [];
+  const caller = { userId: "user-1", orgId: "org-1", platformRole: "member" as const };
+  const deps = {
+    resolveContext: async (who: unknown) => { asked.push(who); return {}; },
+    readVisibleRegistry: async () => [OWN, { ...OTHER, assistantUserId: null }],
+  } as never;
+  const found = await Promise.all(["@Acme/Own-Assistant", OTHER.packageName, "@acme/unknown"].map((name) => audience.findVisibleAssistantByPackage?.(name, caller, deps)));
+  expect(found).toEqual([OWN, null, null]);
+  expect(asked).toEqual([caller, caller, caller]);
 });
