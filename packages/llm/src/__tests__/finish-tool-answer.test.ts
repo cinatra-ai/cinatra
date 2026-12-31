@@ -35,6 +35,7 @@ function stateOf(root: object): Map<string, unknown> {
     if (visited.has(from)) return;
     visited.add(from);
     state.set(`${place} takes new fields`, Object.isExtensible(from));
+    state.set(`${place} prototype`, Object.getPrototypeOf(from));
     for (const key of Reflect.ownKeys(from)) {
       const field = Reflect.getOwnPropertyDescriptor(from, key)!;
       for (const [part, given] of Object.entries(field)) state.set(`${place}.${String(key)} ${part}`, given);
@@ -57,8 +58,12 @@ async function seenBy(road: Road | (typeof NO_TOOLS)[number], input: Input, tool
   const fields = Object.entries(Object.getOwnPropertyDescriptors(input)).filter(([key]) => !OF_CORE.includes(key));
   const hasFunction = toolAnswerInput !== undefined && (ROADS as readonly string[]).includes(road);
   const check = (given: Input) => {
-    expect(typeof given.finishToolAnswer).toBe(hasFunction ? "function" : "undefined");
-    if (hasFunction) expect(given.finishToolAnswer!(plain(1), 1)).toEqual({ answer: [{ type: "text", text: "1" }], message: [] });
+    // A fixed value, so that each read gives the function that is checked here.
+    const finish = Object.getOwnPropertyDescriptor(given, "finishToolAnswer");
+    expect(typeof finish?.value).toBe(hasFunction ? "function" : "undefined");
+    expect(finish?.get).toBeUndefined();
+    expect(given.finishToolAnswer).toBe(finish?.value);
+    if (hasFunction) expect(finish!.value(plain(1), 1)).toEqual({ answer: [{ type: "text", text: "1" }], message: [] });
     const now = stateOf(input);
     expect([...now.keys()]).toEqual([...before.keys()]);
     for (const [place, value] of before) expect(now.get(place), place).toBe(value);
