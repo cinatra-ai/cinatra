@@ -115,7 +115,7 @@ const CASES: Array<[string, Json, unknown[]]> = [
     flow({ end: [text("topic"), text("answer")] }),
     [says("OAS-RUNTIME-005", '$referenced_components.end (Flow "made-up-flow")', noSource("answer"))],
   ],
-  ["nothing when an edge gives the output", flow({ end: [text("answer")], edges: [topicEdge, edge("start", "cinatra_run_id", "call", "agent_run_id"), edge("call", "body", "end", "answer")] }), []],
+  ["nothing when an edge gives the output", flow({ call: { outputs: [text("body")] }, end: [text("answer")], edges: [topicEdge, edge("start", "cinatra_run_id", "call", "agent_run_id"), edge("call", "body", "end", "answer")] }), []],
   [
     "an output that the flow takes and the start node does not",
     flow({ inputs: [text("topic"), text("cinatra_run_id"), text("tone")], start: [text("topic"), text("cinatra_run_id")], end: [text("tone")] }),

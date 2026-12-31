@@ -70,11 +70,18 @@ const APINODE_PLACEHOLDER_SOURCES = [
  *   }>,
  *   dfes: Array<{
  *     sourceNodeRef: string,
+ *     sourceNamed: boolean,
  *     sourceOutput: string,
  *     destinationNodeRef: string,
  *     destinationInput: string,
  *   }>,
+ *   components: ComponentScope,
  * }} FlowComponent
+ */
+
+/**
+ * The components a flow can refer to: its own, then those of the flows around it.
+ * @typedef {{ own: Record<string, unknown>, around: ComponentScope | null }} ComponentScope
  */
 
 /**
@@ -89,30 +96,32 @@ export function* iterFlowComponents(parsed) {
   // appeared higher in the tree).
   /** @type {Set<object>} */
   const visited = new Set();
-  yield* walkFlows(parsed, visited);
+  yield* walkFlows(parsed, visited, null);
 }
 
 /**
  * @param {unknown} node
  * @param {Set<object>} visited
+ * @param {ComponentScope | null} around
  * @returns {Generator<FlowComponent, void, unknown>}
  */
-function* walkFlows(node, visited) {
+function* walkFlows(node, visited, around) {
   if (!isPlainObject(node)) return;
   if (visited.has(node)) return;
   visited.add(node);
 
   if (node.component_type === "Flow") {
-    const flow = extractFlow(node);
+    const flow = extractFlow(node, around);
     if (flow) yield flow;
   }
 
   // Descend into $referenced_components (where nested Flow components +
   // their own subflows live).
   const refs = node.$referenced_components;
+  const scope = isPlainObject(refs) ? { own: refs, around } : around;
   if (isPlainObject(refs)) {
     for (const value of Object.values(refs)) {
-      yield* walkFlows(value, visited);
+      yield* walkFlows(value, visited, scope);
     }
   }
 
@@ -122,15 +131,16 @@ function* walkFlows(node, visited) {
   // $referenced_components.
   const subflow = node.subflow;
   if (isPlainObject(subflow)) {
-    yield* walkFlows(subflow, visited);
+    yield* walkFlows(subflow, visited, scope);
   }
 }
 
 /**
  * @param {Record<string, unknown>} raw
+ * @param {ComponentScope | null} [around] - the components of the flows around this one
  * @returns {FlowComponent | null}
  */
-export function extractFlow(raw) {
+export function extractFlow(raw, around = null) {
   const flowId = [raw.id, raw.name].find((name) => typeof name === "string") ?? "<unknown>";
   const flowInputs = Array.isArray(raw.inputs) ? raw.inputs : [];
   const flowInputTitles = flowInputs
@@ -206,6 +216,7 @@ export function extractFlow(raw) {
       const o = e;
       return {
         sourceNodeRef: resolveComponentRef(o.source_node) ?? "<unknown>",
+        sourceNamed: resolveComponentRef(o.source_node) !== null,
         sourceOutput: typeof o.source_output === "string" ? o.source_output : "",
         destinationNodeRef:
           resolveComponentRef(o.destination_node) ?? "<unknown>",
@@ -227,7 +238,59 @@ export function extractFlow(raw) {
       : null,
     apiNodes,
     dfes,
+    components: { own: refs, around },
   };
+}
+
+/**
+ * The outputs that a step of this type has when it declares none. An InputMessageNode
+ * has one of two: the loader makes one with inputs a PluginInputMessageNode
+ * (`_reconcile_input_message_gates` in docker/wayflow/agent_loader.py), whose output
+ * has the second name.
+ * @type {Map<unknown, string[]>}
+ */
+const DEFAULT_OUTPUTS = new Map([
+  ["ApiNode", ["response"]],
+  ["BranchingNode", []],
+  ["InputMessageNode", ["user_input", "user_provided_input"]],
+  ["LlmNode", ["generated_text"]],
+  ["OutputMessageNode", []],
+]);
+
+/**
+ * The names of the outputs that the component with this name has when pyagentspec
+ * loads the flow (`_get_inferred_outputs` of each node type). Null when no component
+ * has the name. Undefined when the document alone does not say it here: a step that
+ * declares no outputs and takes them from the flow, the agent or the tool it holds,
+ * or a step of a type that is not known here.
+ * @param {ComponentScope | null} components
+ * @param {string} name
+ * @returns {Set<string> | null | undefined}
+ */
+export function outputTitlesOf(components, name) {
+  for (let scope = components; scope !== null; scope = scope.around) {
+    const node = Object.hasOwn(scope.own, name) ? scope.own[name] : undefined;
+    if (!isPlainObject(node)) continue;
+    const type = node.component_type;
+    const declared = Array.isArray(node.outputs) ? titlesOf(node.outputs) : undefined;
+    if (declared !== undefined && (declared.length > 0 || type === "ApiNode")) return new Set(declared);
+    if (type === "StartNode") return new Set(titlesOf(node.inputs));
+    const byDefault = DEFAULT_OUTPUTS.get(type);
+    return byDefault && new Set(byDefault);
+  }
+  return null;
+}
+
+/**
+ * @param {unknown} properties
+ * @returns {string[]}
+ */
+function titlesOf(properties) {
+  if (!Array.isArray(properties)) return [];
+  return properties
+    .filter(isPlainObject)
+    .map((property) => property.title)
+    .filter((title) => typeof title === "string");
 }
 
 /**
@@ -235,12 +298,7 @@ export function extractFlow(raw) {
  * @returns {{ inputTitles: string[] } | null}
  */
 function extractIoNode(raw) {
-  const inputs = Array.isArray(raw.inputs) ? raw.inputs : [];
-  const inputTitles = inputs
-    .filter(isPlainObject)
-    .map((i) => i.title)
-    .filter((t) => typeof t === "string");
-  return { inputTitles };
+  return { inputTitles: titlesOf(raw.inputs) };
 }
 
 /**

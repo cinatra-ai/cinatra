@@ -6,7 +6,7 @@
 // (cinatra#7021).
 
 import { gateLabel } from "./agent-flow.mjs";
-import { inferPlaceholderSet, isPlainObject, walkComponentObjects } from "./agent-flow-graph.mjs";
+import { inferPlaceholderSet, isPlainObject, outputTitlesOf, walkComponentObjects } from "./agent-flow-graph.mjs";
 
 /** @typedef {import("./agent-flow.mjs").FlowFinding} FlowFinding */
 /** @typedef {import("./agent-flow-graph.mjs").FlowComponent} FlowComponent */
@@ -55,6 +55,58 @@ function findJsTernaryPlaceholder(text) {
     }
   }
   return null;
+}
+
+/**
+ * The first placeholder whose condition holds a brace or a quoted text that the
+ * scanner above ends at, such as `{{ ready ? {} : fallback }}`. It ends a placeholder
+ * where Jinja does: at the first `}}` outside a quoted text and outside braces that are
+ * still open. Jinja has no `?` outside a quoted text, so a valid template is never
+ * found here. A placeholder that never ends gives nothing. A character is read at
+ * most three times: once more for each of the two quote signs without a partner.
+ * @param {string} text
+ * @returns {string | null}
+ */
+function findTernaryAroundBraces(text) {
+  /** Quote signs that have no partner in the rest of the text; they count as a letter. */
+  const alone = new Set();
+  let i = 0;
+  for (;;) {
+    const open = text.indexOf("{{", i);
+    if (open === -1) return null;
+    let depth = 0;
+    let question = false;
+    let colon = false;
+    i = open + 2;
+    for (; ; i++) {
+      if (i >= text.length) return null;
+      const c = text[i];
+      if ((c === "'" || c === '"') && !alone.has(c)) {
+        const end = endOfQuoted(text, i);
+        if (end === -1) alone.add(c);
+        else i = end;
+      } else if (c === "{") depth++;
+      else if (c === "}" && depth > 0) depth--;
+      else if (c === "}" && text[i + 1] === "}") break;
+      else if (c === "?") question = true;
+      else if (c === ":" && question) colon = true;
+    }
+    i += 2;
+    if (colon) return text.slice(open, i);
+  }
+}
+
+/**
+ * @param {string} text
+ * @param {number} start - the place of the opening quote sign
+ * @returns {number} the place of the closing one, or -1
+ */
+function endOfQuoted(text, start) {
+  for (let i = start + 1; i < text.length; i++) {
+    if (text[i] === "\\") i++;
+    else if (text[i] === text[start]) return i;
+  }
+  return -1;
 }
 
 // ---------------------------------------------------------------------------
@@ -135,7 +187,7 @@ export function scanForJsTernaryPlaceholders(parsed) {
   /** @type {FlowFinding[]} */
   const findings = [];
   walkStrings(parsed, (text, path) => {
-    const match = findJsTernaryPlaceholder(text);
+    const match = findJsTernaryPlaceholder(text) ?? findTernaryAroundBraces(text);
     if (match !== null) {
       findings.push({
         code: "OAS-RUNTIME-002",
@@ -339,14 +391,53 @@ export function scanEndNodeOutputSources(flow) {
     ? new Set(flow.startNode.inputTitles)
     : /** @type {Set<string>} */ (new Set());
 
+  /** @type {Map<string, FlowComponent["dfes"]>} */
+  const edgesInto = new Map();
+  for (const edge of flow.dfes) {
+    if (edge.destinationNodeRef !== flow.endNodeRef) continue;
+    const others = edgesInto.get(edge.destinationInput);
+    if (others) others.push(edge);
+    else edgesInto.set(edge.destinationInput, [edge]);
+  }
+  /** @type {Map<string, Set<string> | null | undefined>} */
+  const outputsOf = new Map();
+  /** @type {(name: string) => Set<string> | null | undefined} */
+  const outputsOfStep = (name) => {
+    if (!outputsOf.has(name)) outputsOf.set(name, outputTitlesOf(flow.components, name));
+    return outputsOf.get(name);
+  };
+
   for (const output of flow.endNode.outputTitles) {
-    // (a) DFE feeds this output directly.
-    const dfeIntoEnd = flow.dfes.some(
-      (e) =>
-        e.destinationNodeRef === flow.endNodeRef &&
-        e.destinationInput === output,
-    );
-    if (dfeIntoEnd) continue;
+    // (a) DFE feeds this output directly. Each such edge must name an output that its
+    // source has: pyagentspec refuses the whole flow for one that does not.
+    const edges = edgesInto.get(output) ?? [];
+    const broken = edges.find((e) => {
+      if (!e.sourceNamed) return false;
+      const outputs = outputsOfStep(e.sourceNodeRef);
+      return outputs === null || (outputs !== undefined && !outputs.has(e.sourceOutput));
+    });
+    if (broken) {
+      const missing =
+        outputsOfStep(broken.sourceNodeRef) === null
+          ? `the flow has no component "${broken.sourceNodeRef}"`
+          : `"${broken.sourceNodeRef}" has no output of that name`;
+      findings.push({
+        code: "OAS-RUNTIME-005",
+        severity: "blocker",
+        message:
+          `EndNode declares output "${output}" and a DataFlowEdge sources it from ` +
+          `output "${broken.sourceOutput}" of "${broken.sourceNodeRef}", but ${missing}. ` +
+          `pyagentspec's Flow loader will reject this at mount. Either name an ` +
+          `output that the source node has in source_output, or declare ` +
+          `"${broken.sourceOutput}" in the outputs[] of the source node if it ` +
+          `produces that value. An ApiNode without outputs[] has the one output ` +
+          `"response". See docs/developing-agents.md.`,
+        location: `$referenced_components.${flow.endNodeRef} (Flow "${flow.flowId}")`,
+        source: "deterministic",
+      });
+      continue;
+    }
+    if (edges.length > 0) continue;
     // (b) Same-named Flow input that trickles through StartNode (start.X → end.X
     // requires StartNode to declare it; the pyagentspec graph tolerates the
     // missing explicit edge in many cases as the loader auto-binds names).

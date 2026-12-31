@@ -598,7 +598,15 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `$referenced_components` or `subflow`, with the steps in its own
      `$referenced_components`: `flow.step-inputs-not-as-used` (OAS-RUNTIME-001) and
      `flow.run-id-not-supplied` (OAS-RUNTIME-004) the ApiNodes,
-     `flow.output-without-source` (OAS-RUNTIME-005) the first end node. They judge as
+     `flow.output-without-source` (OAS-RUNTIME-005) the first end node. The last one also
+     looks whether each edge into an output names an output that its source step has:
+     one the step declares, an input of a start step, or the output that the flow
+     service gives an ApiNode, InputMessageNode or LlmNode that declares none (a
+     BranchingNode or OutputMessageNode then has none). It
+     takes the edge as good when the step declares no outputs and has them from the
+     flow, the agent or the tool it holds. A condition is also found when it holds
+     braces or a quoted brace, as in `{{ ready ? {} : fallback }}`; a placeholder that
+     never ends is not. They judge as
      those roads do. So they do not read a flow or a step written in place elsewhere, nor
      a second end node, and they warn for some flows that the flow service may take: an
      output or a run id from a start step that does not stand in the

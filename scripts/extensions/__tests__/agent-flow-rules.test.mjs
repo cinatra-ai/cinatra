@@ -301,14 +301,14 @@ const NUMBER = "flow.number-default-whole";
 const RUN = "flow.run-id-not-supplied";
 const OUTPUT = "flow.output-without-source";
 const LOADED = { "OAS-RUNTIME-001": INPUTS, "OAS-RUNTIME-002": CONDITION, "OAS-RUNTIME-003": NUMBER, "OAS-RUNTIME-004": RUN, "OAS-RUNTIME-005": OUTPUT };
-const edge = (from, output, to, title) => ({ component_type: "DataFlowEdge", source_node: { $component_ref: from }, source_output: output, destination_node: { $component_ref: to }, destination_input: title });
+const edge = (from, output, to, title) => ({ component_type: "DataFlowEdge", name: `${from}.${output} to ${to}.${title}`, source_node: { $component_ref: from }, source_output: output, destination_node: { $component_ref: to }, destination_input: title });
 const RUN_EDGE = edge("start", "cinatra_run_id", "call", "agent_run_id");
 const FILLED_BY_PLATFORM = [input("cinatra_run_id")];
 /** A flow whose call sends a note and the run, and whose end gives the answer on; a test changes one part. */
 const sending = ({ call = {}, inputs = FILLED_BY_PLATFORM, start = inputs, end = [input("answer")], edges = [RUN_EDGE, edge("call", "body", "end", "answer")], components = {}, more = {} } = {}) =>
   flow({
     start: { component_type: "StartNode", id: "start", name: "start", inputs: start },
-    call: step({ data: { run: "{{ agent_run_id }}" }, inputs: [input("agent_run_id")], ...call }),
+    call: step({ data: { run: "{{ agent_run_id }}" }, inputs: [input("agent_run_id")], outputs: [input("body")], ...call }),
     end: { component_type: "EndNode", id: "end", name: "end", outputs: end },
     ...components,
   }, { inputs, data_flow_connections: edges, ...more });
@@ -327,6 +327,19 @@ const LOAD_CASES = [
   ["a run id without an edge", sending({ edges: [edge("call", "body", "end", "answer")] }), [[RUN, at("call")]]],
   ["a run id that the start step does not take", sending({ start: [] }), [[RUN, at("call")]]],
   ["an output of the end step without a source", sending({ edges: [RUN_EDGE] }), [[OUTPUT, at("end")]]],
+  ["a condition with an empty object", sending({ call: { data: { run: "{{ agent_run_id }}", note: "{{ ready ? {} : fallback }}" } } }), [[CONDITION, `${REFS}.call.data.note`]]],
+  ["a condition with objects in objects", sending({ more: { description: "{{ ready ? { 'a': { 'b': 1 }} : {}}}" } }), [[CONDITION, "$.description"]]],
+  ["a condition on an object, after a sound placeholder with one", sending({ more: { description: "{{ {'a': 1} | tojson }} {{ {'a': 1}.a ? b : c }}" } }), [[CONDITION, "$.description"]]],
+  ["a condition with a quoted brace", sending({ more: { description: `{{ ready ? "}}" : '\\'}' }}` } }), [[CONDITION, "$.description"]]],
+  ["a condition with an object and a quote sign without a partner", sending({ more: { description: "{{ ready ? {} : user's }}" } }), [[CONDITION, "$.description"]]],
+  ["an output from an output that the step does not declare", sending({ edges: [RUN_EDGE, edge("call", "text", "end", "answer")] }), [[OUTPUT, at("end")]]],
+  ["an output from a step that declares an empty list of outputs", sending({ call: { outputs: [] } }), [[OUTPUT, at("end")]]],
+  ["an output from another output than the one a call has by default", sending({ call: { outputs: undefined } }), [[OUTPUT, at("end")]]],
+  ["an output from an input that the start step does not take", sending({ edges: [RUN_EDGE, edge("start", "answer", "end", "answer")] }), [[OUTPUT, at("end")]]],
+  ["an output from a message step, which has none", sending({ components: { tell: { component_type: "OutputMessageNode", id: "tell", name: "tell", message: "Done" } }, edges: [RUN_EDGE, edge("tell", "message", "end", "answer")] }), [[OUTPUT, at("end")]]],
+  ["an output from a step that is not there", sending({ edges: [RUN_EDGE, edge("constructor", "body", "end", "answer")] }), [[OUTPUT, at("end")]]],
+  ["an output with a sound edge and one from nowhere", sending({ edges: [RUN_EDGE, edge("call", "body", "end", "answer"), edge("call", "text", "end", "answer")] }), [[OUTPUT, at("end")]]],
+  ["an output that is an input of the flow, with an edge from nowhere", sending({ end: [input("cinatra_run_id")], edges: [RUN_EDGE, edge("call", "text", "end", "cinatra_run_id")] }), [[OUTPUT, at("end")]]],
   ["all five", sending({ call: { data: { run: "{{ agent_run_id }}", note: "{{ note }}" } }, edges: [], more: { description: NOTE, outputs: [input("share", { type: "number", default: 0 })] } }), [[CONDITION, "$.description"], [NUMBER, "$.outputs[0]"], [INPUTS, at("call")], [RUN, at("call")], [OUTPUT, at("end")]]],
   ["a fault in a flow inside the flow", sending({ components: inside(sending({ edges: [RUN_EDGE] })) }), [[OUTPUT, at("end", "sub")]]],
   ["a flow whose id and name are no text", sending({ edges: [RUN_EDGE], more: { id: 1, name: ODD } }), [[OUTPUT, at("end", "<unknown>")]]],
@@ -338,6 +351,16 @@ const LOADS_WELL = [
   ["a condition in the form of a template", sending({ more: { description: "{{ note if note else 'none' }} {{ a ? b }} { c ? d : e }" } })],
   ["a number with a fraction and a whole number", sending({ more: { outputs: [input("share", { type: "number", default: 0.5 }), input("count", { type: "integer", default: 1 })] } })],
   ["a run id with a default and no edge", sending({ call: { inputs: [input("agent_run_id", { default: "" })] }, edges: [edge("call", "body", "end", "answer")] })],
+  ["conditions of a template with objects and quoted signs", sending({ more: { description: `{{ {} if ready else {'a': {'b': 1}} }} {{ "? {} :" if {} else '}}' }} is it so? yes: {{ {'a': "?"}.a }}` } })],
+  ["a placeholder with a condition that never ends", sending({ more: { description: "{{ ready ? {} : fallback }" } })],
+  ["the output that a call has by default", sending({ call: { outputs: undefined }, edges: [RUN_EDGE, edge("call", "response", "end", "answer")] })],
+  ["an output from an input of the start step", sending({ edges: [RUN_EDGE, edge("start", "cinatra_run_id", "end", "answer")] })],
+  ["an output from an output that the start step declares", sending({ components: { start: { component_type: "StartNode", id: "start", name: "start", inputs: FILLED_BY_PLATFORM, outputs: [input("cinatra_run_id"), input("other")] } }, edges: [RUN_EDGE, edge("start", "other", "end", "answer")] })],
+  ["outputs that an input step and a model step have by default", sending({ components: { ask: { component_type: "InputMessageNode", id: "ask", name: "ask" }, write: { component_type: "LlmNode", id: "write", name: "write", outputs: [] } }, end: [input("answer"), input("text")], edges: [RUN_EDGE, edge("ask", "user_input", "end", "answer"), edge("write", "generated_text", "end", "text")] })],
+  ["the output that an input step with inputs has once the loader has changed it", sending({ components: { ask: { component_type: "InputMessageNode", id: "ask", name: "ask", inputs: [input("body")] } }, edges: [RUN_EDGE, edge("ask", "user_provided_input", "end", "answer")] })],
+  ["an output from a step that has its outputs from the flow it holds", sending({ components: inside(sending()), edges: [RUN_EDGE, edge("inner", "answer", "end", "answer")] })],
+  ["an output in a flow inside the flow from a step of the flow around it", sending({ components: { ...inside(sending({ edges: [RUN_EDGE, edge("outer", "text", "end", "answer")] })), outer: step({ id: "outer", outputs: [input("text")] }) } })],
+  ["an output from a step written in place", sending({ edges: [RUN_EDGE, { ...edge("call", "text", "end", "answer"), source_node: step({ outputs: [input("text")] }) }] })],
   ["an output that is an input of the flow", sending({ end: [input("cinatra_run_id")] })],
   ["parts of another type than expected", sending({ call: { inputs: [null, 1, "a", { title: 1 }, input("agent_run_id")] }, edges: [null, 1, { component_type: "DataFlowEdge", source_node: 1 }, RUN_EDGE], end: [null, 1, { title: ODD }], components: { odd: null, text: "a", list: [] } })],
 ];
@@ -381,4 +404,21 @@ describe("what the flow service does not load or run is a warning of the check",
     // red-first-expect: expected [ undefined, [] ] to deeply equal
     expect([found?.rule, more]).toEqual([CONDITION, []]);
   }, 20_000);
+
+  it.each([
+    ["openings that never end", "{{".repeat(1_000_000)],
+    ["quote signs without a partner", `{{ ${"\\'".repeat(1_000_000)}`],
+    ["many short placeholders", "{{ {} }}".repeat(200_000)],
+  ])("reads a long text with braces or quotes at most three times: %s", (_, long) => {
+    const began = performance.now();
+    expect(ofLoaded(fromList(pack(sending({ more: { description: long } }))))).toEqual([]);
+    expect(performance.now() - began).toBeLessThan(10_000);
+  }, 60_000);
+
+  it("says what is wrong with an edge that names no output", () => {
+    const detail = (from) => ofLoaded(fromList(pack(sending({ edges: [RUN_EDGE, edge(from, "text", "end", "answer")] })))).map((f) => f.detail).join("\n");
+    // red-first-expect: expected '' to contain
+    expect(detail("call")).toContain('sources it from output "text" of "call", but "call" has no output of that name.');
+    expect(detail("gone")).toContain('but the flow has no component "gone".');
+  });
 });
