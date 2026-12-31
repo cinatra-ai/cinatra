@@ -60,6 +60,8 @@ const state = vi.hoisted(() => ({
   // assistant_threads, by id.
   threads: new Map<string, Record<string, unknown>>(),
   delivered: [] as string[][],
+  // The status each answer on the chat road is stored with when it ends.
+  ended: [] as unknown[],
   // The projects user_me can read.
   readable: [] as string[] | null,
 }));
@@ -134,6 +136,10 @@ vi.mock("@/lib/postgres-sync", () => ({
       const id = values[0] as string;
       if (/INSERT INTO [^(]*"assistant_turns"/.test(text)) {
         return { rows: [{ id: "turn-row", role: "assistant", status: "running" }], rowCount: 1 };
+      }
+      if (/UPDATE [^ ]*"assistant_turns" SET .*status = \$1/.test(text)) {
+        state.ended.push(values[0]);
+        return { rows: [], rowCount: 1 };
       }
       if (/INSERT INTO [^(]*"assistant_threads"/.test(text)) {
         const row = {
@@ -457,6 +463,7 @@ async function offeredInTurn(
 /** The skills MY next turn in this thread is offered on the chat road. */
 async function offeredInChatTurn(threadId: string): Promise<string[]> {
   state.delivered = [];
+  state.ended = [];
   const authz = authorizeThreadForTurn({
     threadId,
     callerId: ME,
@@ -489,6 +496,7 @@ async function offeredInChatTurn(threadId: string): Promise<string[]> {
       }),
   });
   await response.text();
+  expect(state.ended).toEqual(["completed"]);
   expect(state.delivered).toHaveLength(1);
   return state.delivered[0];
 }
@@ -503,11 +511,16 @@ async function offeredInAssistantSend(userId: string, threadId?: string): Promis
       if (name === "assistant_send") send = handler;
     },
   } as unknown as McpRuntimeToolServer);
+  const log = vi.spyOn(console, "warn");
   const out = await mcpRequestContextStorage.run(
     { userId, orgId: ORG, platformRole: "member" } as never,
     () => send!({ handle: "cinatra", message: "hi", ...(threadId ? { threadId } : {}) }),
   );
   expect(out.structuredContent.status).toBe("completed");
+  // An error after the first text also answers "completed"; only the log names it.
+  const errors = log.mock.calls.map((call) => String(call[0]));
+  log.mockRestore();
+  expect(errors.filter((line) => line.includes("runtime error("))).toEqual([]);
   expect(state.delivered).toHaveLength(1);
   return state.delivered[0];
 }
@@ -679,7 +692,7 @@ describe("the scopes of the conversation, on every road that opens or continues 
 });
 
 describe("the project of the conversation", () => {
-  it("its skills are offered on every road only while the person can read it, and no turn fails", async () => {
+  it("its skills are offered in a chat, in assistant_send and in the manifest only while the person can read it, and a failed read of the project rights ends no turn", async () => {
     await assign("cinatra-ai", "cinatra", BUILT_IN_SKILL);
     state.rows.push({
       ...(state.rows[0] as Row),
