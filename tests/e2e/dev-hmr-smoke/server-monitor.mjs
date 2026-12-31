@@ -72,18 +72,20 @@ export function parseProcStat(text) {
 
 /**
  * Names the first field parseProcStat rejects. Its text is given only when it is
- * a plain number: any other text could be a piece of a command name. A rejected
- * state is never shown, because a cut-off line can put a command name there.
+ * a plain number: any other text could be a piece of a command name. A cut-off
+ * record is named "layout" without a text, because its last ") " can stand inside
+ * the command name. A complete record has 50 fields after the name and ends with
+ * a line break (proc_pid_stat(5)); no command name is long enough to hold them.
  * @returns {RejectedStatField}
  */
 export function rejectedStatField(text) {
   const end = text.lastIndexOf(") ");
-  if (end <= 0) return { field: "layout", text: null };
   const fields = text.slice(end + 2).trim().split(/\s+/);
+  if (end <= 0 || fields.length < 50 || !text.endsWith("\n")) return { field: "layout", text: null };
   const rejected = (field, value = "") => ({ field, text: /^-?\d{1,20}$/.test(value) ? value : null });
   const pid = text.slice(0, text.indexOf(" "));
   if (!Number.isSafeInteger(Number(pid)) || Number(pid) <= 0) return rejected("pid", pid);
-  if (!/^[A-Za-z]$/.test(fields[0])) return rejected("state");
+  if (!/^[A-Za-z]$/.test(fields[0])) return rejected("state", fields[0]);
   for (const [field, index] of /** @type {const} */ ([["ppid", 1], ["group", 2], ["start", 19]])) {
     if (!Number.isSafeInteger(Number(fields[index])) || Number(fields[index]) < 0) return rejected(field, fields[index]);
   }
@@ -262,7 +264,12 @@ export function readRows(peak, io = sampleIo, ownership = {}) {
       // path-only injected reader cannot establish this identity and stays unknown.
       let recovered = null;
       if (io.openStat) {
-        try { recovered = parseProcStat(reader.read()); } catch { /* Unknown remains invalidating. */ }
+        try { recovered = parseProcStat(reader.read()); }
+        catch (error) {
+          // One failure keeps one reason. A real read error outranks an unreadable
+          // text, which is tolerated; a process that is gone adds nothing.
+          if (code === "parse-null" && error.code !== "ENOENT" && error.code !== "ESRCH") { code = error.code; rejected = null; }
+        }
       }
       if (recovered?.pid !== Number(name)) recovered = null;
       if (recovered) rows.push(recovered);
@@ -345,7 +352,8 @@ export async function stopOwned(group, known, io) {
     for (const p of rows) {
       known.add(key(p));
       const id = `${key(p)}:${signal}`;
-      if (!sent.has(id)) { io.signal(p.pid, signal); sent.add(id); }
+      // false: the identity check failed, so nothing was sent. Try again next round.
+      if (!sent.has(id) && io.signal(p.pid, signal) !== false) sent.add(id);
     }
     if (io.now() - started >= 10000) break;
     await io.sleep(100);
@@ -378,20 +386,34 @@ const statOrRejection = (pid) => {
 /**
  * @param {{ group: number, known: string[], peak: SamplerPeak }} state
  * @param {{ stat: (pid: number) => ProcStatRow | { rejected: RejectedStatField } | null, signal: (pid: number, signal: string) => unknown }} [io]
+ * @param {() => { rows: ProcStatRow[], complete: boolean }} [scan]
  */
-export function cleanupIo(state, io = { stat: statOrRejection, signal: (pid, signal) => process.kill(pid, signal) }) {
-  return { now: Date.now, sleep, excludePid: state.group, read: () => sample(state, new Set(state.known)), signal: (pid, signal) => {
+export function cleanupIo(state, io = { stat: statOrRejection, signal: (pid, signal) => process.kill(pid, signal) }, scan = () => sample(state, new Set(state.known))) {
+  // One round is a scan and the signal checks after it. It counts as one sample.
+  let roundCounted = false;
+  const read = () => {
+    const before = state.peak.samplesWithUnreadableEntry;
+    const inventory = scan();
+    roundCounted = state.peak.samplesWithUnreadableEntry > before;
+    return inventory;
+  };
+  return { now: Date.now, sleep, excludePid: state.group, read, signal: (pid, signal) => {
     // Re-read starttime immediately before signaling; never use a stale PID.
     let current;
     try { current = io.stat(pid); }
-    catch (error) { if (error.code !== "ESRCH" && error.code !== "ENOENT") readError(state.peak, "signal-stat", error.code, pid); return; }
+    catch (error) {
+      if (error.code === "ESRCH" || error.code === "ENOENT") return;
+      readError(state.peak, "signal-stat", error.code, pid);
+      return false;
+    }
     if (!current || "rejected" in current) {
       // The same unreadable entry as in a scan, and tolerated by the same share.
-      // No signal is sent; the next scan of the teardown looks again.
+      // No signal is sent; the next round of the teardown tries again.
       readError(state.peak, "signal-stat", "parse-null", pid, null, current?.rejected);
       state.peak.unreadableProcessEntries++;
-      state.peak.samplesWithUnreadableEntry++;
-      return;
+      if (!roundCounted) state.peak.samplesWithUnreadableEntry++;
+      roundCounted = true;
+      return false;
     }
     if (!state.known.includes(key(current))) return;
     try { io.signal(pid, signal); }

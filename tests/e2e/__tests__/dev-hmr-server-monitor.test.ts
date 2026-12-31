@@ -521,6 +521,10 @@ test("oversized descriptor data and descriptor-close failures remain explicit in
   }
 });
 
+// A complete kernel record: 50 fields after the command name and a line break.
+const fullStat = (pid: number, state: string, ppid: number, group: number, start: number | string = 9, name = "gone") =>
+  `${pid} (${name}) ${state} ${ppid} ${group} ${Array(16).fill("0").join(" ")} ${start} ${Array(30).fill("0").join(" ")}\n`;
+
 // One monitored run. In the first `unreadable` samples process 99 shows `entry`.
 const monitoredRun = (samples: number, unreadable: number, { entry = "99 (gone) S 1 -1", rssKb = 1000, code = "" } = {}) => {
   const state = { group: 10, known: ["10:1", "11:2"], peak: createPeak() };
@@ -564,6 +568,11 @@ test("a run without samples and a run with mostly unreadable samples have no ver
   assert.equal(none.samplesWithUnreadableEntry, 1);
   assert.equal(none.samples, 0);
   assert.equal(readingUnderLimit(none), null);
+  // Without any unreadable entry only the missing samples withhold the verdict.
+  const empty = createPeak();
+  recordPeak(empty, [], 1);
+  assert.equal(empty.samplesWithUnreadableEntry, 0);
+  assert.equal(readingUnderLimit(empty), null);
   const most = monitoredRun(200, 150);
   assert.equal(most.samplesWithUnreadableEntry, 150);
   assert.equal(readingUnderLimit(most), null);
@@ -577,15 +586,16 @@ test("one read error of another kind still leaves the run without a verdict", ()
 });
 
 test("an unreadable entry names the rejected field and never shows command text", () => {
-  const rest = Array(16).fill("0").join(" ");
   for (const [entry, rejected] of [
-    [`99 (gone) S 1 -1 ${rest} 9`, { field: "group", text: "-1" }],
-    [`99 (gone) S -1 99 ${rest} 9`, { field: "ppid", text: "-1" }],
-    ["99 (gone) S 1 99", { field: "start", text: null }],
-    [`98 (gone) S 1 98 ${rest} 9`, { field: "pid", text: "98" }],
-    [`99 (a) b\n(c) 7) S 1 -1 ${rest} 9`, { field: "group", text: "-1" }],
-    ["99 (tool) 4711", { field: "state", text: null }],
-    ["99 (tool) private-name", { field: "state", text: null }],
+    [fullStat(99, "S", 1, -1), { field: "group", text: "-1" }],
+    [fullStat(99, "S", -1, 99), { field: "ppid", text: "-1" }],
+    [fullStat(99, "S", 1, 99, "private-name"), { field: "start", text: null }],
+    [fullStat(98, "S", 1, 98), { field: "pid", text: "98" }],
+    [fullStat(99, "S", 1, -1, 9, "a) b\n(c) 7"), { field: "group", text: "-1" }],
+    ["99 (tool) 4711", { field: "layout", text: null }],
+    ["99 (tool) private-name", { field: "layout", text: null }],
+    ["99 (worker) S -123", { field: "layout", text: null }],
+    [fullStat(99, "S", 1, -1).trimEnd(), { field: "layout", text: null }],
     ["99 (private-name", { field: "layout", text: null }],
     ["", { field: "layout", text: null }],
   ] as const) {
@@ -611,4 +621,57 @@ test("two unreadable entries in one sample count as one sample", () => {
   readRows(peak, leaseStatIo({ list: () => ["98", "99"], stat: (name) => `${name} (gone) S 1 -1` }), ownership());
   assert.equal(peak.unreadableProcessEntries, 2);
   assert.equal(peak.samplesWithUnreadableEntry, 1);
+});
+
+test("a real read error on the retry of an unreadable entry leaves the run without a verdict", () => {
+  for (const [code, verdict] of [["EIO", null], ["ESRCH", true]] as const) {
+    const peak = monitoredRun(100, 0);
+    let reads = 0;
+    readRows(peak, { list: () => ["99"], openStat: () => ({
+      read: () => { if (reads++ === 0) return fullStat(99, "S", 1, -1); throw Object.assign(new Error("private"), { code }); },
+      close: () => {},
+    }) }, ownership());
+    assert.equal(peak.readErrors, 1, code);
+    assert.equal(peak.readErrorReasons[0].code, code === "EIO" ? "EIO" : "parse-null");
+    assert.equal(peak.unreadableProcessEntries, code === "EIO" ? 0 : 1);
+    assert.equal(readingUnderLimit(peak), verdict, code);
+  }
+});
+
+test("unreadable entries in the scan and the signal checks of one teardown round count as one sample", () => {
+  const rejected = { field: "group" as const, text: "-1" };
+  for (const scanUnreadable of [false, true]) {
+    const state = { group: 10, known: ["10:1", "11:2"], peak: monitoredRun(100, 0) };
+    const io = cleanupIo(state, { stat: () => ({ rejected }), signal: () => assert.fail("must not signal") }, () =>
+      readRows(state.peak, leaseStatIo({ list: () => ["99"], stat: () => scanUnreadable ? fullStat(99, "S", 1, -1) : statText(row(99, 1, 99, 9)) }), ownership()));
+    io.read(); io.signal(11, "SIGTERM"); io.signal(12, "SIGTERM");
+    assert.equal(state.peak.unreadableProcessEntries, scanUnreadable ? 3 : 2);
+    assert.equal(state.peak.samplesWithUnreadableEntry, 1);
+    assert.equal(readingUnderLimit(state.peak), true);
+    io.read(); io.signal(11, "SIGTERM");
+    assert.equal(state.peak.samplesWithUnreadableEntry, 2);
+    assert.equal(readingUnderLimit(state.peak), null);
+  }
+});
+
+test("a signal held back by an unreadable or failed identity check is tried again in the next round", async () => {
+  for (const failure of ["unreadable", "read-error"] as const) {
+    let time = 0;
+    const checks: Record<string, number> = {};
+    const signals: [number, string, number][] = [];
+    const live = [row(11, 1, 10, 2)];
+    const state = { group: 10, known: ["10:1", "11:2"], peak: createPeak() };
+    const phase = () => time < 5000 ? "SIGTERM" : "SIGKILL";
+    const io = cleanupIo(state, {
+      stat: () => {
+        checks[phase()] = (checks[phase()] ?? 0) + 1;
+        if (checks[phase()] > 1) return row(11, 1, 10, 2);
+        if (failure === "read-error") throw Object.assign(new Error("private"), { code: "EIO" });
+        return { rejected: { field: "group", text: "-1" } };
+      },
+      signal: (pid, signal) => { signals.push([pid, signal, time]); if (signal === "SIGKILL") live.splice(0); },
+    }, () => ({ rows: [...live], complete: true }));
+    assert.equal(await stopOwned(10, new Set(state.known), { ...io, now: () => time, sleep: async (ms: number) => { time += ms; } }), true);
+    assert.deepEqual(signals, [[11, "SIGTERM", 100], [11, "SIGKILL", 5100]], failure);
+  }
 });
