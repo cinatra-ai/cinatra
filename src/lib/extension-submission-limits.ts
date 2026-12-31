@@ -36,8 +36,9 @@ import type { SubmissionKind } from "@/lib/submission-kinds";
 //
 // The automatic check itself (the fixed rules, and for an agent the reviewer
 // agents) runs between the two transactions and holds no lock and no place. When
-// it starts, a reached limit saves the person the wait; the count that decides is
-// the one of the write. A check stays counted for 24 hours whatever becomes of it.
+// it starts, a reached limit saves the person the wait; for the two limits on open
+// submissions the count that decides is the one of the write. The limit on checks
+// is decided at the start, and a check stays counted for 24 hours whatever becomes of it.
 // ---------------------------------------------------------------------------
 
 export type SubmissionLimits = {
