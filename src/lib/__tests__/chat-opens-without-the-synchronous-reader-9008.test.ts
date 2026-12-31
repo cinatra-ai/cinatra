@@ -41,7 +41,12 @@ const row = (id: string, day: string) => ({
   id, owner_user_id: "u1", title: `chat ${day}`, assistant_package: "@example/helper", instance_id: null,
   created_at: new Date(`2026-01-${day}T00:00:00Z`), updated_at: new Date(`2026-01-${day}T00:00:00Z`),
 });
-const list = async () => (await handleListAssistantThreads()).json();
+/** What a read gives, or the text of its failure, so that a failing read is compared too. */
+const outcome = (read: Promise<unknown>) => read.catch(String);
+const list = async (): Promise<unknown> => (await handleListAssistantThreads()).json();
+const summary = (id: string, day: string) => ({
+  id, title: `chat ${day}`, createdAt: `2026-01-${day}T00:00:00.000Z`, updatedAt: `2026-01-${day}T00:00:00.000Z`,
+});
 
 beforeEach(() => {
   db.rows = [];
@@ -57,7 +62,7 @@ describe("opening the chat while the synchronous reader fails", () => {
   ])("lists the chats of $person with one awaited query, newest first", async ({ admin, values }) => {
     who.admin = admin;
     db.rows = [row("older", "01"), row("newer", "02")];
-    await expect(list()).resolves.toMatchObject([{ id: "newer", title: "chat 02" }, { id: "older" }]);
+    expect(await outcome(list())).toEqual([summary("newer", "02"), summary("older", "01")]);
     expect(db.queries).toHaveLength(1);
     expect(db.queries[0]?.values).toEqual(values);
   });
@@ -70,8 +75,9 @@ describe("opening the chat while the synchronous reader fails", () => {
 
   it("finds a chat by its id for the page", async () => {
     db.rows = [row(ID, "01")];
-    await expect(DEFAULT_CHAT_ROUTE_RESOLVER_DEPS.resolveThreadIdById("@example/helper", null, ID)).resolves.toBe(ID);
-    await expect(DEFAULT_CHAT_ROUTE_RESOLVER_DEPS.resolveThreadIdById("@example/other", null, ID)).resolves.toBeNull();
+    const { resolveThreadIdById } = DEFAULT_CHAT_ROUTE_RESOLVER_DEPS;
+    expect(await outcome(resolveThreadIdById("@example/helper", null, ID))).toBe(ID);
+    expect(await outcome(resolveThreadIdById("@example/other", null, ID))).toBeNull();
     expect(db.queries).toHaveLength(2);
   });
 });
