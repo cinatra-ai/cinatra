@@ -1673,6 +1673,22 @@ it("61 a member of an enum and a static field of a class that is a text are know
   expect(picked("('role' | 'deadline') & keyof React.HTMLAttributes<HTMLElement>")).toEqual(["src/lib/parts.ts type Both"]);
 }, 240_000);
 
+it("62 the first value of a variable counts beside its written type when that one gives a choice", () => {
+  const field = "declare const field: ('role' | 'deadline') & keyof React.HTMLAttributes<HTMLElement>;";
+  const by = "class Role { readonly key = 'role' } class Deadline { readonly key = 'deadline' } declare const by: { role: Role; deadline: Deadline };";
+  expect(typesIn(inFiles([
+    `${field} const key: 'role' | 'deadline' = field; export type T = Record<typeof key | 'title', string>;`,
+    `${field} ${by} const key: keyof typeof by = field; const one = by[key]; export type T = Record<typeof one.key | 'title', string>;`,
+    "declare const kept: React.CSSProperties; const row: { text: string } | { dueDate: string } | React.CSSProperties = kept; export type T = typeof row & { title: string };",
+  ]))).toEqual(["src/lib/parts.ts type Both"]);
+  const own = [
+    "declare const field: 'role' | 'deadline'; const key: 'role' | 'deadline' = field; export type T = Record<typeof key | 'title', string>;",
+    "declare const load: () => Promise<Due>; export const run = async () => { const row: Due | null = await load(); type T = typeof row & { title: string }; return row as T; };",
+    "declare const key: 'role' | 'deadline'; export type T = Record<typeof key | 'title', string>;",
+  ];
+  expect(typesIn(inFiles(own))).toEqual(["src/lib/parts.ts type Both", ...own.map((_, i) => ["src/lib/form-", i, ".ts type T"].join(""))].sort());
+}, 240_000);
+
 it("59 a value with `satisfies` is not read, unless `as const` stands before it, and a text that is put together counts by its parts", () => {
   const button = "React.ButtonHTMLAttributes<HTMLButtonElement>['type']";
   const at = `const at = { row: 'button', deep: { row: 'button' } } satisfies { row: ${button}; deep: { row: ${button} } };`;

@@ -130,6 +130,9 @@ of a name, a member or a list, or as what an arrow function gives, it is any `st
 such a value, or one that is not written out; only a number that takes an element out of a list without fixed places may be any. A name of a member that is put together from such
 a value (`[KEY]: string`, with `const { KEY } = NAMES`) is not known either, also in a written type; a member of an enum and a static field of a class that is written as a text are.
 
+A variable whose written type gives a choice (`const key: "a" | "b" = field`) has the one that its first value has, so that value counts beside the type. `null`,
+`undefined` and `boolean` are no choice.
+
 A field of a class without a written type (`row = { ... }`) is read by its value in the same way when it is taken out (`Props["row"]`).
 The value itself is no type: it counts where a type is made of it.
 
@@ -241,6 +244,7 @@ Each row is one test with the same number.
 | 59 | a value with `satisfies`, taken as a key, by its place in a list or by its names, or a template with an outside part as a key / with `as const` before `satisfies`, or with known parts | passes / fails |
 | 60 | `Parameters` or `ReturnType` of a function that a condition or `Extract` chooses by a type from an outside package / of core | passes / fails |
 | 61 | the name of a member, or a key, that is a member of an enum or a static field of a class written as a text / a field of an instance that a key with an outside part picks | fails / passes |
+| 62 | a variable whose written type gives a choice, with a first value that has a part from an outside package / of core, or with `null` as the only other choice | passes / fails |
 
 ## Forms left out on purpose
 

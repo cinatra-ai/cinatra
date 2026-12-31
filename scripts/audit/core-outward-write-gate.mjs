@@ -522,7 +522,10 @@ export function scan(repoRoot = REPO_ROOT) {
    * A parameter has only its written type: without one, TypeScript can take it from the place the function is given to.
    */
   const partsOf = (d, take) => (ts.isFunctionLike(d) ? [...(take === "result" ? [] : d.parameters.map((p) => p.type)), ...(take === "parameters" && !ts.isAccessor(d) ? [] : [d.type ?? (d.body && !ts.isBlock(d.body) ? d.body : undefined)])]
-    : ts.isParameter(d) ? [d.type] : ts.isShorthandPropertyAssignment(d) ? [d.name] : [d.type ?? d.initializer]);
+    : ts.isParameter(d) ? [d.type] : ts.isShorthandPropertyAssignment(d) ? [d.name] : isChosenByValue(d) ? [d.type, d.initializer] : [d.type ?? d.initializer]);
+  /** True for a variable with several types written at it: TypeScript takes the one that its first value has. `null`, `undefined` and `boolean` are no choice. */
+  const isChosenByValue = (d) => ts.isVariableDeclaration(d) && Boolean(d.type && d.initializer)
+    && waysOf(checker.getTypeFromTypeNode(d.type)).filter((t) => !(t.flags & (ts.TypeFlags.BooleanLike | ts.TypeFlags.Null | ts.TypeFlags.Undefined))).length > 1;
   const partUnread = (part, seen, open) => !part || (ts.isTypeNode(part) ? hasUnread : valueUnread)(part, seen, open);
   /** What is read inside a function: there the next `take` counts. */
   const inside = (n, seen) => (ts.isFunctionLike(n) && !ts.isAccessor(n) ? { ...seen, take: seen.take.slice(1) } : seen);
