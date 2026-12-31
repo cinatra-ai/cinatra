@@ -308,7 +308,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     annotations: { title: "List an agent's versions", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_version_rollback": {
-    description: "Restore an agent template to a previous version snapshot. Applies the target snapshot to the live template and moves the 'current' version pointer to the target — no new version row is created. The target snapshot row is never mutated. Admin-only.",
+    description: "Restore an agent template to a previous version snapshot. Applies the target snapshot to the live template and moves the 'current' version pointer to the target — no new version row is created. The target snapshot row is never mutated. Follows the setting for changing the agent.",
     inputSchema: z.object({
       templateId: z.string().min(1).describe("ID of the agent template to roll back."),
       targetVersionId: z.string().min(1).describe("ID of the version to roll back to. Must belong to the given templateId."),
