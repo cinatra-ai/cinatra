@@ -509,15 +509,16 @@ WHERE id = $1 AND org_id = $2 AND snapshot_hash = $3 AND status IN ('proposed', 
   return (res?.rowCount ?? 0) === 1;
 }
 
-export function countPendingAgentCreationRequests(orgId: string): number {
+/** How many agent requests of the organization wait for a decision: those of one author, or of everyone but one. */
+export function countPendingAgentCreationRequests(orgId: string, author: { is: string } | { isNot: string }): number {
   ensurePostgresSchema();
   const schema = q();
   const [res] = runPostgresQueriesSync({
     connectionString: conn(),
     queries: [
       {
-        text: `SELECT COUNT(*)::int AS count FROM "${schema}"."agent_creation_request" WHERE org_id = $1 AND status = 'proposed'`,
-        values: [orgId],
+        text: `SELECT COUNT(*)::int AS count FROM "${schema}"."agent_creation_request" WHERE org_id = $1 AND status = 'proposed' AND author_id ${"is" in author ? "=" : "<>"} $2`,
+        values: [orgId, "is" in author ? author.is : author.isNot],
       },
     ],
   });
