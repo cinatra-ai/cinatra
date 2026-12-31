@@ -1037,13 +1037,25 @@ function assertAttemptGenerationEdge(
   }
 }
 
+/** cinatra#6469: the run row, locked for the edge, still waits at the pause its caller read; else the edge is stale. */
+async function assertStillAtWaitInTx(tx: GuardedRunTx, edge: { runId: string; orgId: string; from: AgentRunStatus; to: AgentRunStatus }, waitGeneration: number): Promise<void> {
+  const { runId, orgId, from, to } = edge;
+  const [row] = await (tx as unknown as typeof db)
+    .select({ status: agentRuns.status, pauseGeneration: agentRuns.pauseGeneration })
+    .from(agentRuns)
+    .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId)))
+    .for("no key update");
+  if (row?.status !== from || row.pauseGeneration !== waitGeneration) throw new RunTransitionError({ code: "stale_from_status", runId, from, to });
+}
+
 /**
  * The CONTROL keys of transitionRunStatus's meta: `dispatch` and `pauseTaskId`
  * are written BY the status compare-and-set, `pauseFence` and `pauseEndMark`
  * only guard it, and `humanWaitGate` only feeds the wait notifier. The
  * cinatra#3745 keys `resumeIntentLease`, `resumeGate` and `resumeLeg` guard the
- * compare-and-set and its transaction. None is a meta column, so the delegated
- * meta write never receives them.
+ * compare-and-set and its transaction, and the cinatra#6469 key `waitGeneration`
+ * guards the transaction. None is a meta column, so the delegated meta write
+ * never receives them.
  */
 const CONTROL_META_KEYS = [
   "dispatch",
@@ -1060,6 +1072,7 @@ const CONTROL_META_KEYS = [
   "attemptGeneration",
   "endParkedDecisions",
   "onLegStarted",
+  "waitGeneration",
 ] as const;
 
 /**
@@ -1094,6 +1107,8 @@ export async function transitionRunStatus(
         pauseEndMark?: PauseEndMark;
         /** cinatra#4245 pause claim rule 2: the pause's A2A task id, written with a `→ pending_approval` edge. Written by the CAS, stripped from the meta write. */
         pauseTaskId?: string;
+        /** cinatra#6469: the `pause_generation` of the wait the caller read. The edge lands only while the run still waits at it: every entry into `pending_approval` raises it, in a later attempt too. Legal only on an edge out of `pending_approval`. Not a DB column. */
+        waitGeneration?: number;
         /** cinatra#5983: the edge handles a sender's reply and lands only while the run still holds that sender's token in phase `sending`, in the CAS. Legal only on an edge out of `running`, not with derivationOutbox. Not a DB column. */
         sendFence?: SendFence;
         /** cinatra#3745: the resume delivery's lease. The edge lands only while the intent row is `delivering` under this token, in the same transaction (fenceResumeIntentLeaseInTx); legal only on the delivery's four edges. Not a DB column. */
@@ -1150,6 +1165,11 @@ export async function transitionRunStatus(
   if (meta?.runningAttempt !== undefined) assertRunningAttemptEdge(runId, from, to, meta);
   assertResetGenerationEdge(runId, from, to, meta?.resetGeneration);
   if (meta?.attemptGeneration !== undefined || meta?.endParkedDecisions !== undefined) assertAttemptGenerationEdge(runId, from, to, meta);
+  const waitGeneration = meta?.waitGeneration;
+  if (waitGeneration !== undefined && (from !== "pending_approval" || !Number.isSafeInteger(waitGeneration) || waitGeneration < 0)) {
+    throw new RunTransitionError({ code: "illegal_transition", runId, from, to,
+      message: `transitionRunStatus(${runId}) illegal_transition: waitGeneration must be a safe integer >= 0, on an edge out of pending_approval` });
+  }
   // (2) Fail-closed: every status transition requires a host-minted authority.
   // The org (lock + CAS scope) is the authority's org — a wrong-org authority
   // fails closed as `stale_from_status` via the §1d org-scoped CAS.
@@ -1198,6 +1218,7 @@ export async function transitionRunStatus(
     }
     const derivationOutbox = meta.derivationOutbox;
     await guardedRunWrite(authority, { orgId, runId, capability }, async (guardedTx) => {
+      if (waitGeneration !== undefined) await assertStillAtWaitInTx(guardedTx, { runId, orgId, from, to }, waitGeneration);
       await transitionRunToCompletedWithDerivationOutbox(
         runId,
         from,
@@ -1227,6 +1248,7 @@ export async function transitionRunStatus(
   }
 
   await guardedRunWrite(authority, { orgId, runId, capability }, async (guardedTx) => {
+    if (waitGeneration !== undefined) await assertStillAtWaitInTx(guardedTx, { runId, orgId, from, to }, waitGeneration);
     // cinatra#3745: the binding moves with the dispatch CAS or not at all;
     // the prior attempt is the run row locked inside, never a caller value.
     if (meta?.dispatch?.carryBoundStepToolPolicy && from === "queued" && to === "running") {
