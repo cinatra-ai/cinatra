@@ -1914,6 +1914,16 @@ Only the first of these rules says something about a field that is not there. An
 `cinatra.executionProvider` is not judged: which ones an installation runs is a matter of the
 instance. The members of `produces`, `consumes` and `lifecycle` are not read.
 
+**An agent that only declares an assistant** (`cinatra/config.json` with an `assistant`
+block and no published `cinatra/oas.json`). No install road makes an agent of it: an upload
+and a repository refuse the package at intake (`resolveSuppliedPackageTree`), and an
+install from the registry fails when the agent is built from its flow
+(`buildAgentTemplateInstallSeed`). The check says
+`manifest.agent-assistant-without-oas`: a warning in a repository check, an error in a
+submission. The gate of an installation refuses nothing for it and writes it to the server
+log with its other warnings; the refusal stays where it was. The rule goes, or narrows,
+when the installation learns the form (cinatra#1876).
+
 **Stated limits.**
 
 - The list records a program file by its path, not by its content: a recorded
