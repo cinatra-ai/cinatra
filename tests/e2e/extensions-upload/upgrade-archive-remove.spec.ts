@@ -252,7 +252,10 @@ async function asksForItsInput(page: Page, version: string): Promise<void> {
 
 const settings = (kind: string) =>
   `/configuration/extensions/settings/${kind}/${encodeURIComponent(`@${VENDOR}`)}/${SLUG}-${kind}`;
-const onInstalledList = (url: URL) => url.pathname.replace(/\/$/, "") === "/configuration/extensions/installations";
+/** The list of the installed extensions in its first view, and the one with the archived ones. */
+const INSTALLED_LIST = "/configuration/extensions/installations";
+const onInstalledList = (url: URL) => url.pathname.replace(/\/$/, "") + url.search === INSTALLED_LIST;
+const onArchivedList = (url: URL) => url.pathname.replace(/\/$/, "") + url.search === `${INSTALLED_LIST}?tab=archived`;
 const onAgentsList = (url: URL) => /^\/agents\/?$/.test(url.pathname);
 
 async function archive(page: Page, kind: string): Promise<void> {
@@ -269,7 +272,7 @@ async function remove(page: Page, kind: string): Promise<void> {
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel(/^Reason/).fill("The made-up extension of a test.");
   await dialog.getByRole("button", { name: "Force-delete", exact: true }).click();
-  await page.waitForURL(onInstalledList, { timeout: 60_000 });
+  await page.waitForURL(onArchivedList, { timeout: 60_000 });
 }
 
 test("a made-up extension is uploaded, upgraded, archived and removed", async ({ page }) => {

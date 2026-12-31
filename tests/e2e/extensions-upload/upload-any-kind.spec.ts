@@ -1284,7 +1284,7 @@ for (const palette of PALETTES) {
         page,
         "artifact",
         palette,
-        /\/configuration\/extensions\/installations\/?(?:[?#].*)?$/,
+        /\/configuration\/extensions\/installations\/?$/,
       );
 
       // A taller window for this cell alone: the picker lists EVERY installed

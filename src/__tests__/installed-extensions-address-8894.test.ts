@@ -2,8 +2,8 @@
  * The list of the installed extensions moved from /configuration/extensions to
  * /configuration/extensions/installations (cinatra#8894). The old address is the
  * overview now, so a link that means the list and still names it lands on the
- * wrong page. This test reads every source file for the old address, comments
- * included; every reference that means the overview is named here with its exact address.
+ * wrong page. This test reads every source file under src, packages and tests/e2e, without
+ * the unit tests, for the old address, comments included; every reference that means the overview is named here with its exact address.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";

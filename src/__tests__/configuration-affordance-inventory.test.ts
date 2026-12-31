@@ -155,7 +155,7 @@ const INVENTORY: Record<string, Entry> = {
     disposition: "admin-only-mount",
   },
   "packages/extensions/src/screens/registry-catalog-screen.tsx": {
-    why: "The /configuration/extensions catalog itself.",
+    why: "The /configuration/extensions/installations catalog itself.",
     disposition: "admin-only-mount",
   },
   "packages/agents/src/screens.tsx": {
@@ -167,7 +167,7 @@ const INVENTORY: Record<string, Entry> = {
     disposition: "admin-only-mount",
   },
   "src/components/instance-setup-required-card.tsx": {
-    why: "Rendered by /configuration/extensions and /configuration/environment only.",
+    why: "Rendered by /configuration/extensions/installations and /configuration/environment only.",
     disposition: "admin-only-mount",
   },
   "src/components/marketplace-detail-header.tsx": {
