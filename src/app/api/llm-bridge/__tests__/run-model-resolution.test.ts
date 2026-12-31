@@ -47,7 +47,7 @@ vi.mock("@cinatra-ai/skills", () => ({
   getCustomSkillForCurrentUserAndAgent: async () => null,
 }));
 vi.mock("@cinatra-ai/agents/llm-provider-policy", () => ({
-  allowedModelIdsFor: () => ["fixed"],
+  allowedModelIdsFor: () => ["another", "fixed"],
   canProviderSatisfyCapability: (provider: string, _capability: string) => provider !== "one",
 }));
 vi.mock("@cinatra-ai/agents", async () => {

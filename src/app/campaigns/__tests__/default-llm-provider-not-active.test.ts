@@ -66,13 +66,24 @@ async function saveAgentCreation(provider: string, model: string) {
   return modelWritten.mock.calls;
 }
 
-/** The made-up providers the action accepts, each with the model its connector declares. */
+/** The made-up providers the action accepts, each with the default model its connector declares. */
 const PROVIDERS = madeUpLlmProviderCatalog()
   .filter(({ declaration }) => declaration.defaultCapable)
   .map(({ declaration }) => ({ provider: declaration.provider, model: declaration.models.default }));
 
-it.each(PROVIDERS)("stores an agent-creation model that the connector of $provider declares", async ({ provider, model }) => {
-  stop = recordLlmProviderDeclarations(madeUpLlmProviderCatalog());
+/** Every model those connectors declare, once with and once without leave to be the global default. */
+const DECLARED = madeUpLlmProviderCatalog()
+  .filter(({ declaration }) => declaration.defaultCapable)
+  .flatMap(({ declaration }) => declaration.models.allowed.map((model) => ({ provider: declaration.provider, model })))
+  .flatMap((entry) => [true, false].map((defaultCapable) => ({ ...entry, defaultCapable })));
+
+it.each(DECLARED)("stores $model, which the connector of $provider declares (default-capable: $defaultCapable)", async ({ provider, model, defaultCapable }) => {
+  stop = recordLlmProviderDeclarations(
+    madeUpLlmProviderCatalog().map((entry) => ({
+      ...entry,
+      declaration: { ...entry.declaration, defaultCapable, wizardEligible: false },
+    })),
+  );
   expect(await saveAgentCreation(provider, model)).toEqual([[model]]);
 });
 

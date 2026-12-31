@@ -12,7 +12,7 @@ import { saveOpenAIConnectionAction } from "@/app/campaigns/actions";
 // S3 (cinatra#2388): the Administration selector offers every provider that may
 // be the default, serialized for the client card. The list holds only providers
 // whose connector is active and declares it (cinatra#5115).
-import { allowedModelIdsFor, defaultCapableProviders, defaultModelIdFor } from "@cinatra-ai/agents/llm-provider-policy";
+import { LLM_PROVIDERS, allowedModelIdsFor, defaultCapableProviders, defaultModelIdFor } from "@cinatra-ai/agents/llm-provider-policy";
 import { Label } from "@/components/ui/label";
 import { readDefaultLlmProviderFromDatabase, readDefaultImageProviderFromDatabase, readAgentCreationLlmProviderFromDatabase, readAgentCreationModelFromDatabase, isAgentCreationPinActive } from "@/lib/database";
 import { isAppDevelopmentMode } from "@/lib/runtime-mode";
@@ -369,8 +369,9 @@ export default async function APIsPage({ searchParams }: APIsPageProps) {
                   geminiConnected={geminiConnected}
                   // The models each provider's active connector declares, the
                   // same lookup as in the agent-creation action (cinatra#5115).
+                  // `defaultCapable` governs the global default only.
                   agentCreationModels={Object.fromEntries(
-                    defaultCapableProviders().map((provider) => [provider, [...(allowedModelIdsFor(provider) ?? [])]]),
+                    LLM_PROVIDERS.map((provider) => [provider, [...(allowedModelIdsFor(provider) ?? [])]]),
                   )}
                   agentCreationProvider={readAgentCreationLlmProviderFromDatabase()}
                   agentCreationModel={readAgentCreationModelFromDatabase()}

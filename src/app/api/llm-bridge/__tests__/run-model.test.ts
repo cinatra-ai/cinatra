@@ -49,7 +49,7 @@ vi.mock("@cinatra-ai/skills", () => ({
   resolveDeclaredSkillEdgeForExtensionDir: async () => null,
   getCustomSkillForCurrentUserAndAgent: async () => null,
 }));
-const DECLARED: Record<string, string[]> = { one: ["one-large"], two: ["two-large"] };
+const DECLARED: Record<string, string[]> = { one: ["one-large", "one-small"], two: ["two-large", "two-small"] };
 vi.mock("@cinatra-ai/agents/llm-provider-policy", () => ({
   allowedModelIdsFor: (provider: string) => DECLARED[provider],
   canProviderSatisfyCapability: (provider: string, _capability: string) => provider !== "one",
@@ -207,7 +207,8 @@ describe("the model of a run (cinatra#6978)", () => {
 
   it.each([
     ["a preferred model", { cinatra_llm: { preferredProvider: "two", preferredModel: "fixed" } }, "fixed"],
-    ["model_id", { model_id: "one-large" }, "one-large"],
+    ["model_id, the first declared", { model_id: "one-large" }, "one-large"],
+    ["model_id, the last declared", { model_id: "one-small" }, "one-small"],
   ])("is not asked for by a text call that names its own with %s", async (_name, body, model) => {
     expect((await call(body)).status).toBe(200);
     expect(sent().model).toBe(model);
@@ -218,7 +219,8 @@ describe("the model of a run (cinatra#6978)", () => {
   it.each([
     ["a preferred model", media({ preferredModel: "fixed" }), "fixed"],
     // The media road does not send model_id, as before.
-    ["model_id", { ...media(), model_id: "two-large" }, undefined],
+    ["model_id, the first declared", { ...media(), model_id: "two-large" }, undefined],
+    ["model_id, the last declared", { ...media(), model_id: "two-small" }, undefined],
   ])("is not asked for by a media call that names its own with %s", async (_name, body, model) => {
     expect((await call(body)).status).toBe(200);
     expect(generate.mock.calls.at(-1)![0].model).toBe(model);

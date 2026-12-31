@@ -12,12 +12,12 @@ import { invalidateProvidersForPackage } from "@/lib/extension-capabilities-regi
 import { createExtensionHostContext } from "@/lib/extension-host-context";
 import APIsPage from "../apis-page";
 
-const stored = vi.hoisted(() => ({ provider: "", agentCreationActive: false }));
+const stored = vi.hoisted(() => ({ provider: "", agentCreationActive: false, agentCreationProvider: "" }));
 vi.mock("@/lib/database", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   readDefaultLlmProviderFromDatabase: () => stored.provider,
   readDefaultImageProviderFromDatabase: () => null,
-  readAgentCreationLlmProviderFromDatabase: () => null,
+  readAgentCreationLlmProviderFromDatabase: () => stored.agentCreationProvider,
   readAgentCreationModelFromDatabase: () => null,
   isAgentCreationPinActive: () => stored.agentCreationActive,
 }));
@@ -43,6 +43,7 @@ Element.prototype.scrollIntoView ??= () => {};
 
 const [FIRST, SECOND, THIRD] = LLM_PROVIDERS;
 const packageOf = (provider: string) => `@example/${provider}-list-connector`;
+const modelsOf = (provider: string) => ["large", "small", "tiny"].map((size) => `${provider}-${size}`);
 
 function activate(provider: string, defaultCapable = true) {
   const packageName = packageOf(provider);
@@ -52,7 +53,7 @@ function activate(provider: string, defaultCapable = true) {
       abiVersion: LLM_PROVIDER_ABI_VERSION,
       provider,
       capabilities: { function_tools: true, media_input: false, native_mcp: { status: "unsupported" } },
-      models: { default: "vellith-model", allowed: ["vellith-model"] },
+      models: { default: modelsOf(provider)[0], allowed: modelsOf(provider) },
       defaultCapable,
       wizardEligible: false,
     },
@@ -184,10 +185,18 @@ it("a chosen provider cannot be sent once its connector has stopped", async () =
   expect(sent).not.toHaveBeenCalled();
 });
 
-it("the agent creation row offers the models the active connector declares", async () => {
+it.each([
+  { provider: FIRST, defaultCapable: true },
+  { provider: FIRST, defaultCapable: false },
+  { provider: SECOND, defaultCapable: true },
+  { provider: SECOND, defaultCapable: false },
+])("the agent creation row offers every model $provider declares and no other (default-capable: $defaultCapable)", async ({ provider, defaultCapable }) => {
   stored.agentCreationActive = true;
-  activate(FIRST);
+  stored.agentCreationProvider = provider;
+  for (const each of LLM_PROVIDERS) activate(each, each === provider ? defaultCapable : true);
   await open();
-  const fields = [...document.querySelectorAll('[role="combobox"]')].map((field) => field.textContent);
-  expect(fields).toContain("vellith-model");
+  const model = [...document.querySelectorAll('[role="combobox"]')].at(-1)!;
+  expect(model.textContent).toBe(modelsOf(provider)[0]);
+  await press(model, "ArrowDown");
+  expect(entries().map((entry) => entry.textContent)).toEqual(modelsOf(provider));
 });
