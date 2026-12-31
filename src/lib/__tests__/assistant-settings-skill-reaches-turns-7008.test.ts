@@ -40,6 +40,7 @@ const HELPER_SKILL = "@acme-made-up/skills:for-the-helper";
 const TEAM_SKILL = "@acme-made-up/skills:for-my-team";
 const OTHERS_SKILL = "@acme-made-up/skills:for-another-person";
 const OTHER_TEAM_SKILL = "@acme-made-up/skills:for-another-team";
+const PROJECT_SKILL = "@acme-made-up/skills:for-the-project";
 const CHAT_CORE_SKILL = "@cinatra-ai/chat:chat-assistant-core";
 
 type Row = {
@@ -59,6 +60,8 @@ const state = vi.hoisted(() => ({
   // assistant_threads, by id.
   threads: new Map<string, Record<string, unknown>>(),
   delivered: [] as string[][],
+  // The projects user_me can read.
+  readable: [] as string[] | null,
 }));
 
 // --- the one assignment table, written by the page and read by the turn ------
@@ -297,6 +300,14 @@ vi.mock("@/lib/auth-session", () => ({
     sessionOrgId: "org_acme",
   }),
   isPlatformAdmin: () => false,
+  resolveActorGrantsForUserInOrg: async (userId: string, orgId: string) => {
+    if (!state.readable) throw new Error("the rights cannot be read");
+    const readable = userId === "user_me" && orgId === "org_acme" ? state.readable : [];
+    return {
+      teamIds: [],
+      projectGrants: readable.map((projectId) => ({ projectId, effectiveRole: "read", accessSource: "user" })),
+    };
+  },
 }));
 // The event log. The tail ends at once; the harness then waits for the turn.
 vi.mock("@cinatra-ai/a2a", () => ({
@@ -664,6 +675,34 @@ describe("the scopes of the conversation, on every road that opens or continues 
     expect(await composerManifest()).toEqual(expected);
     expect(await offeredInChatTurn(THREAD)).toEqual(expected);
     expect(await offeredInAssistantSend(ME, THREAD)).toEqual(expected);
+  });
+});
+
+describe("the project of the conversation", () => {
+  it("its skills are offered on every road only while the person can read it, and no turn fails", async () => {
+    await assign("cinatra-ai", "cinatra", BUILT_IN_SKILL);
+    state.rows.push({
+      ...(state.rows[0] as Row),
+      skillId: PROJECT_SKILL,
+      scopeKind: "project",
+      scopeId: "garden",
+    });
+    addThread(buildAssignmentScopeSnapshot({
+      orgId: ORG,
+      projectId: "garden",
+      teamIds: [],
+      originatingHumanUserId: ME,
+    }));
+    const { skillIds } = await getCinatraAssistantRuntimeConfig();
+    // `null`: the read of the rights fails.
+    for (const readable of [["garden"], ["pond"], null, ["garden"]]) {
+      state.readable = readable;
+      const offered = readable?.includes("garden") ? [PROJECT_SKILL] : [];
+      const expected = [...skillIds, ...offered, BUILT_IN_SKILL];
+      expect(await offeredInChatTurn(THREAD)).toEqual(expected);
+      expect(await offeredInAssistantSend(ME, THREAD)).toEqual(expected);
+      expect(await composerManifest()).toEqual(expected);
+    }
   });
 });
 
