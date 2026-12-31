@@ -14,7 +14,7 @@
 // red-first-pin: installs a package of another kind, whose fields are not read
 // red-first-pin: a store record carries no field for a connector that declares none
 
-import { existsSync, readdirSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { socialProviders } from "better-auth/social-providers";
@@ -66,6 +66,7 @@ vi.mock("@/lib/generated/extensions.server", async (importOriginal) => ({
   },
 }));
 
+import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../../../scripts/audit/lib/assert-extensions-cloned.mjs";
 import * as generator from "../../../scripts/extensions/generate-extension-manifest.mjs";
 import { installExtensionFromRegistry, makeTestInstallPipelineDeps } from "@/lib/extension-install-pipeline";
 import { sriForBytes } from "@/lib/extension-package-store-core";
@@ -534,19 +535,31 @@ describe("cinatra.secretSettingsFields", () => {
   });
 
   // red-first-expect: the generated map
-  it("the generated map holds what the packages on disk declare", async () => {
-    // Read here from each package.json, without the generator. Core's own row comes first.
+  it("the generated map holds what the pinned packages declare", { timeout: 120_000 }, async () => {
+    // Read by the shared reader at each pinned commit, without the generator. Core's own row comes first.
     const expected: Record<string, string[]> = { google_oauth: ["clientSecret"] };
-    const root = path.join(REPO_ROOT, "extensions");
-    for (const dir of readdirSync(root).flatMap((scope) => readdirSync(path.join(root, scope)).map((name) => path.join(root, scope, name)))) {
-      const file = path.join(dir, "package.json");
-      if (!existsSync(file)) continue;
-      const declared: Record<string, string[]> = JSON.parse(readFileSync(file, "utf8")).cinatra?.secretSettingsFields ?? {};
+    const absent: string[] = [];
+    for (const { name, sha } of pinnedPacks(REPO_ROOT)) {
+      let dir: string;
+      try {
+        dir = packCheckout(REPO_ROOT, name, sha).dir;
+      } catch (error) {
+        if (!String(error).includes("is not checked out at")) throw error;
+        absent.push(name);
+        continue;
+      }
+      const entry = packFiles(dir, sha, name).find(({ rel }) => rel === "package.json");
+      const declared: Record<string, string[]> = readPinnedJson(dir, sha, entry, name).cinatra?.secretSettingsFields ?? {};
       for (const [id, paths] of Object.entries(declared)) {
         const fields = paths.filter((field) => !field.includes("[]"));
         if (fields.length > 0) expected[id] = [...new Set([...(expected[id] ?? []), ...fields])].sort();
       }
     }
+    // Packages are absent only all together: a tree with the required ones alone.
+    const lock = JSON.parse(readFileSync(path.join(REPO_ROOT, "cinatra-required-extensions.lock.json"), "utf8"));
+    const required = lock.packages.map(({ packageName }: { packageName: string }) => packageName);
+    const optional = pinnedPacks(REPO_ROOT).map(({ name }) => name).filter((name) => !required.includes(name));
+    expect(absent).toEqual(absent.length > 0 ? optional : []);
     const { GENERATED_SECRET_SETTINGS: map } = await import("@/lib/generated/agent-bindings");
     expect(map, "the generated map").toMatchObject({ nango: ["secretKey"], google_oauth: ["clientSecret"] });
     expect(map).toEqual(expected);
