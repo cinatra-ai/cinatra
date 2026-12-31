@@ -39,7 +39,7 @@ type Change = () => Promise<unknown>;
  * counts how often it was asked for.
  */
 const during = vi.hoisted((): {
-  check?: Change; open?: { when: "before" | "after"; name: string; change: Change }; files: string[]; noProc: boolean; tried: number;
+  check?: Change; open?: { when: "before" | "after"; name: string; change: Change }; files: string[]; noProc: boolean | "for now"; tried: number;
 } => ({ files: [], noProc: false, tried: 0 }));
 vi.mock("../agent-version-access", async original => {
   const access = await original<typeof import("../agent-version-access")>();
@@ -62,7 +62,9 @@ vi.mock("node:fs/promises", async original => {
       const path = String(args[0]);
       const name = path.slice(path.lastIndexOf("/") + 1);
       if (/^[/]proc[/]self[/]fd[/][0-9]+[/][.]$/.test(path)) during.tried++;
-      if (during.noProc && path.startsWith("/proc/")) throw Object.assign(new Error("no /proc"), { code: "ENOENT" });
+      if (during.noProc && path.startsWith("/proc/")) {
+        throw Object.assign(new Error("no /proc"), { code: during.noProc === "for now" ? "EMFILE" : "ENOENT" });
+      }
       if (name.endsWith(".json")) during.files.push(name);
       const now = async (when: "before" | "after") => {
         const planned = during.open;
@@ -461,12 +463,21 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
       ["before the package folder is opened", "the package folder, by one of another package", "before", "planner", swapFolder(NEXT), "none"],
       ["before the package folder is opened", "the package folder, by a link", "before", "planner", linkInstead(() => place()), "none"],
       ["before the package folder is opened", "the vendor folder, by a link", "before", "planner", linkInstead(() => dirname(place()), other), "opened"],
+      ["before the inner folder is opened", "the inner folder", "before", "cinatra", async () => swap(place("cinatra"), await aside({ "oas.json": text(NEXT) })), "next"],
+      ["before the inner folder is opened", "the inner folder, by a link", "before", "cinatra", linkInstead(() => place("cinatra")), "none"],
+      ["before the inner folder is opened", "the package folder", "before", "cinatra", swapFolder(NEXT), "opened"],
+      ["before the definition is opened", "the definition, by a directory", "before", "oas.json", async () => swap(place(oas), await aside({ file: "" })), "none"],
       ["before the definition is opened", "the definition, by a link", "before", "oas.json", linkInstead(() => place(oas)), "none"],
       ["before the definition is opened", "its folder", "before", "oas.json", linkInstead(() => place("cinatra"), other), "opened"],
       ["before the definition is opened", "the package folder", "before", "oas.json", swapFolder(NEXT), "opened"],
       ["before the definition is opened", "the vendor folder, by a link", "before", "oas.json", linkInstead(() => dirname(place()), other), "opened"],
       ["between the two files", "the definition", "after", "oas.json", swapFile(oas, text(NEXT)), "opened"],
       ["between the two files", "package.json, by one that names another package", "after", "oas.json", swapFile("package.json", states(NEXT)), "none"],
+      ["between the two files", "package.json, by a directory", "after", "oas.json", async () => swap(place("package.json"), await aside({ file: "" })), "none"],
+      ["between the two files", "package.json, by a pipe", "after", "oas.json", async () => {
+        await rm(place("package.json"));
+        execFileSync("mkfifo", [place("package.json")]);
+      }, "none"],
       ["between the two files", "package.json, by a link", "after", "oas.json", linkInstead(() => place("package.json")), "none"],
       ["between the two files", "the package folder", "after", "oas.json", swapFolder(NEXT), "opened"],
       ["between the two files", "the package folder, by a link", "after", "oas.json", linkInstead(() => place(), other), "opened"],
@@ -565,6 +576,22 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
       // The system was asked once, not at each call.
       expect(during.tried).toBe(1);
     });
+
+    it("a failure that passes is not kept: the next call opens from the folder again", async () => {
+      const source = await seedSource(VENDOR, "planner", "organization");
+      during.noProc = "for now";
+      vi.resetModules();
+      const usual = handlers;
+      try {
+        handlers = (await import("../mcp/handlers")).createAgentBuilderPrimitiveHandlers();
+        await expectMissing("agent_source_read", "member", "planner");
+        during.noProc = false;
+        for (const tool of tools) await expectSource(tool, await ask(tool, "member", "planner"), source);
+      } finally {
+        handlers = usual;
+        during.noProc = true;
+      }
+    }, 90_000);
 
     it("a folder that names another package and a link are still not found", async () => {
       const { dir } = await seedSource(VENDOR, "planner", "organization");

@@ -1,7 +1,9 @@
 // The ONE place that decides which directory a by-slug / by-name read of an
 // agent definition takes (cinatra#4920). Used by the by-slug handlers
 // (mcp/agent-source-paths.ts) and by the compiler (oas-compiler.ts), which
-// pass their own vendor lists, so they cannot disagree about the order.
+// pass their own vendor lists, so they cannot disagree about the order. The
+// reader of agent_source_read and agent_source_validate walks opened folders in
+// the same order (openSource, mcp/agent-source-paths.ts).
 //
 // Pure (node:fs and node:path only) so the compiler can import it without
 // pulling in the instance-identity store (agent-source-paths imports it hard;

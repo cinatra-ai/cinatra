@@ -144,7 +144,8 @@ const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK } = constants;
 /**
  * Can this system open a file from a folder that is already open? Node has no
  * call for it; /proc gives a name to each open handle. Tried on a handle whose
- * folder is known, once for the process.
+ * folder is known, once for the process. A failure that says nothing about the
+ * system (too many open files) counts as no for this call only.
  */
 let opensFromHandles: Promise<boolean> | undefined;
 async function tryOpenFromHandle(): Promise<boolean> {
@@ -154,7 +155,8 @@ async function tryOpenFromHandle(): Promise<boolean> {
     opened.push(await open(`/proc/self/fd/${opened[0].fd}/.`, O_RDONLY | O_DIRECTORY));
     const [known, reached] = await Promise.all(opened.map((handle) => handle.stat()));
     return known.dev === reached.dev && known.ino === reached.ino;
-  } catch {
+  } catch (error) {
+    if (!["ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) opensFromHandles = undefined;
     return false;
   } finally {
     await Promise.all(opened.map((handle) => handle.close()));
@@ -170,7 +172,7 @@ type OpenedSource = { name: string | null; text: string; shownAt: string };
 
 /**
  * The package a short name stands for: the first folder that holds a definition
- * file decides, the operator's own vendor before the first-party one. `name` is
+ * file decides, in the order of selectAgentDefinition. `name` is
  * the one its package.json states, which has to be the folder's `@vendor/name`;
  * null when the folder has no package.json (agent_source_write writes the
  * definition first).
