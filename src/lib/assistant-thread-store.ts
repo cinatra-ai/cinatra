@@ -1151,7 +1151,8 @@ export function freezeAssistantThreadAssignmentScopeIfAbsent(threadId: string): 
 
 /** List the org threads VISIBLE TO one actor, most-recently-updated first: personally
  *  owned rows, rows whose bound assistant principal IS the actor (the participant axis)
- *  and, for a platform admin, rows without an owner. The predicate stands in the query so
+ *  and, for a platform admin, rows without an owner: null or an empty string, as
+ *  `evaluateChatThreadAccess` reads it. The predicate stands in the query so
  *  a page of `limit` rows is never crowded out by newer rows the actor may not see
  *  (cinatra#1037 P5.5). The caller asks `evaluateChatThreadAccess` about each row. */
 export function listAssistantThreadsForOrgVisibleTo(
@@ -1168,7 +1169,7 @@ export function listAssistantThreadsForOrgVisibleTo(
         text: `SELECT id, assistant_user_id, owner_user_id, org_id, project_id, team_id, origin, title, context_id, assistant_package, instance_id, title_slug, created_at, updated_at
                FROM "${schema}"."assistant_threads"
                WHERE org_id = $1
-                 AND (owner_user_id = $2 OR assistant_user_id = $2 OR ($3::boolean AND owner_user_id IS NULL))
+                 AND (owner_user_id = $2 OR assistant_user_id = $2 OR ($3::boolean AND COALESCE(owner_user_id, '') = ''))
                ORDER BY updated_at DESC, id
                LIMIT $4`,
         values: [orgId, actor.userId, actor.isPlatformAdmin, limit],

@@ -85,7 +85,12 @@ const cases = tools.flatMap((tool) =>
   ),
 );
 
-type Answer = Record<string, unknown>;
+type Answer = { content: Array<{ type: string; text: string }>; structuredContent: Record<string, unknown> };
+/** What an answer says. Its text and its structured content say the same. */
+function said({ content, structuredContent }: Answer): Record<string, unknown> {
+  expect(content.map(({ type, text }) => [type, JSON.parse(text)])).toEqual([["text", structuredContent]]);
+  return structuredContent;
+}
 let db: Client;
 let call: (tool: Tool, input: object, person: string, orgId?: string) => Promise<Answer>;
 
@@ -114,7 +119,7 @@ describe.skipIf(!enabled)("who may use a chat through the thread tools", () => {
 
     const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
     const { registerAssistantMcpPrimitives } = await import("@/lib/assistant-mcp");
-    const handlers = new Map<string, (input: unknown) => Promise<{ structuredContent: Answer }>>();
+    const handlers = new Map<string, (input: unknown) => Promise<Answer>>();
     registerAssistantMcpPrimitives({
       registerTool: (name: string, _config: unknown, handler: never) => handlers.set(name, handler),
     } as unknown as McpRuntimeToolServer);
@@ -126,7 +131,7 @@ describe.skipIf(!enabled)("who may use a chat through the thread tools", () => {
       const frame = {
         userId: person, orgId: orgId ?? rows[0].org, platformRole: rows[0].role === "admin" ? "platform_admin" : "member",
       };
-      return (await mcpRequestContextStorage.run(frame as never, () => handlers.get(tool)!(input))).structuredContent;
+      return mcpRequestContextStorage.run(frame as never, () => handlers.get(tool)!(input));
     };
   }, 240_000);
 
@@ -176,7 +181,11 @@ describe.skipIf(!enabled)("who may use a chat through the thread tools", () => {
     : { handle: "helper", threadId, message: "hi" };
   const turnsOf = async (id: string) =>
     (await db.query("SELECT count(*)::int AS n FROM cinatra.assistant_turns WHERE thread_id = $1", [id])).rows[0].n;
-  const titles = (answer: Answer) => (answer.threads as Array<{ title: string }> | undefined)?.map((t) => t.title);
+  const titles = (answer: Answer) => {
+    const { status, threads } = said(answer);
+    expect(status).toBe("ok");
+    return (threads as Array<{ title: string }>).map((t) => t.title);
+  };
 
   /** Calls the tool and checks its whole effect: the chat is used, or it is like one that is not there. */
   async function expectUse(tool: Tool, id: string, person: string, allowed: boolean, orgId?: string) {
@@ -187,12 +196,12 @@ describe.skipIf(!enabled)("who may use a chat through the thread tools", () => {
     }
     if (!allowed) {
       expect(answer).toEqual(await call(tool, inputOf(tool, randomUUID()), person, orgId));
-      expect(answer.code).toBe("NOT_FOUND");
+      expect(said(answer)).toMatchObject({ status: "rejected", code: "NOT_FOUND" });
       expect(await turnsOf(id)).toBe(0);
     } else if (tool === "assistant_thread_get") {
-      expect(answer).toMatchObject({ status: "ok", thread: { threadId: id, title: "the chat" } });
+      expect(said(answer)).toMatchObject({ status: "ok", thread: { threadId: id, title: "the chat" } });
     } else {
-      expect(answer).toMatchObject({ status: "completed", threadId: id, finalMessage: "reply" });
+      expect(said(answer)).toMatchObject({ status: "completed", threadId: id, finalMessage: "reply" });
       expect(await turnsOf(id)).toBe(2);
     }
   }
@@ -214,13 +223,54 @@ describe.skipIf(!enabled)("who may use a chat through the thread tools", () => {
     });
   });
 
+  // Every stored form of the owner and of the team, in the caller's organization and without one.
+  // The owners whose chats a person uses; an empty owner is no owner, a blank one is somebody.
+  const owners = [null, "", "  ", "owner", " owner ", "workspace administrator"];
+  const teams = [null, "", "  ", "crew"];
+  const uses: Record<Person, { inOrganization: Array<string | null>; withoutOrganization: Array<string | null> }> = {
+    owner: { inOrganization: ["owner"], withoutOrganization: [] },
+    member: { inOrganization: [], withoutOrganization: [] },
+    "organization administrator": { inOrganization: [], withoutOrganization: [] },
+    "workspace administrator": { inOrganization: [null, "", "workspace administrator"], withoutOrganization: [null, ""] },
+    "person of another organization": { inOrganization: [], withoutOrganization: [] },
+    assistant: { inOrganization: owners, withoutOrganization: [] },
+  };
+  it.each(persons)("list, get and send agree on every stored form of a chat for %s", async (person) => {
+    const inOrganization: string[] = [];
+    const every: string[] = [];
+    const answers = { got: [] as string[], sent: [] as string[], refused: 0 };
+    const stored: Array<{ id: string; title: string }> = [];
+    for (const org of ["studio", null]) {
+      for (const owner of owners) {
+        for (const team of teams) {
+          const title = JSON.stringify({ org, owner, team });
+          stored.push({ id: await store({ owner, team, org }, title), title });
+          if (org && uses[person].inOrganization.includes(owner)) inOrganization.push(title);
+          if (uses[person][org ? "inOrganization" : "withoutOrganization"].includes(owner)) every.push(title);
+        }
+      }
+    }
+    expect(titles(await call("assistant_thread_list", { limit: 200 }, person)).sort()).toEqual(inOrganization.sort());
+    for (const { id, title } of stored) {
+      const got = said(await call("assistant_thread_get", { threadId: id }, person));
+      const sent = said(await call("assistant_send", inputOf("assistant_send", id), person));
+      if (got.status === "ok") answers.got.push(title);
+      if (sent.status === "completed") answers.sent.push(title);
+      if (got.code === "NOT_FOUND" && sent.code === "NOT_FOUND") answers.refused++;
+    }
+    expect(answers).toEqual({ got: every, sent: every, refused: stored.length - every.length });
+  });
+
   it.each([
     { person: "owner", owner: "owner" },
     { person: "workspace administrator", owner: null },
-  ])("a page of $person is filled with chats they may read, the latest first", async ({ person, owner }) => {
+    { person: "workspace administrator", owner: "" },
+  ])("a page of $person (chats of owner $owner) is filled with chats they may read, the latest first", async ({ person, owner }) => {
     for (const minute of [1, 2, 3]) {
       await store({ owner, team: null, org: "studio" }, `readable ${minute}`, { minute });
-      await store({ owner: "stranger", team: null, org: "studio" }, `of a stranger ${minute}`, { minute: minute + 10 });
+      for (const somebody of ["stranger", "  "]) {
+        await store({ owner: somebody, team: null, org: "studio" }, `of somebody else ${minute}`, { minute: minute + 10, assistant: null });
+      }
     }
     expect(titles(await call("assistant_thread_list", { limit: 2 }, person))).toEqual(["readable 3", "readable 2"]);
   });

@@ -406,11 +406,11 @@ describe("404-hide parity", () => {
 
   it("a personal thread is its owner's, whatever the role of the caller", async () => {
     mocks.getAssistantThread.mockReturnValue(thread());
-    for (const [tool, input] of [
-      ["assistant_thread_get", { threadId: "thread-1" }],
-      ["assistant_send", { handle: "cinatra", threadId: "thread-1", message: "hi" }],
+    for (const [tool, input, status] of [
+      ["assistant_thread_get", { threadId: "thread-1" }, "ok"],
+      ["assistant_send", { handle: "cinatra", threadId: "thread-1", message: "hi" }, "completed"],
     ] as const) {
-      expect((await call(tool, input, memberFrame)).status).not.toBe("rejected");
+      expect((await call(tool, input, memberFrame)).status).toBe(status);
       expect((await call(tool, input, adminFrame)).code).toBe("NOT_FOUND");
     }
   });
@@ -769,6 +769,7 @@ describe("assistant_thread_list", () => {
       thread({ id: "personal" }),
     ]);
     const out = await call("assistant_thread_list", {}, adminFrame);
+    expect(out.status).toBe("ok");
     expect((out.threads as Array<Record<string, unknown>> | undefined)?.map((t) => t.threadId)).toEqual(["own", "ownerless"]);
     expect(mocks.listAssistantThreadsForOrgVisibleTo).toHaveBeenCalledWith(ORG, { userId: adminFrame.userId, isPlatformAdmin: true }, 50);
   });
