@@ -28,7 +28,7 @@
 // affordances live on the browse card and the Installed-extensions page only.
 // ---------------------------------------------------------------------------
 
-import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import Link from "next/link";
 import { formatDistanceToNow } from "date-fns";
 import { XIcon, Star, Check, FileX, Loader2 } from "lucide-react";
@@ -68,8 +68,10 @@ import {
 } from "@/lib/marketplace-detail-view";
 import { getPublicMarketplaceDetailAction } from "@/lib/marketplace-detail-actions";
 import { isRedirectError } from "./is-redirect-error";
+import { licenseLinkParts } from "../license-entry";
 import { MarketplaceModalByline } from "./marketplace-modal-byline";
-import type { MarketplaceCardData } from "./marketplace-card-model";
+import { safeManifestLogoSrc, type MarketplaceCardData } from "./marketplace-card-model";
+import { ExtensionNameLetter } from "@cinatra-ai/sdk-ui/icons";
 
 type LoadStatus = "idle" | "loading" | "loaded" | "notfound" | "error";
 
@@ -364,8 +366,14 @@ function ModalMessage({
 function ModalBody({ card, detail }: { card: MarketplaceCardData; detail: MarketplaceDetailView }) {
   // detail.iconUrl is scheme-guarded at the projection, but the card fallbacks
   // (iconUrl / vendorLogoUrl) come from the browse card model and are NOT
-  // scheme-checked — guard the resolved URL so only an http(s) src reaches <img>.
-  const iconUrl = safeHttpUrl(detail.iconUrl ?? card.iconUrl ?? card.vendorLogoUrl);
+  // scheme-checked — guard each one, so only an http(s) src reaches <img> and a bad
+  // address gives way to the next picture.
+  // The logo the extension declares comes first, as on its card.
+  const iconUrl =
+    safeManifestLogoSrc(card.manifestLogoUrl) ??
+    safeHttpUrl(detail.iconUrl) ??
+    safeHttpUrl(card.iconUrl) ??
+    safeHttpUrl(card.vendorLogoUrl);
   // §V: the tab count is the extension's TOTAL review count (the drawing
   // shows "Reviews (128)" over a sample of rows) — the same source as the
   // "{n} reviews for {name}" heading, never the fetched-row count.
@@ -457,9 +465,11 @@ function ModalHero({
   return (
     // 0.5.0 §II hero row: 18px gap, the name + byline block CENTRED vertically
     // against the square logo; the price stays pinned to the top (self-start).
-    <div data-slot="marketplace-modal-hero" className="flex items-center gap-4.5">
+    <div data-slot="marketplace-modal-hero" className="flex flex-wrap items-center gap-4.5 sm:flex-nowrap">
       {/* §V logo tile: 64×64, radius 15, white surface, hairline + soft
-          shadow, the 34px kind emblem in the extension's stable accent. */}
+          shadow. A logo of any shape is drawn whole and centred at 34px; without
+          one the tile shows the first letter of the name in the extension's
+          stable accent (cinatra#4517, §I.2). */}
       <div
         data-slot="marketplace-modal-tile"
         className="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-[15px] border border-line bg-surface-strong shadow-sm"
@@ -467,9 +477,13 @@ function ModalHero({
       >
         {iconUrl ? (
           // eslint-disable-next-line @next/next/no-img-element -- sanitized hosted raster URL from the marketplace card model.
-          <img src={iconUrl} alt="" className="size-full object-cover" />
+          <img src={iconUrl} alt="" className="size-8.5 object-contain" />
         ) : (
-          extensionKindEmblem(card.kindSlug, "size-8.5")
+          <ExtensionNameLetter
+            name={card.displayName || detail.displayName}
+            tile="detail"
+            fallback={extensionKindEmblem(card.kindSlug, "size-8.5")}
+          />
         )}
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-2">
@@ -500,10 +514,16 @@ function ModalHero({
           packageName={detail.packageName}
         />
       </div>
-      {/* 0.5.0 §II price: pinned to the TOP of the centred header (self-start +
-          4px top pad) even though the name/byline block centres against the logo. */}
+      {/* Price line, extensions page section II.1: top right, 16px, weight 500.
+          Pinned to the TOP of the centred header (self-start + 4px top pad)
+          even though the name/byline block centres against the logo. The retro
+          pack keeps 14px bold (retro.css). Below sm the header wraps and the
+          price takes a line of its own, so it never squeezes the name. */}
       {detail.cost && (
-        <div className="shrink-0 self-start pt-1 text-sm font-bold text-foreground">
+        <div
+          data-slot="marketplace-modal-price"
+          className="w-full shrink-0 self-start pt-1 text-base font-medium text-foreground sm:w-auto"
+        >
           {detail.cost}
         </div>
       )}
@@ -547,6 +567,7 @@ function DetailsTab({ detail }: { detail: MarketplaceDetailView }) {
           value={detail.compatibleUpTo ? `Cinatra v${detail.compatibleUpTo}` : "—"}
           divider
         />
+        {detail.license && <SpecRow label="License" value={<LicenseValue license={detail.license} />} divider />}
         <SpecRow label="Installations" value={installs ?? "—"} />
         {detail.dependencies.length > 0 && (
           <DependenciesSection dependencies={detail.dependencies} />
@@ -689,13 +710,32 @@ function ChangelogEntryRow({
  * vertical padding, a hairline divider between rows (`divider`) — the last
  * row before Dependencies drops it.
  */
-function SpecRow({ label, value, divider }: { label: string; value: string; divider?: boolean }) {
+function SpecRow({ label, value, divider }: { label: string; value: ReactNode; divider?: boolean }) {
   return (
     <div className={cn("py-2.75", divider && "border-b border-line")}>
       <dt className="text-sm font-bold text-foreground">{label}</dt>
       {/* §V: 3px between label and value. */}
-      <dd className="mt-0.75 font-mono text-xs text-muted-foreground">{value}</dd>
+      <dd className="mt-0.75 font-mono text-xs wrap-anywhere text-muted-foreground">{value}</dd>
     </div>
+  );
+}
+
+/** The declared license; a listed SPDX identifier links to its text. */
+function LicenseValue({ license }: { license: string }) {
+  return licenseLinkParts(license).map(({ text, href }, index) =>
+    href ? (
+      <Link
+        key={index}
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="text-primary underline-offset-4 hover:underline"
+      >
+        {text}
+      </Link>
+    ) : (
+      text
+    ),
   );
 }
 

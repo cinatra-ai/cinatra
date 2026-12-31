@@ -299,8 +299,8 @@ export async function resolveAssignedSkillTier(
     // installed agent WITHOUT assignments resolves, so it never lands here; an
     // EMPTY reference names nothing to look for and stays silent. UNKNOWN is
     // logged where the caller read the installed agents, which every model step
-    // does; the chat assistant hands over none and asks by its skill namespace
-    // on every turn.
+    // does; an assistant's turn hands over its own package as resolved and never
+    // lands here.
     if (resolution.reason === "ambiguous") {
       console.warn(
         "[agent-assigned-skills] agent reference is AMBIGUOUS — refusing to guess, no assigned skills delivered. agent / matches:",

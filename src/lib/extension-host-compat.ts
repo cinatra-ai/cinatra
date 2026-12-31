@@ -32,7 +32,7 @@ import {
   type AgentContextSlot,
   type ParentSatisfiedContextSlot,
 } from "@cinatra-ai/extensions/agent-context-slots-reader";
-import { isFlowDefinition } from "../../packages/extensions/check/src/context-slots.mjs";
+import { contextSlotEntryKey, flowIndex } from "../../packages/extensions/check/src/context-slots.mjs";
 
 export type DeclaredHostCompat = {
   /** `cinatra.sdkAbiRange` from the package manifest, or null when undeclared. */
@@ -201,7 +201,6 @@ export function readContextSlotComposition(oas: unknown): ContextSlotComposition
   };
   if (!oas || typeof oas !== "object" || Array.isArray(oas)) return empty;
   const root = oas as Record<string, unknown>;
-  const rootCin = metadataCinatra(root);
   const children: ContextSlotCarrier[] = [];
   const carriers: ContextSlotCarrier[] = [];
   const malformed: string[] = [];
@@ -216,36 +215,46 @@ export function readContextSlotComposition(oas: unknown): ContextSlotComposition
     }
   };
 
-  const walk = (node: unknown): void => {
-    if (Array.isArray(node)) {
-      for (const item of node) walk(item);
-      return;
-    }
-    if (!node || typeof node !== "object") return;
-    const record = node as Record<string, unknown>;
-    if (record !== root && isFlowDefinition(record)) {
-      const cin = metadataCinatra(record);
-      const pkg = cin?.packageName;
-      const name = typeof pkg === "string" && pkg.length > 0 ? pkg : null;
-      const slots = slotsOf(record, name ?? "an embedded agent");
-      const read = readParentSatisfiedContextSlotsStrictFromOas(record);
-      if (!read.ok) malformed.push(`${name ?? "an embedded agent"}: ${read.error}`);
-      const lines = read.ok ? read.lines : [];
-      if (slots.length > 0) children.push({ packageName: name, slots, lines });
-      if (slots.length > 0 || lines.length > 0) {
-        carriers.push({ packageName: name, slots, lines });
-      }
-    }
-    for (const value of Object.values(record)) walk(value);
+  const index = flowIndex(root);
+  // A flow's slots are owned as the loader's injection resolves it: by its own name and the name of each component
+  // that holds it by name. Two different names are a conflict where a line has to name one.
+  const ambiguous: string[] = [];
+  const packageNameOf = (component: Record<string, unknown>) => {
+    const value = metadataCinatra(component)?.packageName;
+    return typeof value === "string" && value.length > 0 ? value : null;
   };
-  for (const value of Object.values(root)) walk(value);
+  const ownerOf = (flow: Record<string, unknown>) => {
+    const own = packageNameOf(flow);
+    const names = new Set(
+      [own, ...(index.referrers.get(flow) ?? []).map(packageNameOf)].filter((n): n is string => n !== null),
+    );
+    const name = own ?? (names.size === 1 ? [...names][0]! : null);
+    const problem =
+      names.size > 1 ? `ambiguous owner package for declared contextSlots: ${[...names].sort().join(", ")}` : null;
+    return { name, problem };
+  };
 
-  const ownPackage = rootCin?.packageName;
-  const name = typeof ownPackage === "string" && ownPackage.length > 0 ? ownPackage : null;
+  // The flows the loader reads, from the one reading the package check asks too.
+  for (const record of index.flows.slice(1)) {
+    const { name, problem } = ownerOf(record);
+    const slots = slotsOf(record, name ?? "an embedded agent");
+    const read = readParentSatisfiedContextSlotsStrictFromOas(record);
+    if (!read.ok) malformed.push(`${name ?? "an embedded agent"}: ${read.error}`);
+    const lines = read.ok ? read.lines : [];
+    if (slots.length > 0 && problem) ambiguous.push(problem);
+    if (slots.length > 0) children.push({ packageName: name, slots, lines });
+    if (slots.length > 0 || lines.length > 0) {
+      carriers.push({ packageName: name, slots, lines });
+    }
+  }
+
+  const { name, problem } = ownerOf(root);
   const rootSlots = slotsOf(root, name ?? "this agent");
   const rootRead = readParentSatisfiedContextSlotsStrictFromOas(root);
   if (!rootRead.ok) malformed.push(`${name ?? "this agent"}: ${rootRead.error}`);
   const rootLines = rootRead.ok ? rootRead.lines : [];
+  if (rootSlots.length > 0 && problem) ambiguous.push(problem);
+  if ([rootLines, ...carriers.map((c) => c.lines ?? [])].some((lines) => lines.length > 0)) malformed.push(...ambiguous);
   return {
     packageName: name,
     parentSlots: rootSlots,
@@ -357,6 +366,17 @@ function checkOneCarrier(
       );
       continue;
     }
+    // Two agents that fit: the line does not say which one gets the pick. The same sentence as the loader's.
+    const targets = (composition.carriers === undefined ? composition.children : embedded).filter(
+      (c) => c.packageName === line.childPackage && c.slots.some((s) => s.slotId === line.childSlotId),
+    ).length;
+    if (targets > 1) {
+      conflicts.push(
+        `${describeLine(line)}: ${targets} different embedded agents declare ${line.childPackage} slot ` +
+          `"${line.childSlotId}", so the line does not say which one receives the pick. Embed one of them.`,
+      );
+      continue;
+    }
     const child = childSlots.find((s) => s.slotId === line.childSlotId);
     if (!child) {
       conflicts.push(
@@ -367,12 +387,25 @@ function checkOneCarrier(
     }
 
     // "the parent slot accepts every extension the child slot accepts"
-    const parentAccepts = new Set(parent.acceptedArtifactExtensions);
-    const unaccepted = child.acceptedArtifactExtensions.filter((e) => !parentAccepts.has(e));
-    if (unaccepted.length > 0) {
+    const show = (entries: AgentContextSlot["acceptedArtifactExtensions"]) =>
+      entries.map((e) => (typeof e === "string" ? e : JSON.stringify(e))).join(", ");
+    const missingIn = (other: AgentContextSlot, own: AgentContextSlot) => {
+      const known = new Set(other.acceptedArtifactExtensions.map(contextSlotEntryKey));
+      return own.acceptedArtifactExtensions.filter((e) => !known.has(contextSlotEntryKey(e)));
+    };
+    const unaccepted = missingIn(parent, child);
+    // The parent's pick is handed down as it is, and with a file form it could be a file the child does not take. Which
+    // form covers which is not compared here: with one in either list, the two have to name the same entries.
+    const withForms = [parent, child].some((slot) => slot.acceptedArtifactExtensions.some((e) => typeof e !== "string"));
+    if (withForms && (unaccepted.length > 0 || missingIn(child, parent).length > 0)) {
       conflicts.push(
-        `${describeLine(line)}: the child accepts [${unaccepted.join(", ")}], which this ` +
-          `agent's slot does not (it accepts [${parent.acceptedArtifactExtensions.join(", ")}]) ` +
+        `${describeLine(line)}: this agent's slot accepts [${show(parent.acceptedArtifactExtensions)}] and the child's ` +
+          `[${show(child.acceptedArtifactExtensions)}] — with a file form in one of them, both must name the same entries`,
+      );
+    } else if (unaccepted.length > 0) {
+      conflicts.push(
+        `${describeLine(line)}: the child accepts [${show(unaccepted)}], which this ` +
+          `agent's slot does not (it accepts [${show(parent.acceptedArtifactExtensions)}]) ` +
           "— it could hand down nothing for those",
       );
     }

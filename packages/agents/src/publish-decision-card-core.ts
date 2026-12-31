@@ -33,6 +33,8 @@ import {
   type PublishDecisionDecideOutcome,
 } from "./publish-decision-card";
 import {
+  PUBLISH_DECISION_ITEMS_NOT_SHOWN,
+  PUBLISH_REVIEW_NOT_APPROVED,
   approvePublishDecision,
   approvePublishDecisionAsWidgetReader,
   declinePublishDecision,
@@ -43,7 +45,7 @@ import {
   type PublishApproveAnswer,
   type PublishDecisionAnswer,
 } from "./publish-decision-actions";
-import { readLatestDecisionForRun } from "./publish-decision-store";
+import { readAllowedRunEnd, readLatestDecisionForRun } from "./publish-decision-store";
 import { readAgentRunById, readAgentTemplateById, type AgentRunRecord } from "./store";
 
 export { PUBLISH_DECISION_CARD_NONE, PUBLISH_DECISION_MAX_NOTE_LENGTH } from "./publish-decision-card";
@@ -167,6 +169,12 @@ async function cardStateForRun(
       return { state: "pending", ...common, decisionId: decision.id, mayDecide };
     }
     case "released": {
+      // How the run stands comes from one reading of its status, the attempt of this decision and its publishing calls,
+      // never from the run read before: that run may have failed, or a retry may have begun, since. A decision whose
+      // attempt is over, or a reading that faults, draws no card.
+      const end = await readAllowedRunEnd(run.id, decision.id).catch(() => null);
+      if (end === null) return PUBLISH_DECISION_CARD_NONE;
+      if (end === "ended_unchanged") return settled((deciderName) => ({ state: "approved", ...common, deciderName, runEnded: true }));
       // Allowed, but the run did not go on: the resume failed (or stopped) between the release and its fence, and the
       // run still waits at this decision's pause (the run is still pending_approval at the pause generation the release
       // recorded; for a decision released by older code, the run row and the latest-task key both name its gate). That
@@ -207,7 +215,8 @@ export async function resolvePublishDecisionCardStateForActor(input: {
 // approvePublishDecision and Do not allow is declinePublishDecision, the roads that check run.execute then
 // run.approveHitl, write the one decision (who and when, and a decline's note) through the decision store's guarded
 // write, and release the run to its publishing step or stop it. The site widget's answer takes the same two roads for
-// the widget's reader. A late answer is "not_open"; every refusal and fault is "failed", with nothing else told.
+// the widget's reader. A late answer is "not_open". If the items could not be shown, Allow resumed nothing or the
+// decision is still parked, the card reads again. Other refusals and faults are "failed".
 // ---------------------------------------------------------------------------
 
 /** A card's answer as sent: the run, the decision the card shows, the answer and the note (a decline's only). */
@@ -226,10 +235,14 @@ function decideInputOf(input: PublishDecisionCardDecideInput): { runId: string; 
 }
 
 function outcomeOf(answer: PublishDecisionAnswer | PublishApproveAnswer): PublishDecisionDecideOutcome {
-  if (!answer.ok) return "not_open";
-  // An Allow that resumed nothing met a run that is not waiting at this decision's gate (another answer released it,
-  // or the run moved on): for this reader the request is no longer open.
-  return "resumed" in answer && !answer.resumed ? "not_open" : "decided";
+  if (!answer.ok) {
+    if (answer.code === PUBLISH_DECISION_ITEMS_NOT_SHOWN) return "reread";
+    if (answer.code === PUBLISH_REVIEW_NOT_APPROVED) return "failed";
+    // A decision that is still parked is not closed: another Allow holds the run's pause, or a sender that died and
+    // whose hold has not run out, or the card's decision is not the newest any more. The card reads again.
+    return answer.currentStatus === "parked" ? "reread" : "not_open";
+  }
+  return "resumed" in answer && !answer.resumed ? "reread" : "decided";
 }
 
 async function decideWith(

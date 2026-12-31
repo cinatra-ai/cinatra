@@ -335,10 +335,10 @@ export async function handleSaveAssistantThreadForWidget(
 
   // OMISSION IS A MUTATION HERE, so the fields this caller does not own are
   // CARRIED FORWARD rather than left out (codex round 1). The mirror upsert
-  // writes `project_id` and `scalars` WHOLESALE from the payload, but for the
-  // tagged assistants — they are projections, not set-once axes — so a body that
-  // simply omitted them would NULL the thread's project and erase its `/chat`
-  // render state (the Slack mode) on every widget turn. The values come from the
+  // writes `scalars` WHOLESALE from the payload, but for the tagged assistants, so a
+  // body that simply omitted them would erase the thread's `/chat` render state
+  // (the Slack mode) on every widget turn. The project is stated as it is stored;
+  // the upsert keeps it for a payload that names none. The values come from the
   // PERSISTED row, never from the request: the caller cannot set them and
   // cannot clear them.
   const persisted = reconstructThreadPayload(threadId);

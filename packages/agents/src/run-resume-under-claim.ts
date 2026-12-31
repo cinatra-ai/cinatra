@@ -35,6 +35,8 @@ import { PAUSE_SEND_LEASE_SECONDS, RunTransitionError, TERMINAL_RUN_STATUSES, ty
 import { readAgentTemplateById, readRunPauseSteps, transitionRunStatus } from "./store";
 import { verifyGateNodeClaim } from "@/lib/agent-run-token";
 import { choiceAnswerRefusal, isContextSelectorInterruptPayload, readPausedStepChoice } from "./orchestrator-gate-predicate";
+import { readChoiceRows } from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import { GATE_SIGNED_CHOICE_NODE } from "./gate-keys-not-from-run-inputs";
 import {
   CHOICE_STOP_RESUME_REFUSAL,
   DECISION_STOP_RESUME_REFUSAL,
@@ -52,6 +54,32 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** The refusal when the paused step cannot be identified, with what a person can do. */
 export const CHOICE_STEP_UNKNOWN_REFUSAL =
   "Choice answer rejected: the step this run waits at cannot be identified, so the answer cannot be checked against its choice. Start the run again.";
+
+type ChoiceRun = { id: string; orgId: string | null; a2aContextId: string | null; templateId?: string | null };
+
+const CHOICE_AUTO_READ_MIN_AGE_MS = 30_000;
+
+/**
+ * cinatra#7457 — the retry answer to send by itself for the open pause, or null. Only for a list step whose signed
+ * message, kept in the pause's record and marked with the node the host proved, holds an empty list; the step must
+ * declare a retry answer and the pause must be 30 seconds old.
+ */
+export async function emptyListRetryValue(run: ChoiceRun, taskId: string, templateSteps: unknown) {
+  const gate = await readDurableHitlGateForContinue(run.id, `wayflow-${taskId}`);
+  const node = gate?.inputSchema?.[GATE_SIGNED_CHOICE_NODE];
+  if (!gate || typeof node !== "string" || node === "") return null;
+  const bound = run.orgId ? await readRunPauseSteps(run.id, run.orgId) : null;
+  const steps = bound
+    ? (bound.approvalPolicy as { steps?: unknown }).steps
+    : templateSteps !== undefined || !run.templateId
+      ? templateSteps
+      : (await readAgentTemplateById(run.templateId))?.approvalPolicy?.steps;
+  const choice = readPausedStepChoice(steps, { node });
+  if (!choice?.declaration.retryValue) return null;
+  const age = Date.now() - Date.parse(gate.materializedAt);
+  if (!Number.isFinite(age) || age < CHOICE_AUTO_READ_MIN_AGE_MS) return null;
+  return readChoiceRows(gate.values?.output, choice.declaration).state === "empty" ? choice.declaration.retryValue : null;
+}
 
 /**
  * cinatra#5290 — why an answer does not fit the choice the paused step declares,

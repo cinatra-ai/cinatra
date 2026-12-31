@@ -16,7 +16,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { scanOasForLiteralSecrets } from "../validate-agent-json";
+import { detectCredentialPattern, scanOasForLiteralSecrets } from "../validate-agent-json";
 
 // ---------------------------------------------------------------------------
 // Minimal OAS Flow 26.1.0 fixture builders. Each helper hosts a single
@@ -310,5 +310,113 @@ describe("scanOasForLiteralSecrets — negative fixtures yield zero findings", (
   it.each(NEGATIVE_FIXTURES)("$name", ({ oas }) => {
     const findings = scanOasForLiteralSecrets(oas);
     expect(findings).toEqual([]);
+  });
+});
+
+// cinatra#8339: a reference excuses a value only when nothing stands beside it, and
+// behind Bearer a sample or a mask does so too.
+describe("a value with a placeholder in it (cinatra#8339)", () => {
+  const tail = "Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1Hf5Jg0Pa";
+  const keys: Array<[string, string]> = [
+    ["openai-sk", ["s", "k-"].join("") + tail],
+    ["github-pat", ["gh", "p_"].join("") + tail],
+    ["google-oauth", ["ya", "29."].join("") + tail],
+    ["slack-token", ["xo", "xb-"].join("") + tail],
+    ["aws-access-key", ["AK", "IA"].join("") + "QZ7LANTERN2COURI"],
+    ["jwt", ["ey" + "JhbGciOiJIUzI1NiJ9", "ey" + "JzdWIiOiJsYW50ZXJuIn0", "bGFudGVybi1zaWduZWQ"].join(".")],
+    ["high-entropy-token", tail],
+  ];
+
+  it.each<[string, (text: string, ref: string) => string]>([
+    ["behind it", (text, ref) => `${ref} ${text}`],
+    ["before it", (text, ref) => `${text} ${ref}`],
+    ["between two", (text, ref) => `${ref} ${text} ${ref}`],
+    ["behind three", (text, ref) => `${ref} ${ref} ${ref} ${text}`],
+    ["in a JSON file of one line", (text, ref) => `{"url":"${ref}","auth":{"token":"${text}"}}`],
+    ["in a header", (text, ref) => `curl -H "Authorization: Bearer ${text}" ${ref}/v1`],
+    ["behind Bearer", (text, ref) => `Bearer ${text} ${ref}`],
+  ])("finds a key %s, and nothing where a word stands instead", (_where, write) => {
+    for (const ref of ["${HOST}", "<API_URL>", "$HOST"]) {
+      for (const [pattern, key] of keys) {
+        expect([ref, pattern, detectCredentialPattern(write(key, ref))]).toEqual([ref, pattern, pattern]);
+      }
+      for (const word of ["lantern", "sk-EXAMPLE"]) {
+        expect([ref, word, detectCredentialPattern(write(word, ref))]).toEqual([ref, word, null]);
+      }
+    }
+  });
+
+  it("finds a key joined to a reference by a sign that separates words, also behind Bearer", () => {
+    for (const ref of ["${HOST}", "<API_URL>", "${EXAMPLE}", "<PLACEHOLDER>"]) {
+      for (const [pattern, key] of keys) {
+        for (const joint of [",", ":", ";", "|"]) {
+          for (const text of [ref + joint + key, key + joint + ref, ref + joint + key + joint + ref]) {
+            for (const value of [text, `Bearer ${text}`, ` Bearer ${text}\n`]) {
+              expect([value, detectCredentialPattern(value)]).toEqual([value, pattern]);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it("finds a key behind Bearer beside a sample or a mask, in both orders", () => {
+    const joints = [" ", "\n", ",", ";", ":", "|", "(", ")", "[", "]", "<", ">", "{", "}", '"', "'", "`", ", "];
+    for (const [pattern, key] of keys) {
+      for (const sample of ["REDACTED", "sk-EXAMPLE", "placeholder", "***"]) {
+        for (const joint of joints) {
+          for (const value of [`Bearer ${sample}${joint}${key}`, `Bearer ${key}${joint}${sample}`]) {
+            expect([value, detectCredentialPattern(value)]).toEqual([value, pattern]);
+          }
+        }
+      }
+    }
+  });
+
+  // This name has the form of a key, so only the placeholder around it excuses it.
+  const name = ["AS", "IA"].join("") + "PACIFICREGIONKEY";
+  const sample = ["sk", "example", "0123456789abcdef"].join("-");
+
+  it("reports the name and the sample of the next tests when no placeholder excuses them", () => {
+    expect(detectCredentialPattern(name)).not.toBeNull();
+    expect(detectCredentialPattern(sample)).toBe("openai-sk");
+  });
+
+  it.each([
+    `{{${name}}}`,
+    `{{ ${name} | default("<API_KEY>") }}`,
+    `\${${name}}`,
+    `<${name}>`,
+    `$${name}`,
+    "***",
+    "REDACTED",
+  ])("accepts %s when it is the whole value, white space aside", (placeholder) => {
+    for (const value of [placeholder, ` ${placeholder}\n`]) {
+      expect([value, detectCredentialPattern(value)]).toEqual([value, null]);
+    }
+  });
+
+  it.each([
+    `{{${name}}}`,
+    `\${${name}}`,
+    `<${name}>`,
+    `$${name}`,
+    "***",
+    "REDACTED",
+    sample,
+    ["sk", "your", "openai", "key", "placeholder"].join("-"),
+    ["ey" + "JhbGciOiJIUzI1NiJ9", "ey" + "JzdWIiOiJsYW50ZXJuIn0", "redacted"].join("."),
+  ])("accepts %s when nothing else stands behind Bearer", (placeholder) => {
+    for (const value of [`Bearer ${placeholder}`, ` bearer  ${placeholder} \n`]) {
+      expect([value, detectCredentialPattern(value)]).toEqual([value, null]);
+    }
+  });
+
+  // The decision: text beside a placeholder is judged like any other text, so a sample
+  // in the form of a key is reported there.
+  it("reports a sample in the form of a key when other text stands beside it", () => {
+    for (const value of [`Bearer ${sample} \${HOST}`, `Bearer \${HOST},${sample}`, `Send ${sample} to \${HOST}`]) {
+      expect([value, detectCredentialPattern(value)]).toEqual([value, "openai-sk"]);
+    }
   });
 });

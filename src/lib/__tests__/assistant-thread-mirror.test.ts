@@ -262,8 +262,8 @@ describe("buildAssistantThreadMirrorUpsertQuery", () => {
     expect(q.text).toContain("origin        = COALESCE(assistant_threads.origin, EXCLUDED.origin)");
   });
 
-  it("project_id + scalars mirror the payload on conflict (mutable projection; the tagged set only grows, cinatra#7877)", () => {
-    expect(q.text).toContain("project_id    = EXCLUDED.project_id");
+  it("a named project moves the thread and none keeps its own; scalars mirror the payload, but the tagged set only grows (cinatra#7877)", () => {
+    expect(q.text).toContain("project_id    = COALESCE(EXCLUDED.project_id, assistant_threads.project_id)");
     // red-first-expect: to contain
     expect(q.text).toContain("scalars       = CASE WHEN jsonb_typeof(assistant_threads.scalars->'taggedAssistantUserIds') = 'array' THEN");
     expect(q.text).toContain("ELSE EXCLUDED.scalars END");
@@ -296,7 +296,9 @@ describe("buildAssistantTurnMirrorReconcileQueries", () => {
     expect(del.text).toContain(`DELETE FROM "${SCHEMA}"."assistant_turns"`);
     expect(del.text).toContain(`id LIKE '${LEGACY_MIRROR_TURN_ID_PREFIX}%'`);
     expect(del.text).toContain("NOT (id = ANY($2::text[]))");
-    expect(del.values).toEqual(["t1", ["legacy:2:t1:m1", "legacy:2:t1:m2"]]);
+    // Then what the save names as removed, nothing here, and its messages of a user.
+    // red-first-expect: to deeply equal
+    expect(del.values).toEqual(["t1", ["legacy:2:t1:m1", "legacy:2:t1:m2"], [], ["legacy:2:t1:m1"], [turns[0].content]]);
 
     // Constant parameter count regardless of history length: parallel arrays,
     // the durable content array as $6 and the faithful-order ordinal as $7.
@@ -331,7 +333,8 @@ describe("buildAssistantTurnMirrorReconcileQueries", () => {
     // content + ordinal columns present, cast, and refreshed on a re-write
     // (edit/regenerate reusing the same message id).
     expect(ins.text).toContain("content");
-    expect(ins.text).toContain("ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content, ordinal = EXCLUDED.ordinal, updated_at = now()");
+    expect(ins.text).toContain("ON CONFLICT (id) DO UPDATE SET content = COALESCE((");
+    expect(ins.text).toContain(", EXCLUDED.content), ordinal = EXCLUDED.ordinal, updated_at = now()");
     // Still never copies the raw legacy `payload` column name.
     for (const { text } of [ins]) {
       expect(text.toLowerCase()).not.toContain("payload");
@@ -345,7 +348,7 @@ describe("buildAssistantTurnMirrorReconcileQueries", () => {
       turns: [],
     });
     expect(queries).toHaveLength(1);
-    expect(queries[0].values).toEqual(["t1", []]);
+    expect(queries[0].values).toEqual(["t1", [], [], [], []]);
   });
 
   // ── the supersede half (cinatra#2823 S9j), scoped onto an EXPLICIT

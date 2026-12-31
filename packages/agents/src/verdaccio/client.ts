@@ -26,6 +26,7 @@ import * as pacoteImpl from "pacote";
 import { c as tarCreate } from "tar";
 import { requireVerdaccioToken, type VerdaccioConfig } from "./config";
 import { licenseEntryText } from "@cinatra-ai/extensions/license-detection";
+import { llmRequirementsFromFlow, UnreadableNeed } from "../../../extensions/check/src/llm-requirements.mjs";
 import { placeInFolder } from "../../../extensions/check/src/package-files.mjs";
 import { createRedactingPacote, ensureConfig, registryScopedAuthOptions } from "@cinatra-ai/registries";
 
@@ -439,6 +440,38 @@ export async function isVersionPublished(
   }
 }
 
+/** cinatra#8339: the refusal of a package with a literal key in one of its files. */
+class PackageKeyRefusal extends Error {
+  override name = "PackageKeyRefusal";
+}
+
+/** The kinds of the literal keys in one packed file, one for each finding of the search that all tools share: over the flow, and over the lines of every other file. Null for a flow that cannot be read. */
+async function keyKindsInFile(name: string, text: string): Promise<string[] | null> {
+  const { detectCredentialPattern, scanOasForLiteralSecrets } = await import("../validate-agent-json");
+  if (name !== "cinatra/oas.json") return text.split("\n").flatMap((line) => detectCredentialPattern(line) ?? []);
+  try {
+    // A finding ends with the name of its kind, behind the last "=".
+    return scanOasForLiteralSecrets(JSON.parse(text) as Record<string, unknown>).map((f) => f.message.slice(f.message.lastIndexOf("=") + 1));
+  } catch {
+    return null;
+  }
+}
+
+/** Throws a `PackageKeyRefusal` when that search finds a literal key in a packed file or the flow cannot be read. It names the file, the number of findings and their kinds, and holds no text of the package: a name in it can be a key too. */
+async function refuseKeysInPackedFiles(files: Record<string, string>): Promise<void> {
+  const problems: string[] = [];
+  for (const [name, text] of Object.entries(files)) {
+    const kinds = await keyKindsInFile(name, text);
+    if (kinds === null) problems.push(`${name} could not be searched`);
+    else if (kinds.length > 0) problems.push(`${name} has ${kinds.length} finding${kinds.length === 1 ? "" : "s"} (${[...new Set(kinds)].join(", ")})`);
+  }
+  if (problems.length === 0) return;
+  throw new PackageKeyRefusal(
+    `the package was searched for literal credentials and nothing was sent to the registry: ${problems.join("; ")}. Move credentials to /settings/connections (Nango).`,
+  );
+}
+
+/** Throws a `PackageKeyRefusal`, before the registry is asked or written, when the search finds a literal key in a file of the package (cinatra#8339). */
 export async function publishAgentPackage(
   input: PublishAgentPackageInput,
   config?: VerdaccioConfig,
@@ -449,6 +482,7 @@ export async function publishAgentPackage(
 ): Promise<PublishAgentPackageResult> {
   const resolvedConfig = ensureConfig(config, "publishAgentPackage");
   const packageFiles = buildAgentPackageFiles(input, resolvedConfig);
+  await refuseKeysInPackedFiles(packageFiles.files);
 
   if (await isVersionPublished(resolvedConfig, packageFiles.packageName, packageFiles.packageVersion)) {
     return {
@@ -787,6 +821,15 @@ export async function publishAgentPackageFromGitDir(
   const vendor = carryManifestVendor(gitPkgJson);
   const changelog = input.changelog?.trim() || undefined;
 
+  // Read from the flow that ships, never from the source manifest (cinatra#7022).
+  let llmRequirements: ReturnType<typeof llmRequirementsFromFlow>;
+  try {
+    llmRequirements = llmRequirementsFromFlow(gitAgentJson);
+  } catch (err) {
+    if (!(err instanceof UnreadableNeed)) throw err;
+    throw new Error(`publishAgentPackageFromGitDir: a need in the flow of ${packageName}@${packageVersion} cannot be read: ${err.message}`, { cause: err });
+  }
+
   // Build distribution-format package.json (satisfies AgentPackageManifest schema)
   const distManifest: Record<string, unknown> = {
     name: packageName,
@@ -824,6 +867,7 @@ export async function publishAgentPackageFromGitDir(
       // survive the rebuild — same class of fix, same rebuild site as logo.
       ...(displayName !== undefined ? { displayName } : {}),
       ...(vendor !== undefined ? { vendor } : {}),
+      ...(llmRequirements.length > 0 ? { llmRequirements } : {}),
       sdkAbiRange: publishedSdkAbiRange((gitPkgJson.cinatra as Record<string, unknown> | undefined)?.sdkAbiRange),
       // The release note the publisher supplied. It no longer lives in a root
       // agent.json; the registry read (`toSummary`) takes it from this block.

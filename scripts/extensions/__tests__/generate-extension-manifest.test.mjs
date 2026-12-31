@@ -9,6 +9,7 @@ import {
   assertDeclarationShapes,
   checkExitCode,
   resolveDisplayName,
+  resolvePairedBrand,
   resolveVendor,
   sanitizeSvgToDataUri,
   sanitizeLogoDataUri,
@@ -340,6 +341,15 @@ describe("D10 self-describing card identity", () => {
     expect(resolveDisplayName({ displayName: "   " })).toBeNull();
     expect(resolveDisplayName({})).toBeNull();
     expect(resolveDisplayName({ displayName: 42 })).toBeNull();
+  });
+
+  // red-first-expect: resolvePairedBrand) is not a function
+  it("resolvePairedBrand trims / nulls, and reads a connector only", () => {
+    expect(resolvePairedBrand({ kind: "connector", pairedBrand: " QuillPress " })).toBe("QuillPress");
+    for (const pairedBrand of ["", "  ", 42, undefined]) {
+      expect(resolvePairedBrand({ kind: "connector", pairedBrand })).toBeNull();
+    }
+    expect(resolvePairedBrand({ kind: "agent", pairedBrand: "QuillPress" })).toBeNull();
   });
 
   // #12 connector vendor-identity end-state: a connector declares its OWN

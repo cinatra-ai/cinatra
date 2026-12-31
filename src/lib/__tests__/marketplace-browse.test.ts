@@ -293,7 +293,7 @@ describe("loadPublicMarketplaceDetail", () => {
     if (!res.ok) return;
     expect(res.detail.displayName).toBe("Weather Agent");
     expect(res.detail.kindLabel).toBe("Agent");
-    expect(res.detail.cost).toBe("Open source");
+    expect(res.detail.cost).toBe("Free, Open Source");
     expect(res.detail.license).toBe("MIT");
     expect(res.detail.installCount).toBe(128);
     expect(res.detail.sdkAbiRange).toBe("^2");
@@ -301,6 +301,28 @@ describe("loadPublicMarketplaceDetail", () => {
     expect(res.detail.reviews).toHaveLength(1);
     expect(res.detail.vendor?.storeUrl).toBe("https://marketplace.cinatra.ai/store/weatherworks/");
     expect(res.detail.iconUrl).toBe("https://cdn.example/i.png");
+  });
+
+  it.each([
+    ["a free licence without a price", { text: "Free", variant: "free", license: null }, "Free"],
+    ["a paid listing", { text: "$9/mo", variant: "price", license: null }, "$9/mo"],
+    ["no commerce badge", null, null],
+    ["an unknown badge variant", { text: "Trial", variant: "trial", license: null }, null],
+    ["an empty badge variant", { text: "Trial", variant: "", license: null }, null],
+  ])("gives the price line for %s", async (_case, commerceBadge, expected) => {
+    publicDetailMock.mockResolvedValue({
+      packageName: "@vendor/weather-agent",
+      name: "@vendor/weather-agent",
+      kind: "agent",
+      currentVisibility: "public",
+      commerceBadge,
+    });
+
+    const res = await loadPublicMarketplaceDetail("@vendor/weather-agent");
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.detail.cost).toBe(expected);
   });
 
   it("forces the neutral 'Extension' label for a served 'workflow' kind — the wire kindLabel is not trusted (cinatra#1035)", async () => {
@@ -535,5 +557,27 @@ describe("loadPublicMarketplaceDetail", () => {
     publicDetailMock.mockRejectedValue(new MarketplaceMcpError("boom", 502, ""));
     const res = await loadPublicMarketplaceDetail("@vendor/flaky-agent");
     expect(res).toEqual({ ok: false, reason: "error" });
+  });
+});
+
+describe("the license of the details window", () => {
+  it.each([
+    ["the declared license, not the badge's", { license: "MIT OR Apache-2.0" }, "MIT OR Apache-2.0"],
+    ["no license when none is declared, whatever the badge says", { license: null }, null],
+  ])("gives %s", async (_case, declared, expected) => {
+    publicDetailMock.mockResolvedValue({
+      packageName: "@vendor/weather-agent",
+      name: "@vendor/weather-agent",
+      kind: "agent",
+      currentVisibility: "public",
+      commerceBadge: { text: "Open source", variant: "oss", license: "BUSL-1.1" },
+      ...declared,
+    });
+
+    const res = await loadPublicMarketplaceDetail("@vendor/weather-agent");
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.detail.license).toBe(expected);
   });
 });

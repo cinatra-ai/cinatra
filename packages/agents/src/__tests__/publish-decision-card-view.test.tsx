@@ -164,6 +164,17 @@ describe("the drawn card", () => {
     expect(root.textContent).not.toContain("needs approve access");
   });
 
+  it.each([APPROVED.deciderName, null])("an unused release keeps Allowed and says the run ended (decider %s)", async (deciderName) => {
+    stateMock.mockResolvedValue({ ...APPROVED, deciderName, runEnded: true });
+    const root = await rootOf(mountOn("page_gate_region", okDoor()));
+    await settle();
+    const marker = root.querySelector('[data-conformance-id="publish-card-approved"]');
+    expect(marker?.querySelector('[data-slot="status-pill"]')?.textContent).toContain("Allowed");
+    const approval = deciderName ? `Approved by ${deciderName}.` : "Approved.";
+    expect(marker?.textContent).toContain(`${approval} The run ended, and nothing outside Cinatra changed.`);
+    expect(root.textContent).not.toContain("goes on");
+  });
+
   it.each([
     [APPROVED, "publish-card-approved", "Allowed", "Approved by Dana Okafor. The run goes on to the agent's own step that makes the change."],
     [DECLINED, "publish-card-declined", "Not allowed", "Declined by Dana Okafor. The run ended, and nothing outside Cinatra changed. Reason: \u201cNot ready yet.\u201d"],
@@ -841,6 +852,29 @@ describe("the decide door", () => {
   it("the note field takes no more than the decision store records (2,000 characters)", async () => {
     const root = await rootOf(mountOn("chat_thread", vi.fn<PublishDecisionDecide>(async () => "decided")));
     expect(root.querySelector("textarea")?.maxLength).toBe(2000);
+  });
+
+  it("reread shows loading and the fresh request without closing it", async () => {
+    const mounted = mountOn("chat_thread", vi.fn<PublishDecisionDecide>(async () => "reread"));
+    const root = await rootOf(mounted);
+    let land: (value: unknown) => void = () => undefined;
+    stateMock.mockImplementation(() => new Promise((resolve) => (land = resolve)));
+    await act(async () => {
+      fireEvent.click(root.querySelector(APPROVE)!);
+    });
+    await settle();
+    expect(stateMock).toHaveBeenCalledTimes(2);
+    expect((await rootOf(mounted)).getAttribute("data-lifecycle-card-state")).toBe("loading");
+    expect(mounted.container.textContent).not.toContain("This request is no longer open");
+    await act(async () => {
+      land({ ...PENDING, rows: [{ label: "Title", value: "Summer launch" }] });
+    });
+    await settle();
+    const after = await rootOf(mounted);
+    expect(after.textContent).toContain("Summer launch");
+    expect(after.textContent).not.toContain("This request is no longer open");
+    expect(after.textContent).not.toContain("The decision could not be sent.");
+    expect(after.querySelector<HTMLButtonElement>(APPROVE)?.disabled).toBe(false);
   });
 
   it("an answer that is no longer open is reported, and Refresh draws loading until the re-read lands", async () => {
