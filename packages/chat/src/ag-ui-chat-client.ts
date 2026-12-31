@@ -478,26 +478,26 @@ export async function streamAssistantTurn(
     ) {
       return await resumeOnce(state.runId).catch(() => state);
     }
-    // NO EVENT AT ALL (cinatra#7964). The server took the turn, so the page does not ask
-    // again: it reads the log of the run that the response names. There is nothing to fall
-    // back to here, so a reading without an end is an error and never an empty answer.
-    if (!anyEvent && !options.signal.aborted) {
-      const runId = response.headers.get(RUN_ID_HEADER);
-      const read = runId ? await resumeOnce(runId).catch(() => null) : null;
-      options.signal.throwIfAborted();
-      if (read?.status !== "finished" && read?.status !== "error") throw new Error(GENERIC_TURN_REJECTION);
-      return read;
-    }
-    return state;
+    if (anyEvent || options.signal.aborted) return state;
   } catch (err) {
     if (options.signal.aborted) throw err; // user abort / thread switch
     // Mid-run transport drop — resume from the durable run-stream tail.
     const runId = state.runId;
-    if (!runId) throw err;
-    return await resumeOnce(runId).catch(() => {
-      throw err; // surface the ORIGINAL transport failure
-    });
+    if (runId) {
+      return await resumeOnce(runId).catch(() => {
+        throw err; // surface the ORIGINAL transport failure
+      });
+    }
+    if (anyEvent || !response.headers.has(RUN_ID_HEADER)) throw err;
   }
+  // NO EVENT AT ALL (cinatra#7964). A response that names its run says that the server took
+  // the turn. To ask again would start a second answer, so the page reads the log of that
+  // run. There is nothing to fall back to: a reading without an end is an error.
+  const named = response.headers.get(RUN_ID_HEADER);
+  const read = named ? await resumeOnce(named).catch(() => null) : null;
+  options.signal.throwIfAborted();
+  if (read?.status !== "finished" && read?.status !== "error") throw new Error(GENERIC_TURN_REJECTION);
+  return read;
 }
 
 // ---------------------------------------------------------------------------

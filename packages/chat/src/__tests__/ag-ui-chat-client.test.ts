@@ -794,7 +794,8 @@ describe("a turn whose stream gives no event", () => {
   const stream = (some: ReturnType<typeof turnFrames>, headers: Record<string, string> = {}) =>
     () => new Response(sseBody(some), { status: 200, headers });
   const onlyKeepalive = () => new Response(new Blob([": keepalive\n\n"]), { status: 200, headers: named });
-  const breaks = () => new Response(new ReadableStream({ pull: (body) => body.error(new TypeError("network error")) }), { status: 200, headers: named });
+  const breaks = (headers: Record<string, string> = {}) =>
+    () => new Response(new ReadableStream({ pull: (body) => body.error(new TypeError("network error")) }), { status: 200, headers });
   const noNetwork = () => { throw new TypeError("Failed to fetch"); };
   const ended = { id: "2-0", event: { type: "RUN_ERROR", threadId: "th1", runId: "r1", message: "The assistant failed." } as AgUiEvent };
 
@@ -810,9 +811,16 @@ describe("a turn whose stream gives no event", () => {
     { name: "the log is gone", replies: [stream([], named), stream([])], asks: ["turn", "log r1"], shows: "", error: failed },
     { name: "the server does not let this person read it", replies: [stream([], named), () => new Response("Not Found", { status: 404 })], asks: ["turn", "log r1"], shows: "", error: failed },
     { name: "no network for the log: the turn is not asked again", replies: [stream([], named), noNetwork], asks: ["turn", "log r1"], shows: "", error: failed },
+    { name: "it breaks before an event, and the log has the answer", replies: [breaks(named), stream(frames)], asks: ["turn", "log r1"], shows: "Hello" },
+    { name: "it breaks before an event, and no network for the log", replies: [breaks(named), noNetwork], asks: ["turn", "log r1"], shows: "", error: failed },
     { name: "a proxy took the header away", replies: [stream([])], asks: ["turn"], shows: "", error: failed },
     {
       name: "the window on a public site: its keys do not go to the log", replies: [stream([], named), () => new Response("Unauthorized", { status: 401 })],
+      options: { authHeaders: () => ({ Authorization: "Bearer cit" }), credentialsMode: "omit" },
+      asks: ["turn omit Bearer cit", "log r1 omit"], shows: "", error: failed,
+    },
+    {
+      name: "the window, and it breaks before an event", replies: [breaks(named), () => new Response("Unauthorized", { status: 401 })],
       options: { authHeaders: () => ({ Authorization: "Bearer cit" }), credentialsMode: "omit" },
       asks: ["turn omit Bearer cit", "log r1 omit"], shows: "", error: failed,
     },
@@ -822,7 +830,7 @@ describe("a turn whose stream gives no event", () => {
     // As before.
     { name: "as before: one event, then the log", replies: [stream(frames.slice(0, 1), named), stream(frames)], asks: ["turn", "log r1"], shows: "Hello" },
     { name: "as before: a part, and the log cannot be read", replies: [stream(frames.slice(0, 3), named), noNetwork], asks: ["turn", "log r1"], shows: "Hello" },
-    { name: "as before: the connection breaks before an event, and the turn is asked again", replies: [breaks, stream(frames)], asks: ["turn", "turn"], shows: "Hello" },
+    { name: "as before: it breaks before an event, and nothing names the run: the turn is asked again", replies: [breaks(), stream(frames)], asks: ["turn", "turn"], shows: "Hello" },
     { name: "as before: the turn did not reach the server", replies: [noNetwork, stream(frames)], asks: ["turn", "turn"], shows: "Hello" },
   ];
 
