@@ -26,7 +26,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
-type Statement = import("@/lib/schema-statement").SchemaStatement;
+type Statement = import("@/lib/agent-run-created-at-schema").SchemaStatement;
 type Named = Record<"asks" | "changes rows" | "runs the list", (texts: string[]) => boolean>;
 const list = vi.hoisted(() => ({ change: (statements: Statement[]) => statements }));
 vi.mock("@/lib/drizzle-store", async (importOriginal) => {

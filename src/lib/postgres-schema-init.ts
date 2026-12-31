@@ -23,7 +23,7 @@ import { statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
-import type { SchemaStatement } from "@/lib/schema-statement";
+import type { SchemaStatement } from "@/lib/agent-run-created-at-schema";
 import { quoteIdent } from "@/lib/agent-assigned-context-schema";
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";

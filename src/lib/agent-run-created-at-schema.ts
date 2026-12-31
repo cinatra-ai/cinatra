@@ -1,5 +1,5 @@
 // Bootstrap DDL for `agent_runs.created_at` (cinatra#2911) — a pure string
-// builder whose only import is a zero-import leaf, so `drizzle-store.ts` can compose it synchronously
+// builder with ZERO imports, so `drizzle-store.ts` can compose it synchronously
 // (same leaf shape as `review-island-grant-schema.ts`).
 //
 // WHAT THE COLUMN IS. `created_at` records when a run was REQUESTED. The insert
@@ -56,7 +56,22 @@
 // received it from the bootstrap, which runs ahead of the chain — so the twin
 // ships these same three idempotent statements against the runner's search_path.
 
-import { everyNewProcess } from "@/lib/schema-statement";
+// A statement of the schema setup, and the mark of the statements that every new process sends
+// (cinatra#9008). They stand in this leaf and in no file of their own: the setup is reachable
+// from every route, and the number of modules of a route may only shrink.
+
+export type SchemaStatement = {
+  text: string;
+  values?: unknown[];
+  /** Repairs or copies rows and changes no schema: sent also when the schema is up to date. */
+  everyNewProcess?: true;
+};
+
+/** Marks a statement of the setup that repairs or copies rows. A process that finds the
+ *  schema up to date sends these and nothing else of the list. */
+export function everyNewProcess(statement: SchemaStatement): SchemaStatement {
+  return { ...statement, everyNewProcess: true };
+}
 
 export function agentRunCreatedAtSchemaQueries(schemaName: string): { text: string }[] {
   const s = schemaName.replaceAll('"', '""');

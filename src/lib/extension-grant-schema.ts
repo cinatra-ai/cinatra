@@ -35,7 +35,7 @@
 //     connector's declared connection fields on installed_extension (additive,
 //     ships with migrations/core/core__0145).
 
-import { everyNewProcess } from "@/lib/schema-statement";
+import { everyNewProcess } from "@/lib/agent-run-created-at-schema";
 
 /** DDL for the admin-approved `extension_capability_ownership_grant` table +
  * its anti-squat partial unique indexes. Spread into
