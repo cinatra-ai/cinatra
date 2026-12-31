@@ -313,6 +313,11 @@ describe("the actions without the id of a chat", () => {
     expectOneWrite("deleteAll", "user-1");
   });
 
+  it("names the signed-in person as the one who asks", async () => {
+    // red-first-expect: to match object
+    expect(await run("resolveMessageRouting", ["hi", MINE])).toMatchObject({ shouldCallLlm: true, askedBy: "user-1" });
+  });
+
   it("lists the teams of the signed-in person", async () => {
     await run("fetchUserTeams", ["user-2"]);
     const { sql, params } = rendered(execute.mock.calls[0]?.[0]);
