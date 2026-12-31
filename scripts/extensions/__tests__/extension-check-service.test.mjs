@@ -1,6 +1,6 @@
 // The extension check as an HTTP service (cinatra#3828), over real HTTP on the loopback address.
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { request } from "node:http";
@@ -24,6 +24,7 @@ const SERVICE = join(ROOT, "docker/extension-check");
 
 const servers = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const server of servers.splice(0)) {
     server.closeAllConnections();
     await new Promise((done) => server.close(done));
@@ -189,10 +190,29 @@ describe("POST /check", () => {
     expect(given).toEqual(["abcd"]);
   });
 
-  it("gives the run no byte beyond the declared length", async () => {
+  // The platform refuses these before the service sees a request.
+  it.each([
+    ["a length of -1", "Content-Length: -1\r\n", "abcd"],
+    ["a length of 1e3", "Content-Length: 1e3\r\n", "abcd"],
+    ["a length of 0x10", "Content-Length: 0x10\r\n", "abcd"],
+    ["a length of +4", "Content-Length: +4\r\n", "abcd"],
+    ["two lengths that differ", "Content-Length: 4\r\nContent-Length: 5\r\n", "abcd"],
+    ["two lengths that agree", "Content-Length: 4\r\nContent-Length: 4\r\n", "abcd"],
+    ["a length, then a transfer encoding", "Content-Length: 4\r\nTransfer-Encoding: chunked\r\n", "0\r\n\r\n"],
+    ["a transfer encoding, then a length", "Transfer-Encoding: chunked\r\nContent-Length: 4\r\n", "0\r\n\r\n"],
+  ])("answers %s with 400 and runs nothing", async (_label, headers, sent) => {
+    const { run, given } = recorded();
+    const { port, logged } = await serve({ run });
+    expect(status(await open(port, `${head(headers)}${sent}`).answer)).toBe(400);
+    expect([given, logged]).toEqual([[], []]);
+  });
+
+  it("gives the run no byte beyond the declared length, though surplus that is no request gets 400 in place of the findings", async () => {
     const { run, given } = recorded();
     const { port } = await serve({ run });
-    await open(port, `${head("Content-Length: 4\r\n")}abcdEXTRA`).answer;
+    const text = await open(port, `${head("Content-Length: 4\r\n")}abcdEXTRA`).answer;
+    expect(status(text)).toBe(400);
+    expect(text.split("HTTP/1.1 ")).toHaveLength(2);
     expect(given).toEqual(["abcd"]);
     expect((await ask(port, { body: small() })).status).toBe(200);
   });
@@ -211,6 +231,26 @@ describe("POST /check", () => {
     expect((await ask(port, { body: small() })).status).toBe(200);
   });
 
+  it("answers 500 where the buffer for the body cannot be made, though the body is not all there", async () => {
+    const { run, given } = recorded();
+    const { port, logged } = await serve({ run });
+    const alloc = Buffer.alloc;
+    vi.spyOn(Buffer, "alloc").mockImplementation((size, ...rest) => {
+      if (size === 4321) throw new RangeError("no room");
+      return alloc(size, ...rest);
+    });
+    const text = await open(port, `${head("Content-Length: 4321\r\n")}ab`).answer;
+    expect(status(text)).toBe(500);
+    expect([given, logged]).toEqual([[], ["The request failed: RangeError"]]);
+    expect((await ask(port, { body: small() })).status).toBe(200);
+  });
+
+  it("ends a request whose headers never finish by the header timeout alone", async () => {
+    const { port, server } = await serve({ requestTimeMs: 1_000, checkEveryMs: 100 });
+    server.requestTimeout = 0;
+    expect(status(await open(port, "POST /check HTTP/1.1\r\nHost: x\r\n").answer)).toBe(408);
+  }, 20_000);
+
   it("sets Node's request and header timeouts, checked once a second", async () => {
     const { server } = await serve();
     expect([REQUEST_TIME_LIMIT_MS, TIMEOUT_CHECK_MS]).toEqual([30_000, 1_000]);
@@ -222,19 +262,21 @@ describe("POST /check", () => {
     ["no end of its headers", () => "POST /check HTTP/1.1\r\nHost: x\r\n"],
   ])("leaves a request with %s until its time is up, then ends it with 408 and runs nothing", async (_label, sent) => {
     const { run, given } = recorded();
-    const { port, logged } = await serve({ run, requestTimeMs: 1_500, checkEveryMs: 100 });
+    // Looked at 3 seconds before the time is up, so that a loaded machine does not turn it.
+    const { port, logged } = await serve({ run, requestTimeMs: 4_000, checkEveryMs: 100 });
     const socket = open(port, sent());
-    await pause(500);
+    await pause(1_000);
     expect([socket.received(), socket.destroyed]).toEqual(["", false]);
     expect(status(await socket.answer)).toBe(408);
     expect([given, logged]).toEqual([[], []]);
     expect((await ask(port, { body: small() })).status).toBe(200);
-  });
+  }, 20_000);
 
   it("does not end a run that takes longer than the time of the request", async () => {
-    const { port } = await serve({ run: async () => (await pause(900), { state: "checked", findings: [] }), requestTimeMs: 300, checkEveryMs: 50 });
+    // 2 seconds for the request to arrive; the run ends 1.5 seconds after that time.
+    const { port } = await serve({ run: async () => (await pause(3_500), { state: "checked", findings: [] }), requestTimeMs: 2_000, checkEveryMs: 100 });
     expect((await ask(port, { body: small() })).body).toEqual(clean);
-  });
+  }, 20_000);
 
   it.each([
     ["a checked package", () => `${head("Content-Length: 1\r\n")}a`, 200],

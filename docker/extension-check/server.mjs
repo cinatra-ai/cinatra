@@ -5,8 +5,8 @@
 //                  when the state is not "checked".
 //   GET  /version  { number, digest } of the check.
 //
-// One run at a time: a second POST /check is answered 503 while one is read or
-// checked. The run has its own limits (run-check.mjs). A request that does not
+// One run at a time: while one is read or checked, a second POST /check with an
+// acceptable length is answered 503. The run has its own limits (run-check.mjs). A request that does not
 // arrive in time is ended by Node's request and header timeouts. Each answer of
 // the service closes the connection.
 //
@@ -113,8 +113,8 @@ export function createCheckServer({ run = runExtensionCheck, log = console.error
       if (result.state !== "checked") log(`The run answered ${result.state}.`);
       send(200, { state: result.state, version, ...(result.state === "checked" ? { findings: bounded(result.findings) } : {}) });
     } catch (error) {
-      // A request that did not arrive whole has no one left to answer.
-      if (!request.complete) return;
+      // A request that was torn down before it arrived whole has no one left to answer.
+      if (request.destroyed && !request.complete) return;
       log(`The request failed: ${errorClass(error)}`);
       send(500, { error: "failed" });
     } finally {
