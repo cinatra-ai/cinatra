@@ -206,6 +206,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      Vitest suite checks SDK capability ids against core and pinned pack
      code. The recorded list may only shrink within a stage. See
      `scripts/audit/capability-lookup-gate.md` for scope and limits.
+   - `scripts/audit/core-app-address-gate.mjs` (cinatra#8996). The root
+     Vitest suite checks that the lists of app addresses in core name only
+     addresses the app serves. The recorded list may only shrink. See
+     `scripts/audit/core-app-address-gate.md` for scope and limits.
    - `scripts/audit/core-declared-value-gate.mjs` (cinatra#7327). It reads
      model ids, skill names and tool prefixes from pinned extensions.
      For skills it skips names made of letters and digits alone and exact
