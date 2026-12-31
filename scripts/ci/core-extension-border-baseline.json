@@ -3688,11 +3688,6 @@
     },
     {
       "rule": "vendor-name-in-local-function",
-      "key": "src/lib/connection-credential-resolver.ts::function getSavedNangoConnectionRecord carries nango",
-      "reason": "A function named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
-    },
-    {
-      "rule": "vendor-name-in-local-function",
       "key": "src/lib/connector-client-providers.ts::function isWordPressInstanceAdminClient carries wordpress",
       "reason": "A function for the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
     },
