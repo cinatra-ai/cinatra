@@ -5,6 +5,10 @@
 //                  when the state is not "checked".
 //   GET  /version  { number, digest } of the check.
 //
+// Beside the common check, a step of the service finds an import of a library or
+// file that the package does not contain (imports.mjs). It needs a writable
+// temporary folder.
+//
 // One run at a time: while one is read or checked, a second POST /check with an
 // acceptable length is answered 503. The run has its own limits (run-check.mjs). A request that does not
 // arrive in time is ended by Node's request and header timeouts. Each answer of
@@ -31,8 +35,8 @@ import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runExtensionCheck } from "../../packages/extensions/check/src/run-check.mjs";
 import { rulesVersion } from "../../packages/extensions/check/src/version.mjs";
+import { checkPackage } from "./imports.mjs";
 
 export const BODY_LIMIT_BYTES = 16 * 1024 * 1024;
 export const REQUEST_TIME_LIMIT_MS = 30_000;
@@ -99,7 +103,7 @@ function bounded(findings) {
 }
 
 /** The server, not yet listening. A test gives `run`, `log` or the times. */
-export function createCheckServer({ run = runExtensionCheck, log = console.error, requestTimeMs = REQUEST_TIME_LIMIT_MS, checkEveryMs = TIMEOUT_CHECK_MS, idleTimeMs = IDLE_TIME_LIMIT_MS } = {}) {
+export function createCheckServer({ run = checkPackage, log = console.error, requestTimeMs = REQUEST_TIME_LIMIT_MS, checkEveryMs = TIMEOUT_CHECK_MS, idleTimeMs = IDLE_TIME_LIMIT_MS } = {}) {
   const version = versionOfCheck();
   let busy = false;
   const times = { requestTimeout: requestTimeMs, headersTimeout: requestTimeMs, connectionsCheckingInterval: checkEveryMs };

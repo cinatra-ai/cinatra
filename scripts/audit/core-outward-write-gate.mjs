@@ -19,7 +19,8 @@
  * (cinatra#8001). So does a table for tasks (TASK_NAMES with one of
  * TASK_FIELDS), as `task table <name>`. Both are read from drizzle and from the `CREATE TABLE` texts of a
  * `.ts` or `.tsx` file. So does each place that declares an operation of TASK_OPERATIONS or takes
- * one out of an object, as `operation <name>`. A type for tasks fails too, as `type <name>`, with a name or without one; it cannot be listed.
+ * one out of an object, as `operation <name>`. A type for tasks fails too, as `type <name>`, with a name or without one,
+ * and so does a zod schema that lists such fields, as `schema in line <n>`; neither can be listed.
  *
  * THE LIST (core-outward-write-gate.recorded.json). `allowed`: files that may hold the import, each
  * with a kind and a reason. `recorded`: files on main where core writes itself, each with the issue
@@ -305,6 +306,9 @@ function ownPlaces(source) {
   const tables = [...tablesOf(source), ...textTablesOf(source)];
   return [...tableImports(tables), ...taskPlaces(source, tables)];
 }
+/** The schema library of core, and its functions that take a list of fields. */
+const ZOD = /^zod(\/|$)/;
+const ZOD_OBJECTS = ["object", "strictObject", "looseObject"];
 const NAMED = { ...CONTRACTS, ...PROJECT_NAMES, ...WRITERS };
 
 const walk = (node, visit) => { visit(node); ts.forEachChild(node, (c) => walk(c, visit)); };
@@ -465,6 +469,7 @@ export function scan(repoRoot = REPO_ROOT) {
     ts.SyntaxKind.ArrayLiteralExpression, ts.SyntaxKind.ParenthesizedExpression, ts.SyntaxKind.ArrowFunction];
   const VALUE_WORDS = [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword];
   const isTypeScripts = (d) => program.isSourceFileDefaultLibrary(d.getSourceFile());
+  const NO_FIELD = ts.TypeFlags.Never | ts.TypeFlags.Undefined;
   const NO_VALUE = ts.TypeFlags.Any | ts.TypeFlags.Never | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void;
   /** In full, not only by the name it has, and also what stands in no source that way (`[]`, a class without a name). */
   const WRITTEN_OUT = ts.NodeBuilderFlags.NoTruncation | ts.NodeBuilderFlags.InTypeAlias | ts.NodeBuilderFlags.IgnoreErrors;
@@ -750,6 +755,65 @@ export function scan(repoRoot = REPO_ROOT) {
     const isWrittenHere = (member) => isField(member) && Boolean(member.declarations?.some(isOwnOf(symbol.declarations)));
     return isForTasks(type) && (!takesUnread(symbol) || isForTasks(type, isWrittenHere));
   };
+  /** True for a call that makes a schema of a list of fields: `z.object`, `z.strictObject` or `z.looseObject`, by whatever name the file imports zod. */
+  const isSchemaCall = (n) => {
+    if (!ts.isCallExpression(n) || !ts.isPropertyAccessExpression(n.expression) || !ZOD_OBJECTS.includes(n.expression.name.text)) return false;
+    return Boolean(checker.getSymbolAtLocation(n.expression.expression)?.declarations?.some((d) => {
+      if (!(ts.isImportSpecifier(d) || ts.isImportClause(d) || ts.isNamespaceImport(d))) return false;
+      const from = ts.findAncestor(d, ts.isImportDeclaration)?.moduleSpecifier.text;
+      return from !== undefined && ZOD.test(from) && (!ts.isImportSpecifier(d) || ["z", "default"].includes((d.propertyName ?? d.name).text));
+    }));
+  };
+  /** Each list of names once, whatever their order. */
+  const distinct = (lists) => [...new Set(lists.map((names) => [...new Set(names)].sort().join()))].map((names) => names.split(",").filter(Boolean));
+  const isTaskWord = (name) => name !== undefined && TASK_WORDS.has(plain(name));
+  /**
+   * The names of TASK_NAMES and TASK_FIELDS in a list of fields, once for each choice it can be. TypeScript says which they are,
+   * those of a list in another file among them. It knows none beside a part from outside, and none of a list with a type of zod's
+   * own (`satisfies z.ZodRawShape`): so the list is also read as it is written, through the names, spreads and choices in it.
+   */
+  const fieldNames = (list, seen = []) => {
+    const value = ts.skipOuterExpressions(list);
+    const typed = waysOf(checker.getTypeAtLocation(value)).map((way) => checker.getPropertiesOfType(way).filter((m) => m.declarations?.length && !(checker.getTypeOfSymbol(m).flags & NO_FIELD)).map((m) => m.name).filter(isTaskWord));
+    return distinct([...typed, ...writtenNames(value, seen)]);
+  };
+  const writtenNames = (value, seen) => {
+    if (ts.isObjectLiteralExpression(value)) {
+      return value.properties.reduce((ways, p) => {
+        const more = ts.isSpreadAssignment(p) ? fieldNames(p.expression, seen) : [[nameText(p.name) ?? checker.getSymbolAtLocation(p.name)?.name].filter(isTaskWord)];
+        return distinct(ways.flatMap((way) => more.map((names) => [...way, ...names])));
+      }, [[]]);
+    }
+    if (ts.isConditionalExpression(value)) return [value.whenTrue, value.whenFalse].flatMap((way) => fieldNames(way, seen));
+    if (ts.isBinaryExpression(value) && LAST.includes(value.operatorToken.kind)) { // of `A && B` only B can be the list
+      return [...(EITHER.includes(value.operatorToken.kind) ? [value.left] : []), value.right].flatMap((way) => fieldNames(way, seen));
+    }
+    const held = heldValue(value, seen);
+    return held ? fieldNames(held, [...seen, value]) : [];
+  };
+  /**
+   * What a frozen value, a name or a member stands for: the value it is declared with. The type of a dictionary can hide its
+   * members (`Record<string, z.ZodRawShape>`, `Object.freeze`): then the member is looked for in the braces of the dictionary.
+   */
+  const heldValue = (node, seen) => {
+    const value = ts.skipOuterExpressions(node);
+    if (seen.includes(value)) return undefined;
+    if (ts.isCallExpression(value)) return isFreeze(value.expression) ? value.arguments[0] : undefined;
+    const key = ts.isElementAccessExpression(value) ? stringText(value.argumentExpression) : ts.isPropertyAccessExpression(value) ? value.name.text : undefined;
+    if (key === undefined && !ts.isIdentifier(value)) return undefined;
+    const at = declared(checker.getSymbolAtLocation(ts.isElementAccessExpression(value) ? value.argumentExpression : value))?.valueDeclaration;
+    if (at && (ts.isPropertyAssignment(at) || (ts.isVariableDeclaration(at) && ts.isIdentifier(at.name))) && at.initializer) return at.initializer;
+    const passed = [...seen, value];
+    let holder = key === undefined ? undefined : value.expression;
+    while (holder && !ts.isObjectLiteralExpression(ts.skipOuterExpressions(holder))) {
+      const next = heldValue(holder, passed);
+      passed.push(ts.skipOuterExpressions(holder));
+      holder = next;
+    }
+    return holder && ts.skipOuterExpressions(holder).properties.findLast((p) => ts.isPropertyAssignment(p) && nameText(p.name) === key)?.initializer;
+  };
+  /** True for a schema for tasks. What a field holds is not asked: a nested schema counts by its own fields. */
+  const isTaskSchemaAt = (n) => isSchemaCall(n) && n.arguments.length > 0 && fieldNames(n.arguments[0]).some(forTasks);
 
   const imports = [];
   const taskTypes = [];
@@ -759,6 +823,7 @@ export function scan(repoRoot = REPO_ROOT) {
     const found = new Set();
     const members = [];
     const taskNodes = new Set();
+    const lineOf = (n) => sf.getLineAndCharacterOfPosition(n.getStart()).line + 1;
     const take = (symbol, typeOnly) => {
       const name = symbol && nameOf(symbol);
       if (name && NAMED[name] !== rel && !(typeOnly && !isContract(name))) found.add(name);
@@ -778,7 +843,10 @@ export function scan(repoRoot = REPO_ROOT) {
       // What stands inside a type for tasks is a part of it, not one more.
       if (!ts.findAncestor(n, (up) => taskNodes.has(up)) && isTaskTypeAt(n)) {
         taskNodes.add(n);
-        taskTypes.push(`${rel} type ${n.name?.text ?? `without a name in line ${sf.getLineAndCharacterOfPosition(n.getStart()).line + 1}`}`);
+        taskTypes.push(`${rel} type ${n.name?.text ?? `without a name in line ${lineOf(n)}`}`);
+      } else if (!ts.findAncestor(n, (up) => taskNodes.has(up)) && isTaskSchemaAt(n)) {
+        taskNodes.add(n);
+        taskTypes.push(`${rel} schema in line ${lineOf(n.expression.name)}`);
       }
       if (ts.isImportSpecifier(n) || ts.isExportSpecifier(n)) take(checker.getSymbolAtLocation(n.name), false);
       else if (ts.isImportClause(n) && n.name) take(checker.getSymbolAtLocation(n.name), false);
@@ -877,7 +945,7 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   const isTable = (k) => isOwnPlace(nameOf(k)) && !isTaskPlace(nameOf(k));
   fail("core declares a table of a project tool that is not on the list. A project tool keeps its own projects and tasks, and an agent works with them (cinatra#8001)", unlisted.filter(isTable).map((k) => `+ ${k}`));
   fail(`core declares a table or an operation for tasks that is not on the list (a table with ${TASK_NAMES.join(" or ")}, together with a planning field: ${TASK_FIELDS.join(", ")}; or an operation of a project tool). A project tool keeps its own projects and tasks, and an agent works with them. If the table has nothing to do with a project tool, name it to the maintainers: the list of fields is then made narrower (cinatra#8001)`, unlisted.filter((k) => isTaskPlace(nameOf(k))).map((k) => `+ ${k}`));
-  fail(`core declares a type for tasks: ${TASK_NAMES.join(" or ")}, together with a planning field (${TASK_FIELDS.join(", ")}). A project tool keeps its own projects and tasks, and an agent works with them. Such a type is not put on the list. If it has nothing to do with a project tool, name it to the maintainers: the list of fields is then made narrower (cinatra#8001)`, found.taskTypes.map((k) => `+ ${k}`));
+  fail(`core declares a type for tasks, or a zod schema that lists its fields: ${TASK_NAMES.join(" or ")}, together with a planning field (${TASK_FIELDS.join(", ")}). A project tool keeps its own projects and tasks, and an agent works with them. It is not put on the list. If it has nothing to do with a project tool, name it to the maintainers: the list of fields is then made narrower (cinatra#8001)`, found.taskTypes.map((k) => `+ ${k}`));
   fail("a file of core takes what writes to an outside system and is not on the list. An agent does this: a step of its flow calls the tool of the connector, and core carries that call", unlisted.filter((k) => !isOwnPlace(nameOf(k))).map((k) => `+ ${k}`));
   fail(`a listed import is gone (correct its entry in ${LIST_REL})`, [...listed].filter((k) => !held.has(k)).map((k) => `- ${k}`));
   const ok = guardOk && !lines.some((l) => l.startsWith(`${TAG} FAIL`));

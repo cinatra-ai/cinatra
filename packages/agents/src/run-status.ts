@@ -364,8 +364,8 @@ export const LEGAL_TRANSITIONS = new Set<`${AgentRunStatus}->${AgentRunStatus}`>
   "pending_approval->completed",  // execution.ts: handleWayflowTaskState (resume terminal-success path)
 
   // Failures from paused states
-  "pending_approval->failed",     // langgraph-resume-handler.ts + actions.ts rejectReviewTask setup-path
-  "pending_input->failed",        // actions.ts rejectReviewTask setup-path
+  "pending_approval->failed",     // execution.ts, publish-decision-actions.ts, artifact-review-resume-delivery.ts, run-produced-review-hold.ts, run-transition.ts (finalizeExpiredLeaseRun)
+  "pending_input->failed",        // run-transition.ts: finalizeExpiredLeaseRun
 
   // User-driven resets / resumes
   "failed->pending_input",        // run-actions.ts: resetAgentRun
