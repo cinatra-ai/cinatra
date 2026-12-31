@@ -8,6 +8,9 @@
 // One run at a time: a second request is answered 503 while one is read or
 // checked. The run has its own time and memory limits (run-check.mjs).
 //
+// An answer given before the body has been read to its end closes the connection:
+// what the client still sends is not kept.
+//
 // The check is read from packages/extensions/check, two folders up: an image
 // keeps both folders at their places in the repository and installs the lock
 // file of this folder at their common root, where both find the libraries.
@@ -18,7 +21,7 @@
 
 import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { createServer } from "node:http";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runExtensionCheck } from "../../packages/extensions/check/src/run-check.mjs";
 import { rulesVersion } from "../../packages/extensions/check/src/version.mjs";
@@ -31,10 +34,13 @@ export const ANSWER_FINDINGS_BYTES = 900_000;
 
 const CHECK = fileURLToPath(new URL("../../packages/extensions/check/", import.meta.url));
 
+/** A path of this platform in the form the check takes: "/" between the parts. */
+export const plainPath = (path, separator = sep) => path.split(separator).join("/");
+
 function versionOfCheck() {
   const sources = readdirSync(join(CHECK, "src"), { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
-    .map((entry) => relative(CHECK, join(entry.parentPath, entry.name)));
+    .map((entry) => plainPath(relative(CHECK, join(entry.parentPath, entry.name))));
   return rulesVersion(["package.json", ...sources].map((path) => ({ path, bytes: readFileSync(join(CHECK, path)) })));
 }
 
@@ -74,25 +80,38 @@ function bounded(findings) {
   }];
 }
 
-/** `{ bytes }` of the whole body, or `{ status }`: too large, too slow or broken off. */
+let held = 0;
+/** The bytes of request bodies that are kept while they are read. For a test. */
+export const heldBodyBytes = () => held;
+
+/**
+ * `{ bytes }` of the whole body, or `{ status }`: too large, too slow or broken off.
+ * With the result the listeners are off and the parts are given up.
+ */
 function readBody(request, timeMs) {
   return new Promise((resolve) => {
     const chunks = [];
     let length = 0;
     const done = (result) => {
       clearTimeout(timer);
-      request.off("data", take);
+      request.off("data", take).off("end", end).off("close", close);
+      while (chunks.length) held -= chunks.pop().length;
       resolve(result);
     };
+    const end = () => done({ bytes: Buffer.concat(chunks) });
+    const close = () => done({ status: 400 });
     const take = (chunk) => {
       length += chunk.length;
       if (length > BODY_LIMIT_BYTES) done({ status: 413 });
-      else chunks.push(chunk);
+      else {
+        chunks.push(chunk);
+        held += chunk.length;
+      }
     };
     const timer = setTimeout(done, timeMs, { status: 408 });
     request.on("data", take);
-    request.on("end", () => done({ bytes: Buffer.concat(chunks) }));
-    request.on("close", () => done({ status: 400 }));
+    request.on("end", end);
+    request.on("close", close);
   });
 }
 
@@ -106,14 +125,18 @@ export function createCheckServer({ run = runExtensionCheck, bodyTimeMs = BODY_T
       response.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), ...headers });
       response.end(text);
     };
-    if (request.url === "/version" && (request.method === "GET" || request.method === "HEAD")) return send(200, version);
-    if (request.url !== "/check" || request.method !== "POST") return send(404, { error: "not-found" });
-    if (busy) return send(503, { error: "busy" });
+    // For an answer with a body still unread: Node ends the connection behind it.
+    const sendAndClose = (status, body) => send(status, body, { connection: "close" });
+    if (request.url === "/version" && (request.method === "GET" || request.method === "HEAD")) return sendAndClose(200, version);
+    if (request.url !== "/check" || request.method !== "POST") return sendAndClose(404, { error: "not-found" });
+    if (busy) return sendAndClose(503, { error: "busy" });
     busy = true;
     try {
       const { bytes, status } = await readBody(request, bodyTimeMs);
-      if (status === 408) return send(408, { error: "too-slow" }, { connection: "close" });
-      if (status) return send(status, { error: status === 413 ? "too-large" : "broken-off" });
+      if (status === 408) return sendAndClose(408, { error: "too-slow" });
+      if (status === 413) return sendAndClose(413, { error: "too-large" });
+      // The client is gone; this answer reaches no one.
+      if (status) return send(status, { error: "broken-off" });
       const result = await run({ bytes });
       if (result.state !== "checked") log(`The run answered ${result.state}.`);
       send(200, { state: result.state, version, ...(result.state === "checked" ? { findings: bounded(result.findings) } : {}) });

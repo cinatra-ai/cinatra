@@ -1,6 +1,6 @@
 // The extension check as an HTTP service (cinatra#3828), over real HTTP on the loopback address.
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { request } from "node:http";
@@ -15,7 +15,7 @@ import { rulesVersion } from "../../../packages/extensions/check/src/version.mjs
 import { superviseRun } from "../../../packages/extensions/check/src/run-supervisor.mjs";
 
 // Loaded so that, where the service is not there, each test fails by its own assertion.
-const { ANSWER_FINDINGS_BYTES, BODY_LIMIT_BYTES, BODY_TIME_LIMIT_MS, createCheckServer } = await import("../../../docker/extension-check/server.mjs").catch(() => ({}));
+const { ANSWER_FINDINGS_BYTES, BODY_LIMIT_BYTES, BODY_TIME_LIMIT_MS, createCheckServer, heldBodyBytes, plainPath } = await import("../../../docker/extension-check/server.mjs").catch(() => ({}));
 beforeEach(() => expect(createCheckServer, "the check has its service").toBeTypeOf("function"));
 
 const ROOT = resolve(fileURLToPath(import.meta.url), "../../../..");
@@ -24,6 +24,7 @@ const SERVICE = join(ROOT, "docker/extension-check");
 
 const servers = [];
 afterEach(async () => {
+  vi.useRealTimers();
   for (const server of servers.splice(0)) {
     server.closeAllConnections();
     await new Promise((done) => server.close(done));
@@ -35,7 +36,52 @@ async function serve(options) {
   const server = createCheckServer({ log: (line) => logged.push(line), ...options });
   servers.push(server);
   await new Promise((done) => server.listen(0, "localhost", done));
-  return { port: server.address().port, logged };
+  return { port: server.address().port, logged, server };
+}
+
+// Node adds its own "end" listener, clearIncoming, to a request it has answered.
+const listeners = (request) => ["data", "end", "close"].map((name) => request.listeners(name).filter((heard) => heard.name !== "clearIncoming").length);
+
+/** The next request as the service holds it. `before` is its listeners ahead of the handler of the service. */
+const nextRequest = (server) =>
+  new Promise((done) => server.prependOnceListener("request", (request, response) => done({ request, response, socket: request.socket, before: listeners(request) })));
+
+/** Whether the service's end of a connection is closed, or closes within two seconds of turns of the loop. */
+async function isClosed(socket) {
+  const end = performance.now() + 2000;
+  while (!socket.destroyed && performance.now() < end) await new Promise((done) => setImmediate(done));
+  return socket.destroyed;
+}
+
+async function reaches(read, value) {
+  const end = performance.now() + 5000;
+  while (read() !== value && performance.now() < end) await new Promise((done) => setImmediate(done));
+  expect(read()).toBe(value);
+}
+
+/** A request that announces `length` bytes and sends only `first`. */
+function upload(port, first, { length = 100, method = "POST", path = "/check" } = {}) {
+  const socket = connect(port, "localhost");
+  socket.on("error", () => {});
+  let text = "";
+  socket.on("data", (data) => (text += data));
+  // All that came back, once the connection has ended.
+  socket.answer = new Promise((done) => socket.on("close", () => done(text)));
+  socket.write(`${method} ${path} HTTP/1.1\r\nHost: x\r\nContent-Length: ${length}\r\n\r\n`);
+  socket.write(first);
+  return socket;
+}
+
+const CLOSED = /\r\nconnection: close\r\n/i;
+
+/** A run that waits for the test: `started()` resolves when the next run has begun, with its `finish`. */
+function heldRun() {
+  const begun = [];
+  const waiting = [];
+  return {
+    run: () => new Promise((finish) => (waiting.length ? waiting.shift()(finish) : begun.push(finish))),
+    started: () => new Promise((done) => (begun.length ? done(begun.shift()) : waiting.push(done))),
+  };
 }
 
 /** One request; `chunks` are sent without a length, `body` with one. */
@@ -139,58 +185,111 @@ describe("POST /check", () => {
     expect(lengths).toEqual([BODY_LIMIT_BYTES, 4]);
   });
 
-  /** The head of a request that promises 100 bytes and sends one. */
-  const halfSent = (port) => {
-    const socket = connect(port, "localhost");
-    socket.on("error", () => {});
-    socket.write("POST /check HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\na");
-    return socket;
-  };
-  const until = async (port, status) => {
-    for (let tries = 0; tries < 100; tries++) {
-      const answer = await ask(port, { body: small() });
-      if (answer.status === status) return answer;
-      await new Promise((done) => setTimeout(done, 10));
+  it("keeps nothing of refused uploads that are not finished, and closes their connections", async () => {
+    const lengths = [];
+    const { port, server } = await serve({ run: async ({ bytes }) => (lengths.push(bytes.length), { state: "checked", findings: [] }) });
+    for (let turn = 0; turn < 4; turn++) {
+      const arrived = nextRequest(server);
+      const client = upload(port, Buffer.alloc(BODY_LIMIT_BYTES), { length: 2 * BODY_LIMIT_BYTES });
+      const { request, response, socket, before } = await arrived;
+      // At the limit the body is kept and nothing is answered.
+      await reaches(heldBodyBytes, BODY_LIMIT_BYTES);
+      expect([response.headersSent, socket.destroyed]).toEqual([false, false]);
+      client.write("a");
+      expect(await isClosed(socket)).toBe(true);
+      expect([response.statusCode, heldBodyBytes()]).toEqual([413, 0]);
+      expect(await client.answer).toMatch(CLOSED);
+      expect(listeners(request)).toEqual(before);
+      client.destroy();
     }
-    throw new Error(`no answer ${status}`);
-  };
+    expect(lengths).toEqual([]);
+    expect((await ask(port, { body: small() })).status).toBe(200);
+  });
 
-  it("gives a client 30 seconds to send, answers 408 after them and frees the run", async () => {
+  it.each([
+    ["another path", { path: "/nope" }, 404],
+    ["another method", { method: "PUT" }, 404],
+    ["the version with a body", { method: "GET", path: "/version" }, 200],
+  ])("answers %s without reading, keeps nothing and closes", async (_label, what, status) => {
+    const { port, server } = await serve();
+    const arrived = nextRequest(server);
+    const client = upload(port, "a", what);
+    const { request, response, socket, before } = await arrived;
+    expect(await isClosed(socket)).toBe(true);
+    expect([response.statusCode, heldBodyBytes()]).toEqual([status, 0]);
+    expect(await client.answer).toMatch(CLOSED);
+    expect(listeners(request)).toEqual(before);
+    client.destroy();
+  });
+
+  it("answers a second upload 503 without reading it, and closes", async () => {
+    const { port, server } = await serve();
+    const first = nextRequest(server);
+    const reading = upload(port, "ab");
+    const { socket: firstSocket } = await first;
+    await reaches(heldBodyBytes, 2);
+    const second = nextRequest(server);
+    const refused = upload(port, "cd");
+    const { request, response, socket, before } = await second;
+    expect(await isClosed(socket)).toBe(true);
+    expect([response.statusCode, heldBodyBytes()]).toEqual([503, 2]);
+    expect(await refused.answer).toMatch(CLOSED);
+    expect(listeners(request)).toEqual(before);
+    expect(firstSocket.destroyed).toBe(false);
+    reading.destroy();
+    refused.destroy();
+    await reaches(heldBodyBytes, 0);
+  });
+
+  it("gives a client its 30 seconds to send, then answers 408, keeps nothing and frees the run", async () => {
     expect(BODY_TIME_LIMIT_MS).toBe(30_000);
-    const { port } = await serve({ bodyTimeMs: 200 });
-    const socket = halfSent(port);
-    let text = "";
-    socket.on("data", (data) => (text += data));
-    await new Promise((done) => socket.on("close", done));
-    expect(text).toMatch(/^HTTP\/1\.1 408 /);
+    const { port, server } = await serve();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const arrived = nextRequest(server);
+    const client = upload(port, "a");
+    const { request, response, socket, before } = await arrived;
+    await reaches(heldBodyBytes, 1);
+    await vi.advanceTimersByTimeAsync(BODY_TIME_LIMIT_MS - 1);
+    expect([response.headersSent, socket.destroyed, heldBodyBytes()]).toEqual([false, false, 1]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect([response.statusCode, heldBodyBytes()]).toEqual([408, 0]);
+    expect(listeners(request)).toEqual(before);
+    vi.useRealTimers();
+    expect(await isClosed(socket)).toBe(true);
+    expect(await client.answer).toMatch(CLOSED);
+    client.destroy();
     expect((await ask(port, { body: small() })).body).toEqual(clean);
   });
 
   it("frees the run when the client breaks off, and runs no check on the part", async () => {
     const lengths = [];
-    const { port } = await serve({ run: async ({ bytes }) => (lengths.push(bytes.length), { state: "checked", findings: [] }) });
-    const socket = halfSent(port);
-    await until(port, 503);
-    lengths.length = 0;
-    socket.destroy();
-    await until(port, 200);
+    const { port, server } = await serve({ run: async ({ bytes }) => (lengths.push(bytes.length), { state: "checked", findings: [] }) });
+    const arrived = nextRequest(server);
+    const client = upload(port, "a");
+    const { request, before } = await arrived;
+    await reaches(heldBodyBytes, 1);
+    expect((await ask(port, { body: small() })).status).toBe(503);
+    expect(lengths).toEqual([]);
+    client.destroy();
+    await reaches(heldBodyBytes, 0);
+    expect(listeners(request).slice(0, 2)).toEqual(before.slice(0, 2));
+    expect((await ask(port, { body: small() })).status).toBe(200);
     expect(lengths).toEqual([small().length]);
   });
 
   it("answers 503 while a run is under way, and the next request after it", async () => {
-    let finish;
-    let started;
-    const running = new Promise((done) => (started = done));
-    const { port } = await serve({ run: () => (started(), new Promise((done) => (finish = done))) });
-    const first = ask(port, { body: small() });
-    await running;
+    const { run, started } = heldRun();
+    const { port } = await serve({ run });
+    let answered = false;
+    const first = ask(port, { body: small() }).then((answer) => ((answered = true), answer));
+    const finish = await started();
     expect(await ask(port, { body: small() })).toMatchObject({ status: 503, body: { error: "busy" } });
     expect((await ask(port, { method: "GET", path: "/version" })).status).toBe(200);
+    expect(answered).toBe(false);
     finish({ state: "checked", findings: [] });
     expect((await first).body).toEqual(clean);
     const third = ask(port, { body: small() });
-    await new Promise((done) => setTimeout(done, 50));
-    finish({ state: "checked", findings: [] });
+    (await started())({ state: "checked", findings: [] });
     expect((await third).status).toBe(200);
   });
 
@@ -212,21 +311,20 @@ describe("POST /check", () => {
   });
 
   it("keeps the run of a client that left, and takes the next request after it", async () => {
-    let finish;
-    let started;
-    const running = new Promise((done) => (started = done));
-    const { port, logged } = await serve({ run: () => (started(), new Promise((done) => (finish = done))) });
+    const { run, started } = heldRun();
+    const { port, logged, server } = await serve({ run });
+    const arrived = nextRequest(server);
     const left = request({ host: "localhost", port, method: "POST", path: "/check", agent: false });
     left.on("error", () => {});
     left.end(small());
-    await running;
+    const { socket } = await arrived;
+    const finish = await started();
     left.destroy();
-    await new Promise((done) => setTimeout(done, 50));
+    expect(await isClosed(socket)).toBe(true);
     expect((await ask(port, { body: small() })).status).toBe(503);
     finish({ state: "checked", findings: [] });
     const next = ask(port, { body: small() });
-    await new Promise((done) => setTimeout(done, 50));
-    finish({ state: "checked", findings: [] });
+    (await started())({ state: "checked", findings: [] });
     expect((await next).body).toEqual(clean);
     expect(logged).toEqual([]);
   });
@@ -307,6 +405,13 @@ describe("the findings of an answer", () => {
     expect(size(kept)).toBeLessThanOrEqual(ANSWER_FINDINGS_BYTES);
     expect(size([...kept, kept[0]])).toBeGreaterThan(ANSWER_FINDINGS_BYTES);
     expect(sent.at(-1)).toEqual(leftOut("error", 200 - kept.length));
+  });
+});
+
+describe("the paths of the check", () => {
+  it("have / between their parts, whatever the platform separates them by", () => {
+    expect(plainPath("src\\sub\\a.mjs", "\\")).toBe("src/sub/a.mjs");
+    expect(plainPath("src/sub/a.mjs", "/")).toBe("src/sub/a.mjs");
   });
 });
 
