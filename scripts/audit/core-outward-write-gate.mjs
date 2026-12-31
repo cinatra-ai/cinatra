@@ -454,6 +454,8 @@ export function scan(repoRoot = REPO_ROOT) {
   const holds = (module) => moduleExports(module).filter((s) => declared(s).declarations?.some((d) => d.getSourceFile() === module.declarations[0].getSourceFile())).map(nameOf).filter(Boolean);
 
   const waysOf = (type) => (type.isUnion() ? type.types : [type]);
+  const PLAIN = ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BigIntLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Never;
+  const VALUE_WORDS = [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword];
   const isTypeScripts = (d) => program.isSourceFileDefaultLibrary(d.getSourceFile());
   const NO_VALUE = ts.TypeFlags.Any | ts.TypeFlags.Never | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void;
   /** In full, not only by the name it has, and also what stands in no source that way (`[]`, a class without a name). */
@@ -502,36 +504,78 @@ export function scan(repoRoot = REPO_ROOT) {
   };
   /** True for a member that these interfaces or classes write in their own body: it does not depend on their bases. */
   const isOwnOf = (owners) => (d) => owners?.includes(ts.isParameter(d) ? d.parent.parent : d.parent);
-  /** `hasUnread` for the member that a written key takes out of a type. */
+  /**
+   * What gives a declaration its type: the type written at it, else its value. A function has more than one such part.
+   * A parameter has only its written type: without one, TypeScript can take it from the place the function is given to.
+   */
+  const partsOf = (d) => (ts.isFunctionLike(d) ? [...d.parameters.map((p) => p.type), d.type ?? (d.body && !ts.isBlock(d.body) ? d.body : undefined)]
+    : ts.isParameter(d) ? [d.type] : ts.isShorthandPropertyAssignment(d) ? [d.name] : [d.type ?? d.initializer]);
+  const partUnread = (part, seen, open) => !part || (ts.isTypeNode(part) ? hasUnread : valueUnread)(part, seen, open);
+  const declarationUnread = (n, seen, open) => partsOf(n).some((part) => partUnread(part, seen, open));
+  /**
+   * `hasUnread` for a value. Read is one that core writes out: a text, a number, `true`, `null`, a list or an object in
+   * braces, also with `as`, `satisfies` or in `Object.freeze`, a function whose types are written or that gives such a value
+   * without a body in braces, and the name of a variable, a parameter or a function that is declared with a type or with such a value.
+   */
+  const valueUnread = (node, seen, open) => {
+    if (ts.isAssertionExpression(node) && !ts.isConstTypeReference(node.type)) return hasUnread(node.type, seen, open);
+    if (ts.isAssertionExpression(node) || ts.isParenthesizedExpression(node) || ts.isSatisfiesExpression(node)) return valueUnread(node.expression, seen, open);
+    // A text, a number, `true` or `null`: no other part stands in its type.
+    if (ts.isLiteralExpression(node) || ts.isTemplateExpression(node) || ts.isPrefixUnaryExpression(node) || VALUE_WORDS.includes(node.kind)) return false;
+    if (ts.isArrayLiteralExpression(node)) return node.elements.some((e) => valueUnread(ts.isSpreadElement(e) ? e.expression : e, seen, open));
+    if (ts.isObjectLiteralExpression(node)) {
+      // As in a type in braces, what a member holds counts only when members are taken out. What is spread in can take the place of a member, so it is read with its bases.
+      const spread = seen.onTheWay ? unseen(seen.keys, seen.names) : seen;
+      return node.properties.some((p) => (ts.isSpreadAssignment(p) ? valueUnread(p.expression, spread, open) : open && declarationUnread(p, seen, false)));
+    }
+    if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) return declarationUnread(node, seen, open);
+    if (ts.isCallExpression(node)) return !isFreeze(node.expression) || node.arguments.length !== 1 || valueUnread(node.arguments[0], seen, open);
+    return nameUnread(node, seen, open);
+  };
+  const isFreeze = (n) => ts.isPropertyAccessExpression(n) && n.name.text === "freeze" && Boolean(checker.getSymbolAtLocation(n.name)?.declarations?.every(isTypeScripts));
+  /** `valueUnread` for a name, `a` or `a.b`. */
+  const nameUnread = (node, seen, open) => {
+    const [object, name] = ts.isQualifiedName(node) ? [node.left, node.right] : ts.isPropertyAccessExpression(node) ? [node.expression, node.name] : [undefined, node];
+    if (!ts.isIdentifier(name)) return true;
+    const symbol = declared(ts.isShorthandPropertyAssignment(name.parent) ? checker.getShorthandAssignmentValueSymbol(name.parent) : checker.getSymbolAtLocation(name));
+    if (!symbol?.declarations) return name.text !== "undefined";
+    // A condition can give a name a part of its own (`isDated(x)`). One of the choices it was declared with, or a text or a number, is none.
+    const choices = waysOf(checker.getTypeOfSymbol(symbol));
+    if (waysOf(checker.getTypeAtLocation(name)).some((t) => !choices.includes(t) && !(t.flags & PLAIN))) return true;
+    if (object && !(declared(checker.getSymbolAtLocation(object))?.flags & ts.SymbolFlags.Namespace)) return memberUnread(object, name.text, seen, open);
+    const values = symbol.declarations.filter((d) => !ts.isTypeAliasDeclaration(d) && !ts.isInterfaceDeclaration(d)); // a type can have the same name
+    return !values.length || values.some((d) => !(ts.isFunctionDeclaration(d) || ((ts.isVariableDeclaration(d) || ts.isParameter(d)) && ts.isIdentifier(d.name))) || (!wasSeen(seen, open, d) && declarationUnread(d, seen, open)));
+  };
+  /** `hasUnread` for the member that a written key takes out of a type, or a name out of a value. */
   const memberUnread = (object, key, seen, open) => {
-    const from = checker.getTypeFromTypeNode(object);
+    const from = ts.isTypeNode(object) ? checker.getTypeFromTypeNode(object) : checker.getTypeAtLocation(object);
     const member = checker.getPropertyOfType(from, key);
-    if (!member) return open || hasUnread(object, seen, true);
+    if (!member) return open || partUnread(object, seen, true);
     const written = (member.declarations ?? []).filter((d) => !ts.isSetAccessor(d));
-    const types = written.flatMap((d) => [d.type, ...(d.parameters ?? []).map((p) => p.type)]);
     if (open && !written.length) return true; // a member of a member that no source writes
     // What an interface or a class writes itself does not depend on its bases: only a value or a generic type on the way there counts.
     const isOwn = written.length > 0 && written.every(isOwnOf(from.symbol?.declarations));
     const keys = [key, ...seen.keys];
     // What a mapped type gives is written in it, not in the type it maps over.
-    if (from.symbol?.declarations?.some((d) => ts.isMappedTypeNode(d) && !isTypeScripts(d))) return open || hasUnread(object, { ...seen, keys });
-    if (hasUnread(object, isOwn && !seen.onTheWay ? { ...unseen(keys, seen.names), onTheWay: true } : { ...seen, keys })) return true;
-    return types.some((type) => !type || (!wasSeen(seen, open, type) && hasUnread(type, seen, open)));
+    if (from.symbol?.declarations?.some((d) => ts.isMappedTypeNode(d) && !isTypeScripts(d))) return open || partUnread(object, { ...seen, keys });
+    if (partUnread(object, isOwn && !seen.onTheWay ? { ...unseen(keys, seen.names), onTheWay: true } : { ...seen, keys })) return true;
+    return written.flatMap(partsOf).some((part) => !part || (!wasSeen(seen, open, part) && partUnread(part, seen, open)));
   };
   /**
    * True when a written type takes in a part that this check does not read, or when that is not clear: a part from
-   * outside the repository, the type of a value (`typeof`), or a type parameter outside a member, through as
+   * outside the repository, the type of a value that is not written out (`valueUnread`), or a type parameter outside a member, through as
    * many names, bases and arguments as there are. What a member holds is a part only when the member is taken out: the
    * one that a written key names (`A["b"]`), and any (`open`) with a computed key.
    */
   const hasUnread = (node, seen, open = false) => {
-    if (ts.isTypeQueryNode(node) || (ts.isImportTypeNode(node) && node.isTypeOf)) return true;
+    if (ts.isImportTypeNode(node) && node.isTypeOf) return true;
     if (ts.isTypeElement(node) && !open && !isSignature(node)) return false;
     // An `any` that is written out is known. A piece of a template (`-${string}`) is no type by itself.
     if (ts.isTypeNode(node) && !ts.isTemplateLiteralTypeSpan(node)) {
       const type = checker.getTypeFromTypeNode(node);
       if (type.flags & ts.TypeFlags.Any && type !== checker.getAnyType()) return true;
     }
+    if (ts.isTypeQueryNode(node)) return Boolean(node.typeArguments) || valueUnread(node.exprName, seen, open);
     if (ts.isIndexedAccessTypeNode(node)) {
       const key = ts.isTypeReferenceNode(node.indexType) ? seen.names.get(checker.getSymbolAtLocation(node.indexType.typeName)) : undefined;
       const keys = key === undefined ? namesOfKey(node.indexType) : [key];

@@ -1217,28 +1217,40 @@ it("38 a type of an outside package that is given types is not read either, and 
   expect(typesIn(forms("Partial"))).toEqual([0, 1].map((i) => `src/lib/form-${i}.ts type T`).concat(both));
 }, 120_000);
 
-it("39 a type that takes in the type of a value is not read (a stated limit), and the same one written down as a type fails", () => {
+it("39 a type that takes in the type of a value that is not written out is not read (a stated limit), and the same one written down as a type fails", () => {
   // The value, the type that is made of it, and the same one with the type of the value written down. The fourth is the declaration that then takes the place of the first.
   const forms = [
-    ["const own = { title: '', dueDate: '' };", "typeof own", "{ title: string; dueDate: string }"],
-    ["", "typeof due & { title: string }", "Due & { title: string }"],
+    // The value has a part from an outside package.
+    ["", "typeof dated & { title: string }", "Due & { title: string }"],
+    ["const more = { ...dated, title: '' };", "typeof more", "Due & { title: string }"],
+    ["const held = { row: { title: '', dueDate: '' }, ...dated };", "(typeof held)['row']", "{ row: { title: string; dueDate: string } }['row']"],
+    ["const LIST = [dated];", "(typeof LIST)[number] & { title: string }", "Due[][number] & { title: string }"],
+    ["const held = { of: dated };", "typeof held.of & { title: string }", "{ of: Due }['of'] & { title: string }"],
+    ["const held = { dated };", "(typeof held)['dated'] & { title: string }", "{ dated: Due }['dated'] & { title: string }"],
+    ["const held = { of: dated };", "(typeof held)[keyof typeof held] & { title: string }", "{ of: Due }[keyof { of: Due }] & { title: string }"],
+    ["", "ReturnType<typeof get> & { title: string }", "ReturnType<() => Due> & { title: string }"],
+    ["const row = {} as Dated;", "typeof row & { title: string }", "Due & { title: string }"],
+    ["class Held { of = dated; }", "Held['of'] & { title: string }", "Held['of'] & { title: string }", "class Held { of: Due = due; }"],
+    ["const Row = dated; type Row = typeof Row & { title: string };", "Row", "Due & { title: string }"],
+    // What is left of a value, what a call or a choice gives, a function with a body in braces, a class, a module, an enum.
     ["const { ...rest } = due;", "typeof rest & { title: string }", "Due & { title: string }"],
-    ["const more = { ...due, title: '' };", "typeof more", "Due & { title: string }"],
-    ["const LIST = [{ title: '', dueDate: '' }];", "(typeof LIST)[number]", "{ title: string; dueDate: string }[][number]"],
-    ["", "ReturnType<typeof makeTask>", "ReturnType<() => { title: string; dueDate: string }>"],
-    ["", "Omit<ReturnType<typeof getDue>, 'id'> & { title: string }", "Omit<ReturnType<() => Due>, 'id'> & { title: string }"],
+    ["const own = getDue();", "typeof own & { title: string }", "Due & { title: string }"],
+    ["const own = Object.assign({ title: '' }, due);", "typeof own", "Due & { title: string }"],
+    ["const own = Math.random() > 1 ? due : { dueDate: '' };", "typeof own & { title: string }", "Due & { title: string }"],
     ["const load = async () => makeTask();", "Awaited<ReturnType<typeof load>>", "Awaited<ReturnType<() => Promise<{ title: string; dueDate: string }>>>"],
-    ["declare function save(task: Both): void;", "Parameters<typeof save>[0]", "Parameters<(task: Both) => void>[0]"],
+    ["const make = () => { return { title: '', dueDate: '' }; };", "ReturnType<typeof make>", "ReturnType<() => { title: string; dueDate: string }>"],
     ["class Made { dueDate = ''; }", "InstanceType<typeof Made> & { title: string }", "Made & { title: string }"],
     ["", "(typeof import('./parts'))['due'] & { title: string }", "import('./parts').Due & { title: string }"],
-    ["class Held { of = due; }", "Held['of'] & { title: string }", "Held['of'] & { title: string }", "class Held { of: Due = due; }"],
-    ["interface Saves { save(task: typeof due): void }", "Parameters<Saves['save']>[0] & { title: string }", "Parameters<Saves['save']>[0] & { title: string }", "interface Saves { save(task: Due): void }"],
-    ["declare function rows(): { row: Due }[];", "ReturnType<typeof rows>[number]['row'] & { title: string }", "ReturnType<() => { row: Due }[]>[number]['row'] & { title: string }"],
-    ["const KEYS = { row: 1 };", "{ row: Due }[keyof typeof KEYS] & { title: string }", "{ row: Due }[keyof { row: number }] & { title: string }"],
-    ["declare const card: import('./parts').Card;", "(typeof card)['of'] & { title: string }", "import('./parts').Card['of'] & { title: string }"],
+    ["enum Kind { Row = 'row' }", "{ [K in keyof typeof Kind]: string } & Both", "{ [K in 'Row']: string } & Both"],
   ].map(([value, made, written, then = value]) => [`${value} export type T = ${made};`, `${then} export type T = ${written};`]);
   forms.push(
-    ["type Own = ReturnType<typeof getDue>; export interface T extends Own { title: string }", "type Own = ReturnType<() => Due>; export interface T extends Own { title: string }"],
+    // A loop, a condition or the place where a function is given to says what the name is.
+    ["for (const row of [due]) { type T = typeof row & { title: string }; void ({} as T); }", "for (const row of [due]) { type T = Due & { title: string }; void ({} as [T, typeof row]); }"],
+    ["declare function isDated(x: unknown): x is Dated; export const f = (x: unknown) => { if (!isDated(x)) return; type T = typeof x & { title: string }; void ({} as T); };", "export const f = (x: unknown) => { type T = Due & { title: string }; void ({} as [T, typeof x]); };"],
+    ["declare function isDated(x: unknown): x is Dated; export const f = (x: any) => { if (!isDated(x)) return; type T = typeof x & { title: string }; void ({} as T); };", "export const f = (x: any) => { type T = Due & { title: string }; void ({} as [T, typeof x]); };"],
+    ["declare function hasDate(x: unknown): x is { id?: string } & Partial<Dated>; export const f = (x: { id?: string }) => { if (!hasDate(x)) return; type T = typeof x & { title: string }; void ({} as T); };", "export const f = (x: { id?: string }) => { type T = { id?: string } & Partial<Due> & { title: string }; void ({} as [T, typeof x]); };"],
+    ["declare function each(run: (row: Dated) => void): void; each((row) => { type T = typeof row & { title: string }; void ({} as T); });", "declare function each(run: (row: Dated) => void): void; each((row) => { type T = Due & { title: string }; void ({} as [T, typeof row]); });"],
+    ["declare function each(run: (row: Dated) => void): void; each((row = due) => { type T = typeof row & { title: string }; void ({} as T); });", "declare function each(run: (row: Dated) => void): void; each((row = due) => { type T = Due & { title: string }; void ({} as [T, typeof row]); });"],
     // The base of a class.
     ["const make = () => class { dueDate = ''; }; export class T extends make() { title = ''; }", "class Made { dueDate = ''; } export class T extends Made { title = ''; }"],
     ["class Part { dueDate = ''; } const Base = Part; export class T extends Base { title = ''; }", "class Part { dueDate = ''; } export class T extends Part { title = ''; }"],
@@ -1246,6 +1258,76 @@ it("39 a type that takes in the type of a value is not read (a stated limit), an
   const both = "src/lib/parts.ts type Both";
   expect(typesIn(inFiles(forms.map(([made]) => made)))).toEqual([both]);
   expect(typesIn(inFiles(forms.map(([, written]) => written)))).toEqual([...forms.map((_, i) => `src/lib/form-${i}.ts type T`), both].sort());
+}, 120_000);
+
+it("48 a type that takes in the type of a value that is written out, or that is declared with a type, is read and fails", () => {
+  const forms = [
+    // An object, a list, and what stands in them.
+    ["const own = { title: '', dueDate: '' };", "typeof own"],
+    ["let own = ({ title: '', dueDate: '' });", "typeof own"],
+    ["const own = { title: `a ${1}`, dueDate: null as string | null, done: false, at: -1, more: undefined } as const;", "typeof own"],
+    ["const more = { ...due, title: '' };", "typeof more"],
+    ["const own = { title: '', dueDate: get().dueDate, ['made']: get() };", "typeof own"],
+    ["const own = { title: '', dueDate: '' } satisfies Due & { title: string };", "typeof own"],
+    ["const own = {} as Both;", "typeof own"],
+    ["const own = Object.freeze({ title: '', dueDate: '' });", "typeof own"],
+    ["const LIST = [{ title: '', dueDate: '' }];", "(typeof LIST)[number]"],
+    ["const LIST = Object.freeze([{ title: '', dueDate: '' }] as const);", "(typeof LIST)[number]"],
+    ["const FIRST = [{ title: '', dueDate: '' }]; const LIST = [...FIRST, { title: '', dueDate: '', id: 1 }];", "(typeof LIST)[number]"],
+    ["const row = { title: '', dueDate: '' }; const LIST = [row] as const;", "(typeof LIST)[0]"],
+    // A member of a value.
+    ["const LIST = [{ kind: 'a', of: { title: '', dueDate: '' } }] as const;", "(typeof LIST)[number]['of']"],
+    ["const held = { of: { title: '', dueDate: '' }, more: dated };", "typeof held.of"],
+    ["const held = { of: { title: '', dueDate: '' }, more: dated };", "(typeof held)['of']"],
+    ["const held = { of: { title: '', dueDate: '' } };", "(typeof held)[keyof typeof held]"],
+    ["const held = { due };", "typeof held.due & { title: string }"],
+    ["declare const card: import('./parts').Card;", "(typeof card)['of'] & { title: string }"],
+    ["declare const card: import('./parts').Card;", "typeof card.task"],
+    ["class Held { of = { title: '', dueDate: '' }; more = dated; }", "Held['of']"],
+    // A value or a function with a written type, in this file or in another one.
+    ["", "typeof due & { title: string }"],
+    ["import * as parts from './parts';", "typeof parts.due & { title: string }"],
+    ["", "Omit<ReturnType<typeof getDue>, 'id'> & { title: string }"],
+    ["declare function rows(): { row: Due }[];", "ReturnType<typeof rows>[number]['row'] & { title: string }"],
+    ["async function load(id: string): Promise<Both> { return { id, title: '', dueDate: '' }; }", "Awaited<ReturnType<typeof load>>"],
+    ["declare function save(task: Both): void;", "Parameters<typeof save>[0]"],
+    ["interface Saves { save(task: typeof due): void }", "Parameters<Saves['save']>[0] & { title: string }"],
+    ["const make = function (id: string): Both { return { id, title: '', dueDate: '' }; };", "ReturnType<typeof make>"],
+    // A function that gives such a value without a body in braces.
+    ["", "ReturnType<typeof makeTask>"],
+    // Only the names of the members, or the texts of a list, are taken.
+    ["const KEYS = { row: 1 };", "{ row: Due }[keyof typeof KEYS] & { title: string }"],
+    ["const NAMES = ['title', 'dueDate'] as const;", "Record<(typeof NAMES)[number], string>"],
+    // A type with the name of the value.
+    ["const Kind = { A: 'a' } as const; type Kind = (typeof Kind)[keyof typeof Kind];", "Record<Kind, string> & Both"],
+  ].map(([value, made]) => `${value} export type T = ${made};`);
+  forms.push(
+    "export function f(row: Due) { type T = typeof row & { title: string }; return {} as T; }",
+    // Of the choices a name is declared with, one is left.
+    "const own: { title: string; dueDate: string } | null = { title: '', dueDate: '' }; export type T = NonNullable<typeof own>;",
+    "export function f(row: Due | string) { if (typeof row === 'string') return; type T = typeof row & { title: string }; return {} as T; }",
+    "type Own = ReturnType<typeof getDue>; export interface T extends Own { title: string }",
+  );
+  expect(typesIn(inFiles(forms))).toEqual([...forms.map((_, i) => `src/lib/form-${i}.ts type T`), "src/lib/parts.ts type Both"].sort());
+}, 120_000);
+
+it("49 other types of such values pass", () => {
+  const forms = [
+    "const KINDS = ['title', 'dueDate'] as const; export type T = (typeof KINDS)[number];",
+    "const LABELS = { title: 'Title', dueDate: 'Due date' } as const; export type T = keyof typeof LABELS;",
+    "const TABS = [{ name: 'a', id: 1 }, { name: 'b', id: 2 }] as const; export type T = (typeof TABS)[number];",
+    "const LIST = [{ title: '', dueDate: '' }]; export type T = typeof LIST;",
+    "const held = { title: '', at: due }; export type T = typeof held;",
+    "const own = { title: '', assignee: () => '' }; export type T = typeof own;",
+    "const own = { title: '', dueDate: undefined }; export type T = typeof own;",
+    // Of two choices each is read by itself.
+    "const LIST = [{ title: '' }, { dueDate: '' }] as const; export type T = (typeof LIST)[number];",
+    "declare const row: { title: string } | { dueDate: string }; export type T = typeof row;",
+    // The function, not what it gives, and fields whose type is a type parameter.
+    "export type T = typeof makeTask;",
+    "export function make<X>(title: X, dueDate: X) { const own = { title, dueDate }; type T = typeof own; return own as T; }",
+  ];
+  expect(typesIn(inFiles(forms))).toEqual(["src/lib/parts.ts type Both"]);
 }, 120_000);
 
 it("40 a type with type parameters, and one that takes in such a type of core, is read by its members and fails", () => {
@@ -1466,7 +1548,7 @@ it("45 other types without a name pass, and these forms are not read (stated lim
     ["export const save = (row: Omit<import('./parts').Card['task'], 'id'>) => row.title;", "export const save = (row: Omit<import('./parts').Card['task'], 'id'> & { id: string }) => row.title;"],
     // The braces hold no type for tasks by themselves, and the part beside them is not read.
     ["export const save = (row: Dated & { title: string }) => row.title;", "export const save = (row: Due & { title: string }) => row.title;"],
-    ["export const save = (row: typeof due & { title: string }) => row.title;", "export const save = (row: Due & { title: string }) => row.title;"],
+    ["export const save = (row: typeof dated & { title: string }) => row.title;", "export const save = (row: typeof due & { title: string }) => row.title;"],
     ["class Held extends React.Component { dueDate = ''; } export const Task = class extends Held { title = ''; };", "class Held { dueDate = ''; } export const Task = class extends Held { title = ''; };"],
     // The type that TypeScript finds for a value.
     ["export const value = { title: 'Review', dueDate: '2027-01-01' };", "export const value: { title: string; dueDate: string } = { title: 'Review', dueDate: '2027-01-01' };"],
