@@ -264,9 +264,10 @@ async function readStorePackage(storeDir: string, expectedKind?: string, wholeTr
     opened.add(rel);
     if (bytesOpened > mostBytes) throw (tooLarge ??= Object.assign(new Error("the files of the package are too large for this reading"), { file: rel }));
   };
-  // A failure of the file system holds the path of the store. The caller names a file by its path in the package.
+  // What fails at a file says its path in the package. The file system says the path in the store, and JSON says none.
   const failedAt = (rel: string, failure: unknown) => Object.assign(failure as Error, { file: rel });
   let raw: string;
+  let pkg;
   try {
     raw = await readFile(path.join(storeDir, "package.json"), "utf8");
   } catch (err) {
@@ -274,7 +275,11 @@ async function readStorePackage(storeDir: string, expectedKind?: string, wholeTr
     throw failedAt("package.json", err);
   }
   count("package.json", Buffer.byteLength(raw));
-  const pkg = JSON.parse(raw);
+  try {
+    pkg = JSON.parse(raw);
+  } catch (err) {
+    throw failedAt("package.json", err);
+  }
   const block = pkg !== null && typeof pkg === "object" && !Array.isArray(pkg) && pkg.cinatra !== null && typeof pkg.cinatra === "object" && !Array.isArray(pkg.cinatra) ? pkg.cinatra : null;
   const declaredKind = typeof block?.kind === "string" ? block.kind : undefined;
   // The rules read the manifest as the product treats it: with the kind the store accepted.
@@ -425,7 +430,7 @@ export async function installCheckWarnings(input: { storeDir: string; packageNam
   let store: Awaited<ReturnType<typeof readStorePackage>> = null;
   try {
     store = await readStorePackage(input.storeDir, input.expectedKind, input.wholeTree, MOST_BYTES_OPENED);
-    if (store === null) throw new Error("there is no package.json");
+    if (store === null) throw Object.assign(new Error("there is no package.json"), { file: "package.json" });
     checked.files = new Set(store.files);
     const found: unknown = packageFindings(store.tree, store.judged, { ...store.options, rules: allRuleValues(), finished: !input.wholeTree });
     // The entry answers at once. A promise is no answer: it is not waited for, and its failure is taken.

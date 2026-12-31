@@ -22,7 +22,7 @@ vi.mock("../../../packages/extensions/check/src/index.mjs", async (importOrigina
 
 import { installExtensionFromRegistry, installExtensionFromSuppliedSnapshot, makeTestInstallPipelineDeps } from "@/lib/extension-install-pipeline";
 import { makeDefaultSuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline-deps";
-import { enforceKindRoleRulesInertly, KindRoleRuleError, RULES_THAT_ONLY_WARN_AT_INSTALL } from "@/lib/extension-kind-role-install-gate";
+import { enforceKindRoleRulesInertly, installCheckWarnings, KindRoleRuleError, RULES_THAT_ONLY_WARN_AT_INSTALL } from "@/lib/extension-kind-role-install-gate";
 import { materializePackageToStore } from "@/lib/extension-package-store";
 import { sriForBytes } from "@/lib/extension-package-store-core";
 import { captureOutput } from "./helpers/captured-output";
@@ -338,6 +338,19 @@ describe("the server log", () => {
     };
     expect(await gated(testPackage("connector-good", { "src/a.mjs": "export {};\n", LICENSE: "made up\n" }))).toEqual({ state: "could-not-run" });
     expect(output.ofTheCheck()).toEqual([`${LINE}could not run at ${path}; this is no clean result`]);
+  });
+
+  // The look reads package.json by itself, before every other file.
+  // red-first-expect: expected [] to deeply equal
+  it.each([
+    ["is not there", () => {}],
+    ["cannot be read", (path: string) => mkdirSync(path)],
+    ["does not parse", (path: string) => writeFileSync(path, "{")],
+  ])("names package.json when it %s", async (_what, make) => {
+    const storeDir = mkdtempSync(join(root, "bare-"));
+    make(join(storeDir, "package.json"));
+    expect(await installCheckWarnings({ storeDir, packageName: NAME, packageVersion: "0.1.0" })).toEqual({ state: "could-not-run" });
+    expect(output.ofTheCheck()).toEqual([`${LINE}could not run at package.json; this is no clean result`]);
   });
 
   // red-first-expect: expected [] to deeply equal
