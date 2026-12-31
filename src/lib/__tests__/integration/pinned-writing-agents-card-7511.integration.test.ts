@@ -60,6 +60,7 @@ import { readOutwardStatement, readPrimitiveProvenance } from "@cinatra-ai/mcp-s
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 import { CONDITIONS } from "../helpers/served-connector-tool-statements";
 import { shapeArtifactMaterializeInput } from "@/app/api/agents/passthrough/artifact-materialize-shaper";
+import { shapeArtifactMaterializeListInput } from "@/lib/artifacts/artifact-materialize-list-shaper";
 import { endPublishDecisionSuite } from "../../../../packages/agents/src/__tests__/__fixtures__/publish-decision-suite-teardown";
 import type { PublishRowsMap } from "../../../../packages/agents/src/publish-decision-card";
 
@@ -401,7 +402,8 @@ async function passthrough(t: Trial, proof: Proof, runId: string, decision: stri
   }));
 }
 
-type Port = { title: string; type?: string; default?: unknown; json_schema?: { properties?: Record<string, unknown> } };
+type Schema = { type?: string; properties?: Record<string, Schema> };
+type Port = { title: string; type?: string; default?: unknown; json_schema?: Schema };
 type Part = {
   id?: string; name?: string; component_type?: string; url?: unknown; inputs?: Port[]; outputs?: Port[];
   template?: string; output_values?: Record<string, string>; data?: unknown; subflow?: unknown; metadata?: unknown;
@@ -440,7 +442,9 @@ function edgesInto(flow: Flow, to: Part): Edge[] {
 }
 
 /** The `data` of a step, read as the compiler reads it. */
-function dataOf(part: Part): { tool?: unknown; input?: Record<string, unknown>; result_input_passthrough?: unknown } {
+function dataOf(part: Part): {
+  tool?: unknown; input?: Record<string, unknown>; result_input_passthrough?: unknown; result_id_field?: unknown;
+} {
   const reading = steps.readStepData(part.data);
   if (!reading.data) throw new Error(`${nameOf(part)} holds data this test cannot read`);
   return reading.data;
@@ -511,9 +515,17 @@ function made(flow: Flow, part: Part, output: string, words: string): unknown {
   const outputs = part.component_type === "FlowNode" ? partOf(flow, part.subflow).outputs : part.outputs;
   const port = (outputs?.length ? outputs : part.inputs)?.find(p => p.title === output);
   if (!port) throw unread("an output the step does not declare");
-  if (port.type === "array") return [];
-  if (port.type === "object") return Object.fromEntries(Object.keys(port.json_schema?.properties ?? {}).map(k => [k, words]));
-  return "42";
+  if (!port.type || port.type === "string") return "42";
+  return sampleOf({ type: port.type, properties: port.json_schema?.properties }, words);
+}
+
+/** A sample of a declared type; a text, and a field that names no type, is the sample words. */
+function sampleOf({ type, properties }: Schema, words: string): unknown {
+  if (type === "array") return [];
+  if (type === "integer" || type === "number") return 42;
+  if (type === "boolean") return true;
+  if (type !== "object") return words;
+  return Object.fromEntries(Object.entries(properties ?? {}).map(([name, field]) => [name, sampleOf(field, words)]));
 }
 
 /** Runs every template and check program above a publishing step, whatever its rows show. */
@@ -549,10 +561,13 @@ function filed(t: Pick<Trial, "flow" | "rows" | "nodeId">, words: string): (Page
    * back and the field the row takes holds that one item, with the revision from the same step. */
   const readFrom = (read: Part, field: string): Part => {
     const unread = new Error(`${t.nodeId}: the item is read in a form this test cannot read`);
-    const { input, result_input_passthrough: echoes } = dataOf(read);
+    const { input, result_input_passthrough: echoes, result_id_field: saved } = dataOf(read);
     const slot = (value: unknown) => /^\{\{\s*(\w+)\s*\}\}$/.exec(String(value))?.[1];
     const list = input?.[field];
-    if (echoes !== true || !Array.isArray(list) || list.length !== 1) throw unread;
+    // The route writes the call's own id over one field of the input it gives back, `id` where the step names none. An
+    // artifacts read answers no id, so a row that takes that field would get nothing.
+    const overwritten = typeof saved === "string" ? saved : "id";
+    if (echoes !== true || field === overwritten || !Array.isArray(list) || list.length !== 1) throw unread;
     const item = list[0] as Partial<Item> | null;
     const id = slot(input?.artifactId), revision = slot(item?.representationRevisionId);
     if (!id || slot(item?.artifactId) !== id || !revision) throw unread;
@@ -577,13 +592,17 @@ function filed(t: Pick<Trial, "flow" | "rows" | "nodeId">, words: string): (Page
     const input = call.input ?? {};
     const written = String(input.content ?? "").replace(/\{#[\s\S]*?#\}/g, "").trim();
     const member = /^\{\{\s*(\w+)\s*\|\s*tojson\s*\}\}$/.exec(written)?.[1];
-    if (!member || input.memberContentField || input.memberTitleField || !input.objectTypeId) {
+    // A filing step that gives its input back answers without the new item's ids.
+    if (!member || input.memberContentField || input.memberTitleField || !input.objectTypeId
+      || dataOf(source).result_input_passthrough === true) {
       throw new Error(`${nameOf(source)} files in a form this test cannot read`);
     }
-    // The product's own reading of the call says what is filed: the whole JSON text of the value, a list too, or the
-    // one field the call names. The title is not read back, so a fixed one stands for it.
-    const shaped = shapeArtifactMaterializeInput(
-      { ...input, title: "filed", content: JSON.stringify(handed(flow, source, words)[member]) });
+    // The product's own reading of the call, with the values the flow hands the step, says what is filed: the whole
+    // JSON text of the value, a list too, or the one field the call names. As in the route, the list shaper reads it
+    // first and refuses a list-only field.
+    const raw = render(input, handed(flow, source, words)) as Record<string, unknown>;
+    shapeArtifactMaterializeListInput(raw);
+    const shaped = shapeArtifactMaterializeInput(raw);
     return { content: shaped.content, objectType: String(shaped.objectTypeId), declaredMime: shaped.declaredMime };
   });
   return pages.length ? pages : [undefined];
@@ -734,7 +753,7 @@ const template = (text: string, given?: string): Part =>
 /** What every made-up filing step names; the product refuses a call without these. */
 const NOTE_TYPE = "@made-up/note-artifacts:note";
 const FILING = { extension: "@made-up/note-artifacts", objectTypeId: NOTE_TYPE, declaredMime: "text/plain",
-  node_id: "file", title: "{{ pageTitle }}" };
+  node_id: "file", title: "A page" };
 
 /** A made-up step that files a page in the given form and hands a read's answer on to an input no row shows. */
 function madeUpFiling(input: Record<string, string>, words = '{"title": {{ x | tojson | tojson }}}') {
@@ -813,6 +832,9 @@ it("hands an input without a row what the flow feeds it, and fails on a filing f
     { content: "{{ page | tojson }}", objectTypeId: "" }] as Record<string, string>[]) {
     expect(() => filed(madeUpFiling(input), "w")).toThrow("files in a form this test cannot read");
   }
+  const echoing = madeUpFiling({ content: "{{ page | tojson }}" });
+  Object.assign(echoing.flow.$referenced_components.file!.data as object, { result_input_passthrough: true });
+  expect(() => filed(echoing, "w")).toThrow("files in a form this test cannot read");
 });
 
 it("files what the product's own reading of the call files: a list whole, one named field alone", () => {
@@ -820,11 +842,11 @@ it("files what the product's own reading of the call files: a list whole, one na
     const flow = madeUpFlow({
       form: template("{}"),
       check: { component_type: "PluginExtractNode", inputs: [{ title: "text" }],
-        output_values: { list: '[{content: "first"}, {body: "second"}]', page: '{body: "Words"}' } },
+        output_values: { list: '[{content: "first"}, {body: "second"}]', page: '{body: "Words"}', none: '""' } },
       file: passing("artifact_materialize", { ...FILING, ...input }),
       publish: passing("note_send"),
     }, [["form", "output", "check", "text"], ["check", "list", "file", "list"], ["check", "page", "file", "page"],
-      ["file", "items", "publish", "items"]]);
+      ["check", "none", "file", "none"], ["file", "items", "publish", "items"]]);
     const rows = { publish: [{ kind: "artifacts", input: "items" }] } as unknown as PublishRowsMap;
     return filed({ flow, rows, nodeId: "publish" }, "w")[0]?.content;
   };
@@ -832,7 +854,20 @@ it("files what the product's own reading of the call files: a list whole, one na
   expect(filedFrom({ content: "{{ page | tojson }}" })).toBe('{"body":"Words"}');
   expect(filedFrom({ content: "{{ page | tojson }}", contentJsonField: "body" })).toBe("Words");
   expect(() => filedFrom({ content: "{{ page | tojson }}", contentJsonField: "gone" })).toThrow("did not resolve");
-  expect(() => filedFrom({ content: "{{ gone | tojson }}" })).toThrow("input.content must be a string");
+  expect(() => filedFrom({ content: "{{ gone | tojson }}" })).toThrow("nothing gives gone");
+  // What the shapers refuse with the handed values fails here: a title that comes out empty, or a list-only field.
+  expect(() => filedFrom({ content: "{{ page | tojson }}", title: "{{ none }}" })).toThrow("input.title");
+  expect(() => filedFrom({ content: "{{ page | tojson }}", memberKeyField: "body" })).toThrow("memberKeyField");
+});
+
+it("samples an answer by the type its output declares", () => {
+  const flow = madeUpFlow({ read: { ...passing("note_read"), outputs: [
+    { title: "count", type: "integer" }, { title: "open", type: "boolean" }, { title: "key", type: "string" },
+    { title: "page", type: "object", json_schema: { properties: { size: { type: "number" }, tags: { type: "array" },
+      meta: { type: "object", properties: { on: { type: "boolean" } } }, name: {} } } }] } });
+  const read = (output: string) => made(flow, flow.$referenced_components.read!, output, "w");
+  expect(["count", "open", "key"].map(read)).toEqual([42, true, "42"]);
+  expect(read("page")).toEqual({ size: 42, tags: [], meta: { on: true }, name: "w" });
 });
 
 it("keeps the ordinary item of an items row that no filing step fills, beside a filed one", () => {
@@ -863,7 +898,8 @@ it("reads a filing step whose data is written as a text, and fails on a text tha
 it("follows a read back to the filing step only where the read gives that one item back", () => {
   const item = { artifactId: "{{ id }}", representationRevisionId: "{{ rev }}" };
   const read = (input: object, more: object = { result_input_passthrough: true },
-    revision: [string, string] = ["file", "representationRevisionId"], id: [string, string] = ["file", "artifactId"]) => {
+    revision: [string, string] = ["file", "representationRevisionId"], id: [string, string] = ["file", "artifactId"],
+    taken = "list") => {
     const file = passing("artifact_materialize", { ...FILING, content: "{{ page | tojson }}" });
     const flow = madeUpFlow({
       form: template('{"title": {{ x | tojson }}}', "a"),
@@ -873,18 +909,23 @@ it("follows a read back to the filing step only where the read gives that one it
         data: { tool: "artifacts_get", input, ...more } },
       publish: passing("note_send"),
     }, [["form", "output", "file", "page"], [...id, "gather", "id"], [...revision, "gather", "rev"],
-      ["gather", "list", "publish", "items"]]);
+      ["gather", taken, "publish", "items"]]);
     const rows = { publish: [{ kind: "artifacts", input: "items" }] } as unknown as PublishRowsMap;
     return () => filed({ flow, rows, nodeId: "publish" }, "w")[0]?.objectType;
   };
   expect(read({ artifactId: "{{ id }}", list: [item] })()).toBe(NOTE_TYPE);
+  // The field named `id` is handed on where the step has the call's id written elsewhere.
+  const elsewhere = { result_input_passthrough: true, result_id_field: "ok" };
+  expect(read({ artifactId: "{{ id }}", id: [item] }, elsewhere, undefined, undefined, "id")()).toBe(NOTE_TYPE);
   for (const wrong of [read({ artifactId: "{{ id }}", list: [] }), read({ artifactId: "{{ id }}", list: [item, item] }),
     read({ artifactId: "{{ id }}" }), read({ artifactId: "{{ rev }}", list: [item] }),
     read({ artifactId: "{{ id }}", list: [{ ...item, representationRevisionId: "made up" }] }),
     read({ artifactId: "{{ id }}", list: [item] }, {}),
     read({ artifactId: "{{ id }}", list: [item] }, undefined, ["file", "artifactId"]),
     read({ artifactId: "{{ id }}", list: [item] }, undefined, ["other", "representationRevisionId"]),
-    read({ artifactId: "{{ id }}", list: [item] }, undefined, undefined, ["file", "items"])]) {
+    read({ artifactId: "{{ id }}", list: [item] }, undefined, undefined, ["file", "items"]),
+    read({ artifactId: "{{ id }}", list: [item] }, { result_input_passthrough: true, result_id_field: "list" }),
+    read({ artifactId: "{{ id }}", id: [item] }, undefined, undefined, undefined, "id")]) {
     expect(wrong).toThrow("the item is read in a form this test cannot read");
   }
 });
