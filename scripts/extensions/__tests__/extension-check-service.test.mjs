@@ -473,7 +473,6 @@ describe("POST /check", () => {
   it("ends a connection whose client reads nothing, once nothing moves on it", async () => {
     const { port, server } = await serve({ idleTimeMs: 1_000 });
     // No request is made, so no answer is given and the keep-alive timer is never set.
-    server.keepAliveTimeout = 0;
     const closed = new Promise((done) =>
       server.once("connection", (socket) => {
         let waiting;
@@ -581,32 +580,33 @@ describe("POST /check", () => {
     await vi.waitFor(() => expect(logged).toEqual([UNSENT]), { timeout: 20_000 });
   }, 30_000);
 
-  it("stops reading a connection that sends further requests during its run, and still answers the first", async () => {
-    const { run, started } = heldRun();
+  // No claim that the first answer arrives: the service closes with the further
+  // requests unread, and that can reset the connection.
+  it("stops reading a connection that sends further requests during its run, runs only the first, closes it, and is free again", async () => {
+    const held = heldRun();
+    const given = [];
+    const run = ({ bytes }) => (given.push(latin1(Buffer.from(bytes))), given.length === 1 ? held.run() : { state: "checked", findings: [] });
     const { port, server } = await serve({ run });
     let seen = 0;
-    let held;
+    let accepted;
     server.prependListener("request", () => (seen += 1));
-    let closes;
-    server.once("connection", (socket) => {
-      held = socket;
-      // Node closes by destroySoon. With unread requests behind it that resets the
-      // connection, which can cost the client the answer: only end the sending side here.
-      closes = socket.destroySoon = vi.fn(() => socket.end());
-    });
+    server.once("connection", (socket) => (accepted = socket));
+    // `open` listens for errors of the client's socket: a reset is allowed here.
     const socket = open(port, FIRST);
     onTestFinished(() => void socket.destroy());
-    const finish = await started();
-    socket.write("GET / HTTP/1.1\r\nHost: x\r\n\r\n".repeat(100_000));
+    const finish = await held.started();
+    // Each could start a run of its own.
+    socket.write(FIRST.repeat(30_000));
     // Until the server has stopped reading, or has seen far more than it may.
-    await vi.waitFor(() => expect(held.isPaused() || seen >= 10_000).toBe(true), { timeout: 30_000, interval: 50 });
+    await vi.waitFor(() => expect(accepted.isPaused() || seen >= 10_000).toBe(true), { timeout: 30_000, interval: 50 });
     expect(seen).toBeGreaterThan(1);
     expect(seen).toBeLessThan(10_000);
-    const ended = new Promise((done) => socket.once("end", done));
     finish({ state: "checked", findings: [] });
-    await ended;
-    expect(closes).toHaveBeenCalled();
-    expect(undated(socket.received())).toBe(wire(200, clean));
+    // Resolves once the connection has closed, which only the server has begun.
+    await socket.answer;
+    expect(given).toEqual(["abcd"]);
+    expect(await ask(port, { body: small() })).toEqual(reply(200, clean));
+    expect(given).toEqual(["abcd", latin1(small())]);
   }, 60_000);
 
   it("takes a request behind one that Node answers 417 itself", async () => {
