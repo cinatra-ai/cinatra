@@ -8,7 +8,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
+import { inferPlaceholderSet } from "../../../packages/extensions/check/src/agent-flow-graph.mjs";
 import { runConformanceGate } from "../conformance-gate.mjs";
+import { validateOasAgentJson } from "../../../packages/agents/src/validate-agent-json";
 import { scanOasForInstallFindings, scanOasForRuntimeInvariantFindings } from "../../../packages/agents/src/validate-oas-runtime-invariants";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -20,7 +22,7 @@ const INPUT = "flow.visible-input-not-asked";
 const REVIEW = "flow.review-targets-not-supplied";
 const CODES = { "visible_input_setup_omission": INPUT, "OAS-RUNTIME-013": REVIEW, "OAS-RUNTIME-016": MODEL, "OAS-RUNTIME-017": PLACEHOLDER, "OAS-RUNTIME-018": CATCH };
 
-const step = (more = {}) => ({ component_type: "ApiNode", id: "call", name: "call", url: "{{CINATRA_BASE_URL}}/api/example", http_method: "POST", data: { note: "{{ topic }}" }, inputs: [], outputs: [], ...more });
+const step = (more = {}) => ({ component_type: "ApiNode", id: "call", name: "call", url: "{{CINATRA_BASE_URL}}/api/example", http_method: "POST", data: { note: "a note" }, inputs: [], outputs: [], ...more });
 const flow = (components = {}, more = {}) => ({
   agentspec_version: "26.1.0",
   component_type: "Flow",
@@ -182,7 +184,7 @@ describe("what an installation refuses in a flow is a warning of the check", () 
   });
 
   it.each([
-    ["a sound flow with the base URL and a template input", pack(flow())],
+    ["a sound flow with the base URL and a template input", pack(flow({ call: step({ data: { note: "{{ topic }}" }, inputs: [input("topic")] }) }))],
     ["an object in a payload that looks like a catch node", pack(flow({ call: step({ data: { component_type: "CatchExceptionNode", id: "cinatra_optional_x" } }) }))],
     ["the reserved word later in a name", pack(flow({ call: step({ id: "my_cinatra_optional_x" }) }))],
     ...[...READ_OR_NO_STEP, ...SUPPLIED_OR_NO_REVIEW].map(([name, oas]) => [name, pack(oas)]),
@@ -291,4 +293,159 @@ describe("what is refused only where an agent is written is a warning of the che
     // red-first-expect: Cannot read properties of undefined
     expect(found.detail).toContain(`ApiNode "<unknown>" at ${REFS}.call`);
   });
+});
+
+// The rules on what the flow service does not load or run (cinatra#7021), OAS-RUNTIME-001 to 003.
+const INPUTS = "flow.step-inputs-not-as-used";
+const CONDITION = "flow.placeholder-condition-form";
+const NUMBER = "flow.number-default-whole";
+const LOADED = { "OAS-RUNTIME-001": INPUTS, "OAS-RUNTIME-002": CONDITION, "OAS-RUNTIME-003": NUMBER };
+const edge = (from, output, to, title) => ({ component_type: "DataFlowEdge", name: `${from}.${output} to ${to}.${title}`, source_node: { $component_ref: from }, source_output: output, destination_node: { $component_ref: to }, destination_input: title });
+const RUN_EDGE = edge("start", "cinatra_run_id", "call", "agent_run_id");
+const FILLED_BY_PLATFORM = [input("cinatra_run_id")];
+/** A flow whose call sends a note and the run, and whose end gives the answer on; a test changes one part. */
+const sending = ({ call = {}, inputs = FILLED_BY_PLATFORM, start = inputs, end = [input("answer")], edges = [RUN_EDGE, edge("call", "body", "end", "answer")], components = {}, more = {} } = {}) =>
+  flow({
+    start: { component_type: "StartNode", id: "start", name: "start", inputs: start },
+    call: step({ data: { run: "{{ agent_run_id }}" }, inputs: [input("agent_run_id")], outputs: [input("body")], ...call }),
+    end: { component_type: "EndNode", id: "end", name: "end", outputs: end },
+    ...components,
+  }, { inputs, data_flow_connections: edges, ...more });
+const inside = (subflow) => ({ inner: { component_type: "FlowNode", id: "inner", subflow: { ...subflow, id: "sub" } } });
+const at = (key, id = "made-up-agent") => `$referenced_components.${key} (Flow "${id}")`;
+const NOTE = "{{ note ? note : 'none' }}";
+
+const LOAD_CASES = [
+  ["a placeholder that the step does not declare", sending({ call: { data: { run: "{{ agent_run_id }}", note: "{{ note }}" } } }), [[INPUTS, at("call")]]],
+  ["an input of a step that no placeholder uses", sending({ call: { inputs: [input("agent_run_id"), input("note")] } }), [[INPUTS, at("call")]]],
+  ["an input that only a longer expression uses", sending({ call: { data: { run: "{{ agent_run_id }}", note: "{{ note | tojson }}" }, inputs: [input("agent_run_id"), input("note")] } }), [[INPUTS, at("call")]]],
+  ["a condition in the form of another language", sending({ call: { data: { run: "{{ agent_run_id }}", note: NOTE } } }), [[CONDITION, `${REFS}.call.data.note`]]],
+  ["such a condition after a placeholder in the same text", sending({ more: { description: `{{ a }} and {{{{ b }} and ${NOTE}` } }), [[CONDITION, "$.description"]]],
+  ["a number with a whole default", sending({ inputs: [...FILLED_BY_PLATFORM, input("share", { type: "number", default: 1 })], start: FILLED_BY_PLATFORM }), [[NUMBER, "$.inputs[1]"]]],
+  ["a run id that the step does not declare", sending({ call: { inputs: [] } }), [[INPUTS, at("call")]]],
+  ["a condition with an empty object", sending({ call: { data: { run: "{{ agent_run_id }}", note: "{{ ready ? {} : fallback }}" } } }), [[CONDITION, `${REFS}.call.data.note`]]],
+  ["a condition with objects in objects", sending({ more: { description: "{{ ready ? { 'a': { 'b': 1 }} : {}}}" } }), [[CONDITION, "$.description"]]],
+  ["a condition on an object, after a sound placeholder with one", sending({ more: { description: "{{ {'a': 1} | tojson }} {{ {'a': 1}.a ? b : c }}" } }), [[CONDITION, "$.description"]]],
+  ["a condition with a brace in a text of another language", sending({ more: { description: "{{ ready ? `}}` : fallback }}" } }), [[CONDITION, "$.description"]]],
+  ["a condition with a quoted brace", sending({ more: { description: `{{ ready ? "}}" : '\\'}' }}` } }), [[CONDITION, "$.description"]]],
+  ["a condition with an object and a quote sign without a partner", sending({ more: { description: "{{ ready ? {} : user's }}" } }), [[CONDITION, "$.description"]]],
+  ["all three", sending({ call: { data: { run: "{{ agent_run_id }}", note: "{{ note }}" } }, more: { description: NOTE, outputs: [input("share", { type: "number", default: 0 })] } }), [[CONDITION, "$.description"], [NUMBER, "$.outputs[0]"], [INPUTS, at("call")]]],
+  ["a fault in a flow inside the flow", sending({ components: inside(sending({ call: { inputs: [] } })) }), [[INPUTS, at("call", "sub")]]],
+  ["a flow whose id and name are no text", sending({ call: { inputs: [] }, more: { id: 1, name: ODD } }), [[INPUTS, at("call", "<unknown>")]]],
+];
+const LOADS_WELL = [
+  ["a flow that sends the run and gives an answer", sending()],
+  ["a step that declares no inputs", sending({ call: { inputs: undefined } })],
+  ["an input used in a longer expression, with the comment that names it", sending({ call: { data: { run: "{{ agent_run_id }}", note: "{{ note | tojson }}{# pyagentspec-input-hint: {{ note }} #}" }, inputs: [input("agent_run_id"), input("note")] } })],
+  ["a condition in the form of a template", sending({ more: { description: "{{ note if note else 'none' }} {{ a ? b }} { c ? d : e }" } })],
+  ["a number with a fraction and a whole number", sending({ more: { outputs: [input("share", { type: "number", default: 0.5 }), input("count", { type: "integer", default: 1 })] } })],
+  ["conditions of a template with objects and quoted signs", sending({ more: { description: `{{ {} if ready else {'a': {'b': 1}} }} {{ "? {} :" if {} else '}}' }} is it so? yes: {{ {'a': "?"}.a }}` } })],
+  ["a placeholder with a condition that never ends", sending({ more: { description: "{{ ready ? {} : fallback }" } })],
+  ["parts of another type than expected", sending({ call: { inputs: [null, 1, "a", { title: 1 }, input("agent_run_id")] }, edges: [null, 1, { component_type: "DataFlowEdge", source_node: 1 }, RUN_EDGE], end: [null, 1, { title: ODD }], components: { odd: null, text: "a", list: [] } })],
+];
+const ofLoaded = (findings) => findings.filter((f) => Object.values(LOADED).includes(f.rule));
+
+/** Placeholders of a call; `true` when it uses agent_run_id. */
+const PLACEHOLDER_TEXTS = [
+  ["a line break before the name", { data: { run: "{{\n  agent_run_id }}" } }, true],
+  ["a tab and a line break after the name", { data: { run: "{{ agent_run_id\t\r\n}}" } }, true],
+  ["in a key", { data: { "{{ agent_run_id }}": 1 } }, true],
+  ["in a list in an object of the query", { query_params: { a: [{ b: "{{agent_run_id}}" }] } }, true],
+  ["in a header", { headers: { run: "{{\nagent_run_id}}" } }, true],
+  ["in the url", { url: "{{CINATRA_BASE_URL}}/{{ agent_run_id }}" }, true],
+  ["split over two texts", { data: { a: ["{{ ", " agent_run_id }}"] } }, false],
+  ["a written backslash and n", { data: { run: "{{\\nagent_run_id}}" } }, false],
+];
+
+describe("what the flow service does not load or run is a warning of the check", () => {
+  /** The findings of the check on this flow, once they are the same as what authoring refuses. */
+  const both = (oas) => {
+    const said = ofLoaded(fromList(pack(oas)));
+    const refused = scanOasForRuntimeInvariantFindings(oas).filter((f) => f.code in LOADED);
+    expect(said.map((f) => f.rule)).toEqual(refused.map((f) => LOADED[f.code]));
+    return said;
+  };
+
+  it.each(PLACEHOLDER_TEXTS)("a placeholder that the step does not declare: %s", (_, call, uses) => {
+    // red-first-expect: expected [] to deeply equal
+    expect(seen(both(sending({ call: { data: {}, inputs: [], ...call } })))).toEqual(uses ? [[INPUTS, at("call")]] : []);
+    expect(seen(both(sending({ call: { data: {}, ...call } })))).toEqual(uses ? [] : [[INPUTS, at("call")]]);
+  });
+
+  it.each([
+    ["with a line break", "{{\n note\n}}", "note"],
+    ["in capitals with spaces, which is an input", "{{ NOTE }}", "NOTE"],
+    ["with a letter outside ASCII", "{{ année }}", "année"],
+  ])("a name of an input %s", (_, note, name) => {
+    const data = { run: "{{ agent_run_id }}", note };
+    expect(both(sending({ call: { data, inputs: [input("agent_run_id"), input(name)] } }))).toEqual([]);
+    // red-first-expect: expected [] to deeply equal
+    expect(seen(both(sending({ call: { data } })))).toEqual([[INPUTS, at("call")]]);
+  });
+
+  it("takes as space in a placeholder what Python takes, and nothing else", () => {
+    const PYTHON_SPACE = [9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 0x85, 0xa0, 0x1680, ...Array.from({ length: 11 }, (_, i) => 0x2000 + i), 0x2028, 0x2029, 0x202f, 0x205f, 0x3000];
+    const taken = [];
+    for (let code = 0; code < 0x10000; code++) {
+      // A third brace only moves the opening.
+      if (code !== 123 && inferPlaceholderSet(`{{${String.fromCharCode(code)}note }}`).has("note")) taken.push(code);
+    }
+    // red-first-expect: to deeply equal
+    expect(taken).toEqual(PYTHON_SPACE);
+    expect(PYTHON_SPACE.every((code) => inferPlaceholderSet(`{{ note${String.fromCharCode(code)}}}`).has("note"))).toBe(true);
+  });
+
+  it("a condition of another language in a key", () => {
+    // red-first-expect: expected [] to deeply equal
+    expect(seen(both(sending({ call: { data: { run: "{{ agent_run_id }}", [NOTE]: 1 } } })))).toEqual([[CONDITION, `${REFS}.call.data.${NOTE}`]]);
+  });
+
+  // red-first-expect: expected [] to deeply equal
+  it.each(LOAD_CASES)("%s", (_, oas, expected) => {
+    const listed = ofLoaded(fromList(pack(oas)));
+    expect(seen(listed)).toEqual(expected);
+    for (const f of listed) expect(f).toMatchObject({ severity: "advisory", file: "cinatra/oas.json" });
+    expect(ofLoaded(fromGate(pack(oas)))).toEqual(listed);
+  });
+
+  // red-first-expect: expected [] to deeply equal
+  it.each(LOAD_CASES)("the validation of a written agent refuses the same, and the scan of an installation does not: %s", (_, oas, expected) => {
+    const said = ofLoaded(fromList(pack(oas)));
+    expect(seen(said)).toEqual(expected);
+    const refused = scanOasForRuntimeInvariantFindings(oas).filter((f) => f.code in LOADED);
+    expect(said.map((f) => [f.rule, f.detail])).toEqual(
+      refused.map((f) => [LOADED[f.code], `The application refuses this flow when an agent is written or changed there (${f.code}): ${f.message}`]),
+    );
+    expect(refused.every((f) => f.severity === "blocker")).toBe(true);
+    expect(validateOasAgentJson(oas)).toEqual(expect.arrayContaining(refused.map((f) => `${f.code} at ${f.location}: ${f.message}`)));
+    expect(scanOasForInstallFindings(oas).filter((f) => f.code in LOADED)).toEqual([]);
+  });
+
+  it.each(LOADS_WELL)("nothing for %s", (_, oas) => {
+    expect(ofLoaded(fromList(pack(oas)))).toEqual([]);
+    expect(ofLoaded(fromGate(pack(oas)))).toEqual([]);
+    expect(scanOasForRuntimeInvariantFindings(oas).filter((f) => f.code in LOADED)).toEqual([]);
+  });
+
+  it("nothing for a package of another kind", () => {
+    expect(ofLoaded(fromList(pack(LOAD_CASES[0][1], { kind: "skill" })))).toEqual([]);
+  });
+
+  it("reads a long text with many openings once", () => {
+    const text = `${"{{".repeat(1_000_000)}}}${NOTE}`;
+    const [found, ...more] = ofLoaded(fromList(pack(sending({ more: { description: text } }))));
+    // red-first-expect: expected [ undefined, [] ] to deeply equal
+    expect([found?.rule, more]).toEqual([CONDITION, []]);
+  }, 20_000);
+
+  it.each([
+    ["openings that never end", "{{".repeat(1_000_000)],
+    ["quote signs without a partner", `{{ ${"\\'".repeat(1_000_000)}`],
+    ["backticks without a partner", `{{ ${"\\`".repeat(1_000_000)}`],
+    ["many short placeholders", "{{ {} }}".repeat(200_000)],
+  ])("reads a long text with braces or quotes in a short time: %s", (_, long) => {
+    const began = performance.now();
+    expect(ofLoaded(fromList(pack(sending({ more: { description: long } }))))).toEqual([]);
+    expect(performance.now() - began).toBeLessThan(10_000);
+  }, 60_000);
 });

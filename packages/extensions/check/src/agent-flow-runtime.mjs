@@ -1,9 +1,9 @@
-// What the runtime of the flows refuses when it loads an agent's flow document
+// What the runtime of the flows refuses when it loads or runs an agent's flow document
 // (cinatra/oas.json), read from the document alone: OAS-RUNTIME-001 to 005 and
-// the input gates of OAS-RUNTIME-013. The
-// app's authoring roads read them from here
+// the input gates of OAS-RUNTIME-013. The app's authoring roads refuse by them
 // (packages/agents/src/validate-oas-runtime-invariants.ts, which describes each
-// code; cinatra#7021).
+// code), and the check of a file list and the CI gate give 001, 002 and 003 as warnings
+// (cinatra#7021).
 
 import { gateLabel } from "./agent-flow.mjs";
 import { inferPlaceholderSet, isPlainObject, walkComponentObjects } from "./agent-flow-graph.mjs";
@@ -44,8 +44,9 @@ function findJsTernaryPlaceholder(text) {
       if (q !== -1 && inner.indexOf(":", q + 1) !== -1) {
         return text.slice(open, j + 2);
       }
-      // Not a ternary placeholder; keep scanning for a `{{` start after this one.
-      i = open + 2;
+      // Not a ternary placeholder. A later `{{` start within this body ends at the
+      // same `}}` and holds a part of the same text, so none of them is one either.
+      i = j + 2;
     } else {
       // No `}}` close before the next `}` (or end of string). The span
       // [open, j) contains no `}`, so no `{{` start within it can close either;
@@ -54,6 +55,59 @@ function findJsTernaryPlaceholder(text) {
     }
   }
   return null;
+}
+
+/**
+ * The first placeholder whose condition holds a brace or a quoted text that the
+ * scanner above ends at, such as `{{ ready ? {} : fallback }}`. It ends a placeholder
+ * where Jinja does: at the first `}}` outside a quoted text and outside braces that are
+ * still open. Jinja has no `?` outside a quoted text, so a valid template is never
+ * found here. A placeholder that never ends gives nothing. A character is read at
+ * most four times: once more for each of the three quote signs without a partner. The
+ * backtick is one of the other language only.
+ * @param {string} text
+ * @returns {string | null}
+ */
+function findTernaryAroundBraces(text) {
+  /** Quote signs that have no partner in the rest of the text; they count as a letter. */
+  const alone = new Set();
+  let i = 0;
+  for (;;) {
+    const open = text.indexOf("{{", i);
+    if (open === -1) return null;
+    let depth = 0;
+    let question = false;
+    let colon = false;
+    i = open + 2;
+    for (; ; i++) {
+      if (i >= text.length) return null;
+      const c = text[i];
+      if ((c === "'" || c === '"' || c === "`") && !alone.has(c)) {
+        const end = endOfQuoted(text, i);
+        if (end === -1) alone.add(c);
+        else i = end;
+      } else if (c === "{") depth++;
+      else if (c === "}" && depth > 0) depth--;
+      else if (c === "}" && text[i + 1] === "}") break;
+      else if (c === "?") question = true;
+      else if (c === ":" && question) colon = true;
+    }
+    i += 2;
+    if (colon) return text.slice(open, i);
+  }
+}
+
+/**
+ * @param {string} text
+ * @param {number} start - the place of the opening quote sign
+ * @returns {number} the place of the closing one, or -1
+ */
+function endOfQuoted(text, start) {
+  for (let i = start + 1; i < text.length; i++) {
+    if (text[i] === "\\") i++;
+    else if (text[i] === text[start]) return i;
+  }
+  return -1;
 }
 
 // ---------------------------------------------------------------------------
@@ -134,7 +188,7 @@ export function scanForJsTernaryPlaceholders(parsed) {
   /** @type {FlowFinding[]} */
   const findings = [];
   walkStrings(parsed, (text, path) => {
-    const match = findJsTernaryPlaceholder(text);
+    const match = findJsTernaryPlaceholder(text) ?? findTernaryAroundBraces(text);
     if (match !== null) {
       findings.push({
         code: "OAS-RUNTIME-002",
@@ -404,6 +458,7 @@ function walkStrings(obj, visit, path = "$") {
     }
   } else if (isPlainObject(obj)) {
     for (const [k, v] of Object.entries(obj)) {
+      visit(k, `${path}.${k}`);
       walkStrings(v, visit, `${path}.${k}`);
     }
   }

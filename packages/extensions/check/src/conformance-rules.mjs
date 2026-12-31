@@ -42,6 +42,8 @@ import { contextSlotProblemsInFlow, SCOPED_PACKAGE_NAME_RE } from "./context-slo
 import { authoredCatchFindings, environmentPlaceholderFindings, modelStepPlaceFindings } from "./agent-flow.mjs";
 import { visibleInputFindings } from "./agent-flow-inputs.mjs";
 import { scanForCinatraLlmInSource, scanForStepToolDeclarations, scanForToolboxIdsInSource } from "./agent-flow-model-steps.mjs";
+import { iterFlowComponents } from "./agent-flow-graph.mjs";
+import { scanApiNodePlaceholderInputsParity, scanForFloatPropertyIntegerDefault, scanForJsTernaryPlaceholders } from "./agent-flow-runtime.mjs";
 import { listRows, readSteps, stepsWithoutItem } from "./agent-flow-steps.mjs";
 import { reviewTargetFindings } from "./agent-flow-review.mjs";
 import { builtInRules } from "./constants.mjs";
@@ -406,6 +408,9 @@ export const RULE_DAYS = Object.freeze({
   "2026-12-31": [
     "flow.model-step-without-model",
     "flow.model-step-without-toolboxes",
+    "flow.number-default-whole",
+    "flow.placeholder-condition-form",
+    "flow.step-inputs-not-as-used",
     "flow.step-tools-invalid",
     "manifest.skill-file-at-another-place",
     "manifest.skill-more-than-one",
@@ -1874,10 +1879,13 @@ export function programFileInAgentFindings(pkg, shipped) {
 /**
  * The rules of a flow document, by the code the app shows: those it refuses at an installation
  * (./agent-flow.mjs, ./agent-flow-inputs.mjs, ./agent-flow-review.mjs) and those it refuses only
- * where an agent is written (./agent-flow-model-steps.mjs).
+ * where an agent is written (./agent-flow-model-steps.mjs, ./agent-flow-runtime.mjs).
  */
 export const AGENT_FLOW_RULES = Object.freeze({
   "visible_input_setup_omission": "flow.visible-input-not-asked",
+  "OAS-RUNTIME-001": "flow.step-inputs-not-as-used",
+  "OAS-RUNTIME-002": "flow.placeholder-condition-form",
+  "OAS-RUNTIME-003": "flow.number-default-whole",
   "OAS-RUNTIME-006": "flow.model-step-without-model",
   "OAS-RUNTIME-007": "flow.model-step-without-toolboxes",
   "OAS-RUNTIME-013": "flow.review-targets-not-supplied",
@@ -1920,9 +1928,13 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
       ...authoredCatchFindings(document),
     ];
     const whereWritten = [
+      ...scanForJsTernaryPlaceholders(document),
+      ...scanForFloatPropertyIntegerDefault(document),
       ...scanForCinatraLlmInSource(document),
       ...scanForToolboxIdsInSource(document),
       ...scanForStepToolDeclarations(document),
+      // This one reads one flow at a time: the root flow and each flow inside it.
+      ...[...iterFlowComponents(document)].flatMap(scanApiNodePlaceholderInputsParity),
     ];
     const refused = [
       ...atInstall.map((f) => ({ ...f, by: "An installation refuses this flow" })),
