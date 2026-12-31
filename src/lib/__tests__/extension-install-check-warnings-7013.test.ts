@@ -331,6 +331,16 @@ describe("the server log", () => {
   });
 
   // red-first-expect: expected [] to deeply equal
+  it.each(["src/a.mjs", "LICENSE"])("names the file that cannot be read: %s", async (path) => {
+    second.run = (tree) => {
+      for (const folder of readdirSync(root)) rmSync(join(root, folder, path), { force: true });
+      return [tree.readText(path)];
+    };
+    expect(await gated(testPackage("connector-good", { "src/a.mjs": "export {};\n", LICENSE: "made up\n" }))).toEqual({ state: "could-not-run" });
+    expect(output.ofTheCheck()).toEqual([`${LINE}could not run at ${path}; this is no clean result`]);
+  });
+
+  // red-first-expect: expected [] to deeply equal
   it("has two lines for two warnings of one rule about one line", async () => {
     const source = 'import { a } from "@cinatra-ai/sdk-extensions"; import { b } from "@cinatra-ai/sdk-ui"; export const register = () => [a, b];\n';
     const checked = await gated(testPackage("connector-good", { "register.mjs": source }, (manifest) => void (manifest.cinatra.serverEntry = "./register.mjs")));

@@ -264,12 +264,14 @@ async function readStorePackage(storeDir: string, expectedKind?: string, wholeTr
     opened.add(rel);
     if (bytesOpened > mostBytes) throw (tooLarge ??= Object.assign(new Error("the files of the package are too large for this reading"), { file: rel }));
   };
+  // A failure of the file system holds the path of the store. The caller names a file by its path in the package.
+  const failedAt = (rel: string, failure: unknown) => Object.assign(failure as Error, { file: rel });
   let raw: string;
   try {
     raw = await readFile(path.join(storeDir, "package.json"), "utf8");
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return null;
-    throw err;
+    throw failedAt("package.json", err);
   }
   count("package.json", Buffer.byteLength(raw));
   const pkg = JSON.parse(raw);
@@ -284,7 +286,11 @@ async function readStorePackage(storeDir: string, expectedKind?: string, wholeTr
   const files = (await regularFilesUnder(storeDir, "", sizes)).sort();
   const open = (rel: string) => {
     count(rel, sizes.get(rel) ?? 0);
-    return readFileSync(path.join(storeDir, rel));
+    try {
+      return readFileSync(path.join(storeDir, rel));
+    } catch (err) {
+      throw failedAt(rel, err);
+    }
   };
   const tree = packageTree(
     files.map((rel) => ({
