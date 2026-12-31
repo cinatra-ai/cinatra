@@ -380,6 +380,13 @@ describe("the server log", () => {
   });
 
   // red-first-expect: expected [] to deeply equal
+  it("names the file that is nested too deep for the parser", async () => {
+    const nested = `fetch("/api/chat"); ${"(".repeat(10_000)}1${")".repeat(10_000)};`;
+    expect(await install(testPackage("connector-good", { "tools/a.mjs": nested }, (manifest) => void Object.assign(manifest, { files: ["src", "cinatra"] })))).toEqual({ state: "could-not-run" });
+    expect(output.ofTheCheck()).toEqual([`${LINE}could not run at tools/a.mjs; this is no clean result`]);
+  });
+
+  // red-first-expect: expected [] to deeply equal
   it("has two lines for two warnings of one rule about one line", async () => {
     const source = 'import { a } from "@cinatra-ai/sdk-extensions"; import { b } from "@cinatra-ai/sdk-ui"; export const register = () => [a, b];\n';
     const checked = await gated(testPackage("connector-good", { "register.mjs": source }, (manifest) => void (manifest.cinatra.serverEntry = "./register.mjs")));
