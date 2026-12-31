@@ -5,7 +5,7 @@
 // red-first-pin: for generate hands an input of a class to a connector that states none with every field
 // red-first-pin: generateWithFileInput takes no tools and gets the input of the caller
 // red-first-pin: generateFromMediaFile takes no tools and gets the input of the caller
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type {
   LlmFinishToolAnswer,
@@ -22,35 +22,55 @@ type Input = Record<string, unknown> & { tools: LlmTool[]; finishToolAnswer?: Ll
 
 /** The fields that core may set on a call; every other one is the caller's. */
 const OF_CORE = ["finishToolAnswer", "onUsageData"];
-const fieldsOf = (input: object) => Object.entries(Object.getOwnPropertyDescriptors(input));
+/** The tool behind each watched one, so that the checks below leave no trace on it. */
+const behind = new WeakMap<object, object>();
+
+/** Every own field in an object and in all that it holds: its place, its flags and the very value. */
+function stateOf(root: object): Map<string, unknown> {
+  const state = new Map<string, unknown>();
+  const visited = new Set<object>();
+  const visit = (value: unknown, place: string) => {
+    if (typeof value !== "object" || value === null) return;
+    const from = behind.get(value) ?? value;
+    if (visited.has(from)) return;
+    visited.add(from);
+    for (const key of Reflect.ownKeys(from)) {
+      const field = Reflect.getOwnPropertyDescriptor(from, key)!;
+      for (const [part, given] of Object.entries(field)) state.set(`${place}.${String(key)} ${part}`, given);
+      visit(field.value, `${place}.${String(key)}`);
+    }
+  };
+  visit(root, "input");
+  return state;
+}
 
 /**
- * What the adapter is called with. Every call also checks here that the input of the caller
- * and its list of tools are what they were, field by field and as the same objects, and that
- * the adapter sees each own field of the input as the same value, listed as before.
+ * What the adapter is called with. Every call also checks here, while the adapter has the
+ * input and once more after the call, that the input of the caller and all that it holds are
+ * what they were, and that the adapter sees each own field as the same value, listed as before.
  */
 async function seenBy(road: Road | (typeof NO_TOOLS)[number], input: Input, toolAnswerInput: unknown): Promise<Input> {
   const seen: Input[] = [];
-  const take = async (given: Input) => void seen.push(given);
+  const before = stateOf(input);
+  const fields = Object.entries(Object.getOwnPropertyDescriptors(input)).filter(([key]) => !OF_CORE.includes(key));
+  const check = (given: Input) => {
+    const now = stateOf(input);
+    expect([...now.keys()]).toEqual([...before.keys()]);
+    for (const [place, value] of before) expect(now.get(place), place).toBe(value);
+    for (const [key, field] of fields) if ("value" in field) expect(given[key], key).toBe(field.value);
+    expect(Object.keys(given).filter((key) => !OF_CORE.includes(key))).toEqual(
+      fields.filter(([, field]) => field.enumerable).map(([key]) => key),
+    );
+  };
+  const take = async (given: Input) => {
+    seen.push(given);
+    check(given);
+  };
   const adapter = { provider: "test", defaultModel: "m-1", [road]: take, toolAnswerInput };
   const metered = meterLlmProviderAdapter(adapter as unknown as LlmProviderAdapter);
-  const before = fieldsOf(input);
-  const tools = [...(input.tools ?? [])];
   await (metered[road] as unknown as typeof take)(input);
   expect(seen).toHaveLength(1);
-  const after = fieldsOf(input);
-  expect(after.map(([key]) => key)).toEqual(before.map(([key]) => key));
-  before.forEach(([key, field], at) => {
-    for (const part of ["value", "get", "set", "enumerable", "writable", "configurable"] as const) {
-      expect(after[at][1][part], `${part} of ${key}`).toBe(field[part]);
-    }
-    if (OF_CORE.includes(key)) return;
-    if ("value" in field) expect(seen[0][key], key).toBe(field.value);
-  });
-  expect(input.tools?.length ?? 0).toBe(tools.length);
-  tools.forEach((tool, at) => expect(input.tools[at]).toBe(tool));
-  const listed = (of: object) => Object.keys(of).filter((key) => !OF_CORE.includes(key));
-  expect(listed(seen[0])).toEqual(listed(input));
+  check(seen[0]);
   return seen[0];
 }
 
@@ -65,7 +85,9 @@ function watched(tool: LlmTool): { tool: LlmTool; seen: string[] } {
       return (Reflect[trap] as (...all: unknown[]) => unknown)(target, ...given);
     },
   });
-  return { tool: new Proxy(tool, everyTrap), seen };
+  const proxy = new Proxy(tool, everyTrap);
+  behind.set(proxy, tool);
+  return { tool: proxy, seen };
 }
 
 /** An input as an object of a class: what the adapter reads is not a field of its own. */
@@ -252,7 +274,7 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     ["that states its file forms", FORMS],
     ["that states none", undefined],
   ])("never hands a function that the caller brought to a connector %s", async (_which, forms) => {
-    const brought: LlmFinishToolAnswer = () => ({ answer: [{ type: "text", text: "of the caller" }], message: [] });
+    const brought = vi.fn<LlmFinishToolAnswer>(() => ({ answer: [{ type: "text", text: "of the caller" }], message: [] }));
     const input: Input = { tools: [plain(1)], finishToolAnswer: brought };
     const isOfCore = (finish: Input["finishToolAnswer"]) => {
       if (!forms) expect(finish).toBeUndefined();
@@ -266,6 +288,7 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     const given = await seenBy(road, late, forms);
     isOfCore(given.finishToolAnswer);
     isOfCore(given.finishToolAnswer);
+    expect(brought).not.toHaveBeenCalled();
   });
 });
 
@@ -280,5 +303,6 @@ it("the usage report of a stream runs the report of the caller on the input of t
   const given = await seenBy("stream", input as unknown as Input, undefined);
   const usage = { inputTokens: 1, outputTokens: 2, totalTokens: 3 };
   expect(() => (given.onUsageData as (usage: unknown) => void)(usage)).not.toThrow();
-  expect(input.usage).toEqual(["from a private field", usage]);
+  expect(input.usage).toStrictEqual(["from a private field", { inputTokens: 1, outputTokens: 2, totalTokens: 3 }]);
+  expect(input.usage[1]).toBe(usage);
 });
