@@ -1,7 +1,7 @@
 /**
  * cinatra#4223: THE FIRST-WRITE ROAD THE IMAGE TOOL AND THE PAGE CAPTURE TOOL SHARE.
  *
- * The ledger claim by the run's own identity, the owner read after the claim,
+ * The owner read, the ledger claim by the run's own identity after it,
  * the one writer with the caller's second-transaction ops after the finalize,
  * the schema-refusal test, the fixed texts of a failed write with a log line
  * that carries no error text, and the answer of a re-drive and of the loser of
@@ -144,7 +144,15 @@ describe("fileFirstArtifactWrite (cinatra#4223)", () => {
     expect(written[0]!.input).toMatchObject({ visibility: "private", runScopeProjectId: "project-a" });
   });
 
-  it("claims the ledger by the run's identity, reads the owner after the claim, writes once and finalizes first", async () => {
+  it("refuses a result outside the place of the run before the claim (cinatra#7632)", async () => {
+    const resolveOwnership = async () => ({ ...OWNERSHIP, outsideRunPlace: "OUTSIDE" }) as never;
+    const outcome = await fileFirstArtifactWrite(filingInput({ resolveOwnership }));
+    expect(outcome).toEqual({ kind: "refused", reason: "write_refused", error: "OUTSIDE" });
+    expect(h.claimMaterialization).not.toHaveBeenCalled();
+    expect(h.createSemanticArtifact).not.toHaveBeenCalled();
+  });
+
+  it("claims the ledger by the run's identity, reads the owner once, writes once and finalizes first", async () => {
     const outcome = await fileFirstArtifactWrite(filingInput());
     expect(outcome).toEqual({ kind: "filed", artifactId: "art-1", representationRevisionId: "rev-1" });
     expect(h.claimMaterialization).toHaveBeenCalledWith({
@@ -203,7 +211,7 @@ describe("fileFirstArtifactWrite (cinatra#4223)", () => {
     expect(loggedText()).not.toContain("hunter2");
   });
 
-  it("serves a re-drive of the same node and bytes from the stored-result reader, with no owner read and no write", async () => {
+  it("serves a re-drive of the same node and bytes from the stored-result reader, with no write", async () => {
     h.claimMaterialization.mockResolvedValueOnce({
       kind: "finalized",
       artifactId: "art-0",
@@ -213,7 +221,6 @@ describe("fileFirstArtifactWrite (cinatra#4223)", () => {
     const outcome = await fileFirstArtifactWrite(filingInput());
     expect(outcome).toEqual({ kind: "served", answer: { served: "art-0/rev-0" } });
     expect(reads).toEqual([{ artifactId: "art-0", representationRevisionId: "rev-0" }]);
-    expect(owners).toBe(0);
     expect(writerReads).toBe(0);
     expect(h.createSemanticArtifact).not.toHaveBeenCalled();
     expect(h.enqueueArtifactMatchRun).not.toHaveBeenCalled();
@@ -222,11 +229,10 @@ describe("fileFirstArtifactWrite (cinatra#4223)", () => {
   it.each([
     { kind: "claimed", ledgerId: "ledger-1", path: "run_completion" },
     { kind: "finalized", artifactId: "art-0", representationRevisionId: "rev-0", path: "run_completion" },
-  ])("refuses a claim another path owns ($kind) with the caller's sentence, before any owner read or write", async (claim) => {
+  ])("refuses a claim another path owns ($kind) with the caller's sentence, before any write", async (claim) => {
     h.claimMaterialization.mockResolvedValueOnce(claim);
     const outcome = await fileFirstArtifactWrite(filingInput());
     expect(outcome).toEqual({ kind: "refused", reason: "write_refused", error: 'collided with "run_completion"' });
-    expect(owners).toBe(0);
     expect(reads).toEqual([]);
     expect(writerReads).toBe(0);
     expect(h.createSemanticArtifact).not.toHaveBeenCalled();

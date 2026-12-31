@@ -68,7 +68,7 @@ beforeAll(async () => {
      VALUES ('claim', $1, $2, 'dedicated', $3, '1.0.0', 'active', 1, '{"projection":"artifact-safe"}')`,
     [`org:${orgId}`, objectTypeId, extension],
   );
-  for (const id of ["project-a", "project-b", "archived"]) {
+  for (const id of ["project-a", "project-b", "archived", "archived-late"]) {
     await db.query(
       `INSERT INTO "${schema}".projects (id, name, slug, owner_level, owner_id, organization_id, archived_at)
        VALUES ($1, $1, $1, 'organization', $2, $2, CASE WHEN $1 = 'archived' THEN now() END)`,
@@ -165,13 +165,14 @@ async function withinRun(runId: string, artifactId: string) {
   return resourceWithinCeiling({ orgId, owner: { tier: ownerLevel, id: ownerId }, projectId }, JSON.parse(rows[0].obo_ceiling));
 }
 
-/** Everything that a write of an artifact stores: its rows and its file. */
+/** Everything that a write of an artifact stores: its rows, its ledger claim in any phase, and its file. */
 async function storedSoFar() {
   const { rows } = await db.query(
     `SELECT (SELECT count(*) FROM "${schema}".objects) AS objects,
             (SELECT count(*) FROM "${schema}".representation) AS revisions,
             (SELECT count(*) FROM "${schema}".resource) AS resources,
             (SELECT count(*) FROM "${schema}".artifact_blobs) AS blobs,
+            (SELECT count(*) FROM "${schema}".artifact_materializations) AS claims,
             (SELECT count(*) FROM "${schema}".artifact_materializations WHERE phase = 'finalized') AS filings`,
   );
   const files = readdirSync(root, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
@@ -220,11 +221,25 @@ describe.skipIf(!hasDb)("run output scope", () => {
       expect(await storedSoFar()).toEqual(before);
     });
 
-    it("refuses an archived project of the agent and files no artifact", async () => {
+    it("refuses an archived project of the agent, and stores nothing but the ledger claim", async () => {
       const run = await seedRun("project", "archived");
-      const { objects, filings } = await storedSoFar();
+      const before = await storedSoFar();
       await expect(write(writer, run)).rejects.toThrow(writer === "first filing" ? /write_refused/ : /archived/);
-      expect(await storedSoFar()).toMatchObject({ objects, filings });
+      expect(await storedSoFar()).toEqual({ ...before, claims: String(Number(before.claims) + 1) });
     });
+  });
+
+  it("refuses a project that is archived while the bytes are read", async () => {
+    const { createSemanticArtifact } = await import("../artifact-creation");
+    const before = await storedSoFar();
+    await expect(createSemanticArtifact({
+      orgId, objectType: objectTypeId, createdBy: "writer", ownerLevel: "organization", ownerId: orgId,
+      runScopeProjectId: "archived-late", title: "Output", declaredMime: mime, skipFallbackClassification: true,
+      stream: (async function* () {
+        await db.query(`UPDATE "${schema}".projects SET archived_at = now() WHERE id = 'archived-late'`);
+        yield new TextEncoder().encode("Late output");
+      })(),
+    })).rejects.toThrow(/archived/);
+    expect(await storedSoFar()).toMatchObject({ objects: before.objects, revisions: before.revisions });
   });
 });

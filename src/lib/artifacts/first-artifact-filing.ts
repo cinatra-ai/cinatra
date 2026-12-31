@@ -19,8 +19,8 @@ import type { RunScopeOwnership } from "@/lib/artifacts/run-artifact-materialize
 // tool and the page capture tool.
 //
 // The caller asks the write-authorization questions first and hands this road
-// the bytes. It claims the materialization ledger by the run's own identity
-// (run, node, extension and the bytes' hash), reads the owner, files the bytes
+// the bytes. It reads the owner, claims the materialization ledger by the run's
+// own identity (run, node, extension and the bytes' hash), files the bytes
 // through the one writer `createSemanticArtifact` with the ledger finalize and
 // the caller's own ops in the writer's second transaction, and queues the
 // matcher. A re-drive of the same node with the same bytes, and the loser of a
@@ -29,13 +29,13 @@ import type { RunScopeOwnership } from "@/lib/artifacts/run-artifact-materialize
 //
 // A failed write answers the caller's fixed texts; the log line carries the
 // tool, the caller's own log fields and the error's class word, never text
-// taken from the error. A throw of the claim, the owner read or the winner read
+// taken from the error. A throw of the owner read, the claim or the winner read
 // reaches the caller's own catch.
 //
 // The road reads the caller's fields where the tools read them before it was
 // shared: the run's identity from the caller's own input at each use, and the
 // writer's fields (the creator, the title, the object data) only on the writer
-// road, after the claim and the owner read. A re-drive or a claim another path
+// road, after the owner read and the claim. A re-drive or a claim another path
 // owns therefore never reads them.
 // ---------------------------------------------------------------------------
 
@@ -90,6 +90,11 @@ export type FirstArtifactFiling<S> =
 
 export async function fileFirstArtifactWrite<S>(input: FirstArtifactFilingInput<S>): Promise<FirstArtifactFiling<S>> {
   const run = input.run;
+  // Before the claim: a refused result leaves no ledger row (cinatra#7632).
+  const ownership = await input.resolveOwnership();
+  if (ownership.outsideRunPlace) {
+    return { kind: "refused", reason: "write_refused", error: ownership.outsideRunPlace };
+  }
   const claim = await claimMaterialization({
     orgId: run.orgId,
     runId: run.runId,
@@ -105,10 +110,6 @@ export async function fileFirstArtifactWrite<S>(input: FirstArtifactFilingInput<
   }
   if (claim.kind === "finalized") return { kind: "served", answer: await serveReused(input, refsOf(claim)) };
 
-  const ownership = await input.resolveOwnership();
-  if (ownership.outsideRunPlace) {
-    return { kind: "refused", reason: "write_refused", error: ownership.outsideRunPlace };
-  }
   let created: { artifactId: string; representationRevisionId: string };
   try {
     const orgId = run.orgId;

@@ -416,6 +416,13 @@ export async function createSemanticArtifact(
       : mcpRequestContextStorage.getStore()?.projectContext?.projectId,
     input.objectType,
   );
+  // Archive gate, before any blob IO: a refused result leaves no file, resource or
+  // blob row. projectIdForRow is non-NULL iff the run's scope or the frame names a
+  // project AND the type is not on the substrate exclusion list (semantic artifacts
+  // are NEVER substrate).
+  if (projectIdForRow !== null) {
+    assertProjectWritableSync(projectIdForRow);
+  }
 
   // -------------------------------------------------------------------
   // Pre-tx: write blob bytes to disk (orphan-safe). New writes land on the
@@ -868,10 +875,8 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
     }
   }
 
-  // Archive gate. Resolved projectId is non-NULL iff the run's scope or the
-  // frame names a project AND the type is not on the substrate exclusion list
-  // (semantic artifacts are NEVER substrate). When projectIdForRow is set and
-  // the target project is archived, reject before opening the held-lock tx.
+  // The archive gate again, before opening the held-lock tx: the project may have
+  // been archived while the bytes were read.
   if (projectIdForRow !== null) {
     assertProjectWritableSync(projectIdForRow);
   }
