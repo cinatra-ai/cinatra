@@ -1383,6 +1383,7 @@ export function AgentHitlScreenCard({
       const { values, answeredFields } = splitGateAnswer(carryGateAnswer({
         reviewTaskId: gate.reviewTaskId,
         schema: gate.inputSchema,
+        xRenderer: gate.xRenderer,
         payload: handedOver, own,
       }));
       setSubmitting(true);

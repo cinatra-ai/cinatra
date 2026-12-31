@@ -89,6 +89,7 @@ vi.mock("../store", () => ({
   })),
   readRunCoOwners: vi.fn(async () => []),
   setAgentRunTokenHash: vi.fn(async () => {}),
+  readLatestDurableHitlGateArtifact: vi.fn(async () => null),
   transitionRunStatus: vi.fn(async () => undefined),
 }));
 vi.mock("../agent-run-hitl-prompts", () => ({
@@ -114,6 +115,7 @@ vi.mock("../execution", () => ({
 }));
 vi.mock("@/lib/auth-session", () => ({
   resolveOrgRoleForUser: vi.fn(async () => "member"),
+  resolveActorGrantsForUserInOrg: vi.fn(async () => ({ projectGrants: [], teamIds: [] })),
 }));
 /** What the browser sends of the arguments of a server action, by React's own encoder, and what they are on the server.
  *  The encoder refuses what is no plain object. It writes `undefined` as "$undefined" and a "$" of a text as "$$". */
@@ -231,7 +233,7 @@ import { AgenticRunPanel } from "../agentic-run-panel";
 import { makeExtensionFieldRenderer } from "../extension-field-renderer";
 import { fieldRendererRegistry } from "../field-renderer-registry";
 import { approveReviewTask } from "../hitl-actions";
-import { carryGateAnswer, GATE_ANSWER_MISSING_TEXT, splitGateAnswer } from "../hitl-gate-submit";
+import { carryGateAnswer, GATE_ANSWER_MISSING_TEXT, splitGateAnswer, withDeclaredRendererValues } from "../hitl-gate-submit";
 import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { OrchestratorStepperPanel } from "../orchestrator-stepper-panel";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
@@ -250,6 +252,9 @@ const LIST = "@cinatra-test/pack-agent:list-picker";
 const VERDICT = "@cinatra-test/pack-agent:verdict";
 /** The same, sent by the page's own Continue. */
 const VERDICT_HELD = "@cinatra-test/pack-agent:verdict-held";
+/** Components that write an answer of their own; each test says which. */
+const WRITES = "@cinatra-test/pack-agent:writes";
+let written: Record<string, unknown> = {};
 /** Components that write no text of the answer: one a note of its own, one only that it approves. */
 const NOTED = "@cinatra-test/pack-agent:noted";
 const APPROVES = "@cinatra-test/pack-agent:approves";
@@ -409,6 +414,18 @@ beforeEach(() => {
     condition: strict(id),
     renderer: (({ onChange }: { onChange: (v: unknown) => unknown }) => (
       <Button type="button" onClick={() => void onChange(answer)}>
+        Answer
+      </Button>
+    )) as never,
+    credentialSafe: true,
+  });
+  for (const id of [WRITES, `${WRITES}-held`]) fieldRendererRegistry.register({
+    id,
+    priority: 100,
+    midRunHitl: id !== WRITES,
+    condition: strict(id),
+    renderer: (({ onChange }: { onChange: (v: unknown) => unknown }) => (
+      <Button type="button" onClick={() => void onChange(written)}>
         Answer
       </Button>
     )) as never,
@@ -743,9 +760,120 @@ describe.each([...SURFACES, onWebsite])("%s: the record of a step holds the fiel
     await waitFor(() => expect(flow.sendTask).toHaveBeenCalled(), { timeout: 10_000 });
     expect(sentText()).toBe(words);
   });
+
+  // A compiled gate stores its component beside the schema, and the schema does not name it.
+  const pressAnswer = async (id: string, schema: unknown, answer: Record<string, unknown>) => {
+    written = answer;
+    ask(id, schema);
+    draw();
+    await waitFor(() => expect(document.body.textContent).toContain("Answer"));
+    fireEvent.click(Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Answer")!);
+    await pressPageContinue();
+    await waitFor(() => expect(flow.sendTask).toHaveBeenCalled(), { timeout: 10_000 });
+  };
+
+  it.each([["at once", WRITES], ["by the page's own Continue", `${WRITES}-held`]])("a component that only the gate names keeps its words, sent %s", async (_how, id) => {
+    const answer = { decision: "reject", userResponse: "Not yet" };
+    await pressAnswer(id, { type: "object", properties: { decision: text, userResponse: text }, required: ["decision"] }, answer);
+    expect(sentText()).toBe("Not yet");
+    expect(recorded()).toEqual(answer);
+  });
+
+  it.each([["number", 42], ["boolean", false], ["array", ["a", "b"]]].flatMap(([type, value]) => [
+    [type, "required", WRITES, value], [type, "optional", WRITES, value], [type, "required", `${WRITES}-held`, value],
+  ]))("one field named userResponse that is a %s, %s, of %s, reaches the run", async (type, need, id, value) => {
+    const schema = { type: "object", properties: { userResponse: { type, ...(id === WRITES ? {} : { "x-required": true }) } }, required: need === "required" ? ["userResponse"] : [] };
+    await pressAnswer(id as string, schema, { userResponse: value });
+    expect(sentText()).toBe(JSON.stringify({ userResponse: value }));
+    expect(recorded()).toEqual({ userResponse: value });
+  });
+
+  it.each(["required", "optional"])("a form with one number named userResponse, %s", async (need) => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, { type: "object", properties: { userResponse: { type: "number" } }, required: need === "required" ? ["userResponse"] : [] });
+    draw();
+    await fill({ userResponse: "42" });
+    await pressContinue();
+    expect(sentText()).toBe('{"userResponse":42}');
+    expect(recorded()).toEqual({ userResponse: 42 });
+  });
 });
 
-it.each([SURFACES[2]!, onWebsite])("%s: a form that sends itself keeps the person's own value of a declared approved", async (_name, draw) => {
+// The form stands in for a component, so its answer goes as the answer of that component on every surface.
+it.each([
+  ...SURFACES.map(([name, draw]) => [name, "a field of the form", {}, draw] as const),
+  ...SURFACES.map(([name, draw]) => [name, "a value of the component", { "x-required": true }, draw] as const),
+])("%s: a form drawn for a missing component sends its userResponse, %s, as the words, and both fields are recorded", async (_name, what, need, draw) => {
+  const answer = { userResponse: "Not yet", note: "second" };
+  ask(ABSENT_OUTPUT, { type: "object", properties: { userResponse: { ...text, ...need }, note: text } });
+  draw();
+  await fill(answer);
+  // The page's own Continue waits for a value of the component until the form hands it over.
+  if (what === "a value of the component") await pressContinue();
+  else await pressPageContinue();
+  await waitFor(() => expect(flow.sendTask).toHaveBeenCalled(), { timeout: 10_000 });
+  expect(sentText()).toBe("Not yet");
+  expect(recorded()).toEqual(answer);
+});
+
+describe("an answer sent by asking the assistant: the record of a step holds the fields that were answered", () => {
+  const FILE = { artifactId: "a", representationRevisionId: "r", digest: "sha256:x", mime: "text/plain", originKind: "upload" };
+  /** The person asks to send what this message placed: the real road, down to what is sent and recorded. */
+  async function askToSend(fills: Record<string, unknown>[], attachments: unknown[] = []) {
+    const { handleLentAction } = await import("../../../../src/lib/lifecycle/lent-action-mcp");
+    const { mintLentActionGrant } = await import("../../../../src/lib/lifecycle/lent-action-grant");
+    const { encodeLifecycleGateRef } = await import("../../../../src/lib/lifecycle/lifecycle-card-ref");
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+    const { approveReviewTaskInternal } = await import("../review-task-actions");
+    const person = { userId: "user-1", orgId: "org-1" };
+    const ref = encodeLifecycleGateRef({ runId: RUN.id, reviewTaskId: TASK })!;
+    const { grant } = mintLentActionGrant({ ...person, messageId: "m", cardRef: ref, control: "submit" } as never)!;
+    const { inputSchema: schema, values, xRenderer } = gateRow.current!;
+    const deps = {
+      resolve: async () => ({ kind: "hitl_screen", runId: RUN.id, screenRef: TASK, xRenderer, form: { schema, values } }),
+      resolveActor: async () => ({ actor: { userId: person.userId }, orgId: person.orgId, roleHints: {} }),
+      consume: async () => ({ outcome: "consumed", messageText: "send it" }),
+      readFills: async () => fills.map((placed) => ({ ref, values: placed })),
+      readAttachments: async () => attachments,
+      approveScreen: approveReviewTaskInternal,
+    };
+    const frame = { ...person, delegatedActor: { delegation: "chat", ...person, platformRole: "member" }, lentActionGrant: grant };
+    const said = await mcpRequestContextStorage.run(frame as never, () => handleLentAction({ ref }, deps as never));
+    expect(said.structuredContent).toMatchObject({ ok: true });
+  }
+  beforeEach(() => vi.stubEnv("BETTER_AUTH_SECRET", "test-secret-for-the-asking-road-8711"));
+  afterEach(() => vi.unstubAllEnvs());
+
+  // The gate holds the inputs of the run beside its fields; they are no answer.
+  const HELD = { brandId: "b-1", stepNumber: 3 };
+  it.each([["nothing else", {}], ["the inputs of the run", HELD]])("one text field, where the gate holds %s", async (_what, held) => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, oneField("address"), held);
+    await askToSend([{ address: "x" }]);
+    expect(recorded()).toEqual({ address: "x" });
+    expect(JSON.parse(sentText()!)).toEqual({ ...held, address: "x" });
+  });
+
+  it.each([["nothing else", {}], ["the inputs of the run", HELD]])("two fields, where the gate holds %s", async (_what, held) => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, DECISION, held);
+    await askToSend([{ decision: "reject" }, { note: "Wrong list" }]);
+    expect(recorded()).toEqual({ decision: "reject", note: "Wrong list" });
+    expect(JSON.parse(sentText()!)).toEqual({ ...held, decision: "reject", note: "Wrong list" });
+  });
+
+  it("a field that stays empty is no answer, and neither are a fact and a file", async () => {
+    const schema = { type: "object", properties: { ...DECISION.properties, target: { type: "string", readOnly: true } }, required: ["decision"] };
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, schema, { note: "", target: "shown" });
+    await askToSend([{ decision: "reject" }], [FILE]);
+    expect(recorded()).toEqual({ decision: "reject" });
+  });
+
+  it("a field that was emptied: the text as it is, and not as the value of the field", async () => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, oneField("address"), { address: "old" });
+    await askToSend([{ address: "" }]);
+    expect(recorded()).toEqual({ userResponse: '{"address":""}' });
+  });
+});
+
+it.each([...SURFACES, onWebsite])("%s: a form that sends itself keeps the person's own value of a declared approved", async (_name, draw) => {
   const id = GROUPED_SETUP_FORM_RENDERER_ID;
   fieldRendererRegistry.register({
     id,
@@ -771,7 +899,7 @@ it.each([SURFACES[2]!, onWebsite])("%s: a form that sends itself keeps the perso
 it("a number that cannot be sent leaves the question open on a website", async () => {
   const schema = { type: "object", properties: { count: { type: "number" } }, required: ["count"] };
   ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, schema);
-  const sent = carryGateAnswer({ reviewTaskId: TASK, schema, payload: { count: Infinity, approved: true, approvedAt: "2026-12-17" }, own: { count: Infinity } });
+  const sent = carryGateAnswer({ reviewTaskId: TASK, schema, xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID, payload: { count: Infinity, approved: true, approvedAt: "2026-12-17" }, own: { count: Infinity } });
   await websiteSubmitRoute(new Request("https://app.example/submit", {
     method: "POST",
     body: JSON.stringify({ runId: RUN.id, reviewTaskId: TASK, ...splitGateAnswer(sent) }),
@@ -860,6 +988,35 @@ describe("an answered step on the run page", () => {
   });
 });
 
+it("the list of steps holds each field of a form with userResponse and a second one as soon as it is answered", async () => {
+  const list = (submissions?: never) => (
+    <OrchestratorStepperPanel
+      runId={RUN.id}
+      initialStatus={gateRow.current ? "pending_approval" : "completed"}
+      initialError={null}
+      agUiEnabled
+      agentPackageName="@cinatra-test/pack-agent"
+      inputParams={{}}
+      stepperSteps={[{ index: 1, stepNumber: 0, label: "Ask", xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID }]}
+      submissionMap={submissions}
+      agentId="cinatra-test/pack-agent"
+      lgThreadId={null}
+      templateId="tpl-1"
+      templateName="Pack Agent"
+    />
+  );
+  ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, TWO_FIELDS);
+  const { rerender } = render(list());
+  await fill({ userResponse: "first", note: "second" });
+  await pressContinue();
+  gateRow.current = null;
+  rerender(list());
+  const step = () => document.querySelector('[data-rail-replay="open"] button');
+  await waitFor(() => expect(step()).not.toBeNull());
+  fireEvent.click(step()!);
+  await waitFor(() => expect(document.querySelector<HTMLInputElement>("#field-userResponse")?.value).toBe("first"));
+});
+
 describe("the server never turns a missing answer into an approval", () => {
   const PRESS = { approved: true, approvedAt: "2026-12-17T00:00:00.000Z" };
   const FILE = {
@@ -888,6 +1045,11 @@ describe("the server never turns a missing answer into an approval", () => {
   it("refuses an answer that is not in the words on a question with another component", async () => {
     ask(ABSENT, { ...DECISION, "x-renderer": ABSENT });
     await refused({ ...PRESS, decision: "reject" });
+  });
+
+  it("refuses a value named userResponse that is not in the words, where the question asks for it and it may stay empty", async () => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, { type: "object", properties: { userResponse: { type: "number" } } });
+    await refused({ ...PRESS, userResponse: 42 });
   });
 
   it.each<[string, string, unknown, unknown]>([
@@ -933,6 +1095,8 @@ describe("the server never turns a missing answer into an approval", () => {
     ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, { type: "object", properties: { note: text } });
     expect(await approveReviewTask(TASK, PRESS)).toEqual({ ok: true });
     expect(sentText()).toBe("{}");
+    // Nothing was filled in, and nothing is recorded as filled in.
+    expect(recorded()).toEqual({});
   });
 
   it("the resume tool's bare resume is refused the same way, and its words are kept", async () => {
@@ -1002,10 +1166,19 @@ describe("the server never turns a missing answer into an approval", () => {
     const sent = carryGateAnswer({
       reviewTaskId: TASK,
       schema: ONE_FIELD,
+      xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID,
       payload: { topic: "Winter travel" },
       attachments: [FILE as never],
     }) as { userResponse: string };
     expect(JSON.parse(sent.userResponse)).toEqual({ text: "Winter travel", attachments: [FILE] });
+  });
+
+  it("files stay with a number named userResponse that its component has to produce", () => {
+    const schema = { type: "object", properties: { userResponse: { type: "number", "x-required": true } } };
+    const answer = { userResponse: 42 };
+    const sent = carryGateAnswer({ reviewTaskId: TASK, schema, xRenderer: WRITES, payload: answer, attachments: [FILE as never] }) as Record<string, unknown>;
+    const { userResponse } = withDeclaredRendererValues(schema, answer, sent);
+    expect(JSON.parse(userResponse as string)).toEqual({ text: '{"userResponse":42}', attachments: [FILE] });
   });
 
   it("the refusal is a plain sentence", async () => {

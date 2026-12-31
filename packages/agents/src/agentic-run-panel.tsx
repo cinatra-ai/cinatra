@@ -1316,6 +1316,8 @@ export function AgenticRunPanel({
       reviewTaskId: string;
       xRenderer: string;
       payload: unknown;
+      /** The values before the approval was put over them. */
+      own?: Record<string, unknown>;
       payloadFieldName?: string;
       trackApproving: boolean;
       suppressGate: boolean;
@@ -1367,7 +1369,9 @@ export function AgenticRunPanel({
       const sent = carryGateAnswer({
         reviewTaskId: args.reviewTaskId,
         schema: asking?.reviewTaskId === args.reviewTaskId ? asking.inputSchema : undefined,
+        xRenderer: args.xRenderer,
         payload: args.payload,
+        own: args.own,
         attachments: pendingAttachmentsRef.current,
       });
       const { values, answeredFields } = splitGateAnswer(sent);
@@ -2374,6 +2378,7 @@ export function AgenticRunPanel({
           nextBuffered = carryGateAnswer({
             reviewTaskId: effectiveHitlContext.reviewTaskId,
             schema: effectiveHitlContext.inputSchema,
+            xRenderer: effectiveHitlContext.xRenderer,
             payload: nextBuffered, own: answered,
           }) as Record<string, unknown>;
           if (!isSetupGateTaskId(effectiveHitlContext.reviewTaskId)) {
@@ -3437,6 +3442,7 @@ export function AgenticRunPanel({
                             reviewTaskId: effectiveHitlContext.reviewTaskId,
                             xRenderer: effectiveHitlContext.xRenderer,
                             payload: { ...nextBuffered, approved: true, approvedAt: new Date().toISOString() },
+                            own: nextBuffered,
                             trackApproving: true,
                             suppressGate: true,
                             clearAttachmentsOnSuccess: false,

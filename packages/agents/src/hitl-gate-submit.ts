@@ -502,6 +502,8 @@ export function buildChatGateSubmitPayload(args: {
   value: Record<string, unknown> | string | number | boolean;
   buffered: Record<string, unknown>;
   pendingAttachments: ReadonlyArray<LlmAttachmentRef>;
+  /** The schema of the gate, for a sender whose `value` also holds what the gate does not ask for (cinatra#8711). */
+  schema?: unknown;
   now?: string;
 }): { payload: Record<string, unknown>; payloadFieldName: string | undefined } {
   const { reviewTaskId, fieldName, value, buffered, pendingAttachments } = args;
@@ -543,6 +545,7 @@ export function buildChatGateSubmitPayload(args: {
     legacyUserResponseText,
     pendingAttachments,
   );
+  const named = args.schema === undefined ? obj : (declaredAnswers(args.schema, obj, obj) ?? {});
   return {
     payload: {
       ...buffered,
@@ -552,7 +555,7 @@ export function buildChatGateSubmitPayload(args: {
       // WayFlow resume-text contract — without userResponse the server
       // forwards only "[Approved by operator]" to the flow.
       userResponse: wrapped.userResponse,
-      ...(Object.keys(obj).length > 0 ? { [ANSWERED_FIELDS]: obj } : {}),
+      ...(args.schema !== undefined || Object.keys(obj).length > 0 ? { [ANSWERED_FIELDS]: named } : {}),
     },
     payloadFieldName: undefined,
   };
@@ -829,6 +832,8 @@ export function withDeclaredRendererValues(
     if (!Object.prototype.hasOwnProperty.call(written, key)) continue;
     const value = written[key];
     if (isBlankRendererValue(value)) continue;
+    // A value that is no text is no words. Where it is named, the words of the payload hold it (cinatra#8711).
+    if (key === "userResponse" && typeof value !== "string" && Object.hasOwn((payload as GatePayload)[ANSWERED_FIELDS] ?? {}, key)) continue;
     if (sent === payload) sent = { ...payload };
     sent[key] = value;
   }
@@ -1370,13 +1375,15 @@ function oneTextField(schema: unknown): string | null {
   return sub.type === "string" ? only : null;
 }
 
-/** What the person gave, without the stamp of the approval. A declared `approved` is read from `own`, the values before the stamp. */
+/**
+ * What the person gave, without the stamp of the approval. A declared `approved` is read from `own`, the values before the
+ * stamp. A stamp always says true, so another value beside it is the person's.
+ */
 function withoutApprovalStamp(values: Record<string, unknown>, own: Record<string, unknown>): Record<string, unknown> {
   if (values.approvedAt === undefined) return values;
-  const { approved: _approved, approvedAt: _approvedAt, ...given } = values;
-  void _approved;
+  const { approved, approvedAt: _approvedAt, ...given } = values;
   void _approvedAt;
-  return { ...given, approved: ownValue(own, "approved") };
+  return { ...given, approved: approved === true ? ownValue(own, "approved") : approved };
 }
 
 /** The given values whose names the gate's schema declares, for a sender that builds its own words (cinatra#8711). */
@@ -1626,9 +1633,13 @@ export function withGateBoxAnswer(buffered: Record<string, unknown>, answer: Gat
  *
  *  - A setup question is returned as it is.
  *  - A payload that already carries its words (`userResponse`, or an
- *    `approvalNote`) keeps them. Only where the drawn form asks for a field
+ *    `approvalNote`) keeps them. Only where the gate names no component of its
+ *    own (`xRenderer`, else its schema's key) and its form asks for a field
  *    named `userResponse` beside another one, that text is one answer of
- *    several and all of them are put into words.
+ *    several and all of them are put into words. A form that stands in for a
+ *    missing component answers as that component.
+ *  - A `userResponse` that is no text is no words: it is the answer of the field
+ *    of that name, when the question asks for one.
  *  - A value that is not an object, given to a question that asks for one value
  *    or declares no field, is the answer itself: a typed text word for word.
  *  - Any other payload keeps its keys and gains the approval with the answer of
@@ -1646,6 +1657,8 @@ export function withGateBoxAnswer(buffered: Record<string, unknown>, answer: Gat
 export function carryGateAnswer(args: {
   reviewTaskId: string;
   schema: unknown;
+  /** The renderer that the gate stores: a compiled gate keeps it beside its schema. */
+  xRenderer: string | undefined;
   payload: unknown;
   attachments?: ReadonlyArray<LlmAttachmentRef>;
   own?: Record<string, unknown>;
@@ -1661,7 +1674,7 @@ export function carryGateAnswer(args: {
   };
   const given = isPlainSchemaObject(payload) ? payload : {};
   const asked = askedFields(schema);
-  const oneOfSeveral = named !== null && asked.length > 1 && asked.includes("userResponse") && !namesItsComponent(schema);
+  const oneOfSeveral = named !== null && asked.length > 1 && asked.includes("userResponse") && !namesItsComponent(schema, args.xRenderer);
   // Without a text the payload goes as it came: named fields would be put into words, over the note or the approval.
   if ((isText(given.userResponse) && !oneOfSeveral) || isText(given.approvalNote)) return isText(given.userResponse) ? payload : args.payload;
   const attach = (sent: Record<string, unknown>, words: string): Record<string, unknown> =>
@@ -1672,7 +1685,8 @@ export function carryGateAnswer(args: {
     return attach({ approved: true, approvedAt: args.now ?? new Date().toISOString(), userResponse: words }, words);
   }
   const { userResponse, ...rest } = given;
-  const answer = oneOfSeveral ? { ...rest, userResponse } : rest;
+  // A text that is left here is blank, unless it is one answer of several.
+  const answer = oneOfSeveral || typeof userResponse !== "string" ? given : rest;
   let built: Record<string, unknown>;
   try {
     built = buildSchemaFieldGatePayload({ schema, next: answer, now: args.now });
@@ -1722,8 +1736,9 @@ export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?:
   const given = isPlainSchemaObject(values) ? values : {};
   if (isAnswerText(given.userResponse)) return values;
   if (!isText(given.userResponse) && isAnswerText(given.approvalNote)) return values;
-  const { userResponse: _marker, ...answer } = given;
-  void _marker;
+  const { userResponse: marker, ...others } = given;
+  // A value that is no text is no words: it is the answer of a field of that name.
+  const answer = typeof marker === "string" ? others : given;
   let carried: unknown;
   try {
     carried = buildSchemaFieldGatePayload({ schema, next: answer }).userResponse;
@@ -1760,11 +1775,16 @@ const OWN_ANSWER_NAMES: ReadonlySet<string> = new Set(["selected", "slotId", "re
  * pause, or null when it holds none. `answeredFields` comes beside the values,
  * so a field of a form may have that name.
  *
- *  - Named fields without a text are put into the text the form would send.
+ *  - Named fields without a text are put into the text the page would send. An
+ *    empty value is no answer: it is taken out. The answer is refused while a
+ *    required field has none, as the form holds its Continue; on a question
+ *    that names its own component only a field that is named without a value.
  *  - The named fields are recorded, all of them or none, when the question
  *    declares each one and the received answer holds them (`holdsNamedFields`).
  *  - A text alone is recorded under the one text field that the question asks
- *    for and its form draws, else as the text it is, under `userResponse`.
+ *    for and its form draws, else as the text it is, under `userResponse`. An
+ *    empty `answeredFields` says that no field was answered: the text as it is.
+ *    A form that stays empty has no answer: nothing is recorded as filled in.
  *  - No text: the values themselves; nothing left is `null`.
  *
  * It lives here, beside the payload builder that names the fields, and not in a
@@ -1778,21 +1798,40 @@ export function readGateAnswer(args: {
 }): { values: unknown; submittedValues: Record<string, unknown> | null } {
   const { gate, answeredFields } = args;
   const given = isPlainSchemaObject(args.values) ? args.values : {};
-  const isNamed = isPlainSchemaObject(answeredFields) && Object.keys(answeredFields).length > 0 && !holdsNonFiniteNumber(answeredFields);
-  const named = isNamed ? answeredFields : null;
-  const only = gate === null || namesItsComponent(gate.schema, gate.xRenderer) ? null : oneTextField(gate.schema);
+  const said = isPlainSchemaObject(answeredFields) && !holdsNonFiniteNumber(answeredFields) ? Object.entries(answeredFields) : [];
+  // An empty list of the app's own component is its answer ("no context").
+  const filled = said.filter(([name, value]) => !isBlankRendererValue(value) || OWN_ANSWER_NAMES.has(name));
+  const named = filled.length > 0 ? Object.fromEntries(filled) : null;
+  const only = gate === null ? null : oneTextField(gate.schema);
   let values = args.values;
+  if (gate !== null && said.length > 0 && !isText(given.userResponse) && leavesRequiredField(gate, new Map(said))) throw new GateAnswerMissingError();
   if (named !== null && !isText(given.userResponse)) {
     const word = only === null ? undefined : ownValue(named, only);
     values = { ...given, userResponse: isText(word) ? word : JSON.stringify(named) };
   }
-  if (gate !== null) values = requireGivenAnswer(gate.schema, values, gate.xRenderer);
+  const sent = values;
+  if (gate !== null) values = requireGivenAnswer(gate.schema, sent, gate.xRenderer);
   if (!isPlainSchemaObject(values)) return { values, submittedValues: null };
+  if (values !== sent) return { values, submittedValues: {} }; // The form stayed empty.
   const { userResponse: text, ...rest } = values;
   if (!isText(text)) return { values, submittedValues: Object.keys(rest).length > 0 ? rest : null };
   if (named !== null && holdsNamedFields(gate, given, named, text)) return { values, submittedValues: { ...named } };
-  if (named === null && only !== null && isAnswerText(text)) return { values, submittedValues: { [only]: wordsOf(text) } };
+  const isForms = answeredFields === undefined && gate !== null && !namesItsComponent(gate.schema, gate.xRenderer);
+  if (isForms && only !== null && isAnswerText(wordsOf(text))) return { values, submittedValues: { [only]: wordsOf(text) } };
   return { values, submittedValues: { userResponse: text } };
+}
+
+/** Whether a required field has no value here. A declared decision is left to its own check, which says its reason (cinatra#6390). */
+function leavesRequiredField(gate: { schema: unknown; xRenderer: string }, said: ReadonlyMap<string, unknown>): boolean {
+  const reading = readSchemaFieldGate(gate.schema);
+  if (reading.kind !== "fields") return false;
+  const { properties, required } = reading.renderSchema;
+  // An answer of the app's own component (a pick) is not told by the fields of the question.
+  const isOwn = namesItsComponent(gate.schema, gate.xRenderer) || [...said.keys()].some((name) => OWN_ANSWER_NAMES.has(name));
+  const isChecked = (name: string) =>
+    !isFactProperty(properties, name) && !isDecisionProperty(properties, name) &&
+    (said.has(name) ? !OWN_ANSWER_NAMES.has(name) : !isOwn);
+  return (required as string[]).some((name) => isChecked(name) && isBlankRendererValue(said.get(name)));
 }
 
 /**
@@ -1801,9 +1840,10 @@ export function readGateAnswer(args: {
  *
  *  - The question declares each name, or the name is one of the app's own
  *    components'.
- *  - The text says them: it is the value of one of them, or a JSON object that
- *    holds nothing but them. A value that was left in the card is so not
- *    recorded beside words that were typed after it.
+ *  - The text says them: it is the value of one of them, or a JSON object whose
+ *    answers are these. What the question does not ask for (an input of the run,
+ *    a read-only fact) and an empty value are no answers there. A value that was
+ *    left in the card is so not recorded beside words that were typed after it.
  *  - Each one is in that text, or in the values under its name.
  *  - Without a question no name can be checked, so nothing named is recorded.
  */
@@ -1817,7 +1857,7 @@ function holdsNamedFields(gate: { schema: unknown } | null, values: Record<strin
   if (Object.hasOwn(named, "choiceRetryRecord") && named.choiceRetryRecord !== ownValue(values, "choiceRetry")) return false;
   return [text, wordsOf(text)].some((words) => {
     const said = readJsonObject(words);
-    const saidNames = Object.keys(said);
+    const saidNames = Object.keys(said).filter((n) => Object.hasOwn(named, n) || (isKnown(n) && !isBlankRendererValue(said[n])));
     const isOne = names.some((n) => named[n] === words);
     if (!isOne && (saidNames.length === 0 || !saidNames.every((n) => isSameValue(said[n], ownValue(named, n))))) return false;
     return names.every((n) => named[n] === words || [said, values].some((from) => isSameValue(named[n], ownValue(from, n))));

@@ -415,17 +415,19 @@ describe("the submit sends what the screen was shown holding", () => {
       await buildScreenSubmitValues({
         reviewTaskId: SCREEN,
         fieldName: undefined,
+        schema: SCREEN_FORM,
         current: {},
         fills: [],
         attachments: [],
       }),
-    ).toBeUndefined();
+    ).toEqual({ values: undefined });
   });
 
   it("the files attached beside the message are NOT left behind by the press", async () => {
     const built = await buildScreenSubmitValues({
       reviewTaskId: SCREEN,
       fieldName: undefined,
+      schema: SCREEN_FORM,
       current: {},
       fills: [{ subject: "Hello" }],
       attachments: [{ artifactId: "a1" }],
@@ -434,7 +436,7 @@ describe("the submit sends what the screen was shown holding", () => {
         payloadFieldName: undefined,
       })) as never,
     });
-    expect(built).toEqual({ subject: "Hello", attachmentCount: 1 });
+    expect(built.values).toEqual({ subject: "Hello", attachmentCount: 1 });
   });
 });
 

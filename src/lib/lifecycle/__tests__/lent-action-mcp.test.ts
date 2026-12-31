@@ -505,6 +505,8 @@ describe("using the action IS pressing the button", () => {
       null,
       OWN_CREDENTIAL.actor,
       OWN_CREDENTIAL.roleHints,
+      // The stand-in builder names no fields (cinatra#8711).
+      { answeredFields: undefined },
     );
   });
 });

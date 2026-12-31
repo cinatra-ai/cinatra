@@ -1245,9 +1245,10 @@ export async function handleLentAction(
     });
   }
 
-  const submitValues = await buildScreenSubmitValues({
+  const { values: submitValues, answeredFields } = await buildScreenSubmitValues({
     reviewTaskId: bound.screenRef,
     fieldName: bound.form.fieldName,
+    schema: bound.form.schema,
     // THE SCREEN'S OWN CURRENT VALUES FIRST, then every fill this message placed
     // in order (finding 4). A turn that filled the subject and then the body
     // left BOTH in the fields, and a field the person never mentioned still
@@ -1267,6 +1268,7 @@ export async function handleLentAction(
       null,
       actorCtx.actor,
       actorCtx.roleHints,
+      { answeredFields },
     );
     return say({
       ok: true,
@@ -1279,9 +1281,8 @@ export async function handleLentAction(
   }
 }
 
-type BuildChatGateSubmitPayload = typeof import(
-  "@cinatra-ai/agents/hitl-gate-submit"
-)["buildChatGateSubmitPayload"];
+type HitlGateSubmit = typeof import("@cinatra-ai/agents/hitl-gate-submit");
+type BuildChatGateSubmitPayload = HitlGateSubmit["buildChatGateSubmitPayload"];
 
 /** The form's own row, for ONE field: when it was last written. Deferred for the
  *  same route-graph reason as the rest of this arm. */
@@ -1296,9 +1297,8 @@ async function loadRunWindowFillReaders() {
   return import("@cinatra-ai/agents/run-window-conversation-store");
 }
 
-async function loadBuildChatGateSubmitPayload(): Promise<BuildChatGateSubmitPayload> {
-  const mod = await import("@cinatra-ai/agents/hitl-gate-submit");
-  return mod.buildChatGateSubmitPayload;
+async function loadHitlGateSubmit(): Promise<HitlGateSubmit> {
+  return import("@cinatra-ai/agents/hitl-gate-submit");
 }
 
 /**
@@ -1311,33 +1311,41 @@ async function loadBuildChatGateSubmitPayload(): Promise<BuildChatGateSubmitPayl
  * is nothing to say: the gate's own default then applies, byte-identically to
  * the press this road replaces for a screen nobody filled and nobody attached
  * anything to.
+ *
+ * `answeredFields` names, beside the values, the fields that the screen asks for
+ * and that hold an answer (cinatra#8711). The current values also hold the inputs
+ * of the run; those are no answer.
  */
 export async function buildScreenSubmitValues(input: {
   readonly reviewTaskId: string;
   readonly fieldName: string | undefined;
+  /** What the screen asks for. */
+  readonly schema: unknown;
   /** The screen's OWN current values — what the fields held before this turn. */
   readonly current: Record<string, unknown>;
   /** Every fill this message placed, oldest first. */
   readonly fills: ReadonlyArray<Record<string, unknown>>;
   readonly attachments: readonly Record<string, unknown>[];
   readonly buildPayload?: BuildChatGateSubmitPayload;
-}): Promise<Record<string, unknown> | undefined> {
+}): Promise<{ values: Record<string, unknown> | undefined; answeredFields?: Record<string, unknown> }> {
   // WHAT THE SCREEN SHOWS: its own values, with every fill applied over them in
   // the order they were placed.
   const shown: Record<string, unknown> = { ...input.current };
   for (const fill of input.fills) Object.assign(shown, fill);
   if (Object.keys(shown).length === 0 && input.attachments.length === 0) {
-    return undefined;
+    return { values: undefined };
   }
-  const build = input.buildPayload ?? (await loadBuildChatGateSubmitPayload());
+  const gateSubmit = await loadHitlGateSubmit();
+  const build = input.buildPayload ?? gateSubmit.buildChatGateSubmitPayload;
   const { payload } = build({
     reviewTaskId: input.reviewTaskId,
     ...(input.fieldName ? { fieldName: input.fieldName } : {}),
     value: shown,
     buffered: {},
     pendingAttachments: input.attachments as never,
+    schema: input.schema ?? null,
   });
-  return payload;
+  return gateSubmit.splitGateAnswer(payload);
 }
 
 /** The floor's three buttons as the one entry names them; `approve` is Continue. */

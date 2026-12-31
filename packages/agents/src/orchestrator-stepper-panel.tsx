@@ -876,6 +876,7 @@ function HitlApprovalCard({
       ? carryGateAnswer({
           reviewTaskId: interruptContext.reviewTaskId,
           schema: interruptContext.schema,
+          xRenderer: interruptContext.xRenderer,
           payload, own,
         })
       : payload;
@@ -3474,8 +3475,10 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
           if (!embedMode) router.refresh();
           const entry = stepperSteps.find((s) => (s as { xRenderer?: string }).xRenderer === xRenderer);
           if (entry) {
+            // The answered fields, and not the text that the run resumes with.
+            const answer = splitGateAnswer(values);
             setLiveSubmissionMap((prev) => new Map([...prev, [entry.index, {
-              submittedValues: values,
+              submittedValues: { ...answer.values, ...answer.answeredFields },
               schemaSnapshot: schema ?? null,
               stepKey: "",
             }]]));

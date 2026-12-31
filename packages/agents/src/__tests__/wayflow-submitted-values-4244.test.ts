@@ -18,7 +18,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { readGateAnswer } from "../hitl-gate-submit";
+import { carryGateAnswer, readGateAnswer, splitGateAnswer } from "../hitl-gate-submit";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import { wrapUserResponseWithAttachments } from "../wayflow-user-response-envelope";
 
@@ -110,6 +110,75 @@ describe("readGateAnswer: what is recorded (cinatra#4244, cinatra#8711)", () => 
     expect(recorded(gate, { ...STAMP, note: "old", userResponse: "stop" }, { note: "old" })).toEqual({ userResponse: "stop" });
     // A declared field that was given beside the component's own words is recorded with them.
     expect(recorded(gate, { ...STAMP, note: "n", brandVoice: "warm", userResponse: "warm" }, { note: "n", brandVoice: "warm" })).toEqual({ note: "n", brandVoice: "warm" });
+  });
+
+  it("records the named fields of a text that also holds what the question does not ask for", () => {
+    const gate = { xRenderer: "", schema: { type: "object", properties: { address: { type: "string" }, note: { type: "string" }, target: { type: "string", readOnly: true } } } };
+    const rest = { brandId: "b", target: "shown", note: "" };
+    expect(recorded(gate, { ...STAMP, userResponse: JSON.stringify({ ...rest, address: "x" }) }, { address: "x" })).toEqual({ address: "x" });
+    // A field that was answered and is not named, and a text that names none of its fields.
+    for (const said of [{ ...rest, address: "x", note: "n" }, rest, { brandId: "b" }]) {
+      const userResponse = JSON.stringify(said);
+      expect(recorded(gate, { ...STAMP, address: "x", userResponse }, { address: "x" }), userResponse).toEqual({ userResponse });
+    }
+  });
+
+  it("records the text as it is when the sender says that no field was answered", () => {
+    expect(recorded(question("address"), { userResponse: '{"address":""}' }, {})).toEqual({ userResponse: '{"address":""}' });
+  });
+
+  it("records nothing for a form that stays empty, and no approval marker beside its files", () => {
+    for (const gate of [question("note"), question("userResponse", "note")]) {
+      expect(readGateAnswer({ gate, values: { ...STAMP } })).toEqual({ values: { ...STAMP, userResponse: "{}" }, submittedValues: {} });
+    }
+    // The person's own text is kept, also when it says the same.
+    expect(recorded(question("note"), { userResponse: "{}" })).toEqual({ note: "{}" });
+    const { userResponse } = wrapUserResponseWithAttachments("[Approved by operator]", [FILE]);
+    expect(recorded(question("note"), { ...STAMP, userResponse })).toEqual({ userResponse });
+  });
+
+  it("takes no empty value for an answer", () => {
+    const needed = question("note");
+    const gate = { ...needed, schema: { ...needed.schema, required: ["note"] } };
+    for (const note of ["", "  ", null, []]) {
+      expect(() => readGateAnswer({ gate, values: undefined, answeredFields: { note } }), JSON.stringify(note)).toThrow(/no answer arrived/);
+      expect(readGateAnswer({ gate: question("note", "more"), values: undefined, answeredFields: { note, more: "m" } })).toEqual({ values: { userResponse: '{"more":"m"}' }, submittedValues: { more: "m" } });
+    }
+    // Also beside a filled field, and where a component draws the step.
+    const two = question("a", "b");
+    for (const asked of [{ ...two, schema: { ...two.schema, required: ["a", "b"] } }, { ...two, schema: { ...two.schema, required: ["b"] } }]) {
+      expect(() => readGateAnswer({ gate: asked, values: undefined, answeredFields: { a: "x", b: "" } })).toThrow(/no answer arrived/);
+      expect(() => readGateAnswer({ gate: asked, values: undefined, answeredFields: { a: "x" } })).toThrow(/no answer arrived/);
+    }
+    const drawn = { ...gate, xRenderer: "@cinatra-test/pack-agent:own" };
+    expect(() => readGateAnswer({ gate: drawn, values: undefined, answeredFields: { note: "" } })).toThrow(/no answer arrived/);
+    expect(readGateAnswer({ gate: drawn, values: STAMP }).values).toEqual(STAMP);
+    // What a component leaves out is its own to say.
+    const partly = { ...two, schema: { ...two.schema, required: ["a", "b"] }, xRenderer: "@cinatra-test/pack-agent:own" };
+    expect(readGateAnswer({ gate: partly, values: undefined, answeredFields: { a: "x" } }).submittedValues).toEqual({ a: "x" });
+    // A pick of the app's own component is the answer of its step; a fact and a default are not asked for.
+    const pick = { selected: [{ id: "1", title: "One" }] };
+    const picking = { ...gate, schema: { type: "object", properties: { ideaJson: { type: "string", "x-required": true } }, required: ["ideaJson"] } };
+    expect(readGateAnswer({ gate: picking, values: undefined, answeredFields: pick }).submittedValues).toEqual(pick);
+    for (const more of [{ type: "string", readOnly: true }, { type: "string", default: "d" }]) {
+      const asked = { ...gate, schema: { type: "object", properties: { note: { type: "string" }, more }, required: ["note", "more"] } };
+      expect(readGateAnswer({ gate: asked, values: undefined, answeredFields: { note: "n" } }).submittedValues).toEqual({ note: "n" });
+    }
+    // An empty choice of the app's own component is its answer.
+    const choice = { slotId: "s", resolutionMode: "ask", selectedRefs: [] };
+    expect(recorded(gate, { ...STAMP, userResponse: JSON.stringify(choice) }, choice)).toEqual(choice);
+  });
+
+  it("sends the text itself for one text field, also where a component draws the step", () => {
+    const gate = { ...question("address"), xRenderer: "@cinatra-test/pack-agent:own" };
+    expect(readGateAnswer({ gate, values: undefined, answeredFields: { address: "x" } })).toEqual({ values: { userResponse: "x" }, submittedValues: { address: "x" } });
+  });
+
+  it("names a rejection that a component stamps itself: the stamp of an approval says true", () => {
+    const schema = { type: "object", properties: { approved: { type: "boolean" }, userResponse: { type: "string" } } };
+    const payload = { approved: false, approvedAt: STAMP.approvedAt, userResponse: "Not yet" };
+    const { values, answeredFields } = splitGateAnswer(carryGateAnswer({ reviewTaskId: "wayflow-1", schema, xRenderer: "@cinatra-test/pack-agent:own", payload }));
+    expect(recorded({ schema, xRenderer: "@cinatra-test/pack-agent:own" }, values, answeredFields)).toEqual({ approved: false, userResponse: "Not yet" });
   });
 
   it("puts named fields without a text into the text the form would send", () => {
