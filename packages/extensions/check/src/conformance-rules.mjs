@@ -2502,10 +2502,10 @@ export function connectorSkillFindings(pkg, files) {
 // dropped before that is asked, also one that npm reads as a pattern, `!(...)`).
 // Not read: declaration files, `node_modules`, and tests (`*.test.*`,
 // `*.spec.*`, `__tests__/`, `tests/`, `test/`). With the TypeScript parser every
-// one of these files is parsed. Without it, only a file whose text writes a
-// load of a listed library (`from "x"`, `import "x"`, `import("x")`), a listed
-// host or a service id is, and that run fails closed. A file that
-// is parsed and does not parse is an error.
+// one of these files is parsed, and one that does not parse is an error. Without
+// it (the product and both workflows have it) only a file that writes a service id
+// is parsed, and that run fails closed; libraries and hosts in code are not read
+// there, and a library is refused as a dependency.
 // WHAT IT REFUSES, compared exactly:
 //   - a library as a key of `dependencies`, `optionalDependencies` or
 //     `peerDependencies`;
@@ -2537,8 +2537,8 @@ export function connectorSkillFindings(pkg, files) {
 // service id taken from a constant of the SDK.
 // LIMITS: an address that no provider writes in its own code cannot be learned (one
 // pinned provider has its address only inside its library); `import()` of a name that stands in a constant;
-// without the parser, a name that a string writes with an escape, and a load with
-// a comment or a bracket between `from` or `import` and the name;
+// without the parser, a library or host that only the code names, and a service id
+// written with an escape;
 // every address in a provider's code counts as its host, also one that
 // is no model's; an address that is a setting; the model of a connected MCP
 // client; instruction text in code, which the review judges; a connector that
@@ -2654,11 +2654,9 @@ export function connectorModelFindings(pkg, files, readText, facts) {
     }
   }
   // With the facts every file is parsed, as a provider's are: a string can write an address in more than one form, and a file that does not parse is an error, never a pass.
-  // A connector's own run may have no TypeScript parser: there only a file that writes one of the names is parsed, which fails closed.
-  // A load writes `from` or `import` directly before the library's name, its own or a subpath's. The same word in a comment, a key or a list loads nothing.
-  const writesLoad = (text) => libraries.some((name) => new RegExp(`(?:\\bfrom|\\bimport)\\s*(?:\\(\\s*)?["'\`]${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["'\`/]`).test(text));
-  const writesAName = (text) => MODEL_SERVICES.some((id) => text.includes(id)) || writesLoad(text) || hosts.some((host) => text.toLowerCase().includes(host));
-  const mayUse = (text) => (together && hasTypeScriptParser()) || writesAName(text);
+  // A connector's own run may have no TypeScript parser. No text search tells a load or an address from a comment or a string, so without
+  // the parser only the ids of the model services are looked for, as without the facts; a library is still refused as a dependency.
+  const mayUse = (text) => (together && hasTypeScriptParser()) || MODEL_SERVICES.some((id) => text.includes(id));
   for (const rel of modelRuleFiles(pkg, files)) {
     const text = readText(rel);
     if (!mayUse(text)) continue;

@@ -564,8 +564,10 @@ describe.each([
   it("passes with a sentence that begins with an address of a listed host, also one whose first part ends in a blank", async () => {
     // red-first-expect: Cannot find module
     const { host } = await named();
-    const code = "export const help = (d: string) => `https://" + host + "/help ${d}`;\n";
-    expect(refused(connector(code))).toEqual([]);
+    const template = "export const help = (d: string) => `https://" + host + "/help ${d}`;\n";
+    const plain = `export const hint = ${JSON.stringify(`https://${host}/help has the whole story`)};\n`;
+    expect(refused(connector(template))).toEqual([]);
+    expect(refused(connector(plain))).toEqual([]);
   });
 
   // `files` as this check reads it today: an entry that starts with "!" is dropped before anything else is asked of it.
