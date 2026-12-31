@@ -68,6 +68,7 @@ import {
   safeVendorSegmentsForRead,
   resolveAgentOasPathForPackage,
   resolveAgentOasPathForRead,
+  readAgentSourceAsCaller,
   resolveAgentRootDirForRead,
   resolveAgentOasPathForWrite,
   isCanonicalExtensionKind,
@@ -76,7 +77,6 @@ import {
   resolveAgentPublishConfig,
   type CanonicalExtensionKind,
 } from "./agent-source-paths";
-import { readAgentSourceAsCaller } from "./agent-source-read";
 import {
   DEFINITION_PLACES,
   agentSourceMessage,
