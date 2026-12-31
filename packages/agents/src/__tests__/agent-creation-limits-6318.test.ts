@@ -51,6 +51,17 @@ vi.mock("@/lib/better-auth-db", () => ({
 // by a refused call.
 const reviewMock = vi.hoisted(() => ({ handleAgentCreationReview: vi.fn() }));
 vi.mock("../agent-creation-review", () => reviewMock);
+// The first thing the build of a proposal does is to read the saved review report with this
+// function, and in a propose or an edit nothing else calls it: its calls are the builds that started.
+const buildStarted = vi.hoisted(() => vi.fn());
+vi.mock("../review-merge", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../review-merge")>();
+  const reviewApprovalRefusal: typeof actual.reviewApprovalRefusal = (report) => {
+    buildStarted();
+    return actual.reviewApprovalRefusal(report);
+  };
+  return { ...actual, reviewApprovalRefusal };
+});
 const builderMock = vi.hoisted(() => ({ createAgentBuilderPrimitiveHandlers: vi.fn(() => ({})) }));
 vi.mock("../mcp/handlers", () => builderMock);
 // cinatra#6332 — the package-name check of a build and of an approval; a read
@@ -127,6 +138,18 @@ describe("agent proposals and the limits on submissions", () => {
     );
   });
 
+  it("control: a proposal and an edit that are saved each start a build", async () => {
+    storeMock.readAgentCreationRequestById.mockReturnValue({
+      ...row({ id: "req-ember", status: "rejected" }),
+      packageSlug: "tide-notes",
+      proposalSnapshot: { oas: proposal.oas, packageJson: proposal.packageJson, skillMd: null },
+    });
+    await handleAgentCreationRequestPropose(call("agent_creation_request_propose", proposal, member));
+    expect(buildStarted).toHaveBeenCalledTimes(1);
+    await handleAgentCreationRequestEdit(call("agent_creation_request_edit", { id: "req-ember", packageVersion: "0.1.1" }, member));
+    expect(buildStarted).toHaveBeenCalledTimes(2);
+  });
+
   it("a reached limit refuses a proposal and an edit, an administrator's too, before the review, any build and any write", async () => {
     const reached = { code: "extension_submission_limit_reached", limit: "openPerPerson", max: 1, error: "reached" };
     limitsMock.startSubmissionCheck.mockResolvedValueOnce(reached).mockResolvedValueOnce(reached).mockResolvedValueOnce(reached);
@@ -151,7 +174,7 @@ describe("agent proposals and the limits on submissions", () => {
       Array.from({ length: 3 }, () => [{ orgId: "org-quarry", authorId: "user-fennel", kind: "agent" }]),
     );
     expect(reviewMock.handleAgentCreationReview).not.toHaveBeenCalled();
-    expect(builderMock.createAgentBuilderPrimitiveHandlers).not.toHaveBeenCalled();
+    expect(buildStarted).not.toHaveBeenCalled();
     expect(storeMock.createAgentCreationRequest).not.toHaveBeenCalled();
     expect(storeMock.editRejectedRequest).not.toHaveBeenCalled();
   });
@@ -173,7 +196,7 @@ describe("agent proposals and the limits on submissions", () => {
       ),
     ]).toEqual([reached, reached]);
     expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(2);
-    expect(builderMock.createAgentBuilderPrimitiveHandlers).not.toHaveBeenCalled();
+    expect(buildStarted).not.toHaveBeenCalled();
   });
 
   it("a review that breaks refuses the proposal and the edit: no approval would accept them (cinatra#8895)", async () => {

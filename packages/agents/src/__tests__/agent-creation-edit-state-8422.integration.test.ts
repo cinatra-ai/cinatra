@@ -85,8 +85,10 @@ describe.skipIf(!process.env.CINATRA_TEST_DB_URL)("an edit and what happens to i
     const before = await checks();
     await edit(id, "0.2.0");
     reject(id);
+    // The decision recorded its notice; the edit takes the record away, so the next decision sends one again.
+    expect(readAgentCreationRequestById(id, ORG)!.notificationState).toMatchObject({ decision: "rejected" });
     await edit(id, "0.3.0");
-    expect(readAgentCreationRequestById(id, ORG)).toMatchObject({ status: "proposed", packageVersion: "0.3.0" });
+    expect(readAgentCreationRequestById(id, ORG)).toMatchObject({ status: "proposed", packageVersion: "0.3.0", notificationState: null });
     expect(await checks()).toBe(before + 2);
   });
 

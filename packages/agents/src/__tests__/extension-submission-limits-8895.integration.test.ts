@@ -16,6 +16,7 @@ vi.mock("../agent-creation-review", () => ({
   }),
 }));
 
+import { decideAgentCreationRequestCas } from "@/lib/agent-creation-requests-store";
 import { ensurePostgresSchema } from "@/lib/database";
 import { handleAgentCreationRequestEdit, handleAgentCreationRequestPropose } from "../mcp/agent-creation-request-handlers";
 import { createExtensionCreationRequestHandlers } from "../mcp/extension-creation-request-handlers";
@@ -27,14 +28,13 @@ type Limits = { openPerPerson?: number; openInOrganization?: number; checksPerPe
 
 const SETTING = "connector_config:extension_submissions";
 const url = process.env.CINATRA_TEST_DB_URL;
-const other = createExtensionCreationRequestHandlers({
-  checkFiles: async (kind) => {
-    await hooks.duringCheck?.();
-    return hooks.blockers.length
-      ? { ok: false, refusals: [{ rule: "made.up", detail: "refused" }] }
-      : ({ ok: true, packageName: `@quarry/tide-${kind}`, packageVersion: "0.1.0" } as never);
-  },
-});
+const checkFiles: NonNullable<Parameters<typeof createExtensionCreationRequestHandlers>[0]>["checkFiles"] = async (kind) => {
+  await hooks.duringCheck?.();
+  return hooks.blockers.length
+    ? { ok: false, refusals: [{ rule: "made.up", detail: "refused" }] }
+    : ({ ok: true, packageName: `@quarry/tide-${kind}`, packageVersion: "0.1.0" } as never);
+};
+const other = createExtensionCreationRequestHandlers({ checkFiles });
 
 let pool: Pool;
 let org: string;
@@ -51,10 +51,14 @@ const request = (primitiveName: string, input: unknown, userId: string) =>
   }) as never;
 
 /** Send one submission of a kind; the answer's code is undefined when it was stored. */
-async function submit(kind: Kind, userId = "user-fennel"): Promise<Answer> {
-  if (kind !== "agent") return (await other[`${kind}_creation_request_propose`]!(request("", { files: [] }, userId))) as Answer;
+async function submit(
+  kind: Kind,
+  userId = "user-fennel",
+  through: { propose: typeof handleAgentCreationRequestPropose; other: typeof other } = { propose: handleAgentCreationRequestPropose, other },
+): Promise<Answer> {
+  if (kind !== "agent") return (await through.other[`${kind}_creation_request_propose`]!(request("", { files: [] }, userId))) as Answer;
   const slug = `tide-${randomUUID().slice(0, 8)}-agent`;
-  return (await handleAgentCreationRequestPropose(
+  return (await through.propose(
     request("agent_creation_request_propose", {
       packageSlug: slug, packageName: `@quarry/${slug}`, packageVersion: "0.1.0", skillMd: null,
       oas: { agentspec_version: "26.1.0", component_type: "Flow", name: slug },
@@ -159,10 +163,42 @@ describe.skipIf(!url)("cinatra#8895 — the limits on submissions of every kind"
           "the same time. Wait until an administrator approves or rejects one of yours, then send this again. An administrator can change this limit.",
       });
     }
-    // Another person has room, and a decision frees a place.
-    expect((await submit("skill", "user-moss")).code).toBeUndefined();
-    await rejectAll();
-    expect((await submit("agent")).code).toBeUndefined();
+    expect((await submit("skill", "user-moss")).code, "another person").toBeUndefined();
+  });
+
+  it("a decision is written although every limit is reached, and then there is room for one more", async () => {
+    for (const decision of ["reject", "approve"] as const) {
+      org = `org-${randomUUID()}`;
+      await setLimits({});
+      expect((await submit("agent")).code).toBeUndefined();
+      await setLimits({ openPerPerson: 1, openInOrganization: 1, checksPerPersonIn24Hours: 1 });
+      const [{ id, snapshot_hash }] = await sql(`SELECT id, snapshot_hash FROM ${tableOf("agent")} WHERE org_id = $1`, [org]);
+      const decided = decideAgentCreationRequestCas({ id, orgId: org, decidedBy: "user-admin", decision, reason: "no", expectedSnapshotHash: snapshot_hash });
+      expect(decided.status).toBe(decision === "reject" ? "rejected" : "approved");
+      await setLimits({ openPerPerson: 1, openInOrganization: 1 });
+      expect((await submit("skill")).code, decision).toBeUndefined();
+      expect((await submit("artifact")).limit, decision).toBe("openPerPerson");
+    }
+  });
+
+  it.each(KINDS)("a refused check stays counted after a restart, with new modules and new connections: %s", async (kind) => {
+    await setLimits({ checksPerPersonIn24Hours: 1 });
+    hooks.blockers = [{ source: "rule-check", severity: "blocker", code: "made_up", message: "refused" }];
+    expect((await submit(kind)).code).toBe(kind === "agent" ? "review_blocked" : "proposal_refused");
+    hooks.blockers = [];
+
+    const connections = () => globalThis.__cinatraPooledDb?.get("extension-submission-limits");
+    const before = connections();
+    globalThis.__cinatraPooledDb = undefined;
+    vi.resetModules();
+    const { handleAgentCreationRequestPropose: propose } = await import("../mcp/agent-creation-request-handlers");
+    const fresh = await import("../mcp/extension-creation-request-handlers");
+    const through = { propose, other: fresh.createExtensionCreationRequestHandlers({ checkFiles }) };
+    for (const next of KINDS) expect((await submit(next, "user-fennel", through)).limit, next).toBe("checksPerPersonIn24Hours");
+    // Nothing of the process that counted answered: other code, other connections.
+    expect(propose).not.toBe(handleAgentCreationRequestPropose);
+    expect([before, connections()]).toEqual([expect.anything(), expect.anything()]);
+    expect(connections()).not.toBe(before);
   });
 
   it("open submissions in the organization: the kinds and the people count together", async () => {
@@ -204,10 +240,16 @@ describe.skipIf(!url)("cinatra#8895 — the limits on submissions of every kind"
       request("agent_creation_request_edit", { id: agent.id, packageVersion: "0.2.0" }, "user-fennel"),
     )) as Answer;
     expect(edit.limit).toBe("checksPerPersonIn24Hours");
-    // The oldest check leaves the 24 hours: room for one.
+    // Another person has room, and the same person has in another organization.
+    expect((await submit("agent", "user-moss")).code, "another person").toBeUndefined();
+    const here = org;
+    org = `org-${randomUUID()}`;
+    expect((await submit("agent")).code, "another organization").toBeUndefined();
+    org = here;
+    // The oldest check of the person leaves the 24 hours: room for one.
     await sql(
       `UPDATE "${schema}"."extension_submission_check" SET started_at = started_at - interval '24 hours'
-WHERE id = (SELECT id FROM "${schema}"."extension_submission_check" WHERE org_id = $1 ORDER BY started_at LIMIT 1)`,
+WHERE id = (SELECT id FROM "${schema}"."extension_submission_check" WHERE org_id = $1 AND author_id = 'user-fennel' ORDER BY started_at LIMIT 1)`,
       [org],
     );
     expect((await submit("skill")).code).toBeUndefined();

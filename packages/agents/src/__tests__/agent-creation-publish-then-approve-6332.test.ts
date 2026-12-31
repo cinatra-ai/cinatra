@@ -516,25 +516,20 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
   });
 
-  it("a refused filing's review run still counts after a restart: the review limit then refuses the next proposal", async () => {
-    reviewWith({ blockers: [ruleBlocker] });
-    limitsMock.startSubmissionCheck.mockClear();
-    const blocked = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
-    expect(blocked.code).toBe("review_blocked");
-    // The refused filing's run was started as a counted one, which the database keeps.
-    expect(limitsMock.startSubmissionCheck).toHaveBeenCalledTimes(1);
-
-    limitsMock.startSubmissionCheck.mockResolvedValueOnce({
-      code: "extension_submission_limit_reached", limit: "checksPerPersonIn24Hours", max: 1, error: "reached",
-    });
+  // That a check stays counted over a restart is proven on Postgres (extension-submission-limits-8895.integration.test.ts).
+  it("a proposal over a limit is answered with the refusal, and nothing reaches the registry (cinatra#8895)", async () => {
+    const reached = { code: "extension_submission_limit_reached", limit: "openPerPerson", max: 1, error: "reached" };
     reviewWith({});
-    const next = (await propose(proposal("lantern-notes-agent", "0.1.0"), author)) as Answer & { limit?: string };
-
-    expect(next.code).toBe("extension_submission_limit_reached");
-    expect(next.limit).toBe("checksPerPersonIn24Hours");
-    expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(1);
-    expect(storeMock.createAgentCreationRequest).not.toHaveBeenCalled();
+    limitsMock.startSubmissionCheck.mockResolvedValueOnce(reached);
+    const atTheStart = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+    storeMock.createAgentCreationRequest.mockReturnValueOnce(reached as never);
+    const atTheWrite = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+    expect([atTheStart, atTheWrite]).toEqual([reached, reached]);
     expect(registry.puts).toEqual([]);
+
+    // Control: the same proposal with room is published.
+    await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+    expect(registry.puts).toHaveLength(1);
   });
 
   it("a proposal with warnings and review-agent advice only is filed and published", async () => {

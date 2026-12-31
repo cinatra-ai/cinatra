@@ -217,7 +217,7 @@ describe("editRejectedRequest", () => {
         rowCount: 1,
       },
     ];
-    const row = await editRejectedRequest({
+    await editRejectedRequest({
       id: "req-1",
       orgId: "org-1",
       authorId: "user-author",
@@ -227,7 +227,6 @@ describe("editRejectedRequest", () => {
     const update = capturedQueries.find((q) => q.text.includes("SET proposal_snapshot"));
     expect(update).toBeDefined();
     expect(update!.text).toContain("notification_state = NULL");
-    expect(row).toMatchObject({ notificationState: null, status: "proposed" });
   });
 
   // Before cinatra#8895 the edit threw at the call; now its promise rejects.
