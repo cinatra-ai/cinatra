@@ -1077,7 +1077,7 @@ export const agentRunPublishDecisions = cinatraSchema.table("agent_run_publish_d
   declaredRows:   text("declared_rows"),
   // The run's reset_generation at the park (core__0133): the decision belongs to the run's current attempt only while
   // this equals agent_runs.reset_generation. -1 = an attempt already ended (a park of a run not held at a gate, or a
-  // legacy row the migration found stale); null = a row written by code older than the column, read as generation 0.
+  // legacy row the migration found stale); null = a row written by code older than the column, read as the run's current attempt.
   runGeneration:  integer("run_generation"),
   // The run's pause_generation at which the Allow released this decision (core__0134), written in the releasing UPDATE.
   // A run still pending_approval at this generation waits at the very pause released here; any other generation means
@@ -1102,6 +1102,9 @@ export const agentRunPublishDecisions = cinatraSchema.table("agent_run_publish_d
   // of recorded revision id to shown revision id, written in the releasing UPDATE and never changed. The send reads the
   // shown revision's text. null = every item was allowed at its recorded revision, or not released.
   releasedItems:  text("released_items"),
+  // cinatra#6469: set only on the decision of a stop for the calls an AI step left for a person: the leg of the run that
+  // stopped. null = the decision of a publishing step. Only this tells the two apart: names and values can be an author's.
+  heldCallsLeg:   integer("held_calls_leg"),
 }, (t) => ({
   parkUniq: uniqueIndex("agent_run_publish_decisions_park_uniq").on(t.runId, t.nodeId, t.gateTaskId),
   dueIdx:   index("agent_run_publish_decisions_due_idx").on(t.expiresAt).where(sql`status = 'parked'`),
@@ -1500,6 +1503,8 @@ export const agentRunHitlPrompts = cinatraSchema.table("agent_run_hitl_prompts",
   submittedValues: jsonb("submitted_values").$type<Record<string, unknown> | null>(),
   schemaSnapshot: jsonb("schema_snapshot").$type<Record<string, unknown> | null>(),
   dispatchReceipt: jsonb("dispatch_receipt").$type<Record<string, unknown> | null>(),
+  // cinatra#6472 — who gave the answer, set by the entry it came in through. Null counts as no person.
+  answeredBy: text("answered_by").$type<"person" | "service">(),
 }, (t) => ({
   runIdAgentIdx: index("agent_run_hitl_prompts_run_id_agent_idx").on(t.runId, t.agentId),
 }));
@@ -1943,6 +1948,7 @@ export const agentRunOutwardActionPolicies = cinatraSchema.table("agent_run_outw
 // A durable burned gate is never removed by gate/run deletion. No CASCADE and
 // no stored argument/parallel approval. Remote effect failure does not refund it.
 export const artifactReviewActionConsumptions = cinatraSchema.table("artifact_review_action_consumptions", {
+  outcome: text("outcome").$type<"refused_before_run">(),
   gateId: text("gate_id").primaryKey(), runId: text("run_id").notNull(), orgId: text("org_id").notNull(),
   stepId: text("step_id").notNull(), toolIdentity: jsonb("tool_identity").notNull(),
   executedSourceSha256: text("executed_source_sha256").notNull(),

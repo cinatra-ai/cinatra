@@ -25,7 +25,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.27.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.28.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -51,6 +51,10 @@ The ABI is semantic-versioned independently of the npm package version (see
   mandatory, its changelog entry names the field and payload builders must
   include it in that release.
 - **PATCH** — documentation/typing clarifications with no surface change.
+
+An added **optional** manifest field that no host reads differently (every host
+accepts, refuses and does the same with and without it) takes no ABI bump; its
+section below says "NOT part of the ABI".
 
 ### ABI changelog
 
@@ -215,6 +219,10 @@ The ABI is semantic-versioned independently of the npm package version (see
   runs the read, decides once more and only then returns what was read. A call
   that the person makes is answered, only for a key that the asking connector
   alone declares. A call of an agent run is refused (cinatra#7169).
+- **`2.28.0`** — added the optional second argument `host` of `generate` and
+  `stream` of an LLM adapter, with the function `finishToolAnswer`. The host gives
+  it to an adapter that states `toolAnswerInput`. The adapter hands over the tool
+  it ran and the result, and sends the parts it gets (cinatra#7758).
 
 ### ABI-evolution policy
 
@@ -400,6 +408,26 @@ states its own owner, list at least two different values, each only once.
 The host reads ownership only from this field. A connector that saves nothing
 leaves it out. For a connector with a setup page, the check reports a missing
 field as an advisory. A missing value never implies any of the three owners.
+
+## `cinatra.llmRequirements` — what an agent needs from a model provider (NOT part of the ABI)
+
+An agent package can state in `package.json` what its flow needs: a list with one
+item for each different need, holding `preferredProvider`, `capabilityRequired`
+(`media_input`, `function_tools` or `native_mcp`) or both. A provider id has 1 to
+64 characters: lowercase letters and digits, in groups joined by single hyphens.
+The type takes any text there; an entry with another id is badly formed.
+
+```json
+"llmRequirements": [{ "preferredProvider": "gemini", "capabilityRequired": "media_input" }]
+```
+
+The flow (`cinatra/oas.json`) stays the source of truth. A package that the
+application publishes gets the entry from its flow; a flow that states no need
+gets none. The conformance check reports a missing, different or badly formed
+entry: as an advisory at an installation and in CI, and as an error that refuses
+the package when it judges a submission. When a need in the flow cannot be read,
+no missing or different entry is reported; a badly formed one still is.
+The entry is no dependency on a connector, and no host chooses a model by it.
 
 ## `cinatra.pairedBrand` — a card drawn paired with Cinatra (NOT part of the ABI)
 

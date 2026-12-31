@@ -10,6 +10,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { runConformanceGate } from "../conformance-gate.mjs";
 import { extractFrozenObjectConst, loadLiveRules } from "../lib/conformance-rules.mjs";
 import { builtInRules, checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
+import { FIXES, formatFindings } from "../../../packages/extensions/check/src/result.mjs";
 import { resolveSuppliedPackageTree } from "../../../packages/extension-types/src/index";
 import { createArtifactExtensionHandler } from "../../../packages/extensions/src/artifact-handler";
 import { checkConnectorRealpathMatch, createConnectorExtensionHandler } from "../../../packages/extensions/src/connector-handler";
@@ -37,7 +38,9 @@ const FIXED = "manifest.connector-fixed-scope";
 const START = "manifest.connector-start-file-missing";
 const VISIBILITY = "manifest.connector-visibility";
 const SKILL = "manifest.skill-not-in-package";
-const NEW = [IDENTITY, AGENTS, GIT, ACCESS, RETIRED, FOLDER, FIXED, START, VISIBILITY, SKILL];
+const MORE = "manifest.skill-more-than-one";
+const STRAY = "manifest.skill-file-at-another-place";
+const NEW = [IDENTITY, AGENTS, GIT, ACCESS, RETIRED, FOLDER, FIXED, START, VISIBILITY, SKILL, MORE, STRAY];
 const [FIXED_SLUG] = Object.keys(PROTECTED_CONNECTOR_SLUGS);
 const TIMEOUT = 60_000;
 const sdkRoot = fileURLToPath(new URL("../../../", import.meta.url));
@@ -96,6 +99,8 @@ describe.each([["file list", listed], ["repository check", gate]])("%s: each rul
     ["a connector without a start file", { cinatra: { serverEntry: undefined } }, one(START), "the connector names no start file"],
     ["a connector with a scope in package.json", { cinatra: { visibility: "admin" } }, one(VISIBILITY), 'cinatra.visibility is "admin"'],
     ["a skill package without a skill", { kind: "skill", skill: false }, one(SKILL), "must ship exactly one skill bundle (found 0)"],
+    ["a skill package with two skills", { kind: "skill", files: { "skills/other/SKILL.md": SKILL_TEXT } }, one(MORE), "(found 2). The package holds skills/other, skills/sample."],
+    ["a skill package with a SKILL.md at another place", { kind: "skill", files: { "src/SKILL.md": SKILL_TEXT } }, one(STRAY, "src/SKILL.md"), "src/SKILL.md is not at skills/<name>/SKILL.md"],
     ["nothing wrong", {}, []],
   ])("%s", (_name, parts, expected, says = "") => {
     const found = check(packageOf(parts));
@@ -572,43 +577,63 @@ describe("cinatra.visibility", () => {
 
 describe("the skill of a skill package", () => {
   const holding = (paths, more = {}) => packageOf({ kind: "skill", skill: false, files: Object.fromEntries(paths.map((path) => [path, SKILL_TEXT])), ...more });
-  /** What the installation refuses about the package as a whole and about its stray files. */
+  const CODES = { "not-exactly-one-bundle": "count", "stray-skill-md": "stray" };
+  /** What the installation refuses about the number of skills, and about each SKILL.md at another place. */
   const installation = async (files) => {
     const { violations } = await computeSkillPackagingSignals(onDisk(files), { allowlistPolicy: { entries: [] }, ledger: { exceptions: [] }, legacyEmbeddedSkillKeys: new Set() });
-    return violations.filter((v) => v.code === "not-exactly-one-bundle").map((v) => v.message);
+    return violations.filter((v) => CODES[v.code]).map((v) => [CODES[v.code], v.path ?? Number(/\(found (\d+)/.exec(v.message)[1])]).sort();
   };
+  /** The same two facts in the findings of the check. */
+  const checked = (files) =>
+    listed(files).filter((f) => [SKILL, MORE, STRAY].includes(f.rule))
+      .map((f) => (f.rule === STRAY ? ["stray", f.file] : ["count", Number(/\(found (\d+)\)/.exec(f.detail)[1])])).sort();
+  const none = ["count", 0];
+  const stray = (path) => ["stray", path];
 
   it.each([
-    ["no SKILL.md", []],
-    ["a SKILL.md at the root only", ["SKILL.md"]],
-    ["a SKILL.md beside the folders of skills only", ["skills/SKILL.md"]],
-    ["a SKILL.md one folder too deep only", ["skills/a/b/SKILL.md"]],
-    ["a SKILL.md in another folder only", ["src/skills/a/SKILL.md"]],
-    ["a file with a longer name only", ["skills/a/SKILL.md.txt"]],
-    ["a file in other capitals only", ["skills/a/skill.md"]],
-  ])("is missing with %s, and an installation refuses the package with the same sentence", async (_, paths) => {
+    ["no SKILL.md", [], [none]],
+    ["a file with a longer name only", ["skills/a/SKILL.md.txt"], [none]],
+    ["a file in other capitals only", ["skills/a/skill.md"], [none]],
+    ["one skill", [SKILL_FILE], []],
+    ["one skill with files beside it", [SKILL_FILE, "skills/sample/references/guide.md", "skills/README.md"], []],
+    ["one skill, and a file with a longer name", [SKILL_FILE, "docs/MY-SKILL.md", "docs/SKILL.md.txt"], []],
+    ["two skills", [SKILL_FILE, "skills/other/SKILL.md"], [["count", 2]]],
+    ["three skills, one with a blank and one with a letter outside ASCII", ["skills/a/SKILL.md", "skills/\u00e4/SKILL.md", "skills/a b/SKILL.md"], [["count", 3]]],
+    ["a SKILL.md at the root", [SKILL_FILE, "SKILL.md"], [stray("SKILL.md")]],
+    ["a SKILL.md at the root only", ["SKILL.md"], [none, stray("SKILL.md")]],
+    ["a SKILL.md beside the folders of skills", [SKILL_FILE, "skills/SKILL.md"], [stray("skills/SKILL.md")]],
+    ["a SKILL.md below the skill", [SKILL_FILE, "skills/sample/examples/SKILL.md"], [stray("skills/sample/examples/SKILL.md")]],
+    ["a SKILL.md in another folder", [SKILL_FILE, "src/skills/a/SKILL.md"], [stray("src/skills/a/SKILL.md")]],
+    // Alone: beside a folder skills, a disk that takes both names for one would merge the two.
+    ["a SKILL.md in a folder Skills only", ["Skills/a/SKILL.md"], [none, stray("Skills/a/SKILL.md")]],
+    ["two skills and two files at another place", [SKILL_FILE, "skills/other/SKILL.md", "SKILL.md", "docs/SKILL.md"], [["count", 2], stray("SKILL.md"), stray("docs/SKILL.md")]],
+    ["one skill, and one in a folder dist", [SKILL_FILE, "skills/dist/SKILL.md"], []],
+    ["a skill named build only", ["skills/build/SKILL.md"], [none]],
+    ["a skill named Build", ["skills/Build/SKILL.md"], []],
+    ["a SKILL.md of a library", [SKILL_FILE, "node_modules/made-up/SKILL.md", "node_modules/made-up/skills/a/SKILL.md"], []],
+    ["a SKILL.md in a folder that is not entered, deeper", [SKILL_FILE, "src/coverage/a/SKILL.md", ".turbo/SKILL.md", ".next/SKILL.md"], []],
+  ])("with %s the check says what the installation refuses", async (_, paths, expected) => {
     const files = holding(paths);
-    const found = listed(files).filter((f) => NEW.includes(f.rule));
-    expect(ofNew(found)).toEqual(one(SKILL));
-    const [refusal] = await installation(files);
-    expect(refusal).toContain('a kind:"skill" extension must ship EXACTLY ONE skill bundle (found 0)');
-    expect(found[0].detail).toBe(`${NAME}: a kind:"skill" extension must ship exactly one skill bundle (found 0). No file of the package is skills/<name>/SKILL.md. Put the skill there, and publish the folder skills.`);
+    expect(checked(files)).toEqual(expected);
+    expect(await installation(files)).toEqual(expected);
   });
 
-  it("is there with one, and an installation does not miss it", async () => {
-    const files = holding([SKILL_FILE]);
-    expect(ofNew(listed(files))).toEqual([]);
-    expect(await installation(files)).toEqual([]);
+  it("each finding is an error that names what to do", () => {
+    const told = formatFindings(listed(holding([SKILL_FILE, "skills/other/SKILL.md", "SKILL.md"]))).filter((f) => [MORE, STRAY].includes(f.rule));
+    expect(told).toEqual([
+      { rule: STRAY, severity: "error", file: "SKILL.md", message: "SKILL.md is not at skills/<name>/SKILL.md, the one place of a skill, and an installation refuses the package. Take it out, or give it another name.", fix: FIXES[STRAY] },
+      { rule: MORE, severity: "error", file: "package.json", message: `${NAME}: a kind:"skill" extension must ship exactly one skill bundle (found 2). The package holds skills/other, skills/sample. Keep one of them, and publish each other skill as an extension of its own.`, fix: FIXES[MORE] },
+    ]);
   });
 
-  it("a second skill, a stray SKILL.md and an empty file are not judged by this rule", () => {
-    expect(ofNew(listed(holding([SKILL_FILE, "skills/other/SKILL.md", "SKILL.md"])))).toEqual([]);
+  it("the content of the file is not judged", () => {
     expect(ofNew(listed(packageOf({ kind: "skill", files: { [SKILL_FILE]: "" } })))).toEqual([]);
   });
 
   it("the check of a repository reads the files that npm publishes", () => {
     expect(ofNew(gate(holding([SKILL_FILE])))).toEqual([]);
     expect(ofNew(gate(holding([SKILL_FILE], { pkg: { files: ["src", "cinatra"] } })))).toEqual(one(SKILL));
+    expect(ofNew(gate(holding([SKILL_FILE, "tests/SKILL.md"])))).toEqual([]);
   }, TIMEOUT);
 
   it("a package without a name is told so without one", () => {
@@ -618,6 +643,7 @@ describe("the skill of a skill package", () => {
 
   it.each(["agent", "artifact", "connector"])("is not asked of kind %s", (kind) => {
     expect(ofNew(listed(packageOf({ kind })))).toEqual([]);
+    expect(ofNew(listed(packageOf({ kind, files: { "skills/a/SKILL.md": SKILL_TEXT, "skills/b/SKILL.md": SKILL_TEXT, "SKILL.md": SKILL_TEXT } })))).toEqual([]);
   });
 
   it("is asked by the kind the caller accepted the package as", () => {

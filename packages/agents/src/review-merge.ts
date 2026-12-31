@@ -96,9 +96,9 @@ export function mergeReviewLanes(perLane: PerLaneFindings): MergedReviewReport {
  * cinatra#6302 — why the stored review report of an agent creation request
  * does not allow its approval, or null when it does.
  *
- * - `review_report_missing`: the review did not produce a report (the propose
- *   or edit path stored `reviewError`, or no report at all). The request is not
- *   approvable until a review ran.
+ * - `review_report_missing`: the request holds no report of a review that ran to
+ *   its end. It is not approvable until one did. Propose and edit store no such
+ *   request (`reviewFilingRefusal`).
  * - `review_blocked`: the report holds a blocker from the fixed rule check
  *   (a source in BLOCKER_AUTHORIZED_SOURCES). The finding source is read again
  *   here, so a blocker of a review agent never blocks; review agents give
@@ -110,9 +110,14 @@ export type ReviewApprovalRefusal =
   | { code: "review_report_missing"; error: string }
   | { code: "review_blocked"; error: string; blockers: ReviewFinding[] };
 
-export function reviewApprovalRefusal(report: unknown): ReviewApprovalRefusal | null {
+/** Whether a review ran to its end and left its report. */
+function reviewRan(report: unknown): boolean {
   const r = report && typeof report === "object" ? (report as Record<string, unknown>) : null;
-  if (!r || r.reviewError !== undefined || !Array.isArray(r.blockers)) {
+  return r !== null && r.reviewError === undefined && Array.isArray(r.blockers);
+}
+
+export function reviewApprovalRefusal(report: unknown): ReviewApprovalRefusal | null {
+  if (!reviewRan(report)) {
     return {
       code: "review_report_missing",
       error:
@@ -120,7 +125,7 @@ export function reviewApprovalRefusal(report: unknown): ReviewApprovalRefusal | 
         "Reject it with a reason; the author can then edit and resubmit it, which runs the review again.",
     };
   }
-  const blockers = fixedRuleBlockersOf(r);
+  const blockers = fixedRuleBlockersOf(report);
   if (blockers.length === 0) return null;
   const named = blockers.map((b) => `${b.code}: ${b.message}`).join("; ");
   return {
@@ -149,15 +154,27 @@ function fixedRuleBlockersOf(report: unknown): ReviewFinding[] {
 
 /**
  * cinatra#6341 — why a proposal or an edit is not filed: the review that ran
- * on it found a blocker of the fixed rule check. Null when it may be filed:
- * warnings and the review agents' advice never stop the filing, and a review
- * that did not produce a report is left to the approval check above.
+ * on it found a blocker of the fixed rule check, or did not finish. The approval
+ * check above refuses a request without a report whatever an administrator does,
+ * so it would only wait and count among the open submissions (cinatra#8895). Null
+ * when it may be filed: warnings and the review agents' advice never stop the filing.
  *
  * Pure: the caller passes the report of the review it just ran, before it saves.
  */
-export type ReviewFilingRefusal = { code: "review_blocked"; error: string; blockers: ReviewFinding[] };
+export type ReviewFilingRefusal =
+  | { code: "review_blocked"; error: string; blockers: ReviewFinding[] }
+  | { code: "review_report_missing"; error: string };
 
 export function reviewFilingRefusal(report: unknown, filing: "proposal" | "edit"): ReviewFilingRefusal | null {
+  if (!reviewRan(report)) {
+    return {
+      code: "review_report_missing",
+      error:
+        filing === "proposal"
+          ? "This agent was not sent for approval, because its automatic check did not finish. Send it again."
+          : "This edit was not sent for approval, because its automatic check did not finish; the request stays rejected. Send the edit again.",
+    };
+  }
   const blockers = fixedRuleBlockersOf(report);
   if (blockers.length === 0) return null;
   const problems = blockers.map((b) => b.message).join("; ");

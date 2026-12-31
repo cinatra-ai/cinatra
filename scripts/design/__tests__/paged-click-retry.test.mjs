@@ -7,8 +7,9 @@ import { describe, expect, it } from "vitest";
 // cinatra#9014: the design check of the notifications list clicked "Next" once.
 // A first click with no effect left the list on page 1, "Prev" stayed disabled
 // and the step timed out. This suite executes the exact committed steps and
-// retry helpers against deterministic doubles of the pager and of the status
-// select: no page, application, server or database.
+// retry helpers against deterministic doubles of the pager, of the status
+// select and of the connector grid filter: no page, application, server or
+// database.
 const rootPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const contractPath = path.join(rootPath, "tests/e2e/design/conformance/contract.ts");
 const contract = ts.createSourceFile(contractPath, readFileSync(contractPath, "utf8"), ts.ScriptTarget.Latest, true);
@@ -36,6 +37,7 @@ const compiled = ts.transpileModule([
   `const pagePrev = ${step("NOTIFICATIONS_LIST_DRIVER", "actions", "page-prev", "run")};`,
   `const filterStatus = ${step("INSTALLED_EXTENSIONS_FILTER_DRIVER", "actions", "filter-status", "run")};`,
   `const statusViews = ${step("INSTALLED_EXTENSIONS_STATUS_VIEWS_DRIVER", "present")};`,
+  `const errorState = ${step("CONNECTOR_GRID_DRIVER", "states", "error")};`,
 ].join("\n"), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
 }).outputText;
@@ -43,8 +45,9 @@ const compiled = ts.transpileModule([
 const counts = { active: 3, locked: 1, archived: 2, all: 6 };
 const instantiate = new Function(
   "expect", "INSTALLED_LIST_SELECTOR", "SEEDED_INSTALLED_ACTIVE_COUNT", "SEEDED_INSTALLED_LOCKED_COUNT",
-  "SEEDED_INSTALLED_ARCHIVED_COUNT", "SEEDED_INSTALLED_ALL_COUNT",
-  `${compiled}\nreturn { pagePrev, filterStatus, statusViews };`,
+  "SEEDED_INSTALLED_ARCHIVED_COUNT", "SEEDED_INSTALLED_ALL_COUNT", "CONNECTOR_CARD_SELECTOR",
+  "SEEDED_CONNECTOR_ERROR_SLUG",
+  `${compiled}\nreturn { pagePrev, filterStatus, statusViews, errorState };`,
 );
 
 // A simulated clock: a failed wait, or a click on a control that cannot be
@@ -89,6 +92,9 @@ function browser() {
         check(!actual.disabled(), options, "the control stayed disabled");
       },
       async toBeVisible() {},
+      async toBeDisabled(options) {
+        check(actual.disabled(), options, "the control stayed enabled");
+      },
       async toHaveAttribute(name, value, options) {
         check(actual.attribute(name) === value, options, `${name} is not ${value}`);
       },
@@ -99,19 +105,22 @@ function browser() {
         check(pattern.test(actual.url()), options, `the address does not match ${pattern}`);
       },
       not: {
+        async toHaveAttribute(name, value, options) {
+          check(actual.attribute(name) !== value, options, `${name} is ${value}`);
+        },
         async toHaveURL(pattern, options) {
           check(!pattern.test(actual.url()), options, `the address matches ${pattern}`);
         },
       },
     };
   };
-  const run = (name, ...args) => instantiate(browserExpect, "[row]", counts.active, counts.locked, counts.archived, counts.all)[name](...args);
+  const run = (name, ...args) => instantiate(browserExpect, "[row]", counts.active, counts.locked, counts.archived, counts.all, "[card]", "broken")[name](...args);
   return { run, waitThenFail, retries, elapsed: () => elapsed };
 }
 
 // The pager of the list harness: two pages, "Prev" disabled on the first and
 // "Next" on the last. The first `lost` clicks on "Next" have no effect.
-function pager({ lost = 0 } = {}) {
+function pager({ lost = 0, lostPrev = 0 } = {}) {
   const sim = browser();
   let page = 1;
   let outcome = "idle";
@@ -130,6 +139,7 @@ function pager({ lost = 0 } = {}) {
     outcome = "paged";
   });
   const prev = button("prev", () => page <= 1, () => {
+    if (clicks.prev <= lostPrev) return;
     page = 1;
     outcome = "paged";
   });
@@ -205,6 +215,14 @@ describe("the pager step of the notifications list", () => {
     expect(h.clicks).toEqual({ next: 1, prev: 1 });
   });
 
+  // "Next" has already set the outcome, so only the page shows a lost "Prev".
+  it("clicks Prev again when its first click has no effect", async () => {
+    const h = pager({ lostPrev: 1 });
+    await expect(h.step()).resolves.toBeUndefined();
+    expect(h.clicks).toEqual({ next: 1, prev: 2 });
+    expect(h.page()).toBe(1);
+  });
+
   it("still fails, inside the time limit, when Next never turns the page", async () => {
     const h = pager({ lost: Infinity });
     await expect(h.step()).rejects.toThrow("the control stayed disabled");
@@ -238,5 +256,37 @@ describe("the status view picks of the installed list", () => {
     expect(h.elapsed()).toBeGreaterThanOrEqual(30_000);
     expect(h.elapsed()).toBeLessThan(45_000);
     expect(h.tab()).toBe("active");
+  });
+});
+
+// The connector grid: it opens on All, where the card with the broken probe
+// already shows beside the connected cards. The first `lost` clicks on the
+// Disconnected filter have no effect.
+function connectorGrid({ lost = 0 } = {}) {
+  const sim = browser();
+  let filtered = false;
+  let clicks = 0;
+  const toggle = {
+    async click() {
+      clicks += 1;
+      if (clicks > lost) filtered = true;
+    },
+  };
+  const badge = { attribute: () => "Not connected" };
+  const errorCard = { attribute: () => null, locator: () => badge };
+  const connected = { count: () => (filtered ? 0 : 2) };
+  const root = {
+    getByRole: () => toggle,
+    locator: (selector) => (selector === "[card][data-connected]" ? connected : errorCard),
+  };
+  return { ...sim, clicks: () => clicks, filtered: () => filtered, step: () => sim.run("errorState", {}, root) };
+}
+
+describe("the error state of the connector grid", () => {
+  it("clicks the filter again when its first click has no effect", async () => {
+    const h = connectorGrid({ lost: 1 });
+    await expect(h.step()).resolves.toBeUndefined();
+    expect(h.clicks()).toBe(2);
+    expect(h.filtered()).toBe(true);
   });
 });

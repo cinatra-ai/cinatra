@@ -110,6 +110,7 @@ import {
 } from "./lib/conformance-rules.mjs";
 import { connectorArtifactBorder } from "../../packages/extensions/check/src/connector-border.mjs";
 import { manifestValueFindings } from "../../packages/extensions/check/src/manifest-values.mjs";
+import { PINNED_MODEL_FACTS } from "../../packages/extensions/check/src/model-provider-facts.mjs";
 import { fileNameCaseFindings } from "../../packages/extensions/check/src/file-name-case.mjs";
 import { contextPortFindings, fsAndEnvFindings, importFindings } from "../../packages/extensions/check/src/source-rules.mjs";
 import { stripComments } from "../audit/lib/strip-comments.mjs";
@@ -800,7 +801,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // The text of a file without its comments, as the rules over the source text read it.
   const readCode = (rel) => stripComments(readFileSync(join(packageDir, rel), "utf8"));
 
-  const findings = [
+  let findings = [
     ...importFindings(pkg, publishedSource, readCode, rules),
     ...checkManifest(packageDir, pkg, rules, { packed: packlist }),
     ...contextPortFindings(folderTree(packageDir, packlist), pkg, readCode, rules),
@@ -835,6 +836,10 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // cinatra#3828: the root README.md by the README contract.
     ...readmeFindings(pkg, (rel) => readFileSync(join(packageDir, rel), "utf8")),
   ];
+  // One by one: a call takes only so many arguments, and a rule can find more than that in one file.
+  const add = (found) => {
+    for (const f of found) findings.push(f);
+  };
   // cinatra#5331: the UI imports role rule reads the files core's own reader
   // reads: every regular file of the package tree (core reads every entry of
   // the pinned commit), `dist/` and `build/` included, not only what is
@@ -848,32 +853,34 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // cinatra#7010: a file whose path differs from an expected one only in capitals,
     // among the regular files of the tree and among the published ones. Where npm
     // gives no list, every file counts as published, as at install. It stands first.
-    findings.unshift(...fileNameCaseFindings(pkg, namedFiles, { published: packlist.files ?? namedFiles, readme: true, readText }));
+    findings = [...fileNameCaseFindings(pkg, namedFiles, { published: packlist.files ?? namedFiles, readme: true, readText }), ...findings];
     // A definition behind a linked folder makes the package an agent for this rule too (cinatra#3828).
     const linkedDefinition = AGENT_DEFINITION_PATHS.filter((p) => !regularFiles.includes(p) && existsSync(join(packageDir, p)));
-    findings.push(...uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
+    add(uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
     const packed = new Set(published);
     const serverEntry = declaredServerEntry(pkg)?.rel;
     const connectorFiles = regularFiles.filter((rel) => rel.startsWith("src/") || packed.has(rel) || rel === serverEntry);
-    findings.push(...connectorWorkFindings(pkg, connectorFiles, readText));
+    add(connectorWorkFindings(pkg, connectorFiles, readText));
     // cinatra#3828: what the install or the loader refuses in any package (the manifest's
     // dependencies, ports, server entry, setup form, artifact descriptor; a host peer at run time).
-    findings.push(...checkManifestShape(pkg, regularFiles, rules), ...hostPeerValueImportFindings(pkg, regularFiles, readText));
+    add(checkManifestShape(pkg, regularFiles, rules));
+    add(hostPeerValueImportFindings(pkg, regularFiles, readText));
     // The third list is the one of the UI dependency rule, so both say the same of a package.
-    findings.push(...sdkCopyFindings(pkg, published, regularFiles));
+    add(sdkCopyFindings(pkg, published, regularFiles));
     // cinatra#7704: what package.json and cinatra/config.json say alone, and the names in the
     // published folder for migrations.
-    findings.push(...manifestValueFindings(pkg, readText, rules, published));
-    findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
+    add(manifestValueFindings(pkg, readText, rules, published));
+    add(sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
     // cinatra#3828: five more role rules (extension tool steps, UI dependencies, HITL
     // declarations outside an agent, design primitive copies, screen files of a skill or workflow).
-    findings.push(...checkMoreRoleRules(pkg, regularFiles, readText));
+    add(checkMoreRoleRules(pkg, regularFiles, readText, undefined, PINNED_MODEL_FACTS));
     // cinatra#3828: an agent ships no program file, declared or not.
-    findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, published)));
-    // cinatra#7020: what an installation refuses in the agent's flow document, as warnings.
-    findings.push(...agentFlowFindings(pkg, regularFiles, readText, rules));
+    add(programFileInAgentFindings(pkg, agentShippedFiles(packageDir, published)));
+    // cinatra#7020: what the app refuses in the agent's flow document, as warnings. A draft
+    // that is not published, for example beside an assistant, is no part of the package.
+    add(agentFlowFindings(pkg, regularFiles.filter((rel) => packed.has(rel)), readText, rules));
     // cinatra#7909: one item gets one review and one publish card, and the card shows the item.
-    findings.push(...flowStepFindings(pkg, regularFiles, readText, recordedFlowSteps()));
+    add(flowStepFindings(pkg, regularFiles, readText, recordedFlowSteps()));
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;
@@ -888,7 +895,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;
   }
-  findings.push(...border.findings);
+  add(border.findings);
   const borderNotes = border.stale.map((s) => ({
     rule: s.rule,
     file: s.file,
@@ -950,32 +957,38 @@ async function main() {
       result = await checkBaselineAgainstBase();
     } catch (err) {
       console.error(`::error::extension-conformance-gate: ${BASELINE_REL} is not a readable list: ${err?.message ?? err}`);
-      process.exit(2);
+      process.exitCode = 2;
+      return;
     }
     for (const line of result.lines) (result.ok ? console.log : console.error)(line);
-    process.exit(result.ok ? 0 : 1);
+    process.exitCode = result.ok ? 0 : 1;
+    return;
   }
   if (!args.package) {
     console.error("usage: node conformance-gate.mjs --package <dir> [--sdk-root <dir>] [--json] [--strict] | --list-against-base");
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
   const packageDir = resolve(args.package);
   if (!existsSync(packageDir) || !statSync(packageDir).isDirectory()) {
     console.error(`::error::extension-conformance-gate: package dir does not exist: ${packageDir}`);
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
 
   const result = runConformanceGate({ packageDir, sdkRoot: args.sdkRoot, strict: args.strict });
   if (result.infra) {
     console.error(`::error::extension-conformance-gate: ${result.message}`);
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
   if (args.json) {
     console.log(JSON.stringify(result, null, 2));
   } else {
     printHumanReport(result);
   }
-  process.exit(result.conform ? 0 : 1);
+  // No process.exit: it would drop the output that a pipe has not taken yet.
+  process.exitCode = result.conform ? 0 : 1;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

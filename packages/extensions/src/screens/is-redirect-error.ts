@@ -6,7 +6,7 @@
 // action inside try/catch must re-throw this sentinel so Next.js performs the
 // navigation — catching it as a "failure" would show a false error toast on a
 // SUCCESSFUL operation (e.g. a successful install that redirects to
-// /configuration/extensions). This is the same predicate used across the host
+// /configuration/extensions/installations). This is the same predicate used across the host
 // app (save-development-form.tsx, new-project-form.tsx); extracted here as a
 // pure, non-"use client" module so it is directly unit-testable.
 export function isRedirectError(error: unknown): boolean {

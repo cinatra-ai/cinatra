@@ -238,7 +238,6 @@ export type {
 export { compileWorkflow } from "./compiler";
 export {
   approveReviewTask,
-  rejectReviewTask,
   forkRegistryEntry,
   runFromRegistry,
   updateBindingPermission,

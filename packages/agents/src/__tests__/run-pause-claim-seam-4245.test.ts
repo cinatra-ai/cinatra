@@ -464,14 +464,19 @@ describe("the setup resume (a direct status writer)", () => {
         };
       },
     });
-    const tx = wrapTxWithOrgWriteKernel({ update, execute: async () => ({ rows: [] }) }, answers);
+    // The locked read of the run, and the read of its publish decisions, of which it has none (cinatra#6469).
+    const select = () => ({ from: () => ({ where: () => ({
+      for: async () => [{ id: RUN, status: "pending_approval", a2aTaskId: null, pauseGeneration: 1 }],
+      orderBy: () => ({ limit: async () => [] }),
+    }) }) });
+    const tx = wrapTxWithOrgWriteKernel({ select, update, execute: async () => ({ rows: [] }) }, answers);
     const db = { transaction: async <R,>(fn: (t: typeof tx) => Promise<R>) => fn(tx) } as unknown as OrgWriteDb<OrgWriteTx>;
     return { db, rec };
   }
 
   it("clears the claim and lands only on a free pause", async () => {
     const { db, rec } = setupDb({ organization: { archivedAt: null, archiveEpoch: 0 } });
-    await resumeRunFromSetupApproval(RUN, null, SESSION, { db });
+    await resumeRunFromSetupApproval(RUN, null, SESSION, { db, readAt: { pauseGeneration: 1 } });
     expect(rec.set[0]).toMatchObject({
       status: "queued",
       pauseClaimToken: null,

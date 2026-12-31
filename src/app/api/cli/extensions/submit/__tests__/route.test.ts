@@ -164,6 +164,34 @@ describe("POST /api/cli/extensions/submit", () => {
       expect(await res.json()).toEqual({ error: "The package is larger than the 7 MB limit." });
     });
 
+    // A package of exactly `size` bytes, as the command line sends it.
+    const carrying = (size: number, wrap = false) => {
+      const base64 = Buffer.alloc(size, 1).toString("base64");
+      return {
+        ...SUBMISSION,
+        artifact_size_bytes: size,
+        tarball_base64: wrap ? base64.replace(/.{76}/g, "$&\n") : base64,
+      };
+    };
+
+    it("refuses a package one byte above the package limit and calls nothing", async () => {
+      // The stated size is the caller's word; the route measures the package.
+      const res = await POST(post({ ...carrying(MAX_SUBMIT_PACKAGE_BYTES + 1), artifact_size_bytes: 4 }));
+      expect(res.status).toBe(413);
+      expect(await res.json()).toEqual({ error: "The package is larger than the 16 MB limit." });
+      expect(stub.calls).toEqual([]);
+    });
+
+    it.each([
+      ["on one line", false],
+      ["on wrapped lines", true],
+    ])("sends on a package of exactly the package limit, %s", async (_form, wrap) => {
+      const body = carrying(MAX_SUBMIT_PACKAGE_BYTES, wrap);
+      const res = await POST(post(body));
+      expect(res.status).toBe(200);
+      expect(stub.calls.map((call) => call.args)).toEqual([body]);
+    });
+
     it("leaves more than 1 MB of room in the body limit for a package at its limit in base64", () => {
       const packageAsBase64 = 4 * Math.ceil(MAX_SUBMIT_PACKAGE_BYTES / 3);
       expect(MAX_SUBMIT_BODY_BYTES).toBeGreaterThan(packageAsBase64 + 1024 * 1024);
