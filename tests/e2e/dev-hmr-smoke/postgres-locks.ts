@@ -8,7 +8,9 @@ const STATEMENT_KIND = String.raw`(?:^|;)\s*((?:alter|create|drop)\s+(?:unique\s
 // Every lock a session waits for, and every lock held on the same object. A lock
 // that is not on a relation (an advisory lock, a transaction) shows its type in
 // brackets. The statement of a holder is the last one its session sent; it need
-// not be the one that took the lock.
+// not be the one that took the lock. A prepared transaction has no session; its
+// locks count too, with the statement "other". Equal lines are one line. The
+// query has no row limit: the caller cuts, and says how many lines it left out.
 const LOCKS_QUERY = `
   select distinct
     case when l.granted then 'holds' else 'waits' end as state,
@@ -22,7 +24,7 @@ const LOCKS_QUERY = `
   left join pg_stat_activity a on a.pid = l.pid
   left join pg_class c on c.oid = l.relation
     and l.database in (0, (select oid from pg_database where datname = current_database()))
-  where l.pid <> pg_backend_pid()
+  where l.pid is distinct from pg_backend_pid()
     and exists (
       select 1 from pg_locks w
       where not w.granted
@@ -30,8 +32,7 @@ const LOCKS_QUERY = `
           is not distinct from
             (l.locktype, l.database, l.relation, l.page, l.tuple, l.virtualxid, l.transactionid, l.classid, l.objid, l.objsubid)
     )
-  order by state, relation, mode
-  limit 40`;
+  order by state, relation, mode`;
 
 /** Reads the locks once, over a connection of its own with short limits. */
 export async function readPostgresLocks(): Promise<LockLine[]> {

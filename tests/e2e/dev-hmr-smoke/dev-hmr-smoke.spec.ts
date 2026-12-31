@@ -136,10 +136,11 @@ async function checkSurface(page: Page, route: string, navigationTimeout: number
   let response: Response | null = null;
   // Right after the edit, goto can end at the visited page and still return no
   // response, although the page's document was answered. The status is then read
-  // from the answer to that document, as the browser received it.
+  // from the answer to that document, as the browser received it. A document of
+  // a frame inside the page does not count.
   let documentAnswer: Response | null = null;
   const keepDocumentAnswer = (answer: Response) => {
-    if (answer.request().resourceType() !== "document") return;
+    if (answer.request().resourceType() !== "document" || answer.frame() !== page.mainFrame()) return;
     if (new URL(answer.url()).pathname === route) documentAnswer = answer;
   };
   page.on("response", keepDocumentAnswer);
@@ -173,7 +174,7 @@ async function visitInOwnTab(context: BrowserContext, route: string, navigationT
   }
 }
 
-async function walk(context: BrowserContext, phase: SmokePhase, routes: readonly string[], deadline: number, visitedRoutes: Set<string>): Promise<string[]> {
+async function walk(context: BrowserContext, phase: SmokePhase, routes: readonly string[], deadline: number, visitedRoutes: Set<string>, readings: Promise<void>[]): Promise<string[]> {
   return withSmokeResourcePhase(phase, () => walkSmokeSurfaces({
     phase,
     routes,
@@ -183,10 +184,12 @@ async function walk(context: BrowserContext, phase: SmokePhase, routes: readonly
     // Bound the entire visit, including body/shadow-root inspection. A stuck
     // evaluate must fail the smoke while there is still time to retain a trace.
     // A visit over ten seconds also prints the locks in the database, once
-    // (cinatra#8966: a stalled visit that ends in a 404). It decides nothing.
+    // (cinatra#8966: a stalled visit that ends in a 404). It decides nothing and
+    // the walk does not wait for it.
     check: (route, timeoutMs) => withSlowVisitReading({
       read: readPostgresLocks,
       print: (reading) => process.stdout.write(`[hmr-smoke] ${JSON.stringify({ phase, route, state: "slow", ...reading })}\n`),
+      pending: (reading) => readings.push(reading),
       visit: () => test.step(`${phase}: ${route}`, async () => {
         if (phase !== "precompile") return visitInOwnTab(context, route, timeoutMs);
         // Use the authenticated browser context to compile cold routes before
@@ -206,6 +209,11 @@ async function walk(context: BrowserContext, phase: SmokePhase, routes: readonly
 // ---------------------------------------------------------------------------
 
 test.describe("warm dev-session HMR smoke", () => {
+  // The lock readings that may still run when the walk is over. Their lines are
+  // waited for here, outside the walk's budget: at most five seconds, their limit.
+  const readings: Promise<void>[] = [];
+  test.afterEach(async () => { await Promise.all(readings); });
+
   test("every visited route answers at its own address, without an error marker, before and after a server-action module is edited", async ({ context }) => {
     const deadline = performance.now() + SMOKE_WALK_BUDGET_MS;
     const visitedRoutes = new Set<string>();
@@ -223,11 +231,11 @@ test.describe("warm dev-session HMR smoke", () => {
     // Precompilation and both walks share 540s, leaving 60s of the test budget
     // for failure reporting and cleanup rather than losing the trace to the job
     // limit. Two sampled setup routes avoid compiling four separate setup pages.
-    const entryFailures = await walk(context, "warm", SURFACES.slice(0, 1), deadline, visitedRoutes);
+    const entryFailures = await walk(context, "warm", SURFACES.slice(0, 1), deadline, visitedRoutes, readings);
     expect(entryFailures, `cold-entry floor failures:\n${entryFailures.join("\n")}`).toEqual([]);
-    const precompileFailures = await walk(context, "precompile", SURFACES.slice(1), deadline, visitedRoutes);
+    const precompileFailures = await walk(context, "precompile", SURFACES.slice(1), deadline, visitedRoutes, readings);
     expect(precompileFailures, `bounded precompile failures:\n${precompileFailures.join("\n")}`).toEqual([]);
-    const warmFailures = await walk(context, "warm", SURFACES.slice(1), deadline, visitedRoutes);
+    const warmFailures = await walk(context, "warm", SURFACES.slice(1), deadline, visitedRoutes, readings);
     expect(warmFailures, `warm-walk floor failures (baseline broken, independent of HMR):\n${warmFailures.join("\n")}`).toEqual([]);
 
     // 2. EDIT — benign, restored change of the server-action module.
@@ -246,7 +254,7 @@ test.describe("warm dev-session HMR smoke", () => {
       // 3. RE-WALK — request a setup route FIRST, because it
       // imports the edited module, and assert the floor on that response itself:
       // an HTTP 5xx or an error marker there is not lost behind a later visit.
-      reWalkFailures = await walk(context, "post-recompile", [...CONNECTOR_SETUP_ROUTES, "/connectors", "/agents"], deadline, visitedRoutes);
+      reWalkFailures = await walk(context, "post-recompile", [...CONNECTOR_SETUP_ROUTES, "/connectors", "/agents"], deadline, visitedRoutes, readings);
     } finally {
       writeFileSync(ACTION_FILE, original, "utf8");
     }

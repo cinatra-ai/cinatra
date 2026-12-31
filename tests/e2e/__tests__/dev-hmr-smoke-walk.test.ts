@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  LOCK_LINE_LIMIT,
   selectConnectorSetupRoutes,
   SMOKE_WALK_BUDGET_MS,
   visitProblem,
   walkSmokeSurfaces,
   withSlowVisitReading,
+  type LockLine,
   type SmokeVisit,
 } from "../dev-hmr-smoke/smoke-walk";
 
@@ -115,12 +117,25 @@ describe("the decision on one browser visit", () => {
       .toBe("ended at /configuration/marketplace instead of the visited address");
   });
 
+  // One row for each wait of each kind of browser visit (the table at
+  // visitProblem): the page moves to another address during that wait.
   // red-first-expect: is not a function
-  it("fails when the page moves on after its answer", async () => {
-    let url = at("/agents");
-    const errorMarker = async () => { url = at("/sign-in"); return null; };
-    expect(await visitProblem({ route: "/agents", status: 200, finalUrl: () => url, errorMarker }))
-      .toBe("ended at /sign-in instead of the visited address");
+  it.each([
+    ["page", "document"], ["page", "marker"],
+    ["setup page", "document"], ["setup page", "tab"], ["setup page", "marker"],
+  ])("fails when a %s moves on during the wait for the %s", async (kind, wait) => {
+    const route = kind === "page" ? "/agents" : setupRoute;
+    // Another connector's setup page: it answers and shows a Setup tab too.
+    const elsewhere = at("/connectors/example/b/setup");
+    let url = wait === "document" ? elsewhere : at(route);
+    const during = <T,>(name: string, value: T) => async () => { if (name === wait) url = elsewhere; return value; };
+    expect(await visitProblem({
+      route,
+      status: 200,
+      finalUrl: () => url,
+      errorMarker: during("marker", null),
+      ...(kind === "page" ? {} : { setupTabVisible: during("tab", true) }),
+    })).toBe("ended at /connectors/example/b/setup instead of the visited address");
   });
 
   // red-first-expect: is not a function
@@ -130,16 +145,19 @@ describe("the decision on one browser visit", () => {
   });
 
   // red-first-expect: is not a function
-  it("names an error marker before it looks for the tab", async () => {
-    const setupTabVisible = vi.fn(async () => false);
-    expect(await visitProblem(setupVisit({ errorMarker: async () => "Build Error", setupTabVisible })))
-      .toBe('rendered error surface ("Build Error")');
-    expect(setupTabVisible).not.toHaveBeenCalled();
+  it("sees an error marker that comes up during the wait for the tab, and names it first", async () => {
+    for (const tab of [true, false]) {
+      let marker: string | null = null;
+      const setupTabVisible = async () => { marker = "Build Error"; return tab; };
+      expect(await visitProblem(setupVisit({ errorMarker: async () => marker, setupTabVisible })))
+        .toBe('rendered error surface ("Build Error")');
+    }
   });
 });
 
 describe("the lock reading of a slow visit", () => {
   const lock = { state: "holds" as const, mode: "AccessExclusiveLock", relation: "example", statement: "ALTER TABLE" };
+  const pending = () => undefined;
   const after = <T,>(ms: number, value: T) => new Promise<T>((done) => setTimeout(() => done(value), ms));
 
   beforeEach(() => { vi.useFakeTimers(); });
@@ -149,7 +167,7 @@ describe("the lock reading of a slow visit", () => {
   it("reads nothing for a visit within ten seconds", async () => {
     const read = vi.fn(async () => [lock]);
     const print = vi.fn();
-    const result = withSlowVisitReading({ visit: () => after(9_999, "answer"), read, print });
+    const result = withSlowVisitReading({ visit: () => after(9_999, "answer"), read, print, pending });
     await vi.advanceTimersByTimeAsync(60_000);
     expect(await result).toBe("answer");
     expect(read).not.toHaveBeenCalled();
@@ -160,7 +178,7 @@ describe("the lock reading of a slow visit", () => {
   it("reads once for a longer visit and prints the four named fields only", async () => {
     const read = vi.fn(async () => [{ ...lock, query: "secret text" }]);
     const print = vi.fn();
-    const result = withSlowVisitReading({ visit: () => after(34_000, "HTTP 404"), read, print });
+    const result = withSlowVisitReading({ visit: () => after(34_000, "HTTP 404"), read, print, pending });
     await vi.advanceTimersByTimeAsync(34_000);
     expect(await result).toBe("HTTP 404");
     expect(read).toHaveBeenCalledTimes(1);
@@ -168,12 +186,50 @@ describe("the lock reading of a slow visit", () => {
   });
 
   // red-first-expect: is not a function
-  it("gives up a reading that hangs and keeps the result", async () => {
+  it("spends no time of the walk on a reading that hangs, and still prints its end", async () => {
     const print = vi.fn();
-    const result = withSlowVisitReading({ visit: () => after(10_001, null), read: () => new Promise(() => undefined), print });
-    await vi.advanceTimersByTimeAsync(15_000);
-    expect(await result).toBeNull();
+    const readings: Promise<void>[] = [];
+    const started = Date.now();
+    const now = () => Date.now() - started;
+    const visits: [string, number, number][] = [];
+    const walk = walkSmokeSurfaces({
+      phase: "warm", routes: ["/connectors", "/agents"], visitedRoutes: new Set<string>(), deadline: 20_000, now, report: () => undefined,
+      check: (route, budgetMs) => {
+        visits.push([route, now(), budgetMs]);
+        return withSlowVisitReading({
+          visit: () => after(route === "/connectors" ? 10_001 : 10, null),
+          read: () => new Promise(() => undefined), print, pending: (reading) => readings.push(reading),
+        });
+      },
+    });
+    await vi.advanceTimersByTimeAsync(10_100);
+    // The second visit starts at once, with all that the first one left.
+    const failures = await Promise.race([walk, Promise.resolve().then(() => ["the walk still waits"])]);
+    expect(failures.join()).toBe("");
+    expect(visits).toEqual([["/connectors", 0, 20_000], ["/agents", 10_001, 9_999]]);
+    expect(print).not.toHaveBeenCalled();
+    expect(readings).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(4_900);
+    await Promise.all(readings);
     expect(print.mock.calls).toEqual([[{ unread: "TIME_LIMIT" }]]);
+  });
+
+  // red-first-expect: is not a function
+  it("prints waiting locks first and says how many lines it left out", async () => {
+    const line = (state: LockLine["state"], n: number) => ({ ...lock, state, relation: `r${n}` });
+    const holders = Array.from({ length: LOCK_LINE_LIMIT }, (_, n) => line("holds", n));
+    const waiters = [line("waits", 1), line("waits", 2)];
+    for (const [rows, printed] of [
+      [[...holders, ...waiters], { locks: [...waiters, ...holders.slice(0, -2)], leftOut: 2 }],
+      [[...holders.slice(2), ...waiters], { locks: [...waiters, ...holders.slice(2)] }],
+      [Array.from({ length: LOCK_LINE_LIMIT + 5 }, (_, n) => line("waits", n)), { locks: Array.from({ length: LOCK_LINE_LIMIT }, (_, n) => line("waits", n)), leftOut: 5 }],
+    ] as const) {
+      const print = vi.fn();
+      const result = withSlowVisitReading({ visit: () => after(11_000, null), read: async () => [...rows], print, pending });
+      await vi.advanceTimersByTimeAsync(11_000);
+      await result;
+      expect(print.mock.calls).toEqual([[printed]]);
+    }
   });
 
   // red-first-expect: is not a function
@@ -182,7 +238,7 @@ describe("the lock reading of a slow visit", () => {
     [new Error("role example at host example"), "no code"],
   ])("prints no error message when the reading fails", async (error, unread) => {
     const print = vi.fn();
-    const result = withSlowVisitReading({ visit: () => after(20_000, null), read: async () => { throw error; }, print });
+    const result = withSlowVisitReading({ visit: () => after(20_000, null), read: async () => { throw error; }, print, pending });
     await vi.advanceTimersByTimeAsync(20_000);
     expect(await result).toBeNull();
     expect(print.mock.calls).toEqual([[{ unread }]]);
@@ -191,7 +247,7 @@ describe("the lock reading of a slow visit", () => {
   // red-first-expect: is not a function
   it("keeps the error of a visit that throws", async () => {
     const visit = async () => { await after(12_000, null); throw new Error("visit failed"); };
-    const outcome = expect(withSlowVisitReading({ visit, read: async () => [], print: () => undefined })).rejects.toThrow("visit failed");
+    const outcome = expect(withSlowVisitReading({ visit, read: async () => [], print: () => undefined, pending })).rejects.toThrow("visit failed");
     await vi.advanceTimersByTimeAsync(12_000);
     await outcome;
   });

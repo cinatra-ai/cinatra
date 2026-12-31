@@ -27,24 +27,33 @@ export type SmokeVisit = {
  * it asked for. A setup route passes `setupTabVisible`: its page also shows the
  * tab named exactly "Setup". A 404, the marketplace and the install and rebuild
  * notices draw no such tab.
+ *
+ * Where the visit ended is read once, after the last wait on the visited page.
+ * The waits, in order:
+ *
+ *   page         document, error marker (page text, then dev overlay)
+ *   setup page   document, Setup tab, error marker (page text, then dev overlay)
+ *
+ * A page that moves to another address during any of them fails. A move after
+ * the last wait, while the earlier tabs close, is not seen. A precompile request
+ * is no browser visit: only its status counts, and the walk visits the same
+ * routes in the browser afterwards.
  */
 export async function visitProblem(visit: {
   route: string;
   status: number;
-  /** Read after the marker, so that a late move to another page is seen. */
+  /** Read once, after every wait below. */
   finalUrl: () => string;
   errorMarker: () => Promise<string | null>;
   setupTabVisible?: () => Promise<boolean>;
 }): Promise<string | null> {
   if (visit.status < 200 || visit.status > 299) return `HTTP ${visit.status}`;
+  const tabVisible = visit.setupTabVisible ? await visit.setupTabVisible() : true;
   const marker = await visit.errorMarker();
   if (marker) return `rendered error surface ("${marker}")`;
   const finalPath = new URL(visit.finalUrl()).pathname;
   if (finalPath !== visit.route) return `ended at ${finalPath} instead of the visited address`;
-  if (visit.setupTabVisible && !(await visit.setupTabVisible())) {
-    return 'no visible tab named "Setup" on the setup page';
-  }
-  return null;
+  return tabVisible ? null : 'no visible tab named "Setup" on the setup page';
 }
 
 export async function walkSmokeSurfaces(options: {
@@ -89,20 +98,37 @@ export async function walkSmokeSurfaces(options: {
 /** One lock as the smoke prints it. No statement text, parameter or user name. */
 export type LockLine = { state: "holds" | "waits"; mode: string; relation: string; statement: string };
 
+/** The most lock lines one reading prints. */
+export const LOCK_LINE_LIMIT = 40;
+
+/** What one reading prints. `leftOut` counts the lines above the limit. */
+export type LockReading = { locks: LockLine[]; leftOut?: number } | { unread: string };
+
+/** The waiting locks first, then the others; a cut is named, never silent. */
+function lockReading(lines: readonly LockLine[]): LockReading {
+  const ordered = [...lines.filter((line) => line.state === "waits"), ...lines.filter((line) => line.state !== "waits")];
+  const locks = ordered.slice(0, LOCK_LINE_LIMIT)
+    .map(({ state, mode, relation, statement }) => ({ state, mode, relation, statement }));
+  return ordered.length > locks.length ? { locks, leftOut: ordered.length - locks.length } : { locks };
+}
+
 /**
  * Runs one visit. When it lasts longer than `afterMs`, `read` is asked once for
- * the locks in the database and the answer is printed. The reading has its own
- * limit and never changes the result of the visit. A failed reading prints an
- * error code at most, because an error message can name the connection.
+ * the locks in the database and the answer is printed. The reading never changes
+ * the result of the visit and never holds it up: it has a limit of its own (five
+ * seconds from its start), and the visit returns while it still runs. `pending`
+ * receives it, so that the caller can wait for its line once the walk is over.
+ * A failed reading does not reject. It prints an error code at most, because an
+ * error message can name the connection.
  */
 export async function withSlowVisitReading<T>(options: {
   visit: () => Promise<T>;
   read: () => Promise<LockLine[]>;
-  print: (reading: { locks: LockLine[] } | { unread: string }) => void;
+  print: (reading: LockReading) => void;
+  pending: (reading: Promise<void>) => void;
   afterMs?: number;
   limitMs?: number;
 }): Promise<T> {
-  let reading: Promise<void> | undefined;
   const readOnce = async () => {
     let limit: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -112,7 +138,7 @@ export async function withSlowVisitReading<T>(options: {
           limit = setTimeout(() => reject({ code: "TIME_LIMIT" }), options.limitMs ?? 5_000);
         }),
       ]);
-      options.print({ locks: locks.map(({ state, mode, relation, statement }) => ({ state, mode, relation, statement })) });
+      options.print(lockReading(locks));
     } catch (err) {
       const code = (err as { code?: unknown } | null)?.code;
       options.print({ unread: typeof code === "string" && /^[A-Z0-9_]+$/.test(code) ? code : "no code" });
@@ -120,11 +146,10 @@ export async function withSlowVisitReading<T>(options: {
       clearTimeout(limit);
     }
   };
-  const start = setTimeout(() => { reading = readOnce(); }, options.afterMs ?? 10_000);
+  const start = setTimeout(() => options.pending(readOnce()), options.afterMs ?? 10_000);
   try {
     return await options.visit();
   } finally {
     clearTimeout(start);
-    await reading;
   }
 }
