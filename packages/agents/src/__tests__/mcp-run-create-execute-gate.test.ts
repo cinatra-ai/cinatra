@@ -502,6 +502,8 @@ describe("agent_run records its verified starter independently of an orchestrato
       expect(input).toHaveProperty("launchScopeAnchor", null);
       expect(input).toMatchObject({ startedByRunId: "curator-3749" });
       expect(input).not.toHaveProperty("parentRunId");
+      // The creation reads the place of the run named here, so none is handed over (cinatra#7659).
+      expect(input).not.toHaveProperty("parentOboCeiling");
     }
   });
 
