@@ -116,6 +116,21 @@ ON CONFLICT (org_id, artifact_id, representation_revision_id,
   });
 }
 
+/** The lock of one referrer, held until the transaction ends. A transaction that writes
+ *  the pins of a chat takes it FIRST, then the pins, then the chat, then its messages and
+ *  its pauses: a save and a delete of one chat then run one after the other, and neither
+ *  finds a pin that the other adds meanwhile (cinatra#7807). It names no organization,
+ *  because one chat can hold the pins of several. */
+export function buildReferrerLockQuery(
+  referrerKind: ReferrerKind,
+  referrerId: string,
+): { text: string; values: unknown[] } {
+  return {
+    text: `SELECT pg_advisory_xact_lock(hashtext($1 || ':' || $2))`,
+    values: [referrerKind, referrerId],
+  };
+}
+
 /** Sync the pin set for a given referrer to EXACTLY the supplied
  *  refs. Inserts any new ones; DELETES any rows for the referrer
  *  whose (artifact_id, representation_revision_id) tuple is no
@@ -142,10 +157,7 @@ export function buildArtifactRefSyncQueries(input: {
     (r) => `${r.artifactId}::${r.representationRevisionId}`,
   );
   const queries: Array<{ text: string; values: unknown[] }> = [
-    {
-      text: `SELECT pg_advisory_xact_lock(hashtext($1 || ':' || $2 || ':' || $3))`,
-      values: [input.orgId, input.referrerKind, input.referrerId],
-    },
+    buildReferrerLockQuery(input.referrerKind, input.referrerId),
   ];
   for (const r of input.refs) {
     queries.push({
