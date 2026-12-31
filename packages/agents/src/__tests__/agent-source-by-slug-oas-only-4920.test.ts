@@ -4,7 +4,8 @@
  * file (operator vendor, then first-party, then the legacy directory). A
  * directory with only `agent.json` or only `cinatra/agent.json` fails with one
  * plain error naming the directory, the file found and the path the definition
- * must be at. With both files in a directory, `cinatra/oas.json` is processed
+ * must be at; agent_source_read and agent_source_validate say that nothing is
+ * found, and agent_source_list names the old file. With both files in a directory, `cinatra/oas.json` is processed
  * and the old file is ignored. Every handler is checked for POSITIVE proof:
  * it succeeded (or reached its named downstream call) with the canonical file's
  * own content or path.
@@ -50,7 +51,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     readLog.push(String(args[0]));
     return actual.readFile(...args);
   }) as typeof actual.readFile;
-  return { ...actual, readFile, default: { ...actual, readFile } };
+  // agent_source_read and agent_source_validate open the file and read the handle.
+  const open = ((...args: Parameters<typeof actual.open>) => {
+    readLog.push(String(args[0]));
+    return actual.open(...args);
+  }) as typeof actual.open;
+  return { ...actual, readFile, open, default: { ...actual, readFile, open } };
 });
 
 vi.mock("../verdaccio/client", () => ({
@@ -189,8 +195,9 @@ vi.mock("@/lib/authz", () => ({
     reason = "denied";
   },
 }));
-// Who may export is decided elsewhere; here every agent may be read.
+// Who may export or see a source is decided elsewhere; here every agent may be read.
 vi.mock("../agent-version-access", () => ({
+  checkSourceAccess: async () => ({ done: true }),
   readAgentAsCaller: async (_actor: unknown, id: string) => ({ done: await mockReadAgentTemplateById(id) }),
 }));
 vi.mock("../auth-policy", () => ({
@@ -294,6 +301,8 @@ function run(name: string, input: Record<string, unknown>): Promise<Result> {
 
 type Handler = {
   name: string;
+  /** The answer for a folder with only an old file, where it is not the old-layout message. */
+  nothing?: string;
   input: Record<string, unknown>;
   /** The error text(s) this handler returns, each in its own shape. */
   texts: (r: Result) => string[];
@@ -305,6 +314,7 @@ const SLUG_INPUT = { packageSlug: SLUG };
 const HANDLERS: Handler[] = [
   {
     name: "agent_source_read",
+    nothing: `Agent file not found: extensions/<instance namespace>/${SLUG}/cinatra/oas.json`,
     input: SLUG_INPUT,
     texts: (r) => [r.error],
     processed: (r, c) => {
@@ -315,6 +325,7 @@ const HANDLERS: Handler[] = [
   },
   {
     name: "agent_source_validate",
+    nothing: `Agent file not found for slug "${SLUG}". Use agent_source_write first, or pass content directly.`,
     input: SLUG_INPUT,
     texts: (r) => r.errors,
     processed: (r) => expect(r).toEqual({ valid: true, errors: [] }),
@@ -456,10 +467,10 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
         { name: "a flat agent.json in the legacy directory", file: `${SLUG}/agent.json`, dir: SLUG },
       ];
       for (const layout of OLD_LAYOUTS) {
-        it(`refuses ${layout.name} with the old-layout message`, async () => {
+        it(`refuses ${layout.name}${h.nothing ? "" : " with the old-layout message"}`, async () => {
           await put(layout.file, OLD_ONLY);
           const result = await run(h.name, h.input);
-          expect(h.texts(result)).toContain(message(layout.file, layout.dir, `${FIRST_PARTY}/${SLUG}/cinatra/oas.json`));
+          expect(h.texts(result)).toContain(h.nothing ?? message(layout.file, layout.dir, `${FIRST_PARTY}/${SLUG}/cinatra/oas.json`));
           expect(JSON.stringify(result)).not.toContain("OLD FILE MUST NOT BE READ");
         });
       }
@@ -492,7 +503,7 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
           await putCanonical(FIRST_PARTY);
           const result = await run(h.name, h.input);
           expect(h.texts(result)).toContain(
-            message(`${OPERATOR}/${SLUG}/cinatra/agent.json`, `${OPERATOR}/${SLUG}`, `${OPERATOR}/${SLUG}/cinatra/oas.json`),
+            h.nothing ?? message(`${OPERATOR}/${SLUG}/cinatra/agent.json`, `${OPERATOR}/${SLUG}`, `${OPERATOR}/${SLUG}/cinatra/oas.json`),
           );
           expect(mockPublishAgentPackageFromGitDir).not.toHaveBeenCalled();
           expect(mockCompileOasAgentJson).not.toHaveBeenCalled();
@@ -516,7 +527,7 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
           await put(`${FIRST_PARTY}/${SLUG}/cinatra/agent.json`, OLD_ONLY);
           const result = await run(h.name, h.input);
           expect(h.texts(result)).toContain(
-            message(`${FIRST_PARTY}/${SLUG}/cinatra/agent.json`, `${FIRST_PARTY}/${SLUG}`, `${FIRST_PARTY}/${SLUG}/cinatra/oas.json`),
+            h.nothing ?? message(`${FIRST_PARTY}/${SLUG}/cinatra/agent.json`, `${FIRST_PARTY}/${SLUG}`, `${FIRST_PARTY}/${SLUG}/cinatra/oas.json`),
           );
         });
       });
@@ -530,8 +541,8 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
   // directory that a by-slug read does not select (another directory holds the
   // same slug and comes first) is `shadowed` by the one it does select. One
   // table, with no excluded shape; the by-slug read of every slug is checked
-  // against it: the selected directory's own outcome, its content if READ, its
-  // migration error if REPORTED, and nothing at all when no directory is selected
+  // against it: the selected directory's own outcome, its content if READ,
+  // and that nothing is found if REPORTED or when no directory is selected
   // (a by-slug read never looks at a root agent.json of a scoped directory, nor
   // at a flat directory that has only cinatra/oas.json; the listing reports both).
   const S = SLUG;
@@ -604,16 +615,11 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
       for (const by of Object.values(shadowed)) expect(row.bySlug.map((e) => e.dir)).toContain(by);
       for (const { slug, dir } of row.bySlug) {
         const read = await run("agent_source_read", { packageSlug: slug });
-        if (dir === null) {
-          expect(read.error).toBeDefined();
-          expect(read.error).not.toContain("old layout");
-        } else if (row.read.includes(dir)) {
+        if (dir !== null && row.read.includes(dir)) {
           expect(read.error).toBeUndefined();
           expect(read.path).toBe(canonical(dir));
         } else {
-          const r = reported.find((x) => x.dir === dir)!;
-          expect(read.error).toContain(`in ${path.normalize(dir)},`);
-          expect(read.error).toContain(path.normalize(r.at));
+          expect(read).toEqual({ error: `Agent file not found: extensions/<instance namespace>/${slug}/cinatra/oas.json` });
         }
       }
     });

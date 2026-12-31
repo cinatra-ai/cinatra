@@ -143,6 +143,22 @@ export async function readAgentAsCaller(actor: PrimitiveActorContext | undefined
 }
 
 /**
+ * May the caller see the source of this package? The agent of the package
+ * decides, by the check for reading the agent. A platform administrator may read
+ * every agent, so also a source without an agent, or without a package name
+ * (null); a run that is limited to a scope may not.
+ */
+export async function checkSourceAccess(
+  actor: PrimitiveActorContext | undefined, packageName: string | null, missing: string,
+): Promise<{ done: true } | { error: string }> {
+  const noOrganization = "Active organization required.";
+  if (!actor?.orgId) return { error: noOrganization };
+  if (!actor.oboCeiling && await readVersionsInOneState((tx) => isRecordedPlatformAdmin(actor, tx))) return { done: true };
+  if (packageName === null) return { error: missing };
+  return onceAllowed(actor, { kind: "package", packageName }, "read", { missing, noOrganization }, async () => true as const);
+}
+
+/**
  * Changes the agent for a caller who may change it. `change` writes on the
  * transaction it is given and nowhere else: it runs again when another writer
  * changed the agent at the same time.

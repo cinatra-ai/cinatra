@@ -76,6 +76,7 @@ import {
   resolveAgentPublishConfig,
   type CanonicalExtensionKind,
 } from "./agent-source-paths";
+import { readAgentSourceAsCaller } from "./agent-source-read";
 import {
   DEFINITION_PLACES,
   agentSourceMessage,
@@ -2607,24 +2608,18 @@ async function handleAgentBuilderGitRead(
   if (packageSlug.includes("..") || packageSlug.includes("/") || packageSlug.includes("\\")) {
     return { error: "packageSlug must not contain path separators or '..'." };
   }
-  const resolved = resolveAgentOasPathForRead(packageSlug);
-  if (resolved && "error" in resolved) return { error: resolved.error };
-  if (!resolved) {
-    return { error: `Agent file not found: extensions/<instance namespace>/${packageSlug}/cinatra/oas.json` };
-  }
-  let raw: string;
-  try {
-    raw = (await readFile(resolved.path, "utf8")) as string;
-  } catch {
-    return { error: `Agent file not found: ${resolved.relPath}` };
-  }
+  const source = await readAgentSourceAsCaller(
+    request.actor as PrimitiveActorContext, packageSlug,
+    `Agent file not found: extensions/<instance namespace>/${packageSlug}/cinatra/oas.json`,
+  );
+  if ("error" in source) return source;
   let content: unknown;
   try {
-    content = JSON.parse(raw);
+    content = JSON.parse(source.text);
   } catch {
-    return { error: `${resolved.relPath} is not valid JSON.` };
+    return { error: `${source.shownAt} is not valid JSON.` };
   }
-  return { content, path: resolved.relPath };
+  return { content, path: source.shownAt };
 }
 
 // validateOasAgentJson is imported from ../validate-agent-json
@@ -3069,26 +3064,12 @@ async function handleAgentBuilderGitValidate(
     if (packageSlug.includes("..") || packageSlug.includes("/") || packageSlug.includes("\\")) {
       return { valid: false, errors: ["packageSlug must not contain path separators or '..'."] };
     }
-    const resolved = resolveAgentOasPathForRead(packageSlug);
-    if (resolved && "error" in resolved) return { valid: false, errors: [resolved.error] };
-    if (!resolved) {
-      return {
-        valid: false,
-        errors: [
-          `Agent file not found for slug "${packageSlug}". Use agent_source_write first, or pass content directly.`,
-        ],
-      };
-    }
-    try {
-      content = await readFile(resolved.path, "utf8");
-    } catch (err) {
-      return {
-        valid: false,
-        errors: [
-          `Failed to read ${resolved.relPath}: ${(err as Error).message}`,
-        ],
-      };
-    }
+    const source = await readAgentSourceAsCaller(
+      request.actor as PrimitiveActorContext, packageSlug,
+      `Agent file not found for slug "${packageSlug}". Use agent_source_write first, or pass content directly.`,
+    );
+    if ("error" in source) return { valid: false, errors: [source.error] };
+    content = source.text;
   }
 
   if (!content || typeof content !== "string") {
