@@ -1232,7 +1232,7 @@ it.skipIf(!enabled)("seeds each reviewed item with the words of its own filing s
   const { readArtifactRepresentationText } = await import("@/lib/artifacts/artifact-representation-text");
   const form = await writableTextForm();
   const written = ["first words", "second words"];
-  const items = await reviewedItems(randomUUID(), written.map(content => ({ ...form, title: content, content })));
+  const items = await reviewedItems(randomUUID(), written.map(content => ({ ...form, content })));
   const stored = await Promise.all(items.map(item => readArtifactRepresentationText({ orgId, ...item })));
   expect(stored.map(item => item.text)).toEqual(written);
 }, 120_000);
