@@ -9,6 +9,7 @@ import type {
   MarketplaceAdminSubmission,
   MarketplaceExtensionSubmissionListAdminOutput,
   MarketplaceExtensionSubmissionListSelfOutput,
+  MarketplaceOwnSubmission,
   MarketplaceVendorApplicationAdminRow,
   MarketplaceVendorApplicationListAdminOutput,
   MarketplaceVendorApplicationStatusOutput,
@@ -23,6 +24,7 @@ import {
   VENDOR_APPLICATIONS,
   VENDOR_SUBMISSION_FIELDS,
 } from "../../../../../tests/e2e/marketplace-approvals/marketplace-mcp-stub.mjs";
+import { marketplaceSection } from "../../../../../packages/extensions/src/screens/marketplace-section-model";
 
 // A key map names every key of one client type and marks it required or optional, as the type does.
 // `satisfies KeyMap<T>` fails to compile when the type has a key that the map lacks (the mapped type
@@ -36,6 +38,9 @@ const SUBMISSION_KEYS = {
   target_final_identity: "required", artifact_digest: "required", submitted_at: "required", decided_at: "required",
   decision_reason: "required", promotion_state: "required", promotion_error: "required", final_artifact_digest: "required",
 } satisfies KeyMap<MarketplaceVendorSubmission>;
+const OWN_SUBMISSION_KEYS = {
+  ...SUBMISSION_KEYS, state: "optional", since: "optional", url: "optional",
+} satisfies KeyMap<MarketplaceOwnSubmission>;
 const ADMIN_SUBMISSION_KEYS = {
   ...SUBMISSION_KEYS,
   vendor_id: "required", staging_artifact_path: "required", artifact_size_bytes: "required", submitter_id: "required",
@@ -52,7 +57,7 @@ const STATUS_KEYS = {
   decision_reason: "optional", terms_version: "optional", repair_stuck_at: "optional",
 } satisfies KeyMap<MarketplaceVendorApplicationStatusOutput>;
 const APPLICATION_LIST_KEYS = { rows: "required", next_cursor: "required" } satisfies KeyMap<MarketplaceVendorApplicationListAdminOutput>;
-const OWN_SUBMISSION_LIST_KEYS = { submissions: "required" } satisfies KeyMap<MarketplaceExtensionSubmissionListSelfOutput>;
+const OWN_SUBMISSION_LIST_KEYS = { submissions: "required", attempts: "optional" } satisfies KeyMap<MarketplaceExtensionSubmissionListSelfOutput>;
 const ADMIN_SUBMISSION_LIST_KEYS = { submissions: "required" } satisfies KeyMap<MarketplaceExtensionSubmissionListAdminOutput>;
 
 const TIERS = ["free", "commercial"];
@@ -109,6 +114,24 @@ describe("marketplace MCP stub", () => {
     expect(admin.submissions.map((row) => row.promotion_state)).toEqual(["in_flight", "failed"]);
   });
 
+  it.each([
+    ["support-desk", "Pending review", "Submitted on", "2026-10-01T09:00:00Z"],
+    ["mail-digest", "Online", "Published on", "2026-10-02T09:00:00Z"],
+  ])("the settings section shows the time of the stub's row for %s", async (name, state, dateLabel, date) => {
+    const section = marketplaceSection(await client.extensionSubmissionListSelf(), {
+      packageName: `@acme/${name}`,
+      installedVersion: "1.0.0",
+      canBeSubmitted: true,
+      vendor: "approved",
+      vendorAccountUrl: null,
+      sending: false,
+      notArrived: null,
+      marketplaceUrl: "https://marketplace.example",
+      listIsComplete: true,
+    });
+    expect(section.status).toEqual({ version: "1.0.0", state, dateLabel, date });
+  });
+
   it("answers the instance's own application status", async () => {
     expect((await client.vendorApplicationStatus()).state).toBe("approved");
   });
@@ -133,7 +156,7 @@ describe("marketplace MCP stub", () => {
       expectExact(own, OWN_SUBMISSION_LIST_KEYS, "own submission list");
       expect(own.submissions.length).toBeGreaterThan(0);
       for (const row of own.submissions) {
-        expectExact(row, SUBMISSION_KEYS, `own submission ${row.submission_id}`);
+        expectExact(row, OWN_SUBMISSION_KEYS, `own submission ${row.submission_id}`);
         expect(typeof row.artifact_digest).toBe("string");
         expect(row.final_artifact_digest === null || typeof row.final_artifact_digest === "string").toBe(true);
       }
@@ -192,7 +215,7 @@ describe("marketplace MCP stub", () => {
 
     it("the vendor's own list drops eligibility, the admin-only keys and a key that no type has", async () => {
       const row = await onlyRow("cinatra-extension-submission-list-self", "submissions");
-      expectExact(row, SUBMISSION_KEYS, "injected own submission");
+      expectExact(row, OWN_SUBMISSION_KEYS, "injected own submission");
       expect(row).not.toHaveProperty("eligibility");
     });
 
