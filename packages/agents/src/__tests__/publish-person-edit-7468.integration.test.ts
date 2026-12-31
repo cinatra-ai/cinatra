@@ -166,14 +166,15 @@ const allow = (run: Run, ref: string) =>
   core.decidePublishDecisionCardForActor({ runId: run.id, decisionId: run.decision, answer: "approve", shown: [ref] }, WHO);
 
 /** The send of the mail row's item, as the run's step calls it: the host fills the body from the released decision. */
-async function send(run: Run): Promise<{ answer: string; revisionId?: string; body?: string }> {
+async function send(run: Run, used?: (recordOutcome: () => Promise<void>) => void): Promise<{ answer: string; revisionId?: string; body?: string }> {
   const authority = await mint.mintRunWriteAuthorityForMcp({ runId: run.id, orgId: ORG, executionAttemptId: run.proof.executionAttemptId! });
   const frame = { runId: run.id, orgId: ORG, userId: USER, verifiedStepId: STEP, verifiedExecutedSource: run.proof,
     verifiedPublishDecisionId: run.decision, orgWriteAuthority: authority };
   try {
     return await context.mcpRequestContextStorage.run(frame as never, async () => {
       const args = (await host.prepareDeclaredRunToolArguments(TOOL, run.item, { outward: OUTWARD as never })) as Record<string, string>;
-      await host.consumeOutwardRunAction(host.checkOutwardRunAction({ frame, toolName: TOOL, owner: OWNER, subject: OUTWARD.subject, args }));
+      const { recordOutcome } = await host.consumeOutwardRunAction(host.checkOutwardRunAction({ frame, toolName: TOOL, owner: OWNER, subject: OUTWARD.subject, args }));
+      used?.(recordOutcome);
       return { answer: "sent", revisionId: args.revisionId, body: args.body };
     });
   } catch (err) {
@@ -595,6 +596,20 @@ describe.skipIf(!HAS_DB)("a corrected item after a person retried the failed run
     expect(await allow(again, (await card(again)).ref)).toBe("decided");
     expect(await send({ ...again, item: { ...run.item, revisionId: corrected } })).toEqual({ answer: "action_already_used_in_run" });
     expect(await sends(run)).toBe(1);
+  }), 30_000);
+
+  it("is sent after the retry when the first call was refused before the tool ran, which is recorded once", () => approvedEarlier(async () => {
+    const run = await seedRun();
+    expect(await allow(run, (await card(run)).ref)).toBe("decided");
+    let recordOutcome = async () => {};
+    await send(run, (record) => { recordOutcome = record; });
+    await recordOutcome();
+    await expect(recordOutcome()).rejects.toThrow("publish_outcome_not_recorded");
+    const { rows: used } = await admin.query(`SELECT outcome FROM ${S}."artifact_review_action_consumptions" WHERE run_id = $1`, [run.id]);
+    expect(used).toEqual([{ outcome: "refused_before_run" }]);
+    const again = await retried(run, [target(run)]);
+    expect(await allow(again, (await card(again)).ref)).toBe("decided");
+    expect((await send(again)).answer).toBe("sent");
   }), 30_000);
 
   it("is sent at a later correction than the one that was sent", () => approvedEarlier(async () => {

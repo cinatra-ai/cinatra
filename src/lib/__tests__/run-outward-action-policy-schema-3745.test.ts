@@ -42,7 +42,7 @@ describe("core__0132: migration, bootstrap and schema parity", () => {
       const ddl = migration.find((s: string) => s.includes(` ${config.name} `));
       expect(ddl).toBeTruthy();
       for (const col of config.columns) {
-        if (col === artifactReviewActionConsumptions.outcome) continue; // Added by 0168.
+        if (col === artifactReviewActionConsumptions.outcome) continue; // Added by 0170.
         expect(ddl).toContain(`${col.name} `);
         if (col.primary) expect(ddl).toContain(`${col.name} text PRIMARY KEY`);
       }

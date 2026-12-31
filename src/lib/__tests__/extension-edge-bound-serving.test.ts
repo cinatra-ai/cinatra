@@ -865,6 +865,32 @@ describe("dispatchPlannedExtensionMcpTool — plan-pinned dispatch (codex round-
     expect(write).toHaveBeenCalledOnce();
   });
 
+  // red-first-expect: observeOutwardCall is not a function
+  it.each<[string, string, () => Promise<unknown>]>([
+    ["the version to serve is refused", "EDGE_BOUND_DEPENDENT_MISSING", () => dispatchPlannedExtensionMcpTool(
+      { expected: "default", tool: defaultTool }, {}, makeDeps({ dependentInstallId: DEP_ID, rows: {} }))],
+    ["a version is pinned now", "EDGE_BOUND_PLAN_DRIFT", () => dispatchPlannedExtensionMcpTool(
+      { expected: "default", tool: defaultTool }, {}, depsWith({}))],
+    ["the version is pinned no more", "EDGE_BOUND_PLAN_DRIFT", () => dispatchPlannedExtensionMcpTool(
+      { expected: "versioned", packageName: TARGET, name: "the_tool", version: V }, {}, depsWith({ edges: false }))],
+    ["the version is not loaded", "UNKNOWN_VERSION", () => dispatchPlannedExtensionMcpTool(
+      { expected: "versioned", packageName: TARGET, name: "the_tool", version: V }, {}, depsWith({}))],
+    ["the version was registered anew", "EDGE_BOUND_PLAN_DRIFT", () => {
+      const sink = beginVersionKeyedRegistration(TARGET, V);
+      sink.retainMcpTool({ ...defaultTool, handler: versionedHandler });
+      sink.commit();
+      return dispatchPlannedExtensionMcpTool({ expected: "versioned", packageName: TARGET, name: "the_tool", version: V,
+        registration: { ...defaultTool } as never }, {}, depsWith({}));
+    }],
+  ])("records the refusal before the handler when %s", async (_when, code, dispatch) => {
+    const { observeOutwardCall } = await import("@/lib/extension-mcp-registry");
+    const write = vi.fn();
+    await expect(observeOutwardCall(write)(dispatch)).rejects.toMatchObject({ code });
+    expect(globalHandler).not.toHaveBeenCalled();
+    expect(versionedHandler).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledOnce();
+  });
+
   const dispatches = {
     "live default": (tool: DefaultTool, deps: ResolveEdgeBoundExtensionDeps) =>
       dispatchPlannedExtensionMcpTool({ expected: "default", tool }, {}, deps),
