@@ -42,6 +42,19 @@ export async function initializeOtelTracing(): Promise<void> {
     "@cinatra-ai/metric-cost-api"
   );
 
+  const { withoutCallbackQuery } = await import("@cinatra-ai/errors");
+  // The framework records each request's address, query included, on its span.
+  // The answer of the marketplace carries a one-time code there.
+  class StoredSpanExporter extends PostgresSpanExporter {
+    override export(...[spans, done]: Parameters<InstanceType<typeof PostgresSpanExporter>["export"]>) {
+      for (const span of spans) {
+        withoutCallbackQuery(span.attributes);
+        withoutCallbackQuery(span.events);
+      }
+      return super.export(spans, done);
+    }
+  }
+
   const serviceName = process.env.OTEL_SERVICE_NAME || "cinatra-app";
 
   // ---------------------------------------------------------------------------
@@ -95,7 +108,7 @@ export async function initializeOtelTracing(): Promise<void> {
   // SDK 2.x: provider.addSpanProcessor() was removed — span processors are
   // supplied via the constructor's `spanProcessors` array.
   const spanProcessors: import("@opentelemetry/sdk-trace-base").SpanProcessor[] =
-    [new BatchSpanProcessor(new PostgresSpanExporter())];
+    [new BatchSpanProcessor(new StoredSpanExporter())];
   if (sentryProcessor) {
     spanProcessors.push(sentryProcessor);
   }

@@ -60,6 +60,51 @@ function resolveDsn(): string | undefined {
   return process.env.SENTRY_DSN || process.env.NEXT_PUBLIC_SENTRY_DSN;
 }
 
+/**
+ * The one path of this instance that takes the answer of the marketplace
+ * (marketplace#519). Its query holds a one-time code.
+ */
+export const MARKETPLACE_CALLBACK_PATH = "/configuration/marketplace/connect/callback";
+
+const CALLBACK_WITH_QUERY = new RegExp(`(${MARKETPLACE_CALLBACK_PATH})\\?[^\\s"']*`, "g");
+/** An array or a plain object (of any realm), not an instance of a class. */
+function isData(value: unknown): value is object {
+  if (typeof value !== "object" || value === null) return false;
+  const prototype = Object.getPrototypeOf(value) as object | null;
+  return Array.isArray(value) || prototype === null || Object.getPrototypeOf(prototype) === null;
+}
+
+/** Keys that hold a query apart from its path. */
+const QUERY_KEYS = ["url.query", "http.query", "query_string"];
+
+/**
+ * Takes the query of the marketplace's answer out of a telemetry record (span
+ * attributes, a Sentry event): every text in its plain objects and arrays, in
+ * place. Returns the value. A Sentry event also holds the SDK's live scope and
+ * client under `sdkProcessingMetadata`, which is dropped before it is sent:
+ * that is not entered.
+ */
+export function withoutCallbackQuery<T>(value: T, seen: Set<object> = new Set()): T {
+  if (typeof value === "string") return value.replace(CALLBACK_WITH_QUERY, "$1") as T;
+  if (!isData(value) || seen.has(value)) return value;
+  seen.add(value);
+  const record = value as Record<string, unknown>;
+  const isCallback = Object.values(record).some(
+    (entry) => typeof entry === "string" && entry.includes(MARKETPLACE_CALLBACK_PATH),
+  );
+  for (const [key, entry] of Object.entries(record)) {
+    if (key === "sdkProcessingMetadata") continue;
+    if (isCallback && QUERY_KEYS.includes(key)) {
+      delete record[key];
+      continue;
+    }
+    const next = withoutCallbackQuery(entry, seen);
+    // Written only when changed: a getter without a setter must not be assigned.
+    if (next !== entry) record[key] = next;
+  }
+  return value;
+}
+
 export function buildSentryClientOptions(
   args: { runtime: SentryClientRuntime },
 ): SentryClientOptions {
@@ -85,6 +130,8 @@ export function buildSentryClientOptions(
     tracesSampleRate,
     sendDefaultPii: false,
     beforeSend: beforeSendFilter,
+    // Sentry passes a hint as a second argument; it is not this function's.
+    beforeSendTransaction: (event: unknown) => withoutCallbackQuery(event),
     beforeBreadcrumb: beforeBreadcrumbFilter,
   };
 
@@ -125,6 +172,7 @@ type SentryEvent = {
 };
 
 export function beforeSendFilter<T extends SentryEvent>(event: T): T {
+  withoutCallbackQuery(event);
   if (event.request) {
     if (event.request.headers) {
       event.request.headers = redactObject(

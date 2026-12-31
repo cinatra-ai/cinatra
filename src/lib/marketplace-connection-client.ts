@@ -1,0 +1,120 @@
+import "server-only";
+
+// The five routes by which this instance connects to an account on the
+// marketplace (marketplace#519). Secrets travel in the body or in
+// the Authorization header only, no redirect is followed, and no answer passes
+// on anything that was sent or received but the status and the marketplace's code.
+
+import { resolveMarketplaceBaseUrl } from "@cinatra-ai/marketplace-mcp-client/http-client";
+
+import type { MarketplaceConnectionDetails } from "@/lib/instance-identity-store";
+
+const TIMEOUT_MS = 15_000;
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
+const VENDOR_STATES = ["none", "applied", "approved", "suspended", "rejected"] as const;
+
+export type MarketplaceAnswer<T> =
+  | { ok: true; data: T }
+  /** status 0: no answer came. */
+  | { ok: false; status: number; code: string };
+
+/** The issuer of the answer, and the base of every address on the marketplace. */
+export function marketplaceIssuer(): string {
+  return resolveMarketplaceBaseUrl();
+}
+
+async function call<T>(
+  method: "GET" | "POST" | "DELETE",
+  path: string,
+  options: { key?: string; body?: Record<string, string> },
+  read: (body: Record<string, unknown>) => T | null,
+): Promise<MarketplaceAnswer<T>> {
+  let response: Response;
+  let body: Record<string, unknown> | null = null;
+  try {
+    response = await fetch(`${marketplaceIssuer()}/wp-json/cinatra/v1${path}`, {
+      method,
+      headers: {
+        Accept: "application/json",
+        ...(options.body ? { "Content-Type": "application/json" } : {}),
+        ...(options.key ? { Authorization: `Bearer ${options.key}` } : {}),
+      },
+      body: options.body ? JSON.stringify(options.body) : undefined,
+      redirect: "error",
+      cache: "no-store",
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch {
+    return { ok: false, status: 0, code: "unreachable" };
+  }
+  try {
+    const parsed: unknown = await response.json();
+    if (parsed && typeof parsed === "object") body = parsed as Record<string, unknown>;
+  } catch {
+    // answered below as unreadable
+  }
+  const { status } = response;
+  if (response.ok) {
+    const data = body ? read(body) : null;
+    return data === null ? { ok: false, status, code: "unreadable" } : { ok: true, data };
+  }
+  const code = body?.code;
+  return {
+    ok: false,
+    status,
+    code: typeof code === "string" && /^[a-z0-9_.]{1,64}$/.test(code) ? code : "unreadable",
+  };
+}
+
+function readView(body: Record<string, unknown>): MarketplaceConnectionDetails | null {
+  const { account_name: accountName, vendor_state: state, vendor_namespace: namespace, connected_at: connectedAt } = body;
+  const vendorState = VENDOR_STATES.find((known) => known === state);
+  if (
+    typeof accountName !== "string" ||
+    !vendorState ||
+    (namespace !== null && typeof namespace !== "string") ||
+    typeof connectedAt !== "string"
+  ) {
+    return null;
+  }
+  return { accountName, vendorState, vendorNamespace: namespace, connectedAt };
+}
+
+export function requestConnection(input: {
+  instance_id: string;
+  instance_name: string;
+  namespace: string;
+  return_address: string;
+  state: string;
+  code_challenge: string;
+}) {
+  return call("POST", "/connection-requests", { body: input }, (body) =>
+    typeof body.request === "string" && /^[A-Za-z0-9_-]{43}$/.test(body.request) ? body.request : null,
+  );
+}
+
+export function exchangeConnectionCode(input: {
+  code: string;
+  code_verifier: string;
+  return_address: string;
+  instance_id: string;
+}) {
+  return call("POST", "/connection-token", { body: input }, (body) => {
+    const { connection_id: connectionId, key } = body;
+    if (typeof connectionId !== "string" || typeof key !== "string") return null;
+    const form = new RegExp(`^cmk_(${UUID})_[0-9a-f]{64}$`).exec(key);
+    return form?.[1] === connectionId ? { connectionId, key } : null;
+  });
+}
+
+export function activateConnection(key: string) {
+  return call("POST", "/connection/activate", { key }, readView);
+}
+
+export function readConnection(key: string) {
+  return call("GET", "/connection", { key }, readView);
+}
+
+export function endConnection(key: string) {
+  return call("DELETE", "/connection", { key }, (body) => (body.ended === true ? true : null));
+}

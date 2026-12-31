@@ -159,6 +159,10 @@ export const CURRENT_ALLOWLIST = Object.freeze([
   // move to the contract import alongside the rest of the swap.
   "src/lib/marketplace-browse.ts",
   "src/lib/__tests__/marketplace-browse.test.ts",
+  // The client of the connection routes (marketplace#519). It takes
+  // only the address of the marketplace from the vendored package, so that the
+  // production lock on that address stays in one place.
+  "src/lib/marketplace-connection-client.ts",
   // Gatekept-install consume path. Same vendored-client need as the
   // browse path above — the swap to the published @cinatra-ai/marketplace-mcp-contract
   // is still operator-gated, so these new

@@ -1,0 +1,53 @@
+/**
+ * The connection of this instance to an account on the marketplace
+ * (marketplace#519). Platform administrators only; the callers are
+ * fetch() calls, so a refusal is JSON and not a redirect.
+ *
+ *   POST    starts a connection; answers the address on the marketplace to go to
+ *   GET     reads the connection; never a key or anything derived from one
+ *   DELETE  ends the connection
+ */
+import { NextResponse } from "next/server";
+
+import { rejectCrossOrigin } from "@/lib/admin-origin-guard";
+import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
+import {
+  endMarketplaceConnection,
+  refreshMarketplaceConnection,
+  startMarketplaceConnection,
+} from "@/lib/marketplace-connection";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const answer = (body: unknown, status = 200) =>
+  NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
+
+export async function GET() {
+  const session = await getAuthSession();
+  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!isPlatformAdmin(session)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  return answer(await refreshMarketplaceConnection());
+}
+
+export async function POST(request: Request) {
+  const refused = rejectCrossOrigin(request);
+  if (refused) return refused;
+  const session = await getAuthSession();
+  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!isPlatformAdmin(session)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  const sessionId = session.session?.id;
+  if (!sessionId) return answer({ reason: "failed" }, 409);
+  const started = await startMarketplaceConnection({ userId: session.user.id, sessionId });
+  return started.ok ? answer({ address: started.address }) : answer({ reason: started.reason }, 409);
+}
+
+export async function DELETE(request: Request) {
+  const refused = rejectCrossOrigin(request);
+  if (refused) return refused;
+  const session = await getAuthSession();
+  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!isPlatformAdmin(session)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  const result = await endMarketplaceConnection();
+  return answer(result, result.ended ? 200 : 500);
+}

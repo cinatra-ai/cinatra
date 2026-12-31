@@ -123,6 +123,37 @@ export type ConsumerAttachment = {
   verdaccioReadTokenAlgo?: "aes-256-gcm";
 };
 
+/** AAD of every key of a marketplace connection (marketplace#519). */
+export const MARKETPLACE_CONNECTION_KEY_AAD = "marketplace.connection.key";
+
+/** One key of a connection, encrypted, with the id the marketplace gave it. */
+export type MarketplaceConnectionKey = {
+  connectionId: string;
+  keyCiphertext: string;
+  keyIv: string;
+  keyAlgo: "aes-256-gcm";
+};
+
+/** What the marketplace tells about an active connection. */
+export type MarketplaceConnectionDetails = {
+  accountName: string;
+  vendorState: "none" | "applied" | "approved" | "suspended" | "rejected";
+  vendorNamespace: string | null;
+  connectedAt: string;
+};
+
+/**
+ * The connection of this instance to an account on the marketplace. Written
+ * only by {@link updateMarketplaceConnection}.
+ */
+export type MarketplaceConnection = {
+  active: (MarketplaceConnectionKey & MarketplaceConnectionDetails) | null;
+  /** Stored, not yet known to be activated. */
+  pending: MarketplaceConnectionKey | null;
+  /** Keys that are no longer used and still have to be ended. */
+  replaced: MarketplaceConnectionKey[];
+};
+
 // UUIDv4 — the version nibble is pinned to `4` because `randomUUID()` always
 // emits v4. Validation rejects v1/v3/v5 / non-UUID corruption hard.
 const UUID_V4_REGEX =
@@ -186,6 +217,8 @@ export type InstanceIdentity = {
    * `tokenCiphertext` slot).
    */
   consumerAttachment?: ConsumerAttachment;
+  /** See {@link MarketplaceConnection}; `null` after an end. */
+  marketplaceConnection?: MarketplaceConnection | null;
   /**
    * Vendor application state. See {@link VendorState}. Type-only contract
    * here; the rename gate (vendor-application lifecycle work) reads this.
@@ -461,6 +494,7 @@ function normalizeInstanceIdentityRow(
     // writeInstanceIdentity treats only `undefined` as missing, so null
     // values write through and are preserved on stale-snapshot writes.
     consumerAttachment: (raw.consumerAttachment as ConsumerAttachment | undefined) ?? undefined,
+    marketplaceConnection: raw.marketplaceConnection as MarketplaceConnection | null | undefined,
     vendorState: (raw.vendorState as VendorState | undefined) ?? undefined,
     vendorScope:
       raw.vendorScope === undefined
@@ -683,6 +717,10 @@ export function writeInstanceIdentity(
     }
   }
 
+  // The connection has one writer. A caller's snapshot, also one that holds an
+  // older connection, never replaces the stored one.
+  if (current) merged.marketplaceConnection = current.marketplaceConnection;
+
   writeMetadataValueToDatabase(METADATA_KEY, merged);
   invalidateInstanceIdentityCache();
 }
@@ -723,6 +761,28 @@ export function compareAndSwapInstanceIdentity(
     invalidateInstanceIdentityCache();
   }
   return swapped;
+}
+
+/** The stored connection, read from the database and not from the cache. */
+export function readMarketplaceConnection(): MarketplaceConnection | null {
+  return readInstanceIdentityUncached()?.marketplaceConnection ?? null;
+}
+
+/**
+ * Change ONLY `marketplaceConnection`, by compare-and-swap on the row. `mutate`
+ * gets the stored value and returns the next one, or `undefined` to leave the
+ * row as it is ("aborted").
+ */
+export function updateMarketplaceConnection(
+  mutate: (current: MarketplaceConnection | null) => MarketplaceConnection | null | undefined,
+): InstanceIdentityCasOutcome {
+  return casUpdateInstanceIdentityRow(
+    { readRawSnapshot: readRawInstanceIdentitySnapshot, compareAndSwap: compareAndSwapInstanceIdentity },
+    (parsed) => {
+      const next = mutate((parsed.marketplaceConnection as MarketplaceConnection | null | undefined) ?? null);
+      return next === undefined ? null : { ...parsed, marketplaceConnection: next };
+    },
+  );
 }
 
 /** The non-optional shape of `InstanceIdentity.registries` (both slots optional). */
