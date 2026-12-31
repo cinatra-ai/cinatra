@@ -319,6 +319,31 @@ export type HostAuthSessionPort = {
 };
 
 /**
+ * States that a successful call of this tool gives records the host stores
+ * (ABI 2.29.0). `typeId` is an object type that an artifact package the
+ * registrant declares as a dependency owns, with a record identity, so a
+ * repeated call makes no second item. `resultField` is the field of the
+ * handler's result that holds one record or a list of them. The host stores
+ * each as the own, private record of the person who makes the call: a person in
+ * their own session or with their own token, or in a chat turn, who is a member of
+ * the organisation when the record is saved. A call of an agent run stores nothing
+ * yet, and so does any other call. A save that fails never fails the call. Only
+ * the default version of a package may state records: a side-by-side version that
+ * does is refused at registration, and so is a tool marked `readOnlyHint`. The
+ * type has to be defined by such a dependency and give the record an identity; where
+ * a record of that identity already has another owner or scope, nothing is stored.
+ *
+ * What is refused when: a declaration the host cannot read refuses the
+ * registration. A type that no artifact dependency of the registrant owns is
+ * not known at registration; it is refused when a record would be saved, the
+ * host logs the reason, and the call still succeeds.
+ */
+export type ExtensionToolRecordsDeclaration = {
+  readonly typeId: string;
+  readonly resultField: string;
+};
+
+/**
  * A tool an extension registers with the host MCP server via `ctx.mcp.registerTool`.
  * `handler` returns a PLAIN result (object/array/scalar); the host wraps it into
  * the MCP content/structuredContent envelope at replay time (arrays → `{ items }`,
@@ -350,6 +375,11 @@ export type HostMcpToolRegistration = {
    * never remove it.
    */
   outward?: ExtensionToolOutwardDeclaration;
+  /**
+   * The records this tool's result states (ABI 2.29.0): see
+   * `ExtensionToolRecordsDeclaration`.
+   */
+  records?: ExtensionToolRecordsDeclaration;
   /**
    * The five tool markings of the MCP standard (revision 2026-07-28):
    * `title`, `readOnlyHint`, `destructiveHint`, `idempotentHint` and
