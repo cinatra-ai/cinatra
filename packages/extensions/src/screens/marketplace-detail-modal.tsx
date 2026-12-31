@@ -366,11 +366,14 @@ function ModalMessage({
 function ModalBody({ card, detail }: { card: MarketplaceCardData; detail: MarketplaceDetailView }) {
   // detail.iconUrl is scheme-guarded at the projection, but the card fallbacks
   // (iconUrl / vendorLogoUrl) come from the browse card model and are NOT
-  // scheme-checked — guard the resolved URL so only an http(s) src reaches <img>.
+  // scheme-checked — guard each one, so only an http(s) src reaches <img> and a bad
+  // address gives way to the next picture.
   // The logo the extension declares comes first, as on its card.
   const iconUrl =
     safeManifestLogoSrc(card.manifestLogoUrl) ??
-    safeHttpUrl(detail.iconUrl ?? card.iconUrl ?? card.vendorLogoUrl);
+    safeHttpUrl(detail.iconUrl) ??
+    safeHttpUrl(card.iconUrl) ??
+    safeHttpUrl(card.vendorLogoUrl);
   // §V: the tab count is the extension's TOTAL review count (the drawing
   // shows "Reviews (128)" over a sample of rows) — the same source as the
   // "{n} reviews for {name}" heading, never the fetched-row count.
