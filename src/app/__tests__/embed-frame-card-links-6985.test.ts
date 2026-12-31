@@ -15,7 +15,7 @@
 // `back` / `forward` of a router, `location` assigned or told to move,
 // `history.back` / `forward` / `go`, `window.open` into the same window,
 // `redirect()` of `next/navigation`, `showUndoToast()` (its Undo action moves
-// the router) and an HTML string that holds an `<a>`. A form passes when it
+// the router) and an HTML string that contains an `<a>`. A form passes when it
 // opens a new tab as written (`AppRouteLink`, a literal `target="_blank"`) or
 // cannot leave the page (`#`, `mailto:`, `tel:`). Every other one stands in
 // RECORD with its reason: the roads of /chat in a module both surfaces draw are
@@ -43,7 +43,7 @@ type Recorded = {
   file: string;
   form: string;
   why: string;
-  /** The part that holds the form and that no card draws. */
+  /** The part the form stands in, which no card draws. */
   notDrawn?: string;
 };
 
