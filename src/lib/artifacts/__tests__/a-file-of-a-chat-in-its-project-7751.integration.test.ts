@@ -1,0 +1,271 @@
+/**
+ * Whose is a file that is uploaded in a chat, through the upload route and on a real database: the
+ * chats, the people, their memberships and their grants are rows, and the readers are the product's.
+ * The sign-in is a stand-in.
+ *
+ * Runs with `pnpm test:lifecycle-moment` (vitest/integration/2928.config.ts) and creates a database
+ * of its own on the server that SUPABASE_DB_URL names.
+ */
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import Module from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Client } from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+
+const signIn = vi.hoisted(() => ({ session: null as null | { user: object; session: object }, widget: null as null | object }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+vi.mock("@/lib/auth", () => ({
+  auth: { api: { getSession: async () => signIn.session } },
+  ensureAssistantBootstrap: async () => undefined,
+  ensureGoogleAvatarSync: async () => undefined,
+  ensureInitialAdminBootstrap: async () => undefined,
+  ensureDefaultOrganizationMembership: async () => false,
+}));
+vi.mock("@/lib/widget-conversation-branch", () => ({ authenticateWidgetConversationRequest: async () => signIn.widget }));
+vi.mock("@/lib/postgres-schema-init", () => ({ ensurePostgresSchema: () => {} }));
+vi.mock("@/lib/register-all-object-types", () => ({ registerAllObjectTypes: () => {} }));
+vi.mock("@/lib/artifacts/matcher-enqueue", () => ({ enqueueArtifactMatchRun: async () => {} }));
+const PACKAGE = "@fixture/text-artifact";
+vi.mock("@cinatra-ai/extensions/required-in-prod", async (original) => ({
+  ...(await original<Record<string, unknown>>()),
+  isPackageRequiredInProd: (name: string) => name === "@fixture/text-artifact",
+}));
+
+const base = process.env.SUPABASE_DB_URL ?? "";
+const enabled = process.env.CINATRA_DB_INTEGRATION_TESTS === "1" && base !== "" && !isPlaceholderDbUrl(base);
+const lane = `chat_file_${randomUUID().replaceAll("-", "")}`;
+
+// Ada owns the project, and Ben is a member of it. Tom is on Ada's team, and Cyd is only in the
+// organization. Wes administers the workspace. Zoe is in another organization.
+const rows = `
+  TRUNCATE cinatra.assistant_threads, cinatra.objects, cinatra.projects, public."organization", public."user", public."member",
+    public."team", public."teamMember" CASCADE;
+  INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ('org', 'org', 'org', now()), ('other org', 'o', 'o', now());
+  INSERT INTO public."user" (id, name, email, "emailVerified", role, "createdAt", "updatedAt")
+    SELECT id, id, id || '@example.test', true, CASE id WHEN 'wes' THEN 'admin' ELSE 'user' END, now(), now()
+      FROM unnest(ARRAY['ada', 'ben', 'tom', 'cyd', 'wes', 'zoe']) AS id;
+  INSERT INTO public."member" (id, "organizationId", "userId", role, "createdAt")
+    SELECT 'm-' || id, CASE id WHEN 'zoe' THEN 'other org' ELSE 'org' END, id, 'member', now()
+      FROM unnest(ARRAY['ada', 'ben', 'tom', 'cyd', 'wes', 'zoe']) AS id;
+  INSERT INTO public."team" (id, name, slug, "organizationId", "createdAt") VALUES ('team', 'team', 'team', 'org', now());
+  INSERT INTO public."teamMember" (id, "teamId", "userId", "createdAt")
+    VALUES ('tm-ada', 'team', 'ada', now()), ('tm-tom', 'team', 'tom', now());
+  INSERT INTO cinatra.projects (id, name, slug, owner_level, owner_id, organization_id, archived_at) VALUES
+    ('project', 'p', 'p', 'user', 'ada', 'org', NULL), ('archived', 'a', 'a', 'user', 'ada', 'org', now()),
+    ('of another organization', 'x', 'x', 'user', 'ada', 'other org', NULL);
+  INSERT INTO cinatra.project_access (project_id, principal_level, principal_id, role, granted_by) VALUES ('project', 'user', 'ben', 'read', 'ada');
+  INSERT INTO cinatra.assistant_threads (id, owner_user_id, org_id, team_id, project_id) VALUES
+    ('personal', 'ada', 'org', NULL, 'project'), ('team', NULL, NULL, 'team', 'project'),
+    ('personal-no-project', 'ada', 'org', NULL, NULL), ('team-no-project', NULL, NULL, 'team', NULL),
+    ('archived', 'ada', 'org', NULL, 'archived'), ('of-another-organization', 'ada', 'other org', NULL, 'of another organization');
+`;
+
+describe.skipIf(!enabled)("a file that is uploaded in a chat, on a real database", () => {
+  let created = false;
+  let db: Client;
+  let root: string;
+
+  beforeAll(async () => {
+    const admin = new Client({ connectionString: base });
+    await admin.connect();
+    await admin.query(`CREATE DATABASE "${lane}"`).finally(() => admin.end());
+    created = true;
+    const url = new URL(base);
+    url.pathname = "/" + lane;
+    root = mkdtempSync(join(tmpdir(), "chat-file-7751-"));
+    vi.stubEnv("SUPABASE_DB_URL", url.href);
+    vi.stubEnv("SUPABASE_SCHEMA", "cinatra");
+    vi.stubEnv("CINATRA_ARTIFACT_DATA_ROOT", root);
+    for (const key of ["__cinatraBetterAuthPool", "__cinatraPooledDb"]) vi.stubGlobal(key, undefined);
+    db = new Client({ connectionString: url.href });
+    await db.connect();
+    await db.query(readFileSync("tests/e2e/rbac/fixtures/public-schema.sql", "utf8"));
+    await db.query("SET search_path TO DEFAULT");
+    const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
+    const { replayStoreSchema } = await import("@/lib/test-support/store-schema-replay");
+    await replayStoreSchema(db, buildCreateStoreSchemaQueries("cinatra"), { additionalHeads: ["DO $$ "] });
+    const { objectTypeRegistry } = await import("@cinatra-ai/objects/registry");
+    objectTypeRegistry.register({
+      type: `${PACKAGE}:text`,
+      category: "report",
+      schema: z.record(z.string(), z.unknown()),
+      lifecycle: { sources: ["agent", "user", "import"], mutableBy: ["agent", "user"] },
+      renderers: { listRow: null, card: null, detail: null },
+      isArtifact: { accepts: { file: { mimeTypes: ["text/plain"] } } },
+      dispositions: { projection: "artifact-safe" },
+    } as never, PACKAGE);
+    await db.query(
+      `INSERT INTO cinatra.artifact_type_claims
+         (id, scope, object_type_id, claim_kind, extension_package, extension_version, status, generation, dispositions)
+       VALUES ('claim', 'org:org', $1, 'dedicated', $2, '1.0.0', 'active', 1, '{"projection":"artifact-safe"}')`,
+      [`${PACKAGE}:text`, PACKAGE],
+    );
+    // The save of a chat loads these at run time, by names that only the build resolves.
+    const loaded: Record<string, unknown> = {
+      "@/lib/artifacts/artifact-refs-store": await import("@/lib/artifacts/artifact-refs-store"),
+      "@/lib/project-inheritance": await import("@/lib/project-inheritance"),
+    };
+    const loader = Module as unknown as { _load: (name: string, ...rest: unknown[]) => unknown };
+    const load = loader._load;
+    vi.spyOn(loader, "_load").mockImplementation((name, ...rest) => loaded[name] ?? load(name, ...rest));
+  }, 120_000);
+
+  afterAll(async () => {
+    if (!created) return;
+    await db?.end();
+    const { betterAuthPool } = await import("@/lib/better-auth-db");
+    const { getPostgresAsyncPool } = await import("@/lib/db/pooled");
+    const { getPostgresConnectionString } = await import("@/lib/postgres-config");
+    await Promise.all([betterAuthPool.end(), getPostgresAsyncPool(getPostgresConnectionString()).end()]);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+    const admin = new Client({ connectionString: base });
+    await admin.connect();
+    await admin.query(`DROP DATABASE "${lane}" WITH (FORCE)`).finally(() => admin.end());
+  });
+
+  beforeEach(async () => {
+    signIn.widget = null;
+    await db.query(rows);
+  });
+
+  function as(person: string) {
+    signIn.session = {
+      user: { id: person, name: person, email: `${person}@example.test`, role: person === "wes" ? "admin" : "user" },
+      session: { id: "s", userId: person, activeOrganizationId: person === "zoe" ? "other org" : "org" },
+    };
+  }
+
+  async function upload(person: string, chat?: string, headers: Record<string, string> = {}) {
+    as(person);
+    const { POST } = await import("@/app/api/artifacts/upload/route");
+    const response = await POST(new Request("http://localhost:3000/api/artifacts/upload", {
+      method: "POST",
+      headers: {
+        "content-type": "text/plain", "x-artifact-filename": "notes.txt",
+        ...(chat ? { "x-artifact-chat-thread-id": chat } : {}), ...headers,
+      },
+      body: `notes ${randomUUID()}`,
+    }));
+    const { artifactId } = (await response.json()) as { artifactId?: string };
+    const { rows: files } = await db.query(
+      "SELECT owner_level, owner_id, visibility, project_id, org_id FROM cinatra.objects WHERE id = $1", [artifactId ?? null],
+    );
+    return { status: response.status, artifactId: artifactId ?? "", file: files[0] };
+  }
+  const privateTo = (person: string, project: string | null = null) =>
+    ({ owner_level: "user", owner_id: person, visibility: "private", project_id: project, org_id: "org" });
+
+  /** Who of these four opens the file, by the rights the product gives each of them. */
+  async function readers(artifactId: string) {
+    const { requireActorContext } = await import("@/lib/auth-session");
+    const { readArtifactForDetail } = await import("@/lib/artifacts/artifact-service");
+    const may: string[] = [];
+    for (const person of ["ada", "ben", "tom", "cyd"]) {
+      as(person);
+      if (readArtifactForDetail({ orgId: "org", artifactId, actor: await requireActorContext() }).kind === "ok") may.push(person);
+    }
+    return may;
+  }
+
+  /** Everything an upload stores: its rows and its bytes. */
+  async function storedSoFar() {
+    const { rows: counts } = await db.query(
+      `SELECT (SELECT count(*) FROM cinatra.objects) AS objects, (SELECT count(*) FROM cinatra.representation) AS revisions,
+              (SELECT count(*) FROM cinatra.resource) AS resources, (SELECT count(*) FROM cinatra.artifact_blobs) AS blobs`,
+    );
+    return { ...counts[0], files: readdirSync(root, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).length };
+  }
+
+  it.each([
+    ["personal", "ada", ["ada", "ben"]],
+    ["team", "ada", ["ada", "ben"]],
+    // Who may send in the chat but is not in its project opens the file as its owner.
+    ["team", "tom", ["ada", "ben", "tom"]],
+    ["team", "cyd", ["ada", "ben", "cyd"]],
+  ])("in the %s chat of a project, uploaded by %s: its owner and the members of the project open it", async (chat, person, may) => {
+    const { status, artifactId, file } = await upload(person, chat);
+    expect({ status, file }).toEqual({ status: 201, file: privateTo(person, "project") });
+    expect(await readers(artifactId)).toEqual(may);
+  });
+
+  it.each(["personal", "team"])("in the %s chat of a project, after an ordinary save of the chat: the same", async (chat) => {
+    as("ada");
+    const now = new Date().toISOString();
+    const { POST } = await import("@/app/api/assistants/threads/route");
+    expect((await POST(new Request("http://localhost:3000/api/assistants/threads", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        id: chat, title: "Saved", messages: [{ id: "m", role: "user", content: "said" }], createdAt: now, updatedAt: now,
+        activeAssistantHandle: null, taggedAssistantUserIds: [], slackMode: false, ownerUserId: "ada",
+      }),
+    }))).status).toBe(200);
+    const { artifactId, file } = await upload("ada", chat);
+    expect(file).toEqual(privateTo("ada", "project"));
+    expect(await readers(artifactId)).toEqual(["ada", "ben"]);
+  });
+
+  it("follows the chat to the project it is in now", async () => {
+    await db.query("UPDATE cinatra.assistant_threads SET project_id = 'project' WHERE id = 'personal-no-project'");
+    expect((await upload("ada", "personal-no-project")).file).toEqual(privateTo("ada", "project"));
+    await db.query("UPDATE cinatra.assistant_threads SET project_id = NULL WHERE id = 'personal-no-project'");
+    expect((await upload("ada", "personal-no-project")).file).toEqual(privateTo("ada"));
+  });
+
+  it.each([
+    ["a personal chat without a project", "personal-no-project"],
+    ["a team chat without a project", "team-no-project"],
+    ["a chat that is not stored yet", "new"],
+    ["a chat whose project is of another organization", "of-another-organization"],
+    ["no chat", undefined],
+  ])("in %s: the file is private", async (_name, chat) => {
+    const { status, artifactId, file } = await upload("ada", chat);
+    expect({ status, file }).toEqual({ status: 201, file: privateTo("ada") });
+    expect(await readers(artifactId)).toEqual(["ada"]);
+  });
+
+  it("the client names no project", async () => {
+    const named = { "x-artifact-project-id": "project", "x-project-id": "project" };
+    expect((await upload("ada", "personal-no-project", named)).file).toEqual(privateTo("ada"));
+  });
+
+  it("an id that only starts like the id of a chat names no chat", async () => {
+    const id = "c".repeat(256);
+    await db.query("INSERT INTO cinatra.assistant_threads (id, owner_user_id, org_id, project_id) VALUES ($1, 'ada', 'org', 'project')", [id]);
+    expect((await upload("ada", id)).file).toEqual(privateTo("ada", "project"));
+    expect((await upload("ada", id + "c")).file).toEqual(privateTo("ada"));
+  });
+
+  // The page names the chat in a web address, which reads these as another chat.
+  it.each(["%70ersonal", "a?b", "a/b", "..", "."])("in a chat with the id %j: the file is private", async (id) => {
+    await db.query("INSERT INTO cinatra.assistant_threads (id, owner_user_id, org_id, project_id) VALUES ($1, 'ada', 'org', 'project')", [id]);
+    expect((await upload("ada", id)).file).toEqual(privateTo("ada"));
+  });
+
+  it("the chat window on another website gives a private file", async () => {
+    signIn.widget = { claims: { orgId: "org", userId: "ada" } };
+    const { status, artifactId, file } = await upload("cyd", "personal", { "x-cinatra-widget-user-token": "cwu_of_ada" });
+    expect({ status, file }).toEqual({ status: 201, file: privateTo("ada") });
+    expect(await readers(artifactId)).toEqual(["ada"]);
+  });
+
+  it.each([
+    ["ben", "personal", "the chat of another person"],
+    ["wes", "personal", "the chat of another person, asked by an administrator"],
+    ["zoe", "team", "the chat of a team of another organization"],
+    ["zoe", "team-no-project", "the chat of a team of another organization, outside a project"],
+    ["ada", "archived", "a chat in an archived project"],
+  ])("%s, in %s (%s): refused, and nothing is stored", async (person, chat) => {
+    const before = await storedSoFar();
+    const { status, artifactId } = await upload(person, chat);
+    expect({ status, artifactId }).toEqual({ status: 403, artifactId: "" });
+    expect(await storedSoFar()).toEqual(before);
+  });
+});

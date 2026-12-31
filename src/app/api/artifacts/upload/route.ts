@@ -1,4 +1,10 @@
-import { getAuthSession } from "@/lib/auth-session";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
+import { authorizeThreadForTurn } from "@/lib/assistant-runtime/ag-ui-stream-route";
+import { getAssistantThread } from "@/lib/assistant-thread-store";
+import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
+import { AuthzError } from "@/lib/authz/errors";
+import { assertProjectWritableSync } from "@/lib/project-writable";
+import { readProjectById } from "@/lib/projects-store-dao";
 import {
   authenticateWidgetConversationRequest,
   isWidgetBranchRequest,
@@ -82,7 +88,12 @@ async function* webStreamToAsyncIterable(
 // The branch is decided by the presented credential and never falls back.
 async function resolveUploader(
   request: Request,
-): Promise<{ orgId: string | null | undefined; userId: string | undefined } | null> {
+): Promise<{
+  orgId: string | null | undefined;
+  userId: string | undefined;
+  /** Null for the website's chat window: a file that is added there is always private. */
+  app: { isAdmin: boolean } | null;
+} | null> {
   if (isWidgetBranchRequest(request)) {
     const authed = await authenticateWidgetConversationRequest(
       request,
@@ -91,7 +102,7 @@ async function resolveUploader(
     if (!authed) return null;
     // The org the TOKEN is bound to, and the user it names. Never a session's
     // active org — the widget has no business reading one.
-    return { orgId: authed.claims.orgId, userId: authed.claims.userId };
+    return { orgId: authed.claims.orgId, userId: authed.claims.userId, app: null };
   }
   const session = await getAuthSession();
   if (!session) return null;
@@ -100,7 +111,34 @@ async function resolveUploader(
     // The uploading user — owner of the upload (private, #1885 C1) AND the
     // recipient of the refusal advisory (cinatra#1890).
     userId: session.user?.id ?? undefined,
+    app: { isAdmin: isPlatformAdmin(session) },
   };
+}
+
+/**
+ * The project that a file belongs to when it is uploaded in a stored chat
+ * (cinatra#7751): the one the chat is in now. Null is a private file: the chat is
+ * in no project of this organization, or it is not stored yet.
+ *
+ * Who may add a file is asked of the check that the send of the chat asks. Throws
+ * an AuthzError when that check refuses, or when the project is archived.
+ */
+async function projectOfChat(input: {
+  threadId: string;
+  userId: string;
+  isAdmin: boolean;
+  orgId: string;
+}): Promise<string | null> {
+  const { threadId, userId, isAdmin, orgId } = input;
+  const may = authorizeThreadForTurn({ threadId, callerId: userId, isAdmin, sessionOrgId: orgId });
+  if (!may.ok) throw new AuthzError({ statusCode: 403, reason: "forbidden" });
+  // The page reads the chat by a web address. An id that an address can read as another
+  // one may not be the chat that the person sees: its file stays private.
+  if (encodeURIComponent(threadId) !== threadId || threadId === "." || threadId === "..") return null;
+  const projectId = getAssistantThread(threadId)?.projectId;
+  if (!projectId || (await readProjectById(projectId))?.organizationId !== orgId) return null;
+  assertProjectWritableSync(projectId);
+  return projectId;
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -111,7 +149,7 @@ export async function POST(request: Request): Promise<Response> {
   if (!uploader) {
     return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
-  const { orgId, userId } = uploader;
+  const { orgId, userId, app } = uploader;
   if (!orgId) {
     return Response.json(
       { ok: false, error: "No active organization" },
@@ -160,16 +198,20 @@ export async function POST(request: Request): Promise<Response> {
       : undefined;
 
   try {
-    const result = await createUploadedArtifact({
+    // The whole id: a shortened one could name another chat.
+    const projectId =
+      app && rawThreadHeader
+        ? await projectOfChat({ threadId: rawThreadHeader, userId, isAdmin: app.isAdmin, orgId })
+        : null;
+    const upload: Parameters<typeof createUploadedArtifact>[0] = {
       orgId,
       createdBy: userId,
       // Write-time scope-derived visibility (#1885 C1 / D10, ruling 3): an
       // upload is owned by the SESSION USER and PRIVATE to them — never
-      // organization-wide. Any project refinement is server-derived ONLY (the
-      // request-context project frame the write path reads); this route sets no
-      // frame and accepts NO client-supplied project input, so uploads land at
-      // substrate (project_id null) until a server-derived surface context is
-      // plumbed. Canonical visibility vocabulary only (cinatra#1428).
+      // organization-wide. The project is server-derived ONLY: it is read from
+      // the stored chat and reaches the write path in the request-context
+      // project frame. This route accepts NO client-supplied project input.
+      // Canonical visibility vocabulary only (cinatra#1428).
       ownerLevel: "user",
       ownerId: userId,
       visibility: "private",
@@ -181,9 +223,15 @@ export async function POST(request: Request): Promise<Response> {
       ),
       maxBytes: MAX_UPLOAD_BYTES,
       ...(chatThreadId ? { chatContextSource: { threadId: chatThreadId } } : {}),
-    });
+    };
+    const result = await (projectId
+      ? mcpRequestContextStorage.run({ projectContext: { projectId } }, () => createUploadedArtifact(upload))
+      : createUploadedArtifact(upload));
     return Response.json({ ok: true, ...result }, { status: 201 });
   } catch (err) {
+    if (err instanceof AuthzError) {
+      return Response.json({ ok: false, error: "Forbidden" }, { status: 403 });
+    }
     // name-based check too: robust across module duplication / realms
     // (instanceof alone is brittle under bundler/test module isolation).
     if (

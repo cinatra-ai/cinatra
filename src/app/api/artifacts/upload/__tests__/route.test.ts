@@ -11,7 +11,14 @@ const authenticateWidget = vi.fn();
 
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: () => getAuthSession(),
+  isPlatformAdmin: () => false,
 }));
+// The chat of these uploads is not stored. Its place and who may add a file to it are proven on a real
+// database: src/lib/artifacts/__tests__/a-file-of-a-chat-in-its-project-7751.integration.test.ts.
+vi.mock("@/lib/assistant-runtime/ag-ui-stream-route", () => ({
+  authorizeThreadForTurn: () => ({ ok: true, mirrorOrgId: null, needsStructuredRow: true }),
+}));
+vi.mock("@/lib/assistant-thread-store", () => ({ getAssistantThread: () => null }));
 vi.mock("@/lib/widget-conversation-branch", () => ({
   authenticateWidgetConversationRequest: (...args: unknown[]) => authenticateWidget(...args),
 }));
