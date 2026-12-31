@@ -40,16 +40,18 @@ describe("the link Submissions on the Configuration page", () => {
       ["Submissions", `${SUBMISSIONS}?kind=agent`],
       ["A2A servers", "/connectors/a2a-server"],
     ]);
-    expect(links.Skills.map(([label]) => label)).toEqual(["Packages", "Matches", "Submissions"]);
-    expect(links.Skills.at(-1)).toEqual(["Submissions", `${SUBMISSIONS}?kind=skill`]);
-    expect(links.Artifacts.map(([label]) => label)).toEqual([
-      "Type definitions",
-      "Stored objects",
-      "Restore objects",
-      "Review policy",
-      "Submissions",
+    expect(links.Skills).toEqual([
+      ["Packages", "/configuration/skills"],
+      ["Matches", "/configuration/skills?tab=matches"],
+      ["Submissions", `${SUBMISSIONS}?kind=skill`],
     ]);
-    expect(links.Artifacts.at(-1)).toEqual(["Submissions", `${SUBMISSIONS}?kind=artifact`]);
+    expect(links.Artifacts).toEqual([
+      ["Type definitions", "/configuration/artifacts"],
+      ["Stored objects", "/configuration/artifacts?tab=objects"],
+      ["Restore objects", "/configuration/artifacts?tab=restore"],
+      ["Review policy", "/configuration/artifacts?tab=review-policy"],
+      ["Submissions", `${SUBMISSIONS}?kind=artifact`],
+    ]);
   });
 
   it("stands in no other card, and Workflows keeps its own link Approvals", async () => {

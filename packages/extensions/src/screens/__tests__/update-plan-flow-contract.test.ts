@@ -186,7 +186,7 @@ describe("§V settings-side no-direct-write invariants — SURVIVE the footer re
   const SETTINGS_SCREEN = read("../extension-settings-screen.tsx");
 
   it("the §V settings row's Update affordance stays a LINK to the catalog, never a direct write", () => {
-    expect(SETTINGS_VIEW).toContain("/configuration/extensions/installations?update=");
+    expect(SETTINGS_VIEW).toContain("href={`/configuration/extensions/installations?update=${encodeURIComponent(packageName)}`}");
     expect(SETTINGS_VIEW).not.toContain("<form action={actions.update}>");
     expect(SETTINGS_SCREEN).not.toContain("updateExtensionPackageFormAction");
   });

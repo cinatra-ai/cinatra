@@ -2,9 +2,10 @@
  * The line below the title of the page Installations takes a second line where it needs one
  * (cinatra#8894). This test reads the classes of the line and of the header around it; it
  * measures no width. The page has one header with the list and one without a configured
- * instance; both are the real ones, the reads behind the list are doubles.
+ * instance; both are the real ones, the reads behind the list are doubles. The view of the list
+ * follows the address: each link to the page opens the state of the extensions it names.
  */
-import { isValidElement, type ReactNode } from "react";
+import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
@@ -36,6 +37,13 @@ function headerOf(node: ReactNode): string | null {
   return node.type === PageHeader ? renderToStaticMarkup(node) : headerOf(node.props.children);
 }
 
+/** Every element in what a page answers, before it is drawn. */
+function elementsOf(node: ReactNode): ReactElement<{ value?: unknown; children?: ReactNode }>[] {
+  if (Array.isArray(node)) return node.flatMap(elementsOf);
+  if (!isValidElement<{ value?: unknown; children?: ReactNode }>(node)) return [];
+  return [node, ...elementsOf(node.props.children)];
+}
+
 // red-first-expect: Cannot find package
 describe("the header of the page Installations", () => {
   it.each(["with the list", "before the instance is configured"])("has no class that cuts the line below its title or keeps it on one line: %s", async (state) => {
@@ -52,5 +60,23 @@ describe("the header of the page Installations", () => {
         "Manage installed agents, skills, connectors, and artifacts.</p>",
     );
     expect(header).not.toMatch(/line-clamp|truncate|text-ellipsis|text-nowrap|whitespace-|overflow-|\bh-\d|max-h-|style=/);
+  });
+});
+
+// red-first-expect: Cannot find package
+describe("the view of the page Installations", () => {
+  it.each([
+    { link: "Installed", tab: undefined, value: "active", list: "ActiveEmptyState" },
+    { link: "Archived", tab: "archived", value: "archived", list: "ArchivedEmptyState" },
+  ])("is the one the link $link names, in the filter and in the list", async ({ tab, value, list }) => {
+    instance.identity = { instanceNamespace: "vendora" };
+    const { default: InstallationsPage } = await import("@/app/configuration/extensions/installations/page");
+    const { RegistryCatalogScreen } = await import("@cinatra-ai/extensions/screens");
+    const page = await InstallationsPage({ searchParams: Promise.resolve({ tab }) });
+    expect(page.type).toBe(RegistryCatalogScreen);
+    const elements = elementsOf(await RegistryCatalogScreen(page.props));
+    const named = (name: string) => elements.filter(({ type }) => typeof type === "function" && type.name === name);
+    expect(named("ExtensionsTabSelect").map(({ props }) => props.value)).toEqual([value]);
+    expect(elements.flatMap(({ type }) => (typeof type === "function" && type.name.endsWith("EmptyState") ? [type.name] : []))).toEqual([list]);
   });
 });

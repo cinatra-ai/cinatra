@@ -25,10 +25,14 @@ async function open() {
   const { default: ExtensionsPage } = await import("../page");
   return renderToStaticMarkup(await ExtensionsPage());
 }
-/** The links of one card, in order: the button first, then the list below it. */
-function links(html: string, card: string): [string, string][] {
-  const found = new JSDOM(html).window.document.querySelectorAll(`[data-conformance-id="extensions-overview-${card}"] a`);
-  return [...found].map((a) => [a.textContent, a.getAttribute("href")!]);
+/** Every card as it reads: its name for the tests, title, line, and links (the button first, then the list below it). */
+function cards(html: string) {
+  return [...new JSDOM(html).window.document.querySelectorAll('[data-slot="card"]')].map((card) => ({
+    id: card.getAttribute("data-conformance-id"),
+    title: card.querySelector('[data-slot="card-title"]')?.textContent,
+    line: card.querySelector('[data-slot="card-description"]')?.textContent,
+    links: [...card.querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href")]),
+  }));
 }
 
 afterEach(() => {
@@ -41,17 +45,29 @@ describe("the page Extensions", () => {
     const html = await open();
     expect(html).toMatch(/<h1[^>]*>Extensions<\/h1>/);
     expect(html).toContain("Manage and approve extensions.");
-    expect(links(html, "installations")).toEqual([
-      ["Manage", INSTALLATIONS],
-      ["Installed", INSTALLATIONS],
-      ["Archived", `${INSTALLATIONS}?tab=archived`],
-      ["Upload", "/configuration/extensions/upload"],
-    ]);
-    expect(links(html, "submissions")).toEqual([
-      ["Manage", SUBMISSIONS],
-      ["Agents", `${SUBMISSIONS}?kind=agent`],
-      ["Skills", `${SUBMISSIONS}?kind=skill`],
-      ["Artifacts", `${SUBMISSIONS}?kind=artifact`],
+    expect(cards(html)).toEqual([
+      {
+        id: "extensions-overview-installations",
+        title: "Installations",
+        line: "Manage installed extensions.",
+        links: [
+          ["Manage", INSTALLATIONS],
+          ["Installed", INSTALLATIONS],
+          ["Archived", `${INSTALLATIONS}?tab=archived`],
+          ["Upload", "/configuration/extensions/upload"],
+        ],
+      },
+      {
+        id: "extensions-overview-submissions",
+        title: "Submissions",
+        line: "Extensions built in the chat that wait for approval.",
+        links: [
+          ["Manage", SUBMISSIONS],
+          ["Agents", `${SUBMISSIONS}?kind=agent`],
+          ["Skills", `${SUBMISSIONS}?kind=skill`],
+          ["Artifacts", `${SUBMISSIONS}?kind=artifact`],
+        ],
+      },
     ]);
   });
 
@@ -64,7 +80,7 @@ describe("the page Extensions", () => {
         SUBMISSION_KINDS: [...real.SUBMISSION_KINDS, { kind: "gadget", label: "Gadget", plural: "Gadgets", screenPath: null }],
       };
     });
-    expect(links(await open(), "submissions").at(-1)).toEqual(["Gadgets", `${SUBMISSIONS}?kind=gadget`]);
+    expect(cards(await open())[1].links.at(-1)).toEqual(["Gadgets", `${SUBMISSIONS}?kind=gadget`]);
   });
 
   it("draws nothing before the admin gate has passed", async () => {
