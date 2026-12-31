@@ -34,8 +34,8 @@
  * Each browser visit has its own browser tab. The dev server tells a page that
  * was served before a change, and connects its socket after it, to load itself
  * again (cinatra#8777). In a shared tab that load can abort the next visit.
- * Limit: such a page can still be told to reload while the smoke checks it, and
- * that visit can then fail.
+ * Limit: such a page can still be told to reload while the smoke checks it.
+ * That visit can then fail, and the status of that second answer is not judged.
  *
  * The workflow additionally scans the captured dev-server log for the
  * server-reference redefine stack (scripts/ci/hmr-smoke-scan.mjs).
@@ -52,6 +52,7 @@ import type { BrowserContext, Page, Response } from "@playwright/test";
 import { readPostgresLocks } from "./postgres-locks";
 import { withSmokeResourcePhase } from "./smoke-resources";
 import {
+  isVisitedDocument,
   selectConnectorSetupRoutes,
   SMOKE_WALK_BUDGET_MS,
   visitProblem,
@@ -140,8 +141,7 @@ async function checkSurface(page: Page, route: string, navigationTimeout: number
   // a frame inside the page does not count.
   let documentAnswer: Response | null = null;
   const keepDocumentAnswer = (answer: Response) => {
-    if (answer.request().resourceType() !== "document" || answer.frame() !== page.mainFrame()) return;
-    if (new URL(answer.url()).pathname === route) documentAnswer = answer;
+    if (isVisitedDocument(answer, page.mainFrame(), route)) documentAnswer = answer;
   };
   page.on("response", keepDocumentAnswer);
   try {

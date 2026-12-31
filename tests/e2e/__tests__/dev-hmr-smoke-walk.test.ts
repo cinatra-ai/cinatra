@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  isVisitedDocument,
   LOCK_LINE_LIMIT,
   selectConnectorSetupRoutes,
   SMOKE_WALK_BUDGET_MS,
@@ -76,6 +77,23 @@ describe("the bounded warm-session smoke", () => {
     const failures = await walkSmokeSurfaces({ phase: "warm", routes: ["/connectors", "/agents"], visitedRoutes: new Set<string>(), deadline: SMOKE_WALK_BUDGET_MS, now: () => now, check: async () => { now += 30; return null; }, report: (visit) => visits.push(visit) });
     expect(failures).toEqual([]);
     expect(visits.filter((visit) => visit.state === "passed").map((visit) => [visit.route, visit.elapsedMs])).toEqual([["/connectors", 30], ["/agents", 30]]);
+  });
+});
+
+describe("the answer of the visited document", () => {
+  const answer = (type: string, frame: string, path: string) => ({
+    url: () => `http://localhost:3000${path}`, request: () => ({ resourceType: () => type }), frame: () => frame,
+  });
+
+  // red-first-expect: is not a function
+  it.each([
+    ["the page's own document", answer("document", "main", "/agents?tab=1"), true],
+    ["a document of a frame inside the page at the same path", answer("document", "inner", "/agents"), false],
+    ["a document at another path", answer("document", "main", "/sign-in"), false],
+    ["a request the page's script makes to its own path", answer("fetch", "main", "/agents"), false],
+    ["an answer without a frame", { ...answer("fetch", "main", "/agents"), frame: () => { throw new Error("no frame"); } }, false],
+  ])("judges %s", (_, given, expected) => {
+    expect(isVisitedDocument(given, "main", "/agents")).toBe(expected);
   });
 });
 

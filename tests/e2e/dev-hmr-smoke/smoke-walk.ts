@@ -22,6 +22,22 @@ export type SmokeVisit = {
 };
 
 /**
+ * Whether an answer is that of the visited page's own document: a document, in
+ * the page's main frame, at the visited path. A frame inside the page can load a
+ * document too; its answer says nothing about the visit.
+ */
+export function isVisitedDocument<Frame>(answer: {
+  url: () => string;
+  request: () => { resourceType: () => string };
+  frame: () => Frame;
+}, mainFrame: Frame, route: string): boolean {
+  // The type first: an answer to a service worker has no frame to ask for.
+  return answer.request().resourceType() === "document"
+    && answer.frame() === mainFrame
+    && new URL(answer.url()).pathname === route;
+}
+
+/**
  * Decides one browser visit: the failure text, or null for a good visit. A good
  * visit answered with HTTP 2xx, shows no error marker and ended at the address
  * it asked for. A setup route passes `setupTabVisible`: its page also shows the
