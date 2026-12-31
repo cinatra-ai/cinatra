@@ -11,8 +11,6 @@ export type DevelopmentLoggingRow = {
   description: string;
   enabled: boolean;
   directory: string;
-  /** False: the box is drawn, but a save passes over it. */
-  savable: boolean;
 };
 
 type DevelopmentLoggingSettingsPanelProps = {
@@ -40,7 +38,7 @@ export function DevelopmentLoggingSettingsPanel({
       <form action={action} className="mt-6 flex flex-col gap-4">
         {providers.map((provider) => (
           <Label key={provider.id} className="flex items-start gap-3 rounded-control border border-line bg-surface-strong px-4 py-4">
-            {provider.savable && <Input type="hidden" name={shownLogsField(provider.enabled)} value={provider.id} />}
+            <Input type="hidden" name={shownLogsField(provider.enabled)} value={provider.id} />
             {/* The key: a box takes a new setting, also after somebody changed it. */}
             <Checkbox
               key={String(provider.enabled)}

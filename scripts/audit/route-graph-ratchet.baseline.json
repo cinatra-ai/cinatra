@@ -3,7 +3,7 @@
   "routes": {
     "/sign-in": 167,
     "/api/mcp": 1346,
-    "/chat": 1463,
+    "/chat": 1466,
     "/api/a2a": 1354,
     "/api/llm-bridge": 1364
   },
@@ -27,10 +27,10 @@
       "pr": 5921
     },
     "/chat": {
-      "from": 1462,
-      "to": 1463,
-      "reason": "Issue 7280 (servers on one database take turns when they change extensions). The install lock in packages/agents/src/materialize-agent-package.ts is on this route, because a chat can install an extension. It now also takes a lock in the database, and that code is one new module, packages/agents/src/extension-lifecycle-database-lock.ts. It is a file of its own because the tests without a database replace exactly this file. The route walk follows dynamic imports, so a lazy import does not keep it off. No other module joins the route. Measured by scripts/audit/route-graph-ratchet.mjs in CI, on the merge of this change with main at 5dc68656: 1460, +1 over the main ceiling of 1459 there. Main has since raised the ceiling to 1462 for three other modules, so the ceiling here is one above that: 1463.",
-      "pr": 8784
+      "from": 1463,
+      "to": 1466,
+      "reason": "Issue 6304 (a member proposes an artifact type or a skill package, with every file of the package, from the chat). The agents tool server, which this route reaches, registers the eight proposal tools: their handler module (packages/agents/src/mcp/extension-creation-request-handlers.ts), and the proposal store (src/lib/extension-creation-request-store.ts) and the propose-time file check (src/lib/extension-creation-request-files.ts) that the handlers load on call. The bootstrap DDL of the new table adds no module: it sits in src/lib/extension-update-read-model-schema.ts, which the route reached before. The install gate modules the file check runs were on the route before. Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned, on the merge of this change with origin/main at 8ccedf6ef6: 1466 against 1463 on main alone (+3), these three modules.",
+      "pr": 6528
     },
     "/sign-in": {
       "from": 165,
