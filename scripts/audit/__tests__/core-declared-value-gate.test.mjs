@@ -613,7 +613,10 @@ describe("family words", () => {
     refuses(screen(`const x = <p>${words}</p>;`), `${key(word)} at ${SCREEN}:1 (${PACK})`));
 
   it("passes a screen without a family word, and a general word", () =>
-    passes(screen("const x = <p>Every run has an artifact. Contact your administrator.</p>;")));
+    passes(screen("const x = <p>Every run has an artifact. Contact your administrator.</p>;", { cinatra: {
+      kind: "artifact", displayName: "Contact",
+      artifact: { objectTypes: [{ type: "@example-org/example-pack:artifact", schema: { properties: { runId: { type: "string" } } } }] },
+    } })));
 
   it("reads .tsx files only", () => passes({ ...screen("const x = <p>Open</p>;"), source: 'const x = { label: "Voyage" };' }));
 
@@ -678,7 +681,7 @@ describe("family words", () => {
       ["record name: a digit", record("web2-log"), []],
       ["record name: two letters", record("ab"), []],
       ["record name: a general word", record("artifact"), []],
-      ["type without a record name", changed({ type: "voyage" }), [NAME, NOUN]],
+      ["type without a record name", changed({ type: "shell" }), [NAME, NOUN]],
       // Not read: a key in another form or place.
       ["Id key: several words", idKey("shellLogId"), []],
       ["Id key: a capital at the start", idKey("VoyageId"), []],
@@ -699,19 +702,21 @@ describe("family words", () => {
       ["kind of another extension", { ...family, kind: "connector" }, []],
       ["displayName null", { ...family, displayName: null }, [RECORD, NOUN]],
       ["artifact null", { ...family, artifact: null }, [NAME]],
-      ["objectTypes an object", { ...family, artifact: { objectTypes: {} } }, [NAME]],
+      ["objectTypes an object", { ...family, artifact: { objectTypes: { first: record("crm").artifact.objectTypes[0] } } }, [NAME]],
       ["an entry null", { ...family, artifact: { objectTypes: [null, ...family.artifact.objectTypes] } }, [NAME, RECORD, NOUN]],
-      ["type a number", changed({ type: 7 }), [NAME, NOUN]],
+      ["type a list", changed({ type: [`${TYPE}crm`] }), [NAME, NOUN]],
       ["schema null", changed({ schema: null }), [NAME, RECORD]],
-      ["properties a list", changed({ schema: { properties: ["voyageId"] } }), [NAME, RECORD]],
+      ["properties a list", changed({ schema: { properties: ["crmId"] } }), [NAME, RECORD]],
     ];
     const SHOWN = [
       "Tide almanac", "voyage", "voyages", "shell log", "shell-log", "shell_log", "shelllog", "shell--log", "shell", "log", "logs", "linkedin note",
       "crm", "voyage 2", "voyage2", "a/b voyage", "a b voyage", "gr\u00f6\u00dfe", "gr", "vox\u0301", "vox", "\u0301 voyage", "\u0130lan", "ilan", "lan",
-      "\u822a\u6d77\u65e5\u8a8c", "\u{20bb7}\u91ce\u5bb6", "web2-log", "web2 log", "web", "ab", "\u00e9cole", "cole", "run", "artifact", "origin",
+      "null", "\u822a\u6d77\u65e5\u8a8c", "\u{20bb7}\u91ce\u5bb6", "web2-log", "web2 log", "web", "ab", "\u00e9cole", "cole", "run", "artifact", "origin",
     ].join(", ");
 
     it.each(ROWS)("%s", async (_, cinatra, words) => {
+      const { declaredFamilyWords } = await import("../lib/family-words.mjs");
+      expect(declaredFamilyWords(cinatra)).toEqual(words);
       const r = await check(screen(`const x = <p>${SHOWN}</p>;`, { cinatra }));
       expect([...new Set([...text(r).matchAll(/family word :: \S+ :: (.+?) at /gu)].map((match) => match[1]))].sort(), text(r)).toEqual([...words].sort());
       expect(r.ok, text(r)).toBe(words.length === 0);
@@ -818,7 +823,7 @@ describe("family words", () => {
       ["a run with an entity", "const x = <p>voyage&rsquo;s &ldquo;Voyage&rdquo; Sales&Voyage;</p>;"],
       ["an address with its signs as entities", 'const x = <p title="support&#64;voyage.example">https&#58;//example.org/voyage</p>;'],
       ["an entity in an address", "const x = <p>https://example.org/?a=1&amp;voyage=2</p>;"],
-      ["an entity with a number that is no character", "const x = <p>{id}&#99999999;Voyage</p>;"],
+      ["an entity with a number that is no character", "const x = <p>&#99999999;Voyage</p>;"],
       ["a phrase over another sign", "const x = <p>Shell - log, shell--log, shell, log, shell\u2011log, shell\u2013log</p>;"],
       ["a phrase over an address", "const x = <p>Shell @example/pack log, shell https://example.com log</p>;"],
       ["a phrase over braces", 'const x = <p>Shell {n} log, shell{" "}log</p>;'],
@@ -885,7 +890,7 @@ describe("tool prefixes", () => {
     [row(`other_${TOOL}`), false],
     [row(TOOL), true],
   ])("checks %j against the prefix", async (tool, match) => {
-    const r = await check({ source: "\n" + code(TOOL, TOOL), rows: [tool] });
+    const r = await check({ source: "\n" + code(tool.primitiveName, tool.primitiveName), rows: [tool] });
     expect(r.ok, text(r)).toBe(!match);
     if (match) expect(text(r)).toContain(`tool prefix :: ${FILE} :: ${TOOL} at ${FILE}:2 (${PACK})`);
   });
