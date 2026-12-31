@@ -549,11 +549,17 @@ describe("a connection without its saved record is no candidate", () => {
   });
 
   it("a record without a key gives no address in the start and in the run when the connector has none either", async () => {
-    const github = [{ connectionId: "now", providerConfigKey: "" }];
+    const github = [{ connectionId: "now", providerConfigKey: "its-key" }];
     const elsewhere = { ...now, connectorKey: "keyless" };
     rows(elsewhere);
     configRead.mockResolvedValue({ connections: { keyless: github } });
     listSavedNangoConnections.mockReturnValue(github);
+    metadataList.mockResolvedValue({ state: "present", addresses: [{ connectionId: "now", providerConfigKey: "its-key" }] });
+    // With a key in the record both have an address, so the missing key alone decides below.
+    expect(await start()).toBe(true);
+    expect(await resolveConnectionForUse({ connectorKey: "keyless" as never, actor })).toMatchObject({ providerConfigKey: "its-key", connectionId: "now" });
+    github[0].providerConfigKey = "";
+    metadataList.mockClear();
     expect(await start()).toBe(false);
     expect(metadataList).not.toHaveBeenCalled();
     await expect(resolveConnectionForUse({ connectorKey: "keyless" as never, actor })).rejects.toThrow('No provider config key is known for connector "keyless".');
@@ -581,6 +587,8 @@ describe("required preflight asks only for the chosen connection",()=>{
     expect(await start()).toBe(true);
     listNangoConnectionsForScopeFilter.mockResolvedValue([row({id:"other",connectorKey:"githubToo",connectionId:"c-other",ownerUserId:ME}),own]);
     expect(await start()).toBeInstanceOf(ConnectionAvailabilityUnknownError);
+    // Only the first start asked the provider, for the own connection alone.
+    expect(metadataList.mock.calls).toEqual([[{providerConfigKeys:["cinatra-github"],connectionIds:["c-own"]}]]);
   });
   it("the provider is asked for no other connection",async()=>{
     listNangoConnectionsForScopeFilter.mockResolvedValue([own,row({id:"shared",connectionId:"c-shared",ownerUserId:OTHER_A})]);
@@ -610,6 +618,8 @@ describe("a start over every pairing of own and shared connections", () => {
     const github = empty ? [null, ...saved] : saved;
     configRead.mockReset().mockResolvedValue({ connections: { github } });
     listSavedNangoConnections.mockReset().mockReturnValue(github);
+    // Each start of a test is judged by its own questions to the provider.
+    metadataList.mockClear();
   }
   beforeEach(() => {
     readExtensionAccessPolicy.mockResolvedValue(policy("workspace"));
@@ -659,12 +669,17 @@ describe("a start over every pairing of own and shared connections", () => {
         expect(await outcome(), JSON.stringify({ empty, turned })).toBe(answer);
         // One reading of the saved records for the choice and the address.
         expect(configRead.mock.calls.length).toBe(own.length + shared.length > 0 ? 1 : 0);
+        expect(listSavedNangoConnections).not.toHaveBeenCalled();
+        // The provider is asked once, and not at all without one chosen connection that has a record.
+        const asked = answer !== SEVERAL && [...own, ...shared].some((state) => state !== "removed");
+        expect(metadataList.mock.calls.length, JSON.stringify({ empty, turned })).toBe(asked ? 1 : 0);
         // A run that starts then uses the very address that the start asked for, and reads the records itself.
         const run = () => resolveConnectionForUse({ connectorKey: "github", actor });
         if (answer === SEVERAL) await expect(run()).rejects.toBeInstanceOf(AmbiguousSharedConnectionError);
         if (answer === true) {
           const { providerConfigKey, connectionId } = await run();
-          expect(metadataList.mock.lastCall, JSON.stringify({ empty, turned })).toEqual([{ providerConfigKeys: [providerConfigKey], connectionIds: [connectionId] }]);
+          expect(metadataList.mock.calls, JSON.stringify({ empty, turned })).toEqual([[{ providerConfigKeys: [providerConfigKey], connectionIds: [connectionId] }]]);
+          expect(listSavedNangoConnections).toHaveBeenCalled();
         }
       }
     }
