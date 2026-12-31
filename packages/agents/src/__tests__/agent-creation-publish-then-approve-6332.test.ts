@@ -95,9 +95,10 @@ vi.mock("@/lib/agent-creation-requests-store", () => storeMock);
 
 vi.mock("@/lib/authz/audit", () => ({ logAuditEventStrict: vi.fn(async () => ({ id: "audit" })) }));
 // cinatra#8895 — the limits on submissions have their own test, on Postgres.
-vi.mock("@/lib/extension-submission-limits", () => ({
+const limitsMock = vi.hoisted(() => ({
   startSubmissionCheck: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
 }));
+vi.mock("@/lib/extension-submission-limits", () => limitsMock);
 vi.mock("@/lib/database", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/database")>()),
   readConnectorConfigFromDatabase: vi.fn(() => state.config),
@@ -513,6 +514,27 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
     expect(registry.puts).toEqual([]);
     expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
+  });
+
+  it("a refused filing's review run still counts after a restart: the review limit then refuses the next proposal", async () => {
+    reviewWith({ blockers: [ruleBlocker] });
+    limitsMock.startSubmissionCheck.mockClear();
+    const blocked = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+    expect(blocked.code).toBe("review_blocked");
+    // The refused filing's run was started as a counted one, which the database keeps.
+    expect(limitsMock.startSubmissionCheck).toHaveBeenCalledTimes(1);
+
+    limitsMock.startSubmissionCheck.mockResolvedValueOnce({
+      code: "extension_submission_limit_reached", limit: "checksPerPersonIn24Hours", max: 1, error: "reached",
+    });
+    reviewWith({});
+    const next = (await propose(proposal("lantern-notes-agent", "0.1.0"), author)) as Answer & { limit?: string };
+
+    expect(next.code).toBe("extension_submission_limit_reached");
+    expect(next.limit).toBe("checksPerPersonIn24Hours");
+    expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(1);
+    expect(storeMock.createAgentCreationRequest).not.toHaveBeenCalled();
+    expect(registry.puts).toEqual([]);
   });
 
   it("a proposal with warnings and review-agent advice only is filed and published", async () => {

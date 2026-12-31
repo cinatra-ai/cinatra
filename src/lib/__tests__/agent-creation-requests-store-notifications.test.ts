@@ -230,10 +230,12 @@ describe("editRejectedRequest", () => {
     expect(row).toMatchObject({ notificationState: null, status: "proposed" });
   });
 
+  // Before cinatra#8895 the edit threw at the call; now its promise rejects.
+  // red-first-expect: The proposal changed since this edit began
   it("is written only to the status, snapshot and review report it was based on", async () => {
     const edit = () =>
       editRejectedRequest({
-          id: "req-1",
+        id: "req-1",
         orgId: "org-1",
         authorId: "user-author",
         basedOn: { snapshotHash: "hash-0", reviewReport: { reviewedAt: "r0" } },
