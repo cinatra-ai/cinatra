@@ -339,3 +339,83 @@ describe("the answer to who answers a message", () => {
     expect(turns.map((turn) => turn.threadId)).toEqual([THREAD]);
   });
 });
+
+describe("a message that asks an outside assistant", () => {
+  const WAITING = "Waiting for @acme";
+  const lastAsked = () => resolveMessageRouting.mock.calls.at(-1)!;
+
+  it("is stored before it is asked who answers, and names the stored message", async () => {
+    // red-first-expect: expected 1 to be +0
+    const view = await mount(true);
+    const save = Promise.withResolvers<void>();
+    beforeSave = () => save.promise;
+    resolveMessageRouting.mockResolvedValueOnce(OUTSIDE);
+    await send(view, "@acme what is new?");
+    const asksBefore = resolveMessageRouting.mock.calls.length;
+    save.resolve();
+    await pass(200);
+    expect(asksBefore).toBe(0);
+    expect(lastAsked().slice(0, 2)).toEqual(["@acme what is new?", THREAD]);
+    expect(lastAsked()[4]).toEqual({ messageId: (stored[0] as { id: string }).id });
+    await pass(200);
+    // What the page saves has the name of the assistant, and no mark.
+    expect(stored[0]).toMatchObject({ mentions: OUTSIDE.externalMentions });
+    expect(stored[0]).not.toHaveProperty("mentionState");
+  });
+
+  it("is the only one that waits for its save", async () => {
+    // red-first-pin: is the only one that waits for its save
+    const view = await mount();
+    const save = Promise.withResolvers<void>();
+    beforeSave = () => save.promise;
+    await send(view, "what is new?");
+    expect(turns.map((turn) => turn.threadId)).toEqual([THREAD]);
+    save.resolve();
+    await pass(200);
+  });
+
+  it("waits for its save also when an assistant takes part and none is named", async () => {
+    // red-first-expect: expected 2 to be 1
+    const view = await mount(true);
+    resolveMessageRouting.mockResolvedValue(TOGETHER);
+    await send(view, "@acme what is new?");
+    await pass(200);
+    const save = Promise.withResolvers<void>();
+    beforeSave = () => save.promise;
+    await send(view, "and then?");
+    const asksBefore = resolveMessageRouting.mock.calls.length;
+    save.resolve();
+    await pass(200);
+    expect(asksBefore).toBe(1);
+    expect(lastAsked()[0]).toBe("and then?");
+  });
+
+  it("waits for that assistant, and Cinatra answers after the wait, when no save of the message lands", async () => {
+    // red-first-pin: waits for that assistant, and Cinatra answers after the wait, when no save of the message lands
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const view = await mount(true);
+    beforeSave = async () => { throw new Error("no connection"); };
+    resolveMessageRouting.mockResolvedValueOnce(OUTSIDE);
+    await send(view, "@acme what is new?");
+    await pass(200);
+    expect(view.container.textContent).toContain(WAITING);
+    await pass(EXTERNAL_TAKEOVER_MS - 1_000);
+    expect(turns).toEqual([]);
+    await pass(1_100);
+    expect(turns.map((turn) => turn.threadId)).toEqual([THREAD]);
+    expect(view.container.textContent).not.toContain(WAITING);
+    expect(stored).toEqual([]);
+    logged.mockRestore();
+  });
+
+  it("says that it was edited when it was", async () => {
+    // red-first-expect: to deeply equal
+    const view = await mount(true);
+    await send(view, "what is new?");
+    resolveMessageRouting.mockResolvedValueOnce(OUTSIDE);
+    await submitEdit(view, "@acme what is new?");
+    await waitFor(() => expect(lastAsked()[0]).toBe("@acme what is new?"));
+    expect(lastAsked()[4]).toEqual({ messageId: (stored[0] as { id: string }).id, edited: true });
+    expect(stored[0]).not.toHaveProperty("mentionState");
+  });
+});

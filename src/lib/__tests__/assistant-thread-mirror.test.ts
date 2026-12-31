@@ -108,6 +108,14 @@ describe("extractAssistantTurnMirrorRowsFromThread", () => {
     expect(rows[2].createdAt).toBeNull();
   });
 
+  it("takes no delivery mark from a message", () => {
+    // red-first-expect: to deeply equal
+    const message = { id: "m1", role: "user", content: "hi", mentions: [{ handle: "acme" }] };
+    const contents = [{ other: "pending" }, { other: "handled" }, null, "pending"].map((mentionState) =>
+      extractAssistantTurnMirrorRowsFromThread({ id: "t1", messages: [{ ...message, mentionState }] })[0].content);
+    expect(contents.map((content) => JSON.parse(content!))).toEqual([message, message, message, message]);
+  });
+
   it("captures the FULL message object as durable content (faithful by construction)", () => {
     const rows = extractAssistantTurnMirrorRowsFromThread(thread as never);
     for (const row of rows) {
@@ -331,8 +339,9 @@ describe("buildAssistantTurnMirrorReconcileQueries", () => {
     // content + ordinal columns present, cast, and refreshed on a re-write
     // (edit/regenerate reusing the same message id).
     expect(ins.text).toContain("content");
-    expect(ins.text).toContain("ON CONFLICT (id) DO UPDATE SET content = COALESCE((");
-    expect(ins.text).toContain(", EXCLUDED.content), ordinal = EXCLUDED.ordinal, updated_at = now()");
+    // red-first-expect: to contain
+    expect(ins.text).toContain("ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content || CASE");
+    expect(ins.text).toContain("ELSE '{}'::jsonb END, ordinal = EXCLUDED.ordinal, updated_at = now()");
     // Still never copies the raw legacy `payload` column name.
     for (const { text } of [ins]) {
       expect(text.toLowerCase()).not.toContain("payload");

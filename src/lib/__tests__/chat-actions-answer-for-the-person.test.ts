@@ -18,17 +18,18 @@ const MEMBERS = [
   { team: "team-3", org: "org-3", user: "user-1" },
 ];
 
-const { session, stored, writes, listOf, teamChat, execute, query, reads, read } = vi.hoisted(() => {
+const { VISIBLE, session, stored, writes, listOf, teamChat, execute, query, reads, read } = vi.hoisted(() => {
   /** Every stand-in below that answers something, the sign-in itself left out. */
   const reads: Record<string, ReturnType<typeof vi.fn>> = {};
   const read = <F extends (...args: never[]) => unknown>(name: string, answer: F) => (reads[name] = vi.fn(answer)) as unknown as F;
   return {
   reads,
   read,
+  VISIBLE: ["acme", "beta", "inside"].map((handle) => ({ handle, assistantUserId: `id-${handle}`, packageName: `@test/${handle}` })),
   session: vi.fn(),
   stored: vi.fn(),
   teamChat: vi.fn(),
-  writes: { upsert: vi.fn(), delete: vi.fn(), deleteAll: vi.fn(), pause: vi.fn(), rename: vi.fn() },
+  writes: { upsert: vi.fn(), delete: vi.fn(), deleteAll: vi.fn(), pause: vi.fn(), rename: vi.fn(), tell: vi.fn() },
   listOf: vi.fn(),
   execute: vi.fn(),
   query: vi.fn(),
@@ -64,13 +65,16 @@ vi.mock("@/lib/assistant-thread-store", () => ({
   getAssistantThreadByTeamId: read("getAssistantThreadByTeamId", (id: string) => teamChat(id)),
   setAssistantThreadPauseParticipant: writes.pause,
   renameAssistantThread: writes.rename,
+  tellOutsideAssistants: writes.tell,
   listAssistantThreadSummariesForOwnerInOrg: read("listAssistantThreadSummariesForOwnerInOrg", (org: string, user: string) => listOf(org, user)),
   reconstructThreadPayload: read("reconstructThreadPayload", (id: string) => (stored(id) ? { id, title: "before", messages: [] } : null)),
 }));
 vi.mock("../../../packages/chat/src/server-audience-resolver", () => ({
   buildAudienceRoutingContext: read("buildAudienceRoutingContext", async () => ({
-    resolver: { byPackageRef: async () => null, byHandle: async () => null },
-    deliveryFor: () => "host-runtime",
+    // The assistants that this person may see: two behind an outside service, and one that answers in the chat.
+    resolver: { byPackageRef: async () => null, byHandle: async (handle: string) => VISIBLE.find((a) => a.handle === handle) ?? null },
+    deliveryFor: ({ assistantUserId }: { assistantUserId: string }) => (assistantUserId === "id-inside" ? "host-runtime" : "mcp-poll"),
+    handleById: new Map(VISIBLE.map((a) => [a.assistantUserId, a.handle])),
     cinatraHostId: "id-host",
   })),
 }));
@@ -320,4 +324,64 @@ describe("the actions without the id of a chat", () => {
     expect(teamChat).not.toHaveBeenCalled();
     expect(nothingWritten()).toBe(true);
   });
+});
+
+describe("who answers a message, and which outside assistant is told on it", () => {
+  type Who = { shouldCallLlm: boolean; externalMentions?: { assistantUserId: string }[] };
+  const who = (text: string, threadId: string | null, asked?: unknown, tagged: string[] = [], paused: string[] = []) =>
+    actions.resolveMessageRouting(text, threadId, undefined, { taggedAssistantUserIds: tagged, pausedParticipants: paused }, asked as never) as Promise<Who>;
+  const ASKED = { messageId: "m1" };
+  const EDITED = { messageId: "m1", edited: true };
+  const mention = (handle: string) => ({ handle, assistantUserId: `id-${handle}`, offset: 0, length: 0 });
+  const told = (threadId: string, owner: object, question: string, ...handles: string[]) => [{
+    threadId, ownerUserId: null, teamId: null, ...owner, messageId: "m1", question,
+    assistantUserIds: handles.map((h) => `id-${h}`), mentions: handles.map(mention),
+  }];
+
+  it.each([["the person", MINE, { ownerUserId: "user-1" }], ["their team", OF_MY_TEAM, { teamId: "team-1" }]])(
+    "tells the assistant that is named, in the chat of %s", async (_whose, threadId, owner) => {
+      // red-first-expect: to deeply equal
+      const routing = await who("@acme what is new?", threadId, ASKED);
+      expect(routing).toMatchObject({ shouldCallLlm: false, externalMentions: [mention("acme")] });
+      expect(writes.tell.mock.calls).toEqual([told(threadId, owner, "@acme what is new?", "acme")]);
+    });
+
+  it("tells those who take part and that the person may see, and no other that the page names", async () => {
+    // red-first-expect: to deeply equal
+    const routing = await who("what is new?", OF_MY_TEAM, ASKED, ["id-acme", "id-unseen", "id-beta"], ["id-beta"]);
+    expect(routing.externalMentions).toEqual([mention("acme")]);
+    expect(writes.tell.mock.calls).toEqual([told(OF_MY_TEAM, { teamId: "team-1" }, "what is new?", "acme")]);
+    writes.tell.mockClear();
+    expect((await who("what is new?", OF_MY_TEAM, ASKED, ["id-unseen"])).externalMentions ?? []).toEqual([]);
+    expect((await who("@unseen what is new?", OF_MY_TEAM, ASKED)).externalMentions ?? []).toEqual([]);
+    expect(writes.tell).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the chat is of another person", "@acme hi", OF_ANOTHER, ASKED], ["the chat is of another team", "@acme hi", OF_ANOTHER_TEAM, ASKED],
+    ["there is no chat", "@acme hi", null, ASKED], ["the chat is not stored", "@acme hi", "not-stored", ASKED],
+    ["no message is named", "@acme hi", MINE, undefined], ["Cinatra answers", "hi", MINE, ASKED], ["an assistant answers in the chat", "@inside hi", MINE, ASKED],
+  ])("tells nobody when %s", async (_why, text, threadId, asked) => {
+    // red-first-pin: tells nobody when the chat is of another person
+    await who(text, threadId, asked);
+    expect(writes.tell).not.toHaveBeenCalled();
+  });
+
+  it("tells on an edited message only when nobody answers it in the chat", async () => {
+    // red-first-expect: to deeply equal
+    expect((await who("what is new?", MINE, EDITED, ["id-acme"])).shouldCallLlm).toBe(true);
+    expect(writes.tell).not.toHaveBeenCalled();
+    await who("@acme what is new?", MINE, EDITED);
+    expect(writes.tell.mock.calls).toEqual([told(MINE, { ownerUserId: "user-1" }, "@acme what is new?", "acme")]);
+  });
+
+  it.each([["is not stored", () => false], ["cannot be marked", () => { throw new Error("no connection"); }]])(
+    "gives the same answer when the message %s", async (_why, tell) => {
+      // red-first-pin: gives the same answer when the message is not stored
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const before = await who("@acme what is new?", MINE, ASKED);
+      writes.tell.mockImplementationOnce(tell);
+      expect(await who("@acme what is new?", MINE, ASKED)).toEqual(before);
+      logged.mockRestore();
+    });
 });

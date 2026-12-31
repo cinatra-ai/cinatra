@@ -223,7 +223,9 @@ describe("newly registered stores — writer-set lockstep", () => {
       // 11 -> 12 (cinatra#7807): renameAssistantThread's one title-only UPDATE.
       // 12 -> 16 (cinatra#7877): the numbers of older messages; then the mark, the
       // conversation and the answer of an outside assistant, in one statement.
-      "src/lib/assistant-thread-store.ts": 16,
+      // 16 -> 18 (cinatra#7877): the waiting marks and who takes part, in one statement.
+      // Deliberately re-pinned.
+      "src/lib/assistant-thread-store.ts": 18,
       "src/lib/assistant-thread-dormant-content-purge.ts": 1,
       // cinatra#2823 S9j: the truncation tombstone's ONE statement — the whole
       // reason this module exists. A second org-axis statement here is a
@@ -332,6 +334,8 @@ describe("newly registered stores — writer-set lockstep", () => {
       "renameAssistantThread",
       "repairImplicitDefaultThreadBinding",
       "setAssistantThreadPauseParticipant",
+      // cinatra#7877: the waiting marks of outside assistants.
+      "tellOutsideAssistants",
       "touchAssistantThread",
       "updateAssistantTurn",
     ]);

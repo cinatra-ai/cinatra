@@ -322,10 +322,11 @@ export function extractAssistantTurnMirrorRowsFromThread(
       // Position among the EMITTED rows == faithful payload.messages[] order.
       ordinal: rows.length,
       // The whole message object is the durable content — faithful by
-      // construction (parse(content) deep-equals payload.messages[i]). The
+      // construction (parse(content) deep-equals payload.messages[i]), but for the
+      // delivery marks: only the server writes those (`tellOutsideAssistants`, cinatra#7877). The
       // messages came from JSON (chat_threads.payload), so they re-serialize
       // safely. The CHECK requires a JSON object; a message is always an object.
-      content: JSON.stringify(msg),
+      content: JSON.stringify({ ...msg, mentionState: undefined }),
     });
   }
   return rows;
@@ -668,8 +669,8 @@ export const mentionStateIs = (state: "pending" | "handled", message: string, as
  *      ceiling). run_id NULL, status 'completed', plus the durable per-turn
  *      `content` jsonb (PR1 EXPAND). ON CONFLICT (id) DO UPDATE SET content so a
  *      re-written message (edit/regenerate reusing the same id) refreshes its
- *      durable content. While the message stays the same question, a mark that says "handled"
- *      stays, or the outside assistant would be asked again. The identity metadata
+ *      durable content. While the message stays the same question, its stored marks stay,
+ *      and so do its stored mentions, which name whom the marks are for: a save brings no marks. The identity metadata
  *      (role/created_at/attribution) is immutable and left as first inserted.
  *      The outside answers that the DELETE kept and the save does not contain get new
  *      numbers with it: they stand behind the saved messages, in the order they had.
@@ -746,14 +747,10 @@ SELECT id, thread_id, NULL, assistant_user_id, role, status, content,
        cardinality($2::text[]) + row_number() OVER (ORDER BY ordinal, created_at, id)::int - 1, created_at, updated_at
 FROM "${schema}"."assistant_turns"
 WHERE thread_id = $1 AND id LIKE '${LEGACY_MIRROR_TURN_ID_PREFIX}%' AND NOT (id = ANY($2::text[]))
-ON CONFLICT (id) DO UPDATE SET content = COALESCE((
-         SELECT jsonb_set(EXCLUDED.content, '{mentionState}', CASE
-           WHEN jsonb_typeof(EXCLUDED.content->'mentionState') = 'object' THEN EXCLUDED.content->'mentionState' ELSE '{}'::jsonb END
-           || jsonb_object_agg(mark.key, mark.value))
-         FROM jsonb_each(CASE
-           WHEN ${isSameQuestion('"assistant_turns".content', "EXCLUDED.content")}
-             AND jsonb_typeof("assistant_turns".content->'mentionState') = 'object' THEN "assistant_turns".content->'mentionState' ELSE '{}'::jsonb END) AS mark
-         WHERE mark.value = '"handled"'::jsonb), EXCLUDED.content), ordinal = EXCLUDED.ordinal, updated_at = now()`,
+ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content || CASE
+         WHEN ${isSameQuestion('"assistant_turns".content', "EXCLUDED.content")} THEN COALESCE((
+           SELECT jsonb_object_agg(kept.key, kept.value) FROM jsonb_each("assistant_turns".content) AS kept WHERE kept.key IN ('mentionState', 'mentions')), '{}'::jsonb)
+         ELSE '{}'::jsonb END, ordinal = EXCLUDED.ordinal, updated_at = now()`,
       values: [
         args.threadId,
         ids,

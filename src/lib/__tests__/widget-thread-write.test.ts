@@ -508,6 +508,19 @@ describe("the reconstruct assembles widget-written turns", () => {
     expect(LEGACY_MIRROR_TURN_ID_PREFIX).toBe(RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX);
   });
 
+  it("the rows the write produces carry no delivery mark that the request brings", async () => {
+    // red-first-expect: to not have property
+    const { handleSaveAssistantThreadForWidget } = await import("@/lib/assistant-thread-http");
+    const { extractAssistantTurnMirrorRowsFromThread } = await import("@/lib/project-inheritance");
+    getAssistantThread.mockReturnValue(OWN_ROW);
+    const messages = TRANSCRIPT.messages.map((m) => ({ ...m, mentionState: { "another-assistant": "pending" } }));
+    const res = await handleSaveAssistantThreadForWidget(post({ ...TRANSCRIPT, messages }), PRINCIPAL);
+    expect(res.status).toBe(200);
+    const rows = extractAssistantTurnMirrorRowsFromThread(upsertChatThreadInDatabase.mock.calls[0][0]);
+    expect(rows).toHaveLength(messages.length);
+    for (const row of rows) expect(JSON.parse(row.content!)).not.toHaveProperty("mentionState");
+  });
+
   it("NEGATIVE CONTROL: a thread with no reconstructable turns still 404s", async () => {
     // The write is what makes the read answer. With nothing reconstructable —
     // the state EVERY widget thread was in before this half existed — the read

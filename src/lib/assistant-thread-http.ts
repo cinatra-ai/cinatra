@@ -11,6 +11,7 @@ import {
   isActorTeamMemberForChat,
   readChatThreadOwnershipById,
 } from "@/lib/chat-thread-store";
+import { readAssistantRegistryForActor, resolveAssistantAudienceContext } from "@/lib/assistant-registry-reader";
 import { readAssistantThreadPayloadForActor } from "@/lib/assistant-thread-read";
 import {
   getAuthSession,
@@ -103,6 +104,22 @@ type ThreadSummary = {
   updatedAt: string;
 };
 
+/** The assistants that a save may name as taking part: those that are stored already, and
+ *  those that its caller may see. */
+async function allowedParticipants(
+  threadId: string,
+  named: readonly unknown[],
+  caller: Parameters<typeof resolveAssistantAudienceContext>[0],
+): Promise<unknown[]> {
+  const persisted = named.length > 0 ? reconstructThreadPayload(threadId)?.taggedAssistantUserIds : undefined;
+  const allowed = new Set<unknown>(Array.isArray(persisted) ? persisted : []);
+  if (named.some((id) => !allowed.has(id))) {
+    const visible = await readAssistantRegistryForActor(await resolveAssistantAudienceContext(caller));
+    for (const { assistantUserId } of visible) if (assistantUserId) allowed.add(assistantUserId);
+  }
+  return named.filter((id) => allowed.has(id));
+}
+
 /** POST /api/assistants/threads — upsert (save) a chat thread.
  *
  * Ownership axes are derived from the EXISTING persisted row (never from the
@@ -173,6 +190,13 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
   delete thread.teamId;
   if (ownerUserId) thread.ownerUserId = ownerUserId;
   if (teamId) thread.teamId = teamId;
+  // Who takes part is told later messages, so a save adds only assistants that this caller
+  // may see (cinatra#7877). The others are left out, and the chat is saved.
+  if (Array.isArray(body.taggedAssistantUserIds)) {
+    thread.taggedAssistantUserIds = await allowedParticipants(body.id, body.taggedAssistantUserIds, {
+      userId: callerId, activeOrgId: orgId, isPlatformAdmin: isAdmin,
+    });
+  }
 
   // ONE membership read, for TWO answers this save owes (cinatra#2815 S3): the
   // read grants that decide whether the body's project is reachable, and the

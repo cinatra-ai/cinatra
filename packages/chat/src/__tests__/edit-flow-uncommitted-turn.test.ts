@@ -77,7 +77,6 @@ function deps(over: Partial<EditAndResendDeps> = {}): EditAndResendDeps {
     setActiveAssistantHandle: () => {},
     taggedAssistantUserIds: [],
     pausedParticipants: [],
-    assistantHandleMap: new Map(),
     streamResponse: async () => {},
     ...over,
   };

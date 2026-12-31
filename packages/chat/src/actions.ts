@@ -20,6 +20,7 @@ import {
   getAssistantThreadByTeamId,
   renameAssistantThread,
   setAssistantThreadPauseParticipant,
+  tellOutsideAssistants,
   listAssistantThreadSummariesForOwnerInOrg,
   type ThreadOwnership,
 } from "@/lib/assistant-thread-store";
@@ -265,8 +266,8 @@ export async function renameChatThread(threadId: string, newTitle: string): Prom
  * Routing outcomes (see `decideMessageRouting`):
  *   - a DECLARED host-runtime assistant → in-band AG-UI stream, attributed to its
  *     own principal (`hostRuntimeMention`);
- *   - a DECLARED webhook/mcp-poll assistant → persisted pending (`externalMentions`),
- *     the connector delivers out of band;
+ *   - a DECLARED webhook/mcp-poll assistant → told here, before this returns
+ *     (`externalMentions`), the connector delivers out of band;
  *   - @cinatra / no mention → the host Cinatra reply;
  *   - tagged participants (no explicit assistant mention) → broadcast;
  *   - a scoped ref that missed the registry (the canonical explicit
@@ -280,18 +281,20 @@ export async function resolveMessageRouting(
   threadId: string | null,
   /** Client-side hint for the thread's current active assistant handle (from React state). */
   clientActiveHandle?: string,
-  /** Broadcast context: all tagged IDs + paused IDs + userId→handle map from client state. */
+  /** Broadcast context: all tagged IDs + paused IDs from client state. */
   broadcastContext?: {
     taggedAssistantUserIds: string[];
     pausedParticipants: string[];
-    handleMap: Record<string, string>;
   },
+  /** The message that is asked about, as it is stored. An outside assistant is told on it.
+   *  `edited`: only when nobody answers in the chat itself. */
+  asked?: { messageId: string; edited?: boolean },
 ): Promise<MessageRoutingResult> {
   await requireAuthSession();
   // ONE audience-scoped read: the classifier resolver, the delivery lookup, and
   // the Cinatra host principal, all built from the W1 registry reader filtered to
   // this actor's audience.
-  const { resolver, deliveryFor, cinatraHostId } = await buildAudienceRoutingContext();
+  const { resolver, deliveryFor, handleById, cinatraHostId } = await buildAudienceRoutingContext();
 
   // Phase 1+2: lex the message and classify each token against the audience
   // registry (an out-of-audience or unknown token never classifies as assistant).
@@ -299,7 +302,35 @@ export async function resolveMessageRouting(
 
   // Pure decision: declared assistants → planner-driven dispatch; @cinatra host
   // default + broadcast preserved byte-for-byte.
-  return decideMessageRouting({ classified, deliveryFor, cinatraHostId, broadcastContext });
+  // Who takes part is named by the page: only the assistants that this person may see
+  // have a handle here, and one without a handle is not told.
+  const routing = decideMessageRouting({
+    classified,
+    deliveryFor,
+    cinatraHostId,
+    broadcastContext: broadcastContext && { ...broadcastContext, handleMap: Object.fromEntries(handleById) },
+  });
+  const outside = routing.externalMentions ?? [];
+  if (threadId && asked && outside.length > 0 && !(asked.edited && routing.shouldCallLlm)) {
+    // A message that is not stored, or that nobody could be told of, changes nothing in the
+    // answer: the page waits for the assistant that was asked, and Cinatra takes over then.
+    try {
+      const checked = await chatOfThisPerson(threadId);
+      if (checked) {
+        tellOutsideAssistants({
+          threadId,
+          ...checked,
+          messageId: asked.messageId,
+          question: message,
+          assistantUserIds: outside.map((m) => m.assistantUserId),
+          mentions: outside,
+        });
+      }
+    } catch (error) {
+      console.error("[chat] tellOutsideAssistants failed:", error);
+    }
+  }
+  return routing;
 }
 
 /**

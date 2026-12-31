@@ -4,7 +4,7 @@
 // Pure decision helpers extracted from sendMessage. The server-side routing
 // resolution itself stays in ./actions (resolveMessageRouting); this module
 // owns the CLIENT-side decisions around it: the cheap synchronous Slack-mode
-// entry check, the mention-state message transforms, and the dispatch plan
+// entry check, the mention message transforms, and the dispatch plan
 // derived from a routing result. All logic is moved unchanged; each helper is
 // a pure function so the contracts are unit-testable.
 
@@ -39,18 +39,17 @@ export function shouldEnterSlackModeOnSend(args: {
 }
 
 /**
- * Attach mentions + pending mentionState to the just-sent user message so
- * external assistants get polled. Pure (prev) => next transform.
+ * Attach the mentions of the outside assistants that a user message asked, so their names
+ * are known. The delivery marks are the server's alone (cinatra#7877). Pure (prev) => next
+ * transform.
  */
 export function applyExternalMentionsToMessages(
   prev: UiMessage[],
   userMessageId: string,
   externalMentions: Mention[],
 ): UiMessage[] {
-  const mentionState: Record<string, "pending" | "handled"> = {};
-  for (const m of externalMentions) mentionState[m.assistantUserId] = "pending";
   return prev.map((m) =>
-    m.id === userMessageId ? { ...m, mentions: externalMentions, mentionState } : m,
+    m.id === userMessageId ? { ...m, mentions: externalMentions } : m,
   );
 }
 
@@ -70,8 +69,8 @@ export function applyHostRuntimeMentionToMessages(
 }
 
 /**
- * Attach a routing result's mention chips to the user message: the pending
- * external (webhook/mcp-poll) mentions the connector polls, then the in-band
+ * Attach a routing result's mention chips to the user message: the external
+ * (webhook/mcp-poll) mentions, then the in-band
  * host-runtime assistant's mention. These are mutually exclusive in practice (the
  * routing decision returns at most one), so order is immaterial. Pure transform —
  * shared by the send and edit paths.

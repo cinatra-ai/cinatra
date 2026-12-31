@@ -782,7 +782,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         threads,
         activeAssistantHandle,
         setActiveAssistantHandle,
-        taggedAssistantUserIds, pausedParticipants, assistantHandleMap, userId, streamResponse,
+        taggedAssistantUserIds, pausedParticipants, userId, streamResponse,
       },
       messageId,
       newContent,
@@ -870,13 +870,17 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     // Always persist the user message immediately — before routing, before LLM call.
     // This ensures the message is saved even if routing returns early (external assistant)
     // or if streamResponse fails partway through.
+    // An outside assistant is told on the stored message (cinatra#7877): only a message that
+    // may ask one waits for its save, and tries that twice.
+    const mayAskOutside = countMentions(trimmed) > 0 || taggedAssistantUserIds.length > 0;
+    let saved: Promise<void>;
     {
       const now = new Date().toISOString();
       const title = threads.find((t) => t.id === threadId)?.title ?? deriveThreadTitle(trimmed);
       // createdAt is immutable: prefer the summary, then the loaded thread's
       // createdAt, then now for a genuinely new thread (#283).
       const createdAt = threads.find((t) => t.id === threadId)?.createdAt ?? loadedThreadCreatedAtRef.current ?? now;
-      saveChatThreadInOrder({ id: threadId, title, messages: currentMessages, createdAt, updatedAt: now, activeAssistantHandle, taggedAssistantUserIds, slackMode: isSlackMode, ownerUserId: userId } as Record<string, unknown> & { id: string }).catch((err) => console.error("[chat] saveChatThread failed:", err));
+      saved = saveChatThreadInOrder({ id: threadId, title, messages: currentMessages, createdAt, updatedAt: now, activeAssistantHandle, taggedAssistantUserIds, slackMode: isSlackMode, ownerUserId: userId } as Record<string, unknown> & { id: string }, { attempts: mayAskOutside ? 2 : 1 }).catch((err) => console.error("[chat] saveChatThread failed:", err));
     }
 
     // -----------------------------------------------------------------------
@@ -952,15 +956,13 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     };
 
     // Routing: broadcast to all non-paused participants when there is no @mention.
+    if (mayAskOutside) await saved;
     const routing = await resolveMessageRouting(
       trimmed,
       threadId,
       activeAssistantHandle,
-      {
-        taggedAssistantUserIds,
-        pausedParticipants,
-        handleMap: Object.fromEntries(assistantHandleMap),
-      },
+      { taggedAssistantUserIds, pausedParticipants },
+      { messageId: userMessage.id },
     );
     // The answer is for this message in this conversation only (cinatra#8188): the
     // reader may have opened another one, in this page or in one built after it, or
@@ -982,7 +984,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     const nextActiveHandle = routing.activeHandle !== undefined ? (routing.activeHandle || undefined) : activeAssistantHandle;
     if (routing.activeHandle !== undefined) setActiveAssistantHandle(nextActiveHandle);
 
-    // Attach the routed mention chips (pending external, or in-band host-runtime).
+    // Show whom the message asked (told by the server, or in-band host-runtime).
     setMessages(threadId, (prev) => attachRoutingMentionsToMessage(prev, userMessage.id, routing));
 
     const plan = resolveDispatchPlan(routing, nextActiveHandle);

@@ -61,8 +61,8 @@ import type { Mention } from "./types";
  *  pause check accepts it IN ADDITION TO the principal id. */
 export const CINATRA_HANDLE = "cinatra";
 
-/** The broadcast context the `/chat` client passes from React state (tagged +
- *  paused participants + the id→handle map). Identical to the retired signature. */
+/** The tagged + paused participants that the `/chat` client passes from React state, and
+ *  the handles of the assistants that this person may see (`buildAudienceRoutingContext`). */
 export type RoutingBroadcastContext = {
   taggedAssistantUserIds: string[];
   pausedParticipants: string[];

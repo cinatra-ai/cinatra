@@ -74,7 +74,6 @@ export type EditAndResendDeps = {
   setActiveAssistantHandle: (next: string | undefined) => void;
   taggedAssistantUserIds: string[];
   pausedParticipants: string[];
-  assistantHandleMap: Map<string, string>;
   userId?: string;
   /** `contextMessages` is what the MODEL is asked to answer, which for this
    *  flow is NOT the transcript it persists: the payload carries what arrived
@@ -107,7 +106,6 @@ export async function editAndResend(
     activeAssistantHandle,
     taggedAssistantUserIds,
     pausedParticipants,
-    assistantHandleMap,
     userId,
     streamResponse,
   } = deps;
@@ -344,16 +342,13 @@ export async function editAndResend(
       editedMessage.content,
       threadId,
       activeAssistantHandle,
-      {
-        taggedAssistantUserIds,
-        pausedParticipants,
-        handleMap: Object.fromEntries(assistantHandleMap),
-      },
+      { taggedAssistantUserIds, pausedParticipants },
+      { messageId: editedMessage.id, edited: true },
     );
     // THE SECOND SUSPENSION POINT, and the same rule. Routing is an await
     // too, so the switch can land here instead — and everything below it is
-    // the edit's: the assistant handle it resolved, the mentions it owes the
-    // connector poll, the turn it dispatches. None of that belongs to a
+    // the edit's: the assistant handle it resolved, the names it draws on the
+    // message, the turn it dispatches. None of that belongs to a
     // thread the user moved to meanwhile, and `streamResponse` would read
     // that thread off the LIVE ref.
     if (!stillOnOriginThread()) return;
@@ -374,7 +369,7 @@ export async function editAndResend(
   }
 
   if (editDeclined) {
-    // Attach any pending push mentions for the connector poll (send-path parity).
+    // Show whom it asked, as a sent message does; the server has told them.
     if (editPending && editPending.length > 0) {
       const pending = editPending;
       setMessages((prev) => applyExternalMentionsToMessages(prev, editedMessage.id, pending));

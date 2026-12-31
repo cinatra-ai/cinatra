@@ -3,7 +3,7 @@
 // that the page saves afterwards lacks the answer.
 //
 //   SUPABASE_DB_URL='<your scratch-database DSN>' pnpm test:outside-answer-save
-import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "pg";
 
 import { assistantThreadSchemaQueries } from "@/lib/assistant-thread-schema";
@@ -68,6 +68,16 @@ async function save(thread: Thread): Promise<void> {
   }
 }
 
+/** A chat whose messages have these marks already. No save writes one, so they go in by hand. */
+async function saveMarked(thread: Thread): Promise<void> {
+  await save(thread);
+  for (const { id, mentionState } of thread.messages) {
+    if (mentionState === undefined) continue;
+    await admin.query(`UPDATE "${SCHEMA}"."assistant_turns" SET content = content || jsonb_build_object('mentionState', $2::jsonb) WHERE id = $1`,
+      [inheritance.buildLegacyMirrorTurnId(thread.id, id), JSON.stringify(mentionState)]);
+  }
+}
+
 const stored = (id: string) => store.reconstructThreadPayload(id) as Thread;
 const ids = (id: string) => stored(id).messages.map((m) => m.id);
 /** A save of the whole chat as it is stored. */
@@ -90,9 +100,11 @@ const answerNow = async (threadId: string, text: string, assistantUserId = OTHER
   store.answerWaitingMention({ threadId, messageId: "u1", question: asked, assistantUserId, text, orgId: null });
 
 /** The same call in another process: its statements, on a connection of their own. */
-async function answerElsewhere(threadId: string, text: string, assistantUserId = OTHER): Promise<boolean> {
+const answerElsewhere = (threadId: string, text: string, assistantUserId = OTHER) =>
+  elsewhere(() => void answerNow(threadId, text, assistantUserId));
+async function elsewhere(run: () => void): Promise<boolean> {
   h.taken = [];
-  void answerNow(threadId, text, assistantUserId);
+  run();
   const [call, ...more] = h.taken;
   h.taken = null;
   expect(more).toEqual([]);
@@ -119,7 +131,7 @@ async function untilWaiting(count: number): Promise<void> {
 
 /** The page stored the marked message, and the outside assistant answered it. */
 async function answered(id: string, before: Message[] = []): Promise<Message> {
-  await save(chat(id, [...before, question("pending")]));
+  await saveMarked(chat(id, [...before, question("pending")]));
   expect(await answerNow(id, "answer from outside")).toBe(true);
   return stored(id).messages.at(-1)!;
 }
@@ -144,8 +156,8 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
   // A save that writes another message under an id changes what the message says, its role
   // and its author included; the columns of the row keep what was stored first.
   it("goes by what the message says: a mention is offered, answered and its answer kept after an assistant's message had its id", async () => {
-    await save(chat("reused", [{ ...reply, id: "u1" }]));
-    await save(chat("reused", [question("pending")]));
+    await saveMarked(chat("reused", [{ ...reply, id: "u1" }]));
+    await saveMarked(chat("reused", [question("pending")]));
     const offered = () => store.scanPendingMentionsForAssistant(OTHER, { limit: 100 }).filter((item) => item.threadId === "reused").length;
     expect(offered()).toBe(1);
     expect(await answerNow("reused", "one")).toBe(true);
@@ -167,9 +179,9 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
       await answered(id);
       const said = { ...question("pending"), role: "assistant", mentionState: undefined, ...mark };
       await save(chat(id, [said]));
-      expect(stored(id).messages).toEqual([said]);
+      expect(stored(id).messages).toEqual([{ ...said, mentionState: undefined }]);
       expect(offered()).toBe(0);
-      await save(chat(id, [question("pending")]));
+      await saveMarked(chat(id, [question("pending")]));
       expect(offered()).toBe(1);
       expect(await answerNow(id, "the new answer")).toBe(true);
       expect(stored(id).messages.map((m) => m.content)).toEqual(["what is new?", "the new answer"]);
@@ -181,7 +193,7 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
       const id = `nothing ${name}`;
       const mine = `asked-${name}`;
       const asks = (messageId: string, text: unknown) => ({ id: messageId, role: "user", content: text, mentionState: { [mine]: "pending" } }) as Message;
-      await save(chat(id, [asks("u0", content), asks("u1", "what is new?")]));
+      await saveMarked(chat(id, [asks("u0", content), asks("u1", "what is new?")]));
       expect(store.scanPendingMentionsForAssistant(mine, { limit: 1 }).map((item) => [item.messageId, item.content])).toEqual([["u1", "what is new?"]]);
       expect(await answerNow(id, "an answer", mine)).toBe(true);
       expect(store.scanPendingMentionsForAssistant(mine, { limit: 1 })).toEqual([]);
@@ -195,7 +207,8 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
     await answered("reworded");
     const other = { ...question("pending"), content: "and what is old?" };
     await save(chat("reworded", [other]));
-    expect(stored("reworded").messages).toEqual([other]);
+    expect(stored("reworded").messages).toEqual([{ ...other, mentionState: undefined }]);
+    await saveMarked(chat("reworded", [other]));
     expect(await answerNow("reworded", "again", OTHER, other.content)).toBe(true);
     await save(chat("reworded", [other]));
     expect(stored("reworded").messages.map((m) => m.content)).toEqual([other.content, "again"]);
@@ -244,37 +257,34 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
     expect(ids("own")).toEqual(["u1", answer]);
   });
 
-  it.each([null, "text", [{ [OTHER]: "handled" }]])("stores a chat whose mark is no mark: %j", async (mark) => {
-    const id = `odd-${JSON.stringify(mark).length}`;
-    await save(chat(id, [{ ...question("pending"), mentionState: mark }]));
-    await save(chat(id, [question("handled")]));
-    await save(chat(id, [{ ...question("pending"), mentionState: mark }]));
-    expect(stored(id).messages[0].mentionState).toEqual({ [OTHER]: "handled" });
-    await save(chat(`${id}-b`, [{ ...question("pending"), mentionState: mark }]));
-    await save(chat(`${id}-b`, [{ ...question("pending"), mentionState: mark }]));
-    expect(stored(`${id}-b`).messages[0].mentionState).toEqual(mark);
-  });
-
-  it.each([[["handled"]], [{ state: "handled" }], [null], ["other"], [["handled", "pending"]]])(
-    "keeps the message when the stored state of one assistant is no state: %j", async (state) => {
-      const id = `value-${JSON.stringify(state)}`;
-      await save(chat(id, [{ ...question("pending"), mentionState: { a: state } }]));
+  // Whatever a save brings as a mark, and whatever is stored as one: the stored one stays, and a save adds none.
+  it.each([null, "text", [{ [OTHER]: "handled" }], { [OTHER]: ["handled"] }, { [OTHER]: "handled" }, { [OTHER]: "pending" }])(
+    "stores a chat with its message, and never the mark that the save brings: %j", async (mark) => {
+      const id = `mark-${JSON.stringify(mark)}`;
+      const brings = { ...question("pending"), mentionState: mark };
+      for (const messages of [[brings], [brings, reply], [brings]]) {
+        await save(chat(id, messages));
+        expect(stored(id).messages[0]).toEqual({ ...question("pending"), mentionState: undefined });
+      }
+      for (const has of ["pending", "handled"]) {
+        await saveMarked(chat(id, [question(has)]));
+        await save(chat(id, [{ ...brings }]));
+        expect(stored(id).messages).toEqual([question(has)]);
+      }
+      await saveMarked(chat(id, [brings]));
       await save(chat(id, [question("pending")]));
-      expect(stored(id).messages).toEqual([question("pending")]);
-      await save(chat(id, [{ ...question("pending"), mentionState: { a: state, [OTHER]: "handled" } }]));
-      await save(chat(id, [question("pending")]));
-      expect(stored(id).messages).toEqual([question("handled")]);
+      expect(stored(id).messages).toEqual([brings]);
     });
 
-  it("keeps a new mark, and the other marks of a message", async () => {
+  it("a save adds no assistant to the marks of a message", async () => {
     await answered("marks");
     await save(chat("marks", [{ ...question("pending"), mentionState: { [OTHER]: "pending", second: "pending" } }]));
-    expect(stored("marks").messages[0].mentionState).toEqual({ [OTHER]: "handled", second: "pending" });
+    expect(stored("marks").messages[0].mentionState).toEqual({ [OTHER]: "handled" });
   });
 
   it.each(["assistant_threads", "assistant_turns"])("stores one of two answers of an assistant at the same moment, held at %s", async (table) => {
     const id = `twice-${table}`;
-    await save(chat(id, [question("pending")]));
+    await saveMarked(chat(id, [question("pending")]));
     await other.query("BEGIN");
     await other.query(`SELECT 1 FROM "${SCHEMA}"."${table}" WHERE ${table === "assistant_turns" ? "thread_id" : "id"} = $1 FOR UPDATE`, [id]);
     const calls = Promise.all([answerElsewhere(id, "one"), answerElsewhere(id, "two")]);
@@ -290,7 +300,7 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
   });
 
   it("stores the answers of two assistants at the same moment, and both take part", async () => {
-    await save(chat("pair", [{ ...question("pending"), mentionState: { [OTHER]: "pending", second: "pending" } }], { taggedAssistantUserIds: ["first"] }));
+    await saveMarked(chat("pair", [{ ...question("pending"), mentionState: { [OTHER]: "pending", second: "pending" } }], { taggedAssistantUserIds: ["first"] }));
     await other.query("BEGIN");
     await other.query(`SELECT 1 FROM "${SCHEMA}"."assistant_threads" WHERE id = 'pair' FOR UPDATE`);
     const calls = Promise.all([answerElsewhere("pair", "one"), answerElsewhere("pair", "two", "second")]);
@@ -313,7 +323,7 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
 
   it("stores the answer of the second assistant that waits while a save lacks the one of the first", async () => {
     const pending = { ...question("pending"), mentionState: { [OTHER]: "pending", second: "pending" } };
-    await save(chat("between", [pending]));
+    await saveMarked(chat("between", [pending]));
     expect(await answerNow("between", "one")).toBe(true);
     await other.query("BEGIN");
     for (const q of inheritance.buildAssistantThreadMirrorQueries({
@@ -327,8 +337,8 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
     expect(stored("between").messages[0].mentionState).toEqual({ [OTHER]: "handled", second: "handled" });
   });
 
-  it("stores no answer when another question takes the id at the same moment, and offers that one", async () => {
-    await save(chat("swapped", [question("pending")]));
+  it("stores no answer when another question takes the id at the same moment", async () => {
+    await saveMarked(chat("swapped", [question("pending")]));
     const next = { ...question("pending"), content: "and what is old?" };
     await other.query("BEGIN");
     for (const q of inheritance.buildAssistantThreadMirrorQueries({
@@ -338,20 +348,21 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
     await untilWaiting(1);
     await other.query("COMMIT");
     expect(await call).toBe(false);
-    expect(stored("swapped").messages).toEqual([next]);
-    expect(store.scanPendingMentionsForAssistant(OTHER, { limit: 100 }).filter((item) => item.threadId === "swapped")).toHaveLength(1);
+    // The other question is stored without a mark: it was not told yet.
+    expect(stored("swapped").messages).toEqual([{ ...next, mentionState: undefined }]);
+    expect(store.scanPendingMentionsForAssistant(OTHER, { limit: 100 }).filter((item) => item.threadId === "swapped")).toEqual([]);
   });
 
   it.each([["a list", [OTHER]], ["a state that is no state", { [OTHER]: ["handled"] }], ["a mention that still waits", { [OTHER]: "pending" }]])(
     "removes a reply whose question has %s for a mark", async (name, mentionState) => {
       const asked = { ...question("pending"), mentionState };
-      await save(chat(`mark ${name}`, [asked, { ...reply, authorUserId: OTHER, answerTo: "u1" }]));
+      await saveMarked(chat(`mark ${name}`, [asked, { ...reply, authorUserId: OTHER, answerTo: "u1" }]));
       await save(chat(`mark ${name}`, [asked]));
       expect(ids(`mark ${name}`)).toEqual(["u1"]);
     });
 
   it("stores no answer for a message that a save takes away at the same moment", async () => {
-    await save(chat("taken", [question("pending")]));
+    await saveMarked(chat("taken", [question("pending")]));
     await other.query("BEGIN");
     for (const q of inheritance.buildAssistantThreadMirrorQueries({
       schemaName: SCHEMA, thread: chat("taken", [{ id: "u2", role: "user", content: "edited" }], { removedMessageIds: ["u1"] }), explicitMirrorOrgId: null,
@@ -368,7 +379,7 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
     ["a state that is no state", "u1", OTHER, { [OTHER]: ["pending"] }], ["another message", "u9", OTHER, { [OTHER]: "pending" }],
   ])("stores no answer for %s", async (name, messageId, assistantUserId, mentionState) => {
     const before = [{ id: "u1", role: "user", content: "what is new?", ...(mentionState ? { mentionState } : {}) }];
-    await save(chat(name, before));
+    await saveMarked(chat(name, before));
     expect(await store.answerWaitingMention({ threadId: name, messageId, question: "what is new?", assistantUserId, text: "late", orgId: null })).toBe(false);
     expect(stored(name)).toMatchObject({ messages: before, updatedAt: "2026-01-01T00:00:00.000Z" });
     expect(stored(name).taggedAssistantUserIds ?? []).toEqual([]);
@@ -381,7 +392,7 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
     const next: Message = { id: "u2", role: "user", content: "and then?" };
     /** Two assistants answered, and the stored chat was saved. */
     const twoAnswers = async (id: string) => {
-      await save(chat(id, [marked]));
+      await saveMarked(chat(id, [marked]));
       expect(await answerNow(id, "one")).toBe(true);
       expect(await answerNow(id, "two", "second")).toBe(true);
       await saveStored(id);
@@ -446,7 +457,7 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
         { ...reply, createdAt: "2026-01-01T00:00:01.000Z" },
         { ...marked, createdAt: "2026-01-01T00:00:02.000Z" },
       ];
-      await save(chat(id, said));
+      await saveMarked(chat(id, said));
       await admin.query(`UPDATE "${SCHEMA}"."assistant_turns" SET ordinal = NULL WHERE thread_id = $1 AND ordinal >= $2`, [id, numbered]);
       const numbers = async () => (await admin.query(
         `SELECT content->>'content' AS text, ordinal FROM "${SCHEMA}"."assistant_turns" WHERE thread_id = $1 ORDER BY ordinal, id`, [id],
@@ -465,7 +476,7 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
 
     it.each([true, false])("gives no number to a turn that the chat does not show, when its messages have numbers: %s", async (numbered) => {
       const id = `mixed-${numbered}`;
-      await save(chat(id, [{ ...next, createdAt: "2026-01-01T00:00:00.000Z" }, { ...marked, createdAt: "2026-01-01T00:00:02.000Z" }]));
+      await saveMarked(chat(id, [{ ...next, createdAt: "2026-01-01T00:00:00.000Z" }, { ...marked, createdAt: "2026-01-01T00:00:02.000Z" }]));
       if (!numbered) await admin.query(`UPDATE "${SCHEMA}"."assistant_turns" SET ordinal = NULL WHERE thread_id = $1`, [id]);
       // A message that came in over the assistant tools: its turn has no content and no run.
       const { id: hidden } = store.appendAssistantTurn({ threadId: id, role: "user", status: "completed" });
@@ -498,7 +509,7 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
     vi.useFakeTimers({ toFake: ["Date"], now: new Date(now) });
     onTestFinished(() => void vi.useRealTimers());
     const asked = { ...question("pending"), mentionState: { [OTHER]: "pending", second: "pending" }, createdAt: "2026-01-01T00:00:00.000Z" };
-    await save(chat(id, [asked]));
+    await saveMarked(chat(id, [asked]));
     await admin.query(
       `INSERT INTO "${SCHEMA}"."assistant_turns" (id, thread_id, run_id, role, status, content, created_at) VALUES ($2, $3, 'run-2', 'assistant', 'completed', $1::jsonb, $4)`,
       [JSON.stringify({ format: "assistant-turn-v1", role: "assistant", content: "reply", parts: [], dataParts: [{ viewType: "artifact_review_gate", schemaVersion: 1, ref: "gate-ref-2" }] }), `turn-${id}`, id, cardAt],
@@ -513,7 +524,7 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
   });
 
   it("takes no time from a reply that was removed", async () => {
-    await save(chat("removed", [question("pending")]));
+    await saveMarked(chat("removed", [question("pending")]));
     await admin.query(
       `INSERT INTO "${SCHEMA}"."assistant_turns" (id, thread_id, run_id, role, status, created_at, superseded_at) VALUES ('turn-removed', 'removed', 'run-3', 'assistant', 'completed', '2099-01-01T00:00:00.000Z', now())`,
     );
@@ -523,7 +534,7 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
   });
 
   it("counts a message that was stored while the answer waited", async () => {
-    await save(chat("order", [question("pending")]));
+    await saveMarked(chat("order", [question("pending")]));
     await other.query("BEGIN");
     for (const q of inheritance.buildAssistantThreadMirrorQueries({
       schemaName: SCHEMA, thread: chat("order", [question("pending"), reply]), explicitMirrorOrgId: null,
@@ -545,6 +556,7 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
     for (const q of inheritance.buildAssistantThreadMirrorQueries({ schemaName: SCHEMA, thread: chat(name, [question("pending")], over), explicitMirrorOrgId })) {
       await admin.query(q.text, q.values);
     }
+    await admin.query(`UPDATE "${SCHEMA}"."assistant_turns" SET content = content || $2::jsonb WHERE thread_id = $1`, [name, JSON.stringify({ mentionState: { [OTHER]: "pending" } })]);
     const started = Date.now();
     expect(await store.answerWaitingMention({ threadId: name, messageId: "u1", question: "what is new?", assistantUserId: OTHER, text: "one", orgId: "org-of-the-call" })).toBe(true);
     const { rows } = await admin.query(`SELECT org_id, updated_at FROM "${SCHEMA}"."assistant_threads" WHERE id = $1`, [name]);
@@ -553,7 +565,7 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
   });
 
   it("still removes every other message that a save leaves out", async () => {
-    await save(chat("rest", [question("pending"), reply, { ...reply, id: "o1", authorUserId: "assistant-of-the-chat", answerTo: "u1" }]));
+    await saveMarked(chat("rest", [question("pending"), reply, { ...reply, id: "o1", authorUserId: "assistant-of-the-chat", answerTo: "u1" }]));
     await save(chat("rest", [question("pending")]));
     expect(ids("rest")).toEqual(["u1"]);
   });
@@ -561,7 +573,7 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
   it("shows an answer with a card once when the page saves it after a save of the stored chat", async () => {
     const card = { viewType: "artifact_review_gate", schemaVersion: 1, ref: "gate-ref-1" };
     const call = { id: "call-1", name: "artifact_review_gate_render" };
-    await save(chat("card", [question("pending")]));
+    await saveMarked(chat("card", [question("pending")]));
     await admin.query(
       `INSERT INTO "${SCHEMA}"."assistant_turns" (id, thread_id, run_id, role, status, content) VALUES ('turn-1', 'card', 'run-1', 'assistant', 'completed', $1::jsonb)`,
       [JSON.stringify({ format: "assistant-turn-v1", role: "assistant", content: "answer", parts: [{ type: "tool_call", ...call, serverLabel: "cinatra" }], dataParts: [card] })],
@@ -570,5 +582,159 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
     expect(ids("card")).toEqual(["u1", "turn-1"]);
     await save(chat("card", [question("pending"), { ...reply, parts: [{ kind: "tool_call", ...call, status: "completed" }], dataParts: [card] }]));
     expect(ids("card")).toEqual(["u1", "a1"]);
+  });
+});
+
+describe.skipIf(!RUN)("an outside assistant is told by the server (real Postgres)", () => {
+  const MENTION = { handle: "other", assistantUserId: OTHER, offset: 0, length: 0 };
+  // An offer is looked for in every chat: only those of the test at hand are there.
+  beforeEach(async () => void (await admin.query(`DELETE FROM "${SCHEMA}"."assistant_threads"`)));
+  /** The message as the page stores it: without a mark. */
+  const asked: Message = { id: "u1", role: "user", content: "what is new?" };
+  const tell = (threadId: string, over: Record<string, unknown> = {}) =>
+    store.tellOutsideAssistants({ threadId, ownerUserId: "u", teamId: null, messageId: "u1", question: "what is new?", assistantUserIds: [OTHER], mentions: [MENTION], ...over });
+  const offered = (threadId: string, assistantUserId = OTHER) =>
+    store.scanPendingMentionsForAssistant(assistantUserId, { limit: 200 }).filter((item) => item.threadId === threadId).length;
+  const marks = (threadId: string) => stored(threadId).messages[0].mentionState;
+  /** Holds the conversation while both calls go out in processes of their own, and lets them run. */
+  async function together(threadId: string, first: () => void, second: () => void) {
+    await other.query("BEGIN");
+    await other.query(`SELECT 1 FROM "${SCHEMA}"."assistant_threads" WHERE id = $1 FOR UPDATE`, [threadId]);
+    const calls = Promise.all([elsewhere(first), elsewhere(second)]);
+    await untilWaiting(2);
+    await other.query("COMMIT");
+    return calls;
+  }
+
+  /** The chat of a team: it belongs to nobody but the team. */
+  const teamChat = (id: string, messages: Message[]) => chat(id, messages, { ownerUserId: undefined, teamId: "team" });
+  const TEAM = { ownerUserId: null, teamId: "team" };
+
+  it("tells on a message in the chat of a team, and takes the answer there", async () => {
+    // red-first-expect: is not a function
+    await save(teamChat("of the team", [asked]));
+    expect((await admin.query(`SELECT owner_user_id, team_id FROM "${SCHEMA}"."assistant_threads" WHERE id = 'of the team'`)).rows).toEqual([{ owner_user_id: null, team_id: "team" }]);
+    // The chat of a person, or of another team, is not this one.
+    for (const no of [{}, { ownerUserId: "u", teamId: "team" }, { ownerUserId: null, teamId: "another" }, { ownerUserId: null }]) {
+      expect(tell("of the team", no)).toBe(false);
+    }
+    expect([marks("of the team"), offered("of the team")]).toEqual([undefined, 0]);
+    expect(tell("of the team", TEAM)).toBe(true);
+    for (const copy of [asked, question("handled"), { ...asked, mentionState: { second: "pending" } }]) {
+      await save(teamChat("of the team", [copy]));
+      expect(marks("of the team")).toEqual({ [OTHER]: "pending" });
+    }
+    expect([offered("of the team"), offered("of the team", "second")]).toEqual([1, 0]);
+    expect(await answerNow("of the team", "one")).toBe(true);
+    await save(teamChat("of the team", [asked]));
+    expect(stored("of the team").messages.map((m) => m.content)).toEqual([asked.content, "one"]);
+    expect(offered("of the team")).toBe(0);
+  });
+
+  it("the mark stands when the call returns, and stays while the page saves copies that lack it", async () => {
+    // red-first-expect: is not a function
+    await save(chat("told", [asked], { taggedAssistantUserIds: ["first"] }));
+    expect(tell("told")).toBe(true);
+    expect(stored("told").taggedAssistantUserIds).toEqual(["first", OTHER]);
+    const marked = { ...asked, mentions: [MENTION], mentionState: { [OTHER]: "pending" } };
+    for (const step of [() => undefined, () => save(chat("told", [asked])), () => save(chat("told", [asked, reply])), () => saveStored("told")]) {
+      await step();
+      expect(stored("told").messages[0]).toEqual(marked);
+      expect(offered("told")).toBe(1);
+    }
+    expect(await answerNow("told", "one")).toBe(true);
+    // A copy from before the answer does not ask it again.
+    for (const copy of [asked, marked]) {
+      await save(chat("told", [copy, reply]));
+      expect(marks("told")).toEqual({ [OTHER]: "handled" });
+      expect(stored("told").messages.map((m) => m.content)).toEqual([asked.content, reply.content, "one"]);
+      expect(offered("told")).toBe(0);
+    }
+  });
+
+  it("the same message told twice, at the same moment or later, has one mark and one entry of each", async () => {
+    // red-first-expect: is not a function
+    await save(chat("double", [asked]));
+    expect(await together("double", () => tell("double"), () => tell("double"))).toEqual([true, true]);
+    expect(tell("double")).toBe(true);
+    expect(stored("double").messages).toEqual([{ ...asked, mentions: [MENTION], mentionState: { [OTHER]: "pending" } }]);
+    expect(stored("double").taggedAssistantUserIds).toEqual([OTHER]);
+    expect(offered("double")).toBe(1);
+    // With another one beside it: that one is added, nothing is lost.
+    const second = { ...MENTION, handle: "second", assistantUserId: "second" };
+    expect(tell("double", { assistantUserIds: ["second", OTHER], mentions: [second, MENTION] })).toBe(true);
+    expect(stored("double").messages[0]).toMatchObject({ mentions: [MENTION, second], mentionState: { [OTHER]: "pending", second: "pending" } });
+    expect(stored("double").taggedAssistantUserIds).toEqual([OTHER, "second"]);
+  });
+
+  it("a message that was answered is not offered again when it is told again", async () => {
+    // red-first-expect: is not a function
+    await save(chat("again", [asked]));
+    tell("again");
+    expect(await answerNow("again", "one")).toBe(true);
+    expect(tell("again")).toBe(true);
+    expect(marks("again")).toEqual({ [OTHER]: "handled" });
+    expect(offered("again")).toBe(0);
+  });
+
+  it.each([
+    ["is not stored", { messageId: "u9" }], ["says something else", { question: "what is old?" }], ["says nothing", { question: "" }],
+    ["is an assistant's", { messageId: "a1", question: reply.content }], ["is in the chat of another person", { ownerUserId: "v" }], ["is not in the chat of that team", { ownerUserId: null, teamId: "team" }],
+  ])("nobody is told, and nothing changes, when the message %s", async (how, over) => {
+    // red-first-expect: is not a function
+    const id = `untold ${how}`;
+    await save(chat(id, [asked, reply]));
+    const before = stored(id);
+    expect(tell(id, over)).toBe(false);
+    expect(stored(id)).toEqual(before);
+  });
+
+  it("stores a late answer after Cinatra has answered, and of each assistant that was asked", async () => {
+    // red-first-expect: is not a function
+    await save(chat("late", [asked]));
+    tell("late", { assistantUserIds: [OTHER, "second"] });
+    const ofCinatra = { ...reply, content: "reply of Cinatra after the wait" };
+    await save(chat("late", [asked, ofCinatra]));
+    expect(marks("late")).toEqual({ [OTHER]: "pending", second: "pending" });
+    expect(await answerNow("late", "one")).toBe(true);
+    await save(chat("late", [asked, ofCinatra]));
+    expect(await answerNow("late", "two", "second")).toBe(true);
+    expect(await answerNow("late", "again")).toBe(false);
+    expect(stored("late").messages.map((m) => m.content)).toEqual([asked.content, ofCinatra.content, "one", "two"]);
+    expect(marks("late")).toEqual({ [OTHER]: "handled", second: "handled" });
+  });
+
+  it("the mark goes when the answer comes while the message is told once more", async () => {
+    // red-first-expect: is not a function
+    await save(chat("race", [asked]));
+    tell("race");
+    expect(await together("race", () => tell("race"), () => void answerNow("race", "one"))).toEqual([true, true]);
+    expect(marks("race")).toEqual({ [OTHER]: "handled" });
+    expect(stored("race").messages.map((m) => m.content)).toEqual([asked.content, "one"]);
+  });
+
+  it("the mark goes with a message that is deleted or edited, and a question about it that comes late tells nobody", async () => {
+    // red-first-expect: is not a function
+    await save(chat("edited", [asked]));
+    tell("edited");
+    const next = { id: "u2", role: "user", content: "what is new today?" };
+    await save(chat("edited", [next], { removedMessageIds: ["u1"] }));
+    expect(stored("edited").messages).toEqual([next]);
+    expect([offered("edited"), tell("edited"), await answerNow("edited", "late")]).toEqual([0, false, false]);
+    expect(tell("edited", { messageId: "u2", question: next.content })).toBe(true);
+    expect(offered("edited")).toBe(1);
+    // Another text under the same id is another question: its copy has no mark, and the old one does not stay.
+    await save(chat("edited", [{ ...next, content: "never mind" }]));
+    expect(stored("edited").messages).toEqual([{ ...next, content: "never mind" }]);
+    expect(offered("edited")).toBe(0);
+  });
+
+  it("a mark that is no mark and a list that is no list stand in nobody's way", async () => {
+    // red-first-expect: is not a function
+    await saveMarked(chat("oddities", [{ ...asked, mentionState: ["x"], mentions: "y" }], { taggedAssistantUserIds: "z" }));
+    expect(tell("oddities")).toBe(true);
+    expect(stored("oddities").messages[0]).toMatchObject({ mentions: [MENTION], mentionState: { [OTHER]: "pending" } });
+    expect(stored("oddities").taggedAssistantUserIds).toEqual([OTHER]);
+    expect(await answerNow("oddities", "one")).toBe(true);
   });
 });

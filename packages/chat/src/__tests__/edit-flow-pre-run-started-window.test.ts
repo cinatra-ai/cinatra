@@ -82,7 +82,6 @@ function deps(streams: TurnStreamRegistry, over: Partial<EditAndResendDeps> = {}
     setActiveAssistantHandle: () => {},
     taggedAssistantUserIds: [],
     pausedParticipants: [],
-    assistantHandleMap: new Map(),
     streamResponse: async () => {},
     ...over,
   };
