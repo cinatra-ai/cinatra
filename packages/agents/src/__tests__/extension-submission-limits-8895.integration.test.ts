@@ -5,6 +5,9 @@ import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+// The limits hold for the whole instance, so this file has a schema of its own: other files that
+// run at the same moment would stand under them too.
+const schema = vi.hoisted(() => (process.env.SUPABASE_SCHEMA = `limits_8895_${process.pid}`));
 const hooks = vi.hoisted(() => ({ duringCheck: null as null | (() => Promise<void>), blockers: [] as unknown[] }));
 vi.mock("../agent-creation-review", () => ({
   handleAgentCreationReview: vi.fn(async () => {
@@ -22,7 +25,6 @@ type Kind = (typeof KINDS)[number];
 type Answer = { code?: string; limit?: string; max?: number; error?: string; retryAfter?: string };
 type Limits = { openPerPerson?: number; openInOrganization?: number; checksPerPersonIn24Hours?: number };
 
-const schema = (process.env.SUPABASE_SCHEMA?.trim() || "cinatra").replaceAll('"', '""');
 const SETTING = "connector_config:extension_submissions";
 const url = process.env.CINATRA_TEST_DB_URL;
 const other = createExtensionCreationRequestHandlers({
@@ -36,7 +38,6 @@ const other = createExtensionCreationRequestHandlers({
 
 let pool: Pool;
 let org: string;
-let settingBefore: string | undefined;
 const sql = async (text: string, values: unknown[] = []) => (await pool.query(text, values)).rows;
 const setLimits = (limits: Limits) =>
   sql(`INSERT INTO "${schema}"."metadata" (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [
@@ -118,11 +119,9 @@ describe.skipIf(!url)("cinatra#8895 — the limits on submissions of every kind"
   beforeAll(async () => {
     ensurePostgresSchema();
     pool = new Pool({ connectionString: url });
-    settingBefore = (await sql(`SELECT value FROM "${schema}"."metadata" WHERE key = $1`, [SETTING]))[0]?.value;
   });
   afterAll(async () => {
-    await sql(`DELETE FROM "${schema}"."metadata" WHERE key = $1`, [SETTING]);
-    if (settingBefore !== undefined) await sql(`INSERT INTO "${schema}"."metadata" (key, value) VALUES ($1, $2)`, [SETTING, settingBefore]);
+    await sql(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
     await pool.end();
   });
   beforeEach(async () => {
