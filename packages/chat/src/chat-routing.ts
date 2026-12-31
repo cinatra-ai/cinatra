@@ -114,7 +114,32 @@ export type MessageRoutingResult = {
    *  message as `authorUserId` so the host turn is attributed to @cinatra —
    *  the legacy gap where only @-mentioned externals carried attribution. */
   hostAssistantUserId?: string;
+  /** The outside assistants could not be told: the message was not stored any more, or the
+   *  mark could not be written (cinatra#7877). */
+  untold?: true;
 };
+
+/** Messages whose outside assistants are not told yet, each with its question to the server. */
+const untold = new Map<string, () => Promise<MessageRoutingResult>>();
+
+/**
+ * Another page can save an older copy of the chat between the save of a message and its mark,
+ * and so remove the message (cinatra#7877). The next save of this page that lands stores it
+ * again, and it is asked about again then (`tellOnSaved`), until its assistants are told.
+ */
+export function tellAfterNextSave(messageId: string, routing: MessageRoutingResult, askAgain: () => Promise<MessageRoutingResult>): void {
+  if (routing.untold) untold.set(messageId, askAgain);
+}
+
+/** A save with these messages landed. One that was edited away is not among them. */
+export async function tellOnSaved(messages: unknown): Promise<void> {
+  if (untold.size === 0 || !Array.isArray(messages)) return;
+  await Promise.all((messages as { id: string }[]).map(async ({ id }) => {
+    // Told twice at one moment, it is told once: the first mark stays.
+    const again = await untold.get(id)?.().catch(() => null);
+    if (again && !again.untold) untold.delete(id);
+  }));
+}
 
 export type DispatchPlan =
   /** Broadcast fired to external assistants but Cinatra is paused — nothing more to do locally. */

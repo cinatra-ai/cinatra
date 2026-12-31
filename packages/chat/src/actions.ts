@@ -312,23 +312,24 @@ export async function resolveMessageRouting(
   });
   const outside = routing.externalMentions ?? [];
   if (threadId && asked && outside.length > 0 && !(asked.edited && routing.shouldCallLlm)) {
-    // A message that is not stored, or that nobody could be told of, changes nothing in the
-    // answer: the page waits for the assistant that was asked, and Cinatra takes over then.
+    // A message that is not stored, or that nobody could be told of, does not change who
+    // answers: the page waits for the assistant that was asked, and Cinatra takes over then.
+    // The page asks again after its next save (`tellAfterNextSave`).
+    let told = false;
     try {
       const checked = await chatOfThisPerson(threadId);
-      if (checked) {
-        tellOutsideAssistants({
-          threadId,
-          ...checked,
-          messageId: asked.messageId,
-          question: message,
-          assistantUserIds: outside.map((m) => m.assistantUserId),
-          mentions: outside,
-        });
-      }
+      told = !!checked && tellOutsideAssistants({
+        threadId,
+        ...checked,
+        messageId: asked.messageId,
+        question: message,
+        assistantUserIds: outside.map((m) => m.assistantUserId),
+        mentions: outside,
+      });
     } catch (error) {
       console.error("[chat] tellOutsideAssistants failed:", error);
     }
+    if (!told) return { ...routing, untold: true };
   }
   return routing;
 }

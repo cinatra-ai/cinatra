@@ -401,6 +401,10 @@ describe("a message that asks an outside assistant", () => {
   //   names somebody         | 2, 3            | no, also when the page's next save lands
   //   in a chat with others  | the same
   //   asks nobody outside    | 0, 1            | no: it waits for no save
+  //   is stored, and an older copy of the chat takes it away or its mark cannot be written:
+  //                                            told on again after each next save of the page
+  //                                            that has it, until it is told; not once it is
+  //                                            edited away
   // The tests after this one: saves that hang, another conversation opened during the save,
   // and an edit that could not be saved.
   const FAILS = [0, 1, 2, 3];
@@ -461,6 +465,50 @@ describe("a message that asks an outside assistant", () => {
     await pass(200);
     expect(asks()).toEqual([["@acme what is new?", THREAD, { messageId: idOf(0) }]]);
     expect(turns).toEqual([]);
+  });
+
+  it.each([
+    ["the first save after it", 1], ["the second", 2],
+  ])("that could not be told on is told on after %s, and then no more", async (_which, untold) => {
+    // red-first-expect: to deeply equal
+    const view = await mount(true);
+    for (let i = 0; i < untold; i += 1) resolveMessageRouting.mockResolvedValueOnce({ ...OUTSIDE, untold: true } as never);
+    resolveMessageRouting.mockResolvedValueOnce(OUTSIDE);
+    await send(view, "@acme what is new?");
+    await pass(400);
+    expect(view.container.textContent).toContain(WAITING);
+    const about = ["@acme what is new?", THREAD, { messageId: idOf(0) }];
+    if (untold === 1) expect(asks()).toEqual([about, about]);
+    // Each further message is a save, and asks for itself.
+    await send(view, "@cinatra and then?");
+    await pass(400);
+    const told = asks().filter(([text]) => text === about[0]);
+    expect(told).toEqual(Array.from({ length: untold + 1 }, () => about));
+    await send(view, "@cinatra and now?");
+    await pass(400);
+    expect(asks().filter(([text]) => text === about[0])).toEqual(told);
+  });
+
+  it("that could not be told on is not asked about again once it is edited away", async () => {
+    // red-first-expect: to deeply equal
+    const view = await mount(true);
+    // The first question is answered; asked again, the server says no, or does not answer.
+    let tries = 0;
+    resolveMessageRouting.mockImplementation((async () => {
+      tries += 1;
+      if (tries === 2) throw new Error("no connection");
+      return { ...OUTSIDE, untold: true };
+    }) as never);
+    await send(view, "@acme what is new?");
+    await pass(400);
+    const first = asks();
+    expect(first.length).toBeGreaterThan(1);
+    expect(first).toEqual(first.map(() => ["@acme what is new?", THREAD, { messageId: idOf(0) }]));
+    resolveMessageRouting.mockClear();
+    await submitEdit(view, "@acme what is old?");
+    await pass(400);
+    expect(asks().length).toBeGreaterThan(1);
+    expect(asks()).toEqual(asks().map(() => ["@acme what is old?", THREAD, { messageId: idOf(0), edited: true }]));
   });
 
   it("is not asked about when it was edited and the edit could not be saved", async () => {

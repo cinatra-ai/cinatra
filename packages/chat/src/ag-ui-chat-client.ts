@@ -65,6 +65,7 @@ import { extractErrorMessage } from "./renderer/stream-normalizers";
 // the renderer so the projection and the view cannot drift about which parts a
 // layout mode may not suppress.
 import { lifecycleSlotParts, turnCarriesLifecycleItems } from "./assistant-parts";
+import { tellOnSaved } from "./chat-routing";
 import type { UiMessage, UiThread, UiThreadSummary } from "./types";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 
@@ -1056,6 +1057,7 @@ export function saveChatThreadInOrder(
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       try {
         await saveChatThreadViaFetch(thread, { timeoutMs: options?.timeoutMs });
+        void tellOnSaved(thread.messages);
         return;
       } catch (err) {
         lastError = err;

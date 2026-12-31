@@ -74,6 +74,7 @@ import {
   attachRoutingMentionsToMessage,
   collectNewlyTaggedIds,
   resolveDispatchPlan,
+  tellAfterNextSave,
 } from "./chat-routing";
 import { useConversationOnPage } from "./conversation-on-page";
 import { useChatUrlSync, useHeldChatTranscript } from "./chat-client-url"; // cinatra#1878 W3 /chat URL sync (push/restore/adopt/seed)
@@ -958,18 +959,14 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
     // Routing: broadcast to all non-paused participants when there is no @mention.
     const asked = mayAskOutside && (await saved) ? { messageId: userMessage.id } : undefined;
-    const routing = await resolveMessageRouting(
-      trimmed,
-      threadId,
-      activeAssistantHandle,
-      { taggedAssistantUserIds, pausedParticipants },
-      asked,
-    );
+    const ask = () => resolveMessageRouting(trimmed, threadId, activeAssistantHandle, { taggedAssistantUserIds, pausedParticipants }, asked);
+    const routing = await ask();
     // The answer is for this message in this conversation only (cinatra#8188): the
     // reader may have opened another one, in this page or in one built after it, or
     // edited the message, meanwhile. The turns below name the conversation themselves.
     const isGone = () => activeThreadIdRef.current !== threadId || openThreadId !== threadId || isEditedAway(userMessage.id);
     if (isGone()) return;
+    tellAfterNextSave(userMessage.id, routing, ask);
     // Optimistically append newly-tagged assistantUserIds BEFORE saveChatThread —
     // triggers the Slack-mode transition the moment the user sends.
     const newlyTaggedIds = collectNewlyTaggedIds(routing.externalMentions);

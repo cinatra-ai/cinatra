@@ -29,6 +29,23 @@ vi.mock("@/lib/postgres-sync", async (original) => {
   };
 });
 
+/** The server's side of the page's question "who answers?": the person, and whom they may see. */
+vi.mock("@/lib/auth-session", () => ({
+  requireAuthSession: async () => ({ user: { id: "u" }, session: { activeOrganizationId: "org" } }),
+  isPlatformAdmin: () => false,
+}));
+vi.mock("../../../packages/chat/src/server-audience-resolver", () => ({
+  buildAudienceRoutingContext: async () => {
+    const acme = { handle: "acme", assistantUserId: "outside-assistant", packageName: "@test/acme" };
+    return {
+      resolver: { byPackageRef: async () => null, byHandle: async (handle: string) => (handle === "acme" ? acme : null) },
+      deliveryFor: () => "mcp-poll",
+      handleById: new Map([[acme.assistantUserId, acme.handle]]),
+      cinatraHostId: "id-host",
+    };
+  },
+}));
+
 let admin: Client;
 let store: typeof import("@/lib/assistant-thread-store");
 let inheritance: typeof import("@/lib/project-inheritance");
@@ -842,6 +859,55 @@ describe.skipIf(!RUN)("an outside assistant is told by the server (real Postgres
     expect(tell("several", { assistantUserIds: [OTHER, "second", "second", "third", "fourth"] })).toBe(true);
     expect(marks("several")).toEqual({ [OTHER]: "handled", second: "pending", third: "pending", fourth: "pending", fifth: "odd" });
     expect(["second", "third", "fourth", "fifth", OTHER].map((id) => offered("several", id))).toEqual([1, 1, 1, 0, 0]);
+  });
+
+  // Two pages have the chat open, and the second one saves its older copy, without the message.
+  // The first page's saves, its question to the server and the tell are the real ones.
+  //   the older copy is saved              | the first page then     | offered
+  //   not at all, or after the mark        | -                       | once, at once
+  //   between the save and the mark        | saves the chat          | once, after that save
+  //   and again before the second mark     | saves the chat twice    | once, after the second
+  //   between the save and the mark        | saves without it        | never
+  it.each([
+    ["not at all", 0, [], 1], ["after the mark", -1, [], 1],
+    ["between the save and the mark", 1, [true], 1], ["there, and before the next mark too", 2, [true, true], 1],
+    ["between, and the first page edits the message away", 1, [false, false], 0],
+  ] as const)("a message is offered as before when a second page saves its older copy %s", async (when, times, nextSaves, last) => {
+    // red-first-expect: to be 1
+    const [{ saveChatThreadInOrder }, { tellAfterNextSave }, { resolveMessageRouting }] = await Promise.all([
+      import("../../../packages/chat/src/ag-ui-chat-client"), import("../../../packages/chat/src/chat-routing"), import("../../../packages/chat/src/actions"),
+    ]);
+    const id = `two pages ${when}`;
+    const before: Message = { id: "u0", role: "user", content: "hello" };
+    const message: Message = { id: "u1", role: "user", content: "@acme what is new?" };
+    const olderCopy = () => save(chat(id, [before]));
+    let left = times;
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      await save(JSON.parse(String(init.body)) as Thread);
+      if (left > 0) { left -= 1; await olderCopy(); }
+      return new Response("{}");
+    });
+    try {
+      await save(chat(id, [before]));
+      await saveChatThreadInOrder(chat(id, [before, message]));
+      const ask = () => resolveMessageRouting(message.content, id, undefined, { taggedAssistantUserIds: [], pausedParticipants: [] }, { messageId: message.id });
+      tellAfterNextSave(message.id, await ask(), ask);
+      if (times < 0) await olderCopy();
+      expect(offered(id)).toBe(times > 0 ? 0 : 1);
+      for (const has of nextSaves) {
+        expect(offered(id)).toBe(0);
+        await saveChatThreadInOrder(chat(id, has ? [before, message] : [before]));
+        await new Promise((done) => setTimeout(done, 100)); // the question that follows the save
+      }
+      expect(offered(id)).toBe(last);
+      expect(ids(id).filter((m) => m === "u1")).toHaveLength(last);
+      // One more save of the first page asks nothing new.
+      if (last) await saveChatThreadInOrder(chat(id, [before, message]));
+      await new Promise((done) => setTimeout(done, 100));
+      expect(offered(id)).toBe(last);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("a mark that is no mark and a list that is no list stand in nobody's way", async () => {

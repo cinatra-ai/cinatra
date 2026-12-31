@@ -29,7 +29,7 @@ const { VISIBLE, session, stored, writes, listOf, teamChat, execute, query, read
   session: vi.fn(),
   stored: vi.fn(),
   teamChat: vi.fn(),
-  writes: { upsert: vi.fn(), delete: vi.fn(), deleteAll: vi.fn(), pause: vi.fn(), rename: vi.fn(), tell: vi.fn() },
+  writes: { upsert: vi.fn(), delete: vi.fn(), deleteAll: vi.fn(), pause: vi.fn(), rename: vi.fn(), tell: vi.fn(() => true) },
   listOf: vi.fn(),
   execute: vi.fn(),
   query: vi.fn(),
@@ -394,12 +394,13 @@ describe("who answers a message, and which outside assistant is told on it", () 
   });
 
   it.each([["is not stored", () => false], ["cannot be marked", () => { throw new Error("no connection"); }]])(
-    "gives the same answer when the message %s", async (_why, tell) => {
-      // red-first-pin: gives the same answer when the message is not stored
+    "gives the same answer, and says that nobody is told, when the message %s", async (_why, tell) => {
+      // red-first-expect: to deeply equal
       const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
       const before = await who("@acme what is new?", MINE, ASKED);
       writes.tell.mockImplementationOnce(tell);
-      expect(await who("@acme what is new?", MINE, ASKED)).toEqual(before);
+      expect(before).not.toHaveProperty("untold");
+      expect(await who("@acme what is new?", MINE, ASKED)).toEqual({ ...before, untold: true });
       logged.mockRestore();
     });
 });
