@@ -399,7 +399,7 @@ async function passthrough(t: Trial, proof: Proof, runId: string, decision: stri
 type Port = { title: string; type?: string; default?: unknown; json_schema?: { properties?: Record<string, unknown> } };
 type Part = {
   id?: string; name?: string; component_type?: string; url?: unknown; inputs?: Port[]; outputs?: Port[];
-  template?: string; output_values?: Record<string, string>; data?: unknown; subflow?: unknown;
+  template?: string; output_values?: Record<string, string>; data?: unknown; subflow?: unknown; metadata?: unknown;
 };
 type Flow = {
   component_type?: string; start_node?: unknown; nodes?: unknown[];
@@ -681,6 +681,27 @@ type Agent = {
   pkg: Pack;
 };
 
+/** Why an agent is taken for a writer, from its flow and its package: a declared publishing step, a named tool that
+ * writes outside, or a review of its own with a required connector that states such a tool. No list names an agent. */
+function writerReasons(flow: Agent["flow"], pkg: Pack, named: Call[], recorded: Set<string>,
+  known = { outward, stated, writers }) {
+  const reasons = new Set<string>();
+  invariants.forEachRunStep(flow, ({ node, id, path }) => {
+    if ((node as Step).metadata?.cinatra?.publishes === true) reasons.add(`publishes at ${id ?? path}`);
+  });
+  for (const reason of toolReasons(named, recorded, known)) reasons.add(reason);
+  const review = flow.nodes?.some(entry => {
+    const step = partOf(flow as unknown as Flow, entry);
+    return step.component_type === "InputMessageNode" && binding.readArtifactReviewTargetsInput(step) !== undefined;
+  });
+  for (const dep of pkg.cinatra.dependencies ?? []) {
+    if (review && dep.kind === "connector" && dep.requirement === "required" && known.writers.has(dep.packageName)) {
+      reasons.add(`reviews artifacts and requires outward connector ${dep.packageName}`);
+    }
+  }
+  return [...reasons];
+}
+
 it("reads an outward declaration from any package, not only from a connector", () => {
   const connectors = new Set(["@made-up/chat-connector"]);
   const read = (config: object, owner?: string) => readServed("made_up_send", config, owner, connectors, new Set());
@@ -883,6 +904,21 @@ function stepsInside(named: Call[], withoutList: string[], inside: (stepId: stri
   };
 }
 
+/** What is judged at one publishing step before a card is opened: every template and program above it runs, and what
+ * the steps inside it name. Gives the problems, as the words after the pack and the step, and the calls that write. */
+function judgedStep(flow: Flow, nodeId: string, { listed, unjudged }: ReturnType<typeof stepsInside>,
+  known = { outward, stated, registered }) {
+  const problems: string[] = [];
+  try {
+    runAbove(flow, nodeId, "New words");
+  } catch (error) {
+    problems.push(`— ${String(error)}`);
+  }
+  problems.push(...unjudged,
+    ...listedProblems(listed.map(call => call.tool), known.outward, known.stated, known.registered));
+  return { problems, writes: listed.filter(call => known.outward.has(call.tool)) };
+}
+
 it("judges every step inside a publishing step, and no built-in tool of a model step", () => {
   const call = (stepId: string, tool: string, more: Partial<Call> = {}): Call => ({ stepId, kind: "model", tool, ...more });
   const named = [call("write", "note_send"), call("write", "shell"), call("broken", "?", { reason: "no list to read" }),
@@ -924,6 +960,38 @@ it("lets a registration's statement win over a recorded name", () => {
   const named = [...recorded, "made_up_other"].map(tool => ({ stepId: "work", tool }));
   expect(toolReasons(named, recorded, known))
     .toEqual(["work names outward tool made_up_send", "work names outward tool made_up_silent"]);
+});
+
+it("takes an agent for a writer by a declared step, by a named tool, or by its review and a required connector", () => {
+  const connector = "@made-up/note-connector";
+  const known = { outward: new Set(["note_send"]), stated: new Set(["note_send"]), writers: new Set([connector]) };
+  const why = (held: Record<string, Part>, requirement = "required", named: Call[] = []) =>
+    writerReasons(madeUpFlow(held) as unknown as Agent["flow"],
+      { cinatra: { dependencies: [{ kind: "connector", requirement, packageName: connector }] } }, named, new Set(), known);
+  const review = { component_type: "InputMessageNode",
+    metadata: { cinatra: { artifactReview: { targetsInput: "items" } } } } as Part;
+  const declared = { ...passing("note_read"), metadata: { cinatra: { publishes: true } } } as Part;
+  expect(why({ send: declared })).toEqual(["publishes at send"]);
+  expect(why({}, "required", [{ stepId: "send", kind: "passthrough", tool: "note_send" }]))
+    .toEqual(["send names outward tool note_send"]);
+  expect(why({ review })).toEqual([`reviews artifacts and requires outward connector ${connector}`]);
+  expect(why({ review }, "optional")).toEqual([]);
+  expect(why({})).toEqual([]);
+});
+
+it("reports at a publishing step what runs above it, what cannot be judged and what its tools state", () => {
+  const known = { outward: new Set(["note_send", "note_post"]), stated: new Set<string>(),
+    registered: new Set(["note_send", "note_post", "note_read"]) };
+  const flow = madeUpFlow({ form: template("{{ x | upper }}", "a"), publish: passing("note_send") },
+    [["form", "output", "publish", "words"]]);
+  const call = (tool: string): Call => ({ stepId: "publish", kind: "passthrough", tool });
+  const unjudged = "holds open, a model step without a tool list";
+  const listed = ["note_send", "note_read", "note_post"].map(call);
+  const read = judgedStep(flow, "publish", { listed, unjudged: [unjudged] }, known);
+  expect(read.problems).toEqual([expect.stringMatching(/^— Error: a template this test cannot fill/), unjudged,
+    "lists note_read, which states nothing about acting outward"]);
+  // Every listed tool that acts outward is tried, not only the first.
+  expect(read.writes).toEqual([call("note_send"), call("note_post")]);
 });
 
 it("keeps the declared default of an input that no row shows", () => {
@@ -1038,28 +1106,13 @@ it.skipIf(!enabled)("each pinned writer opens its card and stops without deliver
   const failures: string[] = [];
   let found = 0;
   for (const { name, flow, pkg } of agents) {
-    const reasons = new Set<string>();
     const steps = new Map<string, Step>();
-    const review = flow.nodes?.some(entry => {
-      const step = partOf(flow as unknown as Flow, entry);
-      return step.component_type === "InputMessageNode" && binding.readArtifactReviewTargetsInput(step) !== undefined;
-    });
-    product.forEachRunStep(flow, ({ node, id, path }) => {
-      const step = node as Step;
-      if (id) steps.set(id, step);
-      const meta = step.metadata?.cinatra;
-      if (meta?.publishes === true) reasons.add(`publishes at ${id ?? path}`);
-    });
+    product.forEachRunStep(flow, ({ node, id }) => { if (id) steps.set(id, node as Step); });
     const { tools: named, withoutList }: { tools: Call[]; withoutList: string[] } = namedTools(product, flow);
-    for (const reason of toolReasons(named, recorded)) reasons.add(reason);
-    for (const dep of pkg.cinatra.dependencies ?? []) {
-      if (review && dep.kind === "connector" && dep.requirement === "required" && writers.has(dep.packageName)) {
-        reasons.add(`reviews artifacts and requires outward connector ${dep.packageName}`);
-      }
-    }
-    if (!reasons.size) continue;
+    const reasons = writerReasons(flow, pkg, named, recorded);
+    if (!reasons.length) continue;
     found++;
-    console.info(name, [...reasons].join(", "));
+    console.info(name, reasons.join(", "));
     try {
       const publishing = collectPublishingSteps(flow);
       if (!publishing.ok) throw new Error(publishing.error);
@@ -1079,20 +1132,12 @@ it.skipIf(!enabled)("each pinned writer opens its card and stops without deliver
         [randomUUID(), name, orgId, JSON.stringify(publishing.steps), JSON.stringify(compiled.rows)]);
       const templateId: string = template.rows[0].id;
       for (const nodeId of publishing.steps) {
-        try {
-          runAbove(flow as unknown as Flow, nodeId, "New words");
-        } catch (error) {
-          failures.push(`${name} ${nodeId} — ${String(error)}`);
-        }
-        const { listed, unjudged } = stepsInside(named, withoutList, stepId => {
-          const parent = product.findPublishingAncestor(flow, stepId);
-          return parent.kind === "resolved" && parent.nodeId === nodeId;
-        }, builtins);
-        const writes = listed.filter(call => outward.has(call.tool));
-        const problems = listedProblems(listed.map(call => call.tool), outward, stated, registered);
-        for (const problem of [...unjudged, ...problems]) {
-          failures.push(`${name} ${nodeId} ${problem}`);
-        }
+        const { problems, writes } = judgedStep(flow as unknown as Flow, nodeId,
+          stepsInside(named, withoutList, stepId => {
+            const parent = product.findPublishingAncestor(flow, stepId);
+            return parent.kind === "resolved" && parent.nodeId === nodeId;
+          }, builtins));
+        failures.push(...problems.map(problem => `${name} ${nodeId} ${problem}`));
         for (const call of writes) {
           const trial = { ...call, nodeId, gate: partOf(flow as unknown as Flow, nodeId) as Step, step: steps.get(call.stepId)!,
             templateId, flow, rows: compiled.rows };
@@ -1111,3 +1156,12 @@ it.skipIf(!enabled)("each pinned writer opens its card and stops without deliver
   for (const gap of KNOWN_GAPS) console.info("Known gap", gap.pack, gap.issue, gap.reason);
   expect(judgeGaps(failures, KNOWN_GAPS, agents.map(agent => agent.name), notRead)).toEqual([]);
 }, 300_000);
+
+it.skipIf(!enabled)("seeds each reviewed item with the words of its own filing step", async () => {
+  const { readArtifactRepresentationText } = await import("@/lib/artifacts/artifact-representation-text");
+  const form = await writableTextForm();
+  const written = ["first words", "second words"];
+  const items = await reviewedItems(randomUUID(), written.map(content => ({ ...form, title: content, content })));
+  const stored = await Promise.all(items.map(item => readArtifactRepresentationText({ orgId, ...item })));
+  expect(stored.map(item => item.text)).toEqual(written);
+}, 120_000);
