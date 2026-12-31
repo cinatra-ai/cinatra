@@ -2828,8 +2828,8 @@ export function createObjectsPrimitiveHandlers() {
           data: dataForWrite,
           orgId,
           // An exact save that writes a record again keeps where it came from, unless the call is
-          // itself made in a run or by an agent: then that one is recorded.
-          ...(input.exactType && existingRow && !actorExt.runId && !actorExt.agentId
+          // itself made in a run: then the call is recorded.
+          ...(input.exactType && existingRow && !actorExt.runId
             ? {
                 createdBy: existingRow.createdBy,
                 source: existingRow.source ?? null,

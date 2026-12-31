@@ -266,15 +266,17 @@ describe("the records of a tool's result, saved", () => {
     expect([...store.values()].map((row) => [row.parentId, row.parentType])).toEqual([["parent-1", "@example/record:list"]]);
   });
 
-  it("keeps the creator of a record that another person's call writes again", async () => {
+  it("keeps the creator of a record that a later call of its person writes again", async () => {
     await call("user-1");
-    await call("user-2");
-    expect([...store.values()].map((row) => row.createdBy)).toEqual(["user-1"]);
+    Object.assign([...store.values()][0]!, { createdBy: "creator-1" });
+    note = "changed";
+    await call("user-1");
+    expect([...store.values()].map((row) => [row.createdBy, (row.data as { note: string }).note])).toEqual([["creator-1", "changed"]]);
   });
 
   it("records the run of a later exact save that is made in a run", async () => {
     await call("user-1");
-    Object.assign([...store.values()][0]!, { runId: "run-a", agentId: "agent-a" });
+    Object.assign([...store.values()][0]!, { runId: "run-a", agentId: "agent-a", source: "source-a", packageVersion: "0.9.0", createdBy: "creator-1" });
     await mcpRequestContextStorage.run({ orgId: "org-1", userId: "user-1", runId: "run-b" } as never, () =>
       createObjectsPrimitiveHandlers()["objects_save"]({
         primitiveName: "objects_save",
@@ -286,7 +288,9 @@ describe("the records of a tool's result, saved", () => {
         mode: "agentic",
       } as never),
     );
-    expect([...store.values()].map((row) => [row.runId, row.agentId ?? null])).toEqual([["run-b", null]]);
+    const row = [...store.values()][0]!;
+    expect([row.runId, row.agentId ?? null, row.packageVersion ?? null, row.createdBy]).toEqual(["run-b", null, null, "user-1"]);
+    expect(row.source).not.toBe("source-a");
   });
 
   it.each([true, false])("stores no record that the type's schema does not accept (dedicated claim: %s)", async (claimed) => {
