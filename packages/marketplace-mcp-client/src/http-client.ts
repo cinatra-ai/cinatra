@@ -616,7 +616,7 @@ function withoutRefusalReasons(
           status: attempt?.status,
           submitted_at: attempt?.submitted_at,
         }))
-      : null) as MarketplaceRefusedAttempt[],
+      : null) as MarketplaceRefusedAttempt[] | null,
   };
 }
 
