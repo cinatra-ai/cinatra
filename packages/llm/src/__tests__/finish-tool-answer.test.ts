@@ -20,14 +20,37 @@ type Road = (typeof ROADS)[number];
 const NO_TOOLS = ["generateWithFileInput", "generateFromMediaFile"] as const;
 type Input = Record<string, unknown> & { tools: LlmTool[]; finishToolAnswer?: LlmFinishToolAnswer };
 
-/** What the adapter is called with. */
+/** The fields that core may set on a call; every other one is the caller's. */
+const OF_CORE = ["finishToolAnswer", "onUsageData"];
+const fieldsOf = (input: object) => Object.entries(Object.getOwnPropertyDescriptors(input));
+
+/**
+ * What the adapter is called with. Every call also checks here that the input of the caller
+ * and its list of tools are what they were, field by field and as the same objects, and that
+ * the adapter sees each own field of the input as the same value, listed as before.
+ */
 async function seenBy(road: Road | (typeof NO_TOOLS)[number], input: Input, toolAnswerInput: unknown): Promise<Input> {
   const seen: Input[] = [];
   const take = async (given: Input) => void seen.push(given);
   const adapter = { provider: "test", defaultModel: "m-1", [road]: take, toolAnswerInput };
   const metered = meterLlmProviderAdapter(adapter as unknown as LlmProviderAdapter);
+  const before = fieldsOf(input);
+  const tools = [...(input.tools ?? [])];
   await (metered[road] as unknown as typeof take)(input);
   expect(seen).toHaveLength(1);
+  const after = fieldsOf(input);
+  expect(after.map(([key]) => key)).toEqual(before.map(([key]) => key));
+  before.forEach(([key, field], at) => {
+    for (const part of ["value", "get", "set", "enumerable", "writable", "configurable"] as const) {
+      expect(after[at][1][part], `${part} of ${key}`).toBe(field[part]);
+    }
+    if (OF_CORE.includes(key)) return;
+    if ("value" in field) expect(seen[0][key], key).toBe(field.value);
+  });
+  expect(input.tools?.length ?? 0).toBe(tools.length);
+  tools.forEach((tool, at) => expect(input.tools[at]).toBe(tool));
+  const listed = (of: object) => Object.keys(of).filter((key) => !OF_CORE.includes(key));
+  expect(listed(seen[0])).toEqual(listed(input));
   return seen[0];
 }
 
