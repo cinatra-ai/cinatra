@@ -1,59 +1,141 @@
-// What the runtime of the flows refuses when it loads an agent's flow document
+// What the runtime of the flows refuses when it loads or runs an agent's flow document
 // (cinatra/oas.json), read from the document alone: OAS-RUNTIME-001 to 005 and
-// the input gates of OAS-RUNTIME-013. The
-// app's authoring roads read them from here
+// the input gates of OAS-RUNTIME-013. The app's authoring roads refuse by them
 // (packages/agents/src/validate-oas-runtime-invariants.ts, which describes each
-// code; cinatra#7021).
+// code), and the check of a file list and the CI gate give 001, 002 and 003 as warnings
+// (cinatra#7021).
 
 import { gateLabel } from "./agent-flow.mjs";
-import { inferPlaceholderSet, isPlainObject, shortened, walkComponentObjects } from "./agent-flow-graph.mjs";
+import { PYTHON_SPACE, inferPlaceholderSet, isPlainObject, shortened, walkComponentObjects } from "./agent-flow-graph.mjs";
 
 /** @typedef {import("./agent-flow.mjs").FlowFinding} FlowFinding */
 /** @typedef {import("./agent-flow-graph.mjs").FlowComponent} FlowComponent */
+
+// The tags of a raw block, as Jinja reads them.
+const RAW_TAG = new RegExp(`\\{%[-+]?${PYTHON_SPACE}*raw${PYTHON_SPACE}*-?%\\}`, "y");
+const END_RAW_TAG = new RegExp(`\\{%[-+]?${PYTHON_SPACE}*endraw${PYTHON_SPACE}*[-+]?%\\}`, "g");
 
 // JS-style ternary inside Jinja `{{ ... }}` placeholders is broken twice:
 // (a) Jinja conditional syntax uses `if/else`, not `? :`; (b) the names
 // inside the ternary are invisible to the placeholder regex above.
 //
-// Detected with a linear single-pass scanner instead of a backtracking regex.
-// The previous form `/\{\{[^}]*\?[^}]*:[^}]*\}\}/g` has three adjacent
-// unbounded `[^}]*` groups and is polynomial (O(n^2)) on adversarial input such
-// as `"{{".repeat(n)` or `"{{" + "a?".repeat(n)`. This scanner runs over
-// untrusted, author-submitted agent OAS string values (via `walkStrings`), so
-// that blowup is a reachable ReDoS (js/polynomial-redos).
-//
-// `findJsTernaryPlaceholder` is behaviorally identical to the old regex
-// (verified by an 800k-case fuzz, including the exact matched substring): it
-// finds each `{{ ... }}` placeholder body (which, like `[^}]*`, may not contain
-// `}`) and reports the first whose body has a `?` followed later by a `:`.
+// Jinja has no `?` outside a quoted text, so only a `?` and a later `:` that both
+// stand outside quoted texts are a ternary. Nothing decides on the raw text before
+// that. The texts come from untrusted authors, so the time stays linear in their
+// length: no regex that backtracks, and no part is read again for each opening.
 /**
+ * The first placeholder with a ternary. The text is parted as Jinja parts it, into
+ * placeholders, statements, comments and raw blocks, so a `{{` in a quoted text of a
+ * statement opens nothing. Once one of them never ends, Jinja refuses the whole text;
+ * from there on each `{{` ends at its first `}`, which must be a `}}`, and a quote sign
+ * has its partner before that.
  * @param {string} text
  * @returns {string | null}
  */
 function findJsTernaryPlaceholder(text) {
-  let i = 0;
-  const n = text.length;
-  while (i < n) {
-    const open = text.indexOf("{{", i);
+  /** @type {Set<string>} */
+  const alone = new Set();
+  let at = 0;
+  for (;;) {
+    const open = indexOfOpening(text, at);
     if (open === -1) return null;
-    let j = open + 2;
-    while (j < n && text[j] !== "}") j++;
-    if (j + 1 < n && text[j] === "}" && text[j + 1] === "}") {
-      const inner = text.slice(open + 2, j);
-      const q = inner.indexOf("?");
-      if (q !== -1 && inner.indexOf(":", q + 1) !== -1) {
-        return text.slice(open, j + 2);
-      }
-      // Not a ternary placeholder; keep scanning for a `{{` start after this one.
-      i = open + 2;
-    } else {
-      // No `}}` close before the next `}` (or end of string). The span
-      // [open, j) contains no `}`, so no `{{` start within it can close either;
-      // jump past the scanned span to preserve linear time.
-      i = Math.max(j, open + 2);
+    const { end, ternary } = readPart(text, open, alone);
+    if (end === -1) {
+      at = open;
+      break;
     }
+    if (ternary) return text.slice(open, end);
+    at = end;
   }
-  return null;
+  for (;;) {
+    const open = text.indexOf("{{", at);
+    const brace = open === -1 ? -1 : text.indexOf("}", open + 2);
+    if (brace === -1) return null;
+    const closed = text[brace + 1] === "}";
+    if (closed && readExpression(text.slice(open + 2, brace), 0, "}", new Set()).ternary) return text.slice(open, brace + 2);
+    at = closed ? brace + 2 : brace;
+  }
+}
+
+/**
+ * @param {string} text
+ * @param {number} from
+ * @returns {number} the place of the next `{{`, `{%` or `{#`, or -1
+ */
+function indexOfOpening(text, from) {
+  const opening = /\{[{%#]/g;
+  opening.lastIndex = from;
+  return opening.exec(text)?.index ?? -1;
+}
+
+/**
+ * Reads the placeholder, statement, comment or raw block that opens at `open`.
+ * @param {string} text
+ * @param {number} open
+ * @param {Set<string>} alone
+ * @returns {{ end: number, ternary: boolean }} the place behind it, -1 when it never ends
+ */
+function readPart(text, open, alone) {
+  if (text[open + 1] === "{") return readExpression(text, open + 2, "}", alone);
+  if (text[open + 1] === "#") {
+    const close = text.indexOf("#}", open + 2);
+    return { end: close === -1 ? -1 : close + 2, ternary: false };
+  }
+  RAW_TAG.lastIndex = open;
+  if (!RAW_TAG.test(text)) return { end: readExpression(text, open + 2, "%", alone).end, ternary: false };
+  END_RAW_TAG.lastIndex = RAW_TAG.lastIndex;
+  return { end: END_RAW_TAG.test(text) ? END_RAW_TAG.lastIndex : -1, ternary: false };
+}
+
+/**
+ * Reads from `start` to behind the `}}` or `%}` that ends the expression: the first one
+ * outside a quoted text and outside braces that are still open, so
+ * `{{ ready ? {} : fallback }}` is one placeholder. Jinja has no backtick: a text
+ * between two of them belongs to the other language and can hold a ternary, but no end.
+ * The time is linear: a sign is read once more for each of the three quote signs without
+ * a partner, and once more between backticks.
+ * @param {string} text
+ * @param {number} start
+ * @param {"}" | "%"} close - what stands before the last brace
+ * @param {Set<string>} alone - quote signs without a partner in the rest of the text; they count as a letter
+ * @returns {{ end: number, ternary: boolean }} `end` is -1 when it never ends
+ */
+function readExpression(text, start, close, alone) {
+  let depth = 0;
+  let question = false;
+  let ternary = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if ((c === "'" || c === '"' || c === "`") && !alone.has(c)) {
+      const end = endOfQuoted(text, i);
+      if (end === -1) alone.add(c);
+      else {
+        for (; c === "`" && i < end; i++) {
+          if (text[i] === "?") question = true;
+          else if (text[i] === ":" && question) ternary = true;
+        }
+        i = end;
+      }
+    } else if (c === "{") depth++;
+    else if (c === "}" && depth > 0) depth--;
+    else if (c === close && depth === 0 && text[i + 1] === "}") return { end: i + 2, ternary };
+    else if (c === "?") question = true;
+    else if (c === ":" && question) ternary = true;
+  }
+  return { end: -1, ternary };
+}
+
+/**
+ * @param {string} text
+ * @param {number} start - the place of the opening quote sign
+ * @returns {number} the place of the closing one, or -1
+ */
+function endOfQuoted(text, start) {
+  for (let i = start + 1; i < text.length; i++) {
+    if (text[i] === "\\") i++;
+    else if (text[i] === text[start]) return i;
+  }
+  return -1;
 }
 
 // ---------------------------------------------------------------------------
@@ -404,7 +486,9 @@ function walkStrings(obj, visit, path = "$") {
     }
   } else if (isPlainObject(obj)) {
     for (const [k, v] of Object.entries(obj)) {
-      walkStrings(v, visit, shortened(`${path}.${k}`));
+      const place = shortened(`${path}.${k}`);
+      visit(k, place);
+      walkStrings(v, visit, place);
     }
   }
 }
