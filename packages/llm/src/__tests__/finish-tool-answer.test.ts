@@ -3,6 +3,14 @@
 // red-first-pin: for generate changes nothing for a connector that states no file forms
 // red-first-pin: for stream changes nothing for a connector that states no file forms
 // red-first-pin: for generate hands an input of a class to a connector that states none with every field
+// red-first-pin: for generate without file forms neither reads nor changes a function tool before the connector has the tools
+// red-first-pin: for generate without file forms neither reads nor changes a frozen tool before the connector has the tools
+// red-first-pin: for generate without file forms neither reads nor changes a search before the connector has the tools
+// red-first-pin: for generate without file forms neither reads nor changes a shell before the connector has the tools
+// red-first-pin: for stream without file forms neither reads nor changes a function tool before the connector has the tools
+// red-first-pin: for stream without file forms neither reads nor changes a frozen tool before the connector has the tools
+// red-first-pin: for stream without file forms neither reads nor changes a search before the connector has the tools
+// red-first-pin: for stream without file forms neither reads nor changes a shell before the connector has the tools
 // red-first-pin: generateWithFileInput takes no tools and gets the input of the caller
 // red-first-pin: generateFromMediaFile takes no tools and gets the input of the caller
 import { describe, expect, it, vi } from "vitest";
@@ -23,12 +31,23 @@ type Input = Record<string, unknown> & { tools: LlmTool[]; finishToolAnswer?: Ll
 /** The fields that core may set on a call; every other one is the caller's. */
 const OF_CORE = ["finishToolAnswer", "onUsageData"];
 const textAnswer = (text: string) => ({ answer: [{ type: "text", text }], message: [] });
-/** An answer of core for each way it makes one: the JSON, no result, and the text of a connector. */
-const ANSWERS: [tool: () => LlmTool, result: unknown, text: string][] = [
-  [() => plain(1), "a", '"a"'],
-  [() => plain(1), undefined, "The tool's answer could not be read."],
-  [() => ({ type: "shell", skills: [], execute: async () => [] }), "a", "a"],
+/** The answer of core for each kind of result. The text of a connector stays as it is for the shell and the sandbox. */
+const RESULTS: [result: () => unknown, text: string][] = [
+  [() => "a", '"a"'],
+  [() => 1, "1"],
+  [() => false, "false"],
+  [() => null, "null"],
+  [() => ({ a: { b: 1 } }), '{"a":{"b":1}}'],
+  [() => [{ stdout: "out" }], '[{"stdout":"out"}]'],
+  [() => undefined, "The tool's answer could not be read."],
 ];
+function expectAnswersOfCore(finish: LlmFinishToolAnswer, tool: LlmTool) {
+  const isMadeText = tool.type === "shell" || tool.type === "sandbox_execution";
+  for (const [make, text] of RESULTS) {
+    const result = make();
+    expect(finished(finish, tool, result)).toEqual(textAnswer(isMadeText && typeof result === "string" ? result : text));
+  }
+}
 /** Finishes an answer and checks that the tool and its result are what they were. */
 function finished(finish: LlmFinishToolAnswer, tool: LlmTool, result: unknown) {
   const before = stateOf([tool, result]);
@@ -68,8 +87,8 @@ function sameState(before: Map<string, unknown>, now: Map<string, unknown>): voi
 /**
  * What the adapter is called with. Every call also checks here, while the adapter has the
  * input and once more after the call, that the input of the caller and all that it holds are
- * what they were, and that the adapter sees each own field as the same value, listed as before. The function to
- * finish answers is the one of core, or none, at each of the two moments.
+ * what they were, and that the adapter sees each own field as the same value, listed as before.
+ * The function to finish answers is the one of core, or none, at each of the two moments.
  */
 async function seenBy(road: Road | (typeof NO_TOOLS)[number], input: Input, toolAnswerInput: unknown, during?: (given: Input) => void): Promise<Input> {
   const seen: Input[] = [];
@@ -83,13 +102,10 @@ async function seenBy(road: Road | (typeof NO_TOOLS)[number], input: Input, tool
     expect(finish?.get).toBeUndefined();
     expect(given.finishToolAnswer).toBe(finish?.value);
     if (hasFunction) {
-      for (const [tool, result, text] of ANSWERS) expect(finished(finish!.value, tool(), result)).toEqual(textAnswer(text));
+      expectAnswersOfCore(finish!.value, plain(1));
+      expectAnswersOfCore(finish!.value, { type: "shell", skills: [], execute: async () => [] });
       // Also for the very tools of this call.
-      for (const tool of input.tools.map((one) => behind.get(one) as LlmTool | undefined ?? one)) {
-        const isMadeText = tool.type === "shell" || tool.type === "sandbox_execution";
-        expect(finished(finish!.value, tool, "a")).toEqual(textAnswer(isMadeText ? "a" : '"a"'));
-        expect(finished(finish!.value, tool, undefined)).toEqual(textAnswer("The tool's answer could not be read."));
-      }
+      for (const tool of input.tools) expectAnswersOfCore(finish!.value, (behind.get(tool) as LlmTool | undefined) ?? tool);
     }
     sameState(before, stateOf(input));
     for (const [key, field] of fields) if ("value" in field) expect(given[key], key).toBe(field.value);
@@ -148,10 +164,10 @@ class InputOfClass {
   static {
     // A method is run as one, whatever its own fields are, and none of them is read before.
     const get = () => { throw new Error("read too early"); };
-    Object.defineProperties(this.prototype.onToolsReduced, { bind: { get }, name: { get }, length: { get } });
+    Object.defineProperties(this.prototype.onToolsReduced, { bind: { get }, call: { get }, apply: { get }, name: { get }, length: { get } });
   }
-  onToolsReduced(reduction: unknown) { this.reduced.push(this.#text, reduction); }
-  onUsageData(usage: unknown) { this.#usage.push(this.#text, usage); }
+  onToolsReduced(...all: unknown[]) { this.reduced.push(this.#text, ...all); return this.reduced; }
+  onUsageData(usage: object) { this.#usage.push(this.#text, usage, { ...usage }); }
   get usage() { return this.#usage; }
 }
 
@@ -203,20 +219,24 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     expect(await answerOf(road, ofClass)).toEqual({ answer: [{ type: "text", text: '{"done":true}' }], message: [] });
   });
 
-  it.each<[string, () => LlmTool]>([
-    ["a function tool", () => plain({ a: 1 })],
-    ["a frozen tool", () => Object.freeze(plain(1))],
-    ["a search", () => ({ type: "web_search" })],
-    ["a shell", () => ({ type: "shell", skills: [], execute: async () => [] })],
-  ])("neither reads nor changes %s before the connector has the tools", async (_what, make) => {
-    const { tool, seen } = watched(make());
-    const given = await seenBy(road, { tools: [tool] }, FORMS);
-    expect(seen).toEqual([]);
-    expect(given.finishToolAnswer).toBeTypeOf("function");
-    // The list does record what is done to the tool.
-    void given.tools[0].type;
-    Reflect.deleteProperty(given.tools[0], "none");
-    expect(seen).toEqual(["get type", "deleteProperty none"]);
+  describe.each([
+    ["with file forms", FORMS],
+    ["without file forms", undefined],
+  ])("%s", (_forms, forms) => {
+    it.each<[string, () => LlmTool]>([
+      ["a function tool", () => plain({ a: 1 })],
+      ["a frozen tool", () => Object.freeze(plain(1))],
+      ["a search", () => ({ type: "web_search" })],
+      ["a shell", () => ({ type: "shell", skills: [], execute: async () => [] })],
+    ])("neither reads nor changes %s before the connector has the tools", async (_what, make) => {
+      const { tool, seen } = watched(make());
+      const given = await seenBy(road, { tools: [tool] }, forms);
+      expect(seen).toEqual([]);
+      // The list does record what is done to the tool.
+      void given.tools[0].type;
+      Reflect.deleteProperty(given.tools[0], "none");
+      expect(seen).toEqual(["get type", "deleteProperty none"]);
+    });
   });
 
   it.each([
@@ -237,8 +257,10 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     expect(() => given.maxSteps).toThrow("read too early");
     // A function of its own stays the same one; a method runs on the input.
     expect(given.onOwn).toBe(input.onOwn);
-    (given.onToolsReduced as (reduction: unknown) => void)("less");
-    expect(input.reduced).toEqual(["from a private field", "less"]);
+    const less = { less: true };
+    expect((given.onToolsReduced as (...all: unknown[]) => unknown)(less, 2)).toBe(input.reduced);
+    expect(input.reduced).toEqual(["from a private field", { less: true }, 2]);
+    expect(input.reduced[1]).toBe(less);
     expect(typeof given.finishToolAnswer).toBe(forms ? "function" : "undefined");
   });
 
@@ -357,8 +379,8 @@ it.each(NO_TOOLS)("%s takes no tools and gets the input of the caller", async (m
 /** An ordinary input whose own function to report finds the reports on the input it belongs to. */
 function ordinary() {
   const reports: unknown[] = [];
-  function onUsageData(this: { usage: unknown[] } | undefined, usage: unknown) {
-    this?.usage.push(this === input ? "from a private field" : "not on the input", usage);
+  function onUsageData(this: { usage: unknown[] } | undefined, usage: object) {
+    this?.usage.push(this === input ? "from a private field" : "not on the input", usage, { ...usage });
   }
   // A function is run as one, whatever fields it has.
   Object.assign(onUsageData, { call: undefined, bind: undefined, apply: undefined });
@@ -373,9 +395,11 @@ it.each([
   ["of its own, without file forms", ordinary, undefined],
 ])("a stream runs the caller's own usage report on the caller's input: %s", async (_which, make, forms) => {
   const input = make();
-  const usage = { inputTokens: 1, outputTokens: 2, totalTokens: 3 };
+  const counts = () => ({ inputTokens: 1, outputTokens: 2, totalTokens: 3, cachedInputTokens: 4, reasoningOutputTokens: 5 });
+  const usage = counts();
   const isReported = () => {
-    expect(input.usage).toStrictEqual(["from a private field", { inputTokens: 1, outputTokens: 2, totalTokens: 3 }]);
+    // The report itself, and what it held when the caller got it.
+    expect(input.usage).toStrictEqual(["from a private field", counts(), counts()]);
     expect(input.usage[1]).toBe(usage);
   };
   // The connector reports while it streams.
