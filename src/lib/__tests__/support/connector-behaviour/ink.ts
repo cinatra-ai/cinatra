@@ -19,7 +19,8 @@ export const record: NormalizedExtensionRecord = {
 }
 
 /** What the functions of a page of its own end with. */
-export const pageFunctions: Record<string, () => Promise<unknown>> = {
+export const pageFunctions: Record<string, (input: unknown) => Promise<unknown>> = {
+  "what it gets": async input => ({ got: String(input) }),
   "a text": async () => ({ status: "connected" }),
   "an undefined field": async () => ({ error: undefined }),
   "an object of a class": async () => new (class Ink { color = "blue" })(),

@@ -106,7 +106,7 @@ async function main() {
 
 /**
  * Calls a function of a connector's own page with a form, also one that takes none. Such a function is a server action, in which
- * the framework takes another kind of move for one that names none.
+ * the framework takes another kind of move for a `redirect` that names none.
  */
 async function callFunction(name: string, step: Extract<Step, { function: string }>) {
   const { functions } = await import("connector-functions")

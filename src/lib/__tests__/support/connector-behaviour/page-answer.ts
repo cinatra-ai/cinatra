@@ -1,20 +1,22 @@
 // What a function of a connector's own page ends with, in the two forms that the listed connectors use.
+import { types } from "node:util"
 
 /**
  * An object whose fields are all texts, as `{ status: "connected" }`. JSON holds it as it is. Any other value ends the
- * run: it is never recorded as something else.
+ * run: it is never recorded as something else. A proxy is one of these: what it shows here is not what a reader gets.
+ * The answer is made of the texts that were checked, and the value is not read a second time.
  */
 function textFields(value: unknown) {
-  if (typeof value !== "object" || value === null || Object.getPrototypeOf(value) !== Object.prototype) {
+  if (typeof value !== "object" || value === null || types.isProxy(value) || Object.getPrototypeOf(value) !== Object.prototype) {
     throw new Error("A page function returned something else than an object with texts")
   }
-  for (const name of Reflect.ownKeys(value)) {
+  return Object.fromEntries(Reflect.ownKeys(value).map(name => {
     const field = Object.getOwnPropertyDescriptor(value, name)!
     if (typeof name === "symbol" || !field.enumerable || typeof field.value !== "string") {
       throw new Error("A page function returned an object with a field that is no text: " + String(name))
     }
-  }
-  return value
+    return [name, field.value]
+  }))
 }
 
 /** The value, or a move to another page. Any other error ends the run. */

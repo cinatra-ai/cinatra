@@ -403,7 +403,7 @@ const pageRun = async (run: () => unknown) => {
   return { [name]: { status, body: readJson(body) } }
 }
 it("keeps every field of an object with texts, and each text as it is", async () => {
-  const texts = { status: "connected", "": "", " a": "null", quote: '"\\\n\u2028\ud800', number: "1" }
+  const texts = { status: "connected", ...{ ["__proto__"]: "a" }, "": "", " a": "null", quote: '"\\\n\u2028\ud800', number: "1" }
   expect(await pageAnswer(() => texts)).toEqual({ status: 200, body: JSON.stringify({ result: texts }) })
   expect(await pageRun(() => texts)).toEqual({ [name]: { status: 200, body: { result: texts } } })
   expect(compare(await pageRun(() => ({ status: "connected" })), await pageRun(() => ({ status: "incomplete" })))).toEqual(
@@ -437,6 +437,9 @@ it.each<[string, unknown]>([
   ["an error under another name", Object.assign(new Error("ink"), { name: "AbortError" })],
   ["a text as an object", Object("ink")],
   ["an object of a class", new Ink()],
+  ["an object that stands on another one", Object.assign(Object.create({ get color() { return "blue" } }), { a: "b" })],
+  ["a proxy that computes its texts", new Proxy({ status: "connected" }, { get: () => "incomplete" })],
+  ["a proxy that changes nothing", new Proxy({ status: "connected" }, {})],
   ["an object without a prototype", Object.assign(Object.create(null), { a: "b" })],
 ])("ends the run for %s, returned or in a field", async (_, value) => {
   await expect(pageRun(() => value)).rejects.toThrow("something else than an object with texts")
@@ -448,15 +451,17 @@ it.each<[string, unknown, string]>([
   ["a hidden field", Object.defineProperty({}, "ink", { value: "a" }), "ink"],
   ["a computed field", { get ink() { return "a" } }, "ink"],
   ["a field named by a symbol", { [Symbol("ink")]: "a" }, "Symbol(ink)"],
+  ["a form of its own for JSON", { ink: "a", toJSON: () => ({ ink: "b" }) }, "toJSON"],
+  ["a form of its own as a text", { ink: "a", [Symbol.toPrimitive]: () => "b" }, "Symbol(Symbol.toPrimitive)"],
 ])("ends the run for %s", async (_, value, field) => {
   await expect(pageRun(() => value)).rejects.toThrow("a field that is no text: " + field)
 })
 
 it("records what a page function returns, and how it leads on in the product, from the process that runs it", async () => {
-  const names = ["a text", "a move", "a move that replaces", "a lasting move"]
+  const names = ["a text", "what it gets", "a move", "a move that replaces", "a lasting move"]
   const leads = (history: string, status: number) => ({ status: 303, body: { redirect: { to: "/ink", history, status } } })
   expect(await Promise.all(names.map(ink.samplePage))).toEqual([
-    { status: 200, body: { result: { status: "connected" } } }, leads("push", 307), leads("replace", 307), leads("replace", 308),
+    { status: 200, body: { result: { status: "connected" } } }, { status: 200, body: { result: { got: "[object FormData]" } } }, leads("push", 307), leads("replace", 307), leads("replace", 308),
   ])
   await expect(ink.samplePage("an undefined field")).rejects.toThrow(/^Child exit 1 without an answer\n[^]*a field that is no text: error/)
   await expect(ink.samplePage("an object of a class")).rejects.toThrow(/^Child exit 1 without an answer\n[^]*something else than an object with texts/)
@@ -496,7 +501,7 @@ it.each<[string, unknown]>([
 })
 
 it("ends the run when a page function throws no error", async () => {
-  await expect(pageRun(() => { throw null })).rejects.toBe(null)
+  for (const thrown of [null, "NEXT_REDIRECT;push;/ink;307;"]) await expect(pageRun(() => { throw thrown })).rejects.toBe(thrown)
 })
 
 it("numbers list positions from one and explains removals and changed values", () => {
