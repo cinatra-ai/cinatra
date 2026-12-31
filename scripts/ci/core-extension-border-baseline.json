@@ -3079,11 +3079,6 @@
     },
     {
       "rule": "vendor-name-in-module-constant",
-      "key": "src/app/campaigns/actions.ts::constant AGENT_CREATION_OPENAI_MODELS carries openai",
-      "reason": "A model list of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
       "key": "src/app/configuration/development/funnel-preview-notice.ts::value of constant FUNNEL_PREVIEW_IDENTITY_CONFLICT carries tailscale",
       "reason": "A reason code of one network connector on a core page. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
     },
@@ -4899,22 +4894,7 @@
     },
     {
       "rule": "vendor-short-name-decision-in-core",
-      "key": "src/app/campaigns/actions.ts::anthropic vs validAgentCreationProvider (comparison)",
-      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "vendor-short-name-decision-in-core",
       "key": "src/app/campaigns/actions.ts::openai vs agentCreationProvider (comparison)",
-      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "vendor-short-name-decision-in-core",
-      "key": "src/app/configuration/llm/_default-llm-select.tsx::anthropic vs acInitialProvider (comparison)",
-      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "vendor-short-name-decision-in-core",
-      "key": "src/app/configuration/llm/_default-llm-select.tsx::anthropic vs acProvider (comparison)",
       "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
     },
     {
@@ -5051,11 +5031,6 @@
       "rule": "vendor-short-name-decision-in-core-code",
       "key": "src/lib/knowledge-graph-indexing.ts::openai vs stored (comparison)",
       "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "vendor-short-name-decision-in-core-screen",
-      "key": "src/app/configuration/llm/_default-llm-select.tsx::anthropic vs v (comparison)",
-      "reason": "A core screen branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
     },
     {
       "rule": "vendor-short-name-decision-in-core-screen",

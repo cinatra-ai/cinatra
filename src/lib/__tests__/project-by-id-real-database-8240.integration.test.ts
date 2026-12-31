@@ -29,6 +29,8 @@ const seed = `
   CREATE TABLE cinatra.project_access (project_id text, role text, principal_level text,
     principal_id text, principal_user_id text, principal_team_id text, principal_org_id text);
   CREATE TABLE cinatra.project_co_owners (project_id text, user_id text, granted_by text, granted_at timestamptz DEFAULT now());
+  CREATE TABLE cinatra.role_grant (subject_user_id text, role text, scope_level text, scope_record_id text, org_id text,
+    granted_by text, granted_at timestamptz DEFAULT now(), expires_at timestamptz);
   INSERT INTO public."user" VALUES ('bea', 'user'), ('cy', 'user');
 `;
 const rows = `
