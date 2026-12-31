@@ -490,7 +490,7 @@ export function meterLlmProviderAdapter(
             requestedProvider: attribution?.requestedProvider ?? null,
             effectiveProvider: attribution?.effectiveProvider ?? null,
           });
-          callerOnUsageData?.call(input, usage);
+          if (callerOnUsageData) Reflect.apply(callerOnUsageData, input, [usage]);
         };
         return Reflect.apply(value, target, [
           withCallFields(withFinishToolAnswer(target, input), { onUsageData }),

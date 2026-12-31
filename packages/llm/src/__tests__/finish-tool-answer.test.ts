@@ -22,6 +22,20 @@ type Input = Record<string, unknown> & { tools: LlmTool[]; finishToolAnswer?: Ll
 
 /** The fields that core may set on a call; every other one is the caller's. */
 const OF_CORE = ["finishToolAnswer", "onUsageData"];
+const textAnswer = (text: string) => ({ answer: [{ type: "text", text }], message: [] });
+/** An answer of core for each way it makes one: the JSON, no result, and the text of a connector. */
+const ANSWERS: [tool: () => LlmTool, result: unknown, text: string][] = [
+  [() => plain(1), "a", '"a"'],
+  [() => plain(1), undefined, "The tool's answer could not be read."],
+  [() => ({ type: "shell", skills: [], execute: async () => [] }), "a", "a"],
+];
+/** Finishes an answer and checks that the tool and its result are what they were. */
+function finished(finish: LlmFinishToolAnswer, tool: LlmTool, result: unknown) {
+  const before = stateOf([tool, result]);
+  const answer = finish(tool, result);
+  sameState(before, stateOf([tool, result]));
+  return answer;
+}
 /** The tool behind each watched one, so that the checks below leave no trace on it. */
 const behind = new WeakMap<object, object>();
 
@@ -46,6 +60,11 @@ function stateOf(root: object): Map<string, unknown> {
   return state;
 }
 
+function sameState(before: Map<string, unknown>, now: Map<string, unknown>): void {
+  expect([...now.keys()]).toEqual([...before.keys()]);
+  for (const [place, value] of before) expect(now.get(place), place).toBe(value);
+}
+
 /**
  * What the adapter is called with. Every call also checks here, while the adapter has the
  * input and once more after the call, that the input of the caller and all that it holds are
@@ -63,10 +82,8 @@ async function seenBy(road: Road | (typeof NO_TOOLS)[number], input: Input, tool
     expect(typeof finish?.value).toBe(hasFunction ? "function" : "undefined");
     expect(finish?.get).toBeUndefined();
     expect(given.finishToolAnswer).toBe(finish?.value);
-    if (hasFunction) expect(finish!.value(plain(1), 1)).toEqual({ answer: [{ type: "text", text: "1" }], message: [] });
-    const now = stateOf(input);
-    expect([...now.keys()]).toEqual([...before.keys()]);
-    for (const [place, value] of before) expect(now.get(place), place).toBe(value);
+    if (hasFunction) for (const [tool, result, text] of ANSWERS) expect(finished(finish!.value, tool(), result)).toEqual(textAnswer(text));
+    sameState(before, stateOf(input));
     for (const [key, field] of fields) if ("value" in field) expect(given[key], key).toBe(field.value);
     // No field is new but the ones that core sets here, listed or not.
     const set = [...(hasFunction ? ["finishToolAnswer"] : []), ...(road === "stream" ? ["onUsageData"] : [])];
@@ -120,6 +137,7 @@ class InputOfClass {
   get prompt() { return this.#text; }
   get system() { return `system ${this.#text}`; }
   get maxSteps(): number { throw new Error("read too early"); }
+  static { Object.assign(this.prototype.onToolsReduced, { bind: undefined }); }
   onToolsReduced(reduction: unknown) { this.reduced.push(this.#text, reduction); }
   onUsageData(usage: unknown) { this.#usage.push(this.#text, usage); }
   get usage() { return this.#usage; }
@@ -130,7 +148,7 @@ async function answerOf(road: Road, tool: LlmTool) {
   const given = await seenBy(road, { tools: [tool] }, FORMS);
   const ran = given.tools[0] as Extract<LlmTool, { name: string }>;
   expect(given.finishToolAnswer).toBeTypeOf("function");
-  return given.finishToolAnswer!(ran, await ran.execute({}));
+  return finished(given.finishToolAnswer!, ran, await ran.execute({}));
 }
 
 const plain = (value: unknown): LlmTool => ({
@@ -262,12 +280,12 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
   ])("sends the text that a connector made for the %s as it is, up to the common limit", async (_which, tool) => {
     const { finishToolAnswer } = await seenBy(road, { tools: [tool] }, FORMS);
     expect(finishToolAnswer).toBeTypeOf("function");
-    expect(finishToolAnswer!(tool, '# A "skill"\n')).toEqual({ answer: [{ type: "text", text: '# A "skill"\n' }], message: [] });
+    expect(finished(finishToolAnswer!, tool, '# A "skill"\n')).toEqual({ answer: [{ type: "text", text: '# A "skill"\n' }], message: [] });
     const text = `${"x".repeat(60_000)}\nThe tool answer was cut. Showing 60000 of 70000 characters.`;
-    expect(finishToolAnswer!(tool, "x".repeat(70_000))).toEqual({ answer: [{ type: "text", text }], message: [] });
+    expect(finished(finishToolAnswer!, tool, "x".repeat(70_000))).toEqual({ answer: [{ type: "text", text }], message: [] });
     // A result that is no text yet becomes its JSON.
     const outputs = [{ stdout: "out", stderr: "", outcome: { type: "exit", exitCode: 0 } }];
-    expect(finishToolAnswer!(tool, outputs)).toEqual({
+    expect(finished(finishToolAnswer!, tool, outputs)).toEqual({
       answer: [{ type: "text", text: '[{"stdout":"out","stderr":"","outcome":{"type":"exit","exitCode":0}}]' }],
       message: [],
     });
@@ -322,11 +340,25 @@ it.each(NO_TOOLS)("%s takes no tools and gets the input of the caller", async (m
   expect(input).toStrictEqual({ system: "Be brief", model: "m-2" });
 });
 
+/** An ordinary input whose own function to report finds the reports on the input it belongs to. */
+function ordinary() {
+  const reports: unknown[] = [];
+  function onUsageData(this: { usage: unknown[] } | undefined, usage: unknown) {
+    this?.usage.push(this === input ? "from a private field" : "not on the input", usage);
+  }
+  // A function is run as one, whatever fields it has.
+  Object.assign(onUsageData, { call: undefined, bind: undefined, apply: undefined });
+  const input = { tools: [], get usage() { return reports; }, onUsageData };
+  return input;
+}
+
 it.each([
-  ["that states its file forms", FORMS],
-  ["that states none", undefined],
-])("the usage report of a stream to a connector %s runs the caller's own on the caller's input", async (_which, forms) => {
-  const input = new InputOfClass([]);
+  ["of a class, with file forms", () => new InputOfClass([]), FORMS],
+  ["of a class, without file forms", () => new InputOfClass([]), undefined],
+  ["of its own, with file forms", ordinary, FORMS],
+  ["of its own, without file forms", ordinary, undefined],
+])("a stream runs the caller's own usage report on the caller's input: %s", async (_which, make, forms) => {
+  const input = make();
   const usage = { inputTokens: 1, outputTokens: 2, totalTokens: 3 };
   // The connector reports while it streams.
   await seenBy("stream", input as unknown as Input, forms, (given) => {

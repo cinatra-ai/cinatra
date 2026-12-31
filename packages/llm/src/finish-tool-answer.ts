@@ -30,7 +30,8 @@ export function withCallFields<I extends object>(input: I, added: Partial<I>): I
   const call = Object.create(Object.getPrototypeOf(input), Object.getOwnPropertyDescriptors(added)) as I;
   const read = (key: PropertyKey): unknown => {
     const value: unknown = Reflect.get(input, key);
-    return typeof value === "function" && !Object.hasOwn(input, key) ? value.bind(input) : value;
+    if (typeof value !== "function" || Object.hasOwn(input, key)) return value;
+    return Reflect.apply(Function.prototype.bind, value, [input]);
   };
   for (let from: object | null = input; from && from !== Object.prototype; from = Object.getPrototypeOf(from)) {
     for (const key of Reflect.ownKeys(from)) {
