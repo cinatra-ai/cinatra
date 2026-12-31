@@ -572,7 +572,6 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      - A name or a host that stands in a constant or is put together from parts is not read where it is used, nor a whole host without its scheme written in other letters, a host in a JSON file, an alias in the dependencies or a service id taken from a constant of the SDK.
      - A provider that core does not pin teaches nothing, and an installed package that declares itself a provider changes nothing.
      - A run without the parser package does not parse a file that writes none of the names: it does not see a host written with percent-encoded letters or split by a line break, nor that such a file does not parse.
-     - The line quoted for a manifest entry is found in a manifest written one key a line.
    - The assistant chat rule (`assistant.chat-port`, `assistant.chat-provider`,
      `assistant.chat-manifest-field`, cinatra#8000, `assistantChatFindings`, run by
      `checkMoreRoleRules`): what is the same for every assistant is built once, in

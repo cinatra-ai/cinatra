@@ -267,11 +267,28 @@ function columnNames(columns) {
   });
 }
 const DECLARES = [ts.isFunctionDeclaration, ts.isFunctionExpression, ts.isMethodDeclaration, ts.isMethodSignature, ts.isPropertyDeclaration, ts.isPropertySignature, ts.isPropertyAssignment, ts.isShorthandPropertyAssignment, ts.isGetAccessorDeclaration, ts.isSetAccessorDeclaration, ts.isPropertyAccessExpression];
-/** The operation a node declares or takes out of an object. A variable is not read, whatever it holds. */
+const EITHER = [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken];
+const ASSIGNS = [ts.SyntaxKind.EqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.BarBarEqualsToken, ts.SyntaxKind.AmpersandAmpersandEqualsToken];
+const LAST = [...EITHER, ...ASSIGNS, ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.CommaToken];
+/** Whether a value can be a function that is written in it: the value itself, or a side of a fallback or a choice. */
+const isFunction = (n) => {
+  const value = ts.skipOuterExpressions(n);
+  if (ts.isConditionalExpression(value)) return isFunction(value.whenTrue) || isFunction(value.whenFalse);
+  if (!ts.isBinaryExpression(value)) return ts.isArrowFunction(value) || ts.isFunctionExpression(value);
+  const operator = value.operatorToken.kind;
+  return (LAST.includes(operator) && isFunction(value.right)) || (EITHER.includes(operator) && isFunction(value.left));
+};
+/** The variable that a node gives a function, where it is declared or later. */
+const givenFunction = (n) => {
+  if (ts.isVariableDeclaration(n)) return n.initializer && isFunction(n.initializer) ? n.name : undefined;
+  const gives = ts.isBinaryExpression(n) && ASSIGNS.includes(n.operatorToken.kind) && isFunction(n.right);
+  return gives ? ts.skipOuterExpressions(n.left) : undefined;
+};
+/** The operation a node declares or takes out of an object. Of the variables only one that gets a function is read. */
 function operationAt(n) {
   const name = DECLARES.some((is) => is(n)) || ts.isParameterPropertyDeclaration(n, n.parent) ? nameText(n.name)
     : ts.isElementAccessExpression(n) ? stringText(n.argumentExpression)
-    : ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent) && !n.dotDotDotToken && !inSignatureOnly(n) ? nameInPattern(n) : undefined;
+    : ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent) && !n.dotDotDotToken && !inSignatureOnly(n) ? nameInPattern(n) : nameText(givenFunction(n));
   return TASK_OPERATIONS.includes(name) ? name : undefined;
 }
 /** What a file has of its own for the tasks of a project tool: `task table <name>`, `operation <name>` (cinatra#8001). */

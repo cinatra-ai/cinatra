@@ -702,10 +702,10 @@ const LLM_PROVIDER = {
 describe("install road × the connector model rule with the list of the pinned providers (cinatra#7999)", () => {
   const ask = (library: string) => ({ "src/ask.ts": `// made up\nimport Client from ${JSON.stringify(library)};\nexport default Client;\n` });
 
-  it("refuses a library of a pinned provider, with the file and the line", async () => {
+  it("refuses a library of a pinned provider, with the file", async () => {
     const [library] = PINNED_MODEL_FACTS.libraries;
     const r = await install(madeUpPackage(base(NAME, "connector"), ask(library!)), NAME);
-    expect((r.error as Error | null)?.message).toContain(`[${MORE_ROLE_RULES.connectorModel}] src/ask.ts: line 2: `);
+    expect((r.error as Error | null)?.message).toContain(`[${MORE_ROLE_RULES.connectorModel}] src/ask.ts: this connector uses the library `);
     expect(r.begun).toBe(0);
   });
 

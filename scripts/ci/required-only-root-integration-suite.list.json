@@ -16,6 +16,7 @@
     "test:lifecycle-c-w8": {},
     "test:lifecycle-moment": {},
     "test:named-agent-start": {},
+    "test:outside-answer-save": {},
     "test:run-folder": {},
     "test:run-window": {},
     "test:screen-fill": {},

@@ -504,22 +504,22 @@ describe("the refusal", () => {
   const facts = { libraries: ["@spark/sdk"], hosts: ["api.spark.example"] };
   const judged = (all) => rules.connectorModelFindings(asPackage(all).pkg, Object.keys(all), asPackage(all).readText, facts);
 
-  it("names the file, the line and what to do instead", () => {
+  it("names the file, the line of a use in code and what to do instead", () => {
     const all = connector(`// made up\n\n${SUMMARY}${REQUEST}export * from "@spark/sdk";\nexport const again = () => fetch("https://api.spark.example");\n`, { manifest: { dependencies: { "@spark/sdk": "^1.0.0" } } });
     const lineOf = (file, text) => all[file].split("\n").findIndex((line) => line.includes(text)) + 1;
     const found = judged(all);
-    expect(found.map((f) => [f.file, f.item, Number(/^line (\d+): /.exec(f.detail)?.[1])])).toEqual([
-      ["package.json", "dependencies @spark/sdk", lineOf("package.json", "@spark/sdk")],
+    expect(found.map((f) => [f.file, f.item, f.line])).toEqual([
+      ["package.json", "dependencies @spark/sdk", undefined],
       ["src/index.ts", "host api.spark.example", lineOf("src/index.ts", "https://api.spark.example")],
       ["src/index.ts", "library @spark/sdk", lineOf("src/index.ts", 'from "@spark/sdk"')],
     ]);
-    for (const f of found) expect(f.detail).toContain("declare cinatra.llmProvider; otherwise take it out and let an agent with a skill do the work");
+    for (const f of found) expect(f.detail).toContain("only a connector that declares cinatra.llmProvider is the connection to one");
   });
 
   it("quotes the first place of a host, also one written alone before its address", () => {
     const code = `// made up\nexport const HOST = "api.spark.example";\nexport const BASE = "https://api.spark.example";\n`;
     const [finding] = judged(connector(code));
-    expect(finding.detail).toMatch(/^line 2: /);
+    expect(finding.line).toBe(2);
   });
 });
 
@@ -631,19 +631,5 @@ describe("a load by a call of require is not read yet", () => {
     ["import()", 'export const a = import("@spark/sdk");\n'],
   ])("refuses the same library by %s", (_how, code) => {
     expect(found(code)).toEqual([["src/index.ts", "library @spark/sdk"]]);
-  });
-});
-
-describe("the line of a dependency", () => {
-  it("is the line of the top entry, also when an earlier nested object writes the same names", () => {
-    const manifest = JSON.stringify({ name: "@example-org/report-connector", cinatra: { kind: "connector" }, overrides: { dependencies: { "@spark/sdk": "2" } }, dependencies: { "@spark/sdk": "1" } }, null, 2);
-    const [finding] = rules.connectorModelFindings(JSON.parse(manifest), ["package.json"], () => manifest, { libraries: ["@spark/sdk"], hosts: [] });
-    expect(finding.detail).toMatch(new RegExp(`^line ${manifest.split("\n").findIndex((line) => line.includes('"@spark/sdk": "1"')) + 1}: `));
-  });
-
-  it("is found when blanks stand before the colon", () => {
-    const manifest = '{\n  "name": "@example-org/report-connector",\n  "cinatra": { "kind": "connector" },\n  "dependencies" : {\n    "zod": "1",\n    "@spark/sdk"  : "1"\n  }\n}\n';
-    const [finding] = rules.connectorModelFindings(JSON.parse(manifest), ["package.json"], () => manifest, { libraries: ["@spark/sdk"], hosts: [] });
-    expect(finding.detail).toMatch(/^line 6: /);
   });
 });
