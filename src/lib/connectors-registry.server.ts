@@ -285,6 +285,8 @@ function describeThrown(value: unknown): string {
   }
 }
 
+const READINESS_TIMEOUT_MS = 20_000;
+
 /**
  * The HOST-side connection state + count for a single connector, resolved
  * through the SAME readiness-probe pipeline that feeds the `/connectors` card
@@ -292,7 +294,10 @@ function describeThrown(value: unknown): string {
  * truth for the host-injected setup-page badge: the badge and the card stay in
  * lock-step because both read this probe.
  *
- * A missing or failed probe leaves the badge disconnected and the cause unknown.
+ * A missing or failed probe, or one without an answer in time, leaves the badge
+ * disconnected and the cause unknown. The limit is below the one of the setup
+ * page: the browser runs server actions one after the other, so one that never
+ * ends would hold up every later check and refresh.
  *
  * SECURITY: this is a READ-ONLY status read. It exposes nothing the card grid
  * does not already expose to the same actor, and it runs AFTER the dispatch
@@ -302,8 +307,14 @@ export async function resolveConnectorBadgeState(
   packageId: string,
   ctx: ConnectorReadinessContext,
 ): Promise<ConnectorReadiness> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await getConnectorReadinessProbe(packageId)(ctx);
+    return await Promise.race([
+      getConnectorReadinessProbe(packageId)(ctx),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error("no answer in time")), READINESS_TIMEOUT_MS);
+      }),
+    ]);
   } catch (err) {
     // Same rule as the canonical-store read above: the user-provided
     // packageId is a positional argument, never part of the format string.
@@ -314,6 +325,8 @@ export async function resolveConnectorBadgeState(
       describeThrown(err),
     );
     return { connected: false, unknown: true };
+  } finally {
+    clearTimeout(timer);
   }
 }
 

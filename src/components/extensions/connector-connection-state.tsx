@@ -6,6 +6,17 @@
 
 import { createContext, useContext, useState } from "react";
 
+/**
+ * How long the setup page waits for a named action or a check before it stops
+ * waiting. An action says so. Set ABOVE the host dispatch's own bound, so the server's own
+ * give-up normally comes first and this is only the backstop for a request
+ * that never comes back at all (a dropped connection, a wedged server). Before
+ * this bound existed, a press on an action whose handler stopped left the
+ * button greyed out forever with no spinner, no message and no way to tell
+ * whether anything had happened.
+ */
+export const ACTION_RESPONSE_TIMEOUT_MS = 45_000;
+
 /** One reading of the connection. The host's own has the shape of `resolveConnectorBadgeState`. */
 export type ConnectorReadinessReading = {
   connected: boolean;
@@ -13,6 +24,8 @@ export type ConnectorReadinessReading = {
   /** Nobody could read it. It says nothing about the connection. */
   unknown?: true;
 };
+
+const UNKNOWN: ConnectorReadinessReading = { connected: false, unknown: true };
 
 type State = {
   /** The last reading of the server that this state has taken in. */
@@ -53,11 +66,18 @@ export function useConnectorConnectionState(reading: ConnectorReadinessReading |
     /** An action has connected or disconnected. A count stays only while the connector stays connected. */
     setConnected: (connected: boolean) =>
       setState((s) => takeIn(s, { connected, connectedLabel: s.connected && connected ? s.connectedLabel : undefined })),
-    /** Runs a check. One that fails, or whose answer is unknown, leaves the state as it was. */
+    /** Runs a check. One that fails, does not answer in time, or whose answer is unknown, leaves the state as it was. */
     runCheck: async (read: () => Promise<ConnectorReadinessReading>) => {
       const check = {};
       setState((s) => ({ ...s, check }));
-      const answer = await read().catch(() => ({ connected: false, unknown: true as const }));
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const answer = await Promise.race([
+        read().catch(() => UNKNOWN),
+        new Promise<ConnectorReadinessReading>((resolve) => {
+          timer = setTimeout(() => resolve(UNKNOWN), ACTION_RESPONSE_TIMEOUT_MS);
+        }),
+      ]);
+      clearTimeout(timer);
       setState((s) => (s.check === check ? takeIn(s, answer) : s));
     },
   };

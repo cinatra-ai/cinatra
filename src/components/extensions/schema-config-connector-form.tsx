@@ -24,6 +24,7 @@ import { PlugConnected } from "@cinatra-ai/sdk-ui/icons";
 import { toast } from "@/lib/cinatra-toast";
 import {
   ConnectorConnectionContext,
+  ACTION_RESPONSE_TIMEOUT_MS,
   useConnectorConnectionState,
   type ConnectorReadinessReading,
 } from "@/components/extensions/connector-connection-state";
@@ -188,17 +189,6 @@ type ActionResult = {
   outcomeUnknown?: boolean;
 };
 
-/**
- * How long this surface waits for a named action before it stops waiting and
- * says so. Set ABOVE the host dispatch's own bound, so the server's own
- * give-up normally comes first and this is only the backstop for a request
- * that never comes back at all (a dropped connection, a wedged server). Before
- * this bound existed, a press on an action whose handler stopped left the
- * button greyed out forever with no spinner, no message and no way to tell
- * whether anything had happened.
- */
-const ACTION_RESPONSE_TIMEOUT_MS = 45_000;
-
 /** The bound as a signal, where the browser supports one. */
 function actionTimeoutSignal(): AbortSignal | undefined {
   if (typeof AbortSignal === "undefined" || typeof AbortSignal.timeout !== "function") return undefined;
@@ -245,6 +235,17 @@ export async function invokeAction(installId: string, actionId: string, input: u
     const name = e && typeof e === "object" && "name" in e ? String((e as { name?: unknown }).name) : "";
     return unknownOutcome(name === "TimeoutError" || name === "AbortError" ? NO_ANSWER_IN_TIME : NO_READABLE_ANSWER);
   }
+}
+
+/**
+ * What a status check said. An action that also answers an advisory says no with
+ * `ready: false` and without an error, so an OK alone is a yes only when the
+ * answer names no verdict of its own.
+ */
+export function checkSaysConnected({ ok, result }: ActionResult): boolean {
+  if (!ok) return false;
+  const { ready = true, connected = true } = (result ?? {}) as { ready?: unknown; connected?: unknown };
+  return ready === true && connected === true;
 }
 
 /** The banner identity an action result asks the form to display (`{ banner }`). */
@@ -729,7 +730,7 @@ function StatusProbeRow({ field, installId }: { field: Extract<SchemaConfigField
     setState("checking");
     setDetail(null);
     const r = await invokeAction(installId, field.actionId, {});
-    setState(r.ok ? "ok" : "error");
+    setState(checkSaysConnected(r) ? "ok" : "error");
     // Bounded, non-technical (see the record-list note): never the raw
     // action-dispatch text.
     setDetail(r.ok ? null : "This check couldn't run right now.");

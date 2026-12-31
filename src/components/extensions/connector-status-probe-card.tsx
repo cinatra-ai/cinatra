@@ -41,7 +41,7 @@ import { RefreshCwIcon } from "lucide-react";
 import { ConnectionStatusCard } from "@cinatra-ai/sdk-ui/connection-status-card";
 import { Button } from "@/components/ui/button";
 import { useConnectorConnection, type ConnectorReadinessReading } from "@/components/extensions/connector-connection-state";
-import { invokeAction } from "@/components/extensions/schema-config-connector-form";
+import { checkSaysConnected, invokeAction } from "@/components/extensions/schema-config-connector-form";
 
 export type ConnectorStatusProbeCardProps = {
   /** Addressable install id for the host action endpoint. */
@@ -81,7 +81,7 @@ export function ConnectorStatusProbeCard({
       if (!actionId) return recheck!();
       const answer = await invokeAction(installId, actionId, {});
       // A check of the connector's own says only yes or no, so a count that is shown stays.
-      return answer.outcomeUnknown ? { connected: false, unknown: true } : { connected: answer.ok, connectedLabel };
+      return answer.outcomeUnknown ? { connected: false, unknown: true } : { connected: checkSaysConnected(answer), connectedLabel };
     });
 
   // The host has no reading for this connector, so after a load only the

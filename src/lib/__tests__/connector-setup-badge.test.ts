@@ -10,6 +10,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { ACTION_RESPONSE_TIMEOUT_MS } from "../../components/extensions/connector-connection-state";
 import { evaluateAgentRunReadiness } from "@/lib/agent-run-readiness";
 import { resolveAgentConfigurationNeeds } from "@/lib/configuration-needs.server";
 import {
@@ -57,6 +58,20 @@ describe("resolveConnectorBadgeState (host badge data)", () => {
     });
     const state = await resolveConnectorBadgeState(pkg, { userId: "u-1" });
     expect(state).toEqual({ connected: false, unknown: true });
+  });
+
+  it("gives up a probe that never answers, before the setup page does", async () => {
+    vi.useFakeTimers();
+    try {
+      const pkg = "@test/badge-hanging-connector";
+      registerConnectorReadinessProbe(pkg, () => new Promise(() => {}));
+      const settled = vi.fn();
+      void resolveConnectorBadgeState(pkg, { userId: "u-1" }).then(settled);
+      await vi.advanceTimersByTimeAsync(ACTION_RESPONSE_TIMEOUT_MS - 1);
+      expect(settled).toHaveBeenCalledExactlyOnceWith({ connected: false, unknown: true });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("threads the readiness context (userId) through to the probe", async () => {

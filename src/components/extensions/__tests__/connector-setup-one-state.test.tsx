@@ -9,6 +9,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseSchemaConfig } from "@/lib/extension-schema-config";
+import { ACTION_RESPONSE_TIMEOUT_MS } from "../connector-connection-state";
 import { SchemaConfigConnectorSetup } from "@/components/extensions/schema-config-connector-setup";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => {} }) }));
@@ -179,6 +180,43 @@ describe("Check", () => {
     await draw({ reading: { connected: true, connectedLabel: "2" }, recheck }, NO_CHECK);
     await press(checkButton());
     expect(page()).toEqual({ ...CONNECTED, box: "2" });
+  });
+
+  // The check is also what an advisory reads, which hears a no in an OK answer.
+  it.each([
+    ["ready: true", { ready: true }, CONNECTED],
+    ["ready: false", { ready: false }, NOT_CONNECTED],
+    ["connected: false", { connected: false }, NOT_CONNECTED],
+    ["no verdict", { detail: "Saved." }, CONNECTED],
+    ["nothing", null, CONNECTED],
+  ])("reads an OK answer with %s by what it says", async (_what, result, shown) => {
+    answers.check = () => Response.json({ result });
+    await draw({ reading: { connected: shown === NOT_CONNECTED } });
+    await press(checkButton());
+    expect(page()).toEqual(shown);
+  });
+
+  it.each([
+    ["the host", NO_CHECK],
+    ["the connector", OWN_CHECK],
+  ])("a check of %s that never answers ends at the time limit and can be asked again", async (_who, surface) => {
+    let late!: (r: { connected: boolean }) => void;
+    const recheck = vi.fn(() => new Promise<{ connected: boolean }>((resolve) => (late = resolve)));
+    answers.check = () => new Promise(() => {});
+    await draw({ reading: { connected: true, connectedLabel: "2" }, recheck }, surface);
+    vi.useFakeTimers();
+    try {
+      await act(async () => checkButton().click());
+      await act(() => vi.advanceTimersByTimeAsync(ACTION_RESPONSE_TIMEOUT_MS - 1));
+      expect(page()).toEqual({ ...CONNECTED, box: "Checking…" });
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(page()).toEqual({ ...CONNECTED, box: "2" });
+      expect(checkButton().disabled).toBe(false);
+      await act(async () => late?.({ connected: false }));
+      expect(page()).toEqual({ ...CONNECTED, box: "2" });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // Catches: the late answer of a check that began before the connect or the reading.
