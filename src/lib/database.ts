@@ -46,7 +46,7 @@ import {
   // cinatra#2581: body-logging default for the `openai_connection` row.
   resolveOpenAIBodyLoggingDefault,
 } from "@/lib/connector-config-secret-fields";
-import { readsConnectorConfigFresh } from "@/lib/connector-config-fresh-scope";
+import { readConnectorConfigInScope } from "@/lib/connector-config-fresh-scope";
 import {
   buildBumpSkillCatalogGenerationQuery,
   buildCatalogWriteLeaseGuardQuery,
@@ -758,10 +758,8 @@ const CONNECTOR_CONFIG_CACHE_TTL_MS = 10_000;
 
 export function readConnectorConfigFromDatabase<T>(connectorId: string, fallback: T): T {
   const cacheKey = `connector_config:${connectorId}`;
-  if (readsConnectorConfigFresh()) {
-    const value = readMetadataValueInternal(cacheKey, fallback);
-    return unsealConnectorConfigForReturn(connectorId, clonePersistedValue(value));
-  }
+  const inScope = readConnectorConfigInScope(cacheKey, () => readMetadataValueInternal<T | undefined>(cacheKey, undefined));
+  if (inScope) return unsealConnectorConfigForReturn(connectorId, clonePersistedValue(inScope.value === undefined ? fallback : inScope.value));
   const cache = getConnectorConfigCache();
   const cached = cache.get(cacheKey);
 
@@ -882,7 +880,7 @@ export function deleteConnectorConfig(connectorId: string) {
 // (e.g. `ext:<pkg>:` settings or `ext-secret:<pkg>:` secrets for an uninstalled
 // extension, across all orgs). Evicts matching cache entries. The underlying
 // query escapes LIKE wildcards in the prefix so it can only ever match the
-// literal prefix. Returns nothing — callers treat teardown as best-effort.
+// literal prefix. Returns nothing, and throws when the deletion fails.
 export function deleteConnectorConfigByPrefix(connectorIdPrefix: string) {
   const cacheKeyPrefix = `connector_config:${connectorIdPrefix}`;
   deleteMetadataByPrefixInternal(cacheKeyPrefix);

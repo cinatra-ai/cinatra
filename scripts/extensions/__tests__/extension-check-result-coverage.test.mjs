@@ -20,7 +20,6 @@ const outside = new Set([
   "scanAgentRunIdPropagation", "scanEndNodeOutputSources",
   "unsatisfiableHiddenInputFindings",
   "inputGateMountFindings",
-  "scanForCinatraLlmInSource", "scanForToolboxIdsInSource", "scanForStepToolDeclarations",
 ]);
 
 function check(condition, node) {
@@ -290,16 +289,16 @@ it("lists as serving other callers only functions that stand in the package", ()
 });
 
 it.each([
-  ["another listed one", "scanForToolboxIdsInSource(document);", "", true],
-  ["code that is not listed", "", "export const read = (document) => scanForToolboxIdsInSource(document);", true],
-  ["none but itself", "scanForCinatraLlmInSource(document);", "", false],
+  ["another listed one", "scanForFloatPropertyIntegerDefault(document);", "", true],
+  ["code that is not listed", "", "export const read = (document) => scanForFloatPropertyIntegerDefault(document);", true],
+  ["none but itself", "scanForJsTernaryPlaceholders(document);", "", false],
 ])("sees a call of a listed function from %s", (_name, inListed, elsewhere, refused) => {
   const collect = () => collectExample({ "example.mjs": `
-    export function scanForCinatraLlmInSource(document) { ${inListed} return []; }
-    export function scanForToolboxIdsInSource(document) { return []; }
+    export function scanForJsTernaryPlaceholders(document) { ${inListed} return []; }
+    export function scanForFloatPropertyIntegerDefault(document) { return []; }
     ${elsewhere}
   ` });
-  if (refused) expect(collect).toThrow("scanForToolboxIdsInSource");
+  if (refused) expect(collect).toThrow("scanForFloatPropertyIntegerDefault");
   else expect(collect()).toEqual(new Set());
 });
 

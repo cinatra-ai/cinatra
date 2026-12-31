@@ -45,7 +45,7 @@ const FLOW_RE = /^cinatra\/[^/]+\.json$/;
 
 /** The lifecycle code, by repo-relative path. */
 export const CODE_PATTERNS = Object.freeze([
-  /^packages\/agents\/src\/(publish-decision|review|agent-hitl|agentic-run|hitl|run|verification|lifecycle|a2ui|schema-field)[^/]*\.[jt]sx?$/,
+  /^packages\/agents\/src\/(publish-decision|review|agent-hitl|agentic-run|hitl|run|verification|lifecycle|a2ui|schema-field|orchestrator)[^/]*\.[jt]sx?$/,
   /^packages\/agents\/src\/result-renderers\/.+\.[jt]sx?$/,
   /^packages\/chat\/src\/.+\.[jt]sx?$/,
   /^src\/app\/agents\/(.+\/)?review\/.+\.[jt]sx?$/,

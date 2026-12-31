@@ -7,7 +7,7 @@ import { fileListFindings } from "./list-limits.mjs";
 import { lastOfEachPath } from "./package-files.mjs";
 import { readPackageTarball } from "./read-tarball.mjs";
 import { readEntry } from "./run-supervisor.mjs";
-import { checkSubmissionFiles, SearchError } from "./submission-rules.mjs";
+import { checkSubmissionFiles, FAILED_AT, SearchError } from "./submission-rules.mjs";
 import { TarballError } from "./tarball-error.mjs";
 
 // What V8 says of a stack that has run out; other range errors say other things.
@@ -33,6 +33,17 @@ function unreadableSentence(message) {
   const json = /^(.*) is no valid JSON; the check fails closed\.$/s.exec(message);
   if (json) return `${printable(json[1])} is no valid JSON.`;
   return "A file of the package cannot be read.";
+}
+
+/** The file and line of what does not parse, as far as known. */
+function placeOf(error) {
+  if (FAILED_AT.has(error)) return FAILED_AT.get(error);
+  const { message, file, line } = error;
+  if (message.startsWith("package.json does not parse (")) {
+    const at = jsonLine(message);
+    return { file: "package.json", ...(at ? { line: Number(at) } : {}) };
+  }
+  return file === undefined ? {} : { file, ...(line === undefined ? {} : { line }) };
 }
 
 const withoutQuotedText = (finding) =>
@@ -96,10 +107,10 @@ async function ruleFindings({ bytes, files }, checks = {}) {
     // (a byte that is no UTF-8 does not stop the check): only those about the limits
     // of the list, which name paths, stay.
     const listed = () => fileListFindings(data.map(({ path, bytes }) => ({ path, size: bytes.length })));
-    const unreadable = (message) => [...listed(), oneError("check.package-unreadable", message)];
+    const unreadable = (message, at) => [...listed(), { ...oneError("check.package-unreadable", message), ...at }];
     if (error instanceof RangeError && error.message === STACK_OUT) return unreadable("A file is nested too deeply to be checked.");
     // A search for tokens and keys that failed says nothing about the package.
-    if (error instanceof ScannerError && !(error instanceof SearchError)) return unreadable(unreadableSentence(error.message));
+    if (error instanceof ScannerError && !(error instanceof SearchError)) return unreadable(unreadableSentence(error.message), placeOf(error));
     throw error;
   }
 }

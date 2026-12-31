@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Actor } from "@cinatra-ai/extension-types";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
@@ -75,6 +75,12 @@ describe.skipIf(!enabled)("the records of an uninstalled agent, on Postgres", ()
     delete (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized;
     await db.end();
     rmSync(dataRoot, { recursive: true, force: true });
+  });
+
+  // As in a server: without a hook an uninstall that deletes fails.
+  beforeEach(async () => {
+    const { setExtensionDataTeardownHook } = await import("@cinatra-ai/extensions");
+    setExtensionDataTeardownHook(() => {});
   });
 
   /** `asStored`: with a template, as an upload leaves it. Without: an agent that a provider declares. */

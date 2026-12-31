@@ -122,7 +122,7 @@ async function renderSetup(props: Partial<SetupProps> & { surface: SetupProps["s
         packageName="@cinatra-ai/fixture-connector"
         isAdmin={false}
         initialValues={{}}
-        connected={false}
+        reading={{ connected: false }}
         // The route's crumb-publisher island is a client island wired to the
         // shell's pathname/epoch context; this shape only mounts what it is
         // handed, so the shape's own tests hand it nothing to mount.
@@ -182,8 +182,7 @@ describe("SchemaConfigConnectorSetup — the drawn shape for EVERY connector (#3
   it("carries the status badge with BOTH icon and label, and Check beneath it (item 4)", async () => {
     await renderSetup({
       surface: surfaceOf(PROBE_LESS_SURFACE),
-      connected: true,
-      connectedLabel: "2",
+      reading: { connected: true, connectedLabel: "2" },
       recheck: async () => ({ connected: true, connectedLabel: "2" }),
     });
     const b = badge();
@@ -203,7 +202,7 @@ describe("SchemaConfigConnectorSetup — the drawn shape for EVERY connector (#3
     [false, ["Connect"]],
     [true, ["Disconnect", "Save"]],
   ])("renders the buttons that work side by side (connected: %s; items 5 and 6)", async (connected, names) => {
-    await renderSetup({ surface: surfaceOf(PROBE_LESS_SURFACE), connected });
+    await renderSetup({ surface: surfaceOf(PROBE_LESS_SURFACE), reading: { connected } });
     const row = container.querySelector<HTMLElement>('[data-testid="connection-actions"]')!;
     const buttons = [...row.querySelectorAll("button")];
     expect(buttons.map((b) => b.textContent?.trim())).toEqual(names);
@@ -217,7 +216,7 @@ describe("SchemaConfigConnectorSetup — the drawn shape for EVERY connector (#3
   });
 
   it("opens the drawn confirmation dialog on Disconnect — never a bare prompt (item 7)", async () => {
-    await renderSetup({ surface: surfaceOf(PROBE_LESS_SURFACE), connected: true });
+    await renderSetup({ surface: surfaceOf(PROBE_LESS_SURFACE), reading: { connected: true } });
     const disconnect = container.querySelector<HTMLButtonElement>(
       '[data-testid="connector-disconnect"]',
     );
@@ -243,8 +242,7 @@ describe("SchemaConfigConnectorSetup — the drawn shape for EVERY connector (#3
     // action it cannot run.
     await renderSetup({
       surface: surfaceOf(RECORD_LIST_SURFACE),
-      connected: true,
-      connectedLabel: "2",
+      reading: { connected: true, connectedLabel: "2" },
       recheck: async () => ({ connected: true, connectedLabel: "2" }),
     });
     expect(columns()).toBeTruthy();
@@ -367,7 +365,7 @@ function classesOf(element: Element): string[] {
 }
 
 async function openDisconnectConfirm() {
-  await renderSetup({ surface: surfaceOf(PROBE_LESS_SURFACE), connected: true });
+  await renderSetup({ surface: surfaceOf(PROBE_LESS_SURFACE), reading: { connected: true } });
   const disconnect = container.querySelector<HTMLButtonElement>('[data-testid="connector-disconnect"]');
   await act(async () => {
     disconnect!.click();
