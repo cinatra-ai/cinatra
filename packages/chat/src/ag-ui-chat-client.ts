@@ -410,6 +410,7 @@ export async function streamAssistantTurn(
 
   let state = initialConversationState();
   let anyEvent = false;
+  let broken: { err: unknown } | null = null;
   const emit = (event: AgUiEvent, next: ConversationViewState): void => {
     options.onState(next);
     options.onEvent?.(event, next);
@@ -489,13 +490,16 @@ export async function streamAssistantTurn(
       });
     }
     if (anyEvent || !response.headers.has(RUN_ID_HEADER)) throw err;
+    broken = { err };
   }
   // NO EVENT AT ALL (cinatra#7964). A response that names its run says that the server took
   // the turn. To ask again would start a second answer, so the page reads the log of that
-  // run. There is nothing to fall back to: a reading without an end is an error.
+  // run first. A reading without an end is an error. When the log cannot be read, a broken
+  // connection stays what it was: the caller asks the turn again.
   const named = response.headers.get(RUN_ID_HEADER);
   const read = named ? await resumeOnce(named).catch(() => null) : null;
   options.signal.throwIfAborted();
+  if (!read && broken) throw broken.err;
   if (read?.status !== "finished" && read?.status !== "error") throw new Error(GENERIC_TURN_REJECTION);
   return read;
 }

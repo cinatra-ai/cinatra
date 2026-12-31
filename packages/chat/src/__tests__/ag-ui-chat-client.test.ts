@@ -812,7 +812,9 @@ describe("a turn whose stream gives no event", () => {
     { name: "the server does not let this person read it", replies: [stream([], named), () => new Response("Not Found", { status: 404 })], asks: ["turn", "log r1"], shows: "", error: failed },
     { name: "no network for the log: the turn is not asked again", replies: [stream([], named), noNetwork], asks: ["turn", "log r1"], shows: "", error: failed },
     { name: "it breaks before an event, and the log has the answer", replies: [breaks(named), stream(frames)], asks: ["turn", "log r1"], shows: "Hello" },
-    { name: "it breaks before an event, and no network for the log", replies: [breaks(named), noNetwork], asks: ["turn", "log r1"], shows: "", error: failed },
+    { name: "it breaks before an event, and the log has a part and no end", replies: [breaks(named), stream(frames.slice(0, 3))], asks: ["turn", "log r1"], shows: "Hello", error: failed },
+    { name: "it breaks before an event, and no network for the log: the turn is asked again", replies: [breaks(named), noNetwork, stream(frames)], asks: ["turn", "log r1", "turn"], shows: "Hello" },
+    { name: "the same, and the second try breaks too", replies: [breaks(named), noNetwork, breaks(named), noNetwork], asks: ["turn", "log r1", "turn", "log r1"], shows: "", error: "network error" },
     { name: "a proxy took the header away", replies: [stream([])], asks: ["turn"], shows: "", error: failed },
     {
       name: "the window on a public site: its keys do not go to the log", replies: [stream([], named), () => new Response("Unauthorized", { status: 401 })],
@@ -820,9 +822,9 @@ describe("a turn whose stream gives no event", () => {
       asks: ["turn omit Bearer cit", "log r1 omit"], shows: "", error: failed,
     },
     {
-      name: "the window, and it breaks before an event", replies: [breaks(named), () => new Response("Unauthorized", { status: 401 })],
+      name: "the window, and it breaks before an event: the turn is asked again", replies: [breaks(named), () => new Response("Unauthorized", { status: 401 }), stream(frames)],
       options: { authHeaders: () => ({ Authorization: "Bearer cit" }), credentialsMode: "omit" },
-      asks: ["turn omit Bearer cit", "log r1 omit"], shows: "", error: failed,
+      asks: ["turn omit Bearer cit", "log r1 omit", "turn omit Bearer cit"], shows: "Hello",
     },
     { name: "several assistants, the whole answer", replies: [stream([], named), stream(frames)], options: { slack: true }, asks: ["turn", "log r1"], shows: "Hello" },
     { name: "several assistants, no header", replies: [stream([])], options: { slack: true }, asks: ["turn"], shows: "", error: failed },
