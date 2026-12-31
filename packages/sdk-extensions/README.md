@@ -222,7 +222,8 @@ The ABI is semantic-versioned independently of the npm package version (see
   type's schema; the named fields are non-empty strings. A declaration the host
   cannot use (unreadable, or on a tool marked `readOnlyHint`) is not refused: the
   tool runs, nothing is stored and the host logs one warning. Only the default
-  version of a package stores. A type no artifact dependency owns is refused at the
+  version of a package stores. The host takes such a tool's result once, as plain
+  data, and that copy is what is stored and sent on. A type no artifact dependency owns is refused at the
   save, with a logged reason, and the call succeeds. Additive optional field.
 
 ### ABI-evolution policy

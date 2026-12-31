@@ -22,7 +22,7 @@ it("a part of the storing that cannot be loaded does not fail the call", async (
     records: { typeId: "@example/record:sent", resultField: "record" },
   } as never);
   const frame = { orgId: "org-1", userId: "user-1", personOfCall: { userId: "user-1", organizationId: "org-1" } };
-  await expect(mcpRequestContextStorage.run(frame as never, async () => extensionMcpRegistry.listAll()[0]!.handler({}))).resolves.toBe(result);
+  await expect(mcpRequestContextStorage.run(frame as never, async () => extensionMcpRegistry.listAll()[0]!.handler({}))).resolves.toEqual(result);
   expect(warned).toHaveBeenCalledWith(expect.stringContaining("no record of"));
   // Every refusal says that sentence: the failing load itself was reached.
   expect(loads.tried).toBeGreaterThan(0);

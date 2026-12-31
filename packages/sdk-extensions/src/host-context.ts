@@ -331,6 +331,10 @@ export type HostAuthSessionPort = {
  * type has to be defined by such a dependency and give the record an identity; where
  * a record of that identity already has another owner or scope, nothing is stored.
  *
+ * The host takes the result of such a tool once, as plain data: what its JSON holds.
+ * That copy is what is stored, returned and sent on. An error answer keeps its mark
+ * and its readable words.
+ *
  * Nothing is stored by a side-by-side (non-default) version of a package. A
  * declaration the host cannot use (unreadable, or on a tool marked `readOnlyHint`)
  * is not refused at install or at start: the tool runs, stores nothing, and the host

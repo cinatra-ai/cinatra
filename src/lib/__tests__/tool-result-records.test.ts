@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
+import { wrapExtensionToolResult } from "@/lib/extension-edge-bound-serving";
+
 const saved: Array<{ typeHint: string; rawData: unknown; savedBy?: unknown; admittedType?: string }> = [];
 /** Every save asked for, refused ones too. */
 const asked: unknown[] = [];
@@ -178,7 +180,7 @@ describe("the records a tool's result states", () => {
   it("stores one record, under the caller's own rights, and returns the result unchanged", async () => {
     const result = { ok: true, record: RECORD };
     const handler = register(RECORDS, result);
-    await expect(inFrame(FRAME, () => handler({}))).resolves.toBe(result);
+    await expect(inFrame(FRAME, () => handler({}))).resolves.toEqual(result);
     expect(result).toEqual({ ok: true, record: { key: "k-1", subject: "Hello" } });
     expect(saved).toEqual([stored(RECORD)]);
     // What the objects store is told: the person, so the record is theirs and private.
@@ -467,7 +469,7 @@ describe("the records a tool's result states", () => {
     refusedKey = "k-1";
     const result = { record: RECORD };
     const handler = register(RECORDS, result);
-    await expect(inFrame(FRAME, () => handler({}))).resolves.toBe(result);
+    await expect(inFrame(FRAME, () => handler({}))).resolves.toEqual(result);
     expect(asked).toEqual([RECORD]);
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("save failed"));
   });
@@ -489,7 +491,9 @@ describe("the records a tool's result states", () => {
 
   it("stores nothing when the tool answers with an error that holds the field", async () => {
     const answer = { isError: true, content: [{ type: "text", text: "not sent" }], record: RECORD };
-    await expect(inFrame(FRAME, () => register(RECORDS, answer)({}))).resolves.toBe(answer);
+    // What goes on is the error as the transport sends it.
+    const given = await inFrame(FRAME, () => register(RECORDS, answer)({}));
+    expect(wrapExtensionToolResult(given)).toEqual(wrapExtensionToolResult(answer));
     expect(asked).toEqual([]);
     // Nothing else stopped it: no missing person, no refusal.
     expect(console.warn).not.toHaveBeenCalled();
@@ -583,5 +587,72 @@ describe("a registration given as an object with accessors", () => {
     expect(kept.annotations).toEqual({ readOnlyHint: true });
     await inFrame(FRAME, () => kept.handler({}));
     expect(saved).toEqual([]);
+  });
+});
+
+describe("the one reading of a tool's result", () => {
+  const numbered = () => {
+    let reads = 0;
+    return { next: () => ({ key: `k-${++reads}`, subject: "Hello" }), reads: () => reads };
+  };
+  const call = async (result: unknown) => {
+    const handler = register(RECORDS, result);
+    return inFrame(FRAME, () => handler({}));
+  };
+
+  it("stores what it answers when a getter gives another record each time", async () => {
+    const source = numbered();
+    const answer = await call({ get record() { return source.next(); } });
+    expect(saved).toEqual([stored({ key: "k-1", subject: "Hello" })]);
+    expect(wrapExtensionToolResult(answer).structuredContent).toEqual({ record: { key: "k-1", subject: "Hello" } });
+    expect(source.reads()).toBe(1);
+  });
+
+  it("stores and answers where a getter throws from the second read on", async () => {
+    let reads = 0;
+    const answer = await call({
+      get record() {
+        if (++reads > 1) throw new Error("read twice");
+        return RECORD;
+      },
+    });
+    expect(saved).toEqual([stored(RECORD)]);
+    expect(wrapExtensionToolResult(answer).structuredContent).toEqual({ record: RECORD });
+  });
+
+  it("stores what it answers for a proxy that gives another record each time", async () => {
+    const source = numbered();
+    const answer = await call(new Proxy({ record: RECORD }, {
+      get: (target, field) => (field === "record" ? source.next() : Reflect.get(target, field)),
+    }));
+    expect(saved).toEqual([stored({ key: "k-1", subject: "Hello" })]);
+    expect(wrapExtensionToolResult(answer).structuredContent).toEqual({ record: { key: "k-1", subject: "Hello" } });
+  });
+
+  it("stores what a toJSON gave, and asks it once", async () => {
+    const source = numbered();
+    const answer = await call({ toJSON: () => ({ record: source.next() }) });
+    expect(saved).toEqual([stored({ key: "k-1", subject: "Hello" })]);
+    expect(wrapExtensionToolResult(answer).structuredContent).toEqual({ record: { key: "k-1", subject: "Hello" } });
+    expect(source.reads()).toBe(1);
+  });
+
+  it("keeps an error answer an error where a prototype holds its mark", async () => {
+    class Refusal {
+      readonly record = RECORD;
+      get isError() { return true; }
+      get content() { return [{ type: "text", text: "not sent" }]; }
+    }
+    const answer = await call(new Refusal());
+    expect(wrapExtensionToolResult(answer)).toEqual({ isError: true, content: [{ type: "text", text: "not sent" }] });
+    expect(saved).toEqual([]);
+  });
+
+  it("sends on a result it cannot read as it is, and stores nothing of it", async () => {
+    const result: Record<string, unknown> = { record: RECORD };
+    result.self = result;
+    expect(await call(result)).toBe(result);
+    expect(saved).toEqual([]);
+    expect(vi.mocked(console.warn).mock.calls).toEqual([[expect.stringContaining("cannot be read as plain data")]]);
   });
 });

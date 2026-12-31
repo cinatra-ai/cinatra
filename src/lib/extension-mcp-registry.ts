@@ -213,10 +213,40 @@ function storingHandler(
 ): HostMcpToolRegistration["handler"] {
   return async (input) => {
     const result = await handler(input);
+    const taken = await takeToolResult(result);
+    if (!taken) {
+      console.warn(`[tool-records] ${caller.packageName}: no record of "${records.typeId}" stored: the result cannot be read as plain data`);
+      return result;
+    }
     // The call has succeeded: the storing reports what fails and throws nothing.
-    await storeToolResultRecords(caller, records, result);
-    return result;
+    await storeToolResultRecords(caller, records, taken.value);
+    return taken.value;
   };
+}
+
+/**
+ * The one reading of a result whose records the host stores, taken where the host receives it:
+ * what is stored, answered and sent on is this plain copy alone, so that an accessor, a proxy or
+ * a `toJSON` that answers differently the next time cannot make them differ. It holds what the
+ * transport would send of the result. An error answer keeps its mark and its readable words,
+ * which a prototype may hold. Null where no copy can be taken: the result goes on as it is and
+ * nothing of it is stored.
+ */
+async function takeToolResult(result: unknown): Promise<{ value: unknown } | null> {
+  if (typeof result !== "object" || result === null) return { value: result };
+  try {
+    if ((result as { isError?: unknown }).isError === true) {
+      const { readableTexts } = await import("@/lib/extension-edge-bound-serving");
+      const words = readableTexts(result);
+      if (words.length > 0) {
+        return { value: { isError: true, content: words.map((text) => ({ type: "text", text })) } };
+      }
+    }
+    const text: string | undefined = JSON.stringify(result);
+    return { value: text === undefined ? undefined : JSON.parse(text) };
+  } catch {
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------------------
