@@ -75,7 +75,7 @@ function realSource(packageName: string, digest: string) {
 async function installConnectorAtAnchor(
   anchor: { ownerLevel: string; ownerId: string | null; organizationId: string | null },
   packageName: string,
-  over: { source?: Record<string, unknown>; digest?: string } = {},
+  over: { source?: Record<string, unknown>; digest?: string; version?: string; isDefault?: boolean } = {},
 ): Promise<string> {
   const id = `iext_${randomUUID().slice(0, 12)}`;
   await lifecycle.installExtensionManifest(
@@ -87,6 +87,8 @@ async function installConnectorAtAnchor(
       organizationId: anchor.organizationId,
       kind: "connector" as never,
       source: (over.source ?? realSource(packageName, over.digest ?? "sha256-digest-a")) as never,
+      ...(over.version ? { version: over.version } : {}),
+      ...(over.isDefault === undefined ? {} : { isDefault: over.isDefault }),
       requiredInProd: false,
       dependencies: [],
       manifestHash: null,
@@ -367,6 +369,32 @@ describe.skipIf(!HAS_DB)("cinatra#2698 AC-2 — a live workspace row supersedes 
     );
     expect(retained.rows).toHaveLength(1);
   });
+
+  it.each([true, false])(
+    "beside a copy the DEFAULT row governs, in an organization and in the workspace (cinatra#8353; copy written first: %s)",
+    async (copyFirst) => {
+      for (const anchor of [anchors.actorDerivedRowAnchor(ORG_A), workspaceAnchor()]) {
+        const write = (isDefault: boolean) =>
+          installConnectorAtAnchor(anchor, BOTH_PKG, isDefault ? {} : { version: "0.9.0", isDefault });
+        const first = await write(!copyFirst);
+        const second = await write(copyFirst);
+        const found = syncResolver.resolveConnectorCanonicalAccessSync(ORG_A, BOTH_PKG);
+        if (found.status !== "found") throw new Error("expected found");
+        const [copy, defaultRow] = copyFirst ? [first, second] : [second, first];
+        expect(found.access.resourceId).toBe(defaultRow);
+        // The default archived, as the undo of an install leaves it: the live copy is in use.
+        const archive = (id: string) =>
+          lifecycle.transitionExtensionLifecycle(id, "archive", { actor: { source: "dispatcher", userId: "u-8353" }, reason: "cinatra#8353 fixture" });
+        await archive(defaultRow);
+        const beside = syncResolver.resolveConnectorCanonicalAccessSync(ORG_A, BOTH_PKG);
+        expect(beside).toMatchObject({ status: "found", access: { resourceId: copy } });
+        await archive(copy);
+        const both = syncResolver.resolveConnectorCanonicalAccessSync(ORG_A, BOTH_PKG);
+        expect(both).toMatchObject({ status: "found", access: { resourceId: defaultRow } });
+        for (const id of [first, second]) await lifecycle.deleteScopedCanonicalRow(id);
+      }
+    },
+  );
 
   it("an ARCHIVED workspace row supersedes nothing — the organization row governs again", async () => {
     const { orgRowId, wsRowId } = await seedCoexistence();

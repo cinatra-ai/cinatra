@@ -524,8 +524,9 @@ export function assertNoWorkspaceSupersession(
  *      widen to one it does not;
  *   4. {@link assertActorWriteStandingOverRow} re-gates the row that survives.
  *
- * It names a TIER, never an id, which is what makes (3) a narrowing filter
- * rather than a lookup key.
+ * From the wire it names a TIER, never an id (2. refuses the field). Only the undo
+ * of an install, on the server, also names the row it brought back (`rowId`,
+ * cinatra#8353): a copy beside the default shares its tier. That too only narrows.
  *
  * ABSENT selector = the effective rule alone: the actor's own scope resolves,
  * and a residual multi-row scope refuses `ambiguous_target` rather than guessing.
@@ -535,6 +536,8 @@ export type LifecycleRowSelector = {
   /** The target row's own anchor tier (`organization` / `workspace` /
    *  `platform` / …) — see {@link LifecycleRowSelector}. */
   ownerLevel: ExtensionOwnerLevel;
+  /** SERVER ONLY: exactly this row of the tier. Never accepted from a client. */
+  rowId?: string;
 };
 
 /**
@@ -1088,7 +1091,11 @@ export function resolveLifecycleScope(
       // is applied to `addressable.all`, which was just recomputed from the
       // ACTOR — so this narrows, and can never reach a row the actor does not
       // already address, whoever produced the selector.
-      addressable.all.filter((r) => r.ownerLevel === selector.ownerLevel)
+      addressable.all.filter(
+        (r) =>
+          r.ownerLevel === selector.ownerLevel &&
+          (selector.rowId === undefined || r.id === selector.rowId),
+      )
     : // NO SELECTOR — the ordinary path, and the ONLY path any screen or action
       // takes: the actor's own scope, and only if it is empty the platform-admin
       // org-NULL fallback. With the effective-row filter above, a platform admin

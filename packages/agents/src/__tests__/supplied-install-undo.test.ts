@@ -23,6 +23,7 @@ type Row = {
   kind: string;
   status: string;
   version?: string;
+  isDefault?: boolean;
   source: Record<string, unknown>;
   requiredInProd: boolean;
   dependencies: unknown[];
@@ -473,6 +474,15 @@ describe("the undo module: each way an undo can end, and what it says is left", 
       "an own archived installation",
       () => db.rows.push(row("iext-mine", "org-1", { status: "archived" })),
       { "iext-mine": "archived" },
+    ],
+    [
+      "an own archived installation beside an archived copy (cinatra#8353)",
+      () =>
+        db.rows.push(
+          row("iext-mine", "org-1", { status: "archived" }),
+          row("iext-copy", "org-1", { status: "archived", version: "0.1.0", isDefault: false }),
+        ),
+      { "iext-mine": "archived", "iext-copy": "archived" },
     ],
     ["a registered agent without an installation", () => undefined, {}],
   ])("undone-shared: %s stays, with the uploaded files", async (_name, arrange, left) => {

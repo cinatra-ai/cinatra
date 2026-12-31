@@ -370,6 +370,29 @@ describe("the archived arm refuses to widen anything else", () => {
 // anonymous `no_addressable_row` into an attributable refusal, and what keeps
 // this module from carrying fields it never agreed to.
 // ---------------------------------------------------------------------------
+describe("the server's own choice of one row (`rowId`, cinatra#8353)", () => {
+  const orgAdmin: Actor = { actorType: "human", userId: "u1", source: "ui", orgId: "org-1", orgRole: "org_admin" };
+  const inOrg = (id: string, organizationId: string, extra: Partial<InstalledExtension> = {}) =>
+    row(id, { ownerLevel: "organization", ownerId: organizationId, organizationId, ...extra });
+  const rows = [
+    inOrg("copy", "org-1", { status: "archived", isDefault: false }),
+    inOrg("default", "org-1"),
+    inOrg("elsewhere", "org-2"),
+  ];
+  const pick = (rowId?: string) =>
+    resolveLifecycleScope(rows, orgAdmin, { ownerLevel: "organization", ...(rowId ? { rowId } : {}) });
+
+  it("tells the default from a copy of the same tier", () => {
+    expect(pick()).toMatchObject({ ok: false, code: "ambiguous_target" });
+    expect(pick("default")).toMatchObject({ ok: true, row: { id: "default" } });
+  });
+
+  it("reaches no row of another organization, and none of another tier", () => {
+    expect(pick("elsewhere")).toMatchObject({ ok: false, code: "no_addressable_row" });
+    expect(resolveLifecycleScope(rows, orgAdmin, { ownerLevel: "workspace", rowId: "default" }).ok).toBe(false);
+  });
+});
+
 describe("validateLifecycleRowSelectorInput", () => {
   it("accepts absent / null as the legitimate NO-SELECTOR case", () => {
     for (const absent of [undefined, null]) {
@@ -402,7 +425,7 @@ describe("validateLifecycleRowSelectorInput", () => {
   it("REFUSES extra fields — the shape is EXACTLY the known one", () => {
     // The point of an exact-shape check at a serialization boundary: a payload
     // carrying `rowId` alongside a valid tier is a caller reaching for an
-    // addressing model this module deliberately does not have.
+    // addressing model that only the server's own undo of an install has.
     const out = validateLifecycleRowSelectorInput({
       ownerLevel: "workspace",
       rowId: "iext_other",

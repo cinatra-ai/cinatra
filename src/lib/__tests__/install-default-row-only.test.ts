@@ -21,7 +21,8 @@ type Row = {
   dependencies: unknown[];
 };
 
-const { store, pipeline, journal, agent } = vi.hoisted(() => ({
+const { store, pipeline, journal, agent, saveAccess } = vi.hoisted(() => ({
+  saveAccess: vi.fn(),
   agent: { runs: 0 },
   journal: { ops: [] as Array<{ version: string; installOpId: string; phase: string; place?: null }>, advanceInstallOpPhase: vi.fn() },
   store: { rows: [] as Row[] },
@@ -41,6 +42,8 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => {
       structuredClone(store.rows.filter((r) => r.packageName === name)),
     readInstalledExtensionById: async (id: string) =>
       structuredClone(store.rows.find((r) => r.id === id) ?? null),
+    readInstalledExtensionByIdentity: async (place: Pick<Row, "packageName" | "organizationId" | "ownerLevel" | "ownerId">) =>
+      structuredClone(store.rows.find((r) => r.packageName === place.packageName && at(r) === at(place) && r.isDefault) ?? null),
     listInstalledExtensions: async () => structuredClone(store.rows),
     readEffectiveStatusByPackageNames: async () => new Map(),
     _internalInsertInstalledExtension: async (input: Row) => {
@@ -100,7 +103,36 @@ vi.mock("../../../packages/extensions/src/audit-log", () => ({
 
 // What the reinstall action needs around the dispatcher: a session, the latest
 // version, and no real handlers.
-vi.mock("@/lib/auth-session", () => ({ requireAdminSession: async () => ({ user: { id: "u1" }, session: {} }) }));
+vi.mock("@/lib/auth-session", () => ({
+  requireAdminSession: async () => ({ user: { id: "u1" }, session: { activeOrganizationId: "org-1" } }),
+  buildCanDoOptsFromSession: async () => ({ orgRole: "org_admin" }),
+  isPlatformAdmin: () => false,
+}));
+// What the marketplace's install action needs besides: the person may install at the
+// place, a package that is not protected, and the store of the access rights. Its
+// plan of the dependencies is one step here, through the real dispatcher.
+vi.mock("@cinatra-ai/agents/install-target-authz", () => ({
+  readActorRolesForInstall: () => ({}),
+  assertTargetBelongsToActiveOrg: async () => ({}),
+  assertCanInstallAtTarget: async () => undefined,
+}));
+vi.mock("../../../packages/extensions/src/install-access-contract", () => ({ setExtensionInstallAccess: saveAccess }));
+vi.mock("../../../packages/extensions/src/protected-extension", async (original) => ({
+  ...(await original<object>()),
+  resolveDeclaredProtection: async () => false,
+}));
+vi.mock("@/lib/extension-install-batch", async (original) => {
+  const real = await original<typeof import("@/lib/extension-install-batch")>();
+  return {
+    ...real,
+    installExtensionWithDependencies: async (...[input, deps]: Parameters<typeof real.installExtensionWithDependencies>) =>
+      deps
+        ? real.installExtensionWithDependencies(input, deps)
+        : extensionRegistry.install(store.rows[0]!.kind, { registryUrl: "", packageName: input.packageName, version: input.version }, input.actor, {
+            rowOwnership: input.rowOwnership as typeof ORGANIZATION | undefined,
+          }),
+  };
+});
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
 vi.mock("../../../packages/extensions/src/handler-bootstrap", () => ({}));
 vi.mock("../../../packages/extensions/src/utils", async (original) => ({
@@ -109,7 +141,8 @@ vi.mock("../../../packages/extensions/src/utils", async (original) => ({
 }));
 
 import { extensionRegistry, setExtensionActivateHook, type Actor } from "@cinatra-ai/extensions";
-import { reinstallLatestExtensionPackage } from "@cinatra-ai/extensions/actions";
+import { installExtensionPackageFormAction, reinstallLatestExtensionPackage } from "@cinatra-ai/extensions/actions";
+import { setExtensionArtifactClaimArchivalHook } from "../../../packages/extensions/src/artifact-claim-lifecycle-hook";
 import { setExtensionCapabilityTeardownHook } from "../../../packages/extensions/src/capability-teardown-hook";
 import { pickSingleActiveRow, pickSingleWorkspaceAnchoredActiveRow } from "@/lib/extension-install-anchor";
 import { runHostExtensionInstallAndActivate } from "@/lib/extension-runtime-activate";
@@ -157,6 +190,7 @@ beforeEach(() => {
   agent.runs = 0;
   journal.ops = [];
   setExtensionCapabilityTeardownHook(teardown);
+  setExtensionArtifactClaimArchivalHook(async () => undefined as never);
   handler.install.mockResolvedValue(undefined);
   handler.update.mockResolvedValue(undefined);
   setExtensionActivateHook(runHostExtensionInstallAndActivate as never);
@@ -322,6 +356,44 @@ describe("an install works on the default row only (cinatra#8353)", () => {
     Object.assign(store.rows[0]!, { organizationId: "org-2", ownerId: "org-2" });
     await install("agent", "0.9.0");
     expect(defaults()).toMatchObject([{ version: "0.9.0", status: "active", ...ORGANIZATION }]);
+  });
+
+  // An install that cannot save who may use the extension is undone. The undo takes
+  // back the default it brought back, by its id: beside a copy the package's name
+  // alone means two rows, and the default stayed live with the rights it had before.
+  const team = { level: "team" as const, id: "11111111-2222-4333-8444-555555555555" };
+  const noRights = [
+    { why: "the rights of a team cannot be saved", accessTarget: team, place: ORGANIZATION, stage: "access" },
+    { why: "the rights of the workspace cannot be saved", accessTarget: { level: "workspace" as const, id: "org-1" }, place: WORKSPACE, stage: "access" },
+    { why: "nobody was chosen who may use it", accessTarget: undefined, place: ORGANIZATION, stage: "access-required" },
+  ];
+  it.each(
+    noRights.flatMap((t) => ["connector", "artifact"].flatMap((kind) => COPIES.map((copy) => ({ ...t, kind, copy })))),
+  )("$why, a $kind, archived default beside a $copy copy: the default is archived again, the copy as it was", async ({ accessTarget, place, stage, kind, copy }) => {
+    store.rows = [row("copy", "0.9.0", kind, copy, place), row("default", "1.0.0", kind, "archived", place)];
+    registerKind(kind);
+    saveAccess.mockRejectedValue(new Error("the store of the rights is away"));
+    const answer = await installExtensionPackageFormAction({ packageName: PACKAGE, packageVersion: "3.0.0", accessTarget });
+    expect(pipeline).toHaveBeenCalled();
+    expect(saveAccess).toHaveBeenCalledTimes(accessTarget ? 1 : 0);
+    expect(answer).toEqual({ ok: false, category: "unrecoverable", stage });
+    expect(defaults()).toMatchObject([{ id: "default", status: "archived", ...place }]);
+    expect(copyNow()).toEqual(row("copy", "0.9.0", kind, copy, place));
+  });
+
+  it.each(noRights)("$why, and a live extension uses the live copy: the default is archived again", async ({ accessTarget, place, stage }) => {
+    const user = { ...row("user", "1.0.0", "connector", "live", place), packageName: "@acme/other" };
+    user.dependencies = [
+      { packageName: PACKAGE, edgeType: "runtime", requirement: "required", versionConstraint: { kind: "semver-range", range: "0.9.0" }, resolvedInstallId: "copy" },
+    ];
+    store.rows = [row("copy", "0.9.0", "connector", "live", place), row("default", "1.0.0", "connector", "archived", place), user];
+    registerKind("connector");
+    // The uninstall of the package is refused for that user.
+    await expect(extensionRegistry.uninstall("connector", ref("0.9.0"), { ...actor, platformRole: "platform_admin" })).rejects.toThrow(/required by active dependents/);
+    saveAccess.mockRejectedValue(new Error("the store of the rights is away"));
+    const answer = await installExtensionPackageFormAction({ packageName: PACKAGE, packageVersion: "3.0.0", accessTarget });
+    expect(answer).toEqual({ ok: false, category: "unrecoverable", stage });
+    expect(store.rows.map((r) => [r.id, r.status])).toEqual([["copy", "active"], ["default", "archived"], ["user", "active"]]);
   });
 
   const copyOp = { version: "0.9.0", installOpId: "copy-op", phase: "finalized" };

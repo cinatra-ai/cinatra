@@ -35,6 +35,17 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
+describe("resolveConnectorCanonicalAccessSync — which row", () => {
+  // The order itself is proven on a real database in
+  // install-semantics-connector-substrate.integration.test.ts.
+  it("asks for a live row first, then for the default before a copy (cinatra#8353)", () => {
+    runPostgresQueriesSync.mockReturnValueOnce([{ rows: [] }]);
+    resolveConnectorCanonicalAccessSync(ORG, PKG);
+    const [{ queries }] = runPostgresQueriesSync.mock.calls[0] as [{ queries: Array<{ text: string }> }];
+    expect(queries[0]!.text).toMatch(/ELSE 2\s+END, \(status IN \('active', 'locked'\)\) DESC, is_default DESC\s+LIMIT 1/);
+  });
+});
+
 describe("resolveConnectorCanonicalAccessSync — read-time normalization (multi-scope)", () => {
   it("coerces a stored SCALAR policy to non-empty token arrays", () => {
     runPostgresQueriesSync

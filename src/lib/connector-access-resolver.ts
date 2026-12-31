@@ -85,7 +85,10 @@ export type ConnectorCanonicalResult =
  * All arms are ONE query with a deterministic preference ordering rather than
  * sequential round trips: this runs inside a SYNCHRONOUS render/filter path,
  * where a second round trip would be paid on every miss. The `ORDER BY` ranks
- * the three cases and `LIMIT 1` yields exactly the winner.
+ * the three cases and `LIMIT 1` yields exactly the winner. Within one case (a default
+ * and the copies kept beside it, cinatra#8353) a live row comes first, since it is the
+ * one in use and the one the settings page saves on; then the DEFAULT, since an
+ * install saves on it who may use the connector.
  *
  * The org-LESS caller is unchanged (`absent`): S3's contract is that the
  * workspace row serves every ORGANIZATION.
@@ -118,7 +121,7 @@ export function resolveConnectorCanonicalAccessSync(
                        AND status IN ('active', 'locked') THEN 0
                      WHEN organization_id IS NOT NULL THEN 1
                      ELSE 2
-                   END
+                   END, (status IN ('active', 'locked')) DESC, is_default DESC
                  LIMIT 1`,
           values: [orgId, packageId, PLATFORM_OWNER_SENTINEL],
         },

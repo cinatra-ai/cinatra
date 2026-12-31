@@ -12,6 +12,7 @@ import type { Actor } from "@cinatra-ai/extension-types";
 // TYPE-only: `lifecycle-target-resolver` is `server-only` and is already reached
 // through the dynamic imports below — this adds no static edge.
 import type { LifecycleRowSelector } from "./lifecycle-target-resolver";
+import { rowsAtInstallPlace } from "./static-bundle-anchor";
 import type { DanglingReferences } from "./audit-log";
 import { requireAdminSession } from "@/lib/auth-session";
 // cinatra#2416: THE shared session-derived actor builders. The settings page
@@ -166,6 +167,61 @@ async function buildInstallRollbackActor(
 }
 
 /**
+ * ROLL BACK an install at an ORGANIZATION: the default row, by its id. The package's
+ * name alone also means a copy kept beside it; with one there the uninstall was
+ * refused as ambiguous, and a default that the install had brought back stayed live
+ * with its former access (cinatra#8353). Everything else is the established
+ * uninstall: with an organization's standing it archives that row and no other.
+ *
+ * Beside a LIVE copy only the row itself is archived, after the same check of the
+ * actor's standing, as the undo of an upload does: the uninstall also asks for
+ * dependents of the whole package and is refused for one that uses the copy, and it
+ * takes away what the package as a whole has in the organization.
+ *
+ * TOTAL by contract, like the rollback below. Without a default row nothing is
+ * touched, and the failure is reported.
+ */
+async function rollbackInstallAtOrganization(
+  identity: Parameters<typeof rollbackFreshInstallAtWorkspaceAnchor>[0],
+  packageVersion: string,
+  actor: Actor,
+): Promise<{ success: boolean; error?: string }> {
+  const { packageName } = identity;
+  try {
+    assertCanRemoveExtension(packageName, "uninstall");
+    const { readInstalledExtensionByIdentity, readInstalledExtensionsByPackageName } = await import(
+      "./canonical-store"
+    );
+    const row = await readInstalledExtensionByIdentity(identity);
+    if (!row) return { success: false, error: `no default install row of ${packageName} to roll back` };
+    const rowSelector = { ownerLevel: row.ownerLevel, rowId: row.id };
+    const all = await readInstalledExtensionsByPackageName(packageName);
+    const besideLiveCopy = rowsAtInstallPlace(all, identity).some(
+      (r) => r.id !== row.id && (r.status === "active" || r.status === "locked"),
+    );
+    if (besideLiveCopy) {
+      const { resolveLifecycleTargetRow } = await import("./lifecycle-target-resolver");
+      const target = await resolveLifecycleTargetRow(packageName, actor, rowSelector);
+      const { transitionExtensionLifecycle } = await import("./lifecycle-primitive");
+      await transitionExtensionLifecycle(target.id, "archive", {
+        actor: { source: actor.source ?? "ui", userId: actor.userId },
+        reason: "undo of an install whose access could not be saved",
+      });
+      return { success: true };
+    }
+    await extensionRegistry.uninstall(
+      deriveTypeId(row.kind),
+      { registryUrl: "", packageName, version: packageVersion },
+      actor,
+      { rowSelector },
+    );
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
  * ROLL BACK a fresh install that was written at the WORKSPACE ANCHOR
  * (cinatra#2696).
  *
@@ -181,9 +237,11 @@ async function buildInstallRollbackActor(
  * already uses for exactly this reason (cinatra#2415): a ROW-SCOPED delete of
  * the single row identified by the install's own anchor identity. It can never
  * fan out — one row, by id — and it is only ever called when the pre-install
- * snapshot proved NO live row existed at that identity, so the row it deletes is
- * provably the one this call created. A pre-existing live row is never reached:
- * the caller returns `access-partial` before getting here.
+ * snapshot proved NO live row existed at that identity. A row that snapshot did not
+ * hold is the one this call created, and is deleted. One it held was ARCHIVED and is
+ * archived again (`archivedBefore`, cinatra#8353): deleted, it would leave only the
+ * copies kept beside it, and those refuse the next install. A pre-existing live row
+ * is never reached: the caller returns `access-partial` before getting here.
  *
  * The two refusals the package-scoped uninstall would have applied are applied
  * FIRST, so this path is not a way around them: a SYSTEM extension
@@ -201,6 +259,8 @@ async function rollbackFreshInstallAtWorkspaceAnchor(
     ownerId: string | null;
     packageName: string;
   },
+  archivedBefore: { id: string } | null,
+  actor: Actor,
 ): Promise<{ success: boolean; error?: string }> {
   try {
     assertCanRemoveExtension(identity.packageName, "uninstall");
@@ -223,8 +283,15 @@ async function rollbackFreshInstallAtWorkspaceAnchor(
     const row = await readInstalledExtensionByIdentity(identity);
     // No row at the anchor — nothing was created (or it is already gone).
     if (!row) return { success: true };
-    const { deleteScopedCanonicalRow } = await import("./lifecycle-primitive");
-    await deleteScopedCanonicalRow(row.id);
+    const lifecycle = await import("./lifecycle-primitive");
+    if (row.id === archivedBefore?.id) {
+      await lifecycle.transitionExtensionLifecycle(row.id, "archive", {
+        actor: { source: actor.source ?? "ui", userId: actor.userId },
+        reason: "undo of an install whose access could not be saved",
+      });
+    } else {
+      await lifecycle.deleteScopedCanonicalRow(row.id);
+    }
     return { success: true };
   } catch (err) {
     return { success: false, error: err instanceof Error ? err.message : String(err) };
@@ -1062,17 +1129,17 @@ export async function installExtensionPackageFormAction(input: {
           // package only — auto-installed dependencies are shared and stay.)
           //
           // cinatra#2696: the rollback FOLLOWS THE ANCHOR. An org-anchored
-          // install keeps the established package-scoped uninstall, whose
-          // rollback actor carries org-scoped standing so the P5 lifecycle gate
+          // install keeps the established uninstall, bound to the default row
+          // (cinatra#8353), whose rollback actor carries org-scoped standing so the P5 lifecycle gate
           // permits removing the org's own row (a role-less actor is refused)
           // and never platform standing (which would go package-global). A
           // WORKSPACE-anchored install has an org-NULL row that the org-pinned
           // lifecycle resolver cannot address, so it takes the row-scoped
-          // inverse — deleting exactly the row this call created.
+          // inverse for exactly the row this call created or brought back.
           const rollback = workspaceAnchored
-            ? await rollbackFreshInstallAtWorkspaceAnchor(identity)
-            : await uninstallExtensionPackage(
-                input.packageName,
+            ? await rollbackFreshInstallAtWorkspaceAnchor(identity, preRow, actor)
+            : await rollbackInstallAtOrganization(
+                identity,
                 input.packageVersion,
                 await buildInstallRollbackActor(session, actor, input.packageName),
               );
@@ -1275,11 +1342,11 @@ export async function installExtensionPackageFormAction(input: {
           actor,
           input.packageName,
         );
-        const rollback = await uninstallExtensionPackage(
-          input.packageName,
-          input.packageVersion,
-          rollbackActor,
-        );
+        // cinatra#8353: the default row by its id. Without an active organization
+        // there is no such row, and the uninstall decides as before.
+        const rollback = identity
+          ? await rollbackInstallAtOrganization(identity, input.packageVersion, rollbackActor)
+          : await uninstallExtensionPackage(input.packageName, input.packageVersion, rollbackActor);
         if (!rollback.success) {
           // Irreducible corner (identical to the access branch): the compensating
           // uninstall itself failed, so the extension remains installed with the

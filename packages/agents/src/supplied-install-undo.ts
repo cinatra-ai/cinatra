@@ -170,7 +170,8 @@ export async function undoSuppliedInstall(input: {
       version: input.version,
       provenance: input.provenance,
     } as never;
-    const options = { rowSelector: { ownerLevel: row.ownerLevel } };
+    // This row by its id: a copy kept beside it has the same tier (cinatra#8353).
+    const options = { rowSelector: { ownerLevel: row.ownerLevel, rowId: row.id } };
     const reactivated = wasThereBefore(row);
 
     if (!reactivated && !sharedBacking(row)) {
