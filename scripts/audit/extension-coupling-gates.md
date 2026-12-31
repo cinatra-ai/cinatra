@@ -490,7 +490,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      where the warning names a file of the package, that file (a warning about the
      limits of the file list has none, and is written for a refused package too),
      and one for `could-not-run`, with the file it stopped at where that is known
-     (`src/lib/extension-install-check-log.ts`); the sentence of a rule, which can
+     (`src/lib/extension-kind-role-install-gate.ts`); the sentence of a rule, which can
      quote a file of the package, is only in the result. No screen shows
      `checkWarnings` yet. A time limit for that reading is a later step of
      cinatra#7013.
