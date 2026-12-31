@@ -6,7 +6,7 @@
 // code; cinatra#7021).
 
 import { gateLabel } from "./agent-flow.mjs";
-import { inferPlaceholderSet, isPlainObject, walkComponentObjects } from "./agent-flow-graph.mjs";
+import { inferPlaceholderSet, isPlainObject, shortened, walkComponentObjects } from "./agent-flow-graph.mjs";
 
 /** @typedef {import("./agent-flow.mjs").FlowFinding} FlowFinding */
 /** @typedef {import("./agent-flow-graph.mjs").FlowComponent} FlowComponent */
@@ -400,11 +400,11 @@ function walkStrings(obj, visit, path = "$") {
     visit(obj, path);
   } else if (Array.isArray(obj)) {
     for (let i = 0; i < obj.length; i++) {
-      walkStrings(obj[i], visit, `${path}[${i}]`);
+      walkStrings(obj[i], visit, shortened(`${path}[${i}]`));
     }
   } else if (isPlainObject(obj)) {
     for (const [k, v] of Object.entries(obj)) {
-      walkStrings(v, visit, `${path}.${k}`);
+      walkStrings(v, visit, shortened(`${path}.${k}`));
     }
   }
 }
@@ -424,11 +424,11 @@ function walkPropertyDescriptors(obj, visit, path = "$") {
       visit(o, path);
     }
     for (const [k, v] of Object.entries(o)) {
-      walkPropertyDescriptors(v, visit, `${path}.${k}`);
+      walkPropertyDescriptors(v, visit, shortened(`${path}.${k}`));
     }
   } else if (Array.isArray(obj)) {
     for (let i = 0; i < obj.length; i++) {
-      walkPropertyDescriptors(obj[i], visit, `${path}[${i}]`);
+      walkPropertyDescriptors(obj[i], visit, shortened(`${path}[${i}]`));
     }
   }
 }

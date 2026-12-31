@@ -143,13 +143,13 @@ function editDeniedError(kind: ExtensionKind): string {
 
 const KIND_REVALIDATE_PATHS: Record<ExtensionKind, string[]> = {
   agent_run: ["/agents"],
-  agent_template: ["/configuration/extensions"],
+  agent_template: ["/configuration/extensions/installations"],
   skill_package: ["/skills"],
   skill: ["/skills"],
   // Installed-extension-anchored kinds.
   connector: ["/connectors"],
-  artifact: ["/configuration/extensions"],
-  workflow: ["/configuration/extensions"],
+  artifact: ["/configuration/extensions/installations"],
+  workflow: ["/configuration/extensions/installations"],
   // Per-connection grants (cinatra#951) surface on the connectors screens.
   connection: ["/connectors"],
 };

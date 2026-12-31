@@ -94,6 +94,11 @@ const storeMock = vi.hoisted(() => {
 vi.mock("@/lib/agent-creation-requests-store", () => storeMock);
 
 vi.mock("@/lib/authz/audit", () => ({ logAuditEventStrict: vi.fn(async () => ({ id: "audit" })) }));
+// cinatra#8895 — the limits on submissions have their own test, on Postgres.
+const limitsMock = vi.hoisted(() => ({
+  startSubmissionCheck: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
+}));
+vi.mock("@/lib/extension-submission-limits", () => limitsMock);
 vi.mock("@/lib/database", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/database")>()),
   readConnectorConfigFromDatabase: vi.fn(() => state.config),
@@ -201,9 +206,9 @@ const sourceTools = vi.hoisted(() => ({
 vi.mock("../mcp/handlers", () => ({ createAgentBuilderPrimitiveHandlers: () => sourceTools }));
 
 import {
-  handleAgentCreationRequestPropose,
+  handleAgentCreationRequestPropose as proposeHandler,
   handleAgentCreationRequestDecide,
-  handleAgentCreationRequestEdit,
+  handleAgentCreationRequestEdit as editHandler,
   proposalBuildLimits,
 } from "../mcp/agent-creation-request-handlers";
 import { admitLocalRegistryPackage, instanceLocalRegistry } from "@/lib/extension-trust-config";
@@ -217,6 +222,11 @@ import {
 } from "@cinatra-ai/registries";
 import { InMemoryExtensionUpdateReadModelStore } from "@cinatra-ai/registries/src/update-read-model";
 import { createNotificationForRecipient } from "@cinatra-ai/notifications/server";
+import { eachCheckRunsOnce } from "./each-check-runs-once";
+
+const atItsCost = eachCheckRunsOnce(limitsMock.startSubmissionCheck, reviewMock.handleAgentCreationReview);
+const handleAgentCreationRequestPropose = atItsCost(proposeHandler);
+const handleAgentCreationRequestEdit = atItsCost(editHandler);
 
 // ---------------------------------------------------------------------------
 // The local registry, served in this process.
@@ -367,8 +377,6 @@ describe("agent creation: built in a private folder, published under `proposed`,
     state.rows.clear();
     state.metadata.clear();
     state.config = { allowSelfApproval: false };
-    // The limits' holds live in this process; a refused filing's run is kept in the metadata store.
-    globalThis.__cinatraAgentCreationInFlight?.clear();
     state.token = "fixture-token";
     registry.packages.clear();
     registry.tarballs.clear();
@@ -494,13 +502,6 @@ describe("agent creation: built in a private folder, published under `proposed`,
   };
   const reviewWith = (report: { blockers?: unknown[]; warnings?: unknown[] }) =>
     reviewMock.handleAgentCreationReview.mockResolvedValue({ blockers: [], warnings: [], suggestions: [], findings: [], ...report } as never);
-  // The refused filings' review runs of one author, as the metadata store keeps them.
-  const blockedRunsOf = (actor: Record<string, unknown>) =>
-    (state.metadata.get(
-      `agent_creation_blocked_review_runs:${JSON.stringify([actor.organizationId, actor.userId])}`,
-    ) ?? []) as string[];
-  const heldCalls = () => globalThis.__cinatraAgentCreationInFlight?.size ?? 0;
-
   it("a proposal whose creation review found a blocker of its fixed rule check is not filed: no row, no notification, nothing published", async () => {
     reviewWith({ blockers: [ruleBlocker] });
 
@@ -518,29 +519,22 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
     expect(registry.puts).toEqual([]);
     expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
-    // Each refused review run is kept in the shared metadata store, none only in this process.
-    expect(blockedRunsOf(author)).toHaveLength(1);
-    expect(blockedRunsOf(admin)).toHaveLength(1);
-    expect(heldCalls()).toBe(0);
   });
 
-  it("a refused filing's review run still counts after a restart: the review limit then refuses the next proposal", async () => {
-    state.config = { allowSelfApproval: false, maxReviewsPerAuthorPerWindow: 1 };
-    reviewWith({ blockers: [ruleBlocker] });
-
-    const blocked = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
-    expect(blocked.code).toBe("review_blocked");
-
-    // A fresh process: no hold of this process is left.
-    globalThis.__cinatraAgentCreationInFlight = undefined;
+  // That a check stays counted over a restart is proven on Postgres (extension-submission-limits-8895.integration.test.ts).
+  it("a proposal over a limit is answered with the refusal, and nothing reaches the registry (cinatra#8895)", async () => {
+    const reached = { code: "extension_submission_limit_reached", limit: "openPerPerson", max: 1, error: "reached" };
     reviewWith({});
-    const next = (await propose(proposal("lantern-notes-agent", "0.1.0"), author)) as Answer & { limit?: string };
-
-    expect(next.code).toBe("agent_creation_limit_reached");
-    expect(next.limit).toBe("maxReviewsPerAuthorPerWindow");
-    expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(1);
-    expect(storeMock.createAgentCreationRequest).not.toHaveBeenCalled();
+    limitsMock.startSubmissionCheck.mockResolvedValueOnce(reached);
+    const atTheStart = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+    storeMock.createAgentCreationRequest.mockReturnValueOnce(reached as never);
+    const atTheWrite = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+    expect([atTheStart, atTheWrite]).toEqual([reached, reached]);
     expect(registry.puts).toEqual([]);
+
+    // Control: the same proposal with room is published.
+    await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+    expect(registry.puts).toHaveLength(1);
   });
 
   it("a proposal with warnings and review-agent advice only is filed and published", async () => {
@@ -576,8 +570,6 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(state.rows.get(id)!.status).toBe("rejected");
     expect(Object.keys(packument("@fixture-ns/lantern-notes-agent")!.versions)).toEqual(["0.1.0"]);
     expect(createNotificationForRecipient).not.toHaveBeenCalled();
-    expect(blockedRunsOf(author)).toHaveLength(1);
-    expect(heldCalls()).toBe(0);
 
     reviewWith({});
     const edited = await edit("0.2.0");
@@ -592,7 +584,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
     const out = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
     const id = out.structuredContent!.request!.id as string;
     await decide(state.rows.get(id)!, "reject", admin);
-    reviewMock.handleAgentCreationReview.mockClear();
+    const reviews = reviewMock.handleAgentCreationReview.mock.calls.length;
 
     const sameVersion = (await handleAgentCreationRequestEdit(call("agent_creation_request_edit", {
       id, oas: lanternFlow("lantern-notes-agent-v2"),
@@ -606,7 +598,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
     }, author))) as Answer;
 
     expect(edited.structuredContent?.buildError).toBeUndefined();
-    expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(2);
+    expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(reviews + 2);
     const row = state.rows.get(id)!;
     expect(row.packageVersion).toBe("0.2.0");
     expect(row.publishResult).toMatchObject({

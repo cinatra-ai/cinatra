@@ -34,7 +34,7 @@
 // role); it lives in the heavier `auth-session` graph, so the default imports it
 // LAZILY to keep this leaf's static import graph light.
 
-import { and, eq, inArray, isNotNull, ne } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import { pgSchema, text, jsonb } from "drizzle-orm/pg-core";
 import {
   betterAuthDb,
@@ -45,6 +45,8 @@ import {
   normalizeAssistantHandle,
   readTeamsForUser,
   readProjectGrantsForUser,
+  projectGrantReadersOn,
+  readUserIsPlatformAdminStrict,
   type AssistantHandleOrigin,
   type ProjectGrantHints,
 } from "@/lib/better-auth-db";
@@ -493,26 +495,30 @@ export async function readAssistantRegistryForActor(
   //    the pause is enforced across every W2 surface through this ONE audience
   //    truth. The builtin Cinatra principal is NEVER dropped for pause (defense in
   //    depth; the writer + UI also refuse to pause it).
-  const [aliasRows, audienceRows, pausedRows] = await Promise.all([
-    db
-      .select({ packageName: assistantTagAlias.packageName, alias: assistantTagAlias.alias })
-      .from(assistantTagAlias)
-      .where(inArray(assistantTagAlias.packageName, packageNames)),
-    db
-      .select({
-        packageName: assistantAudience.packageName,
-        subjectKind: assistantAudience.subjectKind,
-        subjectId: assistantAudience.subjectId,
-      })
-      .from(assistantAudience)
-      .where(inArray(assistantAudience.packageName, packageNames)),
+  const aliasRead = db
+    .select({ packageName: assistantTagAlias.packageName, alias: assistantTagAlias.alias })
+    .from(assistantTagAlias)
+    .where(inArray(assistantTagAlias.packageName, packageNames));
+  const audienceRead = db
+    .select({
+      packageName: assistantAudience.packageName,
+      subjectKind: assistantAudience.subjectKind,
+      subjectId: assistantAudience.subjectId,
+    })
+    .from(assistantAudience)
+    .where(inArray(assistantAudience.packageName, packageNames));
+  const pausedRead =
     candidatePrincipalIds.length === 0
       ? Promise.resolve([] as { id: string }[])
       : db
           .select({ id: assistantPause.assistantUserId })
           .from(assistantPause)
-          .where(inArray(assistantPause.assistantUserId, candidatePrincipalIds)),
-  ]);
+          .where(inArray(assistantPause.assistantUserId, candidatePrincipalIds));
+  // On a transaction the reads run one after the other.
+  const [aliasRows, audienceRows, pausedRows] =
+    db === betterAuthDb
+      ? await Promise.all([aliasRead, audienceRead, pausedRead])
+      : [await aliasRead, await audienceRead, await pausedRead];
   const pausedIds = new Set(pausedRows.map((r) => r.id));
 
   const aliasesByPkg = new Map<string, string[]>();
@@ -552,6 +558,66 @@ export async function readAssistantRegistryForActor(
   }
 
   return Array.from(byPkg.values()).sort((a, b) => a.handle.localeCompare(b.handle));
+}
+
+// ---------------------------------------------------------------------------
+// Whom an actor sees, for a write that is decided by it (cinatra#7877).
+// ---------------------------------------------------------------------------
+
+/**
+ * SQL: every row that {@link resolveAssistantAudienceContext} and
+ * {@link readAssistantRegistryForActor} decide by whether the person `$1` sees the assistants
+ * `$2`, and how those are told, as one value. A row that they read in addition belongs here
+ * too. It holds no rule of its own: another value means that the decision may be another one.
+ */
+const AUDIENCE_STATE = (() => {
+  const s = `"${CORE_STORE_SCHEMA.replaceAll('"', '""')}"`;
+  const packages = `SELECT package_name FROM ${s}."agent_templates" WHERE agent_kind = 'assistant' AND assistant_user_id = ANY($2::text[])`;
+  const projects = `SELECT subject_id FROM ${s}."assistant_audience" WHERE subject_kind = 'project' AND package_name IN (${packages})`;
+  const teams = `SELECT "teamId" FROM public."teamMember" WHERE "userId" = $1`;
+  const organizations = `SELECT "organizationId" FROM public."member" WHERE "userId" = $1`;
+  const rows = [
+    `SELECT id, package_name, status, assistant_declaration FROM ${s}."installed_extension" WHERE kind = 'agent' AND assistant_declaration IS NOT NULL AND package_name IN (${packages})`,
+    `SELECT assistant_user_id, package_name FROM ${s}."agent_templates" WHERE agent_kind = 'assistant' AND assistant_user_id = ANY($2::text[])`,
+    `SELECT assistant_user_id FROM ${s}."assistant_handles" WHERE assistant_user_id = ANY($2::text[])`,
+    `SELECT assistant_user_id FROM ${s}."assistant_pause" WHERE assistant_user_id = ANY($2::text[])`,
+    `SELECT package_name, subject_kind, subject_id FROM ${s}."assistant_audience" WHERE package_name IN (${packages})`,
+    `SELECT role FROM public."user" WHERE id = $1`,
+    `SELECT "organizationId", role FROM public."member" WHERE "userId" = $1`,
+    `SELECT t.id, t."organizationId" FROM public."teamMember" tm JOIN public."team" t ON t.id = tm."teamId" WHERE tm."userId" = $1`,
+    `SELECT id, owner_level, owner_id, organization_id FROM ${s}."projects" WHERE id IN (${projects})`,
+    `SELECT project_id, principal_level, principal_id FROM ${s}."project_access" WHERE project_id IN (${projects})
+      AND (principal_level = 'workspace' OR principal_user_id = $1 OR principal_team_id IN (${teams}) OR principal_org_id IN (${organizations}))`,
+    `SELECT project_id FROM ${s}."project_co_owners" WHERE user_id = $1 AND project_id IN (${projects})`,
+  ].map((select) => `(SELECT jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)) FROM (${select}) AS r)`);
+  return `md5(jsonb_build_array(${rows.join(", ")})::text)`;
+})();
+
+/**
+ * Those of the `named` assistants that the actor sees, and a condition (SQL) that holds as
+ * long as the actor sees them so, for the transaction that writes what was decided by it.
+ * One that is not seen is no part of the condition: nothing is written for it. Both are read
+ * from one state of the database, so a change that is taken back in between cannot hide.
+ */
+export async function readNamedAssistantsForActor(
+  actor: Parameters<typeof resolveAssistantAudienceContext>[0],
+  named: ReadonlySet<unknown>,
+): Promise<{ assistants: AssistantRegistryEntry[]; stands: { text: string; values: unknown[] } }> {
+  const { resolveOrgRoleForUser } = await import("@/lib/auth-session");
+  return betterAuthDb.transaction(async (tx) => {
+    const isPlatformAdmin = actor.isPlatformAdmin && (await readUserIsPlatformAdminStrict(actor.userId, tx));
+    const context = await resolveAssistantAudienceContext({ ...actor, isPlatformAdmin }, {
+      isOrgMember: async (userId, orgId) => (await resolveOrgRoleForUser(orgId, userId, tx)) !== undefined,
+      readTeamsForUser: (userId, orgId) => readTeamsForUser(userId, orgId, tx),
+      readProjectGrantsForUser: (userId, orgId, hints) => readProjectGrantsForUser(userId, orgId, hints, projectGrantReadersOn(tx)),
+    });
+    const assistants = (await readAssistantRegistryForActor(context, tx)).filter((entry) => named.has(entry.assistantUserId));
+    const values = [actor.userId, assistants.map((entry) => entry.assistantUserId)];
+    const state = sql.join(AUDIENCE_STATE.split(/(\$[12])/).map((part) =>
+      part === "$1" ? sql.param(values[0]) : part === "$2" ? sql.param(values[1]) : sql.raw(part)));
+    const { rows } = await tx.execute<{ state: string }>(sql`SELECT ${state} AS state`);
+    return { assistants, stands: { text: `${AUDIENCE_STATE} = $3`, values: [...values, rows[0].state] } };
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
 // ---------------------------------------------------------------------------

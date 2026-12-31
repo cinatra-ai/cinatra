@@ -224,8 +224,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      rejects raised counts and new tool entries. A new model id or skill
      name needs at least as many matches in the same file at the base.
      Every declaring pack needs a new or moved pin. A skill name must
-     also be absent from the base jobs. The list requires stage 4.
-     A base list of an earlier stage is not compared.
+     also be absent from the base jobs. The list requires stage 5.
+     A base list of an earlier stage is not compared. In `.tsx` files it also
+     refuses a word for a kind of record that only an extension declares
+     (cinatra#8997).
      See `scripts/audit/core-declared-value-gate.md` for pin rules and limits.
    - `scripts/audit/core-own-scope-gate.mjs` (cinatra#7871). It reads the
      string literals, template pieces and regular expressions in core's product
@@ -654,10 +656,11 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      reference.
    - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):
      `flow.publish-list-row`, `flow.step-reached-again`, `flow.two-steps-of-one-kind`,
-     `flow.publish-step-without-item` and `flow.name-defined-twice`. They read every `cinatra/*.json` whose root is
+     `flow.publish-step-without-item`, `flow.publish-item-not-sent`,
+     `flow.publish-item-not-filled` and `flow.name-defined-twice`. They read every `cinatra/*.json` whose root is
      a Flow, less what `scripts/audit/lifecycle-content-gate.recorded.json` records for
      the package; where that file is missing, as in an extension's own repository today,
-     the findings are warnings, except the last one. The product's import does not run them. What they read and
+     the findings are warnings, except the last two. The product's import does not run them. What they read and
      their limits: `scripts/audit/lifecycle-content-gate.md`.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow

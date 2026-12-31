@@ -262,7 +262,7 @@ export async function resolveMessageRouting(
     handleMap: Record<string, string>;
   },
 ): Promise<MessageRoutingResult> {
-  await requireAuthSession();
+  const session = await requireAuthSession();
   // ONE audience-scoped read: the classifier resolver, the delivery lookup, and
   // the Cinatra host principal, all built from the W1 registry reader filtered to
   // this actor's audience.
@@ -274,7 +274,7 @@ export async function resolveMessageRouting(
 
   // Pure decision: declared assistants → planner-driven dispatch; @cinatra host
   // default + broadcast preserved byte-for-byte.
-  return decideMessageRouting({ classified, deliveryFor, cinatraHostId, broadcastContext });
+  return { ...decideMessageRouting({ classified, deliveryFor, cinatraHostId, broadcastContext }), askedBy: session.user.id };
 }
 
 /**

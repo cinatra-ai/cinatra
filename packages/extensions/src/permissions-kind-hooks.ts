@@ -313,7 +313,7 @@ async function agentTemplateHooks(): Promise<ExtensionKindHooks> {
       const template = await readAgentTemplateById(id);
       return template?.creatorId ? [template.creatorId] : [];
     },
-    selfRemoveRedirect: "/configuration/extensions",
+    selfRemoveRedirect: "/configuration/extensions/installations",
   };
 }
 
@@ -620,8 +620,8 @@ function installedExtensionAnchoredHooks(
 }
 
 const connectorHooks = installedExtensionAnchoredHooks("connector", "/connectors");
-const artifactHooks = installedExtensionAnchoredHooks("artifact", "/configuration/extensions");
-const workflowHooks = installedExtensionAnchoredHooks("workflow", "/configuration/extensions");
+const artifactHooks = installedExtensionAnchoredHooks("artifact", "/configuration/extensions/installations");
+const workflowHooks = installedExtensionAnchoredHooks("workflow", "/configuration/extensions/installations");
 
 // ---------------------------------------------------------------------------
 // Connection hooks (cinatra#950/#951). The polymorphic resource_id is the

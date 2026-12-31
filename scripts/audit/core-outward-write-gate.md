@@ -16,7 +16,7 @@ The check runs in the root suite through `scripts/audit/__tests__/core-outward-w
 ## What it judges
 
 Files, by the module they import, by two written-out ids, by four table names, by the columns of a
-table for tasks, the fields of a type for them and the operations on them, and by two members of a client. It reads the tracked `.ts`, `.tsx` and `.d.ts` files under
+table for tasks, the fields of a type or a zod schema for them and the operations on them, and by two members of a client. It reads the tracked `.ts`, `.tsx` and `.d.ts` files under
 `src/` and `packages/`, without tests, and without `packages/sdk-extensions`, which declares the
 contracts. In a `.d.ts` file it reads all of this but the tables. TypeScript resolves each import with the paths of `tsconfig.json` and the installed
 workspace packages.
@@ -85,8 +85,9 @@ Both stand only under `recorded`, and a further place of the same name in a file
   A declaration with type parameters (`interface Page<X> { title: string; dueDate: string; body: X }`) is read by its
   members, and a type that takes one in (`Page<Task>`) by the members it then has. A member counts when its own type does not
   depend on a type parameter: `title: string` does, `title: X`, `title: keyof X` and `title: X[]` do not.
-  Only what is written down as a type is read. Not read is one that takes in a part from an outside package or the type of a
-  value (`typeof x`), and one that is itself made of a type parameter (`X & { ... }`), see "Next stage".
+  A type that takes in the type of a value (`typeof x`) is read when core writes that value out or declares it with a type, see
+  "The type of a value". Not read is one that takes in a part from an outside package or the type of any other
+  value, and one that is itself made of a type parameter (`X & { ... }`), see "Next stage".
   An `interface` or a `class`, with a name or without one, is always read by what its own body writes: one that writes a title or
   a name and a planning field there fails, whatever its base or its type parameters are
   (`interface Row extends React.ComponentProps<"li"> { title: string; assignee: string }`). What an unread base has is not added.
@@ -97,6 +98,58 @@ Both stand only under `recorded`, and a further place of the same name in a file
   (`React.HTMLAttributes<HTMLElement> & { title: string; dueDate: string }`), and so do those in a condition that names a type
   parameter (`X extends true ? { title: string; dueDate: string } : { error: string }`). One that stands inside a type for tasks is not
   counted again. The failure names a type as `type <name>`, or as `type without a name in line <n>`. It cannot be put on the list, so nothing is compared with the base branch.
+- **A zod schema for tasks**: a schema whose list of fields has one of `TASK_NAMES` together with one of `TASK_FIELDS`, spelled as for a table
+  (`z.object({ title: z.string(), dueDate: z.string() })`). It fails by itself, with or without a `z.infer`, as `schema in line <n>`. It cannot be put on
+  the list either. Read are these forms, at any place in such a file, and no others:
+  - the calls `z.object`, `z.strictObject` and `z.looseObject`, whatever is called on them (`.strict()`). zod is known by the import from `zod` or
+    `zod/...`: `import { z }`, `import { z as x }`, `import * as z`, `import z`;
+  - the fields in the braces of the call, also one whose name is a constant with a written-out text (`[DUE]`);
+  - a list of fields that a `const` holds, in the same file or in another one of core, spread into the braces or given as the argument
+    (`z.object({ ...DUE_FIELD, title: z.string() })`, `z.object(TASK_FIELDS)`). Its value is written in braces, also with `as const` or `satisfies` behind them, in
+    `Object.freeze(...)`, or with a written type of the `const`. What is spread into these braces is read the same way;
+  - a choice between such lists (`wide ? A : B`, `A ?? B`, `wide && A`). Each is read by itself, and the condition adds no field. Of several choices in
+    one list every combination counts.
+
+  A spread from an outside package adds no field and hides none that core writes beside it. What a field holds is not asked, so one that is never there
+  (`dueDate: z.never()`) counts too. A nested schema counts only by its own fields, and one inside a schema for tasks is not counted again.
+  Every other way to a schema or to its fields is out, see "Next stage".
+
+**The type of a value** (`valueUnread`). `typeof x` is read, at each place of a type and also in `(typeof LIST)[number]`,
+`keyof typeof x`, `(typeof x)["a"]`, `typeof x.a`, `ReturnType<typeof f>` and `Parameters<typeof f>`, when `x` is one of these, in the same
+file or in another one of core:
+
+- a variable (`const`, `let`) or a parameter with a written type. That type is then read as anywhere else;
+- a variable without one whose value is written out: a text, a number, `true`, `null`, `undefined`, a template, an object
+  in braces, a list, the name of another such variable or a member of it, each also in brackets, with `as`, `as const`, `as const satisfies` or `!` behind it, or in
+  `Object.freeze(...)`. With `as Row` and with `Object.freeze<Row>(...)` the written type is read, not the value. What is spread into an object or a list (`...due`), and each element of a list, has to be such a value too. What a member of an
+  object holds is asked for only when the member is taken out, as in a type in braces: `{ title: "", dueDate: load() }` has both fields;
+- a function whose parameters and result have written types, or one without a written result that gives such a value directly
+  (`() => ({ title: "", dueDate: "" })`).
+
+A member is taken out of a value as `held.row`, `held?.row`, `held["row"]` or `held[KEY]`, where the type of `KEY` is a text or a number that is
+written out. Then only that member counts, not those beside it. That is so for a value written out and for one with a written type:
+braces, an interface, a `Record` or a mapped type with written keys, `Readonly`. An element of a list (`LIST[0]`, `LIST[at]`) counts as the
+whole list. TypeScript can give several values one type (`[{ row: a }, { row: b }]`): the member is then looked for in each of them. Of a written tuple (`[A, B]`)
+the member of the element that is taken counts; when the tuple stands in a member itself (`held.list[0].row`), that of each element. A key that no member has is given by the index signature (`[id: string]: Row`, `Record<string, Row>`), and then only that counts, not the
+members beside it. So it is with a key that is only known as a `string` or a `number`, also in one dictionary inside another one
+(`held[group][id]`, `held.groups["row"]`) and in a type (`Held[string]["row"]`). For a key that is a number, an index signature
+for a `string` and one for a `number` both count, and so does each member of an object with a key that is put together (`{ [at]: row, other }`). A key with another type than a text (`typeof KEY`, `keyof typeof held`, a member of an enum) counts
+as the texts and numbers that its type names, and each member that they name counts.
+
+`Parameters` reads only the parameters of a function, and `ReturnType` only its result. Where a condition or `Extract` chooses the function,
+all of its parts are read.
+The type behind `satisfies` says whether a text in the value stays that text and whether a list has fixed places. So a value with `satisfies` is
+not read, unless `as const` stands before it and no function or call in it. Each part of a template counts
+where its text can stay what is put together: with `as const`, as a key in brackets, or in what is given to a call (`Object.freeze`). As the value
+of a name, a member or a list, or as what an arrow function gives, it is any `string`. A key that takes a member out is no known key when it is
+such a value, or one that is not written out; only a number that takes an element out of a list without fixed places may be any. A name of a member that is put together from such
+a value (`[KEY]: string`, with `const { KEY } = NAMES`) is not known either, also in a written type; a member of an enum and a static field of a class that is written as a text are.
+
+A variable whose written type gives a choice (`const key: "a" | "b" = field`) has the one that its first value has, so that value counts beside the type. `null`,
+`undefined` and `boolean` are no choice.
+
+A field of a class without a written type (`row = { ... }`) is read by its value in the same way when it is taken out (`Props["row"]`).
+The value itself is no type: it counts where a type is made of it.
 
 A table or a type with a title or a name and one of these planning fields can have nothing to do with a project tool. Core has none today.
 If one is needed, name it to the maintainers: `TASK_FIELDS` is then made narrower. It is not recorded.
@@ -185,15 +238,33 @@ Each row is one test with the same number.
 | 36 | each written form of such a type | fails |
 | 37 | other types; a type whose title, name or planning field is only a method, a function, `static`, never there or not known; a test, the SDK | passes |
 | 38 | a type that takes in a part from an outside package / the same one with a part of core, or with a generic type of TypeScript's own, in its place | passes / fails |
-| 39 | a type that takes in the type of a value / the same one written down as a type | passes / fails |
+| 39 | a type that takes in the type of a value that is not written out / the same one written down as a type | passes / fails |
 | 40 | a type with type parameters, or that takes in such a type of core / one that is no type for tasks | fails / passes |
-| 41 | a member taken out with one computed key after another, out of what a `Record` or a mapped type holds with a computed one, or out of a class with a computed one / the same one with a written key last | passes / fails |
+| 41 | a member with a part from an outside package / of core, taken out with one computed key after another, out of what a `Record` or a mapped type holds with a computed one, or out of a class with a computed one | passes / fails |
 | 42 | a title or a planning field whose own type depends on a type parameter / the same one written down | passes / fails |
 | 43 | a type that is itself made of a type parameter / the same one with that part written down | passes / fails |
 | 44 | a type for tasks without a name, at each place where a type can stand, and a class without a name | fails |
 | 45 | other types without a name, a decided condition that gives no type for tasks among them; one that has neither braces, `&` nor a condition, and one that has a title or a planning field only from a part that is not read | passes |
 | 46 | an interface or a class, with a name or without one, whose own body writes a title and a planning field, beside a base or a type parameter that is not read | fails |
 | 47 | beside such a base, a body that writes only one of them, or one of them not as a value | passes |
+| 48 | a type that takes in the type of a value that is written out, or that is declared with a type | fails |
+| 49 | other types of such values: the names or the texts in them, a list as a whole, a function, two choices | passes |
+| 50 | for each way a value gets its type: with a part from an outside package / the same value with a part of core | passes / fails |
+| 51 | the same for a member taken out of a value, for each way to take it and each way the value gets its type | passes / fails |
+| 52 | the same for a member taken with a key that is not known, or out of a class field or a module | passes / fails |
+| 53 | the same for an element of a list | passes / fails |
+| 56 | the same for each of several values that TypeScript gives one type, whichever stands first | passes / fails |
+| 57 | the same for a key that is a number, by all that can give it | passes / fails |
+| 58 | the same for what `Parameters` and `ReturnType` take of a function | passes / fails |
+| 55 | each written form of a value, `undefined`, `null` and `-1` among them, beside a type for tasks in a list | fails |
+| 54 | the same for each way a key is given: a declared member, an index signature alone or beside members, a dictionary in another one, in a member or in a list | passes / fails |
+| 59 | a value with `satisfies`, taken as a key, by its place in a list or by its names, or a template with an outside part as a key / with `as const` before `satisfies`, or with known parts | passes / fails |
+| 60 | `Parameters` or `ReturnType` of a function that a condition or `Extract` chooses by a type from an outside package / of core | passes / fails |
+| 61 | the name of a member, or a key, that is a member of an enum or a static field of a class written as a text / a field of an instance that a key with an outside part picks | fails / passes |
+| 62 | a variable whose written type gives a choice, with a first value that has a part from an outside package / of core, or with `null` as the only other choice | passes / fails |
+| 63 | a zod schema that lists a title or a name and a planning field, for each way to list them and each name of zod | fails |
+| 64 | other schemas, a field in a nested schema, a part from an outside package | passes |
+| 65 | `.extend`, `.merge`, `.shape`, a function taken out of zod, a list of fields given to something else, a JSON Schema | passes (a stated limit) |
 
 ## Forms left out on purpose
 
@@ -205,7 +276,6 @@ JavaScript files under `src/` and `packages/`, tests included, on 2026-12-31 at 
 | A variable with the name of an operation whose function another call makes: `const createWorkItem = wrap(async () => ...)` | not read | 0 |
 | In SQL text a `CREATE TABLE` in a literal between dollar signs that is no `DO` block: `$$ CREATE TABLE ... $$` | counts, also when it is only a text | 0 |
 | A template whose words `CREATE TABLE` come from a constant: `${CREATE} tasks (...)` | not read, unless the rest of the template holds both words too (`created_at`, `my_table`) | 0 |
-| A field of a class without a written type, taken out by its key: `Props["row"]` of `class Props { row = { ... } }` | not read | 0 |
 | A mapped type whose type parameter stands only in the renamed key: `{ [K in 'value' as X]: string }` | read, although it is made of a type parameter | 0 |
 | A table in a `.d.ts` file, by drizzle or by SQL text: `export const tasks = pgTable("tasks", { ... })` | not read. Such a file only declares and runs nothing: the language allows no such call there, and a text in it runs nowhere | 0, in the 2 such files the check reads |
 | A list around braces that hold both fields, in a branch of a condition that is never reached: `A extends B ? { title: string; dueDate: string }[] : ...` | counts, although the type never becomes that branch | 0 |
@@ -221,18 +291,45 @@ item and `wrap(async () => ...)` a function, and both are a call that takes in a
   `ALTER TABLE` adds, a statement that is itself a text in SQL (`EXECUTE '...'`), and a text that is put together with
   `+` or `join`. A name from another file or from a call (`${quoteIdent(NAME)}`) is not known, so one of the four tables written that way is
   not seen; a table for tasks is. The `.mjs` files, the migrations among them, are no source the check reads.
+- What a member itself is comes from what core writes of it, in a written type and in the type of a value alike. An interface of core
+  with an outside base (`interface Renderer extends React.FC { label: string }`) could be a function, which the check does not see, so
+  `{ title: string; assignee: Renderer }` fails. Core has no planning field of such a type. Passing each one would also pass an
+  `assignee` whose type is a person with an outside base. The same holds where the content of a member decides which type is taken:
+  `Extract<Entry, { value: string }>` also keeps a choice whose `value` comes from an outside package, so the `title` of that choice counts.
+  Not reading such a choice would also pass a type for tasks that is taken by its `kind` and holds an outside icon beside it.
 - A type that takes in a part from an outside package is not read as one for tasks, also when one of the two fields stands in core's own
   base: `interface Row extends Dated { title: string }`, where `Dated` writes `dueDate` and has an outside base. The check does not read those
   packages, so it does not know what such a type holds. Only braces, or the body of an interface or a class, that hold both by themselves are read there. A `.mjs` file of core is not read either and counts the same.
   So a title or a planning field that only the outside part has is not seen either; no test shows that case.
-- A type that takes in the type of a value is not read either, whatever the value is made of: `typeof task`,
-  `ReturnType<typeof makeTask>`, `Awaited<ReturnType<typeof loadTask>>`, `(typeof TASKS)[number]`,
-  a class whose base is made by a call. `z.infer<typeof schema>` is one too: the fields that a schema (`z.object({ ... })`) lists are not read.
+- The type of a value that is not written out is not read: what a call gives (`const task = loadTask()`; only `Object.freeze` is known), a choice
+  or a fallback (`a ? b : c`, `a ?? b`), what `await` or `new` gives, what is left or taken when a value is taken apart
+  (`const { ...rest } = task`, `const { row } = held`), the variable of a loop,
+  a name to which a condition gives a type it was not declared with (`isDated(x)`), an object that a file gives as its default (`export default { ... }`), and a
+  parameter without a written type.
+  Not read is also a function without a written result whose body is in braces (`() => { return { ... }; }`), nor one with a parameter without a written type.
+  A class as a value (`InstanceType<typeof Task>`), a class whose base is a value, an enum, a module
+  (`typeof import("...")`, also with a member of it) are not read either.
+- Of a value that gets its type later nothing is read: a list that is written empty and filled (`const list = []; list.push(task)`), a variable that is
+  declared without a type and assigned later (`let task; task = due`), and a member that is added to a function (`make.task = due`). Neither is a
+  `static` field (`Task.first`), a member of `this` (`typeof this.task`), nor a function with several signatures of which the one with the body has no written result.
+- `z.infer<typeof schema>` and the row of a drizzle table (`typeof tasks.$inferSelect`) need the outside package, so a type that takes one in
+  (`z.infer<typeof schema> & { dueDate: string }`) is not read. The schema and the table themselves are.
+- Of a zod schema only the forms named above are read. Out are, one by one:
+  - fields that another schema gives or that are added later: `.extend`, `.safeExtend`, `.merge`, `z.intersection`, `...other.shape`. `.pick`, `.omit` and `.partial` are
+    not followed either: the schema they start from counts as it stands. Core uses none of these;
+  - a list of fields that is taken out of a dictionary of lists (`...FIELDS.due`), that a function gives, that a `let`, a parameter, a pattern (`const { due } = FIELDS`), a class or the
+    default of a file holds, or that has no value in core. Some of them are found when their type or their value is plain, but the check does not promise it. Core uses none of these;
+  - a list of fields that is filled or put together at run time (`shape[key] = ...`, `Object.fromEntries(...)`), which core does in three calls;
+  - a function that is taken out of zod (`const { object } = z`), `zod.z.object`, and a `z` that a file of core passes on;
+  - a list of fields that is given to something else than the three calls (`{ inputSchema: TASK_FIELDS }`);
+  - a JSON Schema that is written out (`{ type: "object", properties: { ... } }`), which core does write.
+
+  No other schema library is used in core.
 - A type that is itself made of a type parameter is not read, also when another type gives it later: `X & { ... }`,
   `type Id<X> = X`, a mapped type over it (`{ [K in X]: ... }`, `Readonly<X>`), a member that is given by it
   (`Box<Task>["data"]`) or taken out of it (`X["row"]`), `infer`, a call signature with it
-  (`{ title: string; dueDate: string; (x: X): void }`), the result of a function type that takes it or gives back just it
-  (`type Fn<X> = (row: X) => Task`, `ReturnType<Fn<string>>`), and a condition that names it
+  (`{ title: string; dueDate: string; (x: X): void }`), the result of a function type that gives back just it
+  (`type Fn<X> = () => X`, `ReturnType<Fn<Task>>`), and a condition that names it
   (`X extends true ? Task : { error: string }`). Only braces in it, or the body of an interface or a class, that hold both by themselves are read.
 - A title or a planning field whose own type depends on a type parameter does not count, also when it holds a value
   whatever is given (`assignees: X[]`), or when the parameter is only given to a type that makes nothing of it
@@ -243,25 +340,24 @@ item and `wrap(async () => ...)` a function, and both are a call that takes in a
   keys count; what it holds stands in its members. When a member is taken out by its written name, a `Record` or a mapped
   type whose keys cannot be that name says nothing about it: other names, `never`, `number`, `${string}-id`
   (`(Record<"meta", X> & { row: Task })["row"]` is read). One that has the name, has any text as key, or renames its keys
-  counts with all it is written with. A key taken out as a number without quotes or as a member of an enum (`Box[2]`,
-  `Box[Kind.Row]`) is a computed one.
+  counts with all it is written with.
 - Such a part can come in directly, through a name, a base (`extends`) or an argument of a generic type. When it is not
   clear, the type is not read. What a member holds (`{ icon: React.ReactNode; page: Page<string> }`) is no such part.
   When a member is taken out by its written name (`Props["row"]`, `Props["row" | "note"]`), that member counts and
   those beside it do not. When `Props` has an outside part or a value in a base, this holds for a member that `Props`
   writes itself as an interface or a class, not for one that comes from its base or through another type
-  (`Partial<Props>["row"]`). Of a method the parameters and the result count together. An element (`Rows[number]`,
+  (`Partial<Props>["row"]`). Of a method the parameters and the result count together, except in `Parameters` and `ReturnType`. An element (`Rows[number]`,
   `Rows[0]`) and what a `Record` holds (`Rows[string]`) count as a whole, with all that the list or the `Record` is
   written with. A mapped type is followed with the key that is taken out: `{ [K in keyof Props]: Props[K] }["row"]` is
   read as `Props["row"]`. When it renames its keys (`as`), each member counts, and so it does for
   a member below that key (`{ [K in keyof Props]: { value: Props[K] } }["row"]["value"]`).
-  Inside another type (`Partial`, an intersection) the member that `Props` writes counts too.
-  With another key (`Props[keyof Props]`) and with an index signature that core writes itself, each member
-  counts, not what it holds; a class with such a key, and one such key after another,
-  are not read. Neither is a member of what a `Record` or a mapped type holds, when it is taken out with a computed key
-  last (`Rows["row"][keyof Row]`).
-- When this was built, 515 of the 6780 declarations in core were not read in full for one of these reasons, 33 of them only
-  because they are made of a type parameter. Of an interface or a class among them the own body is read.
+  Inside another type (`Partial`, an intersection) the member that `Props` writes counts too. A dictionary put beside a member with `&`
+  (`Record<string, Row> & { row: Task }`) counts with it: it can give the key as well.
+  With another key (`Props[keyof Props]`) each member that it names counts. A key that stands for a type parameter names none: then every member counts, and
+  a class with such a key, and one such key after another, are not read.
+- When this was built, 319 of the 6841 declarations in core were not read in full for one of these reasons: 244 of them only
+  because of an outside package, 36 only because they are made of a type parameter, and 39 mostly because of a value that is not written out. Of an
+  interface or a class among them the own body is read.
 - A type without a name that has neither braces, `&` nor a condition is not read: `Record<"title" | "dueDate", string>` or
   `Omit<Props["task"], "id">` at a parameter. Neither is the type TypeScript finds for a value (`const task = { title, dueDate }`),
   nor a member with a `#` before its name.
