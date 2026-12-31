@@ -717,6 +717,32 @@ describe("cinatra#7457: reading an empty list again", () => {
     expect(world.sent).toEqual([]);
   });
 
+  it.each([
+    { source: "a list whose step claim is gone", rowsFrom: "candidates", claimGone: true },
+    { source: "a list named output", rowsFrom: "output", claimGone: false },
+    { source: "a list named stepNumber", rowsFrom: "stepNumber", claimGone: false },
+  ])("$source takes the pick of a shown row and no other", async ({ rowsFrom, claimGone }) => {
+    await pause([{ [rowsFrom]: rows.candidates }], true, { rowsFrom });
+    if (claimGone) {
+      world.gates[task]!.values = { ...world.gates[task]!.values, stepNumber: 1 };
+      delete world.claims["task-1"];
+    }
+    world.answer = () => ({ id: "done", contextId: CTX, status: { state: "completed" }, history: [] });
+    await expect(pickSwan("Cygnet")).rejects.toThrow(/not one of the step's rows/);
+    expect(world.sent).toEqual([]);
+    expect(await pickSwan()).toEqual({ ok: true });
+    expect(world.sent).toHaveLength(1);
+  });
+
+  // red-first-pin: a step that asks for no pick takes an empty answer to a list it could not read
+  it("a step that asks for no pick takes an empty answer to a list it could not read", async () => {
+    const steps = (compiled: Array<Record<string, unknown>>) =>
+      compiled.map((step) => (step.choice ? { ...step, choice: { ...(step.choice as object), minSelected: 0 } } : step));
+    await pause([{ candidates: [swan, swan] }], true, { steps });
+    world.answer = () => ({ id: "done", contextId: CTX, status: { state: "completed" }, history: [] });
+    expect(await approveReviewTask(task, { approved: true, selected: [], userResponse: JSON.stringify({ selected: [] }) })).toEqual({ ok: true });
+  });
+
   // red-first-pin: a list of 200 rows takes the pick of a shown row
   it("a list of 200 rows takes the pick of a shown row", async () => {
     await pause([{ candidates: swans(200) }]);

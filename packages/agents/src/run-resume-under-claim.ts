@@ -155,9 +155,9 @@ export async function choiceAnswerRefusalForPause(input: {
     const { buildA2UiChoiceSurface } = await import("@cinatra-ai/agent-ui-protocol/server");
     const { a2uiGateSurfaceId } = await import("@cinatra-ai/agent-ui-protocol");
     const surfaceId = a2uiGateSurfaceId(run.id, `wayflow-${taskId}`);
-    const offered =
+    const shown =
       listed.state === "rows" && !buildA2UiChoiceSurface(surfaceId, { declaration: choice.declaration, rows: listed.rows }).tooLarge;
-    if (!offered) rows = [];
+    rows = shown ? listed.rows : [];
   }
   const refusal = choiceAnswerRefusal(choice.declaration, { resumeText, values }, rows);
   if (refusal === null) return null;
