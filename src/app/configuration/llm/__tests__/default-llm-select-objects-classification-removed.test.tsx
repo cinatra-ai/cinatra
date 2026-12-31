@@ -58,6 +58,7 @@ function renderCard(
     anthropicConnected?: boolean;
     geminiConnected?: boolean;
     agentCreationPinActive?: boolean;
+    agentCreationModels?: Record<string, string[]>;
   } = {},
 ): HTMLElement {
   const container = document.createElement("div");
@@ -72,7 +73,7 @@ function renderCard(
         openaiConnected={overrides.openaiConnected ?? true}
         anthropicConnected={overrides.anthropicConnected ?? false}
         geminiConnected={overrides.geminiConnected ?? false}
-        agentCreationModels={{ openai: ["first-model", "second-model"] }}
+        agentCreationModels={overrides.agentCreationModels ?? { openai: ["first-model", "second-model"] }}
         agentCreationProvider={null}
         agentCreationModel={null}
         agentCreationPinActive={overrides.agentCreationPinActive ?? false}
@@ -112,7 +113,7 @@ describe("DefaultProvidersCard — Objects classification row removed (#2335)", 
 
   it("offers no bare gpt-4* classification model option", () => {
     // The retired row was the ONLY place this card offered gpt-4* ids; the
-    // agent-creation option set is the gpt-5 family.
+    // agent-creation options are the models the active connector declares.
     const container = renderCard({ agentCreationPinActive: true });
     expect(container.textContent ?? "").not.toMatch(/gpt-4/);
   });
@@ -121,6 +122,11 @@ describe("DefaultProvidersCard — Objects classification row removed (#2335)", 
     const text = renderCard({ geminiConnected: true }).textContent ?? "";
     expect(text).toContain("Standard");
     expect(text).toContain("Image generation");
+  });
+
+  it("draws the agent-creation row when no active connector declares a model", () => {
+    expect(() => renderCard({ agentCreationPinActive: true, agentCreationModels: {} })).not.toThrow();
+    expect(document.body.textContent).toContain("Agent creation");
   });
 
   it("hides the save button when nothing on the card is editable", () => {

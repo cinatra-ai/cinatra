@@ -54,7 +54,7 @@ function renderCard(overrides: { anthropicConnected: boolean }): HTMLElement {
   document.body.appendChild(container);
   const root = createRoot(container);
   mountedRoots.push(root);
-  act(() => {
+  const draw = () => act(() => {
     root.render(
       <DefaultProvidersCard
         defaultLlmProvider="openai"
@@ -68,6 +68,7 @@ function renderCard(overrides: { anthropicConnected: boolean }): HTMLElement {
       />,
     );
   });
+  expect(draw).not.toThrow();
   return container;
 }
 
