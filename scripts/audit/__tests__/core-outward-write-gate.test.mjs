@@ -1326,6 +1326,7 @@ it("55 each written form of a value is read: beside a type for tasks in a list, 
     // What stands around a value.
     "(1)", "1 as const", "1 as number", "<number>1", "1 satisfies number", "held!",
     // Lists, objects and functions.
+    "{ ['a']: 1 }", "{ [KEY]: 1 }", "`a${KEY}` as const", "`a${Math.random()}`",
     "[1]", "[...[1]]", "...[1]", "{ id: 1 }", "{ ...held }", "() => 1", "() => undefined", "function (id: string): number { return id.length; }",
     "Object.freeze([1])", "Object.freeze<number[]>([1])",
     // Names and members.
@@ -1793,6 +1794,9 @@ it("41 a member taken out with one computed key after another, out of what a `Re
   forms.push("export type T = { dueDate: Due }[keyof Dated & 'dueDate'] & { title: string };");
   forms.push(`const held = { dueDate: due }; declare const key: keyof Dated & 'dueDate'; const taken = held[key]; ${LATER}`);
   forms.push(`interface Slots extends Dated { 0: string; 1: string } declare const list: Due[]; declare const key: keyof Slots & number; const taken = list[key]; ${LATER}`);
+  // The name of a member, and a text that is put together.
+  forms.push("declare const field: keyof Dated & 'dueDate'; const row = { title: '', [field]: '' }; export type T = typeof row;");
+  forms.push(`declare const field: keyof Dated & 'dueDate'; const KEY = \`\${field}-1\` as const; const held = { 'dueDate-1': due }; const taken = held[KEY]; ${LATER}`);
   // Each member that the key names counts.
   forms.push("type Props = { row: { of: Due; more: Dated } }; export type T = Props['row'][keyof Props['row']] & { title: string };");
   expectReadByPart(forms);

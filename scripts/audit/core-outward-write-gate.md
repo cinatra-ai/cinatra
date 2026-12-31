@@ -115,7 +115,7 @@ A member is taken out of a value as `held.row`, `held?.row`, `held["row"]` or `h
 written out. Then only that member counts, not those beside it. That is so for a value written out and for one with a written type:
 braces, an interface, a `Record` or a mapped type with written keys, `Readonly`. An element of a list (`LIST[0]`, `LIST[at]`) counts as the
 whole list. TypeScript can give several values one type (`[{ row: a }, { row: b }]`): the member is then looked for in each of them. Of a written tuple (`[A, B]`)
-the member of the element that is taken counts. A key that no member has is given by the index signature (`[id: string]: Row`, `Record<string, Row>`), and then only that counts, not the
+the member of the element that is taken counts; when the tuple stands in a member itself (`held.list[0].row`), that of each element. A key that no member has is given by the index signature (`[id: string]: Row`, `Record<string, Row>`), and then only that counts, not the
 members beside it. So it is with a key that is only known as a `string` or a `number`, also in one dictionary inside another one
 (`held[group][id]`, `held.groups["row"]`) and in a type (`Held[string]["row"]`). For a key that is a number, an index signature
 for a `string` and one for a `number` both count, and so does each member of an object with a key that is put together (`{ [at]: row, other }`). A key with another type than a text (`typeof KEY`, `keyof typeof held`, a member of an enum) counts

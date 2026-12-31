@@ -553,7 +553,9 @@ export function scan(repoRoot = REPO_ROOT) {
     if (ts.isAssertionExpression(node) && !ts.isConstTypeReference(node.type)) return hasUnread(node.type, seen, open);
     if (ts.isAssertionExpression(node) || ts.isParenthesizedExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node)) return valueUnread(node.expression, seen, open);
     // A text, a number, `true` or `null`: no other part stands in its type.
-    if (ts.isLiteralExpression(node) || ts.isTemplateExpression(node) || ts.isPrefixUnaryExpression(node) || VALUE_WORDS.includes(node.kind)) return false;
+    if (ts.isLiteralExpression(node) || ts.isPrefixUnaryExpression(node) || VALUE_WORDS.includes(node.kind)) return false;
+    // A template is a text; only one that is known as a written text (`as const`) depends on what is put into it.
+    if (ts.isTemplateExpression(node)) return !(checker.getTypeAtLocation(node).flags & ts.TypeFlags.String) && node.templateSpans.some((span) => valueUnread(span.expression, unseen(), false));
     if (ts.isArrayLiteralExpression(node)) return node.elements.some((e) => eachUnread(ts.isSpreadElement(e) ? e.expression : e, seen, open));
     if (ts.isObjectLiteralExpression(node)) {
       // As in a type in braces, what a member holds counts only when members are taken out. What is spread in can take the place of a member, so it is read with its bases.
@@ -561,7 +563,7 @@ export function scan(repoRoot = REPO_ROOT) {
       // A key that is put together (`[id]: row`) makes an index signature of the members: each of them counts.
       const type = checker.getTypeAtLocation(node);
       const inIndex = !open && isNoMember(type, seen.keys) && checker.getIndexInfosOfType(type).some((info) => isKeyOf(seen.keys[0].name, info.keyType));
-      return node.properties.some((p) => (ts.isSpreadAssignment(p) ? valueUnread(p.expression, spread, open)
+      return node.properties.some((p) => (p.name && ts.isComputedPropertyName(p.name) && keyUnread(p.name.expression)) || (ts.isSpreadAssignment(p) ? valueUnread(p.expression, spread, open)
         : open ? declarationUnread(p, seen, false) : inIndex && partsOf(p).some((part) => eachUnread(part, below(seen), false))));
     }
     if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) return declarationUnread(node, seen, open);
@@ -569,6 +571,8 @@ export function scan(repoRoot = REPO_ROOT) {
     if (ts.isCallExpression(node)) return !isFreeze(node.expression) || node.arguments.length !== 1 || (node.typeArguments ?? node.arguments).some((part) => partUnread(part, seen, open));
     return ts.isIdentifier(node) ? nameUnread(node, seen, open) : accessUnread(node, seen, open);
   };
+  /** True for a key that names members, when something from outside or not written out stands in it: then it is not known which ones. */
+  const keyUnread = (key) => waysOf(checker.getTypeAtLocation(key)).some((t) => t.isStringLiteral() || t.isNumberLiteral() || t.flags & ts.TypeFlags.Any) && valueUnread(key, unseen(), false);
   const isFreeze = (n) => ts.isPropertyAccessExpression(n) && n.name.text === "freeze" && Boolean(checker.getSymbolAtLocation(n.name)?.declarations?.every(isTypeScripts));
   /** True when a condition gives a name or a member a part of its own (`isDated(x)`). One of the choices it was declared with, or a text or a number, is none. */
   const isMadeNarrower = (here, declaredTypes) => {
@@ -599,8 +603,7 @@ export function scan(repoRoot = REPO_ROOT) {
     const indexed = checker.getIndexInfosOfType(from).map((info) => info.type);
     if (isMadeNarrower(name ?? node, [...members.filter(Boolean).map((m) => checker.getTypeOfSymbol(m)), ...indexed])) return true;
     if (declared(checker.getSymbolAtLocation(object))?.flags & ts.SymbolFlags.Namespace) return members.some((m) => !m || symbolUnread(declared(m), seen, open));
-    // Which texts or numbers a key can be is known only when nothing from outside stands in it.
-    if (keyTypes.some((t) => t.isStringLiteral() || t.isNumberLiteral() || t.flags & ts.TypeFlags.Any) && valueUnread(node.argumentExpression, unseen(), false)) return true;
+    if (inBrackets && keyUnread(node.argumentExpression)) return true;
     // An element of a list is taken as a whole.
     if (inBrackets && isList(from) && keyTypes.every((t) => t.flags & ts.TypeFlags.NumberLike)) return valueUnread(object, seen, open);
     if (!isKnown) return open || valueUnread(object, seen, true);
