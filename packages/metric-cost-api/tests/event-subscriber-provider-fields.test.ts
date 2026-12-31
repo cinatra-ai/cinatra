@@ -21,7 +21,6 @@ const { mockInsertUsageEvent, mockOnUsageEvent, mockComputeLlmCostUsd } = vi.hoi
 vi.mock("../src/store", () => ({ insertUsageEvent: mockInsertUsageEvent }));
 vi.mock("../src/pricing", () => ({
   computeLlmCostUsd: mockComputeLlmCostUsd,
-  computeApolloCostUsd: vi.fn().mockReturnValue(0),
 }));
 vi.mock("@cinatra-ai/metric-contracts", () => ({
   onUsageEvent: mockOnUsageEvent,

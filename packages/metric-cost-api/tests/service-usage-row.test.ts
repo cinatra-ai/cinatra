@@ -12,7 +12,6 @@ vi.mock("../src/store", () => ({
 }));
 vi.mock("../src/pricing", () => ({
   computeLlmCostUsd: price,
-  computeApolloCostUsd: price,
   computeImageCostUsd: price,
 }));
 
