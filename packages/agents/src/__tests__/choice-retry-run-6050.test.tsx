@@ -678,6 +678,48 @@ describe("cinatra#7457: reading an empty list again", () => {
     expect(world.sent).toEqual([RETRY]);
   });
 
+  const swan = { id: "q-2", title: "Swan" };
+  const swans = (count: number) => Array.from({ length: count }, (_, i) => (i === 0 ? swan : { id: `q-${i + 2}`, title: `Quill ${i}` }));
+  const pickSwan = (title = swan.title) => {
+    const selected = [{ id: swan.id, title }];
+    return approveReviewTask(task, { approved: true, selected, userResponse: JSON.stringify({ selected }) });
+  };
+
+  it.each([
+    { what: "201 rows", candidates: swans(201) },
+    { what: "a row id of 129 characters", candidates: [swan, { id: "q".repeat(129), title: "Quill" }] },
+    { what: "a title of 2001 characters", candidates: [swan, { id: "q-3", title: "q".repeat(2001) }] },
+    { what: "a detail of 2001 characters", candidates: [{ ...swan, detail: "q".repeat(2001) }] },
+    { what: "more bytes than one frame holds", candidates: swans(181).map((quill, i) => (i === 0 ? quill : { ...quill, title: "\u20ac".repeat(2000) })) },
+  ])("a list with $what shows the failed read, takes no pick and can be read again", async ({ candidates }) => {
+    await pause([{ candidates }]);
+    open();
+    await waitFor(() => expect(alertText()).toContain("This list could not be read."));
+    world.answer = () => ({ id: "done", contextId: CTX, status: { state: "completed" }, history: [] });
+    await expect(pickSwan()).rejects.toThrow(/not one of the step's rows/);
+    expect(world.sent).toEqual([]);
+    fireEvent.click(button("Try again")!);
+    await waitFor(() => expect(world.sent).toEqual([RETRY]));
+  });
+
+  it("a list that is too large takes no pick after the claim of its step is gone", async () => {
+    await pause([{ candidates: swans(201) }]);
+    world.gates[task]!.values = { ...world.gates[task]!.values, stepNumber: 1 };
+    delete world.claims["task-1"];
+    world.answer = () => ({ id: "done", contextId: CTX, status: { state: "completed" }, history: [] });
+    await expect(pickSwan()).rejects.toThrow(/not one of the step's rows/);
+    expect(world.sent).toEqual([]);
+  });
+
+  // red-first-pin: a list of 200 rows takes the pick of a shown row
+  it("a list of 200 rows takes the pick of a shown row", async () => {
+    await pause([{ candidates: swans(200) }]);
+    world.answer = () => ({ id: "done", contextId: CTX, status: { state: "completed" }, history: [] });
+    await expect(pickSwan("Cygnet")).rejects.toThrow(/not one of the step's rows/);
+    expect(await pickSwan()).toEqual({ ok: true });
+    expect(world.sent).toHaveLength(1);
+  });
+
   const row = { id: "q-2", title: "Swan" };
   it.each([
     { name: "array", message: "[[]]", rowsFrom: "0", minSelected: 1 },

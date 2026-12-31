@@ -98,7 +98,8 @@ export async function emptyListRetryValue(run: ChoiceRun, taskId: string, templa
  * throws. The rows are those of the gate's own message, kept in its durable
  * values, and only when the verified node is the step's gate node (the pause's
  * own rule); else they are not known here, and the picks are checked against
- * the declaration only.
+ * the declaration only. A list in the gate's signed message that is too large
+ * to be shown offers no row to pick.
  *
  * `afterStop`: the resume of a stopped run, which answers whatever the run's
  * last task waits at. A task with no gate record never paused (a run stopped
@@ -144,10 +145,20 @@ export async function choiceAnswerRefusalForPause(input: {
   if (!choice) return null;
   const gateValues = gate?.values;
   const rowsFrom = choice.declaration.rowsFrom;
-  const rows =
+  let rows: unknown =
     node !== null && node === choice.gateNode && gateValues && Object.prototype.hasOwnProperty.call(gateValues, rowsFrom)
       ? (gateValues[rowsFrom] ?? [])
       : undefined;
+  // cinatra#7457 — the screen offers no row of a list that is too large to be shown (the builder it uses decides).
+  if (gate?.inputSchema?.[GATE_SIGNED_CHOICE_NODE] === choice.gateNode) {
+    const listed = readChoiceRows(gateValues?.output, choice.declaration);
+    if (listed.state === "rows") {
+      const { buildA2UiChoiceSurface } = await import("@cinatra-ai/agent-ui-protocol/server");
+      const { a2uiGateSurfaceId } = await import("@cinatra-ai/agent-ui-protocol");
+      const surfaceId = a2uiGateSurfaceId(run.id, `wayflow-${taskId}`);
+      if (buildA2UiChoiceSurface(surfaceId, { declaration: choice.declaration, rows: listed.rows }).tooLarge) rows = [];
+    }
+  }
   const refusal = choiceAnswerRefusal(choice.declaration, { resumeText, values }, rows);
   if (refusal === null) return null;
   return input.afterStop ? CHOICE_STOP_RESUME_REFUSAL : `Choice answer rejected: ${refusal}.`;
