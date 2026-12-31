@@ -262,12 +262,11 @@ export function verifyGateNodeClaim(input: {
 /**
  * The form a pause's claim says it has, `g1` or `h1`, or null when it says neither. Read from the raw claim and from its
  * attestation alone, before any other field is looked at, so a claim that says `h1` but is incomplete is still known as
- * one. It is generous (case, blanks in front, nothing behind, a list by its first entry) and proves nothing: verify the claim.
+ * one. It is generous (case, blanks in front, nothing behind, a list by its first entry when that is a text) and proves nothing: verify the claim.
  */
 export function gateNodeClaimForm(claim: unknown): "g1" | "h1" | null {
   const attestation = claim && typeof claim === "object" ? (claim as { attestation?: unknown }).attestation : null;
-  let first: unknown = attestation;
-  while (Array.isArray(first)) first = first[0];
+  const first: unknown = Array.isArray(attestation) ? attestation[0] : attestation;
   const said = typeof first === "string" ? /^\s*(g1|h1)/i.exec(first) : null;
   return said ? (said[1]!.toLowerCase() as "g1" | "h1") : null;
 }

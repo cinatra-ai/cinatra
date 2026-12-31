@@ -1365,12 +1365,13 @@ const heldCallsDecisionNode = (stepId: string) => `held_calls:${createHash("sha2
 /** The answer to the first dispatch, raw: every field of it can be missing or malformed. */
 type StopReport = { id: unknown; contextId?: unknown; status?: { state?: unknown } };
 
-/** Whom the report names, once its claim is verified; null for every other report. All three are texts then: the signature
- *  is over the task, the conversation and the step, and `verifyGateNodeClaim` takes no other value for one of them. */
-function readStopReport({ id, contextId, status }: StopReport, claim: unknown): { taskId: string; contextId: string; stepId: string } | null {
+/** Whom the report names, once its claim is verified; null for every other report. It has to name the conversation that was
+ *  sent with this dispatch: only that ties a report to the run, for the signature of another run's report is right too.
+ *  All three are texts then: `verifyGateNodeClaim` takes no other value for the task, the conversation or the step. */
+function readStopReport({ id, contextId, status }: StopReport, claim: unknown, sentContextId: string | null | undefined): { taskId: string; contextId: string; stepId: string } | null {
   // The runtime waits at its stop: no other state of the task is one, whatever is signed.
-  if (status?.state !== "input-required") return null;
-  const named = { taskId: id as string, contextId: contextId as string };
+  if (status?.state !== "input-required" || !sentContextId || contextId !== sentContextId) return null;
+  const named = { taskId: id as string, contextId: sentContextId };
   const stepId = verifyGateNodeClaim({ key: process.env.CINATRA_CONTEXT_ATTEST_KEY, ...named, claim, form: "h1" });
   return stepId === null ? null : { ...named, stepId };
 }
@@ -1415,7 +1416,7 @@ export async function tellStopForHeldCalls(args: {
   };
   try {
     const { rememberLatestWayflowGateTask, rememberWayflowGateNodeClaim } = await import("@cinatra-ai/a2a");
-    const report = readStopReport(task, claim);
+    const report = readStopReport(task, claim, run.a2aContextId);
     if (!report) throw refuse("unverified_claim");
     const { taskId, contextId, stepId } = report;
     await transitionRunStatus(run.id, fromStatus, "pending_approval", {

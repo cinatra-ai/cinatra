@@ -273,13 +273,24 @@ describe("the stop for held calls (h1, cinatra#6469)", () => {
   });
 
   // red-first-expect: api.gateNodeClaimForm is not a function
-  it("the form is read from the attestation alone, whatever the signature and the other fields are", () => {
-    for (const attestation of [`h1:${H1}`, "h1:", "h1", "h1:wrong", `H1:${H1}`, ` h1:${H1}`, [`h1:${H1}`], [["h1"]], Array.from({ length: 20_000 }).reduce((inner) => [inner], "h1:")]) {
-      for (const rest of [{ node: NODE }, {}, { node: "" }, { node: 42 }, { node: "g1:" }]) expect(api.gateNodeClaimForm({ ...rest, attestation })).toBe("h1");
-    }
-    for (const attestation of [`g1:${G1}`, "g1:", "g1"]) expect(api.gateNodeClaimForm({ node: "h1", attestation })).toBe("g1");
-    for (const attestation of ["", "h", "made-up h1:", `s1:1:${H1}`, 0, 42, false, true, null, undefined, {}, [], [{ attestation: `h1:${H1}` }]]) expect(api.gateNodeClaimForm({ node: "h1", attestation })).toBeNull();
-    for (const claim of [null, undefined, `h1:${H1}`, 42, [], {}]) expect(api.gateNodeClaimForm(claim)).toBeNull();
+  it.each<[shape: string, attestation: unknown, form: "g1" | "h1" | null]>([
+    ["a text", `h1:${H1}`, "h1"], ["a text", `g1:${G1}`, "g1"],
+    ["a text with a form and nothing else", "h1:", "h1"], ["a text with a form and nothing else", "h1", "h1"], ["a text with a form and nothing else", "g1", "g1"],
+    ["a text with a form and a wrong signature", "h1:wrong", "h1"], ["a text in capitals", `H1:${H1}`, "h1"], ["a text with a blank in front", ` h1:${H1}`, "h1"],
+    ["a text of no form", "made-up h1:", null], ["a text of no form", `s1:1:${H1}`, null], ["a text of no form", "h", null], ["an empty text", "", null], ["a blank", " ", null],
+    ["a list that begins with a text", [`h1:${H1}`], "h1"], ["a list that begins with a text", ["g1:", `h1:${H1}`], "g1"], ["a list that begins with a text", [`h1:${H1}`, "g1:"], "h1"],
+    ["a list that begins with a text of no form", ["", `h1:${H1}`], null],
+    ["a list in a list", [["h1"]], null], ["a list in a list", [[`h1:${H1}`]], null], ["a list in a list", [[["g1:"]]], null], ["an empty list in a list", [[], `h1:${H1}`], null],
+    ["a list that begins with no text", [null, `h1:${H1}`], null], ["a list that begins with no text", [{ attestation: `h1:${H1}` }], null], ["a list that begins with no text", [0, "h1:"], null],
+    ["an empty list", [], null], ["an object", {}, null], ["an object that turns into a text", { toString: () => `h1:${H1}` }, null],
+    ["a number", 42, null], ["zero", 0, null], ["true", true, null], ["false", false, null], ["null", null, null], ["missing", undefined, null],
+  ])("the form is read from the attestation alone, whatever the other fields are: %s (%j) says %j", (_shape, attestation, form) => {
+    for (const rest of [{ node: NODE }, {}, { node: "" }, { node: 42 }, { node: form === "h1" ? "g1:" : "h1:" }]) expect(api.gateNodeClaimForm({ ...rest, attestation })).toBe(form);
+  });
+
+  // red-first-expect: api.gateNodeClaimForm is not a function
+  it("what is no claim says no form", () => {
+    for (const claim of [null, undefined, `h1:${H1}`, 42, true, [], [{ attestation: `h1:${H1}` }], {}]) expect(api.gateNodeClaimForm(claim)).toBeNull();
   });
 });
 

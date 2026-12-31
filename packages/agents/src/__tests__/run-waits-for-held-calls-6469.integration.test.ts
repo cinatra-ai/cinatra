@@ -82,8 +82,8 @@ let admin: Client;
 type Seeded = { runId: string; contextId: string; attemptId: string };
 
 /** A run that runs under its first attempt, its flow bound to that attempt as the first dispatch binds it. */
-async function seedRun(): Promise<Seeded> {
-  const run = { runId: `run-${randomUUID()}`, contextId: `ctx-${randomUUID()}`, attemptId: `attempt-${randomUUID()}` };
+async function seedRun(contextId = `ctx-${randomUUID()}`): Promise<Seeded> {
+  const run = { runId: `run-${randomUUID()}`, contextId, attemptId: `attempt-${randomUUID()}` };
   await admin.query(
     `INSERT INTO ${T("agent_runs")} (id, template_id, org_id, status, input_params, run_by, execution_attempt_id, a2a_context_id, execution_leg)
      VALUES ($1, $2, $3, 'running', '{}', $4, $5, $6, 1)`,
@@ -234,7 +234,6 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     ["the conversation: 256 characters", { context: wide(256) }],
     ["the conversation: 257 characters", { context: wide(257) }],
     ["the conversation: 512 characters", { context: wide(512) }],
-    ["the conversation: with a zero byte", { context: "ctx\0" }, NOT_STORED],
     ...[245, 246, 256, 257, 512].map((length): [string, Stop] => [`the step: ${length} characters`, { step: wide(length) }]),
     ["the step: 512 characters that JSON writes as six each", { step: "\u0001".repeat(512) }],
     ["the step: 512 characters of three bytes each", { step: "\u20ac".repeat(512) }],
@@ -244,7 +243,7 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     ["the signature: no hexadecimal digits", { says: `h1:${"x".repeat(64)}` }, UNSIGNED],
     ["the signature: of an old key", { key: "old-key" }, UNSIGNED],
   ])("a value of the stop. %s", async (_name, over, ends) => {
-    const run = await seedRun();
+    const run = await seedRun(over.context);
     // A name no call can be stored under leaves the call of another step: the run may not strand that one either.
     const callId = await leaveCall(run, over.step && !over.step.includes("\0") ? { stepId: over.step } : {});
     await stopAfterStep(run, over);
@@ -314,8 +313,7 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     await answered(run);
     await laterStop(run);
   };
-  /** The report names another conversation than the run has, so a write of it would show. */
-  const again = (over: Stop = {}) => (run: Seeded) => stopAfterStep(run, { context: `new-${run.contextId}`, ...over });
+  const again = (over: Stop = {}) => (run: Seeded) => stopAfterStep(run, over);
 
   // Each state of the run and of its decision x the report the runtime then tells. The last column: the status of the
   // run afterwards, then the status of each of its decisions, oldest first.
@@ -375,6 +373,45 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     }
   });
 
+  // What a report names, against what was dispatched. A row: the report, then what becomes of this run. The signature is the
+  // right one for what the report names, unless a row says otherwise. The other run stands at the same step and has a call.
+  type Of = { run: Seeded; other: Seeded };
+  it.each<[string, (of: Of) => Stop, error?: RegExp]>([
+    ["run, conversation, task and step: all of this run", () => ({})],
+    ["the run: another one, with its conversation and its task", ({ other }) => ({ context: other.contextId, task: taskOf(other) }), /^publish_gate_unverified: /],
+    ["the conversation: that of another run", ({ other }) => ({ context: other.contextId }), /^publish_gate_unverified: /],
+    ["the conversation: that of no run", () => ({ context: "ctx-of-no-run" }), /^publish_gate_unverified: /],
+    ["the conversation: another one than the signed one, which is right", () => ({ bent: (task) => { task.contextId = "ctx-of-no-run"; } }), /^publish_gate_unverified: /],
+    ["the conversation: missing, and the signed one is right", () => ({ bent: (task) => { delete task.contextId; } }), /^publish_gate_unverified: /],
+    ["the task: another one than the signed one", ({ other }) => ({ bent: (task) => { task.id = taskOf(other); } }), /^publish_gate_unverified: /],
+    ["the task: missing", () => ({ bent: (task) => { delete task.id; } }), /^publish_gate_unverified: /],
+    ["the step: one behind which no call of this run waits", () => ({ step: "other_step" }), /^held_calls_missing: /],
+    ["the step: another one than the signed one", () => ({ bent: (task) => { claimIn(task).node = "other_step"; } }), /^publish_gate_unverified: /],
+    ["the step: missing", () => ({ bent: (task) => { delete claimIn(task).node; } }), /^publish_gate_unverified: /],
+  ])("a report is a stop of this run only when all that it names was dispatched for it. %s", async (_name, says, error) => {
+    const [run, other] = [await seedRun(), await seedRun()];
+    const id = await leaveCall(run);
+    await leaveCall(other);
+    const stood = await all(other);
+    await stopAfterStep(run, says({ run, other }));
+    expect(await all(other)).toEqual(stood);
+    if (!error) {
+      expect([(await runRow(run))?.status, (await decisionsOf(run)).length, await stopOf(run)]).toEqual(["pending_approval", 1, [taskOf(run), taskOf(run), run.contextId, claimOf(run)]]);
+      return;
+    }
+    expect([await runRow(run), await decisionsOf(run), await stopOf(run), await callRow(id)])
+      .toEqual([{ status: "failed", error: expect.stringMatching(error) }, [], [null, null, run.contextId, null], { status: "cancelled", args: null }]);
+    expect(await a2a.resolveWayflowGateNodeClaim(run.runId, taskOf(other))).toBeNull();
+  });
+
+  it.each([null, ""])("a report is no stop of a run whose record has no conversation (%j), whatever it names", async (none) => {
+    const run = await seedRun();
+    const id = await leaveCall(run);
+    await setRun(run, `a2a_context_id = ${none === null ? "NULL" : "''"}`);
+    await stopAfterStep(run);
+    expect([await runRow(run), await decisionsOf(run), (await stopOf(run))[2], (await callRow(id))?.status]).toEqual([{ status: "failed", error: expect.stringMatching(/^publish_gate_unverified: /) }, [], none, "cancelled"]);
+  });
+
   // Every field of the report that a reading of it takes, each with every value that a loose reading (`||`, `??`, a test for
   // truth, a conversion to text) would mix up. What says h1 is recorded or fails: it is never an ordinary pause.
   type Claim = { node?: unknown; attestation?: unknown };
@@ -393,7 +430,7 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     ...rows("the step", [...LEFT_OUT, ...NO_TEXT, ["a list with its name", [STEP]]], (value) => both((task) => put(claimIn(task), "node", value), signedAs({ step: String(value) }))),
     ...rows("the id of the task", [...LEFT_OUT, ...NO_TEXT, ["a list with an id", ["task"]]], (value) => both((task) => put(task, "id", value), signedAs({ task: String(value) }))),
     ...rows("the state of the task", [...LEFT_OUT, ...NO_TEXT, ["completed", "completed"], ["working", "working"], ["in capitals", "INPUT-REQUIRED"], ["a list with it", ["input-required"]]], (value) => (task) => put(task.status, "state", value)),
-    // Signed for the conversation that was sent: it stands in for no other value, and not for one that is left out.
+    // Signed for the conversation that was sent: no value that differs from it is taken, and none that is left out.
     ...rows("the conversation", [...LEFT_OUT, ...NO_TEXT], (value) => (task) => put(task, "contextId", value)),
     ...rows("the conversation, signed as its text", [...LEFT_OUT, ...NO_TEXT, ["a list with it", ["ctx"]]], (value) => both((task) => put(task, "contextId", value), signedAs({ context: String(value) }))),
     ["the conversation: a blank", (task) => { task.contextId = " "; }],
@@ -402,6 +439,7 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     ...rows("the status", [...LEFT_OUT, ...NO_TEXT, ["a text", "input-required"]], (value) => (task) => put(task, "status", value)),
     ["the claim is on the message of the status, and the last message has none", (task) => { task.status.message = task.history!.pop(); task.history!.push({ role: "agent", parts: [] }); }],
     ["the claim is on the message of the status, and the last message has a pause of the other form", (task, run) => { task.status.message = task.history!.pop(); task.history!.push({ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: STEP, attestation: signed(run, {}, "g1") } } }); }],
+    ["the attestation: a list that begins with it", (task) => { claimIn(task).attestation = [claimIn(task).attestation, "g1:"]; }],
     ["the claim is on a message before the last one", (task) => { task.history!.push({ role: "agent", parts: [] }); }],
     ["the last message has a pause of the other form, rightly signed", (task, run) => { task.history!.push({ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: STEP, attestation: signed(run, {}, "g1") } } }); }],
     ["the form: in capitals", (task) => { claimIn(task).attestation = String(claimIn(task).attestation).replace("h1", "H1"); }],
@@ -454,6 +492,8 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     ["the metadata of its message: a list with them", (task) => { put(task.history![0]!, "metadata", [task.history![0]!.metadata]); }],
     ["its claim: a list with it", (task) => { put(task.history![0]!.metadata!, "cinatra_gate_node", [claimIn(task)]); }],
     ...rows("the attestation of its claim", [...LEFT_OUT, ...NO_TEXT], (value) => (task) => put(claimIn(task), "attestation", value)),
+    ["the attestation of its claim: a list in a list", (task) => { claimIn(task).attestation = [[claimIn(task).attestation]]; }],
+    ["the attestation of its claim: a list that begins with another value", (task) => { claimIn(task).attestation = [null, claimIn(task).attestation]; }],
     ["only the step is called h1", (task) => { task.history![0]!.metadata!.cinatra_gate_node = { node: "h1:", attestation: "" }; }],
   ])("a report that says no form is an ordinary pause, as before. %s: the run waits, with no decision", async (_name, bent) => {
     const run = await seedRun();
@@ -538,7 +578,7 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     const run = await seedRun();
     await before(run);
     const stood = await all(run);
-    await stopAfterStep(run, { ...over, task: "another-task", context: "another-context" });
+    await stopAfterStep(run, { ...over, task: "another-task" });
     expect(await all(run)).toEqual(stood);
   });
 
@@ -559,7 +599,7 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     const { row } = (await one(`DELETE FROM ${table} d WHERE run_id = $1 RETURNING to_jsonb(d) AS row`, [run.runId]))!;
     await setRun(run, "status = 'running'");
     const stood = await stopOf(run);
-    await whileTheRunIsLocked(run, "UPDATE", [() => stopAfterStep(run, { task: "another-task", context: "another-context" })], async (holder) => {
+    await whileTheRunIsLocked(run, "UPDATE", [() => stopAfterStep(run, { task: "another-task" })], async (holder) => {
       await holder.query(`UPDATE ${T("agent_runs")} SET status = 'pending_approval' WHERE id = $1`, [run.runId]);
       await holder.query(`INSERT INTO ${table} SELECT (jsonb_populate_record(NULL::${table}, $1::jsonb)).*`, [JSON.stringify(row)]);
     });
@@ -725,7 +765,7 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
       await inALaterLeg(run);
       await leaveCall(run);
       const stood = await all(run);
-      await stopAfterStep(run, { ...over, context: "another-context" });
+      await stopAfterStep(run, over);
       expect(await all(run)).toEqual(stood);
     });
   it("a report of the leg before changes nothing when no stop is recorded and a call of the new leg waits; the new leg then stops", async () => {
@@ -787,10 +827,10 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
   it("names the task and the conversation of its stop, on its row and in the latest-task key, and the step of the task", async () => {
     const run = await seedRun();
     await leaveCall(run);
-    await stopAfterStep(run, { context: `new-${run.contextId}` });
+    await stopAfterStep(run);
     expect(await gateTaskOf(run)).toEqual([taskOf(run), taskOf(run)]);
-    expect(await a2a.resolveWayflowGateNodeClaim(run.runId, taskOf(run))).toEqual(claimOf(run, { context: `new-${run.contextId}` }));
-    expect(await one(`SELECT a2a_context_id AS context FROM ${T("agent_runs")} WHERE id = $1`, [run.runId])).toEqual({ context: `new-${run.contextId}` });
+    expect(await a2a.resolveWayflowGateNodeClaim(run.runId, taskOf(run))).toEqual(claimOf(run));
+    expect(await one(`SELECT a2a_context_id AS context FROM ${T("agent_runs")} WHERE id = $1`, [run.runId])).toEqual({ context: run.contextId });
   });
 
   it("records nothing when the decision cannot be written: the run fails, and it does not wait for an answer nobody can give", async () => {

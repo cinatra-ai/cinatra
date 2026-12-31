@@ -780,7 +780,7 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
   });
 
   // red-first-expect: tellStopForHeldCalls
-  it("a stop for held calls is told with the answer as it came, and with the leg and the attempt of this dispatch", async () => {
+  it("a stop for held calls is told with the answer as it came, and with the conversation, the leg and the attempt of this dispatch", async () => {
     const heldCalls = await import("../publish-decision-actions");
     const told = vi.spyOn(heldCalls, "tellStopForHeldCalls").mockResolvedValueOnce(undefined);
     storeMock.readAgentRunById.mockResolvedValue(makeRun());
@@ -789,8 +789,10 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     sendTask.mockResolvedValueOnce(answer as never);
     await runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-6469-context");
     expect(told).toHaveBeenCalledTimes(1);
-    // With another leg or attempt the stop would count as late.
-    expect(told.mock.calls[0]![0]).toMatchObject({ task: answer, claim: { node: "write", attestation: "h1:made-up" }, leg: 7, attemptGeneration: 0 });
+    const sent = (sendTask.mock.calls.at(-1)![0] as { message: { contextId: string } }).message.contextId;
+    expect(sent).toMatch(/./);
+    // The report is held against that conversation. With another leg or attempt the stop would count as late.
+    expect(told.mock.calls[0]![0]).toMatchObject({ run: { a2aContextId: sent }, task: answer, claim: { node: "write", attestation: "h1:made-up" }, leg: 7, attemptGeneration: 0 });
     told.mockRestore();
   });
 
