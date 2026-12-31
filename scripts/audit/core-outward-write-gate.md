@@ -114,9 +114,12 @@ file or in another one of core:
 A member is taken out of a value as `held.row`, `held?.row`, `held["row"]` or `held[KEY]`, where the type of `KEY` is a text or a number that is
 written out. Then only that member counts, not those beside it. That is so for a value written out and for one with a written type:
 braces, an interface, a `Record` or a mapped type with written keys, `Readonly`. An element of a list (`LIST[0]`, `LIST[at]`) counts as the
-whole list. A key that no member has is given by the index signature (`[id: string]: Row`, `Record<string, Row>`), and then only that counts, not the
+whole list. TypeScript can give several values one type (`[{ row: a }, { row: b }]`): the member is then looked for in each of them. A key that no member has is given by the index signature (`[id: string]: Row`, `Record<string, Row>`), and then only that counts, not the
 members beside it. So it is with a key that is only known as a `string` or a `number`, also in one dictionary inside another one
-(`held[group][id]`, `held.groups["row"]`) and in a type (`Held[string]["row"]`). With `keyof typeof held` each member that it names counts.
+(`held[group][id]`, `held.groups["row"]`) and in a type (`Held[string]["row"]`). An index signature for a `number` comes before one for a `string`, as in
+TypeScript. With `keyof typeof held` each member that it names counts.
+
+`Parameters` reads only the parameters of a function, and `ReturnType` only its result.
 
 A field of a class without a written type (`row = { ... }`) is read by its value in the same way when it is taken out (`Props["row"]`).
 The value itself is no type: it counts where a type is made of it.
@@ -221,6 +224,9 @@ Each row is one test with the same number.
 | 51 | the same for a member taken out of a value, for each way to take it and each way the value gets its type | passes / fails |
 | 52 | the same for a member taken with a key that is not known, or out of a class field or a module | passes / fails |
 | 53 | the same for an element of a list | passes / fails |
+| 56 | the same for each of several values that TypeScript gives one type, whichever stands first | passes / fails |
+| 57 | the same for a key that is a number, beside an index signature for a `string` | passes / fails |
+| 58 | the same for what `Parameters` and `ReturnType` take of a function | passes / fails |
 | 55 | each written form of a value, `undefined`, `null` and `-1` among them, beside a type for tasks in a list | fails |
 | 54 | the same for each way a key is given: a declared member, an index signature alone or beside members, a dictionary in another one, in a member or in a list | passes / fails |
 
@@ -272,8 +278,8 @@ item and `wrap(async () => ...)` a function, and both are a call that takes in a
 - A type that is itself made of a type parameter is not read, also when another type gives it later: `X & { ... }`,
   `type Id<X> = X`, a mapped type over it (`{ [K in X]: ... }`, `Readonly<X>`), a member that is given by it
   (`Box<Task>["data"]`) or taken out of it (`X["row"]`), `infer`, a call signature with it
-  (`{ title: string; dueDate: string; (x: X): void }`), the result of a function type that takes it or gives back just it
-  (`type Fn<X> = (row: X) => Task`, `ReturnType<Fn<string>>`), and a condition that names it
+  (`{ title: string; dueDate: string; (x: X): void }`), the result of a function type that gives back just it
+  (`type Fn<X> = () => X`, `ReturnType<Fn<Task>>`), and a condition that names it
   (`X extends true ? Task : { error: string }`). Only braces in it, or the body of an interface or a class, that hold both by themselves are read.
 - A title or a planning field whose own type depends on a type parameter does not count, also when it holds a value
   whatever is given (`assignees: X[]`), or when the parameter is only given to a type that makes nothing of it
@@ -284,25 +290,23 @@ item and `wrap(async () => ...)` a function, and both are a call that takes in a
   keys count; what it holds stands in its members. When a member is taken out by its written name, a `Record` or a mapped
   type whose keys cannot be that name says nothing about it: other names, `never`, `number`, `${string}-id`
   (`(Record<"meta", X> & { row: Task })["row"]` is read). One that has the name, has any text as key, or renames its keys
-  counts with all it is written with. A key taken out as a number without quotes or as a member of an enum (`Box[2]`,
-  `Box[Kind.Row]`) is a computed one.
+  counts with all it is written with. A key taken out as a member of an enum (`Box[Kind.Row]`) is a computed one.
 - Such a part can come in directly, through a name, a base (`extends`) or an argument of a generic type. When it is not
   clear, the type is not read. What a member holds (`{ icon: React.ReactNode; page: Page<string> }`) is no such part.
   When a member is taken out by its written name (`Props["row"]`, `Props["row" | "note"]`), that member counts and
   those beside it do not. When `Props` has an outside part or a value in a base, this holds for a member that `Props`
   writes itself as an interface or a class, not for one that comes from its base or through another type
-  (`Partial<Props>["row"]`). Of a method the parameters and the result count together. An element (`Rows[number]`,
+  (`Partial<Props>["row"]`). Of a method the parameters and the result count together, except in `Parameters` and `ReturnType`. An element (`Rows[number]`,
   `Rows[0]`) and what a `Record` holds (`Rows[string]`) count as a whole, with all that the list or the `Record` is
   written with. A mapped type is followed with the key that is taken out: `{ [K in keyof Props]: Props[K] }["row"]` is
   read as `Props["row"]`. When it renames its keys (`as`), each member counts, and so it does for
   a member below that key (`{ [K in keyof Props]: { value: Props[K] } }["row"]["value"]`).
   Inside another type (`Partial`, an intersection) the member that `Props` writes counts too. A dictionary put beside a member with `&`
   (`Record<string, Row> & { row: Task }`) counts with it: it can give the key as well.
-  With another key (`Props[keyof Props]`) and with an index signature that core writes itself, each member
-  counts, not what it holds; a class with such a key, and one such key after another,
+  With another key (`Props[keyof Props]`) each member counts, not what it holds; a class with such a key, and one such key after another,
   are not read. Neither is a member of what a `Record` or a mapped type holds, when it is taken out with a computed key
   last (`Rows["row"][keyof Row]`).
-- When this was built, 317 of the 6841 declarations in core were not read in full for one of these reasons: 245 of them only
+- When this was built, 316 of the 6841 declarations in core were not read in full for one of these reasons: 244 of them only
   because of an outside package, 36 only because they are made of a type parameter, and 36 mostly because of a value that is not written out. Of an
   interface or a class among them the own body is read.
 - A type without a name that has neither braces, `&` nor a condition is not read: `Record<"title" | "dueDate", string>` or
