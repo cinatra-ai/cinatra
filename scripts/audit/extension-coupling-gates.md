@@ -224,8 +224,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      rejects raised counts and new tool entries. A new model id or skill
      name needs at least as many matches in the same file at the base.
      Every declaring pack needs a new or moved pin. A skill name must
-     also be absent from the base jobs. The list requires stage 4.
-     A base list of an earlier stage is not compared.
+     also be absent from the base jobs. The list requires stage 5.
+     A base list of an earlier stage is not compared. In `.tsx` files it also
+     refuses a word for a kind of record that only an extension declares
+     (cinatra#8997).
      See `scripts/audit/core-declared-value-gate.md` for pin rules and limits.
    - `scripts/audit/core-own-scope-gate.mjs` (cinatra#7871). It reads the
      string literals, template pieces and regular expressions in core's product

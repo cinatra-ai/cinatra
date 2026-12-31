@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // cinatra#6407 — a new agent may name only agents that are installed on this
 // instance at an approved version (maintainer decision of 2026-12-19). The
@@ -27,6 +27,11 @@ const storeMock = vi.hoisted(() => ({
   InvalidStateTransitionError: class extends Error {},
 }));
 vi.mock("@/lib/agent-creation-requests-store", () => storeMock);
+// cinatra#8895 — the limits on submissions have their own test, on Postgres.
+const limitsMock = vi.hoisted(() => ({
+  startSubmissionCheck: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
+}));
+vi.mock("@/lib/extension-submission-limits", () => limitsMock);
 
 const auditMock = vi.hoisted(() => ({ logAuditEventStrict: vi.fn(async () => ({ id: "audit-1" })) }));
 vi.mock("@/lib/authz/audit", () => auditMock);
@@ -245,12 +250,13 @@ vi.mock("../install-from-package", () => shippedMock);
 // cinatra#6408 — the host places the steps of each named agent from its
 // installed package; here the installed flow of an installed agent is a
 // fixture (embedded-agent-copy-6408.test.ts reads a real package folder).
-const installedFlowMock = vi.hoisted(() => ({ flows: new Map<string, Record<string, unknown>>() }));
+const installedFlowMock = vi.hoisted(() => ({ flows: new Map<string, Record<string, unknown> | null>() }));
 vi.mock("../embedded-agent-copy", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../embedded-agent-copy")>()),
   installedAgentFlowReader: () => async (packageName: string) => {
     const trust = agentTrustMock.states.get(packageName);
-    if (trust?.state !== "installed-trusted") return null;
+    // A flow set to null here is one the host cannot read.
+    if (trust?.state !== "installed-trusted" || installedFlowMock.flows.get(packageName) === null) return null;
     return {
       packageName,
       version: trust.version ?? "0.0.0",
@@ -266,14 +272,20 @@ vi.mock("../embedded-agent-copy", async (importOriginal) => ({
 
 
 import {
-  handleAgentCreationRequestPropose,
-  handleAgentCreationRequestEdit,
+  handleAgentCreationRequestPropose as proposeHandler,
+  handleAgentCreationRequestEdit as editHandler,
   handleAgentCreationRequestDecide,
   handleAgentCreationRequestRetryPublish,
   installPublishedAgentThroughPipeline,
   agentDependencyRefusalOf,
 } from "../mcp/agent-creation-request-handlers";
 import { AGENT_BUILDER_TOOL_META } from "../mcp/schemas";
+import { handleAgentCreationReview } from "../agent-creation-review";
+import { eachCheckRunsOnce } from "./each-check-runs-once";
+
+const atItsCost = eachCheckRunsOnce(limitsMock.startSubmissionCheck, vi.mocked(handleAgentCreationReview));
+const handleAgentCreationRequestPropose = atItsCost(proposeHandler);
+const handleAgentCreationRequestEdit = atItsCost(editHandler);
 
 function req(name: string, input: Record<string, unknown>, actor: Record<string, unknown>) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -562,6 +574,58 @@ describe("a proposal names only installed, approved agents (cinatra#6407)", () =
     )) as { code?: string };
     expect(out.code).toBe("proposal_names_unavailable_agent");
     expect(storeMock.editRejectedRequest).not.toHaveBeenCalled();
+  });
+});
+
+describe("what is refused before the automatic check runs none and counts none (cinatra#8895)", () => {
+  const noAgents = proposal({ subflows: [], agentDeps: [] });
+  const oneAgent = proposal({ subflows: [LOCAL_AGENT], agentDeps: [LOCAL_AGENT] });
+  const badText = { ...noAgents, packageJson: { ...noAgents.packageJson, description: "a\u0000b" } };
+  const unplaceable = { ...noAgents, skillMd: "Always cite sources." };
+  /** The installed helper's own flow uses an agent that is not installed. */
+  const helperNamesAnother = () =>
+    void installedFlowMock.flows.set(LOCAL_AGENT, {
+      component_type: "Flow", id: "helper", name: "helper", $referenced_components: { inner: subflowTo(INVENTED_AGENT, "inner") },
+    });
+  const helperUnreadable = () => void installedFlowMock.flows.set(LOCAL_AGENT, null);
+  const refusals = [
+    ["the host cannot read the flow of a named agent", oneAgent, "proposal_named_agent_unreadable", helperUnreadable],
+    ["the placed steps name an agent that is not installed", oneAgent, "proposal_names_unavailable_agent", helperNamesAnother],
+    ["the skill text has no place in the flow", unplaceable, "skill_text_unplaceable", () => {}],
+    ["the text cannot be stored", badText, "proposal_text_invalid", () => {}],
+  ] as const;
+  const edit = async (input: Record<string, unknown>, actor: Record<string, unknown> = NON_ADMIN) =>
+    (await handleAgentCreationRequestEdit(req("agent_creation_request_edit", { id: "req-1", ...input }, actor))) as { code?: string; error?: string };
+  /** An edit is `atItsCost`: it also holds that a refusal ran no review. */
+  const nothingCounted = () => {
+    expect(limitsMock.startSubmissionCheck).not.toHaveBeenCalled();
+    expect(storeMock.createAgentCreationRequest).not.toHaveBeenCalled();
+    expect(storeMock.editRejectedRequest).not.toHaveBeenCalled();
+  };
+  beforeEach(() => storeMock.readAgentCreationRequestById.mockReturnValue(savedRow(noAgents, { status: "rejected" })));
+  afterEach(() => void installedFlowMock.flows.delete(LOCAL_AGENT));
+
+  it.each(refusals)("a proposal: %s", async (_what, input, code, arrange) => {
+    arrange();
+    expect((await propose(input as never)).code).toBe(code);
+    nothingCounted();
+  });
+  it.each(refusals)("an edit: %s", async (_what, input, code, arrange) => {
+    arrange();
+    const { oas, packageJson, skillMd } = input;
+    expect((await edit({ oas, packageJson, ...(skillMd ? { skillMd } : {}) })).code).toBe(code);
+    nothingCounted();
+  });
+  it("a proposal and an edit whose input cannot be read", async () => {
+    await expect(propose({ ...noAgents, packageVersion: 1 } as never)).rejects.toThrow(/packageVersion/);
+    await expect(edit({ packageVersion: 1 })).rejects.toThrow(/packageVersion/);
+    nothingCounted();
+  });
+  it("an edit of a request that is not there, and one of another author's request", async () => {
+    expect((await edit({ packageVersion: "0.2.0" }, { ...NON_ADMIN, userId: "user-other" })).error).toMatch(/original author/);
+    storeMock.readAgentCreationRequestById.mockReturnValue(null as never);
+    expect((await edit({ packageVersion: "0.2.0" })).error).toMatch(/not found/);
+    nothingCounted();
   });
 });
 
