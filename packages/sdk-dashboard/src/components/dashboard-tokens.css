@@ -41,7 +41,7 @@
    for both modes under selectors that win in every dark case:
      - `:root.dark` and `:root[data-mode="dark"]` (0,2,0) beat `html.dark`
        on the root (the application sets `data-mode` on the root, see
-       cinatra#4727; the class form is the review island's);
+       cinatra#4727; nothing sets the class form any more, cinatra#7928);
      - `.dark` and `[data-mode="dark"]` tie drizzle-cube's `.dark` (0,1,0)
        on an inner dark island and win by order, since this file is
        imported after `drizzle-cube/client/styles.css`.
@@ -164,7 +164,7 @@
    element: the root (pack on
    `data-theme`, mode on `data-mode`, cinatra#4727/#4728), a mode island
    inside the root, and the `.cinatra` / `.dark` class forms the retro
-   blocks keep for the review island. It is not declared in the token block
+   blocks still list. It is not declared in the token block
    above: that block's root selectors (0,2,0) would beat the pack rules'
    class forms. `dashboard-theme-dark-precedence.test.ts` pins each triple
    to the pack value and each selector list to the pack block

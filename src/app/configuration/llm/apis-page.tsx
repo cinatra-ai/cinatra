@@ -12,7 +12,7 @@ import { saveOpenAIConnectionAction } from "@/app/campaigns/actions";
 // S3 (cinatra#2388): the Administration selector offers every provider that may
 // be the default, serialized for the client card. The list holds only providers
 // whose connector is active and declares it (cinatra#5115).
-import { defaultCapableProviders, defaultModelIdFor } from "@cinatra-ai/agents/llm-provider-policy";
+import { LLM_PROVIDERS, allowedModelIdsFor, defaultCapableProviders, defaultModelIdFor } from "@cinatra-ai/agents/llm-provider-policy";
 import { Label } from "@/components/ui/label";
 import { readDefaultLlmProviderFromDatabase, readDefaultImageProviderFromDatabase, readAgentCreationLlmProviderFromDatabase, readAgentCreationModelFromDatabase, isAgentCreationPinActive } from "@/lib/database";
 import { isAppDevelopmentMode } from "@/lib/runtime-mode";
@@ -52,7 +52,6 @@ type ProviderStatus = { status: string };
 
 type AnthropicConnectorModule = {
   getAnthropicAPIStatus: () => ProviderStatus;
-  CLAUDE_MODELS: readonly string[];
 };
 
 type GeminiConnectorModule = {
@@ -304,7 +303,6 @@ export default async function APIsPage({ searchParams }: APIsPageProps) {
     status: "not_connected",
   };
   const configuredOpenAIConnection = (await openai?.getConfiguredOpenAIConnection()) ?? null;
-  const anthropicModels = [...(anthropic?.CLAUDE_MODELS ?? [])];
   const currentDefaultProvider = readDefaultLlmProviderFromDatabase();
   const openaiConnected = Boolean(configuredOpenAIConnection?.apiKey);
   const anthropicConnected = claudeStatus.status === "connected";
@@ -369,11 +367,12 @@ export default async function APIsPage({ searchParams }: APIsPageProps) {
                   openaiConnected={openaiConnected}
                   anthropicConnected={anthropicConnected}
                   geminiConnected={geminiConnected}
-                  anthropicModels={anthropicModels}
-                  // MUST mirror AGENT_CREATION_OPENAI_MODELS in src/app/campaigns/actions.ts
-                  // (gpt-5 family); anything outside that allow-list is rejected
-                  // by the agent-creation action.
-                  agentCreationOpenaiModels={["gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5", "gpt-5-mini"]}
+                  // The models each provider's active connector declares, the
+                  // same lookup as in the agent-creation action (cinatra#5115).
+                  // `defaultCapable` governs the global default only.
+                  agentCreationModels={Object.fromEntries(
+                    LLM_PROVIDERS.map((provider) => [provider, [...(allowedModelIdsFor(provider) ?? [])]]),
+                  )}
                   agentCreationProvider={readAgentCreationLlmProviderFromDatabase()}
                   agentCreationModel={readAgentCreationModelFromDatabase()}
                   // The per-purpose agent-creation override is an inert subsystem

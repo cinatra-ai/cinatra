@@ -26,6 +26,7 @@ export default defineConfig({
       "@/lib/authz/enforce-resource-access": path.join(root, "src/lib/authz/enforce-resource-access.ts"),
       "@/lib/authz/errors": path.join(root, "src/lib/authz/errors.ts"),
       "@/lib/authz/build-actor-context": path.join(root, "src/lib/authz/build-actor-context.ts"),
+      "@/lib/authz/project-read-gate": path.join(root, "src/lib/authz/project-read-gate.ts"),
       "@/lib/authz/permissions": path.join(root, "src/lib/authz/permissions.ts"),
       "@/lib/authz/resource-ref": path.join(root, "src/lib/authz/resource-ref.ts"),
       "@/lib/authz/actor-context": path.join(root, "src/lib/authz/actor-context.ts"),
