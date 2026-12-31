@@ -123,7 +123,8 @@ as the texts and numbers that its type names, and each member that they name cou
 
 `Parameters` reads only the parameters of a function, and `ReturnType` only its result.
 The type behind `satisfies` says only whether a text in the value stays that text or is any `string`. So a text out of such a value is not read as
-a key, unless `as const` stands before `satisfies`; the members of the value are read.
+a key, unless `as const` stands before `satisfies`; the members of the value are read. A text that is put together with `as const` is not read as a
+key either. This holds at each place where a type is a text (`Pick<Row, typeof at.key>`), but not below `keyof`.
 
 A field of a class without a written type (`row = { ... }`) is read by its value in the same way when it is taken out (`Props["row"]`).
 The value itself is no type: it counts where a type is made of it.
@@ -233,7 +234,7 @@ Each row is one test with the same number.
 | 58 | the same for what `Parameters` and `ReturnType` take of a function | passes / fails |
 | 55 | each written form of a value, `undefined`, `null` and `-1` among them, beside a type for tasks in a list | fails |
 | 54 | the same for each way a key is given: a declared member, an index signature alone or beside members, a dictionary in another one, in a member or in a list | passes / fails |
-| 59 | a text taken as a key out of a value with `satisfies` / without it, or with `as const` before it; the members of a value with `satisfies` | passes / fails; fails |
+| 59 | a text taken as a key out of a value with `satisfies` or put together with `as const` / without it, or with `as const` before it; the members of a value with `satisfies` | passes / fails; fails |
 
 ## Forms left out on purpose
 

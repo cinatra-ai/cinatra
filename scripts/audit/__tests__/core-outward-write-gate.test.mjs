@@ -1645,16 +1645,21 @@ it("59 a text out of a value with `satisfies` is no known key, and the members o
     `${held} const AT = at.row; const taken = held[AT]; export type T = typeof taken & { title: string };`,
     `${held} export type T = (typeof held)[typeof at.row] & { title: string };`,
     `${held} const AT = \`but\${at.end}\` as const; const taken = held[AT]; export type T = typeof taken & { title: string };`,
+    `${held} const AT = \`\${at.row}\` as const; const taken = held[AT]; export type T = typeof taken & { title: string };`,
+    "type Fields = { button: string; dueDate: string }; export type T = Pick<Fields, keyof Fields & typeof at.row> & { title: string };",
+    "type Fields = { button: string; dueDate: string }; type Kind = typeof at.row; export type T = Omit<Fields, Exclude<keyof Fields, Kind>> & { title: string };",
     `${held} const taken = held[at.deep.row]; export type T = typeof taken & { title: string };`,
     `${held} const taken = held[at.list[0].row]; export type T = typeof taken & { title: string };`,
   ];
   const deep = "const at = { deep: { row: 'button' }, list: [{ row: 'button' }] } satisfies { deep: { row: React.ButtonHTMLAttributes<HTMLButtonElement>['type'] }; list: { row: React.ButtonHTMLAttributes<HTMLButtonElement>['type'] }[] };";
   expect(typesIn(inFiles(keyed.map((form) => `${form.includes("at.deep") || form.includes("at.list") ? deep : outside} ${form}`)))).toEqual(["src/lib/parts.ts type Both"]);
+  // A text that is put together with `as const` is no known key by itself.
+  expect(typesIn(inFiles([`declare const kind: NonNullable<React.ButtonHTMLAttributes<HTMLButtonElement>['type']>; const AT = \`but\${kind}\` as const; ${held.replace("button:", "butbutton: { text: string }; butreset: { text: string }; butsubmit:")} const taken = held[AT]; export type T = typeof taken & { title: string };`]))).toEqual(["src/lib/parts.ts type Both"]);
   // Without `satisfies` such a text is any `string`; and what a value with it holds is known in either case.
   const members = [
     `const at = { row: 'other' } as const satisfies { row: string }; ${held} const taken = held[at.row]; export type T = typeof taken & { title: string };`,
     "const KEYS = ['title', 'dueDate'] as const satisfies readonly string[]; export type T = { [K in (typeof KEYS)[number]]: string };",
-    ...keyed.map((form) => `const at = { row: 'button', one: 1, end: 'ton', deep: { row: 'button' }, list: [{ row: 'button' }] }; ${form}`),
+    ...keyed.filter((form) => !form.includes("` as const")).map((form) => `const at = { row: 'button', one: 1, end: 'ton', deep: { row: 'button' }, list: [{ row: 'button' }] }; ${form}`),
     "const held = { title: '', dueDate: '' } satisfies { title: string; dueDate: React.ReactNode }; export type T = typeof held;",
     "const names = { title: '', dueDate: '' } satisfies Record<string, React.ReactNode>; export type T = { [K in keyof typeof names]: string };",
     "const names = { title: '', dueDate: '' } satisfies Record<string, React.ReactNode>; export type T = Record<keyof typeof names, string>;",
@@ -1836,7 +1841,6 @@ it("41 a member taken out with one computed key after another, out of what a `Re
     `${field} interface Row { [field]: string } export type T = Record<keyof Row | 'title', string>;`,
   );
   forms.push("declare const field: keyof Dated & 'dueDate'; const row = { title: '', [field]: '' }; export type T = typeof row;");
-  forms.push(`declare const field: keyof Dated & 'dueDate'; const KEY = \`\${field}-1\` as const; const held = { 'dueDate-1': due }; const taken = held[KEY]; ${LATER}`);
   // Each member that the key names counts.
   forms.push("type Props = { row: { of: Due; more: Dated } }; export type T = Props['row'][keyof Props['row']] & { title: string };");
   expectReadByPart(forms);
