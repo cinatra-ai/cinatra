@@ -69,6 +69,7 @@ import type { PublishRowsMap } from "../../../../packages/agents/src/publish-dec
 let binding: typeof import("../../../../packages/agents/src/artifact-binding");
 let invariants: typeof import("../../../../packages/agents/src/validate-oas-runtime-invariants");
 let steps: typeof import("../../../../scripts/ci/lib/passthrough-steps.mjs");
+let compiler: typeof import("../../../../packages/agents/src/oas-compiler");
 
 const url = process.env.SUPABASE_DB_URL ?? "";
 const enabled = !!url && !isPlaceholderDbUrl(url);
@@ -240,6 +241,7 @@ beforeAll(async () => {
   binding = await import("../../../../packages/agents/src/artifact-binding");
   invariants = await import("../../../../packages/agents/src/validate-oas-runtime-invariants");
   steps = await import("../../../../scripts/ci/lib/passthrough-steps.mjs");
+  compiler = await import("../../../../packages/agents/src/oas-compiler");
 }, 120_000);
 
 afterAll(async () => {
@@ -324,10 +326,10 @@ function inputs(t: Trial, items: Item[], config: unknown) {
   const declaration = readOutwardStatement(config).declaration;
   const values: Values = {};
   for (const [position, input] of (t.gate.inputs ?? []).entries()) {
-    values[input.title] = input.type === "array" ? [] : input.type === "object" ? {} :
-      input.type === "boolean" ? true : "7";
+    const type = declaredType(input.type);
+    values[input.title] = type === "array" ? [] : type === "object" ? {} : type === "boolean" ? true : "7";
     // Each number input holds its own, so two swapped rows are seen.
-    if (input.type === "integer" || input.type === "number") values[input.title] = 7 + position;
+    if (type === "integer" || type === "number") values[input.title] = 7 + position;
   }
   // The call is about the first item. Every other row holds its own, so a mix-up between rows is seen.
   const item = items[0]!;
@@ -402,8 +404,10 @@ async function passthrough(t: Trial, proof: Proof, runId: string, decision: stri
   }));
 }
 
-type Schema = { type?: string; properties?: Record<string, Schema> };
-type Port = { title: string; type?: string; default?: unknown; json_schema?: Schema };
+type Schema = { type?: string | string[]; properties?: Record<string, Schema>; json_schema?: Schema };
+type Port = Schema & { title: string; default?: unknown };
+/** The type a declaration names beside null: the flow runtime reads a nullable type as that type. */
+const declaredType = (type: unknown) => Array.isArray(type) ? type.find(entry => entry !== "null") : type;
 type Part = {
   id?: string; name?: string; component_type?: string; url?: unknown; inputs?: Port[]; outputs?: Port[];
   template?: string; output_values?: Record<string, string>; data?: unknown; subflow?: unknown; metadata?: unknown;
@@ -507,25 +511,30 @@ function made(flow: Flow, part: Part, output: string, words: string): unknown {
   }
   const sample = SAMPLE_READS[passedCall(part)?.tool ?? ""]?.(words);
   if (sample && output in sample) return sample[output];
-  // A read that answered reports no error.
-  if (output === "error") return {};
   const declared = partOf(flow, flow.start_node).inputs?.find(p => p.title === output)?.default;
-  if (typeof declared === "string" && declared !== "") return declared;
-  // A step that holds a flow gives that flow's outputs.
-  const outputs = part.component_type === "FlowNode" ? partOf(flow, part.subflow).outputs : part.outputs;
-  const port = (outputs?.length ? outputs : part.inputs)?.find(p => p.title === output);
+  // A step's outputs as the product reads them: its own list, and for a step that holds a flow without one, that flow's.
+  const own = part.component_type === "FlowNode" && !Array.isArray(part.outputs)
+    ? partOf(flow, part.subflow).outputs : part.outputs;
+  const port = (own?.length ? own : part.inputs)?.find(p => p.title === output);
+  const type = declaredType(port?.type);
+  // A read that answered reports no error: the empty value of the type it declares.
+  if (output === "error") return type === "string" ? "" : type === "array" ? [] : {};
+  if (declared !== undefined && declared !== null && declared !== "") return declared;
   if (!port) throw unread("an output the step does not declare");
-  if (!port.type || port.type === "string") return "42";
-  return sampleOf({ type: port.type, properties: port.json_schema?.properties }, words);
+  if (!type || type === "string") return "42";
+  return sampleOf(port, words);
 }
 
-/** A sample of a declared type; a text, and a field that names no type, is the sample words. */
-function sampleOf({ type, properties }: Schema, words: string): unknown {
+/** A sample of a declaration; a text, and a field that names no type, is the sample words. */
+function sampleOf(schema: Schema, words: string): unknown {
+  const type = declaredType(schema.type);
   if (type === "array") return [];
   if (type === "integer" || type === "number") return 42;
   if (type === "boolean") return true;
   if (type !== "object") return words;
-  return Object.fromEntries(Object.entries(properties ?? {}).map(([name, field]) => [name, sampleOf(field, words)]));
+  // The members as the compiler reads them, written at the top or under `json_schema`.
+  const { properties = {} } = compiler.readPropertyNesting({ ...schema, type });
+  return Object.fromEntries(Object.entries(properties).map(([name, field]) => [name, sampleOf(field as Schema, words)]));
 }
 
 /** Runs every template and check program above a publishing step, whatever its rows show. */
@@ -861,13 +870,27 @@ it("files what the product's own reading of the call files: a list whole, one na
 });
 
 it("samples an answer by the type its output declares", () => {
-  const flow = madeUpFlow({ read: { ...passing("note_read"), outputs: [
-    { title: "count", type: "integer" }, { title: "open", type: "boolean" }, { title: "key", type: "string" },
-    { title: "page", type: "object", json_schema: { properties: { size: { type: "number" }, tags: { type: "array" },
-      meta: { type: "object", properties: { on: { type: "boolean" } } }, name: {} } } }] } });
-  const read = (output: string) => made(flow, flow.$referenced_components.read!, output, "w");
-  expect(["count", "open", "key"].map(read)).toEqual([42, true, "42"]);
+  const flow = madeUpFlow({
+    start: { component_type: "StartNode", inputs: [{ title: "limit", default: 5 }] },
+    read: { ...passing("note_read"), outputs: [
+      { title: "count", type: "integer" }, { title: "open", type: "boolean" }, { title: "key", type: "string" },
+      { title: "page", type: "object", json_schema: { properties: { size: { type: "number" }, tags: { type: "array" },
+        meta: { type: "object", properties: { on: { type: "boolean" } } }, name: {} } } },
+      // Members written at the top, and types that may be null.
+      { title: "top", type: ["object", "null"], properties: { size: { type: ["integer", "null"] },
+        meta: { type: ["object", "null"], json_schema: { properties: { name: { type: "string" } } } } } },
+      { title: "error", type: "string" }, { title: "limit", type: "integer" }] },
+    held: { component_type: "FlowNode", subflow: "inner", outputs: [{ title: "own", type: "integer" }] },
+    bare: { component_type: "FlowNode", subflow: "inner" },
+    inner: { component_type: "Flow", outputs: [{ title: "own", type: "boolean" }] },
+  });
+  const read = (output: string, step = "read") => made(flow, flow.$referenced_components[step]!, output, "w");
+  expect(["count", "open", "key", "limit"].map(output => read(output))).toEqual([42, true, "42", 5]);
   expect(read("page")).toEqual({ size: 42, tags: [], meta: { on: true }, name: "w" });
+  expect(read("top")).toEqual({ size: 42, meta: { name: "w" } });
+  expect(read("error")).toBe("");
+  expect(read("error", "held")).toEqual({});
+  expect([read("own", "held"), read("own", "bare")]).toEqual([42, true]);
 });
 
 it("keeps the ordinary item of an items row that no filing step fills, beside a filed one", () => {
