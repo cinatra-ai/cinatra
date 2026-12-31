@@ -24,7 +24,7 @@ import {
 // (`allowSelfApproval`) and lands together with its audit record.
 // ---------------------------------------------------------------------------
 
-export type { AgentCreationLimits };
+export type { AgentCreationLimits } from "./agent-creation-request-handlers";
 
 export const AGENT_CREATION_LIMIT_KEYS = [
   "maxOpenProposalsPerAuthor",

@@ -1,5 +1,5 @@
-// @vitest-environment jsdom
 // cinatra#6427 — the administrator's page for the limits on agent proposals.
+import { JSDOM } from "jsdom";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -45,7 +45,7 @@ describe("the page of the proposal limits", () => {
   it("shows the stored limits in the form, each with its meaning, default and highest value", async () => {
     read.mockReturnValue({ limits: values(61), defaults: values(5), ceilings: values(9000) });
     const out = await html();
-    const page = new DOMParser().parseFromString(out, "text/html");
+    const page = new JSDOM(out).window.document;
     const fields = [...page.querySelectorAll<HTMLLabelElement>("form label")].map((label) => {
       const field = page.getElementById(label.htmlFor) as HTMLInputElement;
       return [label.textContent, field.name, field.value, field.max];
