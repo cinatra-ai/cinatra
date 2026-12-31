@@ -220,7 +220,7 @@ describe("crm-connector serverEntry activation through the REAL loader surfaces"
     });
     await dispatchBackgroundJob({
       id: "repair-1",
-      name: BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR,
+      name: BACKGROUND_JOB_NAMES.CRM_POINTER_REPAIR,
       data: {
         type: "contact", name: "Ada", orgId: "org-1", userId: "user-1",
         providerId: firstWrite.external_source,

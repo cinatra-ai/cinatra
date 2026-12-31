@@ -36,6 +36,7 @@ import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "
 import { execFileSync } from "node:child_process";
 import { join, dirname, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isNotOnBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
@@ -273,18 +274,14 @@ function main() {
       );
       process.exit(1);
     }
-    let baseText = null;
-    try {
-      baseText = execFileSync("git", ["show", `${baseRef}:scripts/audit/discovery-dispatcher-bypass-ban.baseline.json`], {
-        cwd: REPO_ROOT,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      });
-    } catch {
-      baseText = null; // ref resolves but file absent → introducing PR, no constraint
+    const read = readFileAtBase(REPO_ROOT, baseRef, "scripts/audit/discovery-dispatcher-bypass-ban.baseline.json");
+    // Not on the base: the introducing change, nothing to compare.
+    if (!read.ok && !isNotOnBase(read)) {
+      console.error(`[discovery-dispatcher-bypass-ban] FAIL — ${read.reason}.`);
+      process.exit(1);
     }
-    if (baseText) {
-      const grew = baselineGrowth(JSON.parse(baseText).files ?? [], baseline);
+    if (read.ok) {
+      const grew = baselineGrowth(JSON.parse(read.text).files ?? [], baseline);
       if (grew.length) {
         console.error(
           `[discovery-dispatcher-bypass-ban] FAIL — committed baseline GREW vs ${baseRef} (regenerate-to-pass bypass):`,

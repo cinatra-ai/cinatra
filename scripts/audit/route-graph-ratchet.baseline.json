@@ -3,7 +3,7 @@
   "routes": {
     "/sign-in": 167,
     "/api/mcp": 1346,
-    "/chat": 1457,
+    "/chat": 1472,
     "/api/a2a": 1354,
     "/api/llm-bridge": 1364
   },
@@ -27,10 +27,10 @@
       "pr": 5921
     },
     "/chat": {
-      "from": 1456,
-      "to": 1457,
-      "reason": "Issue 5317 (a connection key belongs to the extension that declares it). The decision that every road changing a connection takes (requireConnectionKeyOwner in src/lib/extension-capabilities-registry.ts) needs two install-record readings, installed by ONE new module, src/lib/register-connection-ownership-readers.ts, that src/lib/connection-identity-seam.ts, src/lib/extension-host-context.ts, src/lib/static-bundle-lifecycle.ts and src/lib/register-host-connector-services.ts import. The registry cannot hold the readings itself: it is on every route, the sign-in page included, and the route walk follows dynamic imports, so the install-record stores would join the sign-in graph. No other module joins or leaves the route (the stores were on it already). Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned, on the merge of this change with origin/main at 155afa6d: +1 over the main ceiling of 1456 (main alone reaches 1456, exactly its ceiling).",
-      "pr": 6602
+      "from": 1466,
+      "to": 1472,
+      "reason": "One raise for five changes that each bring modules to this route, so that they do not change this line one after the other. This change (issue 6437) brings 1: packages/agents/src/membership-role-sql.ts, imported by packages/agents/src/run-co-owners-store.ts. The four that follow: pull request 8467 brings 1, src/lib/authz/project-read-gate.ts; pull request 8366 brings 2, src/lib/artifacts/artifact-item-rows.ts and src/lib/lifecycle/review-reader-mark.ts; pull request 8590 brings 1, packages/agents/src/verdaccio/template-license.ts; the change for issue 6469 that replaces pull request 8817 brings 1, packages/agents/src/run-held-calls.ts. No module leaves the route. The route walk follows dynamic imports, so a lazy import does not keep a module off. Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned, on main at 37b7e6586: 1466; with this change 1467, with 8467 too 1468, with 8366 too 1470, with 8590 too 1471, with the module of 8817 too 1472.",
+      "pr": 8733
     },
     "/sign-in": {
       "from": 165,

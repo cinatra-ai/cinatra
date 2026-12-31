@@ -21,6 +21,7 @@ import type {
 } from "@cinatra-ai/artifacts";
 import { BlobTooLargeError } from "@cinatra-ai/artifacts";
 import { resolveArtifactDataRoot } from "./artifact-data-root";
+import { isKeptTextMime } from "./stored-text-mime";
 
 // Local-disk BlobStore. Bytes live ONLY here (never in objects.data).
 // Storage keys are server-generated; client filenames are never on a path.
@@ -353,8 +354,7 @@ export function sniffMime(head: Uint8Array, declaredRaw?: string): string {
   // A window that is not valid text falls through to the reading below — the
   // declaration when it is a well-formed media type, the binary base otherwise.
   if (b.length > 0 && !b.includes(0) && isValidUtf8Window(b)) {
-    if (declared && /^text\/|application\/(json|markdown|xml|csv)/.test(declared))
-      return declared;
+    if (declared && isKeptTextMime(declared)) return declared;
     // A declared structured-syntax JSON type (for example the CMS fields
     // snapshot's `application/vnd.cinatra.cms-fields+json`) is kept when the
     // window opens a JSON object or array. Without this, the type's own MIME

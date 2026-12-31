@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import * as pacoteModule from "pacote";
 import * as semver from "semver";
+import { vendorScopeOfPackage } from "../scope";
 import { createRedactingPacote, pickSha512Sri, registryScopedAuthOptions } from "./registry-auth";
 import type {
   AgentPackageDetail,
@@ -255,28 +256,25 @@ function extractOriginFromCinatraPayload(
   ) {
     return null;
   }
-  // If scope is missing on the origin block but the package is scoped,
-  // infer it from the package name (`@acme/foo` → `@acme`). That's the
-  // safer default — better than dropping the row to null and letting the
-  // caller grandfather it as public.
-  const inferredScope =
-    typeof scope === "string" && scope !== ""
-      ? scope
-      : packageName.startsWith("@")
-        ? packageName.split("/")[0]
-        : null;
-  if (inferredScope === null) return null;
-  return { visibility, scope: inferredScope };
+  // If scope is missing on the origin block, infer it from the package name
+  // (`@acme/foo` → `@acme`). An unscoped name shows no owner: the scope is then
+  // null and the declared visibility stays, because a null origin would make a
+  // private package public.
+  return {
+    visibility,
+    scope: typeof scope === "string" && scope !== "" ? scope : vendorScopeOfPackage(packageName),
+  };
 }
 
 function toSummary(
   config: VerdaccioConfig,
+  /** The name the registry serves the package under; the name inside the tarball is the publisher's own word. */
+  packageName: string,
   manifest: unknown,
   payload: unknown,
   deprecated: boolean,
   publishedAt: string,
 ): AgentPackageSummary {
-  const packageName = getField<string>(manifest, "name") ?? "";
   const packageVersion = getField<string>(manifest, "version") ?? "";
   const title = getField<string>(payload, "title") ?? packageName;
   const description = getField<string | null>(payload, "description") ?? null;
@@ -843,7 +841,7 @@ export async function getAgentPackage(
     const publishedAt = packument.time?.[extracted.packageVersion] ?? "";
 
     return {
-      ...toSummary(resolvedConfig, extracted.manifest, extracted.payload, deprecated, publishedAt),
+      ...toSummary(resolvedConfig, input.packageName, extracted.manifest, extracted.payload, deprecated, publishedAt),
       manifest: extracted.manifest,
       payload: extracted.payload,
       readme: extracted.readme,
@@ -1398,6 +1396,7 @@ function toPackageSummary(
     author: authorString ? authorString.slice(0, 120) : null,
     vendorName,
     kind: summary.kind,
+    sdkAbiRange: displayText(payload.sdkAbiRange),
     origin: extractOriginFromCinatraPayload(payload, packageName),
   };
 }
@@ -1405,9 +1404,11 @@ function toPackageSummary(
 /**
  * Visibility predicate matching the marketplace's vendor visibility state
  * machine: `null` (legacy) → grandfather public; `public` / `locked_public`
- * → visible to everyone; `private` → visible only to packages in
- * `viewerScope`. Centralised so listExtensionPackages, listAgentPackages,
- * and any future read paths apply identical semantics.
+ * → visible to everyone; `private` → visible only when the registry's name of
+ * the package and its declared scope are both of `viewerScope`, so a private
+ * package that shows no owner is visible to nobody. Centralised so
+ * listExtensionPackages, listAgentPackages, and any future read paths apply
+ * identical semantics.
  *
  * Exported so unit tests can pin the contract without spinning up a real
  * Verdaccio.
@@ -1434,7 +1435,12 @@ export function isPackageVisible(
     return true;
   }
   if (summary.origin.visibility === "private") {
-    return viewerScope !== undefined && summary.origin.scope === viewerScope;
+    // The name decides whose package it is; the declared scope is the publisher's own word and only narrows it.
+    return (
+      viewerScope !== undefined &&
+      summary.origin.scope === viewerScope &&
+      vendorScopeOfPackage(summary.packageName) === viewerScope
+    );
   }
   return false;
 }

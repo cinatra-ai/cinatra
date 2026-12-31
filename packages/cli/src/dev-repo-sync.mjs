@@ -36,7 +36,7 @@ export function envOverrideVarFor(pkgName) {
  * trailing slash, no .git) so HTTPS ↔ SSH forms of the same repo compare equal.
  * Returns null for non-GitHub / unparseable URLs.
  */
-export function normalizeGitHubRemote(url, hosts = allowedGitHosts()) {
+export function normalizeRepositoryRemote(url, hosts = allowedGitHosts()) {
   if (!url) return null;
   const s = String(url).trim().replace(/\.git$/i, "");
   const h = escapedHostPattern(hosts);
@@ -612,7 +612,7 @@ export function syncOneRepo({
     if (done !== null) return done;
   }
 
-  const wantRemote = normalizeGitHubRemote(url);
+  const wantRemote = normalizeRepositoryRemote(url);
   const exists = deps.exists(dest);
   const isGit = deps.exists(path.join(dest, ".git"));
 
@@ -737,11 +737,11 @@ export function syncOneRepo({
 
   // git checkout: verify origin + branch (HTTPS ↔ SSH normalized)
   const originRaw = git(["remote", "get-url", "origin"], dest).trim();
-  const haveRemote = normalizeGitHubRemote(originRaw);
+  const haveRemote = normalizeRepositoryRemote(originRaw);
   const curBranch = git(["rev-parse", "--abbrev-ref", "HEAD"], dest).trim();
 
   // For GitHub remotes, compare the normalized owner/repo. For local remotes
-  // `normalizeGitHubRemote` returns null for BOTH — comparing null===null would
+  // `normalizeRepositoryRemote` returns null for BOTH — comparing null===null would
   // treat two DIFFERENT repos as the same origin — so fall back to a resolved-path
   // comparison ONLY when BOTH sides are genuinely local (file:// / absolute path).
   // A non-GitHub, non-local remote is impossible here (the allowlist rejected it).

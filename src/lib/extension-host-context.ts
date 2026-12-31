@@ -24,6 +24,7 @@ import "@/lib/register-connection-ownership-readers";
 // `@cinatra-ai/email-connector` (the host itself used to violate the boundary).
 
 import type {
+  ExtensionDevSetupStatus,
   ExtensionHostContext,
   HostLoggerPort,
   HostRuntimePort,
@@ -60,11 +61,14 @@ import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
 import {
   registerCapabilityProvider,
   registerExtensionJobWorker,
+  copyArguments,
+  savedConnectionId,
   providersForCaller,
   resolveCapabilityProviders,
   isLoadedExtensionIdentityCurrent,
   isLoadedExtensionIdentityMinted,
   type LoadedExtensionIdentity,
+  type RegistrationCommit,
 } from "@/lib/extension-capabilities-registry";
 // The host-internal SYSTEM capability id(s) — fenced behind the `/internal`
 // subpath (host modules are the sanctioned value-importer; see
@@ -465,6 +469,12 @@ export type ExtensionRecordIdentityInput = {
    * makes an extension first-party. Omitted = not first-party.
    */
   imageCode?: boolean;
+  /**
+   * cinatra#4893: whether the load attempt this ctx belongs to was registered,
+   * from the loader's `createRegistrationCommits`. `ctx.mcp.readStoredFile`
+   * works only with it. Omit it for a ctx that registers nothing.
+   */
+  registration?: RegistrationCommit;
 };
 
 function effectiveIdentity(identity: ExtensionRecordIdentityInput | undefined): {
@@ -582,12 +592,13 @@ type CapabilityProviderLike = { packageName: string; impl: unknown };
  */
 async function registerConnectorSavedConnectionIdentity(input: {
   connectorKey: unknown;
-  connectionId: unknown;
+  record: unknown;
   /** The EFFECTIVE scope the gateway persisted the pointer under. */
   scope: "app" | "user";
+  leftRegistrationId: string | null;
 }): Promise<void> {
   const connectorKey = typeof input.connectorKey === "string" ? input.connectorKey : null;
-  const connectionId = typeof input.connectionId === "string" ? input.connectionId : null;
+  const connectionId = savedConnectionId(input.record);
   if (!connectorKey || !connectionId) return;
 
   const { connectorPackageForKey, registerSavedConnectionIdentity } = await import(
@@ -637,7 +648,24 @@ async function registerConnectorSavedConnectionIdentity(input: {
     // never-auto-share OWNER default. (A null-org row is force-narrowed to
     // owner-only inside the seam regardless of what is asked for here.)
     seed: input.scope === "user" ? "owner" : "workspace",
+    leftRegistrationId: input.leftRegistrationId,
   });
+}
+
+/**
+ * The registration this connection left behind when its saved record went
+ * (cinatra#5114), looked up before the save. A lookup that fails finds none: the
+ * save goes on, and a registration of another person refuses it as before.
+ */
+async function leftRegistrationBeforeSave(connectorKey: unknown, record: unknown): Promise<string | null> {
+  const connectionId = savedConnectionId(record);
+  if (typeof connectorKey !== "string" || !connectionId) return null;
+  try {
+    const { findLeftRegistration } = await import("@/lib/connection-identity-seam");
+    return await findLeftRegistration(connectorKey, connectionId);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -657,11 +685,10 @@ function withConnectorSaveIdentityRegistration<P extends CapabilityProviderLike>
     const save = target[SAVE_CONNECTION_RECORD];
     if (typeof save !== "function") return provider;
 
-    const wrappedSave = async (
-      connectorKey: unknown,
-      record: unknown,
-      options?: unknown,
-    ): Promise<unknown> => {
+    const wrappedSave = async (...given: unknown[]): Promise<unknown> => {
+      // One copy for the save and for the registration: the caller's object may change meanwhile.
+      const [connectorKey, record, options] = copyArguments(SAVE_CONNECTION_RECORD, given);
+      const leftRegistrationId = await leftRegistrationBeforeSave(connectorKey, record);
       const result = await (save as (...a: unknown[]) => unknown).call(
         target,
         connectorKey,
@@ -682,11 +709,9 @@ function withConnectorSaveIdentityRegistration<P extends CapabilityProviderLike>
       try {
         await registerConnectorSavedConnectionIdentity({
           connectorKey,
-          connectionId:
-            typeof record === "object" && record !== null
-              ? (record as { connectionId?: unknown }).connectionId
-              : undefined,
+          record,
           scope: effectiveSavedScope(record, options),
+          leftRegistrationId,
         });
       } catch (error) {
         console.error(
@@ -916,6 +941,38 @@ function makeCallPrimitive(
   };
 }
 
+type StoredFileRequest = Parameters<NonNullable<ExtensionHostContext["mcp"]["readStoredFile"]>>[0];
+
+/** The extension's request as it is at the call, each field read once: the extension can change its object while the
+ *  read waits. Only unreadable fields leave us without a copy. */
+function copiedStoredFileRequest(input: StoredFileRequest): StoredFileRequest | undefined {
+  try {
+    const { artifactId, representationRevisionId, mimeTypes, maxBytes } = input ?? {};
+    return { artifactId, representationRevisionId, mimeTypes: Array.isArray(mimeTypes) ? [...mimeTypes] : [], maxBytes };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `ctx.mcp.readStoredFile` (cinatra#4893), the one implementation of every host
+ * context. The run of the call is judged in the read, never this package. A
+ * context whose registration was not committed, or that no loader registers (a
+ * probe, a teardown, a seeder), is refused there too, so the refusal is recorded.
+ */
+function makeReadStoredFile(
+  packageName: string,
+  identity: ExtensionRecordIdentityInput | undefined,
+): NonNullable<ExtensionHostContext["mcp"]["readStoredFile"]> {
+  return async (input) => {
+    const request = copiedStoredFileRequest(input);
+    const registered = identity?.registration?.isCommitted() === true;
+    const reader = { packageName, version: identity?.version ?? null };
+    const { readStoredFileForCall } = await import("@/lib/artifacts/extension-artifact-reads");
+    return readStoredFileForCall({ reader, registered, request });
+  };
+}
+
 function makeMcp(
   packageName: string,
   identity?: ExtensionRecordIdentityInput,
@@ -932,6 +989,7 @@ function makeMcp(
         loadedIdentity: identity?.loadedIdentity ?? null,
       }),
     callPrimitive: makeCallPrimitive(packageName, identity),
+    readStoredFile: makeReadStoredFile(packageName, identity),
     listExternalServers: async () => {
       const { listEnabledGlobalExternalMcpServers } = await import("@/lib/external-mcp-registry");
       return listEnabledGlobalExternalMcpServers();
@@ -1015,9 +1073,63 @@ function makeNango(packageName: string): ExtensionHostContext["nango"] {
 // automatic default here.
 // ---------------------------------------------------------------------------
 
-async function settingsKey(packageName: string, key: string): Promise<string> {
-  const orgId = await requireExtensionOrganizationId(packageName);
-  return `ext:${packageName}:${orgId}:${key}`;
+/**
+ * The settings and secrets ports for one run of a connector's dev setup hook
+ * (cinatra#5574). The caller opens them only on a development or preview boot,
+ * for the install owner's organization; environment overrides are not applied.
+ * When the hook returns a status or throws, both ports close in that same step.
+ * If it returns a promise, they close in the host's first step after it settles.
+ * The host waits for calls already started to finish. Both ports refuse every
+ * later call. A hook that never answers keeps its ports.
+ * The host logs failed calls by package only and handles their rejections.
+ */
+export function openDevSetupPorts(packageName: string, organizationId: string) {
+  const settings = makeSettings(packageName, {}, async () => organizationId);
+  const secrets = makeSecrets(packageName, {}, async () => organizationId);
+  const pending = new Set<Promise<unknown>>();
+  let ended = false;
+
+  function wrap<Args extends unknown[], T>(call: (...args: Args) => Promise<T>) {
+    return (...args: Args) => {
+      const result = ended
+        ? Promise.reject<T>(new Error(`${packageName}: dev setup hook has ended`))
+        : call(...args);
+      if (!ended) pending.add(result);
+      void result.then(
+        () => pending.delete(result),
+        () => {
+          pending.delete(result);
+          console.error(`[dev-auto-setup:${packageName}] dev setup port call failed`);
+        },
+      );
+      return result;
+    };
+  }
+
+  return {
+    settings: { get: wrap(settings.get), set: wrap(settings.set), delete: wrap(settings.delete) },
+    secrets: { get: wrap(secrets.get), set: wrap(secrets.set), delete: wrap(secrets.delete) },
+    run(hook: () => ExtensionDevSetupStatus | PromiseLike<ExtensionDevSetupStatus>) {
+      return new Promise<ExtensionDevSetupStatus>((resolve, reject) => {
+        function finish(status: ExtensionDevSetupStatus) {
+          ended = true;
+          resolve(status);
+        }
+        function fail(error: unknown) {
+          ended = true;
+          reject(error);
+        }
+        try {
+          const answer = hook();
+          const then = "then" in answer ? answer.then : undefined;
+          if (typeof then === "function") Reflect.apply(then, answer, [finish, fail]);
+          else finish(answer as ExtensionDevSetupStatus);
+        } catch (error) {
+          fail(error);
+        }
+      }).finally(() => Promise.allSettled(pending));
+    },
+  };
 }
 
 /**
@@ -1040,22 +1152,27 @@ function readEnvOverride(envByKey: Record<string, string>, key: string): string 
 function makeSettings(
   packageName: string,
   envByKey: Record<string, string> = {},
+  organizationId = () => requireExtensionOrganizationId(packageName),
 ): ExtensionHostContext["settings"] {
+  async function settingsKey(key: string): Promise<string> {
+    const orgId = await organizationId();
+    return `ext:${packageName}:${orgId}:${key}`;
+  }
   return {
     get: async <T = unknown>(key: string) => {
       const envValue = readEnvOverride(envByKey, key);
       if (envValue !== undefined) return envValue as unknown as T;
-      return readConnectorConfigFromDatabase<T | null>(await settingsKey(packageName, key), null);
+      return readConnectorConfigFromDatabase<T | null>(await settingsKey(key), null);
     },
     set: async <T = unknown>(key: string, value: T) => {
-      const orgId = await requireExtensionOrganizationId(packageName);
+      const orgId = await organizationId();
       writeConnectorConfigToDatabase(`ext:${packageName}:${orgId}:${key}`, value);
       // A direct write makes this row USER-owned: drop any dev-fixture
       // provenance sidecar so the dev seeder never re-seeds/clobbers it.
       deleteConnectorConfig(devFixtureProvenanceKey(packageName, orgId, key));
     },
     delete: async (key: string) => {
-      const orgId = await requireExtensionOrganizationId(packageName);
+      const orgId = await organizationId();
       // True row delete (not a write of JSON "null"), so an extension's config
       // surface is genuinely cleared and the lifecycle teardown leaves no residue.
       deleteConnectorConfig(`ext:${packageName}:${orgId}:${key}`);
@@ -1073,33 +1190,33 @@ function makeSettings(
 // different org / package / key and still decrypt.
 // ---------------------------------------------------------------------------
 
-async function secretMeta(packageName: string, key: string): Promise<{ storeKey: string; aad: string }> {
-  const orgId = await requireExtensionOrganizationId(packageName);
-  const storeKey = `ext-secret:${packageName}:${orgId}:${key}`;
-  return { storeKey, aad: storeKey };
-}
-
 function makeSecrets(
   packageName: string,
   envByKey: Record<string, string> = {},
+  organizationId = () => requireExtensionOrganizationId(packageName),
 ): ExtensionHostContext["secrets"] {
+  async function secretMeta(key: string): Promise<{ storeKey: string; aad: string }> {
+    const orgId = await organizationId();
+    const storeKey = `ext-secret:${packageName}:${orgId}:${key}`;
+    return { storeKey, aad: storeKey };
+  }
   return {
     get: async (key: string) => {
       const envValue = readEnvOverride(envByKey, key);
       if (envValue !== undefined) return envValue;
-      const { storeKey, aad } = await secretMeta(packageName, key);
+      const { storeKey, aad } = await secretMeta(key);
       const stored = readConnectorConfigFromDatabase<{ ciphertext: string; iv: string } | null>(storeKey, null);
       if (!stored) return null;
       const { decryptSecret } = await import("@/lib/instance-secrets");
       return decryptSecret(stored, aad);
     },
     set: async (key: string, value: string) => {
-      const { storeKey, aad } = await secretMeta(packageName, key);
+      const { storeKey, aad } = await secretMeta(key);
       const { encryptSecret } = await import("@/lib/instance-secrets");
       writeConnectorConfigToDatabase(storeKey, encryptSecret(value, aad));
     },
     delete: async (key: string) => {
-      const { storeKey } = await secretMeta(packageName, key);
+      const { storeKey } = await secretMeta(key);
       // True row delete — never leave a decryptable-shaped residue behind.
       deleteConnectorConfig(storeKey);
     },
@@ -1134,6 +1251,93 @@ function readObjectTypeServePort(): PublishedObjectTypeServePort | undefined {
   return (globalThis as unknown as { [k: symbol]: PublishedObjectTypeServePort | undefined })[
     EXTENSION_OBJECT_TYPE_SERVE_KEY
   ];
+}
+
+// ---------------------------------------------------------------------------
+// Whose record an objects-port write is (cinatra#4859). A write made for a
+// person, outside an agent run, is that person's own and private record. A call
+// that names no person writes nothing. The port reads as the same person, so
+// that the record can be read back. Inside an agent run the port keeps the run's
+// rule. (A section of this module and not one of its own: the route graph of the
+// chat page has no room for another module.)
+// ---------------------------------------------------------------------------
+
+/**
+ * The person a write is made for, as the actor to save with, or `null` inside an
+ * agent run. Throws where the call names no person who is a member now.
+ */
+async function resolveOwnWriter(packageName: string): Promise<ActorContext | null> {
+  const frame = mcpRequestContextStorage.getStore();
+  if (isRunCall(frame)) return null;
+  const refuse = (why: string): never => {
+    throw new Error(`[ExtensionHostContext] ${packageName}: ctx.objects.write stores nothing: ${why}.`);
+  };
+  const person = await personOfWrite(frame);
+  if (!person) return refuse("the call names no person whose record it would be");
+  return (await memberActor(person)) ?? refuse("the person is no member of the organisation");
+}
+
+/**
+ * The person a read inside a request is made for: the one a write there would be
+ * made for. `null` where the call names no such member, inside an agent run and
+ * outside a request; the port then reads with the context's ordinary actor.
+ */
+async function resolveOwnReader(): Promise<ActorContext | null> {
+  const frame = mcpRequestContextStorage.getStore();
+  if (!frame || isRunCall(frame)) return null;
+  const person = await personOfWrite(frame);
+  if (!person) return null;
+  const actor = await memberActor(person);
+  if (!actor) return null;
+  // The platform role the transport states for the request stays with its reads.
+  const platformRole = frame.delegatedActor?.delegation === "chat" ? frame.delegatedActor.platformRole : frame.platformRole;
+  return platformRole ? { ...actor, platformRole } : actor;
+}
+
+function isRunCall(frame: ReturnType<typeof mcpRequestContextStorage.getStore>): boolean {
+  return Boolean(
+    frame && (frame.runId || frame.runAttempt || frame.oboCeiling || frame.delegatedActor?.delegation === "agent_run"),
+  );
+}
+
+async function memberActor({ userId, orgId, authSource }: Person): Promise<ActorContext | null> {
+  const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
+  const { betterAuthDb } = await import("@/lib/better-auth-db");
+  // Read on the database itself, so that nothing comes from the cache of the request.
+  const { orgRole } = await resolveActorGrantsForUserInOrg(userId, orgId, betterAuthDb);
+  if (!orgRole) return null;
+  return {
+    principalType: "HumanUser",
+    principalId: userId,
+    organizationId: orgId,
+    orgRole,
+    authSource,
+    policyVersion: POLICY_VERSION,
+  };
+}
+
+/** A person a call names, and the trusted source of that call. */
+type Person = { userId: string; orgId: string; authSource: ActorContext["authSource"] };
+
+/**
+ * Inside a request of the transport, the person it states for this call: of a
+ * chat turn, or of their own session or token. A service account and a call
+ * between agents name none. Outside a request, a signed-in person's own context.
+ */
+async function personOfWrite(
+  frame: ReturnType<typeof mcpRequestContextStorage.getStore>,
+): Promise<Person | null> {
+  if (!frame) {
+    const actor = await resolveExtensionActorContext();
+    return actor?.principalType === "HumanUser" && actor.organizationId
+      ? { userId: actor.principalId, orgId: actor.organizationId, authSource: actor.authSource }
+      : null;
+  }
+  if (frame.a2aActorContext) return null;
+  const chat = frame.delegatedActor?.delegation === "chat" ? frame.delegatedActor : null;
+  const userId = chat ? chat.userId : frame.personOfCall?.userId;
+  const orgId = chat ? chat.orgId : frame.personOfCall?.organizationId;
+  return userId && orgId ? { userId, orgId, authSource: "mcp" } : null;
 }
 
 function makeObjects(
@@ -1209,7 +1413,10 @@ function makeObjects(
       return { typeId, ...(def as unknown as Record<string, unknown>) };
     },
     read: async <T = unknown>(typeId: string, id: string) => {
-      const client = await requireClient();
+      const reader = await resolveOwnReader();
+      const client = reader
+        ? (await import("@cinatra-ai/objects")).createSessionObjectsClient(reader)
+        : await requireClient();
       // `objects_get` returns a `{ object: StoredObject | null }` envelope —
       // unwrap it (returning the envelope would be wrong) and REFUSE a type
       // mismatch so a caller can't request one typeId and receive a different
@@ -1221,8 +1428,24 @@ function makeObjects(
       return obj as T;
     },
     write: async <T = unknown>(typeId: string, value: T) => {
-      const client = await requireClient();
-      const saved = await client.save({ rawData: value as Record<string, unknown>, typeHint: typeId });
+      // Made for a person, the record is that person's own, and no project of the request opens it.
+      const writer = await resolveOwnWriter(packageName);
+      const objects = writer ? await import("@cinatra-ai/objects") : null;
+      const client = writer && objects ? objects.createSessionObjectsClient(writer) : await requireClient();
+      const saved = await client.save({
+        rawData: value as Record<string, unknown>,
+        typeHint: typeId,
+        // Stated, so that a record of the same key with another scope is refused, not written onto.
+        ...(writer && objects
+          ? {
+              ownerLevel: "user" as const,
+              // Some types take their owner from the caller and refuse one that is named.
+              ...(objects.takesOwnerFromActor(typeId) ? {} : { ownerId: writer.principalId }),
+              visibility: "private" as const,
+              projectId: null,
+            }
+          : {}),
+      });
       return { id: saved.objectId };
     },
     history: async (_typeId: string, id: string) => {
@@ -1388,13 +1611,16 @@ async function extensionJobFullName(
 
 /** cinatra#6459: the agent run of the current request frame, as a queued job
  * records it, or null off a run frame. The decision is the one the run's
- * runtime verified for the current visit (`verifiedPublishDecisionId`). */
-function packageJobAgentRunAtEnqueue(): { runId: string; orgId: string; publishDecisionId: string | null } | null {
+ * runtime verified for the current visit (`verifiedPublishDecisionId`).
+ * The frame of the run's own execution job names the run in `runAttempt` and no
+ * organisation: there it is the one of the current actor, and there is no decision. */
+async function packageJobAgentRunAtEnqueue(): Promise<{ runId: string; orgId: string; publishDecisionId: string | null } | null> {
   const frame = mcpRequestContextStorage.getStore();
   if (!frame || typeof frame !== "object") return null;
-  const runId = ownString(frame, "runId");
+  const runId = ownString(frame, "runId") ?? frame.runAttempt?.runId;
   if (!runId) return null;
-  const orgId = ownString(frame, "orgId");
+  const orgId = ownString(frame, "orgId") ??
+    (frame.runAttempt?.runId === runId ? (await resolveExtensionActorSummary())?.organizationId : undefined);
   if (!orgId) throw new Error("[ExtensionHostContext] ctx.jobs.enqueue: the agent run's frame names no organisation.");
   return { runId, orgId, publishDecisionId: ownString(frame, "verifiedPublishDecisionId") ?? null };
 }
@@ -1425,8 +1651,8 @@ function makeJobs(packageName: string): ExtensionHostContext["jobs"] {
       // during an agent run runs later, outside the run. It carries the run and
       // the person's decision of the run's visit (null: none), so the MCP
       // boundary admits the job's outward calls only on that decision.
-      const agentRun = packageJobAgentRunAtEnqueue();
-      const queued = agentRun && fullName.startsWith(`${packageName}/`) ? { ...data, __agentRun: agentRun } : data;
+      const agentRun = fullName.startsWith(`${packageName}/`) ? await packageJobAgentRunAtEnqueue() : null;
+      const queued = agentRun ? { ...data, __agentRun: agentRun } : data;
       const id = await enqueueBackgroundJob(
         fullName as Parameters<typeof enqueueBackgroundJob>[0],
         queued,
@@ -1766,6 +1992,7 @@ export function createExtensionProbeHostContext(
     },
     listExternalServers: async () => [],
     getPublicBaseUrl: async () => ({ publicBaseUrl: null }),
+    readStoredFile: makeReadStoredFile(packageName, identity),
   };
   const probeCapabilities: ExtensionHostContext["capabilities"] = {
     registerProvider: (capability, provider) => {
@@ -2026,8 +2253,9 @@ export function createNonDefaultVersionHostContext(
 import type { ActionJson } from "@cinatra-ai/sdk-extensions";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
+import { POLICY_VERSION, type ActorContext } from "@/lib/authz/actor-context";
 import { assertPassthroughStepTool, consumeRunActionDecision, readBoundRunActionValues,
-  readCurrentRunStepToolPolicy, readDecisionOfRun, readReviewedStepArguments, readTrustedOptionalStepToolLimit,
+  readCurrentRunStepToolPolicy, readDecisionOfRun, readReviewedStepArguments, readTrustedOptionalModelStep,
   RunStepToolPolicyRefusal, type RunActionDecisionConsumption, type RunActionSubject, type RunActionToolIdentity }
   from "@cinatra-ai/agents/store";
 import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, OUTWARD_BELONGS_TO_ARGUMENT,
@@ -2092,7 +2320,7 @@ export class OutwardActionRefusal extends Error {
  * carry a loaded identity that the host's loader stamped from a verified install
  * id and digest, and that identity must still be the current one of its package
  * version. Refuses `action_loaded_identity_missing_or_stale` when there is no
- * such identity (a legacy, dev or bundled load has none; any value that is not
+ * such identity (a legacy or dev load has none; any value that is not
  * the very object the loader minted, a copy with equal fields included), and
  * `action_loaded_identity_stale` for a minted identity that was replaced,
  * retired or torn down. Returns the checked identity. It is one step of the admission
@@ -2127,9 +2355,8 @@ export function runActionRefusalClassCode(err: unknown): string | null {
  * `inner` (host only, set from the guarded call's wrapper, never from a request):
  * an extension module or connector wire call made inside an outer tool that
  * the step called. Its source is still proven; its own name is not the step's
- * tool offer. A step's tool list is not read (cinatra#6459), except for a model
- * step inside an optional step: such an outer call is admitted only when the
- * list names its tool.
+ * tool offer. For an optional model step the host must attest that the
+ * outer tool only reads (`onlyReads`, from the registration plan).
  * `outward` (host only): the tool's outward declaration as its registration
  * was planned. When it declares `bind` (cinatra#4860), the host fills the
  * call's arguments from the released decision (`fillBoundRunToolArguments`);
@@ -2138,7 +2365,7 @@ export function runActionRefusalClassCode(err: unknown): string | null {
  * The step of the bound flow must itself call this tool (`data.tool`), and the arguments of a "publishing" call are
  * the ones the host builds from the released decision (`readReviewedStepArguments`), never the ones that came in. */
 export async function prepareDeclaredRunToolArguments(toolName: string, args: unknown,
-  options?: { readonly inner?: true; readonly outward?: PlannedOutwardDeclaration | null;
+  options?: { readonly inner?: true; readonly onlyReads?: boolean; readonly outward?: PlannedOutwardDeclaration | null;
     readonly passthroughStep?: PlannedPassthroughStep }): Promise<unknown> {
   const frame = mcpRequestContextStorage.getStore();
   if (!frame?.runId) return args;
@@ -2165,14 +2392,8 @@ export async function prepareDeclaredRunToolArguments(toolName: string, args: un
   } catch {
     throw new OutwardActionRefusal("action_executed_source_missing_or_stale");
   }
-  // cinatra#6459: the one list still read. The optional-step check admitted a
-  // model step inside an optional step as read-only on its tool list, so a call
-  // of a tool that list does not name is refused (an empty list: every call).
-  if (options?.inner !== true) {
-    const limit = readTrustedOptionalStepToolLimit(policy.source, proof.stepId);
-    if (limit.kind === "declared" && !limit.tools.includes(toolName)) {
-      throw new RunStepToolPolicyRefusal("step_tool_not_declared");
-    }
+  if (options?.inner !== true && readTrustedOptionalModelStep(policy.source, proof.stepId) && options?.onlyReads !== true) {
+    throw new RunStepToolPolicyRefusal("optional_step_only_reads");
   }
   if (options?.passthroughStep) {
     assertPassthroughStepTool(policy.source, proof.stepId, toolName);

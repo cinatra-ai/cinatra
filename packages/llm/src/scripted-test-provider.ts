@@ -9,9 +9,9 @@ import type { LlmResponse, OrchestrateStreamInput } from "./types";
 // emits scripted stream callbacks.
 //
 // Scope: this proves the widget → stream → SSE-frame integration round-trips
-// end-to-end (button → mount → prompt → text/changes frames). It deliberately
-// does NOT exercise a real CMS mutation via WayFlow — the scripted tool result
-// stands in for the content-editor agent's output.
+// end-to-end (button → mount → prompt → text frames). It composes no call for an
+// edit request: the widget is offered no tool that edits a page, so a made-up
+// one would let the tests pass where a real turn cannot act.
 //
 // Activation: env CINATRA_TEST_LLM_PROVIDER=scripted (set only by the UAT
 // harness). It is fail-loud under production runtime so it can never serve a
@@ -61,13 +61,10 @@ export function assertScriptedProviderNotProduction(env: EnvLike = process.env):
   }
 }
 
-const EDIT_INTENT =
-  /\b(edit|change|rewrite|update|revise|tighten|shorten|summar|title|headline|add|append|fix)\b/i;
-
 /**
  * The LIFECYCLE-PULL intent (cinatra#2683, epic #2564 S8f proof).
  *
- * Matched against the USER'S INSTRUCTIONS ONLY, exactly like `EDIT_INTENT`.
+ * Matched against the USER'S INSTRUCTIONS ONLY.
  * When it fires AND the runtime supplied a real self-MCP dispatcher, this
  * provider CALLS the read-only lifecycle pull primitives instead of answering
  * with prose — the deterministic stand-in for the ONE decision a real model
@@ -227,11 +224,10 @@ async function runScriptedScheduleProposal(input: {
 // The inline run card and the "Undo last action" chip beside it render under ONE
 // condition: an assistant turn carrying an `agent_run` tool part whose result
 // named a run. On a key-free stack nothing ever produced one — the deterministic
-// provider only knew the CMS edit stand-in and the lifecycle pull — so the chip
+// provider only knew the lifecycle pull — so the chip
 // had no mount site at all, and the parity proof could not photograph it.
 //
-// WHAT IS STOOD IN FOR, SAID EXACTLY. The DISPATCH is — precisely as the CMS
-// content-editor stand-in above stands in for that dispatch. This module calls
+// WHAT IS STOOD IN FOR, SAID EXACTLY. The DISPATCH is. This module calls
 // no agent, starts no run and observes no status: it emits the reference part a
 // real model emits after dispatching, naming the run THE PERSON NAMED, and
 // nothing else. It deliberately reports NO status, because it has not seen one.
@@ -746,22 +742,16 @@ async function runScriptedLifecyclePull(input: {
  * turn with "No LLM provider configured." before this stream could answer — the
  * exact defect this restores (#1919 AC3).
  *
- * Sequence (SAME shape a real content-editor turn produces, so the widget's
- * frame handling is exercised unchanged):
- *   - a sentinel-bearing text reply (→ `TEXT_MESSAGE_CONTENT`), always; and
- *   - on an edit intent, one `*_content_editor_run` tool_call (→
- *     `TOOL_CALL_START`, the widget's content-edit key that triggers the
- *     apply/reload) plus its tool_result.
+ * A sentinel-bearing text reply (→ `TEXT_MESSAGE_CONTENT`) is always streamed.
+ * Tool calls are only the ones a branch below names, each a tool the widget is
+ * offered. An edit request gets the text reply alone.
  * Intent is matched against the USER'S INSTRUCTIONS ONLY (never a prompt
- * template), mirroring `runScriptedStream`'s last-user-message matching. The CMS
- * (WordPress vs Drupal, → tool name + id key) is selected from the bound
- * assistant handle, the server-verified widget principal's own field — never a
- * model- or body-supplied value.
+ * template), mirroring `runScriptedStream`'s last-user-message matching.
  */
 export async function runScriptedWidgetAssistantTurn(input: {
   /** The end user's latest message (the editing instruction). */
   instructions: string;
-  /** The bound assistant handle ("wordpress" | "drupal" | …); selects the CMS. */
+  /** The bound assistant handle; the reply names it. */
   assistantHandle: string;
   onText: (chunk: string) => void;
   onToolCall: (call: { id: string; name: string }) => void;
@@ -774,24 +764,15 @@ export async function runScriptedWidgetAssistantTurn(input: {
    */
   callSelfMcpTool?: ScriptedSelfMcpDispatch;
 }): Promise<void> {
-  const isDrupal = input.assistantHandle.trim().toLowerCase() === "drupal";
-  const idKey: "postId" | "nodeId" = isDrupal ? "nodeId" : "postId";
-  const toolName = isDrupal
-    ? "drupal_content_editor_run"
-    : "wordpress_content_editor_run";
-  const cms = isDrupal ? "Drupal" : "WordPress";
-
   const reply =
-    `${UAT_SENTINEL}: deterministic test reply for ${cms}. ` +
+    `${UAT_SENTINEL}: deterministic test reply for ${input.assistantHandle}. ` +
     `You said: "${input.instructions.slice(0, 120)}".`;
   for (const chunk of reply.match(/[\s\S]{1,24}/g) ?? [reply]) {
     input.onText(chunk);
   }
 
-  // The LIFECYCLE PULL takes precedence over the edit stand-in when both could
-  // match ("update the review" is a review question, not a CMS edit), and it is
-  // reachable ONLY when the runtime injected a real dispatcher. A dispatcher
-  // that throws degrades to the plain text reply above — the honest outcome for
+  // The LIFECYCLE PULL is reachable ONLY when the runtime injected a real
+  // dispatcher. A dispatcher that throws degrades to the plain text reply above — the honest outcome for
   // a tool call that did not happen, and never a fabricated card.
   if (input.callSelfMcpTool && LIFECYCLE_PULL_INTENT.test(input.instructions)) {
     try {
@@ -808,9 +789,7 @@ export async function runScriptedWidgetAssistantTurn(input: {
   }
 
   // THE AGENT-RUN REFERENCE (cinatra#2683). Below the lifecycle branch because a
-  // lifecycle question is the more specific reading of a turn that is both — and
-  // above the CMS stand-in because naming a run is not an editing instruction,
-  // however many editing words surround it.
+  // lifecycle question is the more specific reading of a turn that is both.
   const namedRun = scriptedTurnNamesAgentRun(input.instructions);
   if (namedRun) {
     runScriptedAgentRunReference({
@@ -826,9 +805,7 @@ export async function runScriptedWidgetAssistantTurn(input: {
   // BELOW the two readings above, for the reason they give: a review question
   // and a run somebody already started are the more specific readings of a
   // sentence that could be taken as both, so every turn they claim keeps the
-  // answer it has today. ABOVE the CMS edit stand-in, because asking for an
-  // agent to be started is not an editing instruction however many editing
-  // words surround it — the same order the `/chat` arm uses.
+  // answer it has today — the same order the `/chat` arm uses.
   //
   // It exists so the widget host has a road to a run on a key-free stack at
   // all: with the pre-model reader gone the assistant is the only one, and here
@@ -856,28 +833,6 @@ export async function runScriptedWidgetAssistantTurn(input: {
       }
       return;
     }
-  }
-
-  if (EDIT_INTENT.test(input.instructions)) {
-    const id = randomUUID();
-    input.onToolCall({ id, name: toolName });
-    input.onToolResult({
-      id,
-      name: toolName,
-      result: JSON.stringify({
-        // The write-target id is the server-derived one at the real seam; the
-        // deterministic stand-in leaves it empty (the UAT asserts the round-trip
-        // + no-direct-egress, not a specific id).
-        [idKey]: "",
-        changes: [
-          {
-            field: "title",
-            before: "UAT seeded title",
-            after: "UAT seeded title (edited by the deterministic provider)",
-          },
-        ],
-      }),
-    });
   }
 }
 
@@ -970,22 +925,11 @@ function lastUserMessage(input: OrchestrateStreamInput): string {
   return "";
 }
 
-/**
- * Emit a deterministic stream for the UATs. Always streams a sentinel-bearing
- * text reply; when the prompt expresses an edit intent, also emits one
- * content-editor tool result (which the widget stream route maps to a `changes`
- * SSE frame), with `postId`/`nodeId` taken from the system-prompt CMS context.
- */
+/** This stream has no dispatcher, so it only emits the sentinel reply. */
 export async function runScriptedStream(input: OrchestrateStreamInput): Promise<void> {
   const system = input.system ?? "";
   const lastUser = lastUserMessage(input);
   const isDrupal = /Drupal context/i.test(system) || /\bnodeId:/.test(system);
-  const idKey = isDrupal ? "nodeId" : "postId";
-  const toolName = isDrupal
-    ? "drupal_content_editor_run"
-    : "wordpress_content_editor_run";
-  const idMatch = system.match(new RegExp(`${idKey}:\\s*([^\\n]*)`));
-  const idVal = (idMatch?.[1] ?? "").trim();
 
   try {
     input.onStepStart(1);
@@ -994,22 +938,6 @@ export async function runScriptedStream(input: OrchestrateStreamInput): Promise<
       `${isDrupal ? "Drupal" : "WordPress"}. You said: "${lastUser.slice(0, 120)}".`;
     for (const chunk of reply.match(/[\s\S]{1,24}/g) ?? [reply]) {
       input.onTextDelta(chunk);
-    }
-    if (EDIT_INTENT.test(lastUser)) {
-      input.onToolResult({
-        id: randomUUID(),
-        name: toolName,
-        result: JSON.stringify({
-          [idKey]: idVal,
-          changes: [
-            {
-              field: "title",
-              before: "UAT seeded title",
-              after: "UAT seeded title (edited by the deterministic provider)",
-            },
-          ],
-        }),
-      });
     }
     input.onStepEnd(1);
   } catch (err) {

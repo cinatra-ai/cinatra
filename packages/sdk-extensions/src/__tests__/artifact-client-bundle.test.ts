@@ -26,7 +26,7 @@ const DIGEST = "a".repeat(128);
 
 function tuple(over: Partial<AdmittedClientBundleTuple> = {}): AdmittedClientBundleTuple {
   return {
-    packageName: "@cinatra-ai/json-artifact",
+    packageName: "@example/structured-note-artifact",
     slot: "detail",
     digest: DIGEST,
     entry: "client/detail.js",
@@ -65,7 +65,7 @@ describe("externals allowlist", () => {
           HOST_DESIGN_TOKEN_MODULE,
           HOST_DESIGN_PRIMITIVES_MODULE,
         ],
-        inputBasePackages: ["@cinatra-ai/json-artifact"],
+        inputBasePackages: ["@example/structured-note-artifact"],
       }),
     ).toBeNull();
   });
@@ -82,7 +82,7 @@ describe("externals allowlist", () => {
   it("REJECTS a bundled/transitive React copy (react in the input set)", () => {
     const reason = checkClientBundleExternals({
       externals: [],
-      inputBasePackages: ["@cinatra-ai/json-artifact", "react"],
+      inputBasePackages: ["@example/structured-note-artifact", "react"],
     });
     expect(reason).toMatch(/bundled\/transitive React/);
   });

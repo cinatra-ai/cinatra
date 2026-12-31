@@ -37,10 +37,10 @@ describe("planPromotionEntry — the typed promotion road's entry (#3091)", () =
   it("runs the road for a pack that registered exactly one artifact type", () => {
     expect(
       planPromotionEntry({
-        ownedRegisteredTypes: ["@cinatra-ai/screenshot-artifact:screenshot"],
+        ownedRegisteredTypes: ["@example/page-capture-artifact:screenshot"],
         shipsDisplayForUnregisteredType: false,
       }),
-    ).toEqual({ kind: "run", typeId: "@cinatra-ai/screenshot-artifact:screenshot" });
+    ).toEqual({ kind: "run", typeId: "@example/page-capture-artifact:screenshot" });
   });
 
   it("REFUSES, by name, for a pack that ships a display for a type no package registers", () => {

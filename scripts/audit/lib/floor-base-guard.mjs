@@ -27,8 +27,8 @@
 // FAIL CLOSED. On a pull request's or a merge group's run (or whenever a base is
 // named) a base that cannot be read fails the gate with a line that names the reason: a flag-like
 // or malformed reference, a reference that does not resolve (a shallow
-// checkout), a floor file that is not on the base, a base copy that does not
-// parse. The guard never passes in silence.
+// checkout), a floor file that is not on the base or cannot be read there, a
+// base copy that does not parse. The guard never passes in silence.
 //
 // A CHECKOUT OF ONE COMMIT. A workflow whose checkout takes one commit has no
 // base branch in it. When the base came from the pull request's base branch
@@ -209,11 +209,15 @@ export function extraHeaderKeys(repoRoot) {
  * The `-c` arguments that make the guard's fetch anonymous whatever the
  * checkout left in its configuration: no credential helper, no askpass
  * program, no extra header (an empty value resets git's list of extra
- * headers), for `http.extraheader` and for every address-scoped key.
+ * headers), for `http.extraheader` and for every address-scoped key. They also
+ * ask for protocol version 2, whatever the machine is set to: over HTTP, version
+ * 0 takes .git/shallow.lock in a process that is still there when a fetch ends
+ * at its time limit, and the next attempt fails on that lock (cinatra#8226).
  */
 export function anonymousFetchArgs(repoRoot) {
   const args = ["-c", "credential.helper=", "-c", "core.askPass=", "-c", "http.extraheader="];
   for (const key of extraHeaderKeys(repoRoot)) args.push("-c", `${key}=`);
+  args.push("-c", "protocol.version=2");
   return args;
 }
 
@@ -324,7 +328,9 @@ function anonymousFetch({ repoRoot, remote, url, args, timeoutMs, check = () => 
       execFileSync(
         "git",
         [...anonymous, "fetch", depthArg, "--no-tags", "--no-write-fetch-head", "--quiet", remote, ...rest],
-        { cwd: repoRoot, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: timeoutMs, killSignal: "SIGKILL" },
+        // At the limit git gets SIGTERM (the default) and removes its lock files; after a SIGKILL
+        // .git/shallow.lock stays and the next attempt fails on it.
+        { cwd: repoRoot, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: timeoutMs },
       );
       check();
       return { ok: true, attempts: attempt, reasons };
@@ -505,21 +511,39 @@ function unresolvedReason(ref) {
 
 /**
  * The text of `path` (repo-relative, forward slashes) at `ref`.
- * Returns `{ ok: true, text }` or `{ ok: false, reason }`.
+ * Returns `{ ok: true, text }` or `{ ok: false, reason }`. The reason says that
+ * the file "is not on the base" only when git lists the commit's tree and the
+ * path is not in it (`isNotOnBase`); a read that fails "cannot be read".
  */
 export function readFileAtBase(repoRoot, ref, path) {
   if (!refResolves(repoRoot, ref)) return { ok: false, reason: unresolvedReason(ref) };
+  const git = (args) =>
+    execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: BASE_FLOOR_MAX_BYTES });
   try {
-    const text = execFileSync("git", ["show", `${ref}:${path}`], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: BASE_FLOOR_MAX_BYTES,
-    });
-    return { ok: true, text };
+    if (git(["--literal-pathspecs", "ls-tree", "--full-tree", "--name-only", "-z", ref, "--", path]) === "") {
+      return { ok: false, reason: `${path} is not on the base "${ref}"` };
+    }
+    return { ok: true, text: git(["show", `${ref}:${path}`]) };
   } catch {
-    return { ok: false, reason: `${path} is not on the base "${ref}"` };
+    return { ok: false, reason: `${path} cannot be read on the base "${ref}"` };
   }
+}
+
+/** True when `read`, an answer of `readFileAtBase`, says that the base does not hold the file. */
+export function isNotOnBase(read) {
+  return !read.ok && read.reason.includes("is not on the base");
+}
+
+/**
+ * True when a change brings in the list `list`: the base does not hold it, and
+ * does not hold the gate's own `script` either. With `unnamed`, a script on the
+ * base that does not name the list counts as well: the gate stood there before
+ * the list. A list or a script that cannot be read is never an introduction.
+ */
+export function introducesList(repoRoot, ref, { list, script, unnamed = false }) {
+  if (!isNotOnBase(readFileAtBase(repoRoot, ref, list))) return false;
+  const gate = readFileAtBase(repoRoot, ref, script);
+  return gate.ok ? unnamed && !gate.text.includes(list) : isNotOnBase(gate);
 }
 
 /** True when `value` has the declared shape: "array", "object" or `{ arrayAt: key }`. */
@@ -693,9 +717,9 @@ export function compareFloorWithBase({ gate, envVar, floorPath, headFloor, parse
 
   function judgeAt(ref, said) {
     let read = readFileAtBase(repoRoot, ref, floorPath);
-    if (!read.ok && baseFallbackPath && baseFallbackPath !== floorPath) {
+    if (isNotOnBase(read) && baseFallbackPath && baseFallbackPath !== floorPath) {
       const older = readFileAtBase(repoRoot, ref, baseFallbackPath);
-      if (older.ok) read = older;
+      if (!isNotOnBase(older)) read = older;
     }
     if (!read.ok) return { ...unreadable(read.reason, ref), ...(fetched ? { fetched } : {}) };
     let baseFloor;

@@ -275,8 +275,8 @@ export function readAnthropicMcpMode(): "native" | "function-tools" {
  * has exactly one remedy — flip this setting to `"native"` — and until now
  * nothing anywhere could perform it: the connector's `cinatra.configSchema`
  * declares no `mcpMode` field (so its settings surface cannot render one), and
- * the host's legacy `setAnthropicMcpModeAction` is a documented stub that
- * writes nothing. So the failure's fix-forward named a control that does not
+ * no host settings action writes that setting.
+ * So the failure's fix-forward named a control that does not
  * exist, which is worse than the reported symptom (that admin routes redirect
  * back into the wizard during setup): exempting a settings route from that
  * redirect would land the operator on a page that still cannot perform the

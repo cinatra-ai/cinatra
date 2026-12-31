@@ -29,7 +29,7 @@ beforeEach(() => {
 
 describe("readLlmRequirementFromMount (cinatra#1062)", () => {
   it("returns the validated metadata.cinatra.llm block for an in-repo agent", async () => {
-    writeOas("media-transcript-agent", {
+    writeOas("recording-notes-agent", {
       component_type: "Flow",
       metadata: {
         cinatra: {
@@ -43,7 +43,7 @@ describe("readLlmRequirementFromMount (cinatra#1062)", () => {
       },
     });
     await expect(
-      readLlmRequirementFromMount("@cinatra-ai/media-transcript-agent", "0.1.3"),
+      readLlmRequirementFromMount("@cinatra-ai/recording-notes-agent", "0.1.3"),
     ).resolves.toEqual({
       preferredProvider: "gemini",
       preferredModel: "gemini-3.5-flash",
@@ -59,9 +59,9 @@ describe("readLlmRequirementFromMount (cinatra#1062)", () => {
   it("resolves an operator/third-party-vendor agent's own mounted OAS (multi-vendor, cinatra#1196)", async () => {
     // Same slug as a first-party agent, but published under an operator vendor.
     // Pre-#1196 the `@cinatra-ai`-only regex rejected this before any read; now
-    // the shared resolver derives `<mount>/marcushorndt-local/media-transcript-agent/
+    // the shared resolver derives `<mount>/marcushorndt-local/recording-notes-agent/
     // cinatra/oas.json` from the package's OWN vendor scope.
-    writeVendorOas("marcushorndt-local", "media-transcript-agent", {
+    writeVendorOas("marcushorndt-local", "recording-notes-agent", {
       component_type: "Flow",
       metadata: {
         cinatra: {
@@ -70,7 +70,7 @@ describe("readLlmRequirementFromMount (cinatra#1062)", () => {
       },
     });
     await expect(
-      readLlmRequirementFromMount("@marcushorndt-local/media-transcript-agent", "0.1.0"),
+      readLlmRequirementFromMount("@marcushorndt-local/recording-notes-agent", "0.1.0"),
     ).resolves.toEqual({ preferredProvider: "openai", preferredModel: "gpt-5.5" });
   });
 

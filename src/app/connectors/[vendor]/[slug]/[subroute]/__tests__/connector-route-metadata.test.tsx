@@ -6,6 +6,7 @@ import type { ActorContext } from "@/lib/authz/actor-context";
 
 const ports = vi.hoisted(() => ({
   catalog: vi.fn(), policy: vi.fn(), card: vi.fn(), redirect: vi.fn(), actor: vi.fn(),
+  render: vi.fn(), activeInstall: vi.fn(),
 }));
 vi.mock("@/lib/auth-session", () => ({ getActorContext: ports.actor }));
 vi.mock("@/lib/connectors-registry.server", () => ({
@@ -17,8 +18,9 @@ vi.mock("@/lib/connector-policy", () => ({ enforceConnectorPolicy: ports.policy 
 vi.mock("@/lib/extension-install-resolution", () => ({
   resolveRuntimeConnectorCardRecord: ports.card,
   resolveRuntimeConnectorUiRecord: async () => null,
-  resolveActiveInstallForActor: async () => null,
-  resolveActiveInstallIdForActor: async () => null,
+  resolveActiveInstallForActor: ports.activeInstall,
+  resolveActiveInstallIdForActor: async (packageName: string, actor: unknown) =>
+    (await ports.activeInstall(packageName, actor))?.id ?? null,
 }));
 vi.mock("@/lib/connector-setup-redirect", () => ({ resolveConnectorSetupRedirect: ports.redirect }));
 vi.mock("@/lib/connector-readiness.server", () => ({}));
@@ -33,7 +35,7 @@ vi.mock("@/lib/extension-version-keyed-serving", () => ({ resolveVersionKeyedUiA
 vi.mock("@/lib/extension-schema-config", () => ({ requiresRebuildState: () => ({ message: "Rebuild" }) }));
 // Keep page identity, policy decisions, metadata and crumb publication real;
 // use its existing error surface so rendering unrelated setup forms is unnecessary.
-vi.mock("@/lib/connector-ui-render", () => ({ chooseConnectorUiRender: () => ({ kind: "invalid-schema-config" }) }));
+vi.mock("@/lib/connector-ui-render", () => ({ chooseConnectorUiRender: ports.render }));
 vi.mock("@/lib/connector-readiness-action", () => ({ recheckConnectorReadiness: vi.fn() }));
 vi.mock("@/components/extensions/schema-config-connector-setup", () => ({ SchemaConfigConnectorSetup: () => null }));
 vi.mock("@/components/extensions/connector-status-probe-card", () => ({ ConnectorStatusProbeCard: () => null }));
@@ -49,10 +51,13 @@ vi.mock("next/navigation", () => ({
 
 import Page, { generateMetadata } from "../page";
 import { CrumbContributions } from "@/components/crumb-contributions";
+import { ConnectionSharingSection } from "@/components/extensions/connection-sharing-section";
+import { CONNECTOR_DESCRIPTORS } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 
+// The display names are ones that no formatting of a slug can give.
 const actor: ActorContext = { principalType: "HumanUser", principalId: "reader", authSource: "ui", policyVersion: "v2" };
-const catalog = { packageId: "@cinatra-ai/openai-connector", vendor: "cinatra-ai", slug: "openai-connector", displayName: "OpenAI", setupSubroute: "setup" };
-const runtime = { packageName: "@cinatra-ai/google-appointment-schedules-connector", vendor: "cinatra-ai", slug: "google-appointment-schedules-connector", displayName: "Google Appointment Schedules" };
+const catalog = { packageId: "@example/mailbox-connector", vendor: "example", slug: "mailbox-connector", displayName: "Postroom & Co.", setupSubroute: "setup" };
+const runtime = { packageName: "@example/booking-slots-connector", vendor: "example", slug: "booking-slots-connector", displayName: "Desk Diary (Northwind)" };
 const paramsFor = (entry = catalog, overrides: Partial<{ vendor: string; slug: string; subroute: string }> = {}) => ({ vendor: entry.vendor, slug: entry.slug, subroute: "setup", ...overrides });
 const rootLayout = readFileSync(join(process.cwd(), "src/app/layout.tsx"), "utf8");
 const rootTemplate = rootLayout.match(/template:\s*"([^"]+)"/)![1];
@@ -74,11 +79,13 @@ beforeEach(() => {
   ports.policy.mockReturnValue({ allowed: true });
   ports.card.mockResolvedValue(null);
   ports.redirect.mockResolvedValue({ kind: "not-found" });
+  ports.render.mockReturnValue({ kind: "invalid-schema-config" });
+  ports.activeInstall.mockResolvedValue(null);
 });
 
 describe("connector metadata and page share an authorized identity", () => {
   it("uses the root template once for a catalog connector", async () => {
-    expect(await titleFor(paramsFor())).toBe("OpenAI | Cinatra");
+    expect(await titleFor(paramsFor())).toBe("Postroom & Co. | Cinatra");
     expect(ports.policy).toHaveBeenCalledWith(catalog.packageId, actor, "read");
     expect(ports.card).not.toHaveBeenCalled();
   });
@@ -86,7 +93,7 @@ describe("connector metadata and page share an authorized identity", () => {
     ports.catalog.mockReturnValue(undefined);
     ports.card.mockResolvedValue(runtime);
     const params = { vendor: runtime.vendor, slug: runtime.slug, subroute: "setup" };
-    expect(await titleFor(params)).toBe("Google Appointment Schedules | Cinatra");
+    expect(await titleFor(params)).toBe("Desk Diary (Northwind) | Cinatra");
     const page = await Page({ params: Promise.resolve(params) });
     expect(publishedEntries(page)).toContainEqual({ prefix: `/connectors/${params.vendor}/${params.slug}/setup`, label: runtime.displayName });
     expect(ports.card).toHaveBeenCalledWith(runtime.packageName, actor);
@@ -94,8 +101,8 @@ describe("connector metadata and page share an authorized identity", () => {
   });
   it("publishes the catalog name for the connector and its own four-segment route", async () => {
     const page = await Page({ params: Promise.resolve(paramsFor()) });
-    expect(publishedEntries(page)).toContainEqual({ prefix: "/connectors/cinatra-ai/openai-connector", label: "OpenAI" });
-    expect(publishedEntries(page)).toContainEqual({ prefix: "/connectors/cinatra-ai/openai-connector/setup", label: "OpenAI" });
+    expect(publishedEntries(page)).toContainEqual({ prefix: "/connectors/example/mailbox-connector", label: "Postroom & Co." });
+    expect(publishedEntries(page)).toContainEqual({ prefix: "/connectors/example/mailbox-connector/setup", label: "Postroom & Co." });
   });
   it.each([
     ["wrong vendor", { vendor: "someone-else" }],
@@ -136,5 +143,38 @@ describe("connector metadata and page share an authorized identity", () => {
     expect(await titleFor(params)).toBe("Not found | Cinatra");
     await expect(Page({ params: Promise.resolve(params) })).rejects.toThrow("NOT_FOUND");
     expect(ports.redirect).not.toHaveBeenCalled();
+  });
+});
+
+describe("a connector draws its own setup page", () => {
+  it("adds only the crumbs and Sharing around a connector's own setup page, whichever connector of the catalog it is", async () => {
+    // red-first-expect: the application draws nothing inside a connector's setup page
+    // Each name of the real catalog in turn, with one identity throughout: the slug,
+    // the package id and the only active install belong to it. The connector brings
+    // its own page, here a stand-in; a page made from a config schema is not read.
+    const SetupPage = () => null;
+    const names = new Map<unknown, string>([
+      [CrumbContributions, "crumbs"], [SetupPage, "the connector's page"], [ConnectionSharingSection, "Sharing"],
+    ]);
+    ports.render.mockReturnValue({ kind: "bundled-react" });
+    const drawn: Record<string, string[]> = {};
+    for (const { packageId, slug, displayName } of CONNECTOR_DESCRIPTORS) {
+      const installed = { ...catalog, vendor: packageId.slice(1).split("/")[0], packageId, slug, displayName };
+      ports.catalog.mockImplementation((asked: string) =>
+        asked === slug ? { ...installed, loadSetupPage: async () => ({ default: SetupPage }) } : undefined,
+      );
+      ports.activeInstall.mockImplementation(async (packageName: string) =>
+        packageName === packageId ? { id: "install-1", version: "1.0.0", isDefault: true } : null,
+      );
+      const page = await Page({ params: Promise.resolve(paramsFor(installed)) });
+      const children = [(page as { props: { children: ReactNode } }).props.children].flat();
+      drawn[slug] = children.map((child) => (isValidElement(child) && names.get(child.type)) || "something else");
+      const setupPage = children.find((child) => isValidElement(child) && child.type === SetupPage);
+      if (setupPage) expect(setupPage).toMatchObject({ props: { packageId, slug } });
+    }
+    expect(CONNECTOR_DESCRIPTORS.length).toBeGreaterThan(1);
+    expect(drawn, "the application draws nothing inside a connector's setup page").toEqual(
+      Object.fromEntries(CONNECTOR_DESCRIPTORS.map(({ slug }) => [slug, ["crumbs", "the connector's page", "Sharing"]])),
+    );
   });
 });

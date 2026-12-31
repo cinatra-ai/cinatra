@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   DECLARATION_FILE_RE, FIXTURE_OR_TEST_HELPER_MODULE_RE, JOB_NAMES_FILE, PRODUCT_ROOTS,
-  exactStringLiterals, fixedTextPieces, isProductFile, manifestSkillNames,
+  fixedTextPieces, isProductFile, manifestSkillNames,
   readCoreToolRegistrations, walkProductFiles,
 } from "../ci/core-extension-border-gate.mjs";
 import { LOCK_FILES, packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
@@ -23,7 +23,7 @@ export const RECORDED_REL = "scripts/audit/core-declared-value-gate.recorded.jso
 export const GATE_REL = "scripts/audit/core-declared-value-gate.mjs";
 const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
 const TAG = "[core-declared-value]";
-const STAGE = 3;
+const STAGE = 4;
 const keyOf = ({ kind, file, value }) => `${kind} :: ${file} :: ${value}`;
 const nonempty = (s) => typeof s === "string" && s.length > 0;
 const nonblank = (s) => nonempty(s) && s.trim() !== "";
@@ -130,18 +130,23 @@ export async function scan(root, entries = []) {
 
 /** Every place where an id stands as a whole word. Each id is searched by
  * itself, so a match never hides one that starts inside it. A place inside a
- * longer one is dropped. Places that only overlap both count. */
-function wordPlaces(text, ids) {
+ * longer one is dropped. Places that only overlap both count. `part` says on which sides of
+ * the text a substitution stands. An id that touches one, or stands a point away from it, is not a
+ * whole word: the value may go on there. */
+function wordPlaces(text, ids, part) {
   const left = /(?<![\p{L}\p{Nd}_-]|[\p{L}\p{Nd}]\.)/uy;
   const right = /(?![\p{L}\p{Nd}_-]|\.[\p{L}\p{Nd}])/uy;
   const holds = (pattern, at) => {
     pattern.lastIndex = at;
     return pattern.test(text);
   };
+  const touches = (between) => between === "" || between === ".";
+  const continued = (from, to) => (part?.before && touches(text.slice(0, from))) || (part?.after && touches(text.slice(to)));
   const places = [];
   for (const value of ids) {
     for (let index = text.indexOf(value); index !== -1; index = text.indexOf(value, index + 1)) {
-      if (holds(left, index) && holds(right, index + value.length)) places.push({ value, index });
+      const end = index + value.length;
+      if (holds(left, index) && holds(right, end) && !continued(index, end)) places.push({ value, index });
     }
   }
   places.sort((a, b) => a.index - b.index || b.value.length - a.value.length);
@@ -153,29 +158,57 @@ function wordPlaces(text, ids) {
   });
 }
 
-function modelReader(models, entries) {
+/** For each file, the recorded values of a kind that no pack declares any more. */
+function onlyRecorded(entries, wanted, declared) {
   const extra = new Map();
   for (const { kind, file, value } of entries) {
-    if (kind !== "model id" || models.has(value)) continue;
+    if (kind !== wanted || declared.has(value)) continue;
     if (!extra.has(file)) extra.set(file, new Set());
     extra.get(file).add(value);
   }
+  return extra;
+}
+
+/** The line of a place in a piece, or the line where the piece starts if escapes change its text. */
+const lineIn = ({ value, line, multiline }, at) => multiline ? line + value.slice(0, at).split(/\r\n?|\n/).length - 1 : line;
+
+function modelReader(models, entries) {
+  const extra = onlyRecorded(entries, "model id", models);
   const plain = /^[\p{L}\p{Nd}]+$/u;
   const words = (ids) => ids.filter((id) => !plain.test(id));
   const declared = words([...models.keys()]);
   return function* (file, pieces) {
     const recorded = extra.get(file);
     const ids = recorded ? words([...models.keys(), ...recorded]) : declared;
-    for (const { value, line, multiline, written } of pieces) {
+    for (const piece of pieces) {
+      const { value, line, written, part } = piece;
       const trimmed = value.trim();
-      const lineAt = (i) => multiline ? line + value.slice(0, i).split(/\r\n?|\n/).length - 1 : line;
-      if (!written) {
+      const lineAt = (i) => lineIn(piece, i);
+      if (part) {
+        for (const place of written ? wordPlaces(value, ids, part) : []) yield { value: place.value, line: lineAt(place.index) };
+      } else if (!written) {
         // A tagged template not written as it reads counts only as its whole text, untrimmed.
         if (models.has(value) || recorded?.has(value)) yield { value, line };
       } else if ((models.has(trimmed) || recorded?.has(trimmed)) && plain.test(trimmed)) {
         yield { value: trimmed, line: lineAt(value.indexOf(trimmed)) };
       } else {
         for (const place of wordPlaces(value, ids)) yield { value: place.value, line: lineAt(place.index) };
+      }
+    }
+  };
+}
+
+/** A skill name counts as a whole text, or as a whole word in a fixed part of a template. */
+function skillReader(skills, entries, jobs) {
+  const extra = onlyRecorded(entries, "skill name", skills);
+  return function* (file, pieces) {
+    const names = [...skills.keys(), ...(extra.get(file) ?? [])].filter((name) => !jobs.has(name));
+    for (const piece of pieces) {
+      const { value, line, written, part } = piece;
+      if (!part) {
+        if (!jobs.has(value)) yield { value, line };
+      } else if (written) {
+        for (const place of wordPlaces(value, names, part)) yield { value: place.value, line: lineIn(piece, place.index) };
       }
     }
   };
@@ -210,6 +243,7 @@ function scanFiles(root, entries, declared) {
   }
   const excluded = new Set(["fixtures", "test-support", "mocks", "e2e"]);
   const readModels = modelReader(models, entries);
+  const readSkills = skillReader(skills, entries, jobs);
   const accept = (name) => isProductFile(name) || name.endsWith(".json");
   const files = PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(root, dir), [], root, accept))
     .map((path) => relative(root, path).split(sep).join("/"))
@@ -221,12 +255,15 @@ function scanFiles(root, entries, declared) {
       add("model id", file, value, line, models.get(value));
     }
     if (file.endsWith(".json")) continue;
-    for (const { value, line } of pieces) {
-      if (!jobs.has(value)) add("skill name", file, value, line, skills.get(value));
-      for (const match of matchingPersonas(value)) add("persona", file, match, line, declared.personas.get(match));
+    const whole = pieces.filter((piece) => !piece.part);
+    for (const { value, line } of readSkills(file, pieces)) add("skill name", file, value, line, skills.get(value));
+    for (const piece of pieces) {
+      for (const match of matchingPersonas(piece.value)) {
+        add("persona", file, match, lineIn(piece, piece.value.indexOf(match)), declared.personas.get(match));
+      }
     }
     for (const { value, owners } of tools.get(file) ?? []) {
-      add("tool prefix", file, value, pieces.find((t) => t.value === value)?.line ?? 1, owners);
+      add("tool prefix", file, value, whole.find((t) => t.value === value)?.line ?? 1, owners);
     }
     tools.delete(file);
   }
@@ -274,13 +311,12 @@ function parseBaseList(text) {
   return parseList(text);
 }
 
-function stoodAtBase({ repoRoot, ref }, { kind, file, value, count }, readModels) {
+function stoodAtBase({ repoRoot, ref }, { kind, file, value, count }, readers) {
   if (!ref || kind === "tool prefix" || kind === "persona") return false;
   const r = readFileAtBase(repoRoot, ref, file);
   if (!r.ok) return false;
   try {
-    const source = { file, text: r.text };
-    const matches = kind === "model id" ? readModels(file, fixedTextPieces(source)) : exactStringLiterals(source);
+    const matches = readers[kind](file, fixedTextPieces({ file, text: r.text }));
     return [...matches].filter((t) => t.value === value).length >= count;
   } catch {
     return false;
@@ -310,7 +346,11 @@ function movedPins({ repoRoot, ref }, pinned) {
 export function recordedGrowth(base, head, found, lines, jobs) {
   let moved;
   // The base is read with the ids it records too, so an id it held whole is not read as a shorter one.
-  const readModels = modelReader(found.models, [...head.entries, ...base.entries]);
+  const entries = [...head.entries, ...base.entries];
+  const readers = {
+    "model id": modelReader(found.models, entries),
+    "skill name": skillReader(found.skills, entries, found.jobs),
+  };
   function admitted(e) {
     if (e.kind === "skill name") {
       if (!jobs) {
@@ -319,7 +359,7 @@ export function recordedGrowth(base, head, found, lines, jobs) {
       }
       if (jobs.has(e.value)) return false;
     }
-    if (!stoodAtBase(base, e, readModels)) return false;
+    if (!stoodAtBase(base, e, readers)) return false;
     if (found.notRead.length) {
       lines.push(`${TAG} ${keyOf(e)}: check out the unread packs: ${found.notRead.join(", ")}`);
       return false;

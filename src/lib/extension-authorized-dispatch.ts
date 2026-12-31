@@ -37,10 +37,13 @@ import { dispatchPlannedExtensionMcpTool, wrapExtensionToolResult } from "@/lib/
  * Dispatch ONE extension primitive at the EXACT identity that was authorized,
  * refusing rather than crossing versions. Returns the same MCP envelope the
  * captured wrapper returns, so the caller's result handling is unchanged.
+ * `beforeHandler` is asked right before the handler runs, after the last wait: it
+ * throws when the call may not start any more (cinatra#6470).
  */
 export async function dispatchAuthorizedExtensionPrimitive(
   target: PrimitiveDispatchTarget,
   input: unknown,
+  beforeHandler?: () => void,
 ): Promise<unknown> {
   // cinatra#3745: WHAT IS AUTHORIZED IS WHAT RUNS. The target carries the
   // registration object whose declaration was planned (and, for an extension,
@@ -69,6 +72,7 @@ export async function dispatchAuthorizedExtensionPrimitive(
         name: registration.name,
         version: target.version,
         registration: registration as RetainedVersionKeyedMcpTool,
+        beforeHandler,
       },
       input,
     );
@@ -91,7 +95,8 @@ export async function dispatchAuthorizedExtensionPrimitive(
   // THE DEFAULT CAN MOVE UNDER ITS OWN NAME (codex round-2 #1). The authorized
   // registration's own resolved version must still be the authorized version
   // (a defensive check: the target was stamped from this object).
-  const servingVersion = tool.resolvedVersion ?? UNRESOLVED_EXTENSION_VERSION;
+  // The image's copy of a package states the version of its loaded identity (cinatra#6880).
+  const servingVersion = tool.resolvedVersion ?? tool.loadedIdentity?.version ?? UNRESOLVED_EXTENSION_VERSION;
   if (servingVersion !== target.version) {
     throw new Error(
       `[mcp] "${target.name}" was admitted at ${target.packageName}@${target.version} but the ` +
@@ -99,7 +104,7 @@ export async function dispatchAuthorizedExtensionPrimitive(
         "across versions",
     );
   }
-  const raw = await dispatchPlannedExtensionMcpTool({ expected: "default", tool }, input);
+  const raw = await dispatchPlannedExtensionMcpTool({ expected: "default", tool, beforeHandler }, input);
   return wrapExtensionToolResult(raw);
 }
 

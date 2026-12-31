@@ -295,7 +295,7 @@ export function MatchesCronPicker({ initial }: { initial: ScheduleSnapshot }) {
   }
 
   return (
-    <Collapsible className="rounded-card border border-line bg-surface px-4 py-3">
+    <Collapsible data-corner="box" className="rounded-xl border border-line bg-surface px-4 py-3">
       <CollapsibleTrigger asChild>
         <Button type="button" variant="ghost" size="sm" className="-mx-2">
           <span>{summary}</span>

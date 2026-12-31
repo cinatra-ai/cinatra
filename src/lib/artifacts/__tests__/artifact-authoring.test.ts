@@ -75,6 +75,9 @@ vi.mock("../artifact-retention", () => ({
 vi.mock("../artifact-extension-access", () => ({
   canAccessArtifactExtension: async () => true,
 }));
+// The generated map of declared names depends on the extensions on disk. Here no
+// extension declares one, so the label follows from the id.
+vi.mock("@/lib/generated/artifact-kind-labels", () => ({ GENERATED_ARTIFACT_KIND_LABELS: {} }));
 // WARN-phase declarative dedupe (cinatra#923) — advisory ledger surface.
 vi.mock("../materialization-ledger", () => ({
   restampReusedRevision: restampReusedRevisionMock,
@@ -619,7 +622,7 @@ describe("getArtifactExtension", () => {
     );
     expect(view).not.toBeNull();
     if (!view) return;
-    expect(view.label).toBe("marketing-icp");
+    expect(view.label).toBe("Marketing Icp Artifact");
     expect(view.authoringSkillIds).toEqual([
       "@cinatra-ai/marketing-icp-artifact:marketing-icp-author",
     ]);

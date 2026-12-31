@@ -24,7 +24,7 @@ const wrote = (typeLabel: string, title = `A headline for ${typeLabel}`): RunMad
   artifactId: `id-${typeLabel}`,
   title,
   href: `/artifacts/id-${typeLabel}`,
-  extension: "@cinatra-ai/markdown-artifact",
+  extension: "@example/plain-note-artifact",
   typeLabel,
   revision: 1,
   mime: "text/markdown",

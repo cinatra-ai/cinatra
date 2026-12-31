@@ -26,6 +26,8 @@ import * as pacoteImpl from "pacote";
 import { c as tarCreate } from "tar";
 import { requireVerdaccioToken, type VerdaccioConfig } from "./config";
 import { licenseEntryText } from "@cinatra-ai/extensions/license-detection";
+import { llmRequirementsFromFlow, UnreadableNeed } from "../../../extensions/check/src/llm-requirements.mjs";
+import { placeInFolder } from "../../../extensions/check/src/package-files.mjs";
 import { createRedactingPacote, ensureConfig, registryScopedAuthOptions } from "@cinatra-ai/registries";
 
 /**
@@ -37,7 +39,7 @@ import { createRedactingPacote, ensureConfig, registryScopedAuthOptions } from "
  */
 const pacote = createRedactingPacote(pacoteImpl);
 import { buildRegistryAuthArgs } from "./cli-flags";
-import { buildAgentPackageFiles, type BuildAgentPackageInput } from "./package-files";
+import { buildAgentPackageFiles, publishedSdkAbiRange, type BuildAgentPackageInput } from "./package-files";
 import { compileOasAgentJson } from "../oas-compiler";
 import {
   ARTIFACT_PRODUCES_ENFORCEMENT,
@@ -246,14 +248,10 @@ export function assertDeclaredLogoShips({
         `no other format is read. Point the declaration at an SVG asset, or remove it.`,
     );
   }
-  const abs = path.resolve(packageRoot, logo);
-  const rootWithSep = path.resolve(packageRoot) + path.sep;
-  if (abs.startsWith(rootWithSep)) {
-    // Fold to the walker's POSIX relPath form for the lookup only — the value
-    // PUBLISHED is still the author's verbatim string.
-    const rel = path.relative(packageRoot, abs).split(path.sep).join("/");
-    if (relPaths.includes(rel)) return;
-  }
+  // `rel` has the walker's POSIX relPath form, for the lookup only — the value
+  // PUBLISHED is still the author's verbatim string.
+  const { inside, rel } = placeInFolder(packageRoot, logo);
+  if (inside && relPaths.includes(rel)) return;
   throw new Error(
     `${packageName}: cinatra.logo "${logo}" does not resolve to a file that ships in the published package ` +
       `(the publishable file set excludes generated dirs like dist/build/out, symlinks, and .env* files). ` +
@@ -442,6 +440,38 @@ export async function isVersionPublished(
   }
 }
 
+/** cinatra#8339: the refusal of a package with a literal key in one of its files. */
+class PackageKeyRefusal extends Error {
+  override name = "PackageKeyRefusal";
+}
+
+/** The kinds of the literal keys in one packed file, one for each finding of the search that all tools share: over the flow, and over the lines of every other file. Null for a flow that cannot be read. */
+async function keyKindsInFile(name: string, text: string): Promise<string[] | null> {
+  const { detectCredentialPattern, scanOasForLiteralSecrets } = await import("../validate-agent-json");
+  if (name !== "cinatra/oas.json") return text.split("\n").flatMap((line) => detectCredentialPattern(line) ?? []);
+  try {
+    // A finding ends with the name of its kind, behind the last "=".
+    return scanOasForLiteralSecrets(JSON.parse(text) as Record<string, unknown>).map((f) => f.message.slice(f.message.lastIndexOf("=") + 1));
+  } catch {
+    return null;
+  }
+}
+
+/** Throws a `PackageKeyRefusal` when that search finds a literal key in a packed file or the flow cannot be read. It names the file, the number of findings and their kinds, and holds no text of the package: a name in it can be a key too. */
+async function refuseKeysInPackedFiles(files: Record<string, string>): Promise<void> {
+  const problems: string[] = [];
+  for (const [name, text] of Object.entries(files)) {
+    const kinds = await keyKindsInFile(name, text);
+    if (kinds === null) problems.push(`${name} could not be searched`);
+    else if (kinds.length > 0) problems.push(`${name} has ${kinds.length} finding${kinds.length === 1 ? "" : "s"} (${[...new Set(kinds)].join(", ")})`);
+  }
+  if (problems.length === 0) return;
+  throw new PackageKeyRefusal(
+    `the package was searched for literal credentials and nothing was sent to the registry: ${problems.join("; ")}. Move credentials to /settings/connections (Nango).`,
+  );
+}
+
+/** Throws a `PackageKeyRefusal`, before the registry is asked or written, when the search finds a literal key in a file of the package (cinatra#8339). */
 export async function publishAgentPackage(
   input: PublishAgentPackageInput,
   config?: VerdaccioConfig,
@@ -452,6 +482,7 @@ export async function publishAgentPackage(
 ): Promise<PublishAgentPackageResult> {
   const resolvedConfig = ensureConfig(config, "publishAgentPackage");
   const packageFiles = buildAgentPackageFiles(input, resolvedConfig);
+  await refuseKeysInPackedFiles(packageFiles.files);
 
   if (await isVersionPublished(resolvedConfig, packageFiles.packageName, packageFiles.packageVersion)) {
     return {
@@ -730,9 +761,8 @@ export async function publishAgentPackageFromGitDir(
   // Carry the source `cinatra.consumes` declarations through the generated
   // distribution manifest (same reasoning as `produces` above: this path
   // BUILDS a fresh cinatra block, so an un-carried field is lost on publish).
-  // Losing it would erase a capability-binding claim the host enforces — the
-  // pm-work-store PM-seat gate (cinatra#1032 deliverable 3) reads
-  // `cinatra.consumes` from the INSTALLED manifest. ONE truth source, FAIL
+  // Losing it would erase a capability-binding claim of the INSTALLED
+  // manifest (cinatra#1032 deliverable 3). ONE truth source, FAIL
   // LOUD: the SDK parser (parseConsumedPrimitives) validates — a malformed
   // block ABORTS the publish (silently dropping or laundering a
   // capability-binding claim is exactly the failure mode the field closes).
@@ -791,6 +821,15 @@ export async function publishAgentPackageFromGitDir(
   const vendor = carryManifestVendor(gitPkgJson);
   const changelog = input.changelog?.trim() || undefined;
 
+  // Read from the flow that ships, never from the source manifest (cinatra#7022).
+  let llmRequirements: ReturnType<typeof llmRequirementsFromFlow>;
+  try {
+    llmRequirements = llmRequirementsFromFlow(gitAgentJson);
+  } catch (err) {
+    if (!(err instanceof UnreadableNeed)) throw err;
+    throw new Error(`publishAgentPackageFromGitDir: a need in the flow of ${packageName}@${packageVersion} cannot be read: ${err.message}`, { cause: err });
+  }
+
   // Build distribution-format package.json (satisfies AgentPackageManifest schema)
   const distManifest: Record<string, unknown> = {
     name: packageName,
@@ -828,6 +867,8 @@ export async function publishAgentPackageFromGitDir(
       // survive the rebuild — same class of fix, same rebuild site as logo.
       ...(displayName !== undefined ? { displayName } : {}),
       ...(vendor !== undefined ? { vendor } : {}),
+      ...(llmRequirements.length > 0 ? { llmRequirements } : {}),
+      sdkAbiRange: publishedSdkAbiRange((gitPkgJson.cinatra as Record<string, unknown> | undefined)?.sdkAbiRange),
       // The release note the publisher supplied. It no longer lives in a root
       // agent.json; the registry read (`toSummary`) takes it from this block.
       ...(changelog !== undefined ? { changelog } : {}),
@@ -1153,6 +1194,8 @@ export async function publishExtensionPackageFromDir(
     publishConfig: { registry: resolvedConfig.registryUrl },
     cinatra: {
       ...incomingCinatra,
+      // An artifact package carries no such statement (its own rule).
+      ...(input.kind === "skill" ? { sdkAbiRange: publishedSdkAbiRange(incomingCinatra.sdkAbiRange) } : {}),
       kind: input.kind,
       apiVersion: "cinatra.ai/v1",
     },

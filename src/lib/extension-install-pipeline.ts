@@ -575,10 +575,9 @@ async function runInstallPipelineCore(
   // seam as the host-compat gate above and under the same inertness contract:
   // BEFORE the update probe / journal / grant / provenance, so a refused install
   // OR update is fully inert, and the just-materialized dir is GC'd unless it IS
-  // the live install's dir. A package with no composed document, or one that
-  // declares no lines, passes untouched — the gate only ever fires on a
-  // declaration that promises an embedded agent something the parent's own slot
-  // cannot deliver.
+  // the live install's dir. A package with no composed document passes untouched.
+  // The gate fires on a wrong slot list (cinatra#7743), and on a line that
+  // promises an embedded agent something the parent's own slot cannot deliver.
   if (deps.readComposedAgentOas) {
     const composedOas = await deps.readComposedAgentOas(mat.storeDir);
     if (composedOas !== null && composedOas !== undefined) {
@@ -663,10 +662,11 @@ async function runInstallPipelineCore(
   // contract lives in assistant-declaration-host.ts (`enforceAssistantInstallGateInertly`);
   // `isLiveDigest` is a thunk so it is evaluated at the SAME points the inlined
   // gate evaluated it (reader, then constraint-catch).
-  await enforceAssistantInstallGateInertly(deps, {
+  const assistantDeclaration = await enforceAssistantInstallGateInertly(deps, {
     storeDir: mat.storeDir,
     orgId: input.orgId,
     packageName: input.packageName,
+    installedAs: input.expectedKind,
     isLiveDigest: () => priorOp?.phase === "finalized" && priorOp.digest === mat.digest,
   });
 
@@ -1573,6 +1573,7 @@ async function runInstallPipelineCore(
     digest: mat.digest,
     integrity: mat.integrity,
     contentHash: mat.contentHash,
+    assistantDeclaration,
     requestedPorts,
     grantStatus,
     installed: true,

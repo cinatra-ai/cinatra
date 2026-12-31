@@ -29,9 +29,9 @@ import {
   type ReviewFinding,
 } from "./validate-agent-json";
 
-/** A lane's stamped source: the lint-policy lane or `agent-<lane>` of a
+/** A lane's stamped source: the fixed rule check or `agent-<lane>` of a
  * declared reviewer lane. */
-export type ReviewLaneSource = "agent-lint-policy" | `agent-${string}`;
+export type ReviewLaneSource = "rule-check" | `agent-${string}`;
 
 /**
  * The finding source a declared reviewer lane is stamped with:
@@ -60,7 +60,7 @@ export type MergedReviewReport = {
  * Stamp `source` on each finding per the lane it came from. Callers that
  * receive arbitrary JSON findings (the HTTP route) MUST re-stamp before
  * trusting source identity - a helper agent could otherwise claim
- * `source: "agent-lint-policy"` and survive the downgrade check. Callers
+ * `source: "rule-check"` and survive the downgrade check. Callers
  * that synthesize findings in-process (the MCP primitive) can skip this
  * step and pass already-stamped findings.
  */

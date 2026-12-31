@@ -69,8 +69,6 @@ import type {
   MarketplaceExtensionSubmitForReviewOutput,
   MarketplaceInstanceAttachSelfInput,
   MarketplaceInstanceAttachSelfOutput,
-  MarketplacePackageSyncFromRegistryInput,
-  MarketplacePackageSyncFromRegistryOutput,
   MarketplaceVendorApplicationApplyInput,
   MarketplaceVendorApplicationApplyOutput,
   MarketplaceVendorApplicationApproveInput,
@@ -892,7 +890,7 @@ function mapExtensionGetWire(
     longDescription: wire.long_description ?? wire.longDescription ?? null,
     readmeMarkdown: wire.readme_markdown ?? wire.readmeMarkdown ?? null,
     marketplaceAssets: wire.marketplace_assets ?? wire.marketplaceAssets ?? [],
-    license: wire.license ?? null,
+    license: normDetailString(wire.license),
     versionHistory,
     sdkAbiRange: wire.sdk_abi_range ?? wire.sdkAbiRange ?? null,
     bannerUrl: wire.banner_url ?? wire.bannerUrl ?? null,
@@ -1177,12 +1175,6 @@ export function createHttpMarketplaceMcpClient(
 
     vendorApply: (input: MarketplaceVendorApplyInput) =>
       callMarketplaceTool<MarketplaceVendorApplyOutput>("vendor_apply", input as unknown as Record<string, unknown>, opts),
-    packageSyncFromRegistry: (input: MarketplacePackageSyncFromRegistryInput) =>
-      callMarketplaceTool<MarketplacePackageSyncFromRegistryOutput>(
-        "registry_sync_package",
-        input as unknown as Record<string, unknown>,
-        opts,
-      ),
 
     vendorRegisterSelf: (input: MarketplaceVendorRegisterSelfInput) =>
       callMarketplaceTool<MarketplaceVendorRegisterSelfOutput>(

@@ -28,6 +28,7 @@ import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { agentStartRefusalSentence, type ActorRoleHints } from "./auth-policy";
 import { readReadableRuns } from "./readable-run-ids";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
+import { naiveDatetimeToUtcMs } from "./trigger-schedule-propose";
 import { newScheduleId } from "./trigger-job-id";
 // Run-start recommendation hold (cinatra#2067 C3 / #2148 finding 3) — the
 // immediate-trigger transition is a run-START dispatch and must consult the same
@@ -248,46 +249,6 @@ function resolveCronParser(mod: CronParserModule): CronParser | null {
     }
   }
   return null;
-}
-
-/** MCP supplies a UTC instant. The UI supplies a wall time in the selected timezone. */
-function scheduledAtToUtcMs(value: string, timezone: string): number {
-  if (value.endsWith("Z")) return Date.parse(value);
-  // Normalise to full seconds precision.
-  const padded = value.length === 16 ? value + ":00" : value;
-  // Treat the string as UTC to get a reference epoch.
-  const asUtcMs = new Date(padded + "Z").getTime();
-  if (Number.isNaN(asUtcMs)) return NaN;
-  // Re-format that reference epoch in the target timezone to find its
-  // wall-clock representation there.
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).formatToParts(new Date(asUtcMs));
-  const get = (type: string) => parts.find((p) => p.type === type)!.value;
-  const tzYear = get("year");
-  const tzMonth = get("month");
-  const tzDay = get("day");
-  const rawHour = get("hour");
-  // hour12: false can return "24" for midnight — normalise to "00".
-  const tzHour = rawHour === "24" ? "00" : rawHour;
-  const tzMinute = get("minute");
-  const tzSecond = get("second");
-  // Treat the reformatted parts as UTC to get the timezone's interpretation
-  // of the reference epoch.
-  const inTzMs = new Date(
-    `${tzYear}-${tzMonth}-${tzDay}T${tzHour}:${tzMinute}:${tzSecond}Z`,
-  ).getTime();
-  // The offset is the difference; adding it back converts the naive input
-  // (interpreted as that timezone) to a true UTC epoch.
-  const offsetMs = asUtcMs - inTzMs;
-  return asUtcMs + offsetMs;
 }
 
 function isOwnerOrAdmin(
@@ -760,18 +721,17 @@ export async function setRunTriggerForActor(
   }
   const tz = args.timezone ?? "UTC";
 
+  const scheduledAt = args.scheduledAt == null || args.scheduledAt === ""
+    ? null
+    : new Date(naiveDatetimeToUtcMs(args.scheduledAt, tz));
+  if (scheduledAt && Number.isNaN(scheduledAt.getTime())) {
+    return { ok: false, error: "scheduledAt is not a valid ISO datetime" };
+  }
   if (args.triggerType === "scheduled") {
-    if (!args.scheduledAt) {
-      return {
-        ok: false,
-        error: "scheduledAt is required for scheduled triggers",
-      };
+    if (!scheduledAt) {
+      return { ok: false, error: "scheduledAt is required for scheduled triggers" };
     }
-    const ts = scheduledAtToUtcMs(args.scheduledAt, tz);
-    if (Number.isNaN(ts)) {
-      return { ok: false, error: "scheduledAt is not a valid ISO datetime" };
-    }
-    const refusedByTime = timeRefusal(ts);
+    const refusedByTime = timeRefusal(scheduledAt.getTime());
     if (refusedByTime) return { ok: false, error: refusedByTime };
   }
 
@@ -915,15 +875,15 @@ export async function setRunTriggerForActor(
         const refusedNow =
           firedOneOffRefusal(args, existing) ??
           (await refusalByRun(args.triggerType, existing, runNow)) ??
-          (args.triggerType === "scheduled" && args.scheduledAt
-            ? timeRefusal(scheduledAtToUtcMs(args.scheduledAt, tz))
+          (args.triggerType === "scheduled" && scheduledAt
+            ? timeRefusal(scheduledAt.getTime())
             : null);
         if (refusedNow) return { ok: false, error: refusedNow };
 
         const next: CreateOrUpdateTriggerInput = {
           runId: args.runId,
           triggerType: args.triggerType,
-          scheduledAt: args.scheduledAt ? new Date(scheduledAtToUtcMs(args.scheduledAt, tz)) : null,
+          scheduledAt,
           cronExpression: args.cronExpression ?? null,
           timezone: tz,
           enabled: args.enabled ?? true,
@@ -957,9 +917,7 @@ export async function setRunTriggerForActor(
   await syncRunTriggerPmTask({
     runId: args.runId,
     triggerType: args.triggerType,
-    scheduledAt: args.scheduledAt
-      ? new Date(scheduledAtToUtcMs(args.scheduledAt, tz)).toISOString()
-      : null,
+    scheduledAt: scheduledAt?.toISOString() ?? null,
     cronExpression: args.cronExpression ?? null,
     timezone: tz,
     enabled: args.enabled ?? true,
@@ -1337,8 +1295,9 @@ async function removeUnnamedJob(runId: string, job: Parameters<typeof cancelTrig
  *     has FIRED, on a run that has reached a terminal status.
  *
  * BOTH HALVES OF THE SECOND CLAUSE ARE NEEDED. The fired stamp alone would also
- * refuse the ordinary tidy-up of a run dispatched a moment ago and still going —
- * **Run right after setup** stamps `releasedAt` the instant it arms. The
+ * refuse the tidy-up of an immediate start that is still going — **Run right
+ * after setup** stamps `releasedAt` the instant it arms. (A one-off set for a
+ * time keeps its row while its run goes on: the remove function sees to that.) The
  * terminal status alone would refuse clearing a schedule that never fired at
  * all, which is not an ending, only a run that ended some other way.
  *
@@ -1426,14 +1385,27 @@ export async function deleteRunTriggerForActor(
       if (!trigger) return { deleted: null };
       // THE RUN'S STATUS IS READ AT THE SERIALIZATION POINT, not before it.
       // Half of `scheduleIsOver` is the RUN's own outcome, and the read above
-      // happened before this call queued for the claim: a released one-off that
-      // was still running then can have finished while this delete waited, and
+      // happened before this call queued for the claim: a released immediate start
+      // that was still running then can have finished while this delete waited, and
       // deciding on that stale status would remove the very ending this refusal
       // exists to keep. A run that has vanished under us keeps the status the
       // authorization was taken on.
       const live = await readAgentRunById(args.runId);
       if (scheduleIsOver(trigger, live?.status ?? run.status)) {
         return { refusal: SAVE_SCHEDULE_REFUSALS.overCannotRemove };
+      }
+      // A one-off its time let go keeps its row while the run goes on: the row is what says
+      // that nobody was there to start it (cinatra#7169). A run still armed is stopped first, and a
+      // stop that meets a resume on its way (a live send) is refused the same way.
+      if (trigger.triggerType === "scheduled" && trigger.releasedAt) {
+        try {
+          await transitionRunStatus(args.runId, "armed", "stopped", undefined, authority);
+        } catch (err) {
+          if (err instanceof RunTransitionError && (err.code === "stale_from_status" || err.code === "pause_resume_in_flight")) {
+            return { refusal: SAVE_SCHEDULE_REFUSALS.startedCannotRemove };
+          }
+          throw err;
+        }
       }
       try {
         await cancelTriggerSchedule({
@@ -1458,8 +1430,9 @@ export async function deleteRunTriggerForActor(
       // the stop is decided and written entirely within it and the arm's
       // compare-and-set can only find the run before or after this whole stop,
       // never halfway through it.
+      // A released one-off had its stop above.
       if (
-        trigger.triggerType === "scheduled" ||
+        (trigger.triggerType === "scheduled" && !trigger.releasedAt) ||
         trigger.triggerType === "recurring"
       ) {
         try {

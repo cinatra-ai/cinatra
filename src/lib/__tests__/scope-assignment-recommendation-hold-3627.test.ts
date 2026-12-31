@@ -17,8 +17,8 @@ import {
   type ScopeAssignmentWriteDeps,
 } from "@/lib/scope-assignment/scope-assignment-writes.server";
 
-const AGENT = "@cinatra-ai/scope-fixture-agent";
-const OWNER = "@cinatra-ai/list-curation-skill";
+const AGENT = "@example/scope-fixture-agent";
+const OWNER = "@example/list-keeping-skill";
 const SKILL = `${OWNER}:list-curation`;
 const WRITER = "settings-user";
 const OTHER = "other-user";
@@ -29,7 +29,7 @@ let active = true;
 const catalog = () => [{
   id: SKILL, name: "List curation", slug: "list-curation", description: "",
   content: "", packageId: "pkg", packageName: OWNER,
-  packageSlug: "list-curation-skill", usedBy: [], level: "workspace",
+  packageSlug: "list-keeping-skill", usedBy: [], level: "workspace",
 }];
 
 vi.mock("server-only", () => ({}));
@@ -42,8 +42,8 @@ vi.mock("../../../packages/skills/src/agent-skill-assignment-sources", () => ({
   readCatalogSource: async () => ({ skills: catalog() }),
   readCatalogSnapshotSource: async () => ({ skills: catalog() }),
   scanExtensionsSource: async () => [{
-    pkgDir: "/fixture/list-curation-skill", pkgName: OWNER,
-    pkgDirName: "list-curation-skill", kind: "skill", dependencies: [],
+    pkgDir: "/fixture/list-keeping-skill", pkgName: OWNER,
+    pkgDirName: "list-keeping-skill", kind: "skill", dependencies: [],
     capabilities: {}, slugs: ["list-curation"],
   }],
   readInstallStatusSource: async () => new Map([[OWNER, "active"]]),
@@ -171,7 +171,7 @@ function writeDeps(): ScopeAssignmentWriteDeps {
   };
 }
 function target(scope: ScopeAssignmentActionTarget["scope"]): ScopeAssignmentActionTarget {
-  return { surface: "agent", vendor: "cinatra-ai", name: "scope-fixture-agent", scope };
+  return { surface: "agent", vendor: "example", name: "scope-fixture-agent", scope };
 }
 function run(id: string, human = WRITER, orgId = ORG) {
   return {

@@ -260,7 +260,7 @@ describe("extension job workers (cinatra#5075)", () => {
   it("a core job still goes to the core registry handling, never to the package-job dispatcher", async () => {
     const packageDispatch = vi.fn(async () => undefined);
     slots.__cinatraExtensionJobDispatch = packageDispatch;
-    const outcome = await dispatch(job(BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR, { __actorContext: person })).then(
+    const outcome = await dispatch(job(BACKGROUND_JOB_NAMES.CRM_POINTER_REPAIR, { __actorContext: person })).then(
       () => "ran",
       (err: unknown) => err,
     );

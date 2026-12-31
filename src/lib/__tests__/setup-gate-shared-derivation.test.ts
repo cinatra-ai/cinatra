@@ -43,10 +43,6 @@ vi.mock("@/lib/auth", () => ({
   hasAnyBetterAuthUsers: () => Promise.resolve(hasUsersState.value),
 }));
 
-vi.mock("@cinatra-ai/openai-connector", () => ({
-  isOpenAIConnectionReady: () => false,
-  getConfiguredOpenAIConnection: async () => undefined,
-}));
 
 const nangoState = { connected: true };
 vi.mock("@/lib/nango-system", () => ({

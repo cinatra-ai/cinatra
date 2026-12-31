@@ -101,6 +101,8 @@ import {
 // cinatra#4762: the review store, as the boot-bound gate seam answers it. By default the attempt holds a review a person
 // approved and no output of it waits for the review orchestration, so the Publish cases below pass the review fence.
 const reviewSeam = {
+  listReviewsOfRevisions: vi.fn(),
+  releaserMayReadArtifacts: vi.fn(),
   listReviews: vi.fn(),
   hasPendingProducedReview: vi.fn(),
 };
@@ -130,7 +132,7 @@ function run(overrides: Record<string, unknown> = {}) {
 function decision(overrides: Record<string, unknown> = {}) {
   return {
     id: "d1", orgId: "org-1", runId: "run-1", nodeId: "publish", gateTaskId: "task-1", a2aContextId: "ctx-1",
-    status: "parked", declaredRows: [{ label: "What", input: "what" }], surfacedValues: { what: "the post" }, decidedBy: null, decidedAt: null, decisionNote: null,
+    status: "parked", runGeneration: 0, declaredRows: [{ label: "What", input: "what" }], surfacedValues: { what: "the post" }, decidedBy: null, decidedAt: null, decisionNote: null,
     createdAt: new Date("2026-11-01T00:00:00Z"), expiresAt: new Date("2026-11-02T00:00:00Z"), ...overrides,
   };
 }
@@ -191,6 +193,36 @@ describe("Allow from the site widget (cinatra#4758)", () => {
     await expect(approveAsWidget({ runId: "run-1", actorContext: ACTOR })).rejects.toMatchObject({ statusCode: 403 });
     expect(decisions.decide).not.toHaveBeenCalled();
     expect(sendWayflowResume).not.toHaveBeenCalled();
+  });
+});
+
+// cinatra#7708: while one Allow holds the run's pause, the decision is still parked. A second press must not be told that
+// the request closed: the first one can still be refused.
+describe("two presses of Allow that overlap (cinatra#7708)", () => {
+  const who = { actor: ACTOR, roleHints: ROLE_HINTS } as never;
+  const allow = () => decidePublishDecisionCardForActor({ runId: "run-1", decisionId: "d1", answer: "approve" }, who);
+
+  it("the second reads the card again, and the request stays open when the first is then refused", async () => {
+    // The pause claim as the run row keeps it: one holder at a time.
+    let held = false;
+    claims.claimPause.mockImplementation(async () => (held ? refused("held") : ((held = true), CLAIMED)));
+    claims.releasePauseClaim.mockImplementation(async () => ((held = false), "released"));
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision());
+    // The first press waits under the claim, in the review read that then refuses it.
+    let goOn!: () => void;
+    const waiting = new Promise<void>((resolve) => { goOn = resolve; });
+    reviewSeam.listReviews.mockImplementationOnce(async () => { await waiting; return []; });
+
+    const first = allow();
+    await vi.waitFor(() => expect(reviewSeam.listReviews).toHaveBeenCalled());
+    expect(await allow()).toBe("reread");
+    goOn();
+    expect(await first).toBe("failed");
+
+    expect(claims.claimPause).toHaveBeenCalledTimes(2);
+    expect(decisions.decide).not.toHaveBeenCalled();
+    expect(sendWayflowResume).not.toHaveBeenCalled();
+    expect(await publishDecisionCardStateForRun(run() as never, who)).toMatchObject({ state: "pending", decisionId: "d1" });
   });
 });
 
@@ -499,7 +531,7 @@ describe("Publish (A7)", () => {
     resolveLatestWayflowGateTaskId.mockRejectedValue(new Error("redis down"));
     expect(await publishDecisionCardStateForRun(movedOn as never, who)).toMatchObject({ state: "approved" });
     resolveLatestWayflowGateTaskId.mockResolvedValue(null);
-    expect(await decidePublishDecisionCardForActor({ runId: "run-1", decisionId: "d1", answer: "approve" }, who)).toBe("not_open");
+    expect(await decidePublishDecisionCardForActor({ runId: "run-1", decisionId: "d1", answer: "approve" }, who)).toBe("reread");
     expect(decisions.decide).not.toHaveBeenCalled();
     expect(moves()).toEqual([]);
     expect(sendWayflowResume).not.toHaveBeenCalled();
@@ -857,6 +889,8 @@ describe("the review fence, read again at Publish (cinatra#4762)", () => {
 
   it("a decision of an attempt other than the run's current one is refused", async () => {
     storeMock.readAgentRunById.mockResolvedValue(run({ resetGeneration: 1 }));
+    decisions.withRunRowLock.mockImplementationOnce(async (_runId: string, fn: (tx: unknown, run: unknown) => Promise<unknown>) =>
+      fn(TX, { orgId: "org-1", resetGeneration: 1 }));
     reviewSeam.listReviews.mockResolvedValue([{ ...APPROVED_REVIEW, runGeneration: 1 }]);
     expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: false, code: "publish_review_not_approved" });
     expectNothingReleased();
@@ -870,6 +904,75 @@ describe("the review fence, read again at Publish (cinatra#4762)", () => {
     reviewSeam.listReviews.mockResolvedValue([{ ...APPROVED_REVIEW, runGeneration: 1 }]);
     expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: true });
     expect(decisions.decide).toHaveBeenCalledWith("d1", { from: "parked", to: "released", actor: "user-a", pauseGeneration: 4 }, TX);
+  });
+
+  it("checks the person repeating Allow even after release", async () => {
+    decisions.readOpenDecisionForRun.mockResolvedValue(null);
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({
+      status: "released", decidedBy: "user-first",
+      declaredRows: [{ kind: "artifacts", input: "items", label: "Items" }],
+      surfacedValues: { items: [{ artifactId: "a", representationRevisionId: "r" }] },
+    }));
+    reviewSeam.releaserMayReadArtifacts.mockRejectedValueOnce(new Error("read failed"));
+    const answer = await approvePublishDecision({ runId: "run-1", actorContext: ACTOR });
+    // red-first-expect: The publish decision could not be read or written.
+    expect(answer, "Repeating Allow requires a successful item read").toMatchObject({ ok: false, code: "publish_decision_items_not_shown" });
+    expect(reviewSeam.releaserMayReadArtifacts).toHaveBeenCalledWith({
+      orgId: "org-1", runId: "run-1", userId: "user-a", artifactIds: ["a"],
+    });
+    expectNothingReleased();
+  });
+
+  it.each([
+    ["the run is not waiting", () => claims.claimPause.mockResolvedValue(refused("not-pending"))],
+    ["the run waits at another gate", () => resolveLatestWayflowGateTaskId.mockResolvedValue("task-other")],
+  ])("a repeated Allow is refused to a person who may not read the items when %s", async (_name, arrange) => {
+    arrange();
+    decisions.readOpenDecisionForRun.mockResolvedValue(null);
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({
+      status: "released", decidedBy: "user-first",
+      declaredRows: [{ kind: "artifacts", input: "items", label: "Items" }],
+      surfacedValues: { items: [{ artifactId: "a", representationRevisionId: "r" }] },
+    }));
+    reviewSeam.releaserMayReadArtifacts.mockResolvedValueOnce(false);
+    const refused = await approvePublishDecision({ runId: "run-1", actorContext: ACTOR });
+    // red-first-expect: A person without access gets no success answer
+    expect(refused, "A person without access gets no success answer").toMatchObject({ ok: false, code: "publish_decision_items_not_shown" });
+    expect(reviewSeam.releaserMayReadArtifacts).toHaveBeenCalledWith({
+      orgId: "org-1", runId: "run-1", userId: "user-a", artifactIds: ["a"],
+    });
+    reviewSeam.releaserMayReadArtifacts.mockResolvedValueOnce(true);
+    expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: false });
+    expect(decisions.decide).not.toHaveBeenCalled();
+    expect(moves()).toEqual([]);
+    expect(sendWayflowResume).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a released decision", null, "released"],
+    ["an open decision", "parked", "parked"],
+  ])("an Allow of %s is not answered by another decision released before the second read", async (_name, open, status) => {
+    const rows = [{ kind: "artifacts", input: "items", label: "Items" }];
+    const first = decision({ id: "d-first", status, declaredRows: rows,
+      surfacedValues: { items: [{ artifactId: "first", representationRevisionId: "r" }] } });
+    const second = decision({ id: "d-second", status: "released", declaredRows: rows,
+      surfacedValues: { items: [{ artifactId: "second", representationRevisionId: "r" }] } });
+    decisions.readOpenDecisionForRun.mockResolvedValue(open ? first : null);
+    let claimed = false;
+    decisions.readLatestDecisionForRun.mockImplementation(async () => (claimed ? second : first));
+    claims.claimPause.mockImplementation(async () => { claimed = true; return refused("moved-on"); });
+    // The person may read the items of the second decision only.
+    reviewSeam.releaserMayReadArtifacts.mockImplementation(async (q: { artifactIds: string[] }) => q.artifactIds.every((id) => id === "second"));
+    for (const decisionId of ["d-first", undefined]) {
+      claimed = false;
+      const answer = await approvePublishDecision({ runId: "run-1", actorContext: ACTOR, ...(decisionId ? { decisionId } : {}) });
+      // red-first-expect: Another decision never answers this Allow
+      expect(answer, "Another decision never answers this Allow").toEqual({ ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: null });
+    }
+    expect(reviewSeam.releaserMayReadArtifacts).not.toHaveBeenCalled();
+    expect(decisions.decide).not.toHaveBeenCalled();
+    expect(moves()).toEqual([]);
+    expect(sendWayflowResume).not.toHaveBeenCalled();
   });
 
   it("the release is written in the transaction that reads the fence under the run row's lock, so an output in flight is seen", async () => {
@@ -1087,7 +1190,6 @@ describe("who may decide a publish (A11)", () => {
 });
 
 describe("cinatra#6074 - the Allow hands on the leg its fence started", () => {
-  // red-first-expect: expected undefined to deeply equal
   it.each([true, false])("with what its claim read of the leg before it (ended: %s)", async (previousLegEnded) => {
     claims.claimPause.mockResolvedValue({ ...CLAIMED, previousLegEnded });
     storeMock.transitionRunStatus.mockImplementation(async (...args: unknown[]) => {

@@ -46,6 +46,11 @@ export type ConnectorCardData = {
    * shows the first letter of the name.
    */
   logo?: string | null;
+  /**
+   * The brand a connector declares with `cinatra.pairedBrand`. When set, the
+   * card draws `[logo] ⇄ [Cinatra]` and names this brand.
+   */
+  pairedBrand?: string | null;
   connected: boolean;
   connectedLabel?: string;
   href: string;
@@ -86,16 +91,10 @@ type FilterType = "all" | "connected" | "available";
 type SortOrder = "asc" | "desc";
 
 // ---------------------------------------------------------------------------
-// Paired logos — the bidirectional assistant connectors render
+// Paired logos — a connector that declares `cinatra.pairedBrand` renders
 // `[brand] ⇄ [Cinatra]` in the card's logo area instead of the single logo.
-// The bracketed mark is the logo the connector declares; no manifest field yet
-// says that a logo is drawn paired, or names the brand, so the names stay here.
+// The bracketed mark is the logo the connector declares (cinatra#4517).
 // ---------------------------------------------------------------------------
-
-const PAIRED_BRAND_BY_SLUG = new Map<string, { brand: string }>([
-  ["drupal-assistant-connector", { brand: "Drupal" }],
-  ["wordpress-assistant-connector", { brand: "WordPress" }],
-]);
 
 function PairedConnectorLogo({ brand, icon }: { brand: string; icon: ReactNode }) {
   return (
@@ -475,7 +474,6 @@ export function ConnectorsClient({
         )}
       >
         {filteredConnectors.map((connector) => {
-          const paired = PAIRED_BRAND_BY_SLUG.get(connector.slug);
           return (
             <li
               key={connector.slug}
@@ -490,16 +488,16 @@ export function ConnectorsClient({
               onClick={() => router.push(connector.href)}
             >
               <div className="flex items-start justify-between gap-3">
-                {paired ? (
+                {connector.pairedBrand ? (
                   <PairedConnectorLogo
-                    brand={paired.brand}
+                    brand={connector.pairedBrand}
                     icon={
                       <ConnectorLogoPicture
                         src={connector.logo}
                         // A fixed box, so the pair keeps its width with a letter.
                         fallback={
                           <span className="flex size-5 items-center justify-center">
-                            <ConnectorLogoLetter name={paired.brand} />
+                            <ConnectorLogoLetter name={connector.pairedBrand} />
                           </span>
                         }
                       />

@@ -33,7 +33,7 @@
 
 import type { ActorRoleHints } from "@/lib/authz/build-actor-context";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
-import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
+import { mcpRequestContextStorage, type PersonOfCall } from "@cinatra-ai/mcp-server/request-context";
 
 /** The transport-verified axes an in-process primitive actor envelope carries. */
 export type FrameRoleHintsEnvelope = {
@@ -75,15 +75,83 @@ export type CallerEnvelope = {
   oboCeiling?: unknown;
 };
 
-/** Whether the call is made for a person by something else: an agent, a run, a bounded or borrowed identity. */
-function actsOnBehalf(actor: CallerEnvelope): boolean {
-  if (actor.actorType === "a2a" || actor.tokenScopes !== undefined || actor.oboCeiling !== undefined) return true;
+/** Whether a person calls for themselves, directly or in the chat: no agent, no run, no bounded or borrowed identity. */
+function isPersonalCall(actor: CallerEnvelope): boolean {
   const frame = mcpRequestContextStorage.getStore();
-  return Boolean(
-    frame &&
-      (frame.runId || frame.runAttempt || frame.oboCeiling || frame.delegatedActor || frame.a2aActorContext ||
-        frame.userIsCaller === false),
-  );
+  return actor.actorType !== "a2a" &&
+    actor.tokenScopes === undefined &&
+    actor.oboCeiling === undefined &&
+    !frame?.runId && !frame?.runAttempt && !frame?.oboCeiling &&
+    !frame?.a2aActorContext && frame?.userIsCaller !== false &&
+    (!frame?.delegatedActor || frame.delegatedActor.delegation === "chat");
+}
+
+/** Whether the call is made for a person by something else, the chat's model included. */
+function actsOnBehalf(actor: CallerEnvelope): boolean {
+  return !isPersonalCall(actor) || Boolean(mcpRequestContextStorage.getStore()?.delegatedActor);
+}
+
+/**
+ * Whether a package job queued from an agent run makes the call. Its request frame
+ * names the person alone; the run stands in the frame of the job's worker
+ * (`src/lib/extension-job-dispatch.ts`), read by its key as the MCP boundary does.
+ */
+function isJobOfRun(): boolean {
+  const worker = (globalThis as unknown as Record<symbol, { getStore(): { agentRun?: unknown } | undefined } | undefined>)[
+    Symbol.for("@cinatra-ai/host:package-job-worker-frame")
+  ];
+  return worker?.getStore()?.agentRun !== undefined;
+}
+
+/**
+ * Whether the roles a person holds in `organizationId` count for this call: the
+ * person calls for themselves, not a job that a run queued, never when the request
+ * names another person, and only in the organization the request and the chat act
+ * in, as on a page. A request without an organization counts in none, and so does
+ * a call without a request.
+ */
+export function ownRolesCountIn(organizationId: string, actor: CallerEnvelope): boolean {
+  const frame = mcpRequestContextStorage.getStore();
+  const delegated = frame?.delegatedActor;
+  return isPersonalCall(actor) &&
+    !isJobOfRun() &&
+    (!frame?.userId || frame.userId === actor.userId) &&
+    frame?.orgId === organizationId &&
+    (!delegated || delegated.orgId === organizationId);
+}
+
+/**
+ * The organization role the request carries, for a call that does not read the
+ * roles of a person: only for the user and the organization it was resolved for.
+ * A chat has none in an organization it does not act in.
+ */
+export function carriedOrgRole(organizationId: string, actor: CallerEnvelope): ActorRoleHints["orgRole"] {
+  const frame = mcpRequestContextStorage.getStore();
+  if (!frame || !actor.userId || frame.userId !== actor.userId || frame.orgId !== organizationId) return undefined;
+  const delegated = frame.delegatedActor;
+  return delegated?.delegation === "chat" && delegated.orgId !== organizationId ? undefined : frame.orgRole;
+}
+
+/**
+ * Whether the user id of the call names somebody who is not the caller: the
+ * creator of a service account, the first administrator of the local fallback,
+ * or the user an agent of another system is recorded under. Such a caller has no
+ * access as a person. A run or a chat that a person delegated is that person.
+ */
+export function hasBorrowedUserId(actor: CallerEnvelope | null | undefined): boolean {
+  const frame = mcpRequestContextStorage.getStore();
+  return actor?.actorType === "a2a" || Boolean(frame && (frame.a2aActorContext || frame.userIsCaller === false));
+}
+
+/**
+ * The person who makes the call, or null: the one the transport found, when the
+ * envelope is the one of that call. A call without a request has none, and neither has
+ * one that another caller makes inside the request.
+ */
+export function personWhoCalls(actor: CallerEnvelope | null | undefined): PersonOfCall | null {
+  const person = mcpRequestContextStorage.getStore()?.personOfCall;
+  const isOwnEnvelope = actor?.actorType === "model" || actor?.actorType === "human";
+  return person && isOwnEnvelope && actor.userId === person.userId ? person : null;
 }
 
 /**
@@ -122,6 +190,62 @@ export async function resolveCallerPlatformRole(
   } catch {
     return undefined;
   }
+}
+
+type CallerRights = Pick<ActorRoleHints, "platformRole" | "orgRole" | "teamIds" | "teamRoles" | "projectGrants"> & { roleNames?: string[] };
+
+/**
+ * THE CALLER'S OWN RIGHTS, OR NONE. The platform role as above, and the
+ * organization role, teams, team roles, project grants and role names of the
+ * caller's own user id in the organization the request states, never of another
+ * one the person belongs to. A request that states none gets none of these. They
+ * are read only for a person's own call, and together: when one read fails, none
+ * of them is returned. Another call has only the organization role its request
+ * carries (`carriedOrgRole`).
+ */
+export async function resolveCallerRights(
+  actor: CallerEnvelope & { orgId?: string | null },
+): Promise<CallerRights> {
+  const { userId, orgId } = actor;
+  const platformRole = await resolveCallerPlatformRole(actor);
+  const rights: CallerRights = platformRole ? { platformRole } : {};
+  if (!userId || !orgId) return rights;
+  if (!isPersonalCall(actor)) {
+    const orgRole = carriedOrgRole(orgId, actor);
+    return { ...rights, ...(orgRole ? { orgRole } : {}) };
+  }
+
+  try {
+    const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
+    const { readProjectGrantsForUserInOrg } = await import("@/lib/better-auth-db");
+    const { resolveEffectiveRoleNamesForUser } = await import("@/lib/authz/role-grant-store");
+    const { teamIds, teamRoles, orgRole } = await resolveActorGrantsForUserInOrg(userId, orgId);
+    const roles = ownRolesCountIn(orgId, actor)
+      ? { ...(teamRoles ? { teamRoles } : {}), ...(orgRole ? { orgRole } : {}) }
+      : {};
+    // This reader leaves out the projects of the person's other organizations.
+    const projectGrants = await readProjectGrantsForUserInOrg(userId, orgId, { teamIds, ...roles });
+    const roleNames = await resolveEffectiveRoleNamesForUser(userId, orgId);
+    return { ...rights, ...roles, teamIds, projectGrants, roleNames };
+  } catch {
+    return rights;
+  }
+}
+
+/**
+ * Is the caller a platform administrator on its own user record, read on `tx`?
+ * A stated role can only take the right away: an administrator that the record
+ * does not confirm is none, and neither is a caller without a user id of its own or one
+ * that acts on a person's behalf without stating the role. A failed read throws.
+ */
+export async function isRecordedPlatformAdmin(
+  actor: CallerEnvelope | null | undefined,
+  tx: import("@/lib/better-auth-db").AuthReadExecutor,
+): Promise<boolean> {
+  if (!actor?.userId || hasBorrowedUserId(actor)) return false;
+  if (actor.platformRole ? actor.platformRole !== "platform_admin" : actsOnBehalf(actor)) return false;
+  const { readUserIsPlatformAdminStrict } = await import("@/lib/better-auth-db");
+  return readUserIsPlatformAdminStrict(actor.userId, tx);
 }
 
 /**

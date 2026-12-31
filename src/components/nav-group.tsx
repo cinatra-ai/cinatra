@@ -28,7 +28,7 @@ import { type NavCollapsible, type NavItem, type NavLink, type NavGroup as NavGr
 export type { NavItem, NavLink, NavCollapsible, NavGroupProps };
 
 function NavBadge({ children }: { children: ReactNode }) {
-  return <Badge className="rounded-full px-1 py-0 text-xs">{children}</Badge>;
+  return <Badge variant="secondary" className="rounded-full px-1 py-0 text-xs">{children}</Badge>;
 }
 
 // A url is a "prefix match" of path when path equals it or is a sub-path of it

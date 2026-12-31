@@ -523,7 +523,7 @@ export function createAgentExtensionHandler(): ExtensionTypeHandler {
       return result as unknown as void;
     },
 
-    async uninstall(ref: PackageRef, _actor: Actor): Promise<void> {
+    async uninstall(ref: PackageRef, _actor: Actor, options?: { force?: boolean }): Promise<void> {
       // Serialize with any
       // concurrent install of the same package so we never race on the
       // disk dir. Re-entrant via AsyncLocalStorage; the extensions
@@ -534,8 +534,8 @@ export function createAgentExtensionHandler(): ExtensionTypeHandler {
         // cinatra#2350 (S5): direct skill assignments are keyed on the AGENT
         // package name and are actor-independent, so they outlive the template
         // row — a PROVIDER-DECLARED agent has no `agent_templates` row at all
-        // and would hit the early return below with its assignments intact.
-        // Ordered FIRST, therefore, ahead of that return and ahead of every
+        // and keeps its assignments all the same.
+        // Ordered FIRST, therefore, ahead of every
         // destructive step; and inside this lock, which is the SAME per-package
         // lifecycle serialization S1's assign path acquires (both go through the
         // global extension-lifecycle queue), so an assign can never land after
@@ -546,13 +546,17 @@ export function createAgentExtensionHandler(): ExtensionTypeHandler {
         );
         await deleteAssignedSkillsForAgentPackage(ref.packageName);
 
+        // No template: a provider declares the agent, or an earlier uninstall
+        // stopped after this deletion. What follows is done all the same, also for
+        // the folder, which a server start can put back while the install record stands.
         const existing = await readAgentTemplateByPackageName(ref.packageName);
-        if (!existing) return;
-
-        // Skills first — if template delete failed mid-flight, skills would
-        // otherwise become orphans pointing at a missing agent.
-        await deleteAgentSkillsForSlugs([slugify(ref.packageName)]);
-        await deleteAgentTemplate(existing.id);
+        if (!existing && options?.force) return;
+        if (existing) {
+          // Skills first — if template delete failed mid-flight, skills would
+          // otherwise become orphans pointing at a missing agent.
+          await deleteAgentSkillsForSlugs([slugify(ref.packageName)]);
+          await deleteAgentTemplate(existing.id, { withRecords: !options?.force });
+        }
 
         // Purge skill_matches rows by agent
         // packageId. Failures MUST NOT raise (uninstall is best-effort here).
@@ -585,6 +589,16 @@ export function createAgentExtensionHandler(): ExtensionTypeHandler {
               ? diskCleanupErr.message
               : diskCleanupErr,
           );
+        }
+
+        // Context attached to the agent's inputs reapplies like the skills above. It
+        // goes last, so a refused uninstall leaves it in place, and the next uninstall
+        // repeats its deletion when it failed. A force delete does neither this nor
+        // `withRecords` above: it has deleted the runs by now, and a failure would
+        // lose their ids before the jobs are cancelled.
+        if (!options?.force) {
+          const { deleteAssignedContextForAgentPackage } = await import("@/lib/agent-assigned-context-store");
+          await deleteAssignedContextForAgentPackage(ref.packageName);
         }
       });
     },

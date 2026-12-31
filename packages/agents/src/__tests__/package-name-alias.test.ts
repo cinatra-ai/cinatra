@@ -30,9 +30,9 @@ describe("aliasPackageNameToCanonicalScope", () => {
       instanceNamespace: "operator-notebook-main",
     });
     const out = aliasPackageNameToCanonicalScope(
-      "@operator-notebook-main/media-feed-lister-agent",
+      "@operator-notebook-main/feed-lister-agent",
     );
-    expect(out).toBe("@cinatra-ai/media-feed-lister-agent");
+    expect(out).toBe("@cinatra-ai/feed-lister-agent");
   });
 
   it("returns null when scope is already cinatra (no alias needed)", () => {
@@ -40,7 +40,7 @@ describe("aliasPackageNameToCanonicalScope", () => {
       instanceNamespace: "operator-notebook-main",
     });
     const out = aliasPackageNameToCanonicalScope(
-      "@cinatra-ai/media-feed-lister-agent",
+      "@cinatra-ai/feed-lister-agent",
     );
     expect(out).toBeNull();
   });

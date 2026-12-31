@@ -40,8 +40,6 @@ import type {
   MarketplaceExtensionSubmitForReviewOutput,
   MarketplaceInstanceAttachSelfInput,
   MarketplaceInstanceAttachSelfOutput,
-  MarketplacePackageSyncFromRegistryInput,
-  MarketplacePackageSyncFromRegistryOutput,
   MarketplaceVendorApplicationApplyInput,
   MarketplaceVendorApplicationApplyOutput,
   MarketplaceVendorApplicationApproveInput,
@@ -103,9 +101,6 @@ export interface MarketplaceMcpClient {
   ): Promise<MarketplaceExtensionInstallGrantRefreshOutput>;
   vendorGet(input: MarketplaceVendorGetInput): Promise<MarketplaceVendorGetOutput>;
   vendorApply(input: MarketplaceVendorApplyInput): Promise<MarketplaceVendorApplyOutput>;
-  packageSyncFromRegistry(
-    input: MarketplacePackageSyncFromRegistryInput,
-  ): Promise<MarketplacePackageSyncFromRegistryOutput>;
 
   // Vendor self-service.
   vendorRegisterSelf(
@@ -243,8 +238,6 @@ export interface MockFixtures {
   vendors?: Record<string, MarketplaceVendorGetOutput>;
   /** Self-service vendor record for the calling instance (merged over defaults). */
   self?: Partial<MarketplaceVendorGetSelfOutput>;
-  /** Optional spy — invoked on every `packageSyncFromRegistry` call. */
-  onSync?: (input: MarketplacePackageSyncFromRegistryInput) => void;
   /**
    * Install-authorize fixtures for `extensionInstallAuthorize`, keyed by either
    * `"<packageName>@<version>"` (exact match, preferred) or `"<packageName>"`
@@ -286,7 +279,6 @@ const DEFAULT_SELF: MarketplaceVendorGetSelfOutput = {
 };
 
 export function createMockMarketplaceMcpClient(fixtures: MockFixtures = {}): MarketplaceMcpClient {
-  let nextCatalogId = 1;
   let nextSubmissionId = 0;
   let self: MarketplaceVendorGetSelfOutput = { ...DEFAULT_SELF, ...(fixtures.self ?? {}) };
   const mockSubmissions: MarketplaceVendorSubmission[] = [];
@@ -390,10 +382,6 @@ export function createMockMarketplaceMcpClient(fixtures: MockFixtures = {}): Mar
         updatedAt: now,
       };
       return { vendor };
-    },
-    async packageSyncFromRegistry(input) {
-      fixtures.onSync?.(input);
-      return { catalogEntryId: `mock-catalog-${nextCatalogId++}`, changed: true, warnings: [] };
     },
     async vendorRegisterSelf(input) {
       self = {

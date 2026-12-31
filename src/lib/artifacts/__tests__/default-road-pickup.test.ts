@@ -30,10 +30,10 @@ function deps(over?: Partial<DefaultRoadPickupDeps>): DefaultRoadPickupDeps {
   return {
     resolveTarget: async ({ mime }) => {
       const table: Record<string, string> = {
-        "text/markdown": "@cinatra-ai/markdown-artifact",
-        "application/json": "@cinatra-ai/json-artifact",
-        "text/plain": "@cinatra-ai/text-artifact",
-        "application/octet-stream": "@cinatra-ai/binary-artifact",
+        "text/markdown": "@example/plain-note-artifact",
+        "application/json": "@example/structured-note-artifact",
+        "text/plain": "@example/plain-text-artifact",
+        "application/octet-stream": "@example/raw-bytes-artifact",
       };
       const extension = table[mime];
       if (!extension) return null;
@@ -88,14 +88,14 @@ describe("the default road — the pickup over end-node outputs", () => {
     const report = outcomes.find((o) => o.outputId === "report")!;
     expect(report.ok).toBe(true);
     expect(report.mime).toBe("text/markdown");
-    expect(report.extension).toBe("@cinatra-ai/markdown-artifact");
+    expect(report.extension).toBe("@example/plain-note-artifact");
     expect(report.rung).toBe("structure");
     expect(report.artifactId).toBe("artifact-for-cinatra:end-node-output:report");
 
     const cohort = outcomes.find((o) => o.outputId === "cohort")!;
     expect(cohort.ok).toBe(true);
     expect(cohort.mime).toBe("application/json");
-    expect(cohort.extension).toBe("@cinatra-ai/json-artifact");
+    expect(cohort.extension).toBe("@example/structured-note-artifact");
     expect(cohort.rung).toBe("structure");
 
     // ONE ledger row per item, under a reserved id that cannot collide with a
@@ -176,7 +176,7 @@ describe("the default road — the pickup over end-node outputs", () => {
     const blob = outcomes.find((o) => o.outputId === "blob")!;
     expect(blob.ok).toBe(true);
     expect(blob.mime).toBe("application/octet-stream");
-    expect(blob.extension).toBe("@cinatra-ai/binary-artifact");
+    expect(blob.extension).toBe("@example/raw-bytes-artifact");
     expect(blob.rung).toBe("base");
   });
 
@@ -188,8 +188,8 @@ describe("the default road — the pickup over end-node outputs", () => {
       Buffer.alloc(DOCUMENT_FLOOR_BYTES),
     ]);
     const resolveTarget = async () => ({
-      extension: "@cinatra-ai/image-artifact",
-      objectTypeId: "@cinatra-ai/image-artifact:object",
+      extension: "@example/picture-artifact",
+      objectTypeId: "@example/picture-artifact:object",
       acceptedFileMimeTypes: ["image/png"],
     });
     const outcomes = await pickUpDefaultRoadOutputs(
@@ -198,7 +198,7 @@ describe("the default road — the pickup over end-node outputs", () => {
     );
     expect(outcomes[0].mime).toBe("image/png");
     expect(outcomes[0].rung).toBe("explicit");
-    expect(outcomes[0].extension).toBe("@cinatra-ai/image-artifact");
+    expect(outcomes[0].extension).toBe("@example/picture-artifact");
   });
 
   it("an output a binding names takes the binding rung, not the default road", async () => {
@@ -223,8 +223,8 @@ describe("the default road — the pickup over end-node outputs", () => {
       }
       if (declaredKindExtension) return null;
       return {
-        extension: "@cinatra-ai/markdown-artifact",
-        objectTypeId: "@cinatra-ai/markdown-artifact:object",
+        extension: "@example/plain-note-artifact",
+        objectTypeId: "@example/plain-note-artifact:object",
         acceptedFileMimeTypes: ["text/markdown"],
       };
     });
@@ -246,7 +246,7 @@ describe("the default road — the pickup over end-node outputs", () => {
       },
       deps({ resolveTarget }),
     );
-    expect(refusing[0].extension).toBe("@cinatra-ai/markdown-artifact");
+    expect(refusing[0].extension).toBe("@example/plain-note-artifact");
   });
 
   it("dedupes identical bytes within the run — one road per distinct output", async () => {

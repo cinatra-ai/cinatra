@@ -1,72 +1,45 @@
 /**
- * Integration test asserting the publish-side primitives consume content via
- * artifact-ref IDs only, and that the publish payload equals the artifact's
- * representation bytes.
- *
- * Two legs:
- *   1. WordPress publish path - `publishBlogPostDraftToWordPress` receives
- *      body bytes resolved from `readBlogPostBodyArtifactBytes`. The test
- *      mocks the reader + WP API and asserts the payload propagation.
- *   2. LinkedIn publish path - `publishSocialMediaPostThroughSystem`
- *      receives LinkedIn copy bytes resolved from the post-body reader. Same
- *      shape assertion.
- *
- * The full live e2e with the real artifact-store backend and real WP /
- * LinkedIn connector is environment-gated.
+ * What is left of the blog's publish side in core: no tool and no schema of its
+ * own, and what had no caller is gone.
  *
  *   pnpm exec vitest run src/lib/blog/__tests__/publish-artifact-read-contract.test.ts
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 
-describe("the publish-side schemas of the removed blog tools are gone (cinatra#4862)", () => {
-  // The schemas of the removed tools: their publish, generate,
-  // cancel, media and personal-skill inputs. The schema module keeps only what
-  // the one remaining tool reads.
-  const REMOVED_SCHEMAS = [
-    "postIdSchema",
-    "startDraftGenerationSchema",
-    "startWordPressDraftSchema",
-    "deleteWordPressDraftSchema",
-    "refreshWordPressDraftSchema",
-    "startLinkedInDraftSchema",
-    "updateLinkedInDraftSchema",
-    "publishLinkedInDraftSchema",
-    "saveImageToMediaSchema",
-    "listProjectsSchema",
-    "createProjectSchema",
-    "projectIdSchema",
-    "convertWordPressContentSchema",
-  ];
-
-  it.each(REMOVED_SCHEMAS)("the schema module no longer exports %s", async (name) => {
-    const schemas = (await import("../mcp/schemas")) as Record<string, unknown>;
-    // red-first-expect: expected ZodObject{
-    expect(schemas[name]).toBeUndefined();
-  });
-
-  it("the schema module still exports the inputs of the one remaining tool", async () => {
-    const schemas = (await import("../mcp/schemas")) as Record<string, unknown>;
-    for (const name of [
-      "updateDraftContentSchema",
-      "updateDraftRefsSchema",
-      "blogPostUpdateToolSchema",
-    ]) {
-      expect(schemas[name], name).toBeDefined();
-    }
+describe("the blog tools' schema module is gone with the last blog tool (cinatra#4862)", () => {
+  it("core has no blog schema module, and the blog module the MCP server lists registers no input schema", async () => {
+    const schemaModule = fileURLToPath(new URL("../mcp/schemas.ts", import.meta.url));
+    // red-first-expect: blog tool schema module: expected true to be false
+    expect(existsSync(schemaModule), "blog tool schema module").toBe(false);
+    const { createBlogContentModule } = await import("../integration/module");
+    const blogModule = createBlogContentModule();
+    const inputSchemas: unknown[] = [];
+    blogModule.registerCapabilities({
+      registerTool: (_name: string, config: { inputSchema?: unknown }) => {
+        inputSchemas.push(config.inputSchema);
+      },
+    } as unknown as Parameters<typeof blogModule.registerCapabilities>[0]);
+    expect(inputSchemas).toEqual([]);
   });
 });
 
-describe("host-side reader helpers exist and have the documented `liveOnly: true` default", () => {
-  // The reader helpers are server-only modules. We import via a path
-  // import to verify the exports + types without running the full Next.js
-  // runtime; the reader behavior itself is exercised by the image-reader
-  // path which uses the same shape.
-  it("readBlogPostBodyArtifactBytes is exported from the post-body materializer", async () => {
-    const module = await import("@/lib/blog-post-artifact-materializer");
-    expect(typeof module.readBlogPostBodyArtifactBytes).toBe("function");
-    expect(typeof module.materializeBlogPostBodyArtifact).toBe("function");
+describe("what had no caller is gone", () => {
+  // cinatra#4862: the last road to the post tool was the last caller of core's
+  // blog domain, so what only it kept alive is gone too.
+  it.each([
+    "../../blog-post-artifact-materializer.ts",
+    "../../blog-image-materializer.ts",
+    "../wordpress.ts",
+    "../generation.ts",
+    "../application/use-cases.ts",
+    "../integration/blog-content-adapters.ts",
+    "../ports/blog-content.ts",
+    "../index.ts",
+  ])("core no longer has %s", (name) => {
+    // red-first-expect: expected true to be false
+    expect(existsSync(fileURLToPath(new URL(name, import.meta.url)))).toBe(false);
   });
 
   // cinatra#4865: the idea-summary materializer (the dormant writer went in
@@ -77,19 +50,16 @@ describe("host-side reader helpers exist and have the documented `liveOnly: true
     expect(existsSync(path)).toBe(false);
   });
 
-  // cinatra#4862: the blog plugin definition (src/lib/blog/plugin/definition)
-  // had no importer and is deleted; its barrel export went with it.
-  it("the src/lib/blog/plugin/definition module is gone and not re-exported", () => {
-    const path = fileURLToPath(new URL("../plugin/definition.ts", import.meta.url));
-    expect(existsSync(path)).toBe(false);
-    const indexPath = fileURLToPath(new URL("../index.ts", import.meta.url));
-    const indexText = readFileSync(indexPath, "utf8");
-    expect(indexText.includes("contentBlogPlugin")).toBe(false);
+  // cinatra#4529: the writer of a second copy of a draft had no caller and is deleted.
+  it("neither module of the second copy's writer exists", () => {
+    const modules = ["../member-post-draft-projection.ts", "../../member-post-draft-writer-provider.ts"];
+    expect(modules.filter((name) => existsSync(fileURLToPath(new URL(name, import.meta.url))))).toEqual([]);
   });
 
-  it("readBlogImageArtifactBytes is exported; WP image upload still flows through it", async () => {
-    const module = await import("@/lib/blog-image-materializer");
-    expect(typeof module.readBlogImageArtifactBytes).toBe("function");
-    expect("materializeBlogImageArtifact" in module).toBe(false);
+  // cinatra#4862: the blog plugin definition (src/lib/blog/plugin/definition)
+  // had no importer and is deleted.
+  it("the src/lib/blog/plugin/definition module is gone", () => {
+    const path = fileURLToPath(new URL("../plugin/definition.ts", import.meta.url));
+    expect(existsSync(path)).toBe(false);
   });
 });
