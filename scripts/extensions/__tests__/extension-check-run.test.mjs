@@ -88,6 +88,22 @@ describe("a run that was able to check", () => {
     expect(await rulesOf(entered("export default 1;", { "made-up.txt": block }))).toContain("secrets.key-in-package");
   });
 
+  // A value that a rule for secrets finds in one file, where another rule of the run repeats it. Put together here.
+  const TOKEN = ["gh", "p_", "a8Zq1R".repeat(6)].join("");
+  const PASSWORD = ["q7Bz", "93Lw"].join("");
+  it.each([
+    ["a dependency name", { dependencies: { [`made-${TOKEN}-up`]: "1.0.0", [PASSWORD]: "1.0.0" } }, "manifest.library-not-in-package"],
+    ["the kind", { cinatra: { kind: TOKEN } }, "manifest.kind-missing-or-unknown"],
+    ["the start file", { cinatra: { kind: "connector", serverEntry: `./${PASSWORD}.mjs` } }, "manifest.server-entry-unresolved"],
+    ["a needed package", { cinatra: { kind: "connector", dependencies: [{ packageName: PASSWORD, requirement: "required", edgeType: "runtime", versionConstraint: { kind: "git-ref", ref: "main" } }] } }, "manifest.dependency-git-reference"],
+  ])("leaves a found value out of the whole run where %s repeats it", async (_what, fields, rule) => {
+    const url = ["postgres", "://reader:", PASSWORD, "@db.made-up.net/x"].join("");
+    const { findings } = await runExtensionCheck({ files: fileList({ "package.json": JSON.stringify({ name: "@made-up/a", version: "1.0.0", ...fields }), "a.txt": `${TOKEN}\n${url}\n` }) });
+    expect(findings.filter((f) => f.rule === "secrets.key-in-package" && f.file === "a.txt")).toHaveLength(2);
+    expect(findings.filter((f) => f.rule === rule).map((f) => f.message).join()).toContain("(left out)");
+    for (const value of [TOKEN, PASSWORD]) expect(JSON.stringify(findings)).not.toContain(value);
+  });
+
   it("finds an import that names a file in other capitals", async () => {
     expect(await rulesOf(entered('import "./Helper.mjs";', { "helper.mjs": "export default 1;" }))).toContain("manifest.file-name-case");
   });

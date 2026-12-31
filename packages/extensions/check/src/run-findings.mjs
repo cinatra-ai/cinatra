@@ -101,7 +101,9 @@ async function ruleFindings({ bytes, files }, checks = {}) {
     const { findings, endedEarly } = checkFiles(data, { finished: true });
     // No rule about the package ran, so none for a submission runs either.
     if (endedEarly) return findings;
-    return [...findings, ...(await checkSubmission(data)).findings];
+    // The rules for a submission also leave what they found out of the other findings.
+    const submitted = await checkSubmission(data, { others: findings });
+    return [...(submitted.others ?? findings), ...submitted.findings];
   } catch (error) {
     // A finding made from a package that cannot be read can quote the text of a file
     // (a byte that is no UTF-8 does not stop the check): only those about the limits

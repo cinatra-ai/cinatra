@@ -11,6 +11,16 @@
 //   test file a token that is marked as an example is not reported. A README is any file
 //   named readme; a test file is a code file named `*.test.*` or `*.spec.*`, or any file
 //   under `__tests__`;
+// - two Google forms the detector has no rule for, in the same files and with the same
+//   examples: an API key (`AIza` and 35 signs) and the secret of an OAuth client (`GOCSPX-`
+//   and 28 signs), not inside a longer word;
+// - passwords in addresses: `scheme://user:password@host`, for every scheme, the user can
+//   be empty. Not reported: a host of this machine or of examples (localhost, 127.x.x.x,
+//   0.0.0.0, [::1], host.docker.internal, example.com, .net and .org, and names that end in
+//   .localhost, .example, .test or .invalid); a variable or a template in place of the
+//   password; a word or a filler that stands for one (`PLACEHOLDERS`); the name of the
+//   user once more; and a port with more text behind it. In a README or a test file a
+//   password that is marked as an example is not reported either;
 // - private keys: the opening words of a private key, and in the same text behind them the
 //   closing words of the same type, before another private key opens. The type is any words
 //   that end in "PRIVATE KEY", or in "PRIVATE KEY BLOCK" as for PGP. Between the two stand 40
@@ -26,9 +36,11 @@
 //   `prepare` of every package.json, at any depth;
 // - machine code: `binding.gyp` and `*.node` by their names, and a compiled
 //   program by the first bytes of the file, whatever it is called.
-// Nothing beyond these forms is found. Known and not read: a key without its closing
-// words, a slash or a line end written in another way (`\/`, `\u000a`), a password in an
-// address (`scheme://user:password@host`), and native build files other than `binding.gyp`.
+// Nothing beyond these forms is found. Known and not read: other forms of keys, among
+// them an AWS access key id that stands alone; a key without its closing words; a slash or
+// a line end written in another way (`\/`, `\u000a`); a password in another place of an
+// address or of a connection text (`?password=`, `Password=...;`); and native build files
+// other than `binding.gyp`.
 //
 // A file is read in parts, so that no list of all its lines is held. A part ends at the
 // first line end behind 65,536 characters, and is read with at least 4,096 of what follows.
@@ -38,9 +50,18 @@
 // reported for all files of the list together.
 //
 // NO TEXT OF A FILE LEAVES THIS MODULE. A finding holds the rule, the path, the line
-// and a fixed sentence. The path comes from the list; when the search finds a token in the
-// path itself, the number of the entry stands for it. A path is not compared with the
-// contents of the files. An error about the list names an entry by its number.
+// and a fixed sentence. The path comes from the list; when a token, or a value that was
+// found in a file, stands in it, the number of the entry stands for it. An error about the
+// list names an entry by its number.
+//
+// The findings of the other rules of a run can repeat a text of the package. The caller
+// hands them in as `others` and gets them back with each found value left out: also inside
+// a longer text, and as it reads with or without the escapes of a JSON text or of an
+// address. A password of fewer than six signs is left out only as a part of its address
+// (`user:password@`). Not covered: a value in other letters (upper and lower case), in an
+// encoding, cut into pieces or written with escapes for some of its signs only; a short
+// password that stands alone; what was found behind the 1,000th; and a run that ends
+// because a file cannot be read, where a finding about the list itself can name a path.
 //
 // The list is an array of `{ path, bytes }`: `path` is a plain path below the
 // package folder (`isPlainPath`) and `bytes` a Uint8Array, as the tarball reader
@@ -78,7 +99,9 @@ function isProgram(bytes) {
 
 // The recommended rules without the filter that lets a comment switch a rule off, without the two
 // for private keys, which miss short and encrypted ones (`privateKeyLines` finds them), and without the
-// two for passwords in addresses.
+// two for passwords in addresses (`addresses` finds them): the one for web addresses reads a password of
+// letters, digits, `-` and `_` only, the one for databases does not look at the host, and neither lets a
+// caller take what it found out of the findings of other rules.
 const NOT_USED = new Set(["filter-comments", "privatekey", "gcp", "basicauth", "database-connection-string"]);
 const DETECTORS = recommendedRules.filter((rule) => !NOT_USED.has(rule.meta.id.replace(/^@secretlint\/secretlint-rule-/, "")));
 const CONFIG = { rules: DETECTORS.map((rule) => ({ id: rule.meta.id, rule })) };
@@ -97,6 +120,34 @@ const BEHIND_QUOTES = /^\s*[,+;.\\]?$/;
 const WRITTEN_END = /(?<!\\)\\{1,2}[nr]/g;
 const KEY_TEXT = /^[A-Za-z0-9+/=]*$/;
 const SHORTEST_KEY = 40;
+
+const GOOGLE_KEY = /AIza[0-9A-Za-z_-]{35}|GOCSPX-[0-9A-Za-z_-]{28}/g;
+const WORD_SIGN = /[0-9A-Za-z]/;
+// A written line end or tab before a key ends in a letter that is none of its word.
+const WRITTEN_BEFORE = /\\[nrt]$/;
+
+// What follows the `://` of an address with a password. The last `@` before the host ends the password.
+const AFTER_SCHEME = /(?<user>[^\s/?#:"'`<>\\]{0,256}):(?<password>[^\s/?#"'`<>]{1,512})@(?<host>\[[0-9A-Fa-f:.]{2,45}\]|<[\w-]{1,64}>|[\p{L}\p{N}_.%${}-]{1,255})/uy;
+const SCHEME_SIGN = /[A-Za-z0-9+.-]/;
+const EXAMPLE_HOST = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|host\.docker\.internal)$|(?:^|\.)(?:localhost|example|invalid|test|example\.(?:com|net|org))$/i;
+// What stands for a password in an example: a word, a variable or a template, a filler, the name of a
+// constant; and a port with more text behind it, which is no password.
+const PLACEHOLDERS = [
+  /^(?:password|passwd|pass|pwd|pw|p|secret|token|changeme|change[-_]me|placeholder|example|redacted|x-oauth-basic)$/i,
+  /^(?:your|my)[-_]?(?:(?:db|database)[-_]?)?(?:password|passwd|pass|pwd|secret|token)(?:[-_]?here)?$/i,
+  /\$\{|\{\{/,
+  /^(?:\$\w+|\$\(.*\)|%\w+%|%[sd]|\{.*\}|\[.*\])$/,
+  /^(?:[x*.]+|(.)\1{2,})$/i,
+  /^[A-Z]+(?:_[A-Z]+)+$/,
+  /^\d{1,5}[,;|)\]}]/,
+];
+
+const LEFT_OUT = "(left out)";
+// A shorter password alone can stand in many a word, so only its address part is left out.
+const SHORTEST_ALONE = 6;
+// The match of a detector can contain the name of a setting or an address beside the value.
+const BETWEEN_PARTS = [/[\s"'`=:,;()<>[\]{}]+/, /[\s"'`=:,;()<>[\]{}/@]+/];
+const tellsAValue = (part) => part.length >= 32 || (part.length >= 8 && /\d/.test(part) && /[A-Za-z]/.test(part));
 
 /** The place behind the first line end at or behind `from`, else the end of the text. */
 function behindLineEnd(text, from) {
@@ -123,27 +174,31 @@ function lineTexts(line) {
   return text.includes("\\") ? writtenLines(text) : [text.trim()];
 }
 
+/** The texts between the opening and the closing words that can be a part of a key. */
+function* keyTexts(text) {
+  for (let at = 0, end; at < text.length; at = end) {
+    end = behindLineEnd(text, at);
+    for (const part of lineTexts(text.slice(at, end))) if (KEY_TEXT.test(part)) yield part;
+  }
+}
+
 /** Whether the text between the opening and the closing words is that of a key. */
 function holdsKey(text) {
   let [signs, letter, digit] = [0, false, false];
-  for (let at = 0, end; at < text.length; at = end) {
-    end = behindLineEnd(text, at);
-    for (const part of lineTexts(text.slice(at, end))) {
-      if (!KEY_TEXT.test(part)) continue;
-      for (const sign of part) {
-        if (sign === "=") continue;
-        signs += 1;
-        if (/[A-Za-z]/.test(sign)) letter = true;
-        else if (/[0-9]/.test(sign)) digit = true;
-        if (signs >= SHORTEST_KEY && letter && digit) return true;
-      }
+  for (const part of keyTexts(text)) {
+    for (const sign of part) {
+      if (sign === "=") continue;
+      signs += 1;
+      if (/[A-Za-z]/.test(sign)) letter = true;
+      else if (/[0-9]/.test(sign)) digit = true;
+      if (signs >= SHORTEST_KEY && letter && digit) return true;
     }
   }
   return false;
 }
 
-/** The lines on which the first `most` private keys of a text open. */
-function privateKeyLines(text, most) {
+/** The lines on which the first `most` private keys of a text open. The lines of each key go to `values`. */
+function privateKeyLines(text, most, values) {
   const lines = [];
   const opens = text.matchAll(KEY_OPENS);
   let line = 1;
@@ -154,14 +209,105 @@ function privateKeyLines(text, most) {
     for (; next <= index; line += 1) next = behindLineEnd(text, next);
     const key = text.slice(index + words.length, then?.index);
     const closes = key.indexOf(`-----END ${type}-----`);
-    if (closes !== -1 && holdsKey(key.slice(0, closes))) lines.push(line);
+    if (closes === -1 || !holdsKey(key.slice(0, closes))) continue;
+    lines.push(line);
+    for (const part of keyTexts(key.slice(0, closes))) if (part.length >= 16) values.add(part);
   }
   return lines;
 }
 
-/** The lines of the first `most` tokens and keys in a text, without the tokens that `skip` leaves out. No text of a match is given out. */
-async function search(path, text, most, skip = () => false) {
+/** The Google keys of a text that stand in no longer word. */
+function* googleKeys(text) {
+  for (const { 0: key, index } of text.matchAll(GOOGLE_KEY)) {
+    if (WORD_SIGN.test(text.charAt(index - 1)) && !WRITTEN_BEFORE.test(text.slice(Math.max(0, index - 2), index))) continue;
+    if (!WORD_SIGN.test(text.charAt(index + key.length))) yield { index, key };
+  }
+}
+
+/** The addresses of a text whose password is none of an example. Read from each `://` on, so a long text costs one pass. */
+function* addresses(text) {
+  for (let at = text.indexOf("://"); at !== -1; at = text.indexOf("://", at + 3)) {
+    if (!SCHEME_SIGN.test(text.charAt(at - 1))) continue;
+    AFTER_SCHEME.lastIndex = at + 3;
+    const found = AFTER_SCHEME.exec(text);
+    if (!found) continue;
+    const { user, password, host } = found.groups;
+    if (user.toLowerCase() === password.toLowerCase() || PLACEHOLDERS.some((form) => form.test(password))) continue;
+    if (!EXAMPLE_HOST.test(host.replace(/\.+$/, ""))) yield { index: at, password, userinfo: `${user}:${password}@` };
+  }
+}
+
+/**
+ * The lines of the first `most` Google keys and of the first `most` addresses with a password. `matched` has what
+ * the detector matched in this text: a password that is one of its tokens is reported once.
+ */
+function formLines(text, most, matched, values, skip) {
+  const places = [];
+  for (const { index, key } of googleKeys(text)) {
+    if (places.length >= most) break;
+    if (skip(key)) continue;
+    values.add(key);
+    matched.push(key);
+    places.push(index);
+  }
+  const keys = places.length;
+  for (const { index, password, userinfo } of addresses(text)) {
+    if (places.length - keys >= most) break;
+    if (skip(password)) continue;
+    values.add(userinfo);
+    if (password.length >= SHORTEST_ALONE) values.add(password);
+    if (!matched.some((match) => password.includes(match) || match.includes(userinfo))) places.push(index);
+  }
+  let line = 1;
+  let next = behindLineEnd(text, 0);
+  return places.sort((a, b) => a - b).map((place) => {
+    for (; next <= place; line += 1) next = behindLineEnd(text, next);
+    return line;
+  }).slice(0, most);
+}
+
+/** A value as it is written and as it reads with or without the escapes of a JSON text or of an address. */
+function writtenForms(value) {
+  const plain = [value];
+  for (const read of [() => JSON.parse(`"${value}"`), () => decodeURIComponent(value)]) {
+    try {
+      plain.push(read());
+    } catch {
+      // No escapes of this kind: the value stays as it is written.
+    }
+  }
+  return plain.flatMap((text) => [text, JSON.stringify(text).slice(1, -1), encodeURIComponent(text.toWellFormed())]);
+}
+
+const formsOf = (values) => new Set([...values].flatMap(writtenForms).filter((form) => form.length >= 3));
+
+/** The text without the forms: each run of signs that one of them covers becomes one mark. */
+function leaveOut(text, forms) {
+  const taken = new Uint8Array(text.length);
+  for (const form of forms) {
+    for (let at = text.indexOf(form); at !== -1; at = text.indexOf(form, at + 1)) taken.fill(1, at, at + form.length);
+  }
+  if (!taken.includes(1)) return text;
+  let out = "";
+  for (let at = 0; at < text.length; at += 1) {
+    if (!taken[at]) out += text[at];
+    else if (!taken[at - 1]) out += LEFT_OUT;
+  }
+  return out;
+}
+
+/** A finding of another rule with no found value in any of its texts. */
+const withoutForms = (finding, forms) =>
+  Object.fromEntries(Object.entries(finding).map(([key, value]) =>
+    [key, typeof value === "string" && key !== "rule" && key !== "severity" ? leaveOut(value, forms) : value]));
+
+/**
+ * The lines of the first `most` tokens, keys and passwords in a text, without those that `skip` leaves out.
+ * What is found goes to `values`; no text of a match leaves this module.
+ */
+async function search(path, text, most, values, skip = () => false) {
   const lines = [];
+  const matched = [];
   let line = 1;
   let before = new Set();
   for (let start = 0, end; start < text.length && lines.length < most; start = end) {
@@ -175,12 +321,18 @@ async function search(path, text, most, skip = () => false) {
       // The part before has read the start of this one as well. Its last match can end earlier than the same one here.
       const match = `${start + from} ${ruleId}`;
       seen.add(match);
-      if (!before.has(match) && !skip(part.slice(from, to))) lines.push(line + loc.start.line - 1);
+      const value = part.slice(from, to);
+      if (before.has(match) || skip(value)) continue;
+      lines.push(line + loc.start.line - 1);
+      matched.push(value);
+      values.add(value);
+      for (const between of BETWEEN_PARTS) for (const piece of value.split(between)) if (tellsAValue(piece)) values.add(piece);
     }
     before = seen;
     for (let at = start; (at = behindLineEnd(text, at)) <= end; line += 1) if (at === text.length) break;
   }
-  return [...lines, ...privateKeyLines(text, most - lines.length)].slice(0, most);
+  const keys = privateKeyLines(text, most - lines.length, values);
+  return [...lines, ...keys, ...formLines(text, most - lines.length - keys.length, matched, values, skip)].slice(0, most);
 }
 
 function decode(bytes) {
@@ -193,31 +345,33 @@ function decode(bytes) {
 const isExample = (value) => /example|dummy|fake|sample|placeholder|xxxx/i.test(value) || /(.)\1{7}/u.test(value);
 const canHoldExamples = (path) => /^readme(?:\.|$)/i.test(posix.basename(path)) || (isTestFile(path) && CODE_FILE_RE.test(path)) || /(^|\/)__tests__\//.test(path);
 
-function installScripts(name, bytes) {
+/** The install scripts that a package.json names, or where it is no JSON. */
+function installScripts(bytes) {
   let scripts;
   try {
     scripts = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))?.scripts;
   } catch (error) {
     // Bytes that are no UTF-8 end here too. The reason can quote the text, so it is left out: only the line is kept.
     const at = /\(line (\d+) column \d+\)$/.exec(error.message)?.[1];
-    const failed = new ScannerError(`${name} is no valid JSON; the check fails closed.`);
-    FAILED_AT.set(failed, { file: name, ...(at ? { line: Number(at) } : {}) });
-    throw failed;
+    return { broken: at ? { line: Number(at) } : {} };
   }
-  return INSTALL_SCRIPTS.filter((script) => typeof scripts?.[script] === "string" && scripts[script].trim() !== "");
+  return { named: INSTALL_SCRIPTS.filter((script) => typeof scripts?.[script] === "string" && scripts[script].trim() !== "") };
 }
 
 /**
  * The findings for a submitted package, in the order of its paths. On the road
  * `submission` each is an error; on the road `install`, which refuses nothing new,
- * each is a warning.
+ * each is a warning. With `others`, the findings of other rules, the answer has
+ * them too, with each value that was found left out.
  */
-export async function checkSubmissionFiles(files, { road = "submission" } = {}) {
+export async function checkSubmissionFiles(files, { road = "submission", others } = {}) {
   if (road !== "submission" && road !== "install") throw new ScannerError("the road is neither submission nor install; the check fails closed.");
   const severity = road === "submission" ? "error" : "warning";
   if (!Array.isArray(files)) throw new ScannerError("the file list is no list; the check fails closed.");
 
   const found = [];
+  const values = new Set();
+  let unread;
   let left = MOST;
   for (const [index, listed] of files.entries()) {
     const entry = `entry ${index + 1} of the file list`;
@@ -231,15 +385,15 @@ export async function checkSubmissionFiles(files, { road = "submission" } = {}) 
     let lines;
     let file;
     try {
-      lines = await search(path, decode(bytes), left, (value) => canHoldExamples(path) && isExample(value));
+      lines = await search(path, decode(bytes), left, values, (value) => canHoldExamples(path) && isExample(value));
       // Under the name that the npm token line asks for. The other npm form holds `//`, as no plain path does.
-      file = (await search(".npmrc", path, 1)).length ? `(${entry})` : path;
+      file = (await search(".npmrc", path, MOST, values)).length ? `(${entry})` : path;
     } catch {
       // The reason can quote the text, so it is left out.
       throw new SearchError(`the search for tokens and keys failed in ${entry}; the check fails closed.`);
     }
     const finding = (rule, detail, line) => (line === undefined ? { rule, file, severity, detail } : { rule, file, line, severity, detail });
-    const say = (told) => found.push({ path, finding: told });
+    const say = (told) => found.push({ path, entry, finding: told });
     left -= lines.length;
     for (const line of lines) say(finding(SUBMISSION_RULES.secret, "Remove the token or key from the package and make it invalid where it was issued.", line));
     const name = posix.basename(path);
@@ -247,11 +401,24 @@ export async function checkSubmissionFiles(files, { road = "submission" } = {}) 
       say(finding(SUBMISSION_RULES.machineCode, "Remove native build files and compiled programs from the package."));
     }
     if (name !== "package.json") continue;
-    for (const script of installScripts(file, bytes)) {
+    const { named = [], broken } = installScripts(bytes);
+    // Thrown behind the last file, when every value is known that the error must not name.
+    if (broken) unread ??= { file, entry, ...broken };
+    for (const script of named) {
       say(finding(SUBMISSION_RULES.installScript, `Remove scripts.${script}: a package runs nothing when it is installed.`));
     }
   }
+  // A value can stand in a path, also in one that was read before the file that contains it.
+  const forms = formsOf(values);
+  const unnamed = (path, entry) => (leaveOut(path, forms) === path ? path : `(${entry})`);
+  if (unread) {
+    const file = unnamed(unread.file, unread.entry);
+    const failed = new ScannerError(`${file} is no valid JSON; the check fails closed.`);
+    FAILED_AT.set(failed, { file, ...(unread.line ? { line: unread.line } : {}) });
+    throw failed;
+  }
   // By the path of the list, also where the number of the entry stands in its place.
   found.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : (a.finding.line ?? 0) - (b.finding.line ?? 0)));
-  return { findings: found.map(({ finding }) => finding) };
+  const findings = found.map(({ entry, finding }) => ({ ...finding, file: unnamed(finding.file, entry) }));
+  return { findings, ...(others ? { others: others.map((finding) => withoutForms(finding, forms)) } : {}) };
 }
