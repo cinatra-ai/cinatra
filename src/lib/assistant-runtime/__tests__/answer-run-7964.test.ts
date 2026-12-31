@@ -184,8 +184,7 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
   })[type] ?? delta ?? type;
   const frames = (event: Event) => /^TEXT_MESSAGE_(START|END)$/.test(event.type);
 
-  log.xaddRunEvent.mockImplementation(async (_run: string, { channel: _channel, ...given }: Event & { channel: string }) => {
-    const event = given as Event;
+  log.xaddRunEvent.mockImplementation(async (_run: string, event: Event) => {
     const end = event.type === "RUN_FINISHED";
     if (does.append === "silent" || (does.append === "silent at the end" && end)) await new Promise(() => {});
     if (does.append === "slow") await wait(6_000);
@@ -293,8 +292,8 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
     if (words) send("text", { content: words });
     else if (seconds) await vi.advanceTimersByTimeAsync(Number(seconds) * 1_000);
     else await fixed[step]!();
-    // What does not need time happens now.
-    for (let turn = 0; turn < 20; turn += 1) await vi.advanceTimersByTimeAsync(0);
+    // What needs no time happens now. The fake clock runs an immediate one millisecond later.
+    for (let turn = 0; turn < 20; turn += 1) await vi.advanceTimersByTimeAsync(1);
     found.push([step, server.join(", "), gets.join(", ")]);
     [server, gets] = [[], []];
   }
@@ -323,13 +322,13 @@ describe("an answer and its end (cinatra#7964)", () => {
     store.appendAssistantTurn.mockReturnValue({ id: "turn-1" });
     store.updateAssistantTurn.mockReset();
     log.expireRunStream.mockResolvedValue(undefined);
-    log.xaddRunEvent.mockReset().mockResolvedValue("2-0").mockImplementationOnce(async () => {
-      const reply = access("package.json");
-      // The limit is 100 ms here.
-      setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300));
-      await reply;
-      return "1-0";
-    });
+    log.xaddRunEvent.mockReset().mockResolvedValue("2-0").mockImplementationOnce(() => new Promise((resolve) => {
+      setImmediate(() => {
+        // The reply comes from outside of the process while it stands still. The limit is 100 ms here.
+        void access("package.json").then(() => resolve("1-0"));
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+      });
+    }));
     reading.subscribeToAgUiEventsWithId.mockImplementation(async function* () {});
     await (await ask(async (send) => { send("text", { content: "Hi" }); send("done", {}); })).text();
     expect(store.updateAssistantTurn.mock.calls).toEqual([["turn-1", { status: "completed", content: expect.objectContaining({ content: "Hi" }) }]]);
