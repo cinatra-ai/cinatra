@@ -247,6 +247,47 @@ describe("POST /api/cli/extensions/submit", () => {
     expect(stub.calls.map((c) => c.args)).toEqual([withDeps]);
   });
 
+  // The stub is reached over http; a link of the marketplace is https on the same host.
+  const marketLink = () => `https://${new URL(process.env.MARKETPLACE_BASE_URL ?? "").host}/product/widget/`;
+
+  it("passes on state, date and link of a received submission", async () => {
+    const told = { state: "submitted", since: "2026-03-01 10:00:00" };
+    TOOLS["cinatra-extension-submit-for-review"] = (args) => ({
+      ...(ORIGINAL_SUBMIT_TOOL(args) as object),
+      ...told,
+      url: marketLink(),
+    });
+    const res = await POST(post(SUBMISSION));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toStrictEqual({
+      submission_id: "sub-from-cli-1",
+      target_final_identity: "@acme/widget@1.2.3",
+      status: "pending",
+      idempotent_replay: false,
+      ...told,
+      url: marketLink(),
+    });
+  });
+
+  it("passes on state, date and link of a refused submission without the marketplace's words", async () => {
+    const words = "The words of the marketplace about the refusal.";
+    const told = { state: "rejected", since: "2026-03-01 10:00:00" };
+    TOOLS["cinatra-extension-submit-for-review"] = () => ({
+      [RAW_RESULT]: {
+        isError: true,
+        content: [{ type: "text", text: words }],
+        _meta: { "ai.cinatra/refusal": { code: "cinatra.license_missing", ...told, url: marketLink() } },
+      },
+    });
+    const res = await POST(post(SUBMISSION));
+    expect(res.status).toBe(502);
+    expect(await res.json()).toStrictEqual({
+      error: "The package.json of this extension names no license. Add one and submit again.",
+      ...told,
+      url: marketLink(),
+    });
+  });
+
   const fallback = "The marketplace refused the submission (HTTP 502).";
   it.each([
     ["cinatra.license_missing", "The package.json of this extension names no license. Add one and submit again."],

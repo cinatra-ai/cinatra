@@ -524,6 +524,28 @@ describe("createHttpMarketplaceMcpClient", () => {
     expect(out).toStrictEqual({ submissions: [], attempts: null });
   });
 
+  it("a refused submission carries where it is listed, as text only", async () => {
+    const refusalOf = async (refusal: object) => {
+      callToolMock.mockResolvedValue({
+        isError: true,
+        content: [{ type: "text", text: "no" }],
+        _meta: { "ai.cinatra/refusal": refusal },
+      });
+      const client = createHttpMarketplaceMcpClient({ baseUrl: "https://mk.test" });
+      return client.extensionSubmissionListSelf().then(
+        () => undefined,
+        (error: { refusal?: unknown }) => error.refusal,
+      );
+    };
+    const told = { state: "rejected", since: "2026-03-01 10:00:00", url: "https://mk.test/product/w/" };
+    expect(await refusalOf({ code: "cinatra.license_missing", ...told, sentence: "s" }))
+      .toStrictEqual({ code: "cinatra.license_missing", ...told });
+    expect(await refusalOf({ code: "cinatra.deps_invalid", deps: [], ...told }))
+      .toStrictEqual({ code: "cinatra.deps_invalid", deps: [], ...told });
+    expect(await refusalOf({ code: "cinatra.license_missing", state: 1, since: null, url: ["u"] }))
+      .toStrictEqual({ code: "cinatra.license_missing" });
+  });
+
   it("extensionSubmissionListAdmin forwards status filter and defaults to empty input", async () => {
     callToolMock.mockResolvedValue({ structuredContent: { submissions: [] } });
     const client = createHttpMarketplaceMcpClient({ baseUrl: "https://mk.test" });

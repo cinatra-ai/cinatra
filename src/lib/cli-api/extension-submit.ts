@@ -4,6 +4,7 @@
 // Kept out of the route file so the route exports only its handler.
 // ---------------------------------------------------------------------------
 
+import { marketplaceLink, marketplaceTime } from "@/lib/marketplace-answer-fields";
 import { MAX_DEPS, MAX_DEP_LENGTH, projectSubmitFailure } from "@/lib/marketplace-submit-failure";
 import { projectSubmitNotices, type SubmitNotice } from "@/lib/marketplace-submit-notices";
 
@@ -42,7 +43,34 @@ export type ExtensionSubmitResult = {
   status: string;
   idempotent_replay: boolean;
   notices?: SubmitNotice[];
-};
+} & SubmissionListing;
+
+/** Where the marketplace lists a submission: its state, since when, and the page. */
+type SubmissionListing = { state?: string; since?: string; url?: string };
+
+const RECEIVED_STATES: ReadonlySet<unknown> = new Set([
+  "submitted",
+  "pending_review",
+  "changes_needed",
+  "declined",
+  "draft",
+  "online",
+]);
+const REFUSED_STATES: ReadonlySet<unknown> = new Set(["rejected"]);
+
+/** Each field is checked for itself: a bad one is left out. */
+function submissionListing(
+  told: Record<string, unknown>,
+  states: ReadonlySet<unknown>,
+  marketplaceUrl: string,
+): SubmissionListing {
+  const url = marketplaceLink(told.url, marketplaceUrl);
+  return {
+    ...(states.has(told.state) ? { state: told.state as string } : {}),
+    ...(marketplaceTime(told.since) === null ? {} : { since: told.since as string }),
+    ...(url === null ? {} : { url }),
+  };
+}
 
 /**
  * Read the request body as bytes, stopping as soon as it passes `maxBytes`
@@ -155,7 +183,7 @@ export function parseSubmitBody(
  * the marketplace sent (an echoed header, a debug field) is dropped; a
  * malformed answer is `null`.
  */
-export function projectSubmitResult(raw: unknown): ExtensionSubmitResult | null {
+export function projectSubmitResult(raw: unknown, marketplaceUrl: string): ExtensionSubmitResult | null {
   if (raw === null || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
   if (
@@ -170,13 +198,17 @@ export function projectSubmitResult(raw: unknown): ExtensionSubmitResult | null 
     submission_id: r.submission_id,
     target_final_identity: r.target_final_identity,
     status: r.status,
+    ...submissionListing(r, RECEIVED_STATES, marketplaceUrl),
     idempotent_replay: r.idempotent_replay === true,
     ...(notices ? { notices } : {}),
   };
 }
 
-export function describeSubmitFailure(error: unknown) {
+export function describeSubmitFailure(error: unknown, marketplaceUrl: string) {
   const { status, message } = projectSubmitFailure(error);
   const name = error instanceof Error ? error.name : typeof error;
-  return { status, message, label: status === null ? name : `${name} (HTTP ${status})` };
+  // Where a refused submission is listed. No text of the marketplace is passed on.
+  const refusal = (error as { refusal?: Record<string, unknown> } | null | undefined)?.refusal;
+  const listing = submissionListing(refusal ?? {}, REFUSED_STATES, marketplaceUrl);
+  return { status, message, listing, label: status === null ? name : `${name} (HTTP ${status})` };
 }

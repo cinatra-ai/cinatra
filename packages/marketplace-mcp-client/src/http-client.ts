@@ -719,7 +719,12 @@ function readRefusal(value: unknown): MarketplaceRefusal | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return;
   const { code, deps } = value as Record<string, unknown>;
   if (typeof code !== "string" || code.length > 100 || !/^(cinatra\.|ability_)[a-z0-9_]+$/.test(code)) return;
-  if (code !== "cinatra.deps_invalid" || !Array.isArray(deps) || deps.length > 32) return { code };
+  const listed: Pick<MarketplaceRefusal, "state" | "since" | "url"> = {};
+  for (const key of ["state", "since", "url"] as const) {
+    const told = (value as Record<string, unknown>)[key];
+    if (typeof told === "string") listed[key] = told;
+  }
+  if (code !== "cinatra.deps_invalid" || !Array.isArray(deps) || deps.length > 32) return { code, ...listed };
 
   const checked: NonNullable<MarketplaceRefusal["deps"]> = [];
   for (const entry of deps) {
@@ -730,7 +735,7 @@ function readRefusal(value: unknown): MarketplaceRefusal | undefined {
       checked.push({ dep, reason });
     }
   }
-  return { code, deps: checked };
+  return { code, deps: checked, ...listed };
 }
 
 /**

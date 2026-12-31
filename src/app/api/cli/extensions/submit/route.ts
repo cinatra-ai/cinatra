@@ -13,7 +13,8 @@
 //
 // The login never leaves the instance: the response carries only the
 // documented fields of the marketplace's answer, and a failure uses local
-// wording with checked dependency names. The body is read with a byte
+// wording with checked dependency names. State, date and link of a received or
+// refused submission are each checked and passed on. The body is read with a byte
 // limit enforced while reading. The marketplace client
 // comes from the one shared factory, so this route adds no import of the
 // vendored client.
@@ -37,6 +38,7 @@ import {
 } from "@/lib/cli-api/extension-submit";
 import {
   createMarketplaceClient,
+  marketplaceBaseUrl,
   resolveInstanceToken,
 } from "@/lib/approvals/sources/marketplace-shared";
 
@@ -92,12 +94,12 @@ export async function POST(request: Request): Promise<Response> {
   try {
     raw = await createMarketplaceClient(token).extensionSubmitForReview(body.input);
   } catch (error) {
-    const failure = describeSubmitFailure(error);
+    const failure = describeSubmitFailure(error, marketplaceBaseUrl());
     console.error(`[cli-api/extensions/submit] marketplace submit failed: ${failure.label}`);
-    return NextResponse.json({ error: failure.message }, { status: 502 });
+    return NextResponse.json({ error: failure.message, ...failure.listing }, { status: 502 });
   }
 
-  const result = projectSubmitResult(raw);
+  const result = projectSubmitResult(raw, marketplaceBaseUrl());
   if (!result) {
     console.error("[cli-api/extensions/submit] the marketplace answer was malformed");
     return NextResponse.json({ error: "The marketplace answer was malformed." }, { status: 502 });
