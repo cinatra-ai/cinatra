@@ -151,9 +151,6 @@ async function islandBody(scheme?: "light" | "dark"): Promise<Element> {
 
 const classesOf = (el: Element): string[] => Array.from(el.classList);
 
-// Before the fix the streamed body still unwraps a pinned pair with React's
-// `use`, and the target the loader mock hands it carries none:
-// red-first-expect: An unsupported type was passed to use(): undefined
 describe("the island body is the container a wide representation scrolls inside", () => {
   it("the body wrapper is a horizontal scroll container", async () => {
     // "a wide representation scrolls inside its own container rather than
@@ -170,13 +167,15 @@ describe("the island body is the container a wide representation scrolls inside"
 
   it("carries the road in both palettes, and keeps everything it drew before", async () => {
     for (const scheme of ["light", "dark"] as const) {
-      const classes = classesOf(await islandBody(scheme));
+      const body = await islandBody(scheme);
+      const classes = classesOf(body);
       expect(classes).toContain("overflow-x-auto");
       expect(classes).toContain("min-w-0");
       // The palette wave's own readings are untouched by this leg.
       expect(classes).toContain("min-h-dvh");
       expect(classes).toContain("text-foreground");
-      expect(classes).toContain(scheme === "dark" ? "dark" : "cinatra");
+      expect(body.getAttribute("data-mode")).toBe(scheme);
+      expect(classes.filter((name) => name === "dark" || name === "cinatra")).toEqual([]);
     }
   });
 

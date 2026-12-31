@@ -329,7 +329,7 @@ async function targetRegion(container: HTMLElement): Promise<HTMLElement> {
 
 describe("off a cookie session the island is framed only with its credential", () => {
   afterEach(() => {
-    document.documentElement.className = "";
+    document.documentElement.removeAttribute("data-mode");
   });
 
   describe.each(ISLAND_READINGS)("the %s reading", (_reading, state) => {
@@ -403,7 +403,7 @@ describe("off a cookie session the island is framed only with its credential", (
   });
 
   it("keeps the credentialed frame when later answers bring none, across a palette change", async () => {
-    document.documentElement.className = "cinatra";
+    document.documentElement.setAttribute("data-mode", "light");
     const fetchMock = mockAnswers([
       { state: PENDING, islandSrc: credentialedSrc("first-value") },
       { state: PENDING, islandSrc: null },
@@ -425,7 +425,7 @@ describe("off a cookie session the island is framed only with its credential", (
 
     const afterSecond = fetchMock.mock.calls.length;
     await act(async () => {
-      document.documentElement.className = "dark";
+      document.documentElement.setAttribute("data-mode", "dark");
     });
     await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(afterSecond));
     await settle();
