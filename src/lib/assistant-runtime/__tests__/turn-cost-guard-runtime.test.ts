@@ -72,6 +72,7 @@ vi.mock("@/lib/auth-session", () => ({
   resolveUserContextForUserId: async () => ({
     actorContext: { actorType: "user", userId: "u1" }, platformRole: "member", sessionOrgId: null,
   }),
+  resolveActorGrantsForUserInOrg: async () => ({ teamIds: [], projectGrants: [] }),
 }));
 vi.mock("@/lib/authz/build-actor-context", () => ({
   actorFromSession: () => ({ actorType: "user", userId: "u1" }),

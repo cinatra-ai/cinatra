@@ -663,7 +663,7 @@ export async function upsertModelPricingRows(rows: Array<{
 
   const pairKey = (provider: unknown, modelName: unknown) => JSON.stringify([provider, modelName]);
 
-  // Deduplicate by (provider, modelName) — last occurrence wins (LiteLLM can have dupes)
+  // Deduplicate by (provider, modelName) — last occurrence wins (a price list can have dupes)
   // Sorted, so two refreshes at the same time lock the rows in one order.
   const deduped = [...new Map(rows.map((r) => [pairKey(r.provider, r.modelName), r]))]
     .sort(([a], [b]) => (a < b ? -1 : 1))
