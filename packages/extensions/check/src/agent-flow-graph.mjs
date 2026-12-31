@@ -261,8 +261,27 @@ function nameOfListedNode(entry) {
   return typeof name === "string" ? [name] : [];
 }
 
-/** The titles that the loader takes over into a gate's message (`_GATE_INPUT_TITLE_RE`). */
-const GATE_INPUT_TITLE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** Jinja identifier the loader shim is willing to fold into a synthesized
+ *  `message_template` — byte-identical to `_GATE_INPUT_TITLE_RE` in
+ *  `docker/wayflow/agent_loader.py`. */
+export const GATE_INPUT_TITLE_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** Python truthiness for a JSON value, because the loader shim's
+ *  "already templated?" test is `bool(obj.get("message_template"))`. A falsy
+ *  value there is OVERWRITTEN by the synthesized template (so the gate mounts);
+ *  only a truthy one makes the shim skip the node. Mirroring JS truthiness
+ *  instead would red `[]` / `{}`, which Python treats as falsy. */
+/**
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isPythonTruthy(value) {
+  if (value === undefined || value === null || value === false) return false;
+  if (value === 0 || value === "") return false;
+  if (Array.isArray(value)) return value.length > 0;
+  if (isPlainObject(value)) return Object.keys(value).length > 0;
+  return Boolean(value);
+}
 
 /**
  * Whether the loader makes this InputMessageNode a PluginInputMessageNode before
@@ -271,12 +290,12 @@ const GATE_INPUT_TITLE = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * @returns {boolean}
  */
 function becomesPluginGate(node) {
-  if (!Array.isArray(node.inputs) || node.inputs.length === 0 || node.message_template) return false;
+  if (!Array.isArray(node.inputs) || node.inputs.length === 0 || isPythonTruthy(node.message_template)) return false;
   const titles = titlesOf(node.inputs);
   return (
     titles.length === node.inputs.length &&
     new Set(titles).size === titles.length &&
-    titles.every((title) => GATE_INPUT_TITLE.test(title))
+    titles.every((title) => GATE_INPUT_TITLE_RE.test(title))
   );
 }
 

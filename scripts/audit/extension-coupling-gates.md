@@ -597,7 +597,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      type. Three read the root flow and each flow below it, in
      `$referenced_components` or `subflow`, with the steps in its own
      `$referenced_components`: `flow.step-inputs-not-as-used` (OAS-RUNTIME-001) and
-     `flow.run-id-not-supplied` (OAS-RUNTIME-004) the ApiNodes,
+     `flow.run-id-not-supplied` (OAS-RUNTIME-004) the ApiNodes, the second only those
+     that the flow lists in its `nodes`,
      `flow.output-without-source` (OAS-RUNTIME-005) the first end node. The last one also
      looks whether each edge into an output names a step that the flow lists in its
      `nodes`, and an output that this step has: one of those it declares, or, when it
@@ -608,8 +609,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      stands, with line breaks. A condition is also found when it holds
      braces or a quoted brace, as in `{{ ready ? {} : fallback }}`; a placeholder that
      never ends, and what follows it, is not. They judge as
-     those roads do. So they do not read a flow or a step written in place elsewhere, nor
-     a second end node, and they warn for some flows that the flow service may take: an
+     those roads do. So they do not read a flow or a step written in place elsewhere, a flow of
+     another type than `Flow`, nor a second end node, and they warn for some flows that the flow service may take: an
      output or a run id from a start step that does not stand in the
      `$referenced_components` of the same flow, a condition whose own texts hold a question mark and then a colon, a
      condition in a text that no step fills in, such as a description, a flow without any

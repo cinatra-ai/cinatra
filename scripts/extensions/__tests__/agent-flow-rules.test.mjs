@@ -382,6 +382,7 @@ const OUTPUTS_OF_STEPS = [
   ["an input step with an empty list of inputs", { component_type: "InputMessageNode", inputs: [] }, "user_input", ["user_provided_input"]],
   ["an input step with inputs, which the loader changes", { component_type: "InputMessageNode", inputs: [input("body")] }, "user_provided_input", ["user_input"]],
   ["an input step with inputs and its own message, which the loader leaves", { component_type: "InputMessageNode", inputs: [input("body")], message_template: "Well?" }, "user_input", ["user_provided_input"]],
+  ...[[], {}, "", 0, false, null].map((message_template) => [`an input step with inputs and the message ${JSON.stringify(message_template)}, which the loader changes`, { component_type: "InputMessageNode", inputs: [input("body")], message_template }, "user_provided_input", ["user_input"]]),
   ["an input step with an input whose name is no plain word, which the loader leaves", { component_type: "InputMessageNode", inputs: [input("the body")] }, "user_input", ["user_provided_input"]],
   ["an input step with one input twice, which the loader leaves", { component_type: "InputMessageNode", inputs: [input("body"), input("body")] }, "user_input", ["user_provided_input"]],
   ["an input step with an input without a name, which the loader leaves", { component_type: "InputMessageNode", inputs: [input("body"), {}] }, "user_input", ["user_provided_input"]],
@@ -461,6 +462,13 @@ describe("what the flow service does not load or run is a warning of the check",
     oas.$referenced_components.start = { ...oas.$referenced_components.start, component_type: "InputMessageNode" };
     // red-first-expect: expected [] to deeply equal
     expect(seen(both(oas))).toEqual([[RUN, at("call")]]);
+  });
+
+  it("a run id of a call that only a flow inside the flow lists is judged by the flow that lists it", () => {
+    const call = step({ id: "send", data: { run: "{{ agent_run_id }}" }, inputs: [input("agent_run_id")] });
+    expect(both(sending({ components: { send: call } }))).toEqual([]);
+    // red-first-expect: expected [] to deeply equal
+    expect(seen(both(withSteps({ send: call })))).toEqual([[RUN, at("send")]]);
   });
 
   it("a condition of another language in a key", () => {

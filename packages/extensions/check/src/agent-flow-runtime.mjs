@@ -6,7 +6,7 @@
 // (cinatra#7021).
 
 import { gateLabel } from "./agent-flow.mjs";
-import { edgeSourceOf, inferPlaceholderSet, isPlainObject, walkComponentObjects } from "./agent-flow-graph.mjs";
+import { edgeSourceOf, GATE_INPUT_TITLE_RE, inferPlaceholderSet, isPlainObject, isPythonTruthy, walkComponentObjects } from "./agent-flow-graph.mjs";
 
 /** @typedef {import("./agent-flow.mjs").FlowFinding} FlowFinding */
 /** @typedef {import("./agent-flow-graph.mjs").FlowComponent} FlowComponent */
@@ -272,6 +272,8 @@ export function scanAgentRunIdPropagation(flow) {
     if (edge.destinationInput === "agent_run_id") addTo(runIdEdges, edge.destinationNodeRef, edge);
   }
   for (const node of flow.apiNodes) {
+    // A call that only a flow inside this one lists gets its values from the edges there.
+    if (flow.listedNodes && !flow.listedNodes.has(node.id)) continue;
     const placeholders = inferPlaceholderSet(node.placeholderSourceText);
     if (!placeholders.has("agent_run_id")) continue;
 
@@ -593,28 +595,6 @@ function walkPropertyDescriptors(obj, visit, path = "$") {
 //     PluginInputMessageNode gate is invisible to it (no approval step, no
 //     renderer binding) — a silently ungated side effect.
 // ---------------------------------------------------------------------------
-
-/** Jinja identifier the loader shim is willing to fold into a synthesized
- *  `message_template` — byte-identical to `_GATE_INPUT_TITLE_RE` in
- *  `docker/wayflow/agent_loader.py`. */
-const GATE_INPUT_TITLE_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-/** Python truthiness for a JSON value, because the loader shim's
- *  "already templated?" test is `bool(obj.get("message_template"))`. A falsy
- *  value there is OVERWRITTEN by the synthesized template (so the gate mounts);
- *  only a truthy one makes the shim skip the node. Mirroring JS truthiness
- *  instead would red `[]` / `{}`, which Python treats as falsy. */
-/**
- * @param {unknown} value
- * @returns {boolean}
- */
-function isPythonTruthy(value) {
-  if (value === undefined || value === null || value === false) return false;
-  if (value === 0 || value === "") return false;
-  if (Array.isArray(value)) return value.length > 0;
-  if (isPlainObject(value)) return Object.keys(value).length > 0;
-  return Boolean(value);
-}
 
 const HITL_GATE_DOC =
   "See docs/internals/workflows/agent-run-hitl-prompt-primitives.md " +
