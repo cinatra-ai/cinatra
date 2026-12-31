@@ -16,7 +16,6 @@ const outside = new Set([
   "scanOasForUntrustedUrls", "scanOasForLlmBridgeWiring",
   "checkPacklist", "checkHygiene", "applyConnectorKnownFindingsFloor",
   "staleKnownFinding", "partitionAgainstBaseline",
-  "scanApiNodePlaceholderInputsParity", "scanForJsTernaryPlaceholders", "scanForFloatPropertyIntegerDefault",
   "scanAgentRunIdPropagation", "scanEndNodeOutputSources",
   "unsatisfiableHiddenInputFindings",
   "inputGateMountFindings",
@@ -289,16 +288,16 @@ it("lists as serving other callers only functions that stand in the package", ()
 });
 
 it.each([
-  ["another listed one", "scanForFloatPropertyIntegerDefault(document);", "", true],
-  ["code that is not listed", "", "export const read = (document) => scanForFloatPropertyIntegerDefault(document);", true],
-  ["none but itself", "scanForJsTernaryPlaceholders(document);", "", false],
+  ["another listed one", "scanOasForLlmBridgeWiring(document);", "", true],
+  ["code that is not listed", "", "export const read = (document) => scanOasForLlmBridgeWiring(document);", true],
+  ["none but itself", "scanOasForUntrustedUrls(document);", "", false],
 ])("sees a call of a listed function from %s", (_name, inListed, elsewhere, refused) => {
   const collect = () => collectExample({ "example.mjs": `
-    export function scanForJsTernaryPlaceholders(document) { ${inListed} return []; }
-    export function scanForFloatPropertyIntegerDefault(document) { return []; }
+    export function scanOasForUntrustedUrls(document) { ${inListed} return []; }
+    export function scanOasForLlmBridgeWiring(document) { return []; }
     ${elsewhere}
   ` });
-  if (refused) expect(collect).toThrow("scanForFloatPropertyIntegerDefault");
+  if (refused) expect(collect).toThrow("scanOasForLlmBridgeWiring");
   else expect(collect()).toEqual(new Set());
 });
 

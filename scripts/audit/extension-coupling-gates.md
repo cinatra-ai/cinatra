@@ -620,6 +620,34 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      each component, one written in place in `nodes` too. A model step written in
      place is left to `flow.model-step-not-read`. None of these rules reads a model
      step of a flow written in place under `flows` or `context_providers`.
+     Three more (cinatra#7021, `agent-flow-runtime.mjs`) name what the flow service
+     does not load or run, and what only the roads on which an agent is written refuse
+     before that. `flow.step-inputs-not-as-used` (OAS-RUNTIME-001) reads the root flow
+     and each flow below it, in `$referenced_components` or `subflow`: it compares the
+     declared inputs of each ApiNode in the flow's own `$referenced_components` with
+     the names of its plain placeholders, in each text and key of its `url`,
+     `http_method`, `api_spec_uri`, `data`, `query_params` and `headers`. It takes
+     placeholders in quoted texts, comments and raw blocks too, as the flow service
+     does. `flow.placeholder-condition-form` (OAS-RUNTIME-002) reads each text and key
+     of the document. A question mark or a colon in a quoted text, a comment or a raw
+     block is no part of a condition. A condition is also found when it holds braces
+     or a quoted brace, as in `{{ ready ? {} : fallback }}`.
+     `flow.number-default-whole` (OAS-RUNTIME-003) reads each object with a title and
+     a type. Limits: an ApiNode without a list of inputs is right by itself; one
+     written in place, one in a flow that a step written in place in `nodes` holds,
+     and one in a flow of another type than `Flow` are not compared (a later stage); a
+     title that stands twice in a list is not named. `{{CINATRA_BASE_URL}}` written
+     with a JSON escape for one of its letters passes, although the loader does not
+     fill it in. A condition whose text between backticks holds further backticks is
+     not always found, nor one behind a part of the template that never ends or that
+     holds an apostrophe or quote sign outside a quoted text; one in a statement (`{%
+     … %}`) is not looked for. They warn for some flows that the flow service may
+     take: an ApiNode that no flow lists in its `nodes`, a condition in a text that no
+     step fills in, such as a description, an object in a payload that has the form of
+     such a property, and a default written `10.0`, which is read as the whole number
+     10. The next stage is OAS-RUNTIME-004 (the run id of a step) and OAS-RUNTIME-005
+     (the outputs of the end step), which today only the roads on which an agent is
+     written run.
    - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):
      `flow.publish-list-row`, `flow.step-reached-again`, `flow.two-steps-of-one-kind`,
      `flow.publish-step-without-item` and `flow.name-defined-twice`. They read every `cinatra/*.json` whose root is
