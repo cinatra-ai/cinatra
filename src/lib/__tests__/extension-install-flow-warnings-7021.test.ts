@@ -62,15 +62,15 @@ async function warningsOf(oas: Json) {
 
 describe("an agent whose flow the flow service would not load", () => {
   // red-first-expect: expected [] to deeply equal
-  it.each<[string, Json, string]>([
-    ["an input of a step that no placeholder uses", flow({ call: { inputs: [text("agent_run_id"), text("note")] } }), "flow.step-inputs-not-as-used"],
-    ["a condition in the form of another language", flow({ more: { description: "{{ note ? note : 'none' }}" } }), "flow.placeholder-condition-form"],
-    ["a number with a whole default", flow({ more: { outputs: [text("answer"), text("share", { type: "number", default: 1 })] } }), "flow.number-default-whole"],
-    ["a run id without an edge", flow({ edges: [ANSWER_EDGE] }), "flow.run-id-not-supplied"],
-    ["an output of the end step without a source", flow({ edges: [RUN_EDGE] }), "flow.output-without-source"],
-  ])("installs, and the warning is in the answer: %s", async (_what, oas, rule) => {
+  it.each<[string, Json, string, string]>([
+    ["an input of a step that no placeholder uses", flow({ call: { inputs: [text("agent_run_id"), text("note")] } }), "flow.step-inputs-not-as-used", "OAS-RUNTIME-001"],
+    ["a condition in the form of another language", flow({ more: { description: "{{ note ? note : 'none' }}" } }), "flow.placeholder-condition-form", "OAS-RUNTIME-002"],
+    ["a number with a whole default", flow({ more: { outputs: [text("answer"), text("share", { type: "number", default: 1 })] } }), "flow.number-default-whole", "OAS-RUNTIME-003"],
+    ["a run id without an edge", flow({ edges: [ANSWER_EDGE] }), "flow.run-id-not-supplied", "OAS-RUNTIME-004"],
+    ["an output of the end step without a source", flow({ edges: [RUN_EDGE] }), "flow.output-without-source", "OAS-RUNTIME-005"],
+  ])("installs, and the warning is in the answer: %s", async (_what, oas, rule, code) => {
     expect(await warningsOf(oas)).toEqual([
-      { rule, severity: "warning", file: "cinatra/oas.json", message: expect.stringMatching(/^The application refuses this flow when an agent is written or changed there \(OAS-RUNTIME-00[1-5]\): /), fix: expect.stringMatching(/^In cinatra\/oas\.json, /) },
+      { rule, severity: "warning", file: "cinatra/oas.json", message: expect.stringContaining(`The application refuses this flow when an agent is written or changed there (${code}): `), fix: expect.stringMatching(/^In cinatra\/oas\.json, /) },
     ]);
   });
 
