@@ -3,6 +3,7 @@ import "server-only";
 import { randomUUID, createHash } from "node:crypto";
 import { getPooledDb } from "@/lib/db/pooled";
 import { writeSubmission, type SubmissionLimitRefusal } from "@/lib/extension-submission-limits";
+import type { SubmissionKind } from "@/lib/submission-kinds";
 
 // ---------------------------------------------------------------------------
 // extension_creation_request store (cinatra#6304).
@@ -22,7 +23,8 @@ const TABLE = `"${schemaName.replaceAll('"', '""')}"."extension_creation_request
 
 const pool = () => getPooledDb({ name: "extension-creation-request-store" });
 
-export type ExtensionCreationRequestKind = "artifact" | "skill";
+/** Every kind of a submission but the agent, which has its own store. */
+export type ExtensionCreationRequestKind = Exclude<SubmissionKind, "agent">;
 export type ExtensionCreationRequestStatus = "proposed" | "approved" | "rejected" | "published";
 
 /** One file of a proposed package: a package-relative POSIX path and its text. */
@@ -214,4 +216,42 @@ RETURNING *`,
     );
     return rows[0] ? toRecord(rows[0] as Row) : null;
   });
+}
+
+/** Turn a package slug / scoped name into a human label as a LAST-RESORT
+ *  fallback — strip a leading `@scope/`, split hyphen/underscore separators, and
+ *  Title Case. Never returns the raw scoped package identifier. */
+function humanizePackageSlug(raw: string): string {
+  const bare = raw
+    .replace(/^@[^/]+\//, "")
+    .replace(/[-_]+/g, " ")
+    .trim();
+  if (!bare) return raw;
+  return bare.replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+
+/**
+ * The name a person reads for a submission, of any kind: the name of its flow
+ * (an agent has one), then the display name its manifest states, then its
+ * package slug in words — never the raw package name.
+ */
+export function submissionDisplayName(input: {
+  oas?: unknown;
+  packageJson?: unknown;
+  packageSlug: string;
+}): string {
+  const oas = input.oas as { name?: unknown; info?: { title?: unknown } | null } | null | undefined;
+  const manifest = input.packageJson as
+    | { displayName?: unknown; cinatra?: { displayName?: unknown } | null }
+    | null
+    | undefined;
+  return (
+    text(oas?.name) ||
+    text(oas?.info?.title) ||
+    text(manifest?.cinatra?.displayName) ||
+    text(manifest?.displayName) ||
+    humanizePackageSlug(input.packageSlug)
+  );
 }

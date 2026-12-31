@@ -141,6 +141,7 @@ export const FIXES = Object.freeze({
   "manifest.connector-fixed-scope": "In cinatra/config.json declare the fixed scope that the finding names, in access.scope.only and without access.scope.default.",
   "manifest.connector-start-file-missing": 'Name the start file of the connector in cinatra.serverEntry. Only a connector that comes with the image of the application declares cinatra.uiSurface "bundled-react" instead.',
   "manifest.connector-visibility": "Remove cinatra.visibility from package.json and declare the scope of the connector in cinatra/config.json.",
+  "manifest.skill-not-in-package": "Put the skill at skills/<name>/SKILL.md, and include the folder skills in the published files.",
   "manifest.connector-connection-fields": "Follow the stated format or omit the invalid field, including the whole category if necessary. For setup pages keep a valid settingsOwner such as person.",
   "manifest.connector-settings-owner-advisory": "Declare who owns the settings in cinatra.settingsOwner, for example person.",
   "manifest.webhooks-shape": "List one or more objects in cinatra.webhooks.hooks with distinct kebab-case ids, handler paths like ./src/post and factory identifiers.",

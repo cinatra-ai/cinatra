@@ -2386,6 +2386,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       ) {
         attachmentResolverPorts = buildBridgeAttachmentResolverPorts({
           orgId: runForPorts.orgId,
+          reader: { withoutPerson: "a step of a run opens the files of the organization of its run" },
         });
       }
       // Build the cinatra-mcp delegated-token override ONLY when the

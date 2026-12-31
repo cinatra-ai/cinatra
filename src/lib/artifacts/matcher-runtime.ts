@@ -739,7 +739,10 @@ async function runArtifactMatchImpl(
       extensionMatchesMime: filenameExtensionMatchesMime,
     }),
   };
-  const ports = buildAttachmentResolverPorts({ orgId: payload.orgId });
+  const ports = buildAttachmentResolverPorts({
+    orgId: payload.orgId,
+    reader: { withoutPerson: "no person asks: the matcher names the type of a stored file" },
+  });
 
   // cinatra#2090 S3 — TRUST RE-KEYING. Resolve each candidate extension's
   // declared `role:"matcher"` skill edge ONCE (a filesystem scan per candidate

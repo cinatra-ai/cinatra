@@ -2,13 +2,42 @@ import "server-only";
 
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { deriveOboCeilingChain, oboCeilingContains } from "@cinatra-ai/mcp-server/obo-ceiling";
-import type { McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
+import type { DelegatedMcpActor, McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
+import type { AgentRunRecord } from "@cinatra-ai/agents";
 
 import type { ConnectorInstancePendingCallRecord } from "@/lib/connector-instance-pending-call-store";
 
 /** What a held call of an agent run stores for its release (cinatra#6470): the proof of the step that made it. */
 export function heldRunCallContext(source: VerifiedExecutedRunSource): Record<string, unknown> {
   return { verifiedExecutedSource: { ...source } };
+}
+
+/**
+ * Whom a call of a run's step is made for: the person of the run with the roles held now, the run's scope, the step's
+ * proof and the one connector instance the run is bound to. The same for a held call (cinatra#6470) and for a step
+ * that calls a connector's declared tool without a model (cinatra#3745). The person, the roles, the scope and the
+ * instance are read from the run and the person, never from the call.
+ *
+ * Null: the run has no person, the person has no standing in the organization any more, or the run's scope does not
+ * hold.
+ */
+export async function resolveRunCallActor(
+  run: Pick<AgentRunRecord, "id" | "runBy" | "orgId" | "sourceType" | "templateId" | "projectId" | "oboCeiling" | "connectorInstanceBinding">,
+  source: VerifiedExecutedRunSource,
+  stepCallId?: string,
+): Promise<Extract<DelegatedMcpActor, { delegation: "agent_run" }> | null> {
+  if (!run.runBy) return null;
+  const { resolveAgentRunMcpActor } = await import("@/lib/agent-run-actor-resolve");
+  const actor = await resolveAgentRunMcpActor({ runId: run.id, runBy: run.runBy, orgId: run.orgId, sourceType: run.sourceType });
+  if (!actor) return null;
+  const { readAgentTemplateById } = await import("@cinatra-ai/agents");
+  const template = await readAgentTemplateById(run.templateId);
+  const scope = deriveOboCeilingChain({ ownerLevel: template?.ownerLevel ?? null, ownerId: template?.ownerId ?? null,
+    orgId: run.orgId, projectId: run.projectId });
+  if (!run.oboCeiling || !scope || !oboCeilingContains(run.oboCeiling, scope)) return null;
+  return { ...actor, oboCeiling: run.oboCeiling, executionAttemptId: source.executionAttemptId,
+    verifiedStepId: source.stepId, verifiedExecutedSource: source, ...(stepCallId ? { verifiedStepCallId: stepCallId } : {}),
+    ...(run.connectorInstanceBinding ? { connectorInstancePin: run.connectorInstanceBinding } : {}) };
 }
 
 /**
@@ -25,19 +54,14 @@ export async function buildHeldRunCallFrame(row: ConnectorInstancePendingCallRec
   const source = parseVerifiedExecutedRunSource(row.context?.verifiedExecutedSource);
   if (!visit || !source || source.executionAttemptId !== visit.attemptId || source.stepId !== visit.stepId) return null;
 
-  const { readAgentRunById, readAgentTemplateById } = await import("@cinatra-ai/agents");
+  const { readAgentRunById } = await import("@cinatra-ai/agents");
   const run = await readAgentRunById(visit.runId);
   if (!run || run.orgId !== visit.orgId || row.orgId !== visit.orgId || run.status !== "running" ||
       run.executionAttemptId !== visit.attemptId || (run.resetGeneration ?? 0) !== visit.generation ||
       !run.runBy || run.runBy !== row.userId) return null;
 
-  const { resolveAgentRunMcpActor } = await import("@/lib/agent-run-actor-resolve");
-  const actor = await resolveAgentRunMcpActor({ runId: run.id, runBy: run.runBy, orgId: visit.orgId, sourceType: run.sourceType });
+  const actor = await resolveRunCallActor(run, source, visit.stepCallId);
   if (!actor) return null;
-  const template = await readAgentTemplateById(run.templateId);
-  const scope = deriveOboCeilingChain({ ownerLevel: template?.ownerLevel ?? null, ownerId: template?.ownerId ?? null,
-    orgId: visit.orgId, projectId: run.projectId });
-  if (!run.oboCeiling || !scope || !oboCeilingContains(run.oboCeiling, scope)) return null;
   const { mintRunWriteAuthorityForMcp } = await import("@/lib/org-write/run-authority-mint");
   const orgWriteAuthority = await mintRunWriteAuthorityForMcp({ runId: run.id, orgId: visit.orgId, executionAttemptId: visit.attemptId });
   if (!orgWriteAuthority) return null;
@@ -48,10 +72,7 @@ export async function buildHeldRunCallFrame(row: ConnectorInstancePendingCallRec
   return {
     userId: actor.userId, orgId: visit.orgId, runId: run.id, platformRole: actor.platformRole, ...(orgRole ? { orgRole } : {}), userIsCaller: true,
     verifiedStepId: source.stepId, verifiedExecutedSource: source, verifiedStepCallId: visit.stepCallId,
-    oboCeiling: run.oboCeiling, orgWriteAuthority,
-    delegatedActor: { ...actor, oboCeiling: run.oboCeiling, executionAttemptId: visit.attemptId,
-      verifiedStepId: source.stepId, verifiedExecutedSource: source, verifiedStepCallId: visit.stepCallId,
-      ...(run.connectorInstanceBinding ? { connectorInstancePin: run.connectorInstanceBinding } : {}) },
+    oboCeiling: actor.oboCeiling, orgWriteAuthority, delegatedActor: actor,
     delegatedRestricted: false,
   };
 }

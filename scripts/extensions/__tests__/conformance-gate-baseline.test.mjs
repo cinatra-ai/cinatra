@@ -268,8 +268,9 @@ function skillWith({ exports, shipped = {} }) {
   const root = mkdtempSync(join(tmpdir(), "conformance-baseline-"));
   temps.push(root);
   const files = {
-    "package.json": JSON.stringify({ name: AGENT, version: "0.0.1", license: "Apache-2.0", files: ["src"], ...(exports ? { exports } : {}), cinatra: { kind: "skill", apiVersion: "cinatra.ai/v1", dependencies: [] } }),
+    "package.json": JSON.stringify({ name: AGENT, version: "0.0.1", license: "Apache-2.0", files: ["src", "skills"], ...(exports ? { exports } : {}), cinatra: { kind: "skill", apiVersion: "cinatra.ai/v1", dependencies: [] } }),
     "README.md": FIXTURE_README,
+    "skills/sample/SKILL.md": "# Sample\n",
     ...shipped,
   };
   for (const [rel, text] of Object.entries(files)) {

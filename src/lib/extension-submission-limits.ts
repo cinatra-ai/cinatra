@@ -2,6 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import { getPooledDb } from "@/lib/db/pooled";
+import type { SubmissionKind } from "@/lib/submission-kinds";
 
 // ---------------------------------------------------------------------------
 // The three limits on submissions of extensions (cinatra#8895).
@@ -38,8 +39,6 @@ import { getPooledDb } from "@/lib/db/pooled";
 // it starts, a reached limit saves the person the wait; the count that decides is
 // the one of the write. A check stays counted for 24 hours whatever becomes of it.
 // ---------------------------------------------------------------------------
-
-export type SubmissionKind = "agent" | "artifact" | "skill";
 
 export type SubmissionLimits = {
   openPerPerson: number | null;
