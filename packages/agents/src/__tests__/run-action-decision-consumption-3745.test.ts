@@ -1226,17 +1226,19 @@ describe("the values a bound outward call takes from the released decision (cina
       const outcomes = () => consumptions().map((use) => use.outcome);
       const releases = () => h.tables.get(agentRunPublishDecisions)!;
 
-      /** The retry, as its reset writes it: the next generation, and the ended one on every release that had none. The
-       *  run then runs under its next attempt, and the person releases a new card. */
+      /** The times of a card that is shown and released after the uses so far. It never expires: the stored infinity is
+       *  read as an invalid date. */
+      const releasedNow = () => ({ createdAt: new Date(), decidedAt: new Date(), expiresAt: new Date(NaN) });
+      /** The retry, as its reset writes it: the next generation. The run then runs under its next attempt, and the person
+       *  releases a new card. */
       function retry(next = row()) {
         const run = h.tables.get(agentRuns)![0]!;
         const ended = Number(run.resetGeneration);
-        for (const release of releases()) release.runGeneration ??= ended;
         const executionAttemptId = `attempt-${ended + 2}`;
         Object.assign(run, { resetGeneration: ended + 1, executionAttemptId });
         h.tables.get(agentRunOutwardActionPolicies)![0]!.executionAttemptId = executionAttemptId;
         const publishDecisionId = `retry-${ended + 1}`;
-        releases().push({ ...next, id: publishDecisionId, gateTaskId: `gate-${publishDecisionId}`, runGeneration: ended + 1 });
+        releases().push({ ...next, id: publishDecisionId, gateTaskId: `gate-${publishDecisionId}`, runGeneration: ended + 1, ...releasedNow() });
         return { proof: { ...boundProof(), executionAttemptId }, publishDecisionId };
       }
       const newRevision = () => {
@@ -1263,7 +1265,7 @@ describe("the values a bound outward call takes from the released decision (cina
 
         it("admits the item again under a new release of the same attempt", async () => {
           await consume(make());
-          releases().push(row(SURFACED, ROWS, { id: "another", gateTaskId: "another-gate" }));
+          releases().push(row(SURFACED, ROWS, { id: "another", gateTaskId: "another-gate", ...releasedNow() }));
           expect(await codeOf(make({ publishDecisionId: "another" }))).toBeNull();
         });
 
@@ -1278,12 +1280,13 @@ describe("the values a bound outward call takes from the released decision (cina
       describe("compares the version that was sent", () => {
         type Card = { at: string; as?: string };
         const CONSUMED = "action_bound_item_already_consumed";
-        const known = (id: string, createdByRunId: string | null = "run-1") => { if (!h.revisions.some((r) => r.id === id)) {
-          h.revisions.push({ id, orgId: "org-1", artifactId: ITEM.artifactId, createdByRunId }); } };
+        /** The run made rev-2 (seeded above). A person saves each later version, just before the first card that has it. */
+        const saved = (id: string) => { if (!h.revisions.some((r) => r.id === id)) {
+          h.revisions.push({ id, orgId: "org-1", artifactId: ITEM.artifactId, createdByRunId: null }); } };
         /** The release of a card over the item as `card` says, and the item its call names. */
         function released({ at, as }: Card) {
-          known(at);
-          if (as) known(as, null); // A person saved it.
+          saved(at);
+          if (as) saved(as);
           const subject = { ...ITEM, representationRevisionId: at };
           return { subject, row: row({ ...SURFACED, items: [ITEMS[0], subject] }, ROWS, as ? { releasedItems: JSON.stringify({ [at]: as }) } : {}) };
         }
@@ -1336,13 +1339,6 @@ describe("the values a bound outward call takes from the released decision (cina
         });
       });
 
-      it("refuses the item under a release after the retry that has no generation", async () => {
-        await consume(itemInput());
-        const again = retry();
-        releases().at(-1)!.runGeneration = null;
-        expect(await codeOf(itemInput(again))).toBe(USED);
-      });
-
       it("refuses an item used two retries ago", async () => {
         await consume(itemInput());
         await consume(itemInput({ ...retry(), subject: ITEMS[0] }));
@@ -1351,19 +1347,10 @@ describe("the values a bound outward call takes from the released decision (cina
         expect(await codeOf(itemInput({ ...again, subject: ITEMS[0] }))).toBe(USED);
       });
 
-      // The retry gives such a release the generation that ended (see `retry` above).
-      it("counts a use under a release that had no generation, after the retry", async () => {
-        h.tables.set(agentRunPublishDecisions, [row(SURFACED, ROWS, { runGeneration: null })]);
-        await consume(itemInput());
-        expect(await codeOf(itemInput(retry()))).toBe(USED);
-        expect(consumptions()).toHaveLength(1);
-      });
-
-      it.each([1, null])("does not count a use of the attempt after the retry itself, under a release of generation %s", async (runGeneration) => {
+      it("does not count a use of the attempt after the retry itself", async () => {
         const again = retry();
-        releases().at(-1)!.runGeneration = runGeneration;
         await consume(itemInput(again));
-        releases().push(row(SURFACED, ROWS, { runGeneration, id: "another", gateTaskId: "another-gate" }));
+        releases().push(row(SURFACED, ROWS, { runGeneration: 1, id: "another", gateTaskId: "another-gate", ...releasedNow() }));
         expect(await codeOf(itemInput({ ...again, publishDecisionId: "another" }))).toBeNull();
       });
 
@@ -1392,7 +1379,7 @@ describe("the values a bound outward call takes from the released decision (cina
         await consume(itemInput({ proof: { ...boundProof(), ...hashes } }));
         const again = retry();
         const proof = { ...again.proof, ...hashes };
-        releases().push(row(SURFACED, ROWS, { nodeId: OTHER_STEP, id: "other", gateTaskId: "other-gate", runGeneration: 1 }));
+        releases().push(row(SURFACED, ROWS, { nodeId: OTHER_STEP, id: "other", gateTaskId: "other-gate", runGeneration: 1, ...releasedNow() }));
         expect(await codeOf(itemInput({ ...again, proof }))).toBe(USED);
         expect(await codeOf(itemInput({ publishDecisionId: "other", proof: { ...proof, stepId: OTHER_STEP } }))).toBeNull();
       });

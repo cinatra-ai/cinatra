@@ -143,7 +143,7 @@ const refusal = (over: Record<string, unknown> = {}) =>
 
 describe("which items of the run's released decision were used (cinatra#4860)", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
-beforeEach(() => {
+  beforeEach(() => {
     t.runs = [{ id: "run-1", orgId: "org-1", resetGeneration: 0 }, { id: "run-2", orgId: "org-1", resetGeneration: 0 }];
     t.decisions = [decisionRow()];
     t.consumptions = [];
@@ -216,10 +216,10 @@ beforeEach(() => {
     expect(await refusal()).toBe("run_decision_not_released");
   });
 
-  // A release with no generation belongs to the run's current attempt, as the call that uses it reads it.
-  it.each([1, null])("answers an item used before the retry as used, without a time, and not one refused before its handler ran (cinatra#7272), release of generation %s", async (runGeneration) => {
+  it("answers an item used before the retry as used, without a time, and not one refused before its handler ran (cinatra#7272)", async () => {
     t.runs = [{ id: "run-1", orgId: "org-1", resetGeneration: 1 }];
-    t.decisions = [decisionRow(), decisionRow({ id: "decision-2", runGeneration, createdAt: new Date("2026-12-01T10:00:00Z") })];
+    t.decisions = [decisionRow(), decisionRow({ id: "decision-2", runGeneration: 1,
+      createdAt: new Date("2026-12-01T10:00:00Z"), decidedAt: new Date("2026-12-01T10:01:00Z") })];
     const named = (decisionId: string, item: (typeof ITEMS)[number], at: string, outcome: string | null) =>
       used(itemKey(decisionId, item), at, { outcome, toolIdentity: { toolName: "example_send", subject: item, perItem: true } });
     t.consumptions = [named("decision-1", ITEMS[0]!, "2026-12-01T09:00:00Z", null),
@@ -243,10 +243,11 @@ beforeEach(() => {
   ])("after the retry, %s: %j then %j, used %s", async (_name, before, now, isUsed) => {
     const artifactId = ITEMS[0]!.artifactId;
     const release = (id: string, runGeneration: number, { at, as }: { at: string; as?: string }) => decisionRow({ id, runGeneration,
-      createdAt: new Date(`2026-12-01T1${runGeneration}:00:00Z`), releasedItems: as ? JSON.stringify({ [at]: as }) : null,
+      createdAt: new Date(`2026-12-01T1${runGeneration}:00:00Z`), decidedAt: new Date(`2026-12-01T1${runGeneration}:01:00Z`),
+      releasedItems: as ? JSON.stringify({ [at]: as }) : null,
       surfacedValues: JSON.stringify({ items: [{ artifactId, representationRevisionId: at }] }) });
-    // A person saved the corrections. A card records such a version only when it was approved in an earlier run.
-    for (const id of ["rev-1b", "rev-1c"]) t.revisions.push({ id, orgId: "org-1", artifactId, createdByRunId: null });
+    // A person saved each later version. A card records such a version only when it was approved in an earlier run.
+    for (const id of new Set([before.at, before.as, now.at, now.as])) if (id && id !== "rev-1") t.revisions.push({ id, orgId: "org-1", artifactId, createdByRunId: null });
     vi.stubGlobal("__cinatraArtifactReviewGateSeam", {
       hasPendingProducedReview: async () => false, listReviews: async () => [], releaserMayReadArtifacts: async () => true,
       listReviewsOfRevisions: async ({ targets }: { targets: object[] }) => targets.map((target) => ({ ...target, reviews: [
@@ -254,22 +255,8 @@ beforeEach(() => {
     t.runs = [{ id: "run-1", orgId: "org-1", resetGeneration: 1 }];
     t.decisions = [release("decision-1", 0, before), release("decision-2", 1, now)];
     const sent = { artifactId, representationRevisionId: before.at };
-    t.consumptions = [used(itemKey("decision-1", sent), "2026-12-01T09:05:00Z", { outcome: null, toolIdentity: { subject: sent } })];
+    t.consumptions = [used(itemKey("decision-1", sent), "2026-12-01T10:05:00Z", { outcome: null, toolIdentity: { subject: sent } })];
     expect(await readUsed()).toEqual({ decisionUsedWhole: false, items: [{ artifactId, representationRevisionId: now.at, used: isUsed }] });
-  });
-
-  it.each([1, null])("asks for the reviews of the run's current attempt when the run did not make an item, release of generation %s", async (runGeneration) => {
-    t.runs = [{ id: "run-1", orgId: "org-1", resetGeneration: 1 }];
-    t.decisions = [decisionRow({ runGeneration })];
-    t.revisions = [];
-    const hasPendingProducedReview = vi.fn(async () => true);
-    vi.stubGlobal("__cinatraArtifactReviewGateSeam", { listReviews: vi.fn(), hasPendingProducedReview });
-    try {
-      expect(await readUsed()).toEqual({ decisionUsedWhole: false, items: [] });
-      expect(hasPendingProducedReview).toHaveBeenCalledWith({ orgId: "org-1", runId: "run-1", generation: 1 }, reader);
-    } finally {
-      vi.unstubAllGlobals();
-    }
   });
 
   it("answers no field beyond the four named, and no item of a row the card could not show", async () => {

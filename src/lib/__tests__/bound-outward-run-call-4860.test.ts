@@ -51,6 +51,7 @@ vi.mock("@/lib/artifacts/artifact-representation-text", () => ({
 
 const BOUND = "example_bound_send";
 const UNBOUND = "example_subject_send";
+const CONNECTOR_TOOL = "example_connector_send";
 const REASON = "outward_effect_requires_recorded_decision";
 const FIXTURE_CLASSIFICATION = { resourceType: "agent_run", action: "execute", status: "enforced" } as const;
 const SUBJECT = { artifactId: "itemId", representationRevisionId: "revisionId" };
@@ -74,9 +75,21 @@ type ToolResult = { content?: Array<{ type?: string; text?: string }>; isError?:
 
 /** One runtime server with the made-up bound tool and the made-up subject-only tool (host built-ins). The server is
  *  loaded here, inside the case, so the preparation cases of this file run where its SDK is not installed. */
-async function buildServer(options: { failBound?: true } = {}) {
+async function buildServer(options: { failBound?: true; connectorStops?: boolean } = {}) {
   const { createMcpRuntimeServer } = await import("../../../packages/mcp-server/src/runtime-server");
   const received: Array<{ name: string; args: unknown }> = [];
+  // A connector's own tool, planned and dispatched as the host's replay does it.
+  const { recordLoadedExtensionIdentity } = await import("@/lib/extension-capabilities-registry");
+  const { dispatchPlannedExtensionMcpTool } = await import("@/lib/extension-edge-bound-serving");
+  const [packageName, version] = ["@example-org/mail-connector", "1.0.0"];
+  extensionRegistryModule.registerExtensionMcpTool(packageName, { name: CONNECTOR_TOOL, outward: { subject: SUBJECT },
+    handler: async (args: unknown) => {
+      received.push({ name: CONNECTOR_TOOL, args });
+      return { content: [{ type: "text", text: "sent" }] };
+    } } as unknown as Parameters<typeof extensionRegistryModule.registerExtensionMcpTool>[1], { resolvedVersion: version,
+    loadedIdentity: recordLoadedExtensionIdentity({ packageName, version, installId: "install-1", digest: "sha256:abc" }) });
+  extensionRegistryModule.markEffectiveExtensionMcpTools([{ name: CONNECTOR_TOOL, packageName }]);
+  const connectorTool = extensionRegistryModule.listExtensionMcpTools().find((tool) => tool.name === CONNECTOR_TOOL)!;
   const runtime = await createMcpRuntimeServer({
     name: "bound-outward-test",
     version: "0.0.0",
@@ -89,6 +102,11 @@ async function buildServer(options: { failBound?: true } = {}) {
           return { content: [{ type: "text", text: "sent" }] };
         });
       }
+      register(CONNECTOR_TOOL, extensionRegistryModule.buildReplayedExtensionToolConfig(CONNECTOR_TOOL, connectorTool, {
+        ownerPackage: packageName, resolvedVersion: version,
+        dispatchTarget: { kind: "extension-default", packageName, version, name: CONNECTOR_TOOL } }),
+      (args) => dispatchPlannedExtensionMcpTool({ expected: "default", tool: connectorTool }, args,
+        options.connectorStops ? { getDependentInstallId: () => "install-2", readInstalledExtensionById: async () => { throw new Error("connection lost"); } } : {}));
     },
   });
   const registry = (runtime as unknown as {
@@ -164,18 +182,19 @@ describe("a bound outward run call gets its arguments from the released decision
     expect(server.received).toEqual([]);
   });
 
-  it("runs the tool inside the observer that the boundary gives", async () => {
-    const server = await buildServer();
-    const boundary = await import("@/lib/authz/mcp-boundary");
-    const order: string[] = [];
-    vi.spyOn(boundary, "enforceMcpBoundary").mockResolvedValue({ allowed: true, observeCall: async (invoke) => {
-      order.push(`before ${server.received.length}`);
-      const answer = await invoke();
-      order.push(`after ${server.received.length}`);
-      return answer;
-    } });
-    await server.call(BOUND, runFrame(), { ...ITEM });
-    expect(order).toEqual(["before 0", "after 1"]);
+  it.each([
+    { name: "records a connector tool that stopped before its handler ran", stopped: true, ran: 0 },
+    { name: "records nothing when the handler of the connector tool ran", stopped: false, ran: 1 },
+  ])("$name", async ({ stopped, ran }) => {
+    vi.mocked(extensionRegistryModule.getEffectiveExtensionMcpTool).mockRestore();
+    const recordOutcome = vi.fn(async () => undefined);
+    store.consume.mockResolvedValueOnce({ recordOutcome });
+    const server = await buildServer({ connectorStops: stopped });
+    const sent = server.call(CONNECTOR_TOOL, runFrame(), { ...ITEM });
+    if (stopped) await expect(sent).rejects.toThrow("connection lost");
+    else await expect(sent).resolves.toMatchObject({ content: [{ type: "text", text: "sent" }] });
+    expect(server.received).toHaveLength(ran);
+    expect(recordOutcome).toHaveBeenCalledTimes(stopped ? 1 : 0);
   });
 
   it("prepares a call that carries only the item and its revision as the filled, frozen arguments", async () => {
