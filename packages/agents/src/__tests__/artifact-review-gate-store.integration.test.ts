@@ -530,7 +530,9 @@ afterAll(async () => {
     expect(buildRow.rendererPackage).toBe("@example/letter-artifacts");
     expect(buildRow.rendererDigest).toBeNull();
     const runtimeRow = audit.find((r) => r.artifactId === aRuntime)!;
+    expect(runtimeRow.representationRevisionId).toBe("rev-r");
     expect(runtimeRow.rendererKind).toBe("runtime");
+    expect(runtimeRow.rendererPackage).toBe("@example/field-note-artifact");
     expect(runtimeRow.rendererDigest).toBe("sha256:deadbeef");
 
     // RESUME-INTENT: exactly one; approve-discriminated; asserts approval.

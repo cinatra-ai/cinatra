@@ -209,6 +209,9 @@ describe("which files: tracked core tests and JSON fixtures, as git lists them",
     for (const name of ["fixture-seeder.ts", "dev-fixture-secret.ts", "cardFixturesPanel.tsx", "fixtures.md"]) {
       expect([name, isCoreTestPath(`packages/chat/src/views/${name}`)]).toEqual([name, false]);
     }
+    // The word stands between two dots, whatever follows it.
+    for (const name of ["card.test.d.ts", "card.spec.d.mts", "card.test.unit.ts", "card.fixture.d.ts"]) expect([name, isCoreTestPath(`src/lib/${name}`)]).toEqual([name, true]);
+    for (const name of ["test.ts", "card-test.ts", "cardtest.d.ts"]) expect([name, isCoreTestPath(`src/lib/${name}`)]).toEqual([name, false]);
     // A declaration file of a test folder is TypeScript like any other; one of the product is not a test.
     for (const end of ["d.ts", "d.mts", "d.cts"]) expect([end, isCoreTestPath(`src/lib/__tests__/types.${end}`)]).toEqual([end, true]);
     expect(isCoreTestPath("src/types/css-modules.d.ts")).toBe(false);
@@ -304,8 +307,11 @@ describe("the list: per file, a count per pinned package", () => {
     it("the writer adds no reason: it writes the counts of such a list, and the check still fails", () => {
       const root = tree({ [PIN_TEST]: PIN_SRC, [BASELINE_REL]: { note: "test", files: held.files } });
       expect(writeBaseline({ root, env: {} }).ok).toBe(true);
-      expect(JSON.parse(readFileSync(join(root, BASELINE_REL), "utf8"))).not.toHaveProperty("reasons");
-      expect(runGate({ root, env: {} }).ok).toBe(false);
+      const written = JSON.parse(readFileSync(join(root, BASELINE_REL), "utf8"));
+      expect(written).not.toHaveProperty("reasons");
+      expect(written.files).toEqual(held.files);
+      const r = runGate({ root, env: {} });
+      expect({ ok: r.ok, unreasoned: r.unreasoned, added: r.added, stale: r.stale }).toEqual({ ok: false, unreasoned: [PIN_TEST], added: [], stale: [] });
     });
 
     it("a listed file without any count fails too, with a reason and without one", () => {

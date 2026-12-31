@@ -212,17 +212,29 @@ describe("resolveAgentConfigurationNeeds — per-connector-authoritative (direct
     // social-note-login-connector is social-note-connector's OWN required base, NOT a
     // direct edge of the agent. The agent card keys on the direct facade only —
     // descending into the probe-less base would leave it perpetually not-ready.
+    // The facade's own row, with that edge, stands beside the agent's.
     connectedPackageIds.clear(); // nothing connected
-    const summary = await resolveAgentConfigurationNeeds(
-      agent("@example/list-keeper-agent", [
-        dep({ packageName: "@example/social-note-connector" }),
-      ]),
+    resolveConnectorBadgeState.mockClear();
+    const facade = {
+      kind: "connector" as const,
+      packageName: "@example/social-note-connector",
+      dependencies: [dep({ packageName: "@example/social-note-login-connector" })],
+    };
+    const map = await resolveConfigurationNeedsForAgents(
+      [
+        agent("@example/list-keeper-agent", [
+          dep({ packageName: "@example/social-note-connector" }),
+        ]),
+        facade,
+      ],
       { userId: null },
     );
-    expect(summary.needs.map((n) => n.packageName)).toEqual(["@example/social-note-connector"]);
-    expect(summary.needs.map((n) => n.packageName)).not.toContain(
-      "@example/social-note-login-connector",
-    );
+    expect(map["@example/list-keeper-agent"]?.needs.map((n) => n.packageName)).toEqual([
+      "@example/social-note-connector",
+    ]);
+    expect(resolveConnectorBadgeState.mock.calls.map(([packageId]) => packageId)).toEqual([
+      "@example/social-note-connector",
+    ]);
   });
 });
 

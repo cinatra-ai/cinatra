@@ -519,7 +519,7 @@ describe("searchArtifactExtensions", () => {
     registerAllObjectTypesMock.mockReset();
   });
 
-  it("ranks buyer-rfp first for query 'rfp'", async () => {
+  it("finds buyer-rfp for query 'rfp', a word of three letters", async () => {
     listArtifactsMock.mockReturnValue([
       makeRfpDef(),
       {
@@ -536,6 +536,24 @@ describe("searchArtifactExtensions", () => {
       "@example/buyer-rfp-artifact",
     );
     expect(results[0].hasAuthoringSkill).toBe(true);
+  });
+
+  it("ranks the type that more words fit first, not the first one listed or named", async () => {
+    listArtifactsMock.mockReturnValue([
+      {
+        type: "@example/buyer-guide-artifact:artifact",
+        isArtifact: {
+          accepts: { file: { mimeTypes: ["text/markdown"] } },
+          skills: {},
+        },
+      },
+      makeRfpDef(),
+    ]);
+    const results = await searchArtifactExtensions({ query: "buyer rfp" });
+    expect(results.map((r) => r.packageName)).toEqual([
+      "@example/buyer-rfp-artifact",
+      "@example/buyer-guide-artifact",
+    ]);
   });
 
   it("returns empty array for nonsense query", async () => {
@@ -556,11 +574,13 @@ describe("searchArtifactExtensions", () => {
         },
       },
     ]);
-    const results = await searchArtifactExtensions({ query: "house lantern" });
-    expect(results.length).toBeGreaterThan(0);
-    expect(results[0].packageName).toBe(
-      "@example/house-style-artifact",
-    );
+    for (const query of ["house lantern", "lantern house"]) {
+      const results = await searchArtifactExtensions({ query });
+      expect([query, results.map((r) => r.packageName)]).toEqual([
+        query,
+        ["@example/house-style-artifact"],
+      ]);
+    }
   });
 });
 

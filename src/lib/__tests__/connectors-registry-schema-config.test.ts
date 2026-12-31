@@ -60,6 +60,7 @@ import {
   getConnectorRegistryEntryByPackageId,
   listConnectorRegistryEntries,
 } from "@/lib/connectors-registry.server";
+import { listConnectorDescriptors } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import { assertSetupPagesParityWithCatalog, hasConnectorSetupPage } from "@/lib/connector-setup-pages";
 
 describe("schema-config connectors are listable without a setup-page loader", () => {
@@ -106,6 +107,7 @@ describe("schema-config connectors are listable without a setup-page loader", ()
     expect(form, "the schema-config connector is listed").toBeDefined();
     expect(form?.loadSetupPage).toBeNull();
     // The loaderless schema-config connector does not break listing the rest.
+    expect(entries.map((e) => e.slug)).toEqual(listConnectorDescriptors().map((d) => d.slug));
     expect(entries.length).toBeGreaterThan(1);
   });
 

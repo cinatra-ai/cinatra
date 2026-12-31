@@ -568,9 +568,14 @@ describe("InstalledExtensionCard — post-install needs-review strip", () => {
     expect(html).toContain(">NoteBoard<");
     expect(html).toContain(">ContactSource<");
     // …deep-linked to its own setup page, tagged as the manifest.displayName field.
-    expect(html).toContain('href="/connectors/example/note-login-connector/setup"');
-    expect(html).toContain('href="/connectors/example/contact-source-connector/setup"');
-    expect(html).toContain('data-field="manifest.displayName"');
+    const links = [...html.matchAll(/<a\b[^>]*data-field="manifest\.displayName"[^>]*>[^<]*<\/a>/g)].map(([link]) => [
+      link.replace(/<[^>]*>/g, ""),
+      /href="([^"]*)"/.exec(link)?.[1],
+    ]);
+    expect(links).toEqual([
+      ["NoteBoard", "/connectors/example/note-login-connector/setup"],
+      ["ContactSource", "/connectors/example/contact-source-connector/setup"],
+    ]);
   });
 
   it("flips the card into the greyed archived treatment (marks needs-review, mutes zones)", () => {
