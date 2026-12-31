@@ -397,7 +397,8 @@ const LINE_KEYS = ["parentSlotId", "childPackage", "childSlotId"];
 /** @param {any} line @returns {string | null} what is wrong with one line */
 function lineProblem(line) {
   if (!isObject(line)) return "must be an object";
-  const unknown = Object.keys(line).filter((key) => !LINE_KEYS.includes(key));
+  // A key "__proto__" is passed over: the schema this reading replaced did not count it either.
+  const unknown = Object.keys(line).filter((key) => !LINE_KEYS.includes(key) && key !== "__proto__");
   if (unknown.length > 0) return `has the unknown key ${unknown.join(", ")}`;
   const missing = LINE_KEYS.find((key) => !isFilledText(line[key]));
   return missing ? `${missing} must be a text that is not empty` : null;
