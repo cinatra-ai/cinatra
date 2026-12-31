@@ -2,26 +2,76 @@
   "accepted": [
     ["@example/voice-artifact"],
     ["@example/voice-artifact", "@example/idea-artifact"],
-    ["voice"],
-    ["@example/voice-artifact", "voice"],
-    ["Voice of the brand"],
-    [" "]
+    ["@example/voice"],
+    ["@1st-example/2-voices"],
+    ["@example-/voice-"],
+    [{"artifact": "@example/voice-artifact"}],
+    [{"mimeTypes": ["application/pdf"]}],
+    [{"mimeTypes": ["image/*", "application/vnd.oasis.opendocument.text"]}],
+    [{"artifact": "@example/voice-artifact", "mimeTypes": ["text/markdown", "text/plain"]}],
+    ["@example/voice-artifact", {"mimeTypes": ["application/pdf"]}],
+    ["@example/voice-artifact", "@example/voice-artifact"],
+    [{"mimeTypes": ["image/*", "image/png", "image/png"]}]
   ],
   "refused": [
     [],
     [""],
-    ["voice", ""],
+    [" "],
+    ["voice"],
+    ["@example/voice-artifact", "voice"],
+    ["Voice of the brand"],
+    ["voice-artifact"],
+    ["@example"],
+    ["@example/"],
+    ["@/voice-artifact"],
+    ["@example/voice-artifact\n"],
+    [" @example/voice-artifact"],
+    ["@Example/voice-artifact"],
+    ["@example/voice.artifact"],
+    ["@example/voice-artifact/more"],
+    ["@example/voice-artifact:voice"],
+    ["@example/voice-artifact@1.0.0"],
+    ["@example/-voice"],
+    ["@-example/voice"],
     [null],
     [7],
     [true],
     [["@example/voice-artifact"]],
     [{}],
-    [{"artifact": "@example/voice-artifact"}],
-    [{"mimeTypes": ["application/pdf"]}],
     ["@example/voice-artifact", 7],
-    ["@example/voice-artifact", {"mimeTypes": ["application/pdf"]}]
+    ["@example/voice-artifact", {}],
+    [{"artifact": ""}],
+    [{"artifact": "voice"}],
+    [{"artifact": "@example/voice-artifact\n"}],
+    [{"artifact": 7}],
+    [{"artifact": null, "mimeTypes": ["application/pdf"]}],
+    [{"mimeTypes": []}],
+    [{"artifact": "@example/voice-artifact", "mimeTypes": []}],
+    [{"artifact": "@example/voice-artifact", "mimeTypes": null}],
+    [{"mimeTypes": "application/pdf"}],
+    [{"mimeTypes": [7]}],
+    [{"mimeTypes": ["application/pdf", ""]}],
+    [{"mimeTypes": ["*/*"]}],
+    [{"mimeTypes": ["*"]}],
+    [{"mimeTypes": ["pdf"]}],
+    [{"mimeTypes": ["image/"]}],
+    [{"mimeTypes": ["image/p*"]}],
+    [{"mimeTypes": ["image/**"]}],
+    [{"mimeTypes": ["image/png/more"]}],
+    [{"mimeTypes": ["Application/PDF"]}],
+    [{"mimeTypes": ["text/plain; charset=utf-8"]}],
+    [{"mimeTypes": ["application/pdf\n"]}],
+    [{"mimeTypes": ["application/pdf"], "kind": "file"}]
   ],
   "refusedSlotIds": [7, true, null, ["voice"], {}],
+  "acceptedSpellings": ["voice", "brandVoice", "V", "voice2", "brand-voice", "brand_voice", "a-b_c-1", "SLOT", "a_SLOT_b"],
+  "refusedSpellings": [
+    "", " ", "Voice of the brand", " voice", "voice ", "voice\n", "brand.voice", "brand,voice", "brand/voice", "brand:voice",
+    "{voice}", "brand'voice", "2voices", "-voice", "voice-", "_voice", "voice_", "brand__voice", "brand--voice", "brand-_voice",
+    "__SLOT__", "_SLOT__", "voice__SLOT__", "stimme\u00e4", "\u0661voice"
+  ],
+  "acceptedIdLists": [["voice", "ideas"], ["voice", "Voice"]],
+  "refusedIdLists": [["voice", "voice"], ["voice", "ideas", "voice"]],
   "acceptedBounds": [
     {"resolutionMode": "override", "minItems": 0},
     {"resolutionMode": "override", "maxItems": 5},
@@ -81,5 +131,278 @@
     {"id": "a", "start_node": []},
     {"id": "a", "$referenced_components": null},
     {"id": "a", "$referenced_components": []}
-  ]
+  ],
+  "fileFormDocument": {
+    "document": {
+      "component_type": "Flow",
+      "id": "root",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@made-up/root-agent",
+          "contextSlots": [
+            {
+              "slotId": "brief",
+              "acceptedArtifactExtensions": [
+                {
+                  "mimeTypes": [
+                    "application/pdf"
+                  ]
+                },
+                "@example/voice-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ]
+        }
+      },
+      "nodes": [
+        {
+          "$component_ref": "call"
+        }
+      ],
+      "$referenced_components": {
+        "call": {
+          "component_type": "FlowNode",
+          "id": "call",
+          "subflow": {
+            "$component_ref": "child"
+          }
+        },
+        "child": {
+          "component_type": "Flow",
+          "id": "child",
+          "metadata": {
+            "madeUpFlow": true,
+            "cinatra": {
+              "packageName": "@made-up/child-agent",
+              "contextSlots": [
+                {
+                  "slotId": "picture",
+                  "acceptedArtifactExtensions": [
+                    {
+                      "artifact": "@example/idea-artifact",
+                      "mimeTypes": [
+                        "image/*",
+                        "text/plain"
+                      ]
+                    }
+                  ],
+                  "selectionMode": "interactive",
+                  "resolutionMode": "override"
+                }
+              ]
+            }
+          },
+          "nodes": []
+        }
+      }
+    },
+    "slots": {
+      "@made-up/root-agent": {
+        "brief": [
+          {
+            "mimeTypes": [
+              "application/pdf"
+            ]
+          },
+          "@example/voice-artifact"
+        ]
+      },
+      "@made-up/child-agent": {
+        "picture": [
+          {
+            "artifact": "@example/idea-artifact",
+            "mimeTypes": [
+              "image/*",
+              "text/plain"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "twoAgentsForOneLine": {
+    "about": "one parent line and two different embedded agents that fit it",
+    "document": {
+      "component_type": "Flow",
+      "id": "root",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@made-up/root-agent",
+          "contextSlots": [
+            {
+              "slotId": "brief",
+              "acceptedArtifactExtensions": [
+                "@example/voice-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ],
+          "parentSatisfiedContextSlots": [
+            {
+              "parentSlotId": "brief",
+              "childPackage": "@made-up/child-agent",
+              "childSlotId": "picture"
+            }
+          ]
+        }
+      },
+      "nodes": [
+        {
+          "$component_ref": "call-a"
+        },
+        {
+          "$component_ref": "call-b"
+        }
+      ],
+      "$referenced_components": {
+        "call-a": {
+          "component_type": "FlowNode",
+          "id": "call-a",
+          "subflow": {
+            "$component_ref": "child-a"
+          }
+        },
+        "call-b": {
+          "component_type": "FlowNode",
+          "id": "call-b",
+          "subflow": {
+            "$component_ref": "child-b"
+          }
+        },
+        "child-a": {
+          "component_type": "Flow",
+          "id": "child-a",
+          "metadata": {
+            "madeUpFlow": true,
+            "cinatra": {
+              "packageName": "@made-up/child-agent",
+              "contextSlots": [
+                {
+                  "slotId": "picture",
+                  "acceptedArtifactExtensions": [
+                    "@example/voice-artifact"
+                  ],
+                  "selectionMode": "interactive",
+                  "resolutionMode": "override"
+                }
+              ]
+            }
+          },
+          "nodes": []
+        },
+        "child-b": {
+          "component_type": "Flow",
+          "id": "child-b",
+          "metadata": {
+            "madeUpFlow": true,
+            "cinatra": {
+              "packageName": "@made-up/child-agent",
+              "contextSlots": [
+                {
+                  "slotId": "picture",
+                  "acceptedArtifactExtensions": [
+                    "@example/voice-artifact"
+                  ],
+                  "selectionMode": "interactive",
+                  "resolutionMode": "override"
+                }
+              ]
+            }
+          },
+          "nodes": []
+        }
+      }
+    },
+    "sentence": "2 different embedded agents declare @made-up/child-agent slot \"picture\", so the line does not say which one receives the pick. Embed one of them."
+  },
+  "oneAgentTwoNames": {
+    "about": "one unnamed embedded agent that two nodes run under two different names",
+    "document": {
+      "component_type": "Flow",
+      "id": "root",
+      "metadata": {
+        "madeUpFlow": true,
+        "cinatra": {
+          "packageName": "@made-up/root-agent",
+          "contextSlots": [
+            {
+              "slotId": "brief",
+              "acceptedArtifactExtensions": [
+                "@example/voice-artifact"
+              ],
+              "selectionMode": "interactive",
+              "resolutionMode": "override"
+            }
+          ],
+          "parentSatisfiedContextSlots": [
+            {
+              "parentSlotId": "brief",
+              "childPackage": "@made-up/child-agent",
+              "childSlotId": "picture"
+            }
+          ]
+        }
+      },
+      "nodes": [
+        {
+          "$component_ref": "call-a"
+        },
+        {
+          "$component_ref": "call-b"
+        }
+      ],
+      "$referenced_components": {
+        "call-a": {
+          "component_type": "FlowNode",
+          "id": "call-a",
+          "subflow": {
+            "$component_ref": "child-a"
+          },
+          "metadata": {
+            "cinatra": {
+              "packageName": "@made-up/child-agent"
+            }
+          }
+        },
+        "call-b": {
+          "component_type": "FlowNode",
+          "id": "call-b",
+          "subflow": {
+            "$component_ref": "child-a"
+          },
+          "metadata": {
+            "cinatra": {
+              "packageName": "@made-up/other-agent"
+            }
+          }
+        },
+        "child-a": {
+          "component_type": "Flow",
+          "id": "child-a",
+          "metadata": {
+            "madeUpFlow": true,
+            "cinatra": {
+              "contextSlots": [
+                {
+                  "slotId": "picture",
+                  "acceptedArtifactExtensions": [
+                    "@example/voice-artifact"
+                  ],
+                  "selectionMode": "interactive",
+                  "resolutionMode": "override"
+                }
+              ]
+            }
+          },
+          "nodes": []
+        }
+      }
+    },
+    "sentence": "ambiguous owner package for declared contextSlots"
+  }
 }

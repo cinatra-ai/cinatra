@@ -118,18 +118,6 @@ vi.mock("../oas-compiler", () => ({
   },
 }));
 
-// The committed baseline is empty, so this file gives one package an entry: the
-// name the document below claims for itself.
-vi.mock("../../../../scripts/extensions/platform-supplied-flow-inputs.mjs", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../../../scripts/extensions/platform-supplied-flow-inputs.mjs")>();
-  return {
-    ...actual,
-    isOnVisibleInputInstallBaseline: (packageName: string, title: string) =>
-      (packageName === "@example/site-notes-agent" && title === "postId") ||
-      actual.isOnVisibleInputInstallBaseline(packageName, title),
-  };
-});
-
 const reload = vi.fn();
 vi.mock("../wayflow-reload-client", () => ({
   triggerWayflowReload: (...a: unknown[]) => reload(...a),
@@ -151,7 +139,6 @@ vi.mock("../agent-template-identity", async () =>
 );
 
 import { importAgentTemplateCore } from "../import-agent-core";
-import { scanOasForVisibleInputContractFindings } from "../validate-oas-runtime-invariants";
 import { createZipBuffer } from "../zip-helpers";
 import { PUBLISHED_MARKER_FILENAME } from "../materialize-agent-package";
 import { UNREAD_MODEL_STEP_PATH, withUnreadModelStep } from "./helpers/unread-model-step-oas-4897";
@@ -440,7 +427,8 @@ describe("cinatra#3493 — the supplied-install road materializes and mounts wha
 });
 
 
-it("refuses an undeclared visible input before ZIP import writes or materializes, even if OAS claims a baseline package", async () => {
+// red-first-expect: agent-flow-inputs.mjs
+it("refuses an undeclared visible input before ZIP import writes or materializes, with the finding of the shared check under the package's own name", async () => {
   const input = { title: "postId", type: "string" };
   const oas = JSON.stringify({
     ...JSON.parse(OAS), id: "fixture", inputs: [input],
@@ -448,9 +436,10 @@ it("refuses an undeclared visible input before ZIP import writes or materializes
     start_node: { $component_ref: "start" },
     $referenced_components: { start: { component_type: "StartNode", id: "start", inputs: [input] } },
   });
-  // Under the claimed name the entry lets the input through; the import judges by the package's own name.
-  expect(scanOasForVisibleInputContractFindings(JSON.parse(oas))).toEqual([]);
-  await expect(importAgentTemplateCore(zip(oas), undefined, { redirect: false, requireRuntimeMount: true })).rejects.toThrow(/postId/);
+  const { visibleInputFindings } = await import("../../../extensions/check/src/agent-flow-inputs.mjs");
+  const [finding] = visibleInputFindings(JSON.parse(oas), PKG);
+  expect(finding.message).toContain('"postId"');
+  await expect(importAgentTemplateCore(zip(oas), undefined, { redirect: false, requireRuntimeMount: true })).rejects.toThrow(finding.message);
   expect(createTemplate).not.toHaveBeenCalled();
   expect(updateTemplate).not.toHaveBeenCalled();
   expect(reload).not.toHaveBeenCalled();
@@ -543,7 +532,6 @@ describe("cinatra#4920 — cinatra/oas.json is the one definition file of an arc
       { name: "manifest.json", content: JSON.stringify({ version: 1 }) },
       { name: "package.json", content: PACKAGE_JSON },
     ];
-    // red-first-expect: promise resolved
     await expect(install(oldLayout)).rejects.toThrow(
       "this archive has only a root agent.json, which is no longer read. Put the agent definition in cinatra/oas.json.",
     );

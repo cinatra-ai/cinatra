@@ -24,6 +24,7 @@ const decisions = vi.hoisted(() => ({
   decide: vi.fn(),
   readDecisionForRunNode: vi.fn(),
   readLatestDecisionForRun: vi.fn(),
+  readAllowedRunEnd: vi.fn(),
   readOpenDecisionForRun: vi.fn(),
   listDueParked: vi.fn(async () => [] as unknown[]),
   listSettledWithWaitingRun: vi.fn(async () => [] as unknown[]),
@@ -153,6 +154,7 @@ beforeEach(() => {
   storeMock.transitionRunStatus.mockResolvedValue(undefined);
   decisions.readOpenDecisionForRun.mockResolvedValue(decision());
   decisions.readLatestDecisionForRun.mockResolvedValue(null);
+  decisions.readAllowedRunEnd.mockResolvedValue("other");
   decisions.decide.mockImplementation(async (id: string, change: { to: string }) => ({
     outcome: "won", decision: decision({ id, status: change.to }),
   }));
@@ -193,6 +195,36 @@ describe("Allow from the site widget (cinatra#4758)", () => {
     await expect(approveAsWidget({ runId: "run-1", actorContext: ACTOR })).rejects.toMatchObject({ statusCode: 403 });
     expect(decisions.decide).not.toHaveBeenCalled();
     expect(sendWayflowResume).not.toHaveBeenCalled();
+  });
+});
+
+// cinatra#7708: while one Allow holds the run's pause, the decision is still parked. A second press must not be told that
+// the request closed: the first one can still be refused.
+describe("two presses of Allow that overlap (cinatra#7708)", () => {
+  const who = { actor: ACTOR, roleHints: ROLE_HINTS } as never;
+  const allow = () => decidePublishDecisionCardForActor({ runId: "run-1", decisionId: "d1", answer: "approve" }, who);
+
+  it("the second reads the card again, and the request stays open when the first is then refused", async () => {
+    // The pause claim as the run row keeps it: one holder at a time.
+    let held = false;
+    claims.claimPause.mockImplementation(async () => (held ? refused("held") : ((held = true), CLAIMED)));
+    claims.releasePauseClaim.mockImplementation(async () => ((held = false), "released"));
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision());
+    // The first press waits under the claim, in the review read that then refuses it.
+    let goOn!: () => void;
+    const waiting = new Promise<void>((resolve) => { goOn = resolve; });
+    reviewSeam.listReviews.mockImplementationOnce(async () => { await waiting; return []; });
+
+    const first = allow();
+    await vi.waitFor(() => expect(reviewSeam.listReviews).toHaveBeenCalled());
+    expect(await allow()).toBe("reread");
+    goOn();
+    expect(await first).toBe("failed");
+
+    expect(claims.claimPause).toHaveBeenCalledTimes(2);
+    expect(decisions.decide).not.toHaveBeenCalled();
+    expect(sendWayflowResume).not.toHaveBeenCalled();
+    expect(await publishDecisionCardStateForRun(run() as never, who)).toMatchObject({ state: "pending", decisionId: "d1" });
   });
 });
 
@@ -501,7 +533,7 @@ describe("Publish (A7)", () => {
     resolveLatestWayflowGateTaskId.mockRejectedValue(new Error("redis down"));
     expect(await publishDecisionCardStateForRun(movedOn as never, who)).toMatchObject({ state: "approved" });
     resolveLatestWayflowGateTaskId.mockResolvedValue(null);
-    expect(await decidePublishDecisionCardForActor({ runId: "run-1", decisionId: "d1", answer: "approve" }, who)).toBe("not_open");
+    expect(await decidePublishDecisionCardForActor({ runId: "run-1", decisionId: "d1", answer: "approve" }, who)).toBe("reread");
     expect(decisions.decide).not.toHaveBeenCalled();
     expect(moves()).toEqual([]);
     expect(sendWayflowResume).not.toHaveBeenCalled();

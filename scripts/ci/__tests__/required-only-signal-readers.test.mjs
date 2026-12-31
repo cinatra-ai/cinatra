@@ -3,7 +3,7 @@
 // running (vitest's expect.getState().testPath) to a report
 // the required-only run names; the run compares it with `signalReaders` of
 // required-only-signal-readers.list.json, and each listed file must be one the
-// root suite runs. The readers report is the signal: a required-only run never
+// root suite or a root integration tier runs. The readers report is the signal: a required-only run never
 // sets the public name, so a test that reads it directly sees the full tree
 // (cinatra#5618). This file sets the signal through the script's suiteEnv().
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -132,7 +132,19 @@ describe("a suite that reads the required-only signal (cinatra#5525)", () => {
     expect(listedReadersNotRun(root)).toEqual(["src/missing.test.mjs", "src/node/direct.test.mjs"]);
   }, RUN);
 
-  it("the committed list exists, and each of its files is one the root suite runs, so the run judges every entry", async () => {
+  it("a listed file that a root integration tier runs is accepted; one that no tier runs is still named", async () => {
+    const { SUITES, listedReadersNotRun } = await mod();
+    const root = await suiteRepo({ "src/named.test.mjs": READER }, { "src/named.test.mjs": "cinatra#5323", "src/tier/in.test.mjs": "cinatra#5323", "src/tier/out.test.mjs": "cinatra#5323" });
+    write(root, "package.json", JSON.stringify({ name: "example-org-core", private: true, type: "module", scripts: { "test:root": "vitest run", "test:first": "vitest run --config first.config.mjs", "test:second": "vitest run --config second.config.mjs" } }));
+    write(root, "vitest.config.mjs", 'export default { test: { include: ["src/**/*.test.mjs"], exclude: ["src/tier/**"] } };\n');
+    write(root, "first.config.mjs", 'export default { test: { include: ["src/tier/other.test.mjs"] } };\n');
+    write(root, "second.config.mjs", 'export default { test: { include: ["src/tier/in.test.mjs"] } };\n');
+    for (const name of ["in", "out", "other"]) write(root, `src/tier/${name}.test.mjs`, "");
+    write(root, SUITES["root-integration"].list, JSON.stringify({ note: "test", scripts: { "test:first": {}, "test:second": {} } }));
+    expect(listedReadersNotRun(root)).toEqual(["src/tier/out.test.mjs"]);
+  }, RUN);
+
+  it("the committed list exists, and each of its files is one the root suite or a root integration tier runs, so the run judges every entry", async () => {
     const { REPO_ROOT, listedReadersNotRun } = await mod();
     expect(typeof listedReadersNotRun).toBe("function");
     expect(existsSync(join(REPO_ROOT, READERS_LIST)), READERS_LIST).toBe(true);
