@@ -12,14 +12,15 @@ import * as tar from "tar";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** What stands in for the look for warnings (the call that leaves no rule out); the refusing call always runs as it is. */
-const second = vi.hoisted(() => ({ run: null as null | (() => unknown) }));
+const second = vi.hoisted(() => ({ run: null as null | ((tree: { readText: (path: string) => string }) => unknown) }));
 vi.mock("../../../packages/extensions/check/src/index.mjs", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../../packages/extensions/check/src/index.mjs")>();
   const packageFindings = ((tree: never, pkg: never, options?: { unusedRules?: unknown }) =>
-    second.run && options?.unusedRules === undefined ? second.run() : real.packageFindings(tree, pkg, options as never)) as typeof real.packageFindings;
+    second.run && options?.unusedRules === undefined ? second.run(tree) : real.packageFindings(tree, pkg, options as never)) as typeof real.packageFindings;
   return { ...real, packageFindings };
 });
 
+import * as installState from "../../../packages/extensions/src/non-finalized-row";
 import { installExtensionFromRegistry, installExtensionFromSuppliedSnapshot, makeTestInstallPipelineDeps } from "@/lib/extension-install-pipeline";
 import { makeDefaultSuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline-deps";
 import { enforceKindRoleRulesInertly, KindRoleRuleError, RULES_THAT_ONLY_WARN_AT_INSTALL } from "@/lib/extension-kind-role-install-gate";
@@ -377,6 +378,37 @@ describe("the server log", () => {
   ])("names the file with which the look became too large: %s", async (_what, path, files) => {
     expect(await install(files)).toEqual({ state: "could-not-run" });
     expect(output.ofTheCheck()).toEqual([`${LINE}could not run at ${path}; this is no clean result`]);
+  });
+
+  // red-first-expect: expected [] to deeply equal
+  it("names that file also where a rule takes the failure and gives one of its own", async () => {
+    second.run = (tree) => {
+      try {
+        tree.readText("src/a.mjs");
+      } catch {
+        throw Object.assign(new Error("a failure of the rule"), { file: "package.json" });
+      }
+    };
+    expect(await install(testPackage("connector-good", { "src/a.mjs": big }))).toEqual({ state: "could-not-run" });
+    expect(output.ofTheCheck()).toEqual([`${LINE}could not run at src/a.mjs; this is no clean result`]);
+  });
+
+  // The dispatcher runs the pipeline inside this scope, and can still refuse the package after it.
+  // red-first-expect: expected [] to deeply equal
+  it.each(roads)("waits for the installation around the pipeline, for a package from %s", async (_road, supplied) => {
+    const held = installState.withInstallLogHeld ?? (<T>(run: () => Promise<T>) => run());
+    const files = testPackage("connector-good", {}, unlicensed);
+    const refused = held(async () => {
+      await install(files, supplied);
+      throw new Error("made-up refusal");
+    });
+    await expect(refused).rejects.toThrow("made-up refusal");
+    expect(output.ofTheCheck()).toEqual([]);
+    await held(async () => {
+      await install(files, supplied);
+      expect(output.ofTheCheck()).toEqual([]);
+    });
+    expect(output.ofTheCheck()).toEqual([`${LINE}warning [manifest.license-missing] package.json`]);
   });
 
   // red-first-expect: expected [] to deeply equal

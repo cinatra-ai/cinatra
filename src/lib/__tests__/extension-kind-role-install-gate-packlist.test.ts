@@ -100,13 +100,21 @@ const connector = { name: "@example-org/made-up-connector", version: "1.0.0", ci
 const rulesAtInstall = async (dir: string, wholeTree = false) =>
   (await readKindRoleFindingsFromStore(dir, undefined, wholeTree)).map((f) => f.rule);
 
+/** Runs the gate as an installation that succeeds does: what it logs at the end is logged, too. */
+async function gateAndLog(input: Omit<Parameters<typeof enforceKindRoleRulesInertly>[1], "isLiveDigest">) {
+  const check = await enforceKindRoleRulesInertly({}, { ...input, isLiveDigest: () => false });
+  if ("log" in check) check.log();
+  return check;
+}
+
 describe("install road: no process (cinatra#7010)", () => {
+  // red-first-pin: installs an agent package and starts no process
   it("installs an agent package and starts no process", async () => {
     const runs = fakeNpm(["package.json", "cinatra/oas.json"]);
     const dir = storeDir({ "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}\n" });
 
     const install = (wholeTree: boolean) =>
-      enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: "@example-org/made-up-agent", isLiveDigest: () => false, wholeTree });
+      gateAndLog({ storeDir: dir, packageName: "@example-org/made-up-agent", wholeTree });
     await install(false);
     await install(true);
     writeFileSync(join(dir, "cinatra/oas.json"), "{");
@@ -162,7 +170,7 @@ describe("install road: no process (cinatra#7010)", () => {
     const dir = storeDir({ "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "notes\n[install] success.md": "" });
     const output = captureOutput();
     try {
-      const { checkWarnings: checked } = await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: "@example-org/made-up-agent", packageVersion: "1.0.0", isLiveDigest: () => false });
+      const { checkWarnings: checked } = await gateAndLog({ storeDir: dir, packageName: "@example-org/made-up-agent", packageVersion: "1.0.0" });
       // No part of the name, whatever wrote it. Only then the line that is expected.
       expect(output.all()).not.toMatch(/notes|success/);
       expect(output.lines().filter((line) => line.includes("[files."))).toEqual(["[extension-check] @example-org/made-up-agent@1.0.0: warning [files.unsafe-path]"]);
@@ -233,18 +241,20 @@ const VERY_MANY = 200_000;
 describe("a package with very many files or entries", () => {
   const packageName = "@example-org/made-up-agent";
 
+  // red-first-pin: installs with a warning when one folder holds them
   it("installs with a warning when one folder holds them", async () => {
     madeUpFolders.set("/data/many", VERY_MANY);
     const dir = storeDir({ "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "data/many/written.txt": "" });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName, isLiveDigest: () => false });
+      await gateAndLog({ storeDir: dir, packageName });
       expect(warn.mock.calls.map((call) => call.join(" ")).filter((line) => line.includes("files.too-many-entries"))).toHaveLength(1);
     } finally {
       warn.mockRestore();
     }
   }, 120_000);
 
+  // red-first-pin: installs a connector with a warning when a setup page folder holds them
   it("installs a connector with a warning when a setup page folder holds them", async () => {
     madeUpFolders.set("/src/setup-page.tsx", VERY_MANY);
     const dir = storeDir({
@@ -254,8 +264,8 @@ describe("a package with very many files or entries", () => {
     });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: connector.name, isLiveDigest: () => false });
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining("[files.too-many-entries]"));
+      await gateAndLog({ storeDir: dir, packageName: connector.name });
+      expect(warn.mock.calls.map((call) => call.join(" ")).filter((line) => line.includes("[files.too-many-entries]"))).toHaveLength(1);
     } finally {
       warn.mockRestore();
     }
