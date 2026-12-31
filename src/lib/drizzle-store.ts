@@ -1314,6 +1314,7 @@ END $$`,
       excluded boolean NOT NULL DEFAULT false
     )` },
     { text: `CREATE INDEX IF NOT EXISTS agent_run_hitl_prompts_run_id_agent_idx ON "${schemaName.replaceAll('"', '""')}"."agent_run_hitl_prompts" (run_id, agent_id)` },
+    { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_run_hitl_prompts" ADD COLUMN IF NOT EXISTS answered_by text` },
     // submitted_values jsonb: structured renderer payload for HITL submission trail
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_run_hitl_prompts" ADD COLUMN IF NOT EXISTS submitted_values jsonb` },
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_run_hitl_prompts" ADD COLUMN IF NOT EXISTS schema_snapshot jsonb` },
