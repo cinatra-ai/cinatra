@@ -48,6 +48,9 @@ verifyDepsBeforeRun: false
 overrides:
   react: 19.2.7 # exact-pinned 19.2.7 in root/chat/mcp-server/skills; pin caret consumers too for react/react-dom lockstep
   react-dom: 19.2.7 # kept in lockstep with `react`
+  # One copy of tar in the whole repository, also where another library brings it,
+  # at the version that the extension check and its service pin.
+  tar: "7.5.21"
   # --- Bounded security currency (closeout W1, #71) ---
   # In-range transitive-dep pins for vulnerable copies left after `pnpm update
   # -r`. Each target stays WITHIN the resolved package's existing major; the

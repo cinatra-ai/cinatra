@@ -113,6 +113,7 @@ import { socialProviders } from "better-auth/social-providers";
 import ts from "typescript";
 import { readFile, lstat, readdir } from "node:fs/promises";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
 
 import {
   agentFilesShippedFromTree,
@@ -127,7 +128,7 @@ import {
   packageTree,
   RULES_BY_PART,
 } from "../../packages/extensions/check/src/index.mjs";
-import { formatFindings } from "../../packages/extensions/check/src/result.mjs";
+import { HEAP_LIMIT_MB, RUN_TIME_LIMIT_MS, superviseThread } from "../../packages/extensions/check/src/supervise.mjs";
 import { AGENT_DEFINITION_FILE, forEachNestedObject, isHostPassthroughUrl } from "@cinatra-ai/agents/artifact-binding";
 import { CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION, CONNECTOR_ACCESS_SCOPES, PROTECTED_CONNECTOR_SLUGS } from "@cinatra-ai/sdk-extensions/access-config";
 import { HOST_DASHBOARD_COMPOSITION_MODULE, HOST_DESIGN_PRIMITIVES_MODULE } from "@cinatra-ai/sdk-extensions/artifact-client-bundle";
@@ -256,21 +257,9 @@ function passthroughCalls(flow: unknown, visit: (step: Record<string, unknown>) 
  * with the kind the product treats it as, and what each call of the entry is given.
  * Null without a package.json.
  *
- * `open` is the one place that opens a file for the rules, so it counts what they read:
- * each file once, by its size and before it is read (package.json, which is read first,
- * before it is parsed). Beyond `mostBytes` it opens no file.
- * A rule can take that failure for a file it cannot read, so `tooLarge()` gives the caller
- * the failure of the first file that went beyond.
+ * A file is opened only when a rule reads it.
  */
-async function readStorePackage(storeDir: string, expectedKind?: string, wholeTree = false, mostBytes = Infinity) {
-  const opened = new Set<string>();
-  let bytesOpened = 0;
-  let tooLarge: (Error & { file: string }) | undefined;
-  const count = (rel: string, size: number) => {
-    if (!opened.has(rel)) bytesOpened += size;
-    opened.add(rel);
-    if (bytesOpened > mostBytes) throw (tooLarge ??= Object.assign(new Error("the files of the package are too large for this reading"), { file: rel }));
-  };
+async function readStorePackage(storeDir: string, expectedKind?: string) {
   let raw: string;
   let pkg;
   try {
@@ -279,7 +268,6 @@ async function readStorePackage(storeDir: string, expectedKind?: string, wholeTr
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return null;
     throw failedAt("package.json", err);
   }
-  count("package.json", Buffer.byteLength(raw));
   try {
     pkg = JSON.parse(raw);
   } catch (err) {
@@ -295,7 +283,6 @@ async function readStorePackage(storeDir: string, expectedKind?: string, wholeTr
   const sizes = new Map<string, number>();
   const files = (await regularFilesUnder(storeDir, "", sizes)).sort();
   const open = (rel: string) => {
-    count(rel, sizes.get(rel) ?? 0);
     try {
       return readFileSync(path.join(storeDir, rel));
     } catch (err) {
@@ -311,19 +298,17 @@ async function readStorePackage(storeDir: string, expectedKind?: string, wholeTr
       },
     })),
   );
-  // The shared rules use the application's own copy of the parser.
-  loadTypeScriptParser(() => ts);
-  const judgedAsAgent = isAgentPack(kind, files.map((rel) => ({ rel })));
-  const options = {
-    rules: manifestRuleValues(),
+  return {
+    judged,
+    block,
+    kind,
+    files,
+    sizes,
+    tree,
+    judgedAsAgent: isAgentPack(kind, files.map((rel) => ({ rel }))),
+    // Bundled code is no code of the package.
     code: files.filter((rel) => !rel.split("/").includes("node_modules")),
-    // It reads and parses files, so it is a function: the limits are logged before.
-    shipped: (): string[] => (wholeTree && judgedAsAgent ? agentFilesShippedFromTree(judged, files, (rel: string) => tree.readText(rel)) : files),
-    // The step rule reads the one flow the compiler reads, and its calls only,
-    // and only for an agent: nothing compiles a definition of another kind.
-    stepReading: { isFlowFile: (rel: string) => isAgentManifest(judged) && rel === AGENT_DEFINITION_FILE, walkFlow: passthroughCalls },
   };
-  return { judged, block, kind, files, tree, options, tooLarge: () => tooLarge };
 }
 
 /**
@@ -332,11 +317,19 @@ async function readStorePackage(storeDir: string, expectedKind?: string, wholeTr
  * skill-packaging verdict, which runs just before, refuses such a package.
  */
 export async function readKindRoleFindingsFromStore(storeDir: string, expectedKind?: string, wholeTree = false): Promise<KindRoleFinding[]> {
-  const store = await readStorePackage(storeDir, expectedKind, wholeTree);
+  const store = await readStorePackage(storeDir, expectedKind);
   if (store === null) return [];
-  const { judged, block, kind, tree, options } = store;
+  const { judged, block, kind, files, code, tree, judgedAsAgent } = store;
+  // The shared rules use the application's own copy of the parser.
+  loadTypeScriptParser(() => ts);
   const found: Array<KindRoleFinding & { severity?: string }> = packageFindings(tree, judged, {
-    ...options,
+    rules: manifestRuleValues(),
+    code,
+    // It reads and parses files, so it is a function: the limits are logged before.
+    shipped: (): string[] => (wholeTree && judgedAsAgent ? agentFilesShippedFromTree(judged, files, (rel: string) => tree.readText(rel)) : files),
+    // The step rule reads the one flow the compiler reads, and its calls only,
+    // and only for an agent: nothing compiles a definition of another kind.
+    stepReading: { isFlowFile: (rel: string) => isAgentManifest(judged) && rel === AGENT_DEFINITION_FILE, walkFlow: passthroughCalls },
     unusedRules: NOT_RUN_AT_INSTALL,
     // No installation has refused a package for the capitals of a name in an import so far
     // (cinatra#7013). The rule itself refuses for the other names it reads.
@@ -417,19 +410,25 @@ const allRuleValues = () => ({ ...builtInRules(), ...manifestRuleValues(), conne
 /** One thing the check says about a package that installs. `message` can quote a file of the package. */
 export type InstallCheckWarning = { rule: string; severity: "warning"; file?: string; line?: number; message: string; fix: string };
 
-/** The warnings of the check. `could-not-run` says that the look was not finished: it is no package without warnings. */
-export type InstallCheckWarnings = { state: "checked"; warnings: InstallCheckWarning[] } | { state: "could-not-run" };
+/** The warnings of the check. The other two states say that the look was not finished: they are no package without warnings. */
+export type InstallCheckWarnings = { state: "checked"; warnings: InstallCheckWarning[] } | { state: "could-not-run" } | { state: "stopped-after-20-seconds" };
 
-// The second reading parses what the first only searches, so very large files could use up the
-// memory of the server, which no catch stops. It opens files of at most this size together.
-// Measured: 4 s for 4.4 MB of dense code; the largest of the 120 pinned packages has 1.6 MB.
-const MOST_BYTES_OPENED = 4 * 1024 * 1024;
+/**
+ * Starts the thread of the second reading. It stands by itself, with the address written out: only so does
+ * the build of the application put the thread and what it imports in the server. Called from inside a long
+ * function, the build copied the one file alone, and no reading ran (seen in the output of `next build`).
+ */
+function startReading(workerData: object): Worker {
+  return new Worker(new URL("./extension-install-check-worker.mjs", import.meta.url), { workerData, resourceLimits: { maxOldGenerationSizeMb: HEAP_LIMIT_MB } });
+}
 
 /**
  * What the check finds in a package that its rules do not refuse: every rule runs, also those
  * that refuse no install, and each finding is a warning. Only the rules about a finished
- * package are left out for a repository or an uploaded archive (`wholeTree`). A failure is
- * an answer here (`could-not-run`) and is not thrown, so the installation goes on.
+ * package are left out for a repository or an uploaded archive (`wholeTree`). A failure and the
+ * end of the time are answers here and are not thrown, so the installation goes on.
+ *
+ * The rules run in a thread of their own, which is ended after 20 seconds whatever it does.
  *
  * Every install road gets its warnings here, and they are in the server log when this ends. A line
  * says what the check found, not that the package is there: a later step can still refuse it.
@@ -438,23 +437,36 @@ export async function installCheckWarnings(input: { storeDir: string; packageNam
   const checked: CheckedPackage = { name: input.packageName, version: input.packageVersion, files: new Set() };
   let store: Awaited<ReturnType<typeof readStorePackage>> = null;
   try {
-    store = await readStorePackage(input.storeDir, input.expectedKind, input.wholeTree, MOST_BYTES_OPENED);
+    store = await readStorePackage(input.storeDir, input.expectedKind);
     if (store === null) throw Object.assign(new Error("there is no package.json"), { file: "package.json" });
-    checked.files = new Set(store.files);
-    const found: unknown = packageFindings(store.tree, store.judged, { ...store.options, rules: allRuleValues(), finished: !input.wholeTree });
-    // The entry answers at once. A promise is no answer: it is not waited for, and its failure is taken.
-    void Promise.resolve(found).catch(() => {});
-    const tooLarge = store.tooLarge();
-    if (tooLarge) throw tooLarge;
-    const warnings = formatFindings(found as unknown[]).map((finding): InstallCheckWarning => ({ ...finding, severity: "warning" }));
+    const { files, sizes, judged, code, judgedAsAgent } = store;
+    checked.files = new Set(files);
+    const workerData = {
+      storeDir: input.storeDir,
+      files: files.map((rel) => ({ path: rel, size: sizes.get(rel) ?? 0 })),
+      judged,
+      code,
+      shippedFromTree: input.wholeTree === true && judgedAsAgent,
+      rules: allRuleValues(),
+      finished: !input.wholeTree,
+    };
+    const answer = await superviseThread(() => () => startReading(workerData), { timeoutMs: RUN_TIME_LIMIT_MS });
+    if (answer.state === "stopped-after-20-seconds") {
+      write(checked, "stopped after 20 seconds; this is no clean result");
+      return { state: "stopped-after-20-seconds" };
+    }
+    if (!Array.isArray(answer.findings)) {
+      logCheckNotRun(checked, answer.findings?.failedAt);
+      return { state: "could-not-run" };
+    }
+    const warnings = answer.findings.map((finding: object) => ({ ...finding, severity: "warning" }) as InstallCheckWarning);
     // The reading that refuses has logged the limits of the file list already.
     for (const warning of warnings) if (!FILE_LIMITS.has(warning.rule)) logCheckWarning(checked, warning);
     return { state: "checked", warnings };
   } catch (thrown) {
     // Until the files are listed only the reading of them can fail, and the path it says is one it read.
     if (store === null) checked.files = new Set([(thrown as { file: string }).file]);
-    // A rule can give a failure of its own for the file that was not opened.
-    logCheckNotRun(checked, store?.tooLarge() ?? thrown);
+    logCheckNotRun(checked, thrown);
     return { state: "could-not-run" };
   }
 }
