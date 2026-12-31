@@ -39,6 +39,7 @@ import { compileOasAgentJson } from "./oas-compiler";
 import { assertStoredRegenerateHonoured } from "./retained-regenerate";
 import { scanOasForInstallFindings } from "./validate-oas-runtime-invariants";
 import { serializeArtifactBindingDeclaration } from "./artifact-binding";
+import { STRICT_PACKAGE_NAME_RE } from "./package-name-alias";
 import {
   detectSpdxLicense,
   LicenseDetectionRejectedError,
@@ -327,8 +328,7 @@ export async function importAgentTemplateCore(
     // the one identity. An archive that declares no name gets NO invented
     // scope: the compile and the install-findings scan are keyed by the
     // scope-less staging slug, which names no real package (so it matches no
-    // per-package entry), and the row itself carries no package name
-    // (`effectivePackageName` below stays null).
+    // per-package entry). Such an archive is refused below, before any write.
     const installPackageName = siblingPkgName ?? slug;
     // cinatra#4897: the one source of the install. The archive's
     // `cinatra/oas.json` is staged above, so the bytes are read from the staged
@@ -479,17 +479,17 @@ export async function importAgentTemplateCore(
     // down still calls the resolver and still degrades to a warning — that is
     // best-effort package-coordinate METADATA, and nothing about the install
     // reads through it.
-    if (!effectivePackageName) {
+    if (!effectivePackageName || !STRICT_PACKAGE_NAME_RE.test(effectivePackageName)) {
       // Inert refusal: nothing has been written yet. cinatra#6311 — no agent
-      // row is written without a package, on every caller: an archive with no
-      // `@vendor/slug` name has no package identity, no mount path the runtime
-      // could ever read, and no export (`agent_export` refuses a template
-      // without a package). Every product caller names one: the boot loaders
-      // synthesize or require it; only a supplied archive can lack it.
+      // row is written without a package, on every caller: only an
+      // `@vendor/slug` name is a package identity the runtime can mount (an
+      // empty, blank or unscoped name is not one). The boot loaders take the
+      // name from the agent's own package; a supplied archive must carry it.
       throw new Error(
-        "[importAgentTemplateCore] this archive declares no package name, so no agent is " +
-          "written: an agent is always a package. Add a `package.json` carrying a scoped " +
-          "`@vendor/slug` name to the archive and upload it again.",
+        "[importAgentTemplateCore] this archive declares no package name of the form " +
+          "`@vendor/slug`, so no agent is written: an agent is always a package. Add a " +
+          "`package.json` carrying such a name (lower case letters, digits and hyphens) to the " +
+          "archive and upload it again.",
       );
     }
 

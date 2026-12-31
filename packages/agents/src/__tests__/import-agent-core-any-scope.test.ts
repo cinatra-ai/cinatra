@@ -190,7 +190,7 @@ describe("cinatra#5061 — importAgentTemplateCore takes a package of any vendor
     // The OAS's own claim is not an identity source either.
     await expect(
       importAgentTemplateCore(zip(null, OTHER_SCOPE_PKG), undefined, { redirect: false, status: "published" }),
-    ).rejects.toThrow(/declares no package name, so no agent is written/);
+    ).rejects.toThrow(/declares no package name of the form `@vendor\/slug`, so no agent is written/);
     expect(compileCalls).toHaveLength(1);
     const compiledAs = compileCalls[0]!.packageName;
     expect(typeof compiledAs).toBe("string");

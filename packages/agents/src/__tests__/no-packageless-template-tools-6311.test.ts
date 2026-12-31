@@ -18,7 +18,9 @@
 // Stated limit: the registry install roads (`installAgentFromPackage`, the
 // install pipeline) are not followed: they take a published package NAME as a
 // required input and read the row from that package, which is the package,
-// review and install road itself.
+// review and install road itself. Tools registered outside the agents package
+// are not walked: no module outside it calls these roads except the two boot
+// loaders of files on disk, which are not tools.
 //
 // The package names below are made up and occur nowhere in core.
 
@@ -235,6 +237,22 @@ function rowWriteRoadsOf(handler: (req: unknown) => unknown, fns: Map<string, st
   return [...roads].sort();
 }
 
+/** An archive whose package.json carries `name` as it is (`undefined` leaves
+ *  the field out). */
+function archiveNamed(name: unknown): string {
+  return createZipBuffer([
+    {
+      name: "cinatra/oas.json",
+      content: JSON.stringify({ agentspec_version: "26.1.0", component_type: "Flow", name: "Tally Sketch Agent" }),
+    },
+    { name: "manifest.json", content: JSON.stringify({ version: 1 }) },
+    {
+      name: "package.json",
+      content: JSON.stringify({ name, version: "0.2.0", license: "Apache-2.0", cinatra: { type: "flow" } }),
+    },
+  ]).toString("base64");
+}
+
 function archive(pkgName: string | null): string {
   const files = [
     {
@@ -269,6 +287,23 @@ const PACKAGELESS_WRITES: Record<string, { packageless: () => Record<string, unk
     packaged: () => ({ zipBase64: archive(PKG) }),
   },
 };
+
+/** Every form of a missing package name. Only `@vendor/slug` is a package
+ *  identity; each other form must be refused like a missing one. */
+const NOT_A_PACKAGE_NAME: Array<[string, unknown]> = [
+  ["no name field", undefined],
+  ["a number", 7],
+  ["an empty name", ""],
+  ["a blank name", "   "],
+  ["an unscoped name", "tally-sketch-agent"],
+  ["a scope with no slug", "@quillbrook-labs"],
+  ["an empty slug", "@quillbrook-labs/"],
+  ["an empty scope", "@/tally-sketch-agent"],
+  ["a second slash", "@quillbrook-labs/tally/sketch"],
+  ["upper case letters", "@Quillbrook-Labs/Tally-Sketch-Agent"],
+  ["no at sign", "quillbrook-labs/tally-sketch-agent"],
+  ["a blank after the slug", "@quillbrook-labs/tally-sketch-agent "],
+];
 
 type ToolHandler = (req: unknown) => Promise<unknown>;
 
@@ -323,6 +358,18 @@ describe("cinatra#6311: no MCP tool writes an agent row without a package", () =
       .sort();
     expect(writers).toEqual(Object.keys(PACKAGELESS_WRITES).sort());
   });
+
+  it.each(NOT_A_PACKAGE_NAME)(
+    "agent_import refuses a package.json with %s and writes nothing",
+    async (_form, name) => {
+      const handler = (await registeredTools())["agent_import"]!;
+      const result = (await handler(request("agent_import", { zipBase64: archiveNamed(name) }))) as { error?: string };
+      expect(result.error ?? "").toMatch(/no package name/);
+      expect(createTemplate).not.toHaveBeenCalled();
+      expect(updateTemplate).not.toHaveBeenCalled();
+      expect(createVersion).not.toHaveBeenCalled();
+    },
+  );
 
   for (const [tool, writes] of Object.entries(PACKAGELESS_WRITES)) {
     it(`${tool} refuses a write without a package and writes nothing`, async () => {
