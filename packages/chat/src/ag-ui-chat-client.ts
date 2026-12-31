@@ -409,9 +409,11 @@ export async function streamAssistantTurn(
   const resumeHeaders = options.resumeAuthHeaders?.() ?? {};
 
   let state = initialConversationState();
-  let anyEvent = false;
   let broken: { err: unknown } | null = null;
+  /** What the last event gave. Null: no event came yet, from the response or from the log. */
+  let last: ConversationViewState | null = null;
   const emit = (event: AgUiEvent, next: ConversationViewState): void => {
+    last = next;
     options.onState(next);
     options.onEvent?.(event, next);
   };
@@ -461,7 +463,6 @@ export async function streamAssistantTurn(
 
   try {
     state = await foldSseBody(response.body, state, (event, next) => {
-      anyEvent = true;
       state = next;
       emit(event, next);
     });
@@ -479,7 +480,7 @@ export async function streamAssistantTurn(
     ) {
       return await resumeOnce(state.runId).catch(() => state);
     }
-    if (anyEvent || options.signal.aborted) return state;
+    if (last || options.signal.aborted) return state;
   } catch (err) {
     if (options.signal.aborted) throw err; // user abort / thread switch
     // Mid-run transport drop — resume from the durable run-stream tail.
@@ -489,19 +490,27 @@ export async function streamAssistantTurn(
         throw err; // surface the ORIGINAL transport failure
       });
     }
-    if (anyEvent || !response.headers.has(RUN_ID_HEADER)) throw err;
+    if (last || !response.headers.has(RUN_ID_HEADER)) throw err;
     broken = { err };
   }
   // NO EVENT AT ALL (cinatra#7964). A response that names its run says that the server took
   // the turn. To ask again would start a second answer, so the page reads the log of that
-  // run first. A reading without an end is an error. When the log cannot be read, a broken
-  // connection stays what it was: the caller asks the turn again.
-  const named = response.headers.get(RUN_ID_HEADER);
-  const read = named ? await resumeOnce(named).catch(() => null) : null;
+  // run first.
+  const runId = response.headers.get(RUN_ID_HEADER);
+  const read = runId ? await resumeOnce(runId).then(() => last, () => last) : null;
   options.signal.throwIfAborted();
-  if (!read && broken) throw broken.err;
-  if (read?.status !== "finished" && read?.status !== "error") throw new Error(GENERIC_TURN_REJECTION);
-  return read;
+  // The log gave nothing either, whether it refused, broke or closed. A broken connection
+  // stays what it was, so the caller asks the turn again.
+  if (!runId || !read) throw broken ? broken.err : new Error(GENERIC_TURN_REJECTION);
+  if (read.status === "finished" || read.status === "error") return read;
+  // The log gave a part and no end. The part stays, with the error: a throw would lose it
+  // where a turn is shown only as a whole.
+  const failed: AgUiEvent = {
+    type: "RUN_ERROR", threadId: options.threadId, runId, message: GENERIC_TURN_REJECTION, timestamp: Date.now(),
+  };
+  const end = agUiReduce(read, failed);
+  emit(failed, end);
+  return end;
 }
 
 // ---------------------------------------------------------------------------
