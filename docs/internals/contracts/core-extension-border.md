@@ -1885,16 +1885,9 @@ Stated limits:
 - A schema object that reaches a call through a parameter, an import from another module or an
   object property is not followed; on main every `.table` receiver is a `const` of the same file.
 - A table name built at run time or passed through a variable (`pgTable(NAME, ...)`) is not read.
-- A table declared in raw SQL is not read: the `CREATE TABLE` statements in template literals of
-  core's schema modules (`src/lib/drizzle-store.ts`, `src/lib/*-schema.ts`) and of
-  `migrations/core/*.mjs`. They write the schema name as a substitution, and SQL text is not parsed
-  by a platform parser here. On main two vendor-named tables exist only there: `nango_connection`
-  (`src/lib/drizzle-store.ts`) and `anthropic_skill_reconcile_outbox`
-  (`src/lib/skill-lifecycle-schema.ts`).
+- A table declared in raw SQL is read by `vendor-name-in-raw-sql-table`.
 - A namespace import of drizzle (`import * as pg from "drizzle-orm/pg-core"`) is not read; main has
   none.
-
-Next stage: the `CREATE TABLE` statements in core's raw SQL, once a parser for them is in the gate.
 
 #### `vendor-short-name-in-core-job`
 
@@ -1972,8 +1965,6 @@ Stated limits:
   `export =`, `export import X = ...` and exported namespaces are not read.
 - This rule reads only the module's own exported names. Nested namespace declarations are
   outside its scope. `vendor-name-in-sdk-member` reads SDK type members.
-
-Next stage: the `CREATE TABLE` statements in core's raw SQL (see the table rule above).
 
 ### `brand-icon-import-in-core` (cinatra#4517)
 
@@ -2274,8 +2265,8 @@ comparison and the same limits:
 - file, folder, route, table, job and export names, and the imports of modules so named, carry the name
   as whole word parts
 - so do the positions of the next sections: SDK members, host service ids, package folders, module
-  imports, module constants, local functions, permitted values, call arguments, type unions and stack
-  files
+  imports, module constants, local functions, permitted values, call arguments, type unions, tables in
+  raw SQL and stack files
 - an address in core names it as a segment
 
 Stated limit: a plain name that is also an English word, such as `twenty`, is reported in these places
@@ -2454,8 +2445,56 @@ lists, and goes from both when it is removed.
 
 Unresolved addresses are outside the rule. The next stage covers the rows that are not read,
 `import.meta.resolve`, `new URL`, an address of `import(…)` in brackets, `declare module`,
-triple-slash references, JSDoc imports, imports past the first step, raw SQL table names, and the
-route entries that Next.js serves from a folder the walk skips.
+triple-slash references, JSDoc imports, imports past the first step, and the route entries that
+Next.js serves from a folder the walk skips.
+
+### `vendor-name-in-raw-sql-table` (cinatra#7326)
+
+Core declares no table after an outside vendor in raw SQL either. The rule uses the names and the
+whole word comparison of the positions above. It reads every string and every template, tagged ones
+and nested ones included, in two groups of files:
+
+- the product code under `src/` and `packages/<name>/src/`
+- the code files under `migrations/core/`
+
+The product walk leaves out tests, tooling, fixtures, declaration files and generated maps. Only the
+written form of a statement counts. Upper and lower case, line breaks and quotes around a name
+change nothing. `${…}` stands for a substitution.
+
+| Written form | Example | Result |
+| --- | --- | --- |
+| A new table with a column list | `CREATE TABLE IF NOT EXISTS "${schema}".quill_notes (id int)` | finding |
+| A new temporary or unlogged table | `CREATE TEMP TABLE quill_notes (id int)` | finding |
+| A new table with `AS` and a query, `PARTITION OF` or `ON COMMIT` | `CREATE TABLE quill_notes AS SELECT 1` | finding |
+| A new table with a substitution as its definition | `CREATE TABLE quill_notes ${columns}` | finding |
+| A new name for a table | `ALTER TABLE notes RENAME TO quill_notes` | finding |
+| A name from a plain string or a constant with one in the same file, alone or as the only argument of a call | `CREATE TABLE ${quoteIdent(TABLE)} (id int)` | finding |
+| A name from any other substitution | `CREATE TABLE ${names.notes} (id int)` | not read |
+| A statement in a comment, a body or a string of the SQL | `DO $$ BEGIN CREATE TABLE quill_notes (id int); END $$` | finding |
+| The vendor's name as a whole word beside a substitution | `CREATE TABLE quill_${kind} (id int)` | finding |
+| A substitution that touches the vendor's name | `CREATE TABLE quill${kind} (id int)` | none |
+| A longer word | `CREATE TABLE quilled_notes (id int)` | none |
+| The vendor's name in the schema, a column or a constraint only | `CREATE TABLE quill.notes (quill_id int)` | none |
+| A statement that only uses, changes or drops a table | `ALTER TABLE quill_notes ADD id int` | none |
+| A sentence about a table | `Create table quill first` | none |
+| A sentence with the form of a statement | `Create table quill (first)` | finding |
+| `CREATE FOREIGN TABLE`, `SELECT INTO`, or a substitution between `TABLE` and the name | `CREATE FOREIGN TABLE quill_notes (id int)` | not read |
+| A definition behind a comment, or `OF`, `USING` or `WITH` behind the name | `CREATE TABLE quill_notes USING heap AS SELECT 1` | not read |
+| A statement put together from separate texts | `"CREATE TABLE " + "quill_notes (id int)"` | not read |
+| Spaces around the dot behind a schema | `CREATE TABLE app . quill_notes (id int)` | not read |
+
+A constant or a plain string counts with its text in any part of a name. The nearest declaration of a
+name decides: a parameter, a `let` and an import are unknown parts, also beside a constant of the
+same name. A schema in such a text is left out as well; a dot inside quotes belongs to the table.
+Two known parts with an unknown one between them are compared apart from each other, and a word
+that touches an unknown part does not count.
+
+A place is `<file>::table <name>`, with the complete table name. A name counts once for each file, also
+when it carries several vendors; the message names them all, but an outside system only when no other
+vendor stands in the name.
+
+The next stage covers the rows that are not read, column, index, constraint, trigger, function, type,
+view and sequence names in raw SQL, and `.sql` files.
 
 ### `vendor-name-in-module-constant`
 
