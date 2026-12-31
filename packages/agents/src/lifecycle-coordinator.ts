@@ -738,9 +738,10 @@ async function runTheLaunch(
   }
 
   // WHO MAY START THIS AGENT (cinatra#7093), asked before anything is written. A
-  // launch under the ceiling of a running agent is that agent's own child run.
+  // launch under a run, named by its id or by its ceiling, is that run's own child.
   const asked = RUN_PRODUCERS.find((p) => p.key === input.producer)?.startAccess ?? "asked";
-  const childOfRunningAgent = create.kind === "full" && (create.input.parentOboCeiling?.length ?? 0) > 0;
+  const childOfRunningAgent = create.kind === "full" &&
+    Boolean(create.input.startedByRunId ?? create.input.parentRunId ?? create.input.parentOboCeiling?.length);
   if (asked === "asked" && !childOfRunningAgent) {
     const { assertAgentStartAllowed, spendAgentStartPermit } = await import("./agent-start-access");
     const start = { templateId: create.input.templateId, orgId, userId: runBy ?? null };

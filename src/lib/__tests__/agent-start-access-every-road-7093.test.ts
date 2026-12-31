@@ -484,6 +484,10 @@ describe("the launch every run is created by", () => {
     const parentOboCeiling = [{ tier: "organization", id: ORG }];
     expect(await launch("agent_as_tool", "organization member", { parentOboCeiling: [] })).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
     expect(await launch("agent_as_tool", "organization member", { parentOboCeiling })).toBe("started");
+    // Named by its id it is not asked either: the creation comes next, and finds no such run here.
+    for (const id of ["startedByRunId", "parentRunId"]) {
+      expect(await launch("chat_or_widget_dispatch", "organization member", { [id]: "run-above" })).toMatch(/this organization; no child was/);
+    }
   });
 
   it("a platform administrator and a member of a project the agent is bound to start it", async () => {

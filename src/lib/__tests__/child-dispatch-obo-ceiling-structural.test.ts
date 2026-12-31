@@ -222,7 +222,7 @@ describe("child-dispatch OBO-ceiling structural guard (#1035)", () => {
     for (const s of sites) {
       const entry = DISPATCH_SITES[s.file];
       if (!entry || entry.role !== "child-dispatch") continue;
-      if (!/parentOboCeiling|startedByRunId|parentRunId/.test(s.args)) offenders.push(s.file);
+      if (!/parentOboCeiling|(?:startedByRunId|parentRunId): (?!null)/.test(s.args)) offenders.push(s.file);
     }
     expect(
       offenders,
