@@ -755,6 +755,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       limit: z.number().int().min(1).max(200).optional().describe("Max results per page (default 50, max 200)."),
       cursor: z.string().optional().describe("Opaque cursor token from a previous response's nextCursor field. Omit to start from the first page."),
     }),
+    outward: "none",
     annotations: { title: "List the schedules of agent runs", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_run_trigger_delete": {

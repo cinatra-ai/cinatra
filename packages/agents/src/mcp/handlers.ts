@@ -4328,7 +4328,14 @@ export async function handleAgentRunTriggerGet(
 ): Promise<unknown> {
   const { runId } = request.input;
   const actor = request.actor as PrimitiveActorContext;
-  const result = await getRunTriggerForActor(actor, runId, await resolveRoleHintsFromSession(request.actor as RoleHintsActor));
+  let result: Awaited<ReturnType<typeof getRunTriggerForActor>>;
+  try {
+    result = await getRunTriggerForActor(actor, runId, await resolveRoleHintsFromSession(request.actor as RoleHintsActor));
+  } catch (err) {
+    // The session names an organization the caller is no member of.
+    if (!(err instanceof AuthzError)) throw err;
+    result = { ok: false, error: "forbidden" };
+  }
   if (!result.ok) {
     if (result.error === "forbidden") emitReadDenialAudit(actor, runId);
     return { error: result.error };
@@ -4373,7 +4380,7 @@ async function handleAgentRunTriggerList(
         /* @admin-cross-org */ // admin without an active org reads all orgs.
         skipOrgFilter: isAdmin && !organizationId,
       },
-      { actor, op: "read", roles: await resolveRoleHintsFromSession(request.actor as RoleHintsActor) },
+      { actor, op: "read", roles: await resolveRoleHintsFromSession(request.actor as RoleHintsActor, { organizationId }) },
       { limit, offset },
     );
     for (const runId of page.hidden) emitReadDenialAudit(actor, runId);

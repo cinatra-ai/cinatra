@@ -39,7 +39,8 @@ type Row = Record<string, unknown>;
 const { tables, signedIn, eventsOf, between } = vi.hoisted(() => ({
   eventsOf: vi.fn<(runId: string) => AsyncGenerator<object>>(async function* () {}),
   tables: { agent_runs: [], agent_templates: [], run_co_owners: [], agent_run_triggers: [] } as Record<string, Record<string, unknown>[]>,
-  signedIn: { id: "" },
+  /** `left`: the person who is no longer a member of the organization that their session names. */
+  signedIn: { id: "", left: "" },
   /** What somebody changes after the access of the runs was read and before a page of them is, and after that page. */
   between: { change: () => {}, afterPage: () => {} },
 }));
@@ -66,7 +67,7 @@ vi.mock("@/lib/auth-session", async (importOriginal) => {
     getActorContext: async () => ({ principalType: "HumanUser", principalId: signedIn.id, platformRole: "member", organizationId: PEOPLE[signedIn.id]!.org }),
     isPlatformAdmin: (of: { user: { id: string } }) => of.user.id === "platform admin",
     resolveOrgRoleForSession: async () => PEOPLE[signedIn.id]!.orgRole,
-    resolveOrgRoleForUser: async (org: string, id: string) => (org === PEOPLE[id]!.org ? PEOPLE[id]!.orgRole : undefined),
+    resolveOrgRoleForUser: async (org: string, id: string) => (id !== signedIn.left && org === PEOPLE[id]!.org ? PEOPLE[id]!.orgRole : undefined),
     resolveActorGrantsForUserInOrg: async (id: string, org: string) =>
       org === PEOPLE[id]!.org ? { ...grantsOf(id), orgRole: PEOPLE[id]!.orgRole } : { teamIds: [], projectGrants: [] },
   };
@@ -156,6 +157,7 @@ vi.mock("../../../packages/agents/src/db", async () => {
 });
 
 import { saveExtensionAccessPolicy } from "../../../packages/extensions/src/permissions-actions";
+import { logAuditEvent } from "@/lib/authz";
 import { POST as a2aRoute } from "@/app/api/a2a/route";
 import { createAgentBuilderPrimitiveHandlers, createAgentsPrimitiveHandlers } from "../../../packages/agents/src/mcp/handlers";
 import { createTriggerHandlers } from "../../../packages/trigger/src/mcp/handlers";
@@ -232,6 +234,7 @@ const everyList = (listed: boolean) => Object.fromEntries(Object.keys(LISTS).map
 ]));
 
 beforeEach(() => {
+  signedIn.left = "";
   tables.agent_templates = [{
     id: "tpl-1", packageName: "@example/made-up-agent", orgId: ORG, name: "agent", status: "published", type: "leaf", compiledPlan: "[]",
     inputSchema: "{}", approvalPolicy: '{"steps":[]}', agentAuthPolicy: JSON.stringify(policy(["workspace"])), createdAt: new Date(0), updatedAt: new Date(0),
@@ -569,6 +572,15 @@ describe.each(["agent_run_trigger_get", "trigger_config_get"])("%s reads the sch
     expect(await tool("organization member", name, { runId: "run-1" })).toEqual({ error: "forbidden" });
     tables.agent_runs = [];
     for (const person of ["teammate", "outsider"]) expect(await tool(person, name, { runId: "run-1" })).toEqual({ error: "run not found" });
+  });
+
+  it("a person who left the organization of their session is refused, and the refusal is recorded", async () => {
+    await save(["workspace"]);
+    signedIn.left = "teammate";
+    vi.mocked(logAuditEvent).mockClear();
+    expect(await tool("teammate", name, { runId: "run-1" })).toEqual({ error: "forbidden" });
+    expect(logAuditEvent).toHaveBeenCalledWith(expect.objectContaining({ decision: "denied", resourceId: "run-1" }));
+    expect(await tool("teammate", "agent_run_trigger_list", {})).toEqual({ error: "Run access denied." });
   });
 });
 
