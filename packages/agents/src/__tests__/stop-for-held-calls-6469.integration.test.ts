@@ -111,6 +111,7 @@ const claimOf = (run: Seeded, over: Stop = {}) => ({ node: over.step ?? STEP, at
 /** The runtime stops after the AI step and answers the first dispatch with that task and the claim it signs. */
 async function stopAfterStep(run: Seeded, over: Stop = {}): Promise<void> {
   const report = {
+    kind: "task", // the client hands on nothing else
     id: over.task ?? taskOf(run), contextId: over.context ?? run.contextId,
     status: { state: over.state ?? "input-required", message: { parts: [] } }, metadata: {},
     history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: claimOf(run, over) } }],
