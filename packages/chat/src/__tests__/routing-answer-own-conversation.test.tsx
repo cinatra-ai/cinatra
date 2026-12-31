@@ -401,6 +401,8 @@ describe("a message that asks an outside assistant", () => {
   //   names somebody         | 2, 3            | no, also when the page's next save lands
   //   in a chat with others  | the same
   //   asks nobody outside    | 0, 1            | no: it waits for no save
+  // The tests after this one: saves that hang, another conversation opened during the save,
+  // and an edit that could not be saved.
   const FAILS = [0, 1, 2, 3];
   it.each([
     ...FAILS.map((fails) => ["names somebody", "@acme what is new?", [], fails, fails < 2] as const),
@@ -426,6 +428,52 @@ describe("a message that asks an outside assistant", () => {
     expect(asks()).toEqual([[text, THREAD, told ? { messageId: sent.id } : undefined]]);
     // All of them failed as often as they should, and a save of the page landed in the end.
     expect([failed.length, stored.map((m) => (m as { id: string }).id)]).toEqual([fails, [sent.id]]);
+    logged.mockRestore();
+  });
+
+  it("is not told on when its saves hang, and is asked about once they are given up", async () => {
+    // red-first-expect: to deeply equal []
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const view = await mount(true);
+    // The page gives a save up after 30 seconds.
+    beforeSave = () => new Promise<void>((_done, giveUp) => void setTimeout(() => giveUp(new Error("timed out")), 30_000));
+    resolveMessageRouting.mockResolvedValueOnce(OUTSIDE);
+    await send(view, "@acme what is new?");
+    await pass(29_000);
+    const whileItHangs = asks();
+    await pass(32_000);
+    beforeSave = undefined;
+    await pass(31_000);
+    expect(whileItHangs).toEqual([]);
+    expect(asks()).toEqual([["@acme what is new?", THREAD, undefined]]);
+    logged.mockRestore();
+  });
+
+  it("is told on in its own conversation when another one is opened while it is saved", async () => {
+    // red-first-expect: to deeply equal
+    const view = await mount(true);
+    const save = Promise.withResolvers<void>();
+    beforeSave = () => save.promise;
+    resolveMessageRouting.mockResolvedValueOnce(OUTSIDE);
+    await send(view, "@acme what is new?");
+    await openThread(OTHER);
+    save.resolve();
+    await pass(200);
+    expect(asks()).toEqual([["@acme what is new?", THREAD, { messageId: idOf(0) }]]);
+    expect(turns).toEqual([]);
+  });
+
+  it("is not asked about when it was edited and the edit could not be saved", async () => {
+    // red-first-pin: is not asked about when it was edited and the edit could not be saved
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const view = await mount(true);
+    await send(view, "what is new?");
+    let tries = 0;
+    beforeSave = async () => { tries += 1; throw new Error("no connection"); };
+    await submitEdit(view, "@acme what is new?");
+    await pass(400);
+    expect(tries).toBeGreaterThanOrEqual(2);
+    expect(asks().map(([text]) => text)).toEqual(["what is new?"]);
     logged.mockRestore();
   });
 
