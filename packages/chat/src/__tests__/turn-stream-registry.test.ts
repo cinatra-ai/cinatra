@@ -306,12 +306,14 @@ describe("createTurnStreamRegistry", () => {
   it("abortAll aborts without forgetting — each drive's own finally still ends it", () => {
     const streams = createTurnStreamRegistry();
     const a = controller();
-    streams.begin("a3", a);
-    streams.abortAll();
+    streams.noteRunId(streams.begin("a3", a), "r-3");
+    streams.begin("a4", controller());
+    // What the page tells the server (cinatra#7964).
+    expect(streams.abortAll()).toEqual(["a3", "a4"]);
     expect(a.signal.aborted).toBe(true);
     // Still in flight as far as the registry is concerned: the Stop button does
     // not end a turn, the drive unwinding does.
-    expect(streams.size()).toBe(1);
+    expect(streams.size()).toBe(2);
   });
 });
 

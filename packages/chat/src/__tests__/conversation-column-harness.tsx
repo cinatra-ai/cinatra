@@ -819,7 +819,8 @@ export function openStreamFetchStub() {
         if (signal) {
           const onAbort = () => {
             try {
-              c.error(new DOMException("The operation was aborted.", "AbortError"));
+              // An `Error`, as the one of a browser is. The DOMException of jsdom is none.
+              c.error(Object.assign(new Error("The operation was aborted."), { name: "AbortError" }));
             } catch {
               /* already closed */
             }

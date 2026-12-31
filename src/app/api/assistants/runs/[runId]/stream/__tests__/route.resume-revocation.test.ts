@@ -166,8 +166,9 @@ function lifecycleDataPart() {
   };
 }
 
-/** The open stream's ONE frame: a lifecycle DATA_PART with a real SSE id. */
+/** The beginning of every answer, and then ONE frame: a lifecycle DATA_PART with a real SSE id. */
 async function* controlStream() {
+  yield { id: "4-0", event: { type: "RUN_STARTED", threadId: "th1", runId: RUN } };
   yield { id: "5-0", event: lifecycleDataPart() };
 }
 

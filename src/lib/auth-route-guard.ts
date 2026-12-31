@@ -276,8 +276,13 @@ function isAssistantRunStreamPath(pathname: string) {
 // principal and the org the TOKEN is bound to. A thread this caller may not read
 // 404s exactly as it does in the app: existence is not disclosed across tenants.
 const ASSISTANT_THREAD_BY_ID_PATH = /^\/api\/assistants\/threads\/[^/]+$/;
+// cinatra#7964: POST /api/assistants/threads/<threadId>/stop. The window on a public
+// site stops its answer here, without a cookie. Reachability only, as above: the
+// handler takes the window's token under `conversation.write` at the audience of the
+// conversations, with no way back to a cookie, and then asks who owns the row.
+const ASSISTANT_THREAD_STOP_PATH = /^\/api\/assistants\/threads\/[^/]+\/stop$/;
 function isAssistantThreadByIdPath(pathname: string) {
-  return ASSISTANT_THREAD_BY_ID_PATH.test(pathname);
+  return ASSISTANT_THREAD_BY_ID_PATH.test(pathname) || ASSISTANT_THREAD_STOP_PATH.test(pathname);
 }
 
 // cinatra#2902 — GET /api/agents/runs/<runId>, the inline run panel's SEED.

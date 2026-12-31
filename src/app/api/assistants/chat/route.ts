@@ -202,6 +202,17 @@ const assistantChatBodySchema = z.object({
     })
     .strict()
     .optional(),
+  // OPTIONAL (cinatra#7964): the message that will show this answer, and the message
+  // that it answers. Whether several assistants answer here says the conversation.
+  // The same message asked again gets the same answer. These are names inside a
+  // conversation the caller may already use, so they open nothing.
+  answer: z
+    .object({
+      messageId: z.string().min(1).max(200),
+      promptMessageId: z.string().min(1).max(200).nullish(),
+    })
+    .strict()
+    .optional(),
 });
 
 // ---------------------------------------------------------------------------
@@ -613,8 +624,10 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
     : null;
   const runProducer: Parameters<typeof streamAgUiChatTurn>[0]["runProducer"] = (
     send,
-    signal,
+    stopSignal,
     turnIdentity,
+    beforeTool,
+    beforeModel,
   ) =>
     runAssistantTurn(runtimeConfig, {
       messages,
@@ -627,7 +640,9 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
       platformRole: widgetPrincipal.platformRole,
       sessionOrgId: widgetPrincipal.orgId,
       send,
-      signal,
+      stopSignal,
+      beforeTool,
+      beforeModel,
       // cinatra#2240 — the harness-bound turn/run identity keys this turn's
       // durable skill-delivery record.
       turnIdentity,
@@ -658,6 +673,7 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
     },
     mirrorOrgId: authz.mirrorOrgId,
     needsStructuredRow: authz.needsStructuredRow,
+    checked: authz.checked,
     userId: widgetPrincipal.userId,
     // The SAME real standing the thread gate above uses (cinatra#2674, codex
     // round 0, finding 5). This one decides the concurrent-turn ownership race;
@@ -670,6 +686,7 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
     // resolved (cinatra#2823 round 3), recorded on the turn row so a recovered
     // turn keeps its attribution.
     producerAssistantUserId: assistantUserId,
+    answer: parsed.data.answer,
     // cinatra#2650 — the widget's container comes from the SERVER-VERIFIED
     // principal this branch already built (the CLOSED widget binding's reserved
     // built-in package + the canonical instance the dual-token sequence pinned).
@@ -843,7 +860,7 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
   // on the historical @cinatra binding, which names no assistant principal.
   let producerAssistantUserId: string | null = null;
   if (parsed.data.assistant === undefined) {
-    runProducer = (send, signal, turnIdentity) =>
+    runProducer = (send, stopSignal, turnIdentity, beforeTool, beforeModel) =>
       runChatTurn({
         messages,
         actorContext,
@@ -851,7 +868,9 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
         platformRole,
         sessionOrgId,
         send,
-        signal,
+        stopSignal,
+        beforeTool,
+        beforeModel,
         // cinatra#2240 — keys this turn's durable skill-delivery record.
         turnIdentity,
         // cinatra#2815 S3: the DURABLE thread identifier, so assigned-skill
@@ -889,7 +908,7 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
     }
     producerAssistantUserId = assistantUserId;
     const runtimeConfig = resolved.runtimeConfig;
-    runProducer = (send, signal, turnIdentity) =>
+    runProducer = (send, stopSignal, turnIdentity, beforeTool, beforeModel) =>
       runAssistantTurn(runtimeConfig, {
         messages,
         actorContext,
@@ -897,7 +916,9 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
         platformRole,
         sessionOrgId,
         send,
-        signal,
+        stopSignal,
+        beforeTool,
+        beforeModel,
         // cinatra#2240 — keys this turn's durable skill-delivery record.
         turnIdentity,
         // cinatra#2815 S3: the DURABLE thread identifier, so assigned-skill
@@ -917,10 +938,12 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
     scopeActor: actorContext,
     mirrorOrgId: authz.mirrorOrgId,
     needsStructuredRow: authz.needsStructuredRow,
+    checked: authz.checked,
     userId,
     isAdmin,
     runProducer,
     producerAssistantUserId,
+    answer: parsed.data.answer,
     // The thread's HOME (cinatra#2650) — server-resolved above, never the
     // producer selected just below it.
     container,

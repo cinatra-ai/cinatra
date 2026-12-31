@@ -169,6 +169,8 @@ this contract generalizes that shape to the assistant endpoint. Descriptor:
   client MUST NOT treat a resumed tail as authoritative. The client re-seeds from
   the DB-backed REST snapshot (the same first-paint seed the run-detail route
   serves) and then tails from now — it never silently drops the un-retained gap.
+  For the answer of an assistant the server says so itself: a reader whose part can
+  miss events never gets `RUN_FINISHED`; its stream ends with `RUN_ERROR` (cinatra#7964).
   "No events lost" is therefore scoped to the retention window, not claimed
   unconditionally.
 - **Terminal frames.** After a `RUN_FINISHED` or `RUN_ERROR` the server closes
