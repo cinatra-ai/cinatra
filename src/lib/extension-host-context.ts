@@ -2313,7 +2313,7 @@ import type { ActionJson } from "@cinatra-ai/sdk-extensions";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { POLICY_VERSION, type ActorContext } from "@/lib/authz/actor-context";
-import { assertPassthroughStepTool, consumeRunActionDecision, readBoundRunActionValues,
+import { assertPassthroughStepTool, boundRunActionRowValues, consumeRunActionDecision, readBoundRunActionValues,
   readCurrentRunStepToolPolicy, readDecisionOfRun, readReviewedStepArguments, readTrustedOptionalModelStep,
   RunStepToolPolicyRefusal, type RunActionDecisionConsumption, type RunActionSubject, type RunActionToolIdentity }
   from "@cinatra-ai/agents/store";
@@ -2531,18 +2531,36 @@ async function fillBoundRunToolArguments(input: { frame: object; proof: Verified
   if (!orgId || !runId) throw new OutwardActionRefusal("action_executed_source_missing_or_stale");
   const belongsTo = Object.hasOwn(bound.bind, OUTWARD_BELONGS_TO_ARGUMENT) ? bound.bind.belongsTo : undefined;
   let values: unknown;
+  // cinatra#7468: the revision the text is read from, when a person corrected the item before the Allow.
+  let textRevision = bound.subject.representationRevisionId;
   try {
     const read: Parameters<typeof readBoundRunActionValues>[0] = { orgId, runId, authority: authority as OrgWriteAuthority,
       proof, toolName, publishDecisionId, subject: bound.subject, fromRow: bound.bind.fromRow,
       ...(belongsTo && { belongsTo }) };
     // Without pinned text, an external item needs both a release on the run's own review and current approval.
     values = bound.bind.revisionText !== null
-      ? await readBoundRunActionValues(read, { contentFromRevision: true })
+      ? await readBoundRunActionValues(read, { contentFromRevision: true,
+        onContentRevision: (representationRevisionId) => { textRevision = representationRevisionId; } })
       : await readBoundRunActionValues(read);
   } catch (err) {
     if (runActionRefusalClassCode(err)) throw err;
     throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");
   }
+  const prepared = await boundCallArguments(orgId, bound, values, textRevision);
+  // The boundary's consumption of this call uses up the pair (decision, item), not the decision: the frozen arguments
+  // are recorded as filled, with the decision and item they were filled from (`checkOutwardRunAction`).
+  if (prepared && typeof prepared === "object") {
+    FILLED_BOUND_CALLS.set(prepared, Object.freeze({ publishDecisionId, subject: bound.subject,
+      contentFromRevision: bound.bind.revisionText !== null }));
+  }
+  return prepared;
+}
+
+/** Steps 3 and 4 above: the arguments of a bound call from the values the released decision gives it, with the text of
+ * `textRevision`. One function for the call itself and for the question the publish card asks before its Allow
+ * (`boundRunCallCanBeFilled`), so the two never differ. */
+async function boundCallArguments(orgId: string, bound: BoundRunCall, values: unknown, textRevision: string): Promise<ActionJson> {
+  const belongsTo = Object.hasOwn(bound.bind, OUTWARD_BELONGS_TO_ARGUMENT) ? bound.bind.belongsTo : undefined;
   const names = Object.keys(bound.bind.fromRow);
   if (belongsTo && values && typeof values === "object" && Object.hasOwn(values, OUTWARD_BELONGS_TO_ARGUMENT)) {
     names.push(OUTWARD_BELONGS_TO_ARGUMENT);
@@ -2556,16 +2574,33 @@ async function fillBoundRunToolArguments(input: { frame: object; proof: Verified
   filled[bound.fields.representationRevisionId] = bound.subject.representationRevisionId;
   for (const name of names) filled[name] = Object.getOwnPropertyDescriptor(values, name)!.value;
   if (bound.bind.revisionText !== null) {
-    filled[bound.bind.revisionText] = await readBoundRevisionText(orgId, bound.subject);
+    filled[bound.bind.revisionText] = await readBoundRevisionText(orgId,
+      { artifactId: bound.subject.artifactId, representationRevisionId: textRevision });
   }
-  const prepared = immutableActionJson(filled);
-  // The boundary's consumption of this call uses up the pair (decision, item), not the decision: the frozen arguments
-  // are recorded as filled, with the decision and item they were filled from (`checkOutwardRunAction`).
-  if (prepared && typeof prepared === "object") {
-    FILLED_BOUND_CALLS.set(prepared, Object.freeze({ publishDecisionId, subject: bound.subject,
-      contentFromRevision: bound.bind.revisionText !== null }));
+  return immutableActionJson(filled);
+}
+
+/**
+ * cinatra#7468: would the host fill this bound call of one item, were the decision released with the item's text at
+ * `textRevision`? Asked before a person's Allow, over the decision's own entries, with the very checks of the call: its
+ * item and revision (`readBoundCall`), its place and its values in the decision's rows (`boundRunActionRowValues`), its
+ * text and its size (`boundCallArguments`). False for every refusal, for a failed read, and for a blank text, which a tool
+ * may refuse only after the item was used up. Consumes nothing.
+ */
+export async function boundRunCallCanBeFilled(input: { orgId: string; outward: PlannedOutwardDeclaration;
+  decision: Parameters<typeof boundRunActionRowValues>[0]; subject: RunActionSubject; textRevision: string }): Promise<boolean> {
+  const { orgId, outward, decision, subject, textRevision } = input;
+  try {
+    const fields = outward.subject as OutwardActionSubjectFields;
+    const bound = readBoundCall(outward, immutableActionJson({ [fields.artifactId]: subject.artifactId,
+      [fields.representationRevisionId]: subject.representationRevisionId }));
+    const values = boundRunActionRowValues(decision, bound.subject, bound.bind.fromRow, bound.bind.belongsTo);
+    const filled = (await boundCallArguments(orgId, bound, values, textRevision)) as Record<string, unknown>;
+    const text = bound.bind.revisionText === null ? null : filled[bound.bind.revisionText];
+    return typeof text !== "string" || text.trim().length > 0;
+  } catch {
+    return false;
   }
-  return prepared;
 }
 
 /** cinatra#4860: the frozen arguments of each call the host filled from a released decision, with that decision and
@@ -2574,7 +2609,7 @@ async function fillBoundRunToolArguments(input: { frame: object; proof: Verified
 const FILLED_BOUND_CALLS = new WeakMap<object, Readonly<{ publishDecisionId: string; subject: RunActionSubject;
   contentFromRevision: boolean }>>();
 
-/** The text of the item's pinned revision, read through the one reader of a representation's text (capped, text forms
+/** The text of the item's released revision, read through the one reader of a representation's text (capped, text forms
  * only, live revisions only, bound to the run's organization). A cut-off, non-text or failed read is refused. */
 async function readBoundRevisionText(orgId: string, subject: RunActionSubject): Promise<string> {
   let read: { artifactId?: unknown; representationRevisionId?: unknown; text?: unknown; truncated?: unknown };

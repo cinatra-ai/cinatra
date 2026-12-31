@@ -182,6 +182,7 @@ test.describe("RBAC — nav visibility + access clarity + role gate", () => {
  */
 const SWEPT_ROUTES: Array<[route: string, what: string]> = [
   ["/configuration/extensions", "the extensions list (was session-only)"],
+  ["/configuration/extensions/submissions", "the submissions of all kinds"],
   ["/configuration/llm", "the LLM APIs page"],
   ["/configuration/llm/anthropic", "an LLM connector setup page"],
   ["/configuration/development", "Development"],

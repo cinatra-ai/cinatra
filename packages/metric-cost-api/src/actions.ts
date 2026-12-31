@@ -2,7 +2,7 @@
 
 import { writeBudgetConfig, insertLegacyCostEntry, updateLegacyCostEntry, deleteLegacyCostEntry, upsertModelPricingRows, updateModelPricingRow } from "./store";
 import { revalidatePath } from "next/cache";
-import { runLiteLlmSync } from "./litellm-sync";
+import { runPriceListSync } from "./price-list-sync";
 import { randomUUID } from "node:crypto";
 
 export async function saveBudgetConfig(formData: FormData) {
@@ -112,9 +112,9 @@ export async function upsertModelPricingAction(formData: FormData) {
   revalidatePath("/analytics/llm/pricing");
 }
 
-export async function triggerLiteLlmSyncAction() {
+export async function triggerPriceListSyncAction() {
   try {
-    const result = await runLiteLlmSync();
+    const result = await runPriceListSync();
     revalidatePath("/analytics/llm/pricing");
     return result;
   } catch (err) {

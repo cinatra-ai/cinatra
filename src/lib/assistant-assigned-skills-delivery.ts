@@ -16,7 +16,8 @@
 // carries its own, an assistant turn resolves the THREAD's. It resolves through
 // the thread id the surface vetted as the session — never through
 // `assistant_threads.project_id`, which is mutable, and never through the live
-// membership of the person typing.
+// membership of the person typing. The stored project counts only while that
+// person can read it.
 //
 // ASSISTANTS TAKE NO CONTEXT ARTIFACTS. There is no artifact read here and the
 // injection contract has no context port, so there is no path for one to arrive
@@ -31,10 +32,14 @@
 // ---------------------------------------------------------------------------
 import "server-only";
 
+import { parseAssignmentScopeSnapshot } from "@cinatra-ai/agents/assignment-scope-snapshot";
 import { resolveAssignedSkillTier } from "@/lib/agent-assigned-skills-injection";
+import { resolveActorGrantsForUserInOrg } from "@/lib/auth-session";
+import { AuthzError } from "@/lib/authz/errors";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
+import { assertProjectReadAccess } from "@/lib/sealed-room";
 
 // ---------------------------------------------------------------------------
 // The THREAD's frozen assignment scopes, as a read (cinatra#2815 S3, epic
@@ -124,7 +129,42 @@ export type AssistantAssignedSkillsDeps = {
   readThreadScope?: (threadId: string) => ThreadAssignmentScope | null;
   /** The shared assigned-skill tier. Default = the real one. NEVER re-derived. */
   resolveTier?: typeof resolveAssignedSkillTier;
+  /** The person's current grants in one organization. Default = the real read. */
+  readGrants?: typeof resolveActorGrantsForUserInOrg;
 };
+
+/** The person whose turn it is. */
+type TurnPerson = { userId: string; platformRole: "platform_admin" | "member" };
+
+/**
+ * The stored scopes, without the project unless the person can read it now.
+ * A read of the grants that fails leaves the project out too; the other scopes
+ * stay as they were stored.
+ */
+async function scopesForPerson(
+  snapshot: unknown,
+  { userId, platformRole }: TurnPerson,
+  readGrants: typeof resolveActorGrantsForUserInOrg,
+): Promise<unknown> {
+  const scopes = parseAssignmentScopeSnapshot(snapshot);
+  if (!scopes?.projectId) return snapshot;
+  const { projectId, ...others } = scopes;
+  try {
+    const projectGrants =
+      platformRole === "platform_admin" ? [] : (await readGrants(userId, scopes.orgId)).projectGrants;
+    assertProjectReadAccess({ projectGrants, platformRole }, projectId);
+    return snapshot;
+  } catch (err) {
+    if (!(err instanceof AuthzError)) {
+      console.warn(
+        "[assistant-assignment-scope] the person's rights could not be read; the turn " +
+          "proceeds without the project's skills. cause:",
+        err instanceof Error ? err.message : err,
+      );
+    }
+    return others;
+  }
+}
 
 /**
  * The assigned skill ids one assistant turn receives.
@@ -144,9 +184,12 @@ export type AssistantAssignedSkillsDeps = {
  * narrowest answer rather than inventing scopes for a conversation that has
  * none. That is the same rule the run path applies to an unattributable
  * dispatch.
+ *
+ * `userId` and `platformRole` are the person whose turn it is: the skills of
+ * the stored project are offered only while this person can read the project.
  */
 export async function resolveAssistantAssignedSkillIds(
-  input: { agentId: string; sessionId: string },
+  input: { agentId: string; sessionId: string } & TurnPerson,
   deps: AssistantAssignedSkillsDeps = {},
 ): Promise<string[]> {
   // Blank names are refused; every other id goes on exactly as it was checked.
@@ -154,11 +197,16 @@ export async function resolveAssistantAssignedSkillIds(
   if (!agentId?.trim() || !sessionId?.trim()) return [];
 
   const scope = (deps.readThreadScope ?? readThreadAssignmentScope)(sessionId);
+  const snapshot = await scopesForPerson(
+    scope?.snapshot,
+    input,
+    deps.readGrants ?? resolveActorGrantsForUserInOrg,
+  );
 
   const outcome = await (deps.resolveTier ?? resolveAssignedSkillTier)(agentId, null, {
     resolveAgentPackage: async () => ({ ok: true, packageName: agentId, via: "exact" }),
     runScope: {
-      snapshot: scope?.snapshot ?? undefined,
+      snapshot: snapshot ?? undefined,
       // The thread's own organization is the fallback's organization floor —
       // the one layer every conversation in this instance has always had. It is
       // read from the SAME row as the snapshot, so a thread cannot end up

@@ -32,6 +32,7 @@
 // ---------------------------------------------------------------------------
 
 import { requireAdminSession } from "@/lib/auth-session";
+import { agentInstallPlace } from "./auth-policy-types";
 import {
   accessTargetToInstallPolicyForKind,
   InstallAccessTargetSchema,
@@ -900,6 +901,7 @@ async function installAtScope(
         kind: accessKind,
         resourceId,
         ...(policy ? { policy } : {}),
+        ...(accessKind === "agent_template" ? { installedFor: agentInstallPlace(scope.target) } : {}),
         installedByUserId: session.user?.id ?? null,
       });
     } catch (accessErr) {

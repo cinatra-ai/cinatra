@@ -42,6 +42,8 @@ const TAKEN_FROM_THE_CHECK: Record<string, string> = {
   RULES_BY_PART: "names of rules, for the list of settings",
   agentFilesShippedFromTree: "which files of a repository the agent ships: an input of the entry",
   connectorConnectionProblems: "only asks whether the list of sign-in methods is well formed, before the application compares it with its own library; the entry reports what it finds, and nothing of it is reported here",
+  builtInRules: "values that the rules compare with: an input of the entry",
+  formatFindings: "gives the findings of the entry one form and runs no rule",
   isAgentManifest: "which kind the manifest has: an input of the entry",
   isAgentPack: "which kind the package has: an input of the entry",
   loadTypeScriptParser: "hands the application's parser to the rules",

@@ -24,7 +24,6 @@ vi.mock("../../../packages/metric-cost-api/src/store", () => ({
   },
 }));
 
-import { runLiteLlmSync } from "../../../packages/metric-cost-api/src/litellm-sync";
 import { chooseModelPriceListProvider, getLlmProviderSurface, listLlmProviderSurfaces } from "@/lib/llm-provider-surfaces";
 import { __resetCapabilityRegistry, registerCapabilityProvider, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import {
@@ -173,6 +172,8 @@ describe("a default installation is still priced by the pinned connectors", () =
   });
 
   it("uses the only price list provider without a stored choice and stores per-million prices", async () => {
+    // red-first-expect: Cannot find module
+    const { runPriceListSync } = await import("../../../packages/metric-cost-api/src/price-list-sync");
     const manifest = JSON.parse(readFileSync(resolve(ROOT, "package.json"), "utf8"));
     const names = (manifest.cinatra.systemExtensions as string[]).filter((name) => name.includes("price-list"));
     expect(names).toHaveLength(1);
@@ -190,7 +191,7 @@ describe("a default installation is still priced by the pinned connectors", () =
       const providers = resolveCapabilityProviders("model-price-list");
       expect(providers.map((p) => p.packageName)).toEqual([packageName]);
       expect(chooseModelPriceListProvider()).toBe(providers[0]!.impl);
-      await runLiteLlmSync();
+      await runPriceListSync();
       expect(download).toHaveBeenCalledTimes(1);
       expect(store.rows).toHaveLength(2);
       expect(store.rows).toEqual(expect.arrayContaining([

@@ -208,6 +208,23 @@ export async function readCallerBoundToolPlan(primitiveName: string): Promise<{
 }
 
 /**
+ * What the registration that serves `primitiveName` for the run `runId` states
+ * about its outward calls, and whether it only reads (cinatra#7468). `null` for
+ * no such tool, for one that does not resolve for this run, and for a run that
+ * is bound to another version of the extension than the default one (its own
+ * registration is not read here).
+ */
+export async function readRunToolStatements(
+  primitiveName: string,
+  runId: string,
+): Promise<Pick<PlannedPrimitive, "declaredOutward" | "onlyReads"> | null> {
+  const captured = (await getHandlers()).get(primitiveName);
+  if (!captured || captured.planned.dispatchTarget?.kind === "extension-versioned") return null;
+  const planned = await resolveCallerBoundIdentity(captured.planned, runId);
+  return planned && { declaredOutward: planned.declaredOutward, onlyReads: planned.onlyReads };
+}
+
+/**
  * True when the registration served under `primitiveName` states that its tool
  * acts outward (cinatra#6473): the same planned entry the MCP boundary's callers
  * read. False for a registration that does not state it, and for a name no
