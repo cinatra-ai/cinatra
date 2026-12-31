@@ -604,7 +604,8 @@ describe("the skill of a skill package", () => {
     ["a SKILL.md beside the folders of skills", [SKILL_FILE, "skills/SKILL.md"], [stray("skills/SKILL.md")]],
     ["a SKILL.md below the skill", [SKILL_FILE, "skills/sample/examples/SKILL.md"], [stray("skills/sample/examples/SKILL.md")]],
     ["a SKILL.md in another folder", [SKILL_FILE, "src/skills/a/SKILL.md"], [stray("src/skills/a/SKILL.md")]],
-    ["a SKILL.md in a folder Skills", [SKILL_FILE, "Skills/a/SKILL.md"], [stray("Skills/a/SKILL.md")]],
+    // Alone: beside a folder skills, a disk that takes both names for one would merge the two.
+    ["a SKILL.md in a folder Skills only", ["Skills/a/SKILL.md"], [none, stray("Skills/a/SKILL.md")]],
     ["two skills and two files at another place", [SKILL_FILE, "skills/other/SKILL.md", "SKILL.md", "docs/SKILL.md"], [["count", 2], stray("SKILL.md"), stray("docs/SKILL.md")]],
     ["one skill, and one in a folder dist", [SKILL_FILE, "skills/dist/SKILL.md"], []],
     ["a skill named build only", ["skills/build/SKILL.md"], [none]],
