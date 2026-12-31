@@ -16,6 +16,19 @@ type Operation = "read" | "update" | "rollback";
 
 const UNREADABLE = "The access setting of this agent cannot be read.";
 
+const NO_ORGANIZATION = "Active organization required.";
+
+function recordRefusal(
+  actor: PrimitiveActorContext | undefined, of: Pick<AuditEventInput, "resourceType" | "resourceId" | "operation">,
+) {
+  void logAuditEvent({
+    actorPrincipalId: actor?.userId,
+    actorPrincipalType: (actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
+    authSource: (actor?.source as AuditEventInput["authSource"]) ?? "mcp",
+    ...of, decision: "denied", deniedCooldown: "record_every", policyVersion: POLICY_VERSION,
+  });
+}
+
 function parseSetting(text: string): unknown {
   try {
     return JSON.parse(text);
@@ -112,18 +125,12 @@ async function onceAllowed<T>(
   });
   if (!outcome) return { error: texts.missing };
   if (!outcome.refused) return { done: outcome.done as T };
-  void logAuditEvent({
-    actorPrincipalId: actor?.userId,
-    actorPrincipalType: (actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
-    authSource: (actor?.source as AuditEventInput["authSource"]) ?? "mcp",
-    resourceType: "agent_template", resourceId: outcome.agentId, operation,
-    decision: "denied", deniedCooldown: "record_every", policyVersion: POLICY_VERSION,
-  });
+  recordRefusal(actor, { resourceType: "agent_template", resourceId: outcome.agentId, operation });
   return { error: outcome.refused === "unreadable" ? UNREADABLE : texts.missing };
 }
 
 const agentTexts = (templateId: string) =>
-  ({ missing: `Template not found: ${templateId}`, noOrganization: "Active organization required." });
+  ({ missing: `Template not found: ${templateId}`, noOrganization: NO_ORGANIZATION });
 
 function versionTexts(versionId: string) {
   const missing = `agent_version_get: version ${versionId} not found`;
@@ -140,6 +147,22 @@ export async function readAgent(actor: PrimitiveActorContext | undefined, templa
 /** Only the few columns that decide on the agent, for a caller who may read it. */
 export async function readAgentAsCaller(actor: PrimitiveActorContext | undefined, templateId: string) {
   return onceAllowed(actor, { kind: "agent", templateId }, "read", agentTexts(templateId), async (_tx, agent) => agent);
+}
+
+/**
+ * What a caller is told who asks for the source of an agent by its short name and
+ * may not have it, or null for a caller who may. A platform administrator may, in
+ * an organization and not in a run that is limited to a scope. Asked before the
+ * disk is looked at, so `missing` tells nothing about what is there. Each refusal
+ * is recorded under the name that was asked for.
+ */
+export async function refusedSource(
+  actor: PrimitiveActorContext | undefined, packageSlug: string, missing: string,
+): Promise<string | null> {
+  const orgId = actor?.orgId;
+  if (orgId && !actor.oboCeiling && await readVersionsInOneState((tx) => isRecordedPlatformAdmin(actor, tx))) return null;
+  recordRefusal(actor, { resourceType: "agent_source", resourceId: packageSlug, operation: "read" });
+  return orgId ? missing : NO_ORGANIZATION;
 }
 
 /**

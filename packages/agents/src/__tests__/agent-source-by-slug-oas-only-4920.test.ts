@@ -189,9 +189,10 @@ vi.mock("@/lib/authz", () => ({
     reason = "denied";
   },
 }));
-// Who may export is decided elsewhere; here every agent may be read.
+// Who may export or read a source is decided elsewhere; here everyone may.
 vi.mock("../agent-version-access", () => ({
   readAgentAsCaller: async (_actor: unknown, id: string) => ({ done: await mockReadAgentTemplateById(id) }),
+  refusedSource: async () => null,
 }));
 vi.mock("../auth-policy", () => ({
   enforceRunAccess: vi.fn(async () => undefined),
