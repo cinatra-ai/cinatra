@@ -199,7 +199,7 @@ those packs name kinds of content, such as an image or a PDF, that every install
 | Source | Read when it is | Example | Word |
 |---|---|---|---|
 | `cinatra.displayName` | words of ASCII letters (`A`-`Z`, `a`-`z`) with one space between them | `Blog Post` | blog post |
-| The record name in `cinatra.artifact.objectTypes[].type`, written `@vendor/pack:name` | words of `a`-`z` with one hyphen between them | `@vendor/pack:sent-email` | sent email |
+| The record name in `cinatra.artifact.objectTypes[].type`, written `@vendor/pack:name` with a vendor and a pack of ASCII letters, digits, `_` and `-`, as the product requires | words of `a`-`z` with one hyphen between them | `@vendor/pack:sent-email` | sent email |
 | A key of the top-level `properties` in the `schema` of such an entry | letters `a`-`z` and then `Id` | `campaignId` | campaign |
 
 The whole name is the word. Nothing is added to it and nothing is taken from it: "Voyage Records"

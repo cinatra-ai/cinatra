@@ -655,6 +655,7 @@ describe("family words", () => {
       ["record name: three words", record("tide-voyage-log"), ["tide voyage log"]],
       ["record name: words of one letter", record("plan-b-c"), ["plan b c"]],
       ["record name: a first word of one letter", record("e-mail"), ["e mail"]],
+      ["record name: a vendor and a pack with capitals, digits and _", { kind: "artifact", artifact: { objectTypes: [{ type: "@A1_-/B2_-:voyage" }] } }, ["voyage"]],
       ["record name: a vendor and a pack of one letter", { kind: "artifact", artifact: { objectTypes: [{ type: "@a/b:voyage" }] } }, ["voyage"]],
       // Read: a top-level key of a-z and Id.
       ["Id key", idKey("voyageId"), ["voyage"]],
@@ -691,6 +692,10 @@ describe("family words", () => {
       ["record name: two letters with a hyphen", record("a-b"), []],
       ["record name: a general word", record("artifact"), []],
       ["type with a sign before the vendor", changed({ type: "x@a/b:crm" }), [NAME, NOUN]],
+      ["type with a space in the pack", changed({ type: "@a/b :crm" }), [NAME, NOUN]],
+      ["type with a space in the vendor", changed({ type: "@a b/c:crm" }), [NAME, NOUN]],
+      ["type with a second @", changed({ type: "@a/@b:crm" }), [NAME, NOUN]],
+      ["type with a letter outside ASCII in the vendor", changed({ type: "@\u00e9/b:crm" }), [NAME, NOUN]],
       ["type with a colon in the vendor", changed({ type: "@a:b/c:crm" }), [NAME, NOUN]],
       ["type with a pack of two parts", changed({ type: "@a/b/c:crm" }), [NAME, NOUN]],
       ["type with two record names", changed({ type: "@a/b:c:crm" }), [NAME, NOUN]],

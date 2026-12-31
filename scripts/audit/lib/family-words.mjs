@@ -39,9 +39,10 @@ const wordsOf = (text) => [...text.matchAll(/[\p{L}\p{Nd}_][\p{L}\p{M}\p{Nd}_]*/
   { word: match[0].toLowerCase(), at: match.index, end: match.index + match[0].length }));
 const keyOf = (words) => words.map(({ word }) => word).join(" ");
 
-/** The forms of a name that give a word. They hold plain ASCII letters only. */
+/** The forms of a name that give a word. They hold plain ASCII letters only. The vendor and the pack of a
+ *  type have the form of CLAIMED_OBJECT_TYPE_ID_RE in packages/objects/src/claims.ts. */
 const DISPLAY_NAME = /^([A-Za-z]+(?: [A-Za-z]+)*)$/;
-const RECORD_TYPE = /^@[^/:]+\/[^/:]+:([a-z]+(?:-[a-z]+)*)$/;
+const RECORD_TYPE = /^@[\w-]+\/[\w-]+:([a-z]+(?:-[a-z]+)*)$/;
 const ID_KEY = /^([a-z]+)Id$/;
 
 /** The family words an artifact pack declares, as they stand. A pack of another kind declares none.
