@@ -141,9 +141,12 @@ function namedIn(message: SavedMessage | null): string[] {
  * When it cannot be read whom the caller may see, or that has changed when the save is
  * written (`stands`), nobody is asked or added and the chat is still saved: the next save brings the
  * names again.
+ *
+ * It is awaited BEFORE a save reads the stored chat: between that read and the write
+ * nothing is awaited, so what others did to the chat meanwhile is what the save goes by.
  */
 async function namedAssistants(
-  thread: { id: string } & Record<string, unknown>,
+  thread: Record<string, unknown>,
   caller: Caller,
 ): Promise<{ said: Record<string, unknown>; stands?: SaveOptions["stands"] }> {
   const messages: (SavedMessage | null)[] = Array.isArray(thread.messages) ? thread.messages : [];
@@ -210,7 +213,28 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
   const isAdmin = isPlatformAdmin(session);
   const orgId = session.session?.activeOrganizationId ?? null;
 
-  // Authorization derives from the existing row, never the body.
+  // ONE membership read, for TWO answers this save owes (cinatra#2815 S3): the
+  // read grants that decide whether the body's project is reachable, and the
+  // caller's teams, which the mirror freezes when it creates the conversation.
+  // It is the same resolution lineage the first turn's freeze reads, under the
+  // same active organization, so a conversation created by a save and one
+  // created by a turn cannot disagree about the scopes their creator granted.
+  const { projectGrants, teamIds } = orgId
+    ? await resolveActorGrantsForUserInOrg(callerId, orgId)
+    : { projectGrants: [] as ProjectGrant[], teamIds: [] as string[] };
+
+  // The body's project, checked before anything is written. A project this
+  // caller cannot reach is REFUSED below rather than frozen or dropped.
+  const projectRefusal = await refuseUnreachableThreadProject({
+    projectId: typeof body.projectId === "string" ? body.projectId.trim() || null : null,
+    orgId,
+    projectGrants,
+    isAdmin,
+  });
+  const { said, stands } = await namedAssistants(body, { userId: callerId, activeOrgId: orgId, isPlatformAdmin: isAdmin });
+
+  // Authorization derives from the existing row, never the body. All that is awaited
+  // is awaited above (`namedAssistants`).
   const existing = readChatThreadOwnershipById(body.id);
 
   let ownerUserId: string | null;
@@ -254,6 +278,8 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
     }
   }
 
+  if (projectRefusal) return projectRefusal;
+
   // Persist with server-derived ownership axes overriding the body — any
   // client-supplied ownerUserId/teamId is dropped first so it can never spoof.
   const thread: { id: string } & Record<string, unknown> = { ...body, id: body.id };
@@ -261,26 +287,6 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
   delete thread.teamId;
   if (ownerUserId) thread.ownerUserId = ownerUserId;
   if (teamId) thread.teamId = teamId;
-
-  // ONE membership read, for TWO answers this save owes (cinatra#2815 S3): the
-  // read grants that decide whether the body's project is reachable, and the
-  // caller's teams, which the mirror freezes when it creates the conversation.
-  // It is the same resolution lineage the first turn's freeze reads, under the
-  // same active organization, so a conversation created by a save and one
-  // created by a turn cannot disagree about the scopes their creator granted.
-  const { projectGrants, teamIds } = orgId
-    ? await resolveActorGrantsForUserInOrg(callerId, orgId)
-    : { projectGrants: [] as ProjectGrant[], teamIds: [] as string[] };
-
-  // The body's project, checked before anything is written. A project this
-  // caller cannot reach is REFUSED here rather than frozen or dropped.
-  const projectRefusal = await refuseUnreachableThreadProject({
-    projectId: typeof body.projectId === "string" ? body.projectId.trim() || null : null,
-    orgId,
-    projectGrants,
-    isAdmin,
-  });
-  if (projectRefusal) return projectRefusal;
 
   // assistantMirrorOrgId anchors the structured assistant_threads mirror row
   // (cinatra#1037 P2b) to the caller's auth-derived org — distinct from the
@@ -290,7 +296,6 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
   // tombstone authorizes against it and would hand back its whole self-harm
   // boundary to a spoofable field. On a team or legacy-unowned thread this
   // caller is one writer among several, and the tombstone refuses itself there.
-  const { said, stands } = await namedAssistants(thread, { userId: callerId, activeOrgId: orgId, isPlatformAdmin: isAdmin });
   upsertChatThreadInDatabase({ ...thread, ...said }, {
     orgId,
     assistantMirrorOrgId: orgId,
@@ -406,6 +411,12 @@ export async function handleSaveAssistantThreadForWidget(
     return Response.json({ error: "Missing thread id" }, { status: 400 });
   }
 
+  // Awaited before the row is read (`namedAssistants`). A widget adds nobody to a chat.
+  const { said, stands } = await namedAssistants(
+    { messages: body?.messages },
+    { userId: principal.userId, activeOrgId: principal.orgId, isPlatformAdmin: false },
+  );
+
   // The EXISTING row decides, never the body — the same order the first-party
   // writer and the read path use, so a caller can never write a thread they
   // could not read. ALL FOUR refusals below answer identically.
@@ -425,8 +436,8 @@ export async function handleSaveAssistantThreadForWidget(
 
   // OMISSION IS A MUTATION HERE, so the fields this caller does not own are
   // CARRIED FORWARD rather than left out (codex round 1). The mirror upsert
-  // writes `scalars` WHOLESALE from the payload (but for the tagged assistants, which
-  // only grow), so a body that simply omitted them would erase the thread's `/chat`
+  // writes `scalars` WHOLESALE from the payload (but for the tagged assistants, which it
+  // keeps itself), so a body that simply omitted them would erase the thread's `/chat`
   // render state (the Slack mode) on every widget turn. The project is stated as it is stored;
   // the upsert keeps it for a payload that names none. The values come from the
   // PERSISTED row, never from the request: the caller cannot set them and
@@ -434,9 +445,6 @@ export async function handleSaveAssistantThreadForWidget(
   const persisted = reconstructThreadPayload(threadId);
   const carried: Record<string, unknown> = {};
   if (anchored.projectId) carried.projectId = anchored.projectId;
-  if (Array.isArray(persisted?.taggedAssistantUserIds)) {
-    carried.taggedAssistantUserIds = persisted.taggedAssistantUserIds;
-  }
   if (typeof persisted?.slackMode === "boolean") carried.slackMode = persisted.slackMode;
 
   // THE ALLOW-LIST. Everything the mirror reads and this caller does not decide
@@ -448,7 +456,7 @@ export async function handleSaveAssistantThreadForWidget(
     id: threadId,
     ownerUserId: principal.userId,
     ...(typeof body.title === "string" ? { title: body.title } : {}),
-    ...(Array.isArray(body.messages) ? { messages: body.messages } : {}),
+    ...said,
     ...(typeof body.createdAt === "string" ? { createdAt: body.createdAt } : {}),
     ...(typeof body.updatedAt === "string" ? { updatedAt: body.updatedAt } : {}),
     ...(typeof body.activeAssistantHandle === "string"
@@ -504,8 +512,7 @@ export async function handleSaveAssistantThreadForWidget(
   // BOTH orgs are the TOKEN's org: the pin-sync scope and the structured
   // mirror's set-once anchor. The anchor already equals this value (the check
   // above proved it), so this states the invariant rather than moving anything.
-  const { said, stands } = await namedAssistants(thread, { userId: principal.userId, activeOrgId: principal.orgId, isPlatformAdmin: false });
-  upsertChatThreadInDatabase({ ...thread, ...said }, {
+  upsertChatThreadInDatabase(thread, {
     orgId: principal.orgId,
     assistantMirrorOrgId: principal.orgId,
     // The token-verified widget principal. The write already proved this thread

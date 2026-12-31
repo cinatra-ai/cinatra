@@ -205,7 +205,6 @@ describe("the widget thread write — what it accepts", () => {
   // They are carried forward FROM THE PERSISTED ROW — which also means the
   // caller can neither set them nor clear them.
   it("CARRIES FORWARD the project scope and the /chat render state it does not own", async () => {
-    readAssistantRegistryForActor.mockResolvedValueOnce([{ assistantUserId: "assistant-7" }]);
     getAssistantThread.mockReturnValue({ ...OWN_ROW, projectId: "proj-real" });
     reconstructThreadPayload.mockReturnValue({
       id: "t-widget",
@@ -223,7 +222,8 @@ describe("the widget thread write — what it accepts", () => {
     );
     const [thread] = upsertChatThreadInDatabase.mock.calls[0];
     expect(thread.projectId).toBe("proj-real");
-    expect(thread.taggedAssistantUserIds).toEqual(["assistant-7"]);
+    // Who takes part is kept by the upsert (outside-answer-audience.integration.test.ts).
+    expect(thread).not.toHaveProperty("taggedAssistantUserIds");
     expect(thread.slackMode).toBe(true);
   });
 

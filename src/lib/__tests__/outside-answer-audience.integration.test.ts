@@ -113,6 +113,7 @@ describe.skipIf(!enabled)("whom a save marks and adds, when that changes as it i
   let created = false;
   let http: typeof import("@/lib/assistant-thread-http");
   let store: typeof import("@/lib/assistant-thread-store");
+  let commit: (text: string) => () => void;
   beforeAll(async () => {
     const admin = new Client({ connectionString: base });
     await admin.connect();
@@ -145,6 +146,8 @@ describe.skipIf(!enabled)("whom a save marks and adds, when that changes as it i
       change?.();
       return query.apply(this, a);
     } as never);
+    const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
+    commit = (text) => () => void runPostgresQueriesSync({ connectionString: url.href, queries: [{ text }] });
     http = await import("@/lib/assistant-thread-http");
     store = await import("@/lib/assistant-thread-store");
   }, 240_000);
@@ -169,12 +172,13 @@ describe.skipIf(!enabled)("whom a save marks and adds, when that changes as it i
   });
 
   beforeEach(async () => {
-    Object.assign(h, { user: "bea", admin: true, afterCheck: undefined });
+    Object.assign(h, { user: "bea", admin: true, afterCheck: undefined, asRead: undefined });
     await db.query(rows);
     await save("page", [HELLO]);
   });
 
-  async function save(route: "page" | "widget", messages: Message[], tagged?: string[], changes: string[] = []): Promise<void> {
+  /** The answer to a save, and how often it wrote messages. */
+  async function send(route: "page" | "widget", messages: Message[], tagged?: string[], changes: string[] = []): Promise<[number, number]> {
     Object.assign(h, { changes, saves: 0 });
     const request = new Request("http://localhost/api/assistants/threads", {
       method: "POST", body: JSON.stringify({ id: "chat", title: "T", messages, taggedAssistantUserIds: tagged }),
@@ -182,7 +186,10 @@ describe.skipIf(!enabled)("whom a save marks and adds, when that changes as it i
     const response = await (route === "page"
       ? http.handleSaveAssistantThread(request)
       : http.handleSaveAssistantThreadForWidget(request, { userId: "bea", orgId: "studio" }));
-    expect([response.status, h.saves]).toEqual([200, 1]);
+    return [response.status, h.saves];
+  }
+  async function save(...said: Parameters<typeof send>): Promise<void> {
+    expect(await send(...said)).toEqual([200, 1]);
   }
   /** What is stored: the messages, the mark of the assistant, and whether it takes part. */
   function stored(assistant: string, message = "u1") {
@@ -228,8 +235,8 @@ describe.skipIf(!enabled)("whom a save marks and adds, when that changes as it i
     ["the assistant is told in the chat from now on", "workspace", `UPDATE cinatra.installed_extension SET assistant_declaration = '${declaration("host-runtime")}' WHERE id = 'workspace'`],
     ["the project is of another team", "project of the team", "UPDATE cinatra.projects SET owner_id = 'others' WHERE id = 'ceres'"],
   ];
-  it.each(ROUTES.flatMap((route) => CHANGES.map(([what, who, change]) => [route, what, who, change] as const)))(
-    "a save of the %s, when %s (%s): nobody is marked or added", async (route, _what, who, change) => {
+  it.each(ROUTES.flatMap((route) => CHANGES.filter(([, who]) => seenBy(route, who)).map(([what, who, change]) => [route, what, who, change] as const)))(
+    "a save of the %s, when %s (%s): nobody is marked, and the page adds nobody", async (route, _what, who, change) => {
       // red-first-expect: to deeply equal
       await save(route, [HELLO, named(who)], [who], [change]);
       expect(stored(who)).toEqual(NOT_MARKED);
@@ -247,12 +254,43 @@ describe.skipIf(!enabled)("whom a save marks and adds, when that changes as it i
     "a save of the %s, when %s: what stands at the save counts", async (route, _what, before, moment, after, seen) => {
       // red-first-expect: to deeply equal
       await db.query(before);
-      const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
-      h.asRead = () => void runPostgresQueriesSync({ connectionString: process.env.SUPABASE_DB_URL!, queries: [{ text: moment }] });
+      h.asRead = commit(moment);
       await save(route, [HELLO, named("workspace")], ["workspace"], [after]);
       expect(h.asRead).toBeUndefined();
       expect(stored("workspace")).toEqual(seen ? { ...MARKED, takesPart: route === "page" } : NOT_MARKED);
     });
+
+  describe("what others do to the chat while a save reads whom the person may see", () => {
+    const chat = async () => (await db.query("SELECT project_id, scalars->'slackMode' AS slack FROM cinatra.assistant_threads")).rows;
+
+    it("a chat that is deleted then is not written again by the widget", async () => {
+      // red-first-expect: to deeply equal
+      h.asRead = commit("DELETE FROM cinatra.assistant_threads");
+      const answer = await send("widget", [HELLO, named("workspace")]);
+      expect([answer, await chat()]).toEqual([[404, 0], []]);
+      expect(h.asRead).toBeUndefined();
+    });
+
+    it("a project and a mode of the chat that are set then stay when the widget saves", async () => {
+      // red-first-expect: to deeply equal
+      const set = (project: string, slack: boolean) => `UPDATE cinatra.assistant_threads SET project_id = '${project}', scalars = COALESCE(scalars, '{}') || '{"slackMode": ${slack}}'`;
+      await db.query(set("atlas", false));
+      h.asRead = commit(set("borneo", true));
+      await save("widget", [HELLO, named("workspace")]);
+      expect(await chat()).toEqual([{ project_id: "borneo", slack: true }]);
+      expect(h.asRead).toBeUndefined();
+    });
+
+    it("a person who leaves the team then does not write into its chat on the page", async () => {
+      // red-first-expect: to deeply equal
+      await db.query("UPDATE cinatra.assistant_threads SET owner_user_id = NULL, team_id = 'crew'");
+      h.admin = false;
+      h.asRead = commit("DELETE FROM public.member WHERE \"userId\" = 'bea'; DELETE FROM public.\"teamMember\"");
+      const answer = await send("page", [HELLO, named("workspace")]);
+      expect([answer, stored("workspace").messages]).toEqual([[403, 0], ["u0"]]);
+      expect(h.asRead).toBeUndefined();
+    });
+  });
 
   it("does not go by an administrator of the session who is none in the database", async () => {
     // red-first-expect: to deeply equal
@@ -314,7 +352,7 @@ describe.skipIf(!enabled)("whom a save marks and adds, when that changes as it i
     expect(stored("project by access")).toEqual({ ...MARKED, takesPart: true });
   });
 
-  it.each(ROUTES)("a save of the %s, when two assistants that it names change places: nobody is marked or added", async (route) => {
+  it.each(ROUTES)("a save of the %s, when two assistants that it names change places: nobody is marked, and the page adds nobody", async (route) => {
     // red-first-expect: to deeply equal
     await db.query(`UPDATE cinatra.installed_extension SET assistant_declaration = '${declaration("host-runtime")}' WHERE id = 'team'`);
     const both = named("workspace", "team");
@@ -447,7 +485,7 @@ describe.skipIf(!enabled)("whom a save marks and adds, when that changes as it i
     });
   });
 
-  it.each(ROUTES)("a save of the %s marks and adds when only another assistant changes", async (route) => {
+  it.each(ROUTES)("a save of the %s marks when only another assistant changes, and the page adds", async (route) => {
     // red-first-expect: to deeply equal
     await save(route, [HELLO, named("workspace")], ["workspace"], ["INSERT INTO cinatra.assistant_pause (assistant_user_id) VALUES ('team')"]);
     expect(stored("workspace")).toEqual({ ...MARKED, takesPart: route === "page" });

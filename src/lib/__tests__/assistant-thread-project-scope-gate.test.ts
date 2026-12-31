@@ -156,6 +156,21 @@ describe("a body project is checked before the conversation freezes it", () => {
     expect(upsertChatThreadInDatabase).toHaveBeenCalledTimes(1);
   });
 
+  it("reads the stored chat last, so nothing is waited for between that and the save", async () => {
+    // red-first-expect: to deeply equal
+    const { handleSaveAssistantThread } = await import("@/lib/assistant-thread-http");
+    const order: string[] = [];
+    resolveActorGrantsForUserInOrg.mockImplementation(async () => {
+      order.push("grants");
+      return { projectGrants: [{ projectId: "proj-A", role: "read", source: "org" }], teamIds: [] };
+    });
+    readProjectById.mockImplementation(async () => (order.push("project"), { id: "proj-A", organizationId: "org-A" }));
+    readAssistantRegistryForActor.mockImplementation(async () => (order.push("assistants"), []));
+    readChatThreadOwnershipById.mockImplementation(() => (order.push("stored chat"), null));
+    await handleSaveAssistantThread(post({ id: "th", projectId: "proj-A", messages: [], taggedAssistantUserIds: ["id-seen"] }));
+    expect([order.length, order.at(-1)]).toEqual([4, "stored chat"]);
+  });
+
   it("asks nothing about a project when the body names none", async () => {
     const { handleSaveAssistantThread } = await import("@/lib/assistant-thread-http");
     const res = await handleSaveAssistantThread(post({ id: "new-thread", messages: [] }));
