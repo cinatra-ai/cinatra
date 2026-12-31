@@ -77,8 +77,6 @@ vi.mock("@/lib/chat-thread-store", () => ({
   readChatThreadOwnershipById: (id: string) => readChatThreadOwnershipById(id),
   isActorTeamMemberForChat: () => false,
 }));
-// Before the claim, the route put the row of an answer in by itself.
-// red-first-expect: No "appendAssistantTurn" export
 vi.mock("@/lib/assistant-answer-store", () => ({
   ANSWER_RENEW_MS: 3_000,
   claimAnswer: (...a: unknown[]) => claimAnswer(...a),
@@ -86,6 +84,9 @@ vi.mock("@/lib/assistant-answer-store", () => ({
   endAnswer: (...a: unknown[]) => endAnswer(...a),
 }));
 vi.mock("@/lib/assistant-thread-store", () => ({
+  // The route wrote the row of an answer with these before the claim. Now nobody calls them.
+  appendAssistantTurn: () => ({ id: "turn-1", runId: "run-1" }),
+  updateAssistantTurn: () => null,
   createAssistantThread: (...a: unknown[]) => createAssistantThread(...a),
   getAssistantThread: (id: string) => getAssistantThread(id),
   bindThreadContainerIfUnbound: (...a: unknown[]) => bindThreadContainerIfUnbound(...a),

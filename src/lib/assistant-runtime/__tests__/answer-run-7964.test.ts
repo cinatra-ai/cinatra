@@ -7,10 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const store = vi.hoisted(() => ({ claimAnswer: vi.fn(), renewAnswer: vi.fn(), endAnswer: vi.fn() }));
 const log = vi.hoisted(() => ({ xaddRunEvent: vi.fn(), expireRunStream: vi.fn() }));
 const reading = vi.hoisted(() => ({ subscribeToAgUiEventsWithId: vi.fn() }));
-// Before the claim, the route put the row of an answer in by itself.
-// red-first-expect: No "appendAssistantTurn" export
 vi.mock("@/lib/assistant-answer-store", () => ({ ANSWER_RENEW_MS: 3_000, ...store }));
 vi.mock("@/lib/assistant-thread-store", () => ({
+  // The route wrote the row of an answer with these before the claim. Now nobody calls them.
+  appendAssistantTurn: () => ({ id: "turn-1", runId: "run-1" }),
+  updateAssistantTurn: () => null,
   bindThreadContainerIfUnbound: vi.fn(), createAssistantThread: vi.fn(), freezeAssistantThreadAssignmentScopeIfAbsent: vi.fn(),
   getAssistantThread: vi.fn(), touchAssistantThread: vi.fn(),
 }));
