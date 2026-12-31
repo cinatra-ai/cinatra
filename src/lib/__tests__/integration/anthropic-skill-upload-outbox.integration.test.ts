@@ -23,7 +23,7 @@
  * CINATRA_DB_INTEGRATION_TESTS=1.
  */
 import { createHash } from "node:crypto";
-import { chmod, link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
@@ -886,6 +886,21 @@ vi.mock("@cinatra-ai/llm", () => ({
   parseStructuredJson: JSON.parse,
 }));
 
+/** Every file and folder that the code reads, by path. */
+const fileReads = vi.hoisted((): string[] => []);
+const recordReads = vi.hoisted(() => (actual: Record<string, unknown>) => {
+  const recorded = { ...actual };
+  for (const name of ["readFile", "readFileSync", "readdir", "readdirSync", "open", "openSync", "createReadStream", "opendir", "opendirSync", "copyFile", "copyFileSync", "cp", "cpSync"]) {
+    const read = actual[name] as ((...args: unknown[]) => unknown) | undefined;
+    if (read) recorded[name] = (...args: unknown[]) => (fileReads.push(String(args[0])), read(...args));
+  }
+  return { ...recorded, default: recorded };
+});
+vi.mock("node:fs", async (original) => recordReads(await original()));
+vi.mock("fs", async (original) => recordReads(await original()));
+vi.mock("node:fs/promises", async (original) => recordReads(await original()));
+vi.mock("fs/promises", async (original) => recordReads(await original()));
+
 vi.mock("@/lib/agents-store", () => ({ readAgentsForSkillMatching: async () => [], readAgentSkillMatches: async () => ({ matches: [], matchedAt: "" }) }));
 vi.mock("@/lib/background-jobs", () => ({ enqueueBackgroundJob: async () => undefined, BACKGROUND_JOB_NAMES: {} }));
 vi.mock("../../../../packages/skills/src/llm-matching", () => ({}));
@@ -1174,53 +1189,141 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       expect(await recorded(id)).toEqual(files);
     }, 120_000);
 
-    it.each(["folder", "file"])("writes nothing when another skill has the same file through a link to the %s", async (kind) => {
-      const { createSkillFromTemplate } = await store();
-      const create = (name: string) => createSkillFromTemplate({ name, packageName: `Linked ${kind}`, content: delivered });
-      const [one, two] = [await create("One"), await create("Two")];
-      await rm(kind === "folder" ? dirname(two.sourcePath!) : two.sourcePath!, { recursive: true });
-      if (kind === "folder") await symlink(dirname(one.sourcePath!), dirname(two.sourcePath!));
-      else await link(one.sourcePath!, two.sourcePath!);
-      await sync();
-      const before = rows();
-      for (const { id } of [one, two]) {
-        expect(await edit(id)).toEqual(inUse);
-        expect(rows()).toEqual(before);
-        expect(await readFile(one.sourcePath!, "utf8")).toBe(delivered);
-      }
-      if (kind === "folder") {
-        await rm(one.sourcePath!);
-        for (const { id } of [one, two]) expect(await edit(id)).toEqual(inUse);
+    /** A team skill, stored at a place of its own that its names do not lead to. */
+    async function atOwnPlace(name: string) {
+      const { id } = await (await store()).createSkillFromTemplate({ name, packageName: "Own place", content: delivered });
+      const folder = join(storePath, "workspace/own-place-moved", name.toLowerCase());
+      const file = join(folder, "SKILL.md");
+      await writeFiles(folder, { "SKILL.md": delivered });
+      patchSkill(id, { sourcePath: file });
+      return { id, folder, file };
+    }
+    const elsewhere = () => join(storePath, "elsewhere");
+    const outside = () => storePath + "-data/outside";
+    type Place = { folder: string; file: string };
+    const replace = async (path: string, by: (path: string) => Promise<unknown>) => {
+      await rm(path, { recursive: true, force: true });
+      await by(path);
+    };
+
+    it.each<[string, (place: Place) => Promise<unknown>]>([
+      ["the file is a folder", ({ file }) => replace(file, (at) => mkdir(at))],
+      ["the file is a link to a file in the store", ({ file }) => replace(file, (at) => symlink(join(elsewhere(), "SKILL.md"), at))],
+      ["the file is a link to a file outside the store", ({ file }) => replace(file, (at) => symlink(join(outside(), "SKILL.md"), at))],
+      ["the file is a link to nothing", ({ file }) => replace(file, (at) => symlink(join(elsewhere(), "nothing.md"), at))],
+      ["the file is a link to itself", ({ file }) => replace(file, (at) => symlink(at, at))],
+      ["the folder is a link to a folder in the store", ({ folder }) => replace(folder, (at) => symlink(elsewhere(), at))],
+      ["the folder is a link to a folder outside the store", ({ folder }) => replace(folder, (at) => symlink(outside(), at))],
+      ["the folder is a link to nothing", ({ folder }) => replace(folder, (at) => symlink(join(elsewhere(), "nothing"), at))],
+      ["the folder is a file", ({ folder }) => replace(folder, (at) => writeFile(at, "A file."))],
+      ["the file cannot be written", ({ file }) => chmod(file, 0o444)],
+      ["the folder of a missing file cannot be written", ({ folder, file }) => rm(file).then(() => chmod(folder, 0o555))],
+      ["the folder cannot be entered", ({ folder }) => chmod(folder, 0)],
+    ])("changes nothing, and reads no skill file, when %s", async (state, arrange) => {
+      const { readSkillBundleHeadFromDatabase } = await import("../../skill-bundle-store");
+      for (const dir of [elsewhere(), outside()]) await writeFiles(dir, { "SKILL.md": delivered });
+      const place = await atOwnPlace(state.replaceAll(" ", "-"));
+      const { mode } = await stat(place.folder);
+      await arrange(place);
+      const before = { ...rows(), head: readSkillBundleHeadFromDatabase(place.id) };
+      fileReads.length = 0;
+      const answer = await edit(place.id).catch((err: Error) => ({ error: err.message }));
+      const reads = fileReads.filter((path) => path.startsWith(storePath));
+      if (state.startsWith("the folder") && state.includes("cannot")) await chmod(place.folder, mode);
+      expect(answer).toEqual({ error: expect.stringMatching(/cannot be written at its place in the store|outside the canonical skill store root/) });
+      expect({ ...rows(), head: readSkillBundleHeadFromDatabase(place.id) }).toEqual(before);
+      expect(reads).toEqual([]);
+      for (const dir of [elsewhere(), outside()]) {
+        expect(await readdir(dir)).toEqual(["SKILL.md"]);
+        expect(await readFile(join(dir, "SKILL.md"), "utf8")).toBe(delivered);
       }
     }, 120_000);
 
-    it("refuses a folder or a file that is a link, before it reads or writes anything", async () => {
-      const { createSkillFromTemplate } = await store();
-      const create = (name: string) => createSkillFromTemplate({ name, packageName: "Led away", content: delivered });
-      const [led, leaf, lost] = [await create("Led"), await create("Leaf"), await create("Lost")];
-      const outside = storePath + "-data/outside";
-      await writeFiles(outside, { "SKILL.md": delivered, "closed/a.md": "a" });
-      await rm(dirname(led.sourcePath!), { recursive: true });
-      await symlink(outside, dirname(led.sourcePath!));
-      const plain = join(storePath, "plain.md");
-      await writeFile(plain, delivered);
-      await rm(leaf.sourcePath!);
-      await symlink(plain, leaf.sourcePath!);
-      await rm(dirname(lost.sourcePath!), { recursive: true });
-      await symlink(join(storePath, "nowhere"), dirname(lost.sourcePath!));
-      await sync();
+    it.each<[string, (place: Place) => Promise<unknown>]>([
+      ["the file is missing", ({ file }) => rm(file)],
+      ["the folder is missing", ({ folder }) => rm(folder, { recursive: true })],
+      ["the file can be written but not read", ({ file }) => chmod(file, 0o200)],
+    ])("saves at the stored place when %s", async (state, arrange) => {
+      const place = await atOwnPlace(state.replaceAll(" ", "-"));
+      await arrange(place);
+      expect(await edit(place.id)).toMatchObject({ content: text, sourcePath: place.file });
+      await chmod(place.file, 0o600);
+      expect(await readFile(place.file, "utf8")).toBe(text);
+    }, 120_000);
+
+    it.each<[string, (one: Place, two: Place) => Promise<unknown>]>([
+      ["a hard link", (one, two) => replace(two.file, (at) => link(one.file, at))],
+      ["a link to the file", (one, two) => replace(two.file, (at) => symlink(one.file, at))],
+      ["a link to the folder", (one, two) => replace(two.folder, (at) => symlink(one.folder, at))],
+      ["a link to the file, which is missing", (one, two) => replace(two.file, (at) => symlink(one.file, at)).then(() => rm(one.file))],
+      ["a link to a link to the file, which is missing", async (one, two) => {
+        const between = join(storePath, "between.md");
+        await replace(between, (at) => symlink(one.file, at));
+        await replace(two.file, (at) => symlink("../../../between.md", at));
+        await rm(one.file);
+      }],
+      ["a link to the folder, and the file is missing", (one, two) => replace(two.folder, (at) => symlink(one.folder, at)).then(() => rm(one.file))],
+    ])("changes nothing when another skill has the file through %s", async (way, arrange) => {
+      const [one, two] = [await atOwnPlace("One-" + way.replaceAll(/\W/g, "-")), await atOwnPlace("Two-" + way.replaceAll(/\W/g, "-"))];
+      await arrange(one, two);
       const before = rows();
-      // A look into this folder fails with another error.
-      await chmod(join(outside, "closed"), 0);
-      try {
-        await expect(edit(led.id)).rejects.toThrow("outside the canonical skill store root");
-      } finally {
-        await chmod(join(outside, "closed"), 0o755);
-      }
-      await expect(edit(leaf.id)).rejects.toThrow("leaf is a symlink");
-      await expect(edit(lost.id)).rejects.toThrow("a folder that does not exist");
+      const now = async () => readFile(one.file, "utf8").catch(() => "missing");
+      const textBefore = await now();
+      expect(await edit(one.id)).toEqual(inUse);
+      expect(await edit(two.id)).toHaveProperty("error");
       expect(rows()).toEqual(before);
-      for (const file of [join(outside, "SKILL.md"), plain]) expect(await readFile(file, "utf8")).toBe(delivered);
+      expect(await now()).toBe(textBefore);
+    }, 120_000);
+
+    it("accepts a store that is missing or a link to a folder, and not a link to nothing", async () => {
+      const base = join(storePath, "stores");
+      await mkdir(join(base, "real"), { recursive: true });
+      await symlink(join(base, "real"), join(base, "linked"));
+      await symlink(join(base, "nothing"), join(base, "lost"));
+      const check = (root: string) => () => skillPackages.assertSkillFileCanBeSaved([], "id", join(base, root, "workspace/a/SKILL.md"), join(base, root));
+      for (const root of ["real", "linked", "missing"]) expect(check(root)).not.toThrow();
+      expect(check("lost")).toThrow("cannot be written at its place in the store");
+      // The save writes through the link, so the longer path of the link counts.
+      const long = "l".repeat(200);
+      await symlink(join(base, "real"), join(base, long));
+      const names = ["workspace", ...Array.from({ length: 18 }, () => "n".repeat(200))].join("/");
+      const at = (root: string) => join(base, root, names, "m".repeat(4096 - "//SKILL.md".length - join(base, long, names).length), "SKILL.md");
+      // One character more than a path can have, while its folder still fits.
+      expect(at(long)).toHaveLength(4096);
+      expect(() => skillPackages.assertSkillFileCanBeSaved([], "id", at("real"), join(base, "real"))).not.toThrow();
+      expect(() => skillPackages.assertSkillFileCanBeSaved([], "id", at(long), join(base, long))).toThrow("cannot be written at its place in the store");
+    });
+
+    it.each([
+      ["a folder", ["gone", "n".repeat(300)]],
+      ["the folder of the skill, two missing folders down,", ["gone", "deeper", "n".repeat(300)]],
+      ["the whole path", ["gone", ...Array.from({ length: 30 }, () => "n".repeat(200))]],
+    ])("changes nothing when the name of %s is too long and nothing of it exists yet", async (what, names) => {
+      const { readSkillBundleHeadFromDatabase } = await import("../../skill-bundle-store");
+      const { id } = await atOwnPlace("Long-" + names.length);
+      patchSkill(id, { sourcePath: join(storePath, "workspace", ...names, "SKILL.md") });
+      const before = { ...rows(), head: readSkillBundleHeadFromDatabase(id) };
+      const answer = await edit(id).catch((err: Error) => ({ error: err.message }));
+      expect({ ...rows(), head: readSkillBundleHeadFromDatabase(id) }).toEqual(before);
+      expect(answer).toEqual({ error: expect.stringContaining("cannot be written at its place in the store") });
+      expect(await readdir(join(storePath, "workspace"))).not.toContain("gone");
+    }, 120_000);
+
+    it("finds a stored skill without a rebuild, and a skill that is only on disk with one", async () => {
+      const place = await atOwnPlace("Stored");
+      // A rebuild removes this row.
+      const { skills, skillPackages: packages } = rows();
+      const gone = { ...skills[0]!, id: "installed:gone:old", packageId: "installed:gone", isCustom: false, isCustomSkill: false, source: null };
+      db.replaceSkillCatalogInDatabase({ skillPackages: packages as Array<{ id: string }>, skills: [...skills, gone] as Array<{ id: string }> });
+      expect(await edit(place.id)).toMatchObject({ content: text });
+      expect(rows().skills.some((row) => row.id === gone.id)).toBe(true);
+
+      await writeFiles(join(storePath + "-data", "found", "skills", "outline"), files);
+      fileReads.length = 0;
+      expect(await edit("installed:found:outline")).toMatchObject({ id: "installed:found:outline", content: text });
+      expect(rows().skills.some((row) => row.id === gone.id)).toBe(false);
+      // The record of the reads works: a rebuild reads the skills on disk.
+      expect(fileReads).toContain(join(storePath + "-data", "found", "skills", "outline", "SKILL.md"));
     }, 120_000);
 
     it("leaves a personal skill with its owner and its agent when an administrator edits it", async () => {
@@ -1319,20 +1422,6 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       expect(await edit(deleted.id, writer)).toMatchObject({ error: expect.stringContaining("not found") });
       expect(await edit(alsoDeleted.id, { ...writer, atRightsCheck: () => patchSkill(alsoDeleted.id, null) })).toMatchObject({ error: expect.stringContaining("not found") });
       expect(rows().skills.some((row) => [deleted.id, alsoDeleted.id].includes(String(row.id)))).toBe(false);
-
-      // The rebuild before the edit writes the catalog here; the save still needs one try only.
-      const { skills, skillPackages: packages } = rows();
-      const gone = { ...skills[0]!, id: "installed:gone:old", packageId: "installed:gone", isCustom: false, isCustomSkill: false, source: null };
-      db.replaceSkillCatalogInDatabase({ skillPackages: packages as Array<{ id: string }>, skills: [...skills, gone] as Array<{ id: string }> });
-      let tries = 0;
-      const count = () => {
-        tries += 1;
-        beforeNextReplace = count;
-      };
-      beforeNextReplace = count;
-      expect(await edit(described.id, writer)).toMatchObject({ content: text });
-      expect(rows().skills.some((row) => row.id === gone.id)).toBe(false);
-      expect(tries).toBe(1);
     }, 120_000);
   });
 

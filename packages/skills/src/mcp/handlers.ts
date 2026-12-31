@@ -24,6 +24,7 @@ import {
   rebuildSkillsCatalog,
   retryWhileSkillCatalogMoves,
   SKILL_FILE_IN_USE,
+  SKILL_FILE_NOT_WRITABLE,
 } from "../skill-packages";
 // LOCAL_USER_ID stays out of production paths; dev-bypass fallback resolves
 // dynamically inside guarded blocks below.
@@ -978,10 +979,9 @@ export function createSkillsPrimitiveHandlers() {
     // changes before the write, all of it runs again.
     "skills_installed_upsert": async (request: PrimitiveInvocationRequest<unknown>) => retryWhileSkillCatalogMoves(async () => {
       const { skillId, content, description } = upsertInstalledSkillSchema.parse(request.input);
-      // The rebuild comes before the guard: it can write the catalog itself.
-      await getInstalledSkillById(skillId);
       const catalogUnmoved = await readSkillCatalogUnmovedGuard();
-      const existing = await getInstalledSkillById(skillId, { snapshot: true });
+      // Only a skill that is not stored yet needs a rebuild, which can write the catalog.
+      const existing = (await getInstalledSkillById(skillId, { snapshot: true })) ?? (await getInstalledSkillById(skillId));
       if (!existing) {
         return { error: `Skill '${skillId}' not found. Only existing installed skills can be updated via this tool.` };
       }
@@ -1040,7 +1040,7 @@ export function createSkillsPrimitiveHandlers() {
           guardWrite: async () => catalogUnmoved,
         });
       } catch (err) {
-        if (err instanceof Error && err.message === SKILL_FILE_IN_USE) return { error: SKILL_FILE_IN_USE };
+        if (err instanceof Error && [SKILL_FILE_IN_USE, SKILL_FILE_NOT_WRITABLE].includes(err.message)) return { error: err.message };
         throw err;
       }
       const { body } = parseFrontmatter(updated.content);

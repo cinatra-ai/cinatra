@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, readlinkSync, type BigIntStats } from "node:fs";
 import path from "node:path";
 import type { SkillPackageDefinition } from "@cinatra-ai/sdk-extensions";
 import { AgentAuthPolicySchema } from "@cinatra-ai/agents/auth-policy";
@@ -1098,32 +1098,85 @@ export async function retryWhileSkillCatalogMoves<T>(write: () => Promise<T>, at
 /** The answer when the file for a skill's text belongs to another stored skill. */
 export const SKILL_FILE_IN_USE = "Another skill uses the same file, so this skill was not changed.";
 
-/** The real path of a file and, when it exists, its identity: a link to it has the same. */
-function realFile(filePath: string): { path: string; id?: string } {
-  let folder = path.resolve(filePath);
-  const missing: string[] = [];
-  while (!existsSync(folder) && path.dirname(folder) !== folder) {
-    missing.unshift(path.basename(folder));
-    folder = path.dirname(folder);
+/** The answer when the place of a skill in the store is not one that a save can write. */
+export const SKILL_FILE_NOT_WRITABLE = "The file of this skill cannot be written at its place in the store, so this skill was not changed.";
+
+/** The path with every link followed to its end, also to one that leads to nothing. */
+function withoutLinks(filePath: string): string {
+  const start = path.resolve(filePath);
+  let real = path.parse(start).root;
+  const names = start.slice(real.length).split(path.sep);
+  for (let links = 0; names.length > 0; ) {
+    const next = path.join(real, names.shift()!);
+    let target: string | undefined;
+    try {
+      target = readlinkSync(next);
+    } catch {
+      // Not a link, or missing.
+    }
+    if (target === undefined) {
+      real = next;
+      continue;
+    }
+    if ((links += 1) > 40) return start;
+    const end = path.resolve(real, target);
+    real = path.parse(end).root;
+    names.unshift(...end.slice(real.length).split(path.sep));
   }
-  const real = path.join(realpathSync.native(folder), ...missing);
-  if (missing.length > 0) return { path: real };
-  const { dev, ino } = statSync(real, { bigint: true });
-  return { path: real, id: `${dev}:${ino}` };
+  return real;
 }
 
-export function assertNoOtherSkillHasFile(skills: readonly PersistedSkill[], skillId: string, filePath: string, storeRoot: string): void {
-  const file = path.resolve(filePath);
-  if (!file.startsWith(path.resolve(storeRoot) + path.sep)) throw new Error("Skill write path is outside the canonical skill store root.");
-  // A folder that is a link to nowhere: the file could not be written.
-  for (let folder = path.dirname(file); !existsSync(folder); folder = path.dirname(folder)) {
-    if (lstatSync(folder, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("The folder of the skill is a link to a folder that does not exist.");
+/**
+ * The one check of the place that a save of a stored skill writes, made before
+ * the catalog is written, so that a save that cannot write its file changes
+ * nothing. Below the store, each folder is a folder or missing, and the file is a
+ * regular file or missing: a link is refused, wherever it leads. The file can be
+ * written, and no other stored skill has it, by its path, by a link (also to the
+ * missing file) or by a hard link. No file is read.
+ */
+export function assertSkillFileCanBeSaved(skills: readonly PersistedSkill[], skillId: string, filePath: string, storeRoot: string): void {
+  const root = path.resolve(storeRoot);
+  const stored = path.resolve(filePath);
+  if (!stored.startsWith(root + path.sep)) throw new Error(SKILL_FILE_NOT_WRITABLE);
+  const realRoot = withoutLinks(root);
+  const file = path.join(realRoot, stored.slice(root.length));
+  let found: BigIntStats | undefined;
+  try {
+    let folder = realRoot;
+    for (const name of path.relative(realRoot, path.dirname(file)).split(path.sep)) {
+      folder = path.join(folder, name);
+      const entry = lstatSync(folder, { throwIfNoEntry: false });
+      if (!entry) break;
+      if (!entry.isDirectory()) throw new Error(SKILL_FILE_NOT_WRITABLE);
+    }
+    // The path as the save writes it.
+    found = lstatSync(stored, { bigint: true, throwIfNoEntry: false });
+    if (found && !found.isFile()) throw new Error(SKILL_FILE_NOT_WRITABLE);
+    if (found) accessSync(stored, constants.W_OK);
+    else {
+      let last = path.dirname(stored);
+      while (!existsSync(last)) {
+        // The store itself can be a link, but not one to nothing.
+        if (lstatSync(last, { throwIfNoEntry: false })) throw new Error(SKILL_FILE_NOT_WRITABLE);
+        last = path.dirname(last);
+      }
+      accessSync(last, constants.W_OK | constants.X_OK);
+      // Each missing name has to be one that the file system takes.
+      for (const name of path.relative(last, stored).split(path.sep)) lstatSync(path.join(last, name), { throwIfNoEntry: false });
+    }
+  } catch {
+    throw new Error(SKILL_FILE_NOT_WRITABLE);
   }
-  const target = realFile(file);
   for (const other of skills) {
     if (other.id === skillId || !other.sourcePath) continue;
-    const used = realFile(other.sourcePath);
-    if (used.path === target.path || (used.id !== undefined && used.id === target.id)) throw new Error(SKILL_FILE_IN_USE);
+    const otherFile = withoutLinks(other.sourcePath);
+    let used: BigIntStats | undefined;
+    try {
+      used = found && lstatSync(otherFile, { bigint: true, throwIfNoEntry: false });
+    } catch {
+      // A file that cannot be looked at: its path decides.
+    }
+    if (otherFile === file || (found && used && used.dev === found.dev && used.ino === found.ino)) throw new Error(SKILL_FILE_IN_USE);
   }
 }
 
