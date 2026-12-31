@@ -633,7 +633,7 @@ describe("family words", () => {
     ["a template part", "const x = <p>{`${n} voyage emails`}</p>;"],
     ["joined strings", 'const x = <p title={"A " + "voyage"} />;'],
     ["words split over joined strings", 'const x = <p title={"A shell " + "log"} />;', 1, "shell log"],
-    ["a plural ending in a template", 'const x = <p>{`${n} voyage${n === 1 ? "" : "s"}`}</p>;'],
+    ["a plural ending in a template", 'const x = <p>{`${n} contact${n === 1 ? "" : "s"}`}</p>;', 1, "contact"],
     ["a plural ending beside JSX text", 'const x = <p>{n} contact{n === 1 ? "" : "s"}</p>;', 1, "contact"],
     ["a fragment", "const x = <>A voyage</>;"],
     ["an attribute of the list", 'const x = <input placeholder="Search voyages" />;'],
@@ -666,9 +666,128 @@ describe("family words", () => {
   });
 
   it("counts a place once when two declared words cover it", async () => {
-    const both = { ...family, artifact: { objectTypes: [{ type: "@example-org/example-pack:voyage", schema: { properties: { voyageId: {} } } }] } };
-    const r = await check(screen("const x = <p>A voyage</p>;", { cinatra: both, entries: [item("voyage")] }));
-    expect(r.ok, text(r)).toBe(true);
+    const both = { ...family, displayName: "Voyage Log" };
+    const source = "const x = <p>A voyage log</p>;";
+    await passes(screen(source, { cinatra: both, entries: [item("voyage log")] }));
+    await refuses(screen(source, { cinatra: both }), `${key("voyage log")} at ${SCREEN}:1`);
+  });
+
+  /** The words found in one `.tsx` text, for made-up declared words. */
+  const found = async (words, source) => {
+    const { familyReader } = await import("../lib/family-words.mjs");
+    return [...familyReader(new Map(words.map((word) => [word, new Set([PACK])])), new Map())(SCREEN, source)].map(({ value }) => value);
+  };
+
+  describe("word forms", () => {
+    it.each([
+      // Names that pinned extensions declare today.
+      ["campaign", ["campaign", "campaigns"], ["campaigner"]],
+      ["company", ["companies"], ["company", "companie"]],
+      ["contact", ["contacts"], ["contact"]],
+      ["received reply", ["received reply", "received replies"], ["reply"]],
+      ["marketing strategy", ["marketing strategies"], ["strategy"]],
+      ["competitive analysis", ["competitive analysis", "competitive analyses"], ["competitive analysi"]],
+      ["crm", ["CRM", "CRMs"], ["cr"]],
+      ["cms page", ["CMS pages"], ["cm page"]],
+      ["episode", ["episodes"], ["episod"]],
+      // Made-up names, one for each row of the two tables of endings.
+      ["news", ["news"], ["new", "new vendor name"]],
+      ["series", ["series"], ["serie", "sery"]],
+      ["goods", ["goods"], ["good"]],
+      ["movies", ["movie", "movies"], ["movy"]],
+      ["lenses", ["lens", "lenses"], ["lense"]],
+      ["axis", ["axis", "axes"], []],
+      ["status", ["status", "statuses"], ["statu"]],
+      ["canvas", ["canvas", "canvases"], ["canva"]],
+      ["quiz", ["quiz", "quizzes"], []],
+      ["quizzes", ["quiz", "quizzes"], []],
+      ["survey", ["surveys"], ["surveies"]],
+      ["companies", ["companies"], ["companie"]],
+      ["ferries", ["ferry", "ferries"], ["ferrie"]],
+      ["mailboxes", ["mailbox", "mailboxes"], ["mailboxe"]],
+      ["mailbox", ["mailbox", "mailboxes"], ["mailboxs"]],
+      ["branches", ["branch"], ["branche"]],
+      ["caches", ["cache"], ["cach"]],
+      ["databases", ["database"], ["databas"]],
+      ["analyses", ["analysis"], ["analyse"]],
+      ["statuses", ["status"], ["statuse"]],
+      ["posters", ["poster"], ["post"]],
+      ["posts", ["posts"], ["post"]],
+      ["logs", ["logs"], ["log"]],
+      ["shell logs", ["shell log", "shell logs"], ["shell"]],
+    ])("%s", async (word, reads, passed) => {
+      for (const form of reads) expect(await found([word], `const x = <p>The ${form} here</p>;`), form).toEqual([word]);
+      for (const form of passed) expect(await found([word], `const x = <p>The ${form} here</p>;`), form).toEqual([]);
+    });
+  });
+
+  describe("how a text is put together", () => {
+    const phrase = ["shell log"];
+    it.each([
+      // Joined.
+      ["two strings", 'const x = <p title={"Shell " + "log"} />;', phrase],
+      ["a string in braces", 'const x = <p>Shell {"log"}</p>;', phrase],
+      ["a space in braces", 'const x = <p>Shell{" "}\n  log</p>;', phrase],
+      ["a string in a template", 'const x = <p>{`Shell ${"log"}`}</p>;', phrase],
+      ["a comment", "const x = <p>Shell {/* a */}log</p>;", phrase],
+      ["null", "const x = <p>Shell {null}log</p>;", phrase],
+      ["undefined, true and false", "const x = <p>Shell {undefined}{true}{false}log</p>;", phrase],
+      ["satisfies and !", 'const x = <p>{("Shell " satisfies string)}{("log")!}</p>;', phrase],
+      ["a fixed space by its number", "const x = <p>Shell&#160;log and shell&#xa0;log</p>;", ["shell log", "shell log"]],
+      ["a Windows line end", "const x = <p>Shell\r\n  log</p>;", phrase],
+      ["a line break inside a text", "const x = <p>Shell\n  log</p>;", phrase],
+      ["a fixed space", "const x = <p>Shell&nbsp;log</p>;", phrase],
+      ["as const", 'const x = <p>Shell {("log" as const)}</p>;', phrase],
+      // Each choice joined.
+      ["the second branch", 'const x = <p>Shell {n === 1 ? "box" : "logs"}</p>;', phrase],
+      ["the first branch", 'const x = <p>Shell {n === 1 ? "log" : "box"}</p>;', phrase],
+      ["both branches, one place", 'const x = <p>Shell {n === 1 ? "log" : "logs"}</p>;', phrase],
+      ["a branch before the text", 'const x = <p>{a ? "Shell" : "Box"} log</p>;', phrase],
+      ["two conditions side by side", 'const x = <p>{a ? "Box" : "Shell"} {b ? "lid" : "log"}</p>;', phrase],
+      ["a condition in a condition", 'const x = <p>Shell {a ? "box" : b ? "lid" : "log"}</p>;', phrase],
+      ["a condition in a template", 'const x = <p title={`Shell ${a ? "box" : "log"} here`} />;', phrase],
+      ["the text after &&", 'const x = <p>Shell {a && "log"}</p>;', phrase],
+      ["nothing in place of &&", 'const x = <p>Shell {a && "old"} log</p>;', phrase],
+      ["nothing in place of an element", "const x = <p>Shell {a && <b>old</b>} log</p>;", phrase],
+      ["a fallback", 'const x = <p>Shell {a ?? "log"}</p>;', phrase],
+      ["the left side of a fallback", 'const x = <p>Shell {(a ? "log" : "") || "box"}</p>;', phrase],
+      ["an ending of a word", 'const x = <p>{n} contact{n === 1 ? "" : "s"}</p>;', ["contact"]],
+      ["an ending in a template", 'const x = <p>{`${n} contact${n === 1 ? "" : "s"}`}</p>;', ["contact"]],
+      ["an ending after &&", 'const x = <p>{n} contact{n !== 1 && "s"}</p>;', ["contact"]],
+      ["an ending on the next line", 'const x = <p>\n  {n} contact\n  {n === 1 ? "" : "s"}\n</p>;', ["contact"]],
+      ["many conditions", `const x = <p>${'{a && "box"} '.repeat(30)}Shell {b ? "lid" : "log"}</p>;`, phrase],
+      // Break.
+      ["an address", "const x = <p>Shell https://example.com log</p>;", []],
+      ["a package name", "const x = <p>Shell @example/pack log</p>;", []],
+      ["a value", "const x = <p>Shell {name} log</p>;", []],
+      ["a value in a template", "const x = <p>{`Shell ${name} log`}</p>;", []],
+      ["a value between joined strings", 'const x = <p title={"Shell " + name + " log"} />;', []],
+      ["a number", "const x = <p>Shell {2} log</p>;", []],
+      ["a call", 'const x = <p>Shell {format("a")} log</p>;', []],
+      ["an element", "const x = <p>Shell <b>old</b> log</p>;", []],
+      ["an empty element", "const x = <p>Shell <br /> log</p>;", []],
+      ["the missing side of a fallback", 'const x = <p>Shell {name ?? "old"} log</p>;', []],
+      // Not one text, or no word.
+      ["an ending of the singular only", 'const x = <p>{n} contact{n === 1 ? "" : "ing"}</p>;', []],
+      ["a longer word put together after a long text", 'const x = <p>Open the big new contacts{"ville"} now</p>;', []],
+      ["a script", "const x = <script>{`a shell log`}</script>;", []],
+      ["two texts side by side", "const x = <ul><li>Shell</li><li>log</li></ul>;", []],
+      ["branches of one condition", 'const x = <p>{a ? "Shell" : "log"}</p>;', []],
+      ["words that a line break joins", 'const x = <p>Shell\n  {"log"}</p>;', []],
+    ])("%s", async (_, source, expected) => expect(await found(["shell log", "contact"], source)).toEqual(expected));
+
+    it("reads the text inside an element and in each branch by itself", async () => {
+      expect(await found(["voyage"], "const x = <p>A <b>voyage</b> now</p>;")).toEqual(["voyage"]);
+      expect(await found(["voyage"], 'const x = <p>{a ? "voyage" : "voyages"}</p>;')).toEqual(["voyage", "voyage"]);
+      expect(await found(["voyage"], 'const x = <p>{a ? "voyage" : "voyage"}</p>;')).toEqual(["voyage", "voyage"]);
+    });
+
+    it("counts the longer of two declared words at one place, and the shorter elsewhere", async () => {
+      const words = ["voyage", "voyage log"];
+      expect(await found(words, "const x = <p>A voyage log</p>;")).toEqual(["voyage log"]);
+      expect(await found(words, "const x = <p>A voyage log of a voyage</p>;")).toEqual(["voyage log", "voyage"]);
+      expect(await found(words, 'const x = <p>A voyage {a ? "log" : "box"}</p>;')).toEqual(["voyage log"]);
+    });
   });
 
   it.each([

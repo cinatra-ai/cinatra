@@ -218,16 +218,61 @@ Files ending in `.tsx`, from the same folders and with the same exclusions as th
   `aria-description`, `aria-roledescription`, `aria-placeholder`, `aria-valuetext`, or a name
   that ends in `Title`, `Label`, `Description`, `Placeholder`, `Message` or `Text`.
 
-In each of these places the check reads string literals, templates, strings joined with `+`,
-both branches of a condition, the right side of `&&` and both sides of `||` and `??`. Text that
-stands together is read as one: a phrase split over joined strings counts, and so does the
-ending in `` `${n} campaign${n === 1 ? "" : "s"}` ``.
+### How a text is put together
 
-A word counts in any letter case, in the singular and in the plural, and only as a whole word:
-a letter, a digit or an underscore beside it continues it. The words of a phrase may stand
-apart by spaces, line breaks or hyphens. A run of characters with `://` or `@` in it is an
-address or a package name and is not read. When two words cover one place, the longer counts.
-The report names the declared word.
+The check builds each text from its parts in their order and looks for the words in the whole
+text. A part that can be one of several texts is read with each of them.
+
+| Part | How it is read |
+|---|---|
+| Text between tags, a string, a template, `+` between strings | Joined to the text beside it. |
+| A string in braces or in a template's `${}`, also in parentheses or with `as`, `satisfies` or `!` | Joined. |
+| `null`, `undefined`, `true`, `false`, an empty string, a comment in braces | Gives nothing. The text on both sides is joined. |
+| `a ? x : y` | Each branch joined. |
+| `a && x` | Joined with `x`, and joined with nothing. |
+| `a \|\| x`, `a ?? x` | Each side joined. |
+| A run of characters with `://` or `@` in it (an address, a package name) | A break. |
+| Any other value: a name, a number, a call, a list | A break. |
+| An element, also `<b>` or `<br />` | A break. Its own text is read by itself. |
+
+No phrase reaches over a break. A line break between a text and the next part joins them
+without a space, as JSX does. A line break inside a text is a space, and so is `&nbsp;`.
+So `Shell {n === 1 ? "log" : "logs"}` holds "shell log", and
+`{n} contact{n === 1 ? "" : "s"}` holds "contacts".
+
+A word counts in any letter case and only as a whole word: a letter, a digit or an
+underscore beside it continues it. The words of a phrase may stand apart by spaces, line
+breaks or hyphens. A place is known by its first character in the source and counts once,
+also when two choices give it. When two words cover one place, the longer counts. Each
+condition is read as independent of the others. The report names the declared word.
+
+### Singular and plural
+
+A declared word is read in its singular and its plural. The last word of a phrase changes.
+The first row that fits decides.
+
+| Ending of the singular | Plural |
+|---|---|
+| a consonant and `y` (company) | `ies` |
+| `sis`, `xis` (analysis, axis) | `ses`, `xes` |
+| `iz` (quiz) | `izzes` |
+| `s`, `x`, `z`, `ch`, `sh` (status, mailbox, branch) | and `es` |
+| any other (campaign) | and `s` |
+
+| Ending of the plural | Singular |
+|---|---|
+| `ss`, `us`, `is` (status) | none, the word is a singular |
+| a consonant and `ies` (companies) | `y` |
+| `izzes` (quizzes) | `iz` |
+| `lyses`, `theses`, `crises`, `nopses`, `gnoses` (analyses) | `sis` |
+| `es` after `ss`, `x`, `zz`, `sh`, `tch`, `nch`, `rch`, `ch` with two of the vowels a, e, o before it, or `us` with no a, e, o before it (mailboxes, branches, statuses) | without `es` |
+| any other `s` (campaigns, databases) | without `s` |
+
+"News", "series", "species", "goods" and "basics" have one form. "Alias", "atlas", "bias",
+"canvas", "chaos", "gas" and "lens" are singulars, and so are "calorie", "cookie" and "movie";
+their plurals give them back. A singular shorter than four letters is not made, because it is too
+likely another word: "logs" does not give "log". A form that is a general word is not read.
+Irregular plurals, such as "people" and "heroes", are not made.
 
 ### General words
 

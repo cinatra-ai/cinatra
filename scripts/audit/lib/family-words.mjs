@@ -43,22 +43,45 @@ const isTextName = (name) => TEXT_NAMES.includes(name) || TEXT_NAME_ENDINGS.some
 const plain = (text) => text.split(/[^\p{L}\p{Nd}]+/u).filter(Boolean).join(" ").toLowerCase();
 const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 
-function plural(word) {
-  if (/[^aeiou]y$/u.test(word)) return `${word.slice(0, -1)}ies`;
-  if (/[^aeiou]is$/u.test(word)) return `${word.slice(0, -2)}es`;
-  return /(?:s|x|z|ch|sh)$/u.test(word) ? `${word}es` : `${word}s`;
+/** Words with one form, singulars that end in s, and singulars that end in ie. */
+const NO_OTHER_FORM = ["news", "series", "species", "goods", "basics"];
+const SINGULAR_IN_S = ["alias", "atlas", "bias", "canvas", "chaos", "gas", "lens"];
+const SINGULAR_IN_IE = ["calorie", "cookie", "movie"];
+
+/** Endings of a singular and of its plural. The first row that fits decides. */
+const PLURAL_ENDINGS = [
+  [/[^aeiou]y$/u, (w) => `${w.slice(0, -1)}ies`],
+  [/[sx]is$/u, (w) => `${w.slice(0, -2)}es`],
+  [/iz$/u, (w) => `${w}zes`],
+  [/(?:s|x|z|ch|sh)$/u, (w) => `${w}es`],
+  [/$/u, (w) => `${w}s`],
+];
+/** Endings of a plural and of its singular; `null` marks a word that is no plural. */
+const SINGULAR_ENDINGS = [
+  [/(?:ss|us|is)$/u, () => null],
+  [/[^aeiou]ies$/u, (w) => `${w.slice(0, -3)}y`],
+  [/izzes$/u, (w) => w.slice(0, -3)],
+  [/(?:ly|the|cri|nop|gno)ses$/u, (w) => `${w.slice(0, -2)}is`],
+  [/(?:ss|x|zz|sh|tch|nch|rch|[aeo][aeo]ch|[^aeo]us)es$/u, (w) => w.slice(0, -2)],
+  [/s$/u, (w) => w.slice(0, -1)],
+  [/$/u, () => null],
+];
+
+/** The forms of a declared word or phrase; its last word changes. A singular shorter than four
+ *  letters is not made: it would be too likely another word. */
+export function wordForms(word) {
+  const last = word.split(" ").at(-1);
+  if (NO_OTHER_FORM.includes(last)) return [word];
+  const change = (endings) => endings.find(([ending]) => ending.test(last))[1](word);
+  const without = (count, list) => list.includes(last.slice(0, -count)) && word.slice(0, -count);
+  const singular = SINGULAR_IN_S.includes(last) ? null
+    : without(2, SINGULAR_IN_S) || without(1, SINGULAR_IN_IE) || change(SINGULAR_ENDINGS);
+  if (singular === null) return [word, change(PLURAL_ENDINGS)];
+  return singular.replaceAll(" ", "").length < 4 ? [word] : [word, singular];
 }
 
-/** The word, its plural and, for a word declared in the plural, its singular. */
-function formsOf(word) {
-  const forms = new Set([word, plural(word)]);
-  if (/ies$/u.test(word)) forms.add(`${word.slice(0, -3)}y`);
-  if (/[^sui]s$/u.test(word)) forms.add(word.slice(0, -1));
-  return forms;
-}
-
-const GENERAL_FORMS = new Set(GENERAL_WORDS.flatMap(({ word, only }) => only ? [word] : [...formsOf(word)]));
-const familyForms = (word) => [...formsOf(word)].filter((form) => !GENERAL_FORMS.has(form));
+const GENERAL_FORMS = new Set(GENERAL_WORDS.flatMap(({ word, only }) => only ? [word] : wordForms(word)));
+const familyForms = (word) => wordForms(word).filter((form) => !GENERAL_FORMS.has(form));
 
 /** The nouns of the `<noun>Id` properties of a JSON schema, at any depth. */
 function* idNouns(schema) {
@@ -97,93 +120,137 @@ export function declaredFamilyWords(name, cinatra) {
   return [...new Set(texts.map(plain))].filter((word) => word && familyForms(word).length);
 }
 
-/** The parts of one text in their order: fixed text, and `{ node }` where a value is put in. */
-function partsOf(node) {
-  if (!node) return [];
-  if (ts.isJsxText(node)) return [{ text: node.text, at: node.pos }];
-  if (ts.isStringLiteralLike(node)) return [{ text: node.text, at: node.getStart() + 1 }];
-  if (ts.isJsxExpression(node) || ts.isParenthesizedExpression(node) || ts.isAsExpression(node)
-    || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node)) return partsOf(node.expression);
+const NOTHING = [[]];
+const BREAK = null;
+const ALWAYS_BREAK = [[BREAK]];
+const RENDERS_NOTHING = [ts.SyntaxKind.NullKeyword, ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword];
+
+/** Fixed text as a list of characters with their places in the source. */
+function fixed(text, at) {
+  const spaced = text.replace(/&(?:nbsp|#160|#xa0);/giu, (entity) => " ".repeat(entity.length));
+  // An address or a package name is no text: what stands before it and after it is not one phrase.
+  const pieces = spaced.split(/(\S*(?::\/\/|@)\S*)/u);
+  const parts = [];
+  let from = at;
+  pieces.forEach((piece, index) => {
+    if (index % 2) parts.push(BREAK);
+    else if (piece) parts.push({ text: piece, at: from });
+    from += piece.length;
+  });
+  return [parts];
+}
+
+/** JSX drops the space at the start and the end of a text when a line break stands in it. */
+function jsxText(node) {
+  const text = node.text.replace(/\s*\n\s*$/u, "");
+  const start = /^\s*\n\s*/u.exec(text)?.[0].length ?? 0;
+  return text.length > start ? fixed(text.slice(start), node.pos + start) : NOTHING;
+}
+
+/** What one part of a text can be: a list of choices, each a list of fixed texts and breaks.
+ *  The table in ../core-declared-value-gate.md, "How a text is put together", names each kind. */
+function choices(node) {
+  if (!node) return NOTHING;
+  if (ts.isJsxText(node)) return jsxText(node);
+  if (ts.isStringLiteralLike(node)) return node.text ? fixed(node.text, node.getStart() + 1) : NOTHING;
+  if (RENDERS_NOTHING.includes(node.kind) || (ts.isIdentifier(node) && node.text === "undefined")) return NOTHING;
+  if (ts.isJsxExpression(node)) return node.dotDotDotToken ? ALWAYS_BREAK : choices(node.expression);
+  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)
+    || ts.isNonNullExpression(node)) return choices(node.expression);
+  if (ts.isConditionalExpression(node)) return [...choices(node.whenTrue), ...choices(node.whenFalse)];
   if (ts.isTemplateExpression(node)) {
-    const fixed = (n) => ({ text: n.text, at: n.getStart() + 1 });
-    return [fixed(node.head), ...node.templateSpans.flatMap((span) => [...partsOf(span.expression), fixed(span.literal)])];
+    const literal = (n) => (n.text ? fixed(n.text, n.getStart() + 1) : NOTHING);
+    return inOrder([literal(node.head), ...node.templateSpans.flatMap((span) => [choices(span.expression), literal(span.literal)])]);
   }
-  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-    return [...partsOf(node.left), ...partsOf(node.right)];
-  }
-  return [{ node }];
-}
-
-/** The ending that `n === 1 ? "" : "s"` puts on the word before it, or null. */
-function ending(node) {
-  if (!ts.isConditionalExpression(node)) return null;
-  const branches = [node.whenTrue, node.whenFalse];
-  if (!branches.every((b) => ts.isStringLiteralLike(b) && /^\p{Ll}{0,3}$/u.test(b.text))) return null;
-  const [a, b] = branches.map((branch) => branch.text);
-  return a.length > b.length ? a : b;
-}
-
-function* textsOf(parts) {
-  let text = "";
-  let starts = [];
-  const values = [];
-  const add = (part) => {
-    starts.push({ from: text.length, at: part.at });
-    text += part.text;
-  };
-  for (const part of [...parts, null]) {
-    if (part?.text !== undefined) {
-      add(part);
-      continue;
-    }
-    const end = part && /\p{L}$/u.test(text) ? ending(part.node) : null;
-    if (end) {
-      add({ text: end, at: part.node.getStart() });
-      continue;
-    }
-    if (text.trim()) yield { text, starts };
-    text = "";
-    starts = [];
-    if (part) values.push(part.node);
-  }
-  for (const node of values) {
-    if (ts.isConditionalExpression(node)) {
-      yield* textsOf(partsOf(node.whenTrue));
-      yield* textsOf(partsOf(node.whenFalse));
-    } else if (ts.isBinaryExpression(node)) {
-      const either = [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(node.operatorToken.kind);
-      if (either) yield* textsOf(partsOf(node.left));
-      if (either || node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) yield* textsOf(partsOf(node.right));
+  if (ts.isBinaryExpression(node)) {
+    switch (node.operatorToken.kind) {
+      case ts.SyntaxKind.PlusToken: return inOrder([choices(node.left), choices(node.right)]);
+      case ts.SyntaxKind.AmpersandAmpersandToken: return [...NOTHING, ...choices(node.right)];
+      case ts.SyntaxKind.BarBarToken:
+      case ts.SyntaxKind.QuestionQuestionToken: return [...choices(node.left), ...choices(node.right)];
     }
   }
+  return ALWAYS_BREAK;
 }
 
-/** The texts of one `.tsx` file that a person sees or hears. */
-function* screenTexts(file, source) {
-  const sf = parseSource(file, source);
+const partKey = (part) => (part === BREAK ? "|" : `${part.at}+${part.text.length}`);
+const distinct = (lists) => [...new Map(lists.map((list) => [list.map(partKey).join(), list])).values()];
+
+/** Texts that are put together inside one expression: every choice with every other. */
+function inOrder(parts) {
+  return parts.reduce((lists, next) => distinct(lists.flatMap((list) => next.map((choice) => [...list, ...choice]))), NOTHING);
+}
+
+/** Every text the parts can give, each as `{ text, at }` with the source place of every character.
+ *  A break ends a text. After `words` words an older start can no longer be part of a match, so only
+ *  the last words are carried on: many conditions in one element stay cheap. */
+function* textsOf(parts, words) {
+  const tail = new RegExp(`(?:^|\\s)(?:\\S+\\s+){${words}}\\S*$`, "u");
+  let open = [{ text: "", at: [] }];
+  for (const part of parts) {
+    const next = new Map();
+    const keep = (state) => next.set(state.text.trim() ? `${state.text} ${state.at.join()}` : "", state);
+    for (const state of open) {
+      for (const choice of part) {
+        let { text, at } = state;
+        for (const piece of choice) {
+          if (piece === BREAK) {
+            if (text.trim()) yield { text, at };
+            [text, at] = ["", []];
+          } else {
+            text += piece.text;
+            at = [...at, ...Array.from({ length: piece.text.length }, (_, i) => piece.at + i)];
+          }
+        }
+        const cut = tail.exec(text)?.index ?? 0;
+        // The last word may go on in the next part. It stays in the tail and is not judged here.
+        if (cut > 0) yield { text: text.replace(/\S+$/u, ""), at };
+        keep({ text: text.slice(cut), at: at.slice(cut) });
+      }
+    }
+    open = [...next.values()];
+  }
+  for (const state of open) if (state.text.trim()) yield state;
+}
+
+/** The parts of each text of one `.tsx` file that a person sees or hears. */
+function screenTexts(sf) {
   const found = [];
   const visit = (node) => {
     if (ts.isJsxElement(node) || ts.isJsxFragment(node)) {
       const tag = ts.isJsxElement(node) ? node.openingElement.tagName.getText(sf) : "";
-      if (tag !== "style" && tag !== "script") found.push(...textsOf(node.children.flatMap(partsOf)));
+      if (tag !== "style" && tag !== "script") found.push(node.children.map(choices));
     } else if (ts.isJsxAttribute(node)) {
-      if (isTextName(node.name.getText(sf))) found.push(...textsOf(partsOf(node.initializer)));
+      if (isTextName(node.name.getText(sf))) found.push([choices(node.initializer)]);
     } else if (ts.isPropertyAssignment(node)) {
-      if (!ts.isComputedPropertyName(node.name) && isTextName(node.name.text)) found.push(...textsOf(partsOf(node.initializer)));
+      if (!ts.isComputedPropertyName(node.name) && isTextName(node.name.text)) found.push([choices(node.initializer)]);
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
-  for (const { text, starts } of found) {
-    const lineAt = (index) => {
-      const { from, at } = starts.findLast((start) => start.from <= index);
-      return sf.getLineAndCharacterOfPosition(Math.min(at + index - from, source.length)).line + 1;
-    };
-    yield { text, lineAt };
-  }
+  return found;
 }
 
 const escaped = (word) => word.replace(/[$()*+.?[\\\]^{|}]/gu, "\\$&");
+
+/** The places of the words in one text of the screen. A place is the source characters it covers, so
+ *  the same place found with two choices counts once. A place inside a longer one does not count. */
+function placesOf(parts, patterns, words) {
+  const found = new Map();
+  for (const { text, at } of textsOf(parts, words)) {
+    for (const { word, re } of patterns) {
+      for (const match of text.matchAll(re)) {
+        const chars = at.slice(match.index, match.index + match[0].length);
+        const key = `${word} ${chars[0]}`;
+        if (!(found.get(key)?.chars.size >= chars.length)) found.set(key, { word, from: chars[0], chars: new Set(chars) });
+      }
+    }
+  }
+  const places = [...found.values()].sort((a, b) => b.chars.size - a.chars.size || (a.word < b.word ? -1 : 1));
+  return places
+    .filter((place, index) => !places.slice(0, index).some((longer) => [...place.chars].every((c) => longer.chars.has(c))))
+    .sort((a, b) => a.from - b.from);
+}
 
 /** Every place of a family word in the screen texts of a file. `recorded` gives, for a file, the
  *  recorded words that no pack declares any more. */
@@ -197,16 +264,12 @@ export function familyReader(words, recorded) {
     if (!file.endsWith(".tsx")) return;
     const patterns = [...declared, ...[...(recorded.get(file) ?? [])].flatMap(pattern)];
     if (!patterns.length) return;
-    for (const { text, lineAt } of screenTexts(file, source.replace(/\r\n?/g, "\n"))) {
-      // An address or a package name inside a text is no word of it.
-      const read = text.replace(/\S*(?::\/\/|@)\S*/gu, (run) => " ".repeat(run.length));
-      const places = patterns.flatMap(({ word, re }) => [...read.matchAll(re)].map((m) => ({ word, from: m.index, to: m.index + m[0].length })));
-      places.sort((a, b) => a.from - b.from || b.to - a.to || (a.word < b.word ? -1 : 1));
-      let covered = 0;
-      for (const { word, from, to } of places) {
-        if (to <= covered) continue;
-        covered = to;
-        yield { value: word, line: lineAt(from) };
+    const longest = Math.max(...patterns.map(({ word }) => word.split(" ").length));
+    const text = source.replace(/\r\n?/g, "\n");
+    const sf = parseSource(file, text);
+    for (const parts of screenTexts(sf)) {
+      for (const { word, from } of placesOf(parts, patterns, longest)) {
+        yield { value: word, line: sf.getLineAndCharacterOfPosition(Math.min(from, text.length)).line + 1 };
       }
     }
   };
