@@ -169,8 +169,12 @@ describe("a fault in the build of a flow is a warning of the check", () => {
     expect(found.map((f) => f.detail)).toEqual(
       said.map((sentence, i) => `The application refuses this flow when an agent is written or changed there (${RULES[found[i].rule]}): ${sentence}`),
     );
-    // Another rule of those roads, on outside addresses, does not read a component that is null yet.
-    if (Object.values(oas.$referenced_components ?? {}).includes(null)) return;
+    // Another rule of those roads, on outside addresses, does not read a component that is null yet:
+    // they end with an error before they give a sentence.
+    if (Object.values(oas.$referenced_components ?? {}).includes(null)) {
+      expect(() => validateOasAgentJson(oas)).toThrow(TypeError);
+      return;
+    }
     expect(validateOasAgentJson(oas)).toEqual(expect.arrayContaining(said));
   });
 
