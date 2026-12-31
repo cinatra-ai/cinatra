@@ -728,6 +728,8 @@ describe("install road × the connector model rule (cinatra#7999)", () => {
 
   // Each installation stands alone here, so this says nothing about one installed package reaching another: it shows
   // that both are judged by the list, which does not hold the common library.
+  // The names come from the list alone, never from the providers that are installed.
+  // red-first-pin: a provider that lists a common library installs, and so does a connector that uses it
   it("a provider that lists a common library installs, and so does a connector that uses it: the list judges each", async () => {
     const provider = madeUpPackage({ name: "@example-org/spark-connector", version: "1.0.0", dependencies: { zod: "^4.0.0" }, cinatra: { ...base(NAME, "connector").cinatra as object, serverExternalPackages: ["zod"], llmProvider: LLM_PROVIDER } });
     expect((await install(provider, "@example-org/spark-connector")).error).toBeNull();
