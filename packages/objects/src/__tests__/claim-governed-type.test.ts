@@ -361,23 +361,7 @@ describe("the record identity of a type the pack owns (cinatra#4859)", () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("registered without that identity"));
   });
 
-  it("registered in code, stays when the manifest is read again", () => {
-    objectTypeRegistry.register(
-      { ...definition(OWN), identityKey: (data) => (data as { key?: string }).key ?? null, identityKeyIsExact: true },
-      CLAIMANT,
-    );
-    scan(recordSchema());
-    const first = of({ runId: "r-1", key: "a" });
-    scan(recordSchema());
-    expect(first).not.toBeNull();
-    expect(of({ runId: "r-2", key: "a" })).toBe(first);
-    expect(of({ runId: "r-1", key: "A" })).not.toBe(first);
-    // What the manifest declares comes before what was registered in code.
-    scan(recordSchema(["runId"]));
-    expect(of({ runId: "r-2", key: "a" })).not.toBe(of({ runId: "r-1", key: "a" }));
-  });
-
-  it("read from a manifest, goes when the manifest no longer declares it", () => {
+  it("goes when the manifest no longer declares it", () => {
     scan(recordSchema(["runId"]));
     expect(of({ runId: "r-1" })).not.toBeNull();
     scan(recordSchema());

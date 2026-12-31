@@ -12,7 +12,7 @@ import {
   type ArtifactPackRecord,
   type ArtifactPackSurfaceEntry,
 } from "../registry";
-import type { ObjectTypeDefinition, SemanticArtifactManifest } from "../types";
+import type { SemanticArtifactManifest } from "../types";
 import {
   validateObjectTypeClaimSchemaSources,
   claimedTypeRegisteringPackage,
@@ -129,17 +129,12 @@ function declaresField(jsonSchema: unknown, field: string): boolean {
   return schema !== undefined;
 }
 
-// Marks an identity key made here from a manifest, so that a rescan can tell it from
-// one the pack registered in code. A registered symbol: parallel copies of this module
-// share one registry.
-const FROM_MANIFEST = Symbol.for("@cinatra-ai/objects:identity-from-manifest");
-
 // The identity key of a record of a claim-governed type: the declared fields'
 // values, in the declared order, as stored — null unless every one of them is a
 // string whose trim is not empty. One field gives its value; several give the
 // JSON text of their list, so two different records never share a key.
 function claimIdentityKey(fields: readonly string[]): (data: unknown) => string | null {
-  const key = (data: unknown): string | null => {
+  return (data) => {
     const values: string[] = [];
     for (const field of fields) {
       const value = valueAtRecordAddressPath(data, field);
@@ -148,24 +143,6 @@ function claimIdentityKey(fields: readonly string[]): (data: unknown) => string 
     }
     return values.length === 1 ? values[0] : JSON.stringify(values);
   };
-  return Object.defineProperty(key, FROM_MANIFEST, { value: true });
-}
-
-// The identity the pack gave a type of its own in code, taken before the rescan removes
-// the pack's registrations. An identity read from a manifest is not carried over: it is
-// read again, and a declaration that is gone takes its identity with it.
-function identitiesRegisteredInCode(
-  packageName: string,
-  claims: NonNullable<SemanticArtifactManifest["objectTypes"]>,
-): Map<string, Pick<ObjectTypeDefinition<unknown>, "identityKey" | "identityKeyIsExact">> {
-  const found = new Map<string, Pick<ObjectTypeDefinition<unknown>, "identityKey" | "identityKeyIsExact">>();
-  for (const { type } of claims) {
-    const current = objectTypeRegistry.definerOf(type) === packageName ? objectTypeRegistry.resolve(type) : null;
-    const key = current?.identityKey;
-    if (!current || !key || Object.hasOwn(key, FROM_MANIFEST)) continue;
-    found.set(type, { identityKey: key, ...(current.identityKeyIsExact ? { identityKeyIsExact: true as const } : {}) });
-  }
-  return found;
 }
 
 function registerOneArtifactDir(dir: string, record: ArtifactPackRecord | null): boolean {
@@ -287,7 +264,6 @@ export function registerParsedArtifactManifest(
   // is replace-by-id, which only overwrites the ids the NEW manifest re-emits; ids
   // it no longer emits must be actively removed. Host built-in types register
   // without provenance and are therefore never touched.
-  const identitiesInCode = identitiesRegisteredInCode(packageName, descriptor.objectTypes ?? []);
   objectTypeRegistry.removeByPackage(packageName);
   semanticRendererRegistry.removeByPackage(packageName);
   // MEANING-SURFACE channel (cinatra#1891 A3): register this pack's pack-wide
@@ -352,7 +328,7 @@ export function registerParsedArtifactManifest(
     );
     return false;
   }
-  return registerDeclaredArtifactTypes(descriptor, packageName, identitiesInCode);
+  return registerDeclaredArtifactTypes(descriptor, packageName);
 }
 
 /**
@@ -367,7 +343,6 @@ export function registerParsedArtifactManifest(
 function registerDeclaredArtifactTypes(
   descriptor: SemanticArtifactManifest,
   packageName: string,
-  identitiesInCode: ReturnType<typeof identitiesRegisteredInCode>,
 ): boolean {
   // Caller (registerParsedArtifactManifest) guarantees `objectTypes` is non-empty
   // and has already reconciled this package's prior registrations.
@@ -481,8 +456,7 @@ function registerDeclaredArtifactTypes(
       );
     }
     const recordAddressPath = recordAddress.ok ? recordAddress.path : null;
-    // The record identity the schema declares, read as for a claim-governed type. Without
-    // one, the identity the pack registered in code stays.
+    // The record identity the schema declares, read as for a claim-governed type.
     const declaresIdentity = claim.schema !== undefined && Object.hasOwn(claim.schema, CLAIM_IDENTITY_KEYWORD);
     const identityFields = declaresIdentity ? claimIdentityFields(claim.schema!) : null;
     if (declaresIdentity && !identityFields) {
@@ -493,7 +467,7 @@ function registerDeclaredArtifactTypes(
     }
     const identity = identityFields
       ? { identityKey: claimIdentityKey(identityFields), identityKeyIsExact: true as const }
-      : identitiesInCode.get(claim.type);
+      : undefined;
     objectTypeRegistry.register(
       {
         type: claim.type,
