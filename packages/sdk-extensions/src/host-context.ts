@@ -646,7 +646,6 @@ export type HostLlmUsageEvent = {
   effectiveProvider?: string | null;
 };
 
-/** No longer stored: the host drops this event and counts it in its log. Send a {@link HostServiceUsageEvent}. */
 export type HostApolloUsageEvent = {
   source: "apollo";
   operation: string;
