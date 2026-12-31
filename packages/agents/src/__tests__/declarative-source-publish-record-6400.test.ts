@@ -15,6 +15,7 @@
  *   pnpm exec vitest run packages/agents/src/__tests__/declarative-source-publish-record-6400.test.ts
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { inspect } from "node:util";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -232,6 +233,27 @@ const ARTIFACT_MANIFEST = {
   matcherConfidenceThreshold: 0.7,
 };
 const KEY = ["gh", "p_"].join("") + "Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1Hf5Jg0Pa";
+const LOW_KEY = ["s", "k-"].join("") + "1234567890abcdef".repeat(2);
+const SIGNED_PART = "QQ77".repeat(3);
+const SIGNED_TOKEN = [`eyJ${SIGNED_PART}`, `eyJ${SIGNED_PART}`, SIGNED_PART].join(".");
+/** What gives a key of these tests away: each one without the beginning that names its kind. */
+const SECRETS = [KEY.slice(4), LOW_KEY.slice(3), SIGNED_PART];
+
+/** The texts in a value: names and values at any depth, also what JSON leaves out, as the message, stack and cause of an error, maps, sets and bytes. */
+function textsIn(value: unknown, seen = new Set<unknown>()): string[] {
+  if (value instanceof Uint8Array) return [Buffer.from(value).toString("utf8")];
+  if (value === null || (typeof value !== "object" && typeof value !== "function")) return [String(value)];
+  if (seen.has(value)) return [];
+  seen.add(value);
+  const held = value instanceof Map || value instanceof Set ? [...value] : [];
+  const own = Reflect.ownKeys(value).flatMap((name) => [String(name), (value as Record<PropertyKey, unknown>)[name]]);
+  return [...held, ...own].flatMap((one) => textsIn(one, seen));
+}
+const secretsIn = (value: unknown) => {
+  // `inspect` is what a console prints: it shows an address or headers, which hold no text of their own.
+  const texts = [...textsIn(value), inspect(value, { depth: Infinity, maxStringLength: Infinity, maxArrayLength: Infinity })];
+  return SECRETS.filter((secret) => texts.some((text) => text.includes(secret)));
+};
 const SKILL_MD = "---\nname: lantern-notes\ndescription: Lantern notes.\n---\nWrite lantern notes.";
 
 let tmpRoot: string;
@@ -415,7 +437,7 @@ describe("cinatra#8339: the source tools publish no package with a key in one of
 
     expect(out.error).toContain(`refusing to publish package with 1 credential/forbidden-file blocker (${place})`);
     expect(out.published).toBeUndefined();
-    expect(JSON.stringify(out)).not.toContain(KEY);
+    expect(secretsIn(out)).toEqual([]);
     expect([asked, sent]).toEqual([0, 0]);
     expect(state.metadata.size).toBe(0);
   });
@@ -522,6 +544,31 @@ describe("cinatra#6400: an agent version agent_registry_publish sends to the own
   });
 });
 
+describe("cinatra#8339: the look for a key in what is logged", () => {
+  const cyclic: Record<string, unknown> = { files: { "README.md": KEY } };
+  cyclic.self = cyclic;
+  it.each<[string, unknown]>([
+    ["a text", `Send ${KEY}`],
+    ["an object", { files: { "README.md": KEY } }],
+    ["an object that holds itself", cyclic],
+    ["a name", { [KEY]: 1 }],
+    ["a list in a map", new Map([["files", [KEY]]])],
+    ["a set", new Set([KEY])],
+    ["bytes", Buffer.from(KEY)],
+    ["an address", new URL(`https://registry.lantern.test/?q=${KEY}`)],
+    ["headers", new Headers({ note: KEY })],
+    ["an error", new Error(KEY)],
+    ["the cause of an error", new Error("failed", { cause: { text: KEY } })],
+  ])("finds it in %s", (_what, value) => {
+    expect(secretsIn([["packed", value]])).toEqual([KEY.slice(4)]);
+  });
+
+  it("finds each of the keys, and nothing where none is", () => {
+    expect(secretsIn([KEY, { a: LOW_KEY }, [SIGNED_TOKEN]])).toEqual(SECRETS);
+    expect(secretsIn([{ a: "Send ${TOKEN}" }, null, undefined, 7, new Error("failed")])).toEqual([]);
+  });
+});
+
 // The real template publisher runs here, so the files are searched as they are before a real publish.
 // red-first-expect: expected true to be undefined
 // red-first-pin: agent_registry_publish: a flow the deterministic review blocks is published but not recorded, and stays hidden
@@ -554,21 +601,23 @@ describe("cinatra#8339: agent_registry_publish publishes no agent with a key in 
     vi.mocked(updateAgentTemplateOrigin).mockClear();
     vi.mocked(markFirstPublishedIfCurrentScope).mockClear();
     // What the server writes to its log on the way.
-    const logged = (["log", "info", "warn", "error", "debug"] as const).map((level) => vi.spyOn(console, level));
+    const logged = (["log", "info", "warn", "error", "debug", "trace", "dir", "table"] as const).map((level) => vi.spyOn(console, level));
     const send = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(status === 201 ? "{}" : "the registry is down", { status }));
     try {
       const out = (await (createAgentBuilderPrimitiveHandlers() as unknown as Handlers).agent_registry_publish(
         req("agent_registry_publish", { templateId: "tpl-lantern-courier", semver: "1.2.0", ...input }),
       )) as { published?: boolean; packageName?: string; error?: string; notRecorded?: { code: string; error: string } };
-      expect(logged.flatMap((spy) => spy.mock.calls.map(String)).filter((line) => line.includes(KEY.slice(4)))).toEqual([]);
-      return { out, asked: askRegistry.mock.calls.length, sent: send.mock.calls.length };
+      expect(secretsIn(logged.map((spy) => spy.mock.calls))).toEqual([]);
+      return { out, asked: askRegistry.mock.calls.length, sent: send.mock.calls.length, packed: secretsIn([fields, input, state.packedFlow, state.packedFiles]) };
     } finally {
       send.mockRestore();
       for (const spy of logged) spy.mockRestore();
     }
   }
 
-  function expectNothingPublished({ out, asked, sent }: Awaited<ReturnType<typeof publishReal>>) {
+  function expectNothingPublished({ out, asked, sent, packed }: Awaited<ReturnType<typeof publishReal>>) {
+    // Without a key that `SECRETS` knows, the look through the log would say nothing.
+    expect(packed).not.toEqual([]);
     expect(Object.keys(out)).toEqual(["error"]);
     expect([asked, sent]).toEqual([0, 0]);
     expect(state.metadata.size).toBe(0);
@@ -587,7 +636,7 @@ describe("cinatra#8339: agent_registry_publish publishes no agent with a key in 
     ["the description", { description: TEXT }, {}, "package.json has 1 finding (github-pat); README.md has 1 finding (github-pat)"],
     ["the release note", {}, { changelog: TEXT }, "package.json has 1 finding (github-pat); README.md has 1 finding (github-pat)"],
     ["the description, of no known kind", { description: `Send ${KEY.slice(4)}` }, {}, "package.json has 1 finding (high-entropy-token); README.md has 1 finding (high-entropy-token)"],
-    ["the description, as a signed token", { description: [`eyJ${"QQ77".repeat(3)}`, `eyJ${"QQ77".repeat(3)}`, "QQ77".repeat(3)].join(".") }, {}, "package.json has 1 finding (jwt); README.md has 1 finding (jwt)"],
+    ["the description, as a signed token", { description: SIGNED_TOKEN }, {}, "package.json has 1 finding (jwt); README.md has 1 finding (jwt)"],
     ["all three", { taskSpec: TEXT, description: TEXT }, { changelog: TEXT }, "package.json has 2 findings (github-pat); README.md has 2 findings (github-pat); cinatra/oas.json has 1 finding (github-pat)"],
   ])("agent_registry_publish refuses a key in %s and names only the files and the kind", async (_where, fields, input, found) => {
     const answer = await publishReal(fields, input);
@@ -600,9 +649,8 @@ describe("cinatra#8339: agent_registry_publish publishes no agent with a key in 
   // Breaks if the answer holds any text of the package: the name beside a key can be a
   // key as well, also one that no search would find. So names are never looked at.
   it("agent_registry_publish: the answer for a flow is the same whatever its names are", async () => {
-    const low = ["s", "k-"].join("") + "1234567890abcdef".repeat(2);
     for (const name of ["Authorization", KEY, `prod${KEY}`, `GGGGGGGGGG${KEY.slice(4)}`, "a=b: pattern=c"]) {
-      state.packedFlow = courierFlow({ [name]: `Bearer ${low}`, inner: { [name]: [KEY, { [name]: KEY }] } });
+      state.packedFlow = courierFlow({ [name]: `Bearer ${LOW_KEY}`, inner: { [name]: [KEY, { [name]: KEY }] } });
 
       const answer = await publishReal({});
 
