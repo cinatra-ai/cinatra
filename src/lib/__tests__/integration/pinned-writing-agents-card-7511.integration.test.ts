@@ -988,7 +988,7 @@ const MADE_UP_GAP: KnownGap =
   { pack: "@made-up/note-agent", fails: "needs a publishing step", reason: "a made-up gap", issue: "cinatra#1" };
 const MADE_UP_FAILURE = "@made-up/note-agent needs a publishing step";
 
-it("fails a known gap once its agent passes both answers", () => {
+it("fails a known gap once its agent no longer fails", () => {
   expect(judgeGaps([MADE_UP_FAILURE], [MADE_UP_GAP], ["@made-up/note-agent"], [])).toEqual([]);
   expect(judgeGaps([], [MADE_UP_GAP], ["@made-up/note-agent"], []))
     .toEqual(["@made-up/note-agent is on the known gaps (cinatra#1) but no longer fails: needs a publishing step"]);

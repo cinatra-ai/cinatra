@@ -1004,11 +1004,6 @@ jobs:
         shell: bash
         run: pnpm test:install-semantics
 
-      # Pinned writers must publish through a named step tool. Do not allow
-      # stops the run without delivery.
-      - name: Pinned writer approval card (cinatra#7511)
-        run: pnpm test:pinned-writing-agents-card
-
   # packages/agents INTEGRATION tier (cinatra#2226). Replaces the dead step that
   # used to live at the end of the `test` job:
   #

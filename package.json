@@ -302,7 +302,7 @@
     "test:outside-answer-save": "vitest run --config vitest/integration/7877.config.ts --no-coverage",
     "test:connection-use-for-call": "vitest run --config vitest/integration/7169.config.ts --no-coverage",
     "test:pinned-writing-agents-card": "vitest run --config vitest/integration/7511.config.ts --no-coverage",
-    "test:lifecycle-c-w4": "vitest run --config vitest/integration/3028.config.ts --no-coverage && pnpm test:typed-promotion-real-writer && pnpm test:connector-behaviour && pnpm test:connection-use-for-call && pnpm test:settings-save-keeps-others && pnpm test:outside-answer-save",
+    "test:lifecycle-c-w4": "vitest run --config vitest/integration/3028.config.ts --no-coverage && pnpm test:typed-promotion-real-writer && pnpm test:connector-behaviour && pnpm test:connection-use-for-call && pnpm test:settings-save-keeps-others && pnpm test:outside-answer-save && pnpm test:pinned-writing-agents-card",
     "test:settings-save-keeps-others": "vitest run --config vitest/integration/8054.config.ts --no-coverage",
     "test:lifecycle-c-w4-object-backed": "vitest run --config vitest/integration/3028.config.ts --no-coverage",
     "test:typed-promotion-real-writer": "vitest run --config vitest/integration/4379.config.ts --no-coverage",
