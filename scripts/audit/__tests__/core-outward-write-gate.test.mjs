@@ -1273,7 +1273,7 @@ it("48 a type that takes in the type of a value that is written out, or that is 
     ["const own = { title: `a ${1}`, dueDate: null as string | null, done: false, at: -1, more: undefined } as const;", "typeof own"],
     ["const more = { ...due, title: '' };", "typeof more"],
     ["const own = { title: '', dueDate: get().dueDate, ['made']: get() };", "typeof own"],
-    ["const own = { title: '', dueDate: '' } satisfies Due & { title: string };", "typeof own"],
+    ["const own = { title: '', dueDate: '' } as const satisfies Due & { title: string };", "typeof own"],
     ["const own = {} as Both;", "typeof own"],
     ["const own = Object.freeze({ title: '', dueDate: '' });", "typeof own"],
     ["const LIST = [{ title: '', dueDate: '' }];", "(typeof LIST)[number]"],
@@ -1326,9 +1326,9 @@ it("55 each written form of a value is read: beside a type for tasks in a list, 
     // Texts, numbers and words.
     "'a'", "`a`", "`a${1}`", "1", "1n", "/a/", "-1", "!held", "true", "false", "null", "undefined",
     // What stands around a value.
-    "(1)", "1 as const", "1 as number", "<number>1", "1 satisfies number", "held!",
+    "(1)", "1 as const", "1 as number", "<number>1", "1 as const satisfies number", "held!",
     // Lists, objects and functions.
-    "{ ['a']: 1 }", "{ [KEY]: 1 }", "`a${KEY}` as const", "`a${Math.random()}`",
+    "{ ['a']: 1 }", "{ [KEY]: 1 }", "`a${Math.random()}`",
     "[1]", "[...[1]]", "...[1]", "{ id: 1 }", "{ ...held }", "() => 1", "() => undefined", "function (id: string): number { return id.length; }",
     "Object.freeze([1])", "Object.freeze<number[]>([1])",
     // Names and members.
@@ -1367,7 +1367,6 @@ it("50 a value with a part from an outside package passes, and the same one with
     "const taken = { ...dated };",
     "const taken = {} as Dated;",
     "const taken = <Dated>{};",
-    "const taken = dated satisfies { dueDate: string };",
     "declare const taken: Dated;",
     "declare const taken: Readonly<Dated>;",
     "const taken = Object.freeze(dated);",
@@ -1399,8 +1398,8 @@ const HOLDERS = [
   "const row = dated; const held = { row };",
   "const held = { row: { dueDate: '' } as Dated };",
   "const held = { row: { ...dated } };",
-  "const held = { row: dated } satisfies { row: { dueDate: string } };",
-  "const held = { row: dated } satisfies Record<'row', { dueDate: string }>;",
+  "const held = { row: dated } as const satisfies { row: { dueDate: string } };",
+  "const held = ({ row: dated } as const) satisfies Record<'row', { dueDate: string }>;",
   "const held = { row: dated } as { row: Dated };",
   "const held = Object.freeze({ row: dated });",
   "const held = Object.freeze<{ row: Dated }>({ row: { dueDate: '' } });",
@@ -1619,7 +1618,7 @@ it("53 an element that is taken out of a list is read, for each way to take it a
     // What a member of an element holds does not count.
     "const list = [{ ...dated, more: {} as Later }];",
     "declare const list: { dueDate: Dated['dueDate']; more: Later; of: Dated }['of'][];",
-    "const list = [dated] satisfies { dueDate: string }[];",
+    "const list = [dated] as const satisfies readonly { dueDate: string }[];",
     "const list = [{ dueDate: '' }] as Dated[];",
     "const list = Object.freeze([dated]);",
     "const list = Object.freeze<Dated[]>([{ dueDate: '' }]);",
@@ -1635,36 +1634,41 @@ it("53 an element that is taken out of a list is read, for each way to take it a
   expectReadByPart(lists.flatMap((list) => ways.filter((way) => !(list.includes(": [") && way.includes("at: number"))).map((way) => `${list} ${way} ${LATER}`)));
 }, 240_000);
 
-it("59 a text out of a value with `satisfies` is no known key, and the members of such a value are read", () => {
-  const kept = (type) => `const at = { row: 'button', one: 1, end: 'ton', deep: { row: 'button' }, list: [{ row: 'button' }] } satisfies ${type};`;
-  const outside = kept("{ row: React.ButtonHTMLAttributes<HTMLButtonElement>['type']; one: React.AriaAttributes['aria-level']; end: React.HTMLAttributes<HTMLElement>['role']; deep: { row: React.ButtonHTMLAttributes<HTMLButtonElement>['type'] }; list: { row: React.ButtonHTMLAttributes<HTMLButtonElement>['type'] }[] }");
-  const held = "declare const held: { [key: string]: { text: string } | { dueDate: string }; button: { text: string }; 1: { text: string } };";
-  const keyed = [
-    `${held} const taken = held[at.row]; export type T = typeof taken & { title: string };`,
-    `${held} const taken = held[at.one]; export type T = typeof taken & { title: string };`,
-    `${held} const AT = at.row; const taken = held[AT]; export type T = typeof taken & { title: string };`,
-    `${held} export type T = (typeof held)[typeof at.row] & { title: string };`,
-    `${held} const AT = \`but\${at.end}\` as const; const taken = held[AT]; export type T = typeof taken & { title: string };`,
-    `${held} const AT = \`\${at.row}\` as const; const taken = held[AT]; export type T = typeof taken & { title: string };`,
-    "type Fields = { button: string; dueDate: string }; export type T = Pick<Fields, keyof Fields & typeof at.row> & { title: string };",
-    "type Fields = { button: string; dueDate: string }; type Kind = typeof at.row; export type T = Omit<Fields, Exclude<keyof Fields, Kind>> & { title: string };",
-    `${held} const taken = held[at.deep.row]; export type T = typeof taken & { title: string };`,
-    `${held} const taken = held[at.list[0].row]; export type T = typeof taken & { title: string };`,
+it("59 a value with `satisfies` and a text that is put together with `as const` are read by the names of their members alone, unless `as const` stands before `satisfies`", () => {
+  const button = "React.ButtonHTMLAttributes<HTMLButtonElement>['type']";
+  const at = `const at = { row: 'button', deep: { row: 'button' } } satisfies { row: ${button}; deep: { row: ${button} } };`;
+  const held = "declare const held: { [key: string]: { text: string } | { dueDate: string }; button: { text: string }; butbutton: { text: string }; butsubmit: { text: string }; butreset: { text: string } };";
+  const taken = "export type T = typeof taken & { title: string };";
+  const fields = "type Fields = { button: string; dueDate: string };";
+  const outside = [
+    `${at} ${held} const taken = held[at.row]; ${taken}`,
+    `${at} ${held} const taken = held[at.deep.row]; ${taken}`,
+    `${at} ${held} const AT = at.row; const taken = held[AT]; ${taken}`,
+    `${at} ${held} export type T = (typeof held)[typeof at.row] & { title: string };`,
+    `${at} ${held} const AT = \`\${at.row}\` as const; const taken = held[AT]; ${taken}`,
+    `${at} ${held} const AT = \`but\${at.row}\` as const; const taken = held[AT]; ${taken}`,
+    `${held} declare const kind: NonNullable<${button}>; const AT = \`but\${kind}\` as const; const taken = held[AT]; ${taken}`,
+    `const at = { one: 1 } satisfies { one: React.AriaAttributes['aria-level'] }; declare const held: [{ text: string }, { text: string }] & { [at: number]: { text: string } }; const taken = held[at.one]; ${taken}`,
+    `${at} ${fields} export type T = Pick<Fields, keyof Fields & typeof at.row> & { title: string };`,
+    `${at} ${fields} type Kind = typeof at.row; export type T = Omit<Fields, Exclude<keyof Fields, Kind>> & { title: string };`,
+    `const at = { one: 1 } satisfies { one: React.AriaAttributes['aria-colindex'] }; declare const held: [{ text: string }, { dueDate: string }]; const taken = held[at.one]; ${taken}`,
+    // The places of a list.
+    `const args = [{ text: '' }, { dueDate: '' }] satisfies Parameters<React.Reducer<{ text: string }, { dueDate: string }>>; const taken = args[0]; ${taken}`,
+    "const args = [{ text: '' }, { dueDate: '' }] satisfies Parameters<React.Reducer<{ text: string }, { dueDate: string }>>; export type T = (typeof args)[0] & { title: string };",
+    "const args = [{ text: '' }, { dueDate: '' }] satisfies Parameters<React.Reducer<{ text: string }, { dueDate: string }>>; export type T = Record<keyof (typeof args)[0], string> & { title: string };",
   ];
-  const deep = "const at = { deep: { row: 'button' }, list: [{ row: 'button' }] } satisfies { deep: { row: React.ButtonHTMLAttributes<HTMLButtonElement>['type'] }; list: { row: React.ButtonHTMLAttributes<HTMLButtonElement>['type'] }[] };";
-  expect(typesIn(inFiles(keyed.map((form) => `${form.includes("at.deep") || form.includes("at.list") ? deep : outside} ${form}`)))).toEqual(["src/lib/parts.ts type Both"]);
-  // A text that is put together with `as const` is no known key by itself.
-  expect(typesIn(inFiles([`declare const kind: NonNullable<React.ButtonHTMLAttributes<HTMLButtonElement>['type']>; const AT = \`but\${kind}\` as const; ${held.replace("button:", "butbutton: { text: string }; butreset: { text: string }; butsubmit:")} const taken = held[AT]; export type T = typeof taken & { title: string };`]))).toEqual(["src/lib/parts.ts type Both"]);
-  // Without `satisfies` such a text is any `string`; and what a value with it holds is known in either case.
-  const members = [
-    `const at = { row: 'other' } as const satisfies { row: string }; ${held} const taken = held[at.row]; export type T = typeof taken & { title: string };`,
+  expect(typesIn(inFiles(outside))).toEqual(["src/lib/parts.ts type Both"]);
+  const own = [
+    // A number that is not written out takes an element of a list all the same, and a symbol names no field of a task.
+    `declare const list: { dueDate: string }[]; const taken = list[list.length - 1]; ${taken}`,
+    "const KEY = Symbol.for('key'); interface Row { [KEY]?: string; dueDate: string } export type T = Row & { title: string };",
+    `const at = { row: 'other' } as const satisfies { row: string }; ${held} const taken = held[at.row]; ${taken}`,
     "const KEYS = ['title', 'dueDate'] as const satisfies readonly string[]; export type T = { [K in (typeof KEYS)[number]]: string };",
-    ...keyed.filter((form) => !form.includes("` as const")).map((form) => `const at = { row: 'button', one: 1, end: 'ton', deep: { row: 'button' }, list: [{ row: 'button' }] }; ${form}`),
-    "const held = { title: '', dueDate: '' } satisfies { title: string; dueDate: React.ReactNode }; export type T = typeof held;",
     "const names = { title: '', dueDate: '' } satisfies Record<string, React.ReactNode>; export type T = { [K in keyof typeof names]: string };",
     "const names = { title: '', dueDate: '' } satisfies Record<string, React.ReactNode>; export type T = Record<keyof typeof names, string>;",
+    "const names = { of: { title: '', dueDate: '' } } satisfies { of: Record<string, React.ReactNode> }; export type T = Record<keyof typeof names.of, string>;",
   ];
-  expect(typesIn(inFiles(members))).toEqual(["src/lib/parts.ts type Both", ...members.map((_, i) => `src/lib/form-${i}.ts type T`)].sort());
+  expect(typesIn(inFiles(own))).toEqual(["src/lib/parts.ts type Both", ...own.map((_, i) => ["src/lib/form-", i, ".ts type T"].join(""))].sort());
 }, 240_000);
 
 it("49 other types of such values pass", () => {

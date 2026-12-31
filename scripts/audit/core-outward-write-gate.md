@@ -105,7 +105,7 @@ file or in another one of core:
 
 - a variable (`const`, `let`) or a parameter with a written type. That type is then read as anywhere else;
 - a variable without one whose value is written out: a text, a number, `true`, `null`, `undefined`, a template, an object
-  in braces, a list, the name of another such variable or a member of it, each also in brackets, with `as`, `as const`, `satisfies` or `!` behind it, or in
+  in braces, a list, the name of another such variable or a member of it, each also in brackets, with `as`, `as const`, `as const satisfies` or `!` behind it, or in
   `Object.freeze(...)`. With `as Row` and with `Object.freeze<Row>(...)` the written type is read, not the value. What is spread into an object or a list (`...due`), and each element of a list, has to be such a value too. What a member of an
   object holds is asked for only when the member is taken out, as in a type in braces: `{ title: "", dueDate: load() }` has both fields;
 - a function whose parameters and result have written types, or one without a written result that gives such a value directly
@@ -122,9 +122,9 @@ for a `string` and one for a `number` both count, and so does each member of an 
 as the texts and numbers that its type names, and each member that they name counts.
 
 `Parameters` reads only the parameters of a function, and `ReturnType` only its result.
-The type behind `satisfies` says only whether a text in the value stays that text or is any `string`. So a text out of such a value is not read as
-a key, unless `as const` stands before `satisfies`; the members of the value are read. A text that is put together with `as const` is not read as a
-key either. This holds at each place where a type is a text (`Pick<Row, typeof at.key>`), but not below `keyof`.
+The type behind `satisfies` says whether a text in the value stays that text and whether a list has fixed places. So a value with `satisfies` is
+not read, unless `as const` stands before it or only the names of its members are asked for (`keyof typeof held`). A text that is put together
+with `as const` is not read either. A key that takes a member out is no known key when it is such a value, or one that is not written out.
 
 A field of a class without a written type (`row = { ... }`) is read by its value in the same way when it is taken out (`Props["row"]`).
 The value itself is no type: it counts where a type is made of it.
@@ -234,7 +234,7 @@ Each row is one test with the same number.
 | 58 | the same for what `Parameters` and `ReturnType` take of a function | passes / fails |
 | 55 | each written form of a value, `undefined`, `null` and `-1` among them, beside a type for tasks in a list | fails |
 | 54 | the same for each way a key is given: a declared member, an index signature alone or beside members, a dictionary in another one, in a member or in a list | passes / fails |
-| 59 | a text taken as a key out of a value with `satisfies` or put together with `as const` / without it, or with `as const` before it; the members of a value with `satisfies` | passes / fails; fails |
+| 59 | a value with `satisfies`, or a text put together with `as const`, taken as a key or by its place in a list / with `as const` before `satisfies`, or below `keyof` | passes / fails |
 
 ## Forms left out on purpose
 

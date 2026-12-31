@@ -455,7 +455,6 @@ export function scan(repoRoot = REPO_ROOT) {
 
   const waysOf = (type) => (type.isUnion() ? type.types : [type]);
   const PLAIN = ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BigIntLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Never;
-  const TEXT = ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Never;
   const VALUE_WORDS = [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword];
   const isTypeScripts = (d) => program.isSourceFileDefaultLibrary(d.getSourceFile());
   const NO_VALUE = ts.TypeFlags.Any | ts.TypeFlags.Never | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void;
@@ -488,12 +487,12 @@ export function scan(repoRoot = REPO_ROOT) {
    * `keys`: the written keys that take a member out of what is read, the next one first. Each has a `name`, and is `inIndex` when the
    * type it is taken from, or one of its choices, has no such member that a source writes. `isOwn`: the interface or the class it is taken from writes it itself, so its
    * bases say nothing about it. `names`: what the key of a mapped type stands for then. `take`: the part of a function that
-   * `Parameters` or `ReturnType` takes, the next one first. `kept` is there while the text of a key is read: see `asKey`.
+   * `Parameters` or `ReturnType` takes, the next one first. `isNames`: only the names of the members are asked for (`keyof`).
    */
   const unseen = (keys = [], names = new Map()) => ({ before: new Map(), keys, names, take: [] });
   /** True when this was read before with the same keys: a type that holds itself. */
-  const wasSeen = ({ before, keys, take, kept }, open, what) => {
-    const at = JSON.stringify([open, keys, take, kept !== undefined]);
+  const wasSeen = ({ before, keys, take, isNames }, open, what) => {
+    const at = JSON.stringify([open, keys, take, isNames]);
     const set = before.get(at) ?? before.set(at, new Set()).get(at);
     return set.has(what) || !set.add(what);
   };
@@ -510,11 +509,6 @@ export function scan(repoRoot = REPO_ROOT) {
   const isIndexed = (type, name) => !checker.getPropertyOfType(type, name) && checker.getIndexInfosOfType(type).some((info) => isKeyOf(name, info.keyType));
   /** The key that stands for one that is only known as a `string` or a `number`: no member has it, so it leads to the index signature, as in TypeScript. */
   const indexKeyOf = (type) => (type.flags & ts.TypeFlags.String ? "\0" : type.flags & ts.TypeFlags.Number ? String(-Number.MAX_VALUE) : undefined);
-  /**
-   * What is read for a key. The type behind `satisfies` says whether a text in the value stays that text or is any `string`, at
-   * whatever depth. So a text that comes out of such a value is no key that is known, unless `as const` stands before it: `isAsked` tells it. For the members of the value that type says nothing.
-   */
-  const asKey = (seen) => (seen.kept ? seen : { ...seen, kept: { isAsked: false } });
   /** What is read below the key that was taken. */
   const below = (seen) => ({ ...seen, keys: seen.keys.slice(1) });
   /** True when the next key is not given by a member that this type writes: it has none, or what was made of it (`Omit`) has none any more. */
@@ -558,18 +552,17 @@ export function scan(repoRoot = REPO_ROOT) {
   const valueUnread = (node, seen, open) => {
     if (ts.isAssertionExpression(node) && !ts.isConstTypeReference(node.type)) return hasUnread(node.type, seen, open);
     if (ts.isAssertionExpression(node) || ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)) return valueUnread(node.expression, seen, open);
+    // The type behind `satisfies` says whether a text in the value stays that text and whether a list has fixed places. So the value is
+    // not read, unless each of both is fixed before (`as const`) or only the names of its members are asked for.
     if (ts.isSatisfiesExpression(node)) {
-      const isFixed = ts.isAssertionExpression(node.expression) && ts.isConstTypeReference(node.expression.type); // each text in it stays that text
-      if (seen.kept && !isFixed) return (seen.kept.isAsked = true);
-      return valueUnread(node.expression, seen, open);
+      const value = ts.skipParentheses(node.expression);
+      const isFixed = ts.isAssertionExpression(value) && ts.isConstTypeReference(value.type);
+      return (!isFixed && (!seen.isNames || open)) || valueUnread(node.expression, seen, open);
     }
     // A text, a number, `true` or `null`: no other part stands in its type.
     if (ts.isLiteralExpression(node) || ts.isPrefixUnaryExpression(node) || VALUE_WORDS.includes(node.kind)) return false;
-    // A template is any `string`, but with `as const` the text that is put together: that one is no known key.
-    if (ts.isTemplateExpression(node)) {
-      if (!seen.kept || !ts.findAncestor(node, (up) => (ts.isAssertionExpression(up) && ts.isConstTypeReference(up.type)) || (ts.isStatement(up) && "quit"))) return false;
-      return (seen.kept.isAsked = true);
-    }
+    // A template is any `string`, but with `as const` the text that is put together: that one is not read.
+    if (ts.isTemplateExpression(node)) return ts.isAssertionExpression(ts.findAncestor(node, (up) => ts.isStatement(up) || (ts.isAssertionExpression(up) && ts.isConstTypeReference(up.type))) ?? node);
     if (ts.isArrayLiteralExpression(node)) return node.elements.some((e) => eachUnread(ts.isSpreadElement(e) ? e.expression : e, seen, open));
     if (ts.isObjectLiteralExpression(node)) {
       // As in a type in braces, what a member holds counts only when members are taken out. What is spread in can take the place of a member, so it is read with its bases.
@@ -585,12 +578,12 @@ export function scan(repoRoot = REPO_ROOT) {
     if (ts.isCallExpression(node)) return !isFreeze(node.expression) || node.arguments.length !== 1 || (node.typeArguments ?? node.arguments).some((part) => partUnread(part, seen, open));
     return ts.isIdentifier(node) ? nameUnread(node, seen, open) : accessUnread(node, seen, open);
   };
-  /** True for a key that names members, when something from outside or not written out stands in it: then it is not known which ones. */
-  const keyUnread = (key) => {
-    const seen = asKey(unseen());
-    const isUnread = valueUnread(key, seen, false);
-    return seen.kept.isAsked || (isUnread && waysOf(checker.getTypeAtLocation(key)).some((t) => !(t.flags & (ts.TypeFlags.String | ts.TypeFlags.Number | ts.TypeFlags.ESSymbolLike))));
-  };
+  /**
+   * True for a key, when something from outside or not written out stands in it: then it is not known which members it names.
+   * Which element a number takes out of a list says nothing, when each of them has the same type.
+   */
+  const keyUnread = (key, from) => !waysOf(checker.getTypeAtLocation(key)).every((t) => t.flags & ts.TypeFlags.ESSymbolLike || (t.flags & ts.TypeFlags.Number && from && isList(from) && !waysOf(from).some(checker.isTupleType)))
+    && valueUnread(key, unseen(), false);
   /** The same for the name of a member that is put together, in an object, in braces of a type, in an interface or in a class. */
   const isNameUnread = ({ name }) => name !== undefined && ts.isComputedPropertyName(name) && keyUnread(name.expression);
   const isFreeze = (n) => ts.isPropertyAccessExpression(n) && n.name.text === "freeze" && Boolean(checker.getSymbolAtLocation(n.name)?.declarations?.every(isTypeScripts));
@@ -623,9 +616,9 @@ export function scan(repoRoot = REPO_ROOT) {
     const indexed = checker.getIndexInfosOfType(from).map((info) => info.type);
     if (isMadeNarrower(name ?? node, [...members.filter(Boolean).map((m) => checker.getTypeOfSymbol(m)), ...indexed])) return true;
     if (declared(checker.getSymbolAtLocation(object))?.flags & ts.SymbolFlags.Namespace) return members.some((m) => !m || symbolUnread(declared(m), seen, open));
-    if (inBrackets && keyUnread(node.argumentExpression)) return true;
+    if (inBrackets && keyUnread(node.argumentExpression, from)) return true;
     // An element of a list is taken as a whole.
-    if (inBrackets && isList(from) && keyTypes.every((t) => t.flags & ts.TypeFlags.NumberLike)) return valueUnread(object, seen, open);
+    if (inBrackets && isList(from) && keyTypes.every((t) => t.flags & ts.TypeFlags.NumberLike)) return valueUnread(object, { ...seen, isNames: false }, open);
     if (!isKnown) return open || valueUnread(object, seen, true);
     return keys.some((key) => memberUnread(object, key, seen, open));
   };
@@ -656,9 +649,7 @@ export function scan(repoRoot = REPO_ROOT) {
    * many names, bases and arguments as there are. What a member holds is a part only when the member is taken out: the
    * one that a written key names (`A["b"]`), and any (`open`) with a computed key.
    */
-  const hasUnread = (node, above, open = false) => {
-    // A type that is a text or a number can be a key at each place of a type.
-    const seen = ts.isTypeNode(node) && waysOf(checker.getTypeFromTypeNode(node)).every((t) => t.flags & TEXT) ? asKey(above) : above;
+  const hasUnread = (node, seen, open = false) => {
     if (ts.isImportTypeNode(node) && node.isTypeOf) return true;
     if (seen.take.length && (ts.isFunctionTypeNode(node) || isSignature(node))) return declarationUnread(node, seen, open);
     if (ts.isTypeElement(node) && isNameUnread(node)) return true;
@@ -680,7 +671,7 @@ export function scan(repoRoot = REPO_ROOT) {
       const names = waysOf(keyType).map((t) => (t.isStringLiteral() || t.isNumberLiteral() ? String(t.value) : isIndexed(from, indexKeyOf(t) ?? "") ? indexKeyOf(t) : undefined));
       if (!isElement && names.length && !names.includes(undefined)) return hasUnread(node.indexType, { ...seen, keys: [] }) || names.some((name) => memberUnread(node.objectType, name, seen, open));
       if (open && !isElement) return true; // a member of a member
-      return hasUnread(node.objectType, seen, open || !isElement) || hasUnread(node.indexType, { ...seen, keys: [] });
+      return hasUnread(node.objectType, { ...seen, isNames: false }, open || !isElement) || hasUnread(node.indexType, { ...seen, keys: [] });
     }
     if (ts.isMappedTypeNode(node) && !open) {
       if (hasUnread(node.typeParameter, { ...seen, keys: [] })) return true;
@@ -690,8 +681,7 @@ export function scan(repoRoot = REPO_ROOT) {
       if (!node.nameType) names.set(checker.getSymbolAtLocation(node.typeParameter.name), taken.name);
       return eachUnread(node.type, { ...seen, keys, names }, false);
     }
-    // The names of the members (`keyof`) stay as they are written.
-    if (ts.isTypeOperatorNode(node) && node.operator === ts.SyntaxKind.KeyOfKeyword && seen.kept) return hasUnread(node.type, { ...seen, kept: undefined }, open);
+    if (ts.isTypeOperatorNode(node) && node.operator === ts.SyntaxKind.KeyOfKeyword) return hasUnread(node.type, { ...seen, isNames: true }, open);
     const name = ts.isTypeReferenceNode(node) ? node.typeName : ts.isExpressionWithTypeArguments(node) ? node.expression : ts.isImportTypeNode(node) ? node.qualifier : undefined;
     const symbol = name && declared(checker.getSymbolAtLocation(name));
     if (symbol && takesUnread(symbol, seen, open)) return true;
