@@ -76,6 +76,7 @@ const FAULTS = [
   ["a start step written in place", flow({ start_node: node("StartNode", "start"), nodes: [ref("end")], control_flow_connections: [], $referenced_components: { end: node("EndNode", "end") } }), [[START, HOLDER]]],
   ["two end steps", flow({ components: { second: node("EndNode", "second") } }), [[END, HOLDER]]],
   ["an end step that is null", flow({ components: { end: null } }), [[END, HOLDER]]],
+  ["a reference named as the length of a list, in place of the components", { component_type: "Flow", start_node: ref("length"), $referenced_components: [] }, [[TARGET, "$.start_node"], [START, HOLDER], [END, HOLDER]]],
   ["an empty document", {}, [[START, HOLDER], [END, HOLDER]]],
   ["components that are a list of nothing", { component_type: "Flow", $referenced_components: [null] }, [[START, HOLDER], [END, HOLDER]]],
   ["one fault of each kind", { ...asking({ requiresApproval: "no" }), componentType: "Flow", start_node: ref("gone"), nodes: [ref("ask"), ref("ask")], control_flow_connections: [], $referenced_components: { ask: asking({ requiresApproval: "no" }).$referenced_components.ask, helper: node("Agent", "helper") } }, [[OLD, "$.componentType"], [FIELD, at("requiresApproval")], [TARGET, "$.start_node"], [TWICE, "$.nodes[1]"], [START, HOLDER], [END, HOLDER]]],
@@ -87,6 +88,8 @@ const SOUND = [
   ["a step that owns its approval", asking({ hitlOwnedBy: "self", requiresApproval: false })],
   ["an inner flow with its own steps", inner({ start_node: ref("deep"), nodes: [ref("deep")], $referenced_components: { deep: node("StartNode", "deep") } })],
   ["an inner flow that holds no steps of its own and refers to those around it", inner({ start_node: ref("start") })],
+  ["an inner flow with a text in place of its steps, which refers to those around it", inner({ start_node: ref("start"), $referenced_components: "text" })],
+  ["an inner flow whose steps hold one with the name of a reference", inner({ start_node: ref("deep"), $referenced_components: { $component_ref: "gone", deep: node("StartNode", "deep") } })],
   ["a reference on a flow that has its own steps, which the roads on which an agent is written accept too", inner({ ...ref("gone"), $referenced_components: { deep: node("Agent", "deep") } })],
   ["the words of the old fields in other places", flow({ components: { ask: node("ApiNode", "ask", { componentType: "ApiNode", data: { prompt: "a", taskSpec: {} }, metadata: { cinatra: { prompt: "a" } } }) } })],
   ["the fields of an agent step on a step of another kind", flow({ components: { call: node("ApiNode", "call", { metadata: { cinatra: { hitlOwnedBy: "parent", requiresApproval: "yes" } } }) } })],
@@ -203,10 +206,13 @@ describe("a fault in the build of a flow is a warning of the check", () => {
     expect(flowStructureErrors(oas)).toEqual([]);
   });
 
+  const many = (cinatra) => flow({ components: Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`ask${i}`, node("AgentNode", `ask${i}`, { metadata: { cinatra } })])) });
   const MANY = [
     ["steps listed twice", TWICE, flow({ nodes: [ref("start"), ...Array(150_000).fill(ref("end"))] }), 149_999],
     ["references to nothing under a very long name", TARGET, flow({ metadata: { ["x".repeat(32_768)]: Array(8_300).fill(ref("gone")) } }), 8_300],
-    ["wrong fields of agent steps", FIELD, flow({ components: Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`ask${i}`, node("AgentNode", `ask${i}`, { metadata: { cinatra: { requiresApproval: "yes" } } })])) }), 101],
+    ["wrong owners of the approval", FIELD, many({ hitlOwnedBy: "parent" }), 101],
+    ["surface names without an owner of the approval", FIELD, many({ a2uiSurfaceIdOverride: "card" }), 101],
+    ["wrong approval flags", FIELD, many({ requiresApproval: "yes" }), 101],
   ];
   // red-first-expect: to deeply equal
   it.each(MANY)("lists the first hundred and counts the others: %s", (_, rule, oas, count) => {
@@ -214,8 +220,14 @@ describe("a fault in the build of a flow is a warning of the check", () => {
     expect(found.map((f) => f.rule)).toEqual(Array(101).fill(rule));
     expect(found.at(-1).detail).toContain(`: ${count - 100} more of these faults are not listed`);
     expect(found.at(-1).item).toBeUndefined();
-    for (const f of found) expect(`${f.item}${f.detail}`.length).toBeLessThan(2_300);
     expect(flowStructureErrors(oas)).toHaveLength(count);
+  });
+
+  it("cuts a sentence and a place after a thousand characters", () => {
+    const [found] = fromGate(pack(flow({ metadata: { ["x".repeat(2_000)]: ref("g".repeat(2_000)) } })));
+    const sentence = `unresolved $component_ref "${"g".repeat(2_000)}`.slice(0, 1_000);
+    // red-first-expect: to deeply equal
+    expect([found?.item, found?.detail]).toEqual([`$.metadata.${"x".repeat(989)}…`, `The application refuses this flow when an agent is written or changed there (component_ref_unresolved): ${sentence}…`]);
   });
 
   it("lists each of a hundred", () => {
