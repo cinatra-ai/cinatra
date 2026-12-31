@@ -673,6 +673,9 @@ describe("family words", () => {
       ["display name: a letter whose lower case is longer", named("\u0130lan"), []],
       ["display name: letters of another script", named("\u822a\u6d77\u65e5\u8a8c"), []],
       ["display name: letters outside the basic plane", named("\u{20bb7}\u91ce\u5bb6"), []],
+      ["display name: a point", named("Shell.Log"), []],
+      ["display name: a tab", named("Shell\tLog"), []],
+      ["display name: a no-break space", named("Shell\u00a0Log"), []],
       ["display name: two spaces", named("Shell  Log"), []],
       ["display name: a space at the start", named(" Voyage"), []],
       ["display name: a space at the end", named("Voyage "), []],
@@ -687,6 +690,10 @@ describe("family words", () => {
       ["record name: an underscore", record("shell_log"), []],
       ["record name: two hyphens", record("shell--log"), []],
       ["record name: a hyphen at the start", record("-voyage"), []],
+      ["record name: a point", record("shell.log"), []],
+      ["record name: a space", record("shell log"), []],
+      ["record name: an accent", record("gr\u00f6\u00dfe"), []],
+      ["record name: a hyphen at the end", record("voyage-"), []],
       ["record name: a digit", record("web2-log"), []],
       ["record name: two letters", record("ab"), []],
       ["record name: two letters with a hyphen", record("a-b"), []],
@@ -706,6 +713,13 @@ describe("family words", () => {
       ["Id key: an acronym", idKey("CRMId"), []],
       ["Id key: ID", idKey("voyageID"), []],
       ["Id key: an underscore", idKey("voyage_id"), []],
+      ["Id key: an underscore before Id", idKey("shell_logId"), []],
+      ["Id key: a hyphen", idKey("shell-logId"), []],
+      ["Id key: a point", idKey("shell.logId"), []],
+      ["Id key: a space", idKey("shell logId"), []],
+      ["Id key: a dollar sign", idKey("$voyageId"), []],
+      ["Id key: a plural", idKey("voyageIds"), []],
+      ["Id key: small letters alone", idKey("voyageid"), []],
       ["Id key: a digit", idKey("voyage2Id"), []],
       ["Id key: an accent", idKey("\u00e9coleId"), []],
       ["Id key: two letters", idKey("abId"), []],
@@ -740,6 +754,18 @@ describe("family words", () => {
       expect([...new Set([...text(r).matchAll(/family word :: \S+ :: (.+?) at /gu)].map((match) => match[1]))].sort(), text(r)).toEqual([...words].sort());
       expect(r.ok, text(r)).toBe(words.length === 0);
       expect(r.counts?.familyWords, text(r)).toBe(words.length);
+    });
+
+    // Each sign by itself, in the first and in a later word, so no other rule refuses the name.
+    it.each([
+      ["a digit", "2"], ["_", "_"], ["-", "-"], ["a point", "."], ["$", "$"], ["an apostrophe", "'"], ["a colon", ":"], ["/", "/"], ["a tab", "\t"],
+      ["a space", " "], ["a no-break space", "\u00a0"], ["a dash", "\u2013"], ["a letter with an accent", "\u00e9"], ["an accent", "\u0301"], ["a capital", "A"],
+    ])("a name with %s inside a word gives no word where the form has none", async (_, sign) => {
+      const { declaredFamilyWords } = await import("../lib/family-words.mjs");
+      const word = `voy${sign}age`;
+      if (sign !== " " && sign !== "A") for (const name of [word, `Tide ${word}`]) expect(declaredFamilyWords(named(name)), name).toEqual([]);
+      if (sign !== "-") for (const name of [word, `tide-${word}`]) expect(declaredFamilyWords(record(name)), name).toEqual([]);
+      expect(declaredFamilyWords(idKey(`${word}Id`)), word).toEqual([]);
     });
 
     it("no two rows write the same manifest", () => {
@@ -801,6 +827,7 @@ describe("family words", () => {
       ["a space in braces", 'const x = <p>\n  A voyage{" "}\n  <b>box</b>{" "}\n  voyage\n</p>;', ["voyage:2", "voyage:4"]],
       ["two spaces in braces", 'const x = <p>voyage{"  "}voyage</p>;', ["voyage:1", "voyage:1"]],
       ["a word away from the braces", "const x = <p>voyage box{n}box voyage</p>;", ["voyage:1", "voyage:1"]],
+      ["a word after & without a semicolon", "const x = <p>Sales&Voyage</p>;", ["voyage:1"]],
       ["a word in the run beside an entity", "const x = <p>&copy; Voyage &middot; 2026</p>;", ["voyage:1"]],
       ["a word beside an address", "const x = <p>voyage me@example.com voyage</p>;", ["voyage:1", "voyage:1"]],
       ["a word after an emoji", "const x = <p>\u26a0\ufe0fVoyage, \u2709\ufe0fShell log, voyage\u2714\ufe0f</p>;", ["voyage:1", "shell log:1", "voyage:1"]],
@@ -818,7 +845,7 @@ describe("family words", () => {
       expect(await found(`const x = <Box ${name}="A voyage" />;`)).toEqual(["voyage:1"]);
       expect(await found(`const x = { "${name}": "A voyage" };`)).toEqual(["voyage:1"]);
     });
-    it.each(["name", "value", "href", "className", "reason", "titles", "labelled", "Titled"])("does not read the attribute and the key %s", async (name) => {
+    it.each(["name", "value", "href", "className", "reason", "titles", "labelled", "Titled", "Heading", "Hint", "context", "entitle"])("does not read the attribute and the key %s", async (name) => {
       expect(await found(`const x = <Box ${name}="A voyage" />;`)).toEqual([]);
       expect(await found(`const x = { ${name}: "A voyage" };`)).toEqual([]);
     });
@@ -852,7 +879,7 @@ describe("family words", () => {
       ["an address with its signs as entities", 'const x = <p title="support&#64;voyage.example">https&#58;//example.org/voyage</p>;'],
       ["an entity in an address", "const x = <p>https://example.org/?a=1&amp;voyage=2</p>;"],
       ["an entity with a number that is no character", "const x = <p>&#99999999;Voyage</p>;"],
-      ["a phrase over another sign", "const x = <p>Shell - log, shell--log, shell, log, shell\u2011log, shell\u2013log</p>;"],
+      ["a phrase over another sign", "const x = <p>Shell - log, shell/log, shell.log, shell--log, shell, log, shell\u2011log, shell\u2013log</p>;"],
       ["a phrase over an address", "const x = <p>Shell @example/pack log, shell https://example.com log</p>;"],
       ["a phrase over braces", 'const x = <p>Shell {n} log, shell{" "}log</p>;'],
       ["a phrase over an element", "const x = <p>Shell <br /> log</p>;"],
@@ -871,7 +898,7 @@ describe("family words", () => {
       expect(await found(`const x = <p>Voyage${entity}{id}</p>;`)).toEqual([]);
     });
     it.each([
-      "&#9;", "&#32;", "&#8217;", "&#128640;", "&#xA;", "&#x20;", "&#x2019;", "&#x201C;", "&#x1F680;", "&R;", "&lt;", "&amp;", "&rsquo;", "&thetasym;", "&Harbourmaster;", "&Auml;", "&frac12;",
+      "&#9;", "&#32;", "&#8217;", "&#128640;", "&#xA;", "&#x20;", "&#x2019;", "&#x201C;", "&#x1F680;", "&R;", "&lt;", "&zwnj;", "&shy;", "&amp;", "&rsquo;", "&thetasym;", "&Harbourmaster;", "&Auml;", "&frac12;",
     ])("does not read a run with %s", async (entity) => {
       expect(await found(`const x = <p>Voyage${entity}Box</p>;`)).toEqual([]);
       expect(await found(`const x = <p>Box${entity}Voyage</p>;`)).toEqual([]);
