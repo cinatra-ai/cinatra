@@ -115,7 +115,7 @@ const taskOf = (run: Seeded) => `task-${run.runId}`;
 
 /** `resumed`: the answer belongs to no first dispatch. `says`: what the answer carries in place of the claim. `made`: the finished steps handed over a receipt of their work, and with "both" the inputs of a step too; "changed" are
  *  both with other values. */
-type Stop = { resumed?: boolean; leg?: number; key?: string; unsigned?: boolean; step?: string; task?: string; context?: string; names?: string | null; ofRun?: Partial<AgentRunRecord>; made?: "receipt" | "both" | "changed"; says?: Record<string, unknown>; state?: string };
+type Stop = { resumed?: boolean; leg?: number; key?: string; unsigned?: boolean; step?: string; task?: string; context?: string; names?: string | null; ofRun?: Partial<AgentRunRecord>; made?: "receipt" | "both" | "changed"; says?: Record<string, unknown>; state?: string; flow?: { mounted?: string; declared: string } };
 
 /** What the runtime signs for its waiting step. */
 function claimOf(run: Seeded, over: Stop = {}): { node: string; attestation: string } {
@@ -125,12 +125,28 @@ function claimOf(run: Seeded, over: Stop = {}): { node: string; attestation: str
   return { node, attestation: over.unsigned ? "" : `g1:${signature}` };
 }
 
-/** The runtime stops at the waiting step and answers the first dispatch with that task and the claim it signs. */
+/** The made-up flow with a further step `id`, among its steps or in a flow inside it. */
+function flowWith(id: string, inside = false): string {
+  const flow = JSON.parse(SOURCE) as { nodes: unknown[]; $referenced_components: Record<string, unknown> };
+  const step = { component_type: "InputMessageNode", id, name: "Your answer", outputs: [{ title: "answer", type: "string" }] };
+  const ref = { $component_ref: "added" };
+  if (inside) {
+    flow.nodes.push({ component_type: "FlowNode", id: "part", name: "Part", subflow: { component_type: "Flow", id: "part_flow", name: "Part", nodes: [ref], $referenced_components: { added: step } } });
+  } else {
+    flow.nodes.push(ref);
+    flow.$referenced_components.added = step;
+  }
+  return JSON.stringify(flow);
+}
+
+/** The runtime stops at the waiting step and answers the first dispatch with that task and the claim it signs. Unless `flow` says
+ *  otherwise, the step stands in the flow the runtime loaded and not in the file its author wrote. */
 async function stopAtWaitingStep(run: Seeded, over: Stop = {}): Promise<void> {
   await execution.handleFirstDispatchTaskState({
     runId: run.runId, authority: AUTHORITY, fromStatus: "running", leg: over.leg ?? 1, attemptGeneration: over.resumed ? undefined : 0,
     run: { ...(await store.readAgentRunById(run.runId))!, resetGeneration: 0, ...over.ofRun },
     task: stopTaskOf(run, over),
+    dispatchedFlow: over.flow ?? { mounted: SOURCE, declared: flowWith((over.says?.cinatra_gate_node as { node?: string } | undefined)?.node ?? claimOf(run, over).node) },
   });
 }
 
@@ -227,7 +243,7 @@ beforeEach(() => {
   vi.spyOn(jobs, "enqueueBackgroundJob").mockResolvedValue(undefined as never);
   const { reportComesAfterStop } = decisions;
   vi.spyOn(decisions, "reportComesAfterStop").mockImplementation((...args) =>
-    passing((watched) => (args[3] && args[3] !== dbMod.db ? (IN_MOVE[watched.moving ?? "none"]!) : watched.passed.length === 0 ? "first" : "last"),
+    passing((watched) => (args[2] && args[2] !== dbMod.db ? (IN_MOVE[watched.moving ?? "none"]!) : watched.passed.length === 0 ? "first" : "last"),
       () => reportComesAfterStop(...args)));
   const { runIsAtGeneration, transitionRunStatus } = transition;
   vi.spyOn(transition, "runIsAtGeneration").mockImplementation((...args) => passing(() => (args[1] ? "keeping" : "generation"), () => runIsAtGeneration(...args)));
@@ -386,6 +402,44 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
       expect(await runRow(run)).toEqual({ status: "pending_approval", error: null });
       expect([await decisionsOf(run), await gateTaskOf(run), failedEndsOf(run), await legEndOf(run)]).toEqual([[], [taskOf(run), taskOf(run)], 0, expect.any(Date)]);
       expect((await callRow(id))?.status).toBe("pending");
+    });
+
+  const AUTHORED = `${WAIT}${STEP}`;
+  it.each<[string, NonNullable<Stop["flow"]>]>([
+    ["its author wrote", { mounted: flowWith(AUTHORED), declared: flowWith(AUTHORED) }],
+    ["its author wrote in a flow inside the flow", { mounted: flowWith(AUTHORED, true), declared: flowWith(AUTHORED, true) }],
+    ["the loaded flow does not hold", { mounted: SOURCE, declared: SOURCE }],
+    ["may be its author's, for the author's file is not known", { declared: flowWith(AUTHORED) }],
+  ])("a pause at a step with the name of a waiting step that %s is no stop, with and without a waiting call: the run waits at it, with no decision, and the end of its leg is recorded", async (_name, flow) => {
+    for (const waiting of [false, true]) {
+      const run = await seedRun();
+      const id = waiting ? await leaveCall(run) : null;
+      await stopAtWaitingStep(run, { flow });
+      expect(await runRow(run)).toEqual({ status: "pending_approval", error: null });
+      expect([await decisionsOf(run), await gateTaskOf(run), failedEndsOf(run), await legEndOf(run)]).toEqual([[], [taskOf(run), taskOf(run)], 0, expect.any(Date)]);
+      if (id) expect((await callRow(id))?.status).toBe("pending");
+    }
+  });
+
+  it("a text or a value of the author that only says the name of the waiting step changes nothing: the run stops there", async () => {
+    const run = await seedRun();
+    const id = await leaveCall(run);
+    const named = (flow: string) => JSON.stringify({ ...JSON.parse(flow), description: AUTHORED, metadata: { id: AUTHORED } });
+    await stopAtWaitingStep(run, { flow: { mounted: named(SOURCE), declared: named(flowWith(AUTHORED)) } });
+    expect((await decisionsOf(run)).map((row) => [row.status, JSON.parse(row.surfaced_values as string)])).toEqual([["parked", { heldCallIds: [id], leg: 1 }]]);
+  });
+
+  const ROWS = [{ label: "Leg", input: "leg" }];
+  it.each<[string, unknown, typeof ROWS]>([["the number of the run's leg", 1, ROWS], ["a text", "left", ROWS], ["that number, but in no card row,", 1, []]])(
+    "the decision of a publishing step with the name of the waiting step is no stop, also when it holds %s as `leg`: the first report is told", async (_name, leg, declaredRows) => {
+      const run = await seedRun();
+      const id = await leaveCall(run);
+      await decisions.insertParkedDecision({ orgId: ORG, runId: run.runId, nodeId: AUTHORED, gateTaskId: `sent-${run.runId}`, a2aContextId: run.contextId,
+        surfacedValues: { leg }, declaredRows, attemptGeneration: 0 });
+      await admin.query(`UPDATE ${T("agent_run_publish_decisions")} SET status = 'released', decided_by = $2, decided_at = now() WHERE run_id = $1`, [run.runId, USER]);
+      await stopAtWaitingStep(run);
+      expect(await runRow(run)).toEqual({ status: "pending_approval", error: null });
+      expect((await decisionsOf(run)).map((row) => [row.status, JSON.parse(row.surfaced_values as string)])).toEqual([["released", { leg }], ["parked", { heldCallIds: [id], leg: 1 }]]);
     });
 
   it.each<[string, Stop, string]>([["does not say that the run waits", { state: "completed" }, "completed"], ["belongs to no first dispatch", { resumed: true }, "pending_approval"]])(

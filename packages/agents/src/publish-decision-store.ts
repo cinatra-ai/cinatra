@@ -218,7 +218,8 @@ export interface InsertParkedDecisionInput {
   gateTaskId: string;
   a2aContextId: string | null;
   surfacedValues: Record<string, unknown>;
-  /** The rows the dispatched plan declares for this node, kept with the decision; null or absent = not recorded. */
+  /** The rows the dispatched plan declares for this node, kept with the decision; null or absent = not recorded.
+   *  A publishing step always names them, if only as an empty list: a decision without any is a stop for held calls (cinatra#6469). */
   declaredRows?: ReadonlyArray<PublishDeclaredRow> | null;
   /** cinatra#4762: the reset generation of the attempt that reached the stop. The insert lands only while the run is at
    *  it and held at a gate (running or pending_approval), checked under a share lock on the run row in the insert's own
@@ -574,14 +575,15 @@ export async function readDecisionOfRun(runId: string, decisionId: string): Prom
   return row ? deserialize(row) : null;
 }
 
-/** Whether a report of the run's leg `leg` comes after a stop at a step whose name begins with `prefix`: the decision of a
- *  stop of that leg or of a later one is recorded, whatever its status (such a decision keeps its leg among its values), or
- *  the run is in another leg by now. `executor`: a transaction to read in. */
-export async function reportComesAfterStop(runId: string, prefix: string, leg: number, executor: Pick<typeof db, "execute"> = db): Promise<boolean> {
+/** Whether a report of the run's leg `leg` comes after a stop for held calls: the decision of a stop of that leg or of a
+ *  later one is recorded, whatever its status, or the run is in another leg by now. The decision of such a stop has no
+ *  card rows and keeps its leg among its values; the decision of a publishing step always has its rows, and what it keeps
+ *  is its author's, so it is not read. `executor`: a transaction to read in. */
+export async function reportComesAfterStop(runId: string, leg: number, executor: Pick<typeof db, "execute"> = db): Promise<boolean> {
   const d = agentRunPublishDecisions;
   const found = await executor.execute(sql`
-    SELECT 1 WHERE EXISTS (SELECT 1 FROM ${d} WHERE ${d.runId} = ${runId} AND starts_with(${d.nodeId}, ${prefix})
-        AND (${d.surfacedValues}::jsonb->>'leg')::integer >= ${leg})
+    SELECT 1 WHERE EXISTS (SELECT 1 FROM ${d} WHERE ${d.runId} = ${runId}
+        AND CASE WHEN ${d.declaredRows} IS NULL THEN (${d.surfacedValues}::jsonb->>'leg')::integer >= ${leg} END)
       OR EXISTS (SELECT 1 FROM ${agentRuns} WHERE ${agentRuns.id} = ${runId} AND ${agentRuns.executionLeg} IS DISTINCT FROM ${leg})`);
   return rowsOf(found).length > 0;
 }

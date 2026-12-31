@@ -14,8 +14,34 @@ import { runIsAtGeneration, transitionRunStatus } from "./run-transition";
 import { RunTransitionError } from "./run-status";
 import { updateAgentRunA2AContextId, type AgentRunRecord } from "./store";
 
-/** The name of the waiting step after the AI step `<step>` begins with this prefix. */
-export const HELD_CALLS_GATE_NODE_PREFIX = "cinatra_held_calls_gate__";
+/** The name of the waiting step after the AI step `<step>` begins with this prefix. An author may give a step such a name
+ *  too, so the name alone says nothing: see `isPlacedWaitingStep`. */
+const HELD_CALLS_GATE_NODE_PREFIX = "cinatra_held_calls_gate__";
+
+/** The flow a first dispatch was sent to: the file its author wrote, as the runtime found it (absent when the runtime does
+ *  not say), and the flow the runtime loaded, which also holds the steps it placed itself. */
+export type DispatchedFlow = { mounted?: string; declared: string };
+
+/** Whether the flow holds a component with this id, at any depth. A text that only says the id is none. */
+function holdsComponent(flow: string, id: string): boolean {
+  let found = false;
+  JSON.parse(flow, (_key, value: unknown) => {
+    const part = value as { component_type?: unknown; id?: unknown } | null;
+    if (typeof part?.component_type === "string" && part.id === id) found = true;
+    return value;
+  });
+  return found;
+}
+
+/**
+ * Whether `node` is a waiting step the runtime placed: the flow it loaded holds the step, and the file of its author does
+ * not. An author cannot write that. Every other step is the author's, whatever its name, and a pause there is an ordinary
+ * one; so is a step of a flow that is not known whole.
+ */
+export function isPlacedWaitingStep(node: string, flow: DispatchedFlow | undefined): boolean {
+  if (!node.startsWith(HELD_CALLS_GATE_NODE_PREFIX) || flow?.mounted === undefined) return false;
+  return holdsComponent(flow.declared, node) && !holdsComponent(flow.mounted, node);
+}
 
 /**
  * The ids of the calls that wait after the AI step `stepId` of the run's present attempt, in the order they were made.
@@ -100,7 +126,7 @@ export async function tellStopForHeldCalls(args: {
 }): Promise<"handled" | "changed-nothing"> {
   const { run, fromStatus, task, claim, attemptGeneration, authority } = args;
   /** Is this report late: a stop of its leg or of a later one is recorded, or the run is in another leg by now? */
-  const late = (tx?: typeof db) => reportComesAfterStop(run.id, HELD_CALLS_GATE_NODE_PREFIX, args.leg, tx);
+  const late = (tx?: typeof db) => reportComesAfterStop(run.id, args.leg, tx);
   const refuseIfLate = async (tx: typeof db) => {
     if (await late(tx)) throw new StopRefused("late");
   };

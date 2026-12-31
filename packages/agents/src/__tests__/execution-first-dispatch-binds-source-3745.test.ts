@@ -764,13 +764,23 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     expect(recordLegEnded).not.toHaveBeenCalled();
   });
 
+  /** The next dispatch goes to a flow with the step `cinatra_held_calls_gate__write`: placed by the runtime, or in the author's own file. */
+  const dispatchesTo = (written: boolean) => {
+    const flow = JSON.stringify({ component_type: "Flow", nodes: [{ component_type: "InputMessageNode", id: "cinatra_held_calls_gate__write" }] });
+    storeMock.selectWayflowRunStepToolPolicy.mockImplementationOnce(async (input: { contextId: string }) => ({
+      version: 1, contextId: input.contextId, source: flow, mountedSource: written ? flow : JSON.stringify({ component_type: "Flow", nodes: [] }),
+      sourceSha256: "a".repeat(64), executedSourceSha256: "b".repeat(64), declarationSourceSha256: "c".repeat(64),
+    }));
+  };
+
   // red-first-expect: Cannot find module '/src/run-held-calls'
   it("a stop for held calls that could be neither recorded nor ended leaves the run as it is, and the job fails", async () => {
     // cinatra#6469. The worker's own catch would end the run without a look at the stop.
     const heldCalls = await import("../run-held-calls");
     const told = vi.spyOn(heldCalls, "tellStopForHeldCalls").mockRejectedValueOnce(new heldCalls.StopReportNotEndedError(new Error("connection lost")));
+    dispatchesTo(false);
     sendTask.mockResolvedValueOnce({ id: "task-1", contextId: "ctx-1", kind: "task", status: { state: "input-required" },
-      history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: `${heldCalls.HELD_CALLS_GATE_NODE_PREFIX}write` } } }] } as never);
+      history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: "cinatra_held_calls_gate__write" } } }] } as never);
     await expect(runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-6469")).rejects.toBeInstanceOf(heldCalls.StopReportNotEndedError);
     expect(told).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ claim: { node: "cinatra_held_calls_gate__write", attestation: "" } }));
     const moves = vi.mocked(storeMock.transitionRunStatus as unknown as (...a: unknown[]) => unknown).mock.calls;
@@ -785,14 +795,32 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     const heldCalls = await import("../run-held-calls");
     const told = vi.spyOn(heldCalls, "tellStopForHeldCalls").mockResolvedValueOnce("handled");
     storeMock.readAgentRunById.mockResolvedValue(makeRun());
+    dispatchesTo(false);
     sendTask.mockResolvedValueOnce({ id: "task-1", kind: "task", status: { state: "input-required" },
-      history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: `${heldCalls.HELD_CALLS_GATE_NODE_PREFIX}write`, attestation: "g1:made-up" } } }] } as never);
+      history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: "cinatra_held_calls_gate__write", attestation: "g1:made-up" } } }] } as never);
     await runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-6469-context");
     const sent = (sendTask.mock.calls.at(-1)![0] as { message: { contextId: string } }).message.contextId;
     expect(sent).toMatch(/./);
     expect(told).toHaveBeenCalledTimes(1);
     expect(told.mock.calls[0]![0]).toMatchObject({ run: { a2aContextId: sent }, task: { id: "task-1" } });
     expect(told.mock.calls[0]![0].task.contextId).toBeUndefined();
+    told.mockRestore();
+  });
+
+  // red-first-expect: Cannot find module '/src/run-held-calls'
+  it("a pause at a step its author wrote is not told as a stop for held calls, although it has the name of one", async () => {
+    // cinatra#6469. The worker hands on both the author's file and the flow the runtime loaded.
+    const told = vi.spyOn(await import("../run-held-calls"), "tellStopForHeldCalls");
+    const log = await import("@cinatra-ai/agent-ui-protocol/server");
+    // The log hands back the prompt of this pause, so the run can wait at it.
+    vi.mocked(log.readLatestAgUiInterrupt).mockResolvedValueOnce({ schema: {}, xRenderer: "@example-org/notes-agent:review", values: {}, reviewTaskId: "wayflow-task-1" } as never);
+    dispatchesTo(true);
+    sendTask.mockResolvedValueOnce({ id: "task-1", contextId: "ctx-1", kind: "task", status: { state: "input-required" },
+      history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: "cinatra_held_calls_gate__write" } } }] } as never);
+    await runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-6469-authored");
+    expect(told).not.toHaveBeenCalled();
+    const moves = vi.mocked(storeMock.transitionRunStatus as unknown as (...a: unknown[]) => unknown).mock.calls;
+    expect(moves.at(-1)!.slice(1, 3)).toEqual(["running", "pending_approval"]);
     told.mockRestore();
   });
 

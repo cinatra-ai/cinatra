@@ -636,7 +636,7 @@ import {
   verifyGateNodeClaim,
 } from "@/lib/agent-run-token";
 import { assertNoOpenPublishDecision, holdRunAtPublishGate } from "./publish-decision-actions";
-import { HELD_CALLS_GATE_NODE_PREFIX, StopReportNotEndedError, tellStopForHeldCalls } from "./run-held-calls";
+import { isPlacedWaitingStep, StopReportNotEndedError, tellStopForHeldCalls, type DispatchedFlow } from "./run-held-calls";
 // cinatra#2566 — the lifecycle card REF CODEC only (node:crypto + the app
 // secret). Deliberately NOT the refetch resolver: importing that here would pull
 // the review-gate + verification store graph into the run executor to mint one
@@ -2422,15 +2422,15 @@ export function runAnswerText(
  * this function, for the resume roads that record; every other road calls `handleWayflowTaskState` itself and records nothing. When `leg` is present, the answer is final and the handler
  * RETURNS, this records that the leg ended (`recordExecutionLegEnded`); a throw records nothing.
  */
-export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateArgs & { leg?: number; mayRecordEnd?: () => boolean }): Promise<void> {
+export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateArgs & { leg?: number; mayRecordEnd?: () => boolean; dispatchedFlow?: DispatchedFlow }): Promise<void> {
   let receiptNotStored = false;
   let fromBeforeRetry = false;
   // cinatra#6469: the answer says that the run stands at the stop for held calls. Only a first dispatch names the
-  // generation of its attempt. Every other answer, one behind a waived review included, goes the way below.
+  // generation of its attempt, and the flow it was sent to, which tells that stop from a step of the author. Every other answer, one behind a waived review included, goes the way below.
   const { runId, run, fromStatus, task, authority, attemptGeneration } = args;
   const history = (task as { history?: ReadonlyArray<GateNodeHistoryMessage> }).history;
   const claim = attemptGeneration !== undefined && task.status?.state === "input-required" ? readGateNodeClaim(history) : null;
-  if (attemptGeneration !== undefined && claim?.node.startsWith(HELD_CALLS_GATE_NODE_PREFIX)) {
+  if (attemptGeneration !== undefined && claim && isPlacedWaitingStep(claim.node, args.dispatchedFlow)) {
     const told = await tellStopForHeldCalls({ run, fromStatus, task, claim, attemptGeneration, leg: args.leg ?? run.executionLeg ?? 0, authority,
       storeStepOutputs: async (refused) => {
         const write: StepSnapshotWriter = (row) => writeStepSnapshotRow(row, { attemptGeneration, refused });
@@ -5775,6 +5775,7 @@ async function runAgentBuilderExecutionJobInner(
       // runtime signed at a pause is then checked against the one that was sent.
       await handleFirstDispatchTaskState({ runId, run: { ...run, a2aContextId: dispatchContextId }, fromStatus: "running", task, authority: executionAuthority, leg: dispatchLeg,
         attemptGeneration: run.resetGeneration ?? 0,
+        dispatchedFlow: { mounted: policy.mountedSource, declared: policy.source },
         reviewWaiver: { executionAttemptId: currentDispatchRun.executionAttemptId } });
     } catch (err) {
       // #562: a bare `TypeError: fetch failed` from the sendTask transport
