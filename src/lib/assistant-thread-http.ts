@@ -3,10 +3,12 @@ import "server-only";
 import { upsertChatThreadInDatabase } from "@/lib/database";
 import {
   reconstructThreadPayload,
-  listAssistantThreadIdsWithDurableContent,
-  listAssistantThreadSummariesForOwnerInOrg,
   getAssistantThread,
 } from "@/lib/assistant-thread-store";
+import {
+  listAssistantThreadSummariesForAdmin,
+  listAssistantThreadSummariesForOwnerInOrg,
+} from "@/lib/assistant-thread-snapshot";
 import {
   isActorTeamMemberForChat,
   readChatThreadOwnershipById,
@@ -466,36 +468,23 @@ export async function handleListAssistantThreads(): Promise<Response> {
   // ZERO chat_threads reads. The durable-content gate, the #134 org+owner
   // scoping, the ownerless-quarantine and the team exclusion are all resolved
   // against the structured mirror.
-  let result: ThreadSummary[];
-  if (isAdmin) {
-    // Platform admin bypasses the org scope AND additionally sees the
-    // ownerless-quarantined legacy rows; team threads still live in the team
-    // panel. Enumerate the durable-content threads and resolve the ownership
-    // axes from the structured mirror row.
-    const admin: ThreadSummary[] = [];
-    for (const id of listAssistantThreadIdsWithDurableContent()) {
-      const t = getAssistantThread(id);
-      if (!t) continue;
-      const isOwn = !!t.ownerUserId && t.ownerUserId === userId;
-      const isOwnerless = !t.ownerUserId && !t.teamId;
-      if (!isOwn && !isOwnerless) continue; // another user's or a team thread — excluded
-      admin.push({ id: t.id, title: t.title ?? "", createdAt: t.createdAt, updatedAt: t.updatedAt });
-    }
-    result = admin;
-  } else if (activeOrgId) {
-    // Non-admin: the caller's own durable-content threads anchored to the acting
-    // org (team + ownerless + cross-org rows are excluded by the store op's
-    // owner+org predicate + durable-content EXISTS gate).
-    result = listAssistantThreadSummariesForOwnerInOrg(activeOrgId, userId, 200, { forOwner: true }).map((t) => ({
-      id: t.id,
-      title: t.title ?? "",
-      createdAt: t.createdAt,
-      updatedAt: t.updatedAt,
-    }));
-  } else {
-    // No active org — fail-closed to an empty list.
-    result = [];
-  }
+  // One awaited query in each case, so a slow database never stops the server (cinatra#9008).
+  const listed = isAdmin
+    ? // A platform administrator bypasses the org scope AND additionally sees the
+      // ownerless-quarantined legacy rows; team threads still live in the team panel.
+      await listAssistantThreadSummariesForAdmin(userId)
+    : activeOrgId
+      ? // Everyone else: the caller's own durable-content threads anchored to the
+        // acting org (team + ownerless + cross-org rows are excluded by the query).
+        await listAssistantThreadSummariesForOwnerInOrg(activeOrgId, userId, 200, { forOwner: true })
+      : // No active org — fail-closed to an empty list.
+        [];
+  const result: ThreadSummary[] = listed.map((t) => ({
+    id: t.id,
+    title: t.title ?? "",
+    createdAt: t.createdAt,
+    updatedAt: t.updatedAt,
+  }));
 
   // Sidebar ordering PINNED createdAt DESC (cinatra#1037 PR2 hardening) — the
   // legacy sidebar sorts by creation, never updated_at (that would be drift).

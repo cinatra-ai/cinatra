@@ -28,7 +28,9 @@ vi.mock("@/lib/better-auth-db", () => {
   };
   return { betterAuthDb: { select: () => chain }, betterAuthUsers: { id: "id" } };
 });
-vi.mock("@/lib/assistant-thread-store", () => ({ listAssistantThreadSummariesForOwnerInOrg: mocks.list }));
+// The synchronous store lists nothing: the list is an awaited read (cinatra#9008).
+vi.mock("@/lib/assistant-thread-store", () => ({ listAssistantThreadSummariesForOwnerInOrg: () => [] }));
+vi.mock("@/lib/assistant-thread-snapshot", () => ({ listAssistantThreadSummariesForOwnerInOrg: mocks.list }));
 vi.mock("@/components/layout/main", () => ({
   Main: ({ children }: { children: React.ReactNode }) => <main>{children}</main>,
 }));
@@ -47,7 +49,7 @@ async function shown() {
 }
 
 beforeEach(() => {
-  mocks.list.mockReset().mockReturnValue(
+  mocks.list.mockReset().mockResolvedValue(
     ["First chat", "Second chat"].map((title) => ({ id: title, title, updatedAt: "2026-12-27" })),
   );
 });
