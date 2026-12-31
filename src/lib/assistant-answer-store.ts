@@ -42,10 +42,9 @@ const TURNS = `${SCHEMA}."assistant_turns"`;
 const THREADS = `${SCHEMA}."assistant_threads"`;
 /** Later than now, by the milliseconds in the named parameter. */
 const inMs = (parameter: string) => `clock_timestamp() + ${parameter}::int * interval '1 millisecond'`;
-/** The conversation `$1` is still the checked one: the same owner `$2` and team `$3`. Its
- *  first save can have filled what was empty, and given it to the one who asks, `$4`. */
-const IS_CHECKED = `id = $1 AND COALESCE(owner_user_id = $2, $2::text IS NULL) AND COALESCE(team_id = $3, $3::text IS NULL)
-  AND (owner_user_id = $4 OR (owner_user_id, team_id) IS NOT DISTINCT FROM ($2::text, $3::text))`;
+/** The conversation `$1` is still the checked one, with the owner `$2` and the team `$3`, or
+ *  the one who asks, `$4`, owns it: its first save can have given it to them. */
+const IS_CHECKED = `id = $1 AND (owner_user_id = $4 OR (owner_user_id, team_id) IS NOT DISTINCT FROM ($2::text, $3::text))`;
 
 const run = (queries: Array<{ text: string; values: unknown[] }>) =>
   runPostgresQueriesAsync({ connectionString: getPostgresConnectionString(), queries });
