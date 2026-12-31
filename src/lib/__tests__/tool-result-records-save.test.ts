@@ -34,7 +34,7 @@ vi.mock("../../../packages/objects/src/classifier", () => ({
   classifyObject: async (rawData: Record<string, unknown>, _typeHint?: string, options?: unknown) => {
     held.push(options);
     return {
-      type: "@example/record:sent", confidence: 0.9, isNewType: false, normalizedData: { ...rawData },
+      type: "@example/records:sent", confidence: 0.9, isNewType: false, normalizedData: { ...rawData },
       inferredTypeName: null, inferredCategory: null, canonicalKeys: null,
     };
   },
@@ -45,8 +45,6 @@ vi.mock("../../../packages/objects/src/graphiti-client", () => ({
 }));
 /** Whether the type carries a dedicated claim, which the payload gate asks for. */
 let dedicated = true;
-/** The schema of the type as it is registered before each case: a note is required. */
-const original = vi.fn((data: unknown) => ({ success: typeof (data as { note?: unknown }).note === "string", data }));
 vi.mock("@/lib/objects/claim-activation-gate", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   typeHasActiveDedicatedClaim: () => dedicated,
@@ -81,7 +79,7 @@ vi.mock("@/lib/generated/extensions.server", () => ({
 vi.mock("@/lib/objects/artifact-claim-store", () => ({
   readArtifactTypeClaimsForOrg: () => [
     {
-      objectTypeId: "@example/record:sent",
+      objectTypeId: "@example/records:sent",
       extensionPackage: "@example/records",
       organizationId: null,
       claimKind: "dedicated",
@@ -101,9 +99,11 @@ import { actorContextToObjectsEnvelope } from "../../../packages/objects/src/obj
 
 import { objectTypeRegistry } from "../../../packages/objects/src/registry";
 
+import { registerParsedArtifactManifest } from "../../../packages/objects/src/integration/register-artifact-extensions";
+
 import { extensionMcpRegistry, registerExtensionMcpTool } from "@/lib/extension-mcp-registry";
 
-const TYPE = "@example/record:sent";
+const TYPE = "@example/records:sent";
 let note = "first";
 
 const person = (userId: string) => ({ userId, organizationId: "org-1" });
@@ -131,22 +131,37 @@ const read = (userId: string, objectId: string) =>
     mode: "agentic",
   } as never) as Promise<{ object: unknown }>;
 
+/** The type as an artifact pack declares it: its manifest, read by the artifact bridge. */
+const declare = () =>
+  registerParsedArtifactManifest(
+    {
+      accepts: { file: { mimeTypes: ["text/markdown"] } },
+      objectTypes: [{
+        type: TYPE,
+        claim: "dedicated",
+        schema: {
+          type: "object",
+          properties: { key: { type: "string" }, note: { type: "string" } },
+          required: ["note"],
+          "x-cinatra-identity": ["key"],
+        },
+      }],
+    },
+    "@example/records",
+  );
+
 beforeEach(() => {
   store.clear();
   note = "first";
   orgRole = "member";
   duringLookup = null;
   dedicated = true;
-  original.mockClear();
   installed = [{
     id: "iext-1", packageName: "@example/connector", organizationId: null, version: "1.0.0", status: "active",
     dependencies: [{ packageName: "@example/records", kind: "artifact" }], source: { type: "verdaccio", version: "1.0.0" },
   }];
   objectTypeRegistry.removeByPackage("@example/records");
-  objectTypeRegistry.register(
-    { type: TYPE, identityKey: (data: { key?: string }) => data.key ?? null, schema: { safeParse: original } } as never,
-    "@example/records",
-  );
+  declare();
   vi.spyOn(console, "warn").mockImplementation(() => {}).mockClear();
 });
 

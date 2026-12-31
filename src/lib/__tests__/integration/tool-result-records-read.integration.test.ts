@@ -34,7 +34,7 @@ vi.mock("@/lib/database", async (importOriginal) => {
 let installed: Array<Record<string, unknown>> = [];
 vi.mock("../../../../packages/objects/src/classifier", () => ({
   classifyObject: async (rawData: Record<string, unknown>) => ({
-    type: "@example/record:sent", confidence: 0.9, isNewType: false, normalizedData: { ...rawData },
+    type: "@example/records:sent", confidence: 0.9, isNewType: false, normalizedData: { ...rawData },
     inferredTypeName: null, inferredCategory: null, canonicalKeys: null,
   }),
 }));
@@ -68,7 +68,7 @@ vi.mock("@/lib/generated/extensions.server", () => ({
 vi.mock("@/lib/objects/artifact-claim-store", () => ({
   readArtifactTypeClaimsForOrg: () => [
     {
-      objectTypeId: "@example/record:sent",
+      objectTypeId: "@example/records:sent",
       extensionPackage: "@example/records",
       organizationId: null,
       claimKind: "dedicated",
@@ -88,9 +88,11 @@ import { actorContextToObjectsEnvelope } from "../../../../packages/objects/src/
 
 import { objectTypeRegistry } from "../../../../packages/objects/src/registry";
 
+import { registerParsedArtifactManifest } from "../../../../packages/objects/src/integration/register-artifact-extensions";
+
 import { extensionMcpRegistry, registerExtensionMcpTool } from "@/lib/extension-mcp-registry";
 
-const TYPE = "@example/record:sent";
+const TYPE = "@example/records:sent";
 let note = "first";
 
 const person = (userId: string) => ({ userId, organizationId: "org-1" });
@@ -121,6 +123,25 @@ const SCHEMA = "cinatra_test_tool_records";
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 const HAS_REAL_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
 
+/** The type as an artifact pack declares it: its manifest, read by the artifact bridge. */
+const declare = () =>
+  registerParsedArtifactManifest(
+    {
+      accepts: { file: { mimeTypes: ["text/markdown"] } },
+      objectTypes: [{
+        type: TYPE,
+        claim: "dedicated",
+        schema: {
+          type: "object",
+          properties: { key: { type: "string" }, note: { type: "string" } },
+          required: ["note"],
+          "x-cinatra-identity": ["key"],
+        },
+      }],
+    },
+    "@example/records",
+  );
+
 beforeEach(() => {
   note = randomUUID();
   installed = [{
@@ -128,10 +149,7 @@ beforeEach(() => {
     dependencies: [{ packageName: "@example/records", kind: "artifact" }], source: { type: "verdaccio", version: "1.0.0" },
   }];
   objectTypeRegistry.removeByPackage("@example/records");
-  objectTypeRegistry.register(
-    { type: TYPE, identityKey: (data: { key?: string }) => data.key ?? null, schema: { safeParse: (data: unknown) => ({ success: true, data }) } } as never,
-    "@example/records",
-  );
+  declare();
   vi.spyOn(console, "warn").mockImplementation(() => {}).mockClear();
 });
 
