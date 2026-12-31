@@ -24,8 +24,8 @@ const readChatThreadOwnershipById = vi.fn();
 const isActorTeamMemberForChat = vi.fn();
 const createAssistantThread = vi.fn();
 const getAssistantThread = vi.fn();
-const appendAssistantTurn = vi.fn();
-const updateAssistantTurn = vi.fn();
+const claimAnswer = vi.fn();
+const endAnswer = vi.fn();
 const touchAssistantThread = vi.fn();
 const xaddRunEvent = vi.fn();
 const expireRunStream = vi.fn();
@@ -83,11 +83,15 @@ vi.mock("@/lib/chat-thread-store", () => ({
   readChatThreadOwnershipById: (id: string) => readChatThreadOwnershipById(id),
   isActorTeamMemberForChat: (t: string, u: string) => isActorTeamMemberForChat(t, u),
 }));
+vi.mock("@/lib/assistant-answer-store", () => ({
+  ANSWER_RENEW_MS: 3_000,
+  claimAnswer: (...a: unknown[]) => claimAnswer(...a),
+  renewAnswer: async () => true,
+  endAnswer: (...a: unknown[]) => endAnswer(...a),
+}));
 vi.mock("@/lib/assistant-thread-store", () => ({
   createAssistantThread: (...a: unknown[]) => createAssistantThread(...a),
   getAssistantThread: (id: string) => getAssistantThread(id),
-  appendAssistantTurn: (...a: unknown[]) => appendAssistantTurn(...a),
-  updateAssistantTurn: (...a: unknown[]) => updateAssistantTurn(...a),
   touchAssistantThread: (id: string) => touchAssistantThread(id),
   freezeAssistantThreadAssignmentScopeIfAbsent: (...a: unknown[]) =>
     freezeAssistantThreadAssignmentScopeIfAbsent(...a),
@@ -151,7 +155,8 @@ beforeEach(() => {
   readChatThreadOwnershipById.mockReturnValue(null);
   getAssistantThread.mockReturnValue(null);
   createAssistantThread.mockImplementation((input: Record<string, unknown>) => input);
-  appendAssistantTurn.mockImplementation((input: Record<string, unknown>) => ({ id: "turn-1", ...input }));
+  claimAnswer.mockResolvedValue({ kind: "started", runId: "run-1", turnId: "turn-1" });
+  endAnswer.mockResolvedValue(true);
   xaddRunEvent.mockResolvedValue("1-0");
   expireRunStream.mockResolvedValue(undefined);
   runChatTurn.mockImplementation(async (args: { send: (e: string, d: unknown) => void }) => {
@@ -215,7 +220,7 @@ describe("POST /api/assistants/chat — the assistant selector (cinatra#1823)", 
     );
     expect(res.status).toBe(404);
     expect(runAssistantTurn).not.toHaveBeenCalled();
-    expect(appendAssistantTurn).not.toHaveBeenCalled();
+    expect(claimAnswer).not.toHaveBeenCalled();
   });
 
   it("404s a handle whose config is unresolvable/corrupt (fail-closed, no Cinatra fallback)", async () => {
@@ -274,14 +279,14 @@ describe("POST /api/assistants/chat — authorization", () => {
     getAuthSession.mockResolvedValue(null);
     const res = await POST(chatReq({ threadId: "th1", messages: [] }));
     expect(res.status).toBe(401);
-    expect(appendAssistantTurn).not.toHaveBeenCalled();
+    expect(claimAnswer).not.toHaveBeenCalled();
   });
 
   it("403s a cross-user personal thread and never binds a turn", async () => {
     readChatThreadOwnershipById.mockReturnValue({ ownerUserId: "someone-else", teamId: null });
     const res = await POST(chatReq({ threadId: "th1", messages: [] }));
     expect(res.status).toBe(403);
-    expect(appendAssistantTurn).not.toHaveBeenCalled();
+    expect(claimAnswer).not.toHaveBeenCalled();
     expect(runChatTurn).not.toHaveBeenCalled();
   });
 
@@ -294,7 +299,7 @@ describe("POST /api/assistants/chat — authorization", () => {
       const res = await POST(chatReq({ threadId: "th1", messages: [] }));
       expect(res.status).toBe(403);
       expect(createAssistantThread).not.toHaveBeenCalled();
-      expect(appendAssistantTurn).not.toHaveBeenCalled();
+      expect(claimAnswer).not.toHaveBeenCalled();
     });
 
     it("403s a chat that appears between the two reads", async () => {
@@ -302,7 +307,7 @@ describe("POST /api/assistants/chat — authorization", () => {
       const res = await POST(chatReq({ threadId: "th1", messages: [] }));
       expect(res.status).toBe(403);
       expect(createAssistantThread).not.toHaveBeenCalled();
-      expect(appendAssistantTurn).not.toHaveBeenCalled();
+      expect(claimAnswer).not.toHaveBeenCalled();
     });
 
     it("403s a chat that takes the id before the new one is written", async () => {
@@ -312,7 +317,7 @@ describe("POST /api/assistants/chat — authorization", () => {
       });
       const res = await POST(chatReq({ threadId: "th1", messages: [] }));
       expect(res.status).toBe(403);
-      expect(appendAssistantTurn).not.toHaveBeenCalled();
+      expect(claimAnswer).not.toHaveBeenCalled();
     });
 
     it("still starts a turn in a chat of a team", async () => {
@@ -322,7 +327,7 @@ describe("POST /api/assistants/chat — authorization", () => {
       expect(res.status).toBe(200);
       await readSse(res);
       expect(createAssistantThread).not.toHaveBeenCalled();
-      expect(appendAssistantTurn).toHaveBeenCalledTimes(1);
+      expect(claimAnswer).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -398,7 +403,7 @@ describe("POST /api/assistants/chat — bound-provider unavailability (F10)", ()
     // No silent hop: the rejection happens before any producer runs.
     expect(runChatTurn).not.toHaveBeenCalled();
     expect(runAssistantTurn).not.toHaveBeenCalled();
-    expect(appendAssistantTurn).not.toHaveBeenCalled();
+    expect(claimAnswer).not.toHaveBeenCalled();
   });
 
   // The naming makes the body PRIVILEGED configuration, so the guard has to sit
@@ -447,16 +452,37 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
     // No bespoke frame names on the wire.
     expect(body).not.toContain("event: text");
     // Turn row bound with the run pointer, finalized completed, stream TTL'd.
-    expect(appendAssistantTurn).toHaveBeenCalledWith(
-      expect.objectContaining({ threadId: "th1", role: "assistant", status: "running", runId: expect.any(String) }),
-    );
+    expect(claimAnswer).toHaveBeenCalledWith(expect.objectContaining({ threadId: "th1", assistantUserId: null }));
     // Terminal finalize now ALSO persists the durable per-turn content
     // (cinatra#1037 P5.6 drop-history PR1 EXPAND) alongside the status.
-    expect(updateAssistantTurn).toHaveBeenCalledWith("turn-1", {
+    expect(endAnswer).toHaveBeenCalledWith({
+      runId: "run-1",
       status: "completed",
       content: expect.objectContaining({ format: "assistant-turn-v1", role: "assistant", content: "Hi there" }),
     });
     expect(expireRunStream).toHaveBeenCalledTimes(1);
+  });
+
+  type Owner = { ownerUserId: string | null; teamId: string | null };
+  it.each<[string, Owner | null, Owner | null, Owner]>([
+    ["of the caller", { ownerUserId: "user-1", teamId: null }, null, { ownerUserId: "user-1", teamId: null }],
+    ["of a team", { ownerUserId: null, teamId: "team-9" }, null, { ownerUserId: null, teamId: "team-9" }],
+    ["without an owner", { ownerUserId: null, teamId: null }, null, { ownerUserId: null, teamId: null }],
+    ["that is new", null, null, { ownerUserId: "user-1", teamId: null }],
+    ["that another request made first", null, { ownerUserId: null, teamId: "team-9" }, { ownerUserId: null, teamId: "team-9" }],
+  ])("tells the claim whose conversation was checked, and who asks: one %s (cinatra#7964)", async (_name, stored, first, checked) => {
+    readChatThreadOwnershipById.mockReturnValue(stored);
+    getAssistantThread.mockReturnValue(stored);
+    isActorTeamMemberForChat.mockReturnValue(true);
+    if (first) {
+      isPlatformAdmin.mockReturnValue(true);
+      createAssistantThread.mockImplementation(() => {
+        getAssistantThread.mockReturnValue(first);
+        throw new Error("duplicate key");
+      });
+    }
+    await readSse(await POST(chatReq({ threadId: "th1", messages: [{ role: "user", content: "hi" }] })));
+    expect(claimAnswer.mock.calls.map(([asked]) => [asked.checked, asked.askedBy])).toEqual([[checked, "user-1"]]);
   });
 
   it("names its run in a header, and the page reads the log of that run when no event reached it", async () => {
@@ -471,8 +497,7 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
     const { message, status } = await streamAssistantTurn({
       threadId: "th1", messages: [], signal: new AbortController().signal, onState: () => {},
     }).finally(() => vi.unstubAllGlobals());
-    const { runId } = appendAssistantTurn.mock.calls[0][0];
-    expect(asks).toEqual(["/api/assistants/chat", `/api/assistants/runs/${runId}/stream`]);
+    expect(asks).toEqual(["/api/assistants/chat", "/api/assistants/runs/run-1/stream"]);
     expect([message.content, status]).toEqual(["Hi there", "finished"]);
   });
 
@@ -484,7 +509,8 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
     const res = await POST(chatReq({ threadId: "th1", messages: [{ role: "user", content: "hi" }] }));
     const body = await readSse(res);
     expect(body.match(/"type":"RUN_FINISHED"/g)).toHaveLength(1);
-    expect(updateAssistantTurn).toHaveBeenCalledWith("turn-1", {
+    expect(endAnswer).toHaveBeenCalledWith({
+      runId: "run-1",
       status: "completed",
       content: expect.objectContaining({ format: "assistant-turn-v1", content: "explicit dispatch path" }),
     });
@@ -496,7 +522,7 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
     const body = await readSse(res);
     expect(body).toContain('"type":"RUN_ERROR"');
     expect(body).toContain("runtime exploded");
-    expect(updateAssistantTurn).toHaveBeenCalledWith("turn-1", { status: "error" });
+    expect(endAnswer).toHaveBeenCalledWith({ runId: "run-1", status: "error" });
   });
 
   it("a durable publish failure aborts the run, delivers a synthetic RUN_ERROR, and errors the turn", async () => {
@@ -516,8 +542,8 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
     expect(body).toContain('"type":"RUN_ERROR"');
     expect(body).toContain("The assistant stream failed");
     // The page did not get the text, so the row is the only place that has it (cinatra#7964).
-    expect(updateAssistantTurn.mock.calls).toEqual([
-      ["turn-1", { status: "error", content: expect.objectContaining({ content: "never lands" }) }],
+    expect(endAnswer.mock.calls).toEqual([
+      [{ runId: "run-1", status: "error", content: expect.objectContaining({ content: "never lands" }) }],
     ]);
     expect(expireRunStream).toHaveBeenCalledTimes(1);
     expect(sawAbort).toBe(true);
@@ -533,7 +559,8 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
     expect(body).toContain('"type":"RUN_ERROR"');
     // An error terminal after partial content still persists the durable content
     // produced so far (PR1 EXPAND).
-    expect(updateAssistantTurn).toHaveBeenCalledWith("turn-1", {
+    expect(endAnswer).toHaveBeenCalledWith({
+      runId: "run-1",
       status: "error",
       content: expect.objectContaining({ format: "assistant-turn-v1", content: "partial" }),
     });

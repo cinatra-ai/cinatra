@@ -22,8 +22,8 @@ const readChatThreadOwnershipById = vi.fn();
 const createAssistantThread = vi.fn();
 const getAssistantThread = vi.fn();
 const bindThreadContainerIfUnbound = vi.fn();
-const appendAssistantTurn = vi.fn();
-const updateAssistantTurn = vi.fn();
+const claimAnswer = vi.fn();
+const endAnswer = vi.fn();
 const touchAssistantThread = vi.fn();
 const xaddRunEvent = vi.fn();
 const expireRunStream = vi.fn();
@@ -77,6 +77,12 @@ vi.mock("@/lib/chat-thread-store", () => ({
   readChatThreadOwnershipById: (id: string) => readChatThreadOwnershipById(id),
   isActorTeamMemberForChat: () => false,
 }));
+vi.mock("@/lib/assistant-answer-store", () => ({
+  ANSWER_RENEW_MS: 3_000,
+  claimAnswer: (...a: unknown[]) => claimAnswer(...a),
+  renewAnswer: async () => true,
+  endAnswer: (...a: unknown[]) => endAnswer(...a),
+}));
 vi.mock("@/lib/assistant-thread-store", () => ({
   createAssistantThread: (...a: unknown[]) => createAssistantThread(...a),
   getAssistantThread: (id: string) => getAssistantThread(id),
@@ -85,8 +91,6 @@ vi.mock("@/lib/assistant-thread-store", () => ({
   // bind, for a row this request did not create. Inert here; this suite is
   // about the container binding.
   freezeAssistantThreadAssignmentScopeIfAbsent: () => false,
-  appendAssistantTurn: (...a: unknown[]) => appendAssistantTurn(...a),
-  updateAssistantTurn: (...a: unknown[]) => updateAssistantTurn(...a),
   touchAssistantThread: (id: string) => touchAssistantThread(id),
 }));
 // The REAL container gate, with only its two data sources injected.
@@ -172,7 +176,8 @@ beforeEach(() => {
   getAssistantThread.mockReturnValue(null);
   createAssistantThread.mockImplementation((input: Record<string, unknown>) => input);
   bindThreadContainerIfUnbound.mockReturnValue({ kind: "bound" });
-  appendAssistantTurn.mockImplementation((i: Record<string, unknown>) => ({ id: "turn-1", ...i }));
+  claimAnswer.mockResolvedValue({ kind: "started", runId: "run-1", turnId: "turn-1" });
+  endAnswer.mockResolvedValue(true);
   xaddRunEvent.mockResolvedValue("1-0");
   expireRunStream.mockResolvedValue(undefined);
   readVisibleRegistry.mockResolvedValue([
@@ -238,7 +243,7 @@ describe("the container a new thread is bound to", () => {
     expect(await res.json()).toEqual({ error: "Assistant not found" });
     expect(createAssistantThread).not.toHaveBeenCalled();
     expect(bindThreadContainerIfUnbound).not.toHaveBeenCalled();
-    expect(appendAssistantTurn).not.toHaveBeenCalled();
+    expect(claimAnswer).not.toHaveBeenCalled();
   });
 
   it("an UNAUTHORIZED instance 404s and persists nothing", async () => {
@@ -295,18 +300,18 @@ describe("the MIRROR-WON ordering (the field's normal one)", () => {
     );
   });
 
-  it("binds BEFORE the turn row is appended — so a first turn that fails afterwards still leaves a bound thread", async () => {
+  it("binds BEFORE the answer is claimed — so a first turn that fails afterwards still leaves a bound thread", async () => {
     await run(turn);
     const bindOrder = bindThreadContainerIfUnbound.mock.invocationCallOrder[0]!;
-    const appendOrder = appendAssistantTurn.mock.invocationCallOrder[0]!;
-    expect(bindOrder).toBeLessThan(appendOrder);
+    const claimOrder = claimAnswer.mock.invocationCallOrder[0]!;
+    expect(bindOrder).toBeLessThan(claimOrder);
   });
 
   it("a REFUSED bind does not fail the turn — the row stays exactly as unbound as it is today, where the #2649 backstop still reaches it", async () => {
     bindThreadContainerIfUnbound.mockReturnValue({ kind: "refused-ineligible" });
     const res = await run(turn);
     expect(res.status).toBe(200);
-    expect(appendAssistantTurn).toHaveBeenCalled();
+    expect(claimAnswer).toHaveBeenCalled();
   });
 
   it("an ALREADY-BOUND thread is left in the home it has — a later turn is a producer change, never a re-homing", async () => {

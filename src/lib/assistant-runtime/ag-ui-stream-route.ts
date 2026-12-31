@@ -1,9 +1,7 @@
 import "server-only";
 
-import { randomUUID } from "node:crypto";
-import { type AnswerProducer, LOG_EVENT_MS, runAnswer, streamFailed } from "@/lib/assistant-runtime/answer-run";
+import { type AnswerProducer, LOG_EVENT_MS, startAnswer, streamFailed } from "@/lib/assistant-runtime/answer-run";
 import {
-  appendAssistantTurn,
   bindThreadContainerIfUnbound,
   createAssistantThread,
   freezeAssistantThreadAssignmentScopeIfAbsent,
@@ -50,6 +48,10 @@ const RUN_ID_HEADER = "X-Cinatra-Run-Id";
 const READ_AGAIN_MS = 1_000;
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/** Whose conversation the caller was allowed to write in. The claim of the answer checks it
+ *  again (cinatra#7964). */
+type CheckedOwner = { ownerUserId: string | null; teamId: string | null };
+
 /** The answer to a refused start, unless the caller gives another one. */
 const FORBIDDEN = { status: 403, error: "Forbidden" };
 
@@ -63,7 +65,7 @@ function mayStartTurn(
 }
 
 export type ThreadAuthorization =
-  | { ok: true; mirrorOrgId: string | null; needsStructuredRow: boolean }
+  | { ok: true; mirrorOrgId: string | null; needsStructuredRow: boolean; checked: CheckedOwner }
   | { ok: false; status: number; error: string };
 
 /** Authorize the caller against the thread's PERSISTED ownership axes (the
@@ -86,6 +88,7 @@ export function authorizeThreadForTurn(params: {
         ok: true,
         mirrorOrgId: sessionOrgId,
         needsStructuredRow: getAssistantThread(threadId) === null,
+        checked: legacy,
       };
     }
     if (legacy.teamId) {
@@ -99,6 +102,7 @@ export function authorizeThreadForTurn(params: {
         ok: true,
         mirrorOrgId: null,
         needsStructuredRow: getAssistantThread(threadId) === null,
+        checked: legacy,
       };
     }
     // Legacy unowned thread — grandfathered writable (save-route parity).
@@ -106,6 +110,7 @@ export function authorizeThreadForTurn(params: {
       ok: true,
       mirrorOrgId: null,
       needsStructuredRow: getAssistantThread(threadId) === null,
+      checked: legacy,
     };
   }
 
@@ -118,18 +123,18 @@ export function authorizeThreadForTurn(params: {
   const structured = getAssistantThread(threadId);
   if (structured) {
     if (!mayStartTurn(structured, callerId, isAdmin)) return { ok: false, ...FORBIDDEN };
-    return { ok: true, mirrorOrgId: sessionOrgId, needsStructuredRow: false };
+    return { ok: true, mirrorOrgId: sessionOrgId, needsStructuredRow: false, checked: structured };
   }
 
   // Absent everywhere — a brand-new /chat-initiated personal thread; the
   // caller claims it.
-  return { ok: true, mirrorOrgId: sessionOrgId, needsStructuredRow: true };
+  return { ok: true, mirrorOrgId: sessionOrgId, needsStructuredRow: true, checked: { ownerUserId: callerId, teamId: null } };
 }
 
 /**
  * Stream one assistant turn over the unified AG-UI wire. Binds the thread's
- * structured row (TOCTOU-safe), appends the `assistant_turns` row, lets
- * `runAnswer` drive `runProducer` into the durable Redis-Streams log and store
+ * structured row (TOCTOU-safe), lets `startAnswer` claim the place in the
+ * conversation, drive `runProducer` into the durable Redis-Streams log and store
  * the end of the answer, and streams THE LOG back as SSE (each frame carrying
  * the Redis entry id as the S1 resume cursor). Returns the streaming Response.
  *
@@ -144,6 +149,7 @@ export async function streamAgUiChatTurn(params: {
   /** From the caller's `authorizeThreadForTurn` result. */
   mirrorOrgId: string | null;
   needsStructuredRow: boolean;
+  checked: CheckedOwner;
   /**
    * The SERVER-RESOLVED container this turn's thread is homed in
    * (cinatra#2650) — the thread's `assistant_package` (+ optional instance
@@ -226,6 +232,7 @@ export async function streamAgUiChatTurn(params: {
   // as part of its atomic INSERT (no separate write to fail, no window), and
   // every other path falls through to ONE conditional set-once bind below.
   let createdHere = false;
+  let { checked } = params;
   if (needsStructuredRow) {
     try {
       createAssistantThread({
@@ -248,13 +255,14 @@ export async function streamAgUiChatTurn(params: {
       const winner = getAssistantThread(threadId);
       if (!winner) {
         // Not a lost race — the create itself failed. Fail loud instead of
-        // letting appendAssistantTurn hit the FK with no thread row.
+        // letting the claim find no conversation.
         return Response.json({ error: "Could not bind the chat thread." }, { status: 500 });
       }
       if (!mayStartTurn(winner, userId, isAdmin)) {
         const { error, status } = params.refusal ?? FORBIDDEN;
         return Response.json({ error }, { status });
       }
+      checked = winner;
     }
   }
   if (!createdHere) {
@@ -284,15 +292,33 @@ export async function streamAgUiChatTurn(params: {
     // to do for it.
     freezeAssistantThreadAssignmentScopeIfAbsent(threadId);
   }
-  const runId = randomUUID();
-  const turn = appendAssistantTurn({
+  // The run claims the answer, and stores its end itself (cinatra#7964). This response only
+  // reads the log. It also tells the run that its page went away, so that the
+  // in-flight work stops (#503 — legacy-parity lifecycle).
+  const run = await startAnswer({
     threadId,
-    runId,
+    checked,
+    askedBy: userId,
     assistantUserId: params.producerAssistantUserId ?? null,
-    role: "assistant",
-    status: "running",
+    signal: request.signal,
+    produce: runProducer,
+  }).catch((err: unknown) => {
+    if (request.signal.aborted) return null;
+    throw err;
   });
-  touchAssistantThread(threadId);
+  // The page went away while it waited for its turn: nobody reads this.
+  if (run === null) return new Response(null, { status: 499 });
+  if (run.kind === "gone") return Response.json({ error: "Not found" }, { status: 404 });
+  if (run.kind === "taken") {
+    return Response.json({ error: "Another answer is still running in this conversation." }, { status: 409 });
+  }
+  const { runId } = run;
+  try {
+    touchAssistantThread(threadId);
+  } catch (err) {
+    // The answer runs already. Only the place of the conversation in the list is old.
+    console.error(`[assistants/chat] thread ${threadId} was not touched:`, err);
+  }
 
   // Mint the DISTINCT run-bound resume token NOW (the runId exists) so it rides
   // the turn response header for the cross-origin embed. Only the broker-auth
@@ -309,10 +335,6 @@ export async function streamAgUiChatTurn(params: {
     }
   }
 
-  // The run stores the end of its answer itself (cinatra#7964). This response only
-  // reads the log. It also tells the run that its page went away, so that the
-  // in-flight work stops (#503 — legacy-parity lifecycle).
-  const run = runAnswer({ threadId, turnId: turn.id, runId, produce: runProducer });
   // Ends the reading of the log.
   const tailAbort = new AbortController();
   const tail = tailAbort.signal;
@@ -342,7 +364,7 @@ export async function streamAgUiChatTurn(params: {
       const onAbort = (): void => {
         // The request went away without the stream's cancel() firing — stop
         // the run too (never rely on cancel() alone; #503 parity).
-        run.abort(new Error("assistant chat request aborted"));
+        run.leave(new Error("assistant chat request aborted"));
         finish();
       };
       if (request.signal.aborted) onAbort();
@@ -392,7 +414,7 @@ export async function streamAgUiChatTurn(params: {
       // Client went away (refresh / navigation / stop). Abort the run so it
       // stops promptly instead of burning metered work unheard — byte-parity
       // with the legacy POST /api/chat lifecycle (#503).
-      run.abort(reason instanceof Error ? reason : new Error("assistant chat stream cancelled"));
+      run.leave(reason instanceof Error ? reason : new Error("assistant chat stream cancelled"));
       tailAbort.abort();
     },
   });
