@@ -140,7 +140,19 @@ export async function verifyRunToken(
 // claim `{ node, attestation: "g1:<hex>" }` over
 // "g1\n<contextId>\n<taskId>\n<nodeId>" on the pause's last message.
 //
-// The version prefixes (`s1`, `s2`, `g1`) are distinct from the context-resolution
+// THE STOP FOR HELD CALLS, `h1` (cinatra#6469). The runtime tells its OWN stop after
+// an AI step that left calls for a person by the same claim in the same place, with
+// the id of that AI STEP as `node` and another form of signature:
+//
+//   { "node": "<nodeId>", "attestation": "h1:<hex>" }
+//   hex = HMAC-SHA256(key, "h1\n<contextId>\n<taskId>\n<nodeId>"), 64 characters
+//
+// The key and the material are UTF-8, the material's four parts are joined by one line feed (0x0A) each, and
+// nothing follows the node id. Only this form says that the runtime itself stopped the
+// run: a pause at a step of the author is signed `g1` or not at all, whatever the step
+// is called. No runtime signs `h1` yet.
+//
+// The version prefixes (`s1`, `s2`, `g1`, `h1`) are distinct from the context-resolution
 // pair's (`v1`, `v2`), so material signed for one purpose never verifies for
 // another. The model never holds, sees or chooses the step: only these three
 // verifiers turn a signed value into a step id. The `s1` and `g1` verifiers
@@ -165,7 +177,7 @@ const RUN_STEP_ATTESTATION_SKEW_MS = 60_000;
 const RUN_STEP_ATTESTATION_MAX_FUTURE_MS = 600_000;
 
 const RUN_STEP_ATTESTATION_PATTERN = /^s1:([0-9]+):([0-9a-fA-F]+)$/;
-const GATE_NODE_CLAIM_PATTERN = /^g1:([0-9a-fA-F]+)$/;
+const GATE_NODE_CLAIM_PATTERN = /^(g1|h1):([0-9a-fA-F]+)$/;
 
 function nonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
@@ -221,18 +233,20 @@ export function verifyRunStepAttestation(input: {
 }
 
 /**
- * Verify a recorded pause claim `{ node, attestation: "g1:<hex>" }` for the
+ * Verify a recorded pause claim `{ node, attestation: "<form>:<hex>" }` for the
  * gate task it was recorded for. Answers the verified node id, or null for a
- * missing key, context id or task id, a claim of any other shape, or a
- * signature that does not verify over (contextId, taskId, node).
+ * missing key, context id or task id, a claim of any other shape or form, or a
+ * signature that does not verify over (contextId, taskId, node). `form` is `g1`,
+ * a pause at a step, unless the caller asks for `h1`, the stop for held calls.
  */
 export function verifyGateNodeClaim(input: {
   key: string | null | undefined;
   contextId: string | null | undefined;
   taskId: string | null | undefined;
   claim: unknown;
+  form?: "g1" | "h1";
 }): string | null {
-  const { key, contextId, taskId, claim } = input;
+  const { key, contextId, taskId, claim, form = "g1" } = input;
   if (!nonEmptyString(key) || !nonEmptyString(contextId) || !nonEmptyString(taskId)) {
     return null;
   }
@@ -240,9 +254,14 @@ export function verifyGateNodeClaim(input: {
   const { node, attestation } = claim as { node?: unknown; attestation?: unknown };
   if (!nonEmptyString(node) || !nonEmptyString(attestation)) return null;
   const match = GATE_NODE_CLAIM_PATTERN.exec(attestation);
-  if (!match) return null;
-  const expected = hmacHex(key, `g1\n${contextId}\n${taskId}\n${node}`);
-  return hexEquals(match[1]!, expected) ? node : null;
+  if (!match || match[1] !== form) return null;
+  const expected = hmacHex(key, `${form}\n${contextId}\n${taskId}\n${node}`);
+  return hexEquals(match[2]!, expected) ? node : null;
+}
+
+/** Whether a pause claims to be the stop for held calls. It says nothing about the signature: verify the claim. */
+export function claimsStopForHeldCalls(claim: { attestation: string } | null): boolean {
+  return claim?.attestation.startsWith("h1") === true;
 }
 
 // cinatra#3745: the s2 pair binds the step to the source of the assistant that

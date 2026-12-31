@@ -575,12 +575,14 @@ export async function resolveLatestWayflowGateTaskId(
 /**
  * cinatra#3745 — the step of the flow that paused a run at a gate, as the flow
  * runtime signed it: `{ node, attestation }`, where `attestation` is
- * `g1:<hex>` over (context id, gate task id, node id) with the runtime's
+ * `g1:<hex>`, or `h1:<hex>` for the runtime's own stop for held calls
+ * (cinatra#6469), over (context id, gate task id, node id) with the runtime's
  * dedicated key. Stored beside the gate's task id, as signed, under
  * `cinatra:wayflow:gate-node:<runId>:<taskId>` with the gate sequence's time
  * to live. A reader verifies the claim before it relies on the node.
  *
- * Written best-effort by the caller: this record never gates the interrupt.
+ * Written best-effort at a pause: this record never gates the interrupt. Only
+ * the stop for held calls is not recorded without it.
  */
 export type WayflowGateNodeClaim = { node: string; attestation: string };
 
