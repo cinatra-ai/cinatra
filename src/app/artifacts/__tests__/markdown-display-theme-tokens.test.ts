@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * THE TOKENS THE MARKDOWN DISPLAY DRAWS FROM, READ IN BOTH THEMES.
  *
@@ -29,6 +30,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import { describe, expect, it } from "vitest";
+
+import { cssRules, holdsFor } from "../../../../tests/css-rules";
 
 /** The stylesheet as the app composes it: the one token source
  *  (the design package, cinatra#4726), the retro stylesheet, then the host's
@@ -127,13 +130,18 @@ describe("the control ground the Code view's editor has to answer", () => {
     // cinatra#5927 the scope also names the retro pack: the default pack
     // shows the ground of the stock shadcn field. Since cinatra#5875 the rule
     // is a HOST rule of the retro stylesheet, still outside every layer.
-    const LIGHT_SCOPE = ':is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"])))';
-    expect(CSS).toContain(`${LIGHT_SCOPE} textarea:not([data-slot="input-group-control"])`);
-    const at = CSS.indexOf(`${LIGHT_SCOPE} textarea:not([data-slot="input-group-control"])`);
-    const before = CSS.slice(0, at);
-    const opened = (before.match(/@layer [a-z, ]+\{/g) ?? []).length;
-    const closed = (before.match(/\n\}/g) ?? []).length;
-    expect(opened, "the control ground moved into a cascade layer").toBeLessThanOrEqual(closed);
+    const editor = document.body.appendChild(document.createElement("textarea"));
+    const groundsIn = (pack: string, mode: string) => {
+      document.documentElement.setAttribute("data-theme", pack);
+      document.documentElement.setAttribute("data-mode", mode);
+      return cssRules("packages/design/src/retro.css").filter((rule) => rule.declarations.has("background") && holdsFor(rule, editor));
+    };
+    const [ground, ...others] = groundsIn("retro", "light");
+    expect(ground?.declarations.get("background")).toBe("var(--surface-strong)");
+    expect(ground!.within, "the control ground moved into a cascade layer").toEqual([]);
+    expect(others).toEqual([]);
+    expect(groundsIn("retro", "dark")).toEqual([]);
+    expect(groundsIn("neutral", "light")).toEqual([]);
   });
 
   it("gives that ground the strong surface, which is opaque white in the light theme", () => {

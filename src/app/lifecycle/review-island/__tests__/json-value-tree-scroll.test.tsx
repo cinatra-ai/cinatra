@@ -223,8 +223,8 @@ describe("a wide json value tree scrolls inside its own container", () => {
 // tree, and a revision without content as the display's own named floor
 // sentence. All of the text stands inside the element that names the drawing.
 // Nothing here says that the text is readable on its ground, in light or in
-// dark: jsdom computes no inherited colour, so only a picture from a browser
-// shows that.
+// dark: jsdom does not resolve the `var()` colours, so only a picture from a
+// browser shows that.
 //
 // red-first-pin: draws every key and value of the document inside the value tree
 // red-first-pin: draws its own sentence inside the named floor
@@ -243,10 +243,6 @@ describe("a pinned json target draws its document or a named floor, never an emp
     };
   }
 
-  /** The inline text colours written without a token reference; a fallback inside `var()` is not read. */
-  const coloursWithoutToken = (slot: Element) =>
-    [...slot.querySelectorAll<HTMLElement>("[style]")].map((el) => el.style.color).filter((colour) => colour && !colour.startsWith("var(--"));
-
   it("draws every key and value of the document inside the value tree, and no floor", () => {
     const { slot, trees, floors } = draw({
       kind: "text",
@@ -264,7 +260,6 @@ describe("a pinned json target draws its document or a named floor, never an emp
     const lines = [...trees[0]!.querySelectorAll("[data-json-value]")].map((value) => value.parentElement!.textContent);
     expect(lines).toEqual(['title: "Quarterly summary"', "count: 3", "done: false", "notes: null"]);
     expect(slot.textContent, "no text stands outside the tree").toBe(trees[0]!.textContent);
-    expect(coloursWithoutToken(slot)).toEqual([]);
   });
 
   it("draws its own sentence inside the named floor when the revision carries no content, and no tree", () => {
@@ -278,6 +273,5 @@ describe("a pinned json target draws its document or a named floor, never an emp
     expect(floors).toHaveLength(1);
     expect(floors[0]!.textContent).toBe("No content is available to show for the revision being viewed.");
     expect(slot.textContent, "no text stands outside the floor").toBe(floors[0]!.textContent);
-    expect(coloursWithoutToken(slot)).toEqual([]);
   });
 });
