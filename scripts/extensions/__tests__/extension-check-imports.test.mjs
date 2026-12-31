@@ -61,6 +61,9 @@ const lib = (name, manifestMore = {}, files = { "index.js": "export default 1;" 
   );
 
 const own = (code) => ({ "register.mjs": 'import "./a.cjs";', "a.cjs": code });
+// As a build writes them: the require of the file, and the helper of a bundled CommonJS library.
+const MADE = 'import { createRequire } from "node:module";\n';
+const HELPER = 'var __require = /* @__PURE__ */ ((x) => typeof require !== "undefined" ? require : x)(function(x) {\n  if (typeof require !== "undefined") return require.apply(this, arguments);\n  throw Error(\'Dynamic require of "\' + x + \'" is not supported\');\n});\n';
 
 describe("imports of a finished package", () => {
   it.each([
@@ -92,7 +95,7 @@ describe("imports of a finished package", () => {
     ["a require that a catch guards", { "register.mjs": 'import "./a.cjs";', "a.cjs": 'try { require("optional"); } catch {}' }, []],
     ["a require in a try without a catch", { "register.mjs": 'import "./a.cjs";', "a.cjs": 'try { require("needed"); } finally {}' }, [missingLibrary("needed", 1, "a.cjs")]],
     ["a require that is a name of the code", { "register.mjs": 'import "./a.cjs";', "a.cjs": '(function (require) { require("./inner"); })(x);\nconst f = (require) => require("y");\n{ function require() {} require("z"); }' }, []],
-    ["a require made by createRequire", { "register.mjs": 'import { createRequire as make } from "node:module";\nconst require = make(import.meta.url);\nrequire("left-pad");' }, []],
+    ["a require made by createRequire under another name", { "register.mjs": 'import { createRequire as make } from "node:module";\nconst require = make(import.meta.url);\nrequire("left-pad");' }, [missingLibrary("left-pad", 3)]],
     ["a require made by a function named createRequire", { "register.mjs": 'import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\nrequire("left-pad");' }, [missingLibrary("left-pad", 3)]],
     ["one import written twice", { "register.mjs": 'import "left-pad";\nimport "left-pad";' }, [missingLibrary("left-pad")]],
     ["forms of code outside strict mode in a shipped CommonJS library", { "register.mjs": 'import "lib";', ...lib("lib", { type: "commonjs" }, { "index.js": '#!/usr/bin/env node\nvar a = "\\033[40m", b = 0777, c = 09;\nrequire("left-pad");' }) }, [missingLibrary("left-pad", 3, "node_modules/lib/index.js")]],
@@ -125,6 +128,38 @@ describe("imports of a finished package", () => {
     ["a file of another ending that an import names", { "register.mjs": 'import "./b.es6";', "b.es6": 'require("left-pad");' }, []],
     ["such a form in a shipped library without a package.json of its own", { "package.json": manifest({ type: "module" }), "register.mjs": 'import "./a.cjs";', "a.cjs": 'require("lib");', "node_modules/lib/index.js": 'var a = 0777;\nrequire("left-pad");' }, [missingLibrary("left-pad", 2, "node_modules/lib/index.js")]],
     ["such a form in a typed file, which Node reads by other rules", { "register.mjs": 'import "./a.cts";', "a.cts": "var a = 1;\nvar b = 0777;" }, [["check.package-unreadable", "a.cts", 2, undefined]]],
+    ["the helper of a bundled library in a file that makes its require", { "register.mjs": `${MADE}const require = createRequire(import.meta.url);\n${HELPER}__require("left-pad");\ntry { __require("optional"); } catch {}` }, [missingLibrary("left-pad", 7)]],
+    ["the helper of a bundled library under another name", { "register.mjs": `${MADE}const require = createRequire(import.meta.url);\n${HELPER.replace("var __require", "var __require3")}__require3("left-pad");` }, [missingLibrary("left-pad", 7)]],
+    ["the helper of a bundled library in a CommonJS file", own(`${HELPER}__require("left-pad");`), [missingLibrary("left-pad", 5, "a.cjs")]],
+    ["the helper of a bundled library in a module without a require, where it throws", { "register.mjs": `export {};\n${HELPER}__require("left-pad");` }, []],
+    ["a __require of the code's own", { "register.mjs": `${MADE}const require = createRequire(import.meta.url);\nconst __require = (name) => name;\n__require("left-pad");\nvar cb = function __require9() {};\n__require9("left-pad");` }, []],
+    ["a parameter that has the name of the helper", { "register.mjs": `${MADE}const require = createRequire(import.meta.url);\n${HELPER}((__require) => __require("left-pad"))(x);` }, []],
+    ["a require that is made and called at once", { "register.mjs": `${MADE}createRequire(import.meta.url)("left-pad");\ntry { createRequire(import.meta.url)("optional"); } catch {}\ncreateRequire(new URL("./lib/", import.meta.url))("other");` }, [missingLibrary("left-pad", 2)]],
+    ["a require that is made and given another name", { "register.mjs": `${MADE}const load = createRequire(import.meta.url);\nload("left-pad");\nload.resolve("other");\n((load) => load("third"))(x);` }, [missingLibrary("left-pad", 3)]],
+    ["such a name used above its place", { "register.mjs": `${MADE}export const f = () => load("left-pad");\nconst load = createRequire(import.meta.url);` }, [missingLibrary("left-pad", 2)]],
+    ["a require in a module, which has none", { "register.mjs": 'export const a = typeof require === "function" ? require("left-pad") : null;\nimport "./a.js";\nimport "./b.js";', "a.js": 'module.require("other");\nexport {};', "b.js": 'require("third");\nimport.meta.url;' }, []],
+    ["a require in a .js file of a package of type module", { "package.json": manifest({ type: "module" }), "register.mjs": 'import "./a.js";', "a.js": 'require("left-pad");' }, []],
+    ["a require in a .js file that no syntax makes a module", { "register.mjs": 'import "./a.js";', "a.js": 'require("left-pad");' }, [missingLibrary("left-pad", 1, "a.js")]],
+    ["an import that is assigned from a require, in a .cts file", { "register.mjs": 'import "./a.cts";', "a.cts": 'import pad = require("left-pad");\nimport type T = require("only-types");\nexport import other = require("./gone");\ndeclare namespace n { import x = require("inside"); }\nimport y = n.x;' }, [missingLibrary("left-pad", 1, "a.cts"), missingFile("./gone", 3, "a.cts")]],
+    ["an import that is assigned from a require, in a .ts file", { "register.mjs": 'import "./a.cjs";', "a.cjs": 'require("./b.ts");', "b.ts": 'import pad = require("left-pad");' }, [missingLibrary("left-pad", 1, "b.ts")]],
+    ["such a createRequire called at once and by the name it makes", { "register.mjs": 'import { createRequire as make } from "node:module";\nmake(import.meta.url)("left-pad");\nconst __require = /* @__PURE__ */ make(import.meta.url);\n__require("other");' }, [missingLibrary("left-pad", 2), missingLibrary("other", 4)]],
+    ["a createRequire kept in a variable and taken from an object", { "register.mjs": 'import * as m from "node:module";\nconst kept = m.createRequire;\nconst again = kept;\nagain(import.meta.url)("left-pad");\nconst { createRequire: taken } = m;\nconst load = taken(import.meta.url);\nload("other");' }, [missingLibrary("left-pad", 4), missingLibrary("other", 7)]],
+    ["a name that is not createRequire", { "register.mjs": 'import { join as make } from "node:path";\nconst load = make(import.meta.url);\nload("left-pad");\nmake(import.meta.url)("other");\n((taken) => taken(import.meta.url)("third"))(x);' }, []],
+    ["another binding under the name of createRequire", { "register.mjs": 'import { createRequire as make } from "node:module";\n((make) => make(import.meta.url)("left-pad"))(x);' }, []],
+    ["a dynamic import whose failure is caught", { "register.mjs": 'await import("left-pad").catch(() => null);\nimport("./gone.mjs").catch(() => {});' }, [missingLibrary("left-pad"), missingFile("gone.mjs", 2)]],
+    ["a function of the code that reaches require and is no helper of a build", own('const load = memo((name) => require(name));\nload("left-pad");'), []],
+    ["a function of the code that only has createRequire inside", { "register.mjs": `${MADE}const optionalFrom = (url) => {\n  const r = createRequire(url);\n  return (name) => { try { return r(name); } catch { return null; } };\n};\nconst optional = optionalFrom(import.meta.url);\noptional("pg-native");\nconst inline = ((url) => (name) => createRequire(url) && name)(import.meta.url);\ninline("other");\nfunction createRequireOptional(url) { return (name) => name; }\nconst third = createRequireOptional(import.meta.url);\nthird("third");` }, []],
+    ["a createRequire that is not the one of node:module", { "register.mjs": 'import { createRequire } from "./r.mjs";\nconst load = createRequire(import.meta.url);\nload("left-pad");\ncreateRequire(import.meta.url)("other");\nconst u = {};\nu.createRequire(import.meta.url)("third");\n((createRequire) => createRequire(import.meta.url)("fourth"))(x);', "r.mjs": "export const createRequire = () => (n) => n;" }, []],
+    ["a function of the code named createRequire", { "register.mjs": 'function createRequire() { return (n) => n; }\nconst require = createRequire(import.meta.url);\nrequire("left-pad");' }, []],
+    ["createRequire of node:module reached in other ways", { "register.mjs": 'import def from "module";\nimport * as all from "node:module";\ndef.createRequire(import.meta.url)("a");\n(0, all.createRequire)(import.meta.url)("b");\nprocess.getBuiltinModule("module").createRequire(import.meta.url)("c");\nconst { createRequire: one } = await import("node:module");\none(import.meta.url)("d");\nimport "./e.cjs";', "e.cjs": 'const { createRequire } = require("module");\ncreateRequire(__filename)("e");' }, [missingLibrary("e", 2, "e.cjs"), missingLibrary("a", 3), missingLibrary("b", 4), missingLibrary("c", 5), missingLibrary("d", 7)]],
+    ["a require in a file of another ending in a package of type module", { "package.json": manifest({ type: "module" }), "register.mjs": 'import "./a.cjs";', "a.cjs": 'require("./b.es6");', "b.es6": 'require("left-pad");' }, [missingLibrary("left-pad", 1, "b.es6")]],
+    ["a require in a file that a top-level await makes a module", { "register.mjs": 'import "./a.js";\nimport "./b.js";', "a.js": 'await 0;\ntypeof require === "function" && require("left-pad");', "b.js": 'for await (const x of []);\nrequire("other");' }, []],
+    ["a require beside an await inside a function", { "register.mjs": 'import "./a.js";', "a.js": 'async function f() { await 0; }\nrequire("left-pad");' }, [missingLibrary("left-pad", 2, "a.js")]],
+    ["a value that only holds the helper of a build", { "register.mjs": `${MADE}const require = createRequire(import.meta.url);\nvar greet = (() => {\n${HELPER}__require("os");\nreturn (s) => s;\n})();\ngreet("hello");\nimport "./a.cjs";`, "a.cjs": `var greet = (() => {\n${HELPER}return (s) => s;\n})();\ngreet("hello");` }, []],
+    ["a __filename of the code", { "register.mjs": 'import "./a.cjs";\nimport "./b.mjs";\nimport "./c.mjs";', "a.cjs": 'const { createRequire } = require("module");\n((__filename) => createRequire(__filename)("./x.json"))(p);', "b.mjs": 'import { createRequire } from "node:module";\nimport { fileURLToPath } from "node:url";\nconst __filename = fileURLToPath(new URL("./sub/a.js", import.meta.url));\ncreateRequire(__filename)("./x.json");', "c.mjs": `${MADE}createRequire(__filename)("./y.json");` }, []],
+    ["the __filename that a module makes for itself", { "register.mjs": `${MADE}import { fileURLToPath } from "node:url";\nconst __filename = fileURLToPath(import.meta.url);\ncreateRequire(__filename)("left-pad");` }, [missingLibrary("left-pad", 4)]],
+    ["a require of the code that loads something for node:module", own('((require) => { const { createRequire } = require("module"); createRequire(__filename)("left-pad"); })(x);'), []],
+    ["a file that a redeclared name of CommonJS makes a module", { "register.mjs": 'import "./a.js";', "a.js": 'const module = {};\ntypeof require === "function" && require("left-pad");' }, []],
     ["a file that nothing reaches", { "register.mjs": "", "unused.mjs": 'import "left-pad";' }, []],
     ["a path that leaves the package", { "register.mjs": 'import "../outside.mjs";' }, [missingFile("../outside.mjs")]],
     ["a file address outside the package", { "register.mjs": 'import "file:///etc/hostname";' }, [missingFile("file:///etc/hostname")]],
@@ -151,6 +186,19 @@ describe("imports of a finished package", () => {
     const temp = folder();
     expect(await found(files, temp)).toEqual([missingFile("#u", 3)]);
     expect(readdirSync(temp), "nothing is written beside the folder of the run").toEqual([]);
+  });
+
+  it("finds a plain file where the folder of a library belongs", async () => {
+    const files = {
+      "package.json": manifest({ dependencies: { planned: "1.0.0" } }, { dependencyMode: "closure" }),
+      "register.mjs": "",
+      "node_modules/@cinatra-ai/sdk-ui": "no folder",
+      "node_modules/planned": "no folder",
+    };
+    expect(await found(files)).toEqual([
+      [LIBRARY, "node_modules/@cinatra-ai/sdk-ui", undefined, libraryMessage("@cinatra-ai/sdk-ui")],
+      [LIBRARY, "node_modules/planned", undefined, libraryMessage("planned")],
+    ]);
   });
 
   it("finds a declared library that is missing where no plan brings it", async () => {
@@ -325,6 +373,40 @@ describe("a step that cannot finish never reads as a package without findings", 
     expect(left(temp)).toEqual([]);
   });
 
+  it("ends the process of a step when the service ends while it runs", async () => {
+    const temp = folder();
+    const pid = join(folder(), "pid");
+    const node = join(folder(), "node");
+    writeFileSync(node, `#!/bin/sh\necho $$ > ${JSON.stringify(pid)}.new\nmv ${JSON.stringify(pid)}.new ${JSON.stringify(pid)}\nexec sleep 30\n`);
+    chmodSync(node, 0o700);
+    const step = new URL("../../../docker/extension-check/imports.mjs", import.meta.url).href;
+    const code = `import { existsSync } from "node:fs";
+      import { importFindings } from ${JSON.stringify(step)};
+      importFindings(new Uint8Array(), { timeMs: 10000, temp: ${JSON.stringify(temp)}, node: ${JSON.stringify(node)} });
+      const wait = setInterval(() => existsSync(${JSON.stringify(pid)}) && process.exit(0), 20);`;
+    execFileSync(process.execPath, ["--input-type=module", "-e", code], { timeout: 20_000, stdio: "ignore" });
+    const child = Number(readFileSync(pid, "utf8"));
+    const lives = () => {
+      try {
+        // A process that has ended and waits to be collected runs no more.
+        return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${child}/stat`, "utf8"));
+      } catch {
+        if (existsSync("/proc/self/stat")) return false;
+        try {
+          return process.kill(child, 0);
+        } catch {
+          return false;
+        }
+      }
+    };
+    try {
+      await expect.poll(lives, { timeout: 5_000 }).toBe(false);
+    } finally {
+      if (lives()) process.kill(child, "SIGKILL");
+    }
+    expect(left(temp)).toEqual([]);
+  });
+
   it("is the answer of the common check where that one could not run", async () => {
     const run = async () => ({ state: "could-not-run", reason: "because" });
     expect(await checkPackage({ bytes: bytes() }, { run, temp: folder() })).toEqual({ state: "could-not-run", reason: "because" });
@@ -374,6 +456,22 @@ describe("the check of the service", () => {
     });
     expect(findings.length).toBeGreaterThan(1);
     expect(findings.map(({ file }) => file)).toEqual(findings.map(({ file }) => file).toSorted());
+  });
+});
+
+describe("a bundle of a CommonJS library as esbuild writes it", () => {
+  it.each([
+    ["with a require of its own", 'import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);', [missingLibrary("left-pad", expect.any(Number))]],
+    ["without one, where the helper throws", "", []],
+  ])("%s", async (_name, banner, expected) => {
+    const source = folder();
+    writeFileSync(join(source, "library.cjs"), 'module.exports = require("left-pad");\ntry { require("optional"); } catch {}\n');
+    writeFileSync(join(source, "start.mjs"), 'import library from "./library.cjs";\nexport default library;\n');
+    const { build } = await import("esbuild");
+    const built = await build({ entryPoints: [join(source, "start.mjs")], bundle: true, format: "esm", platform: "node", write: false, external: ["left-pad", "optional"], banner: { js: banner }, logLevel: "silent" });
+    const text = built.outputFiles[0].text;
+    expect(text).toContain('__require("left-pad")');
+    expect(await found({ "register.mjs": text })).toEqual(expected);
   });
 });
 

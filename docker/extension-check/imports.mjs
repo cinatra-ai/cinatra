@@ -20,13 +20,17 @@ const HEAP_LIMIT_MB = 512;
 // As the thread of the common check has: a file that it can walk, the step can walk too.
 const STACK_KB = 3800;
 
-// A service that ends while a step runs takes its folder along.
+// A service that ends while a step runs ends the step's process and takes its folder along.
+const children = new Set();
 const folders = new Set();
 const remove = (folder) => {
   rmSync(folder, { recursive: true, force: true });
   folders.delete(folder);
 };
-process.on("exit", () => folders.forEach(remove));
+process.on("exit", () => {
+  for (const child of children) child.kill("SIGKILL");
+  folders.forEach(remove);
+});
 
 const stopped = () => ({ state: "stopped-after-20-seconds", reason: `The check did not finish within ${RUN_TIME_LIMIT_MS / 1000} seconds.` });
 const couldNotRun = (reason) => ({ state: "could-not-run", reason });
@@ -62,6 +66,7 @@ export function importFindings(bytes, { timeMs, temp = tmpdir(), node = process.
         // What it says of a failure can quote the package.
         stdio: ["pipe", "pipe", "ignore"],
       });
+      children.add(child);
       const out = [];
       timer = setTimeout(() => {
         late = true;
@@ -72,6 +77,7 @@ export function importFindings(bytes, { timeMs, temp = tmpdir(), node = process.
       child.stdin.on("error", () => {});
       child.stdout.on("data", (part) => out.push(part));
       child.on("close", (code) => {
+        children.delete(child);
         if (late) return answer(stopped());
         if (code !== 0) return failed();
         try {
