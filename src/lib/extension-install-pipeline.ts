@@ -44,7 +44,7 @@ import { sriForBytes, METADATA_ONLY_STORE_KINDS } from "@/lib/extension-package-
 import {
   trustedActivationHosts,
   allowMarketplaceBootstrapTrust,
-  instanceLocalRegistry,
+  instanceLocalRegistryWithProposalTest as instanceLocalRegistry, // cinatra#6310: plus the one version a private test install takes
 } from "@/lib/extension-trust-config";
 import {
   evaluateHostSdkCompat,

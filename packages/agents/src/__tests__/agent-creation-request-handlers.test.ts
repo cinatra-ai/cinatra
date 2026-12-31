@@ -264,6 +264,15 @@ const SAMPLE_INPUT = {
   skillMd: null,
 };
 
+// cinatra#6310 — the rejection, the edit and the approval look up a private
+// test install by its stored record on the install road; this file has none.
+vi.hoisted(() => {
+  Object.assign(pipelineMock, {
+    removeProposalTestCopy: vi.fn(async () => ({ ok: true, removed: false })),
+    proposalTestCopyHoldsName: vi.fn(async () => false),
+  });
+});
+
 describe("agent_creation_request handlers", () => {
   beforeEach(() => {
     vi.clearAllMocks();

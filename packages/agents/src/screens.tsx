@@ -50,6 +50,7 @@ import { UploadExtensionScreenBody } from "./upload-extension-screen-body";
 // InstallScopeDialog + server-side picker target builder (shared with the
 // extension marketplace screen — see install-target-picker.ts).
 import { InstallScopeDialog } from "./components/install-scope-dialog";
+import { ProposalTestRunCard } from "./proposal-test-run-card";
 import { buildInstallTargetPickerContext } from "./install-target-picker";
 
 // ---------------------------------------------------------------------------
@@ -258,6 +259,8 @@ export async function AgentApprovalDetailScreen({
         description={`Proposal from ${req.authorId} — status ${req.status}`}
       />
       <PageContent className="flex flex-col gap-6 pb-8">
+        {/* cinatra#6310: the test run of the private test install, before the decision. */}
+        {isAdmin && isPending ? <ProposalTestRunCard request={req} /> : null}
         <div className="soft-panel rounded-card px-6 py-4">
           <div className="text-xs text-muted-foreground font-mono">request {req.id}</div>
           <div className="text-xs text-muted-foreground font-mono">snapshotHash {req.snapshotHash.slice(0, 16)}…</div>

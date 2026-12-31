@@ -124,6 +124,14 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
 vi.mock("@cinatra-ai/extensions/handler-bootstrap", () => ({}));
 const pipelineMock = vi.hoisted(() => ({ installExtensionWithDependencies: vi.fn(async () => ({})) }));
 vi.mock("@/lib/extension-install-batch", () => pipelineMock);
+// cinatra#6310 — the rejection, the edit and the approval look up a private
+// test install by its stored record on the install road; this file has none.
+vi.hoisted(() => {
+  Object.assign(pipelineMock, {
+    removeProposalTestCopy: vi.fn(async () => ({ ok: true, removed: false })),
+    proposalTestCopyHoldsName: vi.fn(async () => false),
+  });
+});
 // cinatra#6400: the build asks whether the registry is on the marketplace host; here it is not.
 vi.mock("@/lib/extension-trust-config", () => ({ recordInstanceLocalPublish: vi.fn(async () => undefined), isMarketplaceRegistryHost: vi.fn(() => false) }));
 vi.mock("../agent-template-identity", () => ({
