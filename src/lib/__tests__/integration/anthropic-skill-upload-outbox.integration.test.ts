@@ -938,6 +938,12 @@ vi.mock("node:fs/promises", async (original) => {
 vi.mock("@/lib/agents-store", () => ({ readAgentsForSkillMatching: async () => [], readAgentSkillMatches: async () => ({ matches: [], matchedAt: "" }) }));
 vi.mock("@/lib/background-jobs", () => ({ enqueueBackgroundJob: async () => undefined, BACKGROUND_JOB_NAMES: {} }));
 vi.mock("../../../../packages/skills/src/llm-matching", () => ({}));
+// The installer reaches the skills package by its name, which this suite stubs.
+vi.mock("@cinatra-ai/skills", async () => ({
+  ...(await vi.importActual<object>("../../../../packages/skills/src/skills-store")),
+  ...(await vi.importActual<object>("../../../../packages/skills/src/skills-registry")),
+  ...(await vi.importActual<object>("../../../../packages/skills/src/extension-skill-resolver")),
+}));
 
 describe.skipIf(!hasDb)("guarded chat saves", () => {
   let storePath: string;
@@ -1181,6 +1187,96 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       expect(stored(id)).toMatchObject({ agentId, sourcePath, source: { origin: "extension" } });
     }, 120_000);
 
+    /** The writers of an agent's skills. The compile of the agent's source makes the same call as the development start. */
+    async function agentWriters(agentId: string, folder: string) {
+      const dir = join(storePath, "source/agents", agentId, "skills");
+      await writeFiles(join(dir, folder), files);
+      const { registerPackageAgentSkill } = await registrars();
+      const { deriveSkillRegistration } = await import("../../../../packages/skills/src/extension-skill-resolver");
+      const { upsertSkillsFromDir } = await import("../../../../packages/agents/src/extension-handler");
+      return {
+        install: () => upsertSkillsFromDir(dir, agentId),
+        /** What a step of a run does with the skill of its own agent. */
+        mount: async () => (await registrars()).registerExtensionSkill({ skillId: `${agentId}:${folder}`, packageName: agentId, skillMdPath: join(dir, folder, "SKILL.md") }),
+        start: () => registerPackageAgentSkill({ ...deriveSkillRegistration(agentId, agentId.split("/")[1]!, folder), agentId, skillMdPath: join(dir, folder, "SKILL.md") }),
+      };
+    }
+    const atFile = (file: string) => rows().skills.filter(({ sourcePath }) => sourcePath === file);
+
+    it.each<[string, string, Array<"install" | "start">]>([
+      ["an install and then a compile or a start", "installed-first", ["install", "start"]],
+      ["a compile or a start and then an install", "started-first", ["start", "install"]],
+      ["a compile and a start", "compiled", ["start", "start"]],
+    ])("keeps one skill for one folder of an agent after %s, and edits it", async (_what, name, order) => {
+      const agentId = `@acme/${name}-agent`;
+      const writers = await agentWriters(agentId, "outline");
+      for (const writer of order) await writers[writer]();
+      await sync();
+      const id = `${agentId}:outline`;
+      const file = stored(id).sourcePath;
+      expect(atFile(file).map((row) => [row.id, row.agentId])).toEqual([[id, agentId]]);
+      expect(await edit(id)).toMatchObject({ id, content: text });
+      expect(atFile(file).map(({ content }) => content)).toEqual([text]);
+      expect(await readFile(file, "utf8")).toBe(text);
+      // The removal of the agent finds the skill, whoever stored it last.
+      const { deleteAgentSkillsForSlugs } = await store();
+      expect(await deleteAgentSkillsForSlugs([`acme-${name}-agent`])).toEqual({ deletedIds: [id] });
+    }, 120_000);
+
+    it("leaves an edited skill of an installed agent as it is when a run mounts it, and gives the run its other files", async () => {
+      const agentId = "@acme/mounted-agent";
+      const { install, mount } = await agentWriters(agentId, "outline");
+      await install();
+      const id = `${agentId}:outline`;
+      expect(await edit(id)).toMatchObject({ content: text });
+      const { row } = untouched(id);
+      expect(await recorded(id)).toEqual({ "SKILL.md": text });
+      for (let run = 0; run < 2; run += 1) {
+        expect(await mount()).toEqual({ id, sourcePath: stored(id).sourcePath });
+        expect(untouched(id).row).toEqual(row);
+        expect(stored(id)).toMatchObject({ agentId, level: "agent", content: text });
+        expect(await recorded(id)).toEqual({ ...files, "SKILL.md": text });
+        expect(await filesOf(id)).toEqual({ ...files, "SKILL.md": text });
+      }
+      const before = await stateOf(id);
+      await mount();
+      expect(await stateOf(id)).toEqual(before);
+      await expectOnlyTextChanged(id, { ...files, "SKILL.md": text });
+    }, 120_000);
+
+    it("keeps an edit that is saved while a run records the other files of the skill", async () => {
+      const agentId = "@acme/edited-while-mounted-agent";
+      const { install, mount } = await agentWriters(agentId, "outline");
+      await install();
+      const id = `${agentId}:outline`;
+      beforeNextReplace = () => patchSkill(id, { content: text });
+      await mount();
+      expect(beforeNextReplace).toBeUndefined();
+      expect(stored(id)).toMatchObject({ agentId, level: "agent", content: text });
+      expect(await recorded(id)).toEqual({ ...files, "SKILL.md": text });
+      expect(await filesOf(id)).toEqual({ ...files, "SKILL.md": text });
+    }, 120_000);
+
+    it("keeps the skills of two vendors apart when their agents and folders have the same names", async () => {
+      const agents = ["@one/same-name-agent", "@one-same/name-agent", "@two/same-name-agent"];
+      for (const agentId of agents) {
+        const { install, start } = await agentWriters(agentId, "outline");
+        await start();
+        await install();
+      }
+      const ids = agents.map((agentId) => `${agentId}:outline`);
+      const places = () => ids.map((id) => stored(id).sourcePath);
+      const installed = places();
+      for (const agentId of agents) await (await agentWriters(agentId, "outline")).mount();
+      expect(places()).toEqual(installed);
+      expect(new Set(ids.map((id) => stored(id).sourcePath)).size).toBe(3);
+      expect(await edit(ids[0]!)).toMatchObject({ content: text });
+      for (const [at, id] of ids.entries()) {
+        expect(stored(id)).toMatchObject({ agentId: agents[at], content: at === 0 ? text : delivered });
+        expect(await readFile(stored(id).sourcePath, "utf8")).toBe(at === 0 ? text : delivered);
+      }
+    }, 120_000);
+
     it("records the files that a rollback restored, not those in the folder", async () => {
       const { upsertSkill } = await store();
       const { readSkillBundleHeadFromDatabase } = await import("../../skill-bundle-store");
@@ -1234,6 +1330,7 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     /** The catalog, the number of revisions of the skill, its current revision and every file. */
     async function stateOf(id: string) {
       const { readSkillBundleHeadFromDatabase } = await import("../../skill-bundle-store");
+      await mkdir(outside(), { recursive: true });
       const { rows: [revisions] } = await cleanup.query(`SELECT count(*)::int AS n FROM "${chatSchema}"."skill_revisions" WHERE skill_id = $1`, [id]);
       return { ...rows(), head: readSkillBundleHeadFromDatabase(id), revisions: revisions.n as number, files: await bytesBelow(storePath, outside()) };
     }
@@ -1273,6 +1370,18 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       // The bridge names a skill by its folder when a step gives the path of the file.
       const { registerExtensionSkill } = await registrars();
       const { id: other } = await registerExtensionSkill({ skillId: "@acme/outline:outline", packageName: "@acme/outline", skillMdPath: join(dir, "SKILL.md") });
+      expect(stored(other).sourcePath).toBe(stored(id).sourcePath);
+      await expectRefused(id, alsoOf(other));
+      await expectRefused(other, alsoOf(id));
+    }, 120_000);
+
+    it("changes nothing when a repository brought the folder of an installed agent, whichever is edited", async () => {
+      const agentId = "@acme/repository-agent";
+      await (await agentWriters(agentId, "outline")).install();
+      const { upsertSkill } = await store();
+      // The import of a repository names a skill by the folder of the agent there.
+      const { id: other } = await upsertSkill({ type: "agent", agentId, packageName: agentId, name: "Outline", description: "", content: delivered, skillId: "custom:repository-agent:outline", prefillText: "-" });
+      const id = `${agentId}:outline`;
       expect(stored(other).sourcePath).toBe(stored(id).sourcePath);
       await expectRefused(id, alsoOf(other));
       await expectRefused(other, alsoOf(id));

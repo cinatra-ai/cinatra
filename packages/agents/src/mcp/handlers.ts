@@ -230,8 +230,9 @@ async function resolveVerdaccioConfigForHandler(): Promise<
 
 import { derivePublishMetadataFromSnapshot } from "../verdaccio/publish-metadata";
 import {
-  upsertSkill,
   parseFrontmatter,
+  deriveSkillRegistration,
+  registerPackageAgentSkill,
   // agent_save and agent_delete hooks.
   enqueueInlineForAgent,
   cleanupForAgent,
@@ -3654,51 +3655,13 @@ async function handleAgentBuilderGitCompileAndWrite(
       if (!entry.isDirectory()) continue;
       if (!skillsDir) continue;
       const skillMdPath = join(skillsDir, entry.name, "SKILL.md");
-      let skillContent: string;
-      try {
-        skillContent = await readFile(skillMdPath, "utf8") as string;
-      } catch { continue; }
-
-      const { attributes } = parseFrontmatter(skillContent);
-      const skillName = (attributes as Record<string, string>).name || entry.name;
-      const skillDesc = (attributes as Record<string, string>).description || "";
-
-      // Compute the deterministic skillId using packageSlug (e.g. "email-outreach")
-      // so skills land at data/skills/email-outreach/ and update in-place on every
-      // compile run instead of creating a new record with an incremented suffix.
-      const slugify = (v: string) => v.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-      const packageId = `custom:${slugify(packageSlug)}`;
-      const existingSkillId = `${packageId}:${slugify(skillName)}`;
+      if (!existsSync(skillMdPath)) continue;
 
       try {
-        const registered = await upsertSkill({
-          // Register as level: "agent" so the skill lands at
-          // data/skills/~agent/{slugified-npm-name}/{skillSlug}/SKILL.md instead
-          // of the generic system path. upsertSkill derives skillSlug as the
-          // last colon-segment of skillId when type === "agent".
-          type: "agent",
-          // packageName carries the npm-scoped name so
-          // upsertSkill's slugify produces "cinatra-agents-<slug>" for the
-          // ~agent/{packageSlug}/ segment on disk.
-          packageName: agentPackageName,
-          // Stamp the catalog row's agentId field with the
-          // npm-scoped package name from agents/<slug>/package.json#name so
-          // getAssignedSkillIdsForAgent can resolve the agent <-> skill link
-          // declaratively.
-          agentId: agentPackageName,
-          name: skillName,
-          description: skillDesc,
-          content: skillContent,
-          // Pitfall 4: existingSkillId uses slugify(packageSlug) — KEEP
-          // unchanged so the skill ID stays byte-identical with legacy
-          // catalog rows. Never re-derive from agentPackageName here.
-          // The type === "agent" disk-path branch extracts skillSlug from
-          // this ID's last colon segment.
-          skillId: existingSkillId,
-          // Agent SKILL.md files are tool execution instructions, not
-          // user-facing chat badges — suppress prefill text generation.
-          prefillText: "-",
-        });
+        // As the development start registers it: one id and one place for one
+        // folder of one agent, so a compile updates the skill that is there.
+        const { packageName, skillId } = deriveSkillRegistration(agentPackageName, packageSlug, entry.name);
+        const registered = await registerPackageAgentSkill({ skillId, packageName, skillMdPath, agentId: agentPackageName });
         registeredSkillIds.push(registered.id);
       } catch (skillErr) {
         console.warn(`[agent_source_compile] Failed to upsert skill ${entry.name}:`, skillErr);

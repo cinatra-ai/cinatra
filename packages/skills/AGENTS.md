@@ -36,11 +36,11 @@ The `~` prefix namespaces user-managed and platform-managed directories away fro
 - **Agent packages** generating instance-specific skills at runtime → `"system"`, `packageName` = the package name (e.g. `"agent-scrape"`, `"agent-research"`, `"agent-enrichment"`).
 - **Campaign/outreach custom skills** → `"personal"` (via `upsertCustomSkill` wrapper or directly).
 - **User creating a skill from the Skills UI** → `"team"` (via `createSkillFromTemplate` wrapper or directly).
-- **Agent-owned SKILL.md files** (from `agents/<slug>/skills/`) → `"agent"`, `packageName` = the npm scoped name from `agents/<slug>/package.json#name`, `agentId` = same npm name. Written by `agent_source_compile` — never call `upsertSkill` with `type:"agent"` manually.
+- **Agent-owned SKILL.md files** (from `agents/<slug>/skills/`) → `"agent"`, `packageName` = the npm scoped name from `agents/<slug>/package.json#name`, `agentId` = same npm name. Written by the installer and by `agent_source_compile` — never call `upsertSkill` with `type:"agent"` manually.
 
 ### `type:"agent"` skillSlug derivation
 
-When `type` is `"agent"`, `upsertSkill` uses `skillId.split(":").pop()` to derive `skillSlug` instead of stripping the `packageId` prefix. This is necessary because the skill ID uses the `custom:<dir-slug>:<skill-slug>` namespace while `packageName` is the scoped npm name — the prefix lengths don't match. Do not pass a `skillId` where the last `:` segment is not the intended slug.
+When `type` is `"agent"`, `upsertSkill` uses `skillId.split(":").pop()` to derive `skillSlug` instead of stripping the `packageId` prefix. This is necessary because the skill ID is `<scoped npm name>:<skill-folder>` (`deriveSkillRegistration`), or `custom:<dir-slug>:<skill-slug>` for an agent of an imported skill repository, so the `packageId` prefix does not match. The installer, `agent_source_compile` and the development start all use the first form: the skills of one agent have one ID and one file, whichever of them wrote last. Do not pass a `skillId` where the last `:` segment is not the intended slug.
 
 ### Deprecated functions
 

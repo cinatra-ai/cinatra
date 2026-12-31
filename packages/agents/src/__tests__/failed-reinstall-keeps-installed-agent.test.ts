@@ -71,7 +71,8 @@ const skills = vi.hoisted(() => ({
   deleteAgentSkillsForSlugs: vi.fn(async (_slugs: string[], _keepIds?: string[]) => ({ deletedIds: [] })),
   readSkillsCatalog: vi.fn(async () => ({ skillPackages: [], skills: [] })),
 }));
-vi.mock("@cinatra-ai/skills", () => ({
+vi.mock("@cinatra-ai/skills", async () => ({
+  deriveSkillRegistration: (await vi.importActual<typeof import("../../../skills/src/extension-skill-resolver")>("../../../skills/src/extension-skill-resolver")).deriveSkillRegistration,
   ...skills,
   parseFrontmatter: vi.fn(() => ({ attributes: { name: "Sorting" } })),
   enqueueInlineForAgent: vi.fn(),

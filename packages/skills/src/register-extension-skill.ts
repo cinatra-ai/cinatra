@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { parseFrontmatter } from "./skills-registry";
-import { upsertSkill } from "./skills-store";
+import { readSkillsCatalogSnapshot, retryWhileSkillCatalogMoves } from "./skill-packages";
+import { upsertSkill, type PersistedSkill } from "./skills-store";
 // The CANONICAL bundle walker — the SAME function `captureSkillBundleFromDisk`
 // reads a skill directory with (cinatra#2274). Reused rather than twinned on
 // purpose: the writer's recorded manifest and the capture's recomputed one have
@@ -11,6 +12,7 @@ import { upsertSkill } from "./skills-store";
 // through `@/lib/database`, so the direct edge adds no route-graph module.
 import {
   bundleDigestForFiles,
+  isRedundantSkillBundleWrite,
   materializeRevisionBundleToDirectory,
   readAuthorityBundleHeadState,
   readSkillDirectoryAsBundleFiles,
@@ -284,6 +286,13 @@ async function registerExtensionSkillUnserialized(input: {
     );
   }
   const { content, bundleFiles } = await readSourceBundleSnapshot(input.skillMdPath);
+  // Read again on every try: the text of an edit that got there first is kept.
+  const ofAgent = await retryWhileSkillCatalogMoves(async () => {
+    const stored = (await readSkillsCatalogSnapshot()).skills.find((skill) => skill.id === input.skillId && skill.agentId);
+    return stored && deliverSkillOfAgent(stored, input.packageName, bundleFiles);
+  });
+  if (ofAgent) return ofAgent;
+
   const { attributes } = parseFrontmatter(content);
   const attrs = attributes as Record<string, string>;
   const name = attrs.name?.trim() || input.skillId;
@@ -355,6 +364,47 @@ async function registerExtensionSkillUnserialized(input: {
 }
 
 /**
+ * A step of a run mounts the skill of its own agent through
+ * `registerExtensionSkill`. The skill is stored already, by the installation,
+ * the compile or the start, and stays what it is: a skill of the agent with
+ * its stored text, which an edit may have changed. Only the other files of the
+ * folder are recorded and put beside it, because the installation records
+ * `SKILL.md` alone.
+ */
+async function deliverSkillOfAgent(
+  stored: PersistedSkill,
+  packageName: string,
+  bundleFiles: BundleFileInput[],
+): Promise<{ id: string; sourcePath: string }> {
+  const { id, content } = stored;
+  let sourcePath = stored.sourcePath;
+  if (!sourcePath || !isRedundantSkillBundleWrite(id, resolveUpsertBundleFiles(content, bundleFiles), true)) {
+    const upserted = await upsertSkill({
+      type: "agent",
+      agentId: stored.agentId,
+      // Not the stored name: packages of two vendors can share one package row, and the place follows the name.
+      packageName,
+      name: stored.name,
+      description: stored.description,
+      content,
+      skillId: id,
+      prefillText: stored.prefillText,
+      extensionRegistered: stored.isCustom === false,
+      bundleFiles,
+      // The write is refused when the catalog moves; this finds an edit from before upsertSkill read it, and has the caller try again.
+      guardWrite: async () => {
+        const now = (await readSkillsCatalogSnapshot()).skills.find((skill) => skill.id === id);
+        if (now?.content !== content) throw new Error((await import("@/lib/database-metadata")).SKILL_CATALOG_MOVED);
+        return [];
+      },
+    });
+    sourcePath = upserted.sourcePath!;
+  }
+  await deliverAndVerifyRecordedBundle("registerExtensionSkill", id, sourcePath, content, bundleFiles);
+  return { id, sourcePath };
+}
+
+/**
  * Register a package-bundled skill at `level:"agent"` with
  * `agentId:<owningAgent>`. This is the companion to
  * `registerExtensionSkill` for `kind:"agent"` extensions whose
@@ -410,7 +460,8 @@ async function registerPackageAgentSkillUnserialized(input: {
   const { content, bundleFiles } = await readSourceBundleSnapshot(input.skillMdPath);
   const { attributes } = parseFrontmatter(content);
   const attrs = attributes as Record<string, string>;
-  const name = attrs.name?.trim() || input.skillId;
+  // Without a name of its own it is called as its folder, as the installer calls it.
+  const name = attrs.name?.trim() || path.basename(path.dirname(input.skillMdPath));
   const description = attrs.description?.trim() || "";
 
   // Do NOT derive a storagePackagePath from the SKILL.md path here. For an

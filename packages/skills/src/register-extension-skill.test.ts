@@ -24,6 +24,10 @@ const { upsertSkillMock, headState } = vi.hoisted(() => ({
   headState: { value: null as unknown },
 }));
 
+vi.mock("./skill-packages", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./skill-packages")>()),
+  readSkillsCatalogSnapshot: async () => ({ skillPackages: [], skills: [] }),
+}));
 vi.mock("./skills-store", () => ({
   upsertSkill: upsertSkillMock,
   readSkillsStorageConfig: vi.fn(() => ({ dataPath: "data/skills" })),

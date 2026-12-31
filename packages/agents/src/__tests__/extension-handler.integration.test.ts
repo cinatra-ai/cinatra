@@ -24,7 +24,8 @@ vi.mock("@cinatra-ai/agents", () => ({
   updateAgentTemplate: vi.fn(),
 }));
 
-vi.mock("@cinatra-ai/skills", () => ({
+vi.mock("@cinatra-ai/skills", async () => ({
+  deriveSkillRegistration: (await vi.importActual<typeof import("../../../skills/src/extension-skill-resolver")>("../../../skills/src/extension-skill-resolver")).deriveSkillRegistration,
   upsertSkill: vi.fn(),
   deleteAgentSkillsForSlugs: vi.fn(),
   parseFrontmatter: vi.fn(),
@@ -148,7 +149,7 @@ describe("createAgentExtensionHandler", () => {
     await handler.install(mockRef, mockActor);
 
     expect(upsertSkill).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "agent", packageName: "@cinatra/test-agent", skillId: expect.stringContaining("skill-a") }),
+      expect.objectContaining({ type: "agent", packageName: "@cinatra/test-agent", skillId: "@cinatra/test-agent:skill-a" }),
     );
   });
 

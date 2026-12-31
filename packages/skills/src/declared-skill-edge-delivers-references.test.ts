@@ -19,6 +19,10 @@ vi.mock("./skills-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./skills-store")>()),
   upsertSkill: upsert,
 }));
+vi.mock("./skill-packages", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./skill-packages")>()),
+  readSkillsCatalogSnapshot: async () => ({ skillPackages: [], skills: [] }),
+}));
 vi.mock("@/lib/postgres-schema-init", () => ({ ensurePostgresSchema: vi.fn() }));
 vi.mock("@/lib/postgres-config", () => ({ postgresSchema: "fixture", getPostgresConnectionString: () => "" }));
 vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync: query }));

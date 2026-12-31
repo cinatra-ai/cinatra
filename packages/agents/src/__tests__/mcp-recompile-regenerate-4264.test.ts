@@ -21,7 +21,8 @@ import * as path from "node:path";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 
-const { mockCompile, mockSync, mockReadTemplate } = vi.hoisted(() => ({
+const { mockCompile, mockSync, mockReadTemplate, mockRegisterSkill } = vi.hoisted(() => ({
+  mockRegisterSkill: vi.fn(async (input: { skillId: string }) => ({ id: input.skillId, sourcePath: "/store/SKILL.md" })),
   mockCompile: vi.fn(async (..._a: unknown[]): Promise<unknown> => ({ ok: false, error: "unset" })),
   mockSync: vi.fn(async (..._a: unknown[]) => undefined),
   mockReadTemplate: vi.fn(async (..._a: unknown[]): Promise<unknown> => null),
@@ -49,7 +50,9 @@ vi.mock("@/lib/instance-identity-store", () => ({
 // ---------------------------------------------------------------------------
 // Mock the rest of the transitive chain (same surface as the handler test).
 // ---------------------------------------------------------------------------
-vi.mock("@cinatra-ai/skills", () => ({
+vi.mock("@cinatra-ai/skills", async () => ({
+  deriveSkillRegistration: (await vi.importActual<typeof import("../../../skills/src/extension-skill-resolver")>("../../../skills/src/extension-skill-resolver")).deriveSkillRegistration,
+  registerPackageAgentSkill: mockRegisterSkill,
   upsertSkill: vi.fn(),
   parseFrontmatter: vi.fn(),
   readLocalPackageSkillContent: vi.fn(),
@@ -305,6 +308,18 @@ describe("cinatra#4264 A1b — agent_source_compile revalidates and projects the
     expect(mockSync).toHaveBeenCalledTimes(1);
     expect(mockSync.mock.calls[0][0]).toBe(PKG);
     expect(mockSync.mock.calls[0][3]).toEqual(siblingLifecycle);
+  });
+
+  it("registers a skill of the agent under the id of its package and its folder, not of its own name (cinatra#8059)", async () => {
+    const agentDir = path.join(tmpRoot, "cinatra-ai", SLUG);
+    await fs.mkdir(path.join(agentDir, "skills", "outline"), { recursive: true });
+    await fs.mkdir(path.join(agentDir, "skills", "empty"), { recursive: true });
+    await fs.writeFile(path.join(agentDir, "skills", "outline", "SKILL.md"), "---\nname: Another name\n---\nText.\n");
+    mockCompile.mockResolvedValue({ ok: true, value: compiledValue, siblingLifecycle: { readable: true, lifecycle: { repairCapable: true } } });
+    expect(await runCompile()).toMatchObject({ registeredSkillIds: [`${PKG}:outline`] });
+    expect(mockRegisterSkill.mock.calls).toEqual([[{
+      skillId: `${PKG}:outline`, packageName: PKG, agentId: PKG, skillMdPath: expect.stringMatching(new RegExp(`${SLUG}/skills/outline/SKILL.md$`)),
+    }]]);
   });
 
   it("a failed row read refuses the recompile before the compile runs", async () => {

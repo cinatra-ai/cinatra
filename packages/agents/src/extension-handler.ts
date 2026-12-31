@@ -16,6 +16,8 @@ import {
 import {
   upsertSkill,
   parseFrontmatter,
+  // The one derivation of a registered skill id, shared by every writer.
+  deriveSkillRegistration,
   deleteAgentSkillsForSlugs,
   readSkillsCatalog,
   // Agent install/update/uninstall hooks keep skill matches in sync.
@@ -93,8 +95,9 @@ async function registerSkillsFromPackage(
 }
 
 /** Scan `<skillsDir>/<entry>/SKILL.md` and upsert each into the skills catalog
- *  (shared by the store-payload scan and the registry-extract fallback). */
-async function upsertSkillsFromDir(skillsDir: string, packageName: string): Promise<void> {
+ *  (shared by the store-payload scan and the registry-extract fallback).
+ *  @internal exported for the test that runs it beside the other writers of these skills. */
+export async function upsertSkillsFromDir(skillsDir: string, packageName: string): Promise<void> {
   {
     let entries: { isDirectory(): boolean; name: string }[] = [];
     try {
@@ -122,7 +125,8 @@ async function upsertSkillsFromDir(skillsDir: string, packageName: string): Prom
         name: attrs.name ?? entry.name,
         description: attrs.description ?? "",
         content,
-        skillId: `custom:${slugify(packageName)}:${entry.name}`,
+        // The id that the compile of the agent's source and the development start give this skill, too.
+        skillId: deriveSkillRegistration(packageName, packageName.split("/").pop()!, entry.name).skillId,
         prefillText: "-",
       });
     }

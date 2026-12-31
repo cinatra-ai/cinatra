@@ -9,11 +9,10 @@
  * `sync-packages.ts` in the same PR). This file preserves the
  * agent-skill compile pipeline exactly as-is.
  *
- * The `skillId` is derived from the directory slug (e.g. `email-outreach`)
- * not the npm package name, for byte-identical parity with the existing
- * `agent_source_compile` registration in
- * packages/agent-builder/src/mcp/handlers.ts:1446-1448 (Pitfall 4 — DO
- * NOT re-derive from the npm name).
+ * The `skillId` is derived from the directory slug (e.g. `email-outreach`),
+ * not from the package name: an imported repository only claims that name. Its
+ * skills therefore never become the skills of an installed agent of that name
+ * (`deriveSkillRegistration`).
  *
  * Threat-model mitigations:
  *   T-v7n-01 — package.json#name + directory slug are validated.
@@ -318,11 +317,7 @@ export async function compileAndRegisterAgentSkillsForRepo(input: {
       const skillName = (attributes as Record<string, string>).name?.trim() || skillEntryName;
       const skillDesc = (attributes as Record<string, string>).description?.trim() || "";
 
-      // Pitfall 4: skillId uses the *directory* slug (e.g. "foo"), NOT the
-      // slugified npm name. This matches the existing
-      // agent_source_compile convention so an agent compiled
-      // via the MCP primitive and an agent auto-registered at setup time
-      // produce byte-identical catalog rows.
+      // The *directory* slug (e.g. "foo"), NOT the slugified npm name: see above.
       const packageId = `custom:${slugifyForId(dirSlug)}`;
       const skillIdSlug = slugifyForId(skillName);
       const skillId = `${packageId}:${skillIdSlug}`;

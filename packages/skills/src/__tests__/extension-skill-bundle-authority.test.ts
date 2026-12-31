@@ -43,6 +43,10 @@ const { upsertSkillMock, headState, materializeMock } = vi.hoisted(() => ({
 // @/lib/agents-store. Both mocked so this stays a pure unit. The bundle WALKER
 // and the digest in @/lib/skill-bundle-store stay REAL — reading the real
 // directory with the real walker is exactly the property under test.
+vi.mock("../skill-packages", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../skill-packages")>()),
+  readSkillsCatalogSnapshot: async () => ({ skillPackages: [], skills: [] }),
+}));
 vi.mock("../skills-store", () => ({ upsertSkill: upsertSkillMock }));
 vi.mock("../skills-registry", () => ({
   parseFrontmatter: (content: string) => ({

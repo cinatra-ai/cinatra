@@ -112,7 +112,8 @@ vi.mock("@cinatra-ai/agents", async () => ({
   readArchivedExtensionTemplates: vi.fn(async () => []),
 }));
 const upsertSkill = vi.hoisted(() => vi.fn());
-vi.mock("@cinatra-ai/skills", () => ({
+vi.mock("@cinatra-ai/skills", async () => ({
+  deriveSkillRegistration: (await vi.importActual<typeof import("../../../skills/src/extension-skill-resolver")>("../../../skills/src/extension-skill-resolver")).deriveSkillRegistration,
   upsertSkill,
   readSkillsCatalog: async () => ({ skillPackages: [], skills: state.skills }),
   deleteAgentSkillsForSlugs: async (_slugs: string[], keepIds: string[] = []) => {
@@ -219,7 +220,9 @@ const update = () =>
     actor,
   );
 
-const skillId = (name: string) => `custom:acme-agents-list-organizer-agent:${name}`;
+const skillId = (name: string) => `${PACK}:${name}`;
+/** The store gives every skill the slug of its package. */
+const PACK_SLUG = "acme-agents-list-organizer-agent";
 const storedSkills = () =>
   state.skills.map(({ id, content, accessPolicy }) => ({ id, content, accessPolicy }));
 const snapshot = () =>
@@ -296,6 +299,7 @@ beforeEach(() => {
     {
       id: skillId("sorting"),
       level: "agent",
+      packageSlug: PACK_SLUG,
       name: "sorting",
       description: "How to sort",
       content: "# sorting 1.0.0",
@@ -320,7 +324,7 @@ beforeEach(() => {
   upsertSkill.mockImplementation(async (input: Record<string, unknown>) => {
     const id = input.skillId as string;
     const held = state.skills.find((s) => s.id === id);
-    const row = { ...held, ...input, id, level: "agent" } as Skill;
+    const row = { ...held, ...input, id, level: "agent", packageSlug: PACK_SLUG } as Skill;
     state.skills = [...state.skills.filter((s) => s.id !== id), row];
     return row;
   });
