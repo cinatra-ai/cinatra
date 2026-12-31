@@ -175,22 +175,39 @@ describe("a fault in the build of a flow is a warning of the check", () => {
     expect(flowStructureErrors(oas)).toEqual([]);
   });
 
-  it("in the CI gate, which passes, for more steps listed twice than a call takes arguments", () => {
-    const files = pack(flow({ nodes: [ref("start"), ...Array(150_000).fill(ref("end"))] }));
-    // red-first-expect: to deeply equal
-    expect(fromGate(files).filter((f) => f.rule === TWICE).length).toEqual(149_999);
+  const MANY = [
+    ["steps listed twice", TWICE, flow({ nodes: [ref("start"), ...Array(150_000).fill(ref("end"))] }), 149_999],
+    ["references to nothing under a very long name", TARGET, flow({ metadata: { ["x".repeat(32_768)]: Array(8_300).fill(ref("gone")) } }), 8_300],
+    ["wrong fields of agent steps", FIELD, flow({ components: Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`ask${i}`, node("AgentNode", `ask${i}`, { metadata: { cinatra: { requiresApproval: "yes" } } })])) }), 101],
+  ];
+  // red-first-expect: to deeply equal
+  it.each(MANY)("lists the first hundred and counts the others: %s", (_, rule, oas, count) => {
+    const found = fromGate(pack(oas));
+    expect(found.map((f) => f.rule)).toEqual(Array(101).fill(rule));
+    expect(found.at(-1).detail).toContain(`: ${count - 100} more of these faults are not listed`);
+    expect(found.at(-1).item).toBeUndefined();
+    for (const f of found) expect(`${f.item}${f.detail}`.length).toBeLessThan(2_300);
+    expect(flowStructureErrors(oas)).toHaveLength(count);
   });
 
-  it("on the command line, which prints each warning when there are very many", () => {
-    const root = folderOf(pack(flow({ nodes: [ref("start"), ...Array(150_000).fill(ref("end"))] })));
-    const run = (...more) => spawnSync(process.execPath, [join(REPO_ROOT, "scripts/extensions/conformance-gate.mjs"), "--package", root, ...more], { encoding: "utf8", maxBuffer: 2 ** 28 });
+  it("lists each of a hundred", () => {
+    const found = fromGate(pack(flow({ nodes: [ref("start"), ...Array(101).fill(ref("end"))] })));
+    // red-first-expect: to deeply equal
+    expect(found.map((f) => f.item)).toEqual(Array.from({ length: 100 }, (_, i) => `$.nodes[${i + 2}]`));
+  });
+
+  // The warnings of another rule, which gives one for each step: more than a call takes arguments.
+  it("the command line prints each warning when there are very many", () => {
+    const steps = Object.fromEntries(Array.from({ length: 150_000 }, (_, i) => [`s${i}`, { component_type: "ApiNode", id: `s${i}`, url: "/api/llm-bridge" }]));
+    const root = folderOf(pack(flow({ cinatra: { llm: {} }, components: steps })));
+    const run = (...more) => spawnSync(process.execPath, [join(REPO_ROOT, "scripts/extensions/conformance-gate.mjs"), "--package", root, ...more], { encoding: "utf8", maxBuffer: 2 ** 29 });
     const printed = run();
     // red-first-expect: to deeply equal
-    expect({ status: printed.status, warnings: printed.stdout.split(`WARN  [${TWICE}]`).length - 1, last: printed.stdout.trimEnd().split("\n").at(-1) }).toEqual({ status: 0, warnings: 149_999, last: "  conform" });
+    expect({ status: printed.status, warnings: printed.stdout.split("WARN  [flow.model-step-without-model]").length - 1, last: printed.stdout.trimEnd().split("\n").at(-1) }).toEqual({ status: 0, warnings: 150_000, last: "  conform" });
     const asJson = run("--json");
     expect(asJson.status).toBe(0);
-    expect(JSON.parse(asJson.stdout).advisory).toHaveLength(149_999);
-  });
+    expect(JSON.parse(asJson.stdout).advisory.filter((f) => f.rule === "flow.model-step-without-model")).toHaveLength(150_000);
+  }, 60_000);
 
   it("nothing for a package of another kind", () => {
     expect(fromList(pack({}, "skill"))).toEqual([]);
@@ -218,7 +235,7 @@ describe("the build of an odd document", () => {
     for (let i = 0; i < 50_000; i += 1) held = [held];
     // red-first-expect: to not throw an error but
     expect(() => flowStructureErrors(asking({ hitlOwnedBy: held }))).not.toThrow();
-    expect(flowStructureErrors(asking({ hitlOwnedBy: held }))).toEqual(['AgentNode ask.metadata.cinatra.hitlOwnedBy must be "childAgent" or "self" (got a value nested too deeply to show)']);
+    expect(flowStructureErrors(asking({ hitlOwnedBy: held }))).toEqual(['AgentNode ask.metadata.cinatra.hitlOwnedBy must be "childAgent" or "self" (got a value too long or nested too deeply to show)']);
   });
 
   it("is still refused where an agent is written when two steps stand in place", () => {

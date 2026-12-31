@@ -1897,6 +1897,12 @@ export const AGENT_FLOW_RULES = Object.freeze({
   "OAS-RUNTIME-018": "flow.catch-node-or-reserved-name",
 });
 
+/** So many faults of one kind in the build of a flow are listed, and so many characters of each text. */
+const LISTED_FLOW_FAULTS = 100;
+const LISTED_FLOW_TEXT = 1_000;
+/** @param {string} text */
+const cutText = (text) => (text.length > LISTED_FLOW_TEXT ? `${text.slice(0, LISTED_FLOW_TEXT)}…` : text);
+
 /**
  * What the app refuses in the flow document of an agent package, as warnings: at an
  * installation (cinatra#7020), or only where an agent is written (cinatra#7021), by the
@@ -1930,7 +1936,7 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
       ...authoredCatchFindings(document),
     ];
     const whereWritten = [
-      ...flowStructureFindings(document),
+      ...flowStructureFindings(document, LISTED_FLOW_FAULTS).map((f) => ({ ...f, message: cutText(f.message), location: cutText(f.location) })),
       ...scanForCinatraLlmInSource(document),
       ...scanForToolboxIdsInSource(document),
       ...scanForStepToolDeclarations(document),

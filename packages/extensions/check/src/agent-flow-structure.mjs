@@ -36,7 +36,7 @@ function shown(value) {
   try {
     return JSON.stringify(value);
   } catch (err) {
-    if (err instanceof RangeError) return "a value nested too deeply to show";
+    if (err instanceof RangeError) return "a value too long or nested too deeply to show";
     throw err;
   }
 }
@@ -53,13 +53,23 @@ export function flowStructureErrors(parsed) {
 /**
  * The faults in the build of the flow, each with its code and its place, in the
  * order they are read. Takes any document: a value of another type than expected
- * is left out.
+ * is left out. Of each code it gives the first `limit` faults, and then one that
+ * counts the others.
  * @param {Record<string, unknown>} parsed
+ * @param {number} [limit]
  * @returns {FlowFinding[]}
  */
-export function flowStructureFindings(parsed) {
+export function flowStructureFindings(parsed, limit = Infinity) {
   /** @type {FlowFinding[]} */
   const findings = [];
+  /** @type {Map<string, number>} */
+  const counts = new Map();
+  /** Counts a fault; true when it is one of the first ones. @type {(code: string) => boolean} */
+  const listed = (code) => {
+    const count = (counts.get(code) ?? 0) + 1;
+    counts.set(code, count);
+    return count <= limit;
+  };
 
   // Legacy field rejection.
   for (const f of LEGACY_FIELDS) {
@@ -99,7 +109,7 @@ export function flowStructureFindings(parsed) {
     const c = isPlainObject(comp.metadata) ? comp.metadata.cinatra : undefined;
     if (!isPlainObject(c)) continue;
     const at = `$.$referenced_components.${id}.metadata.cinatra`;
-    if (c.hitlOwnedBy !== undefined && c.hitlOwnedBy !== "childAgent" && c.hitlOwnedBy !== "self") {
+    if (c.hitlOwnedBy !== undefined && c.hitlOwnedBy !== "childAgent" && c.hitlOwnedBy !== "self" && listed("agent_node_field_invalid")) {
       findings.push({
         code: "agent_node_field_invalid",
         severity: "blocker",
@@ -109,7 +119,7 @@ export function flowStructureFindings(parsed) {
       });
     }
     // a2uiSurfaceIdOverride is only valid when the node delegates to a child (hitlOwnedBy === "childAgent")
-    if (c.a2uiSurfaceIdOverride !== undefined && c.hitlOwnedBy !== "childAgent") {
+    if (c.a2uiSurfaceIdOverride !== undefined && c.hitlOwnedBy !== "childAgent" && listed("agent_node_field_invalid")) {
       findings.push({
         code: "agent_node_field_invalid",
         severity: "blocker",
@@ -118,7 +128,7 @@ export function flowStructureFindings(parsed) {
         source: "deterministic",
       });
     }
-    if (c.requiresApproval !== undefined && typeof c.requiresApproval !== "boolean") {
+    if (c.requiresApproval !== undefined && typeof c.requiresApproval !== "boolean" && listed("agent_node_field_invalid")) {
       findings.push({
         code: "agent_node_field_invalid",
         severity: "blocker",
@@ -160,7 +170,7 @@ export function flowStructureFindings(parsed) {
 
     if (!isFlowWithRefs && typeof rec.$component_ref === "string") {
       const target = rec.$component_ref;
-      if (!scope.has(target) && !KNOWN_GLOBAL_IDS.has(target)) {
+      if (!scope.has(target) && !KNOWN_GLOBAL_IDS.has(target) && listed("component_ref_unresolved")) {
         const keys = keysTo(place);
         findings.push({
           code: "component_ref_unresolved",
@@ -199,7 +209,7 @@ export function flowStructureFindings(parsed) {
   nodes.forEach((node, i) => {
     const id = isPlainObject(node) ? node.$component_ref : undefined;
     if (typeof id !== "string") return;
-    if (seenNodeIds.has(id)) {
+    if (seenNodeIds.has(id) && listed("duplicate_node_reference")) {
       findings.push({
         code: "duplicate_node_reference",
         severity: "blocker",
@@ -233,6 +243,11 @@ export function flowStructureFindings(parsed) {
       location: "$.$referenced_components",
       source: "deterministic",
     });
+  }
+
+  for (const [code, count] of counts) {
+    const one = findings.find((f) => f.code === code);
+    if (one && count > limit) findings.push({ ...one, message: `${count - limit} more of these faults are not listed`, location: "$" });
   }
 
   return findings;
