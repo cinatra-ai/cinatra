@@ -193,7 +193,7 @@
       "@cinatra-ai/lint-policy-agent@^0.1.0",
       "@cinatra-ai/security-reviewer-agent@^0.1.0",
       "@cinatra-ai/chat-assistant-core-skill@^0.1.0",
-      "@cinatra-ai/extension-authoring-skill@^0.1.0",
+      "@cinatra-ai/extension-authoring-skill@^0.2.0",
       "@cinatra-ai/automation-authoring-skill@^0.1.0",
       "@cinatra-ai/company-research-skill@^0.1.0",
       "@cinatra-ai/blog-content-skill@^0.1.0",
