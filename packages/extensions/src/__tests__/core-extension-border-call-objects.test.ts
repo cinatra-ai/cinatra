@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
+import ts from "typescript";
 
 type Finding = { rule: string; file: string; line: number; detail: string };
 type Entry = { rule: string; key: string; reason: string };
@@ -113,7 +114,7 @@ describe("vendor names in an object that core hands to a call", () => {
 
   it("has one entry here for each row of the border document's table, with the row's example", () => {
     const doc = readFileSync(path.join(ROOT, "docs/internals/contracts/core-extension-border.md"), "utf8");
-    const section = doc.split(`### \`${RULE}\``)[1].split("\n### ")[0];
+    const section = doc.split(`### \`${RULE}\``)[1].split("\nThe called name comes from ")[0];
     const rows = section.split("\n").filter((line) => line.startsWith("| ")).slice(2).map((row) => row.split(" | "));
     expect(rows.map((row) => row[0].slice(2))).toEqual(Object.keys(ROWS));
     expect(rows.map((row) => row.at(-1) === "finding |")).toEqual(Object.values(ROWS).map(([, detail]) => detail !== null));
@@ -157,22 +158,105 @@ describe("vendor names in an object that core hands to a call", () => {
     ]);
   });
 
-  // The forms of a called name that the product hands objects to, and one other call of the same form.
-  it.each([
-    ["a member in brackets", 'handlers["grant"]', "grant", 'handlers["revoke"]', "revoke"],
-    ["a member with a fallback", "(deps.load ?? loadPinned)", "load or loadPinned", "(deps.save ?? savePinned)", "save or savePinned"],
-    ["a member with a fallback behind ||", "(deps.load || loadPinned)", "load or loadPinned", "(deps.load || loadOther)", "load or loadOther"],
-    ["a condition", "(strict ? logStrict : log)", "logStrict or log", "(strict ? saveStrict : save)", "saveStrict or save"],
-    ["the result of a call", "createRule(kind)", "createRule()", "createList(kind)", "createList()"],
-  ])("keeps two calls of %s apart: a record of the first does not admit the second", (_form, first, name, second, other) => {
-    const [one, two] = [first, second].map((called) => `${called}({ provider: "quill" });`);
-    const entries = [{ rule: RULE, key: `${FILE}::${place("quill", name)}`, reason: "A place recorded in the fixture." }];
-    expect(scan(one, { entries })).toMatchObject({ violations: [], stale: [] });
-    expect(scan(one + two, { entries })).toMatchObject({ violations: [place("quill", other)], stale: [] });
+  // The border document's table of called names: a kind of the parser, what is written, and the name.
+  const CALLED: [kind: string, written: string, name: string][] = [
+    ["Identifier", "connect", "connect"],
+    ["PropertyAccessExpression", "port?.connect", "connect"],
+    ["ElementAccessExpression", 'handlers["grant"]', "grant"],
+    ["ElementAccessExpression", "handlers[0]", "0"],
+    ["ElementAccessExpression", "handlers[key]", "[key]"],
+    ["ParenthesizedExpression", "(connect)", "connect"],
+    ["AsExpression", "(connect as Run)", "connect"],
+    ["SatisfiesExpression", "(connect satisfies Run)", "connect"],
+    ["TypeAssertionExpression", "(<Run>connect)", "connect"],
+    ["NonNullExpression", "connect!", "connect"],
+    ["CallExpression", "load(kind)", "load(kind)"],
+    ["NewExpression", "(new Loader(kind))", "new Loader(kind)"],
+    ["AwaitExpression", "(await load())", "await load()"],
+    ["YieldExpression", "(yield load)", "yield load"],
+    ["BinaryExpression", "(deps.load ?? load)", "deps.load ?? load"],
+    ["ConditionalExpression", "(strict ? load : save)", "strict ? load : save"],
+    ["ExpressionWithTypeArguments", "(load<Kind>)", "load<Kind>"],
+    ["TaggedTemplateExpression", "load`kind`", "load`kind`"],
+    ["SuperKeyword", "super", "super"],
+    ["ImportKeyword", "import", "import"],
+    ["ThisKeyword", "this", "this"],
+    ["MetaProperty", "import.meta", "import.meta"],
+    ["DeleteExpression", "(delete port.load)", "delete port.load"],
+    ["TypeOfExpression", "(typeof load)", "typeof load"],
+    ["VoidExpression", "(void load)", "void load"],
+    ["PrefixUnaryExpression", "(!load)", "!load"],
+    ["PostfixUnaryExpression", "(count++)", "count++"],
+    ["ArrayLiteralExpression", "[load]", "[load]"],
+    ["ObjectLiteralExpression", "({ load })", "{ load }"],
+    ["TemplateExpression", "`load${kind}`", "`load${kind}`"],
+    ["NoSubstitutionTemplateLiteral", "`load`", "`load`"],
+    ["StringLiteral", '"load"', '"load"'],
+    ["NumericLiteral", "1", "1"],
+    ["BigIntLiteral", "1n", "1n"],
+    ["RegularExpressionLiteral", "/load/", "/load/"],
+    ["TrueKeyword", "true", "true"],
+    ["FalseKeyword", "false", "false"],
+    ["NullKeyword", "null", "null"],
+    ["JsxElement", "(<Load></Load>)", "<Load></Load>"],
+    ["JsxSelfClosingElement", "(<Load />)", "<Load />"],
+    ["JsxFragment", "(<></>)", "<></>"],
+    ["ArrowFunction", "(() => load())", "a call"],
+    ["FunctionExpression", "(function () { load(); })", "a call"],
+    ["ClassExpression", "(class {})", "a call"],
+  ];
+  // The kinds that no call can have in front of its arguments.
+  const NEVER = ["PrivateIdentifier", "SpreadElement", "OmittedExpression", "CommaListExpression", "MissingDeclaration", "PartiallyEmittedExpression"];
+  // An angle bracket assertion is no TSX, and an element is only TSX. `await` and `yield` need their function.
+  const fileFor = (written: string) => (written.includes("<Run>") ? "src/lib/run.ts" : FILE);
+  const inside = (code: string) => `async function* run() { ${code} }`;
+  const handed = (written: string) => inside(`${written}({ provider: "quill" });`);
+
+  it("has the document's table of called names, word for word", () => {
+    const doc = readFileSync(path.join(ROOT, "docs/internals/contracts/core-extension-border.md"), "utf8");
+    const table = doc.split("| Kind of the parser |")[1].split("\n\n")[0].split("\n").slice(2);
+    const code = (text: string) => (text.includes("`") ? `\`\` ${text} \`\`` : `\`${text}\``);
+    expect(table).toEqual([
+      ...CALLED.map(([kind, written, name]) => `| ${kind} | ${code(written)} | ${code(name)} |`),
+      ...NEVER.map((kind) => `| ${kind} | never | none |`),
+    ]);
   });
 
-  it("names a call `a call` when its name is not written", () => {
-    expect(details('handlers[key]({ provider: "quill" }); (() => 1)({ provider: "quill-next" })')).toEqual([place("quill", "a call"), place("quill-next", "a call")]);
+  it("decides every kind of expression that the parser has", () => {
+    const kinds = new Set(Object.values(ts.SyntaxKind).filter((kind) => typeof kind === "number"));
+    const expressions = [...kinds].filter((kind) => ts.isExpression({ kind, expression: { kind: ts.SyntaxKind.Identifier } } as unknown as ts.Node));
+    const decided = [...CALLED.map(([kind]) => kind), ...NEVER].map((kind) => ts.SyntaxKind[kind as keyof typeof ts.SyntaxKind]);
+    expect([...new Set(decided)].sort((a, b) => a - b)).toEqual(expressions.sort((a, b) => a - b));
+  });
+
+  it.each(CALLED)("names a called %s, written %s, %s", (kind, written, name) => {
+    const file = fileFor(written);
+    const source = ts.createSourceFile(file, handed(written), ts.ScriptTarget.Latest, true);
+    const statement = (source.statements[0] as ts.FunctionDeclaration).body!.statements[0] as ts.ExpressionStatement;
+    const callee = (statement.expression as ts.CallExpression).expression;
+    const inner = ts.isParenthesizedExpression(callee) && kind !== "ParenthesizedExpression" ? callee.expression : callee;
+    expect(inner.kind).toBe(ts.SyntaxKind[kind as keyof typeof ts.SyntaxKind]);
+    expect(details(handed(written), file)).toEqual([place("quill", name)]);
+  });
+
+  it.each([
+    ['handlers["grant"]', 'handlers["revoke"]', "revoke"], ["handlers[0]", "handlers[1]", "1"], ["handlers[key]", "handlers[other]", "[other]"], ["handlers[0]", "handlers[key]", "[key]"],
+    ["(await loadReader())", "(await loadWriter())", "await loadWriter()"], ['load("a")', 'load("b")', 'load("b")'], ["load(kind)", "load", "load"],
+    ["(deps.load ?? load)", "(deps.save ?? load)", "deps.save ?? load"], ["(deps.load ?? load)", "(deps.load || load)", "deps.load || load"], ["(strict ? load : save)", "(strict ? save : load)", "strict ? save : load"],
+    ["load`a`", "load`b`", "load`b`"], ["(() => 1)", "super", "super"],
+  ])("a record of %s does not admit %s", (first, second, other) => {
+    const [found] = scan(handed(first)).findings;
+    const entries = [{ rule: RULE, key: `${FILE}::${found.detail}`, reason: "A place recorded in the fixture." }];
+    expect(scan(handed(first), { entries })).toMatchObject({ violations: [], stale: [] });
+    expect(scan(handed(first) + handed(second), { entries })).toMatchObject({ violations: [place("quill", other)], stale: [] });
+  });
+
+  it("leaves comments and line breaks out of a written name", () => {
+    const text = "(\n  deps.load /* the port */ ??\n    // or our own\n    load\n)";
+    expect(details(handed(text))).toEqual([place("quill", "deps.load ?? load")]);
+    // The parser keeps a `/** */` comment as a node of its own.
+    expect(details(handed("(load ?? /** ours */ (save))"))).toEqual([place("quill", "load ?? (save)")]);
+    expect(details(handed("load(/** none */ (x) => x)"))).toEqual([place("quill", "load( (x) => x)")]);
   });
 
   it("points to the first of two equal places when it stands in a call inside the object", () => {

@@ -2620,12 +2620,78 @@ Parentheses, `as`, `satisfies`, `<T>` and `!` around a value, an object or any p
 nothing. A call inside the object is read as a call of its own. Each value gives one place per called name
 and file, with the whole word and ledger rules above; the names of the properties are not part of it.
 
-The called name is the last part of a chain, without what stands in front of it. `port["connect"](…)` has
-the name `connect`, `(deps.load ?? loadPinned)(…)` and a condition have both names (`load or loadPinned`),
-and `createRule(kind)(…)` has `createRule()`. A call whose name is not written, such as `handlers[key](…)`,
-`super(…)` or a function called where it stands, has the name `a call`, so such calls in one file share a
-place. This
-rule looks at no other rule: a place that another rule also records stands in both lists, and goes from
+The called name comes from what stands in front of the arguments. The table decides it for every kind of
+expression that the parser has:
+
+- A name, and the last part of a chain, are the called name. A key in brackets that is written as a string
+  or a number counts like such a part; any other key gives its text in brackets.
+- Parentheses, `as`, `satisfies`, `<T>` and `!` around the whole of it are left out.
+- Every other kind has its whole written text. Each run of comments, spaces and line breaks between two parts
+  of the code counts as one space, and control characters are left out. An edit of that text gives a new
+  place, as a new name does.
+- A function or a class that is called where it stands has the name `a call`: it has no name, and its text
+  would change the recorded place with every edit of its body.
+
+| Kind of the parser | Written in front of the arguments | Called name |
+| --- | --- | --- |
+| Identifier | `connect` | `connect` |
+| PropertyAccessExpression | `port?.connect` | `connect` |
+| ElementAccessExpression | `handlers["grant"]` | `grant` |
+| ElementAccessExpression | `handlers[0]` | `0` |
+| ElementAccessExpression | `handlers[key]` | `[key]` |
+| ParenthesizedExpression | `(connect)` | `connect` |
+| AsExpression | `(connect as Run)` | `connect` |
+| SatisfiesExpression | `(connect satisfies Run)` | `connect` |
+| TypeAssertionExpression | `(<Run>connect)` | `connect` |
+| NonNullExpression | `connect!` | `connect` |
+| CallExpression | `load(kind)` | `load(kind)` |
+| NewExpression | `(new Loader(kind))` | `new Loader(kind)` |
+| AwaitExpression | `(await load())` | `await load()` |
+| YieldExpression | `(yield load)` | `yield load` |
+| BinaryExpression | `(deps.load ?? load)` | `deps.load ?? load` |
+| ConditionalExpression | `(strict ? load : save)` | `strict ? load : save` |
+| ExpressionWithTypeArguments | `(load<Kind>)` | `load<Kind>` |
+| TaggedTemplateExpression | `` load`kind` `` | `` load`kind` `` |
+| SuperKeyword | `super` | `super` |
+| ImportKeyword | `import` | `import` |
+| ThisKeyword | `this` | `this` |
+| MetaProperty | `import.meta` | `import.meta` |
+| DeleteExpression | `(delete port.load)` | `delete port.load` |
+| TypeOfExpression | `(typeof load)` | `typeof load` |
+| VoidExpression | `(void load)` | `void load` |
+| PrefixUnaryExpression | `(!load)` | `!load` |
+| PostfixUnaryExpression | `(count++)` | `count++` |
+| ArrayLiteralExpression | `[load]` | `[load]` |
+| ObjectLiteralExpression | `({ load })` | `{ load }` |
+| TemplateExpression | `` `load${kind}` `` | `` `load${kind}` `` |
+| NoSubstitutionTemplateLiteral | `` `load` `` | `` `load` `` |
+| StringLiteral | `"load"` | `"load"` |
+| NumericLiteral | `1` | `1` |
+| BigIntLiteral | `1n` | `1n` |
+| RegularExpressionLiteral | `/load/` | `/load/` |
+| TrueKeyword | `true` | `true` |
+| FalseKeyword | `false` | `false` |
+| NullKeyword | `null` | `null` |
+| JsxElement | `(<Load></Load>)` | `<Load></Load>` |
+| JsxSelfClosingElement | `(<Load />)` | `<Load />` |
+| JsxFragment | `(<></>)` | `<></>` |
+| ArrowFunction | `(() => load())` | `a call` |
+| FunctionExpression | `(function () { load(); })` | `a call` |
+| ClassExpression | `(class {})` | `a call` |
+| PrivateIdentifier | never | none |
+| SpreadElement | never | none |
+| OmittedExpression | never | none |
+| CommaListExpression | never | none |
+| MissingDeclaration | never | none |
+| PartiallyEmittedExpression | never | none |
+
+Stated limits: calls with the same called name in one file share the place of a value. So `new`, type
+arguments and what stands in front of the last part of a chain tell no calls apart (`port.connect` and
+`other.connect`), and neither do two functions or classes that are called where they stand. The six kinds
+at the end of the table stand in front of arguments in no valid source: they stand only inside another
+expression or a list, or the compiler makes them itself.
+
+This rule looks at no other rule: a place that another rule also records stands in both lists, and goes from
 both when it is removed. Two recorded places name the origin of an imported agent and stay in core.
 
 The next stage covers lists, attributes of a component, a single string type outside a union, and the

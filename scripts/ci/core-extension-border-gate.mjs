@@ -6772,16 +6772,32 @@ function objectValues(node) {
   return n.properties.filter(ts.isPropertyAssignment).flatMap((p) => [p.initializer, ...objectValues(p.initializer)]);
 }
 
-/** The name of what is called, for the place of an object: the last part of a chain, also in brackets
- *  with a written key, both names of a choice, `name()` for the result of a call, else `a call`. */
-function objectCallName(node) {
+/** The code of a node as written, with one space for each run of comments and white space. */
+function writtenText(node, sf) {
+  let text = "";
+  const add = (n) => {
+    if (ts.isJSDoc(n)) return; // A `/** */` comment is a node of its own.
+    const parts = n.getChildren(sf);
+    if (parts.length) return parts.forEach(add);
+    if (text && n.getStart(sf) > n.pos) text += " ";
+    text += n.getText(sf);
+  };
+  add(node);
+  return text;
+}
+
+/** The name of what is called, for the place of an object: the last part of a chain, also in brackets with
+ *  a written string or number, `a call` for a function or class called where it stands, and the written
+ *  text of every other kind. The border document's table has every kind. */
+function objectCallName(node, sf) {
   const n = unwrap(node);
   if (ts.isIdentifier(n)) return n.text;
   if (ts.isPropertyAccessExpression(n)) return n.name.text;
-  if (ts.isElementAccessExpression(n)) return plainStringValue(n.argumentExpression) ?? "a call";
-  if (ts.isConditionalExpression(n)) return `${objectCallName(n.whenTrue)} or ${objectCallName(n.whenFalse)}`;
-  if (ts.isBinaryExpression(n)) return `${objectCallName(n.left)} or ${objectCallName(n.right)}`;
-  return ts.isCallExpression(n) ? `${objectCallName(n.expression)}()` : "a call";
+  if (ts.isElementAccessExpression(n)) {
+    const key = unwrap(n.argumentExpression);
+    return plainStringValue(key) ?? (ts.isNumericLiteral(key) ? key.text : `[${writtenText(key, sf)}]`);
+  }
+  return ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isClassExpression(n) ? "a call" : writtenText(n, sf);
 }
 
 /** One finding per called name and plain string in an object that is written as an argument, for calls
@@ -6801,7 +6817,7 @@ function callObjectFindings(file, sf, combined, baselineKeys) {
   for (const { node, call } of values.sort((a, b) => a.node.pos - b.node.pos)) {
     const value = nameValue(node);
     if (value === null) continue;
-    const label = `object value ${value} of ${objectCallName(call.expression)}`.replace(/\p{Cc}/gu, "");
+    const label = `object value ${value} of ${objectCallName(call.expression, sf)}`.replace(/\p{Cc}/gu, "");
     if (seen.has(label)) continue;
     seen.add(label);
     const names = positionMatches(value, combined);
