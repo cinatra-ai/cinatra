@@ -655,7 +655,10 @@ export function wrapExtensionToolResult(raw: unknown): ExtensionToolEnvelope {
 }
 
 export async function dispatchPlannedExtensionMcpTool(
-  planned:
+  planned: {
+    /** Asked right before the handler runs, after the last wait: throws when it may not run any more (cinatra#6470). */
+    beforeHandler?: () => void;
+  } & (
     | {
         expected: "default";
         tool: { packageName: string; name: string; handler: (input: unknown) => unknown | Promise<unknown> };
@@ -669,7 +672,8 @@ export async function dispatchPlannedExtensionMcpTool(
          * object (the one whose declaration and loaded identity were planned);
          * a same-version re-registration since refuses as drift. */
         registration?: RetainedVersionKeyedMcpTool | null;
-      },
+      }
+  ),
   input: unknown,
   deps: ResolveEdgeBoundExtensionDeps = {},
 ): Promise<unknown> {
@@ -694,6 +698,7 @@ export async function dispatchPlannedExtensionMcpTool(
           `versions (retry re-plans against the current edges)`,
       ));
     }
+    planned.beforeHandler?.();
     return runRegisteredHandler(() => globalHandler!(input));
   }
   if (decision.kind !== "versioned" || decision.version !== planned.version) {
@@ -721,6 +726,7 @@ export async function dispatchPlannedExtensionMcpTool(
     ));
   }
   const versionedHandler = served.value.handler;
+  planned.beforeHandler?.();
   return runRegisteredHandler(() => versionedHandler(input));
 }
 

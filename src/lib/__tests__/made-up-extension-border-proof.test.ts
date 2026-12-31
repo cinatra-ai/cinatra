@@ -157,10 +157,14 @@
 //                                   (its answer is written by hand), and a person's answer
 //   THE MANIFEST FIELDS CORE READS AT BUILD (cinatra#5057: each is read into a generated map by
 //   scripts/extensions/generate-extension-manifest.mjs, and its consumer reads only that map).
-//   Expected failures, all four until cinatra#5459 (the fields reach core for a package installed at run time):
 //   connector.webhook               the connector's `cinatra.webhooks` hook: the webhook route's lookup
 //                                   (`resolveWebhook`, src/lib/webhook-registry.server.ts) resolves it
-//                                   and `buildWebhookHandler` builds the made-up handler
+//                                   and `buildWebhookHandler` builds the made-up handler; for a connector
+//                                   installed at run time the hook is read from the install
+//                                   (cinatra#5459, src/lib/runtime-package-loader.ts); the teardown removes it
+//   Expected failures, the three below until cinatra#5459 (the fields reach core for a package installed at
+//   run time; a stream slug and a role are global names that need an ownership rule across run-time installs,
+//   a chat view is a client component):
 //   connector.stream                the connector's `cinatra.streams` stream: the stream route's lookup
 //                                   (`resolveStream`, src/lib/stream-registry.server.ts) resolves it
 //                                   and `buildStreamHandler` builds the made-up handler
@@ -437,7 +441,6 @@ const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
   "llm-provider.offered": "cinatra#5115",
   "llm-provider.default-choice": "cinatra#5115",
   "llm-provider.serves-call": "cinatra#5116",
-  "connector.webhook": "cinatra#5459",
   "connector.stream": "cinatra#5459",
   "artifact.chat-view": "cinatra#5459",
   "artifact.role": "cinatra#5459",
@@ -462,10 +465,9 @@ const EXPECTED_FAILURE_REASONS: Readonly<Record<string, RegExp>> = {
   // The adapter registration was refused (see family.llm-provider-adapter), so
   // the runtime's mint point returns null for the made-up id.
   "llm-provider.serves-call": /^the runtime's adapter for "vellith-provider": none \(wanted: /,
-  // The five lookups below read only their generated build map
+  // The three lookups below read only their generated build map
   // (src/lib/generated/*), which a package installed at run time never enters;
   // each answers its own "nothing" for the made-up package.
-  "connector.webhook": /^the webhook route's entry for "quorvane\/vellith-connector\/vellith-ping": none \(wanted: /,
   "connector.stream": /^the stream route's entry for "vellith-feed": none \(wanted: /,
   "artifact.chat-view": /^the chat view catalog's component for "vellith_note": none \(wanted: /,
   "artifact.role": /^the role "vellith-note-keeper" resolves to: none \(wanted: /,
@@ -826,6 +828,7 @@ vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
   readOrgsWithTeamsForUser: async () => [],
   readTeamsForUser: async () => [],
   readProjectGrantsForUser: async () => [],
+  readProjectGrantsForUserInOrg: async () => [],
   readUserIsPlatformAdmin: async () => false,
 }));
 
@@ -907,6 +910,14 @@ vi.mock("@/lib/database", async (importOriginal) => {
     }),
   };
   return new Proxy(stand, { has: () => true });
+});
+// A settings change goes to the settings of the stand-in above.
+vi.mock("@/lib/connector-config-update", async () => {
+  const { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } = await import("@/lib/database");
+  return {
+    updateConnectorConfigInDatabase: (id: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) =>
+      writeConnectorConfigToDatabase(id, change(readConnectorConfigFromDatabase(id, {}))),
+  };
 });
 // The root suite aliases the bare barrel to a stub; the lookup's derivation is
 // the real one (the same function registration derives the id with), and so is
@@ -1330,6 +1341,7 @@ import { resolveWebhook, buildWebhookHandler } from "@/lib/webhook-registry.serv
 import { resolveStream, buildStreamHandler } from "@/lib/stream-registry.server";
 import { resolveChatViewCatalog } from "@/lib/chat-views-catalog.server";
 import { resolveExtensionRole } from "@/lib/extension-roles";
+import { teardownExtensionCapabilities } from "@/lib/extension-capability-teardown";
 import { resolveRuntimeConnectorUiRecord, resolveRuntimeConnectorCardRecord } from "@/lib/extension-install-resolution";
 import { chooseConnectorUiRender } from "@/lib/connector-ui-render";
 import type { ActorContext } from "@/lib/authz/actor-context";
@@ -1345,6 +1357,7 @@ import { registerBundledColocatedSkills } from "../../../packages/skills/src/bun
 import { agentMountProjectionPhases } from "@/lib/boot/phases/agent-mount-projection";
 // The upload road and the end of an uploaded agent's run (cinatra#5559).
 import { candidateFromPreparedArchive, installSuppliedCandidate } from "@/lib/supplied-package-install";
+import { runConformanceGate } from "../../../scripts/extensions/conformance-gate.mjs";
 import { buildStoredZip } from "../../../packages/agents/src/upload-archive";
 import {
   bindRunStepToolPolicy,
@@ -1761,6 +1774,8 @@ function packageFiles(kind: Kind): PackageFiles {
       manifest: {
         name: ARTIFACT,
         version: VERSION,
+        // An artifact package publishes its display through its own exports.
+        exports: { "./bundle.js": "./bundle.js" },
         cinatra: { kind: "artifact", artifact: { accepts, objectTypes, ui }, views, roles: [ROLE] },
       },
       files: [
@@ -1799,8 +1814,20 @@ const packed = new Map<string, { bytes: Buffer; integrity: string; signature: st
 const installResults = new Map<string, Awaited<ReturnType<typeof runHostExtensionInstallAndActivate>>>();
 const savedEnv: Record<string, string | undefined> = {};
 
+const LICENSE_TEXT = readFileSync(path.join(REPO_ROOT, "LICENSE"), "utf8");
+
+/** Gives the package what the common check asks of every package: a license, a README and the list of its files. */
+function complete({ manifest, files }: PackageFiles): void {
+  const readme =
+    `# Vellith\n\nA made-up package of the kind ${(manifest.cinatra as { kind: string }).kind}. It stands in for a real extension in the tests of the installation and does nothing outside them.\n\n` +
+    "## Works with\n\n- The tests of the installation\n\n## Capabilities\n\n- Stands in for a real extension package\n- Carries only the files that a test gives it\n";
+  Object.assign(manifest, { license: "Apache-2.0", files: files.map((f) => f.name) });
+  files.push({ name: "README.md", content: readme }, { name: "LICENSE", content: LICENSE_TEXT });
+}
+
 async function pack(kind: Kind): Promise<string> {
   const { manifest, files } = packageFiles(kind);
+  complete({ manifest, files });
   const name = String(manifest.name);
   const src = path.join(workDir, "src", kind, "package");
   await mkdir(src, { recursive: true });
@@ -3647,7 +3674,6 @@ const POINTS: Record<string, () => Promise<void>> = {
   // package scope and name, as the generator derives them) and builds its
   // handler (`buildWebhookHandler`). The made-up hook must resolve, and the
   // handler built must be the made-up module's.
-  // red-first-pin: connector.webhook — fails as listed
   "connector.webhook": async () => {
     const [vendor, slug] = CONNECTOR.slice(1).split("/") as [string, string];
     const entry = resolveWebhook(vendor, slug, WEBHOOK_HOOK);
@@ -4253,6 +4279,21 @@ describe("a made-up extension of each kind installs through the run-time road", 
     expect(r?.finalized, JSON.stringify(r)).toBe(true);
   });
 
+  // The folder is the one that `pack` packed for the installation (cinatra#7704).
+  // red-first-pin: the common check passes the installed connector
+  // red-first-pin: the common check passes the installed agent
+  // red-first-pin: the common check passes the installed artifact
+  // red-first-pin: the common check passes the installed skill
+  it.each([["connector", CONNECTOR], ["agent", AGENT], ["artifact", ARTIFACT], ["skill", SKILL]])(
+    "the common check passes the installed %s",
+    (kind, name) => {
+      const result = runConformanceGate({ packageDir: path.join(workDir, "src", kind, "package"), sdkRoot: REPO_ROOT, baseline: {} });
+      expect(result).toMatchObject({ infra: false, packageName: name, kind, blocking: [] });
+      expect(installResults.get(name)?.finalized).toBe(true);
+    },
+    60_000,
+  );
+
   it("the connector activates in process with its signed grant", () => {
     const r = installResults.get(CONNECTOR);
     expect(r?.activated, JSON.stringify(r)).toBe(true);
@@ -4532,5 +4573,21 @@ it("core exports no CRM list reader for extensions", async () => {
 describe("core keeps no email-system reader of its own (cinatra#4860)", () => {
   it("the transport provider module is gone, so that point asks the generic chooser", () => {
     expect(existsSync(path.join(REPO_ROOT, "src/lib/email-transport-provider.ts"))).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// UNINSTALL REMOVES THE WEBHOOK OF A RUN-TIME INSTALL (cinatra#5459). The teardown
+// of the platform-wide retire paths (archive, uninstall, purge) takes the made-up
+// hook away; an org admin's org-scoped archive or uninstall does not fire it.
+// Runs last: it tears the made-up connector down.
+// ---------------------------------------------------------------------------
+describe("the webhook of a run-time install: uninstall removes it", () => {
+  it("the teardown of uninstall removes the made-up webhook", () => {
+    const [vendor, slug] = CONNECTOR.slice(1).split("/") as [string, string];
+    expect(resolveWebhook(vendor, slug, WEBHOOK_HOOK)?.packageName, "installed: the hook resolves").toBe(CONNECTOR);
+    const result = teardownExtensionCapabilities(CONNECTOR);
+    expect(result.removedWebhooks).toEqual([`${vendor}/${slug}/${WEBHOOK_HOOK}`]);
+    expect(resolveWebhook(vendor, slug, WEBHOOK_HOOK)).toBeNull();
   });
 });

@@ -20,9 +20,7 @@ export const BACKGROUND_JOB_NAMES = {
   //                                    (`draft_flow`)
   // - `BLOG_POST_LINKEDIN_DRAFT_CREATION` → `blog-linkedin-writer-agent`
   //                                    (`linkedin_flow`)
-  BLOG_POST_WORDPRESS_DRAFT_CREATION: "blog-post-wordpress-draft-creation",
-  BLOG_POST_LINKEDIN_DRAFT_PUBLISH: "blog-post-linkedin-draft-publish",
-  LITELLM_PRICING_SYNC: "litellm-pricing-sync",
+  MODEL_PRICE_LIST_SYNC: "model-price-list-sync",
   GRAPHITI_PROJECTION_REPAIR: "graphiti-projection-repair",
   // Durable repair for CRM→cinatra pointer writes. When a
   // crm_account_*/crm_contact_*_{create,update} handler fails to materialise
@@ -72,7 +70,7 @@ export const BACKGROUND_JOB_NAMES = {
   // Iterates (orgId, provider) pairs and drives `evictExpiredProviderFiles`
   // so the cache (`artifact_provider_cache`) does not accumulate expired rows
   // forever. Self-scheduling at 4h cadence, matching the
-  // LITELLM_PRICING_SYNC / GRAPHITI_PROJECTION_REPAIR pattern. Enabled by
+  // MODEL_PRICE_LIST_SYNC / GRAPHITI_PROJECTION_REPAIR pattern. Enabled by
   // default with no admin toggle.
   //
   // NOTE: `runResourceBlobGc` is NOT yet scheduled here. Activating it would
@@ -105,7 +103,7 @@ export const BACKGROUND_JOB_NAMES = {
   // Durable audit-log retention sweep. Deletes authz
   // audit events older than the configured window (default 12 months;
   // admin-configurable). Self-scheduling at 24h cadence, matching the
-  // LITELLM_PRICING_SYNC pattern. Seeded once at boot in
+  // MODEL_PRICE_LIST_SYNC pattern. Seeded once at boot in
   // instrumentation.node.ts (jobId "audit-retention-daily" dedups restarts).
   AUDIT_RETENTION_ENFORCE: "audit-retention-enforce",
   // Stores the newest version of each package of the registry with the SDK range
@@ -230,7 +228,7 @@ export const GRAPHITI_PROJECTION_REPAIR_LOOP_JOB_ID = "graphiti-projection-repai
 export const ARTIFACT_PROVIDER_CACHE_EVICT_LOOP_JOB_ID =
   "artifact-provider-cache-evict-loop";
 export const AUDIT_RETENTION_ENFORCE_LOOP_JOB_ID = "audit-retention-daily";
-export const LITELLM_PRICING_SYNC_LOOP_JOB_ID = "litellm-pricing-sync-weekly";
+export const MODEL_PRICE_LIST_SYNC_LOOP_JOB_ID = "model-price-list-sync-weekly";
 /** Loop-job id of the hourly run that stores the newest version of each package. */
 export const MARKETPLACE_CATALOG_SYNC_LOOP_JOB_ID = "marketplace-catalog-sync-loop";
 /**

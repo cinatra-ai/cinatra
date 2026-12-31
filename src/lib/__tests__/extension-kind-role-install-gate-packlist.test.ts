@@ -119,7 +119,7 @@ describe("install road: no process (cinatra#7010)", () => {
   it("does not start the dry-run pack for the logo rule", async () => {
     const runs = fakeNpm(["package.json"]);
     const pkg = { name: "@example-org/made-up-skill", version: "1.0.0", files: ["src"], cinatra: { kind: "skill", logo: "./assets/logo.svg" } };
-    const dir = storeDir({ "package.json": JSON.stringify(pkg), "assets/logo.svg": "<svg/>", "src/setup-page.tsx": "export default null;" });
+    const dir = storeDir({ "package.json": JSON.stringify(pkg), "assets/logo.svg": '<svg xmlns="http://www.w3.org/2000/svg"/>', "src/setup-page.tsx": "export default null;" });
 
     expect(await rulesAtInstall(dir)).toEqual(["roles.setup-page-file-outside-connector"]);
     expect(runs()).toBe(0);
@@ -189,11 +189,12 @@ describe("a name that differs from an expected one only in capitals (cinatra#701
     ["cinatra/Agent.json", "cinatra/agent.json"],
   ])("refuses an agent with a valid assistant beside %s", async (spelled, exact) => {
     const files = { "package.json": JSON.stringify(agent()), "cinatra/config.json": assistant };
-    const install = (storeFiles: Record<string, string>, wholeTree: boolean) =>
+    const gate = (storeFiles: Record<string, string>, wholeTree: boolean) =>
       enforceKindRoleRulesInertly({}, { storeDir: storeDir(storeFiles), packageName: "@example-org/made-up-agent", isLiveDigest: () => false, wholeTree });
     for (const wholeTree of [false, true]) {
-      await expect(install({ ...files, [spelled]: "{}" }, wholeTree)).rejects.toThrow(`[manifest.file-name-case] ${spelled}: "${spelled}" differs only in capitals from "${exact}"`);
-      await expect(install(files, wholeTree)).resolves.toBeUndefined();
+      await expect(gate({ ...files, [spelled]: "{}" }, wholeTree)).rejects.toThrow(`[manifest.file-name-case] ${spelled}: "${spelled}" differs only in capitals from "${exact}"`);
+      // red-first-expect: expected undefined to match object
+      await expect(gate(files, wholeTree)).resolves.toMatchObject({ state: "checked" });
     }
   });
 
@@ -206,11 +207,12 @@ describe("a name that differs from an expected one only in capitals (cinatra#701
 });
 
 describe("the listing of the store folder", () => {
-  const files = { "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "cinatra/config.json": "{}" };
+  const files = { "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "cinatra/config.json": "{}", "src/setup-page.tsx": "" };
 
   it.each([
     ["a failed read of a listed entry", "cinatra/config.json", "EIO"],
     ["a listed entry that is gone", "cinatra/config.json", "ENOENT"],
+    // The page is in the folder: the gate reads the entries that a folder lists and looks for no other path.
     ["a failed look for a setup page", "setup-page.tsx", "EACCES"],
   ])("refuses the install on %s", async (_, path, code) => {
     lstatFailures.set(path, code);

@@ -27,12 +27,12 @@ import {
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import {
   readTeamsForUser,
-  readProjectGrantsForUser,
+  readProjectGrantsForUserInOrg,
   type ProjectGrant,
 } from "@/lib/better-auth-db";
 import { isPlatformAdmin, resolveActorGrantsForUserInOrg, resolveOrgRoleForUser } from "@/lib/auth-session";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
-import { ownRolesCountIn, resolveCallerPlatformRole } from "./frame-role-hints";
+import { carriedOrgRole, ownRolesCountIn, resolveCallerPlatformRole } from "./frame-role-hints";
 // OBO scope-ceiling helpers (pure zero-dep subpath — never the heavy facade).
 //  - `resourceWithinCeiling` + `CeilingResource`: facet form used by the skills
 //    gate (`requireResourceAccess`, #1052) AND the agent-template rows
@@ -494,12 +494,15 @@ function matchSkillAccessToken(
  * (system/team/organization/workspace/project/personal/agent) collapses onto the
  * ceiling's owner axis (user/team/organization/workspace) + project refinement:
  *
- *   - system                 → no tenant/owner/project ⇒ outside EVERY org-floored
+ *   - system                 → unless the policy names the actor's organization:
+ *                              no tenant/owner/project ⇒ outside EVERY org-floored
  *                              ceiling (a platform-global skill is never within an
  *                              agent's org/user/team/project anchor → denied).
  *   - organization           → owner {organization, org}, orgId = the skill's REAL
  *                              owning org (`resource.organizationId`), so a
  *                              cross-org org-skill fails the ceiling's org floor.
+ *   - policy names the
+ *     actor's organization   → orgId = that organization, whatever the label says.
  *   - team | workspace       → owner {tier, ownerId}.
  *   - project                → projectId = ownerId (the project id); no owner element.
  *   - personal | agent | ⊥   → owner {user, ownerId} (personal clamps to user tier).
@@ -516,10 +519,14 @@ function skillResourceToCeilingFacets(
   actor: ActorContext,
 ): CeilingResource {
   const level = resource.level;
-  if (level === "system") {
+  // A policy that names the run's organization shares the skill there. The
+  // label holds no organization id for such a skill, and it can still read
+  // "system", so the policy in effect decides before the label (cinatra#8305).
+  const namesOwn = Boolean(actor.organizationId) && resource.policy?.includes(`org:${actor.organizationId}`);
+  if (level === "system" && !namesOwn) {
     return { orgId: null, owner: null, projectId: null };
   }
-  const orgId = resource.organizationId ?? actor.organizationId ?? null;
+  const orgId = (namesOwn ? actor.organizationId : resource.organizationId) ?? actor.organizationId ?? null;
   if (level === "project") {
     return { orgId, owner: null, projectId: resource.ownerId ?? null };
   }
@@ -528,7 +535,7 @@ function skillResourceToCeilingFacets(
       ? { orgId, owner: { tier: level, id: resource.ownerId }, projectId: null }
       : { orgId, owner: null, projectId: null };
   }
-  if (level === "organization") {
+  if (level === "organization" || level === "system") {
     return {
       orgId,
       owner: orgId ? { tier: "organization", id: orgId } : null,
@@ -543,13 +550,16 @@ function skillResourceToCeilingFacets(
 }
 
 /**
- * Async adapter: resolves the caller's teams, team roles and project grants from
- * the DB, then delegates to buildActorContextFromPrimitive.
+ * Async adapter: resolves the caller's teams, team roles, project grants and
+ * organization role from the DB, then delegates to buildActorContextFromPrimitive.
  *
  * A person's own call takes them from the one place the pages use
- * (`resolveActorGrantsForUserInOrg`). A call from a run, from another agent or
- * with a bounded token gets the memberships without team roles. A failed read of
- * the memberships is never read as "none": it stops the call.
+ * (`resolveActorGrantsForUserInOrg`), for the organization `orgId` names. A call
+ * from a run, from another agent or with a bounded token gets the memberships
+ * without team roles, and the organization role its request carries
+ * (`carriedOrgRole`). Both have the project grants of `orgId`, and of projects
+ * that belong to no organization. A failed read of the memberships is never read
+ * as "none": it stops the call.
  *
  * PRECONDITION: actor.userId and orgId must both be non-null for DB queries
  * to run. If either is falsy, teamIds/projectIds remain undefined and any
@@ -565,43 +575,21 @@ export async function actorContextFromMcpRequest(
   let teamIds: string[] | undefined;
   let teamRoles: ActorContext["teamRoles"];
   let projectGrants: ProjectGrant[] | undefined;
+  let orgRole: ActorContext["orgRole"];
 
   if (actor.userId && orgId) {
     if (ownRolesCountIn(orgId, actor)) {
-      ({ teamIds, teamRoles, projectGrants } = await resolveActorGrantsForUserInOrg(actor.userId, orgId));
+      ({ teamIds, teamRoles, projectGrants, orgRole } = await resolveActorGrantsForUserInOrg(actor.userId, orgId, undefined, readProjectGrantsForUserInOrg));
     } else {
       teamIds = (await readTeamsForUser(actor.userId, orgId)).map((team) => team.id);
-      projectGrants = await readProjectGrantsForUser(actor.userId, orgId, { teamIds });
+      projectGrants = await readProjectGrantsForUserInOrg(actor.userId, orgId, { teamIds });
+      orgRole = carriedOrgRole(orgId, actor);
     }
   }
 
   // The caller's own platform role: without it the kernel's `platform_admin`
   // check inside requireResourceAccess never passes for an administrator.
   const platformRole = await resolveCallerPlatformRole(actor);
-
-  // Use the orgRole carried natively on the MCP request context (resolved
-  // once at transport context-build time) instead of re-resolving the
-  // membership row per gate. ORG-MATCH GUARD (fail closed): the carried role
-  // is only meaningful for the transport's own (userId, orgId) identity
-  // pair, but this adapter's `orgId` param is sometimes the RESOURCE's org
-  // (e.g. template.orgId at handlers.ts agent_template delete) — attaching a
-  // role resolved for a different org would mis-scope authority across
-  // orgs. Additionally require the store userId to match the envelope's
-  // actor.userId so a forwarded envelope for another principal never
-  // inherits the transport caller's role. On any mismatch the hint stays
-  // undefined and the kernel/gates keep their existing on-demand
-  // `resolveOrgRoleForUser` fallback behavior (never widens).
-  let orgRole: "org_owner" | "org_admin" | "member" | undefined;
-  const requestCtx = mcpRequestContextStorage.getStore();
-  if (
-    requestCtx?.orgRole &&
-    orgId != null &&
-    requestCtx.orgId === orgId &&
-    actor.userId != null &&
-    requestCtx.userId === actor.userId
-  ) {
-    orgRole = requestCtx.orgRole;
-  }
 
   // Pass projectGrants (canonical axis); projectIds is derived inside
   // buildActorContextFromPrimitive (single derivation).
@@ -613,6 +601,7 @@ export async function actorContextFromMcpRequest(
     orgRole,
   });
 
+  const requestCtx = mcpRequestContextStorage.getStore();
   // Thread the agent-run OBO scope-ceiling from the transport request frame onto
   // the kernel actor so `requireResourceAccess` can confine delegated skill reads
   // to the agent's anchored scope. Present ONLY for agent-run OBO delegations
@@ -1778,6 +1767,40 @@ export function evaluateActorWithinAgentTemplateScope(
         : { allowed: true, level, via: "org_member" };
     }
   }
+}
+
+/**
+ * Whether the person may change the agent by role: `agent.update` on it (held
+ * by organization owners and administrators, and by the developer role where a
+ * grant of it covers the agent: a grant for the whole organization, or for the
+ * team or project the agent's access setting names), and the person is inside
+ * the agent's place and its access setting (who may use it). Without a setting
+ * the setting is owner only. `grants` are the person's role grants in `orgId`.
+ */
+export function roleAllowsAgentUpdate(
+  person: ActorContext, orgId: string, agent: AgentTemplateScopeRef, setting: AgentAuthPolicy | null,
+  grants: readonly { role: string; scopeLevel: string; scopeRecordId: string }[],
+): boolean {
+  const policy = resolveEffectivePolicy(null, { agentAuthPolicy: setting });
+  const named = new Set<string>([
+    ...policy.runListVisibility, ...policy.runDataVisibility, ...policy.runExecuteVisibility,
+  ].map(String));
+  // A role grant names its scope; the developer role counts only where its scope covers this agent.
+  const developerHere = grants.some((grant) =>
+    grant.role === "developer"
+    && ((grant.scopeLevel === "organization" && grant.scopeRecordId === orgId)
+      || named.has(`${grant.scopeLevel}:${grant.scopeRecordId}`)));
+  const actor = { ...person, roles: developerHere ? ["developer"] : [] };
+  const ref: ResourceRef = {
+    resourceType: "agent",
+    resourceId: agent.id,
+    organizationId: agent.orgId ?? undefined,
+    ownerType: agent.ownerLevel === "team" ? "team" : agent.ownerLevel === "user" ? "user" : "organization",
+    ownerId: agent.ownerId ?? agent.orgId ?? undefined,
+  };
+  return can(actor, "agent.update", ref)
+    && evaluateActorWithinAgentTemplateScope(agent, actor).allowed
+    && policyAllows(policy, "execute", actor);
 }
 
 /**

@@ -20,9 +20,12 @@ export async function resolveConnectorRouteIdentity(
   { vendor, slug, subroute }: { vendor: string; slug: string; subroute: string },
   actor: ActorContext | null | undefined,
 ): Promise<ConnectorRouteResolution> {
-  const catalogEntry = getConnectorRegistryEntryBySlug(slug);
+  const sameShortName = getConnectorRegistryEntryBySlug(slug);
+  // An installed connector of another vendor may have the short name of a
+  // catalog connector: only the vendor and the short name together name it.
+  const catalogEntry = sameShortName?.vendor === vendor ? sameShortName : undefined;
   if (catalogEntry) {
-    if (catalogEntry.vendor !== vendor || catalogEntry.setupSubroute !== subroute) {
+    if (catalogEntry.setupSubroute !== subroute) {
       return { kind: "refused", considerMarketplaceRedirect: false };
     }
     const decision = enforceConnectorPolicy(catalogEntry.packageId, actor ?? undefined, "read");

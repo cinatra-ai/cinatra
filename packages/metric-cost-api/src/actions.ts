@@ -1,22 +1,9 @@
 "use server";
 
-import { writeSubscriptionCosts, writeBudgetConfig, insertLegacyCostEntry, updateLegacyCostEntry, deleteLegacyCostEntry, upsertModelPricingRows, updateModelPricingRow } from "./store";
+import { writeBudgetConfig, insertLegacyCostEntry, updateLegacyCostEntry, deleteLegacyCostEntry, upsertModelPricingRows, updateModelPricingRow } from "./store";
 import { revalidatePath } from "next/cache";
-import { runLiteLlmSync } from "./litellm-sync";
+import { runPriceListSync } from "./price-list-sync";
 import { randomUUID } from "node:crypto";
-
-export async function saveSubscriptionCosts(formData: FormData) {
-  const parsePositive = (raw: FormDataEntryValue | null): number | null => {
-    const value = raw ? parseFloat(String(raw)) : NaN;
-    return !isNaN(value) && value > 0 ? value : null;
-  };
-
-  const apolloMonthlyUsd = parsePositive(formData.get("apolloMonthlyUsd"));
-  const apifyMonthlyUsd = parsePositive(formData.get("apifyMonthlyUsd"));
-
-  await writeSubscriptionCosts({ apolloMonthlyUsd, apifyMonthlyUsd });
-  revalidatePath("/analytics/llm");
-}
 
 export async function saveBudgetConfig(formData: FormData) {
   const raw = formData.get("monthlyBudgetUsd");
@@ -125,9 +112,9 @@ export async function upsertModelPricingAction(formData: FormData) {
   revalidatePath("/analytics/llm/pricing");
 }
 
-export async function triggerLiteLlmSyncAction() {
+export async function triggerPriceListSyncAction() {
   try {
-    const result = await runLiteLlmSync();
+    const result = await runPriceListSync();
     revalidatePath("/analytics/llm/pricing");
     return result;
   } catch (err) {

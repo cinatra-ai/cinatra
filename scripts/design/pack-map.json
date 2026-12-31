@@ -332,7 +332,7 @@
         "default pack holds no Cinatra brand colour (cinatra#5902): each of these",
         "names takes a shadcn value or reads a standard name. The chosen row",
         "(`--indigo-ink`) and its ink read the action colour; the rating stars are",
-        "the foreground ink and a neutral stop; the attention digit reads the",
+        "the muted ink and a neutral stop; the attention digit reads the",
         "raised ground, so it is white on the light destructive fill and dark on",
         "the dark one; `--brand-navy` is the dark ink on the white logo tile in",
         "BOTH modes, and `--logo-tile` stays white in both modes, so a connector",
@@ -343,8 +343,8 @@
     },
     "--rating-star": {
       "kind": "derived",
-      "value": "var(--foreground)",
-      "rule": "a rating star is the foreground ink in the default pack"
+      "value": "var(--muted-foreground)",
+      "rule": "a rating star is the ink of secondary text in the default pack, as the number beside it"
     },
     "--rating-star-muted": {
       "kind": "mapped",

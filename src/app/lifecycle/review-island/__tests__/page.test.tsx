@@ -63,7 +63,7 @@ vi.mock("@cinatra-ai/agents/review-gate-states", () => ({
 }));
 
 import { ARTIFACT_RENDERER_SESSION_DATA_ROAD } from "@/lib/artifacts/artifact-renderer-props";
-import { readDashboardLiveAddress } from "@/app/artifacts/[id]/artifact-type-read-gate";
+import { readRecordLiveAddress } from "@/app/artifacts/[id]/artifact-type-read-gate";
 import { encodeLifecycleGateRef } from "@/lib/lifecycle/lifecycle-card-ref";
 import { reviewTargetStreamKey } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 
@@ -177,7 +177,7 @@ describe("the island draws §III's ladder for the gate the ref names", () => {
       actorCtx: ACTOR,
       roads: {
         dataRoad: ARTIFACT_RENDERER_SESSION_DATA_ROAD,
-        dashboardLiveAddress: readDashboardLiveAddress,
+        recordLiveAddress: readRecordLiveAddress,
       },
     });
   });

@@ -37,7 +37,7 @@ const store = vi.hoisted(() => {
   return { RunStepToolPolicyRefusal, consume: vi.fn(), readBound: vi.fn(), used: new Set<string>() };
 });
 vi.mock("@cinatra-ai/agents/store", () => ({
-  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
+  readTrustedOptionalModelStep: () => false,
   readCurrentRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
   assertRunStepToolAllowed: () => ({ kind: "declared" }),
   RunStepToolPolicyRefusal: store.RunStepToolPolicyRefusal,
@@ -433,7 +433,8 @@ describe("a bound call's optional belongsTo reference (cinatra#6809)", () => {
   it("asks the store for belongsTo and hands the reference to the tool", async () => {
     store.readBound.mockResolvedValue({ ...drawn, belongsTo: "ref-2" });
     expect((await call(ITEM)).isError).toBeFalsy();
-    expect(store.readBound).toHaveBeenCalledWith(expect.objectContaining({ belongsTo }), { contentFromRevision: true });
+    expect(store.readBound).toHaveBeenCalledWith(expect.objectContaining({ belongsTo }),
+      { contentFromRevision: true, onContentRevision: expect.any(Function) });
     expect(handler.mock.calls[0]?.[0]).toEqual({ ...ITEM, ...drawn, content: REVISION_TEXT, belongsTo: "ref-2" });
   });
 

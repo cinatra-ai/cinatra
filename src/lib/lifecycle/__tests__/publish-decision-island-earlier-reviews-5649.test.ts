@@ -11,8 +11,8 @@ const subjectModule = vi.hoisted(() => ({
   readPublishDecisionIslandRows: vi.fn(),
   readRevisionsMadeByRun: vi.fn(),
 }));
-vi.mock("../../../../packages/agents/src/publish-decision-island-subject", () => subjectModule);
-vi.mock("@cinatra-ai/agents/publish-decision-island-subject", () => subjectModule);
+vi.mock("../../../../packages/agents/src/publish-decision-island-subject", async (original) => ({ ...(await original<object>()), ...subjectModule }));
+vi.mock("@cinatra-ai/agents/publish-decision-island-subject", async (original) => ({ ...(await original<object>()), ...subjectModule }));
 
 const gatePorts = vi.hoisted(() => ({ bindReviewRunGatePorts: vi.fn(), streamReviewTargets: vi.fn() }));
 vi.mock("@/app/artifacts/[id]/review-gate-ports", () => gatePorts);
@@ -24,7 +24,7 @@ vi.mock("@/lib/authz/build-actor-context", () => ({
 const readable = vi.hoisted(() => ({ readIslandTargetsReadableBy: vi.fn() }));
 vi.mock("@/lib/lifecycle/island-target-read-access", () => readable);
 
-import { publishDecisionIslandSubjectKey } from "../lifecycle-card-ref";
+import { publishDecisionIslandSubjectKey, publishItemVersionsKey } from "../lifecycle-card-ref";
 import { loadPublishDecisionIslandSurfaceWith, type PublishDecisionIslandPorts } from "../publish-decision-island";
 import { readPublishDecisionIslandPinnedTargets } from "../publish-decision-island-pins";
 
@@ -37,7 +37,7 @@ const TARGETS = [
   { artifactId: "art-1", representationRevisionId: "rev-1" },
   { artifactId: "art-2", representationRevisionId: "rev-2" },
 ];
-const ARGS = { runId: "run-1", decisionId: "dec-1", input: "messages", actorCtx: ACTOR };
+const ARGS = { runId: "run-1", decisionId: "dec-1", input: "messages", versions: "", actorCtx: ACTOR };
 const SUBJECT = { runId: "run-1", orgId: "org-1", decided: false, targets: TARGETS };
 const STARTED = TARGETS.map((target) => ({ target, prepared: Promise.resolve({}) }));
 const STREAMS = [{ stream: 1 }, { stream: 2 }];
@@ -54,6 +54,9 @@ function ports(subject: unknown) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // Set and asserted here, so a tree without the key loads this file and fails on this line (cinatra#7468).
+  expect(publishItemVersionsKey, "the key of the shown revisions exists").toBeTypeOf("function");
+  ARGS.versions = publishItemVersionsKey(TARGETS);
 });
 
 describe("cinatra#5649 — the island draws items a person approved in an earlier run", () => {

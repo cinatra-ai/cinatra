@@ -80,9 +80,9 @@ describe("SchemaConfigConnectorForm composition (shadcn contract)", () => {
       expect(SRC).not.toMatch(/<svg[\s>]/);
     });
 
-    it("leads the Connect action with PlugConnected", () => {
+    it("leads the Connect action with PlugConnected, and Save with the disk", () => {
       expect(SRC).toMatch(
-        /data-testid="connector-connect"[\s\S]*?<PlugConnected \/>/,
+        /data-testid="connector-connect"[^\n]*\n\s*\{saves \? <SaveIcon data-icon="inline-start" \/> : <PlugConnected data-icon="inline-start" \/>\}/,
       );
     });
 
@@ -90,10 +90,10 @@ describe("SchemaConfigConnectorForm composition (shadcn contract)", () => {
       // #2356 scope 2 explicitly excludes the disconnect sites — the
       // destructive action and its confirm keep the disconnected mark.
       expect(SRC).toMatch(
-        /data-testid="connector-disconnect"[\s\S]*?<Unplug \/>/,
+        /data-testid="connector-disconnect"[\s\S]*?<Unplug data-icon="inline-start" \/>/,
       );
-      // Two rendered <Unplug /> elements: the trigger and the confirm action.
-      expect(SRC.match(/<Unplug \/>/g)?.length).toBe(2);
+      // Two rendered Unplug elements: the trigger and the confirm action.
+      expect(SRC.match(/<Unplug[ >]/g)?.length).toBe(2);
       expect(SRC).toMatch(/AlertDialogAction[\s\S]*?<Unplug \/>/);
     });
   });
@@ -129,10 +129,14 @@ describe("collectFormInputs origin is REQUIRED (cinatra#2357, closing the #2382 
   });
 
   it("passes an origin at every call site", () => {
-    // The three dispatching sites, named exactly: the generic named action and
-    // the Connect action pass the clicked button; the disconnect confirm lives
-    // in a portal OUTSIDE the form, so it anchors to its in-form trigger ref.
+    // The two scanning sites, named exactly: the generic named action and the
+    // one run of the connection's buttons. Connect hands that run the clicked
+    // button; the disconnect confirm lives in a portal OUTSIDE the form, so it
+    // hands over its in-form trigger ref.
     expect(SRC.match(/collectFormInputs\(origin\)/g)).toHaveLength(2);
-    expect(SRC).toContain("collectFormInputs(triggerRef.current)");
+    expect(SRC.match(/\brun\(field, [^)]*\)/g)).toEqual([
+      "run(field, e.currentTarget)",
+      "run(field, triggerRef.current)",
+    ]);
   });
 });

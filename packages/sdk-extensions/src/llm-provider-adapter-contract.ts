@@ -64,6 +64,15 @@ export type LlmToolParameterSchema = {
   [key: string]: unknown;
 };
 
+/**
+ * One part of an answer that core hands to a model for a tool. `mimeType` is a
+ * bare `type/subtype` without parameters; its case does not matter.
+ */
+export type LlmToolAnswerPart =
+  | { type: "text"; text: string }
+  | { type: "image"; mimeType: string; name: string; bytes: Uint8Array }
+  | { type: "file"; mimeType: string; name: string; bytes: Uint8Array };
+
 export type LlmFunctionTool = {
   type?: "function";
   name: string;
@@ -717,7 +726,7 @@ export type LlmBatchOutputLine = {
 // SKEW, both directions, is a consequence of that placement rather than a
 // runtime negotiation:
 //   - NEW core / OLD connector — `adapter.batchV2` is simply absent, so core
-//     falls back to the v1 path (or raises `BatchNotSupportedError`);
+//     raises `BatchNotSupportedError` and the caller fans out synchronously;
 //   - OLD core / NEW connector — an old core never reads `batchV2`, and the
 //     connector's v1 methods are untouched, so its behavior is unchanged.
 // The OUTER `LLM_PROVIDER_ADAPTER_ABI_VERSION` deliberately stays at 1: this
@@ -734,8 +743,8 @@ export type LlmBatchOutputLine = {
 
 /**
  * The v2 batch-surface version discriminator. A host probes for the EXACT
- * value; an unrecognised version is treated as "no v2 surface" (fail-closed to
- * the v1 path), never as a newer surface it may guess at.
+ * value; an unrecognised version is treated as "no v2 surface"
+ * (fail-closed), never as a newer surface it may guess at.
  *
  * A connector should write `version: 2 as const` rather than value-importing
  * this constant: under old-host/new-connector skew the host-resolved
@@ -832,8 +841,7 @@ export type LlmBatchV2State = {
   batchId: string;
   status: LlmBatchV2Status;
   /**
-   * `null` when the underlying surface does not report counts at all — today
-   * only the LEGACY v1 bridge, whose `LlmBatchResult` carries none. Never
+   * `null` when the underlying surface does not report counts at all. Never
    * synthesized as zeros: a batch always has at least one request, so
    * `total: 0` would be a factual lie about a live batch.
    */
@@ -912,8 +920,8 @@ export type LlmBatchV2Outcome =
   | { customId: string; status: "expired" };
 
 /**
- * The additive, versioned batch surface. Present ⇒ core prefers it over every
- * v1 method; absent ⇒ core falls back to the v1 path.
+ * The additive, versioned batch surface. Present ⇒ core runs batches on it;
+ * absent ⇒ the provider has no batch surface for core (cinatra#5112).
  */
 export type LlmBatchV2Surface = {
   /** EXACT discriminator. Anything else is treated as "no v2 surface". */
@@ -1093,10 +1101,40 @@ export type LlmAttachmentInputSurface = {
   readonly rules: readonly LlmAttachmentRule[];
 };
 
+/** First matching rule wins, with the same prefix and media syntax as
+ * LlmAttachmentRule. Answer types take precedence over message types. */
+export type LlmToolAnswerRule = {
+  readonly modelPrefixes: readonly string[];
+  readonly answerMimeTypes: readonly string[];
+  readonly messageMimeTypes?: readonly string[];
+  /** The largest picture or file, in bytes, as in LlmAttachmentRule. */
+  readonly maxBytes: number;
+};
+
+export type LlmToolAnswerInputSurface = {
+  readonly rules: readonly LlmToolAnswerRule[];
+};
+
+export type LlmToolAnswerInputValidation =
+  | { readonly ok: true; readonly value: LlmToolAnswerInputSurface }
+  | { readonly ok: false; readonly problems: readonly string[] };
+
+export type PreparedLlmToolAnswer = {
+  answer: LlmToolAnswerPart[];
+  message: LlmToolAnswerPart[];
+};
+
 // The check lives in `./llm-provider-contract`, the SDK module the host's
 // provider registry already loads, so reading a statement adds no module to the
 // host's routes; it is re-exported here beside the types it checks.
-export { validateLlmAttachmentInput } from "./llm-provider-contract";
+export {
+  LLM_TOOL_ANSWER_TEXT_LIMIT,
+  cutLlmToolAnswerText,
+  llmToolAnswerText,
+  prepareLlmToolAnswer,
+  validateLlmAttachmentInput,
+  validateLlmToolAnswerInput,
+} from "./llm-provider-contract";
 export type { LlmAttachmentInputValidation } from "./llm-provider-contract";
 
 // ---------------------------------------------------------------------------
@@ -1152,6 +1190,8 @@ export interface LlmProviderAdapter {
    * value that fails the check hands no attachment to this provider as a file.
    */
   readonly attachmentInput?: LlmAttachmentInputSurface;
+  /** Absent or invalid rules give the model text only (cinatra#7742). */
+  readonly toolAnswerInput?: LlmToolAnswerInputSurface;
 
   /**
    * Generate an image from a text prompt.
@@ -1181,9 +1221,9 @@ export interface LlmProviderAdapter {
   cancelBatch?(batchId: string): Promise<{ batchId: string; status: LlmBatchStatus }>;
 
   /**
-   * The ADDITIVE provider-neutral batch surface (cinatra#2396). Absent ⇒ core
-   * uses the v1 methods above. Never a replacement for them: the two coexist
-   * on a migrated adapter so the shipped v1 ABI keeps working untouched.
+   * The ADDITIVE provider-neutral batch surface (cinatra#2396). Absent ⇒ the
+   * provider has no batch surface for core: the v1 methods above never stand in
+   * for it (cinatra#5112). The two may coexist on one adapter.
    */
   readonly batchV2?: LlmBatchV2Surface;
 }

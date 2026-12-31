@@ -201,8 +201,10 @@ describe("E2 — one request builder, carrying no narrowing parameter", () => {
     ).toEqual([]);
     // The screen's context is ADDITIVE and named: the surface it is, the run it
     // belongs to, the card it sits under. Nothing else may be added here
-    // without this literal moving, which is a high-risk path.
-    expect(fields.sort()).toEqual(["attachments", "boundCard", "prompt", "runId", "surface"]);
+    // without this literal moving, which is a high-risk path. `turnKey` is no
+    // context: it is the page's name for the message, so that a person can stop
+    // its answer (cinatra#7836). The model never sees it.
+    expect(fields.sort()).toEqual(["attachments", "boundCard", "prompt", "runId", "surface", "turnKey"]);
   });
 
   it("there is exactly one client bridge that sends a window turn", () => {

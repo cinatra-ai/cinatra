@@ -1,4 +1,6 @@
 import { eq, ne, desc, max, asc, and, or, ilike, sql, inArray, isNull, isNotNull, type SQL } from "drizzle-orm";
+import type { AgentInstallPlace } from "./auth-policy-types";
+import { restoreGateSchema, storedPauseSchema } from "./gate-keys-not-from-run-inputs";
 import type { PublishRowsMap } from "./publish-decision-card";
 import type { AgentIOSpec } from "@cinatra-ai/objects";
 import { listSavedNangoConnections } from "@/lib/nango-system";
@@ -104,6 +106,7 @@ import {
   agentForks,
   agentRunMessages,
   agentTemplateVersions,
+  agentRunTriggers,
   runCoOwners,
 } from "./schema";
 // GatedStep type used in CreateAgentTemplateInput patches +
@@ -201,6 +204,7 @@ export type AgentTemplateRecord = {
   // install (a project-axis anchor), distinct from the 4 ownership tiers.
   ownerLevel: string | null;
   ownerId: string | null;
+  installedFor?: AgentInstallPlace | null; // the place chosen at the install (cinatra#7661); see schema.ts
   creatorId: string | null;
   name: string;
   description: string | null;
@@ -377,6 +381,8 @@ export type CreateAgentTemplateInput = {
   // (back-compat for legacy create paths and legacy rows).
   ownerLevel?: "user" | "team" | "organization" | "workspace" | "project";
   ownerId?: string;
+  installedFor?: AgentInstallPlace | null;
+  keepInstalledFor?: boolean; // update only: a place the row already has stays, decided by the UPDATE itself
 };
 
 export type CreateAgentVersionInput = {
@@ -484,7 +490,7 @@ export { deserializeTemplate };
 // compiledPlan/approvalPolicy edge unserialized against the purge saga.
 // Substring detection over-detects by design (fail-safe), so we must
 // conservatively serialize whenever any of those three is written.
-function templateWriteCreatesDependentEdge(v: {
+export function templateWriteCreatesDependentEdge(v: {
   agentDependencies?: AgentDependencyMap | null;
   compiledPlan?: unknown;
   approvalPolicy?: unknown;
@@ -557,7 +563,7 @@ export {
   BUILT_IN_DRUPAL_ASSISTANT_TEMPLATE_ID,
   BUILT_IN_DRUPAL_ASSISTANT_PACKAGE_NAME,
   upsertBuiltInAssistantAgentTemplate,
-  readAssistantConfigByPrincipalId,
+  readAssistantRecordByPrincipalId,
 } from "./builtin-assistant-template";
 
 export type ReadAgentTemplatesOptions = {
@@ -755,11 +761,16 @@ async function _updateAgentTemplateImpl(
   const record = claim || patch.recordSeededFlowDigest
     ? await db.transaction((tx) => _runAgentTemplateUpdate(tx, id, patch, claim))
     : await _runAgentTemplateUpdate(db, id, patch, undefined);
-  if (!record) return null;
+  if (record) mirrorUpdatedAgentTemplate(record);
+  return record;
+}
 
-  // re-upsert the mutated agent template. Deliberately AFTER the transaction
-  // commits (cinatra#2616): mirroring inside it would publish a state a
-  // refusal then rolls back.
+/**
+ * Re-upserts the mutated agent template. Deliberately AFTER the transaction
+ * commits (cinatra#2616): mirroring inside it would publish a state a refusal
+ * then rolls back.
+ */
+export function mirrorUpdatedAgentTemplate(record: AgentTemplateRecord): void {
   shadowUpsertObject({
     id: record.id,
     type: AGENT_TEMPLATE_TYPE_ID,
@@ -771,8 +782,6 @@ async function _updateAgentTemplateImpl(
     orgId: record.orgId ?? null,
     createdBy: record.creatorId ?? null,
   });
-
-  return record;
 }
 
 /**
@@ -821,9 +830,9 @@ async function classifyZeroRowTemplateWrite(
 }
 
 /**
- * Exported ONLY for the ./publish-template vertical slice (cinatra#2653):
- * its transaction threads the status flip through this core so all assistant
- * guard arms apply. Every other caller goes through `updateAgentTemplate`.
+ * For a caller that makes the write part of its own transaction, so that all
+ * assistant guard arms apply there too: ./publish-template (cinatra#2653) and
+ * ./agent-change. Every other caller goes through `updateAgentTemplate`.
  */
 export async function _runAgentTemplateUpdate(
   exec: AgentTemplateWriteExecutor,
@@ -847,7 +856,7 @@ export async function _runAgentTemplateUpdate(
       .where(eq(agentTemplates.id, id));
     assertNotAssistantPublication(existing?.agentKind, patch.status);
   }
-  const updates: Partial<ReturnType<typeof serializeTemplate>> & { updatedAt?: Date } = {
+  const updates: Omit<Partial<ReturnType<typeof serializeTemplate>>, "installedFor"> & { updatedAt?: Date; installedFor?: AgentInstallPlace | SQL | null } = {
     updatedAt: new Date(),
   };
   if (patch.seededFlowDigest !== undefined) updates.seededFlowDigest = patch.seededFlowDigest;
@@ -926,6 +935,11 @@ export async function _runAgentTemplateUpdate(
   // keeps prior scope). null clears the column; omit to leave unchanged.
   if (patch.ownerLevel !== undefined) updates.ownerLevel = patch.ownerLevel ?? null;
   if (patch.ownerId !== undefined) updates.ownerId = patch.ownerId ?? null;
+  if (patch.installedFor !== undefined) {
+    updates.installedFor = patch.keepInstalledFor && patch.installedFor
+      ? sql`coalesce(${agentTemplates.installedFor}, ${JSON.stringify(patch.installedFor)}::jsonb)`
+      : patch.installedFor;
+  }
 
   // pre-run gate for ownership reassignment.
   //
@@ -1050,7 +1064,8 @@ export async function _runAgentTemplateUpdate(
   return deserializeTemplate(row);
 }
 
-export async function deleteAgentTemplate(id: string): Promise<boolean> {
+/** `withRecords`: an uninstall also deletes the agent's saved versions, registry entries, their sharing and its own fork record. Runs always refuse. */
+export async function deleteAgentTemplate(id: string, options?: { withRecords?: boolean }): Promise<boolean> {
   // Clean up the polymorphic
   // `extension_co_owners` + `extension_access_policy` rows for this
   // agent_template BEFORE removing the template row. The polymorphic
@@ -1077,6 +1092,13 @@ export async function deleteAgentTemplate(id: string): Promise<boolean> {
   // in-use protections, which stay intact), the version rows survive with it.
   const result = await db.transaction(async (tx) => {
     await tx.delete(agentVersions).where(eq(agentVersions.templateId, id));
+    if (options?.withRecords) {
+      await tx.delete(agentTemplateVersions).where(eq(agentTemplateVersions.templateId, id));
+      const entries = tx.select({ id: agentRegistryEntries.id }).from(agentRegistryEntries).where(eq(agentRegistryEntries.templateId, id));
+      await tx.delete(agentShareBindings).where(inArray(agentShareBindings.registryEntryId, entries));
+      await tx.delete(agentRegistryEntries).where(eq(agentRegistryEntries.templateId, id));
+      await tx.delete(agentForks).where(eq(agentForks.forkedTemplateId, id));
+    }
     return tx.delete(agentTemplates).where(eq(agentTemplates.id, id));
   });
   const deleted = (result.rowCount ?? 0) > 0;
@@ -1734,6 +1756,12 @@ export async function clearAgentRunFailureMetadata(id: string): Promise<void> {
     .where(eq(agentRuns.id, id));
 }
 
+export async function readAgentRunLaunchScopeAnchor(id: string, orgId: string): Promise<unknown> {
+  const [row] = await db.select({ anchor: agentRuns.launchScopeAnchor }).from(agentRuns)
+    .where(and(eq(agentRuns.id, id), eq(agentRuns.orgId, orgId))).limit(1);
+  return row?.anchor ?? null;
+}
+
 /** The run a start key already created in this org, or null (see ./run-start-creation-preflight). */
 export async function readAgentRunByIdempotencyKey(idempotencyKey: string, orgId: string): Promise<AgentRunRecord | null> {
   const [row] = await db.select().from(agentRuns)
@@ -1943,6 +1971,8 @@ export async function readAgentRunsByTemplate(
 // ---------------------------------------------------------------------------
 
 export type ReadAgentRunsOptions = {
+  /** Only this run. */
+  runId?: string;
   runBy?: string;
   templateId?: string;
   templateIds?: string[];
@@ -1959,11 +1989,14 @@ export type ReadAgentRunsOptions = {
   // adds `AND agent_runs.project_id = $projectId`. Handler-side
   // assertProjectReadAccess gates upstream.
   projectId?: string | null;
+  /** Only runs that hold a schedule: a one-time start or a repetition. */
+  withSchedule?: boolean;
 };
 
 /** Which runs a run list asks for, before anybody's access is looked at. */
 export function runListWhere(opts: Omit<ReadAgentRunsOptions, "limit" | "offset">): SQL | undefined {
   const conditions: SQL[] = [];
+  if (opts.runId !== undefined) conditions.push(eq(agentRuns.id, opts.runId));
   if (opts.runBy !== undefined) conditions.push(eq(agentRuns.runBy, opts.runBy));
   // templateIds takes precedence over templateId
   if (opts.templateIds && opts.templateIds.length > 0) {
@@ -1982,6 +2015,13 @@ export function runListWhere(opts: Omit<ReadAgentRunsOptions, "limit" | "offset"
   const effectiveProjectId = sealedRoomFilterValue("agent_runs", opts.projectId);
   if (effectiveProjectId !== null) {
     conditions.push(eq(agentRuns.projectId, effectiveProjectId));
+  }
+  if (opts.withSchedule) {
+    conditions.push(sql`exists (
+      select 1 from ${agentRunTriggers}
+      where ${agentRunTriggers.runId} = ${agentRuns.id}
+        and ${agentRunTriggers.triggerType} in ('scheduled', 'recurring')
+    )`);
   }
 
   return conditions.length > 0 ? and(...conditions) : undefined;
@@ -2420,6 +2460,8 @@ export type DurableHitlGateArtifact = {
   readonly values: Record<string, unknown>;
   /** Setup-loop gates only — the single schema property the form writes back. */
   readonly fieldName?: string;
+  /** A list step only: its gate node, when the host proved it on the message `values.output` keeps (cinatra#7457). */
+  readonly signedChoiceNode?: string;
 };
 
 /** Minimal parameterized-query seam; tests inject a double. */
@@ -2478,7 +2520,7 @@ export async function writeDurableHitlGateArtifact(
       artifact.runId,
       artifact.reviewTaskId,
       artifact.xRenderer,
-      JSON.stringify(artifact.inputSchema ?? {}),
+      JSON.stringify(storedPauseSchema(artifact)),
       JSON.stringify(artifact.values ?? {}),
       artifact.fieldName ?? null,
       materializedAt,
@@ -2518,7 +2560,7 @@ export async function readLatestDurableHitlGateArtifact(
     runId: row.run_id,
     reviewTaskId: row.review_task_id,
     xRenderer: row.x_renderer,
-    inputSchema: row.input_schema ?? {},
+    inputSchema: restoreGateSchema(row.input_schema ?? {}),
     values: row.gate_values ?? {},
     ...(row.field_name ? { fieldName: row.field_name } : {}),
   };
@@ -4001,9 +4043,9 @@ export {
 
 // #3745 public package subpath remains ./store; no held export-map edit.
 export { bindRunStepToolPolicy, readRunPauseSteps, readRunStepToolPolicy, readCurrentRunStepToolPolicy, verifyRunExecutedSource, isRunExecutedSourceCurrent, withRunActionPolicyTransaction } from "./agent-run-serde";
-export { selectWayflowRunStepToolPolicy, createRunStepToolPolicy, parseRunStepToolPolicy, readTrustedStepToolDeclaration, readTrustedOptionalStepToolLimit, assertRunStepToolAllowed, RunStepToolPolicyRefusal } from "./agent-run-serde";
+export { selectWayflowRunStepToolPolicy, createRunStepToolPolicy, parseRunStepToolPolicy, readTrustedStepToolDeclaration, readTrustedOptionalModelStep, assertRunStepToolAllowed, RunStepToolPolicyRefusal } from "./agent-run-serde";
 // cinatra#3745: the single-use consumption of a person's decision; its caller is the host's guarded outward run action.
-export { assertPassthroughStepTool, consumeRunActionDecision, filedAnswerOutputs, rememberFiledAnswer, readBoundRunActionValues, readReviewedStepArguments, readRunDecisionItemsUsed, type RunDecisionItemsUsed, type RunDecisionItemUse, type RunActionBoundRowSource, type RunActionSubject, type RunActionToolIdentity, type RunActionDecisionConsumption } from "./run-action-decision-consumption";
+export { assertPassthroughStepTool, boundRunActionRowValues, consumeRunActionDecision, filedAnswerOutputs, rememberFiledAnswer, readBoundRunActionValues, readReviewedStepArguments, readRunDecisionItemsUsed, type RunDecisionItemsUsed, type RunDecisionItemUse, type RunActionBoundRowSource, type RunActionSubject, type RunActionToolIdentity, type RunActionDecisionConsumption } from "./run-action-decision-consumption";
 export type { RunStepToolPolicy, StepToolReading } from "./agent-run-serde";
 // cinatra#6459: the decision a package job queued from an agent run carries is read again when the job acts outward.
 export { readDecisionOfRun } from "./publish-decision-store";

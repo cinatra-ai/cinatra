@@ -614,6 +614,26 @@ export function keylessIdentityCollisionMessage(serverId: string): string {
 }
 
 /**
+ * Whether a save has to ask for the server's key again (cinatra#8258). A saved
+ * connection belongs to the address it was made for, so a save that changes the
+ * address does not carry it over.
+ */
+export function changedAddressNeedsKey(
+  existing: { serverUrl: string; nangoConnectionId?: string | null },
+  serverUrl: string,
+): boolean {
+  return Boolean(existing.nangoConnectionId) && existing.serverUrl.trim() !== serverUrl.trim();
+}
+
+/** What both save roads answer then. It names the stored server. */
+export function changedAddressNeedsKeyMessage(existing: { id: string; label: string }): string {
+  return (
+    `The URL of ${existing.label.trim() || existing.id} changed, and the saved API key belongs to the old one. ` +
+    `Enter the key again, or delete this server and add it with the new URL.`
+  );
+}
+
+/**
  * Reconcile the keyless identity of a row a delete has just removed.
  *
  * AFTER the row is gone, not before: a save racing this delete re-reads the row

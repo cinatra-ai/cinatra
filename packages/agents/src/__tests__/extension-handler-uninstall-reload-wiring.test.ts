@@ -1,5 +1,6 @@
 // extensions_uninstall and extensions_force_delete must trigger WayFlow reload
-// and disk cleanup after the DB ops complete. The agent extension handler's
+// and disk cleanup after the template is deleted (a force delete that finds no
+// template does neither). The agent extension handler's
 // `uninstall(ref, actor)` is the single point that does this;
 // extensions_force_delete reaches it via extensionRegistry.forceDelete which
 // calls handler.uninstall.
@@ -14,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   deleteAgentSkillsForSlugs: vi.fn(),
   cleanupForAgent: vi.fn(),
   deleteAssignedSkillsForAgentPackage: vi.fn(async () => ({ removed: [] })),
+  deleteAssignedContextForAgentPackage: vi.fn(async () => ({ removed: [] })),
 }));
 
 vi.mock("../extension-handler-rollback", () => ({
@@ -48,6 +50,9 @@ vi.mock("@/lib/verdaccio-config", () => ({
 vi.mock("@/lib/agent-assigned-skills-store", () => ({
   deleteAssignedSkillsForAgentPackage: mocks.deleteAssignedSkillsForAgentPackage,
 }));
+vi.mock("@/lib/agent-assigned-context-store", () => ({
+  deleteAssignedContextForAgentPackage: mocks.deleteAssignedContextForAgentPackage,
+}));
 
 import { createAgentExtensionHandler } from "../extension-handler";
 
@@ -73,9 +78,10 @@ describe("agent extension handler — uninstall reload + disk cleanup", () => {
     mocks.cleanupForAgent.mockReset();
     mocks.deleteAssignedSkillsForAgentPackage.mockReset();
     mocks.deleteAssignedSkillsForAgentPackage.mockResolvedValue({ removed: [] });
+    mocks.deleteAssignedContextForAgentPackage.mockClear();
   });
 
-  it("uninstall calls rmDirForRolledBackInstall + triggerReloadAfterRollback after DB delete", async () => {
+  it("uninstall deletes the template with its records and the folder, and reloads", async () => {
     mocks.readAgentTemplateByPackageName.mockResolvedValueOnce({ id: "tpl-1" });
     mocks.deleteAgentTemplate.mockResolvedValueOnce(true);
     mocks.deleteAgentSkillsForSlugs.mockResolvedValueOnce(undefined);
@@ -86,20 +92,47 @@ describe("agent extension handler — uninstall reload + disk cleanup", () => {
     const handler = createAgentExtensionHandler();
     await handler.uninstall(mockRef, mockActor);
 
-    expect(mocks.deleteAgentTemplate).toHaveBeenCalledWith("tpl-1");
+    expect(mocks.deleteAgentTemplate).toHaveBeenCalledWith("tpl-1", { withRecords: true });
     expect(mocks.rmDirForRolledBackInstall).toHaveBeenCalledWith(
       "@cinatra/test-agent",
     );
     expect(mocks.triggerReloadAfterRollback).toHaveBeenCalledTimes(1);
   });
 
-  it("uninstall is a no-op when the template doesn't exist (no disk cleanup, no reload)", async () => {
+  it("a force delete deletes the template without its records and the folder, and reloads", async () => {
+    mocks.readAgentTemplateByPackageName.mockResolvedValueOnce({ id: "tpl-1" });
+
+    const handler = createAgentExtensionHandler();
+    await handler.uninstall(mockRef, mockActor, { force: true });
+
+    expect(mocks.deleteAgentTemplate).toHaveBeenCalledWith("tpl-1", { withRecords: false });
+    expect(mocks.rmDirForRolledBackInstall).toHaveBeenCalledWith(mockRef.packageName);
+    expect(mocks.triggerReloadAfterRollback).toHaveBeenCalledTimes(1);
+    expect(mocks.deleteAssignedContextForAgentPackage).not.toHaveBeenCalled();
+  });
+
+  it("uninstall without a template deletes the folder and reloads", async () => {
     mocks.readAgentTemplateByPackageName.mockResolvedValueOnce(null);
 
     const handler = createAgentExtensionHandler();
     await handler.uninstall(mockRef, mockActor);
 
     expect(mocks.deleteAgentTemplate).not.toHaveBeenCalled();
+    expect(mocks.rmDirForRolledBackInstall).toHaveBeenCalledWith(mockRef.packageName);
+    expect(mocks.triggerReloadAfterRollback).toHaveBeenCalledTimes(1);
+  });
+
+  // red-first-pin: a force delete without a template deletes no agent skill
+  it("a force delete without a template deletes no agent skill, skill match, folder or attached context, and does not reload", async () => {
+    mocks.readAgentTemplateByPackageName.mockResolvedValueOnce(null);
+
+    const handler = createAgentExtensionHandler();
+    await handler.uninstall(mockRef, mockActor, { force: true });
+
+    expect(mocks.deleteAgentTemplate).not.toHaveBeenCalled();
+    expect(mocks.deleteAgentSkillsForSlugs).not.toHaveBeenCalled();
+    expect(mocks.cleanupForAgent).not.toHaveBeenCalled();
+    expect(mocks.deleteAssignedContextForAgentPackage).not.toHaveBeenCalled();
     expect(mocks.rmDirForRolledBackInstall).not.toHaveBeenCalled();
     expect(mocks.triggerReloadAfterRollback).not.toHaveBeenCalled();
   });
@@ -118,6 +151,9 @@ describe("agent extension handler — uninstall reload + disk cleanup", () => {
     await expect(
       handler.uninstall(mockRef, mockActor),
     ).resolves.toBeUndefined();
+    expect(mocks.deleteAgentTemplate.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.rmDirForRolledBackInstall.mock.invocationCallOrder[0]!,
+    );
   });
 
   it("reload failure is non-fatal", async () => {

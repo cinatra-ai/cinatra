@@ -49,6 +49,18 @@ export function checkRaw({ answer, requests, database }: Recording) {
 
 const textField = /("((?:[^"\\]|\\.)*)"\s*:\s*)"(?:[^"\\]|\\.)*"/g
 
+/** The JSON text without the empty lists in its field `name`. Text in another form stays as it is. */
+function withoutEmptyLists(text: string, name: string) {
+  let value: Record<string, unknown> | null
+  try { value = JSON.parse(text) } catch { return text }
+  const lists = value?.[name]
+  if (typeof lists !== "object" || lists === null || Array.isArray(lists) || JSON.stringify(value) !== text) return text
+  const kept = Object.entries(lists).filter(([, list]) => !Array.isArray(list) || list.length > 0)
+  return JSON.stringify({ ...value, [name]: Object.fromEntries(kept) })
+}
+
+const emptyLists = ": []"
+
 export function leaveOut(database: Database, list: Record<string, string>) {
   const used = new Set<string>()
   for (const { table, row } of database) {
@@ -65,6 +77,14 @@ export function leaveOut(database: Database, list: Record<string, string>) {
           used.add(entry)
           return prefix + '"not compared"'
         })
+        // Such an entry names the one row it is for: "<table>.<column> of <key>: <field>: []".
+        const start = field + " of " + row.key + ": "
+        for (const entry of Object.keys(list)) {
+          if (!entry.startsWith(start) || !entry.endsWith(emptyLists)) continue
+          const text = String(row[column])
+          row[column] = withoutEmptyLists(text, entry.slice(start.length, -emptyLists.length))
+          if (row[column] !== text) used.add(entry)
+        }
       }
     }
   }
@@ -88,8 +108,6 @@ export function numberIds(database: Database, list: Record<string, string>, ids:
   return used
 }
 
-export function checkUsed(list: Record<string, string>, used: Set<string>) {
-  for (const entry of Object.keys(list)) {
-    if (!used.has(entry)) throw new Error("Unused entry in the recorded lists: " + entry)
-  }
+export function unusedOf(list: Record<string, unknown>, used: Set<string>) {
+  return Object.keys(list).filter(entry => !used.has(entry))
 }

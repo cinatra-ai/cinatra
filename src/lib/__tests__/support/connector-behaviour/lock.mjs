@@ -9,6 +9,7 @@ const db = new URL(process.env.SUPABASE_DB_URL)
 const database = db.hostname.replace(/^\[|\]$/g, "") + ":" + (db.port || "5432")
 const ports = new Map([
   ["api.openai.com:443", process.env.SECURE_PORT],
+  ...process.env.OUTSIDE_HOSTS.split(",").map(host => [host + ":443", process.env.SECURE_PORT]),
   ["connection-service.invalid:80", process.env.PLAIN_PORT],
 ])
 const connect = Socket.prototype.connect
