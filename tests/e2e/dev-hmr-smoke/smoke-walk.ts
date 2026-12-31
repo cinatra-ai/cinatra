@@ -21,6 +21,32 @@ export type SmokeVisit = {
   failure?: string;
 };
 
+/**
+ * Decides one browser visit: the failure text, or null for a good visit. A good
+ * visit answered with HTTP 2xx, shows no error marker and ended at the address
+ * it asked for. A setup route passes `setupTabVisible`: its page also shows the
+ * tab named exactly "Setup". A 404, the marketplace and the install and rebuild
+ * notices draw no such tab.
+ */
+export async function visitProblem(visit: {
+  route: string;
+  status: number;
+  /** Read after the marker, so that a late move to another page is seen. */
+  finalUrl: () => string;
+  errorMarker: () => Promise<string | null>;
+  setupTabVisible?: () => Promise<boolean>;
+}): Promise<string | null> {
+  if (visit.status < 200 || visit.status > 299) return `HTTP ${visit.status}`;
+  const marker = await visit.errorMarker();
+  if (marker) return `rendered error surface ("${marker}")`;
+  const finalPath = new URL(visit.finalUrl()).pathname;
+  if (finalPath !== visit.route) return `ended at ${finalPath} instead of the visited address`;
+  if (visit.setupTabVisible && !(await visit.setupTabVisible())) {
+    return 'no visible tab named "Setup" on the setup page';
+  }
+  return null;
+}
+
 export async function walkSmokeSurfaces(options: {
   phase: SmokePhase;
   routes: readonly string[];

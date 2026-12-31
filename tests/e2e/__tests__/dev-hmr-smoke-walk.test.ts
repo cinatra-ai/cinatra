@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   selectConnectorSetupRoutes,
   SMOKE_WALK_BUDGET_MS,
+  visitProblem,
   walkSmokeSurfaces,
   type SmokeVisit,
 } from "../dev-hmr-smoke/smoke-walk";
@@ -72,5 +73,59 @@ describe("the bounded warm-session smoke", () => {
     const failures = await walkSmokeSurfaces({ phase: "warm", routes: ["/connectors", "/agents"], visitedRoutes: new Set<string>(), deadline: SMOKE_WALK_BUDGET_MS, now: () => now, check: async () => { now += 30; return null; }, report: (visit) => visits.push(visit) });
     expect(failures).toEqual([]);
     expect(visits.filter((visit) => visit.state === "passed").map((visit) => [visit.route, visit.elapsedMs])).toEqual([["/connectors", 30], ["/agents", 30]]);
+  });
+});
+
+describe("the decision on one browser visit", () => {
+  const setupRoute = "/connectors/example/a/setup";
+  const at = (path: string) => `http://localhost:3000${path}`;
+  const setupVisit = (over: Partial<Parameters<typeof visitProblem>[0]> = {}) => ({
+    route: setupRoute,
+    status: 200,
+    finalUrl: () => at(setupRoute),
+    errorMarker: async () => null,
+    setupTabVisible: async () => true,
+    ...over,
+  });
+
+  it("passes a setup page that answers at its address and shows its Setup tab", async () => {
+    expect(await visitProblem(setupVisit())).toBeNull();
+    expect(await visitProblem(setupVisit({ status: 204, finalUrl: () => at(`${setupRoute}?tab=setup#top`) }))).toBeNull();
+  });
+
+  it("passes a page without a setup form when it answers at its address", async () => {
+    expect(await visitProblem({ route: "/agents", status: 200, finalUrl: () => at("/agents"), errorMarker: async () => null })).toBeNull();
+  });
+
+  it.each([0, 199, 304, 404, 500])("fails on the answer %i without reading the page", async (status) => {
+    const errorMarker = vi.fn(async () => null);
+    const setupTabVisible = vi.fn(async () => true);
+    expect(await visitProblem(setupVisit({ status, errorMarker, setupTabVisible }))).toBe(`HTTP ${status}`);
+    expect(errorMarker).not.toHaveBeenCalled();
+    expect(setupTabVisible).not.toHaveBeenCalled();
+  });
+
+  it("fails when the visit ends at the marketplace", async () => {
+    expect(await visitProblem(setupVisit({ finalUrl: () => at("/configuration/marketplace?q=%40example%2Fa") })))
+      .toBe("ended at /configuration/marketplace instead of the visited address");
+  });
+
+  it("fails when the page moves on after its answer", async () => {
+    let url = at("/agents");
+    const errorMarker = async () => { url = at("/sign-in"); return null; };
+    expect(await visitProblem({ route: "/agents", status: 200, finalUrl: () => url, errorMarker }))
+      .toBe("ended at /sign-in instead of the visited address");
+  });
+
+  it("fails when a setup page shows no Setup tab", async () => {
+    expect(await visitProblem(setupVisit({ setupTabVisible: async () => false })))
+      .toBe('no visible tab named "Setup" on the setup page');
+  });
+
+  it("names an error marker before it looks for the tab", async () => {
+    const setupTabVisible = vi.fn(async () => false);
+    expect(await visitProblem(setupVisit({ errorMarker: async () => "Build Error", setupTabVisible })))
+      .toBe('rendered error surface ("Build Error")');
+    expect(setupTabVisible).not.toHaveBeenCalled();
   });
 });
