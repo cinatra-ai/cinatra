@@ -31,21 +31,18 @@ async function seenBy(road: Road | (typeof NO_TOOLS)[number], input: Input, tool
   return seen[0];
 }
 
-/** The same tool, with a list of every look at it. */
-function watched(tool: LlmTool): { tool: LlmTool; looks: string[] } {
-  const looks: string[] = [];
-  const look = (what: string) => looks.push(what);
-  return {
-    looks,
-    tool: new Proxy(tool, {
+/** The same tool, with a list of all that is done to it: each read, write, removal and listing. */
+function watched(tool: LlmTool): { tool: LlmTool; seen: string[] } {
+  const seen: string[] = [];
+  const everyTrap = new Proxy({} as ProxyHandler<LlmTool>, {
+    get: (_none, trap: keyof typeof Reflect) => (target: LlmTool, ...rest: unknown[]) => {
+      seen.push([trap, ...(typeof rest[0] === "string" ? [rest[0]] : [])].join(" "));
       // A getter runs on the tool itself, which may have private fields.
-      get: (target, key) => (look(`get ${String(key)}`), Reflect.get(target, key)),
-      has: (target, key) => (look(`has ${String(key)}`), Reflect.has(target, key)),
-      ownKeys: (target) => (look("keys"), Reflect.ownKeys(target)),
-      getOwnPropertyDescriptor: (target, key) => (look(`field ${String(key)}`), Reflect.getOwnPropertyDescriptor(target, key)),
-      getPrototypeOf: (target) => (look("prototype"), Reflect.getPrototypeOf(target)),
-    }),
-  };
+      const given = trap === "get" ? rest.slice(0, 1) : rest;
+      return (Reflect[trap] as (...all: unknown[]) => unknown)(target, ...given);
+    },
+  });
+  return { tool: new Proxy(tool, everyTrap), seen };
 }
 
 /** An input as an object of a class: what the adapter reads is not a field of its own. */
@@ -103,8 +100,8 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     expect(given.tools[0]).toBe(ofClass);
     expect(given.tools[1]).toBe(frozen);
     expect(given.tools[2]).toBe(search);
-    expect(frozen).toEqual({ ...plain(1), execute: (frozen as { execute: unknown }).execute });
-    expect(search).toEqual({ type: "web_search" });
+    expect(frozen).toStrictEqual({ ...plain(1), execute: (frozen as { execute: unknown }).execute });
+    expect(search).toStrictEqual({ type: "web_search" });
     expect(given.signal).toBe(signal);
     // The call gains the function, on the stream road beside the usage report, and nothing else.
     const added = road === "stream" ? { onUsageData: expect.any(Function) } : {};
@@ -119,14 +116,15 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     ["a frozen tool", () => Object.freeze(plain(1))],
     ["a search", () => ({ type: "web_search" })],
     ["a shell", () => ({ type: "shell", skills: [], execute: async () => [] })],
-  ])("looks at no field of %s before the connector has the tools", async (_what, make) => {
-    const { tool, looks } = watched(make());
+  ])("neither reads nor changes %s before the connector has the tools", async (_what, make) => {
+    const { tool, seen } = watched(make());
     const given = await seenBy(road, { tools: [tool] }, FORMS);
-    expect(looks).toEqual([]);
+    expect(seen).toEqual([]);
     expect(given.finishToolAnswer).toBeTypeOf("function");
-    // The list does record a look.
+    // The list does record what is done to the tool.
     void given.tools[0].type;
-    expect(looks).toEqual(["get type"]);
+    Reflect.deleteProperty(given.tools[0], "none");
+    expect(seen).toEqual(["get type", "deleteProperty none"]);
   });
 
   it.each([
@@ -233,16 +231,18 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
   ])("never hands a function that the caller brought to a connector %s", async (_which, forms) => {
     const brought: LlmFinishToolAnswer = () => ({ answer: [{ type: "text", text: "of the caller" }], message: [] });
     const input: Input = { tools: [plain(1)], finishToolAnswer: brought };
-    const given = await seenBy(road, input, forms);
-    expect(given.finishToolAnswer).not.toBe(brought);
-    if (!forms) expect(given.finishToolAnswer).toBeUndefined();
-    else expect(given.finishToolAnswer!(given.tools[0], 1)).toEqual({ answer: [{ type: "text", text: "1" }], message: [] });
+    const isOfCore = (finish: Input["finishToolAnswer"]) => {
+      if (!forms) expect(finish).toBeUndefined();
+      else expect(finish!(plain(1), 1)).toEqual({ answer: [{ type: "text", text: "1" }], message: [] });
+    };
+    isOfCore((await seenBy(road, input, forms)).finishToolAnswer);
     expect(input.finishToolAnswer).toBe(brought);
     // Also not one that a getter gives only at a later read.
     let reads = 0;
     const late = { tools: [plain(1)], get finishToolAnswer() { return ++reads === 1 ? undefined : brought; } };
-    const givenLate = await seenBy(road, late, forms);
-    expect([givenLate.finishToolAnswer, givenLate.finishToolAnswer]).not.toContain(brought);
+    const given = await seenBy(road, late, forms);
+    isOfCore(given.finishToolAnswer);
+    isOfCore(given.finishToolAnswer);
   });
 });
 
