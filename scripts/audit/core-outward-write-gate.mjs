@@ -551,7 +551,7 @@ export function scan(repoRoot = REPO_ROOT) {
   /** `valueUnread` for a name. */
   const nameUnread = (name, seen, open) => {
     const symbol = declared(ts.isShorthandPropertyAssignment(name.parent) ? checker.getShorthandAssignmentValueSymbol(name.parent) : checker.getSymbolAtLocation(name));
-    if (!symbol?.declarations) return name.text !== "undefined";
+    if (!symbol?.declarations?.length) return name.text !== "undefined"; // `undefined` is declared nowhere
     return isMadeNarrower(name, [checker.getTypeOfSymbol(symbol)]) || symbolUnread(symbol, seen, open);
   };
   const symbolUnread = (symbol, seen, open) => {

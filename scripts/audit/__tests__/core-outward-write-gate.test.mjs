@@ -1313,6 +1313,30 @@ it("48 a type that takes in the type of a value that is written out, or that is 
   expect(typesIn(inFiles(forms))).toEqual([...forms.map((_, i) => `src/lib/form-${i}.ts type T`), "src/lib/parts.ts type Both"].sort());
 }, 120_000);
 
+it("55 each written form of a value is read: beside a type for tasks in a list, none hides it", () => {
+  const parts = "const KEY = 'at'; const none = undefined; const held = { at: 1, none: undefined };";
+  const values = [
+    // Texts, numbers and words.
+    "'a'", "`a`", "`a${1}`", "1", "1n", "/a/", "-1", "!held", "true", "false", "null", "undefined",
+    // What stands around a value.
+    "(1)", "1 as const", "1 as number", "<number>1", "1 satisfies number", "held!",
+    // Lists, objects and functions.
+    "[1]", "[...[1]]", "...[1]", "{ id: 1 }", "{ ...held }", "() => 1", "() => undefined", "function (id: string): number { return id.length; }",
+    "Object.freeze([1])", "Object.freeze<number[]>([1])",
+    // Names and members.
+    "KEY", "none", "due", "makeTask", "held.at", "held?.at", "held['at']", "held[KEY]", "held.none", "[1][0]",
+  ];
+  const forms = values.map((value) => `${parts} const LIST = [{ title: '', dueDate: '' }, ${value}]; export type T = (typeof LIST)[number];`);
+  forms.push(
+    "const LIST = [{ title: '', dueDate: '' }, undefined]; export type T = NonNullable<(typeof LIST)[number]>;",
+    "const none = undefined; export type T = Both | typeof none;",
+    "const none = () => undefined; export type T = Both | ReturnType<typeof none>;",
+    "const held = { none: undefined }; export type T = Both | typeof held.none;",
+  );
+  const found = new Set(typesIn(inFiles(forms)));
+  expect(forms.filter((_, i) => found.has(`src/lib/form-${i}.ts type T`) === false)).toEqual([]);
+}, 120_000);
+
 /**
  * Each construction twice: with a part that has an outside base (`Dated`, `dated`), which passes, and the very same one with a
  * part of core in its place, which fails. Only that part differs, so the second shows that the construction itself is read.

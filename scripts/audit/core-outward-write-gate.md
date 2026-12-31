@@ -221,6 +221,7 @@ Each row is one test with the same number.
 | 51 | the same for a member taken out of a value, for each way to take it and each way the value gets its type | passes / fails |
 | 52 | the same for a member taken with a key that is not known, or out of a class field or a module | passes / fails |
 | 53 | the same for an element of a list | passes / fails |
+| 55 | each written form of a value, `undefined`, `null` and `-1` among them, beside a type for tasks in a list | fails |
 | 54 | the same for each way a key is given: a declared member, an index signature alone or beside members, a dictionary in another one, in a member or in a list | passes / fails |
 
 ## Forms left out on purpose
