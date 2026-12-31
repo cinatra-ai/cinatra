@@ -170,9 +170,11 @@ function questionQueries(schema: string, hash: string): SchemaStatement[] {
       text: `SELECT EXISTS (SELECT 1 FROM ${recordTable(schema)} WHERE statements_hash = $1)
         AND to_regclass('public.member_org_user_uniq') IS NOT NULL
         AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass($3) AND attname = 'owner_scope' AND attnotnull)
-        AND NOT EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_namespace own ON own.oid = c.connamespace
-             WHERE own.nspname = $2 AND NOT c.convalidated AND c.conname IN ('agent_runs_template_id_fkey', 'agent_versions_template_id_fkey',
-               'agent_template_versions_template_id_fkey', 'agent_registry_entries_template_id_fkey', 'agent_forks_forked_template_id_fkey'))
+        AND NOT EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_class held ON held.oid = c.conrelid JOIN pg_namespace own ON own.oid = held.relnamespace
+             WHERE own.nspname = $2 AND NOT c.convalidated AND (held.relname, c.conname) IN (
+               ('agent_runs', 'agent_runs_template_id_fkey'), ('agent_versions', 'agent_versions_template_id_fkey'),
+               ('agent_template_versions', 'agent_template_versions_template_id_fkey'),
+               ('agent_registry_entries', 'agent_registry_entries_template_id_fkey'), ('agent_forks', 'agent_forks_forked_template_id_fkey')))
         AND (to_regclass('public.session') IS NULL OR EXISTS (SELECT 1 FROM pg_attribute
              WHERE attrelid = to_regclass('public.session') AND attname = 'cinatra_db_created_at' AND NOT attisdropped))
         AND (SELECT count(*) FROM pg_trigger t

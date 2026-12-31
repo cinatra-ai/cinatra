@@ -350,11 +350,11 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
   }, 120_000);
 
   // An extension's own table gets its key to the run in this form, and it stays so.
-  it("a foreign key of another table that nobody validates does not bring the list back", async () => {
+  it.each(["x9008_run_fkey", "agent_runs_template_id_fkey"])("a foreign key %s of another table that nobody validates does not bring the list back", async (name) => {
     await startHere();
     await db.query(`CREATE TABLE "${schema}".x9008_rows (run_id text)`);
     try {
-      await db.query(`ALTER TABLE "${schema}".x9008_rows ADD CONSTRAINT x9008_run_fkey FOREIGN KEY (run_id) REFERENCES "${schema}".agent_runs (id) ON DELETE CASCADE NOT VALID`);
+      await db.query(`ALTER TABLE "${schema}".x9008_rows ADD CONSTRAINT ${name} FOREIGN KEY (run_id) REFERENCES "${schema}".agent_runs (id) ON DELETE CASCADE NOT VALID`);
       expect(await start()).toEqual(ROWS);
       await expectUpToDate();
     } finally {
