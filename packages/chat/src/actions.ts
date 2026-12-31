@@ -303,9 +303,8 @@ async function ownAssistantOf(
   session: Awaited<ReturnType<typeof requireAuthSession>>,
   { resolver, deliveryFor }: AudienceRoutingContext,
 ): Promise<ChatOwnAssistant | null> {
-  const mayUse = threadId ? (await chatOfThisPerson(threadId)) !== null : false;
   const thread = threadId ? getAssistantThread(threadId) : null;
-  if (thread && !mayUse) return null;
+  if (thread && !(await chatOfThisPerson(thread.id))) return null;
   const packageName = ownAssistantPackageOfChat({
     thread,
     place: place?.assistantPackage ?? null,

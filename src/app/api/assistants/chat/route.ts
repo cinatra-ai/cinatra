@@ -718,7 +718,7 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
 }
 
 // ---------------------------------------------------------------------------
-// Branch 1 — the cookie-session turn (BYTE-IDENTICAL to before S5).
+// Branch 1 — the cookie-session turn.
 // ---------------------------------------------------------------------------
 async function handleCookieSessionTurn(request: Request): Promise<Response> {
   const raw = (await request.json().catch(() => null)) as unknown;

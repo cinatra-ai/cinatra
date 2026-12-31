@@ -66,9 +66,9 @@ describe("mention transforms", () => {
   it("writes the outside assistants and the one that answers in the chat together", () => {
     // red-first-expect: to deeply equal
     const [message] = attachRoutingMentionsToMessage([userMsg()], "u1", {
-      shouldCallLlm: true, askedBy: "bea", externalMentions: [mention()], hostRuntimeMention: mention({ handle: "openai", assistantUserId: "au-2" }),
+      shouldCallLlm: true, askedBy: "bea", externalMentions: [mention({ handle: "outside" })], hostRuntimeMention: mention({ handle: "inside", assistantUserId: "au-2" }),
     });
-    expect(message.mentions?.map((m) => m.handle)).toEqual(["claude", "openai"]);
+    expect(message.mentions?.map((m) => m.handle)).toEqual(["outside", "inside"]);
     expect(message.askedBy).toEqual({ "au-1": "bea", "au-2": "bea" });
   });
 
