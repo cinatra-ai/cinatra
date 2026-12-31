@@ -13,7 +13,7 @@ import { randomUUID } from "node:crypto";
 import Module from "node:module";
 
 import { Client } from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
@@ -315,7 +315,7 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
         },
         { orgId, assistantMirrorOrgId: org, actorUserId: idOf("owner") },
       );
-    /** Every writer that locks a chat, its messages, its pauses or its pins. */
+    /** Every writer that takes more than one lock of a chat, and one of each that takes a single row. */
     const WRITERS: Record<string, (id: string) => unknown> = {
       "a delete": (id) => database.deleteChatThreadFromDatabase(id, mine()),
       "a delete of all own chats": () => database.deleteAllChatThreadsFromDatabase(idOf("owner")),
@@ -367,6 +367,13 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
       return Object.fromEntries(Object.entries(rows).map(([table, all]) => [table, all.map((row) => JSON.stringify(row)).sort()]));
     }
 
+    /** A failed test leaves its sessions open: they end here, and with them their locks. */
+    const open = new Set<Client>();
+    afterEach(async () => {
+      for (const client of open) await client.end();
+      open.clear();
+    });
+
     /** One transaction in a session of its own. */
     class Session {
       private ended: Promise<string> | null = null;
@@ -374,6 +381,7 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
       private constructor(private client: Client, private pid: number, private left: Statement[]) {}
       static async open(statements: Statement[]) {
         const client = new Client({ connectionString: DB_URL });
+        open.add(client);
         await client.connect();
         const pid = (await client.query("SELECT pg_backend_pid() AS pid")).rows[0].pid as number;
         await client.query("BEGIN");
@@ -399,6 +407,7 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
       }
       async result() {
         const result = await this.ended;
+        open.delete(this.client);
         await this.client.end();
         return result;
       }
