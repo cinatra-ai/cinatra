@@ -194,6 +194,9 @@ export function flowStructureFindings(parsed, limit = Infinity, length = Infinit
   // costs no memory. `scope`: the components of the nearest flow that has its own.
   /** @type {Array<{ parts: Generator<[string | number, unknown], void>, place: Place | null, scope: object | null, own: object | null }>} */
   const open = [];
+  // An object with a text `$component_ref` is a reference, except a Flow with its own
+  // `$referenced_components`: that one is read as a flow, and its `$component_ref` is
+  // not looked at. The roads on which an agent is written accept it, so it stays so.
   /** Opens a holder. Of a flow's own components only the parts are read, not the holder itself. @type {(value: object, place: Place | null, outer: object | null, isOwn: boolean) => void} */
   const enter = (value, place, outer, isOwn) => {
     const rec = /** @type {Record<string, unknown>} */ (value);

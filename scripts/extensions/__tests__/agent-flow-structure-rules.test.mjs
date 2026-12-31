@@ -87,7 +87,7 @@ const SOUND = [
   ["a step that owns its approval", asking({ hitlOwnedBy: "self", requiresApproval: false })],
   ["an inner flow with its own steps", inner({ start_node: ref("deep"), nodes: [ref("deep")], $referenced_components: { deep: node("StartNode", "deep") } })],
   ["an inner flow that holds no steps of its own and refers to those around it", inner({ start_node: ref("start") })],
-  ["a reference on a flow that has its own steps", inner({ ...ref("gone"), $referenced_components: { deep: node("Agent", "deep") } })],
+  ["a reference on a flow that has its own steps, which the roads on which an agent is written accept too", inner({ ...ref("gone"), $referenced_components: { deep: node("Agent", "deep") } })],
   ["the words of the old fields in other places", flow({ components: { ask: node("ApiNode", "ask", { componentType: "ApiNode", data: { prompt: "a", taskSpec: {} }, metadata: { cinatra: { prompt: "a" } } }) } })],
   ["the fields of an agent step on a step of another kind", flow({ components: { call: node("ApiNode", "call", { metadata: { cinatra: { hitlOwnedBy: "parent", requiresApproval: "yes" } } }) } })],
   ["a reference with letters of another script", flow({ components: { "\u0448\u0430\u0433": node("Agent", "a") }, nodes: [ref("start"), ref("\u0448\u0430\u0433"), ref("end")] })],
@@ -169,6 +169,32 @@ describe("a fault in the build of a flow is a warning of the check", () => {
     // Another rule of those roads, on outside addresses, does not read a component that is null yet.
     if (Object.values(oas.$referenced_components ?? {}).includes(null)) return;
     expect(validateOasAgentJson(oas)).toEqual(expect.arrayContaining(said));
+  });
+
+  // The sentences as main wrote them before the rules were part of the check.
+  const SENTENCES = [
+    [OLD, flow({ componentType: "Flow" }), "legacy field componentType must not appear in cinatra/oas.json"],
+    [OLD, flow({ cinatra: { prompt: "a" } }), "legacy field metadata.cinatra.prompt must not appear in cinatra/oas.json (derived at compile time or moved to Agent.system_prompt)"],
+    [FIELD, asking({ hitlOwnedBy: "parent" }), 'AgentNode ask.metadata.cinatra.hitlOwnedBy must be "childAgent" or "self" (got "parent")'],
+    [FIELD, asking({ a2uiSurfaceIdOverride: "card" }), 'AgentNode ask.metadata.cinatra.a2uiSurfaceIdOverride only valid when hitlOwnedBy === "childAgent"'],
+    [FIELD, asking({ requiresApproval: "true" }), "AgentNode ask.metadata.cinatra.requiresApproval must be a boolean"],
+    [TARGET, flow({ control_flow_connections: [node("ControlFlowEdge", "go", { from_node: ref("start"), to_node: ref("gone") })] }), 'unresolved $component_ref "gone" at control_flow_connections.0.to_node (not in local $referenced_components nor a known global id)'],
+    [TWICE, flow({ nodes: [ref("start"), ref("end"), ref("end")] }), "duplicate node reference in nodes array: end"],
+    [START, flow({ components: { second: node("StartNode", "second") } }), "flow must have exactly one StartNode in $referenced_components (got 2)"],
+    [END, flow({ components: { second: node("EndNode", "second") } }), "flow must have exactly one EndNode in $referenced_components (got 2)"],
+  ];
+  // red-first-expect: expected [] to deeply equal
+  it.each(SENTENCES)("%s says its sentence in the check: %#", (rule, oas, sentence) => {
+    expect(fromList(pack(oas)).map((f) => [f.rule, f.detail])).toEqual([[rule, `The application refuses this flow when an agent is written or changed there (${RULES[rule]}): ${sentence}`]]);
+  });
+
+  it.each(SENTENCES)("%s says its sentence where an agent is written: %#", (_, oas, sentence) => {
+    expect(validateOasAgentJson(oas)).toContain(sentence);
+  });
+
+  it("the roads on which an agent is written accept a reference on a flow that has its own steps", () => {
+    const [, oas] = SOUND.find(([name]) => name.startsWith("a reference on a flow"));
+    expect(validateOasAgentJson(oas)).toEqual([]);
   });
 
   it.each(SOUND)("nothing for %s", (_, oas) => {
