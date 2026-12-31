@@ -477,8 +477,9 @@ async function refuseKeysInPackedFiles(files: Record<string, string>, licenseFil
   const searched = [
     ...Object.entries(files).filter(([name]) => !hasFileName(licenseFiles, name)).map(([name, text]) => [name, name, text]),
     // Its name comes from package.json, so a refusal does not repeat it. Without
-    // the zero bytes, the plain letters of a UTF-16 text are searched too.
-    ...Object.entries(licenseFiles).map(([name, bytes]) => [name, "a license file", bytes.toString("utf8").replaceAll("\0", "")]),
+    // the zero bytes and with a space for every byte that is no UTF-8, such as a
+    // byte order mark of UTF-16, the plain letters of a UTF-16 text are searched too.
+    ...Object.entries(licenseFiles).map(([name, bytes]) => [name, "a license file", bytes.toString("utf8").replaceAll("\0", "").replaceAll("\uFFFD", " ")]),
   ];
   for (const [file, name, text] of searched) {
     const kinds = await keyKindsInFile(file, text);

@@ -214,7 +214,7 @@ describe("cinatra#6986: the license name of a package published from a stored te
   const KEY = ["gh", "p_"].join("") + "Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1Hf5Jg0Pa";
   it.each([
     ["a license file", "LICENSE", Buffer.from(`Terms ${KEY}`)],
-    ["a UTF-16 license file", "LICENSE", Buffer.from(`\ufeffTerms ${KEY}`, "utf16le")],
+    ["a UTF-16 license file", "LICENSE", Buffer.from(`\ufeff${KEY} terms`, "utf16le")],
     ["a named license file", `${KEY}.txt`.slice(4), Buffer.from(`Terms ${KEY}`)],
   ])("sends nothing with a key in %s, and names neither the key nor the file", async (_what, file, text) => {
     const dir = await writeSource({ license: file === "LICENSE" ? "UNLICENSED" : "SEE LICENSE IN EULA.txt" });

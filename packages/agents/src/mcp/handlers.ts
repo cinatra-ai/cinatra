@@ -5808,7 +5808,10 @@ async function handleAgentBuilderRegistryPublish(
     },
     registryPublishConfig,
     // cinatra#6400 — the checks a version must pass before it is recorded.
-    { checkPackageDir: (await import("./agent-source-review-checks")).ownRegistryRecordRefusal },
+    {
+      checkPackageDir: async (packageDir) =>
+        (await import("./agent-source-review-checks")).ownRegistryRecordRefusal(packageDir, { licenseAcknowledged }),
+    },
   ).catch((err: unknown) => {
     // cinatra#8339 — a key in a file of the package: nothing was sent. The answer
     // has the form of the other publish tools; every other failure is thrown on.

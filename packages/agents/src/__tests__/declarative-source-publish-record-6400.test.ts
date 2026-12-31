@@ -699,7 +699,7 @@ describe("cinatra#8339: agent_registry_publish publishes no agent with a key in 
     expect(updateAgentTemplateOrigin).not.toHaveBeenCalled();
   });
 
-  it("agent_registry_publish publishes a copyleft package once it is acknowledged", async () => {
+  it("agent_registry_publish publishes and records a copyleft package once it is acknowledged", async () => {
     vi.mocked(resolveDevExtensionSourceRoot).mockReturnValueOnce(await writeLicenseSource("GPL-3.0-only"));
     const input = AGENT_BUILDER_TOOL_META.agent_registry_publish.inputSchema.parse({
       templateId: "tpl-lantern-courier", semver: "1.2.0", licenseAcknowledged: true,
@@ -708,7 +708,10 @@ describe("cinatra#8339: agent_registry_publish publishes no agent with a key in 
     const { out, sent } = await publishReal({}, input);
 
     expect(out.published).toBe(true);
+    expect(out.notRecorded).toBeUndefined();
     expect(sent).toBe(1);
+    const recorded = state.metadata.get(`instance_local_publish:${COURIER}@1.2.0`) as { integrity: string };
+    expect(await judge(COURIER, "1.2.0", recorded.integrity)).toBe("listed");
   });
 
   async function writeLicenseSource(license: string) {
