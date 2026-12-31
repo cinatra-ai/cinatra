@@ -1,0 +1,30 @@
+// cinatra#7704: the check says of an agent's license what the import of an agent file
+// refuses, by the functions that import uses. Other kinds are judged as before.
+
+import { describe, expect, it } from "vitest";
+import { checkExtensionFiles, RULE_DAYS } from "../../../packages/extensions/check/src/index.mjs";
+import { FIXES } from "../../../packages/extensions/check/src/result.mjs";
+import { findingsOf } from "../../../packages/extensions/check/src/run-findings.mjs";
+import { LICENSE_CASES } from "./agent-license-cases.mjs";
+
+const RULES = ["manifest.license-list", "manifest.license-missing", "manifest.license-file-missing", "manifest.license-entry-refused"];
+const filesOf = (kind, license, more) =>
+  [["package.json", JSON.stringify({ name: "@example-org/made-up-package", version: "0.1.0", ...license, cinatra: { kind } })], ...Object.entries(more)].map(([path, text]) => ({ path, bytes: Buffer.from(text) }));
+const licenseRules = (findings) => findings.filter((f) => RULES.includes(f.rule)).map((f) => f.rule);
+const said = (kind, license, more) => licenseRules(checkExtensionFiles(filesOf(kind, license, more)).findings);
+
+describe("the license of an agent", () => {
+  it.each(LICENSE_CASES)("%s", (_case, license, more, agent, connector) => {
+    expect(said("agent", license, more)).toEqual(agent);
+    expect(said("connector", license, more)).toEqual(connector);
+  });
+
+  it("says why the import refuses it, and how to correct it, in a submission", async () => {
+    const found = (await findingsOf({ files: filesOf("agent", { license: "A".repeat(256) }, {}) })).filter((f) => RULES.includes(f.rule));
+    expect(found).toEqual([
+      { rule: "manifest.license-entry-refused", file: "package.json", detail: expect.stringMatching(/^The import of an agent file refuses this package\. The "license" entry of package\.json is longer than 255 bytes\./) },
+    ]);
+    expect(FIXES["manifest.license-entry-refused"]).toContain("SPDX");
+    expect(Object.values(RULE_DAYS).flat()).toContain("manifest.license-entry-refused");
+  });
+});

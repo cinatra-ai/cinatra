@@ -1,7 +1,22 @@
 // Check for a named license and any required file. We do not judge whether
 // the expression is valid or inspect the file beyond checking for non-blank text.
+// For an agent the check also says what the import of an agent file refuses, by
+// the functions that import uses (./license-entry.mjs).
 
-export const LICENSE_DECLARATION_RULES = Object.freeze(["manifest.license-list", "manifest.license-missing", "manifest.license-file-missing"]);
+import {
+  extractSpdxFromContent,
+  holdsText,
+  isReservedName,
+  judgeLicenseEntry,
+  LICENSE_ENTRY_REFUSALS,
+  LICENSE_HEADER_FILES,
+  LICENSE_HEADER_READ,
+  NO_LICENSE_ENTRY,
+  noTextMessage,
+  TEXT_FILES,
+} from "./license-entry.mjs";
+
+export const LICENSE_DECLARATION_RULES = Object.freeze(["manifest.license-list", "manifest.license-missing", "manifest.license-file-missing", "manifest.license-entry-refused"]);
 
 const REFERENCE = /^see\s+licen[cs]e\s+in(?:\s+|$)([^]*)$/i;
 
@@ -18,7 +33,48 @@ export function namedLicenseFile(pkg) {
   return name && !name.includes("/") && !/^(?:\.env|(?:package|manifest|agent)\.json$)/i.test(name) ? name : null;
 }
 
-export function licenseDeclarationFindings(pkg, paths, readText) {
+export function licenseDeclarationFindings(pkg, paths, readText, readBytes) {
+  const found = declarationFindings(pkg, paths, readText);
+  return pkg?.cinatra?.kind === "agent" ? agentImportFindings(pkg, paths, readText, readBytes, found) : found;
+}
+
+/** What the header of the first license file that has one says, as the import reads it. */
+function headerAccepts(paths, readText) {
+  for (const name of LICENSE_HEADER_FILES) {
+    if (!paths.includes(name)) continue;
+    const verdict = extractSpdxFromContent(readText(name).slice(0, LICENSE_HEADER_READ));
+    if (verdict) return verdict.tier !== "reject";
+  }
+  return false;
+}
+
+/**
+ * What the import of an agent file refuses (`detectSpdxLicense`,
+ * packages/extensions/src/license-detection.ts). `found` are the findings of the
+ * rules of every kind, which stand where they say why.
+ */
+function agentImportFindings(pkg, paths, readText, readBytes, found) {
+  const refused = (rule, detail) => [{ rule, file: "package.json", detail: `The import of an agent file refuses this package. ${detail}` }];
+  const entry = pkg.license;
+  if (entry === undefined || entry === null || entry === "") {
+    // Without "license" the import reads only the header of a license file, not the old field "licenses".
+    if (found.length > 0 || headerAccepts(paths, readText)) return found;
+    return refused("manifest.license-missing", NO_LICENSE_ENTRY);
+  }
+  const verdict = judgeLicenseEntry(entry);
+  if (!verdict.ok) {
+    if (found.some((finding) => finding.rule !== "manifest.license-file-missing")) return found;
+    return refused("manifest.license-entry-refused", LICENSE_ENTRY_REFUSALS[verdict.reason]);
+  }
+  if (!verdict.text) return [];
+  const { file } = verdict.text;
+  const counts = file === null ? (path) => TEXT_FILES.includes(path.toLowerCase()) : (path) => path === file && !isReservedName(path);
+  if (paths.some((path) => counts(path) && holdsText(readBytes(path)))) return [];
+  return refused("manifest.license-file-missing", noTextMessage(file));
+}
+
+/** The rules of a package of every kind. */
+function declarationFindings(pkg, paths, readText) {
   const declaration = pkg.license ?? pkg.licenses;
   const finding = (rule, detail) => [{ rule, file: "package.json", detail }];
   if (Array.isArray(declaration) && declaration.some(licenseText)) {

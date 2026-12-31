@@ -1889,7 +1889,9 @@ installation from that repository refuses it.
 
 A connector without a start file runs only from the image of the application. An uploaded
 package and a repository are refused without one, also with `"bundled-react"`; the check
-lets that form pass, because it is right for such a connector.
+lets that form pass, because it is right for such a connector. An installation from the
+registry refuses every connector whose `cinatra.uiSurface` is `"bundled-react"`, so a
+submission says `connector.setup-page-only-in-image`, a warning, for such a package.
 
 The check package names no connector whose scope is
 fixed: the check of a repository reads the list from the SDK, and a caller with a list of files
@@ -1910,6 +1912,27 @@ functions of its own; the check says it before.
 Only the first of these rules says something about a field that is not there. Another
 `cinatra.executionProvider` is not judged: which ones an installation runs is a matter of the
 instance. The members of `produces`, `consumes` and `lifecycle` are not read.
+
+**What the import of an agent file asks of the license** (cinatra#7704,
+`packages/extensions/check/src/license-entry.mjs`). The check asks the functions that the
+import asks (`detectSpdxLicense`), for a package of kind `agent`:
+`manifest.license-entry-refused` for a `license` entry that names no license, is longer
+than 255 bytes, or holds `UNLICENSED` or `SEE LICENSE IN` among other words;
+`manifest.license-missing` for a package that names its license only in the old field
+`licenses` and has no SPDX header in a license file; `manifest.license-file-missing` where
+the text the entry points at is not a file the import reads. A package of another kind is
+judged as before, because no install road judges its entry. A package without any license
+field is reported by the check also where the import would take an SPDX header.
+
+**The context slots a composite agent fills for its parts** (cinatra#7704,
+`packages/extensions/check/src/context-slots.mjs`).
+`metadata.cinatra.parentSatisfiedContextSlots` of the published `cinatra/oas.json` says
+which slot of the agent satisfies a slot of an agent it embeds. An installation refuses a
+line that does not fit (`checkParentSatisfiedContextSlots`, called by
+`src/lib/extension-install-pipeline.ts`); the check calls the same function and says
+`manifest.context-slot-fit` for each conflict. The gate of an installation only warns of
+it, because the pipeline refuses it itself. The lines of a package with a wrong slot list
+are not judged: the list has its own finding.
 
 **Stated limits.**
 

@@ -14,6 +14,7 @@ export const FIXES = Object.freeze({
   "manifest.start-file-not-built": "Build the start file and point cinatra.serverEntry at the built file, for example ./register.mjs.",
   "install.lifecycle-script": "Delete the named install script from the listed package.json.",
   "install.machine-code": "Leave binding.gyp, .node files and compiled programs out of the package.",
+  "connector.setup-page-only-in-image": 'Describe the setup page in the manifest: cinatra.uiSurface "schema-config" with cinatra.configSchema.',
   "secrets.key-in-package": "Delete the token or key from the reported line of the listed file and revoke it where it was issued.",
   "check.package-unreadable": "Put a package.json that holds a JSON object at the root, correct every package.json and code file that does not parse, and flatten anything nested very deeply. The message names the cause.",
 
@@ -104,6 +105,7 @@ export const FIXES = Object.freeze({
   "manifest.license-missing": "Set license in package.json to the package’s license and include its matching text in LICENSE.",
   "manifest.license-list": "Write the licenses as one expression in package.json, such as MIT OR ISC.",
   "manifest.license-file-missing": "Include a nonblank LICENSE file at the package root and point any SEE LICENSE IN reference to it.",
+  "manifest.license-entry-refused": 'Write "license" as one short name or SPDX expression, or write "UNLICENSED" or "SEE LICENSE IN <file>" alone.',
   "manifest.license-text-not-confirmed": "Put the unchanged standard text of the declared license in a top-level LICENSE file.",
   "manifest.license-text-of-another-license": "Make the license name in package.json and the standard text in LICENSE agree.",
   "manifest.sdk-abi-range-malformed": "Remove cinatra.sdkAbiRange from artifacts. For other kinds use a supported range such as ^2.",
@@ -120,6 +122,7 @@ export const FIXES = Object.freeze({
   "manifest.config-schema-invalid": 'Correct the setting named in the message. A minimal valid schema is {"fields":[{"kind":"text","key":"name","label":"Name"}]}. If no settings form is needed, remove both cinatra.configSchema and cinatra.uiSurface.',
   "manifest.sdk-copy-in-package": "Remove the host package from dependencies and exclude bundled copies. Use a peer declaration only for permitted SDK packages. Agents, skills, workflows and any package with a cinatra/oas.json must omit UI dependencies even as peers.",
   "manifest.context-slots-invalid": "Use a contextSlots list and correct the reported slot or remove it from the list.",
+  "manifest.context-slot-fit": "Correct the line in parentSatisfiedContextSlots, or the context slot it names, as the sentence says.",
   "manifest.logo-malformed": "Set cinatra.logo to a nonblank relative path to an SVG file.",
   "manifest.logo-not-svg": "Export the logo as SVG and point cinatra.logo to the .svg file.",
   "manifest.logo-escapes-package": "Place the logo inside the package and point cinatra.logo directly to it.",

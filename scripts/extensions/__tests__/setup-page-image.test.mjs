@@ -1,0 +1,51 @@
+// cinatra#7704: a connector whose setup page is its own React page can only come with the
+// image of the application: an installation from the registry refuses it
+// (packages/extensions/src/connector-handler.ts). A submission says so. Every package here
+// is made up.
+
+import { describe, expect, it } from "vitest";
+import { checkExtensionFiles, RULE_DAYS } from "../../../packages/extensions/check/src/index.mjs";
+import { declaredUiSurface } from "../../../packages/extensions/check/src/constants.mjs";
+import { FIXES, formatFindings } from "../../../packages/extensions/check/src/result.mjs";
+import { findingsOf } from "../../../packages/extensions/check/src/run-findings.mjs";
+import { checkSubmissionFiles } from "../../../packages/extensions/check/src/submission-rules.mjs";
+
+const RULE = "connector.setup-page-only-in-image";
+const WARNING = {
+  rule: RULE,
+  file: "package.json",
+  severity: "warning",
+  detail: 'This connector can only come with the image of the application: an installation from the registry refuses it, because cinatra.uiSurface is "bundled-react".',
+};
+const manifest = (cinatra) => ({ name: "@example-org/made-up-connector", version: "0.1.0", license: "Apache-2.0", cinatra });
+const filesOf = (entries) => Object.entries(entries).map(([path, value]) => ({ path, bytes: Buffer.from(JSON.stringify(value)) }));
+const connector = (uiSurface) => filesOf({ "package.json": manifest({ kind: "connector", ...(uiSurface === undefined ? {} : { uiSurface }) }) });
+const ofRule = (findings) => findings.filter((f) => f.rule === RULE);
+
+describe("a connector with a setup page of its own", () => {
+  it("is a warning in a submission, and not an error", async () => {
+    expect(ofRule(await findingsOf({ files: connector("bundled-react") }))).toEqual([WARNING]);
+    expect(ofRule((await checkSubmissionFiles(connector("bundled-react"), { road: "install" })).findings)).toEqual([WARNING]);
+    expect(formatFindings([WARNING]).map((f) => f.severity)).toEqual(["warning"]);
+    expect(FIXES[RULE]).toContain("schema-config");
+    expect(Object.values(RULE_DAYS).flat()).toContain(RULE);
+  });
+
+  it.each([
+    ["a page that the manifest describes", connector("schema-config")],
+    ["no page", connector(undefined)],
+    ["another word for the surface", connector("Bundled-React")],
+    ["a package of another kind", filesOf({ "package.json": manifest({ kind: "agent", uiSurface: "bundled-react" }) })],
+    ["a package.json below the top level", filesOf({ "package.json": manifest({ kind: "connector" }), "fixtures/package.json": manifest({ kind: "connector", uiSurface: "bundled-react" }) })],
+  ])("is not reported for %s", async (_case, files) => {
+    expect(ofRule(await findingsOf({ files }))).toEqual([]);
+  });
+
+  it("is not part of the check of a repository", () => {
+    expect(ofRule(checkExtensionFiles(connector("bundled-react")).findings)).toEqual([]);
+  });
+
+  it("reads the surface as the installation reads it", () => {
+    expect([manifest({ uiSurface: "bundled-react" }), manifest({ uiSurface: "schema-config" }), manifest({ uiSurface: "other" }), manifest({}), null].map(declaredUiSurface)).toEqual(["bundled-react", "schema-config", null, null, null]);
+  });
+});

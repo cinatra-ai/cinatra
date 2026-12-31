@@ -188,11 +188,6 @@
     [
       "exports",
       "packages/extensions/src/agent-context-slots-reader.ts",
-      "__test"
-    ],
-    [
-      "exports",
-      "packages/extensions/src/agent-context-slots-reader.ts",
       "readParentSatisfiedContextSlotsFromOas"
     ],
     [

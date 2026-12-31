@@ -1,7 +1,7 @@
 // SPDX license detection.
 //
 // The `license` entry of package.json is judged by `judgeLicenseEntry`
-// (./license-entry.ts): every type of license passes, a name nobody knows
+// (../check/src/license-entry.mjs): every type of license passes, a name nobody knows
 // included. The rules below are for a package WITHOUT that entry,
 // whose SPDX-License-Identifier header is read:
 // Permissive (pass): MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Unlicense, 0BSD
@@ -14,17 +14,26 @@
 //   3. .spdx manifest with SPDX-License-Identifier header
 
 import { join } from "node:path";
-import { judgeLicenseEntry, LICENSE_ENTRY_REFUSALS, licenseEntryText, NO_LICENSE_ENTRY, type LicenseEntryRefusal } from "./license-entry";
+import {
+  extractSpdxFromContent,
+  judgeLicenseEntry,
+  LICENSE_ENTRY_REFUSALS,
+  LICENSE_HEADER_FILES,
+  LICENSE_HEADER_READ,
+  licenseEntryText,
+  NO_LICENSE_ENTRY,
+  noTextMessage,
+  type LicenseEntryRefusal,
+} from "../check/src/license-entry.mjs";
 import {
   holdsLicenseText,
   isRegularFile,
-  isReservedName,
   LicenseFileUnreadableError,
   readLicenseFile,
   readPackageManifest,
 } from "./license-files";
 
-export { judgeLicenseEntry, licenseEntryText } from "./license-entry";
+export { judgeLicenseEntry, licenseEntryText } from "../check/src/license-entry.mjs";
 
 // ---------------------------------------------------------------------------
 // LicenseDetectionResult — discriminated union for the tiers.
@@ -39,91 +48,14 @@ export type LicenseDetectionResult =
   | { tier: "reject"; reason: LicenseRejectReason; message?: string };
 
 // ---------------------------------------------------------------------------
-// Static maps — zero deps; covers all 13 locked SPDX IDs.
-// ---------------------------------------------------------------------------
-
-const PERMISSIVE = new Set<string>([
-  "MIT",
-  "Apache-2.0",
-  "BSD-2-Clause",
-  "BSD-3-Clause",
-  "ISC",
-  "Unlicense",
-  "0BSD",
-]);
-
-const COPYLEFT_EXACT = new Set<string>([
-  "GPL-2.0",
-  "GPL-3.0",
-  "AGPL-3.0",
-  "LGPL-2.1",
-  "LGPL-3.0",
-  "MPL-2.0",
-]);
-
-// Prefix-match for variant suffixes like -only / -or-later (e.g. GPL-3.0-only)
-const COPYLEFT_PREFIXES = ["GPL-", "AGPL-", "LGPL-"];
-
-// Recognizes multi-license SPDX expressions (AND / OR / WITH / parentheses).
-// Anything matching → tier: reject / reason: multi-license.
-const MULTI_LICENSE_RE = /\b(AND|OR|WITH)\b|\(|\)/;
-
-// SPDX-License-Identifier header line in a text file.
-const SPDX_HEADER_RE = /^SPDX-License-Identifier:\s*(.+)$/m;
-
-// ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
-
-function classify(raw: string): LicenseDetectionResult {
-  const spdxId = raw.trim();
-  if (MULTI_LICENSE_RE.test(spdxId)) {
-    return { tier: "reject", reason: "multi-license" };
-  }
-  if (PERMISSIVE.has(spdxId)) {
-    return { tier: "permissive", spdxId };
-  }
-  if (COPYLEFT_EXACT.has(spdxId)) {
-    return { tier: "copyleft", spdxId };
-  }
-  // Prefix match: GPL-3.0-only, LGPL-2.1-or-later, etc.
-  for (const prefix of COPYLEFT_PREFIXES) {
-    if (spdxId.startsWith(prefix)) {
-      return { tier: "copyleft", spdxId };
-    }
-  }
-  // MPL-2.0+ variant (e.g. MPL-2.0-no-copyleft-exception)
-  if (/^MPL-2\.0/.test(spdxId)) {
-    return { tier: "copyleft", spdxId };
-  }
-  return { tier: "reject", reason: "unknown" };
-}
 
 async function tryReadFile(packageDir: string, fileName: string): Promise<string | null> {
   // A link is not read: the publishers ship none.
   if (!(await isRegularFile(join(/* turbopackIgnore: true */ packageDir, fileName)))) return null;
-  // Truncate to first 10KB to guard against large LICENSE files.
-  return (await readLicenseFile(packageDir, fileName)).toString("utf8").slice(0, 10 * 1024);
-}
-
-function noTextMessage(file: string | null): string {
-  if (file !== null && isReservedName(file)) {
-    return `package.json declares "SEE LICENSE IN ${file}", but a file with that name cannot hold the license text: ` +
-      "publishing or installing the package replaces it or leaves it out. " +
-      "Put the text in another file, for example LICENSE.txt, and name that file.";
-  }
-  return file === null
-    ? 'package.json declares "UNLICENSED", but the package holds no license text. ' +
-        "Add a LICENSE, LICENSE.md, LICENSE.txt or COPYING file with the terms to the top level of the package."
-    : `package.json declares "SEE LICENSE IN ${file}", but the top level of the package holds no such file with text in it. ` +
-        "Add the file with the license text (a link does not count), or correct the name.";
-}
-
-function extractSpdxFromContent(content: string): LicenseDetectionResult | null {
-  const match = SPDX_HEADER_RE.exec(content);
-  if (!match) return null;
-  const result = classify(match[1]);
-  return result.tier === "reject" ? { ...result, message: NO_LICENSE_ENTRY } : result;
+  // Truncate to the first part to guard against large LICENSE files.
+  return (await readLicenseFile(packageDir, fileName)).toString("utf8").slice(0, LICENSE_HEADER_READ);
 }
 
 // ---------------------------------------------------------------------------
@@ -177,23 +109,15 @@ async function detectFromSources(packageDir: string): Promise<LicenseDetectionRe
 
   // ---------------------------------------------------------------------------
   // Source 2: LICENSE / LICENSE.md / COPYING with SPDX header
+  // Source 3: .spdx manifest
   // ---------------------------------------------------------------------------
-  for (const fileName of ["LICENSE", "LICENSE.md", "COPYING"]) {
+  for (const fileName of LICENSE_HEADER_FILES) {
     const content = await tryReadFile(packageDir, fileName);
     if (content) {
       const result = extractSpdxFromContent(content);
       if (result) return result;
       // File present but no SPDX header — continue to next candidate.
     }
-  }
-
-  // ---------------------------------------------------------------------------
-  // Source 3: .spdx manifest
-  // ---------------------------------------------------------------------------
-  const spdxContent = await tryReadFile(packageDir, ".spdx");
-  if (spdxContent) {
-    const result = extractSpdxFromContent(spdxContent);
-    if (result) return result;
   }
 
   // No source found.

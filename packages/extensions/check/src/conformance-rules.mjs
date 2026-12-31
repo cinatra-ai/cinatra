@@ -38,7 +38,7 @@ import {
   hasConnectorExecutorBlock,
   validateAssistantConfig,
 } from "./assistant-declaration.mjs";
-import { contextSlotProblemsInFlow, SCOPED_PACKAGE_NAME_RE } from "./context-slots.mjs";
+import { checkParentSatisfiedContextSlots, contextSlotProblemsInFlow, readContextSlotComposition, SCOPED_PACKAGE_NAME_RE } from "./context-slots.mjs";
 import { authoredCatchFindings, environmentPlaceholderFindings, modelStepPlaceFindings } from "./agent-flow.mjs";
 import { visibleInputFindings } from "./agent-flow-inputs.mjs";
 import { scanForCinatraLlmInSource, scanForStepToolDeclarations, scanForToolboxIdsInSource } from "./agent-flow-model-steps.mjs";
@@ -420,6 +420,11 @@ export const RULE_DAYS = Object.freeze({
     "manifest.skill-more-than-one",
     "manifest.skill-not-in-package",
   ],
+  "2027-01-01": [
+    "manifest.context-slot-fit",
+    "manifest.license-entry-refused",
+    "connector.setup-page-only-in-image",
+  ],
 });
 
 /** The rules for a submitted package; their names stand here, beside their day. */
@@ -427,6 +432,7 @@ export const SUBMISSION_RULES = Object.freeze({
   installScript: "install.lifecycle-script",
   machineCode: "install.machine-code",
   secret: "secrets.key-in-package",
+  imageOnlySetupPage: "connector.setup-page-only-in-image",
 });
 
 // ---------------------------------------------------------------------------
@@ -5691,7 +5697,13 @@ function checkContextSlots(tree, pkg) {
     if (!isNoJson(err, tree, file)) throw err;
     return [];
   }
-  return contextSlotProblemsInFlow(oas).map((detail) => ({ rule: "manifest.context-slots-invalid", file, detail }));
+  const wrongLists = contextSlotProblemsInFlow(oas);
+  if (wrongLists.length > 0) return wrongLists.map((detail) => ({ rule: "manifest.context-slots-invalid", file, detail }));
+  // The lines of a composite agent against the agents it embeds (cinatra#3032), by the installation's own functions.
+  // The lists are read first: a line is not judged against a list that could not be read.
+  const verdict = checkParentSatisfiedContextSlots(readContextSlotComposition(oas));
+  if (verdict.compatible) return [];
+  return verdict.conflicts.map((conflict) => ({ rule: "manifest.context-slot-fit", file, detail: `An installation refuses this agent. ${conflict}` }));
 }
 
 function checkAgentManifest(tree, pkg) {

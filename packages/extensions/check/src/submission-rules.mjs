@@ -26,6 +26,8 @@
 //   `prepare` of every package.json, at any depth;
 // - machine code: `binding.gyp` and `*.node` by their names, and a compiled
 //   program by the first bytes of the file, whatever it is called.
+// - the setup page of a connector: `cinatra.kind` and `cinatra.uiSurface` of the package.json
+//   at the top level. A "bundled-react" page is a warning on both roads.
 // Nothing beyond these forms is found. Known and not read: a key without its closing
 // words, a slash or a line end written in another way (`\/`, `\u000a`), a password in an
 // address (`scheme://user:password@host`), and native build files other than `binding.gyp`.
@@ -55,6 +57,7 @@ import { isUint8Array } from "node:util/types";
 import { lintSource } from "@secretlint/core";
 import { recommendedRules } from "@secretlint/core/builtin";
 import { CODE_FILE_RE, isTestFile, ScannerError, SUBMISSION_RULES } from "./conformance-rules.mjs";
+import { declaredUiSurface } from "./constants.mjs";
 import { isPlainPath } from "./list-limits.mjs";
 
 /** The search for tokens and keys failed: a fault of the check, not of the package. */
@@ -249,6 +252,12 @@ export async function checkSubmissionFiles(files, { road = "submission" } = {}) 
     if (name !== "package.json") continue;
     for (const script of installScripts(file, bytes)) {
       say(finding(SUBMISSION_RULES.installScript, `Remove scripts.${script}: a package runs nothing when it is installed.`));
+    }
+    if (path !== "package.json") continue;
+    // It parses: installScripts has read it.
+    const manifest = JSON.parse(decode(bytes));
+    if (manifest?.cinatra?.kind === "connector" && declaredUiSurface(manifest) === "bundled-react") {
+      say({ rule: SUBMISSION_RULES.imageOnlySetupPage, file, severity: "warning", detail: 'This connector can only come with the image of the application: an installation from the registry refuses it, because cinatra.uiSurface is "bundled-react".' });
     }
   }
   // By the path of the list, also where the number of the entry stands in its place.

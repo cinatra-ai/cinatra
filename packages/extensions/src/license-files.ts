@@ -4,27 +4,9 @@
 
 import { promises as fs } from "node:fs";
 import { basename, join } from "node:path";
-import { judgeLicenseEntry } from "./license-entry";
+import { holdsText, isReservedName, judgeLicenseEntry, TEXT_FILES } from "../check/src/license-entry.mjs";
 
-/** The files that count as the text of an `UNLICENSED` package, in any letter case. */
-const TEXT_FILES: readonly string[] = ["license", "license.md", "license.txt", "copying"];
-
-/**
- * Names that never hold a license text, in any letter case, even when the entry
- * names them: a file of that name does not reach the installed package as it is.
- */
-const RESERVED_NAMES: readonly RegExp[] = [
-  /^package\.json$/i, // written anew by every publish
-  /^manifest\.json$/i, // the envelope of an exported archive
-  /^agent\.json$/i, // the old definition file, which is not shipped
-  /^\.env/i, // never published
-  /^\.cinatra/i, // the marker files that the app writes into a package folder
-  /^\.gitignore$/i, // renamed at the installation from a registry
-];
-
-export function isReservedName(name: string): boolean {
-  return RESERVED_NAMES.some((reserved) => reserved.test(name));
-}
+export { isReservedName };
 
 /** A file that decides the license is there, but cannot be read. It never counts as missing. */
 export class LicenseFileUnreadableError extends Error {
@@ -85,13 +67,6 @@ export async function listLicenseFiles(packageDir: string, licenseEntry: unknown
 /** `listLicenseFiles` with the `license` entry of the folder's own package.json. */
 export async function listPackageLicenseFiles(packageDir: string): Promise<string[]> {
   return listLicenseFiles(packageDir, (await readPackageManifest(packageDir))?.license);
-}
-
-/** One byte that is not blank, after a leading byte order mark. The text is not decoded. */
-function holdsText(bytes: Uint8Array): boolean {
-  const marks = [[0xef, 0xbb, 0xbf], [0xff, 0xfe], [0xfe, 0xff]];
-  const mark = marks.find((candidate) => candidate.every((byte, at) => bytes[at] === byte));
-  return bytes.subarray(mark?.length ?? 0).some((byte) => byte > 0x20);
 }
 
 /**
