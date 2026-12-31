@@ -645,6 +645,7 @@ describe("family words", () => {
       ["display name: several words", named("Shell Log"), ["shell log"]],
       ["display name: three words", named("Tide Voyage Log"), ["tide voyage log"]],
       ["display name: words of one letter", named("Plan B C"), ["plan b c"]],
+      ["display name: a first word of one letter", named("A Plan"), ["a plan"]],
       ["display name: capitals", named("CRM"), ["crm"]],
       ["display name: a capital inside", named("LinkedIn Note"), ["linkedin note"]],
       ["display name: a plural stays as it is", named("Voyages"), ["voyages"]],
@@ -653,6 +654,8 @@ describe("family words", () => {
       ["record name: several words", record("shell-log"), ["shell log"]],
       ["record name: three words", record("tide-voyage-log"), ["tide voyage log"]],
       ["record name: words of one letter", record("plan-b-c"), ["plan b c"]],
+      ["record name: a first word of one letter", record("e-mail"), ["e mail"]],
+      ["record name: a vendor and a pack of one letter", { kind: "artifact", artifact: { objectTypes: [{ type: "@a/b:voyage" }] } }, ["voyage"]],
       // Read: a top-level key of a-z and Id.
       ["Id key", idKey("voyageId"), ["voyage"]],
       ["one word from two fields", { ...named("Voyage"), ...idKey("voyageId") }, ["voyage"]],
@@ -687,6 +690,9 @@ describe("family words", () => {
       ["record name: two letters", record("ab"), []],
       ["record name: two letters with a hyphen", record("a-b"), []],
       ["record name: a general word", record("artifact"), []],
+      ["type with a sign before the vendor", changed({ type: "x@a/b:crm" }), [NAME, NOUN]],
+      ["type with a pack of two parts", changed({ type: "@a/b/c:crm" }), [NAME, NOUN]],
+      ["type with two record names", changed({ type: "@a/b:c:crm" }), [NAME, NOUN]],
       ["type without a record name", changed({ type: "shell" }), [NAME, NOUN]],
       // Not read: a key in another form or place.
       ["Id key: several words", idKey("shellLogId"), []],
@@ -699,6 +705,7 @@ describe("family words", () => {
       ["Id key: two letters", idKey("abId"), []],
       ["Id key: a general word", idKey("runId"), []],
       ["key without Id", idKey("voyage"), []],
+      ["key that goes on after Id", idKey("voyageIdentifier"), []],
       ["Id key in a property", rows({ properties: { origin: inner } }), []],
       ["Id key in items", rows({ items: inner }), []],
       ["Id key in $defs", rows({ $defs: { origin: inner } }), []],
@@ -715,7 +722,7 @@ describe("family words", () => {
       ["properties a list", changed({ schema: { properties: ["crmId"] } }), [NAME, RECORD]],
     ];
     const SHOWN = [
-      "Tide almanac", "tide voyage log", "plan b c", "voyage", "voyages", "shell log", "shell-log", "shell_log", "shelllog", "shell--log", "shell", "log", "logs", "linkedin note",
+      "Tide almanac", "tide voyage log", "plan b c", "a plan", "e mail", "voyage", "voyages", "shell log", "shell-log", "shell_log", "shelllog", "shell--log", "shell", "log", "logs", "linkedin note",
       "crm", "voyage 2", "voyage2", "a/b voyage", "a b voyage", "gr\u00f6\u00dfe", "gr", "vox\u0301", "vox", "\u0301 voyage", "\u0130lan", "ilan", "lan",
       "null", "\u822a\u6d77\u65e5\u8a8c", "\u{20bb7}\u91ce\u5bb6", "web2-log", "web2 log", "web", "ab", "a b", "\u00e9cole", "cole", "run", "artifact", "origin",
     ].join(", ");
@@ -786,6 +793,7 @@ describe("family words", () => {
       ["a phrase over a line break", "const x = <p>The shell\n  log page</p>;", ["shell log:1"]],
       ["a space before braces", "const x = <p>A voyage {n} voyage</p>;", ["voyage:1", "voyage:1"]],
       ["a space in braces", 'const x = <p>\n  A voyage{" "}\n  <b>box</b>{" "}\n  voyage\n</p>;', ["voyage:2", "voyage:4"]],
+      ["two spaces in braces", 'const x = <p>voyage{"  "}voyage</p>;', ["voyage:1", "voyage:1"]],
       ["a word away from the braces", "const x = <p>voyage box{n}box voyage</p>;", ["voyage:1", "voyage:1"]],
       ["a word in the run beside an entity", "const x = <p>&copy; Voyage &middot; 2026</p>;", ["voyage:1"]],
       ["a word beside an address", "const x = <p>voyage me@example.com voyage</p>;", ["voyage:1", "voyage:1"]],
@@ -816,7 +824,7 @@ describe("family words", () => {
       ["another name", 'const x = <p className="voyage" id="voyage" />;'],
       ["another key", 'const x = { kind: "voyage", [label]: "voyage" };'],
       ["an address", 'const x = <input placeholder="https://example.com/voyage" />;'],
-      ["a handle and a package name", "const x = <p>@voyage @example/voyage-tool voyage@example.com</p>;"],
+      ["a handle and a package name", "const x = <p>@voyage @example/voyage-tool voyage@example.com voyage-box@example.com</p>;"],
       ["a name put together after @", "const x = <p>@{scope}/voyage and @{scope}-voyage</p>;"],
       ["an address put together", "const x = <p>https://{host}/voyage</p>;"],
       ["a run before braces", "const x = <p>A voyage{ending}</p>;"],
@@ -826,6 +834,9 @@ describe("family words", () => {
       ["a run before braces, with spaces and a tab at the line break", "const x = <p>Voyage \t\n\t {ending}</p>;"],
       ["a run after braces, with spaces and a tab at the line break", "const x = <p>{prefix} \t\n\t Voyage</p>;"],
       ["a run beside a string in braces", 'const x = <p>voyage{"s"}</p>;'],
+      ["a run beside a string that starts or ends with a space", 'const x = <p>voyage{"s "}</p>, y = <p>{" pre"}voyage</p>;'],
+      ["a run before braces with no indent or a blank line between", "const x = <p>voyage\n{a}</p>, y = <p>voyage\n\n{a}</p>, z = <p>voyage\r\r{a}</p>;"],
+      ["a run after braces with no indent or a blank line between", "const x = <p>{a}\nvoyage</p>, y = <p>{a}\n\nvoyage</p>, z = <p>{a}\r\rvoyage</p>;"],
       ["an entity in the value of a key", 'const x = { label: "Voyage&nbsp;Box" };'],
       ["a run beside a comment in braces", "const x = <p>voyage{/* a */}</p>;"],
       ["an entity", "const x = <p>&copy; 2026</p>;"],
@@ -854,7 +865,7 @@ describe("family words", () => {
       expect(await found(`const x = <p>Voyage${entity}{id}</p>;`)).toEqual([]);
     });
     it.each([
-      "&#9;", "&#32;", "&#8217;", "&#128640;", "&#xA;", "&#x20;", "&#x2019;", "&#x201C;", "&#x1F680;", "&lt;", "&amp;", "&rsquo;", "&thetasym;", "&Harbourmaster;", "&Auml;", "&frac12;",
+      "&#9;", "&#32;", "&#8217;", "&#128640;", "&#xA;", "&#x20;", "&#x2019;", "&#x201C;", "&#x1F680;", "&R;", "&lt;", "&amp;", "&rsquo;", "&thetasym;", "&Harbourmaster;", "&Auml;", "&frac12;",
     ])("does not read a run with %s", async (entity) => {
       expect(await found(`const x = <p>Voyage${entity}Box</p>;`)).toEqual([]);
       expect(await found(`const x = <p>Box${entity}Voyage</p>;`)).toEqual([]);

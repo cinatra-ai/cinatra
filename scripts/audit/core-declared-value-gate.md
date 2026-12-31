@@ -199,7 +199,7 @@ those packs name kinds of content, such as an image or a PDF, that every install
 | Source | Read when it is | Example | Word |
 |---|---|---|---|
 | `cinatra.displayName` | words of ASCII letters (`A`-`Z`, `a`-`z`) with one space between them | `Blog Post` | blog post |
-| The record name in `cinatra.artifact.objectTypes[].type` | words of `a`-`z` with one hyphen between them | `@vendor/pack:sent-email` | sent email |
+| The record name in `cinatra.artifact.objectTypes[].type`, written `@vendor/pack:name` | words of `a`-`z` with one hyphen between them | `@vendor/pack:sent-email` | sent email |
 | A key of the top-level `properties` in the `schema` of such an entry | letters `a`-`z` and then `Id` | `campaignId` | campaign |
 
 The whole name is the word. Nothing is added to it and nothing is taken from it: "Voyage Records"
@@ -281,7 +281,7 @@ Not read yet (cinatra#8997):
 - Display names with a letter outside `A`-`Z` and `a`-`z`, such as an accent or another script; with
   a digit, a hyphen or another sign, such as "A/B Test"; with more than one space together or a space
   at an end.
-- Record names with a capital letter, a digit, `_` or more than one hyphen together.
+- Types in another form than `@vendor/pack:name`; record names with a capital letter, a digit, `_` or more than one hyphen together.
 - `Id` keys of several words (`shellLogId`, `shell_log_id`), with a capital at the start, an accent or
   a digit, or with `ID`; and `Id` keys deeper in a schema.
 - Spellings on the screen: a phrase with another dash in it; a word or phrase with an invisible sign
