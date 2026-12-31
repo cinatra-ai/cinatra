@@ -17,6 +17,7 @@
         "src/lib/__tests__/support/connector-behaviour/child.ts",
         "src/lib/__tests__/support/connector-behaviour/headers.ts",
         "scripts/**/*.{ts,mjs,mts,js}!",
+        "docker/extension-check/follow-imports.mjs!",
         "!**/__tests__/**!",
         "!**/*.{test,spec}.*!",
         "!**/tests/**!",
