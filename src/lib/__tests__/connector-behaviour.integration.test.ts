@@ -1,5 +1,5 @@
 // Each process sends one action. Record the route answer, ordered HTTP requests
-// (excluding the headers of the runtime and the version headers of client libraries), and committed row changes until the process exits.
+// (excluding what the runtime and the client libraries put into the headers by themselves), and committed row changes until the process exits.
 // This misses work behind timers that don't keep the process alive and programs
 // the connector starts itself.
 // Each child process has a fixed clock. The recorded file lists what is not compared,
@@ -77,7 +77,7 @@ beforeAll(async () => {
   metafile = await run.setup(present)
   await ink.setup(present)
   const modes = ["normal", "same", "changed", "elsewhere", "unknown", "key in a row", "session", "tunnel", "key as ciphertext",
-    "silent connection", "key in the answer", "account", "account, newer library", "account, other page"]
+    "silent connection", "key in the answer", "account", "account, newer library", "account, other page", "account, other headers", "another route"]
   const real = Promise.allSettled(names.map(key => run.observe(key, connectors[key])))
   samples = await Promise.allSettled(modes.map(ink.sample))
   kept = await Promise.allSettled(saves.map(ink.sampleSaves))
@@ -97,7 +97,10 @@ it("runs the code that this run bundled from this tree", () => {
   expect(run.ids).toHaveLength(1 + 5 * names.length + names.filter(key => connectors[key].disconnect).length)
   run.ids.forEach(run.checkId)
   expect(ink.ids).toHaveLength(1 + samples.length + 3 * kept.length)
-  ink.ids.forEach(ink.checkId)
+  // Only the sample with another route ends without an answer, so it names no bundle.
+  const named = ink.ids.filter(id => id !== undefined)
+  expect(named).toHaveLength(ink.ids.length - 1)
+  named.forEach(ink.checkId)
   expect(() => run.checkId("wrong")).toThrow("ran another bundle")
   expect(() => run.checkId()).toThrow("ran another bundle")
 })
@@ -262,6 +265,15 @@ it("records the same with another version of a client library or of the system i
   expect(compare({ [name]: value(samples[11]) }, { [name]: value(samples[12]) })).toEqual([])
 })
 
+it("records a header that the runtime sets too when the connector gives it another value", () => {
+  expect(compare({ [name]: value(samples[11]) }, { [name]: value(samples[14]) })).toEqual(["accept-language", "user-agent"].map(header =>
+    ({ connector: name, line: `requests: 4: headers: ${header}`, before: absent, after: [header === "user-agent" ? "ink/1" : "fr"] })))
+})
+
+it("runs no other route than the one it knows", () => {
+  expect(() => value(samples[15])).toThrow("No such route in this test: /api/nango/connections/other")
+})
+
 it("names an address of a listed outside service that has no answer", () => {
   expect(() => value(samples[13])).toThrow("No answer for GET https://api.ink.invalid/v1/account/other")
 })
@@ -383,8 +395,18 @@ it("records accept application/json", async () => {
   expect((await record({ accept: "application/json" })).headers).toEqual({ accept: ["application/json"] })
 })
 
-it.each(["*/*", "application/json, text/plain, */*"])("omits the client default accept %s", async accept => {
-  expect((await record({ accept })).headers).toEqual({})
+const LIBRARY = "nango-node-client/0.71.4 (linux/6.12.107+deb13-amd64; node.js/24.20.0)"
+it.each<[string, string[], (string | string[])[]]>([
+  ["accept", ["*/*", "application/json, text/plain, */*"], ["text/plain", "*/*, text/plain", ["*/*", "text/plain"]]],
+  ["accept-encoding", ["gzip, deflate", "br, gzip, deflate", "gzip, compress, deflate, br"], ["identity", "gzip"]],
+  ["accept-language", ["*"], ["fr", "*, fr"]],
+  ["connection", ["keep-alive", "close"], ["close, x-ink"]],
+  ["sec-fetch-mode", ["cors"], ["navigate", "no-cors"]],
+  ["user-agent", ["node", LIBRARY], ["ink/1", "node/24", "a node", LIBRARY + " ink", "ink " + LIBRARY, "nango-node-client/0.71.4"]],
+])("omits %s only with the value that the runtime or a client library gives it", async (header, given, others) => {
+  for (const value of given) expect([value, (await record({ [header]: value })).headers]).toEqual([value, {}])
+  const longer = given.flatMap(value => ["ink, " + value, value + ", ink"])
+  for (const value of [...others, ...longer]) expect([value, (await record({ [header]: value })).headers]).toEqual([value, { [header]: [value].flat() }])
 })
 
 it.each(["1.0", "1e0", "9007199254740993"])("keeps the number %s as written", source => {

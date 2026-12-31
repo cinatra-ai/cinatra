@@ -90,6 +90,7 @@ export function register({ ui, capabilities }: ExtensionHostContext) {
       const version = mode === "account, newer library" ? "2.0.0" : "1.0.0"
       const response = await fetch(account + (mode === "account, other page" ? "/other" : "?fields=name"), {
         headers: {
+          ...(mode === "account, other headers" && { "accept-language": "fr", "user-agent": "ink/1" }),
           "x-api-key": credentials.apiKey, "x-ink": "blue", "x-stainless-retry-count": "0",
           // Written out here, and not taken from the list that leaves them out.
           "x-goog-api-client": version, "x-stainless-arch": version, "x-stainless-lang": version, "x-stainless-os": version,

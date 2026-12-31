@@ -154,7 +154,8 @@ export function harness(service: string, list: Record<string, string>, idList: R
   const ink = "@sample/ink-connector"
   const saveInk = { action: "storeInk", body: { token: "<key>" } }
   async function sample(mode: string) {
-    return (await attempt(ink, saveInk, "administrator", seed, 0, mode)).result
+    const step = mode === "another route" ? { route: "/api/nango/connections/other", body: {}, connection: {} } : saveInk
+    return (await attempt(ink, step, "administrator", seed, 0, mode)).result
   }
 
   async function samplePage(name: string) {

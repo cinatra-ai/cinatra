@@ -37,8 +37,23 @@ export const hostsOf = (answers: Answers) => [...new Set(Object.keys(answers).ma
 export const answerKey = (method: string, address: string) => method + " " + address.split("?")[0]
 
 const serviceHost = "connection-service.invalid"
-const ignored = new Set(["host", "connection", "content-length", "user-agent",
-  "accept-encoding", "accept-language", "sec-fetch-mode", "transfer-encoding"])
+
+/** The host stands in the address, and the other two only say how the body is sent. */
+const carried = new Set(["host", "content-length", "transfer-encoding"])
+/**
+ * The values that the runtime and the client libraries give these headers by themselves. A header with one of them is
+ * left out, whoever set it; with another value it comes from the connector and is recorded.
+ */
+const defaults: Record<string, RegExp> = {
+  accept: /^(\*\/\*|application\/json, text\/plain, \*\/\*)$/,
+  "accept-encoding": /^((br, )?gzip, deflate|gzip, compress, deflate, br)$/,
+  "accept-language": /^\*$/,
+  connection: /^(keep-alive|close)$/,
+  "sec-fetch-mode": /^cors$/,
+  // The client of the connection service names its version and the system.
+  "user-agent": /^(node|nango-node-client\/[\w.+-]+ \([^()]*; node\.js\/[\w.+-]+\))$/,
+}
+const isDefault = (name: string, values: string[] = []) => Object.hasOwn(defaults, name) && values.length === 1 && defaults[name].test(values[0])
 
 export async function serve(tls: ServerOptions, state = emptyState(), refuse = false, outside: Answers = {}) {
   // It answers by itself: the list is read first, so an entry would replace its answer.
@@ -113,8 +128,7 @@ export async function serve(tls: ServerOptions, state = emptyState(), refuse = f
     const origin = site(req)
     const address = origin + req.url!
     const headers = Object.fromEntries(Object.entries(req.headersDistinct).filter(([key, values]) =>
-      !ignored.has(key) && !libraryHeaders.has(key) && !(key === "accept" && values?.length === 1 &&
-        (values[0] === "*/*" || values[0] === "application/json, text/plain, */*"))))
+      !carried.has(key) && !libraryHeaders.has(key) && !isDefault(key, values)))
     const request = { method, address, headers, body: "" as string | { base64: string } }
     requests.push(request)
     try {
