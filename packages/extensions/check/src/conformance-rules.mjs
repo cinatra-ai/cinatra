@@ -42,6 +42,7 @@ import { contextSlotProblemsInFlow, SCOPED_PACKAGE_NAME_RE } from "./context-slo
 import { authoredCatchFindings, environmentPlaceholderFindings, modelStepPlaceFindings } from "./agent-flow.mjs";
 import { visibleInputFindings } from "./agent-flow-inputs.mjs";
 import { scanForCinatraLlmInSource, scanForStepToolDeclarations, scanForToolboxIdsInSource } from "./agent-flow-model-steps.mjs";
+import { flowStructureFindings } from "./agent-flow-structure.mjs";
 import { listRows, readSteps, stepsWithoutItem } from "./agent-flow-steps.mjs";
 import { reviewTargetFindings } from "./agent-flow-review.mjs";
 import { builtInRules } from "./constants.mjs";
@@ -404,8 +405,14 @@ export const RULE_DAYS = Object.freeze({
     "secrets.key-in-package",
   ],
   "2026-12-31": [
+    "flow.agent-step-field-invalid",
+    "flow.end-step-not-one",
     "flow.model-step-without-model",
     "flow.model-step-without-toolboxes",
+    "flow.node-listed-twice",
+    "flow.old-field",
+    "flow.reference-without-target",
+    "flow.start-step-not-one",
     "flow.step-tools-invalid",
     "manifest.skill-not-in-package",
   ],
@@ -1870,9 +1877,16 @@ export function programFileInAgentFindings(pkg, shipped) {
 /**
  * The rules of a flow document, by the code the app shows: those it refuses at an installation
  * (./agent-flow.mjs, ./agent-flow-inputs.mjs, ./agent-flow-review.mjs) and those it refuses only
- * where an agent is written (./agent-flow-model-steps.mjs).
+ * where an agent is written (./agent-flow-structure.mjs, some of whose faults the compile at an
+ * installation refuses too, and ./agent-flow-model-steps.mjs).
  */
 export const AGENT_FLOW_RULES = Object.freeze({
+  "legacy_field": "flow.old-field",
+  "agent_node_field_invalid": "flow.agent-step-field-invalid",
+  "component_ref_unresolved": "flow.reference-without-target",
+  "duplicate_node_reference": "flow.node-listed-twice",
+  "start_node_count": "flow.start-step-not-one",
+  "end_node_count": "flow.end-step-not-one",
   "visible_input_setup_omission": "flow.visible-input-not-asked",
   "OAS-RUNTIME-006": "flow.model-step-without-model",
   "OAS-RUNTIME-007": "flow.model-step-without-toolboxes",
@@ -1916,6 +1930,7 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
       ...authoredCatchFindings(document),
     ];
     const whereWritten = [
+      ...flowStructureFindings(document),
       ...scanForCinatraLlmInSource(document),
       ...scanForToolboxIdsInSource(document),
       ...scanForStepToolDeclarations(document),

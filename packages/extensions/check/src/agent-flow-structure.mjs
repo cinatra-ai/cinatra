@@ -2,9 +2,10 @@
 // document alone: no old fields, the fields of an AgentNode, references that
 // resolve, no double node, one StartNode and one EndNode, no outside address,
 // and an agent_id at every call of the model bridge. The app's authoring roads
-// read it from here (packages/agents/src/validate-agent-json.ts, cinatra#7021).
+// refuse by it (packages/agents/src/validate-agent-json.ts), and the check of a
+// file list and the CI gate give the faults in the build as warnings (cinatra#7021).
 
-import { isLlmBridgeUrl } from "./agent-flow.mjs";
+import { isLlmBridgeUrl, isPlainObject } from "./agent-flow.mjs";
 
 /** @typedef {import("./agent-flow.mjs").FlowFinding} FlowFinding */
 
@@ -32,48 +33,85 @@ const KNOWN_GLOBAL_IDS = new Set();
  * @returns {string[]}
  */
 export function flowStructureErrors(parsed) {
-  /** @type {string[]} */
-  const errors = [];
+  return flowStructureFindings(parsed).map((f) => f.message);
+}
+
+/**
+ * The faults in the build of the flow, each with its code and its place, in the
+ * order they are read. Takes any document: a value of another type than expected
+ * is left out.
+ * @param {Record<string, unknown>} parsed
+ * @returns {FlowFinding[]}
+ */
+export function flowStructureFindings(parsed) {
+  /** @type {FlowFinding[]} */
+  const findings = [];
 
   // Legacy field rejection.
   for (const f of LEGACY_FIELDS) {
     if (f in parsed) {
-      errors.push(
-        `legacy field ${f} must not appear in cinatra/oas.json`,
-      );
+      findings.push({
+        code: "legacy_field",
+        severity: "blocker",
+        message: `legacy field ${f} must not appear in cinatra/oas.json`,
+        location: `$.${f}`,
+        source: "deterministic",
+      });
     }
   }
-  const cinatra = /** @type {{ cinatra?: Record<string, unknown> } | undefined} */ (parsed.metadata)?.cinatra;
-  if (cinatra) {
+  const cinatra = isPlainObject(parsed.metadata) ? parsed.metadata.cinatra : undefined;
+  if (isPlainObject(cinatra)) {
     for (const f of LEGACY_CINATRA_FIELDS) {
       if (f in cinatra) {
-        errors.push(
-          `legacy field metadata.cinatra.${f} must not appear in cinatra/oas.json (derived at compile time or moved to Agent.system_prompt)`,
-        );
+        findings.push({
+          code: "legacy_field",
+          severity: "blocker",
+          message: `legacy field metadata.cinatra.${f} must not appear in cinatra/oas.json (derived at compile time or moved to Agent.system_prompt)`,
+          location: `$.metadata.cinatra.${f}`,
+          source: "deterministic",
+        });
       }
     }
   }
 
   // Cinatra semantic — per-AgentNode checks
-  const refs =
-    /** @type {Record<string, Record<string, unknown>> | undefined} */ (parsed.$referenced_components) ?? {};
-  for (const [id, comp] of Object.entries(refs)) {
+  /** @type {Array<[string, Record<string, unknown>]>} */
+  const components = [];
+  for (const [id, comp] of Object.entries(parsed.$referenced_components ?? {})) {
+    if (isPlainObject(comp)) components.push([id, comp]);
+  }
+  for (const [id, comp] of components) {
     if (comp.component_type !== "AgentNode") continue;
-    const c = /** @type {{ cinatra?: Record<string, unknown> } | undefined} */ (comp.metadata)?.cinatra;
-    if (!c) continue;
+    const c = isPlainObject(comp.metadata) ? comp.metadata.cinatra : undefined;
+    if (!isPlainObject(c)) continue;
+    const at = `$.$referenced_components.${id}.metadata.cinatra`;
     if (c.hitlOwnedBy !== undefined && c.hitlOwnedBy !== "childAgent" && c.hitlOwnedBy !== "self") {
-      errors.push(
-        `AgentNode ${id}.metadata.cinatra.hitlOwnedBy must be "childAgent" or "self" (got ${JSON.stringify(c.hitlOwnedBy)})`,
-      );
+      findings.push({
+        code: "agent_node_field_invalid",
+        severity: "blocker",
+        message: `AgentNode ${id}.metadata.cinatra.hitlOwnedBy must be "childAgent" or "self" (got ${JSON.stringify(c.hitlOwnedBy)})`,
+        location: `${at}.hitlOwnedBy`,
+        source: "deterministic",
+      });
     }
     // a2uiSurfaceIdOverride is only valid when the node delegates to a child (hitlOwnedBy === "childAgent")
     if (c.a2uiSurfaceIdOverride !== undefined && c.hitlOwnedBy !== "childAgent") {
-      errors.push(
-        `AgentNode ${id}.metadata.cinatra.a2uiSurfaceIdOverride only valid when hitlOwnedBy === "childAgent"`,
-      );
+      findings.push({
+        code: "agent_node_field_invalid",
+        severity: "blocker",
+        message: `AgentNode ${id}.metadata.cinatra.a2uiSurfaceIdOverride only valid when hitlOwnedBy === "childAgent"`,
+        location: `${at}.a2uiSurfaceIdOverride`,
+        source: "deterministic",
+      });
     }
     if (c.requiresApproval !== undefined && typeof c.requiresApproval !== "boolean") {
-      errors.push(`AgentNode ${id}.metadata.cinatra.requiresApproval must be a boolean`);
+      findings.push({
+        code: "agent_node_field_invalid",
+        severity: "blocker",
+        message: `AgentNode ${id}.metadata.cinatra.requiresApproval must be a boolean`,
+        location: `${at}.requiresApproval`,
+        source: "deterministic",
+      });
     }
   }
 
@@ -86,82 +124,103 @@ export function flowStructureErrors(parsed) {
   // local — they do NOT fall back to the enclosing Flow's scope. This matches
   // pyagentspec's runtime resolution model (cross-scope refs are not
   // supported); each lane Flow must self-contain every component it references.
-  /** @type {(obj: unknown, path: string[], localScope: ReadonlySet<string>) => void} */
-  const walkForRefs = (obj, path, localScope) => {
-    if (!obj || typeof obj !== "object") return;
-    const rec = /** @type {Record<string, unknown>} */ (obj);
-
-    const isFlowWithRefs =
-      rec.component_type === "Flow" &&
-      rec.$referenced_components !== undefined &&
-      typeof rec.$referenced_components === "object" &&
-      rec.$referenced_components !== null;
-    if (isFlowWithRefs) {
-      const nestedRefs = /** @type {Record<string, unknown>} */ (rec.$referenced_components);
-      const nestedScope = new Set(Object.keys(nestedRefs));
-      for (const [k, v] of Object.entries(rec)) {
-        const childPath = [...path, k];
-        if (k === "$referenced_components") {
-          for (const [compId, compDef] of Object.entries(/** @type {Record<string, unknown>} */ (v))) {
-            walkForRefs(compDef, [...childPath, compId], nestedScope);
-          }
-        } else if (Array.isArray(v)) {
-          v.forEach((item, i) => walkForRefs(item, [...childPath, String(i)], nestedScope));
-        } else if (v && typeof v === "object") {
-          walkForRefs(v, childPath, nestedScope);
-        }
-      }
-      return;
-    }
-
-    if (typeof rec.$component_ref === "string") {
-      const target = rec.$component_ref;
-      if (!localScope.has(target) && !KNOWN_GLOBAL_IDS.has(target)) {
-        errors.push(
-          `unresolved $component_ref "${target}" at ${path.join(".") || "<root>"} (not in local $referenced_components nor a known global id)`,
-        );
-      }
-      return;
-    }
-    for (const [k, v] of Object.entries(rec)) {
-      if (Array.isArray(v))
-        v.forEach((item, i) => walkForRefs(item, [...path, k, String(i)], localScope));
-      else if (v && typeof v === "object") walkForRefs(v, [...path, k], localScope);
-    }
+  // The walk keeps its own stack, so a deeply nested document does not end it.
+  /** @typedef {{ holder: Place | null, key: string | number }} Place */
+  /** @type {(place: Place | null) => Array<string | number>} */
+  const keysTo = (place) => {
+    const keys = [];
+    for (let at = place; at; at = at.holder) keys.push(at.key);
+    return keys.reverse();
   };
-  walkForRefs(parsed, [], new Set());
+  /** @type {(value: object) => Array<[string | number, unknown]>} */
+  const entriesOf = (value) => (Array.isArray(value) ? value.map((item, i) => [i, item]) : Object.entries(value));
+  /** @type {Array<{ value: unknown, place: Place | null, scope: ReadonlySet<string> }>} */
+  const open = [{ value: parsed, place: null, scope: new Set() }];
+  for (let next = open.pop(); next; next = open.pop()) {
+    const { value, place } = next;
+    if (!value || typeof value !== "object") continue;
+    const rec = /** @type {Record<string, unknown>} */ (value);
+    const ownComponents = rec.component_type === "Flow" ? rec.$referenced_components : undefined;
+    const isFlowWithRefs = typeof ownComponents === "object" && ownComponents !== null;
+    const scope = isFlowWithRefs ? new Set(Object.keys(ownComponents)) : next.scope;
+
+    if (!isFlowWithRefs && typeof rec.$component_ref === "string") {
+      const target = rec.$component_ref;
+      if (!scope.has(target) && !KNOWN_GLOBAL_IDS.has(target)) {
+        const keys = keysTo(place);
+        findings.push({
+          code: "component_ref_unresolved",
+          severity: "blocker",
+          message: `unresolved $component_ref "${target}" at ${keys.join(".") || "<root>"} (not in local $referenced_components nor a known global id)`,
+          location: `$${keys.map((key) => (typeof key === "number" ? `[${key}]` : `.${key}`)).join("")}`,
+          source: "deterministic",
+        });
+      }
+      continue;
+    }
+
+    /** @type {typeof open} */
+    const inner = [];
+    for (const [key, child] of entriesOf(rec)) {
+      const at = { holder: place, key };
+      // The entries of a list and of a flow's own components are read, not the holder itself.
+      if (Array.isArray(child) || (isFlowWithRefs && child === ownComponents)) {
+        for (const [name, entry] of entriesOf(/** @type {object} */ (child))) inner.push({ value: entry, place: { holder: at, key: name }, scope });
+      } else {
+        inner.push({ value: child, place: at, scope });
+      }
+    }
+    // The last one pushed is read first.
+    for (const entry of inner.reverse()) open.push(entry);
+  }
 
   // Duplicate node ids: Object.keys() always returns unique keys, so
   // true "duplicate $referenced_components id" is impossible in a parsed JSON
   // object. The meaningful duplicate check is on the nodes array.
-  /** @type {string[]} */
-  const nodeArrayIds = [];
-  for (const n of /** @type {Array<{ "$component_ref": string }> | undefined} */ (parsed.nodes) ?? []) {
-    nodeArrayIds.push(n.$component_ref);
-  }
+  // A node written in place has no reference, so it is no double of another.
+  const nodes = Array.isArray(parsed.nodes) ? parsed.nodes : [];
+  /** @type {Set<string>} */
   const seenNodeIds = new Set();
-  for (const id of nodeArrayIds) {
-    if (seenNodeIds.has(id)) errors.push(`duplicate node reference in nodes array: ${id}`);
+  nodes.forEach((node, i) => {
+    const id = isPlainObject(node) ? node.$component_ref : undefined;
+    if (typeof id !== "string") return;
+    if (seenNodeIds.has(id)) {
+      findings.push({
+        code: "duplicate_node_reference",
+        severity: "blocker",
+        message: `duplicate node reference in nodes array: ${id}`,
+        location: `$.nodes[${i}]`,
+        source: "deterministic",
+      });
+    }
     seenNodeIds.add(id);
-  }
+  });
 
   // Exactly one StartNode among referenced components used by the flow.
-  const startNodes = Object.entries(refs).filter(([, c]) => c.component_type === "StartNode");
+  const startNodes = components.filter(([, c]) => c.component_type === "StartNode");
   if (startNodes.length !== 1) {
-    errors.push(
-      `flow must have exactly one StartNode in $referenced_components (got ${startNodes.length})`,
-    );
+    findings.push({
+      code: "start_node_count",
+      severity: "blocker",
+      message: `flow must have exactly one StartNode in $referenced_components (got ${startNodes.length})`,
+      location: "$.$referenced_components",
+      source: "deterministic",
+    });
   }
 
   // Exactly one EndNode among referenced components used by the flow.
-  const endNodes = Object.entries(refs).filter(([, c]) => c.component_type === "EndNode");
+  const endNodes = components.filter(([, c]) => c.component_type === "EndNode");
   if (endNodes.length !== 1) {
-    errors.push(
-      `flow must have exactly one EndNode in $referenced_components (got ${endNodes.length})`,
-    );
+    findings.push({
+      code: "end_node_count",
+      severity: "blocker",
+      message: `flow must have exactly one EndNode in $referenced_components (got ${endNodes.length})`,
+      location: "$.$referenced_components",
+      source: "deterministic",
+    });
   }
 
-  return errors;
+  return findings;
 }
 
 // ---------------------------------------------------------------------------

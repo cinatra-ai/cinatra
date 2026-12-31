@@ -870,8 +870,9 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     findings.push(...checkMoreRoleRules(pkg, regularFiles, readText));
     // cinatra#3828: an agent ships no program file, declared or not.
     findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, published)));
-    // cinatra#7020: what an installation refuses in the agent's flow document, as warnings.
-    findings.push(...agentFlowFindings(pkg, regularFiles, readText, rules));
+    // cinatra#7020: what the app refuses in the agent's flow document, as warnings. A draft
+    // that is not published, for example beside an assistant, is no part of the package.
+    findings.push(...agentFlowFindings(pkg, regularFiles.filter((rel) => packed.has(rel)), readText, rules));
     // cinatra#7909: one item gets one review and one publish card, and the card shows the item.
     findings.push(...flowStepFindings(pkg, regularFiles, readText, recordedFlowSteps()));
   } catch (err) {
