@@ -85,3 +85,46 @@ export async function walkSmokeSurfaces(options: {
   }
   return failures;
 }
+
+/** One lock as the smoke prints it. No statement text, parameter or user name. */
+export type LockLine = { state: "holds" | "waits"; mode: string; relation: string; statement: string };
+
+/**
+ * Runs one visit. When it lasts longer than `afterMs`, `read` is asked once for
+ * the locks in the database and the answer is printed. The reading has its own
+ * limit and never changes the result of the visit. A failed reading prints an
+ * error code at most, because an error message can name the connection.
+ */
+export async function withSlowVisitReading<T>(options: {
+  visit: () => Promise<T>;
+  read: () => Promise<LockLine[]>;
+  print: (reading: { locks: LockLine[] } | { unread: string }) => void;
+  afterMs?: number;
+  limitMs?: number;
+}): Promise<T> {
+  let reading: Promise<void> | undefined;
+  const readOnce = async () => {
+    let limit: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const locks = await Promise.race([
+        options.read(),
+        new Promise<never>((_, reject) => {
+          limit = setTimeout(() => reject({ code: "TIME_LIMIT" }), options.limitMs ?? 5_000);
+        }),
+      ]);
+      options.print({ locks: locks.map(({ state, mode, relation, statement }) => ({ state, mode, relation, statement })) });
+    } catch (err) {
+      const code = (err as { code?: unknown } | null)?.code;
+      options.print({ unread: typeof code === "string" && /^[A-Z0-9_]+$/.test(code) ? code : "no code" });
+    } finally {
+      clearTimeout(limit);
+    }
+  };
+  const start = setTimeout(() => { reading = readOnce(); }, options.afterMs ?? 10_000);
+  try {
+    return await options.visit();
+  } finally {
+    clearTimeout(start);
+    await reading;
+  }
+}

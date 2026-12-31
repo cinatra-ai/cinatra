@@ -1,9 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   selectConnectorSetupRoutes,
   SMOKE_WALK_BUDGET_MS,
   visitProblem,
   walkSmokeSurfaces,
+  withSlowVisitReading,
   type SmokeVisit,
 } from "../dev-hmr-smoke/smoke-walk";
 
@@ -134,5 +135,64 @@ describe("the decision on one browser visit", () => {
     expect(await visitProblem(setupVisit({ errorMarker: async () => "Build Error", setupTabVisible })))
       .toBe('rendered error surface ("Build Error")');
     expect(setupTabVisible).not.toHaveBeenCalled();
+  });
+});
+
+describe("the lock reading of a slow visit", () => {
+  const lock = { state: "holds" as const, mode: "AccessExclusiveLock", relation: "example", statement: "ALTER TABLE" };
+  const after = <T,>(ms: number, value: T) => new Promise<T>((done) => setTimeout(() => done(value), ms));
+
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  // red-first-expect: is not a function
+  it("reads nothing for a visit within ten seconds", async () => {
+    const read = vi.fn(async () => [lock]);
+    const print = vi.fn();
+    const result = withSlowVisitReading({ visit: () => after(9_999, "answer"), read, print });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await result).toBe("answer");
+    expect(read).not.toHaveBeenCalled();
+    expect(print).not.toHaveBeenCalled();
+  });
+
+  // red-first-expect: is not a function
+  it("reads once for a longer visit and prints the four named fields only", async () => {
+    const read = vi.fn(async () => [{ ...lock, query: "secret text" }]);
+    const print = vi.fn();
+    const result = withSlowVisitReading({ visit: () => after(34_000, "HTTP 404"), read, print });
+    await vi.advanceTimersByTimeAsync(34_000);
+    expect(await result).toBe("HTTP 404");
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(print.mock.calls).toEqual([[{ locks: [lock] }]]);
+  });
+
+  // red-first-expect: is not a function
+  it("gives up a reading that hangs and keeps the result", async () => {
+    const print = vi.fn();
+    const result = withSlowVisitReading({ visit: () => after(10_001, null), read: () => new Promise(() => undefined), print });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(await result).toBeNull();
+    expect(print.mock.calls).toEqual([[{ unread: "TIME_LIMIT" }]]);
+  });
+
+  // red-first-expect: is not a function
+  it.each([
+    [Object.assign(new Error("role example at host example"), { code: "28P01" }), "28P01"],
+    [new Error("role example at host example"), "no code"],
+  ])("prints no error message when the reading fails", async (error, unread) => {
+    const print = vi.fn();
+    const result = withSlowVisitReading({ visit: () => after(20_000, null), read: async () => { throw error; }, print });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await result).toBeNull();
+    expect(print.mock.calls).toEqual([[{ unread }]]);
+  });
+
+  // red-first-expect: is not a function
+  it("keeps the error of a visit that throws", async () => {
+    const visit = async () => { await after(12_000, null); throw new Error("visit failed"); };
+    const outcome = expect(withSlowVisitReading({ visit, read: async () => [], print: () => undefined })).rejects.toThrow("visit failed");
+    await vi.advanceTimersByTimeAsync(12_000);
+    await outcome;
   });
 });

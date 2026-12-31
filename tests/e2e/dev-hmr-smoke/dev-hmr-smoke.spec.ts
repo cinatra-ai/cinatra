@@ -43,12 +43,14 @@ import { resolve } from "node:path";
 
 import { errors, test, expect } from "@playwright/test";
 import type { Page, Response } from "@playwright/test";
+import { readPostgresLocks } from "./postgres-locks";
 import { withSmokeResourcePhase } from "./smoke-resources";
 import {
   selectConnectorSetupRoutes,
   SMOKE_WALK_BUDGET_MS,
   visitProblem,
   walkSmokeSurfaces,
+  withSlowVisitReading,
   type ConnectorDescriptor,
   type SmokePhase,
 } from "./smoke-walk";
@@ -160,17 +162,23 @@ async function walk(page: Page, phase: SmokePhase, routes: readonly string[], de
     now: () => performance.now(),
     // Bound the entire visit, including body/shadow-root inspection. A stuck
     // evaluate must fail the smoke while there is still time to retain a trace.
-    check: (route, timeoutMs) => test.step(`${phase}: ${route}`, async () => {
-      if (phase !== "precompile") return checkSurface(page, route, timeoutMs);
-      // Use the authenticated browser context to compile cold routes before
-      // measuring their warm browser visit. This still spends the shared budget.
-      const response = await page.request.get(route, { timeout: timeoutMs });
-      try {
-        return response.ok() ? null : `precompile HTTP ${response.status()}`;
-      } finally {
-        await response.dispose();
-      }
-    }, { timeout: timeoutMs }),
+    // A visit over ten seconds also prints the locks in the database, once
+    // (cinatra#8966: a stalled visit that ends in a 404). It decides nothing.
+    check: (route, timeoutMs) => withSlowVisitReading({
+      read: readPostgresLocks,
+      print: (reading) => process.stdout.write(`[hmr-smoke] ${JSON.stringify({ phase, route, state: "slow", ...reading })}\n`),
+      visit: () => test.step(`${phase}: ${route}`, async () => {
+        if (phase !== "precompile") return checkSurface(page, route, timeoutMs);
+        // Use the authenticated browser context to compile cold routes before
+        // measuring their warm browser visit. This still spends the shared budget.
+        const response = await page.request.get(route, { timeout: timeoutMs });
+        try {
+          return response.ok() ? null : `precompile HTTP ${response.status()}`;
+        } finally {
+          await response.dispose();
+        }
+      }, { timeout: timeoutMs }),
+    }),
     report: (visit) => process.stdout.write(`[hmr-smoke] ${JSON.stringify(visit)}\n`),
   }));
 }
