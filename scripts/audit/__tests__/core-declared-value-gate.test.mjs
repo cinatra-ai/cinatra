@@ -817,7 +817,6 @@ describe("family words", () => {
       ["an entity that is no space beside braces", "const x = <p>{id}&middot;Voyage</p>;"],
       ["a run with an entity", "const x = <p>voyage&rsquo;s &ldquo;Voyage&rdquo; Sales&Voyage;</p>;"],
       ["an address with its signs as entities", 'const x = <p title="support&#64;voyage.example">https&#58;//example.org/voyage</p>;'],
-      ["a line break or plain space as an entity beside braces", "const x = <p>{id}&#10;Voyage&#13;{id}&#xA;Voyage&#32;{id}</p>;"],
       ["an entity in an address", "const x = <p>https://example.org/?a=1&amp;voyage=2</p>;"],
       ["an entity with a number that is no character", "const x = <p>{id}&#99999999;Voyage</p>;"],
       ["a phrase over another sign", "const x = <p>Shell - log, shell--log, shell, log, shell\u2011log, shell\u2013log</p>;"],
@@ -833,6 +832,11 @@ describe("family words", () => {
       ["a style sheet and a script", "const x = <><style>voyage</style><script>voyage</script></>;"],
       ["a comment", "const x = <p>{/* voyage */}Open</p>; // voyage"],
     ])("does not read %s", async (_, source) => expect(await found(source)).toEqual([]));
+
+    it.each(["&#9;", "&#10;", "&#13;", "&#32;", "&#x9;", "&#xA;", "&#xD;", "&#x20;"])("does not read a word that %s ties to braces", async (entity) => {
+      expect(await found(`const x = <p>{id}${entity}Voyage</p>;`)).toEqual([]);
+      expect(await found(`const x = <p>Voyage${entity}{id}</p>;`)).toEqual([]);
+    });
   });
 
   describe("recorded list", () => {
