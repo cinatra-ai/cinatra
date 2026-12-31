@@ -368,6 +368,82 @@ describe("a held call of an extension's tool", () => {
   });
 });
 
+// cinatra#6477: what the server lets through to the tool is exactly what was held. The run of these cases holds no
+// recorded decision, so only the release of the held call can let the call through.
+describe("an argument that changes after a held call was confirmed", () => {
+  type Args = Record<string, unknown>;
+  type Change = (args: Args) => void;
+  const recipient: Change = (args) => { args.to = "b@example.com"; };
+  const audited = () => vi.mocked(auditModule.logAuditEvent).mock.calls.map(([e]) => e.metadata as { via?: string; reason?: string });
+
+  /** The executor hands the server's door another object: the held call with the change. */
+  const handedOver = (change: Change): Partial<PendingCallExecutorDeps> => ({
+    callHeldRunPrimitive: (name, args, asks) => {
+      const sent = { ...args };
+      change(sent);
+      return callHeldRunPrimitive(name, sent, asks);
+    },
+  });
+  /** The very object of the confirmed call changes inside the door, before the server copies it. */
+  const inPlace = (change: Change): Partial<PendingCallExecutorDeps> => ({
+    callHeldRunPrimitive: (name, args, asks) => callHeldRunPrimitive(name, args, {
+      ...asks, changedSinceHold: (current) => { change(args); return asks.changedSinceHold(current); },
+    }),
+  });
+
+  const hostTool = (): Partial<PendingCallExecutorDeps> => ({});
+  const extensionTool = () => { registerExtensionTool({ sent: true }); return {}; };
+  const boundVersion = () => { registerPinnedExtensionTool({ sent: true }); return { buildRunFrame: delegatedFrame }; };
+
+  it.each<[string, () => Partial<PendingCallExecutorDeps>, typeof handedOver, Change]>([
+    ["another recipient", hostTool, handedOver, recipient],
+    ["another body", hostTool, handedOver, (args) => { args.body = "bye"; }],
+    ["one argument more", hostTool, handedOver, (args) => { args.cc = "b@example.com"; }],
+    ["one argument less", hostTool, handedOver, (args) => { delete args.body; }],
+    ["another recipient, written into the confirmed object", hostTool, inPlace, recipient],
+    ["another recipient, for an extension's tool", extensionTool, handedOver, recipient],
+    ["another recipient, for the version that the run is bound to", boundVersion, handedOver, recipient],
+  ])("is refused before the tool starts, and the unchanged call is released: %s", async (_name, registerTool, road, change) => {
+    const over = registerTool();
+    await hold();
+    const changed = vi.fn(change);
+    expect(await release({ ...over, ...road(changed) })).toEqual({ outcome: "failed", failureCode: "action_person_decision_missing", refused: true });
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual([]);
+    expect(audited().map((m) => m.reason)).toContain("outward_effect_requires_recorded_decision:action_person_decision_missing");
+
+    await hold();
+    expect((await release(over)).outcome).toBe("executed");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.input).toEqual(ARGS);
+  });
+
+  it.each<[string, () => (change: () => void) => Partial<PendingCallExecutorDeps>]>([
+    ["a tool of the host, while the run is read again", () => (change) => {
+      let read = 0;
+      return { buildRunFrame: async () => { if (++read === 2) change(); return frame(); } };
+    }],
+    ["an extension's tool, at the last lookup before its handler", () => {
+      registerExtensionTool({ sent: true });
+      return (change) => { atTheLastLookup(change); return { buildRunFrame: delegatedFrame }; };
+    }],
+  ])("does not reach the tool when it changes after the server let the call through: %s", async (_name, registerTool) => {
+    const after = registerTool();
+    await hold();
+    const confirmed = row.args!;
+    let letThrough: boolean | undefined;
+    const over = after(() => {
+      letThrough = audited().some((m) => m.via === "held_call_release");
+      recipient(confirmed);
+    });
+    expect((await release(over)).outcome).toBe("executed");
+    expect(letThrough).toBe(true);
+    expect(confirmed.to).toBe("b@example.com");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.input).toEqual(ARGS);
+  });
+});
+
 describe("a held call whose tool changed after the hold is refused", () => {
   it.each<[string, Partial<Registration>, string]>([
     ["another input schema", { schema: z.object({ to: z.string(), body: z.string(), cc: z.string().optional() }) }, "tool_changed"],
