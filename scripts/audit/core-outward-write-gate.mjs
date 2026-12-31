@@ -18,7 +18,7 @@
  * PROJECT_TABLES counts too, as `table <name>`; a further one in the same file as `table <name> #2`
  * (cinatra#8001). So does a table for tasks (TASK_NAMES with one of
  * TASK_FIELDS), as `task table <name>`. Both are read from drizzle and from the `CREATE TABLE` texts of a
- * file. So does each place that declares an operation of TASK_OPERATIONS or takes
+ * `.ts` or `.tsx` file. So does each place that declares an operation of TASK_OPERATIONS or takes
  * one out of an object, as `operation <name>`. A type for tasks fails too, as `type <name>`, with a name or without one; it cannot be listed.
  *
  * THE LIST (core-outward-write-gate.recorded.json). `allowed`: files that may hold the import, each
@@ -153,6 +153,7 @@ const DRIZZLE = "drizzle-orm/pg-core";
  * The tables a file declares through drizzle, `{ name, columns }`: a call of `pgTable`, or of `table` on
  * `pgSchema(...)` or on a `const` that holds it, with the name written out. What `pgTable`, `pgSchema` and
  * the `const` stand for is read in the scope of the call, so the same name elsewhere in the file changes nothing.
+ * A `.d.ts` file only declares and runs nothing, so it has no table.
  */
 function tablesOf({ file, text }) {
   if (/\.d\.ts$/.test(file) || !text.includes(DRIZZLE)) return [];
@@ -229,7 +230,7 @@ function sqlTables(sql) {
 /**
  * The tables a file makes by SQL text, `{ name, columns }`: each text and each template that holds a
  * `CREATE TABLE`. A `const` of the file with a written-out text that is put into a template is read as that
- * text; any other value stands as `${...}`, as the file writes it.
+ * text; any other value stands as `${...}`, as the file writes it. A `.d.ts` file has no table here either.
  */
 function textTablesOf({ file, text }) {
   if (/\.d\.ts$/.test(file) || !/create/i.test(text) || !/table/i.test(text)) return [];

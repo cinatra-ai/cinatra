@@ -18,7 +18,7 @@ The check runs in the root suite through `scripts/audit/__tests__/core-outward-w
 Files, by the module they import, by two written-out ids, by four table names, by the columns of a
 table for tasks, the fields of a type for them and the operations on them, and by two members of a client. It reads the tracked `.ts`, `.tsx` and `.d.ts` files under
 `src/` and `packages/`, without tests, and without `packages/sdk-extensions`, which declares the
-contracts. TypeScript resolves each import with the paths of `tsconfig.json` and the installed
+contracts. In a `.d.ts` file it reads all of this but the tables. TypeScript resolves each import with the paths of `tsconfig.json` and the installed
 workspace packages.
 
 - **Writers** (`WRITERS`): twelve functions of core that write outside or queue such a
@@ -54,6 +54,7 @@ workspace packages.
   keys of its columns and their database names are read. In drizzle the columns are read where they are written in
   the declaration: braces, or the braces that an arrow function or an ordinary function expression returns, each also in
   brackets or with `as` (`as const`) or `satisfies` behind it. The list holds it as `task table <name>`.
+  Tables, by drizzle or by SQL text, are read in `.ts` and `.tsx` files only, not in `.d.ts` files: such a file only declares and runs nothing.
 - **SQL text** (`textTablesOf`): each text and each template of a file that holds
   `CREATE TABLE <name> (...)`, in any place of the text, also with `TEMP` or `UNLOGGED`, `IF NOT EXISTS`, a schema,
   and names with or without quotes. The columns are the first name of each part between the brackets. A
@@ -166,7 +167,7 @@ Each row is one test with the same number.
 | 20 | a contract no longer declares a watched member | fails |
 | 21 | core declares a table for the tasks of a project tool | fails |
 | 22 | each written form of such a table | fails |
-| 23 | a table with a name and no planning field; a table with a planning field and no title or name; a value with such fields | passes |
+| 23 | a table with a name and no planning field; a table with a planning field and no title or name; a value with such fields; a table in a `.d.ts` file | passes |
 | 24 | core declares an operation on tasks, each of the nine and in each written form | fails |
 | 25 | core takes such an operation out of an object / another name, a comment, a text, a binding of any other kind | fails / passes |
 | 26 | such places under `recorded` / without an issue, under `allowed`, a record whose place is gone | passes / fails |
@@ -204,6 +205,7 @@ JavaScript files under `src/` and `packages/`, tests included, on 2026-12-31 at 
 | A template whose words `CREATE TABLE` come from a constant: `${CREATE} tasks (...)` | not read, unless the rest of the template holds both words too (`created_at`, `my_table`) | 0 |
 | A field of a class without a written type, taken out by its key: `Props["row"]` of `class Props { row = { ... } }` | not read | 0 |
 | A mapped type whose type parameter stands only in the renamed key: `{ [K in 'value' as X]: string }` | read, although it is made of a type parameter | 0 |
+| A table in a `.d.ts` file, by drizzle or by SQL text: `export const tasks = pgTable("tasks", { ... })` | not read. Such a file only declares and runs nothing: the language allows no such call there, and a text in it runs nowhere | 0, in the 2 such files the check reads |
 | A list around braces that hold both fields, in a branch of a condition that is never reached: `A extends B ? { title: string; dueDate: string }[] : ...` | counts, although the type never becomes that branch | 0 |
 
 The first one has no rule because the rule would refuse work that is fine. `const getWorkItem = rows.find((r) => ...)` holds an

@@ -639,6 +639,9 @@ export const teams4 = s.table("teams4", function (c) { const window = { title: "
 export const teams5 = s.table("teams5", function (c) { return { id: c.text(), dueDate: c.text() }; }, () => [{ title: "", dueDate: "" }]);
 `;
   expect(found({ [FILE]: right, "src/lib/wrong.ts": TASK_TABLE })).toEqual(["src/lib/wrong.ts task table project_tasks"]);
+  // A declaration file makes no table, by drizzle or by SQL text.
+  const declared = { "src/types/drizzle.d.ts": TASK_TABLE, "src/types/sql.d.ts": "export declare const sql = `CREATE TABLE tasks (title text, due_date date)`;\n" };
+  expect(found({ ...declared, "src/lib/wrong.ts": TASK_TABLE })).toEqual(["src/lib/wrong.ts task table project_tasks"]);
   // The name of a column is a text; a variable that is given to the column is no name.
   expect(found({ [FILE]: columns(`{ label: text(title), due: text(dueDate) }`), "src/lib/wrong.ts": TASK_TABLE })).toEqual(["src/lib/wrong.ts task table project_tasks"]);
 }, 120_000);
