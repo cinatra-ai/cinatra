@@ -14,45 +14,85 @@ const all = buildCreateStoreSchemaQueries("cinatra");
 const marked = all.filter((statement) => statement.everyNewProcess).map(({ text }) => text);
 const unmarked = all.filter((statement) => !statement.everyNewProcess).map(({ text }) => text);
 
-/** Without its comments; a literal or a quoted name keeps what looks like one. */
-const code = (text: string) =>
-  text.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|\/\*[\s\S]*?\*\//g, (part) => (/^['"]/.test(part) ? part : " ")).trim();
+// One piece of SQL: a comment, a literal, a quoted name, the start of a dollar quote, a word, a sign.
+const PIECE = /--[^\n]*|\/\*|[eE]'(?:\\[\s\S]|''|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*"|\$(?:[A-Za-z_]\w*)?\$|[A-Za-z_][\w$]*|[\s\S]/y;
 
-// The body of a trigger function runs when a row changes, never because the setup sent it.
-// Every other function is judged where it is defined: the setup can call it.
-const TRIGGER_FUNCTION = /^(create\s+(?:or\s+replace\s+)?function\b[^$]*\breturns\s+trigger\b[^$]*)(\$\w*\$)[\s\S]*?\2/i;
-
-/** A row change anywhere in the statement, a function or a text that it runs, or a statement
- *  that is no DDL (a call, for one). */
-function mayChangeRows(text: string): boolean {
-  const sql = code(text).replace(TRIGGER_FUNCTION, "$1");
-  return (
-    /\b(insert\s+into|delete\s+from|merge\s+into|truncate|copy)\b|(?<!\bon\s+)\bupdate\b(?!\s*(on|of|or)\b)/i.test(sql) ||
-    /\b(perform|call)\b|\bexecute\b(?!\s+(function|procedure)\b)/i.test(sql) ||
-    !/^(create|alter|drop|comment|do)\b/i.test(sql)
-  );
+/** The single statements of a text, each without its comments and with '' for a literal. The
+ *  body of a block or of a function is read the same way and stands in braces; only the body
+ *  of a trigger function is left out: it runs when a row changes, not because the setup sent it. */
+function statementsOf(sql: string): string[] {
+  const found: string[] = [""];
+  for (let at = 0; at < sql.length; ) {
+    PIECE.lastIndex = at;
+    let piece = PIECE.exec(sql)![0];
+    let literal: string | undefined;
+    if (piece === "/*") {
+      // Block comments can stand in each other.
+      let end = at + 2;
+      for (let depth = 1; depth > 0 && end < sql.length; end += 1) {
+        const two = sql.slice(end, end + 2);
+        if (two === "/*" || two === "*/") {
+          depth += two === "/*" ? 1 : -1;
+          end += 1;
+        }
+      }
+      piece = sql.slice(at, end);
+    } else if (/^\$.*\$$/.test(piece)) {
+      const end = sql.indexOf(piece, at + piece.length);
+      literal = sql.slice(at + piece.length, end < 0 ? undefined : end);
+      piece = end < 0 ? sql.slice(at) : sql.slice(at, end + piece.length);
+    } else if (/^[eE]?'/.test(piece) && piece.length > 1) {
+      literal = piece.slice(piece.indexOf("'") + 1, -1).replaceAll("''", "'");
+    }
+    at += piece.length;
+    const before = found.at(-1)!.trimStart();
+    if (piece === ";") found.push("");
+    else if (literal !== undefined) {
+      const isBody = /^do\b/i.test(before) || (/^create\s+(or\s+replace\s+)?(function|procedure)\b/i.test(before) && /\bas\s*$/i.test(before));
+      found[found.length - 1] += !isBody ? "''" : /\breturns\s+trigger\b/i.test(before) ? "{}" : `{ ${statementsOf(literal).join(" ; ")} }`;
+    } else found[found.length - 1] += /^(--|\/\*)/.test(piece) ? " " : piece;
+  }
+  return found.map((statement) => statement.trim()).filter(Boolean);
 }
-const changesSchema = (text: string) => /\b(alter|create|drop|truncate|reindex|comment\s+on|lock\s+table)\b/i.test(code(text));
 
-const fingerprint = (text: string) => createHash("sha256").update(code(text).replace(/\s+/g, " ")).digest("hex").slice(0, 16);
+/** One of its statements changes rows, runs a function or a text, or is no DDL (a call, for one). */
+const mayChangeRows = (text: string) =>
+  statementsOf(text).some(
+    (sql) =>
+      /\b(insert\s+into|delete\s+from|merge\s+into|truncate|copy)\b|(?<!\bon\s+)\bupdate\b(?!\s*(on|of|or)\b)/i.test(sql) ||
+      /\b(perform|call)\b|\bexecute\b(?!\s+(function|procedure)\b)/i.test(sql) ||
+      !/^(create|alter|drop|comment|do)\b/i.test(sql),
+  );
+const changesSchema = (text: string) =>
+  statementsOf(text).some((sql) => /\b(alter|create|drop|truncate|reindex|execute|comment\s+on|lock\s+table)\b/i.test(sql));
+
+/** The statements of a list that may change rows: also one that names, wherever it does, a
+ *  function of the list that changes them. */
+function rowChangesIn(list: string[]): string[] {
+  const names = list.filter(mayChangeRows).flatMap(statementsOf).flatMap((sql) => /^create\s+(?:or\s+replace\s+)?(?:function|procedure)\s+[^(]*?(\w+)"?\s*\(/i.exec(sql)?.[1] ?? []);
+  const named = new RegExp(`\\b(${["(?!)", ...names].join("|")})\\b`, "i");
+  return list.filter((text) => mayChangeRows(text) || statementsOf(text).some((sql) => named.test(sql)));
+}
+
+const fingerprint = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
 // They may change rows and have no mark: each belongs to one step of the schema (a constraint,
 // a column, an index, a renamed table) and has nothing to do once that step is done. Each is
 // approved as a whole, by the fingerprint of its text. A changed one has to be read again:
 // if a new process has to run it on an up-to-date database, it needs the mark instead.
 const ONLY_BEFORE_THE_SCHEMA_IS_COMPLETE = new Map([
-  ["663514ae86fa0d61", "skill_co_owners: rows of deleted skills, before their foreign key"],
-  ["ea74ce10d8f7da6e", "model_pricing: renamed columns"],
-  ["cb9df5185575d051", "agent_campaign_overrides: the renamed table"],
-  ["32878daa9071e10a", "agent_runs: rows without a template, before the foreign key"],
-  ["3995255fffba1ec7", "agent_versions: the same"],
-  ["d59e0ff7e009f514", "agent_template_versions: the same"],
-  ["c274a45f9d78fd41", "agent_registry_entries: the same"],
-  ["4b90208c344af760", "agent_forks: the same"],
-  ["1692b3bc1f5267b0", "extension_dependency_edge: filled from the old column"],
-  ["fd19601e4868aa5d", "_decollide_team_slugs: the function"],
+  ["6133181abffbbec7", "skill_co_owners: rows of deleted skills, before their foreign key"],
+  ["5101f4c67b8a9e34", "model_pricing: renamed columns"],
+  ["a2e9a6e7629657fc", "agent_campaign_overrides: the renamed table"],
+  ["d277df555f2a5b1f", "agent_runs: rows without a template, before the foreign key"],
+  ["2126f03166f7550d", "agent_versions: the same"],
+  ["89b6cf52d6f52053", "agent_template_versions: the same"],
+  ["06de1cff29351e42", "agent_registry_entries: the same"],
+  ["43faaad50ae4e944", "agent_forks: the same"],
+  ["f1495ce2eb654432", "extension_dependency_edge: filled from the old column"],
+  ["4ab36d272fa28020", "_decollide_team_slugs: the function"],
   ["b16c0a3a4884af42", "_decollide_team_slugs: its call, before the unique index"],
-  ["df0e398702e3d6da", "_decollide_project_slugs: the function"],
+  ["86a870ffd6b112b2", "_decollide_project_slugs: the function"],
   ["5e8bfbfc5a0bf758", "_decollide_project_slugs: its call, before the unique index"],
 ]);
 /** The name of an approved statement, or the text of one that is not. */
@@ -60,25 +100,32 @@ const nameOf = (text: string) => ONLY_BEFORE_THE_SCHEMA_IS_COMPLETE.get(fingerpr
 
 describe("the statements of the setup that every new process sends", () => {
   it("are all that may change rows, but for the approved ones", () => {
-    expect(unmarked.filter(mayChangeRows).map(nameOf)).toEqual([...ONLY_BEFORE_THE_SCHEMA_IS_COMPLETE.values()]);
+    expect(rowChangesIn(unmarked).map(nameOf)).toEqual([...ONLY_BEFORE_THE_SCHEMA_IS_COMPLETE.values()]);
   });
 
-  const approved = unmarked.filter((text) => ONLY_BEFORE_THE_SCHEMA_IS_COMPLETE.has(fingerprint(text)));
-  const last = (text: string, more: string) => text.replace(/(END\s*(?:\$\w*\$)?[\s;]*)$/i, `${more} $1`);
+  // Each case is put into the real list. It fails when the change is taken for approved.
+  const block = unmarked.find((text) => text.includes("SET model_name = model WHERE"))!;
+  const slugs = unmarked.find((text) => text.includes("_decollide_team_slugs() RETURNS"))!;
+  const inBlock = (more: string) => block.replace("END $$", `${more}\nEND $$`);
+  const TRIGGER = "CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS";
   it.each([
-    { way: "a second row change in its block", change: (text: string) => last(text, "UPDATE t SET a = 1;") },
-    { way: "a second call in its block", change: (text: string) => last(text, "PERFORM repair_rows();") },
-    { way: "another statement after it", change: (text: string) => `${text}; delete from t` },
-    { way: "another statement before it", change: (text: string) => `UPDATE t SET a = 1; ${text}` },
-    { way: "a WITH around it", change: (text: string) => `WITH old AS (DELETE FROM t RETURNING id) ${text}` },
-    { way: "another table", change: (text: string) => text.replaceAll('"cinatra"', '"other"') },
-    { way: "another condition", change: (text: string) => text.replace(/\bIS\b|\(\)/, " IS NOT ") },
-  ])("an approved statement with $way is approved no more", ({ change }) => {
-    const changed = approved.map(code).map(change).filter((text) => nameOf(text) === text);
-    // Some forms do not fit every statement: a call has no block, for one.
-    expect(changed.length).toBeGreaterThan(0);
-    expect(changed.filter((text) => !mayChangeRows(text))).toEqual([]);
-    expect(approved.map(code).filter((text) => change(text) !== text && nameOf(change(text)) !== change(text))).toEqual([]);
+    ["a second row change in an approved block", block, inBlock("UPDATE t SET a = 1;")],
+    ["one behind a nested comment", block, `/* outer /* inner */ -- */ UPDATE t SET a = 1; ${block}`],
+    ["one behind a line comment and a new line", block, inBlock("-- a repair\nUPDATE t SET a = 1;")],
+    ["a call in an approved block", block, inBlock("PERFORM repair_rows();")],
+    ["another condition in an approved block", block, block.replace("WHERE model_name IS NULL", "WHERE true")],
+    ["a row change after an approved block", block, `${block}; delete from t`],
+    ["a WITH around an approved text", undefined, `WITH old AS (DELETE FROM t RETURNING id) ${block}`],
+    ["a second row change in an approved function", slugs, slugs.replace("BEGIN", "BEGIN DELETE FROM t;")],
+    ["an approved call a second time", undefined, 'SELECT "cinatra"._decollide_team_slugs()'],
+    ["an approved call after a CREATE", undefined, 'CREATE TABLE t (a int); SELECT "cinatra"._decollide_team_slugs()'],
+    ["an approved call in an expression", undefined, 'DO $$ DECLARE a text; BEGIN a := "cinatra"._decollide_team_slugs(); END $$'],
+    ["a block after a trigger function", undefined, `${TRIGGER} $f$ BEGIN RETURN NEW; END $f$; DO $$ BEGIN DELETE FROM t; END $$`],
+    ["a block after a trigger function in quotes", undefined, `${TRIGGER} 'BEGIN RETURN NEW; END'; DO $$ BEGIN DELETE FROM t; END $$`],
+  ])("%s is not approved", (_way, instead, text) => {
+    const changed = instead === undefined ? [...unmarked, text] : unmarked.map((statement) => (statement === instead ? text : statement));
+    expect(changed).not.toEqual(unmarked);
+    expect(rowChangesIn(changed).map(nameOf)).not.toEqual([...ONLY_BEFORE_THE_SCHEMA_IS_COMPLETE.values()]);
   });
 
   it("change no schema", () => {
@@ -107,9 +154,10 @@ describe("the statements of the setup that every new process sends", () => {
     "ALTER TABLE t ADD COLUMN a text; UPDATE t SET a = 'x'",
     'UPDATE"t"SET a = 1',
     'ALTER TABLE "a--b" ADD COLUMN a text; DELETE FROM t',
+    "COMMENT ON TABLE t IS E'it\\'s -- old'; DELETE FROM t",
+    "COMMENT ON TABLE t IS $c$ -- $c$; DELETE FROM t",
+    "DO 'BEGIN DELETE FROM t; END'",
     "CREATE FUNCTION repair_rows() RETURNS void LANGUAGE plpgsql AS $$ BEGIN DELETE FROM t; END $$",
-    "CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NEW; END $f$; DO $$ BEGIN DELETE FROM t; END $$",
-    "CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NEW; END $f$; DO $$ BEGIN PERFORM repair_rows(); END $$",
   ])("a row change is seen as %j", (text) => {
     expect(mayChangeRows(text)).toBe(true);
   });
@@ -119,6 +167,9 @@ describe("the statements of the setup that every new process sends", () => {
     "ALTER TABLE t ADD FOREIGN KEY (a) REFERENCES s (a) ON UPDATE CASCADE ON DELETE SET NULL",
     "create or replace function f() returns trigger language plpgsql as $body$ begin delete from t; end $body$",
     "CREATE TABLE t (a text) -- UPDATE t SET a = 1",
+    "/* an /* old */ UPDATE t */ DROP TABLE t; ",
+    "ALTER TABLE t ADD CHECK (a IN ('update', 'delete from'))",
+    "DO $$ BEGIN RAISE NOTICE $m$--$m$; ALTER TABLE t ADD COLUMN a text; END $$",
   ])("a change of the schema alone is not taken for one: %j", (text) => {
     expect(mayChangeRows(text)).toBe(false);
     expect(changesSchema(text)).toBe(true);
