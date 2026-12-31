@@ -1,6 +1,7 @@
 import { once } from "node:events"
 import { Agent, get, request } from "node:http"
 import { createConnection } from "node:net"
+import { permanentRedirect, redirect, RedirectType } from "next/navigation"
 import { requireExtensionAction } from "@cinatra-ai/sdk-extensions"
 import type { ExtensionHostContext, HostConnectorConfigService, NormalizedExtensionRecord } from "@cinatra-ai/sdk-extensions"
 import { credentials as keys } from "./made-up-keys"
@@ -15,6 +16,17 @@ export const record: NormalizedExtensionRecord = {
   configSchema: null, requestedHostPorts: ["capabilities", "ui", "authSession"], providesExternalMcpToolbox: false,
   sdkAbiRange: null, dependencies: [], displayName: "Ink", logo: null,
   accessConfig: { formatVersion: 1, access: { scope: { only: "admin" } } },
+}
+
+/** What the functions of a page of its own end with. */
+export const pageFunctions: Record<string, (input: unknown) => Promise<unknown>> = {
+  "what it gets": async input => ({ got: String(input) }),
+  "a text": async () => ({ status: "connected" }),
+  "an undefined field": async () => ({ error: undefined }),
+  "an object of a class": async () => new (class Ink { color = "blue" })(),
+  "a move": async () => redirect("/ink"),
+  "a move that replaces": async () => redirect("/ink", RedirectType.replace),
+  "a lasting move": async () => permanentRedirect("/ink"),
 }
 
 export function register({ ui, capabilities }: ExtensionHostContext) {
@@ -78,6 +90,7 @@ export function register({ ui, capabilities }: ExtensionHostContext) {
       const version = mode === "account, newer library" ? "2.0.0" : "1.0.0"
       const response = await fetch(account + (mode === "account, other page" ? "/other" : "?fields=name"), {
         headers: {
+          ...(mode === "account, other headers" && { "accept-language": "fr", "user-agent": "ink/1" }),
           "x-api-key": credentials.apiKey, "x-ink": "blue", "x-stainless-retry-count": "0",
           // Written out here, and not taken from the list that leaves them out.
           "x-goog-api-client": version, "x-stainless-arch": version, "x-stainless-lang": version, "x-stainless-os": version,
