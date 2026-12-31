@@ -123,7 +123,7 @@ as the texts and numbers that its type names, and each member that they name cou
 
 `Parameters` reads only the parameters of a function, and `ReturnType` only its result.
 The type behind `satisfies` says whether a text in the value stays that text and whether a list has fixed places. So a value with `satisfies` is
-not read, unless `as const` stands before it or only the names of its members are asked for (`keyof typeof held`). A text that is put together
+not read, unless `as const` stands before it and no function or call in it, or only the names of its members are asked for (`keyof typeof held`). A text that is put together
 with `as const` is not read either. A key that takes a member out is no known key when it is such a value, or one that is not written out.
 
 A field of a class without a written type (`row = { ... }`) is read by its value in the same way when it is taken out (`Props["row"]`).

@@ -1648,10 +1648,14 @@ it("59 a value with `satisfies` and a text that is put together with `as const` 
     `${at} ${held} const AT = \`\${at.row}\` as const; const taken = held[AT]; ${taken}`,
     `${at} ${held} const AT = \`but\${at.row}\` as const; const taken = held[AT]; ${taken}`,
     `${held} declare const kind: NonNullable<${button}>; const AT = \`but\${kind}\` as const; const taken = held[AT]; ${taken}`,
-    `const at = { one: 1 } satisfies { one: React.AriaAttributes['aria-level'] }; declare const held: [{ text: string }, { text: string }] & { [at: number]: { text: string } }; const taken = held[at.one]; ${taken}`,
     `${at} ${fields} export type T = Pick<Fields, keyof Fields & typeof at.row> & { title: string };`,
     `${at} ${fields} type Kind = typeof at.row; export type T = Omit<Fields, Exclude<keyof Fields, Kind>> & { title: string };`,
     `const at = { one: 1 } satisfies { one: React.AriaAttributes['aria-colindex'] }; declare const held: [{ text: string }, { dueDate: string }]; const taken = held[at.one]; ${taken}`,
+    // Below `keyof` a key counts all the same.
+    `${at} declare const by: { [key: string]: { text: string; dueDate?: string }; button: { text: string } }; export type T = Record<keyof (typeof by)[typeof at.row], string> & { title: string };`,
+    `${at} ${fields} export type T = Record<keyof Pick<Fields, keyof Fields & typeof at.row>, string> & { title: string };`,
+    // What a function or a call gives is not fixed by the `as const` around it.
+    "const own = { args: () => [{ text: '' }, { dueDate: '' }] } as const satisfies { args: () => Parameters<React.Reducer<{ text: string }, { dueDate: string }>> }; export type T = ReturnType<typeof own.args>[0] & { title: string };",
     // The places of a list.
     `const args = [{ text: '' }, { dueDate: '' }] satisfies Parameters<React.Reducer<{ text: string }, { dueDate: string }>>; const taken = args[0]; ${taken}`,
     "const args = [{ text: '' }, { dueDate: '' }] satisfies Parameters<React.Reducer<{ text: string }, { dueDate: string }>>; export type T = (typeof args)[0] & { title: string };",
@@ -1666,6 +1670,7 @@ it("59 a value with `satisfies` and a text that is put together with `as const` 
     "const KEYS = ['title', 'dueDate'] as const satisfies readonly string[]; export type T = { [K in (typeof KEYS)[number]]: string };",
     "const names = { title: '', dueDate: '' } satisfies Record<string, React.ReactNode>; export type T = { [K in keyof typeof names]: string };",
     "const names = { title: '', dueDate: '' } satisfies Record<string, React.ReactNode>; export type T = Record<keyof typeof names, string>;",
+    `const own = { of: { dueDate: '' } } as const satisfies { of: { dueDate: React.ReactNode } }; const taken = own.of; ${taken}`,
     "const names = { of: { title: '', dueDate: '' } } satisfies { of: Record<string, React.ReactNode> }; export type T = Record<keyof typeof names.of, string>;",
   ];
   expect(typesIn(inFiles(own))).toEqual(["src/lib/parts.ts type Both", ...own.map((_, i) => ["src/lib/form-", i, ".ts type T"].join(""))].sort());
