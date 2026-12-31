@@ -1,6 +1,18 @@
 {
   "connection service": "@cinatra-ai/nango-connector",
   "connectors": {
+    "@cinatra-ai/apify-connector": {
+      "save": { "action": "saveConnection", "body": { "apiKey": "<key>" } },
+      "disconnect": { "action": "clearConnection", "body": {} }
+    },
+    "@cinatra-ai/apollo-connector": {
+      "save": { "action": "saveConnection", "body": { "apiKey": "<key>" } },
+      "disconnect": { "action": "clearConnection", "body": {} }
+    },
+    "@cinatra-ai/gemini-connector": {
+      "save": { "action": "saveConnection", "body": { "apiKey": "<key>", "defaultModel": "" } },
+      "disconnect": { "action": "clearConnection", "body": {} }
+    },
     "@cinatra-ai/openai-connector": {
       "save": {
         "action": "saveConnection",

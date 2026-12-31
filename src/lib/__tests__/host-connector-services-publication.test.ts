@@ -22,6 +22,11 @@ import { POLICY_VERSION } from "@/lib/authz/actor-context";
 // resolves to NOTHING.
 
 vi.mock("server-only", () => ({}));
+const deniedAudit = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/authz/audit", async (original) => ({
+  ...(await original<object>()),
+  logDeniedAuditEventStrictWithCooldown: deniedAudit,
+}));
 
 // Heavy host deps the binder pulls at module load — stubbed so the boot-time
 // auto-run (registerTransportConnectors()) completes in a unit context.
@@ -170,6 +175,8 @@ const WP_ROW = {
   createdAt: "2026-01-01T00:00:00Z",
   updatedAt: "2026-01-02T00:00:00Z",
 };
+/** Every other field that a stored site can have: a save answers the whole site. */
+const WP_ROW_REST = { orgId: "org-1", runBy: "user-1", blogConnectorId: "blog-1", lastValidatedAt: "2026-01-02T00:00:00Z" };
 const WP_SUB = {
   id: "sub-1",
   event_type: "post_published",
@@ -212,11 +219,11 @@ const wordpressConnectorClient = {
   validateWordPressInstanceConnection: async () => ({}),
   saveWordPressInstance: async (...args: unknown[]) => {
     wordpressApiCalls.save.push(args);
-    return { id: WP_ROW.id, connectionId: "nango-wp-1" };
+    return { ...WP_ROW, ...WP_ROW_REST, connectionId: "nango-wp-1", providerConfigKey: "provider-of-the-save" };
   },
   persistLocalDevWordPressInstanceUnvalidated: async (...args: unknown[]) => {
     wordpressApiCalls.devPersist.push(args);
-    return { id: WP_ROW.id, connectionId: "nango-wp-1" };
+    return { ...WP_ROW, ...WP_ROW_REST, connectionId: "nango-wp-2", providerConfigKey: "provider-of-the-persist" };
   },
   setWordPressInstanceBlogConnector: () => {},
   saveWordPressLoggingSettings: async () => {},
@@ -368,6 +375,8 @@ import {
 } from "@cinatra-ai/sdk-extensions/internal";
 import {
   registerCapabilityProvider,
+  providersForCaller,
+  setConnectionOwnershipReaders,
   invalidateProvidersForPackage,
   resolveCapabilityProviders,
   snapshotCapabilityProviders,
@@ -1088,6 +1097,42 @@ describe("transport-tail connection services (cinatra#172 Stage H4)", () => {
     ).resolves.toBe(false);
   });
 
+  // red-first-expect: withConnectionForCurrentCall is not a function
+  it("instance-connection-gate publishes the ask for the current call, and it refuses where nobody is named", async () => {
+    // A connector that alone declares the key, so that only the missing person can refuse.
+    const connector = "@example/mail-connector";
+    const holder = globalThis as Record<symbol, unknown>;
+    const slot = Symbol.for("cinatra.connection-ownership-readers");
+    const before = holder[slot];
+    setConnectionOwnershipReaders({
+      listConnectorRecords: async () => [
+        { packageName: connector, kind: "connector", status: "active", connectorConnectionDeclaration: { connectionKeys: ["example-key"] } },
+      ],
+      readConnectionIdentity: async () => null,
+    });
+    deniedAudit.mockClear();
+    try {
+      // The published service as the capability port hands it to this connector.
+      const [provider] = providersForCaller(
+        HOST_CONNECTOR_SERVICE_CAPABILITIES.instanceConnectionGate,
+        resolveCapabilityProviders(HOST_CONNECTOR_SERVICE_CAPABILITIES.instanceConnectionGate).filter(
+          (p) => p.packageName === "@cinatra-ai/host",
+        ),
+        connector,
+      );
+      const gate = provider!.impl as HostInstanceConnectionGateService;
+      const read = vi.fn(async () => "made-up-value");
+      const error = await gate
+        .withConnectionForCurrentCall({ connectorKey: "example-key", connectionId: "a-connection", source: "test" }, read)
+        .catch((failure: unknown) => failure);
+      expect(gate.isConnectionUseDenied(error)).toBe(true);
+      expect(deniedAudit.mock.calls.map(([event]) => event.metadata.reason)).toEqual(["no_person_or_organization"]);
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      holder[slot] = before;
+    }
+  });
+
   it("instance-connection-gate FAIL-LOUD: a use-gate DENY propagates out of the enforce members and the published classifier identifies it", async () => {
     const gate = resolveSingle<HostInstanceConnectionGateService>(
       HOST_CONNECTOR_SERVICE_CAPABILITIES.instanceConnectionGate,
@@ -1755,16 +1800,19 @@ describe("wordpress-mcp dev writers bind the dev owner host-side (cinatra#4720)"
     vi.restoreAllMocks();
   });
 
-  it("dev boot with an owner: devSaveInstance and the unvalidated persist hand the connector the owner's orgId and runBy", async () => {
+  // red-first-expect: to deeply equal
+  it("dev boot with an owner: devSaveInstance and the unvalidated persist hand the connector the owner's orgId and runBy, and answer the id, the connection and the provider of the site", async () => {
     devBoot(DEV_OWNER);
     await expect(wordpress().devSaveInstance!({ ...HOOK_INPUT })).resolves.toEqual({
       id: "wp-1",
       connectionId: "nango-wp-1",
+      providerConfigKey: "provider-of-the-save",
     });
     expect(wordpressApiCalls.save.at(-1)).toEqual([BOUND]);
     await expect(wordpress().devPersistLocalInstanceUnvalidated!({ ...HOOK_INPUT })).resolves.toEqual({
       id: "wp-1",
-      connectionId: "nango-wp-1",
+      connectionId: "nango-wp-2",
+      providerConfigKey: "provider-of-the-persist",
     });
     expect(wordpressApiCalls.devPersist.at(-1)).toEqual([BOUND]);
   });
@@ -2005,10 +2053,10 @@ describe("google OAuth configuration presence through the host context (cinatra#
     delete seen.hasPresenceMember;
   });
 
-  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.26.0 and the new member", async () => {
+  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.27.0 and the new member", async () => {
     const results = await activate(["capabilities"]);
     expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).toContain("registered");
-    expect(seen.abiVersion).toBe("2.26.0");
+    expect(seen.abiVersion).toBe("2.27.0");
     expect(seen.abiVersion).toBe(SDK_EXTENSIONS_ABI_VERSION);
     expect(seen.hasPresenceMember).toBe(true);
   });
