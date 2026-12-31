@@ -83,9 +83,9 @@ it("reports an address of each private range, and none right outside it (cinatra
 it("reads an address and the internal host name between the signs of a text, and not as a part of a word or a number (cinatra#8725)", async () => {
   const { checkHygiene } = await rules();
   const refused = (text) => checkHygiene(() => text, ["README.md"]).map((f) => f.rule);
-  const names = [[10, 0, 0, 1], [172, 16, 0, 1], [192, 168, 0, 1], [100, 64, 0, 1]].map((parts) => parts.join("."));
+  const names = [[10, 0, 0, 1], [172, 16, 0, 1], [192, 168, 0, 1], [100, 64, 0, 1], [10, 255, 255, 255], [172, 31, 255, 255], [192, 168, 255, 255], [100, 127, 255, 255], [10, 20, 30, 40]].map((parts) => parts.join("."));
   for (const name of [...names, "made-up.internal.cinatra.ai", "internal.cinatra.ai"]) {
-    for (const text of [name, `_${name}_`, `__${name}__`, `*${name}*`, `(${name})`, `It is ${name}.`, `"Hosts:\\n${name}\\n"`, `?next=http%3A%2F%2F${name}%2F`, `me@${name}:80/a`]) {
+    for (const text of [name, `_${name}_`, `__${name}__`, `*${name}*`, `(${name})`, `It is ${name}.`, `"Hosts:\\n${name}\\n"`, `\\r${name}`, `\\t${name}`, `\\u003c${name}\\u003E`, `\\u003C${name}`, `?next=http%3A%2F%2F${name}%2F`, `%20${name}`, `%3a${name}`, `me@${name}:80/a`]) {
       expect(refused(text), text).toEqual(["hygiene.internal-hostname-reference"]);
     }
     for (const text of [`${name}x`, `${name}X`]) expect(refused(text), text).toEqual([]);
@@ -199,10 +199,11 @@ function escapeRegExp(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+// Changed since with the rule itself (cinatra#8725): underscores that nothing follows end the name, and capitals count.
 const REPO_NAME_CHAR = "_*[A-Za-z0-9-]";
 const PRIVATE_REPO_NAME_MATCHERS = PRIVATE_ORG_REPO_SLUGS.map((slug) => ({
   slug,
-  re: new RegExp(`${escapeRegExp(slug)}(?!${REPO_NAME_CHAR})(?!\\.(?!git(?!${REPO_NAME_CHAR}))${REPO_NAME_CHAR})`),
+  re: new RegExp(`${escapeRegExp(slug)}(?!${REPO_NAME_CHAR})(?!\\.(?!git(?!${REPO_NAME_CHAR}))${REPO_NAME_CHAR})`, "i"),
 }));
 
 function checkHygiene(readText, allRelFiles) {

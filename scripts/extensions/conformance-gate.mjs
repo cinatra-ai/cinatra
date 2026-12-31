@@ -753,7 +753,7 @@ function recordedFlowSteps() {
 
 /**
  * The text of a published file. A file with a zero byte is no UTF-8 text; it can be UTF-16, with or without a byte order
- * mark, so it is read in both byte orders. The wrong order, and any other file, gives signs that name nothing.
+ * mark, so it is read in both byte orders. The wrong order gives signs that name nothing, and so does the plain text in any other file.
  */
 function publishedText(bytes) {
   if (!bytes.includes(0)) return bytes.toString("utf8");

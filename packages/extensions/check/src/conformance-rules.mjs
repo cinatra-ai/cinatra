@@ -151,10 +151,10 @@ export const PRIVATE_ORG_REPO_SLUGS = [
   "cinatra-ai/ops",
 ];
 
-// Where the host name or an address begins and ends in a text: no letter and no digit stands beside it, but the letter of
-// an escape (`\n`) or of a percent code (`%2F`) before it is no part of it. An underscore may stand there (`_..._` is
-// emphasis in Markdown), so this is not `\b`.
-const beginsAfterNo = (signs) => String.raw`(?:(?<![${signs}])|(?<=\\[nrt]|%[0-9A-Fa-f]{2}))`;
+// Where the host name or an address begins and ends in a text: no letter and no digit stands beside it, but the end of
+// an escape (`\n`, `\u003c`) or of a percent code (`%2F`) before it is no part of it. An underscore may stand there
+// (`_..._` is emphasis in Markdown), so this is not `\b`.
+const beginsAfterNo = (signs) => String.raw`(?:(?<![${signs}])|(?<=\\[nrt]|\\u[0-9A-Fa-f]{4}|%[0-9A-Fa-f]{2}))`;
 const NAME_ENDS = "(?![0-9A-Za-z])";
 const address = (parts) => new RegExp(`${beginsAfterNo("0-9A-Za-z")}${parts}${NAME_ENDS}`);
 
