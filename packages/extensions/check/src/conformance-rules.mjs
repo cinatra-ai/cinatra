@@ -41,6 +41,7 @@ import {
 import { contextSlotProblemsInFlow, SCOPED_PACKAGE_NAME_RE } from "./context-slots.mjs";
 import { authoredCatchFindings, environmentPlaceholderFindings, modelStepPlaceFindings } from "./agent-flow.mjs";
 import { visibleInputFindings } from "./agent-flow-inputs.mjs";
+import { scanForCinatraLlmInSource, scanForStepToolDeclarations, scanForToolboxIdsInSource } from "./agent-flow-model-steps.mjs";
 import { listRows, readSteps, stepsWithoutItem } from "./agent-flow-steps.mjs";
 import { reviewTargetFindings } from "./agent-flow-review.mjs";
 import { builtInRules } from "./constants.mjs";
@@ -401,6 +402,11 @@ export const RULE_DAYS = Object.freeze({
     "manifest.package-identity",
     "manifest.start-file-not-built",
     "secrets.key-in-package",
+  ],
+  "2026-12-31": [
+    "flow.model-step-without-model",
+    "flow.model-step-without-toolboxes",
+    "flow.step-tools-invalid",
   ],
 });
 
@@ -1859,21 +1865,28 @@ export function programFileInAgentFindings(pkg, shipped) {
     .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
 
-/** The rules of a flow document the app refuses at an installation, by the code it shows (./agent-flow.mjs, ./agent-flow-inputs.mjs, ./agent-flow-review.mjs). */
+/**
+ * The rules of a flow document, by the code the app shows: those it refuses at an installation
+ * (./agent-flow.mjs, ./agent-flow-inputs.mjs, ./agent-flow-review.mjs) and those it refuses only
+ * where an agent is written (./agent-flow-model-steps.mjs).
+ */
 export const AGENT_FLOW_RULES = Object.freeze({
   "visible_input_setup_omission": "flow.visible-input-not-asked",
+  "OAS-RUNTIME-006": "flow.model-step-without-model",
+  "OAS-RUNTIME-007": "flow.model-step-without-toolboxes",
   "OAS-RUNTIME-013": "flow.review-targets-not-supplied",
+  "OAS-RUNTIME-015": "flow.step-tools-invalid",
   "OAS-RUNTIME-016": "flow.model-step-not-read",
   "OAS-RUNTIME-017": "flow.environment-placeholder",
   "OAS-RUNTIME-018": "flow.catch-node-or-reserved-name",
 });
 
 /**
- * What the app refuses in the flow document of an agent package (cinatra#7020),
- * as warnings: the installation still refuses it by the same functions. A
- * package of another kind, one without the document (an assistant) and a
- * document that is no JSON object give nothing here; the manifest rules judge
- * those. A finding of one component names its place as `item`.
+ * What the app refuses in the flow document of an agent package, as warnings: at an
+ * installation (cinatra#7020), or only where an agent is written (cinatra#7021), by the
+ * same functions. A package of another kind, one without the document (an
+ * assistant) and a document that is no JSON object give nothing here; the manifest
+ * rules judge those. A finding of one component names its place as `item`.
  * @param {any} pkg
  * @param {readonly string[]} files
  * @param {(rel: string) => string} readText
@@ -1893,14 +1906,23 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
     if (document === null || typeof document !== "object" || Array.isArray(document)) return [];
     // The placeholders of the file's text and of the parsed document, as the compile reads both: a
     // repeated key leaves its first value in the text only, a JSON escape shows its name when parsed.
-    const refused = [
+    const atInstall = [
       ...visibleInputFindings(document, textOrEmpty(pkg.name)),
       ...reviewTargetFindings(document),
       ...modelStepPlaceFindings(document),
       ...environmentPlaceholderFindings([text, document], textOrEmpty(pkg.name)),
       ...authoredCatchFindings(document),
+    ];
+    const whereWritten = [
+      ...scanForCinatraLlmInSource(document),
+      ...scanForToolboxIdsInSource(document),
+      ...scanForStepToolDeclarations(document),
+    ];
+    const refused = [
+      ...atInstall.map((f) => ({ ...f, by: "An installation refuses this flow" })),
+      ...whereWritten.map((f) => ({ ...f, by: "The application refuses this flow when an agent is written or changed there" })),
     ].map((f) => ({
-      ...finding(AGENT_FLOW_RULES[f.code], rel, `An installation refuses this flow (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location),
+      ...finding(AGENT_FLOW_RULES[f.code], rel, `${f.by} (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location),
       severity: "advisory",
     }));
     const unread = templateTextDataPlaces(document).map((place) => ({
