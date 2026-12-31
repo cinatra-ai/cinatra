@@ -115,6 +115,7 @@ import {
   type RetainedVersionKeyedObjectType,
   type VersionKeyedServeResult,
 } from "@/lib/extension-version-keyed-serving";
+import { listExtensionMcpTools } from "@/lib/extension-mcp-registry";
 import {
   getExtensionCtxIdentity,
   type ExtensionCtxIdentity,
@@ -491,6 +492,16 @@ export class EdgeBoundMcpServeRefusal extends Error {
   }
 }
 
+/** The default registration is looked up again right before its handler is called, after the last wait. It is compared
+ *  as an object, never by its name or version. */
+function refuseUnlessRegistered(tool: { packageName: string; name: string }): void {
+  if ((listExtensionMcpTools() as readonly unknown[]).includes(tool)) return;
+  throw new EdgeBoundMcpServeRefusal(
+    "EDGE_BOUND_NOT_REGISTERED",
+    `edge-bound serving refused: MCP tool "${tool.name}" of ${tool.packageName} is no longer the registered default`,
+  );
+}
+
 /**
  * Dispatch an EXTENSION-registered MCP tool under edge-bound serving. The single
  * chokepoint both `mcp-server.ts` serve surfaces (the live-transport replay and
@@ -537,6 +548,7 @@ export async function dispatchExtensionMcpToolEdgeBound(
     const versionedHandler = served.value.handler;
     return versionedHandler(input);
   }
+  refuseUnlessRegistered(tool);
   return globalHandler(input);
 }
 
@@ -696,7 +708,8 @@ export async function dispatchPlannedExtensionMcpTool(
           `versions (retry re-plans against the current edges)`,
       );
     }
-    planned.beforeHandler?.();
+    planned.beforeHandler?.(); // a refusal of the caller's own comes first
+    refuseUnlessRegistered(planned.tool);
     return globalHandler!(input);
   }
   if (decision.kind !== "versioned" || decision.version !== planned.version) {
