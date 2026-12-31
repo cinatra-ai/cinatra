@@ -613,6 +613,11 @@ export function ChatPage({ initialProjectId, initialThreadId, initialThreadName,
     rememberThreadTranscript(userId ?? null, activeThreadId, onPage.of, messages);
   }, [activeThreadId, onPage.of, messages]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The answer is for this message in this conversation only (cinatra#8188): the
+  // reader may have opened another one, in this page or in one built after it, or
+  // edited the message, meanwhile.
+  const isPromptGone = (threadId: string, messageId: string) => activeThreadIdRef.current !== threadId || openThreadId !== threadId || isEditedAway(messageId);
+
   // Acquired immediately before streamResponse's try, so the finally is sure.
   // `anchorMessageId` is the PROMPT this turn answers — how the intent tells a turn BELOW an edit point from one above it.
   function beginStream(assistantId: string, controller: AbortController, anchorMessageId: string | null) {
@@ -631,7 +636,8 @@ export function ChatPage({ initialProjectId, initialThreadId, initialThreadName,
   async function streamAgUiResponse(contextMessages: Message[], threadId: string, handle?: string, authorUserId?: string, endpoint?: string, assistant?: string, anchorMessageId?: string | null, boundCard?: { refs: string[]; focused: string | null }) {
     const assistantId = generateId();
     const abortController = new AbortController();
-    const token = beginStream(assistantId, abortController, anchorMessageId ?? contextMessages[contextMessages.length - 1]?.id ?? null); // the PROMPT, never the id; the tail is it only when the caller did not name one (cinatra#2823)
+    const promptId = anchorMessageId ?? contextMessages[contextMessages.length - 1]?.id ?? null;
+    const token = beginStream(assistantId, abortController, promptId); // the PROMPT, never the id; the tail is it only when the caller did not name one (cinatra#2823)
     try {
       await driveAssistantChatTurn({
         threadId,
@@ -641,6 +647,7 @@ export function ChatPage({ initialProjectId, initialThreadId, initialThreadName,
         ...(endpoint ? { endpoint } : {}), ...(assistant ? { assistant } : {}), chatContainer: chatTurnContainer(threadId),
         slack: isSlackModeRef.current,
         signal: abortController.signal,
+        isPromptGone: () => isPromptGone(threadId, promptId ?? ""),
         messages: contextMessages.map((m) => ({
           role: m.role,
           content: m.content,
@@ -964,10 +971,8 @@ export function ChatPage({ initialProjectId, initialThreadId, initialThreadName,
         handleMap: Object.fromEntries(assistantHandleMap),
       },
     );
-    // The answer is for this message in this conversation only (cinatra#8188): the
-    // reader may have opened another one, in this page or in one built after it, or
-    // edited the message, meanwhile. The turns below name the conversation themselves.
-    const isGone = () => activeThreadIdRef.current !== threadId || openThreadId !== threadId || isEditedAway(userMessage.id);
+    // The turns below name the conversation themselves.
+    const isGone = () => isPromptGone(threadId, userMessage.id);
     if (isGone()) return;
     // Optimistically append newly-tagged assistantUserIds BEFORE saveChatThread —
     // triggers the Slack-mode transition the moment the user sends.

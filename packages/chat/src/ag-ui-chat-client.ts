@@ -207,6 +207,8 @@ export type StreamAssistantTurnOptions = {
   threadId: string;
   messages: AssistantTurnRequestMessage[];
   signal: AbortSignal;
+  /** Whether the message this turn answers is gone; asked after a wait for the first save. */
+  isPromptGone?: () => boolean;
   /** Invoked after every folded event with the CURRENT reduced state. */
   onState: (state: ConversationViewState) => void;
   /** Optional per-event hook (widget-refresh detection, diagnostics). */
@@ -409,7 +411,9 @@ export async function streamAssistantTurn(
     options.onEvent?.(event, next);
   };
 
-  if (newChatProjects.has(options.threadId)) await firstSaveOfNewChat(options.threadId, options.signal);
+  if (newChatProjects.has(options.threadId)) {
+    await firstSaveOfNewChat(options.threadId, options.signal, options.isPromptGone);
+  }
 
   const response = await fetch(endpoint, {
     method: "POST",
@@ -615,6 +619,8 @@ export type DriveAssistantChatTurnOptions = {
   slack: boolean;
   authorUserId?: string;
   signal: AbortSignal;
+  /** As in `streamAssistantTurn`. */
+  isPromptGone?: () => boolean;
   ui: AssistantChatTurnUiPort;
   /** AG-UI producer endpoint. Defaults to the unified Cinatra endpoint
    *  (`/api/assistants/chat`). Every declared assistant now streams over this
@@ -739,6 +745,7 @@ export async function driveAssistantChatTurn(
         ...(options.authHeaders ? { authHeaders: options.authHeaders } : {}),
         ...(options.credentialsMode ? { credentialsMode: options.credentialsMode } : {}),
         signal,
+        isPromptGone: options.isPromptGone,
         onState: (state) => {
           anyEventSeen = true;
           lastState = state;
@@ -970,7 +977,9 @@ export const CHAT_THREAD_SAVE_TIMEOUT_MS = 30_000;
  * The request that stores a new chat records its scopes for good, and only a save
  * names the project. So every save names it until one is accepted, and the turns
  * of the chat wait for that. After it no save names the project: a save that does
- * moves the chat there, and is refused once the person may no longer read it.
+ * moves the chat there, and is refused once the person may no longer read it. A
+ * chat that is never stored stays in here until the page is loaded again: the
+ * person can still come back to it and send the next message.
  */
 const newChatProjects = new Map<string, { projectId: string; stored: Promise<void>; noteStored: () => void }>();
 
@@ -983,18 +992,21 @@ export function openNewChatInProject(threadId: string, projectId: string): void 
 /**
  * Waits for the first accepted save, or for the end of all saves that were issued
  * before this turn. They are sent one after the other, and each try ends at the
- * latest after `CHAT_THREAD_SAVE_TIMEOUT_MS`; the person can stop the wait. Without an
- * accepted save the turn fails as a refused one does; the next message saves the
- * chat again.
+ * latest after `CHAT_THREAD_SAVE_TIMEOUT_MS`.
+ *
+ * Much can happen to the message meanwhile, so the turn is sent only when the
+ * person has not stopped it and still wants it (`isPromptGone`). Both end it without
+ * a word, like every stopped turn. Without an accepted save it fails as a refused
+ * turn does, and the next message saves the chat again.
  */
-async function firstSaveOfNewChat(threadId: string, signal: AbortSignal): Promise<void> {
-  signal.throwIfAborted();
+async function firstSaveOfNewChat(threadId: string, signal: AbortSignal, isPromptGone?: () => boolean): Promise<void> {
   await Promise.race([
     newChatProjects.get(threadId)?.stored,
     chatThreadSaveChains.get(threadId),
     new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true })),
   ]);
   signal.throwIfAborted();
+  if (isPromptGone?.()) throw Object.assign(new Error("The message is gone."), { name: "AbortError" });
   if (newChatProjects.has(threadId)) throw new Error(GENERIC_TURN_REJECTION);
 }
 

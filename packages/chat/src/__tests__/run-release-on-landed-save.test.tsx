@@ -195,12 +195,13 @@ let openNetwork: { drainAll: () => Promise<void> } | null = null;
 
 function chatNetwork() {
   const saves: SavePost[] = [];
-  const turns: Array<{ threadId: string }> = [];
+  const turns: Array<{ threadId: string; messages: Array<{ content: string }> }> = [];
   const release: Array<(res: Response) => void> = [];
   const settled = new Set<number>();
   const fetchStub = vi.fn(async (url: string, init?: RequestInit) => {
     const u = String(url);
     if (u === "/api/assistants/chat") {
+      init?.signal?.throwIfAborted(); // as the browser does
       turns.push(JSON.parse(String(init?.body)));
       return new Response("");
     }
@@ -267,12 +268,20 @@ async function mountOn(threadId: string) {
 
 /** Edit the Nth user turn through the REAL affordance: pencil → draft → Send. */
 async function editUserTurn(view: ReturnType<typeof render>, index: number, text: string) {
+  await openEdit(view, index);
+  sendEdit(view, text);
+}
+
+async function openEdit(view: ReturnType<typeof render>, index: number) {
   const pencil = view.container.querySelectorAll('[title="Edit message"]')[index];
   expect(pencil, "the edit affordance is not on the mounted turn").toBeTruthy();
   fireEvent.click(pencil);
   await waitFor(() =>
     expect(view.container.querySelector("textarea"), "the edit draft field did not open").not.toBeNull(),
   );
+}
+
+function sendEdit(view: ReturnType<typeof render>, text: string) {
   fireEvent.change(view.container.querySelector("textarea") as HTMLTextAreaElement, {
     target: { value: text },
   });
@@ -329,10 +338,14 @@ describe("the project where the chat started", () => {
   beforeEach(() => window.history.replaceState(null, "", path));
   afterEach(() => window.history.replaceState(null, "", "/chat"));
 
-  async function send(view: ReturnType<typeof render>, text: string) {
+  async function driveNextTurnForReal() {
     const client = await import("../ag-ui-chat-client");
     const real = await vi.importActual<typeof client>("../ag-ui-chat-client");
     vi.mocked(client.driveAssistantChatTurn).mockImplementationOnce(real.driveAssistantChatTurn);
+  }
+
+  async function send(view: ReturnType<typeof render>, text: string) {
+    await driveNextTurnForReal();
     sendComposerMessage(view, text);
   }
 
@@ -397,6 +410,71 @@ describe("the project where the chat started", () => {
     expect(net.turns[0].threadId).toBe(net.saves[0].id);
     await net.settleAll();
     expect(errors()).toHaveLength(1);
+  });
+
+  describe("while the first save is open", () => {
+    const FIRST = "@fern @moss first";
+    /** A new chat with several participants whose turn waits for its first save. */
+    async function waiting(beforeTheTurn?: (view: ReturnType<typeof render>) => Promise<void>) {
+      const net = chatNetwork();
+      const { ChatPage } = await import("../chat-page");
+      const { resolveMessageRouting } = await import("../actions");
+      const { driveAssistantChatTurn } = await import("../ag-ui-chat-client");
+      let route!: () => void;
+      const routed = new Promise<void>((resolve) => { route = resolve; });
+      const answer = await resolveMessageRouting("", "", undefined);
+      vi.mocked(resolveMessageRouting).mockImplementationOnce(async () => { await routed; return answer; });
+      const view = render(<ChatPage initialProjectId="grove" userId="u-1" />);
+      const before = vi.mocked(driveAssistantChatTurn).mock.calls.length;
+      await send(view, FIRST);
+      await waitFor(() => expect(view.getByText(/first/)).toBeTruthy());
+      await beforeTheTurn?.(view);
+      route();
+      await waitFor(() => expect(vi.mocked(driveAssistantChatTurn).mock.calls).toHaveLength(before + 1));
+      await net.drain();
+      expect(net.saves).toHaveLength(1);
+      expect(net.turns).toHaveLength(0);
+      return { net, view, ChatPage };
+    }
+    const asked = (net: ReturnType<typeof chatNetwork>) => net.turns.map(({ messages }) => messages.at(-1)?.content);
+
+    it("sends the turn once the save lands, when nothing happened", async () => {
+      const { net } = await waiting();
+      await net.settleAll();
+      await waitFor(() => expect(asked(net)).toEqual([FIRST]));
+    });
+
+    // The pencil goes away while a turn runs, but a field that is open stays.
+    it.each([0, 5_200])("sends only the edited message when it is edited, and the save lands %s ms later", async (delay) => {
+      const { net, view } = await waiting((page) => openEdit(page, 0));
+      await driveNextTurnForReal();
+      sendEdit(view, "second");
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, delay)); });
+      await waitFor(async () => { await net.settleAll(); expect(asked(net)).toContain("second"); });
+      expect(net.turns.map(({ messages }) => messages.map(({ content }) => content))).toEqual([["second"]]);
+    });
+
+    it("sends no turn when another chat is opened in this page", async () => {
+      const { net } = await waiting();
+      act(() => selectThread(THREAD_ONE));
+      await net.settleAll();
+      expect(net.turns).toHaveLength(0);
+    });
+
+    it("sends no turn when another chat is opened in a page built after this one", async () => {
+      const { net, view, ChatPage } = await waiting();
+      view.unmount();
+      render(<ChatPage initialThreadId={THREAD_ONE} userId="u-1" />);
+      await net.settleAll();
+      expect(net.turns).toHaveLength(0);
+    });
+
+    it("sends the turn when the page is left for one that is no chat", async () => {
+      const { net, view } = await waiting();
+      view.unmount();
+      await net.settleAll();
+      await waitFor(() => expect(asked(net)).toEqual([FIRST]));
+    });
   });
 
   it.each(["link", "list"])("omits the project for a chat opened by %s", async (via) => {
