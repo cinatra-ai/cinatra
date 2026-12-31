@@ -72,13 +72,20 @@ const VALUE = "\uFFFC";
 const continues = (node) => Boolean(node) && ts.isJsxExpression(node)
   && !(node.expression && ts.isStringLiteral(node.expression) && /^\s+$/u.test(node.expression.text));
 
+/** An entity that stands for a space is a space. The length stays, for the line numbers. */
+const withSpaces = (text) => text.replace(/&(?:nbsp|ensp|emsp|thinsp|#(\d+)|#x([\da-fA-F]+));/g, (entity, decimal, hex) => {
+  const code = decimal ? Number(decimal) : parseInt(hex, 16);
+  const isSpace = !(decimal || hex) || (code <= 0x10ffff && /\s/u.test(String.fromCodePoint(code)));
+  return isSpace ? "\u00a0".repeat(entity.length) : entity;
+});
+
 /** The text between two tags or braces. JSX drops spaces, tabs and line breaks at its ends when a line
- *  break stands there, so a `{...}` on the next line touches it too. Any other space stays. The length stays, for the line numbers. */
+ *  break stands there, so a `{...}` on the next line touches it too. Any other space stays. */
 function jsxText(node) {
   const { children } = node.parent;
   const index = children.indexOf(node);
   const touch = (run) => VALUE.repeat(run.length);
-  let text = node.text;
+  let text = withSpaces(node.text);
   if (continues(children[index - 1])) text = text.replace(/^(?:[ \t]*[\r\n][ \t\r\n]*|(?=\S))\S*/u, touch);
   if (continues(children[index + 1])) text = text.replace(/(?<!\S)\S*(?:[ \t]*[\r\n][ \t\r\n]*|(?<=\S))$/u, touch);
   return text;
@@ -94,7 +101,9 @@ function screenTexts(sf) {
     } else if (ts.isJsxAttribute(node) || (ts.isPropertyAssignment(node) && !ts.isComputedPropertyName(node.name))) {
       const name = ts.isJsxAttribute(node) ? node.name.getText(sf) : node.name.text;
       const value = node.initializer;
-      if (value && ts.isStringLiteral(value) && isTextName(name)) found.push({ text: value.text, at: value.getStart(sf) + 1 });
+      if (value && ts.isStringLiteral(value) && isTextName(name)) {
+        found.push({ text: ts.isJsxAttribute(node) ? withSpaces(value.text) : value.text, at: value.getStart(sf) + 1 });
+      }
     }
     ts.forEachChild(node, visit);
   };

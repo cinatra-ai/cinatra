@@ -233,8 +233,8 @@ are not read:
 - a run that touches a `{...}`, because the braces can hold more of the word: `campaign{ending}`,
   `@{scope}/campaign`. JSX drops a line break beside braces, so a run on the line before or after
   touches them too, unless another space, such as a no-break space, stands between. `{" "}` is a space and touches nothing;
-- an entity, such as `&nbsp;` or `&copy;`. No phrase reaches over it, and it ends a word, also when it
-  stands for a letter.
+- an entity that stands for no space, such as `&copy;`. No phrase reaches over it, and it ends a word,
+  also when it stands for a letter. An entity for a space, such as `&nbsp;` or `&#160;`, is a space.
 
 A tag ends a run.
 
@@ -288,7 +288,7 @@ Not read yet (cinatra#8997):
 - Texts in `.tsx` files: strings and templates in braces, also `label={"..."}`; templates and
   strings joined with `+` as a value; the branches of conditions, `&&`, `||` and `??`; a run that
   touches braces, also braces that hold only a comment; a phrase over two texts, over an element or
-  over an entity; strings in lists; texts that come from a variable, a default value or a function
+  over an entity that is no space; strings in lists; texts that come from a variable, a default value or a function
   call; a text under an attribute or key with another name, such as an error code; a value in
   parentheses or with `as` or `satisfies`; a computed key; a class field; an assignment.
 - Other places: texts in `.ts` files, prompts, and strings that are arguments of a call, such as a
