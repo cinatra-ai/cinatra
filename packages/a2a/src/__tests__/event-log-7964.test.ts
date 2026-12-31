@@ -158,10 +158,11 @@ async function play({ silentAt, refuses, during, at, atEachRead, leavesAfter, qu
     "a second": () => sleep(1_000),
     "the connection breaks": () => subscribed?.destroy(),
     "it breaks, and an entry comes": () => (subscribed?.destroy(), add()),
+    // The client subscribes twice when it is back: by itself, and for the reader.
     "it breaks and is back": async () => {
-      const before = subscriptions;
+      const both = subscriptions + 2;
       subscribed?.destroy();
-      while (subscriptions === before) await sleep(5);
+      while (subscriptions < both) await sleep(5);
     },
   };
   /** What is on its way arrives before the step, and the word of the step before the end of it. */
