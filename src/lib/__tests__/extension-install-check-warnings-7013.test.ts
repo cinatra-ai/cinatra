@@ -443,6 +443,27 @@ describe("the server log", () => {
   });
 
   // red-first-expect: expected [] to deeply equal
+  it.each([
+    ["the longest name", `@example-org/${"a".repeat(201)}`, "1.0.0"],
+    ["a name that starts with a hyphen", "@-example-org/-made-up", "1.0.0"],
+    ["the longest version", "@example-org/made-up", `1.0.0-${"a".repeat(250)}`],
+    ["a version with a pre-release and a build", "@example-org/made-up", "1.0.0-rc.1+build.5"],
+    ["a version in another form than npm's", "@example-org/made-up", "v1.0"],
+  ])("writes %s that an installation takes", async (_what, name, version) => {
+    await gated(testPackage("connector-good", {}, unlicensed), name, version);
+    expect(output.lines()).toEqual([`[extension-check] ${name}@${version}: warning [manifest.license-missing] package.json`]);
+  });
+
+  // red-first-expect: expected [] to deeply equal
+  it.each([
+    ["a name that is too long", "a".repeat(215), "1.0.0", "unknown package@1.0.0"],
+    ["a version that is too long", "made-up", `1.0.0-${"a".repeat(251)}`, "made-up@unknown version"],
+  ])("does not write %s", async (_what, name, version, shown) => {
+    await gated(testPackage("connector-good", {}, unlicensed), name, version);
+    expect(output.lines()).toEqual([`[extension-check] ${shown}: warning [manifest.license-missing] package.json`]);
+  });
+
+  // red-first-expect: expected [] to deeply equal
   it("writes no name and no version that is none", async () => {
     await gated(testPackage("connector-good", {}, unlicensed), "made up\n[install] done", "1.0.0 made up");
     expect(output.lines()).toEqual(["[extension-check] unknown package@unknown version: warning [manifest.license-missing] package.json"]);

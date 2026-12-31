@@ -479,16 +479,16 @@ export async function enforceKindRoleRulesInertly(
 // it: it is in the result of the installation. The other text of a package is written only in
 // the form of what it stands for, so that a package cannot write a line of its own.
 
-const LONGEST = 214; // The longest name that npm takes.
-const PACKAGE_NAME = /^(?:@[a-z0-9~][\w.~-]*\/)?[a-z0-9~][\w.~-]*$/i;
-const PACKAGE_VERSION = /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/;
+// npm takes a name of at most 214 characters and a version of at most 256.
+const PACKAGE_NAME = /^(?=.{1,214}$)(?:@[a-z0-9~-][\w.~-]*\/)?[a-z0-9~-][\w.~-]*$/i;
+const PACKAGE_VERSION = /^[\w.+-]{1,256}$/; // One word: a repository or an archive can have a version that is not in the form of npm.
 const RULE_ID = /^[a-z0-9-]+\.[a-z0-9-]+$/;
 
 /** The package a line is about. `files` are the paths of its files, as far as they are known. */
 type CheckedPackage = { name: unknown; version: unknown; files: ReadonlySet<string> };
 type Place = { file?: unknown; line?: unknown };
 
-const inForm = (value: unknown, form: RegExp, otherwise: string) => (typeof value === "string" && value.length <= LONGEST && form.test(value) ? value : otherwise);
+const inForm = (value: unknown, form: RegExp, otherwise: string) => (typeof value === "string" && form.test(value) ? value : otherwise);
 
 /** The path and the line where the path is one of a file of the package, with each control character written out; else nothing. */
 function placeIn(files: ReadonlySet<string>, { file, line }: Place): string {
