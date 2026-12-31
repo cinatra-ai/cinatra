@@ -1088,21 +1088,27 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       return { id: skillId, dir, start };
     }
 
-    /** Edits the skill and expects its new text at the same place, with all the rest as it was, also after a rebuild. */
+    /**
+     * Edits the skill twice, without and with a description, and expects the new
+     * text and the right description at the same place, with all the rest as it
+     * was, right after each edit and after a rebuild.
+     */
     async function expectOnlyTextChanged(id: string, others: Record<string, string>) {
       await sync();
       const before = untouched(id);
       const recordedBefore = await recorded(id);
       if (Object.keys(others).length > 0) expect(recordedBefore).toEqual(others);
-      expect(await edit(id)).toMatchObject({ id, content: text });
-      expect(await recorded(id)).toEqual({ ...recordedBefore, "SKILL.md": text });
-      for (const rebuild of [async () => undefined, sync]) {
-        await rebuild();
-        expect(stored(id).content).toBe(text);
-        expect(stored(id).source).toMatchObject({ revision: { value: createHash("sha256").update(text).digest("hex") } });
-        expect(untouched(id)).toEqual(before);
-        expect(await readFile(stored(id).sourcePath, "utf8")).toBe(text);
-        if (Object.keys(others).length > 0) expect(await filesOf(id)).toEqual({ ...others, "SKILL.md": text });
+      for (const [content, description] of [[text, undefined], [text + "Once more.\n", "Described in the edit"]] as const) {
+        const expected = description ?? before.row.description;
+        expect(await edit(id, { content, description })).toMatchObject({ id, content, description: expected });
+        expect(await recorded(id)).toEqual({ ...recordedBefore, "SKILL.md": content });
+        for (const rebuild of [async () => undefined, sync]) {
+          await rebuild();
+          expect(stored(id)).toMatchObject({ content, source: { revision: { value: createHash("sha256").update(content).digest("hex") } } });
+          expect(untouched(id)).toEqual({ ...before, row: { ...before.row, description: expected } });
+          expect(await readFile(stored(id).sourcePath, "utf8")).toBe(content);
+          if (Object.keys(others).length > 0) expect(await filesOf(id)).toEqual({ ...others, "SKILL.md": content });
+        }
       }
       // The recorded revision is the folder as it is now.
       const { captureSkillBundleFromDisk } = await import("../../skill-bundle-store");
@@ -1127,8 +1133,6 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       await writeFiles(dirname(sourcePath!), files);
       if (token !== "nobody") expect(await writeSkillAccessPolicy(id, { ...teamOnly, runListVisibility: [token] } as never)).toEqual({ ok: true });
       await expectOnlyTextChanged(id, files);
-      expect(await edit(id, { description: "Outlines for the agent" })).toMatchObject({ id });
-      expect(stored(id).description).toBe("Outlines for the agent");
       expect(stored(id)).toMatchObject({ agentId, sourcePath });
     }, 120_000);
 
@@ -1139,8 +1143,7 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       const { registerPackageAgentSkill } = await registrars();
       const { id, sourcePath } = await registerPackageAgentSkill({ skillId: `${agentId}:outline`, packageName: agentId, agentId, skillMdPath: join(dir, "SKILL.md") });
       await expectOnlyTextChanged(id, files);
-      expect(await edit(id, { description: "Outlines for the agent" })).toMatchObject({ id });
-      expect(stored(id)).toMatchObject({ agentId, sourcePath, source: { origin: "extension" }, description: "Outlines for the agent" });
+      expect(stored(id)).toMatchObject({ agentId, sourcePath, source: { origin: "extension" } });
     }, 120_000);
 
     it("records the files that a rollback restored, not those in the folder", async () => {
@@ -1334,6 +1337,34 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       expect(await readFile(place.file, "utf8")).toBe(later);
     }, 120_000);
 
+    // What another writer can change after the save and before its check.
+    it.each<[string, (place: Place) => unknown]>([
+      ["the text", ({ id }) => patchSkill(id, { content: "Another text." })],
+      ["the description", ({ id }) => patchSkill(id, { description: "Another description" })],
+      ["the stored place", ({ id, inside }) => patchSkill(id, { sourcePath: join(inside, "SKILL.md") })],
+      ["only the revision, by a save of the same text", async ({ id }) => expect(await edit(id)).toMatchObject({ content: text })],
+      ["the skill, which is deleted", ({ id }) => patchSkill(id, null)],
+    ])("says so when another writer changes %s after the save, and keeps that change", async (what, change) => {
+      const place = await atOwnPlace("Meanwhile " + what.replaceAll(/\W/g, "-"));
+      const answer = savedBut(place.id, "the skill changed meanwhile");
+      let after: unknown;
+      disk.write = async () => {
+        await change(place);
+        after = rows();
+      };
+      expect(await edit(place.id)).toEqual(answer);
+      expect(after).toBeDefined();
+      expect(rows()).toEqual(after);
+    }, 120_000);
+
+    it("answers with the owner and the access rule that the skill has by then", async () => {
+      const { id, file } = await atOwnPlace("Given away");
+      disk.write = async () => patchSkill(id, { ownerUserId: "someone-else", accessPolicy: teamOnly });
+      expect(await edit(id)).toMatchObject({ content: text, ownerUserId: "someone-else", accessPolicy: teamOnly });
+      expect(stored(id)).toMatchObject({ content: text, ownerUserId: "someone-else", accessPolicy: teamOnly });
+      expect(await readFile(file, "utf8")).toBe(text);
+    }, 120_000);
+
     it.each(["custom:own-place", "installed:own-place"])("records the new text of a skill of %s whose row names no source, and still names none", async (packageId) => {
       const { readSkillBundleHeadFromDatabase } = await import("../../skill-bundle-store");
       const place = await atOwnPlace("No source " + packageId.split(":")[0]);
@@ -1363,6 +1394,7 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       expect(stored(id)).toMatchObject({ ownerUserId: "writer", agentId: "@acme/notes-agent", isCustomSkill: true, level: "personal" });
       const { sourcePath } = stored(id);
       expect(await edit(id, { userId: "writer", platformRole: "member", description: " Notes " })).toMatchObject({ id, description: "Notes" });
+      await sync();
       expect(stored(id)).toMatchObject({ description: "Notes", sourcePath });
       expect(await readFile(sourcePath, "utf8")).toBe(text);
     }, 120_000);
