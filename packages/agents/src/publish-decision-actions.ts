@@ -53,7 +53,7 @@ import {
   type AgentRunStatus,
 } from "./store";
 import { resolveWayflowUrl } from "./wayflow-url";
-import type { SendFence } from "./run-status";
+import { RunTransitionError, type SendFence } from "./run-status";
 import { isSendFenceLost } from "./run-send-fence";
 import { claimPause, keepSenderAlive, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
 import {
@@ -711,6 +711,9 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
     if (!target || (!open && target.status !== "released")) return { ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: target?.status ?? null };
     // An answer that names its row is never applied to another gate: a newer open decision, or another released one.
     if (input.decisionId !== undefined && target.id !== input.decisionId) return { ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: null };
+    // cinatra#6469: the card of a stop for held calls cannot show them yet, so nothing is let through. Answered before the
+    // pause is claimed: this road would end a run whose graph cannot be read, and the run has to go on waiting.
+    if (target.heldCallsLeg !== undefined) return { ok: false, code: PUBLISH_DECISION_ITEMS_NOT_SHOWN, message: PUBLISH_DECISION_ITEMS_NOT_SHOWN_TEXT };
     releasedDecisionId = target.id;
     // claimPause refuses a generation that cannot be read.
     // The claim is bound to the decision's own gate task as well as to a generation: it lands only while the run waits
@@ -1391,10 +1394,12 @@ function readStopReport({ id, contextId, status }: StopReport, claim: unknown, s
  * rolls the stop back. Then, or when the commit itself fails, a key can name a task the run does not wait at: the next
  * pause overwrites the one for the latest task, and the other is only read for its own.
  *
- * A stop that cannot be recorded ends the run as failed. Both moves land only while the run stands as the report found
- * it, at the same attempt and leg, with no stop of this leg or of a later one recorded; any other report changes nothing. A fault
- * in the end itself is a StopReportNotEndedError. So is a stop with more calls than its decision can name: it leaves nothing
- * written, and it does not end the run either, for that end would cancel the calls.
+ * A stop that cannot be recorded ends the run as failed. When something the run produced needs a review, or that cannot be
+ * ruled out, the run waits for that first and fails after it (cinatra#3007). Each of these moves lands only while the run
+ * stands as the report found it, at the same attempt and leg, with no stop of this leg or of a later one recorded; any
+ * other report changes nothing. A fault in the wait or in the end is a StopReportNotEndedError. So is a stop with more
+ * calls than its decision can name: it leaves nothing written, and it does not end the run either, for that end would
+ * cancel the calls.
  */
 export async function tellStopForHeldCalls(args: {
   /** The run, with the conversation this dispatch was sent in. */
@@ -1456,6 +1461,15 @@ export async function tellStopForHeldCalls(args: {
     const error = (err instanceof StopRefused && STOP_FAILURE[err.code]) || PUBLISH_DECISION_UNRECORDED_TEXT;
     refusal = {};
     try {
+      const { holdRunForProducedReview, isUnpersistedHold } = await import("./run-produced-review-hold");
+      const review = await holdRunForProducedReview({ runId: run.id, orgId: run.orgId, fromStatus, stepResults: [], withheld: { status: "failed", error }, attemptGeneration,
+        inTransaction: async (tx) => {
+          if (!(await reportComesAfterStop(run.id, leg, tx))) return;
+          refuse("late"); // the wait itself takes only a lost move for an answer
+          throw new RunTransitionError({ code: "stale_from_status", runId: run.id, from: fromStatus, to: "pending_approval" });
+        } }, authority);
+      if (isUnpersistedHold(review)) throw new Error("the wait for the review of what the run produced could not be recorded");
+      if (review.held) return; // it waits for the review now, or another writer has moved it
       await transitionRunStatus(run.id, fromStatus, "failed",
         { error, completedAt: new Date(), attemptGeneration, endParkedDecisions: true, inTransaction: refuseIfLate }, authority);
     } catch (fault) {

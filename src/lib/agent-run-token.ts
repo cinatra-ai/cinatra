@@ -160,7 +160,8 @@ export async function verifyRunToken(
 // verifiers turn a signed value into a step id. The `s1` and `g1` verifiers
 // answer the verified node id or null, and a null is "no step": the caller
 // serves the call as it does without a step. The `h1` verifier answers the id of
-// the AI step or null, and a null is no stop: the run ends as failed. The `s2` verifier answers the
+// the AI step or null, and a null is no stop: the run ends as failed, after an open
+// review of its work, and not when the report is late. The `s2` verifier answers the
 // signed step and digests or null; each route states what a null means for a
 // call that carries source headers.
 // ---------------------------------------------------------------------------

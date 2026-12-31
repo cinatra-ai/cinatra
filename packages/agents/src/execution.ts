@@ -2424,7 +2424,7 @@ export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateA
   // generation of its attempt; every other answer goes the way below. The outputs of the finished steps are not stored
   // here yet, so the leg stays open, as behind any work that is not stored.
   // The form of the claim decides alone: a task that says h1 on any message of its list or status is verified or ends the run as failed,
-  // whatever its state and its other fields are. Verified is the claim of the last agent message, where the runtime puts it.
+  // whatever its state and its other fields are (after an open review of its work, and not when it is late). Verified is the claim of the last agent message, where the runtime puts it.
   const { runId, run, fromStatus, task, authority, attemptGeneration } = args;
   const told = task as { history?: unknown; status?: { message?: unknown } };
   const history = Array.isArray(told.history) ? told.history as ReadonlyArray<GateNodeHistoryMessage> : [];

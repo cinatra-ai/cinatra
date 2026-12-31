@@ -92,6 +92,8 @@ export interface PublishDecisionRow {
    *  shown revision id}, written in the releasing UPDATE and never changed; null = every item was allowed at its recorded
    *  revision, or not released. Absent on a row read without the column. */
   releasedItems?: PublishItemVersions | null;
+  /** cinatra#6469: the leg of the run that stopped for held calls. Only the decision of such a stop has it. */
+  heldCallsLeg?: number;
   decidedBy: string | null;
   decidedAt: Date | null;
   decisionNote: string | null;
@@ -159,13 +161,14 @@ function deserialize(row: StoredRow): PublishDecisionRow {
   // The count of publishing calls in flight is the call check's own state (claimPublishCall), never part of the record.
   // The release basis is read as one of its two values (checked above); a row read without the column carries none.
   // cinatra#5983: the first call's time is not part of the record either: nothing reads it yet.
-  // cinatra#6469: nor is the leg of a stop for held calls: only conditions of a query ask for it.
-  const { callsInFlight: _inFlight, releaseBasis: _basis, releasedItems: _items, firstCallAt: _firstCall, heldCallsLeg: _leg, ...record } = row;
+  // cinatra#6469: only the decision of a stop for held calls names a leg.
+  const { callsInFlight: _inFlight, releaseBasis: _basis, releasedItems: _items, firstCallAt: _firstCall, heldCallsLeg, ...record } = row;
   // cinatra#6437: a stored `infinity` (no expiry) reads as an invalid Date from the driver; it is answered as null.
   const expiresAt = record.expiresAt instanceof Date && Number.isFinite(record.expiresAt.getTime()) ? record.expiresAt : null;
   return { ...record, expiresAt, status: row.status, surfacedValues, declaredRows, runGeneration: row.runGeneration ?? null, releasedPauseGeneration,
     ...(releaseBasis !== undefined ? { releaseBasis: releaseBasis as PublishReleaseBasis | null } : {}),
-    ...(releasedItems !== undefined ? { releasedItems } : {}) };
+    ...(releasedItems !== undefined ? { releasedItems } : {}),
+    ...(typeof heldCallsLeg === "number" ? { heldCallsLeg } : {}) };
 }
 
 /** The store's own decoder of a stored row, for a reader that selects the row itself (for example under a row lock in
