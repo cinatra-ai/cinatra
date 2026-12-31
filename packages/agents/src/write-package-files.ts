@@ -1,11 +1,12 @@
-import { lstat, mkdir, mkdtemp, readFile, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readFile, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 // All files of a package, or none (cinatra#8416).
 //
 // The texts are written into the files themselves, never renamed into their place, so a
-// file keeps its mode, its owner and its other names. A copy of the earlier files stands
-// beside the package until the write is done or undone.
+// file keeps its mode, its owner and its other names. A copy of the earlier files is kept
+// until the write is done or undone.
 
 /** One file of the package. `path` starts at the folder of the package. */
 type PackageFile = { path: string; text: string };
@@ -40,11 +41,13 @@ async function makeFolder(root: string, name: string, made: string[]): Promise<v
   }
 }
 
-/** Writes the earlier files into a new folder beside the package that only its owner can open. */
-async function copyEarlier(root: string, files: ManagedFile[]): Promise<string | null> {
+/**
+ * Writes the earlier files into a new temporary folder that only its owner can open. It is
+ * never beside the package: each folder there is read as a package, also one with a leading dot.
+ */
+async function copyEarlier(files: ManagedFile[]): Promise<string | null> {
   if (files.every(({ earlier }) => earlier === null)) return null;
-  // The leading dot keeps the folder out of the lists of packages.
-  const copies = await mkdtemp(path.join(path.dirname(root), ".before-"));
+  const copies = await mkdtemp(path.join(tmpdir(), "cinatra-package-before-"));
   try {
     for (const file of files) {
       if (file.earlier === null) continue;
@@ -66,11 +69,9 @@ async function removeCopies(copies: string | null): Promise<void> {
   });
 }
 
-/** Puts one file back. A file that did not change is not written, so a read-only one is no failure. */
+/** Puts one file back that this call began to write. One without an earlier text was made by this call. */
 async function putFileBack({ at, earlier }: ManagedFile): Promise<void> {
-  if (earlier === null) return rm(at, { force: true });
-  const current = await readFile(at).catch(() => null);
-  if (!current?.equals(earlier)) await writeFile(at, earlier);
+  await (earlier === null ? rm(at, { force: true }) : writeFile(at, earlier));
 }
 
 /**
@@ -82,20 +83,25 @@ async function putFileBack({ at, earlier }: ManagedFile): Promise<void> {
  * and the copies of the earlier files stay in the folder that it names.
  */
 export async function writePackageFiles(root: string, files: PackageFile[], folders: string[] = []): Promise<void> {
-  const managed: ManagedFile[] = [];
-  for (const file of files) {
-    const at = path.join(root, file.path);
-    managed.push({ ...file, at, earlier: await readEarlier(at, file.path) });
-  }
-  await mkdir(path.dirname(root), { recursive: true });
-  const copies = await copyEarlier(root, managed);
-
   const made: string[] = [];
   const begun: ManagedFile[] = [];
+  let copies: string | null = null;
+  await mkdir(path.dirname(root), { recursive: true });
   try {
+    // The folders come first: a link can lead to a file only when they are there.
     for (const folder of [...folders, ...files.map((file) => path.dirname(file.path))]) await makeFolder(root, folder, made);
+    const managed: ManagedFile[] = [];
+    for (const file of files) {
+      const at = path.join(root, file.path);
+      managed.push({ ...file, at, earlier: await readEarlier(at, file.path) });
+    }
+    copies = await copyEarlier(managed);
     for (const file of managed) {
+      // Makes a file that was not there and fails when it is there by now ("wx"), or opens the
+      // one that was and fails when it is gone or read-only ("r+"). Only then is it ours to undo.
+      const opened = await open(file.at, file.earlier === null ? "wx" : "r+");
       begun.push(file);
+      await opened.close();
       await writeFile(file.at, file.text, "utf8");
     }
   } catch (err) {
@@ -105,14 +111,15 @@ export async function writePackageFiles(root: string, files: PackageFile[], fold
         left.push(`${name} (${messageOf(failure)})`);
       });
     };
-    for (const file of begun) await attempt(file.path, () => putFileBack(file));
+    // The last one first: its new text can fill the space that the others need.
+    for (const file of begun.reverse()) await attempt(file.path, () => putFileBack(file));
     // Only empty folders go, so a file that someone else wrote meanwhile stays.
     for (const folder of made.reverse()) await attempt(path.relative(root, folder) || "the folder", () => rmdir(folder));
     if (left.length === 0) {
       await removeCopies(copies);
       throw err;
     }
-    const where = copies === null ? "" : `. The earlier files are in ${path.relative(process.cwd(), copies)}`;
+    const where = copies === null ? "" : `. The earlier files are in ${copies}`;
     throw new Error(`${messageOf(err)}. The package could not be put back completely: ${left.join("; ")}${where}`);
   }
   await removeCopies(copies);
