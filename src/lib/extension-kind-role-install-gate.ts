@@ -213,8 +213,9 @@ async function regularFilesUnder(storeDir: string, rel: string, sizes: Map<strin
     return out;
   }
   if (!st.isDirectory()) return out;
-  for (const e of await read(readdir(path.join(storeDir, rel), { withFileTypes: true }))) {
-    await regularFilesUnder(storeDir, rel ? `${rel}/${e.name}` : e.name, sizes, out);
+  // Only the names: with the types it can fail at an entry, and the failure would say the folder.
+  for (const name of await read(readdir(path.join(storeDir, rel)))) {
+    await regularFilesUnder(storeDir, rel ? `${rel}/${name}` : name, sizes, out);
   }
   return out;
 }

@@ -16,7 +16,9 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 const broken = vi.hoisted(() => ({ lstat: "", readdir: "" }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
-  const failing = (name: "lstat" | "readdir") => async (...args: [string]) => {
+  const failing = (name: "lstat" | "readdir") => async (...args: [string, { withFileTypes?: boolean }?]) => {
+    // Where the file system gives no types, a listing with types looks at each entry by itself and fails with it.
+    if (name === "readdir" && args[1]?.withFileTypes) for (const entry of await real.readdir(args[0])) await changed.lstat(join(args[0], entry));
     if (broken[name] && String(args[0]).endsWith(broken[name])) throw Object.assign(new Error("made-up failure"), { code: "EIO", path: args[0] });
     return (real[name] as (...args: unknown[]) => unknown)(...args);
   };
