@@ -14,6 +14,12 @@ import { cn } from "@/lib/utils"
 
 const DEFAULT_TABLE_PAGE_SIZE = 25
 
+// From 24rem on, the line under the rows has room for the names Previous and
+// Next beside a range of several digits. A narrower table in a wide window
+// takes the phone form: centred, 24px between the range and the buttons, and
+// the arrows alone.
+const narrowLineClass = "@max-sm/table-line:[&>span]:hidden"
+
 type PaginatedTableProps = React.ComponentProps<typeof Table> & {
   pageSize?: number
   pagination?: boolean
@@ -126,35 +132,37 @@ function PaginatedTable({
         {children}
       </Table>
       {shouldPaginate ? (
-        <div
-          data-slot="table-pagination"
-          className="flex items-center justify-center gap-6 border-t px-3 py-4 text-xs whitespace-nowrap sm:justify-end lg:gap-8"
-        >
-          <span aria-live="polite" aria-atomic="true" className="leading-none text-muted-foreground">
-            {`${firstRow}–${lastRow} of ${rowCount}`}
-          </span>
-          <Pagination className="mx-0 w-auto justify-end">
-            <PaginationContent>
-              <PaginationItem>
-                <PaginationPrevious
-                  href={`#${tableId}`}
-                  aria-disabled={isFirstPage}
-                  tabIndex={isFirstPage ? -1 : undefined}
-                  className={cn(isFirstPage && "pointer-events-none opacity-50")}
-                  onClick={handlePrevious}
-                />
-              </PaginationItem>
-              <PaginationItem>
-                <PaginationNext
-                  href={`#${tableId}`}
-                  aria-disabled={isLastPage}
-                  tabIndex={isLastPage ? -1 : undefined}
-                  className={cn(isLastPage && "pointer-events-none opacity-50")}
-                  onClick={handleNext}
-                />
-              </PaginationItem>
-            </PaginationContent>
-          </Pagination>
+        <div className="@container/table-line">
+          <div
+            data-slot="table-pagination"
+            className="flex items-center justify-center gap-6 border-t px-3 py-4 text-xs whitespace-nowrap sm:@sm/table-line:justify-end lg:@sm/table-line:gap-8"
+          >
+            <span aria-live="polite" aria-atomic="true" className="leading-none text-muted-foreground">
+              {`${firstRow}–${lastRow} of ${rowCount}`}
+            </span>
+            <Pagination className="mx-0 w-auto justify-end">
+              <PaginationContent>
+                <PaginationItem>
+                  <PaginationPrevious
+                    href={`#${tableId}`}
+                    aria-disabled={isFirstPage}
+                    tabIndex={isFirstPage ? -1 : undefined}
+                    className={cn(narrowLineClass, isFirstPage && "pointer-events-none opacity-50")}
+                    onClick={handlePrevious}
+                  />
+                </PaginationItem>
+                <PaginationItem>
+                  <PaginationNext
+                    href={`#${tableId}`}
+                    aria-disabled={isLastPage}
+                    tabIndex={isLastPage ? -1 : undefined}
+                    className={cn(narrowLineClass, isLastPage && "pointer-events-none opacity-50")}
+                    onClick={handleNext}
+                  />
+                </PaginationItem>
+              </PaginationContent>
+            </Pagination>
+          </div>
         </div>
       ) : null}
     </div>

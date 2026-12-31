@@ -130,7 +130,7 @@ describe('clause: "Table is the dumb DOM primitive"', () => {
 
 describe('clause: "Always pair with a \'X of N\' caption in mono slate"', () => {
   it("renders the caption in mono, in the muted slate", () => {
-    const { footer } = renderPaginated();
+    const { frame, footer } = renderPaginated();
     // The caption holds stock classes only (cinatra#5902): the retro
     // stylesheet gives the mono face.
     expect(retroAdditive("table-pagination")).toContain("font-family: var(--font-mono);");
@@ -138,14 +138,20 @@ describe('clause: "Always pair with a \'X of N\' caption in mono slate"', () => 
     // of the text.
     const caption = footer!.querySelector('[aria-live="polite"]');
     expect(caption!.textContent).toBe("1–1 of 2");
-    expect(caption!.className.split(/\s+/)).toContain("text-muted-foreground");
-    expect(footer!.className).not.toContain("text-muted-foreground");
+    // The whole list: a second colour, also for the dark theme alone, fails.
+    expect(caption!.className.split(/\s+/)).toEqual(["leading-none", "text-muted-foreground"]);
+    const muted = [frame, ...frame.querySelectorAll('[data-slot="table-pagination"], [data-slot="table-pagination"] *')]
+      .filter((element) => /(^|[\s:])text-muted-foreground/.test(element.getAttribute("class") ?? ""));
+    expect(muted).toEqual([caption]);
   });
 
   it("sets the caption at the 11px step the drawing gives mono metadata", () => {
     // The "Table" section's own clause for mono metadata is "IDs/times mono
     // 11px slate"; the caption is the same class of content.
-    expect(renderPaginated().footer!.className.split(/\s+/)).toContain("text-xs");
+    const { footer } = renderPaginated();
+    expect(footer!.className.split(/\s+/)).toContain("text-xs");
+    // The caption takes the step of the line: it holds no size of its own.
+    expect(footer!.querySelector('[aria-live="polite"]')!.className).not.toMatch(/(^|[\s:])text-(xs|sm|base|lg|micro|\[)/);
     expect(retroRemap("table-pagination", "text-xs")).toBe("font-size: 11px; line-height: var(--tw-leading, inherit);");
   });
 
@@ -168,9 +174,11 @@ describe('clause: "prev/next chevrons"', () => {
 
 describe("the composed surface reads as one panel", () => {
   it("wraps the table and its footer in a single bordered, rounded container", () => {
-    const { frame } = renderPaginated();
+    const { container, frame, footer } = renderPaginated();
+    expect(frame.contains(container.querySelector('[data-slot="table"]'))).toBe(true);
+    expect(frame.contains(footer)).toBe(true);
     expect(frame.className).toContain("rounded-md");
-    expect(frame.className).toContain("border");
+    expect(frame.className.split(/\s+/)).toContain("border");
     expect(frame.className).toContain("overflow-hidden");
   });
 
