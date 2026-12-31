@@ -1,9 +1,9 @@
 import "server-only";
-import { refuseRegistration } from "./outward-call-outcome";
 
 import type { PrimitiveDispatchTarget } from "@cinatra-ai/mcp-server/capability-plan";
 import {
   listExtensionMcpTools,
+  refuseRegistration,
   UNRESOLVED_EXTENSION_VERSION,
   type RegisteredExtensionMcpTool,
 } from "@/lib/extension-mcp-registry";

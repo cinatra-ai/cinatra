@@ -1398,7 +1398,7 @@ describe("the values a bound outward call takes from the released decision (cina
       });
 
       it("keeps the item used when the refusal could not be recorded", async () => {
-        const { recordPreDispatchRefusal } = await import("@/lib/outward-call-outcome");
+        const { recordPreDispatchRefusal } = await import("@/lib/extension-mcp-registry");
         const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
         const first = await consume(itemInput());
         h.fail = Error("offline");
@@ -1413,13 +1413,12 @@ describe("the values a bound outward call takes from the released decision (cina
       async function send(handler: () => unknown, live: boolean | "until the last read" = true) {
         const registry = await import("@/lib/extension-mcp-registry");
         const { dispatchAuthorizedExtensionPrimitive } = await import("@/lib/extension-authorized-dispatch");
-        const { observeOutwardCall } = await import("@/lib/outward-call-outcome");
         const first = await consume(itemInput());
         const registration = { name: BOUND_TOOL, packageName: boundAction.packageName, resolvedVersion: "1", handler };
         const listed = vi.spyOn(registry, "listExtensionMcpTools").mockReturnValue(live ? [registration] : []);
         if (live === "until the last read") listed.mockReturnValueOnce([registration]).mockReturnValue([]);
         try {
-          return await observeOutwardCall(first.recordOutcome)(() => dispatchAuthorizedExtensionPrimitive({
+          return await registry.observeOutwardCall(first.recordOutcome)(() => dispatchAuthorizedExtensionPrimitive({
             kind: "extension-default", name: BOUND_TOOL, packageName: boundAction.packageName, version: "1", registration }, ITEM));
         } finally {
           listed.mockRestore();

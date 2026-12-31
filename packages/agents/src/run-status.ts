@@ -1853,6 +1853,11 @@ export const PASSTHROUGH_STEP_REFUSALS: Readonly<Record<string, string>> = {
   action_release_on_earlier_reviews: "This release rests on a review of an earlier run, so a flow step cannot write with it.",
 };
 
+// The refusal of an item used before a retry of the failed run (cinatra#7272), and its sentence. The MCP boundary and the
+// passthrough both answer it; they live here because this module imports nothing.
+export const EARLIER_RELEASE = "action_already_used_in_run";
+export const SETTLED_ITEM = "This item was already sent, or sending it was tried, earlier in this run. It is settled. Do not call again for this item. It can be sent in a new run.";
+
 /** The sentence that answers a refused call of that road; the general one for a code without its own. */
 export function passthroughStepRefusalText(code: string): string {
   return Object.prototype.hasOwnProperty.call(PASSTHROUGH_STEP_REFUSALS, code) ? PASSTHROUGH_STEP_REFUSALS[code]! : RUN_ACTION_REFUSED;

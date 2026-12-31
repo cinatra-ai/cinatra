@@ -16,8 +16,7 @@
 // (`@/lib/passthrough-refusal`) answers it from its issues or with its fixed
 // sentence.
 
-import { RUN_ACTION_REFUSED, passthroughStepRefusalText as stepRefusalText } from "@cinatra-ai/agents/run-status";
-import { EARLIER_RELEASE, SETTLED_ITEM } from "@/lib/outward-call-outcome";
+import { EARLIER_RELEASE, RUN_ACTION_REFUSED, SETTLED_ITEM, passthroughStepRefusalText as stepRefusalText } from "@cinatra-ai/agents/run-status";
 import { carriesZodMarker } from "@/lib/passthrough-refusal";
 
 export { RUN_ACTION_REFUSED };

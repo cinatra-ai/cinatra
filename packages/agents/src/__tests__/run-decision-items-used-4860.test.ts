@@ -232,6 +232,17 @@ describe("which items of the run's released decision were used (cinatra#4860)", 
     ] });
   });
 
+  // Only the fallback is covered here: no writer leaves a current release without a generation after a retry.
+  it("reads a current release without a generation of its own as one of the run's current attempt (cinatra#7272)", async () => {
+    t.runs = [{ id: "run-1", orgId: "org-1", resetGeneration: 1 }];
+    t.decisions = [decisionRow(), decisionRow({ id: "decision-2", runGeneration: null,
+      createdAt: new Date("2026-12-01T10:00:00Z"), decidedAt: new Date("2026-12-01T10:01:00Z") })];
+    t.consumptions = [used(itemKey("decision-1", ITEMS[0]!), "2026-12-01T09:00:00Z",
+      { outcome: null, toolIdentity: { toolName: "example_send", subject: ITEMS[0], perItem: true } })];
+    expect(await readUsed()).toEqual({ decisionUsedWhole: false, items: [
+      { ...ITEMS[0], used: true }, { ...ITEMS[1], used: false }, { ...ITEMS[2], used: false }] });
+  });
+
   // The version that counts is the one that was sent, as in the call check: the corrected one where the card released one.
   it.each<[string, { at: string; as?: string }, { at: string; as?: string }, boolean]>([
     ["the recorded version, sent before", { at: "rev-1" }, { at: "rev-1" }, true],

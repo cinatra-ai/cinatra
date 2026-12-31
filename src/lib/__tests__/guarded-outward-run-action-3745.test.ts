@@ -754,8 +754,7 @@ describe("the guarded outward run action", () => {
 
   // cinatra#3745: WHAT IS AUTHORIZED IS WHAT RUNS, on every dispatch path. Registration A (not outward) is planned and
   // authorized; a same-version registration B that declares itself outward replaces it before the handler is taken.
-  // A's handler may run (it is what was checked), or the call is refused; B's handler never runs. These cases use the
-  // real host ctx and registries, the real replayed config and recording server, the real edge-bound resolution, the
+  // The call is refused, and neither handler runs. These cases use the real host ctx and registries, the real replayed config and recording server, the real edge-bound resolution, the
   // real pinned dispatch, the real self-invoker and the real boundary.
   describe("what is authorized is what runs", () => {
     const SWAPPED = "example_swapped_tool";
@@ -824,15 +823,15 @@ describe("the guarded outward run action", () => {
       installs.rows.clear();
     });
 
-    it("the runtime server's default dispatch runs the planned registration A, never B", async () => {
+    it("the runtime server's default dispatch refuses when the default registration was replaced", async () => {
       const ran: string[] = [];
       const a = registerDefault("A", ran, false);
       const call = await runtimeCall((input) => dispatchPlannedExtensionMcpTool({ expected: "default", tool: a }, input),
         config(a, "extension-default", VERSION));
       registerDefault("B", ran, true);
-      const result = await call();
-      expect(result.isError).toBeFalsy();
-      expect(ran).toEqual(["A"]);
+      const outcome = await call().catch((e: unknown) => e);
+      expect(ran).toEqual([]);
+      expect(outcome).toMatchObject({ code: "EDGE_BOUND_NOT_REGISTERED" });
       expect(store.consume).not.toHaveBeenCalled();
     });
 

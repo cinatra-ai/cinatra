@@ -15,6 +15,8 @@ import "server-only";
 // per-process singleton, anchored on a namespaced+versioned `Symbol.for(...)` key
 // (same pattern as the email/social connector registries).
 
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import { z } from "zod";
 import type { HostMcpToolRegistration, DelegatedChatToolClass } from "@cinatra-ai/sdk-extensions";
 import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
@@ -623,3 +625,49 @@ export const HOST_SELF_PRIMITIVE_IDENTITY: HostPrimitiveIdentity = {
   packageName: HOST_PRIMITIVE_OWNER_PACKAGE,
   version: HOST_PRIMITIVE_RELEASE_VERSION,
 };
+
+// ---------------------------------------------------------------------------
+// WHAT STOPPED A CALL BEFORE ITS HANDLER (cinatra#7272). One admitted outward call is watched from here: a refusal
+// raised before the tool's handler was entered is recorded, so the item of that call may go out after a retry.
+// ---------------------------------------------------------------------------
+export type OutcomeWriter = () => Promise<void>;
+export type ObserveCall = <T>(invoke: () => T | Promise<T>) => Promise<T>;
+
+// Boot and route bundles must see the same registration check.
+type Check = { refused: boolean };
+const key = Symbol.for("@cinatra-ai/host:outward-registration-als/v1");
+const shared = globalThis as typeof globalThis & { [key]?: AsyncLocalStorage<Check | undefined> };
+const registration = shared[key] ??= new AsyncLocalStorage<Check | undefined>();
+
+export function refuseRegistration(error: Error): never {
+  const check = registration.getStore();
+  if (check) check.refused = true;
+  throw error;
+}
+
+/** Runs the tool's handler outside the check: what it calls and throws never counts as a refusal before it ran. */
+export function runRegisteredHandler<T>(invoke: () => T | Promise<T>): Promise<T> {
+  return registration.run(undefined, async () => invoke());
+}
+
+export async function recordPreDispatchRefusal(write: OutcomeWriter | undefined) {
+  try {
+    await write?.();
+  } catch {
+    console.warn("[publish-decision] Could not record the pre-dispatch refusal.");
+  }
+}
+
+/** Runs one admitted call. Only a refusal raised before the tool's handler was entered is recorded; whatever happens
+ *  from the handler on, also inside a call the handler makes, leaves the use counted. */
+export function observeOutwardCall(write: OutcomeWriter): ObserveCall {
+  return async (invoke) => {
+    const check: Check = { refused: false };
+    try {
+      return await registration.run(check, invoke);
+    } catch (error) {
+      if (check.refused) await recordPreDispatchRefusal(write);
+      throw error;
+    }
+  };
+}
