@@ -12,7 +12,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 //     (the sealed-room contract);
 //   * the thread/grant check is the generalized G2 decision over the
 //     structured store (cross-user / cross-org / ownerless / cross-bound all
-//     404-hide; owner / participant / admin pass);
+//     404-hide; a personal thread: its owner and its assistant pass);
 //   * the assistant-level mcp.enabled/restriction target policy gates
 //     addressability input-time;
 //   * runtime-config resolution is handle-generic (P1.3): a principal with a
@@ -30,7 +30,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 //   * the delegated-chat policy DENIES all three tools (the epic's open
 //     decision, resolved as an intentional deny — no CarveOut, no rename).
 // The REAL mcpRequestContextStorage carries the frame, and the REAL pure
-// decision (evaluateAssistantThreadAccess) + the REAL zod schemas run unmocked.
+// decision (evaluateChatThreadAccess) + the REAL zod schemas run unmocked.
 
 const mocks = vi.hoisted(() => {
   const cinatraConfig = {
@@ -47,7 +47,6 @@ const mocks = vi.hoisted(() => {
     createAssistantThread: vi.fn(),
     freezeAssistantThreadAssignmentScopeIfAbsent: vi.fn(),
     getAssistantThread: vi.fn(),
-    listAssistantThreadsForOrg: vi.fn(),
     listAssistantThreadsForOrgVisibleTo: vi.fn(),
     appendAssistantTurn: vi.fn(),
     updateAssistantTurn: vi.fn(),
@@ -73,7 +72,6 @@ vi.mock("@/lib/assistant-thread-store", () => ({
   createAssistantThread: mocks.createAssistantThread,
   freezeAssistantThreadAssignmentScopeIfAbsent: mocks.freezeAssistantThreadAssignmentScopeIfAbsent,
   getAssistantThread: mocks.getAssistantThread,
-  listAssistantThreadsForOrg: mocks.listAssistantThreadsForOrg,
   listAssistantThreadsForOrgVisibleTo: mocks.listAssistantThreadsForOrgVisibleTo,
   appendAssistantTurn: mocks.appendAssistantTurn,
   updateAssistantTurn: mocks.updateAssistantTurn,
@@ -198,7 +196,6 @@ beforeEach(() => {
     return map;
   });
   mocks.getAssistantThread.mockReturnValue(null);
-  mocks.listAssistantThreadsForOrg.mockReturnValue([]);
   mocks.listAssistantThreadsForOrgVisibleTo.mockReturnValue([]);
   mocks.listAssistantTurns.mockReturnValue([]);
   mocks.touchAssistantThread.mockReturnValue(undefined);
@@ -405,6 +402,17 @@ describe("404-hide parity", () => {
     expect(member.code).toBe("NOT_FOUND");
     const admin = await call("assistant_thread_get", { threadId: "thread-1" }, adminFrame);
     expect(admin.status).toBe("ok");
+  });
+
+  it("a personal thread is its owner's, whatever the role of the caller", async () => {
+    mocks.getAssistantThread.mockReturnValue(thread());
+    for (const [tool, input, status] of [
+      ["assistant_thread_get", { threadId: "thread-1" }, "ok"],
+      ["assistant_send", { handle: "cinatra", threadId: "thread-1", message: "hi" }, "completed"],
+    ] as const) {
+      expect((await call(tool, input, memberFrame)).status).toBe(status);
+      expect((await call(tool, input, adminFrame)).code).toBe("NOT_FOUND");
+    }
   });
 
   it("denies a thread bound to a DIFFERENT assistant principal for the requested handle", async () => {
@@ -737,7 +745,7 @@ describe("assistant_send", () => {
 // ── assistant_thread_list / assistant_thread_get ─────────────────────────────
 
 describe("assistant_thread_list", () => {
-  it("lists via the store-side VISIBILITY predicate for non-admins and re-filters per row", async () => {
+  it("lists via the store-side VISIBILITY predicate and re-filters per row", async () => {
     // The store-side predicate already excludes foreign rows in production;
     // the mock returns one anyway to prove the pure decision re-filters it
     // (defense-in-depth against predicate drift).
@@ -750,19 +758,20 @@ describe("assistant_thread_list", () => {
     const threads = out.threads as Array<Record<string, unknown>>;
     expect(threads.map((t) => t.threadId)).toEqual(["mine"]);
     expect(threads[0].assistantHandle).toBe("cinatra");
-    // Non-admins page through the store-side owner/participant predicate so a
-    // newer foreign thread can never crowd a visible one out of the page
-    // (codex round-1 #1); admins keep the org-wide read.
-    expect(mocks.listAssistantThreadsForOrgVisibleTo).toHaveBeenCalledWith(ORG, USER, 50);
-    expect(mocks.listAssistantThreadsForOrg).not.toHaveBeenCalled();
+    // The store-side predicate keeps newer foreign threads out of the page.
+    expect(mocks.listAssistantThreadsForOrgVisibleTo).toHaveBeenCalledWith(ORG, { userId: USER, isPlatformAdmin: false }, 50);
   });
 
-  it("admins list the org-wide window", async () => {
-    mocks.listAssistantThreadsForOrg.mockReturnValue([thread({ id: "any" })]);
+  it("a platform admin lists their own threads and those without an owner", async () => {
+    mocks.listAssistantThreadsForOrgVisibleTo.mockReturnValue([
+      thread({ id: "own", ownerUserId: adminFrame.userId }),
+      thread({ id: "ownerless", ownerUserId: null }),
+      thread({ id: "personal" }),
+    ]);
     const out = await call("assistant_thread_list", {}, adminFrame);
     expect(out.status).toBe("ok");
-    expect(mocks.listAssistantThreadsForOrg).toHaveBeenCalledWith(ORG, 50);
-    expect(mocks.listAssistantThreadsForOrgVisibleTo).not.toHaveBeenCalled();
+    expect((out.threads as Array<Record<string, unknown>> | undefined)?.map((t) => t.threadId)).toEqual(["own", "ownerless"]);
+    expect(mocks.listAssistantThreadsForOrgVisibleTo).toHaveBeenCalledWith(ORG, { userId: adminFrame.userId, isPlatformAdmin: true }, 50);
   });
 });
 

@@ -572,8 +572,14 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
         } else releaseUsedByRoute = true;
       }
     }
+    // cinatra#3745: a connector's declared tool gets the person of the run and the connector instance the run is bound
+    // to, as a call of the run's model does; the connector's own check of the right to that instance decides. Without
+    // a bound instance, and for every other tool, the frame carries no such actor.
+    const runCallActor = declaredStep !== null && verifiedExecutedSource && run.connectorInstanceBinding
+      ? await (await import("@/lib/run-held-call-frame")).resolveRunCallActor(run, verifiedExecutedSource) : null;
     return await mcpRequestContextStorage.run({ runId: binding.runId,
       userId: run.runBy ?? undefined, orgId: run.orgId,
+      ...(runCallActor ? { delegatedActor: runCallActor } : {}),
       ...(run.oboCeiling ? { oboCeiling: run.oboCeiling } : {}),
       ...(verifiedStepId ? { verifiedStepId } : {}),
       ...(verifiedExecutedSource ? { verifiedExecutedSource } : {}),
