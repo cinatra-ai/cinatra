@@ -1102,6 +1102,9 @@ export const agentRunPublishDecisions = cinatraSchema.table("agent_run_publish_d
   // of recorded revision id to shown revision id, written in the releasing UPDATE and never changed. The send reads the
   // shown revision's text. null = every item was allowed at its recorded revision, or not released.
   releasedItems:  text("released_items"),
+  // cinatra#6469: set only on the decision of a stop for the calls an AI step left for a person: the leg of the run that
+  // stopped. null = the decision of a publishing step. Only this tells the two apart: names and values can be an author's.
+  heldCallsLeg:   integer("held_calls_leg"),
 }, (t) => ({
   parkUniq: uniqueIndex("agent_run_publish_decisions_park_uniq").on(t.runId, t.nodeId, t.gateTaskId),
   dueIdx:   index("agent_run_publish_decisions_due_idx").on(t.expiresAt).where(sql`status = 'parked'`),
@@ -1500,6 +1503,8 @@ export const agentRunHitlPrompts = cinatraSchema.table("agent_run_hitl_prompts",
   submittedValues: jsonb("submitted_values").$type<Record<string, unknown> | null>(),
   schemaSnapshot: jsonb("schema_snapshot").$type<Record<string, unknown> | null>(),
   dispatchReceipt: jsonb("dispatch_receipt").$type<Record<string, unknown> | null>(),
+  // cinatra#6472 — who gave the answer, set by the entry it came in through. Null counts as no person.
+  answeredBy: text("answered_by").$type<"person" | "service">(),
 }, (t) => ({
   runIdAgentIdx: index("agent_run_hitl_prompts_run_id_agent_idx").on(t.runId, t.agentId),
 }));

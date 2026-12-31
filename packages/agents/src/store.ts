@@ -2310,6 +2310,7 @@ export async function updateAgentRunAuthPolicy(
 }
 
 export { writeAgentTemplateAccessPolicy } from "./store-agent-template-policy";
+export { addRunOwner, removeRunOwner, removeRunStarter } from "./store-run-owners";
 
 // ---------------------------------------------------------------------------
 // run_co_owners DAO — extracted to `./run-co-owners-store` (cinatra#2569).
@@ -2323,7 +2324,6 @@ export {
   resolveRunCoOwnerUserIds,
   addRunCoOwner,
   removeRunCoOwner,
-  clearRunRunBy,
   type RunCoOwnerRecord,
 } from "./run-co-owners-store";
 

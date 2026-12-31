@@ -302,7 +302,8 @@ with its own renderer ids). The list landed with these
 removing issues: cinatra#5291 (the list picker), cinatra#3470 (the list
 curator's review steps), cinatra#5444 (the email output steps that the mid-run
 classification and the run panel find by the id suffix `:output` or `-output`) and cinatra#5445
-(the setup form step found by the id suffix `:setup-form`). The test is
+(the setup form step found by the id suffix `:setup-form`). The special cases of the
+list picker and of the list curator's review steps have left the application since. The test is
 `__tests__/host-display-floor-special-cases.test.mjs` (root suite).
 
 Stated limits: the list holds the items of the step kind reading only, so a

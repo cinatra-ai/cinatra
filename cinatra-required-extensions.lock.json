@@ -124,9 +124,9 @@
     {
       "packageName": "@cinatra-ai/lint-policy-agent",
       "repo": "cinatra-ai/lint-policy-agent",
-      "resolvedSha": "434534d4eec2c499be798217eb80e971d7e9ad7e",
+      "resolvedSha": "79a4dacb30aa6b06b0f45f1f01784baae6243c82",
       "packageVersion": "0.1.2",
-      "treeSha256": "4ec7c606c4b0432e6747b2d00be8246ec50a63b99ff5c50cd0ed5e4ed712db3f"
+      "treeSha256": "5d3d7b7d382e3c90f6a1f2c19eeff66e230743a37f425bf882d64d1457fce4f2"
     },
     {
       "packageName": "@cinatra-ai/llm-provider-price-list-connector",
