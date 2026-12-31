@@ -33,9 +33,9 @@ const decisions = vi.hoisted(() => ({
 }));
 // cinatra#5203: the card's rows and the items answer are the store's own (real); a decision with no artifacts row reads nothing.
 // cinatra#7468: the revisions a corrected item stands at; unset, the store's own item readings answer. `sent`: whether
-// the step sends the text of the released revision.
-const corrected = vi.hoisted(() => ({ versions: null as Record<string, string> | null, sent: true }));
-vi.mock("../publish-item-versions", () => ({ publishStepSendsReleasedText: async () => corrected.sent }));
+// the step's call would go through with them.
+const corrected = vi.hoisted(() => ({ versions: null as Record<string, string> | null, sendable: null as Record<string, string> | null, sent: true }));
+vi.mock("../publish-item-versions", () => ({ readShownItemVersions: async () => (corrected.sent ? (corrected.sendable ?? corrected.versions ?? {}) : {}) }));
 vi.mock("../publish-decision-store", async (importOriginal) => {
   const real = await importOriginal<typeof import("../publish-decision-store")>();
   return {
@@ -162,6 +162,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   corrected.versions = null;
   corrected.sent = true;
+  corrected.sendable = null;
   for (const m of [storeMock.readAgentRunById, storeMock.readAgentTemplateById, storeMock.transitionRunStatus,
     decisions.decide, decisions.readOpenDecisionForRun, decisions.readLatestDecisionForRun, sendWayflowResume,
     enforceRunAccess, resolveOrgRoleForUser, assertAgentRunDispatchAuthorized, resolveLatestWayflowGateTaskId,
@@ -1247,12 +1248,20 @@ describe("Allow of a card that shows a person's correction (cinatra#7468)", () =
     expect(decisions.decide).toHaveBeenCalledWith("d1", expect.objectContaining({ to: "released", releasedItems: { "rev-1": "rev-2" } }), TX);
   });
 
-  it("releases nothing where the step does not send the text of the released revision", async () => {
+  it("releases nothing where the step's call would not go through", async () => {
     corrected.sent = false;
     reviewSeam.releaserMayReadArtifacts.mockResolvedValueOnce(true);
     expect(await allow()).toMatchObject({ ok: false, code: "publish_decision_items_not_shown" });
     expect(decisions.decide).not.toHaveBeenCalled();
     expect(sendWayflowResume).not.toHaveBeenCalled();
+  });
+
+  it("releases nothing when the item was saved again after the call was found to go through", async () => {
+    // What was found sendable is an older correction; the card names the newer one.
+    corrected.sendable = { "rev-1": "rev-1b" };
+    reviewSeam.releaserMayReadArtifacts.mockResolvedValueOnce(true);
+    expect(await allow()).toMatchObject({ ok: false, code: "publish_decision_items_not_shown" });
+    expect(decisions.decide).not.toHaveBeenCalled();
   });
 
   it("releases nothing for a person who may not read the item", async () => {

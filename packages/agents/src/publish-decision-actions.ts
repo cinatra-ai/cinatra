@@ -5,6 +5,8 @@ import "server-only";
 // its own (cinatra#6437: a decision waits for a person without end). Every resume road refuses a
 // run whose newest decision is not released.
 
+import { isDeepStrictEqual } from "node:util";
+
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { verifyGateNodeClaim } from "@/lib/agent-run-token";
@@ -33,7 +35,7 @@ import {
   type PublishReleaseBasis,
 } from "./publish-decision-store";
 import { publishRowKind, publishTargetsAt, type PublishItemVersions } from "./publish-decision-card";
-import { publishStepSendsReleasedText } from "./publish-item-versions";
+import { readShownItemVersions } from "./publish-item-versions";
 import { normalizeReviewTargets } from "@/lib/artifacts/artifact-review-target";
 import { publishItemVersionsKey } from "@/lib/lifecycle/lifecycle-card-ref";
 import {
@@ -755,8 +757,8 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
       }
       const shown = input.shownVersions ?? {};
       const asRecorded = !Array.isArray(target.declaredRows) || answeredAsShown(target.declaredRows, target.surfacedValues, {}, shown);
-      // cinatra#7468: an open decision moves to a corrected revision only where the step sends that revision's text.
-      const sendsReleasedText = !asRecorded && open !== null && (await publishStepSendsReleasedText(run.id, target.nodeId));
+      // cinatra#7468: an open decision moves to corrected revisions only where the step's call would go through with them.
+      const sendable = asRecorded || !open ? {} : await readShownItemVersions(run.orgId, target);
       // cinatra#4762: the review fence is read again under the claim, and the release is written in the SAME transaction
       // as that read, under the run row's lock (withRunRowLock): no output of the run is in flight while it runs, so an
       // output of the attempt begun after the park is either committed and seen here (and refuses the Publish) or begins
@@ -782,7 +784,9 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
         // cinatra#7468: an item a person corrected stands at the corrected revision. The Allow lands on the revisions the
         // card showed and on no other. They are read, under the revision writers' locks, only when the card named others
         // than the recorded ones; a recorded one that was replaced since is refused by the items check below.
-        const standing = asRecorded || (open && !sendsReleasedText) ? {} : await readPublishItemVersions(run.orgId, target, tx);
+        // An open decision stands there only when they are the ones just found sendable.
+        const latest = asRecorded ? {} : await readPublishItemVersions(run.orgId, target, tx);
+        const standing = !open || isDeepStrictEqual(latest, sendable) ? latest : {};
         if (!answeredAsShown(declared, target.surfacedValues, standing, shown)) return ITEMS_NOT_SHOWN;
         if (!answerOn) {
           const current = await decisionRevisionsCurrent(run.orgId, target, tx, standing);

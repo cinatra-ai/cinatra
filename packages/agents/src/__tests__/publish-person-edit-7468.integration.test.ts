@@ -29,7 +29,7 @@ vi.mock("@/lib/artifacts/artifact-representation-text", () => ({
 const tool = vi.hoisted(() => ({ sendsReleasedText: true }));
 vi.mock("@/lib/extension-self-mcp", async (original) => ({ ...(await original<object>()),
   readRunToolStatements: async () => ({ onlyReads: false, declaredOutward: { subject: { artifactId: "itemId", representationRevisionId: "revisionId" },
-    ...(tool.sendsReleasedText ? { bind: { fromRow: {}, revisionText: "body" } } : {}) } }) }));
+    ...(tool.sendsReleasedText ? { bind: { fromRow: { heading: { input: "title" } }, revisionText: "body" } } : {}) } }) }));
 
 const TEST_SCHEMA = "cinatra_test_person_edit_7468";
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
@@ -280,6 +280,24 @@ describe.skipIf(!HAS_DB)("an edit made before the answer", () => {
     } finally {
       slot.__cinatraArtifactReviewGateSeam = bound;
     }
+  }, 30_000);
+
+  // The call refuses an item the decision lists twice, so its correction is not shown and no Allow releases it.
+  it.each<[string, (item: object) => { declaredRows: object[]; values: object }]>([
+    ["twice in one row", (item) => ({ declaredRows: [...rows], values: { title: "A title", emailBodies: [item, item] } })],
+    ["in two rows", (item) => ({ declaredRows: [...rows, { label: "Copy", kind: "artifacts", input: "copies" }], values: { title: "A title", emailBodies: [item], copies: [item] } })],
+  ])("is not shown for an item listed %s, and cannot be allowed", async (_name, listed) => {
+    const run = await seedRun();
+    const { declaredRows, values } = listed({ artifactId: run.item.itemId, representationRevisionId: run.item.revisionId });
+    await admin.query(`UPDATE ${S}."agent_run_publish_decisions" SET surfaced_values = $2, declared_rows = $3 WHERE id = $1`,
+      [run.decision, JSON.stringify(values), JSON.stringify(declaredRows)]);
+    await personSaves(run);
+    const shown = await card(run);
+    expect(await drawn(run, shown.ref)).toBeNull();
+    const refsShown = shown.state.rows.flatMap((r) => (r.kind === "artifacts" && r.ref !== null ? [r.ref] : []));
+    expect(await core.decidePublishDecisionCardForActor({ runId: run.id, decisionId: run.decision, answer: "approve", shown: refsShown }, WHO)).toBe("reread");
+    expect(await statusOf(run)).toBe("parked");
+    expect(await sends(run)).toBe(0);
   }, 30_000);
 
   it("does not release the correction of an item the person answering may not read", async () => {

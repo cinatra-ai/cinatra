@@ -4,10 +4,13 @@ import "server-only";
 // WHICH REVISION A PUBLISH CARD SHOWS OF EACH ITEM (cinatra#7468). A revision a person saved after the review is shown,
 // and can be allowed, only where the step really sends it: the tools the step may call state in their own registration
 // that the host reads the text they send from the released revision (`outward.bind.revisionText`). For every other step
-// the card stays at the recorded revisions, so no card offers an Allow that the call would refuse.
+// the card stays at the recorded revisions. The same holds for a card whose items the call would refuse for another reason
+// (an item listed twice, a missing value, a text that cannot be sent): no corrected card offers an Allow that the call
+// would refuse.
 // ---------------------------------------------------------------------------
 
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
+import type { PlannedOutwardDeclaration } from "@cinatra-ai/mcp-server/capability-plan";
 
 import type { ActorRoleHints } from "./auth-policy";
 import { publishRowTargets } from "./declared-review-pause";
@@ -18,42 +21,54 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
- * True only when the publishing step `nodeId` of the run's bound graph is one step that names its tools, at least one
- * of them sends the text of the released revision, and every other one only reads. The tools are read from the
- * registrations that serve this run; none is named here. Anything that cannot be read is false.
+ * What the sending tools of the publishing step `nodeId` of the run's bound graph declare: the step is one step that
+ * names its tools, at least one of them sends the text of the released revision, and every other one only reads. Empty
+ * for every other step, and for one that cannot be read. The tools are read from the registrations that serve this
+ * run; none is named here.
  */
-export async function publishStepSendsReleasedText(runId: string, nodeId: string): Promise<boolean> {
+async function readReleasedTextSends(runId: string, nodeId: string): Promise<PlannedOutwardDeclaration[]> {
   try {
     const source = await readRunBoundGraph(runId);
-    if (source === null) return false;
+    if (source === null) return [];
     const document: unknown = JSON.parse(source);
     const components = isObject(document) ? document.$referenced_components : null;
     const node = isObject(components) && Object.hasOwn(components, nodeId) ? components[nodeId] : null;
     // A node that holds steps of its own, or that calls another agent, is not read here.
-    if (!isObject(node) || node.component_type !== "ApiNode" || typeof node.id !== "string") return false;
-    const { findPublishingAncestor } = await import("./validate-oas-runtime-invariants");
-    const holder = findPublishingAncestor(document, node.id);
-    if (holder.kind !== "resolved" || holder.nodeId !== nodeId) return false;
+    if (!isObject(node) || node.component_type !== "ApiNode" || typeof node.id !== "string") return [];
+    // The call's own reading of the step whose decision it needs; it throws for a step no call is served for.
+    const { readDecisionNode } = await import("./run-action-decision-consumption");
+    if (readDecisionNode(source, node.id) !== nodeId) return [];
     const { readTrustedStepToolDeclaration } = await import("./agent-run-serde");
     const step = readTrustedStepToolDeclaration(source, node.id);
-    if (step.kind !== "declared") return false;
+    if (step.kind !== "declared") return [];
     const { readRunToolStatements } = await import("@/lib/extension-self-mcp");
-    let sends = false;
+    const sends: PlannedOutwardDeclaration[] = [];
     for (const tool of step.tools) {
       const stated = await readRunToolStatements(tool, runId);
-      if (stated === null) return false;
-      if (typeof stated.declaredOutward?.bind?.revisionText === "string") sends = true;
-      else if (!stated.onlyReads) return false;
+      if (stated === null) return [];
+      const outward = stated.declaredOutward;
+      if (outward && typeof outward.bind?.revisionText === "string") sends.push(outward);
+      else if (!stated.onlyReads) return [];
     }
     return sends;
   } catch {
-    return false;
+    return [];
   }
 }
 
-type ShownDecision = Pick<PublishDecisionRow, "runId" | "nodeId" | "status" | "declaredRows" | "surfacedValues" | "releasedItems">;
+type ShownDecision = Pick<PublishDecisionRow, "orgId" | "runId" | "nodeId" | "status" | "declaredRows" | "surfacedValues" | "releasedItems">;
 
-/** The revisions the card of this decision shows its items at: see readPublishItemVersions and the rule above. */
+/** The items the decision's artifacts rows record, row by row. */
+const recordedItems = (decision: ShownDecision) => (decision.declaredRows ?? []).flatMap((row) => {
+  const targets = publishRowKind(row) === "artifacts" ? publishRowTargets(decision.surfacedValues, row.input) : undefined;
+  return targets?.ok ? targets.targets : [];
+});
+
+/**
+ * The revisions the card of this decision shows its items at (readPublishItemVersions). A waiting card moves only when
+ * the step's call would go through for every item on it, each at the revision shown: every sending tool of the step is
+ * asked with the checks its call runs (boundRunCallCanBeFilled). Else it stays at the recorded revisions.
+ */
 export async function readShownItemVersions(
   orgId: string,
   decision: ShownDecision,
@@ -61,7 +76,19 @@ export async function readShownItemVersions(
   const versions = await readPublishItemVersions(orgId, decision);
   // An answered card stands at what its release recorded.
   if (decision.status !== "parked" || Object.keys(versions).length === 0) return versions;
-  return (await publishStepSendsReleasedText(decision.runId, decision.nodeId)) ? versions : {};
+  // The call is refused under a decision that names no organization, or another one.
+  if (decision.orgId !== orgId) return {};
+  const sends = await readReleasedTextSends(decision.runId, decision.nodeId);
+  if (sends.length === 0) return {};
+  const { boundRunCallCanBeFilled } = await import("@/lib/extension-host-context");
+  for (const subject of recordedItems(decision)) {
+    const recorded = subject.representationRevisionId;
+    const textRevision = Object.hasOwn(versions, recorded) ? versions[recorded]! : recorded;
+    for (const outward of sends) {
+      if (!(await boundRunCallCanBeFilled({ orgId, outward, decision, subject, textRevision }))) return {};
+    }
+  }
+  return versions;
 }
 
 /**
@@ -85,11 +112,7 @@ export async function readShownItemVersionsFor(
     ]);
     const actor = buildActorContextFromPrimitive(who.actor, orgId, who.roleHints);
     const open = decision.status === "parked" ? readArtifactForDetail : readArtifactForSettledReview;
-    const items = (decision.declaredRows ?? []).flatMap((row) => {
-      const targets = publishRowKind(row) === "artifacts" ? publishRowTargets(decision.surfacedValues, row.input) : undefined;
-      return targets?.ok ? targets.targets : [];
-    });
-    const ids = [...new Set(items.map((item) => item.artifactId))];
+    const ids = [...new Set(recordedItems(decision).map((item) => item.artifactId))];
     return ids.every((artifactId) => open({ artifactId, orgId, actor }).kind === "ok") ? versions : {};
   } catch {
     return {};

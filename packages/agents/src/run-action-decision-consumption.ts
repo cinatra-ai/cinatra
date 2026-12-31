@@ -219,7 +219,7 @@ function rowsReleasingSubject(decision: PublishDecisionRow, subject: RunActionSu
  *  than one, or it declares no publication, and when the step declares `metadata.cinatra.optional` or sits inside a node
  *  that does (cinatra#6415: a step that acts outward is never one a run may carry on past when it fails; the compile
  *  refuses such a flow, and this is the call's own refusal of a bound graph that still holds one). */
-function readDecisionNode(source: string, stepId: string): string {
+export function readDecisionNode(source: string, stepId: string): string {
   let document: unknown;
   try { document = JSON.parse(source); } catch { return refuse("action_decision_node_unresolved"); }
   const ancestor = findPublishingAncestor(document, stepId);
