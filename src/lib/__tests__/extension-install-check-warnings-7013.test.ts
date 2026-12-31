@@ -12,6 +12,17 @@ import * as tar from "tar";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** What stands in for the look for warnings (the call that leaves no rule out); the refusing call always runs as it is. */
+// The entry of a package at which the file system fails, by the function that reads it.
+const broken = vi.hoisted(() => ({ lstat: "", readdir: "" }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  const failing = (name: "lstat" | "readdir") => async (...args: [string]) => {
+    if (broken[name] && String(args[0]).endsWith(broken[name])) throw Object.assign(new Error("made-up failure"), { code: "EIO", path: args[0] });
+    return (real[name] as (...args: unknown[]) => unknown)(...args);
+  };
+  const changed = { ...real, lstat: failing("lstat"), readdir: failing("readdir") };
+  return { ...changed, default: changed };
+});
 const second = vi.hoisted(() => ({ run: null as null | ((tree: { readText: (path: string) => string }) => unknown) }));
 vi.mock("../../../packages/extensions/check/src/index.mjs", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../../packages/extensions/check/src/index.mjs")>();
@@ -34,6 +45,7 @@ type Manifest = { name: string; version: string; license?: string; cinatra: Reco
 const root = mkdtempSync(join(tmpdir(), "check-warnings-"));
 beforeEach(() => {
   second.run = null;
+  Object.assign(broken, { lstat: "", readdir: "" });
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
@@ -351,6 +363,20 @@ describe("the server log", () => {
     make(join(storeDir, "package.json"));
     expect(await installCheckWarnings({ storeDir, packageName: NAME, packageVersion: "0.1.0" })).toEqual({ state: "could-not-run" });
     expect(output.ofTheCheck()).toEqual([`${LINE}could not run at package.json; this is no clean result`]);
+  });
+
+  // red-first-expect: expected [] to deeply equal
+  it.each([
+    ["file", { lstat: "/src/a.mjs" }, "src/a.mjs"],
+    ["folder", { readdir: "/src" }, "src"],
+  ])("names the %s that cannot be listed", async (_what, at, path) => {
+    const storeDir = mkdtempSync(join(root, "listed-"));
+    mkdirSync(join(storeDir, "src"));
+    writeFileSync(join(storeDir, "package.json"), "{}");
+    writeFileSync(join(storeDir, "src/a.mjs"), "");
+    Object.assign(broken, at);
+    expect(await installCheckWarnings({ storeDir, packageName: NAME, packageVersion: "0.1.0" })).toEqual({ state: "could-not-run" });
+    expect(output.ofTheCheck()).toEqual([`${LINE}could not run at ${path}; this is no clean result`]);
   });
 
   // red-first-expect: expected [] to deeply equal

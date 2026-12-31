@@ -193,6 +193,9 @@ export class KindRoleRuleError extends Error {
   }
 }
 
+/** What fails at an entry of the package says its path there. The file system says the path in the store, and JSON says none. */
+const failedAt = (rel: string, failure: unknown) => Object.assign(failure as Error, { file: rel });
+
 /**
  * The regular files at and below `rel`, added to `out`. Every failure to read an
  * entry ends the check, so the install is refused. One list is filled file by
@@ -200,14 +203,17 @@ export class KindRoleRuleError extends Error {
  * folder.
  */
 async function regularFilesUnder(storeDir: string, rel: string, sizes: Map<string, number>, out: string[] = []): Promise<string[]> {
-  const st = await lstat(path.join(storeDir, rel));
+  const read = <T>(entry: Promise<T>) => entry.catch((err: unknown): never => {
+    throw rel ? failedAt(rel, err) : err;
+  });
+  const st = await read(lstat(path.join(storeDir, rel)));
   if (st.isFile()) {
     sizes.set(rel, st.size);
     out.push(rel);
     return out;
   }
   if (!st.isDirectory()) return out;
-  for (const e of await readdir(path.join(storeDir, rel), { withFileTypes: true })) {
+  for (const e of await read(readdir(path.join(storeDir, rel), { withFileTypes: true }))) {
     await regularFilesUnder(storeDir, rel ? `${rel}/${e.name}` : e.name, sizes, out);
   }
   return out;
@@ -264,8 +270,6 @@ async function readStorePackage(storeDir: string, expectedKind?: string, wholeTr
     opened.add(rel);
     if (bytesOpened > mostBytes) throw (tooLarge ??= Object.assign(new Error("the files of the package are too large for this reading"), { file: rel }));
   };
-  // What fails at a file says its path in the package. The file system says the path in the store, and JSON says none.
-  const failedAt = (rel: string, failure: unknown) => Object.assign(failure as Error, { file: rel });
   let raw: string;
   let pkg;
   try {
@@ -426,7 +430,7 @@ const MOST_BYTES_OPENED = 4 * 1024 * 1024;
  * says what the check found, not that the package is there: a later step can still refuse it.
  */
 export async function installCheckWarnings(input: { storeDir: string; packageName: string; packageVersion?: string; expectedKind?: string; wholeTree?: boolean }): Promise<InstallCheckWarnings> {
-  const checked: CheckedPackage = { name: input.packageName, version: input.packageVersion, files: new Set(["package.json"]) };
+  const checked: CheckedPackage = { name: input.packageName, version: input.packageVersion, files: new Set() };
   let store: Awaited<ReturnType<typeof readStorePackage>> = null;
   try {
     store = await readStorePackage(input.storeDir, input.expectedKind, input.wholeTree, MOST_BYTES_OPENED);
@@ -442,6 +446,8 @@ export async function installCheckWarnings(input: { storeDir: string; packageNam
     for (const warning of warnings) if (!FILE_LIMITS.has(warning.rule)) logCheckWarning(checked, warning);
     return { state: "checked", warnings };
   } catch (thrown) {
+    // Until the files are listed only the reading of them can fail, and the path it says is one it read.
+    if (store === null) checked.files = new Set([(thrown as { file: string }).file]);
     // A rule can give a failure of its own for the file that was not opened.
     logCheckNotRun(checked, store?.tooLarge() ?? thrown);
     return { state: "could-not-run" };
