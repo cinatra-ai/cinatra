@@ -39,6 +39,7 @@ vi.mock("../chat-routing", () => ({
   applyExternalMentionsToMessages: vi.fn((prev: unknown) => prev),
 }));
 
+import { resolveMessageRouting } from "../actions";
 import { editAndResend, type EditAndResendDeps } from "../message-edit-flow";
 import { createTurnStreamRegistry } from "../turn-stream-registry";
 import type { UiMessage as Message } from "../types";
@@ -113,6 +114,16 @@ describe("editAndResend names a turn that is in NEITHER source", () => {
     // The posted transcript is still the truncation itself — the intent names
     // the turn, it does not resurrect it.
     expect((saved[0].messages as Message[]).map((m) => m.id)).toEqual(["u1", "a1", "gen-1"]);
+  });
+
+  it("asks who answers the saved message, and no message that it removed", async () => {
+    // red-first-expect: to deeply equal
+    vi.mocked(resolveMessageRouting).mockClear();
+    await editAndResend(deps({ removableTurnIds: () => ["a-slack"] }), "u2", "edited");
+    const { messages, removedMessageIds } = saved[0] as { messages: Message[]; removedMessageIds: string[] };
+    const asked = vi.mocked(resolveMessageRouting).mock.lastCall?.[4];
+    expect(asked).toEqual({ messageId: messages.at(-1)?.id, edited: true });
+    expect(removedMessageIds).not.toContain(asked?.messageId);
   });
 
   it("names an ABORTED turn that never revealed at all", async () => {

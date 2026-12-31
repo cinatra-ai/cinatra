@@ -53,6 +53,7 @@ vi.mock("../chat-routing", () => ({
   applyExternalMentionsToMessages: vi.fn((prev: unknown) => prev),
 }));
 
+import { resolveMessageRouting } from "../actions";
 import { editAndResend, type EditAndResendDeps } from "../message-edit-flow";
 import { createTurnStreamRegistry, type TurnStreamRegistry } from "../turn-stream-registry";
 import type { UiMessage as Message } from "../types";
@@ -133,6 +134,20 @@ describe("an edit made inside the pre-RUN_STARTED window", () => {
       intent.removedRunIds,
       "the pre-RUN_STARTED window is open again — the run-bound row folds back in on reload",
     ).toEqual(["run-slow"]);
+  });
+
+  it("asks who answers only after the hold, and names the message as it was saved", async () => {
+    // red-first-expect: to deeply equal
+    vi.mocked(resolveMessageRouting).mockClear();
+    const streams = createTurnStreamRegistry();
+    const token = streams.begin("a-slow-start", new AbortController(), "u2");
+    const flow = editAndResend(deps(streams), "u2", "ask something else");
+    await drainMicrotasks();
+    expect(resolveMessageRouting).not.toHaveBeenCalled();
+    streams.noteRunId(token, "run-slow");
+    await flow;
+    const edited = (saved[0].messages as Message[]).find((m) => m.content === "ask something else");
+    expect(vi.mocked(resolveMessageRouting).mock.lastCall?.[4]).toEqual({ messageId: edited?.id, edited: true });
   });
 
   it("releases the hold when the stream is CUT before its run ever arrives", async () => {
