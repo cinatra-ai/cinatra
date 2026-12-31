@@ -957,7 +957,8 @@ async function main() {
       result = await checkBaselineAgainstBase();
     } catch (err) {
       console.error(`::error::extension-conformance-gate: ${BASELINE_REL} is not a readable list: ${err?.message ?? err}`);
-      process.exit(2);
+      process.exitCode = 2;
+      return;
     }
     for (const line of result.lines) (result.ok ? console.log : console.error)(line);
     process.exitCode = result.ok ? 0 : 1;
@@ -965,18 +966,21 @@ async function main() {
   }
   if (!args.package) {
     console.error("usage: node conformance-gate.mjs --package <dir> [--sdk-root <dir>] [--json] [--strict] | --list-against-base");
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
   const packageDir = resolve(args.package);
   if (!existsSync(packageDir) || !statSync(packageDir).isDirectory()) {
     console.error(`::error::extension-conformance-gate: package dir does not exist: ${packageDir}`);
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
 
   const result = runConformanceGate({ packageDir, sdkRoot: args.sdkRoot, strict: args.strict });
   if (result.infra) {
     console.error(`::error::extension-conformance-gate: ${result.message}`);
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
   if (args.json) {
     console.log(JSON.stringify(result, null, 2));
