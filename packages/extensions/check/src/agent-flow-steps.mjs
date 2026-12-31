@@ -251,7 +251,7 @@ export function stepsWithoutItem(doc) {
   });
 }
 
-/** The address of the host's passthrough, compared whole as the product compares it. It takes the arguments of its tool from `data.input` and drops what stands beside it. */
+/** The address of the host's passthrough, compared whole as the product compares it. It takes the arguments of its tool from `data.input`, an object, and drops what stands beside it. */
 const PASSTHROUGH_URL = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
 /** The fields of a call of the model that carry something to it. The host drops a field that it does not know. */
 const MODEL_FIELDS = ["system", "user", "attachments"];
@@ -259,7 +259,7 @@ const MODEL_FIELDS = ["system", "user", "attachments"];
 /** The parts of a call's data that the host hands on. A data that is one text is read whole. */
 function handedOn({ url, data }) {
   if (!isPlainObject(data)) return [data];
-  return url === PASSTHROUGH_URL ? [data.input] : MODEL_FIELDS.map((field) => data[field]);
+  return url === PASSTHROUGH_URL ? [data.input].filter(isPlainObject) : MODEL_FIELDS.map((field) => data[field]);
 }
 
 /**

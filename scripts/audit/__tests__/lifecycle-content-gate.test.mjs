@@ -748,6 +748,7 @@ describe("the item on the publish card is the item that the step sends", () => {
     ["the system text of a model call", MODEL, { system: "{{ posts }}", user: "Go." }, []],
     ["the attachments of a model call", MODEL, { user: "Go.", attachments: [{ artifactId: "{{ posts[0].artifactId }}" }] }, []],
     ["the arguments of a passthrough call", PASSTHROUGH, { tool: "page_publish", input: { page: [{ items: "{{ posts | tojson }}" }] } }, []],
+    ["the arguments of a passthrough call written as one text, which the host drops", PASSTHROUGH, { tool: "page_publish", input: "{{ posts | tojson }}" }, [NOT_SENT]],
     ["a data that is one text", MODEL, '{"user":{{ posts | tojson }}}', []],
     ["a field of a model call that the host drops", MODEL, { user: "Go.", posts: "{{ posts }}" }, [NOT_SENT]],
     ["a field beside the arguments of a passthrough call", PASSTHROUGH, { tool: "page_publish", input: { id: "{{ id }}" }, posts: "{{ posts }}" }, [NOT_SENT]],

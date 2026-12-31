@@ -107,7 +107,7 @@ both take it from that input. Read is what the host takes from the `data` of the
 
 | Call | Read |
 | --- | --- |
-| the passthrough, `{{CINATRA_BASE_URL}}/api/agents/passthrough` | `data.input`, at any depth |
+| the passthrough, `{{CINATRA_BASE_URL}}/api/agents/passthrough` | `data.input`, when it is an object, at any depth |
 | any other, which core's compile allows for the model only | `data.system`, `data.user` and `data.attachments`, at any depth |
 | a `data` that is one text | the whole text |
 
@@ -360,7 +360,8 @@ Not read, and so not caught:
 - whether the value on the edge into the row is a list of items with their revisions, and
   whether it can be empty: the card says that the items could not be shown, and nobody can allow the step;
 - an input that a template takes in and does not write out: a condition inside a placeholder
-  (`{{ "yes" if posts else "no" }}`), a loop without content, a `{% set %}` that nothing uses;
+  (`{{ "yes" if posts else "no" }}`), a loop without content, a `{% set %}` that nothing uses, and
+  a count behind another filter (`{{ posts | default([]) | length }}`);
 - a text or list row that no edge fills, which the card leaves out, and what such rows show beside
   the item.
 
