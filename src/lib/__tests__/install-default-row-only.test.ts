@@ -167,7 +167,8 @@ beforeEach(() => {
     Object.assign(target!, {
       source: { type: "verdaccio", version: input.version, integrity: "sha512-real" },
     });
-    return { installed: true, activated: true, version: input.version, storeDir: "/none", packageName: input.packageName };
+    // The package of these tests declares no assistant; the dispatcher records that as its last step.
+    return { installed: true, activated: true, version: input.version, storeDir: "/none", packageName: input.packageName, digest: "files", assistantDeclaration: null };
   });
 });
 
