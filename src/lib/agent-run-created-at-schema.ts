@@ -18,7 +18,7 @@
 // — an UNGUARDED whole-table rewrite with no WHERE clause. The surrounding DDL
 // is idempotent (IF NOT EXISTS); that UPDATE was idempotent only against FIXED
 // inputs, and `started_at` / `completed_at` are populated LATER in a run's life.
-// The bootstrap list is REPLAYED once per fresh server process — the
+// The bootstrap list was REPLAYED once per fresh server process — the
 // `globalThis` flag and the pid-keyed done-marker in `postgres-schema-init.ts`
 // suppress it only WITHIN one process, not across restarts — so each replay
 // recomputed `created_at` from data that did not exist when the row was
@@ -56,11 +56,43 @@
 // received it from the bootstrap, which runs ahead of the chain — so the twin
 // ships these same three idempotent statements against the runner's search_path.
 
+// A statement of the schema setup, and the mark of the statements that every new process sends
+// (cinatra#9008). They stand in this leaf and in no file of their own: the setup is reachable
+// from every route, and the number of modules of a route may only shrink.
+
+export type SchemaStatement = {
+  text: string;
+  values?: unknown[];
+  /** Repairs or copies rows and changes no schema: sent also when the schema is up to date. */
+  everyNewProcess?: true;
+};
+
+/** Marks a statement of the setup that repairs or copies rows. A process that finds the
+ *  schema up to date sends these and nothing else of the list. */
+export function everyNewProcess(statement: SchemaStatement): SchemaStatement {
+  return { ...statement, everyNewProcess: true };
+}
+
+/** The record of the last whole setup of a schema: one row with the hash of its list. */
+export const setupRecordTable = (schemaName: string) => `"${schemaName.replaceAll('"', '""')}"."schema_setup"`;
+
+/** Part of the list itself, before every other table: whoever runs the list, in whatever
+ *  program, takes the record away before the first change. Only the setup writes it, at the end. */
+export function setupRecordSchemaQueries(schemaName: string): { text: string }[] {
+  const s = schemaName.replaceAll('"', '""');
+  return [
+    { text: `CREATE TABLE IF NOT EXISTS "${s}"."schema_setup" (statements_hash text PRIMARY KEY)` },
+    { text: `DELETE FROM "${s}"."schema_setup"` },
+  ];
+}
+
 export function agentRunCreatedAtSchemaQueries(schemaName: string): { text: string }[] {
   const s = schemaName.replaceAll('"', '""');
   return [
     { text: `ALTER TABLE "${s}"."agent_runs" ADD COLUMN IF NOT EXISTS created_at timestamptz` },
+    everyNewProcess(
     { text: `UPDATE "${s}"."agent_runs" SET created_at = COALESCE(started_at, completed_at, now()) WHERE created_at IS NULL` },
+    ),
     { text: `ALTER TABLE "${s}"."agent_runs" ALTER COLUMN created_at SET DEFAULT now(), ALTER COLUMN created_at SET NOT NULL` },
   ];
 }

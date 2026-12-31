@@ -18,10 +18,13 @@
 //
 // database.ts re-exports `ensurePostgresSchema` so existing importers keep
 // working unchanged.
+import { createHash } from "node:crypto";
 import { statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
+import { setupRecordTable, type SchemaStatement } from "@/lib/agent-run-created-at-schema";
+import { quoteIdent } from "@/lib/agent-assigned-context-schema";
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 
@@ -130,10 +133,69 @@ function setSchemaInitDoneMarker(schema: string): void {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Which setup a database had last (cinatra#9008).
+//
+// The done-marker above is one process's. A NEW process used to run the whole list
+// on a database that was up to date, and its `ALTER TABLE` waits for every open
+// transaction that reads the table, while every later read waits behind it. The
+// development server starts such a process for a request to a route with a parameter.
+//
+// So the setup leaves the hash of its statements in a table of its own, and a new process
+// compares it with the hash of its own list. Any change of the list is another hash, and
+// the list runs. The table goes with a dropped schema, and it is no setting that a person or
+// another part of the product writes.
+//
+// THE LOCK OF THE SETUP IS HELD FROM THE QUESTION TO THE END OF THE WORK, on one connection:
+// nobody else's setup or migration comes between the two. AND EVERY PROGRAM THAT CHANGES THE
+// SCHEMA UNDER THAT LOCK TAKES THE RECORD AWAY BEFORE ITS FIRST CHANGE: one that is
+// interrupted leaves none, and the next process runs the list. The list does it itself (see
+// `setupRecordSchemaQueries`), so each program that runs the list does, and the migration
+// runner does it before the first migration that is due (packages/migrations).
+//
+// The question locks no table of the product: an open transaction or a waiting `ALTER TABLE`
+// does not hold it up. A change made by hand under the same hash is not noticed.
+// ---------------------------------------------------------------------------
+
+const hashOfSetup = (setup: SchemaStatement[]) => createHash("sha256").update(JSON.stringify(setup)).digest("hex");
+
+/** Whether the last whole setup of this schema was this list: the last statement answers in
+ *  `current`. The tables of the sign-in library are shared by every schema of the database
+ *  and can be made anew, or after the setup: the triggers (this schema's), the index and the
+ *  column that the setup puts on them have to be there too. Two kinds of work the
+ *  list puts off while a row stands in the way: the NOT NULL of the skill packages and the
+ *  validation of its five foreign keys. It runs again until they are done. A key of anybody
+ *  else is not asked about: the list never validates it, and an extension's stays that way. */
+function questionQueries(schema: string, hash: string): SchemaStatement[] {
+  return [
+    { text: `CREATE SCHEMA IF NOT EXISTS ${quoteIdent(schema)}` },
+    { text: `CREATE TABLE IF NOT EXISTS ${setupRecordTable(schema)} (statements_hash text PRIMARY KEY)` },
+    {
+      text: `SELECT EXISTS (SELECT 1 FROM ${setupRecordTable(schema)} WHERE statements_hash = $1)
+        AND to_regclass('public.member_org_user_uniq') IS NOT NULL
+        AND (SELECT count(*) FROM pg_attribute WHERE attrelid = to_regclass($3) AND attnotnull
+             AND attname IN ('owner_scope', 'binding_scope', 'source_kind', 'skill_slug')) = 4
+        AND NOT EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_class held ON held.oid = c.conrelid JOIN pg_namespace own ON own.oid = held.relnamespace
+             WHERE own.nspname = $2 AND NOT c.convalidated AND (held.relname, c.conname) IN (
+               ('agent_runs', 'agent_runs_template_id_fkey'), ('agent_versions', 'agent_versions_template_id_fkey'),
+               ('agent_template_versions', 'agent_template_versions_template_id_fkey'),
+               ('agent_registry_entries', 'agent_registry_entries_template_id_fkey'), ('agent_forks', 'agent_forks_forked_template_id_fkey')))
+        AND (to_regclass('public.session') IS NULL OR EXISTS (SELECT 1 FROM pg_attribute
+             WHERE attrelid = to_regclass('public.session') AND attname = 'cinatra_db_created_at' AND NOT attisdropped))
+        AND (SELECT count(*) FROM pg_trigger t
+             JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace shared ON shared.oid = c.relnamespace
+             JOIN pg_proc f ON f.oid = t.tgfoid JOIN pg_namespace own ON own.oid = f.pronamespace
+             WHERE shared.nspname = 'public' AND own.nspname = $2
+               AND (c.relname, t.tgname) IN (('user', 'user_slug_move_trg'), ('team', 'team_slug_move_trg'), ('organization', 'org_slug_move_trg'))) = 3 AS current`,
+      values: [hash, schema, `${quoteIdent(schema)}."skill_packages"`],
+    },
+  ];
+}
+
 export function ensurePostgresSchema() {
   // Gated inline perf probe (no import; keep this low-level module
   // dependency-free), zero behavior change. Proves ensurePostgresSchema is
-  // one-time per process: `acquired-ddl` exactly once, then
+  // one-time per process: `acquired-ddl` or `up-to-date` exactly once, then
   // `global-hit`/`sentinel-hit` on every later request.
   const __perf = process.env.CINATRA_PERF_NOTIFICATIONS === "1";
 
@@ -153,11 +215,16 @@ export function ensurePostgresSchema() {
     return;
   }
 
+  const __t0 = process.hrtime.bigint();
+  const setup = buildCreateStoreSchemaQueries(postgresSchema);
+  const hash = hashOfSetup(setup);
+
   // Slow path: serialize across worker PROCESSES via a Postgres advisory
   // lock and run the (idempotent) DDL set. EVERY cold-init thread/process
-  // takes this path — first acquirer does the real ~30s DDL work,
-  // subsequent acquirers run fast IF-NOT-EXISTS no-ops (~5s) under the
-  // lock. No winner/loser distinction: by the time `runPostgresQueriesSync`
+  // takes this path — first acquirer does the real ~30s DDL work. One that
+  // hears that the schema is up to date only repairs rows; one that hears it is
+  // not runs the list, fast no-ops (~5s) when another process was quicker.
+  // No winner/loser distinction: by the time the last send
   // returns, this thread has provably committed (or re-validated) every
   // table/column/index/trigger the rest of the codebase will read.
   //
@@ -169,7 +236,8 @@ export function ensurePostgresSchema() {
   // as `relation does not exist` / missing-column errors. With a true
   // post-DDL done-marker plus an advisory lock that serializes the slow
   // path, the only way to mark initialized in this branch is to FIRST
-  // synchronously run the DDL ourselves; siblings cannot race past us.
+  // synchronously run the DDL ourselves, or to hear under its lock that
+  // it was run; siblings cannot race past us.
   //
   // ## Lock shape: SESSION-scoped (not xact-scoped) — auto-release on
   // ## worker session end
@@ -208,8 +276,10 @@ export function ensurePostgresSchema() {
   // contender blocks ~30s on the lock, then runs idempotent IF-NOT-EXISTS
   // DDL (~5s when tables already exist). Bumped to 120s so neither the
   // wait nor the replay trips "Timed out while executing Postgres query."
-  const __t0 = process.hrtime.bigint();
-  runPostgresQueriesSync({
+  const question = questionQueries(postgresSchema, hash);
+  // The place of the answer in the results: the lock comes first, the answer last in the question.
+  const skipWhen = { result: question.length, column: "current" };
+  const results = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     timeoutMs: 120_000,
     queries: [
@@ -217,9 +287,12 @@ export function ensurePostgresSchema() {
         text: "SELECT pg_advisory_lock(hashtext($1))",
         values: ["cinatra-schema-init"],
       },
-      ...buildCreateStoreSchemaQueries(postgresSchema),
+      ...question,
+      ...setup.map(({ text, values, everyNewProcess }) => ({ text, values, ...(everyNewProcess ? {} : { skipWhen }) })),
+      { text: `INSERT INTO ${setupRecordTable(postgresSchema)} (statements_hash) VALUES ($1)`, values: [hash], skipWhen },
     ],
   });
+  const isCurrent = results[skipWhen.result]?.rows[0]?.current === true;
 
   // DDL run returned successfully (no try/catch needed — a thrown error
   // here legitimately means schema init failed and we should propagate;
@@ -228,6 +301,6 @@ export function ensurePostgresSchema() {
   markPostgresSchemaInitialized();
   if (__perf)
     console.log(
-      `[notif-perf] pid=${process.pid} ensurePostgresSchema=acquired-ddl ddlMs=${(Number(process.hrtime.bigint() - __t0) / 1e6).toFixed(0)}`,
+      `[notif-perf] pid=${process.pid} ensurePostgresSchema=${isCurrent ? "up-to-date" : "acquired-ddl"} ddlMs=${(Number(process.hrtime.bigint() - __t0) / 1e6).toFixed(0)}`,
     );
 }

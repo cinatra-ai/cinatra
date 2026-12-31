@@ -190,6 +190,27 @@ function buildRunnerLogger(log, label) {
 }
 
 /**
+ * Takes the record of the last schema setup away (src/lib/postgres-schema-init.ts) when this
+ * run is going to change the schema, so that a run that is interrupted leaves none and the next
+ * process runs the whole setup. Called under the shared lock and before the runner starts. A
+ * run with nothing due keeps the record: the chain is asked at every start of the server.
+ *
+ * @param {{ query: (text: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> }} client
+ * @param {string} schemaName
+ * @param {string[]} files       the migration files of this source
+ * @param {"up"|"down"} direction
+ */
+async function takeSetupRecordAway(client, schemaName, files, direction) {
+  if (direction === "up") {
+    const ledger = `${quoteIdent(schemaName)}.${quoteIdent(CORE_MIGRATIONS_TABLE)}`;
+    const exists = await client.query("SELECT to_regclass($1) AS t", [ledger]);
+    const ran = new Set(exists.rows[0]?.t ? (await client.query(`SELECT name FROM ${ledger}`)).rows.map((r) => r.name) : []);
+    if (files.every((file) => ran.has(path.basename(file, ".mjs")))) return;
+  }
+  await client.query(`DROP TABLE IF EXISTS ${quoteIdent(schemaName)}.${quoteIdent("schema_setup")}`);
+}
+
+/**
  * Run ONE source's migration chain against the shared ledger.
  *
  * @param {object} input
@@ -229,7 +250,7 @@ export async function runNamespacedMigrations({
     throw new Error(`[migrations] unsupported direction "${direction}"`);
   }
 
-  await validateNamespacedMigrationsDir(dirAbs, { namespace, allowSymlinks, missingDirHint });
+  const files = await validateNamespacedMigrationsDir(dirAbs, { namespace, allowSymlinks, missingDirHint });
 
   const { default: pg } = await import("pg");
   const { runner } = await import("node-pg-migrate");
@@ -271,6 +292,8 @@ export async function runNamespacedMigrations({
         namespace,
       );
     }
+
+    if (!fake) await takeSetupRecordAway(client, schemaName, files, direction);
 
     const ran = await runner({
       dbClient: client,

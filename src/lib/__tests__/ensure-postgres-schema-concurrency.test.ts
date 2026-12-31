@@ -37,10 +37,28 @@ vi.mock("server-only", () => ({}));
 // Module-level mocks — must come before the module under test is imported.
 // ---------------------------------------------------------------------------
 
-const mockRunPostgresQueriesSync = vi.fn(() => []);
+type Query = { text: string; skipWhen?: { result: number; column: string } };
+type Input = { queries: Query[] };
+/** Whether the database answers that it is up to date (cinatra#9008). */
+const answer = (current: boolean) => ({ queries }: Input) =>
+  queries.map(({ text }) => ({ rows: text.includes("AS current") ? [{ current }] : [] }));
+const mockRunPostgresQueriesSync = vi.fn(answer(false));
+/** The statements of each send. */
+const sent = () => mockRunPostgresQueriesSync.mock.calls.map(([{ queries }]) => queries.map(({ text }) => text));
+/** One send: the lock, the question, the list and the record. */
+const SETUP = [
+  expect.stringContaining("pg_advisory_lock"),
+  'CREATE SCHEMA IF NOT EXISTS "cinatra"',
+  expect.stringContaining('CREATE TABLE IF NOT EXISTS "cinatra"."schema_setup"'),
+  expect.stringContaining("AS current"),
+  "CREATE SCHEMA IF NOT EXISTS cinatra",
+  "UPDATE t SET slug = id WHERE slug IS NULL",
+  "UPDATE t SET a = 1",
+  expect.stringContaining('INSERT INTO "cinatra"."schema_setup"'),
+];
 
 vi.mock("@/lib/postgres-sync", () => ({
-  runPostgresQueriesSync: (_input: unknown) => { mockRunPostgresQueriesSync(); return []; },
+  runPostgresQueriesSync: (input: Input) => mockRunPostgresQueriesSync(input),
   buildTruncateTableQuery: () => "",
   buildSelectAllQuery: () => "",
   buildDeleteAllQuery: () => "",
@@ -48,7 +66,11 @@ vi.mock("@/lib/postgres-sync", () => ({
 }));
 
 vi.mock("@/lib/drizzle-store", () => ({
-  buildCreateStoreSchemaQueries: () => [{ text: "CREATE SCHEMA IF NOT EXISTS cinatra" }],
+  buildCreateStoreSchemaQueries: () => [
+    { text: "CREATE SCHEMA IF NOT EXISTS cinatra" },
+    { text: "UPDATE t SET slug = id WHERE slug IS NULL", everyNewProcess: true },
+    { text: "UPDATE t SET a = 1" },
+  ],
   buildDeleteAllRowsQuery: () => ({ text: "DELETE FROM t" }),
   buildDeleteJsonRowQuery: () => ({ text: "DELETE FROM t WHERE id=$1" }),
   buildInsertJsonRowQuery: () => ({ text: "INSERT INTO t VALUES ($1, $2)" }),
@@ -93,14 +115,14 @@ describe("ensurePostgresSchema concurrency guard (cold-boot regression)", () => 
     // Remove any sentinel file left from a previous test run in this process.
     clearSentinel();
     mockRunPostgresQueriesSync.mockClear();
-    mockRunPostgresQueriesSync.mockImplementation(() => []);
+    mockRunPostgresQueriesSync.mockImplementation(answer(false));
   });
 
   afterEach(() => {
     clearSentinel();
   });
 
-  it("calls runPostgresQueriesSync exactly once across repeated calls", async () => {
+  it("asks and sends the list once across repeated calls", async () => {
     // Simulate repeated calls from different async contexts (e.g. three concurrent
     // route handlers all reaching ensurePostgresSchema before the flag is set).
     // Because ensurePostgresSchema() is synchronous, the first call acquires the
@@ -112,7 +134,23 @@ describe("ensurePostgresSchema concurrency guard (cold-boot regression)", () => 
     ensurePostgresSchema(); // sees sentinel → skips
     ensurePostgresSchema(); // sees in-memory flag → skips immediately
 
-    expect(mockRunPostgresQueriesSync).toHaveBeenCalledTimes(1);
+    expect(sent()).toEqual([SETUP]);
+  });
+
+  it("leaves everything but the marked statements out when the question says that the database is up to date", async () => {
+    mockRunPostgresQueriesSync.mockImplementation(answer(true));
+    const { ensurePostgresSchema } = await import("../database");
+
+    ensurePostgresSchema();
+
+    // One send is one connection, which has the lock until it ends.
+    expect(sent()).toEqual([SETUP]);
+    const [{ queries }] = mockRunPostgresQueriesSync.mock.calls[0]!;
+    const question = queries.findIndex(({ text }) => text.includes("AS current"));
+    const always = queries.filter(({ skipWhen }) => skipWhen === undefined).map(({ text }) => text);
+    expect(always).toEqual([...SETUP.slice(0, 4), "UPDATE t SET slug = id WHERE slug IS NULL"]);
+    expect(queries.flatMap(({ skipWhen }) => skipWhen ?? [])).toEqual(Array(3).fill({ result: question, column: "current" }));
+    expect(existsSync(sentinelPath())).toBe(true);
   });
 
   it("writes the PID-scoped sentinel file after the DDL runs successfully", async () => {
@@ -153,7 +191,7 @@ describe("ensurePostgresSchema concurrency guard (cold-boot regression)", () => 
     // "in-flight sentinel" design which had to explicitly unlink the
     // sentinel on failure.
 
-    mockRunPostgresQueriesSync.mockImplementationOnce(() => {
+    mockRunPostgresQueriesSync.mockImplementationOnce((): never => {
       throw new Error("simulated DDL failure");
     });
 
@@ -168,9 +206,8 @@ describe("ensurePostgresSchema concurrency guard (cold-boot regression)", () => 
     // Also clear the in-memory flag that may have been set partially.
     (globalThis as Record<string, unknown>).__cinatraPostgresSchemaInitialized = undefined;
 
-    mockRunPostgresQueriesSync.mockImplementationOnce(() => []);
     ensurePostgresSchema();
-    expect(mockRunPostgresQueriesSync).toHaveBeenCalledTimes(2);
+    expect(sent()).toEqual([SETUP, SETUP]);
   });
 
   it("rejects a stale done-marker from a recycled PID and refreshes mtime after re-running DDL", async () => {
@@ -194,8 +231,8 @@ describe("ensurePostgresSchema concurrency guard (cold-boot regression)", () => 
     const { ensurePostgresSchema } = await import("../database");
     ensurePostgresSchema();
 
-    // DDL must have run (stale marker was rejected by the freshness check).
-    expect(mockRunPostgresQueriesSync).toHaveBeenCalledTimes(1);
+    // The setup must have been sent (stale marker was rejected by the freshness check).
+    expect(sent()).toEqual([SETUP]);
 
     // Marker mtime must be REFRESHED so sibling threads now pass the
     // freshness check on the fast path.
