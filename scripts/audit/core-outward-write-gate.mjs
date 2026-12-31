@@ -498,6 +498,8 @@ export function scan(repoRoot = REPO_ROOT) {
     const written = [checker.getStringLiteralType(key), ...(String(Number(key)) === key ? [checker.getNumberLiteralType(Number(key))] : [])];
     return !checker.getPropertyOfType(checker.getTypeFromTypeNode(part), key) && !written.some((k) => checker.isTypeAssignableTo(k, type));
   };
+  /** True for a member that these interfaces or classes write in their own body: it does not depend on their bases. */
+  const isOwnOf = (owners) => (d) => owners?.includes(ts.isParameter(d) ? d.parent.parent : d.parent);
   /** `hasUnread` for the member that a written key takes out of a type. */
   const memberUnread = (object, key, seen, open) => {
     const from = checker.getTypeFromTypeNode(object);
@@ -507,7 +509,7 @@ export function scan(repoRoot = REPO_ROOT) {
     const types = written.flatMap((d) => [d.type, ...(d.parameters ?? []).map((p) => p.type)]);
     if (open && !written.length) return true; // a member of a member that no source writes
     // What an interface or a class writes itself does not depend on its bases: only a value or a generic type on the way there counts.
-    const isOwn = written.length > 0 && written.every((d) => from.symbol?.declarations?.includes(ts.isParameter(d) ? d.parent.parent : d.parent));
+    const isOwn = written.length > 0 && written.every(isOwnOf(from.symbol?.declarations));
     const keys = [key, ...seen.keys];
     // What a mapped type gives is written in it, not in the type it maps over.
     if (from.symbol?.declarations?.some((d) => ts.isMappedTypeNode(d) && !isTypeScripts(d))) return open || hasUnread(object, { ...seen, keys });
@@ -569,7 +571,7 @@ export function scan(repoRoot = REPO_ROOT) {
       return [...(ts.isTypeAliasDeclaration(d) ? [d.type] : seen.onTheWay ? [] : bases), ...members].some((part) => hasUnread(part, seen, open));
     });
   };
-  const isForTasks = (type) => waysOf(type).some((t) => forTasks(checker.getPropertiesOfType(t).filter(isField).map((m) => m.name)));
+  const isForTasks = (type, counts = isField) => waysOf(type).some((t) => forTasks(checker.getPropertiesOfType(t).filter(counts).map((m) => m.name)));
   /** True for a part of an `A & B` that is read, or of a condition that is decided: there the whole says which members there are. */
   const isPartOfRead = ({ parent }) => (ts.isIntersectionTypeNode(parent) || ts.isConditionalTypeNode(parent)
     ? !hasUnread(parent, unseen())
@@ -580,8 +582,11 @@ export function scan(repoRoot = REPO_ROOT) {
       return isForTasks(checker.getTypeFromTypeNode(n)) && !hasUnread(n, unseen()) && !isPartOfRead(n);
     }
     if (!(ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n) || ts.isClassLike(n))) return false;
-    const symbol = n.name ? checker.getSymbolAtLocation(n.name) : checker.getTypeAtLocation(n).symbol;
-    return isForTasks(checker.getDeclaredTypeOfSymbol(symbol)) && !takesUnread(symbol);
+    const symbol = n.name ? checker.getSymbolAtLocation(n.name) : n.symbol;
+    const type = checker.getDeclaredTypeOfSymbol(symbol);
+    // What an interface or a class writes in its own body is known, whatever its base or its type parameters are.
+    const isWrittenHere = (member) => isField(member) && Boolean(member.declarations?.some(isOwnOf(symbol.declarations)));
+    return isForTasks(type) && (!takesUnread(symbol) || isForTasks(type, isWrittenHere));
   };
 
   const imports = [];
