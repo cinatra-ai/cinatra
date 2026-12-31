@@ -51,6 +51,8 @@ const TRIGGERS = `tgname IN ('user_slug_move_trg', 'team_slug_move_trg', 'org_sl
 const PROCESS = `import("./src/lib/postgres-schema-init.ts").then((m) => (m.ensurePostgresSchema ?? m.default.ensurePostgresSchema)());`;
 const BOOTSTRAP = ["--import", "tsx", "scripts/schema-bootstrap.mts"];
 const PROVISION = ["--import", "tsx", "scripts/ci/apply-store-schema.mjs"];
+const MIGRATE = `import("./packages/migrations/src/core-migrations.mjs").then((m) => m.runCoreMigrations({
+  connectionString: process.env.SUPABASE_DB_URL, schemaName: process.env.SUPABASE_SCHEMA, rootDir: process.argv[1] }));`;
 /** Notes each command on the schema with the session that ran it. */
 const NOTES = `
   CREATE SCHEMA x9008_notes;
@@ -135,7 +137,7 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
     return (await rows(`SELECT array_agg(tag ORDER BY id) AS tags FROM x9008_notes.ran WHERE app = '${app}' GROUP BY pid ORDER BY min(id)`)).map(({ tags }) => nameOf(tags));
   }
 
-  type Migrate = (direction?: "up" | "down") => Promise<{ ranNames: string[] }>;
+  type Migrate = { (direction?: "up" | "down"): Promise<{ ranNames: string[] }>; rootDir: string };
   /** For each second statement a folder with one migration of two, which runs without a transaction. */
   async function withMigrations(second: string[], body: (...migrate: Migrate[]) => Promise<unknown>) {
     const { runCoreMigrations } = await import("../../../packages/migrations/src/core-migrations.mjs");
@@ -149,7 +151,8 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
       return rootDir;
     });
     try {
-      await body(...roots.map((rootDir): Migrate => (direction = "up") => runCoreMigrations({ connectionString: ownUrl, schemaName: schema, rootDir, direction, log: () => {} })));
+      const migrate = (rootDir: string) => (direction: "up" | "down" = "up") => runCoreMigrations({ connectionString: ownUrl, schemaName: schema, rootDir, direction, log: () => {} });
+      await body(...roots.map((rootDir): Migrate => Object.assign(migrate(rootDir), { rootDir })));
     } finally {
       for (const rootDir of roots) rmSync(rootDir, { recursive: true, force: true });
       await db.query(`DROP TABLE IF EXISTS "${schema}".x9008_new, "${schema}".pgmigrations`);
@@ -431,9 +434,9 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
     });
 
     it("a migration that runs without a transaction, and one that has nothing to do keeps the record", async () => {
-      await withMigrations(["SELECT 1 / 0", "SELECT 1"], async (failing, migrate) => {
+      await withMigrations(["SELECT count(*) FROM skill_packages", "SELECT 1"], async (interrupted, migrate) => {
         await startHere();
-        await expect(failing()).rejects.toThrow("division by zero");
+        await interruptAt("skill_packages", ["-e", MIGRATE, interrupted.rootDir]);
         // Its first statement stays: there was no transaction to take it back.
         expect(await rows(`SELECT 1 WHERE to_regclass('"${schema}".x9008_new') IS NOT NULL`)).toHaveLength(1);
         expect(await record()).toEqual([]);
@@ -483,12 +486,13 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
       await expect(runCoreMigrations({ connectionString: ownUrl, schemaName: schema, rootDir: root, log: () => {} })).rejects.toThrow(refusal);
       expect(await rows(`SELECT note FROM "${schema}".schema_setup`)).toEqual([{ note: "kept" }]);
 
+      // A second column, and a row that looks like a hash: the database refuses it all the same.
       await db.query(`DROP TABLE "${schema}".schema_setup`);
-      await db.query(`CREATE TABLE "${schema}".schema_setup AS SELECT 'abc' AS statements_hash, 'kept' AS note`);
-      await db.query(`ALTER TABLE "${schema}".schema_setup ALTER COLUMN note SET NOT NULL`);
-      await expect(startHere()).rejects.toThrow('null value in column "note"');
-      expect((await run(BOOTSTRAP).end).code).toBe(0);
-      await withMigrations(["SELECT 1"], (migrate) => migrate());
+      await db.query(`CREATE TABLE "${schema}".schema_setup AS SELECT repeat('a', 64) AS statements_hash, 'kept' AS note`);
+      const twoColumns = "subquery has too many columns";
+      await expect(startHere()).rejects.toThrow(twoColumns);
+      expect((await run(BOOTSTRAP).end).said).toContain(twoColumns);
+      await withMigrations(["SELECT 1"], (migrate) => expect(migrate()).rejects.toThrow(twoColumns));
       expect(await rows(`SELECT note FROM "${schema}".schema_setup`)).toEqual([{ note: "kept" }]);
     } finally {
       await db.query(`DROP TABLE "${schema}".schema_setup`);
