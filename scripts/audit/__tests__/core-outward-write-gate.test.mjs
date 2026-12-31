@@ -1474,11 +1474,18 @@ it("46 an interface or a class whose own body writes a title and a planning fiel
   const unnamed = [
     "export const Task = class extends React.Component { title = ''; dueDate = ''; };",
     "export default class extends React.Component { title = ''; dueDate = ''; }",
-    // The base is a parameter of the function around it.
-    "type Made = new (...given: any[]) => object; export const mix = <B extends Made>(Base: B) => class extends Base { title = ''; dueDate = ''; };",
   ];
   const expected = [...named.map((_, i) => `src/lib/form-${i}.ts type T`), ...unnamed.map((_, i) => `src/lib/form-${named.length + i}.ts type without a name in line 2`)];
   expect(allTypesIn(inFiles([...named, ...unnamed])).filter((found) => !found.startsWith("src/lib/parts.ts"))).toEqual(expected.sort());
+}, 120_000);
+
+it("46 a class without a name whose base is a parameter of the function around it is read by its own body", () => {
+  const files = inFiles([
+    "type Made = new (...given: any[]) => object; export const mix = <B extends Made>(Base: B) => class extends Base { title = ''; dueDate = ''; };",
+    "type Made = new (...given: any[]) => { dueDate: string }; export const mix = <B extends Made>(Base: B) => class extends Base { title = ''; };",
+  ]);
+  expect(() => gate.scan(tree(files))).not.toThrow();
+  expect(allTypesIn(files).filter((found) => !found.startsWith("src/lib/parts.ts"))).toEqual(["src/lib/form-0.ts type without a name in line 2"]);
 }, 120_000);
 
 it("47 beside such a base, a body that does not write both as a value passes", () => {
@@ -1488,7 +1495,6 @@ it("47 beside such a base, a body that does not write both as a value passes", (
     // The base has the planning field: it is not added to what the body writes (a stated limit).
     "export interface T extends Later { title: string }",
     "class Held extends React.Component { title = ''; } export class T extends Held { dueDate = ''; }",
-    "type Made = new (...given: any[]) => { dueDate: string }; export const mix = <B extends Made>(Base: B) => class extends Base { title = ''; };",
     // The field is not known, never there, a function, static, made of a type parameter, or stands in what a member holds.
     "export interface T extends React.AriaAttributes { title: React.ReactNode; dueDate: string }",
     "interface Named extends React.AriaAttributes { name: string } export interface T extends Named { title: React.ReactNode; dueDate: string }",
