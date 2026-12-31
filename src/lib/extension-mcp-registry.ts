@@ -99,8 +99,10 @@ function takeRecords(
 /**
  * What the host takes of a registration: each declared field, read once by name from the
  * object as it was given, so that a field an accessor or a prototype holds counts like an own
- * one and no later change of that object changes what the host keeps. The handler stays bound
- * to that object. A `records` declaration the host cannot use is left out, never refused.
+ * one. The markings and `records` are copied. The values of the other fields, `inputSchema`
+ * and `outward` among them, are kept as they are: an object is kept by reference, and a change
+ * inside it shows. The handler stays bound to the object given. A `records` declaration the
+ * host cannot use is left out, never refused.
  */
 export function takeToolRegistration(tool: HostMcpToolRegistration): {
   registration: HostMcpToolRegistration;
@@ -359,6 +361,12 @@ async function callingPerson(): Promise<{ userId: string; orgId: string } | stri
 }
 const NO_PERSON = "the call names no person whose record it would be";
 
+/** The code of a failure and nothing else of it: a message can repeat a part of a record. */
+function failureCode(err: unknown): string {
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  return typeof code === "string" && /^[A-Z0-9_]{1,64}$/.test(code) ? code : "UNKNOWN";
+}
+
 async function storeToolResultRecords(
   caller: RecordsCaller,
   declaration: ExtensionToolRecordsDeclaration,
@@ -459,11 +467,11 @@ async function storeToolResultRecords(
         }));
       } catch (err) {
         again = !retried && held !== null && objectTypeRegistry.registrationOf(declaration.typeId) !== held.registration;
-        if (!again) report(err instanceof Error ? err.message : String(err));
+        if (!again) report(`code ${failureCode(err)}`);
       }
     }
   } catch (err) {
-    report(err instanceof Error ? err.message : String(err));
+    report(`code ${failureCode(err)}`);
   }
 }
 

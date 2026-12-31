@@ -202,7 +202,7 @@ describe("the records of a tool's result, saved", () => {
     await call("user-2");
     expect(rows()).toEqual([[TYPE, "user-1", "user", "user-1", "private", "first"]]);
     expect(console.warn).toHaveBeenCalledTimes(1);
-    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("Access denied"));
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("stored: code UNKNOWN"));
   });
 
   it("stores a record whose type is registered again during the lookups", async () => {
@@ -215,7 +215,7 @@ describe("the records of a tool's result, saved", () => {
 
   it.each([
     ["without an identity", undefined, () => ({ success: true }), "gives this record no identity"],
-    ["with a schema that refuses", () => "k", () => ({ success: false }), "does not satisfy the registered schema"],
+    ["with a schema that refuses", () => "k", () => ({ success: false }), "stored: code UNKNOWN"],
   ])("writes nothing of a type defined anew %s during the lookups", async (_name, identityKey, safeParse, why) => {
     duringLookup = () =>
       objectTypeRegistry.register({ type: TYPE, identityKey, schema: { safeParse } } as never, "@example/records");
@@ -249,7 +249,7 @@ describe("the records of a tool's result, saved", () => {
     await call("user-1");
     expect(rows()).toEqual([]);
     expect(console.warn).toHaveBeenCalledTimes(1);
-    const why = claimed ? "does not satisfy the registered schema" : "does not accept this record";
+    const why = claimed ? "stored: code UNKNOWN" : "stored: code OBJECTS_EXACT_TYPE_NOT_HELD";
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(why));
   });
 
@@ -302,6 +302,6 @@ describe("the records of a tool's result, saved", () => {
     note = "second";
     await call("user-1");
     expect(rows()).toEqual([[TYPE, "user-1", "organization", "org-1", "organization", "first"]]);
-    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("never changes an existing row's ownership or visibility"));
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("stored: code OBJECTS_COLLISION_SCOPE_CHANGE_REJECTED"));
   });
 });

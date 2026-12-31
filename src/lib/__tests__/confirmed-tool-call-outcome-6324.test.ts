@@ -129,11 +129,11 @@ function noted() {
 }
 
 /** Installs `version` of the extension; `label` is what its registration's handler notes when it runs. */
-function installRecords(version: string, label: string, stated: Record<string, unknown> = {}) {
+function installRecords(version: string, label: string) {
   registerExtensionMcpTool(
     "@acme/records",
     {
-      name: OWN, outward: {}, ...stated,
+      name: OWN, outward: {},
       handler: async (input: unknown) => {
         hoisted.ran.push(label);
         hoisted.input = input;
@@ -307,7 +307,11 @@ it("is told as outcome unknown for a tool that states records and marks its answ
     get content() { return []; }
   }
   _resetExtensionMcpForTests();
-  installRecords("1.0.0", "registration", { records: { typeId: "@acme/records:sent", resultField: "record" } });
+  const records = { typeId: "@acme/records:sent", resultField: "record" };
+  const version = "1.0.0";
+  registerExtensionMcpTool("@acme/records", { name: OWN, outward: {}, records, handler: () => hoisted.end() } as never, { resolvedVersion: version });
+  const registration = listExtensionMcpTools()[0];
+  register(OWN, { kind: "extension-default", packageName: "@acme/records", version, registration }, async () => ({}));
   hoisted.end = async () => new Refusal() as never;
   expect(await confirm(OWN)).toMatchObject({ status: "failed", failureCode: "outcome_unknown" });
 });

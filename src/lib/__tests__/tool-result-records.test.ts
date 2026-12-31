@@ -16,6 +16,8 @@ let installed: Array<Record<string, unknown>> = [];
 let afterSave: (() => void) | null = null;
 /** The store refuses a record with this key. */
 let refusedKey: string | null = null;
+/** The code of that refusal. */
+let refusedCode: string | undefined;
 /** The type of each definition the save was run under. */
 const admittedTypes: string[] = [];
 vi.mock("@cinatra-ai/objects", () => ({
@@ -28,7 +30,7 @@ vi.mock("@cinatra-ai/objects", () => ({
     return {
       save: async (input: { typeHint: string; rawData: unknown }) => {
         asked.push(input.rawData);
-        if ((input.rawData as { key?: string }).key === refusedKey) throw new Error("save failed");
+        if ((input.rawData as { key?: string }).key === refusedKey) throw Object.assign(new Error(`save failed for ${refusedKey}`), { code: refusedCode });
         saved.push({ ...input, savedBy: actor.principalId, admittedType: admittedTypes.at(-1) });
         afterSave?.();
         afterSave = null;
@@ -171,6 +173,7 @@ beforeEach(() => {
   asked.length = 0;
   admittedTypes.length = 0;
   refusedKey = null;
+  refusedCode = undefined;
   installed = [row()];
   membership = "member";
   vi.spyOn(console, "warn").mockImplementation(() => {}).mockClear();
@@ -354,10 +357,10 @@ describe("the records a tool's result states", () => {
   });
 
   it("a lookup that fails for one record does not drop the ones after it", async () => {
-    membershipFailures.push(new Error("the database is busy"));
+    membershipFailures.push(Object.assign(new Error("the database is busy"), { code: "53300" }));
     await inFrame(FRAME, () => register(RECORDS, { record: [RECORD, { key: "k-2" }] })({}));
     expect(saved).toEqual([stored({ key: "k-2" })]);
-    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("the database is busy"));
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("stored: code 53300"));
   });
 
   it.each([
@@ -465,13 +468,26 @@ describe("the records a tool's result states", () => {
     expect(saved).toEqual([stored(RECORD)]);
   });
 
+  it.each([
+    ["23505", "23505"],
+    [undefined, "UNKNOWN"],
+    ["k-1 is taken", "UNKNOWN"],
+  ])("logs a code only for a failed save (error code %s)", async (code, logged) => {
+    refusedKey = "k-1";
+    refusedCode = code;
+    await inFrame(FRAME, () => register(RECORDS, { record: RECORD })({}));
+    expect(vi.mocked(console.warn).mock.calls).toEqual([
+      [`[tool-records] @example/connector: no record of "${RECORDS.typeId}" stored: code ${logged}`],
+    ]);
+  });
+
   it("a failed save does not fail the call", async () => {
     refusedKey = "k-1";
     const result = { record: RECORD };
     const handler = register(RECORDS, result);
     await expect(inFrame(FRAME, () => handler({}))).resolves.toEqual(result);
     expect(asked).toEqual([RECORD]);
-    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("save failed"));
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("stored: code "));
   });
 
   it("stores nothing when the tool itself fails", async () => {
