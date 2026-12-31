@@ -274,7 +274,16 @@ describe("materializeRunArtifacts — scope-derived ownership (#1885 C1 / D10)",
       ownerLevel: "organization",
       ownerId: "org-a",
       visibility: "private",
+      runScopeProjectId: "proj-42",
     });
+  });
+
+  it("project-anchored run in another project: a failed outcome per binding, no claim, no write, no throw", async () => {
+    anchorMock({ owner_level: "project", owner_id: "proj-42", project_id: "proj-7" });
+    const outcomes = await materializeRunArtifacts(BASE_INPUT);
+    expect(outcomes).toEqual([expect.objectContaining({ ok: false, error: expect.stringContaining("outside the place of the run") })]);
+    expect(claimMaterializationMock).not.toHaveBeenCalled();
+    expect(createSemanticArtifactMock).not.toHaveBeenCalled();
   });
 
   it("null anchor (pre-backfill) → organization-owned / org-visible (safe default, no throw)", async () => {

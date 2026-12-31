@@ -12,7 +12,7 @@ import {
 } from "@/lib/artifacts/materialization-ledger";
 import { isPublishCallInFlightAbort, publishCallInFlightOr } from "@/lib/lifecycle/lifecycle-emit";
 import type { ResolvedArtifactTarget } from "@/lib/artifacts/resolve-bound-artifact-type";
-import type { ScopeDerivedOwnership } from "@/lib/artifacts/run-artifact-materializer";
+import type { RunScopeOwnership } from "@/lib/artifacts/run-artifact-materializer";
 
 // ---------------------------------------------------------------------------
 // THE FIRST WRITE OF A TOOL-FILED ARTIFACT (cinatra#4223), shared by the image
@@ -75,7 +75,7 @@ export type FirstArtifactFilingInput<S> = {
     artifactId: string;
     representationRevisionId: string;
   }) => Array<{ text: string; values: unknown[] }>;
-  resolveOwnership: () => Promise<ScopeDerivedOwnership>;
+  resolveOwnership: () => Promise<RunScopeOwnership>;
   /** The answer of a revision another write filed: a re-drive, or the winner of a double drive. */
   readStored: (filed: { artifactId: string; representationRevisionId: string }) => Promise<S> | S;
   texts: { pathCollision: (path: string) => string; dataRejected: string; writeFailed: string };
@@ -106,6 +106,9 @@ export async function fileFirstArtifactWrite<S>(input: FirstArtifactFilingInput<
   if (claim.kind === "finalized") return { kind: "served", answer: await serveReused(input, refsOf(claim)) };
 
   const ownership = await input.resolveOwnership();
+  if (ownership.outsideRunPlace) {
+    return { kind: "refused", reason: "write_refused", error: ownership.outsideRunPlace };
+  }
   let created: { artifactId: string; representationRevisionId: string };
   try {
     const orgId = run.orgId;
@@ -122,6 +125,7 @@ export async function fileFirstArtifactWrite<S>(input: FirstArtifactFilingInput<
         ownerLevel: ownership.ownerLevel,
         ownerId: ownership.ownerId,
         visibility: ownership.visibility,
+        runScopeProjectId: ownership.projectId,
         title: writer.title,
         declaredMime: input.mime,
         originKind: writer.originKind ?? "agent_generated",

@@ -43,6 +43,7 @@ export async function prepareScreenshotProducer(runId: string, orgId: string) {
   }
   if (!resolved.target.acceptedFileMimeTypes.includes("image/png")) throw new Error("The screenshot type must accept PNG");
   const ownership = await resolveRunScopeOwnership({ templateId: run.templateId, runId, orgId });
+  if (ownership.outsideRunPlace) throw new Error(ownership.outsideRunPlace);
 
   return async (capture: CapturedScreenshot, outputId: string, title: string) => {
     assertScreenshotFixtureRuntime();
@@ -66,7 +67,7 @@ export async function prepareScreenshotProducer(runId: string, orgId: string) {
       }, () => createSemanticArtifact({
         orgId, objectType: resolved.target.objectTypeId,
         expectedAcceptMimes: resolved.target.acceptedFileMimeTypes,
-        createdBy: run.runBy, ...ownership, title: title.trim(),
+        createdBy: run.runBy, ...ownership, runScopeProjectId: ownership.projectId, title: title.trim(),
         declaredMime: "image/png", originKind: "agent_generated",
         stream: (async function* () { yield capture.bytes; })(),
         createdByRunId: runId, producerAssertionExtension: extension,
