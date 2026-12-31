@@ -54,6 +54,7 @@ class InputOfClass {
   reduced: unknown[] = [];
   usage: unknown[] = [];
   readonly tools: LlmTool[];
+  readonly onOwn = () => this.#text;
   constructor(tools: LlmTool[]) {
     this.tools = tools;
     Object.defineProperty(this, "logLabel", { value: "not enumerable", enumerable: false });
@@ -102,6 +103,8 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     expect(given.tools[0]).toBe(ofClass);
     expect(given.tools[1]).toBe(frozen);
     expect(given.tools[2]).toBe(search);
+    expect(frozen).toEqual({ ...plain(1), execute: (frozen as { execute: unknown }).execute });
+    expect(search).toEqual({ type: "web_search" });
     expect(given.signal).toBe(signal);
     // The call gains the function, on the stream road beside the usage report, and nothing else.
     const added = road === "stream" ? { onUsageData: expect.any(Function) } : {};
@@ -142,7 +145,8 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     // A getter runs when the connector reads it, not before.
     expect("maxSteps" in given).toBe(true);
     expect(() => given.maxSteps).toThrow("read too early");
-    // A method of the input runs on the input.
+    // A function of its own stays the same one; a method runs on the input.
+    expect(given.onOwn).toBe(input.onOwn);
     (given.onToolsReduced as (reduction: unknown) => void)("less");
     expect(input.reduced).toEqual(["from a private field", "less"]);
     expect(typeof given.finishToolAnswer).toBe(forms ? "function" : "undefined");
@@ -205,7 +209,6 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
   it("changes nothing for a connector that states no file forms", async () => {
     const tool = plain("x".repeat(9_000));
     const { execute } = tool as Extract<LlmTool, { name: string }>;
-    const fields = { ...tool };
     const tools = [tool];
     const input: Input = { tools, model: "m-2", system: "Be brief" };
     const given = await seenBy(road, input, undefined);
@@ -215,9 +218,10 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     expect("finishToolAnswer" in given).toBe(false);
     expect(given.tools).toBe(tools);
     expect(given.tools).toHaveLength(1);
-    // The one tool in the list is still the tool of the caller, with the fields it had.
+    // The one tool in the list is still the tool of the caller, and nothing in it or in the
+    // input has changed: what is compared shares no object with them.
     expect(given.tools[0]).toBe(tool);
-    expect(tool).toEqual(fields);
+    expect(input).toEqual({ tools: [{ ...plain(1), execute }], model: "m-2", system: "Be brief" });
     expect((given.tools[0] as { execute: unknown }).execute).toBe(execute);
     expect(await execute({})).toBe("x".repeat(9_000));
     expect(Object.keys(input)).toEqual(["tools", "model", "system"]);
@@ -231,9 +235,8 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     const input: Input = { tools: [plain(1)], finishToolAnswer: brought };
     const given = await seenBy(road, input, forms);
     expect(given.finishToolAnswer).not.toBe(brought);
-    expect(given.finishToolAnswer?.(given.tools[0], 1)).toEqual(
-      forms && { answer: [{ type: "text", text: "1" }], message: [] },
-    );
+    if (!forms) expect(given.finishToolAnswer).toBeUndefined();
+    else expect(given.finishToolAnswer!(given.tools[0], 1)).toEqual({ answer: [{ type: "text", text: "1" }], message: [] });
     expect(input.finishToolAnswer).toBe(brought);
   });
 });

@@ -22,14 +22,15 @@ const finishToolAnswer: LlmFinishToolAnswer = (tool, result) => {
  * The input of the caller with the fields that core adds to one call. The input may be an
  * object of a class: a spread would lose what its prototype gives and what is not
  * enumerable. Here each of these fields still reads as on the input: a getter runs only
- * when the connector reads it, and getters and functions run on the input itself. What a
- * connector writes stays with the call; the input of the caller is not changed.
+ * when the connector reads it, and getters and methods run on the input itself. A function
+ * that is a field of the input's own stays the very same function. What a connector writes
+ * stays with the call; the input of the caller is not changed.
  */
 export function withCallFields<I extends object>(input: I, added: Partial<I>): I {
   const call = Object.create(Object.getPrototypeOf(input), Object.getOwnPropertyDescriptors(added)) as I;
   const read = (key: PropertyKey): unknown => {
     const value: unknown = Reflect.get(input, key);
-    return typeof value === "function" ? value.bind(input) : value;
+    return typeof value === "function" && !Object.hasOwn(input, key) ? value.bind(input) : value;
   };
   for (let from: object | null = input; from && from !== Object.prototype; from = Object.getPrototypeOf(from)) {
     for (const key of Reflect.ownKeys(from)) {
@@ -60,6 +61,6 @@ export function withFinishToolAnswer<I extends { finishToolAnswer?: LlmFinishToo
   input: I,
 ): I {
   const ofCore = adapter.toolAnswerInput ? finishToolAnswer : undefined;
-  if (!ofCore && !("finishToolAnswer" in input)) return input;
+  if (!ofCore && input.finishToolAnswer === undefined) return input;
   return withCallFields<I>(input, { finishToolAnswer: ofCore } as Partial<I>);
 }
