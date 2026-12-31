@@ -76,16 +76,25 @@ export function everyNewProcess(statement: SchemaStatement): SchemaStatement {
 /** The record of the last whole setup of a schema: one row with the hash of its list. */
 export const setupRecordTable = (schemaName: string) => `"${schemaName.replaceAll('"', '""')}"."schema_setup"`;
 
+/** Fails unless the relation of that name is the record: a plain table with this one column. Sent
+ *  before anything reads or changes it, so what somebody else has under the name stays as it is.
+ *  The database raises the text as an error, because it is no boolean. The migration runner has a
+ *  copy (packages/migrations/src/core-migrations.mjs). */
+export const setupRecordCheck = (schemaName: string): { text: string } => ({
+  text: `SELECT CASE WHEN c.relkind = 'r' AND ARRAY['statements_hash text'] = ARRAY(
+      SELECT a.attname || ' ' || a.atttypid::regtype FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped)
+    THEN true ELSE (c.relname || ' is not the record of the schema setup')::boolean END AS is_record
+    FROM pg_class c WHERE c.oid = to_regclass('${setupRecordTable(schemaName).replaceAll("'", "''")}')`,
+});
+
 /** Part of the list itself, before every other table: whoever runs the list, in whatever
  *  program, takes the record away before the first change. Only the setup writes it, at the end. */
 export function setupRecordSchemaQueries(schemaName: string): { text: string }[] {
   const s = schemaName.replaceAll('"', '""');
   return [
     { text: `CREATE TABLE IF NOT EXISTS "${s}"."schema_setup" (statements_hash text PRIMARY KEY)` },
-    // Only a row that is such a hash. A relation of that name which is not the record is refused by the
-    // database before a row is touched: with another column, with a second one (`IN (TABLE ...)` takes
-    // one), or a view (it has no `tableoid`).
-    { text: `DELETE FROM "${s}"."schema_setup" WHERE statements_hash ~ '^[0-9a-f]{64}$' AND statements_hash IN (TABLE "${s}"."schema_setup") AND tableoid IS NOT NULL` },
+    setupRecordCheck(schemaName),
+    { text: `DELETE FROM "${s}"."schema_setup" WHERE statements_hash ~ '^[0-9a-f]{64}$'` },
   ];
 }
 

@@ -382,7 +382,7 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
       await itsTurn;
       leftToDo = (await second.query(`SELECT key FROM "${schema}".metadata WHERE key = 'source_config:content-blog'`)).rows;
       written = (await second.query(`SELECT id FROM "${schema}".assistant_cutover_marker`)).rows;
-      for (const { text, values } of listOf(schema).slice(0, 4)) await second.query(text, values);
+      for (const { text, values } of listOf(schema).slice(0, 5)) await second.query(text, values);
       await second.query(`DROP INDEX "${schema}".representation_resource_idx`);
       await second.end();
       expect(await first).toEqual(ROWS);
@@ -486,38 +486,42 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
         await withMigrations(["SELECT 1"], (migrate) => met(startHere(), () => run(BOOTSTRAP).end, migrate));
       } finally {
         const [{ kind }] = await rows(`SELECT relkind AS kind FROM pg_class WHERE oid = to_regclass('${name}')`);
-        await db.query(`DROP ${kind === "v" ? "VIEW" : "TABLE"} ${name}`);
+        await db.query(`DROP ${{ v: "VIEW", m: "MATERIALIZED VIEW", f: "FOREIGN TABLE" }[kind as string] ?? "TABLE"} ${name}`);
         await db.query(`DROP TABLE IF EXISTS ${kept}`);
+        await db.query("DROP FOREIGN DATA WRAPPER IF EXISTS x9008_wrapper CASCADE");
       }
     }
 
+    // The foreign table has nothing behind it: reading it would be another error than the refusal.
     it.each([
-      ["a table with another column", (hash: string) => `CREATE TABLE ${name} AS SELECT '${hash}' AS note`, 'column "statements_hash" does not exist'],
-      ["a table with a second column", (hash: string) => `CREATE TABLE ${name} AS SELECT '${hash}' AS statements_hash, 'kept' AS note`, "subquery has too many columns"],
-      [
-        "a view of another table",
-        (hash: string) => `CREATE TABLE ${kept} AS SELECT '${hash}' AS statements_hash, 'kept' AS note; CREATE VIEW ${name} AS SELECT statements_hash FROM ${kept}`,
-        'column "tableoid" does not exist',
-      ],
-    ])("%s is refused", async (_what, make, refusal) => {
+      ["a table with another column", (hash: string) => `CREATE TABLE ${name} AS SELECT '${hash}' AS note`, name],
+      ["a table with a second column", (hash: string) => `CREATE TABLE ${name} AS SELECT '${hash}' AS statements_hash, 'kept' AS note`, name],
+      ["a table with a column of another type", (hash: string) => `CREATE TABLE ${name} AS SELECT '${hash}'::varchar AS statements_hash`, name],
+      ["a view", (hash: string) => `CREATE TABLE ${kept} AS SELECT '${hash}' AS statements_hash, 'kept' AS note; CREATE VIEW ${name} AS SELECT statements_hash FROM ${kept}`, kept],
+      ["a materialized view", (hash: string) => `CREATE MATERIALIZED VIEW ${name} AS SELECT '${hash}' AS statements_hash`, name],
+      ["a partitioned table", (hash: string) => `CREATE TABLE ${name} (statements_hash text) PARTITION BY LIST (statements_hash); CREATE TABLE ${kept} PARTITION OF ${name} DEFAULT; INSERT INTO ${name} VALUES ('${hash}')`, kept],
+      ["a foreign table", () => `CREATE FOREIGN DATA WRAPPER x9008_wrapper; CREATE SERVER x9008_server FOREIGN DATA WRAPPER x9008_wrapper; CREATE FOREIGN TABLE ${name} (statements_hash text) SERVER x9008_server`, "(SELECT) AS nothing"],
+    ])("%s is refused", async (_what, make, holds) => {
+      const refusal = "schema_setup is not the record of the schema setup";
       await meet(make, async (setup, bootstrap, migrate) => {
         await expect(setup).rejects.toThrow(refusal);
         const { code, said } = await bootstrap();
         expect({ code, said }).toEqual({ code: 1, said: expect.stringContaining(refusal) });
         await expect(migrate()).rejects.toThrow(refusal);
-        expect(await rows(`SELECT 1 FROM ${name}`)).toHaveLength(1);
+        expect(await rows(`SELECT 1 FROM ${holds}`)).toHaveLength(1);
       });
     });
 
     it("a row that is no hash stays", async () => {
-      const others = () => rows(`SELECT statements_hash AS hash FROM ${name} WHERE length(statements_hash) <> 64`);
-      await meet(() => `CREATE TABLE ${name} AS SELECT 'kept' AS statements_hash`, async (setup, bootstrap, migrate) => {
+      const others = ["kept", "z".repeat(64), "A".repeat(64), "a".repeat(63), "a".repeat(65)];
+      const left = async () => (await db.query(`SELECT statements_hash AS hash FROM ${name} WHERE statements_hash = ANY ($1)`, [others])).rows.map(({ hash }) => hash);
+      await meet(() => `CREATE TABLE ${name} AS SELECT unnest(ARRAY['${others.join("', '")}']) AS statements_hash`, async (setup, bootstrap, migrate) => {
         await setup;
-        expect(await others()).toEqual([{ hash: "kept" }]);
+        expect(await left()).toEqual(others);
         expect((await bootstrap()).code).toBe(0);
-        expect(await others()).toEqual([{ hash: "kept" }]);
+        expect(await left()).toEqual(others);
         expect((await migrate()).ranNames).toHaveLength(1);
-        expect(await others()).toEqual([{ hash: "kept" }]);
+        expect(await left()).toEqual(others);
       });
     });
   });

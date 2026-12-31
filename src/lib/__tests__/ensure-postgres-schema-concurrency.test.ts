@@ -50,6 +50,7 @@ const SETUP = [
   expect.stringContaining("pg_advisory_lock"),
   'CREATE SCHEMA IF NOT EXISTS "cinatra"',
   expect.stringContaining('CREATE TABLE IF NOT EXISTS "cinatra"."schema_setup"'),
+  expect.stringContaining("is not the record of the schema setup"),
   expect.stringContaining("AS current"),
   "CREATE SCHEMA IF NOT EXISTS cinatra",
   "UPDATE t SET slug = id WHERE slug IS NULL",
@@ -148,7 +149,7 @@ describe("ensurePostgresSchema concurrency guard (cold-boot regression)", () => 
     const [{ queries }] = mockRunPostgresQueriesSync.mock.calls[0]!;
     const question = queries.findIndex(({ text }) => text.includes("AS current"));
     const always = queries.filter(({ skipWhen }) => skipWhen === undefined).map(({ text }) => text);
-    expect(always).toEqual([...SETUP.slice(0, 4), "UPDATE t SET slug = id WHERE slug IS NULL"]);
+    expect(always).toEqual([...SETUP.slice(0, 5), "UPDATE t SET slug = id WHERE slug IS NULL"]);
     expect(queries.flatMap(({ skipWhen }) => skipWhen ?? [])).toEqual(Array(3).fill({ result: question, column: "current" }));
     expect(existsSync(sentinelPath())).toBe(true);
   });
