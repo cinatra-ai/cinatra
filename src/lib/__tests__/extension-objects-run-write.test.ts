@@ -73,6 +73,7 @@ vi.mock("@/lib/auth-session", () => ({
   getActorContext: async () => host.session,
 }));
 
+import { withActorContext } from "@cinatra-ai/llm";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 
 import { createObjectsPrimitiveHandlers } from "../../../packages/objects/src/mcp/handlers";
@@ -141,7 +142,8 @@ describe("a record an extension writes inside an agent run", () => {
 
   it("of a project run is bound to that project", async () => {
     await inFrame(run("project", "project-1"), () => write());
-    expect([...store.values()].map((row) => row.projectId)).toEqual(["project-1"]);
+    expect([...store.values()].map((row) => [row.ownerLevel, row.ownerId, row.visibility, row.projectId]))
+      .toEqual([["organization", "org-1", "private", "project-1"]]);
   });
 
   it.each([
@@ -189,8 +191,31 @@ describe("a record an extension writes inside an agent run", () => {
   });
 
   it("is not written onto a record of the same key in another team", async () => {
-    await inFrame(run("team", "team-1"), () => write());
-    await expect(inFrame(run("team", "team-2"), () => write())).rejects.toThrow();
+    // An admin holds the update right, so that only the scope of the run can refuse.
+    const admin = (team: string) => ({ ...run("team", team), orgRole: "org_admin" });
+    await inFrame(admin("team-1"), () => write());
+    await inFrame(admin("team-1"), () => write());
+    const stored = JSON.stringify([...store.values()]);
+    expect([...store.values()].map((row) => row.version)).toEqual([2]);
+    await expect(inFrame(admin("team-2"), () => write())).rejects.toThrow("Access denied.");
+    expect(JSON.stringify([...store.values()])).toBe(stored);
+  });
+
+  it("of a step that acts as a person stays in the run's scope", async () => {
+    await inFrame(run("team", "team-1"), async () =>
+      withActorContext({ ...human("user-1"), teamIds: ["team-1"] } as never, () => write()));
     expect(rows()).toEqual([["team", "team-1", "team"]]);
+  });
+
+  // A limit, pinned: the port saves as the service actor of the call, which is not the person a
+  // personal record belongs to. A change of who the port writes as changes this test.
+  it("does not save the same record of a personal run a second time", async () => {
+    for (const [role, refusal] of [["member", "Access denied."], ["org_admin", "only that person's own call writes"]]) {
+      store.clear();
+      const frame = { ...run("user", "user-1"), orgRole: role };
+      await inFrame(frame, () => write());
+      await expect(inFrame(frame, () => write())).rejects.toThrow(refusal);
+      expect([...store.values()].map((row) => row.version)).toEqual([1]);
+    }
   });
 });
