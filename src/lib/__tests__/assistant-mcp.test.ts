@@ -844,7 +844,7 @@ describe("the text of an answer in its row", () => {
   const frame = (type: string, more: Record<string, unknown> = {}): Entry => ({ id: "1-1", event: { channel: "assistant-mcp", type, ...more } });
 
   /** One answer for each letter. The two sources give different texts, so a text says where it is from. */
-  const ANSWERS: Record<string, (n: number) => { status: string; content: unknown; log: Entry[] | null }> = {
+  const ANSWERS: Record<string, (n: number) => { status: string; content: unknown; log: Entry[] | null; noRun?: boolean }> = {
     r: (n) => ({ ...ended(`row ${n}`), log: [] }),
     l: (n) => ({ status: "completed", content: null, log: [frame("final_message", { content: `log ${n}` })] }),
     b: (n) => ({ ...ended(`row ${n}`), log: [frame("final_message", { content: `log ${n}` })] }),
@@ -854,6 +854,8 @@ describe("the text of an answer in its row", () => {
     f: (n) => ({ status: "running", content: null, log: [frame("final_message", { content: `log ${n}` })] }),
     x: () => ({ status: "running", content: null, log: [frame("turn_error", { message: "failed" })] }),
     p: (n) => ({ status: "completed", content: { format: "assistant-turn-v1", text: `page ${n}` }, log: [] }),
+    // A page saved this message: its content claims to be an answer, but its row has no run.
+    c: (n) => ({ ...ended(`row ${n}`), log: [frame("final_message", { content: `log ${n}` })], noRun: true }),
     // null: the read of the log fails.
     "!": () => ({ status: "completed", content: null, log: null }),
   };
@@ -864,6 +866,7 @@ describe("the text of an answer in its row", () => {
     { name: "three only in the log, before nine with a text", answers: "lll" + "r".repeat(9), gives: "LLL" + "R".repeat(9), reads: [1, 2, 3] },
     { name: "eleven only in the log, one before each of eleven with a text", answers: "lr".repeat(11), gives: ".R" + "LR".repeat(10), reads: [3, 5, 7, 9, 11, 13, 15, 17, 19, 21] },
     { name: "a text in both places", answers: "bb", gives: "RR", reads: [] },
+    { name: "messages of a page that claim to be answers, beside two answers", answers: "crcl", gives: ".R.L", reads: [4] },
     {
       name: "one of each kind", answers: "rl-ewfxp!", gives: "RL.ewLe..", reads: [2, 3, 4, 5, 6, 7, 8, 9],
       stores: [["turn 6", ended("log 6")], ["turn 7", { status: "error" }]],
@@ -877,9 +880,10 @@ describe("the text of an answer in its row", () => {
     const found: unknown[] = [];
     for (const { name, answers } of READS) {
       const given = [...answers].map((letter, at) => ANSWERS[letter](at + 1));
-      mocks.listAssistantTurns.mockReturnValue(given.flatMap(({ status, content }, at) => [
-        { id: `question ${at + 1}`, runId: null, role: "user", status: "completed", content: null },
-        { id: `turn ${at + 1}`, runId: `run ${at + 1}`, role: "assistant", status, content },
+      // Each question claims to be an answer too: the first without a run, the next with one, and so on.
+      mocks.listAssistantTurns.mockReturnValue(given.flatMap(({ status, content, noRun }, at) => [
+        { id: `question ${at + 1}`, runId: at % 2 === 0 ? null : `run of question ${at + 1}`, role: "user", ...ended(`question ${at + 1}`) },
+        { id: `turn ${at + 1}`, runId: noRun ? null : `run ${at + 1}`, role: "assistant", status, content },
       ]));
       const reads: number[] = [];
       mocks.readRecentRunEventsReverse.mockImplementation(async (runId: string) => {

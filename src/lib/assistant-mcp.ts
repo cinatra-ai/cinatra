@@ -650,10 +650,12 @@ async function driveTurn(args: {
 }
 
 /** The text of an answer in its row (cinatra#7964). The log keeps it for a limited time
- *  only. The format is not the one of a page's answer, so no page shows it. */
+ *  only. The format is not the one of a page's answer, so no page shows it. The content
+ *  alone proves nothing: a page saves its messages as they are, into rows without a run.
+ *  Only the server gives a row its run. */
 const TEXT_FORMAT = "assistant-send-v1";
-const storedText = ({ content }: AssistantTurn): string | null =>
-  content?.format === TEXT_FORMAT && typeof content.text === "string" ? content.text : null;
+const storedText = ({ role, runId, content }: AssistantTurn): string | null =>
+  role === "assistant" && runId && content?.format === TEXT_FORMAT && typeof content.text === "string" ? content.text : null;
 
 /** Store the end of a turn, with the text of its answer. The database can refuse a text (a
  *  zero character), and that must not leave the turn `running`: the ONE retry stores the
