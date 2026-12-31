@@ -336,18 +336,14 @@ describe("the project where the chat started", () => {
     sendComposerMessage(view, text);
   }
 
-  it("names the project on both first requests, not after a save landed, and leaves it behind on New chat", async () => {
+  it("names the project on both first requests, not once the chat is stored, and leaves it behind on New chat", async () => {
     const net = chatNetwork();
     const { ChatPage } = await import("../chat-page");
     const view = render(<ChatPage initialProjectId="grove" userId="u-1" />);
     await send(view, "first");
     await waitFor(() => expect(net.turns).toHaveLength(1));
-    // The first save fails: the next request still names the project.
-    net.settle(0, false);
-    await waitFor(() => expect(net.saves.length).toBeGreaterThan(1));
-    expect(net.saves[1]).toHaveProperty("projectId", "grove");
+    const first = net.saves.length;
     await net.settleAll();
-    const landed = net.saves.length;
     expect(net.saves[0]).toMatchObject({ id: net.turns[0].threadId, projectId: "grove" });
     expect(net.turns[0].projectId).toBe("grove");
     await send(view, "more");
@@ -355,8 +351,8 @@ describe("the project where the chat started", () => {
     await net.settleAll();
     expect(net.turns[1].threadId).toBe(net.turns[0].threadId);
     expect(net.turns[1]).not.toHaveProperty("projectId");
-    expect(net.saves.length).toBeGreaterThan(landed);
-    for (const save of net.saves.slice(landed)) expect(save).not.toHaveProperty("projectId");
+    expect(net.saves.length).toBeGreaterThan(first);
+    for (const save of net.saves.slice(first)) expect(save).not.toHaveProperty("projectId");
     expect(window.location.pathname).toMatch(/^\/chat\//);
 
     act(() => { window.dispatchEvent(new CustomEvent("cinatra:chat:new")); });
@@ -368,6 +364,31 @@ describe("the project where the chat started", () => {
     const next = net.saves.filter((save) => save.id === net.turns[2].threadId);
     expect(next.length).toBeGreaterThan(0);
     for (const save of next) expect(save).not.toHaveProperty("projectId");
+  });
+
+  it("names no project any more once the first turn stored the chat, while every save fails", async () => {
+    const net = chatNetwork();
+    const { ChatPage } = await import("../chat-page");
+    const view = render(<ChatPage initialProjectId="grove" userId="u-1" />);
+    await send(view, "first");
+    await waitFor(() => expect(net.turns).toHaveLength(1));
+    expect(net.turns[0].projectId).toBe("grove");
+    expect(net.saves[0]).toHaveProperty("projectId", "grove");
+    const failAll = async () => {
+      for (let i = 0; i < 6; i += 1) {
+        net.saves.forEach((_save, index) => net.settle(index, false));
+        await net.drain();
+      }
+    };
+    await failAll();
+    await send(view, "more");
+    await waitFor(() => expect(net.turns).toHaveLength(2));
+    await failAll();
+    expect(net.turns[1].threadId).toBe(net.turns[0].threadId);
+    expect(net.turns[1]).not.toHaveProperty("projectId");
+    const later = net.saves.slice(1);
+    expect(later.some((save) => save.messages.some(({ content }) => content === "more"))).toBe(true);
+    for (const save of later) expect(save).not.toHaveProperty("projectId");
   });
 
   it.each(["link", "list"])("omits the project for a chat opened by %s", async (via) => {

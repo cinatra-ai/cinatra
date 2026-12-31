@@ -333,10 +333,11 @@ read the way that road reads them, with the config
   assignment scopes are derived as the turn freezes them, by the same function
   from the same verified actor. A row without frozen scopes gets the ones that
   the turn would freeze from its columns; frozen scopes always count. The route
-  never claims or writes a row. A new chat that is opened in a project records the
-  project with the request that creates its row, the first save or the first
-  turn; before that the route cannot know the project. A project's layer counts,
-  here and in a turn, only while the person can read the project.
+  never claims or writes a row. A new chat that is opened in a project of the
+  active organization records the project with the request that creates its row,
+  the first save or the first turn; before that the route cannot know the
+  project. A project's layer counts, here and in a turn, only while the person
+  can read the project.
 - Window — `runWindowTurn` (`src/lib/lifecycle/run-window-turn.ts`): the actor
   that `requireRunWindowAccess(runId, "read")` resolves;
   `resolveUserContextForUserId(actor.userId, { activeOrganizationId:

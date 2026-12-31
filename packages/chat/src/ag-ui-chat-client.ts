@@ -432,6 +432,7 @@ export async function streamAssistantTurn(
     }),
     signal: options.signal,
   });
+  noteChatRequestAnswered(options.threadId, response);
   if (!response.ok) throw new Error(await turnRejectionMessage(response));
   if (!response.body) throw new Error("No response stream.");
 
@@ -967,9 +968,10 @@ export const CHAT_THREAD_SAVE_TIMEOUT_MS = 30_000;
  * The project a new chat was opened in, by the id of the chat (cinatra#7070).
  *
  * The first save and the first turn are sent side by side, and the one that
- * arrives first creates the chat, so both name the project. Once a save landed
- * the chat is stored and no later request names it: a save that names a project
- * moves the chat there.
+ * arrives first creates the chat, so both name the project. It is kept until one
+ * of them says that the chat is stored, and named no more after that: a save that
+ * names a project moves the chat there, and is refused once the person may no
+ * longer read the project.
  */
 const newChatProjects = new Map<string, string>();
 
@@ -980,6 +982,16 @@ export function openNewChatInProject(threadId: string, projectId: string): void 
 function projectOfNewChat(threadId: string): { projectId?: string } {
   const projectId = newChatProjects.get(threadId);
   return projectId ? { projectId } : {};
+}
+
+/**
+ * The one rule for both requests: an accepted turn or save means that the chat is
+ * stored. The server stores it before it answers a turn, so how the answer ends
+ * does not count. A refusal, no answer, and the sign-in page that an ended session
+ * is sent on to prove nothing.
+ */
+function noteChatRequestAnswered(threadId: string, response: Response): void {
+  if (response.ok && !response.redirected) newChatProjects.delete(threadId);
 }
 
 /**
@@ -1019,10 +1031,10 @@ export async function saveChatThreadViaFetch(
       body: JSON.stringify({ ...projectOfNewChat(thread.id), ...thread }),
       signal: bound.signal,
     });
+    noteChatRequestAnswered(thread.id, res);
     if (!res.ok) {
       throw new Error(`saveChatThread: POST /api/assistants/threads returned ${res.status}`);
     }
-    newChatProjects.delete(thread.id);
   } finally {
     clearTimeout(expire);
   }

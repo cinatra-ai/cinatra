@@ -365,7 +365,8 @@ describe("POST /api/assistants/chat — authorization", () => {
     expect(createAssistantThread).toHaveBeenCalledWith(expect.objectContaining({ projectId: "grove" }));
   });
 
-  // Every value of the field, for every kind of signed-in request (cinatra#7070).
+  // The values of the field, for a stored chat of the caller, a refused request
+  // and a new chat (cinatra#7070).
   // Only a chat that this turn creates reads it.
   const values: Array<[string, Record<string, unknown>]> = [
     ["absent", {}],
