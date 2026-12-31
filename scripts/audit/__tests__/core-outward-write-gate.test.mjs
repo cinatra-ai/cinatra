@@ -1135,8 +1135,8 @@ const withUi = (files) => ({ ...Object.fromEntries(Object.entries(files).map(([f
 
 it("38 a type that takes in a part from an outside package is not read (a stated limit), and the same one with a part of core fails", () => {
   const forms = [
-    "export interface T extends React.AriaAttributes { title: string; dueDate: string }",
-    "export class T extends React.Component { title = ''; dueDate = ''; }",
+    "export interface T extends Dated { title: string }",
+    "class Held extends React.Component { dueDate = ''; } export class T extends Held { title = ''; }",
     // Through a name, an interface or a generic type.
     "export type T = Dated & { title: string };",
     "export interface T extends Later { title: string }",
@@ -1193,7 +1193,7 @@ it("38 a type that takes in a part from an outside package is not read (a stated
 }, 120_000);
 
 it("38 a type of an outside package that is given types is not read either, and one of TypeScript's own in its place is", () => {
-  const forms = (outside) => inFiles([`export interface T extends ${outside}<Due> { title: string; dueDate: string }`, `export type T = Pick<${outside}<{ id: string }>, 'id'> & Both;`]);
+  const forms = (outside) => inFiles([`interface Held extends ${outside}<Due> { dueDate: string } export interface T extends Held { title: string }`, `export type T = Pick<${outside}<{ id: string }>, 'id'> & Both;`]);
   const both = "src/lib/parts.ts type Both";
   expect(typesIn(forms("React.PropsWithChildren"))).toEqual([both]);
   expect(typesIn(forms("Partial"))).toEqual([0, 1].map((i) => `src/lib/form-${i}.ts type T`).concat(both));
@@ -1326,7 +1326,7 @@ it("43 a type that is itself made of a type parameter is not read (a stated limi
     ["export type T<X extends Both> = X;", "export type T<X extends Both> = Both;"],
     ["export function f<X>() { type T = X & Both; return {} as T; }", "export function f<X>() { type T = { more: X } & Both; return {} as T; }"],
     ["export type T<X> = { title: string; dueDate: string; (row: X): void };", "export type T<X> = { title: string; dueDate: string; (row: string): void; more: X };"],
-    ["export interface T<X> { title: string; dueDate: string; new (row: X): object }", "export interface T<X> { title: string; dueDate: string; new (row: string): object; more: X }"],
+    ["export interface T<X> extends Due { title: string; new (row: X): object }", "export interface T<X> extends Due { title: string; new (row: string): object; more: X }"],
     ["type Id<X> = X; export type T = Id<Both>;", "type Id<X> = Both; export type T = Id<Both>;"],
     ["type Keys<X extends string> = { [K in X]: string }; export type T = Keys<'title' | 'dueDate'>;", "type Keys<X extends string> = { [K in 'title' | 'dueDate']: string }; export type T = Keys<'title' | 'dueDate'>;"],
     ["export type T<X extends string> = Record<X, string> & Both;", "export type T<X extends string> = Record<'a', string> & Both;"],
@@ -1350,7 +1350,7 @@ it("43 a type that is itself made of a type parameter is not read (a stated limi
     ["type Of<X> = X extends { of: infer Y } ? Y : never; export type T = Of<{ of: Both }>;", "type Of<X> = { of: Both } extends { of: object } ? Both : never; export type T = Of<{ of: Both }>;"],
     ["type Held = { of: Both }; export type T = Held extends { of: infer X } ? X : never;", "type Held = { of: Both }; export type T = Held extends { of: object } ? Held['of'] : never;"],
     // A part from an outside package counts as in any other type.
-    ["class Base<X> extends React.Component { more?: X; } export class T extends Base<string> { title = ''; dueDate = ''; }", "class Base<X> { more?: X; } export class T extends Base<string> { title = ''; dueDate = ''; }"],
+    ["class Base<X> extends React.Component { more?: X; dueDate = ''; } export class T extends Base<string> { title = ''; }", "class Base<X> { more?: X; dueDate = ''; } export class T extends Base<string> { title = ''; }"],
     ["export type T<X> = Dated & { title: string; more: X };", "export type T<X> = Due & { title: string; more: X };"],
   ];
   const both = "src/lib/parts.ts type Both";
@@ -1449,10 +1449,55 @@ it("45 other types without a name pass, and these forms are not read (stated lim
     // The braces hold no type for tasks by themselves, and the part beside them is not read.
     ["export const save = (row: Dated & { title: string }) => row.title;", "export const save = (row: Due & { title: string }) => row.title;"],
     ["export const save = (row: typeof due & { title: string }) => row.title;", "export const save = (row: Due & { title: string }) => row.title;"],
-    ["export const Task = class extends React.Component { title = ''; dueDate = ''; };", "class Part { id = ''; } export const Task = class extends Part { title = ''; dueDate = ''; };"],
+    ["class Held extends React.Component { dueDate = ''; } export const Task = class extends Held { title = ''; };", "class Held { dueDate = ''; } export const Task = class extends Held { title = ''; };"],
     // The type that TypeScript finds for a value.
     ["export const value = { title: 'Review', dueDate: '2027-01-01' };", "export const value: { title: string; dueDate: string } = { title: 'Review', dueDate: '2027-01-01' };"],
   ];
   expect(found(inFiles(limits.map(([form]) => form)))).toEqual([]);
   expect(found(inFiles(limits.map(([, read]) => read)))).toEqual(limits.map((_, i) => `src/lib/form-${i}.ts type without a name in line 2`));
+}, 120_000);
+
+it("46 an interface or a class whose own body writes a title and a planning field fails, whatever its base or its type parameters are", () => {
+  const named = [
+    "export interface T extends React.ComponentProps<'li'> { title: string; assignee: string }",
+    "export interface T extends Omit<React.HTMLAttributes<HTMLElement>, 'title'> { title: string; due_date?: string }",
+    "export interface T extends Dated { name: string; dueDate: string }",
+    "export interface T<X> extends React.DOMAttributes<X> { title: string; dueDate: string; body: X }",
+    "export interface T<X> { title: string; dueDate: string; new (row: X): object }",
+    "export class T extends React.Component { title = ''; dueDate = ''; }",
+    "export class T extends React.Component { constructor(readonly title: string, readonly dueDate: string) { super({}); } }",
+    "class Base<X> extends React.Component { more?: X; } export class T extends Base<string> { title = ''; dueDate = ''; }",
+    // The base is the type of a value.
+    "type Own = typeof due; export interface T extends Own { title: string; dueDate: string }",
+    "const make = () => class { id = ''; }; export class T extends make() { title = ''; dueDate = ''; }",
+  ];
+  const unnamed = [
+    "export const Task = class extends React.Component { title = ''; dueDate = ''; };",
+    "export default class extends React.Component { title = ''; dueDate = ''; }",
+    // The base is a parameter of the function around it.
+    "type Made = new (...given: any[]) => object; export const mix = <B extends Made>(Base: B) => class extends Base { title = ''; dueDate = ''; };",
+  ];
+  const expected = [...named.map((_, i) => `src/lib/form-${i}.ts type T`), ...unnamed.map((_, i) => `src/lib/form-${named.length + i}.ts type without a name in line 2`)];
+  expect(allTypesIn(inFiles([...named, ...unnamed])).filter((found) => !found.startsWith("src/lib/parts.ts"))).toEqual(expected.sort());
+}, 120_000);
+
+it("47 beside such a base, a body that does not write both as a value passes", () => {
+  const forms = [
+    "export interface T extends React.AriaAttributes { title: string; status: string }",
+    "export interface T extends React.AriaAttributes { startDate: string; dueDate: string }",
+    // The base has the planning field: it is not added to what the body writes (a stated limit).
+    "export interface T extends Later { title: string }",
+    "class Held extends React.Component { title = ''; } export class T extends Held { dueDate = ''; }",
+    "type Made = new (...given: any[]) => { dueDate: string }; export const mix = <B extends Made>(Base: B) => class extends Base { title = ''; };",
+    // The field is not known, never there, a function, static, made of a type parameter, or stands in what a member holds.
+    "export interface T extends React.AriaAttributes { title: React.ReactNode; dueDate: string }",
+    "interface Named extends React.AriaAttributes { name: string } export interface T extends Named { title: React.ReactNode; dueDate: string }",
+    "export interface T extends React.AriaAttributes { title: string; dueDate?: never }",
+    "export interface T extends React.AriaAttributes { title: string; assignee(id: string): void }",
+    "export interface T extends React.AriaAttributes { title: string; assignee: (id: string) => void }",
+    "export class T extends React.Component { static deadline = 1; title = ''; }",
+    "export interface T<X> extends React.DOMAttributes<X> { title: string; dueDate: X }",
+    "export interface T extends React.AriaAttributes { title: string; at: Due }",
+  ];
+  expect(allTypesIn(inFiles(forms)).filter((found) => !found.startsWith("src/lib/parts.ts"))).toEqual([]);
 }, 120_000);
