@@ -274,7 +274,7 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
   const [LONGEST, LONG] = ["x".repeat(256), "x".repeat(257)];
   const [UNSIGNED, NO_CALL, NOT_STORED] = ["publish_gate_unverified", "held_calls_missing", "publish_decision_unrecorded"];
   it.each<[string, Stop, ends?: string]>([
-    ["the task: missing", { task: "" }, UNSIGNED],
+    ["the task: empty", { task: "" }, UNSIGNED],
     ["the task: the longest", { task: LONGEST }],
     ["the task: too long", { task: LONG }, NOT_STORED],
     ["the task: with a zero byte", { task: "task\0" }, NOT_STORED],
@@ -411,7 +411,7 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
   it.each<[string, (run: Seeded) => Promise<unknown>, Stop]>([
     ["waits at its stop: the report names the step", waits, {}],
     ["waits at its stop: the report is not signed", waits, { unsigned: true }],
-    ["waits at its stop: the report brings other outputs", waits, { made: "changed" }],
+    ["waits at its stop: the report brings outputs, and the stop had none", waits, { made: "changed" }],
     ["runs on after its stop: the report names the step", answered, {}],
     ["runs on after its stop, and another call waits: the report names its step", async (run) => { await answered(run); await leaveCall(run, { stepId: "other_step" }); }, { step: "other_step" }],
   ])("a late report at another task changes nothing, and its leg stays open. The run %s", async (_name, before, over) => {
@@ -641,7 +641,10 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     await waits(run);
     await admin.query(`UPDATE ${T("agent_run_publish_decisions")} SET status = 'run_ended', decided_at = now() WHERE run_id = $1`, [run.runId]);
     await admin.query(`UPDATE ${T("connector_instance_pending_call")} SET status = 'cancelled', args = NULL WHERE run_id = $1`, [run.runId]);
-    await setRun(run, "status = 'running', execution_leg = execution_leg + 1, execution_leg_ended_at = NULL");
+    run.attemptId = `attempt-${randomUUID()}`;
+    await setRun(run, `status = 'running', execution_leg = execution_leg + 1, execution_leg_ended_at = NULL, execution_attempt_id = '${run.attemptId}'`);
+    await serde.bindRunStepToolPolicy({ orgId: ORG, runId: run.runId, executionAttemptId: run.attemptId,
+      policy: serde.createRunStepToolPolicy({ contextId: run.contextId, rawSource: SOURCE }), authority: AUTHORITY });
   };
   it("a run that a person stopped at its stop and started again stops for the calls of its new dispatch", async () => {
     const run = await seedRun();
@@ -696,6 +699,8 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
       else await produced(run);
       await stopAtWaitingStep(run, { leg: 2, task: `again-${run.runId}`, made: "receipt", unsigned: !stopped });
       expect([(await runRow(run))?.status, await outputsOf(run), await legEndOf(run)]).toEqual([stopped ? "stopped" : "pending_approval", [RECEIPT], expect.any(Date)]);
+      // The wait is the one for the review, and no stop: only the decision of the leg before stands.
+      expect([await parkOf(run), (await decisionsOf(run)).map((decision) => decision.status)]).toEqual([stopped ? null : expect.anything(), ["run_ended"]]);
     }
   });
 
@@ -717,33 +722,49 @@ describe.skipIf(!HAS_DB)("a run that stops after an AI step", () => {
     expect(await stopOf(run)).toEqual(stood);
   });
 
-  /** An earlier step of the run produced something, and nobody has decided yet about its review. */
-  const produced = (run: Seeded) => admin.query(
+  /** An earlier step of the run produced something. */
+  const producedUnread = (run: Seeded) => admin.query(
     `INSERT INTO ${T("artifact_produced_outbox")} (event_id, org_id, artifact_id, representation_revision_id, event_kind, emitter, producer_run_id, origin_kind, destination_class, continuation_mode, status)
      VALUES ($1, $2, $3, $4, 'artifact_produced', 'createSemanticArtifact', $5, 'agent_produced', 'none', 'async_effects_gated', 'pending')`,
     [`ev-${randomUUID()}`, ORG, `art-${randomUUID()}`, `rev-${randomUUID()}`, run.runId]);
+  /** The review of that work is opened: a gate of its own, which the event names. Nobody has decided yet. */
+  const openReview = async (run: Seeded) => {
+    await admin.query(
+      `INSERT INTO ${T("artifact_review_gates")} (id, run_id, org_id, review_task_id, status, pinned_targets)
+       SELECT $1, producer_run_id, org_id, $2, 'pending', jsonb_build_array(jsonb_build_object('artifactId', artifact_id, 'representationRevisionId', representation_revision_id))
+       FROM ${T("artifact_produced_outbox")} WHERE producer_run_id = $3`, [`gate-${run.runId}`, `review-${run.runId}`, run.runId]);
+    await admin.query(`UPDATE ${T("artifact_produced_outbox")} SET status = 'processed', continuation_address = $1 WHERE producer_run_id = $2`, [`gate-${run.runId}`, run.runId]);
+  };
+  /** An earlier step of the run produced something, and nobody has decided yet about its review. */
+  const produced = async (run: Seeded) => { await producedUnread(run); await openReview(run); };
   const parkOf = async (run: Seeded) => (await one(`SELECT produced_review_park AS park FROM ${T("agent_runs")} WHERE id = $1`, [run.runId]))?.park;
 
-  it.each<[string, fails: Place[], Stop, passed: string, error: RegExp]>([
+  describe.each([["is open", true], ["is not opened yet", false]])("the review of the run's work %s when the stop fails", (_when, opened) => { it.each<[string, fails: Place[], Stop, passed: string, error: RegExp]>([
     ["its claim is not the runtime's", [], { unsigned: true }, "first generation keeping kept holding held last", /^publish_gate_unverified: /],
     ["the stop cannot be written", ["stop"], {}, `${whole}! holding held last`, /^publish_decision_unrecorded: /],
     ["the first look fails", ["first"], {}, "first! keeping kept holding held last", /^publish_decision_unrecorded: /],
-  ])("a run whose work needs a review waits for it when the stop fails (%s), and fails only after it", async (_name, fails, over, passed, error) => {
+  ])("%s: the run waits until the review is decided, and fails only then", async (_name, fails, over, passed, error) => {
     const run = await seedRun();
     const id = await leaveCall(run);
-    await produced(run);
+    await producedUnread(run);
+    if (opened) await openReview(run);
     const watched: Watched = { passed: [], fails };
     await watch.run(watched, () => stopAtWaitingStep(run, { made: "receipt", ...over }));
     expect(watched.passed.join(" ")).toBe(passed);
     expect(await runRow(run)).toEqual({ status: "pending_approval", error: null });
     expect([failedEndsOf(run), await decisionsOf(run), await outputsOf(run), await legEndOf(run)]).toEqual([0, [], [RECEIPT], expect.any(Date)]);
     const { releaseHeldRun } = await import("../run-produced-review-hold");
-    expect(await releaseHeldRun(run.runId, AUTHORITY)).toMatchObject({ released: false, reason: "still-held" });
-    await admin.query(`UPDATE ${T("artifact_produced_outbox")} SET status = 'processed' WHERE producer_run_id = $1`, [run.runId]);
+    const stillWaits = async () => {
+      expect(await releaseHeldRun(run.runId, AUTHORITY)).toMatchObject({ released: false, reason: "still-held" });
+      expect([await runRow(run), await parkOf(run), (await callRow(id))?.status]).toEqual([{ status: "pending_approval", error: null }, expect.anything(), "pending"]);
+    };
+    await stillWaits();
+    if (!opened) { await openReview(run); await stillWaits(); }
+    await admin.query(`UPDATE ${T("artifact_review_gates")} SET status = 'resolved', disposition = 'approve', fingerprint = 'made-up', resolved_by = $2, resolved_at = now() WHERE run_id = $1`, [run.runId, USER]);
     expect(await releaseHeldRun(run.runId, AUTHORITY)).toEqual({ released: true, terminal: "failed" });
     expect(await runRow(run)).toEqual({ status: "failed", error: expect.stringMatching(error) });
     expect(await callRow(id)).toEqual({ status: "cancelled", args: null });
-  });
+  }); });
 
   it.each<[other: Exclude<Other, "none">, passed: string]>([
     ["stopped", `${whole}! holding last`],
