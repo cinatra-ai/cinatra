@@ -164,7 +164,7 @@ describe("a bound outward run call gets its arguments from the released decision
     expect(server.received).toEqual([]);
   });
 
-  it("runs the tool inside the boundary's observer, so a refusal before the handler can be recorded", async () => {
+  it("runs the tool inside the observer that the boundary gives", async () => {
     const server = await buildServer();
     const boundary = await import("@/lib/authz/mcp-boundary");
     const order: string[] = [];

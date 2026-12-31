@@ -9,7 +9,7 @@
  *
  *   pnpm exec vitest run packages/agents/src/__tests__/run-decision-items-used-4860.test.ts
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, desc, eq, getTableName, inArray, lt, sql, type SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 
@@ -142,7 +142,8 @@ const refusal = (over: Record<string, unknown> = {}) =>
   readUsed(over).then(() => null, (e: unknown) => (e as { code?: unknown }).code ?? String(e));
 
 describe("which items of the run's released decision were used (cinatra#4860)", () => {
-  beforeEach(() => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+beforeEach(() => {
     t.runs = [{ id: "run-1", orgId: "org-1", resetGeneration: 0 }, { id: "run-2", orgId: "org-1", resetGeneration: 0 }];
     t.decisions = [decisionRow()];
     t.consumptions = [];
@@ -244,7 +245,12 @@ describe("which items of the run's released decision were used (cinatra#4860)", 
     const release = (id: string, runGeneration: number, { at, as }: { at: string; as?: string }) => decisionRow({ id, runGeneration,
       createdAt: new Date(`2026-12-01T1${runGeneration}:00:00Z`), releasedItems: as ? JSON.stringify({ [at]: as }) : null,
       surfacedValues: JSON.stringify({ items: [{ artifactId, representationRevisionId: at }] }) });
-    for (const id of ["rev-1b", "rev-1c"]) t.revisions.push({ id, orgId: "org-1", artifactId, createdByRunId: "run-1" });
+    // A person saved the corrections. A card records such a version only when it was approved in an earlier run.
+    for (const id of ["rev-1b", "rev-1c"]) t.revisions.push({ id, orgId: "org-1", artifactId, createdByRunId: null });
+    vi.stubGlobal("__cinatraArtifactReviewGateSeam", {
+      hasPendingProducedReview: async () => false, listReviews: async () => [], releaserMayReadArtifacts: async () => true,
+      listReviewsOfRevisions: async ({ targets }: { targets: object[] }) => targets.map((target) => ({ ...target, reviews: [
+        { runId: "an-earlier-run", status: "resolved", disposition: "approve", fingerprint: "e".repeat(64), resolvedBy: "reviewer" }] })) });
     t.runs = [{ id: "run-1", orgId: "org-1", resetGeneration: 1 }];
     t.decisions = [release("decision-1", 0, before), release("decision-2", 1, now)];
     const sent = { artifactId, representationRevisionId: before.at };

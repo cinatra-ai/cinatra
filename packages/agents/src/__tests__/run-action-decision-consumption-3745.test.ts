@@ -15,7 +15,7 @@
  * decision's insert (the real insertParkedDecision) takes only when its rendered SQL asks for it. A new decision becomes
  * visible when its statement commits.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
@@ -1278,15 +1278,21 @@ describe("the values a bound outward call takes from the released decision (cina
       describe("compares the version that was sent", () => {
         type Card = { at: string; as?: string };
         const CONSUMED = "action_bound_item_already_consumed";
-        const known = (id: string) => { if (!h.revisions.some((r) => r.id === id)) {
-          h.revisions.push({ id, orgId: "org-1", artifactId: ITEM.artifactId, createdByRunId: "run-1" }); } };
+        const known = (id: string, createdByRunId: string | null = "run-1") => { if (!h.revisions.some((r) => r.id === id)) {
+          h.revisions.push({ id, orgId: "org-1", artifactId: ITEM.artifactId, createdByRunId }); } };
         /** The release of a card over the item as `card` says, and the item its call names. */
         function released({ at, as }: Card) {
           known(at);
-          if (as) known(as);
+          if (as) known(as, null); // A person saved it.
           const subject = { ...ITEM, representationRevisionId: at };
           return { subject, row: row({ ...SURFACED, items: [ITEMS[0], subject] }, ROWS, as ? { releasedItems: JSON.stringify({ [at]: as }) } : {}) };
         }
+        // A card records a version that a person saved only when it was approved in an earlier run.
+        beforeEach(() => { vi.stubGlobal("__cinatraArtifactReviewGateSeam", {
+          hasPendingProducedReview: async () => false, listReviews: async () => [], releaserMayReadArtifacts: async () => true,
+          listReviewsOfRevisions: async ({ targets }: { targets: object[] }) => targets.map((target) => ({ ...target, reviews: [
+            { runId: "an-earlier-run", status: "resolved", disposition: "approve", fingerprint: "e".repeat(64), resolvedBy: "reviewer" }] })) }); });
+        afterEach(() => { vi.unstubAllGlobals(); });
         const call = (card: { subject: object }, over: Record<string, unknown> = {}) =>
           itemInput({ subject: card.subject, contentFromRevision: true, ...over });
 
@@ -1345,12 +1351,20 @@ describe("the values a bound outward call takes from the released decision (cina
         expect(await codeOf(itemInput({ ...again, subject: ITEMS[0] }))).toBe(USED);
       });
 
-      it("counts a use under a release that had no generation from the first retry on, and not before", async () => {
+      // The retry gives such a release the generation that ended (see `retry` above).
+      it("counts a use under a release that had no generation, after the retry", async () => {
         h.tables.set(agentRunPublishDecisions, [row(SURFACED, ROWS, { runGeneration: null })]);
         await consume(itemInput());
-        releases().push(row(SURFACED, ROWS, { id: "another", gateTaskId: "another-gate" }));
-        expect(await codeOf(itemInput({ publishDecisionId: "another", subject: ITEM }))).toBeNull();
         expect(await codeOf(itemInput(retry()))).toBe(USED);
+        expect(consumptions()).toHaveLength(1);
+      });
+
+      it.each([1, null])("does not count a use of the attempt after the retry itself, under a release of generation %s", async (runGeneration) => {
+        const again = retry();
+        releases().at(-1)!.runGeneration = runGeneration;
+        await consume(itemInput(again));
+        releases().push(row(SURFACED, ROWS, { runGeneration, id: "another", gateTaskId: "another-gate" }));
+        expect(await codeOf(itemInput({ ...again, publishDecisionId: "another" }))).toBeNull();
       });
 
       it("admits a new revision of the item, and refuses the unchanged neighbour", async () => {

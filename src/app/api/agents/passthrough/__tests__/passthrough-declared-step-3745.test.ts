@@ -157,7 +157,7 @@ describe("a connector's tool declared for a flow step", () => {
     expect(h.calls).toEqual([]);
   });
 
-  it("records a connector's tool that was gone before its handler ran, and nothing once the handler ran", async () => {
+  it("records a connector's tool that was gone before its handler ran, and nothing when the handler ran and answered", async () => {
     h.claim = "decision-1";
     expect((await call("refusing", "example_refusing", h.claim)).status).toBe(500);
     expect(h.calls).toHaveLength(1);

@@ -95,7 +95,7 @@ describe("an inner call of a bound outward tool is filled from the released deci
     expect(h.received).toEqual([]);
   });
 
-  it("runs the tool inside the boundary's observer, so a refusal before the handler can be recorded", async () => {
+  it("runs the tool inside the observer that the boundary gives", async () => {
     const boundary = await import("@/lib/authz/mcp-boundary");
     const order: string[] = [];
     vi.spyOn(boundary, "enforceMcpBoundary").mockResolvedValue({ allowed: true, observeCall: async (invoke) => {
