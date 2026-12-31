@@ -769,8 +769,37 @@ export interface MarketplaceVendorSubmission {
   final_artifact_digest: string | null;
 }
 
+/** A row of the vendor's own list; the admin list does not carry these three. */
+export interface MarketplaceOwnSubmission extends MarketplaceVendorSubmission {
+  /**
+   * What the marketplace says about this version to its vendor, in the
+   * vendor's own list: `submitted`, `pending_review`, `changes_needed`,
+   * `declined`, `draft` or `online`; null where it cannot be told.
+   */
+  state?: string | null;
+  /** The date of `state`, `YYYY-MM-DD HH:MM:SS` in UTC. */
+  since?: string | null;
+  /** The address of the extension on the marketplace, when it has one. */
+  url?: string | null;
+}
+
+/**
+ * A send that the marketplace refused at once: what was sent and when. Why it
+ * was refused stands on the marketplace and is not passed on.
+ */
+export interface MarketplaceRefusedAttempt {
+  namespace: string;
+  extension_name: string;
+  version: string;
+  status: string;
+  /** `YYYY-MM-DD HH:MM:SS` in UTC. */
+  submitted_at: string;
+}
+
 export interface MarketplaceExtensionSubmissionListSelfOutput {
-  submissions: MarketplaceVendorSubmission[];
+  submissions: MarketplaceOwnSubmission[];
+  /** Newest first, one per extension; absent when the marketplace cannot read them. */
+  attempts?: MarketplaceRefusedAttempt[];
 }
 
 /**

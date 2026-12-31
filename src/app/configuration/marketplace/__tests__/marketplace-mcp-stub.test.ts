@@ -52,7 +52,7 @@ const STATUS_KEYS = {
   decision_reason: "optional", terms_version: "optional", repair_stuck_at: "optional",
 } satisfies KeyMap<MarketplaceVendorApplicationStatusOutput>;
 const APPLICATION_LIST_KEYS = { rows: "required", next_cursor: "required" } satisfies KeyMap<MarketplaceVendorApplicationListAdminOutput>;
-const OWN_SUBMISSION_LIST_KEYS = { submissions: "required" } satisfies KeyMap<MarketplaceExtensionSubmissionListSelfOutput>;
+const OWN_SUBMISSION_LIST_KEYS = { submissions: "required", attempts: "optional" } satisfies KeyMap<MarketplaceExtensionSubmissionListSelfOutput>;
 const ADMIN_SUBMISSION_LIST_KEYS = { submissions: "required" } satisfies KeyMap<MarketplaceExtensionSubmissionListAdminOutput>;
 
 const TIERS = ["free", "commercial"];
