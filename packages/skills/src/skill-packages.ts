@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type { SkillPackageDefinition } from "@cinatra-ai/sdk-extensions";
 import { AgentAuthPolicySchema } from "@cinatra-ai/agents/auth-policy";
@@ -1112,12 +1112,18 @@ function realFile(filePath: string): { path: string; id?: string } {
   return { path: real, id: `${dev}:${ino}` };
 }
 
-export function assertNoOtherSkillHasFile(skills: readonly PersistedSkill[], skillId: string, filePath: string): void {
-  const target = realFile(filePath);
+export function assertNoOtherSkillHasFile(skills: readonly PersistedSkill[], skillId: string, filePath: string, storeRoot: string): void {
+  const file = path.resolve(filePath);
+  if (!file.startsWith(path.resolve(storeRoot) + path.sep)) throw new Error("Skill write path is outside the canonical skill store root.");
+  // A folder that is a link to nowhere: the file could not be written.
+  for (let folder = path.dirname(file); !existsSync(folder); folder = path.dirname(folder)) {
+    if (lstatSync(folder, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("The folder of the skill is a link to a folder that does not exist.");
+  }
+  const target = realFile(file);
   for (const other of skills) {
     if (other.id === skillId || !other.sourcePath) continue;
-    const file = realFile(other.sourcePath);
-    if (file.path === target.path || (file.id !== undefined && file.id === target.id)) throw new Error(SKILL_FILE_IN_USE);
+    const used = realFile(other.sourcePath);
+    if (used.path === target.path || (used.id !== undefined && used.id === target.id)) throw new Error(SKILL_FILE_IN_USE);
   }
 }
 

@@ -1288,7 +1288,7 @@ export async function upsertSkill(input: {
     throw new Error("Skill write path is outside the canonical skill store root.");
   }
 
-  if (input.editStored) { assertLeafNotSymlink(skillFilePath); assertNoOtherSkillHasFile(existingCatalog.skills, skillId, skillFilePath); await mkdir(skillDiskDir, { recursive: true }); }
+  if (input.editStored) { assertLeafNotSymlink(skillFilePath); assertNoOtherSkillHasFile(existingCatalog.skills, skillId, skillFilePath, canonicalStoreRoot); }
   const defaultDescription = isPersonal
     ? `Custom skill for ${input.agentId ?? "this agent"}.`
     : "User-created skill.";

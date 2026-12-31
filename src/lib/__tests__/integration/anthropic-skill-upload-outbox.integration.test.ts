@@ -1218,7 +1218,7 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
         await chmod(join(outside, "closed"), 0o755);
       }
       await expect(edit(leaf.id)).rejects.toThrow("leaf is a symlink");
-      await expect(edit(lost.id)).rejects.toThrow();
+      await expect(edit(lost.id)).rejects.toThrow("a folder that does not exist");
       expect(rows()).toEqual(before);
       for (const file of [join(outside, "SKILL.md"), plain]) expect(await readFile(file, "utf8")).toBe(delivered);
     }, 120_000);
