@@ -709,6 +709,14 @@ describe("install road × the connector model rule with the list of the pinned p
     expect(r.begun).toBe(0);
   });
 
+  it.each([["a declared provider", { llmProvider: LLM_PROVIDER }], ["any other connector", {}]])("refuses %s with a published file that does not parse, also one that nothing imports", async (_who, more) => {
+    // red-first-expect: to contain
+    const manifest = { ...base(NAME, "connector"), cinatra: { ...base(NAME, "connector").cinatra as object, ...more } };
+    const r = await install(madeUpPackage(manifest, { "src/broken.ts": "export const x = ;\n" }), NAME);
+    expect(String((r.error as Error | null)?.message)).toContain("src/broken.ts does not parse");
+    expect(r.begun).toBe(0);
+  });
+
   // Each installation stands alone here, so this says nothing about one installed package reaching another: it shows
   // that both are judged by the list that ships, which does not hold the common library.
   it("a provider that lists a common library installs, and so does a connector that uses it: the list that ships judges each", async () => {

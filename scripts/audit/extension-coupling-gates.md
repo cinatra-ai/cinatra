@@ -568,7 +568,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      string or the start of a template that is as a whole an address with a model
      host and holds no blank, a model host as a whole string (not a word without
      a dot, not digits and dots only), and the ids of the two services. With the
-     TypeScript parser every such file is parsed. Without it (the product and both
+     TypeScript parser every such file is parsed, also in a connector that declares a
+     model provider: only the question who asks a model leaves that one out. Without it (the product and both
      workflows have it) only one that writes a service id is parsed, and that run
      fails closed; libraries and hosts in code are not read there, and a library is
      refused as a dependency. A

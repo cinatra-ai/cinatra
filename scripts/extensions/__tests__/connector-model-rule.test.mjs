@@ -216,14 +216,42 @@ export const others = [import("@spark/sdk-colors"), import("zod"), import("./lib
     expect(beside(connector(SUMMARY + REQUEST), plain, PROVIDER)).toEqual([HOST, LIBRARY]);
   });
 
-  it("a file with an address that does not parse is an error beside the providers, also when they name no host, and is not read in one package alone", () => {
+  it("a file with an address that does not parse is an error beside the providers, also when they name no host, and in one package alone", () => {
+    // red-first-expect: to throw an error
     const broken = connector('export const ask = () => fetch("https://api.spark.example/v1/ask";\n');
     const hostless = { ...PROVIDER, "src/index.ts": 'import { Spark } from "@spark/sdk";\nexport default Spark;\n' };
     const nameless = connector(NONE, { block: { llmProvider } });
     expect(namedBy(asPackage(hostless))).toEqual({ libraries: ["@spark/sdk"], hosts: [], passing: [] });
     for (const provider of [PROVIDER, hostless, nameless]) expect(() => beside(broken, provider)).toThrow("src/index.ts does not parse");
     const { pkg, files, readText } = asPackage(broken);
-    expect(rules.connectorModelFindings(pkg, files, readText)).toEqual([]);
+    expect(() => rules.connectorModelFindings(pkg, files, readText, { libraries: [], hosts: [] })).toThrow("src/index.ts does not parse");
+  });
+
+  // Every file parses first, whatever the connector declares; only then a declared provider is exempt from the question who asks a model.
+  describe.each([
+    ["declares a model provider", { llmProvider }, []],
+    ["declares none", {}, [HOST, LIBRARY]],
+  ])("a connector that %s", (_who, block, asks) => {
+    const facts = { libraries: ["@spark/sdk"], hosts: ["api.spark.example"] };
+    const check = (code, more) => {
+      const { pkg, files, readText } = asPackage(connector(code, { block, more }));
+      return refusals(rules.connectorModelFindings(pkg, files, readText, facts));
+    };
+    const BROKEN = { "src/broken.ts": "export const x = ;\n" };
+
+    // red-first-pin: is read for what it asks when every file parses
+    it("is read for what it asks when every file parses", () => {
+      expect(check(NONE, { "src/other.ts": NONE })).toEqual([]);
+      expect(check(SUMMARY + REQUEST, { "src/other.ts": NONE })).toEqual(asks);
+    });
+
+    it.each([
+      ["that nothing imports", NONE],
+      ["that its start file imports", 'export { x } from "./broken";\n'],
+    ])("is an error with a broken file %s", (_how, code) => {
+      // red-first-expect: to throw an error
+      expect(() => check(code, BROKEN)).toThrow("src/broken.ts does not parse");
+    });
   });
 
   it("is refused with an address whose slashes are escaped, and a provider that writes its own so is fine", () => {

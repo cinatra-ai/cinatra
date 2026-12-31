@@ -2524,7 +2524,8 @@ export function connectorSkillFindings(pkg, files) {
 // dropped before that is asked, also one that npm reads as a pattern, `!(...)`).
 // Not read: declaration files, `node_modules`, and tests (`*.test.*`,
 // `*.spec.*`, `__tests__/`, `tests/`, `test/`). With the TypeScript parser every
-// one of these files is parsed, and one that does not parse is an error. Without
+// one of these files is parsed, also a declared provider's, and one that does not
+// parse is an error. Without
 // it (the product and both workflows have it) only a file that writes a service id
 // is parsed, and that run fails closed; libraries and hosts in code are not read
 // there, and a library is refused as a dependency.
@@ -2662,27 +2663,32 @@ function hasTypeScriptParser() {
   }
 }
 
-/** RULE: a connector that declares no model provider asks no model. `facts` are what the model providers name, also empty ones; without them a package is read only for the host's services. */
-export function connectorModelFindings(pkg, files, readText, facts) {
-  if (kindOf(pkg) !== CONNECTOR_KIND || declaresModelProvider(pkg)) return [];
+/** RULE: every file of a connector that this rule reads parses, and a connector that declares no model provider asks no model. `facts` are what the model providers name; the host's services are looked for without them too. */
+export function connectorModelFindings(pkg, files, readText, facts = NO_MODEL_FACTS) {
+  if (kindOf(pkg) !== CONNECTOR_KIND) return [];
+  const isProvider = declaresModelProvider(pkg);
+  // First every file is parsed, also a provider's and also one that nothing imports: a string can write an address in more than one form, and a
+  // file that does not parse is an error, never a pass. A connector's own run may have no TypeScript parser. No text search tells a load or an
+  // address from a comment or a string, so then only a file that writes the id of a model service is parsed, and only where the id is refused.
+  const canParse = hasTypeScriptParser();
+  const mustParse = (text) => canParse || (!isProvider && MODEL_SERVICES.some((id) => text.includes(id)));
+  const parsed = [];
+  for (const rel of modelRuleFiles(pkg, files)) {
+    const text = readText(rel);
+    if (mustParse(text)) parsed.push([rel, modelUses(rel, text)]);
+  }
+  // Only then the question who asks a model, from which a declared provider is exempt.
+  if (isProvider) return [];
   const refused = (file, what, item, line) =>
     finding(MORE_ROLE_RULES.connectorModel, file, `this connector ${what}, with which a model is asked. Work that needs a model is done by an agent with a skill; only a connector that declares cinatra.llmProvider is the connection to one.`, item, line);
-  const together = facts !== undefined;
-  const { libraries, hosts } = facts ?? NO_MODEL_FACTS;
+  const { libraries, hosts } = facts;
   const found = [];
   for (const field of MODEL_DEPENDENCY_FIELDS) {
     for (const name of isPlainObject(pkg[field]) ? Object.keys(pkg[field]) : []) {
       if (libraries.includes(name)) found.push(refused("package.json", `declares the library ${name} in ${field}`, `${field} ${name}`));
     }
   }
-  // With the facts every file is parsed, as a provider's are: a string can write an address in more than one form, and a file that does not parse is an error, never a pass.
-  // A connector's own run may have no TypeScript parser. No text search tells a load or an address from a comment or a string, so without
-  // the parser only the ids of the model services are looked for, as without the facts; a library is still refused as a dependency.
-  const mayUse = (text) => (together && hasTypeScriptParser()) || MODEL_SERVICES.some((id) => text.includes(id));
-  for (const rel of modelRuleFiles(pkg, files)) {
-    const text = readText(rel);
-    if (!mayUse(text)) continue;
-    const uses = modelUses(rel, text);
+  for (const [rel, uses] of parsed) {
     // The first line that writes the host, in an address or as a string of its own.
     const hostLine = (host) => Math.min(uses.hosts.get(host) ?? Infinity, (host.includes(".") && !/^[\d.]+$/.test(host) && uses.texts.get(host)) || Infinity);
     // The first line that loads the library or one of its subpaths.
