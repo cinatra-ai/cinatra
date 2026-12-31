@@ -116,6 +116,8 @@ describe("the zero-tolerance flip (#36) fail-closed --check + the shared generat
 
   it("GENERATED_MANIFEST_FILES pins the exact emitted set (it is also the coupling gates' permanent-exempt list)", () => {
     expect([...GENERATED_MANIFEST_FILES].sort()).toEqual([
+      // What the pinned model providers name (cinatra#7999).
+      "packages/extensions/check/src/model-provider-facts.mjs",
       "src/lib/generated/__tests__/guarded-optional-loaders.test.ts",
       // Agent UI bindings + role bindings (cinatra#151 Stage 5).
       "src/lib/generated/agent-bindings.ts",

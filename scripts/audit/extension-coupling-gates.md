@@ -540,13 +540,27 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
    - The connector model rule (`connector.asks-model`, cinatra#7999,
      `connectorModelFindings`): a connector asks no model unless its manifest
      declares `cinatra.llmProvider`. `checkMoreRoleRules` runs it over one
-     package, in CI and at the installation, and reads there the ids of the two
-     host services that reach a model. Core's tests run it over all pinned
-     extensions together (`connectorModelFindingsTogether`) and read the
-     libraries and hosts too. The rule holds no name of a provider: the libraries
-     are what the declared providers list in `cinatra.serverExternalPackages` and
-     depend on, the hosts are the addresses in their code. The next stage and the limits stand at
-     the rule. No pinned package breaks it.
+     package, on the command line, for a submitted package and at the
+     installation, with the libraries and hosts of the model providers that core
+     pins and the ids of the two host services that reach a model. The list ships
+     with the check (`model-provider-facts.mjs`, written by the manifest
+     generator where every pinned package is present; a test compares it with
+     them). Core's tests also run the rule over all pinned extensions together.
+     The rule holds no name of a provider: the libraries are what the declared
+     providers list in `cinatra.serverExternalPackages` and depend on, the hosts
+     are the addresses in their code.
+     What it reads: a library as a key of `dependencies`,
+     `optionalDependencies` or `peerDependencies`; in the code under `src/` or
+     published by `files`, a static `import` or `export ... from` of a library or
+     a subpath (not of types only), the same by `import()` of a plain string, a
+     string or the start of a template that is as a whole an address with a model
+     host and holds no blank, a model host as a whole string (not a word without
+     a dot, not digits and dots only), and the ids of the two services. With the
+     TypeScript parser every such file is parsed; without it only one whose text
+     writes a load of a listed library (`from "x"`, `import "x"`, `import("x")`), a
+     listed host or a service id, and that run fails closed. A
+     `files` entry that starts with `!` is dropped, also a pattern like `!(...)`.
+     The next stage and the limits stand at the rule. No pinned package breaks it.
    - The assistant chat rule (`assistant.chat-port`, `assistant.chat-provider`,
      `assistant.chat-manifest-field`, cinatra#8000, `assistantChatFindings`, run by
      `checkMoreRoleRules`): what is the same for every assistant is built once, in

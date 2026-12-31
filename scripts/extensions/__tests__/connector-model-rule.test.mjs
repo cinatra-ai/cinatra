@@ -517,7 +517,75 @@ describe("the pinned extensions", () => {
     expect(judge([...tree, connector(SERVICE)].map(asPackage)).findings).toEqual([["@example-org/report-connector", "src/index.ts", "service llm-provider-adapter"]]);
   });
 
+  it("the list that ships with the check is what the pinned providers name", async () => {
+    // red-first-expect: Cannot find module
+    const { PINNED_MODEL_FACTS } = await shippedList();
+    const facts = pinnedExtensions().map(({ pkg, files, readText }) => rules.modelFactsOf(pkg, files, readText));
+    const union = (key) => [...new Set(facts.flatMap((f) => f[key]))].sort();
+    const complete = pinnedExtensions().length === pinnedPacks(root).length;
+    for (const key of ["libraries", "hosts"]) {
+      // With only the required packages on disk the list may hold more than they name, never less.
+      if (complete) expect([...PINNED_MODEL_FACTS[key]]).toEqual(union(key));
+      else expect([...PINNED_MODEL_FACTS[key]]).toEqual(expect.arrayContaining(union(key)));
+    }
+  });
+
   it("no connector asks a model but the declared providers, and what these name is refused in any other connector", () => {
     expect(judge(pinnedExtensions())).toEqual(ACCEPTED);
+  });
+});
+
+// Read inside each test: the list is new with this rule, and the file's other tests run without it.
+const shippedList = () => import("../../../packages/extensions/check/src/model-provider-facts.mjs");
+
+describe.each([
+  ["a list of files", listed],
+  ["an extension repository", repository],
+])("a connector that uses what a pinned model provider names, read by the check of %s", (_road, refused) => {
+  const named = async () => {
+    const { PINNED_MODEL_FACTS } = await shippedList();
+    return { library: PINNED_MODEL_FACTS.libraries[0], host: PINNED_MODEL_FACTS.hosts[0] };
+  };
+  const load = (library) => `import Client from ${JSON.stringify(library)};\nexport default Client;\n`;
+
+  it.each([
+    ["a static import", (library) => load(library), "library"],
+    ["a re-export of a subpath", (library) => `export * from ${JSON.stringify(`${library}/sub`)};\n`, "library"],
+    ["import()", (library) => `export const client = () => import(${JSON.stringify(library)});\n`, "library"],
+    ["an address", (_library, host) => `export const BASE = ${JSON.stringify(`https://${host}/v1`)};\n`, "host"],
+    ["the start of a template", (_library, host) => "export const at = (p: string) => `https://" + host + "/v1/${p}`;\n", "host"],
+    ["the host as a whole string", (_library, host) => `export const options = { hostname: ${JSON.stringify(host)} };\n`, "host"],
+  ])("is refused with %s", async (_what, code, kind) => {
+    // red-first-expect: Cannot find module
+    const names = await named();
+    expect(refused(connector(code(names.library, names.host)))).toEqual([["src/index.ts", `${kind} ${names[kind]}`]]);
+  });
+
+  it("passes with a sentence that begins with an address, also one whose first part ends in a blank", async () => {
+    // red-first-pin: a sentence is not an address
+    const code = 'export const help = (d: string) => `https://api.spark.example/help ${d}`;\n';
+    expect(refused(connector(code))).toEqual([]);
+  });
+
+  // `files` as this check reads it today: an entry that starts with "!" is dropped before anything else is asked of it.
+  it.each([
+    ["a folder left out", "!docs/(drafts)"],
+    // npm reads this one as a pattern that publishes; the check does not (a stated gap).
+    ["a pattern with a group", "!(docs)"],
+  ])("does not read an unpublished file when `files` holds %s as an entry that starts with !", async (_what, entry) => {
+    // red-first-expect: Cannot find module
+    const { library } = await named();
+    const manifest = { files: ["src", "cinatra", entry] };
+    expect(refused(connector(NONE, { manifest, more: { "tools/client.ts": load(library) } }))).toEqual([]);
+    expect(refused(connector(NONE, { manifest, more: { "src/client.ts": load(library) } }))).toEqual([["src/client.ts", `library ${library}`]]);
+  });
+});
+
+describe("a connector that declares a library of a pinned model provider", () => {
+  it.each(["dependencies", "optionalDependencies", "peerDependencies"])("is refused for %s by the check of a list of files", async (field) => {
+    // red-first-expect: Cannot find module
+    const { PINNED_MODEL_FACTS } = await shippedList();
+    const library = PINNED_MODEL_FACTS.libraries[0];
+    expect(listed(connector(NONE, { manifest: { [field]: { [library]: "^1.0.0" } } }))).toEqual([["package.json", `${field} ${library}`]]);
   });
 });

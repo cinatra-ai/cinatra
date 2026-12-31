@@ -35,6 +35,8 @@ import {
   sharingPanelsImportFindings,
   uiImportFindings,
 } from "./conformance-rules.mjs";
+// Imported here, not by the rules: the manifest generator writes this file and imports the rules.
+import { PINNED_MODEL_FACTS } from "./model-provider-facts.mjs";
 
 export { builtInRules } from "./constants.mjs";
 export { FILE_LIST_LIMITS, FILE_LIST_RULES, fileListFindings, isPlainPath } from "./list-limits.mjs";
@@ -116,7 +118,7 @@ export function packageFindings(tree, pkg, { rules = builtInRules(), unusedRules
     ...ifUsed("hostPeerImport", () => hostPeerValueImportFindings(pkg, regular, readText)),
     ...ifUsed("sdkCopy", () => sdkCopyFindings(pkg, tree.paths)),
     ...sharingPanelsImportFindings(pkg, read, readText, SHARING_PANELS_SPECIFIERS),
-    ...checkMoreRoleRules(pkg, read, readText, stepReading),
+    ...checkMoreRoleRules(pkg, read, readText, stepReading, PINNED_MODEL_FACTS),
     ...programFileInAgentFindings(pkg, (typeof shipped === "function" ? shipped() : shipped).map((rel) => ({ rel, link: false }))),
     ...ifUsed("agentFlow", () => agentFlowFindings(pkg, regular, readText, rules)),
     ...(finished ? ifUsed("finished", () => finishedPackageFindings(pkg, tree.paths)) : []),
