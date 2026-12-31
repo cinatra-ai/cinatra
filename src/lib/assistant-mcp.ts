@@ -44,7 +44,7 @@ import { isAssistantInCallerAudience } from "@/lib/assistant-audience-closure";
 //     stream contract owns), which `streamRef` names.
 //   assistant_thread_list  — policy-filtered list over assistant_threads.
 //   assistant_thread_get   — policy-filtered single-thread read (turns + the
-//     recoverable per-turn text from the durable event log).
+//     text of each answer, from its row or else from the durable event log).
 //
 // AUTH — authorizeAssistantMcpTurn generalizes the G2 seam
 // (evaluateChatThreadAccess) against the structured store; four components:
@@ -106,7 +106,8 @@ export const ASSISTANT_SEND_MIN_WAIT_MS = 1_000;
 export const ASSISTANT_SEND_MAX_WAIT_MS = 120_000;
 
 /** How many of a thread's most recent turns get their text recovered from the
- *  durable event log on a get/history read (bounded Redis fan-out). */
+ *  durable event log on a get/history read (bounded Redis fan-out). A turn whose
+ *  row has its text needs no such read and does not count (cinatra#7964). */
 const TURN_TEXT_RECOVERY_LIMIT = 10;
 
 /** The ONE 404-hide envelope. An unresolvable handle, a registered handle with
@@ -162,7 +163,7 @@ const TOOL_META = {
   },
   assistant_thread_get: {
     description:
-      "Read one assistant thread you can access: its metadata and its turns (one turn per assistant run: { turnId, runId, role, status: 'running'|'completed'|'error', createdAt, text? }). text is recovered from the durable per-run event log for recent turns when still retained. Use this to poll a turn started by assistant_send. An inaccessible or unknown thread returns NOT_FOUND. Read-only.",
+      "Read one assistant thread you can access: its metadata and its turns (one turn per assistant run: { turnId, runId, role, status: 'running'|'completed'|'error', createdAt, text? }). text is the stored text of the answer; a turn without a stored text gets it from the durable per-run event log, for recent turns when still retained. Use this to poll a turn started by assistant_send. An inaccessible or unknown thread returns NOT_FOUND. Read-only.",
     inputSchema: getSchema,
     // Not a read: a turn still marked running gets its missed end status stored (handleThreadGet).
     annotations: { title: "Read an assistant thread", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false } satisfies McpToolMarkings,
@@ -358,13 +359,13 @@ export async function authorizeAssistantMcpTurn(
 
 // ── durable per-turn event trail ─────────────────────────────────────────────
 //
-// The structured store persists turn METADATA + the run pointer only (P2.3
-// contract — no double persistence); the text rides the durable per-run
+// The structured store persists turn metadata, the run pointer and the text of the
+// answer (cinatra#7964). The user's message rides only the durable per-run
 // Redis-Streams log the stream contract owns (cinatra:a2a:events:{runId}).
 // assistant_send XADDs the user message and the terminal frame under the
 // minted runId so a poller (assistant_thread_get) and a future AG-UI
 // subscriber read one trail. Recovery is BEST-EFFORT: streams are trimmed +
-// TTL'd after terminal, so old turns legitimately return text: null.
+// TTL'd after terminal. A turn without a text in its row then has none.
 
 const EVENT_CHANNEL = "assistant-mcp";
 
@@ -648,7 +649,27 @@ async function driveTurn(args: {
   return { ok: true, text };
 }
 
-/** Terminal persistence for one turn: the turn row's status, the terminal
+/** The text of an answer in its row (cinatra#7964). The log keeps it for a limited time
+ *  only. The format is not the one of a page's answer, so no page shows it. The content
+ *  alone proves nothing: a page saves its messages as they are, into rows without a run.
+ *  Only the server gives a row its run. */
+const TEXT_FORMAT = "assistant-send-v1";
+const storedText = ({ role, runId, content }: AssistantTurn): string | null =>
+  role === "assistant" && runId && content?.format === TEXT_FORMAT && typeof content.text === "string" ? content.text : null;
+
+/** Store the end of a turn, with the text of its answer. The database can refuse a text (a
+ *  zero character), and that must not leave the turn `running`: the ONE retry stores the
+ *  status alone. */
+function storeTurnEnd(turnId: string, status: "completed" | "error", text: string): void {
+  try {
+    updateAssistantTurn(turnId, { status, ...(text ? { content: { format: TEXT_FORMAT, text } } : {}) });
+  } catch (err) {
+    sanitize(`storeTurnEnd(${turnId})`, err, "");
+    updateAssistantTurn(turnId, { status });
+  }
+}
+
+/** Terminal persistence for one turn: the turn row's status and text, the terminal
  *  event frame, and the stream TTL. Best-effort on the stream side; the row
  *  update gets ONE retry (a transiently-failed update would otherwise leave a
  *  timed-out caller polling `running` forever — codex round-0 #2b; a doubly
@@ -661,17 +682,12 @@ async function finalizeTurn(
   const isError = "error" in terminal;
   const status = isError ? ("error" as const) : ("completed" as const);
   try {
-    updateAssistantTurn(turnId, { status });
-  } catch (err) {
-    sanitize(`finalizeTurn(${turnId}) status`, err, "");
-    try {
-      updateAssistantTurn(turnId, { status });
-    } catch (retryErr) {
-      console.error(
-        `[assistant-mcp] finalizeTurn(${turnId}): turn row could not be terminalized (status=${status}) — a poller may see 'running' until manual reconciliation:`,
-        retryErr instanceof Error ? retryErr.message : retryErr,
-      );
-    }
+    storeTurnEnd(turnId, status, isError ? "" : terminal.text);
+  } catch (retryErr) {
+    console.error(
+      `[assistant-mcp] finalizeTurn(${turnId}): turn row could not be terminalized (status=${status}) — a poller may see 'running' until manual reconciliation:`,
+      retryErr instanceof Error ? retryErr.message : retryErr,
+    );
   }
   try {
     await xaddRunEvent(
@@ -762,8 +778,13 @@ async function handleThreadGet(input: unknown) {
   if (!allowed) return notFound();
 
   const turns = listAssistantTurns(thread.id);
-  // Bounded terminal-frame recovery for the most recent assistant turns —
-  // BOTH already-terminal rows (text recovery) AND rows still marked
+  const texts = new Map<string, string>();
+  for (const t of turns) {
+    const text = storedText(t);
+    if (text !== null) texts.set(t.id, text);
+  }
+  // Bounded terminal-frame recovery for the most recent assistant turns whose row has
+  // no text — BOTH already-terminal rows (text recovery) AND rows still marked
   // 'running' (read-time reconciliation, codex round-1 #2: when the stream
   // carries a terminal frame that the row's status update missed, the frame
   // is authoritative — the poller sees the terminal status and the row is
@@ -771,11 +792,10 @@ async function handleThreadGet(input: unknown) {
   // strand a poller on 'running').
   const recoverable = new Set(
     turns
-      .filter((t) => t.role === "assistant" && t.runId)
+      .filter((t) => t.role === "assistant" && t.runId && !texts.has(t.id))
       .slice(-TURN_TEXT_RECOVERY_LIMIT)
       .map((t) => t.id),
   );
-  const texts = new Map<string, string | null>();
   const reconciledStatus = new Map<string, "completed" | "error">();
   for (const t of turns) {
     if (!recoverable.has(t.id)) continue;
@@ -786,7 +806,7 @@ async function handleThreadGet(input: unknown) {
       const repaired = terminal.kind === "final" ? ("completed" as const) : ("error" as const);
       reconciledStatus.set(t.id, repaired);
       try {
-        updateAssistantTurn(t.id, { status: repaired });
+        storeTurnEnd(t.id, repaired, terminal.kind === "final" ? terminal.text : "");
       } catch (err) {
         sanitize(`reconcile(${t.id})`, err, "");
       }
