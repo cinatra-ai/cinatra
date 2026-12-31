@@ -1541,6 +1541,9 @@ it("56 each of several values that TypeScript gives one type is read, whichever 
     `const list = [{ of: { row: ${a} } }, { of: { row: ${b} } }]; const taken = list[0].of.row;`,
     `const list = [[{ row: ${a} }], [{ row: ${b} }]]; const taken = list[0][0].row;`,
     `const list = [{ rows: [{ row: ${a} }] }, { rows: [{ row: ${b} }] }]; const taken = list[0].rows[0].row;`,
+    // Of a written tuple with members TypeScript knows which element is taken.
+    `declare const list: [{ row: Dated }, { row: Later }]; const taken = list[0].row;`,
+    `declare const list: [{ row: Later }, { row: Dated }]; const taken = list[1].row;`,
     // `at` is a member of a list too.
     `const list = [[{ at: ${a} }], [{ at: ${b} }]]; const taken = list[0][0].at;`,
     `const list = [{ at: [${a}] }, { at: [${b}] }]; const taken = list[0].at[0];`,
@@ -1786,6 +1789,7 @@ it("41 a member taken out with one computed key after another, out of what a `Re
   // The key of a mapped type names one member of what it maps over, and a key can have a part from outside itself.
   forms.push("type Props = { row: { of: Dated }; other: { of: Later } }; export type T = { [K in keyof Props]: Props[K] }['row']['of'] & { title: string };");
   forms.push("export type T = { dueDate: Due }[keyof Dated & 'dueDate'] & { title: string };");
+  forms.push(`const held = { dueDate: due }; declare const key: keyof Dated & 'dueDate'; const taken = held[key]; ${LATER}`);
   // Each member that the key names counts.
   forms.push("type Props = { row: { of: Due; more: Dated } }; export type T = Props['row'][keyof Props['row']] & { title: string };");
   expectReadByPart(forms);

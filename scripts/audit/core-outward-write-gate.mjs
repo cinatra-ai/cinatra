@@ -602,6 +602,8 @@ export function scan(repoRoot = REPO_ROOT) {
     // An element of a list is taken as a whole.
     if (inBrackets && isList(from) && keyTypes.every((t) => t.flags & ts.TypeFlags.NumberLike)) return valueUnread(object, seen, open);
     if (!isKnown) return open || valueUnread(object, seen, true);
+    // Which texts a key can be is known only when nothing from outside stands in it.
+    if (keyTypes.some((t) => t.isStringLiteral() || t.isNumberLiteral()) && valueUnread(node.argumentExpression, unseen(), false)) return true;
     return keys.some((key) => memberUnread(object, key, seen, open));
   };
   /** `hasUnread` for the member that a written key takes out of a type, or a name out of a value. */
