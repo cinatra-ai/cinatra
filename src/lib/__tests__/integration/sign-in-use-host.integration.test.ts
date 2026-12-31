@@ -2,10 +2,9 @@
  * Sign-in removal checks against real account and installation rows.
  *
  * Runs in the install-semantics tier (pnpm test:install-semantics) with a real
- * SUPABASE_DB_URL; skips itself otherwise.
+ * SUPABASE_DB_URL; skips itself otherwise. The shared `public` tables are
+ * applied for all files of the tier by its global setup, never by this file.
  */
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { hashPassword, verifyPassword } from "better-auth/crypto";
 import { Client } from "pg";
@@ -23,10 +22,6 @@ vi.mock("../../../../packages/extensions/src/audit-log", () => ({
 
 const dbUrl = process.env.SUPABASE_DB_URL ?? "";
 const enabled = dbUrl !== "" && !isPlaceholderDbUrl(dbUrl);
-const PUBLIC_SCHEMA_SQL = path.resolve(
-  __dirname,
-  "../../../../tests/e2e/rbac/fixtures/public-schema.sql",
-);
 
 const SCHEMA = `cinatra_test_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
 describe.skipIf(!enabled)("people who can sign in only through a package, on Postgres", () => {
@@ -53,7 +48,6 @@ describe.skipIf(!enabled)("people who can sign in only through a package, on Pos
   beforeAll(async () => {
     db = new Client({ connectionString: dbUrl });
     await db.connect();
-    await db.query(readFileSync(PUBLIC_SCHEMA_SQL, "utf8"));
     // The canonical store binds its schema when it is loaded.
     vi.stubEnv("SUPABASE_SCHEMA", SCHEMA);
     // The archive loads the sign-in configuration, which does not start without a secret.

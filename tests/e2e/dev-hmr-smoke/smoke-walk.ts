@@ -21,6 +21,44 @@ export type SmokeVisit = {
   failure?: string;
 };
 
+/**
+ * Decides one browser visit: the failure text, or null for a good visit. A good
+ * visit answered with HTTP 2xx, shows no error marker and ended at the address
+ * it asked for. A setup route passes `setupTabVisible`: its page also shows the
+ * tab named exactly "Setup". A 404, the marketplace and the install and rebuild
+ * notices draw no such tab. A visit for which the browser reported no response
+ * fails too: no other response stands in for it.
+ *
+ * Where the visit ended is read once, after the last wait on the visited page.
+ * The waits, in order:
+ *
+ *   page         document, error marker (page text, then dev overlay)
+ *   setup page   document, Setup tab, error marker (page text, then dev overlay)
+ *
+ * A page that moves to another address during any of them fails. A move after
+ * the last wait, while the earlier tabs close, is not seen. A precompile request
+ * is no browser visit: only its status counts, and the walk visits the same
+ * routes in the browser afterwards.
+ */
+export async function visitProblem(visit: {
+  route: string;
+  /** The status of the visit's own response, or null when the browser reported none. */
+  status: number | null;
+  /** Read once, after every wait below. */
+  finalUrl: () => string;
+  errorMarker: () => Promise<string | null>;
+  setupTabVisible?: () => Promise<boolean>;
+}): Promise<string | null> {
+  if (visit.status === null) return "the browser reported no response";
+  if (visit.status < 200 || visit.status > 299) return `HTTP ${visit.status}`;
+  const tabVisible = visit.setupTabVisible ? await visit.setupTabVisible() : true;
+  const marker = await visit.errorMarker();
+  if (marker) return `rendered error surface ("${marker}")`;
+  const finalPath = new URL(visit.finalUrl()).pathname;
+  if (finalPath !== visit.route) return `ended at ${finalPath} instead of the visited address`;
+  return tabVisible ? null : 'no visible tab named "Setup" on the setup page';
+}
+
 export async function walkSmokeSurfaces(options: {
   phase: SmokePhase;
   routes: readonly string[];

@@ -13,21 +13,34 @@
  *   1. WARM  — visit the server-action surfaces (connector setup dispatch
  *      routes, which hand server actions to the page, plus /connectors and
  *      /agents). Rendering them is meant to register the server-reference
- *      objects React then locks. Assert the no-500 / no-error-boundary / no-dev-overlay
- *      FLOOR (baseline).
+ *      objects React then locks. Assert the FLOOR on every visit (baseline): what a
+ *      pass shows, below.
  *   2. EDIT — add a benign comment to the "use server" module of the setup
  *      route (src/lib/connector-readiness-action.ts) while the dev server runs;
  *      it is restored afterwards. This is meant to make Turbopack compile the
  *      module again.
  *   3. RE-WALK — visit the SAME surfaces again and assert the same floor.
  *
- * What a pass shows, and no more: after that edit no visit answered with
- * HTTP 5xx, and none showed an error-boundary or dev-overlay marker. It does
- * NOT show
- *   - that the surface itself rendered: a 4xx answer or a redirect to another
- *     page passes when no marker appears;
- *   - that the dev server compiled the module again: nothing here observes the
- *     compile, so an edit the file watcher missed passes too.
+ * What a pass shows, and no more: before and after that edit every browser
+ * visit answered with HTTP 2xx and ended at the address it asked for, none
+ * showed an error-boundary or dev-overlay marker, and each setup route showed
+ * its tab "Setup" (visitProblem in smoke-walk.ts). It does NOT show that the
+ * dev server compiled the module again: nothing here observes the compile, so
+ * an edit the file watcher missed passes too.
+ *
+ * Limit: the walk takes the first two setup routes of the catalog. A connector
+ * that comes to stand there and draws no tab named "Setup" fails the smoke.
+ *
+ * Each browser visit has its own browser tab. The dev server tells a page that
+ * was served before a change, and connects its socket after it, to load itself
+ * again (cinatra#8777). In a shared tab that load can abort the next visit.
+ * Limit: such a page can still be told to reload while the smoke checks it.
+ * The status of that second answer is not judged: such a visit can fail, or pass
+ * on an error page at the same address that shows no marker.
+ *
+ * A visit is judged by the response the browser reports for it, and by no other
+ * one. A visit without a reported response fails; a line at the end of the run
+ * counts them.
  *
  * The workflow additionally scans the captured dev-server log for the
  * server-reference redefine stack (scripts/ci/hmr-smoke-scan.mjs).
@@ -39,12 +52,13 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { test, expect } from "@playwright/test";
-import type { Page, Response } from "@playwright/test";
+import { errors, test, expect } from "@playwright/test";
+import type { BrowserContext, Page, Response } from "@playwright/test";
 import { withSmokeResourcePhase } from "./smoke-resources";
 import {
   selectConnectorSetupRoutes,
   SMOKE_WALK_BUDGET_MS,
+  visitProblem,
   walkSmokeSurfaces,
   type ConnectorDescriptor,
   type SmokePhase,
@@ -107,22 +121,57 @@ async function pageProblem(page: Page): Promise<string | null> {
   return null;
 }
 
+/** Whether the page shows the tab named exactly "Setup", with time to render. */
+async function setupTabVisible(page: Page): Promise<boolean> {
+  try {
+    await page
+      .getByRole("tab", { name: "Setup", exact: true })
+      .waitFor({ state: "visible", timeout: 15_000 });
+    return true;
+  } catch (err) {
+    if (err instanceof errors.TimeoutError) return false;
+    throw err;
+  }
+}
+
+// How often goto returned, and how often without a response. Printed at the end
+// of the run, so that the runs show how often such a visit fails the smoke.
+const navigations = { returned: 0, withoutResponse: 0 };
+
 /** Visit one surface and assert the floor. Returns a failure string or null. */
 async function checkSurface(page: Page, route: string, navigationTimeout: number): Promise<string | null> {
-  let response: Response | null = null;
+  let response: Response | null;
   try {
     response = await page.goto(route, { waitUntil: "domcontentloaded", timeout: navigationTimeout });
   } catch (err) {
     return `navigation threw (${(err as Error).message})`;
   }
-  const status = response?.status() ?? 0;
-  if (status >= 500) return `HTTP ${status}`;
-  const problem = await pageProblem(page);
-  if (problem) return `rendered error surface ("${problem}")`;
-  return null;
+  navigations.returned += 1;
+  if (!response) navigations.withoutResponse += 1;
+  return visitProblem({
+    route,
+    status: response ? response.status() : null,
+    finalUrl: () => page.url(),
+    errorMarker: () => pageProblem(page),
+    ...(CONNECTOR_SETUP_ROUTES.includes(route) ? { setupTabVisible: () => setupTabVisible(page) } : {}),
+  });
 }
 
-async function walk(page: Page, phase: SmokePhase, routes: readonly string[], deadline: number, visitedRoutes: Set<string>): Promise<string[]> {
+/**
+ * Visits one surface in a tab of its own. The tab before it stays open during
+ * the visit, so that the page from before the edit lives through the edit.
+ */
+async function visitInOwnTab(context: BrowserContext, route: string, navigationTimeout: number): Promise<string | null> {
+  const earlierTabs = context.pages();
+  const tab = await context.newPage();
+  try {
+    return await checkSurface(tab, route, navigationTimeout);
+  } finally {
+    for (const earlier of earlierTabs) await earlier.close();
+  }
+}
+
+async function walk(context: BrowserContext, phase: SmokePhase, routes: readonly string[], deadline: number, visitedRoutes: Set<string>): Promise<string[]> {
   return withSmokeResourcePhase(phase, () => walkSmokeSurfaces({
     phase,
     routes,
@@ -132,10 +181,10 @@ async function walk(page: Page, phase: SmokePhase, routes: readonly string[], de
     // Bound the entire visit, including body/shadow-root inspection. A stuck
     // evaluate must fail the smoke while there is still time to retain a trace.
     check: (route, timeoutMs) => test.step(`${phase}: ${route}`, async () => {
-      if (phase !== "precompile") return checkSurface(page, route, timeoutMs);
+      if (phase !== "precompile") return visitInOwnTab(context, route, timeoutMs);
       // Use the authenticated browser context to compile cold routes before
       // measuring their warm browser visit. This still spends the shared budget.
-      const response = await page.request.get(route, { timeout: timeoutMs });
+      const response = await context.request.get(route, { timeout: timeoutMs });
       try {
         return response.ok() ? null : `precompile HTTP ${response.status()}`;
       } finally {
@@ -149,7 +198,11 @@ async function walk(page: Page, phase: SmokePhase, routes: readonly string[], de
 // ---------------------------------------------------------------------------
 
 test.describe("warm dev-session HMR smoke", () => {
-  test("no HTTP 5xx and no error marker on the visited routes after a server-action module is edited", async ({ page }) => {
+  test.afterAll(() => {
+    process.stdout.write(`[hmr-smoke] ${JSON.stringify({ navigations })}\n`);
+  });
+
+  test("every visited route answers at its own address, without an error marker, before and after a server-action module is edited", async ({ context }) => {
     const deadline = performance.now() + SMOKE_WALK_BUDGET_MS;
     const visitedRoutes = new Set<string>();
     expect(CONNECTOR_SETUP_ROUTES.length, "the smoke needs a setup route that imports the edited module").toBeGreaterThan(0);
@@ -166,11 +219,11 @@ test.describe("warm dev-session HMR smoke", () => {
     // Precompilation and both walks share 540s, leaving 60s of the test budget
     // for failure reporting and cleanup rather than losing the trace to the job
     // limit. Two sampled setup routes avoid compiling four separate setup pages.
-    const entryFailures = await walk(page, "warm", SURFACES.slice(0, 1), deadline, visitedRoutes);
+    const entryFailures = await walk(context, "warm", SURFACES.slice(0, 1), deadline, visitedRoutes);
     expect(entryFailures, `cold-entry floor failures:\n${entryFailures.join("\n")}`).toEqual([]);
-    const precompileFailures = await walk(page, "precompile", SURFACES.slice(1), deadline, visitedRoutes);
+    const precompileFailures = await walk(context, "precompile", SURFACES.slice(1), deadline, visitedRoutes);
     expect(precompileFailures, `bounded precompile failures:\n${precompileFailures.join("\n")}`).toEqual([]);
-    const warmFailures = await walk(page, "warm", SURFACES.slice(1), deadline, visitedRoutes);
+    const warmFailures = await walk(context, "warm", SURFACES.slice(1), deadline, visitedRoutes);
     expect(warmFailures, `warm-walk floor failures (baseline broken, independent of HMR):\n${warmFailures.join("\n")}`).toEqual([]);
 
     // 2. EDIT — benign, restored change of the server-action module.
@@ -184,12 +237,12 @@ test.describe("warm dev-session HMR smoke", () => {
           "utf8",
         );
         // Give the file watcher time to notice the change before the next request.
-        await page.waitForTimeout(2_000);
+        await context.pages()[0].waitForTimeout(2_000);
       });
       // 3. RE-WALK — request a setup route FIRST, because it
       // imports the edited module, and assert the floor on that response itself:
       // an HTTP 5xx or an error marker there is not lost behind a later visit.
-      reWalkFailures = await walk(page, "post-recompile", [...CONNECTOR_SETUP_ROUTES, "/connectors", "/agents"], deadline, visitedRoutes);
+      reWalkFailures = await walk(context, "post-recompile", [...CONNECTOR_SETUP_ROUTES, "/connectors", "/agents"], deadline, visitedRoutes);
     } finally {
       writeFileSync(ACTION_FILE, original, "utf8");
     }

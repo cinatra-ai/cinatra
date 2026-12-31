@@ -52,10 +52,14 @@ export default defineConfig({
       "src/lib/__tests__/agent-run-lifecycle-moment.integration.test.ts",
       // cinatra#7751: a save of a chat keeps its project.
       "src/lib/__tests__/a-save-keeps-the-project-of-a-chat-7751.integration.test.ts",
+      // cinatra#7751: a file that is uploaded in a chat belongs to the project of the chat.
+      "src/lib/artifacts/__tests__/a-file-of-a-chat-in-its-project-7751.integration.test.ts",
       // cinatra#7569: the skills of a chat's project follow the right to read it.
       "src/lib/__tests__/project-skills-follow-the-right-to-read-7569.integration.test.ts",
       // cinatra#8240 — a project by its id, in the organization of the call.
       "src/lib/__tests__/project-by-id-real-database-8240.integration.test.ts",
+      // cinatra#8250 — the project tool and the project page show the same projects.
+      "src/lib/__tests__/project-tool-reads-like-the-page-8250.integration.test.ts",
       // cinatra#3044 — the same tier, one leg further along: the moment the
       // coordinator states now carries its card reference, and the host writer
       // this config already boots puts the card in the run’s own turn.
