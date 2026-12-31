@@ -266,6 +266,12 @@ describe("the records of a tool's result, saved", () => {
     expect([...store.values()].map((row) => [row.parentId, row.parentType])).toEqual([["parent-1", "@example/record:list"]]);
   });
 
+  it("keeps the creator of a record that another person's call writes again", async () => {
+    await call("user-1");
+    await call("user-2");
+    expect([...store.values()].map((row) => row.createdBy)).toEqual(["user-1"]);
+  });
+
   it("records the run of a later exact save that is made in a run", async () => {
     await call("user-1");
     Object.assign([...store.values()][0]!, { runId: "run-a", agentId: "agent-a" });
