@@ -551,7 +551,7 @@ describe.each([
   it.each([
     ["a static import", (library) => load(library), "library"],
     ["a re-export of a subpath", (library) => `export * from ${JSON.stringify(`${library}/sub`)};\n`, "library"],
-    ["import()", (library) => `export const client = () => import(${JSON.stringify(library)});\n`, "library"],
+    ["import()", (library) => 'export const client = () => import("LIBRARY");\n'.replace("LIBRARY", library), "library"],
     ["an address", (_library, host) => `export const BASE = ${JSON.stringify(`https://${host}/v1`)};\n`, "host"],
     ["the start of a template", (_library, host) => "export const at = (p: string) => `https://" + host + "/v1/${p}`;\n", "host"],
     ["the host as a whole string", (_library, host) => `export const options = { hostname: ${JSON.stringify(host)} };\n`, "host"],
