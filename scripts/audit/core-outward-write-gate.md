@@ -16,7 +16,7 @@ The check runs in the root suite through `scripts/audit/__tests__/core-outward-w
 ## What it judges
 
 Files, by the module they import, by two written-out ids, by four table names, by the columns of a
-table for tasks, the fields of a type for them and the operations on them, and by two members of a client. It reads the tracked `.ts`, `.tsx` and `.d.ts` files under
+table for tasks, the fields of a type or a zod schema for them and the operations on them, and by two members of a client. It reads the tracked `.ts`, `.tsx` and `.d.ts` files under
 `src/` and `packages/`, without tests, and without `packages/sdk-extensions`, which declares the
 contracts. In a `.d.ts` file it reads all of this but the tables. TypeScript resolves each import with the paths of `tsconfig.json` and the installed
 workspace packages.
@@ -98,6 +98,15 @@ Both stand only under `recorded`, and a further place of the same name in a file
   (`React.HTMLAttributes<HTMLElement> & { title: string; dueDate: string }`), and so do those in a condition that names a type
   parameter (`X extends true ? { title: string; dueDate: string } : { error: string }`). One that stands inside a type for tasks is not
   counted again. The failure names a type as `type <name>`, or as `type without a name in line <n>`. It cannot be put on the list, so nothing is compared with the base branch.
+- **A zod schema for tasks**: a call of `z.object`, `z.strictObject` or `z.looseObject`, at any place in such a file, whose list of fields has one
+  of `TASK_NAMES` together with one of `TASK_FIELDS`, spelled as for a table (`z.object({ title: z.string(), dueDate: z.string() })`). It fails by itself,
+  with or without a `z.infer`, and whatever is called on it (`.strict()`). zod is known by the import from `zod` or `zod/...`, whatever name
+  the file gives it: `import { z }`, `import { z as x }`, `import * as z`, `import z`. TypeScript says which fields the list has. They can stand in the
+  braces, or in a list of fields of core with a name of its own, in the same file or in another one, that is spread into the braces or given
+  as it is (`z.object({ ...DUE_FIELD, title: z.string() })`, `z.object(TASK_FIELDS)`). A name of a field can be put together from a written-out text (`[DUE]`). Of a list that is
+  one of several (`wide ? A : B`), each is read by itself. A spread from an outside package adds no field and hides none that core writes beside it. What
+  a field holds is not asked, so one that is never there (`dueDate: z.never()`) counts too. A nested schema counts only by its own fields, and one inside a schema
+  for tasks is not counted again. The failure names it as `schema in line <n>`. It cannot be put on the list either.
 
 **The type of a value** (`valueUnread`). `typeof x` is read, at each place of a type and also in `(typeof LIST)[number]`,
 `keyof typeof x`, `(typeof x)["a"]`, `typeof x.a`, `ReturnType<typeof f>` and `Parameters<typeof f>`, when `x` is one of these, in the same
@@ -247,6 +256,9 @@ Each row is one test with the same number.
 | 60 | `Parameters` or `ReturnType` of a function that a condition or `Extract` chooses by a type from an outside package / of core | passes / fails |
 | 61 | the name of a member, or a key, that is a member of an enum or a static field of a class written as a text / a field of an instance that a key with an outside part picks | fails / passes |
 | 62 | a variable whose written type gives a choice, with a first value that has a part from an outside package / of core, or with `null` as the only other choice | passes / fails |
+| 63 | a zod schema that lists a title or a name and a planning field, for each way to list them and each name of zod | fails |
+| 64 | other schemas, a field in a nested schema, a part from an outside package | passes |
+| 65 | `.extend`, `.merge`, `.shape`, a function taken out of zod, a list of fields given to something else, a JSON Schema | passes (a stated limit) |
 
 ## Forms left out on purpose
 
@@ -294,8 +306,13 @@ item and `wrap(async () => ...)` a function, and both are a call that takes in a
 - Of a value that gets its type later nothing is read: a list that is written empty and filled (`const list = []; list.push(task)`), a variable that is
   declared without a type and assigned later (`let task; task = due`), and a member that is added to a function (`make.task = due`). Neither is a
   `static` field (`Task.first`), a member of `this` (`typeof this.task`), nor a function with several signatures of which the one with the body has no written result.
-- `z.infer<typeof schema>` and the row of a drizzle table (`typeof tasks.$inferSelect`) need the outside package: the fields that a
-  schema (`z.object({ ... })`) lists are not read. The table itself is.
+- `z.infer<typeof schema>` and the row of a drizzle table (`typeof tasks.$inferSelect`) need the outside package, so a type that takes one in
+  (`z.infer<typeof schema> & { dueDate: string }`) is not read. The schema and the table themselves are.
+- Of a zod schema only its own list of fields is read. Fields that another schema gives or that are added later are not: `.extend`, `.safeExtend`, `.merge`,
+  `z.intersection`, and `...other.shape`. `.pick`, `.omit` and `.partial` are not followed either: the schema they start from counts as it stands. Core uses
+  none of these. Neither is a function that is taken out of zod (`const { object } = z`), a `z` that a file of core passes on, a list of fields that is
+  given to something else than these three calls (`{ inputSchema: TASK_FIELDS }`), nor a JSON Schema that is written out (`{ type: "object", properties: { ... } }`),
+  which core does write. No other schema library is used in core.
 - A type that is itself made of a type parameter is not read, also when another type gives it later: `X & { ... }`,
   `type Id<X> = X`, a mapped type over it (`{ [K in X]: ... }`, `Readonly<X>`), a member that is given by it
   (`Box<Task>["data"]`) or taken out of it (`X["row"]`), `infer`, a call signature with it
