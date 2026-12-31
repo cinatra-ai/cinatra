@@ -35,7 +35,7 @@ afterEach(async () => {
 
 async function serve(options) {
   const logged = [];
-  const server = createCheckServer({ log: (line) => logged.push(line), ...options });
+  const server = createCheckServer({ log: (...line) => logged.push(line.length === 1 ? line[0] : line), ...options });
   servers.push(server);
   await new Promise((done) => server.listen(0, LOOPBACK, done));
   return { port: server.address().port, logged, server };
@@ -45,7 +45,9 @@ async function serve(options) {
 function open(port, sent) {
   const socket = connect(port, LOOPBACK);
   let text = "";
-  socket.on("error", () => {});
+  // One character per byte: nothing is replaced or joined wrongly between pieces.
+  socket.setEncoding("latin1");
+  socket.on("error", (error) => (socket.failed = error.code));
   socket.on("data", (data) => (text += data));
   socket.answer = new Promise((done) => socket.on("close", () => done(text)));
   socket.received = () => text;
@@ -53,7 +55,9 @@ function open(port, sent) {
   return socket;
 }
 const head = (more, path = "/check", method = "POST") => `${method} ${path} HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\n${more}\r\n`;
-const status = (text) => Number(/^HTTP\/1\.1 (\d{3}) /.exec(text)?.[1]);
+/** The whole of an answer Node makes itself, the same on Node 22 and 24. */
+const own = (code) => `HTTP/1.1 ${code} ${STATUS_CODES[code]}\r\nConnection: close\r\n\r\n`;
+const CONTINUE = "HTTP/1.1 100 Continue\r\n\r\n";
 /** The code of each error a connection of `server` ends with: what the platform refused it for. */
 function connectionErrors(server) {
   const codes = [];
@@ -84,19 +88,31 @@ function heldRun() {
   };
 }
 
+const DATE_VALUE = "[A-Z][a-z]{2}, \\d{2} [A-Z][a-z]{2} \\d{4} \\d{2}:\\d{2}:\\d{2} GMT";
+
 /** One request with the length of `body`. */
 function ask(port, { method = "POST", path = "/check", body, headers } = {}) {
   return new Promise((done, failed) => {
+    const information = [];
     const sent = request({ host: LOOPBACK, port, method, path, headers, agent: false }, (response) => {
       const parts = [];
-      const sentHeaders = { ...response.headers };
-      delete sentHeaders.date;
       response.on("data", (part) => parts.push(part));
       response.on("end", () => {
-        const text = Buffer.concat(parts).toString("utf8");
-        done({ status: response.statusCode, headers: sentHeaders, text, body: text ? JSON.parse(text) : undefined });
+        // Names, order and repeats as on the wire: `response.headers` drops a second content type.
+        const pairs = Array.from({ length: response.rawHeaders.length / 2 }, (_, at) => response.rawHeaders.slice(2 * at, 2 * at + 2));
+        const dates = pairs.filter(([name, value]) => name === "Date" && new RegExp(`^${DATE_VALUE}$`).test(value));
+        if (dates.length !== 1) return failed(new Error(`expected one date, found ${dates.length}: ${JSON.stringify(pairs)}`));
+        try {
+          // Bytes that are no UTF-8 fail here, and a byte order mark stays.
+          const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.concat(parts));
+          const { statusCode: code, statusMessage, httpVersion } = response;
+          done({ status: code, statusMessage, httpVersion, information, headers: pairs.filter((pair) => pair !== dates[0]), text, body: text ? JSON.parse(text) : undefined });
+        } catch (error) {
+          failed(error);
+        }
       });
     });
+    sent.on("information", (interim) => information.push(interim.statusCode));
     sent.on("error", failed);
     sent.end(body);
   });
@@ -105,15 +121,20 @@ function ask(port, { method = "POST", path = "/check", body, headers } = {}) {
 /** The whole of an answer of the service, as `ask` gives it: a key, a byte or a header more shows. */
 function reply(code, body) {
   const text = JSON.stringify(body);
-  return { status: code, headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(text)), connection: "close" }, text, body };
+  const headers = [["content-type", "application/json"], ["content-length", String(Buffer.byteLength(text))], ["connection", "close"]];
+  return { status: code, statusMessage: STATUS_CODES[code], httpVersion: "1.1", information: [], headers, text, body };
 }
 /** The same as it stands on the connection, without the date. */
 function wire(code, body) {
   const { headers, text } = reply(code, body);
-  const lines = Object.entries(headers).map(([name, value]) => `${name}: ${value}\r\n`);
+  const lines = headers.map(([name, value]) => `${name}: ${value}\r\n`);
   return `HTTP/1.1 ${code} ${STATUS_CODES[code]}\r\n${lines.join("")}\r\n${text}`;
 }
-const undated = (text) => text.replace(/Date: [^\r]*\r\n/g, "");
+/** `text` without its date, which it must have exactly once. */
+function undated(text) {
+  const dates = text.match(new RegExp(`\r\nDate: ${DATE_VALUE}(?=\r\n)`, "g")) ?? [];
+  return dates.length === 1 ? text.replace(dates[0], "") : `expected one date, found ${dates.length}: ${text}`;
+}
 
 function entry(path, bytes, more = {}) {
   const header = new Header({ path: `package/${path}`, type: "File", size: bytes.length, ...more });
@@ -145,7 +166,7 @@ describe("POST /check", () => {
     for (const [name, rules] of [[`${kind}-good`, []], [`${kind}-bad`, [rule]]]) {
       const files = folderFiles(join(CHECK, "test-packages", name));
       const answer = await ask(port, { body: packed(files) });
-      expect(answer.status).toBe(200);
+      expect(answer).toEqual(reply(200, answer.body));
       expect(answer.body).toEqual({ state: "checked", version, findings: withFile((await runExtensionCheck({ files })).findings) });
       expect(answer.body.findings.map((finding) => finding.rule)).toEqual(rules);
     }
@@ -159,6 +180,7 @@ describe("POST /check", () => {
       const files = fileList({ "package.json": manifest({ kind: "connector" }, { scripts: { postinstall } }) });
       const { port } = await serve();
       const answer = await ask(port, { body: packed(files) });
+      expect(answer).toEqual(reply(200, answer.body));
       expect(answer.body.findings).toEqual(withFile((await runExtensionCheck({ files })).findings));
       expect(answer.body.findings.map((finding) => finding.rule)).toEqual(expect.arrayContaining(["install.lifecycle-script", "manifest.connector-missing-access-config"]));
       for (const finding of answer.body.findings) expect(finding.fix.length).toBeGreaterThan(0);
@@ -186,6 +208,7 @@ describe("POST /check", () => {
     const { port } = await serve();
     const bytes = body();
     const answer = await ask(port, { body: bytes });
+    expect(answer).toEqual(reply(200, answer.body));
     expect(answer.body).toEqual({ state: "checked", version, findings: withFile((await runExtensionCheck({ bytes })).findings) });
     expect(answer.body.findings.map((finding) => [finding.rule, finding.severity, finding.file])).toEqual([[rule, "error", ""]]);
     expect(await ask(port, { body: small() })).toEqual(reply(200, clean));
@@ -255,7 +278,7 @@ describe("POST /check", () => {
     const { run, given } = recorded();
     const { port, logged, server } = await serve({ run });
     const refused = connectionErrors(server);
-    expect(status(await open(port, `${head(headers)}${sent}`).answer)).toBe(400);
+    expect(await open(port, `${head(headers)}${sent}`).answer).toBe(own(400));
     expect(refused).toEqual([refusal]);
     expect([given, logged]).toEqual([[], []]);
   });
@@ -265,10 +288,9 @@ describe("POST /check", () => {
     const { port, server } = await serve({ run });
     const refused = connectionErrors(server);
     const text = await open(port, `${head("Content-Length: 4\r\n")}abcdEXTRA`).answer;
-    expect(status(text)).toBe(400);
+    expect(text).toBe(own(400));
     // What follows the body is read as the next request, and it is none.
     expect(refused).toEqual(["HPE_INVALID_METHOD"]);
-    expect(text.split("HTTP/1.1 ")).toHaveLength(2);
     expect(given).toEqual(["abcd"]);
     expect(await ask(port, { body: small() })).toEqual(reply(200, clean));
     expect(given).toEqual(["abcd", latin1(small())]);
@@ -326,7 +348,7 @@ describe("POST /check", () => {
     const socket = open(port, `${head("Content-Length: 4\r\n")}ab`);
     await arrived;
     expect(await ask(port, { body: small() })).toEqual(reply(503, { error: "busy" }));
-    expect(status(await socket.answer)).toBe(408);
+    expect(await socket.answer).toBe(own(408));
     // Not before the time: a loaded machine can only make this longer.
     expect(performance.now() - begun).toBeGreaterThanOrEqual(10_000);
     expect(await ask(port, { body: small() })).toEqual(reply(200, clean));
@@ -340,7 +362,7 @@ describe("POST /check", () => {
     let seen = 0;
     server.on("request", () => (seen += 1));
     const begun = performance.now();
-    expect(status(await open(port, "POST /check HTTP/1.1\r\nHost: x\r\n").answer)).toBe(408);
+    expect(await open(port, "POST /check HTTP/1.1\r\nHost: x\r\n").answer).toBe(own(408));
     expect(performance.now() - begun).toBeGreaterThanOrEqual(1_000);
     expect([seen, given]).toEqual([0, []]);
   }, 20_000);
@@ -350,14 +372,14 @@ describe("POST /check", () => {
     let later;
     const { port } = await serve({
       run: async () => {
-        later = status(await open(port, "POST /check HTTP/1.1\r\nHost: x\r\n").answer);
+        later = await open(port, "POST /check HTTP/1.1\r\nHost: x\r\n").answer;
         return { state: "checked", findings: [] };
       },
       requestTimeMs: 2_000,
       checkEveryMs: 100,
     });
     expect(await ask(port, { body: small() })).toEqual(reply(200, clean));
-    expect(later).toBe(408);
+    expect(later).toBe(own(408));
   }, 20_000);
 
   it.each([
@@ -366,7 +388,9 @@ describe("POST /check", () => {
     ["another path", () => head("", "/nope", "GET"), 404, { error: "not-found" }],
   ])("closes the connection behind %s, though the client asks to keep it", async (_label, sent, expected, body) => {
     const { port } = await serve({ run: recorded().run });
-    expect(undated(await open(port, sent()).answer)).toBe(wire(expected, body));
+    const socket = open(port, sent());
+    expect(undated(await socket.answer)).toBe(wire(expected, body));
+    expect(socket.failed).toBeUndefined();
   });
 
   const MANY = "X:a\r\n".repeat(2_100);
@@ -376,8 +400,9 @@ describe("POST /check", () => {
   ])("%s behind 2,100 headers", async (_label, length, expected, body, runs) => {
     const { run, given } = recorded();
     const { port } = await serve({ run });
-    const text = await open(port, `${head(`${MANY}Content-Length: ${length}\r\n`)}${expected === 200 ? "abcd" : ""}`).answer;
-    expect(undated(text)).toBe(wire(expected, body));
+    const socket = open(port, `${head(`${MANY}Content-Length: ${length}\r\n`)}${expected === 200 ? "abcd" : ""}`);
+    expect(undated(await socket.answer)).toBe(wire(expected, body));
+    expect(socket.failed).toBeUndefined();
     expect(given).toEqual(runs);
   });
 
@@ -385,7 +410,7 @@ describe("POST /check", () => {
     const { run, given } = recorded();
     const { port, server } = await serve({ run });
     const refused = connectionErrors(server);
-    expect(status(await open(port, head(`X: ${"a".repeat(17_000)}\r\nContent-Length: 4\r\n`)).answer)).toBe(431);
+    expect(await open(port, head(`X: ${"a".repeat(17_000)}\r\nContent-Length: 4\r\n`)).answer).toBe(own(431));
     expect([refused, given]).toEqual([["HPE_HEADER_OVERFLOW"], []]);
   });
 
@@ -418,7 +443,7 @@ describe("POST /check", () => {
     await new Promise((done) => socket.once("data", done));
     expect([socket.received(), given]).toEqual(["HTTP/1.1 100 Continue\r\n\r\n", []]);
     socket.write("abcd");
-    expect(undated(await socket.answer)).toBe(`HTTP/1.1 100 Continue\r\n\r\n${wire(200, clean)}`);
+    expect(undated(await socket.answer)).toBe(`${CONTINUE}${wire(200, clean)}`);
     expect(given).toEqual(["abcd"]);
   });
 
@@ -505,6 +530,21 @@ describe("POST /check", () => {
     const third = ask(port, { body: small() });
     (await started())({ state: "checked", findings: [] });
     expect(await third).toEqual(reply(200, clean));
+  });
+
+  it.each([
+    ["411 to no length", head(""), 411, "length-required"],
+    ["413 to a length over the limit", head(`Content-Length: ${BODY_LIMIT_BYTES + 1}\r\n`), 413, "too-large"],
+  ])("answers %s also while a run is under way, not that it is busy", async (_label, sent, code, error) => {
+    const { run, started } = heldRun();
+    const { port } = await serve({ run });
+    const first = ask(port, { body: small() });
+    const finish = await started();
+    expect(undated(await open(port, sent).answer)).toBe(wire(code, { error }));
+    // The run was still on: a request with a length the service takes is told so.
+    expect(undated(await open(port, head("Content-Length: 4\r\n")).answer)).toBe(wire(503, { error: "busy" }));
+    finish({ state: "checked", findings: [] });
+    expect(await first).toEqual(reply(200, clean));
   });
 
   const KEY = "made-up-key-0000";
@@ -615,8 +655,10 @@ describe("POST /check", () => {
     const { run, given } = recorded();
     const { port } = await serve({ run });
     const text = await open(port, `${head("Expect: other\r\nContent-Length: 0\r\n")}${FIRST}`).answer;
-    expect(text.match(/HTTP\/1\.1 \d{3}/g)).toEqual(["HTTP/1.1 417", "HTTP/1.1 200"]);
-    expect(undated(text.slice(text.indexOf("HTTP/1.1 200")))).toBe(wire(200, clean));
+    // Two answers with a date each: Node's own, which keeps the connection, then the service's.
+    const second = text.indexOf("HTTP/1.1 200");
+    expect(undated(text.slice(0, second))).toBe("HTTP/1.1 417 Expectation Failed\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n");
+    expect(undated(text.slice(second))).toBe(wire(200, clean));
     expect(given).toEqual(["abcd"]);
   });
 
@@ -627,16 +669,19 @@ describe("POST /check", () => {
     const socket = open(port, head("Expect: 100-continue\r\nContent-Length: 4\r\n"));
     await arrived;
     expect(await ask(port, { body: small() })).toEqual(reply(503, { error: "busy" }));
-    const text = await socket.answer;
-    expect(text.match(/HTTP\/1\.1 \d{3}/g)).toEqual(["HTTP/1.1 100", "HTTP/1.1 408"]);
+    expect(await socket.answer).toBe(`${CONTINUE}${own(408)}`);
     expect(await ask(port, { body: small() })).toEqual(reply(200, clean));
     expect(given).toEqual([latin1(small())]);
   }, 40_000);
 
   it.each(["could-not-run", "stopped-after-20-seconds"])("answers %s without findings, and logs the state without the reason", async (state) => {
+    const printed = ["error", "log", "warn", "info", "debug", "trace"].map((name) => vi.spyOn(console, name));
     const { port, logged } = await serve({ run: async () => ({ state, reason: `The check failed. ${KEY}` }) });
     expect(await ask(port, { body: small() })).toEqual(reply(200, { state, version }));
-    expect(logged).toEqual([`The run answered ${state}.`]);
+    // And as it stands on the connection, byte for byte.
+    expect(undated(await open(port, `${head("Content-Length: 1\r\n")}a`).answer)).toBe(wire(200, { state, version }));
+    expect(logged).toEqual([`The run answered ${state}.`, `The run answered ${state}.`]);
+    expect(printed.flatMap((spy) => spy.mock.calls)).toEqual([]);
   });
 
   const thrown = (kind, more) => Object.assign(new kind(KEY), more);
@@ -656,6 +701,7 @@ describe("POST /check", () => {
     ["no error at all", KEY, "Error"],
     ["nothing", null, "Error"],
   ])("answers 500 to %s, logs only its class and code, and goes on", async (_label, failure, logs) => {
+    const printed = ["error", "log", "warn", "info", "debug", "trace"].map((name) => vi.spyOn(console, name));
     let calls = 0;
     const { port, logged } = await serve({
       run: async () => {
@@ -667,6 +713,7 @@ describe("POST /check", () => {
     expect(await ask(port, { body: small() })).toEqual(reply(200, clean));
     expect(calls).toBe(2);
     expect(logged).toEqual([`The request failed: ${logs}`]);
+    expect(printed.flatMap((spy) => spy.mock.calls)).toEqual([]);
   });
 });
 
@@ -674,7 +721,9 @@ describe("the findings of an answer", () => {
   const finding = (severity, message) => ({ rule: "made-up.rule", severity, file: "a", message, fix: "f" });
   const answerTo = async (findings) => {
     const { port } = await serve({ run: async () => ({ state: "checked", findings }) });
-    return ask(port, { body: Buffer.from("a") });
+    const answer = await ask(port, { body: Buffer.from("a") });
+    expect(answer).toEqual(reply(200, answer.body));
+    return answer;
   };
   const leftOut = (severity, number) => ({ rule: "check.findings-left-out", severity, file: "", message: `Findings left out of this answer: ${number}.`, fix: "Correct the listed findings and submit the package again." });
 
@@ -685,7 +734,7 @@ describe("the findings of an answer", () => {
   });
 
   it("are all sent in their order up to 500", async () => {
-    const findings = [finding("warning", "w"), ...Array.from({ length: 499 }, () => finding("error", "e"))];
+    const findings = [finding("warning", "w"), ...Array.from({ length: 499 }, (_, at) => finding("error", `e${at}`))];
     expect((await answerTo(findings)).body.findings).toEqual(findings);
   });
 
@@ -716,6 +765,7 @@ describe("the findings of an answer", () => {
     const sent = answer.body.findings;
     expect(Buffer.byteLength(answer.text)).toBeLessThan(1024 * 1024);
     const kept = sent.slice(0, -1);
+    expect(kept).toEqual(Array(kept.length).fill(finding("error", long)));
     const size = (list) => list.reduce((sum, item) => sum + Buffer.byteLength(JSON.stringify(item)) + 1, 0);
     expect(size(kept)).toBeLessThanOrEqual(ANSWER_FINDINGS_BYTES);
     expect(size([...kept, kept[0]])).toBeGreaterThan(ANSWER_FINDINGS_BYTES);
