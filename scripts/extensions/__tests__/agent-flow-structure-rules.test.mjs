@@ -232,15 +232,19 @@ describe("the build of an odd document", () => {
   });
 
   // The service that runs the check gives it 512 MB.
-  it("is read in little memory when it holds a very long list of numbers", async () => {
+  it.each([
+    ["a very long list of numbers", "oas.metadata.samples = Array(3_000_000).fill(0)", 0],
+    ["a very long list of numbers in place of the components", "oas.nodes = [], oas.start_node = null, oas.control_flow_connections = [], oas.$referenced_components = Array(6_000_000).fill(0)", 2],
+    ["a very long text in place of the components", "oas.nodes = [], oas.start_node = null, oas.control_flow_connections = [], oas.$referenced_components = 'x'.repeat(6_000_000)", 2],
+  ])("is read in little memory when it holds %s", async (_, change, count) => {
     const source = new URL("../../../packages/extensions/check/src/agent-flow-structure.mjs", import.meta.url).href;
     const code = `import(${JSON.stringify(source)}).then(({ flowStructureErrors }) => {
       const oas = JSON.parse(${JSON.stringify(JSON.stringify(flow()))});
-      oas.metadata.samples = Array(3_000_000).fill(0);
-      require("node:worker_threads").parentPort.postMessage(flowStructureErrors(oas));
+      ${change};
+      require("node:worker_threads").parentPort.postMessage(flowStructureErrors(oas).length);
     });`;
     const worker = new Worker(code, { eval: true, resourceLimits: { maxOldGenerationSizeMb: 256 } });
-    expect(await new Promise((answer) => worker.once("message", answer).once("error", (err) => answer(err.code)))).toEqual([]);
+    expect(await new Promise((answer) => worker.once("message", answer).once("error", (err) => answer(err.code)))).toBe(count);
     await worker.terminate();
   });
 

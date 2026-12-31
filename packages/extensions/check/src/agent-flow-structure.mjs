@@ -28,6 +28,28 @@ const LEGACY_CINATRA_FIELDS = [
 const KNOWN_GLOBAL_IDS = new Set();
 
 /**
+ * The parts of an object or a list with their names, one at a time and without a copy of
+ * them all; none of another value.
+ * @param {unknown} value
+ * @returns {Generator<[string | number, unknown], void>}
+ */
+function* partsOf(value) {
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) yield [i, value[i]];
+  } else if (isPlainObject(value)) {
+    for (const key of Object.keys(value)) yield [key, value[key]];
+  }
+}
+
+/**
+ * Whether `holder` has a part of this name.
+ * @param {object | null} holder
+ * @param {string} name
+ * @returns {boolean}
+ */
+const hasPart = (holder, name) => holder !== null && Object.prototype.propertyIsEnumerable.call(holder, name);
+
+/**
  * A value as JSON text, for a sentence.
  * @param {unknown} value
  * @returns {string}
@@ -99,12 +121,12 @@ export function flowStructureFindings(parsed, limit = Infinity) {
   }
 
   // Cinatra semantic — per-AgentNode checks
-  /** @type {Array<[string, Record<string, unknown>]>} */
-  const components = [];
-  for (const [id, comp] of Object.entries(parsed.$referenced_components ?? {})) {
-    if (isPlainObject(comp)) components.push([id, comp]);
-  }
-  for (const [id, comp] of components) {
+  let startNodes = 0;
+  let endNodes = 0;
+  for (const [id, comp] of partsOf(parsed.$referenced_components)) {
+    if (!isPlainObject(comp)) continue;
+    if (comp.component_type === "StartNode") startNodes += 1;
+    if (comp.component_type === "EndNode") endNodes += 1;
     if (comp.component_type !== "AgentNode") continue;
     const c = isPlainObject(comp.metadata) ? comp.metadata.cinatra : undefined;
     if (!isPlainObject(c)) continue;
@@ -156,21 +178,21 @@ export function flowStructureFindings(parsed, limit = Infinity) {
     for (let at = place; at; at = at.holder) keys.push(at.key);
     return keys.reverse();
   };
-  // Each entry is one holder on the way to the present place, with the number of its
-  // parts read so far. A part that is no object leaves nothing behind, so a long list
-  // of numbers costs no memory.
-  /** @type {Array<{ value: Record<string | number, unknown>, keys: string[] | null, length: number, read: number, place: Place | null, scope: ReadonlySet<string>, own: unknown }>} */
+  // Each entry is one holder on the way to the present place, with its parts still to
+  // read. A part that is no object leaves nothing behind, so a long list of numbers
+  // costs no memory. `scope`: the components of the nearest flow that has its own.
+  /** @type {Array<{ parts: Generator<[string | number, unknown], void>, place: Place | null, scope: object | null, own: object | null }>} */
   const open = [];
-  /** Opens a holder. Of a flow's own components only the parts are read, not the holder itself. @type {(value: object, place: Place | null, outer: ReadonlySet<string>, isOwn: boolean) => void} */
+  /** Opens a holder. Of a flow's own components only the parts are read, not the holder itself. @type {(value: object, place: Place | null, outer: object | null, isOwn: boolean) => void} */
   const enter = (value, place, outer, isOwn) => {
     const rec = /** @type {Record<string, unknown>} */ (value);
-    const ownComponents = !isOwn && rec.component_type === "Flow" ? rec.$referenced_components : undefined;
-    const isFlowWithRefs = typeof ownComponents === "object" && ownComponents !== null;
-    const scope = isFlowWithRefs ? new Set(Object.keys(ownComponents)) : outer;
+    const components = !isOwn && rec.component_type === "Flow" ? rec.$referenced_components : undefined;
+    const own = typeof components === "object" ? components : null;
+    const scope = own ?? outer;
 
-    if (!isOwn && !isFlowWithRefs && typeof rec.$component_ref === "string") {
+    if (!isOwn && own === null && typeof rec.$component_ref === "string") {
       const target = rec.$component_ref;
-      if (!scope.has(target) && !KNOWN_GLOBAL_IDS.has(target) && listed("component_ref_unresolved")) {
+      if (!hasPart(scope, target) && !KNOWN_GLOBAL_IDS.has(target) && listed("component_ref_unresolved")) {
         const keys = keysTo(place);
         findings.push({
           code: "component_ref_unresolved",
@@ -183,18 +205,16 @@ export function flowStructureFindings(parsed, limit = Infinity) {
       // The object is a reference and no more: what stands beside it is not read.
       return;
     }
-    const keys = Array.isArray(value) ? null : Object.keys(value);
-    open.push({ value: rec, keys, length: keys ? keys.length : /** @type {unknown[]} */ (value).length, read: 0, place, scope, own: isFlowWithRefs ? ownComponents : undefined });
+    open.push({ parts: partsOf(value), place, scope, own });
   };
-  enter(parsed, null, new Set(), false);
+  enter(parsed, null, null, false);
   for (let holder = open.at(-1); holder; holder = open.at(-1)) {
-    if (holder.read === holder.length) {
+    const next = holder.parts.next();
+    if (next.done) {
       open.pop();
       continue;
     }
-    const key = holder.keys ? holder.keys[holder.read] : holder.read;
-    holder.read += 1;
-    const child = holder.value[key];
+    const [key, child] = next.value;
     if (typeof child === "object" && child !== null) enter(child, { holder: holder.place, key }, holder.scope, child === holder.own);
   }
 
@@ -221,24 +241,22 @@ export function flowStructureFindings(parsed, limit = Infinity) {
   });
 
   // Exactly one StartNode among referenced components used by the flow.
-  const startNodes = components.filter(([, c]) => c.component_type === "StartNode");
-  if (startNodes.length !== 1) {
+  if (startNodes !== 1) {
     findings.push({
       code: "start_node_count",
       severity: "blocker",
-      message: `flow must have exactly one StartNode in $referenced_components (got ${startNodes.length})`,
+      message: `flow must have exactly one StartNode in $referenced_components (got ${startNodes})`,
       location: "$.$referenced_components",
       source: "deterministic",
     });
   }
 
   // Exactly one EndNode among referenced components used by the flow.
-  const endNodes = components.filter(([, c]) => c.component_type === "EndNode");
-  if (endNodes.length !== 1) {
+  if (endNodes !== 1) {
     findings.push({
       code: "end_node_count",
       severity: "blocker",
-      message: `flow must have exactly one EndNode in $referenced_components (got ${endNodes.length})`,
+      message: `flow must have exactly one EndNode in $referenced_components (got ${endNodes})`,
       location: "$.$referenced_components",
       source: "deterministic",
     });
