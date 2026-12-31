@@ -1,4 +1,4 @@
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
@@ -11,10 +11,16 @@ const sources = readdirSync(src, { recursive: true, withFileTypes: true })
   .filter((entry) => entry.isFile())
   .map((entry) => relative(src, join(entry.parentPath, entry.name))).sort();
 
-// These functions serve other callers. Assert below that no code here calls them.
+// These functions serve other callers. Assert below that no code here calls them, their own bodies included.
 const outside = new Set([
+  "scanOasForUntrustedUrls", "scanOasForLlmBridgeWiring",
   "checkPacklist", "checkHygiene", "applyConnectorKnownFindingsFloor",
   "staleKnownFinding", "partitionAgainstBaseline",
+  "scanApiNodePlaceholderInputsParity", "scanForJsTernaryPlaceholders", "scanForFloatPropertyIntegerDefault",
+  "scanAgentRunIdPropagation", "scanEndNodeOutputSources",
+  "unsatisfiableHiddenInputFindings",
+  "inputGateMountFindings",
+  "scanForCinatraLlmInSource", "scanForToolboxIdsInSource", "scanForStepToolDeclarations",
 ]);
 
 function check(condition, node) {
@@ -45,6 +51,11 @@ function collectIds(program) {
   }
 
   const refs = new Map();
+  const refsInExcluded = new Map();
+  const note = (map, node, except) => {
+    const symbol = ts.isIdentifier(node) ? binding(node) : undefined;
+    if (symbol && symbol !== except) map.set(symbol, [...(map.get(symbol) ?? []), node]);
+  };
   const sites = [];
   const archiveErrors = [];
   const flowCodes = new Set();
@@ -53,18 +64,14 @@ function collectIds(program) {
     const file = program.getSourceFile(path);
     expect(file.parseDiagnostics, path).toEqual([]);
     for (const statement of file.statements) {
-      if (path === join(src, "conformance-rules.mjs") && ts.isFunctionDeclaration(statement) && outside.has(statement.name.text)) {
+      if (ts.isFunctionDeclaration(statement) && outside.has(statement.name.text)) {
         excluded.push(statement);
+        // A call of itself is none by other code.
+        walk(statement, (node) => note(refsInExcluded, node, binding(statement.name)));
         continue;
       }
       walk(statement, (node) => {
-        if (ts.isIdentifier(node)) {
-          const symbol = binding(node);
-          if (symbol) {
-            if (!refs.has(symbol)) refs.set(symbol, []);
-            refs.get(symbol).push(node);
-          }
-        }
+        note(refs, node);
         if (ts.isNewExpression(node) && node.expression.getText() === "TarballError") {
           archiveErrors.push(node);
         }
@@ -108,7 +115,7 @@ function collectIds(program) {
   }
 
   const uses = (name) => (refs.get(binding(name)) ?? []).filter((id) => id !== name);
-  for (const fn of excluded) expect(uses(fn.name), fn.name.text).toHaveLength(0);
+  for (const fn of excluded) expect([...uses(fn.name), ...(refsInExcluded.get(binding(fn.name)) ?? [])], fn.name.text).toHaveLength(0);
 
   const ids = new Set();
   const helpers = new Set();
@@ -158,10 +165,11 @@ function collectIds(program) {
     } else if (ts.isTemplateExpression(node)) {
       // The runner turns the tarball reader's error code into a rule id.
       const [span] = node.templateSpans;
-      const guard = ts.findAncestor(node, ts.isIfStatement);
+      const guard = ts.findAncestor(node, ts.isCatchClause)?.block.statements[0];
       check(node.head.text === "archive." && node.templateSpans.length === 1 && !span.literal.text &&
-        span.expression.getText() === 'read(error, "code")' &&
-        guard?.expression.getText() === 'read(error, "name") === "TarballError"' && archiveErrors.length, node);
+        span.expression.getText() === "error.code" && guard && ts.isIfStatement(guard) &&
+        guard.expression.getText() === "!(error instanceof TarballError)" &&
+        guard.thenStatement.getText() === "throw error;" && archiveErrors.length, node);
       for (const creation of archiveErrors) {
         const code = creation.arguments?.[0];
         check(code && ts.isStringLiteralLike(code) && code.text.trim(), creation);
@@ -275,6 +283,26 @@ function collectExample(files) {
   return collectIds(ts.createProgram(Object.keys(files), options, host));
 }
 
+it("lists as serving other callers only functions that stand in the package", () => {
+  const declared = sources.flatMap((name) =>
+    ts.createSourceFile(name, readFileSync(join(src, name), "utf8"), ts.ScriptTarget.Latest).statements.filter(ts.isFunctionDeclaration).map((fn) => fn.name?.text));
+  expect([...outside].filter((name) => !declared.includes(name))).toEqual([]);
+});
+
+it.each([
+  ["another listed one", "scanForToolboxIdsInSource(document);", "", true],
+  ["code that is not listed", "", "export const read = (document) => scanForToolboxIdsInSource(document);", true],
+  ["none but itself", "scanForCinatraLlmInSource(document);", "", false],
+])("sees a call of a listed function from %s", (_name, inListed, elsewhere, refused) => {
+  const collect = () => collectExample({ "example.mjs": `
+    export function scanForCinatraLlmInSource(document) { ${inListed} return []; }
+    export function scanForToolboxIdsInSource(document) { return []; }
+    ${elsewhere}
+  ` });
+  if (refused) expect(collect).toThrow("scanForToolboxIdsInSource");
+  else expect(collect()).toEqual(new Set());
+});
+
 it("adds no id for the rule the formatter hands on, and reads another finding beside it", () => {
   const ids = collectExample({ "result.mjs": `
     function entry(finding) {
@@ -307,7 +335,7 @@ it("requires a separate id for every tarball refusal and rejects unknown codes",
     `,
     "run-check.mjs": [
       'const oneError = (rule, message) => ({ rule, severity: "error", message });',
-      'if (read(error, "name") === "TarballError") oneError(`archive.${read(error, "code")}`, message);',
+      'try { read(); } catch (error) { if (!(error instanceof TarballError)) throw error; oneError(`archive.${error.code}`, message); }',
       'oneError("check.failed", message);',
     ].join("\n"),
   });

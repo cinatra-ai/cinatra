@@ -331,12 +331,16 @@ describe("what the flow receives is what is checked: the picks must be in the te
     await expectRefused({ approved: true, userResponse: text }, /beside other keys/);
   });
 
-  it("sends the surface's own answer inside the attachment envelope", async () => {
-    useStep({ selection: "one", minSelected: 1 });
-    const picks = [{ id: "q1", title: "Quill one" }];
-    const text = JSON.stringify({ text: JSON.stringify({ selected: picks }), attachments: [] });
-    await approveReviewTaskInternal("wayflow-task-5290", "reader-a", { approved: true, selected: picks, userResponse: text });
-    expect(sendTask).toHaveBeenCalledTimes(1);
+  const nested = (beside: object) => JSON.stringify({ text: JSON.stringify({ selected: two() }), ...beside });
+
+  it.each([[{}], [{ attachments: [] }]])("reads picks inside another text as no picks (cinatra#7570): beside %j", async (beside) => {
+    useStep({ selection: "several", minSelected: 1 });
+    await expectRefused({ approved: true, userResponse: nested(beside) }, /0 picked, the step asks for at least 1/);
+  });
+
+  it("refuses picks on the values when the text sent holds them inside another text (cinatra#7570)", async () => {
+    useStep({ selection: "several", minSelected: 1 });
+    await expectRefused({ approved: true, selected: two(), userResponse: nested({ attachments: [] }) }, /not in the text the step receives/);
   });
 });
 

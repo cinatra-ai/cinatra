@@ -51,6 +51,8 @@ const CASES: Case[] = [
     accepted: true,
   },
   { name: "list form", fields: { ...LIST }, accepted: true },
+  { name: "list with a key field", fields: { ...LIST, memberKeyField: "heading" }, accepted: true },
+  { name: "single with a key field", fields: { title: "{{ title }}", memberKeyField: "heading" }, accepted: false },
   { name: "list form with a top-level title", fields: { ...LIST, title: "{{ title }}" }, accepted: false },
   { name: "list form with only memberContentField", fields: { memberContentField: "text" }, accepted: false },
   { name: "list form with only memberTitleField", fields: { memberTitleField: "heading" }, accepted: false },
@@ -174,6 +176,77 @@ describe("the runtime shaper's list members (cinatra#5276)", () => {
         { content: "# Two", title: "Second" },
       ],
     });
+  });
+
+  const keyed = (code: string) => ({
+    ...listRaw(JSON.stringify([{ text: "# One", heading: "First", code }])),
+    memberKeyField: "code",
+  });
+
+  it.each([
+    ["a letter", "a"],
+    ["a letter outside the basic plane", "\u{10400}"],
+    ["a digit", "7"],
+    ["a digit of another script", "\u0968"],
+    ["a number that is no digit", "\u00bd"],
+    ["a mark after a letter", "e\u0301"],
+    ["a plain space inside", "Ada Example"],
+    ["a dot", "a.b"],
+    ["an underscore", "a_b"],
+    ["a colon", "a:b"],
+    ["a slash", "a/b"],
+    ["an at sign", "a@b"],
+    ["a plus sign", "a+b"],
+    ["a number sign", "a#b"],
+    ["an apostrophe", "a'b"],
+    ["a hyphen", "a-b"],
+    ["512 characters", "x".repeat(512)],
+  ])("keeps a member key with %s as it is", async (_, memberKey) => {
+    const shape = await loadListShaper();
+    expect(shape(keyed(memberKey))?.members).toEqual([{ content: "# One", title: "First", memberKey }]);
+  });
+
+  it.each([
+    ["nothing but punctuation", ".-_:/@+#'"],
+    ["nothing but a mark", "\u0301"],
+    ["a space in front", " key"],
+    ["a space at the end", "key "],
+    ["513 characters", "x".repeat(513)],
+    ["nothing but U+2800, a blank sign", "\u2800"],
+    ["U+2800 after a letter", "key\u2800"],
+    ["U+3164, a letter that shows nothing", "\u3164"],
+    ["U+13441, a hieroglyph named full blank", "\u{13441}"],
+    ["U+13442, a hieroglyph named half blank", "\u{13442}"],
+    ["U+13441 after a letter", "key\u{13441}"],
+    ["U+13442 after a letter", "key\u{13442}"],
+    ["U+FE0F, a variation selector", "key\ufe0f"],
+    ["U+200B, a space without width", "key\u200b"],
+    ["a no-break space", "key\u00a0key"],
+    ["a control character", "key\u0007"],
+    ["a line break", "key\nkey"],
+    ["a line separator", "key\u2028"],
+    ["a paragraph separator", "key\u2029"],
+    ["U+FFF9, a formatting character", "key\ufff9"],
+    ["a lone surrogate", "key\ud800"],
+    ["U+E000, which is for private use", "key\ue000"],
+    ["U+0378, which is unassigned", "key\u0378"],
+    ["U+FFFE, a noncharacter", "key\ufffe"],
+    ["an emoji", "key\u{1f310}"],
+    ["punctuation outside the set", "key,key"],
+    ["a currency sign", "key$"],
+  ])("refuses a member key with %s", async (_, memberKey) => {
+    const shape = await loadListShaper();
+    expect(() => shape(keyed(memberKey))).toThrow(
+      "artifact_materialize list member 0: invalid memberKeyField; nothing was filed",
+    );
+  });
+
+  it("tells keys apart that differ in case or in their normal form only", async () => {
+    const shape = await loadListShaper();
+    const codes = ["a", "A", "\u00e9", "e\u0301"];
+    const members = codes.map((code) => ({ text: "# One", heading: "First", code }));
+    const shaped = shape({ ...listRaw(JSON.stringify(members)), memberKeyField: "code" });
+    expect(shaped).toMatchObject({ members: codes.map((memberKey) => ({ memberKey })) });
   });
 
   it("refuses an empty list rather than filing nothing as a success", async () => {

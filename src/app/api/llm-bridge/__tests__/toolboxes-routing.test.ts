@@ -196,6 +196,16 @@ describe("toolbox_ids partition", () => {
     expect(wsTools.length).toBe(1);
   });
 
+  it("a toolbox that is named twice is handed over once", async () => {
+    const res = await POST(
+      makeReq({ user: "hello", toolbox_ids: ["web_search", "cinatra-mcp", "web_search", "some-external-mcp", "cinatra-mcp"] }),
+    );
+    expect(res.status).toBe(200);
+    const call = dispatchCallArg();
+    expect(call.declaredToolboxIds).toEqual(["cinatra-mcp", "some-external-mcp"]);
+    expect(call.extraTools).toEqual([{ type: "web_search" }]);
+  });
+
   it("toolbox_ids: ['cinatra-mcp'] → no web_search in extraTools", async () => {
     const res = await POST(
       makeReq({ user: "hello", toolbox_ids: ["cinatra-mcp"] }),
