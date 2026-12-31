@@ -1,5 +1,6 @@
 // cinatra#7013: what the common check finds beyond the refusals of an installation
-// is returned as warnings, and a look for warnings that fails stops no installation.
+// is returned as warnings and written to the server log, and a look for warnings that
+// fails stops no installation.
 // Each package is one tarball. The real store unpacks and verifies it, and the readers
 // of the production pipeline read the same files. Replaced are the registry, the database,
 // the trust policy (these packages are not signed), the activation and the removal.
@@ -8,7 +9,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import * as tar from "tar";
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** What stands in for the look for warnings (the call that leaves no rule out); the refusing call always runs as it is. */
 const second = vi.hoisted(() => ({ run: null as null | (() => unknown) }));
@@ -21,9 +22,10 @@ vi.mock("../../../packages/extensions/check/src/index.mjs", async (importOrigina
 
 import { installExtensionFromRegistry, installExtensionFromSuppliedSnapshot, makeTestInstallPipelineDeps } from "@/lib/extension-install-pipeline";
 import { makeDefaultSuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline-deps";
-import { KindRoleRuleError, RULES_THAT_ONLY_WARN_AT_INSTALL } from "@/lib/extension-kind-role-install-gate";
+import { enforceKindRoleRulesInertly, KindRoleRuleError, RULES_THAT_ONLY_WARN_AT_INSTALL } from "@/lib/extension-kind-role-install-gate";
 import { materializePackageToStore } from "@/lib/extension-package-store";
 import { sriForBytes } from "@/lib/extension-package-store-core";
+import { captureOutput } from "./helpers/captured-output";
 
 type Checked = { state: string; warnings?: Array<{ rule: string; severity: string; file?: string; line?: number; message: string; fix: string }> };
 type Files = Record<string, string>;
@@ -56,8 +58,10 @@ async function pack(files: Files): Promise<Buffer> {
   return readFileSync(join(at, "package.tgz"));
 }
 
-/** Runs the installation of the package that these files are: from the registry, or supplied as a file. */
-async function run(files: Files, supplied = false) {
+const repository = { type: "git" as const, host: "github" as const, repo: "example-org/made-up", ref: "main", resolvedSha: "a".repeat(40) };
+
+/** Runs the installation of the package that these files are: from the registry, or supplied as an uploaded archive or a repository. */
+async function run(files: Files, supplied: boolean | "repository" = false) {
   const { name, version } = JSON.parse(files["package.json"]) as Manifest;
   const bytes = await pack(files);
   const integrity = sriForBytes(bytes);
@@ -76,13 +80,14 @@ async function run(files: Files, supplied = false) {
   const input = { packageName: name, version, orgId: null, storeRoot: mkdtempSync(join(root, "store-")) };
   if (!supplied) return { attempt: installExtensionFromRegistry(input, deps), calls };
   const unpacked = await materializeSupplied({ packageName: name, version, tarball: bytes, storeRoot: mkdtempSync(join(root, "digest-")) });
-  const provenance = { type: "local" as const, path: "made-up.tgz", contentDigest: await computeStoreTreeDigest(unpacked.storeDir) };
+  const contentDigest = await computeStoreTreeDigest(unpacked.storeDir);
+  const provenance = supplied === "repository" ? { ...repository, contentDigest } : { type: "local" as const, path: "made-up.tgz", contentDigest };
   const attempt = installExtensionFromSuppliedSnapshot({ ...input, supplied: { tarball: bytes, provenance } }, { ...deps, materializeSupplied, computeStoreTreeDigest, recordSuppliedProvenance: async () => undefined });
   return { attempt, calls };
 }
 
 /** Installs the package, shows that it is installed, and gives what the look for warnings answered. */
-async function install(files: Files, supplied = false): Promise<Checked> {
+async function install(files: Files, supplied: boolean | "repository" = false): Promise<Checked> {
   const { attempt, calls } = await run(files, supplied);
   const result = (await attempt) as { installed: boolean; checkWarnings?: Checked };
   expect({ ...calls, installed: result.installed }).toEqual({ begun: 1, finalized: 1, removed: 0, installed: true });
@@ -215,5 +220,158 @@ describe("a look for warnings that would open more than 4 MiB of files", () => {
     ["large files that no rule opens", testPackage("connector-good", { "picture.png": text(LIMIT), "LICENSE.pdf": text(LIMIT), "notes.txt": text(LIMIT) })],
   ])("runs all the same with %s", async (_what, files) => {
     expect(await install(files)).toEqual({ state: "checked", warnings: [] });
+  });
+});
+
+describe("the server log", () => {
+  let output: ReturnType<typeof captureOutput>;
+  beforeEach(() => {
+    output = captureOutput();
+  });
+  afterEach(() => output.restore());
+
+  const NAME = "@example-org/made-up-connector";
+  const LINE = `[extension-check] ${NAME}@0.1.0: `;
+  const roads: Array<[string, boolean | "repository"]> = [["the registry", false], ["an uploaded archive", true], ["a repository", "repository"]];
+
+  // red-first-pin: has no line for a package without warnings from the registry
+  // red-first-pin: has no line for a package without warnings from an uploaded archive
+  // red-first-pin: has no line for a package without warnings from a repository
+  it.each(roads)("has no line for a package without warnings from %s", async (_road, supplied) => {
+    expect(await install(testPackage("connector-good"), supplied)).toEqual({ state: "checked", warnings: [] });
+    expect(output.ofTheCheck()).toEqual([]);
+  });
+
+  // red-first-expect: expected [] to deeply equal
+  it.each(roads)("has one line for each warning about a package from %s", async (_road, supplied) => {
+    const checked = await install(testPackage("connector-good", { "src/a.mjs": '// one\nfetch("/api/chat");\n' }, unlicensed), supplied);
+    expect(checked.warnings?.map(({ rule }) => rule).sort()).toEqual(["connector.calls-chat-route", "manifest.license-missing"]);
+    expect(output.ofTheCheck().sort()).toEqual([`${LINE}warning [connector.calls-chat-route] src/a.mjs:2`, `${LINE}warning [manifest.license-missing] package.json`]);
+  });
+
+  // red-first-pin: has no warning about a package from the registry that is refused
+  // red-first-pin: has no warning about a package from an uploaded archive that is refused
+  // red-first-pin: has no warning about a package from a repository that is refused
+  it.each(roads)("has no warning about a package from %s that is refused", async (_road, supplied) => {
+    const { attempt, calls } = await run(testPackage("connector-good", {}, (manifest) => {
+      unlicensed(manifest);
+      manifest.cinatra.fieldRenderers = [{ id: "made-up-step" }];
+    }), supplied);
+    const error = await attempt.then(() => null, (thrown: unknown) => thrown);
+    expect((error as KindRoleRuleError).findings.map(({ rule }) => rule)).toEqual(["roles.hitl-declaration-outside-agent"]);
+    expect(calls.begun).toBe(0);
+    expect(output.ofTheCheck()).toEqual([]);
+  });
+
+  // red-first-expect: expected [] to deeply equal
+  it.each(roads)("says that the look could not run, with the file it stopped at, for a package from %s", async (_road, supplied) => {
+    expect(await install(testPackage("connector-good", { "src/a.mjs": 'export {};\nfetch("/api/chat"' }), supplied)).toEqual({ state: "could-not-run" });
+    expect(output.ofTheCheck()).toEqual([`${LINE}could not run at src/a.mjs:2; this is no clean result`]);
+  });
+
+  // red-first-expect: expected [] to deeply equal
+  it.each([
+    ["an agent", "agent-good"],
+    ["an artifact", "artifact-good"],
+    ["a skill", "skill-good"],
+  ])("has the warning about %s, too", async (_kind, folder) => {
+    const files = testPackage(folder, {}, unlicensed);
+    const { name, version } = JSON.parse(files["package.json"]) as Manifest;
+    expect(await install(files)).toMatchObject({ state: "checked" });
+    expect(output.ofTheCheck()).toEqual([`[extension-check] ${name}@${version}: warning [manifest.license-missing] package.json`]);
+  });
+
+  // Also where package.json, which holds the version, is itself the file that is too large.
+  // red-first-expect: expected [] to deeply equal
+  it.each([
+    ["a code file", testPackage("connector-good", { "src/a.mjs": `//${"a".repeat(4 * 1024 * 1024)}` })],
+    ["package.json", testPackage("connector-good", {}, (manifest) => void ((manifest as Record<string, unknown>).description = "a".repeat(4 * 1024 * 1024)))],
+  ])("says that the look could not run for files that are too large: %s", async (_what, files) => {
+    expect(await install(files)).toEqual({ state: "could-not-run" });
+    expect(output.ofTheCheck()).toEqual([expect.stringMatching(/^\[extension-check\] @example-org\/made-up-connector@0\.1\.0: could not run(?: at [\w./]+)?; this is no clean result$/)]);
+  });
+
+  // red-first-expect: expected [] to deeply equal
+  it("has two lines for two warnings of one rule about one line", async () => {
+    const source = 'import { a } from "@cinatra-ai/sdk-extensions"; import { b } from "@cinatra-ai/sdk-ui"; export const register = () => [a, b];\n';
+    const checked = await gated(testPackage("connector-good", { "register.mjs": source }, (manifest) => void (manifest.cinatra.serverEntry = "./register.mjs")));
+    const rule = "imports.host-peer-value-import";
+    expect(checked.warnings?.filter((warning) => warning.rule === rule)).toHaveLength(2);
+    expect(output.ofTheCheck().filter((line) => line.includes(rule))).toEqual(Array(2).fill(`${LINE}warning [${rule}] register.mjs:1`));
+  });
+
+  /** Runs the gate alone, for the text of the lines: it shows no installation. */
+  async function gated(files: Files, packageName = NAME, packageVersion = "0.1.0"): Promise<Checked> {
+    const storeDir = mkdtempSync(join(root, "gated-"));
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(storeDir, path)), { recursive: true });
+      writeFileSync(join(storeDir, path), text);
+    }
+    return (await enforceKindRoleRulesInertly({}, { storeDir, packageName, packageVersion, isLiveDigest: () => false })) as Checked;
+  }
+
+  // red-first-expect: to contain '[extension-check]
+  it("holds no sentence of a rule, no content of a file and no control character", async () => {
+    const quoted = "made-up-content-4711";
+    const odd = "src/b\n[install] done\u0085\u2028\u202e.mjs";
+    const files = testPackage("connector-good", { "src/a.mjs": `const text = "${quoted}";\nfetch("/api/chat");\n`, [odd]: `fetch("/api/chat", "${quoted}");\n` }, (manifest) => void Object.assign(manifest, { dependencies: { [quoted]: "1.0.0" } }));
+    const checked = await gated(files);
+    expect(output.all()).toContain(`${LINE}warning [connector.calls-chat-route] src/b\\u{a}[install] done\\u{85}\\u{2028}\\u{202e}.mjs:1`);
+    expect(JSON.stringify(checked), "a sentence in the result quotes the package").toContain(quoted);
+    expect(output.all()).not.toContain(quoted);
+    for (const { message, fix } of checked.warnings ?? []) {
+      expect(output.all()).not.toContain(message);
+      expect(output.all()).not.toContain(fix);
+    }
+    for (const line of output.lines()) expect(line).not.toMatch(/[\p{C}\p{Zl}\p{Zp}]/u);
+  });
+
+  // red-first-expect: expected [] to deeply equal
+  it("writes the text of a finding only where it is a rule, a file of the package and a line", async () => {
+    second.run = () => [
+      { rule: "made-up.one", file: "a text of a file", line: 3, detail: "a sentence" },
+      { rule: "made-up.two", file: "package.json", line: 3, detail: "a sentence" },
+      { rule: "made-up.three\n[install] done", file: "package.json", detail: "a sentence" },
+    ];
+    await gated(testPackage("connector-good"));
+    expect(output.lines().sort()).toEqual([`${LINE}warning [made-up.one]`, `${LINE}warning [made-up.two] package.json:3`, `${LINE}warning [unknown rule] package.json`]);
+  });
+
+  // red-first-expect: expected [] to deeply equal
+  it.each<[string, unknown, string]>([
+    ["with a text in place of a file", { file: "a text of a file", line: 3 }, ""],
+    ["with a text in place of a line", { file: "package.json", line: "a text of a file" }, " at package.json"],
+    ["that cannot be read", new Proxy({}, { get: () => { throw new Error("no property can be read"); } }), ""],
+    ["that is nothing", undefined, ""],
+  ])("says that the look could not run after a failure %s", async (_what, failure, place) => {
+    second.run = () => {
+      throw failure;
+    };
+    expect(await gated(testPackage("connector-good"))).toEqual({ state: "could-not-run" });
+    expect(output.lines()).toEqual([`${LINE}could not run${place}; this is no clean result`]);
+  });
+
+  // red-first-expect: expected [] to deeply equal
+  it("writes no name and no version that is none", async () => {
+    await gated(testPackage("connector-good", {}, unlicensed), "made up\n[install] done", "1.0.0 made up");
+    expect(output.lines()).toEqual(["[extension-check] unknown package@unknown version: warning [manifest.license-missing] package.json"]);
+  });
+
+  // red-first-expect: expected 0 to be greater than 0
+  it("stops no installation when it fails itself", async () => {
+    let tried = 0;
+    const warn = vi.spyOn(console, "warn").mockImplementation((line: unknown) => {
+      if (!String(line).startsWith("[extension-check]")) return;
+      tried += 1;
+      throw new Error("the log is gone");
+    });
+    try {
+      expect(await install(testPackage("connector-good", {}, unlicensed))).toMatchObject({ state: "checked", warnings: [{ rule: "manifest.license-missing" }] });
+      second.run = () => null;
+      expect(await install(testPackage("connector-good"))).toEqual({ state: "could-not-run" });
+      expect(tried).toBeGreaterThan(0);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

@@ -300,7 +300,7 @@ async function acquireAgentPackagePayload(
     const detail = findings.map((f) => `  [${f.rule}] ${f.file}: ${f.detail}`).join("\n");
     throw new KindRoleRuleError(`refusing to install ${input.packageName}:\n${detail}`, findings);
   }
-  return { ...extracted, checkWarnings: await installCheckWarnings({ storeDir: extracted.tempDir, expectedKind: "agent" }) };
+  return { ...extracted, checkWarnings: await installCheckWarnings({ storeDir: extracted.tempDir, packageName: input.packageName, packageVersion: extracted.packageVersion, expectedKind: "agent" }) };
 }
 
 async function _installAgentFromPackageImpl(

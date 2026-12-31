@@ -1,5 +1,5 @@
-// cinatra#7013: the direct agent install returns what the common check finds beyond
-// the refusals. The agent is one tarball that a registry in this process serves. The real
+// cinatra#7013: the direct agent install returns and logs what the common check finds
+// beyond the refusals. The agent is one tarball that a registry in this process serves. The real
 // extractor downloads and unpacks it, and the real manifest contract, the real compiler and
 // the real check read its files. The database, the run folder and the reload are replaced.
 import { identityClaimMockFrom } from "./helpers/identity-claim-mock";
@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { buildNpmLayoutTarball } from "@/lib/supplied-package-tarball";
 
@@ -28,6 +28,7 @@ vi.mock("../materialize-agent-package", () => ({
 }));
 vi.mock("../wayflow-reload-client", () => ({ triggerWayflowReload: async () => ({ ok: true }) }));
 
+import { captureOutput } from "../../../../src/lib/__tests__/helpers/captured-output";
 import { installAgentFromPackage } from "../install-from-package";
 
 const FOLDER = join(__dirname, "../../../extensions/check/test-packages/agent-good");
@@ -86,5 +87,45 @@ describe("the direct install of an agent from the registry (cinatra#7013)", () =
   it("installs an agent with a README that is too large to look at, and says that the look could not run", async () => {
     serve({ "README.md": "a".repeat(4 * 1024 * 1024) });
     expect(await install()).toEqual({ state: "could-not-run" });
+  });
+
+  describe("in the server log", () => {
+    let output: ReturnType<typeof captureOutput>;
+    beforeEach(() => {
+      output = captureOutput();
+    });
+    afterEach(() => output.restore());
+    const line = (text: string) => `[extension-check] ${served.manifest.name}@${served.manifest.version}: ${text}`;
+
+    // red-first-pin: has no line for an agent without warnings
+    it("has no line for an agent without warnings", async () => {
+      serve();
+      expect(await install()).toEqual({ state: "checked", warnings: [] });
+      expect(output.ofTheCheck()).toEqual([]);
+    });
+
+    // red-first-expect: expected [] to deeply equal
+    it("has the warning about an agent without a license", async () => {
+      serve({}, (manifest) => void delete manifest.license);
+      await install();
+      expect(output.ofTheCheck()).toEqual([line("warning [manifest.license-missing] package.json")]);
+    });
+
+    // red-first-pin: has no warning about an agent that is refused
+    it("has no warning about an agent that is refused", async () => {
+      serve({ "tools/made-up.py": "" }, (manifest) => void delete manifest.license);
+      const { name: packageName, version: packageVersion } = served.manifest;
+      const error = await installAgentFromPackage({ packageName, packageVersion }, { registryUrl, packageScope: "@example-org", token: "made-up", uiUrl: null }).then(() => null, (thrown: unknown) => thrown);
+      expect(String(error)).toContain("[roles.program-file-in-agent]");
+      expect(createLocal).not.toHaveBeenCalled();
+      expect(output.ofTheCheck()).toEqual([]);
+    });
+
+    // red-first-expect: expected [] to deeply equal
+    it("says that the look could not run", async () => {
+      serve({ "README.md": "a".repeat(4 * 1024 * 1024) });
+      expect(await install()).toEqual({ state: "could-not-run" });
+      expect(output.ofTheCheck()).toEqual([line("could not run; this is no clean result")]);
+    });
   });
 });

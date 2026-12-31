@@ -81,8 +81,8 @@ import "server-only";
 // setting: RULES_THAT_ONLY_WARN_AT_INSTALL below names each rule that refuses
 // nothing, with its reason, and an advisory finding never refuses. A package that
 // nothing refuses is read a second time with every rule (`installCheckWarnings`):
-// what that finds is returned as warnings and stops no installation. It is not
-// logged yet (a next stage). The rules about a finished package (`finished`) judge
+// what that finds is returned as warnings, written to the server log
+// (extension-install-check-log.ts) and stops no installation. The rules about a finished package (`finished`) judge
 // no repository and no uploaded archive: those can hold the sources. Not in that
 // entry yet (a next stage): the import rules (`imports.*` but the sharing panels
 // and the host peers), the host ports a server entry uses (`ctx.*`), the published
@@ -149,6 +149,7 @@ import {
   NATIVE_MCP_STATUSES,
 } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
 import { SDK_EXTENSIONS_ABI_VERSION } from "@cinatra-ai/sdk-extensions/register";
+import { logCheckNotRun, logCheckWarning } from "@/lib/extension-install-check-log";
 
 export type KindRoleFinding = { rule: string; file: string; detail: string; item?: string };
 
@@ -305,7 +306,7 @@ async function readStorePackage(storeDir: string, expectedKind?: string, wholeTr
     // and only for an agent: nothing compiles a definition of another kind.
     stepReading: { isFlowFile: (rel: string) => isAgentManifest(judged) && rel === AGENT_DEFINITION_FILE, walkFlow: passthroughCalls },
   };
-  return { judged, block, kind, tree, options, beyond: () => bytesOpened > mostBytes };
+  return { judged, block, kind, files, tree, options, beyond: () => bytesOpened > mostBytes };
 }
 
 /**
@@ -323,7 +324,7 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
     // No installation has refused a package for the capitals of a name in an import so far
     // (cinatra#7013). The rule itself refuses for the other names it reads.
     importedNames: false,
-    onFileList: (limits: KindRoleFinding[]) => limits.forEach((f) => console.warn(`[kind-role-rules] ${storeDir}: [${f.rule}] ${f.detail}`)),
+    onFileList: (limits: KindRoleFinding[]) => limits.forEach((limit) => logCheckWarning({ name: judged?.name, version: judged?.version, files: new Set() }, limit)),
   });
   // One fault, one finding: where the manifest rules already report a
   // definition that does not parse, the step rule does not report it again.
@@ -341,8 +342,8 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
 /**
  * The rules that refuse no install, each group with its reason. This is the one
  * list of them: a rule that is not here refuses, unless its finding is a warning
- * by itself. Their findings are returned as warnings of a package that installs
- * (`installCheckWarnings`). Next stage: they are logged. Today those of the file limits are.
+ * by itself. Their findings are returned and logged as warnings of a package that
+ * installs (`installCheckWarnings`); those of the file limits are logged for a refused one too.
  *
  * The manifest rules among them ask a question that an installed package answers
  * otherwise. The store folder holds the unpacked tarball, or every file a
@@ -408,17 +409,27 @@ const MOST_BYTES_OPENED = 4 * 1024 * 1024;
  * that refuse no install, and each finding is a warning. Only the rules about a finished
  * package are left out for a repository or an uploaded archive (`wholeTree`). A failure is
  * an answer here (`could-not-run`) and is not thrown, so the installation goes on.
+ *
+ * Every install road gets its warnings here, so here they are logged, with the name and the
+ * version that the road installs.
  */
-export async function installCheckWarnings(input: { storeDir: string; expectedKind?: string; wholeTree?: boolean }): Promise<InstallCheckWarnings> {
+export async function installCheckWarnings(input: { storeDir: string; packageName: string; packageVersion?: string; expectedKind?: string; wholeTree?: boolean }): Promise<InstallCheckWarnings> {
+  let files: ReadonlySet<string> = new Set();
+  const checked = () => ({ name: input.packageName, version: input.packageVersion, files });
   try {
     const store = await readStorePackage(input.storeDir, input.expectedKind, input.wholeTree, MOST_BYTES_OPENED);
-    if (store === null) return { state: "could-not-run" };
+    if (store === null) throw new Error("there is no package.json");
+    files = new Set(store.files);
     const found: unknown = packageFindings(store.tree, store.judged, { ...store.options, rules: allRuleValues(), finished: !input.wholeTree });
     // The entry answers at once. A promise is no answer: it is not waited for, and its failure is taken.
     void Promise.resolve(found).catch(() => {});
-    if (store.beyond()) return { state: "could-not-run" };
-    return { state: "checked", warnings: formatFindings(found as unknown[]).map((finding): InstallCheckWarning => ({ ...finding, severity: "warning" })) };
-  } catch {
+    if (store.beyond()) throw new Error("the files of the package are too large for this reading");
+    const warnings = formatFindings(found as unknown[]).map((finding): InstallCheckWarning => ({ ...finding, severity: "warning" }));
+    // The reading that refuses has logged the limits of the file list already.
+    for (const warning of warnings) if (!FILE_LIMITS.has(warning.rule)) logCheckWarning(checked(), warning);
+    return { state: "checked", warnings };
+  } catch (failure) {
+    logCheckNotRun(checked(), failure);
     return { state: "could-not-run" };
   }
 }
@@ -429,7 +440,7 @@ export async function installCheckWarnings(input: { storeDir: string; expectedKi
  */
 export async function enforceKindRoleRulesInertly(
   deps: { gcStoreDir?: (storeDir: string) => Promise<void> },
-  input: { storeDir: string; packageName: string; isLiveDigest: () => boolean; expectedKind?: string; wholeTree?: boolean },
+  input: { storeDir: string; packageName: string; packageVersion?: string; isLiveDigest: () => boolean; expectedKind?: string; wholeTree?: boolean },
 ): Promise<InstallCheckWarnings> {
   let findings: KindRoleFinding[] = [];
   let failure: unknown = null;

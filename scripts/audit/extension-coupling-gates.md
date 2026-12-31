@@ -480,8 +480,14 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      about a finished package judge no repository and no uploaded archive. What
      that finds is returned as warnings (`checkWarnings`). A reading that fails,
      and one that would open more than 4 MiB of files, are returned as
-     `could-not-run`. None of it stops an installation. Nothing reads
-     or logs `checkWarnings` yet; that is a later step of cinatra#7013.
+     `could-not-run`. None of it stops an installation. The server log has one
+     line for each warning, with the package name and version, the rule id and,
+     where the warning names a file of the package, that file (a warning about the
+     limits of the file list has none), and one for `could-not-run`
+     (`src/lib/extension-install-check-log.ts`); the sentence of a rule, which can
+     quote a file of the package, is only in the result. No screen shows
+     `checkWarnings` yet. A time limit for that reading is a later step of
+     cinatra#7013.
    - The step screen component rule (`roles.step-screen-component-declared`,
      cinatra#5649, `stepScreenComponentFindings`) is the seventh kind role rule.
      An agent's step is never drawn by a screen component an extension ships:
