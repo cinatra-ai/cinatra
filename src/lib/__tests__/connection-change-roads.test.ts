@@ -14,7 +14,7 @@
 //   - two declarers: the key has no owner.
 // In the two refused cases the gateway is never called and nothing is stored.
 // A key that the gateway states to hold ONE connection for the installation is
-// walked once more: every road but the provider's callback asks for a manager.
+// walked twice more: every road but the provider's callback asks for a manager.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const ME = "user-me";
@@ -384,7 +384,9 @@ it("with the one of the workspace alone, a setup without a person renews it, and
     world.role = role;
     world.gatewayCalls = [];
     await gateway.saveNangoConnectionRecord("chat", { connectionId: "new", providerConfigKey: PROVIDER.chat, ...owner });
-    expect(world.gatewayCalls).toEqual(["saveNangoConnectionRecord"]);
+    // A change that saves nothing is as before, too.
+    await gateway.removeNangoConnectionRecord("chat", SAVED);
+    expect(world.gatewayCalls).toEqual(["saveNangoConnectionRecord", "removeNangoConnectionRecord"]);
   }
 });
 
@@ -432,6 +434,37 @@ it("a decision goes by one reading of the saved connections, whatever another pr
     [world.role, world.saved, world.savedNext, world.gatewayCalls] = ["org_member", now, next, []];
     expect([await outcome(replaces), world.gatewayCalls]).toEqual([answer, answer === "passed" ? ["handleNangoConnectionSaveRequest"] : []]);
   }
+});
+
+// red-first-pin: the same reading tells which saved connections a new one replaces, for every key of the save
+it("the same reading tells which saved connections a new one replaces, for every key of the save", async () => {
+  const saved = (key: "chat" | "googleOAuth", owner: object) => ({ [key]: [{ connectionId: SAVED, providerConfigKey: PROVIDER[key], ...owner }] }) as never;
+  const none = {} as never;
+  // The saved connection belongs to a connector that is archived now, and another process takes it out or puts it in after the first reading.
+  for (const owner of [APP, MINE, THEIRS]) {
+    for (const [key, now, next, answer] of [
+      ["chat", saved("chat", owner), none, "refused"], ["chat", none, saved("chat", owner), "passed"],
+      ["googleOAuth", saved("googleOAuth", owner), none, "refused"], ["googleOAuth", none, saved("googleOAuth", owner), "passed"],
+    ] as const) {
+      __resetCapabilityRegistry();
+      registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, { packageName: "@made-up/connection-gateway", impl: oauthProviderDouble({ shows: true }) });
+      arrange("owner archived", MADE_UP[0], MADE_UP[1]);
+      [world.saved, world.savedNext, world.gatewayCalls] = [now, next, []];
+      // The manager names one key and the service's key of the same or of the other one.
+      const save = () => saveConnection(post({ connectorKey: "chat", providerConfigKey: PROVIDER[key], connectionId: "new", scope: "user" }));
+      expect([owner, key, await outcome(save), world.gatewayCalls]).toEqual([owner, key, answer, answer === "passed" ? ["handleNangoConnectionSaveRequest"] : []]);
+    }
+  }
+});
+
+it("the same reading tells for each key of a save whether a manager is needed", async () => {
+  __resetCapabilityRegistry();
+  registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, { packageName: "@made-up/connection-gateway", impl: oauthProviderDouble({ shows: true }) });
+  arrange("one owner", MADE_UP[0], MADE_UP[1]);
+  const googleOAuth = [{ connectionId: "c-8", providerConfigKey: PROVIDER.googleOAuth, ...THEIRS }];
+  [world.role, world.saved, world.savedNext] = ["org_member", { googleOAuth } as never, {} as never];
+  const save = () => saveConnection(post({ connectorKey: "chat", providerConfigKey: PROVIDER.googleOAuth, connectionId: "new", scope: "user" }));
+  expect([await outcome(save), world.gatewayCalls]).toEqual(["refused", []]);
 });
 
 it("the decision about a save reads what is stored now, not what this process kept", async () => {
