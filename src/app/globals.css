@@ -934,8 +934,10 @@ textarea:focus::placeholder {
    of the sidebar, so the two widths of the shell are values of the root: the
    app shell gives them to its sidebar (`--sidebar-width`,
    `--sidebar-width-icon`), and the ground reads the same values. Where no
-   sidebar is drawn (a phone, a page without one) the ground has the full
-   width. */
+   sidebar is drawn (a phone, a page without one) the left edge is `auto` and
+   the width is 100%, so the ground has the full width. A length and `auto` do
+   not interpolate: the edge moves only when the sidebar opens or folds, and it
+   takes its place at once when the window crosses 48rem. */
 @layer base {
   :where(:root) {
     --app-sidebar-width: 16rem;
@@ -945,14 +947,17 @@ textarea:focus::placeholder {
 @media (width >= 48rem) {
   :root:has([data-slot="sidebar"][data-state="expanded"] + [data-slot="sidebar-inset"]) {
     --app-sidebar-edge: var(--app-sidebar-width);
+    --app-sidebar-ground-width: auto;
   }
   :root:has([data-slot="sidebar"][data-state="collapsed"] + [data-slot="sidebar-inset"]) {
     --app-sidebar-edge: var(--app-sidebar-width-icon);
+    --app-sidebar-ground-width: auto;
   }
 }
 [data-slot="dialog-overlay"],
 [data-slot="alert-dialog-overlay"],
 [data-slot="sheet-overlay"] {
-  left: var(--app-sidebar-edge, 0px);
+  left: var(--app-sidebar-edge, auto);
+  width: var(--app-sidebar-ground-width, 100%);
   transition: left 200ms linear;
 }

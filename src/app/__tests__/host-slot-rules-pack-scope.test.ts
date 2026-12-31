@@ -90,6 +90,33 @@ const SIDEBAR_EDGE = (state: string) => `:root:has([data-slot="sidebar"][data-st
 const SCRIMS = '[data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"], [data-slot="sheet-overlay"]';
 
 /**
+ * What the host stylesheet gives the ground in one state of the window and the
+ * sidebar: its left edge, its width, and whether the edge moves. The edge
+ * moves only between two lengths: `auto` does not interpolate, so a change
+ * from or to it is drawn at once.
+ */
+function ground(screen: "wide" | "narrow", state: "expanded" | "collapsed") {
+  const css = read(HOST).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ");
+  const blocks = css.match(/@media \(width >= 48rem\) \{(?: [^{}]+\{[^{}]*\})+ \}/g) ?? [];
+  const block = blocks.find((text) => text.includes("--app-sidebar-edge:")) ?? "";
+  const applied = screen === "wide" ? css : css.replace(block, "");
+  const declarations = (selector: string): Record<string, string | undefined> =>
+    Object.fromEntries(
+      applied
+        .split(` ${selector} {`)
+        .slice(1)
+        .flatMap((rest) => rest.slice(0, rest.indexOf("}")).split(";"))
+        .map((line) => line.split(":").map((part) => part.trim())),
+    );
+  const values = declarations(SIDEBAR_EDGE(state));
+  const rule = declarations(SCRIMS);
+  const resolved = (value?: string) =>
+    value?.replace(/^var\((--[\w-]+), ([^()]+)\)$/, (_, name: string, fallback: string) => values[name] ?? fallback);
+  const left = resolved(rule.left);
+  return { left, width: resolved(rule.width), moves: rule.transition === "left 200ms linear" && left !== "auto" };
+}
+
+/**
  * The placement rules of the host: the sign-in form of the auth library
  * renders the link "Forgot your password?" in the label row, and the host
  * places the link below the field before the script moves it. Each rule
@@ -253,12 +280,15 @@ describe("a host rule outside a layer on a component slot", () => {
   });
 
   // red-first-expect: holds no rule for
-  it("the sidebar edge rules of the host hold the edge and the left offset, and nothing more", () => {
+  it("the sidebar edge rules of the host hold the edge and the width, and the ground takes its left edge, width and transition from one rule", () => {
     const css = read(HOST).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ");
     for (const [rule, body] of [
-      [SIDEBAR_EDGE("expanded"), "--app-sidebar-edge: var(--app-sidebar-width);"],
-      [SIDEBAR_EDGE("collapsed"), "--app-sidebar-edge: var(--app-sidebar-width-icon);"],
-      [SCRIMS, "left: var(--app-sidebar-edge, 0px); transition: left 200ms linear;"],
+      [SIDEBAR_EDGE("expanded"), "--app-sidebar-edge: var(--app-sidebar-width); --app-sidebar-ground-width: auto;"],
+      [SIDEBAR_EDGE("collapsed"), "--app-sidebar-edge: var(--app-sidebar-width-icon); --app-sidebar-ground-width: auto;"],
+      [
+        SCRIMS,
+        "left: var(--app-sidebar-edge, auto); width: var(--app-sidebar-ground-width, 100%); transition: left 200ms linear;",
+      ],
     ]) {
       expect(css, `${HOST} holds no rule for ${rule}`).toContain(` ${rule} { ${body} }`);
     }
@@ -274,13 +304,29 @@ describe("a host rule outside a layer on a component slot", () => {
         `--app-sidebar-width-icon: ${stockWidth("SIDEBAR_WIDTH_ICON")}; } }`,
     );
     expect(css, `${HOST} holds no block for a wide screen with the two edge rules`).toContain(
-      `@media (width >= 48rem) { ${SIDEBAR_EDGE("expanded")} { --app-sidebar-edge: var(--app-sidebar-width); } ` +
-        `${SIDEBAR_EDGE("collapsed")} { --app-sidebar-edge: var(--app-sidebar-width-icon); } }`,
+      `@media (width >= 48rem) { ${SIDEBAR_EDGE("expanded")} { --app-sidebar-edge: var(--app-sidebar-width); ` +
+        `--app-sidebar-ground-width: auto; } ${SIDEBAR_EDGE("collapsed")} { ` +
+        `--app-sidebar-edge: var(--app-sidebar-width-icon); --app-sidebar-ground-width: auto; } }`,
     );
     const provider = read("src/components/app-shell.tsx").match(/<SidebarProvider\b[\s\S]*?<AppSidebar\b/)?.[0];
     expect(provider).toContain('"--sidebar-width": "var(--app-sidebar-width)"');
     expect(provider).toContain('"--sidebar-width-icon": "var(--app-sidebar-width-icon)"');
   });
+
+  // One case for each state of the window and the sidebar. In a narrow window
+  // the stored state of the sidebar does not place the ground, and a change
+  // across the 48rem line goes from or to `auto`, so it is drawn at once.
+  it.each([
+    ["wide", "expanded", "var(--app-sidebar-width)", "auto", true],
+    ["wide", "collapsed", "var(--app-sidebar-width-icon)", "auto", true],
+    ["narrow", "expanded", "auto", "100%", false],
+    ["narrow", "collapsed", "auto", "100%", false],
+  ] as const)(
+    "in a %s window with the sidebar %s the ground has the left edge %s and the width %s, and the edge moves: %s",
+    (screen, state, left, width, moves) => {
+      expect(ground(screen, state)).toEqual({ left, width, moves });
+    },
+  );
 
   it("a placement rule of the host holds the display or the order, and nothing more", () => {
     const css = read(HOST).replace(/\/\*[\s\S]*?\*\//g, "");
