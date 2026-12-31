@@ -20,7 +20,8 @@ excluded. Folders named `node_modules` are not read.
 
 - `packages/agents/src/` : files directly in it whose name starts with
   `publish-decision`, `review`, `agent-hitl`, `agentic-run`, `hitl`, `run`,
-  `verification`, `lifecycle`, `a2ui` or `schema-field`
+  `verification`, `lifecycle`, `a2ui`, `schema-field` or `orchestrator` (the stepper and
+  the panels of the run page)
 - `packages/agents/src/result-renderers/` (at any depth)
 - `packages/chat/src/` (at any depth)
 - `src/app/agents/**/review/` (at any depth)
@@ -302,8 +303,12 @@ Not read, and so not caught:
   agent files as several, and the steps of a second agent that a tool starts;
 - two different components of a file with one `id`, in two flows or agents: each is read as it
   stands in the file, but the runtime can run the first one in both places;
-- a step, a way back or a pair behind a place that passes unread (see "Forms of a
-  flow"; next stage);
+- lifecycle code in other files (next stage): `packages/agents/src/instance-screens.tsx`,
+  which mounts the run page and also holds the page of permissions, where a table can be
+  fine; and the files of `packages/agents/src/` whose name starts with `artifact-review`, of
+  which `artifact-review-gate-seam.ts` loads a content reader;
+- a value drawn as plain text without one of the elements above, as
+  `orchestrator-stepper-panel.tsx` does with a stored answer that is no text (next stage);
 - whether a publish step sends the item that its card shows, whether the flow fills
   the input of that row, and what other rows show beside it (next stage).
 

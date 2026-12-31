@@ -3049,11 +3049,6 @@
     },
     {
       "rule": "vendor-name-in-module-constant",
-      "key": "packages/metric-cost-api/src/pricing/index.ts::constant APOLLO_PRICING carries apollo",
-      "reason": "A constant with the prices of one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
       "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::constant NANGO_CONNECTION_MATERIALIZER_CAPABILITY carries nango",
       "reason": "A constant of an SDK contract named after its vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
     },
@@ -5059,11 +5054,6 @@
     },
     {
       "rule": "vendor-short-name-decision-in-core-code",
-      "key": "packages/metric-cost-api/src/event-subscriber.ts::apollo vs event.source (comparison)",
-      "reason": "Core prices the usage events of one connector by its short name. cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-short-name-decision-in-core-code",
       "key": "src/lib/knowledge-graph-indexing.ts::anthropic vs bound (comparison)",
       "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
     },
@@ -5681,36 +5671,6 @@
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/llm/src/tools/skill-delivery.ts::export AnthropicContainerSkillDelivery carries anthropic",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5117 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/metric-contracts/src/events.ts::export ApolloUsageEvent carries apollo",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/metric-contracts/src/index.ts::export ApolloUsageEvent carries apollo",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/metric-cost-api/src/pricing/index.ts::export APOLLO_PRICING carries apollo",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/metric-cost-api/src/pricing/index.ts::export computeApolloCostUsd carries apollo",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/metric-usage-api/src/index.ts::export ApolloUsageEvent carries apollo",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/metric-usage-api/src/types.ts::export ApolloUsageEvent carries apollo",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
@@ -7321,11 +7281,6 @@
       "rule": "vendor-name-in-call-object",
       "key": "packages/google-oauth-connection/src/disconnect.ts::object value googleOAuth of requireConnectionKeyOwner carries googleOAuth",
       "reason": "A call of the connection logic of one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4526 removes it."
-    },
-    {
-      "rule": "vendor-name-in-call-object",
-      "key": "packages/metric-cost-api/src/event-subscriber.ts::object value apollo of insertUsageEvent carries apollo",
-      "reason": "A cost row that core writes for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#5066 removes it."
     },
     {
       "rule": "vendor-name-in-call-object",

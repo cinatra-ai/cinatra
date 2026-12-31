@@ -84,6 +84,9 @@ Both stand only under `recorded`, and a further place of the same name in a file
   depend on a type parameter: `title: string` does, `title: X`, `title: keyof X` and `title: X[]` do not.
   Only what is written down as a type is read. Not read is one that takes in a part from an outside package or the type of a
   value (`typeof x`), and one that is itself made of a type parameter (`X & { ... }`), see "Next stage".
+  An `interface` or a `class`, with a name or without one, is always read by what its own body writes: one that writes a title or
+  a name and a planning field there fails, whatever its base or its type parameters are
+  (`interface Row extends React.ComponentProps<"li"> { title: string; assignee: string }`). What an unread base has is not added.
   A type without a name is one written in braces (`tasks: { title: string; dueDate: string }[]`), put together with `&` or given by a condition (`A extends B ? ... : ...`),
   at a parameter, a result, a variable, a member or as what is given to another type (`useState<{ ... }[]>`), a mapped type
   there, and a class without a name. Of an `A & B` that is read, and of a condition that is decided, the whole counts and not its parts; beside a part that is not
@@ -184,6 +187,8 @@ Each row is one test with the same number.
 | 43 | a type that is itself made of a type parameter / the same one with that part written down | passes / fails |
 | 44 | a type for tasks without a name, at each place where a type can stand, and a class without a name | fails |
 | 45 | other types without a name, a decided condition that gives no type for tasks among them; one that has neither braces, `&` nor a condition, and one that has a title or a planning field only from a part that is not read | passes |
+| 46 | an interface or a class, with a name or without one, whose own body writes a title and a planning field, beside a base or a type parameter that is not read | fails |
+| 47 | beside such a base, a body that writes only one of them, or one of them not as a value | passes |
 
 ## Next stage
 
@@ -197,19 +202,19 @@ Each row is one test with the same number.
   not seen; a table for tasks is. The `.mjs` files, the migrations among them, are no source the check reads.
 - In SQL text a literal between dollar signs is read like the body of a `DO` block, so a statement in such a
   literal counts. A template whose words `CREATE TABLE` come from a constant is not read.
-- A type that takes in a part from an outside package is not read as one for tasks, also when core writes both beside that part:
-  `interface Row extends React.HTMLAttributes<HTMLElement> { title: string; dueDate: string }`. The check does not read those packages, so
-  it does not know what such a type holds. Only braces that hold both by themselves are read there. A `.mjs` file of core is not read either and counts the same.
+- A type that takes in a part from an outside package is not read as one for tasks, also when one of the two fields stands in core's own
+  base: `interface Row extends Dated { title: string }`, where `Dated` writes `dueDate` and has an outside base. The check does not read those
+  packages, so it does not know what such a type holds. Only braces, or the body of an interface or a class, that hold both by themselves are read there. A `.mjs` file of core is not read either and counts the same.
   So a title or a planning field that only the outside part has is not seen either; no test shows that case.
 - A type that takes in the type of a value is not read either, whatever the value is made of: `typeof task`,
   `ReturnType<typeof makeTask>`, `Awaited<ReturnType<typeof loadTask>>`, `(typeof TASKS)[number]`,
-  a class whose base is made by a call.
+  a class whose base is made by a call. `z.infer<typeof schema>` is one too: the fields that a schema (`z.object({ ... })`) lists are not read.
 - A type that is itself made of a type parameter is not read, also when another type gives it later: `X & { ... }`,
   `type Id<X> = X`, a mapped type over it (`{ [K in X]: ... }`, `Readonly<X>`), a member that is given by it
   (`Box<Task>["data"]`) or taken out of it (`X["row"]`), `infer`, a call signature with it
   (`{ title: string; dueDate: string; (x: X): void }`), the result of a function type that takes it or gives back just it
   (`type Fn<X> = (row: X) => Task`, `ReturnType<Fn<string>>`), and a condition that names it
-  (`X extends true ? Task : { error: string }`). Only braces in it that hold both by themselves are read.
+  (`X extends true ? Task : { error: string }`). Only braces in it, or the body of an interface or a class, that hold both by themselves are read.
 - A title or a planning field whose own type depends on a type parameter does not count, also when it holds a value
   whatever is given (`assignees: X[]`), or when the parameter is only given to a type that makes nothing of it
   (`assignees: Ref<X>[]`). The type parameters of a function around the type count the same way; inside the parts of the field
@@ -236,8 +241,12 @@ Each row is one test with the same number.
   counts, not what it holds; a class with such a key, and one such key after another,
   are not read. Neither is a member of what a `Record` or a mapped type holds, when it is taken out with a computed key
   last (`Rows["row"][keyof Row]`).
-- When this was built, 515 of the 6780 declarations in core were not read for one of these reasons, 33 of them only
-  because they are made of a type parameter.
+- When this was built, 515 of the 6780 declarations in core were not read in full for one of these reasons, 33 of them only
+  because they are made of a type parameter. Of an interface or a class among them the own body is read.
+- A mapped type whose type parameter stands only in the renamed key (`{ [K in 'value' as X]: string }`) is read, although it is made of a
+  type parameter. A list around braces that hold both, in a branch of a condition that is never reached
+  (`A extends B ? { title: string; dueDate: string }[] : ...`), counts. Core has neither form.
+- A field of a class without a written type is not read when it is taken out by its key (`Props["row"]` of `class Props { row = { ... } }`).
 - A type without a name that has neither braces, `&` nor a condition is not read: `Record<"title" | "dueDate", string>` or
   `Omit<Props["task"], "id">` at a parameter. Neither is the type TypeScript finds for a value (`const task = { title, dueDate }`),
   nor a member with a `#` before its name.
@@ -250,12 +259,14 @@ Each row is one test with the same number.
 - A variable with the name of an operation is read only where it gets a function that is written there
   (`const createWorkItem = async () => ...`), also in brackets, with `as` or `satisfies` behind it, or behind a
   fallback or a choice (`options.create ?? (async () => ...)`, `on ? () => ... : other`). Not read is a function
-  that a call makes or takes in (`wrap(async () => ...)`), and a variable that only its type calls a function
+  that a call makes or takes in (`wrap(async () => ...)`, `useCallback(async () => ...)`), one that is the default of a parameter
+  (`(createWorkItem = () => ...) => ...`), of a list taken apart (`const [createWorkItem = () => ...] = handlers`) or of a member taken
+  under another name (`const { make: createWorkItem = () => ... } = handlers`), and a variable that only its type calls a function
   (`declare const createWorkItem: () => ...`). Neither is a member named in a type
   (`Store["createWorkItem"]`), an attribute of an element, a member of an enum, nor an export that gives a
   function the name of an operation (`export { a as createWorkItem }`).
-- The columns of a table that are given by an ordinary function expression are not read.
-- The columns of a table that stand in the declaration with `as const` or `satisfies` behind them are not read.
+- The columns of a table that are given by an ordinary function expression are not read. Core has none.
+- The columns of a table that stand in the declaration with `as const` or `satisfies` behind them are not read. Core has none.
 - Columns that a table takes from another object, or that an arrow function returns from more than one place,
   and the migration files are not read for these fields. A table whose name is not written out in the
   declaration, or whose schema is a parameter or comes from another file, is not seen. Neither is one of a `drizzle-orm/pg-core` taken as a

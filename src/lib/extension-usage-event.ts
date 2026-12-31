@@ -3,13 +3,14 @@
 //
 // The object an extension passes is its own code: a getter can throw or answer
 // differently each time, and the object can change after the call. So the host
-// reads the source once, at the call, and only a source that the SDK declares
-// goes on:
+// reads the source once, at the call, and only one of two sources goes on:
 //   - a `service` event, a billed call with its cost. The host reads each
 //     declared field once, checks it and builds its own event. This is the only
 //     place that makes an `extension-service` event;
-//   - an `llm` or `apollo` event passes unchecked, as before, with its source
-//     fixed to the one read here.
+//   - an `llm` event passes unchecked, as before, with its source fixed to the
+//     one read here.
+// The SDK still declares an event kind of one connector, until its next major
+// version. The host drops it like any other source.
 
 import { createHash } from "node:crypto";
 import type { HostServiceUsageEvent, HostUsageEvent } from "@cinatra-ai/sdk-extensions";
@@ -30,9 +31,6 @@ const AHEAD_MAX_MS = 24 * 60 * 60 * 1000;
 
 /** The forms `occurredAt` may have: a date that exists, a time and a zone. */
 const INSTANT = z.string().datetime({ offset: true });
-
-/** The sources an extension may send; the type makes a missing or extra one an error. */
-const SOURCES: Record<HostUsageEvent["source"], true> = { llm: true, apollo: true, service: true };
 
 /** The declared fields; the type makes a missing or extra name an error. */
 const FIELDS: Record<Exclude<keyof HostServiceUsageEvent, "source">, true> = {
@@ -92,10 +90,8 @@ export function readExtensionUsageEvent(packageName: string, emitted: unknown): 
   } catch {
     return { ok: false, field: "source" };
   }
-  if (typeof source !== "string" || !Object.hasOwn(SOURCES, source)) {
-    return { ok: false, field: "source" };
-  }
   if (source === "service") return readServiceUsageEvent(packageName, emitted as HostServiceUsageEvent);
+  if (source !== "llm") return { ok: false, field: "source" };
   // Every other field is still the extension's own object answering.
   return { ok: true, event: Object.create(emitted as object, { source: { value: source, enumerable: true } }) };
 }
