@@ -196,7 +196,8 @@ async function play({ silentAt, refuses, during, at, atEachRead, leavesAfter, qu
     if (step) await slowly(step);
     return says;
   };
-  const server = createServer((socket) => {
+  // Like Redis, it sends each reply at once. Linux holds a second small one back for 40 ms.
+  const server = createServer({ noDelay: true }, (socket) => {
     sockets.add(socket);
     socket.on("error", () => {});
     socket.on("close", () => sockets.delete(socket));
