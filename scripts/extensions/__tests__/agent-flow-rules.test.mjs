@@ -409,11 +409,27 @@ describe("what the flow service does not load or run is a warning of the check",
     ["openings that never end", "{{".repeat(1_000_000)],
     ["quote signs without a partner", `{{ ${"\\'".repeat(1_000_000)}`],
     ["many short placeholders", "{{ {} }}".repeat(200_000)],
-  ])("reads a long text with braces or quotes at most three times: %s", (_, long) => {
+  ])("reads a long text with braces or quotes in a short time: %s", (_, long) => {
     const began = performance.now();
     expect(ofLoaded(fromList(pack(sending({ more: { description: long } }))))).toEqual([]);
     expect(performance.now() - began).toBeLessThan(10_000);
   }, 60_000);
+
+  it("reads many outputs of one name with many edges in a short time", () => {
+    const many = Array.from({ length: 40_000 });
+    const began = performance.now();
+    expect(ofLoaded(fromList(pack(sending({ end: many.map(() => input("answer")), edges: [RUN_EDGE, ...many.map(() => edge("call", "body", "end", "answer"))] }))))).toEqual([]);
+    expect(performance.now() - began).toBeLessThan(10_000);
+  }, 60_000);
+
+  it("names a long list of inputs only in part", () => {
+    const names = Array.from({ length: 40_000 }, (_, i) => input(`i${i}`));
+    const [found] = ofLoaded(fromList(pack(sending({ start: names }))));
+    // red-first-expect: Cannot read properties of undefined
+    expect(found.rule).toBe(RUN);
+    expect(found.detail).toContain("StartNode inputs: [i0, i1, ");
+    expect(found.detail.length).toBeLessThan(3_000);
+  });
 
   it("says what is wrong with an edge that names no output", () => {
     const detail = (from) => ofLoaded(fromList(pack(sending({ edges: [RUN_EDGE, edge(from, "text", "end", "answer")] })))).map((f) => f.detail).join("\n");

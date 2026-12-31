@@ -262,6 +262,15 @@ export function scanForFloatPropertyIntegerDefault(parsed) {
 export function scanAgentRunIdPropagation(flow) {
   /** @type {FlowFinding[]} */
   const findings = [];
+  const startInputs = new Set(flow.startNode?.inputTitles);
+  const flowInputs = new Set(flow.flowInputTitles);
+  // The lists stand in the finding of each step, so they are written once and kept short.
+  const lists = `Flow inputs: [${shortList(flowInputs)}]. StartNode inputs: [${shortList(startInputs)}].`;
+  /** @type {Map<string, FlowComponent["dfes"]>} */
+  const runIdEdges = new Map();
+  for (const edge of flow.dfes) {
+    if (edge.destinationInput === "agent_run_id") addTo(runIdEdges, edge.destinationNodeRef, edge);
+  }
   for (const node of flow.apiNodes) {
     const placeholders = inferPlaceholderSet(node.placeholderSourceText);
     if (!placeholders.has("agent_run_id")) continue;
@@ -313,10 +322,7 @@ export function scanAgentRunIdPropagation(flow) {
     const hasInputDefault =
       node.inputsExplicit && node.inputDefaults.has("agent_run_id");
     if (hasInputDefault) continue;
-    const dfeInto = flow.dfes.filter(
-      (e) =>
-        e.destinationNodeRef === node.id && e.destinationInput === "agent_run_id",
-    );
+    const dfeInto = runIdEdges.get(node.id) ?? [];
     if (dfeInto.length === 0) {
       findings.push({
         code: "OAS-RUNTIME-004",
@@ -338,8 +344,6 @@ export function scanAgentRunIdPropagation(flow) {
 
     // Step 3: the DFE source must be a real StartNode-declared input,
     // either `cinatra_run_id` (canonical) or `agent_run_id` (legacy).
-    const startInputs = flow.startNode ? new Set(flow.startNode.inputTitles) : /** @type {Set<string>} */ (new Set());
-    const flowInputs = new Set(flow.flowInputTitles);
     let satisfied = false;
     for (const e of dfeInto) {
       if (e.sourceNodeRef !== flow.startNodeRef) continue;
@@ -363,9 +367,7 @@ export function scanAgentRunIdPropagation(flow) {
           `from the StartNode (component_ref="${flow.startNodeRef}") with ` +
           `source_output "cinatra_run_id" (canonical email-outreach pattern) or ` +
           `"agent_run_id" (legacy variant), and that name must appear in BOTH ` +
-          `the Flow root inputs[] AND the StartNode inputs[]. ` +
-          `Flow inputs: [${[...flowInputs].join(", ")}]. ` +
-          `StartNode inputs: [${[...startInputs].join(", ")}].`,
+          `the Flow root inputs[] AND the StartNode inputs[]. ${lists}`,
         location: `$referenced_components.${node.id} (Flow "${flow.flowId}")`,
         source: "deterministic",
       });
@@ -394,10 +396,7 @@ export function scanEndNodeOutputSources(flow) {
   /** @type {Map<string, FlowComponent["dfes"]>} */
   const edgesInto = new Map();
   for (const edge of flow.dfes) {
-    if (edge.destinationNodeRef !== flow.endNodeRef) continue;
-    const others = edgesInto.get(edge.destinationInput);
-    if (others) others.push(edge);
-    else edgesInto.set(edge.destinationInput, [edge]);
+    if (edge.destinationNodeRef === flow.endNodeRef) addTo(edgesInto, edge.destinationInput, edge);
   }
   /** @type {Map<string, Set<string> | null | undefined>} */
   const outputsOf = new Map();
@@ -406,38 +405,43 @@ export function scanEndNodeOutputSources(flow) {
     if (!outputsOf.has(name)) outputsOf.set(name, outputTitlesOf(flow.components, name));
     return outputsOf.get(name);
   };
+  /** @type {(edge: FlowComponent["dfes"][number]) => boolean} */
+  const isBroken = (edge) => {
+    if (!edge.sourceNamed) return false;
+    const outputs = outputsOfStep(edge.sourceNodeRef);
+    return outputs === null || (outputs !== undefined && !outputs.has(edge.sourceOutput));
+  };
+  /** The first broken edge into each output that has edges; undefined when all are sound. */
+  const brokenInto = new Map([...edgesInto].map(([output, edges]) => [output, edges.find(isBroken)]));
 
   for (const output of flow.endNode.outputTitles) {
     // (a) DFE feeds this output directly. Each such edge must name an output that its
     // source has: pyagentspec refuses the whole flow for one that does not.
-    const edges = edgesInto.get(output) ?? [];
-    const broken = edges.find((e) => {
-      if (!e.sourceNamed) return false;
-      const outputs = outputsOfStep(e.sourceNodeRef);
-      return outputs === null || (outputs !== undefined && !outputs.has(e.sourceOutput));
-    });
+    const broken = brokenInto.get(output);
     if (broken) {
-      const missing =
+      const [missing, cure] =
         outputsOfStep(broken.sourceNodeRef) === null
-          ? `the flow has no component "${broken.sourceNodeRef}"`
-          : `"${broken.sourceNodeRef}" has no output of that name`;
+          ? [`the flow has no component "${broken.sourceNodeRef}"`, "Point source_node at the component that produces the value."]
+          : [
+              `"${broken.sourceNodeRef}" has no output of that name`,
+              `Either name an output that the source node has in source_output, or declare ` +
+                `"${broken.sourceOutput}" in the outputs[] of the source node if it produces that value. ` +
+                `An ApiNode without outputs[] has the one output "response".`,
+            ];
       findings.push({
         code: "OAS-RUNTIME-005",
         severity: "blocker",
         message:
           `EndNode declares output "${output}" and a DataFlowEdge sources it from ` +
           `output "${broken.sourceOutput}" of "${broken.sourceNodeRef}", but ${missing}. ` +
-          `pyagentspec's Flow loader will reject this at mount. Either name an ` +
-          `output that the source node has in source_output, or declare ` +
-          `"${broken.sourceOutput}" in the outputs[] of the source node if it ` +
-          `produces that value. An ApiNode without outputs[] has the one output ` +
-          `"response". See docs/developing-agents.md.`,
+          `pyagentspec's Flow loader will reject this at mount. ${cure} ` +
+          `See docs/developing-agents.md.`,
         location: `$referenced_components.${flow.endNodeRef} (Flow "${flow.flowId}")`,
         source: "deterministic",
       });
       continue;
     }
-    if (edges.length > 0) continue;
+    if (edgesInto.has(output)) continue;
     // (b) Same-named Flow input that trickles through StartNode (start.X → end.X
     // requires StartNode to declare it; the pyagentspec graph tolerates the
     // missing explicit edge in many cases as the loader auto-binds names).
@@ -467,6 +471,28 @@ export function scanEndNodeOutputSources(flow) {
 // ---------------------------------------------------------------------------
 // Utilities.
 // ---------------------------------------------------------------------------
+
+/**
+ * @template T
+ * @param {Map<string, T[]>} lists
+ * @param {string} key
+ * @param {T} value
+ */
+function addTo(lists, key, value) {
+  const list = lists.get(key);
+  if (list) list.push(value);
+  else lists.set(key, [value]);
+}
+
+/**
+ * The names with a comma between them, cut after 1000 characters.
+ * @param {Iterable<string>} names
+ * @returns {string}
+ */
+function shortList(names) {
+  const text = [...names].join(", ");
+  return text.length > 1000 ? `${text.slice(0, 1000)}…` : text;
+}
 
 /**
  * @template T

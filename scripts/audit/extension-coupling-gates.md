@@ -606,12 +606,14 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      takes the edge as good when the step declares no outputs and has them from the
      flow, the agent or the tool it holds. A condition is also found when it holds
      braces or a quoted brace, as in `{{ ready ? {} : fallback }}`; a placeholder that
-     never ends is not. They judge as
+     never ends, and what follows it, is not. They judge as
      those roads do. So they do not read a flow or a step written in place elsewhere, nor
      a second end node, and they warn for some flows that the flow service may take: an
      output or a run id from a start step that does not stand in the
      `$referenced_components` of the same flow, a placeholder with a line break inside its
-     braces, a condition whose own texts hold a question mark and then a colon, and a
+     braces, a condition whose own texts hold a question mark and then a colon, a
+     condition in a text that no step fills in, such as a description, a flow without any
+     data edge, which the flow service connects by the names, and a
      default written `10.0`, which is read as the whole number 10.
    - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):
      `flow.publish-list-row`, `flow.step-reached-again`, `flow.two-steps-of-one-kind`,

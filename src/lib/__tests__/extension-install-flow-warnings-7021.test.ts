@@ -69,12 +69,12 @@ describe("an agent whose flow the flow service would not load", () => {
   // red-first-expect: expected [] to deeply equal
   it.each<[string, Json, string, string]>([
     ["an input of a step that no placeholder uses", flow({ call: { inputs: [text("agent_run_id"), text("note")] } }), "flow.step-inputs-not-as-used", "OAS-RUNTIME-001"],
-    ["a condition in the form of another language", flow({ more: { description: "{{ note ? note : 'none' }}" } }), "flow.placeholder-condition-form", "OAS-RUNTIME-002"],
+    ["a condition in the form of another language", flow({ call: { data: { run: "{{ agent_run_id }}", note: "{{ note ? note : 'none' }}" } } }), "flow.placeholder-condition-form", "OAS-RUNTIME-002"],
     ["a number with a whole default", flow({ more: { outputs: [text("answer"), text("share", { type: "number", default: 1 })] } }), "flow.number-default-whole", "OAS-RUNTIME-003"],
     ["a run id without an edge", flow({ edges: [ANSWER_EDGE] }), "flow.run-id-not-supplied", "OAS-RUNTIME-004"],
     ["an output of the end step without a source", flow({ edges: [RUN_EDGE] }), "flow.output-without-source", "OAS-RUNTIME-005"],
     ["an output of the end step from an output that the step does not have", flow({ edges: [RUN_EDGE, edge("call", "text", "end", "answer")] }), "flow.output-without-source", "OAS-RUNTIME-005"],
-    ["a condition with an empty object", flow({ more: { description: "{{ ready ? {} : fallback }}" } }), "flow.placeholder-condition-form", "OAS-RUNTIME-002"],
+    ["a condition with an empty object", flow({ call: { data: { run: "{{ agent_run_id }}", note: "{{ ready ? {} : fallback }}" } } }), "flow.placeholder-condition-form", "OAS-RUNTIME-002"],
   ])("installs, and the warning is in the answer: %s", async (_what, oas, rule, code) => {
     expect(await warningsOf(oas)).toEqual([
       { rule, severity: "warning", file: "cinatra/oas.json", message: expect.stringContaining(`The application refuses this flow when an agent is written or changed there (${code}): `), fix: expect.stringMatching(/^In cinatra\/oas\.json, /) },
