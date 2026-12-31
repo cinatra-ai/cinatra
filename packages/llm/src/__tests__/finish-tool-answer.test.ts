@@ -300,9 +300,19 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     const before = stateOf(input);
     // Each write changes the one field on the call, and nothing else on the call or the input.
     for (const [key, value] of [["prompt", "changed"], ["tools", []]] as const) {
-      const others = () =>
-        new Map(Object.entries(Object.getOwnPropertyDescriptors(given)).filter(([name]) => name !== key)
-          .flatMap(([name, field]) => Object.entries(field).map(([part, is]) => [`${name} ${part}`, is] as const)));
+      // All that the call holds or gives apart from this field: its prototype, each field with
+      // its flags, and what a read gives, an error included.
+      const others = () => {
+        const all = new Map<string, unknown>([["prototype", Object.getPrototypeOf(given)]]);
+        for (const name of Reflect.ownKeys(given)) {
+          if (name === key) continue;
+          for (const [part, is] of Object.entries(Reflect.getOwnPropertyDescriptor(given, name)!)) all.set(`${String(name)} ${part}`, is);
+          let read: unknown;
+          try { read = Reflect.get(given, name); } catch (error) { read = String(error); }
+          all.set(`${String(name)} read`, read);
+        }
+        return all;
+      };
       const othersBefore = others();
       (given as Record<string, unknown>)[key] = value;
       expect(given[key]).toBe(value);
@@ -436,20 +446,24 @@ it.each([
     cacheReadInputTokens: 5,
     cacheCreationInputTokens: 6,
   });
-  const usage = counts();
-  const isReported = () => {
-    // The report itself, and what it held when the caller got it.
-    expect(input.usage).toStrictEqual(["from a private field", counts(), counts()]);
-    expect(input.usage[1]).toBe(usage);
+  // Two steps of one stream, each with a report of its own.
+  const steps = [counts(), { ...counts(), inputTokens: 10, outputTokens: 20 }];
+  const fresh = [counts(), { ...counts(), inputTokens: 10, outputTokens: 20 }];
+  const areReported = (many: number) => {
+    // Each report itself, and what it held when the caller got it.
+    expect(input.usage).toStrictEqual(fresh.slice(0, many).flatMap((usage) => ["from a private field", usage, usage]));
+    steps.slice(0, many).forEach((usage, at) => expect(input.usage[at * 3 + 1]).toBe(usage));
   };
   // The connector reports while it streams.
   await seenBy("stream", input as unknown as Input, forms, (given) => {
     const report = given.onUsageData as undefined | ((usage: unknown) => void);
     expect(report).toBeTypeOf("function");
-    expect(() => report!(usage)).not.toThrow();
-    // The caller has it at once, not only when the stream has ended.
-    isReported();
+    steps.forEach((usage, at) => {
+      expect(() => report!(usage)).not.toThrow();
+      // The caller has it at once, not only when the stream has ended.
+      areReported(at + 1);
+    });
   });
-  // And has it once, and unchanged.
-  isReported();
+  // And has each once, and unchanged.
+  areReported(2);
 });
