@@ -146,6 +146,10 @@ const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK } = constants;
  * call for it; /proc gives a name to each open handle. Tried on a handle whose
  * folder is known, once for the process. A failure that says nothing about the
  * system (too many open files) counts as no for this call only.
+ *
+ * Where it is not possible, no source is read. A walk by paths looks each
+ * folder up again at each step, and a link that takes the place of one meanwhile
+ * would lead out of the source root.
  */
 let opensFromHandles: Promise<boolean> | undefined;
 async function tryOpenFromHandle(): Promise<boolean> {
@@ -159,7 +163,7 @@ async function tryOpenFromHandle(): Promise<boolean> {
     if (!["ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) opensFromHandles = undefined;
     return false;
   } finally {
-    await Promise.all(opened.map((handle) => handle.close()));
+    await Promise.allSettled(opened.map((handle) => handle.close()));
   }
 }
 
@@ -168,39 +172,37 @@ const absent = (error: NodeJS.ErrnoException) => {
   throw error;
 };
 
+const NOT_FROM_HANDLES = "An agent source cannot be read from disk here: files cannot be opened through /proc.";
+
 type OpenedSource = { name: string | null; text: string; shownAt: string };
 
 /**
  * The package a short name stands for: the first folder that holds a definition
- * file decides, in the order of selectAgentDefinition. `name` is
- * the one its package.json states, which has to be the folder's `@vendor/name`;
- * null when the folder has no package.json (agent_source_write writes the
- * definition first).
+ * file decides, in the order of selectAgentDefinition. `name` is the
+ * one its package.json states, which has to be the folder's `@vendor/name`; null
+ * when the folder has no package.json (agent_source_write writes the definition
+ * first).
  *
- * Each folder is opened from the one above it and each file from its folder, so
- * whatever is replaced meanwhile, both files belong to the one folder that was
+ * Only the source root is opened by its path. Each folder below it is opened from
+ * the open one above it and each file from its open folder, so whatever is replaced meanwhile, both files belong to the one folder that was
  * opened. A link below the source root is not followed, a pipe does not block,
  * and only a regular file is read, from the handle that was checked.
- *
- * Where a system cannot open from a handle, the same walk goes by paths. It
- * proves nothing about replaced folders, so the name stays null: such a source
- * is for those who may read every source.
  */
 async function openSource(slug: string): Promise<OpenedSource | null> {
   const vendors = safeVendorSegmentsForRead();
   if (!isSafePathSegment(slug)) return null;
-  const byHandle = await (opensFromHandles ??= tryOpenFromHandle());
   const root = resolveDevExtensionSourceRoot();
-  type Folder = { handle: FileHandle; path: string };
   const opened: FileHandle[] = [];
-  const enter = async (path: string, flags: number): Promise<Folder> => {
+  const enter = async (path: string, flags: number) => {
     const handle = await open(path, O_RDONLY | flags);
     opened.push(handle);
-    return { handle, path: byHandle ? `/proc/self/fd/${handle.fd}` : path };
+    return handle;
   };
-  const folderIn = (folder: Folder, name: string) => enter(join(folder.path, name), O_DIRECTORY | O_NOFOLLOW).catch(absent);
-  const fileIn = (folder: Folder, name: string) => enter(join(folder.path, name), O_NOFOLLOW | O_NONBLOCK).catch(absent);
-  const read = async ({ handle }: Folder) => {
+  const enterFrom = (folder: FileHandle, name: string, flags: number) =>
+    enter(`/proc/self/fd/${folder.fd}/${name}`, O_NOFOLLOW | flags).catch(absent);
+  const folderIn = (folder: FileHandle, name: string) => enterFrom(folder, name, O_DIRECTORY);
+  const fileIn = (folder: FileHandle, name: string) => enterFrom(folder, name, O_NONBLOCK);
+  const read = async (handle: FileHandle) => {
     if (!(await handle.stat()).isFile()) throw new Error("not a regular file");
     return handle.readFile("utf8");
   };
@@ -221,30 +223,33 @@ async function openSource(slug: string): Promise<OpenedSource | null> {
       const name = `@${vendor}/${slug}`;
       if (manifest && (JSON.parse(await read(manifest)) as { name?: unknown } | null)?.name !== name) return null;
       const shownAt = relative(process.cwd(), agentOasPath(root, vendor, slug));
-      return { name: manifest && byHandle ? name : null, text, shownAt };
+      return { name: manifest ? name : null, text, shownAt };
     }
     return null;
   } catch {
     return null;
   } finally {
-    await Promise.all(opened.map((handle) => handle.close()));
+    await Promise.allSettled(opened.map((handle) => handle.close()));
   }
 }
 
 /**
  * The source a caller asks for by its short name, for a caller who may see it;
- * `missing` is the answer when there is none. This is the one way
+ * `missing` is the answer when there is none. A system that cannot open from a
+ * handle gets one answer for every name. This is the one way
  * agent_source_read and agent_source_validate get the content of a package on
  * disk: only text leaves it, and `shownAt` is for the answer.
  */
 export async function readAgentSourceAsCaller(
   actor: PrimitiveActorContext | undefined, slug: string, missing: string,
 ): Promise<{ text: string; shownAt: string } | { error: string }> {
-  const source = await openSource(slug);
+  const possible = await (opensFromHandles ??= tryOpenFromHandle());
+  const source = possible ? await openSource(slug) : null;
+  const none = possible ? missing : NOT_FROM_HANDLES;
   const { checkSourceAccess } = await import("../agent-version-access");
-  const access = await checkSourceAccess(actor, source?.name ?? null, missing);
+  const access = await checkSourceAccess(actor, source?.name ?? null, none);
   if ("error" in access) return access;
-  return source ? { text: source.text, shownAt: source.shownAt } : { error: missing };
+  return source ? { text: source.text, shownAt: source.shownAt } : { error: none };
 }
 
 // Resolves the on-disk directory that contains the agent (for sibling reads

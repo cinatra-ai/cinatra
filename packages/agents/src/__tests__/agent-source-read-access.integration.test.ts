@@ -36,11 +36,14 @@ type Change = () => Promise<unknown>;
  * What happens on disk, once: after the check, or right before or after a file
  * or folder of a name is opened. `files` notes the names of the files that are
  * opened. `noProc` takes /proc away, as on a system that has none; `tried`
- * counts how often it was asked for.
+ * counts how often it was asked for. The reader answers "not found" for any
+ * failure, one of these doubles included. So each notes in `done` what it has
+ * really done, and the test asserts that outside the reader.
  */
 const during = vi.hoisted((): {
   check?: Change; open?: { when: "before" | "after"; name: string; change: Change }; files: string[]; noProc: boolean | "for now"; tried: number;
-} => ({ files: [], noProc: false, tried: 0 }));
+  done: ("check" | "open" | "no /proc")[];
+} => ({ files: [], noProc: false, tried: 0, done: [] }));
 vi.mock("../agent-version-access", async original => {
   const access = await original<typeof import("../agent-version-access")>();
   return {
@@ -49,7 +52,10 @@ vi.mock("../agent-version-access", async original => {
       const answer = await access.checkSourceAccess(...args);
       const change = during.check;
       delete during.check;
-      await change?.();
+      if (change) {
+        await change();
+        during.done.push("check");
+      }
       return answer;
     },
   };
@@ -63,6 +69,7 @@ vi.mock("node:fs/promises", async original => {
       const name = path.slice(path.lastIndexOf("/") + 1);
       if (/^[/]proc[/]self[/]fd[/][0-9]+[/][.]$/.test(path)) during.tried++;
       if (during.noProc && path.startsWith("/proc/")) {
+        during.done.push("no /proc");
         throw Object.assign(new Error("no /proc"), { code: during.noProc === "for now" ? "EMFILE" : "ENOENT" });
       }
       if (name.endsWith(".json")) during.files.push(name);
@@ -71,6 +78,7 @@ vi.mock("node:fs/promises", async original => {
         if (planned?.when !== when || planned.name !== name) return;
         delete during.open;
         await planned.change();
+        during.done.push("open");
       };
       await now("before");
       const handle = await fs.open(...args);
@@ -236,6 +244,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
     delete during.check;
     delete during.open;
     during.files = [];
+    during.done = [];
   });
 
   describe("an agent whose setting names a team", () => {
@@ -501,7 +510,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
         const source = await seedSource(VENDOR, "planner", "organization");
         during.open = { when, name, change };
         const answer = await ask(tool, "member", "planner");
-        expect(during.open).toBeUndefined();
+        expect(during.done).toEqual(["open"]);
         await expectAnswer(tool, answer, expected, source);
       });
 
@@ -513,7 +522,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
         await rename(await aside({ [oas]: text(NEXT), "package.json": states(NEXT) }), place());
         during.open = { when, name, change: () => swap(place(), next) };
         const answer = await ask(tool, "member", "planner");
-        expect(during.open).toBeUndefined();
+        expect(during.done).toEqual(["open"]);
         await expectAnswer(tool, answer, "none", right);
       });
 
@@ -529,9 +538,16 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
           await change();
         };
         const answer = await ask(tool, "member", "planner");
-        expect(during.check).toBeUndefined();
+        expect(during.done).toEqual(["check"]);
         expect(during.files).toEqual(["oas.json", "package.json"]);
         await expectAnswer(tool, answer, "opened", source);
+      });
+
+      it("a replacement that fails is not taken for one that was done", async () => {
+        await seedSource(VENDOR, "planner", "organization");
+        during.open = { when: "before", name: "oas.json", change: () => rename(place("not-there"), place("anywhere")) };
+        expect(JSON.stringify(await ask(tool, "member", "planner"))).toContain("not found");
+        expect(during.done).toEqual([]);
       });
 
       it("the limit: files of the opened folder that are replaced one by one can be of different age, of the same package", async () => {
@@ -542,7 +558,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
           await swapFile("package.json", JSON.stringify({ name: full, version: "0.2.0" }))();
         } };
         const answer = await ask(tool, "member", "planner");
-        expect(during.open).toBeUndefined();
+        expect(during.done).toEqual(["open"]);
         await expectAnswer(tool, answer, "opened", source);
       });
     });
@@ -563,28 +579,52 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
       vi.resetModules();
     });
 
-    it("only a platform administrator, and no run of one that is limited to a scope, gets a source", async () => {
-      const source = await seedSource(VENDOR, "planner", "organization");
-      const draft = await seedSource(VENDOR, "draft");
+    const refused = (tool: Tool) => {
+      const error = "An agent source cannot be read from disk here: files cannot be opened through /proc.";
+      return tool === "agent_source_read" ? { error } : { valid: false, errors: [error] };
+    };
+
+    it("nobody gets a source, every name gets one answer and no file is opened", async () => {
+      await seedSource(VENDOR, "planner", "organization");
+      await seedSource(VENDOR, "draft");
       for (const tool of tools) {
-        await expectSource(tool, await ask(tool, "platformAdmin", "planner"), source);
-        await expectSource(tool, await ask(tool, "platformAdmin", "draft"), draft);
-        await expectMissing(tool, "platformAdmin", "planner", { oboCeiling: [{ tier: "organization", id: org }] });
-        for (const person of ["teammate", "member", "former", "stranger"] as const) await expectMissing(tool, person, "planner");
-        expect(JSON.stringify(await ask(tool, "platformAdmin", "planner", { orgId: undefined }))).toContain("Active organization required.");
+        for (const slug of ["planner", "draft", "nothing-here"]) {
+          for (const person of Object.keys(users) as Person[]) expect(await ask(tool, person, slug)).toEqual(refused(tool));
+          expect(JSON.stringify(await ask(tool, "platformAdmin", slug, { orgId: undefined }))).toContain("Active organization required.");
+        }
       }
+      expect(during.files).toEqual([]);
       // The system was asked once, not at each call.
+      expect(during.done).toEqual(["no /proc"]);
       expect(during.tried).toBe(1);
+      const content = JSON.stringify(contentOf("mine"));
+      expect(JSON.stringify(await call("agent_source_validate", "member", { content }))).toContain(markOf("mine"));
     });
 
-    it("a failure that passes is not kept: the next call opens from the folder again", async () => {
+    it.each(tools)("%s does not follow a link that takes the place of an opened folder", async (tool) => {
+      const { dir } = await seedSource(VENDOR, "planner", "organization");
+      const outside = await mkdtemp(join(await realpath(tmpdir()), "source-outside-"));
+      roots.push(outside);
+      await writeFile(join(outside, "oas.json"), JSON.stringify(contentOf("@somebody/outside")));
+      during.open = { when: "before", name: "oas.json", change: async () => {
+        await rename(join(dir, "cinatra"), join(mount.root, "moved"));
+        await symlink(outside, join(dir, "cinatra"));
+      } };
+      expect(await ask(tool, "platformAdmin", "planner")).toEqual(refused(tool));
+      // The moment does not come, because nothing is opened.
+      expect(during.files).toEqual([]);
+      expect(during.done).toEqual([]);
+    });
+
+    it("a failure that passes is not kept: the next call reads", async () => {
       const source = await seedSource(VENDOR, "planner", "organization");
       during.noProc = "for now";
       vi.resetModules();
       const usual = handlers;
       try {
         handlers = (await import("../mcp/handlers")).createAgentBuilderPrimitiveHandlers();
-        await expectMissing("agent_source_read", "member", "planner");
+        expect(await ask("agent_source_read", "member", "planner")).toEqual(refused("agent_source_read"));
+        expect(during.done).toEqual(["no /proc"]);
         during.noProc = false;
         for (const tool of tools) await expectSource(tool, await ask(tool, "member", "planner"), source);
       } finally {
@@ -592,23 +632,12 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
         during.noProc = true;
       }
     }, 90_000);
-
-    it("a folder that names another package and a link are still not found", async () => {
-      const { dir } = await seedSource(VENDOR, "planner", "organization");
-      const linked = await seedSource(VENDOR, "linked", "organization");
-      await writeFile(join(dir, "package.json"), JSON.stringify({ name: linked.name }));
-      await rename(linked.dir, join(mount.root, "moved"));
-      await symlink(join(mount.root, "moved"), linked.dir);
-      for (const tool of tools) {
-        for (const slug of ["planner", "linked"]) await expectMissing(tool, "platformAdmin", slug);
-      }
-    });
   });
 
   it.each(tools)("%s does not find a source that comes to disk during the check", async (tool) => {
     during.check = () => seedSource(VENDOR, "late", "team");
     const answer = JSON.stringify(await ask(tool, "platformAdmin", "late"));
-    expect(during.check).toBeUndefined();
+    expect(during.done).toEqual(["check"]);
     expect(answer).toContain("not found");
   });
 
