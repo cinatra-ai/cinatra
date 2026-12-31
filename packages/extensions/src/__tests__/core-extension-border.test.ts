@@ -9652,7 +9652,8 @@ describe("core/extension border — more vendor name positions", () => {
   const VALUE = "vendor-name-in-permitted-value";
   const ARGUMENT = "vendor-name-in-call-argument";
   const OBJECT = "vendor-name-in-call-object";
-  const rules = [MEMBER, HOST, FOLDER, IMPORT, CONSTANT, FUNCTION, VALUE, ARGUMENT, OBJECT];
+  const LIST = "vendor-name-in-call-list";
+  const rules = [MEMBER, HOST, FOLDER, IMPORT, CONSTANT, FUNCTION, VALUE, ARGUMENT, OBJECT, LIST];
   const inspect = inspectVendorPositions;
   const scan = (rule: string, files: Record<string, string>) =>
     inspect(files).violations.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
@@ -10364,6 +10365,9 @@ describe("core/extension border — more vendor name positions", () => {
     ...["ARCHIVE_HOSTS", "OWNER_PATTERN", "REPO_PATTERN", "SYNC_MARKER"].map((name) => `${CONSTANT}::packages/skills/src/github.ts::constant GITHUB_${name} carries github`),
     // The origin that core records for an imported agent.
     ...["agent-creation-request-handlers", "handlers"].map((name) => `${OBJECT}::packages/agents/src/mcp/${name}.ts::object value github of updateAgentTemplateOrigin carries github`),
+    // The same host, and the names of two color themes of a library.
+    `${LIST}::packages/cli/src/extension-source-hosts.mjs::list value github.com of freeze carries github`,
+    ...["dark", "light"].map((theme) => `${LIST}::packages/chat/src/syntax-highlight.ts::list value github-${theme} of createHighlighter carries github`),
     ...["cloneGitHubRepoToDirectory", "getGitHubSyncMarkerPath", "readGitHubSyncMarker", "writeGitHubSyncMarker"].map((name) => `${FUNCTION}::packages/skills/src/github.ts::function ${name} carries github`),
     `${FUNCTION}::packages/skills/src/extension-handler.ts::function takesLegacyGitHubRoad carries github`,
     ...["extension-handler", "index", "mcp/handlers", "skills-store", "storage/git-commit"].map((name) => `${IMPORT}::packages/skills/src/${name}.ts::imports packages/skills/src/github.ts (file github carries github)`),
@@ -10372,6 +10376,10 @@ describe("core/extension border — more vendor name positions", () => {
     `${VALUE}::packages/skills/src/skill-source.ts::list SKILL_SOURCE_ORIGINS value github carries github`,
     `${VALUE}::packages/skills/src/agent-skill-assignability.ts::list PACKAGE_ID_PREFIXES value github: carries github`,
   ];
+
+  // The files in which core skips folders of a repository it reads. Such a folder's name begins with a dot.
+  const skippedFolders = ["src/lib/agents-store", "packages/skills/src/github", "packages/skills/src/skills-store"]
+    .map((name) => `${LIST}::${name}.ts::list value .`);
 
   it("matches all ledgers to one scan and records an issue for each row", () => {
     const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
@@ -10383,7 +10391,7 @@ describe("core/extension border — more vendor name positions", () => {
       expect(entries.map((row) => row.key).sort(), rule).toEqual(keys);
       // A row without a removing issue is one of the permitted places. Fewer of them is fine.
       const stays = entries.filter((row) => !/cinatra#\d+ removes it\.$/.test(row.reason)).map((row) => `${row.rule}::${row.key}`);
-      expect(stays.filter((key) => !permitted.includes(key))).toEqual([]);
+      expect(stays.filter((key) => !permitted.includes(key) && !skippedFolders.some((start) => key.startsWith(start)))).toEqual([]);
     }
   }, 120_000);
 
