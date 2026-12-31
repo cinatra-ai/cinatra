@@ -862,6 +862,16 @@ describe("bridge run-token selection for MCP OBO minting", () => {
     expect(buildLlmMcpServerToolForAgentRunMock).not.toHaveBeenCalled();
   });
 
+  it("a call that names its run only by the context id is refused the same way when that run has no stored place (cinatra#7659)", async () => {
+    readAgentRunByContextIdMock.mockResolvedValue({ ...VICTIM_RUN, oboCeiling: null });
+    const res = await POST(
+      makeReqH({ user: "hi" }, { "x-cinatra-a2a-context-id": "ctx-victim" }),
+    );
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: "run_scope_missing" });
+    expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
+  });
+
   it("the agent of a team that a personal run started gets the run's own tools (cinatra#7659)", async () => {
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     const oboCeiling = [

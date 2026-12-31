@@ -356,6 +356,9 @@ describe("deriveRunOboCeilingJson — child-run composition (W5)", () => {
       const chain = parse(oboCeiling)!;
       expect(storedRunPlace({ ...started, oboCeiling })).toEqual(chain);
       expect(storedRunPlace({ parentRunId: "run-above", startedByRunId: null, oboCeiling })).toEqual(chain);
+      // A start that hands over the place above it without the id of its run (agent-as-tool, A2A) says it as well.
+      expect(storedRunPlace({ ...top, oboCeiling })).toEqual(chain);
+      expect(chain.filter(({ tier }) => tier === "user" || tier === "team").every(({ within }) => within !== undefined)).toBe(true);
       // The same row without that statement: no place for a started run, a full one for a run at the top.
       const bare = chain.map(({ tier, id }) => ({ tier, id }));
       const unsaid = JSON.stringify(bare);
