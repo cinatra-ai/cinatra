@@ -2236,6 +2236,8 @@ it("65 these forms of a schema are not read (stated limits)", () => {
     "const { due } = FIELDS; export const s = z.object({ title: z.string(), ...due });",
     "export const make = (own: z.ZodRawShape = DUE_FIELD) => z.object({ title: z.string(), ...own });",
     "const lists: Record<string, z.ZodRawShape> = { ...FIELDS }; export const s = z.object({ title: z.string(), ...lists.due });",
+    "const own: Record<string, z.ZodTypeAny> = {}; own.title = z.string(); own.dueDate = z.string(); export const s = z.object(own);",
+    "export const s = z.object(Object.fromEntries(['title', 'dueDate'].map((name) => [name, z.string()])));",
     "let own: z.ZodRawShape; own = { title: z.string(), dueDate: z.string() }; export const s = z.object(own);",
     "declare const own: Record<'title' | 'dueDate', z.ZodTypeAny>; export const s = z.object(own);",
     "export const tool = { type: 'object', properties: { title: { type: 'string' }, dueDate: { type: 'string' } } };",
