@@ -565,6 +565,13 @@ describe("the thread container is taken from the VERIFIED principal, never from 
     });
   });
 
+  it("a project on the embed's body is ignored: the branch hands none on (cinatra#7070)", async () => {
+    const body = { threadId: "th-1", messages: [{ role: "user", content: "hi" }], assistant: "wordpress", projectId: "grove" };
+    const res = await POST(widgetReq({ cit: "cit_abc", cwu: "cwu_xyz", body }));
+    expect(res.status).toBe(200);
+    expect(streamAgUiChatTurn.mock.calls[0][0].projectId).toBeUndefined();
+  });
+
   it("a FORGED chatContainer on the embed's body changes NOTHING — it is not re-resolved, it is ignored", async () => {
     const res = await POST(
       widgetReq({

@@ -421,6 +421,7 @@ export async function streamAssistantTurn(
       // broker-auth branch needs it); an absent field keeps the endpoint's
       // byte-identical @cinatra default (`assistant === undefined` → `runChatTurn`).
       ...(options.assistant ? { assistant: options.assistant } : {}),
+      ...projectOfNewChat(options.threadId),
       // The thread's CONTAINER (cinatra#2650) — the assistant this conversation
       // is HOMED in, which is not the same question as who answers this turn.
       ...(options.chatContainer ? { chatContainer: options.chatContainer } : {}),
@@ -963,6 +964,25 @@ export function extractAgentName(text: string): string | null {
 export const CHAT_THREAD_SAVE_TIMEOUT_MS = 30_000;
 
 /**
+ * The project a new chat was opened in, by the id of the chat (cinatra#7070).
+ *
+ * The first save and the first turn are sent side by side, and the one that
+ * arrives first creates the chat, so both name the project. Once a save landed
+ * the chat is stored and no later request names it: a save that names a project
+ * moves the chat there.
+ */
+const newChatProjects = new Map<string, string>();
+
+export function openNewChatInProject(threadId: string, projectId: string): void {
+  newChatProjects.set(threadId, projectId);
+}
+
+function projectOfNewChat(threadId: string): { projectId?: string } {
+  const projectId = newChatProjects.get(threadId);
+  return projectId ? { projectId } : {};
+}
+
+/**
  * POST one whole-transcript thread save.
  *
  * A NON-OK RESPONSE IS A FAILURE, and it says so (cinatra#2823 S9j).
@@ -996,12 +1016,13 @@ export async function saveChatThreadViaFetch(
     const res = await fetch("/api/assistants/threads", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(thread),
+      body: JSON.stringify({ ...projectOfNewChat(thread.id), ...thread }),
       signal: bound.signal,
     });
     if (!res.ok) {
       throw new Error(`saveChatThread: POST /api/assistants/threads returned ${res.status}`);
     }
+    newChatProjects.delete(thread.id);
   } finally {
     clearTimeout(expire);
   }

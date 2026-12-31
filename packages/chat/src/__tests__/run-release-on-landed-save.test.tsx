@@ -33,7 +33,11 @@
 
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, configure, fireEvent, render, waitFor } from "@testing-library/react";
+
+// The first mount loads lazy parts, which takes longer than the default second
+// on a busy machine.
+configure({ asyncUtilTimeout: 15_000 });
 
 // --- the modules the mounted page reaches that belong to the SERVER ----------
 // Replaced exactly as the other mounted-page suites in this directory replace
@@ -191,10 +195,15 @@ let openNetwork: { drainAll: () => Promise<void> } | null = null;
 
 function chatNetwork() {
   const saves: SavePost[] = [];
+  const turns: Array<{ threadId: string; projectId?: string }> = [];
   const release: Array<(res: Response) => void> = [];
   const settled = new Set<number>();
   const fetchStub = vi.fn(async (url: string, init?: RequestInit) => {
     const u = String(url);
+    if (u === "/api/assistants/chat") {
+      turns.push(JSON.parse(String(init?.body)));
+      return new Response("");
+    }
     if (u === "/api/assistants/threads" && init?.method === "POST") {
       saves.push(JSON.parse(String(init.body)) as SavePost);
       return new Promise<Response>((resolve) => release.push(resolve));
@@ -212,7 +221,7 @@ function chatNetwork() {
     });
   }
   const net = {
-    saves,
+    saves, turns,
     /** Settle the Nth issued save; `ok: false` is the silent best-effort failure. */
     settle(index: number, ok = true) {
       settled.add(index);
@@ -312,6 +321,71 @@ afterEach(async () => {
   openNetwork = null;
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe("the project where the chat started", () => {
+  const path = "/projects/grove/assistants/fern/helper";
+
+  beforeEach(() => window.history.replaceState(null, "", path));
+  afterEach(() => window.history.replaceState(null, "", "/chat"));
+
+  async function send(view: ReturnType<typeof render>, text: string) {
+    const client = await import("../ag-ui-chat-client");
+    const real = await vi.importActual<typeof client>("../ag-ui-chat-client");
+    vi.mocked(client.driveAssistantChatTurn).mockImplementationOnce(real.driveAssistantChatTurn);
+    sendComposerMessage(view, text);
+  }
+
+  it("names the project on both first requests, not after a save landed, and leaves it behind on New chat", async () => {
+    const net = chatNetwork();
+    const { ChatPage } = await import("../chat-page");
+    const view = render(<ChatPage initialProjectId="grove" userId="u-1" />);
+    await send(view, "first");
+    await waitFor(() => expect(net.turns).toHaveLength(1));
+    // The first save fails: the next request still names the project.
+    net.settle(0, false);
+    await waitFor(() => expect(net.saves.length).toBeGreaterThan(1));
+    expect(net.saves[1]).toHaveProperty("projectId", "grove");
+    await net.settleAll();
+    const landed = net.saves.length;
+    expect(net.saves[0]).toMatchObject({ id: net.turns[0].threadId, projectId: "grove" });
+    expect(net.turns[0].projectId).toBe("grove");
+    await send(view, "more");
+    await waitFor(() => expect(net.turns).toHaveLength(2));
+    await net.settleAll();
+    expect(net.turns[1].threadId).toBe(net.turns[0].threadId);
+    expect(net.turns[1]).not.toHaveProperty("projectId");
+    expect(net.saves.length).toBeGreaterThan(landed);
+    for (const save of net.saves.slice(landed)) expect(save).not.toHaveProperty("projectId");
+    expect(window.location.pathname).toMatch(/^\/chat\//);
+
+    act(() => { window.dispatchEvent(new CustomEvent("cinatra:chat:new")); });
+    await send(view, "second");
+    await waitFor(() => expect(net.turns).toHaveLength(3));
+    await net.settleAll();
+    expect(net.turns[2].threadId).not.toBe(net.turns[0].threadId);
+    expect(net.turns[2]).not.toHaveProperty("projectId");
+    const next = net.saves.filter((save) => save.id === net.turns[2].threadId);
+    expect(next.length).toBeGreaterThan(0);
+    for (const save of next) expect(save).not.toHaveProperty("projectId");
+  });
+
+  it.each(["link", "list"])("omits the project for a chat opened by %s", async (via) => {
+    const net = chatNetwork();
+    const { ChatPage } = await import("../chat-page");
+    const view = render(
+      <ChatPage initialProjectId="grove" initialThreadId={via === "link" ? THREAD_ONE : undefined} userId="u-1" />,
+    );
+    if (via === "list") act(() => selectThread(THREAD_ONE));
+    await waitFor(() => expect(view.getByText("alpha question")).toBeTruthy());
+    await send(view, "again");
+    await waitFor(() => expect(net.turns).toHaveLength(1));
+    await net.settleAll();
+    expect(net.turns[0].threadId).toBe(THREAD_ONE);
+    expect(net.turns[0]).not.toHaveProperty("projectId");
+    expect(net.saves[0].id).toBe(THREAD_ONE);
+    for (const save of net.saves) expect(save).not.toHaveProperty("projectId");
+  });
 });
 
 describe("the page releases a turn's RUN only on a save that landed", () => {

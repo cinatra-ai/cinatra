@@ -38,6 +38,10 @@ const isSelectedAssistantVisible = vi.fn();
 const freezeAssistantThreadAssignmentScopeIfAbsent = vi.fn();
 const bindThreadContainerIfUnbound = vi.fn();
 
+const readProjectById = vi.fn();
+vi.mock("@/lib/projects-store-dao", () => ({
+  readProjectById: (id: string) => readProjectById(id),
+}));
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: () => getAuthSession(),
   requireActorContext: () => requireActorContext(),
@@ -343,6 +347,22 @@ describe("POST /api/assistants/chat — authorization", () => {
     expect(createAssistantThread).toHaveBeenCalledWith(
       expect.objectContaining({ id: "th1", orgId: null }),
     );
+  });
+
+  it("checks the project of a new chat before it stores anything, and hands it to the store", async () => {
+    const body = { threadId: "fern", projectId: "  grove ", messages: [{ role: "user", content: "hi" }] };
+    readProjectById.mockResolvedValue({ id: "grove", organizationId: "org-1" });
+    const denied = await POST(chatReq(body));
+    expect(denied.status).toBe(404);
+    expect(await denied.json()).toEqual({ error: "Project not found" });
+    expect(createAssistantThread).not.toHaveBeenCalled();
+    expect(appendAssistantTurn).not.toHaveBeenCalled();
+
+    requireActorContext.mockResolvedValue({ projectGrants: [{ projectId: "grove" }] });
+    const accepted = await POST(chatReq(body));
+    expect(accepted.status).toBe(200);
+    await readSse(accepted);
+    expect(createAssistantThread).toHaveBeenCalledWith(expect.objectContaining({ projectId: "grove" }));
   });
 
   it("claims an absent thread for the caller with the session org anchor", async () => {

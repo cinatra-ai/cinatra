@@ -232,6 +232,8 @@ export async function streamAgUiChatTurn(params: {
     readonly principalId: string;
     readonly teamIds?: readonly string[] | null;
   } | null;
+  /** The project a new conversation is created in; the caller checked it. */
+  projectId?: string | null;
 }): Promise<Response> {
   const { request, threadId, mirrorOrgId, needsStructuredRow, userId, isAdmin, runProducer, container } =
     params;
@@ -258,6 +260,7 @@ export async function streamAgUiChatTurn(params: {
         id: threadId,
         ownerUserId: userId,
         orgId: mirrorOrgId,
+        projectId: params.projectId ?? null,
         assistantPackage: container.assistantPackage,
         instanceId: container.instanceId,
         // cinatra#2815 S3: the scopes this conversation is created under,
