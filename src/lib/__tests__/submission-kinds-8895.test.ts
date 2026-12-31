@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CREATION_REVIEW_KINDS } from "../../../packages/agents/src/agent-roles";
-import { SUBMISSION_KINDS } from "@/lib/submission-kinds";
+import { SUBMISSION_KINDS } from "../submission-kinds";
 
 describe("the kinds of a submission", () => {
   it("are the kinds the creation review knows, so a kind cannot be added to one of them alone", () => {

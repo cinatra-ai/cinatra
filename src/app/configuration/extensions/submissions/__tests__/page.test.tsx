@@ -10,6 +10,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import SubmissionsPage from "../page";
+
 const push = vi.fn();
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push }),
@@ -72,9 +74,8 @@ const artifactRow = fileRow("artifact", "req-artifact", "u-priya", "@example/pri
 let host: HTMLDivElement;
 let root: Root;
 
-async function open(query: Record<string, string | string[]> = {}) {
-  const { default: SubmissionsPage } = await import("../page");
-  const tree = await SubmissionsPage({ searchParams: Promise.resolve(query) });
+async function open(query: Record<string, string | string[]> = {}, Page = SubmissionsPage) {
+  const tree = await Page({ searchParams: Promise.resolve(query) });
   await act(async () => root.render(tree));
 }
 const cells = () =>
@@ -144,7 +145,7 @@ describe("the page Submissions", () => {
         SUBMISSION_KINDS: real.SUBMISSION_KINDS.map((k) => (k.kind === "skill" ? { ...k, screenPath: "/some/screen" } : k)),
       };
     });
-    await open();
+    await open({}, (await import("../page")).default);
     expect([...host.querySelectorAll("tbody a")].map((a) => a.getAttribute("href"))).toEqual([
       "/some/screen/req-skill",
       "/configuration/agents/approvals/req-agent",
@@ -213,7 +214,7 @@ describe("the page Submissions", () => {
     listExtensionCreationRequests.mockImplementation(async ({ kind }: { kind: string }) =>
       kind === "gadget" ? { rows: [gadget], total: 1 } : { rows: [], total: 0 },
     );
-    await open({ kind: "gadget" });
+    await open({ kind: "gadget" }, (await import("../page")).default);
     expect(filterItems().map((i) => i.textContent)).toEqual(["All", "Agents", "Skills", "Artifacts", "Gadgets"]);
     expect(chosen()).toEqual(["Gadgets"]);
     expect(cells()).toEqual([["Lamp", "Gadget", "Maya Lindt", "Dec 27, 2026"]]);
