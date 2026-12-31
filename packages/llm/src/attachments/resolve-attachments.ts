@@ -170,6 +170,12 @@ export type AttachmentResolverPorts = {
   ) => Promise<void> | void;
 };
 
+/**
+ * A port that throws this refuses the file, in words that the model may read.
+ * From `cacheGet` it is no miss: the file is not uploaded.
+ */
+export class AttachmentRefusal extends Error {}
+
 export type ResolvedAttachments = {
   readable: ResolvedAttachmentPart[];
   manifest: LlmAttachmentManifest | null;
@@ -227,7 +233,11 @@ export async function resolveAttachments(input: {
     let cacheHitRaw: { providerFileId: string; mime: string; sizeBytes: number } | null = null;
     try {
       cacheHitRaw = await input.ports.cacheGet(ref, input.provider);
-    } catch {
+    } catch (err) {
+      if (err instanceof AttachmentRefusal) {
+        notReadable.push({ ref, title: ref.title, size: ref.size, reason: err.message });
+        continue;
+      }
       cacheHitRaw = null; // cache read failure → miss, proceed to upload
     }
     if (cacheHitRaw) {
