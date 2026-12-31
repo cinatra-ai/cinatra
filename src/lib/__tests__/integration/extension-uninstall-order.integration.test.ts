@@ -447,6 +447,13 @@ describe.skipIf(!enabled)("the order of an uninstall, on Postgres", () => {
     expect(wrong).toEqual({});
   }, 300_000);
 
+  it("installed in two organizations: an uninstall that cannot delete a setting keeps both install records", async () => {
+    const ext = await installed("connector");
+    await insertRow(ext, `${ext.rowId}-b`, { organizationId: "org-b", ownerId: "org-b" });
+    expect(await whileKeysStay("ext:%", () => uninstall(ext))).toBe(settingsStay(ext));
+    expect((await rowsOf(ext)).map((row) => row.status)).toEqual(["active", "active"]);
+  });
+
   // red-first-pin: a bundled extension keeps an archived install record
   it("a bundled extension keeps an archived install record after an uninstall, and no setting", async () => {
     const ext = await installed("connector", { source: { type: "bundled", packageName: "@acme/bundled", version: "1.0.0" } });

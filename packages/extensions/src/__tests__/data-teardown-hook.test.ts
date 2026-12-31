@@ -9,7 +9,15 @@ describe("data-teardown-hook — durable settings/secrets cleanup", () => {
   beforeEach(() => setExtensionDataTeardownHook(null));
   afterEach(() => setExtensionDataTeardownHook(null));
 
-  it("no-ops when no host hook is wired", async () => {
+  it("reports a missing hook as not done, and logs it", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await fireExtensionDataTeardown("@scope/pkg")).toEqual({ dataDeleted: false });
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("reports a hook that returns nothing as done", async () => {
+    setExtensionDataTeardownHook(() => {});
     expect(await fireExtensionDataTeardown("@scope/pkg")).toEqual({ dataDeleted: true });
   });
 

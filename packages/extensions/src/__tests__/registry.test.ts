@@ -186,6 +186,8 @@ function mockArchivedDependentOnlyScenario() {
 
 describe("ExtensionRegistry", () => {
   beforeEach(() => {
+    // As in a server: without a hook an uninstall that deletes fails.
+    setExtensionDataTeardownHook(() => {});
     extensionRegistry._resetForTesting();
     vi.clearAllMocks();
   });
@@ -441,6 +443,16 @@ describe("ExtensionRegistry", () => {
       const { outcome, steps } = await uninstallWhileFailing(1);
       expect(outcome).toBe(`The stored settings of ${makeRef().packageName} could not be deleted. Uninstall it again.`);
       expect(steps).toEqual(["agent", "settings"]);
+    });
+
+    it("uninstall fails and keeps the install record when no hook is wired", async () => {
+      extensionRegistry.register(makeHandler("agent"));
+      setExtensionDataTeardownHook(null);
+      vi.mocked(transitionExtensionLifecycle).mockClear();
+      mockNeverUsedNoDepScenario();
+      const outcome = await extensionRegistry.uninstall("agent", makeRef(), makeActor()).then(() => "done", (error: Error) => error.message);
+      expect(outcome).toBe(`The stored settings of ${makeRef().packageName} could not be deleted. Uninstall it again.`);
+      expect(transitionExtensionLifecycle).not.toHaveBeenCalled();
     });
 
     it("uninstall does not fail when only the second deletion of the settings fails: the install record is gone", async () => {

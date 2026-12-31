@@ -28,7 +28,7 @@ import "server-only";
 /**
  * What the destructive step KNEW before it destroyed anything.
  *
- * The hook fires after the rows are gone, so anything a participant needs to
+ * A caller that deletes runs fires the hook after they are gone, so anything a participant needs to
  * identify the destroyed work has to travel with the call. Today that is the
  * package's agent-run ids: the execution plane uses them to cancel queued
  * sandbox work and collect retained run workspaces (cinatra#1705 AC9), and it
@@ -47,7 +47,7 @@ export type ExtensionDataTeardownContext = {
 };
 
 export type ExtensionDataTeardownResult = {
-  /** No deletion of a setting or secret failed. Also true when no hook is wired. */
+  /** No deletion of a setting or secret failed. False when no hook is wired: then none ran. */
   dataDeleted: boolean;
 };
 
@@ -71,16 +71,20 @@ export function setExtensionDataTeardownHook(hook: ExtensionDataTeardownHook | n
   hookHolder().hook = hook;
 }
 
-/** Fire (and AWAIT) the injected durable teardown for `packageName`. No-op when
- *  no host hook is wired (e.g. a worker that never loaded the host module).
- *  Never throws: a throwing hook is logged and reported as not done. */
+/** Fire (and AWAIT) the injected durable teardown for `packageName`. Never
+ *  throws: a throwing hook, or none (the host module that wires it was never
+ *  loaded, or failed to load), is logged and reported as not done. */
 export async function fireExtensionDataTeardown(
   packageName: string,
   context?: ExtensionDataTeardownContext,
 ): Promise<ExtensionDataTeardownResult> {
   const { hook } = hookHolder();
+  if (!hook) {
+    console.warn('[cinatra:extensions] no data teardown hook is wired: the stored settings of "%s" stay', packageName);
+    return { dataDeleted: false };
+  }
   try {
-    return (await hook?.(packageName, context)) ?? { dataDeleted: true };
+    return (await hook(packageName, context)) ?? { dataDeleted: true };
   } catch (err) {
     console.warn(
       '[cinatra:extensions] data teardown hook threw for "%s" ' +
