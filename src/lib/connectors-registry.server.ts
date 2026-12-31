@@ -290,7 +290,7 @@ function describeThrown(value: unknown): string {
  * through the SAME readiness-probe pipeline that feeds the `/connectors` card
  * grid (`packages/connectors/src/pages.tsx`). This is the source of
  * truth for the host-injected setup-page badge. The card reads this probe too,
- * except for an installed version that answers itself (`readConnectorReadiness`).
+ * except where the connector answers itself (`readConnectorReadiness`).
  *
  * A missing or failed probe leaves the badge disconnected and the cause unknown.
  *

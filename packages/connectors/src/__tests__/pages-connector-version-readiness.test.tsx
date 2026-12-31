@@ -1,7 +1,8 @@
 /**
  * The card on the Connectors page asks a connector for its own readiness answer
- * when the person uses a version of it that is not the default one, and shows
- * the built-in answer in every other case. The real page, the real pick of the
+ * when the person uses a version of it that is not the default one, or when the
+ * image's copy is its only installation and runs, and shows the built-in answer
+ * in every other case. The real page, the real pick of the
  * installation and the real registries run; the stored installations and the
  * connectors are made up. Where the connector answers, its answer is the
  * opposite of the built-in one, so the card tells which one was read.
@@ -18,6 +19,12 @@
  * red-first-pin: the installations are not read when no version registered an answer
  * red-first-pin: is not asked when it is removed
  * red-first-pin: is not asked when its replacement is not finished
+ * red-first-pin: the image's copy is not asked beside any second installation
+ * red-first-pin: the image's copy is not asked where it is no installation in force, or not one of this person
+ * red-first-pin: the image's copy is not asked when it did not start in full, and then the installations are not read
+ * red-first-pin: the image's copy is not asked when it was started for another stored installation
+ * red-first-pin: the image's copy is not asked when it is taken down
+ * red-first-pin: the image's copy is not asked when a load of an installation is tried
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement, ReactNode } from "react";
@@ -94,7 +101,15 @@ vi.mock("@/lib/connector-access-config-host", () => ({
 }));
 
 import { readInstalledExtensionsByPackageName } from "@cinatra-ai/extensions/canonical-store";
-import { __resetCapabilityRegistry, registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
+import {
+  __resetCapabilityRegistry,
+  closeBundledExtensionIdentity,
+  invalidateProvidersForPackage,
+  mintLoadedExtensionIdentity,
+  promoteBundledExtensionIdentity,
+  registerCapabilityProvider,
+  resolveCapabilityProviders,
+} from "@/lib/extension-capabilities-registry";
 import {
   __resetVersionKeyedServingForTests,
   beginVersionKeyedRegistration,
@@ -166,7 +181,42 @@ function versionAnswers(version: string, value: unknown) {
   return impl;
 }
 
-/** What is registered under the package name alone. No case may ask it. */
+type Row = Record<string, unknown>;
+
+/** The stored row of the image's copy. */
+const IMAGE_ROW: Row = {
+  id: "image-row",
+  packageName: NAME,
+  status: "active",
+  organizationId: null,
+  ownerLevel: "platform",
+  ownerId: null,
+  source: { type: "bundled" },
+  version: "1.0.0",
+  isDefault: true,
+};
+
+/** What the loader records once the image's copy registered and started without a failure. */
+function imageCopyStarted(installId = "image-row"): void {
+  promoteBundledExtensionIdentity(
+    mintLoadedExtensionIdentity({ packageName: NAME, version: "1.0.0", installId, digest: "d1" }),
+  );
+}
+
+/** The image's copy registers this, and it is the only installation. */
+function imageCopyRegisters(impl: unknown): void {
+  state.rows.set(NAME, [IMAGE_ROW]);
+  registerCapabilityProvider(CAPABILITY, { packageName: NAME, impl });
+  imageCopyStarted();
+}
+
+function imageCopyAnswers(value: unknown) {
+  const impl = answers(value);
+  imageCopyRegisters(impl);
+  return impl;
+}
+
+/** What is registered under the package name alone, by no copy that is known. No case may ask it. */
 let byName: ReturnType<typeof answers>;
 let warn: ReturnType<typeof vi.spyOn>;
 
@@ -369,11 +419,14 @@ describe("a promise that comes in place of a value", () => {
   const read = async () => ({ connected: true });
   /** Where the promise comes from. */
   type Way = [string, (promise: Promise<unknown>) => unknown];
+  const throwingConstructor = (promise: Promise<unknown>) =>
+    Object.defineProperty(promise, "constructor", { get() { throw new Error("the-secret-value"); }, configurable: true });
   const REGISTERED: Way[] = [
     ["registered", (promise) => promise],
     ["registered with a function of its own", (promise) => Object.assign(promise, { read })],
     ["registered with a function of its own, without its `then`", (promise) => Object.assign(promise, { read, then: undefined })],
     ["as the function", (promise) => ({ read: promise })],
+    ["registered with a `constructor` that throws", (promise) => throwingConstructor(promise)],
     ["thrown by the getter of the function", (promise) => ({ get read() { throw promise; } })],
     ["thrown by the getter of `then`", (promise) => ({ read, get then() { throw promise; } })],
   ];
@@ -395,6 +448,7 @@ describe("a promise that comes in place of a value", () => {
     ["as the answer, without its `then`", (promise) => ({ read: async () => Object.assign(promise, { connected: true, then: undefined }) })],
     ["as whether it is connected", (promise) => ({ read: async () => ({ connected: promise }) })],
     ["thrown by the getter of whether it is connected", (promise) => ({ read: async () => ({ get connected() { throw promise; } }) })],
+    ["as the label, with a `constructor` that throws", (promise) => ({ read: async () => ({ connected: true, connectedLabel: throwingConstructor(promise) }) })],
     ["as the label", (promise) => ({ read: async () => ({ connected: true, connectedLabel: promise }) })],
     ["as whether it is connected, in an answer with a `then`", (promise) => ({ read: () => ({ then: true, connected: promise }) })],
     ["as the label, in an answer with a `then`", (promise) => ({ read: async () => ({ then: true, connected: true, connectedLabel: promise }) })],
@@ -405,6 +459,35 @@ describe("a promise that comes in place of a value", () => {
       return { read: async () => ({ connected: own }) };
     }],
   ];
+
+  /** A promise of an answer that counts what is read of the promise itself. */
+  function countingAnswer(closed: boolean) {
+    const reads: string[] = [];
+    class Own extends Promise<unknown> {}
+    const promise = new Own((resolve) => resolve({ connected: true, connectedLabel: "2" }));
+    for (const name of ["constructor", "then"]) {
+      Object.defineProperty(promise, name, { configurable: !closed, get() { reads.push(name); return Reflect.get(Own.prototype, name); } });
+    }
+    return { reads, impl: { read: () => promise } };
+  }
+
+  it.each([
+    ["a version", (impl: unknown) => {
+      installed({ org: "org-1", version: "2.0.0", isDefault: false });
+      versionRegisters("2.0.0", impl);
+    }],
+    ["the image's copy", (impl: unknown) => imageCopyRegisters(impl)],
+  ])("is waited for without a read of it, as the answer of %s, or not at all", async (_road, registers) => {
+    const open = countingAnswer(false);
+    const closed = countingAnswer(true);
+    catalogConnector(false);
+    registers(open.impl);
+    expect(await card()).toMatchObject({ connected: true, connectedLabel: "2" });
+    registers(closed.impl);
+    expect(await card()).toMatchObject({ connected: false });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect({ open: open.reads, closed: closed.reads }).toEqual({ open: [], closed: [] });
+  });
 
   it.each(REGISTERED)("may fail before the page is opened: %s", async (_way, impl) => {
     catalogConnector(true);
@@ -417,6 +500,26 @@ describe("a promise that comes in place of a value", () => {
     expect(await card()).toMatchObject({ connected: false });
   });
 
+  it.each(REGISTERED)("may fail before the page is opened, registered by the image's copy: %s", async (_way, impl) => {
+    catalogConnector(true);
+    const unhandled = await unhandledDuring(async (pending, fail) => {
+      imageCopyRegisters(impl(pending));
+      fail();
+    });
+    expect(unhandled).toEqual([]);
+    expect(await card()).toMatchObject({ connected: false });
+  });
+
+  it.each([...REGISTERED, ...ANSWERED])("reads not connected and may fail later, from the image's copy: %s", async (_way, impl) => {
+    catalogConnector(true);
+    const unhandled = await unhandledDuring(async (pending, fail) => {
+      imageCopyRegisters(impl(pending));
+      expect(await card()).toMatchObject({ connected: false });
+      fail();
+    });
+    expect(unhandled).toEqual([]);
+  });
+
   it.each([...REGISTERED, ...ANSWERED])("reads not connected and may fail later: %s", async (_way, impl) => {
     catalogConnector(true);
     installed({ org: "org-1", version: "2.0.0", isDefault: false });
@@ -426,6 +529,198 @@ describe("a promise that comes in place of a value", () => {
       fail();
     });
     expect(unhandled).toEqual([]);
+  });
+});
+
+describe("the image's copy, where it is the only installation and runs (cinatra#4518)", () => {
+  it("shows its answer, for the person who looks", async () => {
+    const archived = { ...IMAGE_ROW, id: "other-row", status: "archived", source: { type: "verdaccio" } };
+    for (const rows of [[IMAGE_ROW], [{ ...IMAGE_ROW, status: "locked" }], [archived, IMAGE_ROW], [IMAGE_ROW, archived]]) {
+      for (const builtIn of [true, false]) {
+        state.catalog.length = 0;
+        catalogConnector(builtIn);
+        const own = imageCopyAnswers({ connected: !builtIn });
+        state.rows.set(NAME, rows);
+        expect(await card(), JSON.stringify(rows)).toMatchObject({ connected: !builtIn });
+        expect(own.read.mock.calls).toEqual([[{ userId: "user-1" }]]);
+      }
+    }
+  });
+
+  it("shows a label only when it is a whole number of at most six digits", async () => {
+    catalogConnector(false);
+    const own = imageCopyAnswers(undefined);
+    for (const label of ["1", "42", "999999"]) {
+      own.read.mockResolvedValue({ connected: true, connectedLabel: label });
+      expect(await card()).toMatchObject({ connected: true, connectedLabel: label });
+    }
+    for (const label of ["", "0", "-1", "1.5", "1000000", " 1", "1\n", "2 sites", "<b>1</b>", "\u0661", "x".repeat(100_000)]) {
+      own.read.mockResolvedValue({ connected: true, connectedLabel: label });
+      const shown = await card();
+      expect(shown, label.slice(0, 20)).toMatchObject({ connected: true });
+      expect(shown.connectedLabel, label.slice(0, 20)).toBeUndefined();
+    }
+  });
+
+  it.each<[string, (provider: { packageName: string; impl: unknown }, impl: Record<string, unknown>, other: unknown) => void]>([
+    ["the name on what it registered", (provider) => void (provider.packageName = "@example-vendor/other-connector")],
+    ["the object it registered", (provider, _impl, other) => void (provider.impl = other)],
+    ["the function on that object", (_provider, impl, other) => void (impl.read = (other as { read: unknown }).read)],
+    ["the function on that object, by removing it", (_provider, impl) => void delete impl.read],
+    ["a `then` on that object", (_provider, impl) => void (impl.then = () => undefined)],
+    ["the name on what another connector registered", () => {
+      const other = { packageName: "@example-vendor/other-connector", impl: answers({ connected: false }) };
+      registerCapabilityProvider(CAPABILITY, other);
+      other.packageName = NAME;
+    }],
+  ])("keeps the answer it registered when this is changed afterwards: %s", async (_what, change) => {
+    catalogConnector(false);
+    state.rows.set(NAME, [IMAGE_ROW]);
+    const own = answers({ connected: true, connectedLabel: "4" });
+    const { read } = own;
+    const other = answers({ connected: false });
+    const provider = { packageName: NAME, impl: own as unknown };
+    registerCapabilityProvider(CAPABILITY, provider);
+    imageCopyStarted();
+    change(provider, own, other);
+    expect(await card()).toMatchObject({ connected: true, connectedLabel: "4" });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(other.read).not.toHaveBeenCalled();
+    expect(resolveCapabilityProviders(CAPABILITY)).toEqual([]);
+  });
+
+  it("is read once: its function when it is registered, each field of its answer when it is asked", async () => {
+    catalogConnector(false);
+    const reads = { read: 0, connected: 0, connectedLabel: 0 };
+    imageCopyRegisters({
+      get read() {
+        reads.read += 1;
+        return async () => ({
+          get connected() {
+            reads.connected += 1;
+            return reads.connected === 1;
+          },
+          get connectedLabel() {
+            reads.connectedLabel += 1;
+            return reads.connectedLabel === 1 ? "2" : "any text";
+          },
+        });
+      },
+    });
+    expect(reads).toEqual({ read: 1, connected: 0, connectedLabel: 0 });
+    expect(await card()).toMatchObject({ connected: true, connectedLabel: "2" });
+    expect(reads).toEqual({ read: 1, connected: 1, connectedLabel: 1 });
+  });
+
+  it("reads not connected when its answer fails or is malformed, and logs the package only", async () => {
+    catalogConnector(true);
+    const fails = () => {
+      throw new Error("the-secret-value");
+    };
+    const connected = async () => ({ connected: true });
+    const forms: unknown[] = [
+      undefined, null, "yes", {}, { read: "yes" }, { then: fails, read: connected }, { then: true, read: connected },
+      { get read() { return fails(); } },
+      { read: fails },
+      { read: async () => fails() },
+      ...[undefined, null, "yes", {}, { connected: "yes" }, { connected: 1 }, { connected: true, connectedLabel: 2 },
+        { connected: true, connectedLabel: null }, { connected: true, connectedLabel: { toString: () => "2" } },
+        { get connected() { return fails(); } }, { connected: true, get connectedLabel() { return fails(); } },
+      ].map((value) => ({ read: async () => value })),
+    ];
+    for (const [index, impl] of forms.entries()) {
+      imageCopyRegisters(impl);
+      expect(await card(), `form ${index}`).toMatchObject({ connected: false });
+    }
+    const line = ['[connector-readiness] "%s": its own answer failed, so it reads not connected', NAME];
+    expect(warn.mock.calls).toEqual(forms.map(() => line));
+  });
+
+  it("answers with what it has registered after the installations were read", async () => {
+    catalogConnector(false);
+    const before = imageCopyAnswers({ connected: false });
+    state.duringRead = () => void imageCopyAnswers({ connected: true, connectedLabel: "3" });
+    expect(await card()).toMatchObject({ connected: true, connectedLabel: "3" });
+    expect(before.read).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["it is taken down", () => invalidateProvidersForPackage(NAME)],
+    ["a load of an installation is tried", () => closeBundledExtensionIdentity(NAME)],
+  ])("the image's copy is not asked when %s", async (_what, change) => {
+    catalogConnector(true);
+    const own = imageCopyAnswers({ connected: false });
+    state.duringRead = change;
+    expect(await card()).toMatchObject({ connected: true });
+    state.duringRead = undefined;
+    // Its row may be the only one again; what runs is not known any more.
+    expect(await card()).toMatchObject({ connected: true });
+    expect(own.read).not.toHaveBeenCalled();
+  });
+
+  it("the image's copy is not asked beside any second installation", async () => {
+    catalogConnector(true);
+    const own = imageCopyAnswers({ connected: false });
+    const other = { ...IMAGE_ROW, id: "other-row", organizationId: "org-1", ownerLevel: "organization", ownerId: "org-1", version: "2.0.0", source: { type: "verdaccio" } };
+    for (const second of [
+      other,
+      { ...other, status: "locked" },
+      { ...other, status: "a-later-status" },
+      { ...other, isDefault: false },
+      { ...other, organizationId: "org-2", ownerId: "org-2" },
+      { ...other, source: { type: "local" } },
+      { ...other, source: { type: "git" } },
+      { ...IMAGE_ROW, id: "second-image-row" },
+    ]) {
+      for (const rows of [[IMAGE_ROW, second], [second, IMAGE_ROW]]) {
+        state.rows.set(NAME, rows);
+        expect(await card(), JSON.stringify(rows)).toMatchObject({ connected: true });
+      }
+    }
+    expect(own.read).not.toHaveBeenCalled();
+  });
+
+  it("the image's copy is not asked where it is no installation in force, or not one of this person", async () => {
+    catalogConnector(true);
+    const own = imageCopyAnswers({ connected: false });
+    for (const rows of [
+      [],
+      [{ ...IMAGE_ROW, status: "archived" }],
+      [{ ...IMAGE_ROW, status: "a-later-status" }],
+      [{ ...IMAGE_ROW, source: null }],
+      [{ ...IMAGE_ROW, source: { type: "verdaccio" } }],
+      [{ ...IMAGE_ROW, isDefault: false }],
+      [{ ...IMAGE_ROW, organizationId: "org-2", ownerLevel: "organization", ownerId: "org-2" }],
+    ]) {
+      state.rows.set(NAME, rows);
+      expect(await card(), JSON.stringify(rows)).toMatchObject({ connected: true });
+    }
+    expect(own.read).not.toHaveBeenCalled();
+  });
+
+  it("the image's copy is not asked when it did not start in full, and then the installations are not read", async () => {
+    catalogConnector(true);
+    state.rows.set(NAME, [IMAGE_ROW]);
+    expect(await card()).toMatchObject({ connected: true });
+    expect(readInstalledExtensionsByPackageName).not.toHaveBeenCalled();
+  });
+
+  it("the image's copy is not asked when it was started for another stored installation", async () => {
+    catalogConnector(true);
+    state.rows.set(NAME, [IMAGE_ROW]);
+    imageCopyStarted("an-earlier-row");
+    expect(await card()).toMatchObject({ connected: true });
+  });
+
+  it("keeps the built-in answer when its installations cannot be read, and the log names the package only", async () => {
+    catalogConnector(true);
+    const own = imageCopyAnswers({ connected: false });
+    state.unreadable = true;
+    expect(await card()).toMatchObject({ connected: true });
+    expect(own.read).not.toHaveBeenCalled();
+    expect(warn.mock.calls).toEqual([
+      ['[connector-readiness] "%s": its installations could not be read, so its own answer is not asked', NAME],
+    ]);
   });
 });
 

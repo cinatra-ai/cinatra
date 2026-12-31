@@ -3,7 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { createExtensionHostContext, createExtensionProbeHostContext } from "@/lib/extension-host-context";
-import { __resetCapabilityRegistry, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
+import {
+  __resetCapabilityRegistry,
+  hasCapabilityProvidersForPackage,
+  invalidateProvidersForPackage,
+  resolveCapabilityProviders,
+  snapshotCapabilityProviders,
+} from "@/lib/extension-capabilities-registry";
 import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
 import { EXTENSION_DATA_ROOT_ENV } from "@/lib/extension-data-root";
 
@@ -129,18 +135,26 @@ describe("createExtensionHostContext — grant-aware ports", () => {
     expect(providers[0]?.packageName).toBe("@cinatra-ai/x");
   });
 
-  it("gives no extension a connector's readiness answer, not even its own", () => {
-    const ctx = createExtensionHostContext("@example/first-connector", ["capabilities"]);
-    const other = createExtensionHostContext("@example/second-connector", ["capabilities"]);
-    const impl = { read: async () => ({ connected: true }) };
+  it("gives no extension a connector's readiness answer, not even its own, and core forgets it with the package", () => {
+    const names = ["@example/first-connector", "@example/second-connector"] as const;
+    const [first, second] = names.map((name) => createExtensionHostContext(name, ["capabilities"]));
     for (const capability of ["connector-readiness", "my-cap"]) {
-      ctx.capabilities.registerProvider(capability, { packageName: "@example/first-connector", impl });
+      first!.capabilities.registerProvider(capability, { packageName: names[0], impl: { read: async () => ({ connected: true }) } });
     }
-    for (const reader of [ctx, other]) {
+    for (const reader of [first!, second!]) {
       expect(reader.capabilities.resolveProviders("connector-readiness")).toEqual([]);
       expect(reader.capabilities.resolveProviders("my-cap")).toHaveLength(1);
     }
-    expect(resolveCapabilityProviders("connector-readiness")).toHaveLength(1);
+    expect(resolveCapabilityProviders("connector-readiness")).toEqual([]);
+
+    // It still counts as registered: the operator's list and the teardown see it.
+    second!.capabilities.registerProvider("connector-readiness", { packageName: names[0], impl: {} });
+    const listed = { capability: "connector-readiness", packageName: names[1] };
+    expect(snapshotCapabilityProviders()).toContainEqual(listed);
+    expect(hasCapabilityProvidersForPackage(names[1])).toBe(true);
+    invalidateProvidersForPackage(names[1]);
+    expect(snapshotCapabilityProviders()).not.toContainEqual(listed);
+    expect(hasCapabilityProvidersForPackage(names[1])).toBe(false);
   });
 
   it("only the declared ports are exposed — granting db does NOT expose capabilities", () => {

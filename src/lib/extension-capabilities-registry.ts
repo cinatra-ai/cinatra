@@ -15,6 +15,7 @@ import {
 // lives exactly as long as the package's capability providers (cleared below).
 import { clearActivatedLlmProviderDeclarationForPackage } from "@cinatra-ai/agents/llm-provider-policy";
 import { withOneConnectorConfigReading } from "@/lib/connector-config-fresh-scope";
+import { takeReadiness, type RegisteredReadiness } from "@/lib/foreign-value";
 
 // Generic, host-owned capability-provider registry.
 //
@@ -73,6 +74,14 @@ const registry: Map<string, Map<string, CapabilityProvider>> =
   _holder[CAPABILITY_REGISTRY_KEY] ??
   (_holder[CAPABILITY_REGISTRY_KEY] = new Map<string, Map<string, CapabilityProvider>>());
 
+// What each package registered under `connector-readiness` (cinatra#4518). It is
+// kept apart from the providers: core alone asks it, so no resolver lists it. The
+// record is core's own, taken once at the registration.
+const READINESS_CAPABILITY = "connector-readiness";
+const READINESS_KEY = Symbol.for("@cinatra-ai/host:connector-readiness-records/v1");
+const readinessHolder = globalThis as unknown as { [k: symbol]: Map<string, RegisteredReadiness> | undefined };
+const readinessRecords: Map<string, RegisteredReadiness> = (readinessHolder[READINESS_KEY] ??= new Map());
+
 /**
  * Register (or idempotently replace) a provider for a capability. Keyed by
  * `packageName` so re-activation of the same package is a no-op replace, never
@@ -86,6 +95,10 @@ export function registerCapabilityProvider(
     throw new Error(
       `[capabilities] a provider for "${capability}" was registered with no packageName`,
     );
+  }
+  if (capability === READINESS_CAPABILITY) {
+    readinessRecords.set(provider.packageName, takeReadiness(provider.impl));
+    return;
   }
   let byPackage = registry.get(capability);
   if (!byPackage) {
@@ -122,15 +135,6 @@ export function resolveCapabilityProviders(capability: string): CapabilityProvid
   const byPackage = registry.get(capability);
   if (!byPackage) return [];
   return [...byPackage.values()];
-}
-
-/**
- * What one package registered for a capability, by the package it was registered
- * under. The `packageName` field of the provider is not read: it can change after
- * the registration.
- */
-export function resolveCapabilityProviderOf(capability: string, packageName: string): { impl: unknown } | undefined {
-  return registry.get(capability)?.get(packageName);
 }
 
 
@@ -779,7 +783,6 @@ function saveHandlerOfOwnKeys(packageName: string | undefined, impl: unknown): N
  * The providers as the package that resolved them may use them: through the
  * connection gateway a connector changes only connections of a key it owns, and
  * a save handler answers only for the keys that its own package alone declares.
- * A connector's readiness answer is asked by core only, so no package gets one.
  * Every other capability passes unchanged.
  */
 export function providersForCaller<P extends { packageName?: string; impl: unknown }>(
@@ -787,7 +790,6 @@ export function providersForCaller<P extends { packageName?: string; impl: unkno
   providers: readonly P[],
   callerPackage: string,
 ): P[] {
-  if (capability === "connector-readiness") return [];
   if (capability === NANGO_CONNECTION_MATERIALIZER_CAPABILITY) {
     return providers.map((p) => ({ ...p, impl: saveHandlerOfOwnKeys(p.packageName, p.impl) }));
   }
@@ -808,6 +810,7 @@ export function invalidateProvidersForPackage(packageName: string): void {
   for (const byPackage of registry.values()) {
     byPackage.delete(packageName);
   }
+  readinessRecords.delete(packageName);
   // cinatra#5115: the package's adapter is gone, so is its activated declaration.
   clearActivatedLlmProviderDeclarationForPackage(packageName);
 }
@@ -821,7 +824,7 @@ export function hasCapabilityProvidersForPackage(packageName: string): boolean {
   for (const byPackage of registry.values()) {
     if (byPackage.has(packageName)) return true;
   }
-  return false;
+  return readinessRecords.has(packageName);
 }
 
 // ---------------------------------------------------------------------------
@@ -875,6 +878,7 @@ export function snapshotCapabilityProviders(): { capability: string; packageName
       out.push({ capability, packageName });
     }
   }
+  for (const packageName of readinessRecords.keys()) out.push({ capability: READINESS_CAPABILITY, packageName });
   return out;
 }
 
@@ -886,6 +890,7 @@ export function snapshotCapabilityProviders(): { capability: string; packageName
  * targeted reset. */
 export function __resetCapabilityRegistry(): void {
   registry.clear();
+  readinessRecords.clear();
   signedTrustedRegistry.clear();
   servingRecords.clear();
   loadedIdentities.current.clear();
@@ -1272,17 +1277,20 @@ export function closeBundledExtensionIdentity(packageName: string): void {
 }
 
 /**
- * Whether a package's image copy is what serves it in this process: the copy
- * registered and started without a failure, and since then no load of an install
- * of it was tried and nothing of it was taken down. What is registered under the
- * package name is then the image copy's. No after any such event until a restart,
- * and no where the loader gave the copy no identity at the start: the image
- * recorded no digest that fits it (every dev boot), another install existed, or
- * the install records could not be read. It speaks of this process only: the
- * install records say whether an install exists.
+ * What the image's copy of a package registered to say whether it is ready, with
+ * the install row the copy was started for. Only while that copy has its identity:
+ * it registered and started without a failure, and since then no load of an install
+ * of the package was tried and nothing of it was taken down. So the record is the
+ * copy's own. The loader gives that identity only where the image recorded a digest
+ * of the copy and the copy was the only live install at the start. It speaks of this
+ * process only; the install rows say what exists.
  */
-export function imageCopyIsInService(packageName: string): boolean {
-  return loadedIdentities.bundled.has(packageName);
+export function readImageCopyReadiness(
+  packageName: string,
+): { installId: string; registered: RegisteredReadiness } | undefined {
+  const identity = loadedIdentities.bundled.get(packageName);
+  const registered = readinessRecords.get(packageName);
+  return identity && registered && { installId: identity.installId, registered };
 }
 
 /**
