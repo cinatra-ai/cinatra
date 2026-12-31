@@ -115,6 +115,14 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("who may change the owners of a
     return rows.map((row) => row.user_id as string).sort();
   }
 
+  /** The one session that waits for a session, read from the database. */
+  const waitsFor = (pid: number) => vi.waitFor(async () => {
+    const { rows } = await client.query("SELECT pid FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid))", [pid]);
+    expect(rows).toHaveLength(1);
+    return rows[0].pid as number;
+  }, { timeout: 3_000, interval: 20 });
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
   /** Another session holds the run and does its work; it commits when the change waits for it. A change that does not wait fails the test. */
   async function whileTheRunIsHeld<T>(work: string, values: string[], change: () => Promise<T>): Promise<T> {
     await other.query("BEGIN");
@@ -245,6 +253,37 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("who may change the owners of a
     expect(await owners()).toEqual(before);
   }, 60_000);
 
+  it("each wait has its own limit: a change that waits for two others, longer than five seconds in all, is saved", async () => {
+    Object.assign(session, { user: starter, isAdmin: false });
+    const lock = `SELECT pg_backend_pid() AS pid FROM "${schema}".agent_runs WHERE id = $1 FOR NO KEY UPDATE`;
+    const next = new Client({ connectionString: url });
+    await next.connect();
+    try {
+      await other.query("BEGIN");
+      await next.query("BEGIN");
+      const { pid } = (await other.query(lock, [id])).rows[0];
+      const queued = next.query(lock, [id]);
+      const nextPid = await waitsFor(pid);
+      const started = Date.now();
+      const change = add("agent_run", id, newcomer);
+      const changePid = await waitsFor(nextPid);
+      await pause(3_000);
+      await other.query("COMMIT");
+      await queued;
+      // The other session has the run now, and the change waits again.
+      expect(await waitsFor(nextPid)).toBe(changePid);
+      await pause(3_000);
+      expect(await waitsFor(nextPid)).toBe(changePid);
+      await next.query("COMMIT");
+      expect(await change).toEqual({ ok: true });
+      expect(Date.now() - started).toBeGreaterThan(5_000);
+    } finally {
+      await other.query("ROLLBACK");
+      await next.end();
+    }
+    expect(await owners()).toContain(newcomer);
+  }, 60_000);
+
   describe("with a database timeout of five seconds", () => {
     beforeAll(async () => {
       // The runner reads its timeout once, and one address has one pool.
@@ -267,14 +306,17 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("who may change the owners of a
       Object.assign(session, { user: starter, isAdmin: false });
       const before = await owners();
       await other.query("BEGIN");
-      await other.query(`SELECT id FROM "${schema}".agent_runs WHERE id = $1 FOR UPDATE`, [id]);
+      const { pid } = (await other.query(`SELECT pg_backend_pid() AS pid FROM "${schema}".agent_runs WHERE id = $1 FOR UPDATE`, [id])).rows[0];
       try {
         for (const what of ALL) expect(await CHANGES[what].change()).toEqual({ ok: false, error: "access_not_saved" });
-        // The second waits for the first, and then for the other session.
+        // The second waits for the first, and when that one has given up, for the other session.
         const one = add("agent_run", id, newcomer);
-        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        const onePid = await waitsFor(pid);
         const two = remove("agent_run", id, second);
-        expect(await Promise.all([one, two])).toEqual([{ ok: false, error: "access_not_saved" }, { ok: false, error: "access_not_saved" }]);
+        const twoPid = await waitsFor(onePid);
+        expect(await one).toEqual({ ok: false, error: "access_not_saved" });
+        expect(await waitsFor(pid)).toBe(twoPid);
+        expect(await two).toEqual({ ok: false, error: "access_not_saved" });
       } finally {
         await other.query("ROLLBACK");
       }

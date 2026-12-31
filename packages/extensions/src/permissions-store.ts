@@ -321,8 +321,10 @@ const BLANKS = String.raw`E' \t\n\x0b\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2
  * `$2` the person who asks and `$3` a third value. `last` says that nobody would own the run; `change` takes its rows from `free`, which is
  * empty when the change is refused or the run is gone.
  *
- * A wait for the run ends after five seconds, and earlier when the database ends a statement earlier (`statement_timeout`).
- * A change can wait twice, for the one before it in the queue and for the run, so one wait gets two fifths of that time.
+ * Each wait for the run is limited to five seconds. A change can wait more than once, for the one before it in the queue
+ * and then for the run; it takes longer then, and is saved when it gets the run. With a short time for a statement
+ * (`statement_timeout`) one wait gets two fifths of it, so that two waits fit. More long waits can use it up: then the database
+ * ends the statement, the change fails with that error, and nothing is stored.
  */
 async function changeRunOwners(
   runId: string,
@@ -358,7 +360,7 @@ async function changeRunOwners(
     if (allowed !== true) return { ok: false, error: "forbidden" };
     return free === true ? { ok: true } : { ok: false, error: "last_owner" };
   } catch (error) {
-    // Another change held the run too long; nothing is stored. A statement that is slow for another reason has another code.
+    // One wait took too long; nothing is stored. A statement that is slow for another reason has another code.
     if ((error as { code?: unknown }).code === "55P03") return { ok: false, error: "access_not_saved" };
     throw error;
   }
@@ -399,7 +401,7 @@ export async function removeRunStarter(runId: string, by: string): Promise<RunOw
   });
 }
 
-/** The kinds other than a run, whose owners change only under its lock. */
+/** The kinds other than a run. Adding and removing an owner of a run goes through the functions above, under its lock. */
 type OtherKind = Exclude<ExtensionKind, "agent_run">;
 
 export async function addExtensionCoOwner(
