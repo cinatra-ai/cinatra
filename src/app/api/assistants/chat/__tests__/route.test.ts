@@ -515,7 +515,10 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
     const body = await readSse(res);
     expect(body).toContain('"type":"RUN_ERROR"');
     expect(body).toContain("The assistant stream failed");
-    expect(updateAssistantTurn).toHaveBeenCalledWith("turn-1", { status: "error" });
+    // The page did not get the text, so the row is the only place that has it (cinatra#7964).
+    expect(updateAssistantTurn.mock.calls).toEqual([
+      ["turn-1", { status: "error", content: expect.objectContaining({ content: "never lands" }) }],
+    ]);
     expect(expireRunStream).toHaveBeenCalledTimes(1);
     expect(sawAbort).toBe(true);
   });
@@ -529,8 +532,7 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
     const body = await readSse(res);
     expect(body).toContain('"type":"RUN_ERROR"');
     // An error terminal after partial content still persists the durable content
-    // produced so far (PR1 EXPAND) — the wire did NOT fail, so the else-branch
-    // writes both status and content.
+    // produced so far (PR1 EXPAND).
     expect(updateAssistantTurn).toHaveBeenCalledWith("turn-1", {
       status: "error",
       content: expect.objectContaining({ format: "assistant-turn-v1", content: "partial" }),
