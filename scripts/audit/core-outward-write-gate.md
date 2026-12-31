@@ -62,7 +62,8 @@ workspace packages.
   `getWorkItem`, `getWorkItemByKey`, `listWorkItems`, `upsertTriggerTask`, `readTriggerTask` and
   `deleteTriggerTask`, the operations of the SDK's contracts for project tools. Each place counts that
   declares a function, a method, a member or a variable that holds a function (`const b = async () => ...`)
-  with this exact name, and each that takes it out of an
+  with this exact name, each that assigns a function to such a variable later (`b = () => ...`, also `??=`,
+  `||=` and `&&=`), and each that takes it out of an
   object (`a.b`, `a["b"]`, `const { b } = a`), whatever the type of the object. A variable in brackets
   (`rows[b]`) names no member. Any other variable is not read,
   and neither is a parameter, a rest element, a loop or `catch` variable or an import. A parameter taken
@@ -246,10 +247,10 @@ Each row is one test with the same number.
   no contract of the SDK.
 - `externalTaskId` is no mark of a project tool: in `packages/agents/src/a2a-actions.ts` it is the id of an
   agent-to-agent task.
-- A variable with the name of an operation is read only when it is declared with a function as its value
-  (`const createWorkItem = async () => ...`), also in brackets or with `as` or `satisfies` behind it. Not read is a function
-  behind a fallback or a choice (`options.create ?? (async () => ...)`), one that a call makes or takes in
-  (`wrap(async () => ...)`), one that is assigned later, and a variable that only its type calls a function
+- A variable with the name of an operation is read only where it gets a function that is written there
+  (`const createWorkItem = async () => ...`), also in brackets, with `as` or `satisfies` behind it, or behind a
+  fallback or a choice (`options.create ?? (async () => ...)`, `on ? () => ... : other`). Not read is a function
+  that a call makes or takes in (`wrap(async () => ...)`), and a variable that only its type calls a function
   (`declare const createWorkItem: () => ...`). Neither is a member named in a type
   (`Store["createWorkItem"]`), an attribute of an element, a member of an enum, nor an export that gives a
   function the name of an operation (`export { a as createWorkItem }`).
