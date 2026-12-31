@@ -64,7 +64,7 @@ vi.mock("@/lib/database", async () => {
 });
 
 import { deleteExtensionConnectorConfig, getExtensionConnectorConfig, setExtensionConnectorConfig } from "@cinatra-ai/sdk-extensions";
-import { readConnectorConfigFromDatabase as read, writeConnectorConfigToDatabase as write } from "@/lib/database";
+import { deleteConnectorConfig, readConnectorConfigFromDatabase as read, writeConnectorConfigToDatabase as write } from "@/lib/database";
 import { encryptSecret } from "@/lib/instance-secrets";
 import "@/lib/register-extension-connector-config-store";
 
@@ -78,11 +78,17 @@ const SEALED = { __enc: 1, ciphertext: expect.any(String), iv: expect.any(String
 const sealed = (text: string) => ({ __enc: 1, ...encryptSecret(text, `${key}.clientSecret`) });
 const stored = (id: string): unknown => JSON.parse(rows.get(`connector_config:${id}`)!);
 const cache = () => globalThis.__cinatraConnectorConfigCache;
+/** What the stored row opens to, past the cache. */
+const opened = (id: string): unknown => {
+  cache()?.clear();
+  return read(id, {});
+};
 
 beforeEach(() => {
   vi.stubEnv("CINATRA_ENCRYPTION_KEY", "0123456789abcdef".repeat(4));
   rows.clear();
   cache()?.clear();
+  vi.mocked(deleteConnectorConfig).mockClear();
   compareAndSwap.mockReset();
   compareAndSwap.mockImplementation((rowKey: string, next: string, expected: string) =>
     rows.get(rowKey) === expected ? Boolean(rows.set(rowKey, next)) : false,
@@ -100,8 +106,7 @@ describe("a secret field", () => {
     expect(stored(SIGN_IN)).toEqual({ clientSecret: SEALED, size: 1 });
     expect(cache()?.get(key)?.value).toEqual(stored(SIGN_IN));
     expect(read(SIGN_IN, {})).toEqual({ clientSecret: "black", size: 1 });
-    cache()?.clear();
-    expect(read(SIGN_IN, {})).toEqual({ clientSecret: "black", size: 1 });
+    expect(opened(SIGN_IN)).toEqual({ clientSecret: "black", size: 1 });
   });
 
   it.each<[string, object, unknown, unknown]>([
@@ -119,8 +124,10 @@ describe("a secret field", () => {
       expect(compareAndSwap).toHaveBeenCalledTimes(isRemoved ? 2 : 1);
       const expected = isRemoved ? secretWhenRemoved : secret;
       const others = { size: 2 };
-      expect(read(SIGN_IN, {})).toEqual(expected === undefined ? others : { clientSecret: expected, ...others });
+      const answer = expected === undefined ? others : { clientSecret: expected, ...others };
+      expect(read(SIGN_IN, {})).toEqual(answer);
       expect(stored(SIGN_IN)).toEqual(expected === undefined ? others : { clientSecret: expected && SEALED, ...others });
+      expect(opened(SIGN_IN)).toEqual(answer);
     }
   });
 
@@ -129,7 +136,7 @@ describe("a secret field", () => {
       rows.set(key, JSON.stringify({ clientSecret: "black" }));
       write(SIGN_IN, given);
       expect(stored(SIGN_IN)).toEqual({ clientSecret: SEALED });
-      expect(read(SIGN_IN, {})).toEqual({ clientSecret: "black" });
+      expect(opened(SIGN_IN)).toEqual({ clientSecret: "black" });
     }
   });
 
@@ -145,12 +152,21 @@ describe("a secret field", () => {
   });
 
   it("is stored again only when it is given, when another writer deletes the row meanwhile", () => {
-    for (const [given, expected] of [[{}, {}], [{ clientSecret: "red" }, { clientSecret: SEALED }]]) {
+    for (const given of [{}, { clientSecret: "red" }]) {
       write(SIGN_IN, { clientSecret: "black" });
       afterRead.run = () => rows.delete(key);
       write(SIGN_IN, { ...given, size: 2 });
-      expect(stored(SIGN_IN)).toEqual({ ...expected, size: 2 });
+      expect(stored(SIGN_IN)).toEqual({ ...("clientSecret" in given ? { clientSecret: SEALED } : {}), size: 2 });
+      expect(opened(SIGN_IN)).toEqual({ ...given, size: 2 });
     }
+  });
+
+  it("is removed by null, also when another writer stores a new one meanwhile", () => {
+    write(SIGN_IN, { clientSecret: "black" });
+    afterRead.run = () => rows.set(key, JSON.stringify({ clientSecret: sealed("green") }));
+    write(SIGN_IN, { clientSecret: null, size: 2 });
+    expect(stored(SIGN_IN)).toEqual({ size: 2 });
+    expect(opened(SIGN_IN)).toEqual({ size: 2 });
   });
 
   it("is kept from a row that another writer created during a save that leaves it out", () => {
@@ -177,28 +193,32 @@ describe("a secret field", () => {
     vi.stubEnv("CINATRA_ENCRYPTION_KEY", "0123456789abcdef".repeat(4));
     expect(rows.get(key)).toBe(before);
     expect(read(SIGN_IN, {})).toEqual({ clientSecret: "black" });
+    expect(opened(SIGN_IN)).toEqual({ clientSecret: "black" });
   });
 });
 
 it("asks the settings of a caller once, and stores what it judged", () => {
   write(SIGN_IN, { toJSON: () => ({ clientSecret: "black" }) });
   expect(stored(SIGN_IN)).toEqual({ clientSecret: SEALED });
+  expect(opened(SIGN_IN)).toEqual({ clientSecret: "black" });
   let asked = 0;
   // The first answer is blank, which keeps the stored value; null would remove it.
   afterRead.run = () => rows.set(key, JSON.stringify({ clientSecret: sealed("green") }));
   write(SIGN_IN, { get clientSecret() { return (asked += 1) === 1 ? "" : null; } });
   expect(asked).toBe(1);
-  expect(read(SIGN_IN, {})).toEqual({ clientSecret: "green" });
+  expect(stored(SIGN_IN)).toEqual({ clientSecret: SEALED });
+  expect(opened(SIGN_IN)).toEqual({ clientSecret: "green" });
 });
 
-it("refuses settings that JSON cannot write, without what their error held", () => {
+it("refuses settings that JSON cannot write, without what their error held, and the row stays", () => {
   const failing = { toJSON: () => { throw new Error("made-up-secret"); } };
   for (const id of [SIGN_IN, PLAIN]) {
-    rows.set(`connector_config:${id}`, '{"size":1}');
+    const row = JSON.stringify(id === SIGN_IN ? { clientSecret: sealed("black"), size: 1 } : { size: 1 });
+    rows.set(`connector_config:${id}`, row);
     for (const settings of [undefined, () => 1, failing]) {
       const message = `[connector-config-secret] the settings connector_config:${id} were not saved: they cannot be turned into plain JSON`;
       expect(() => write(id, settings)).toThrow(new Error(message));
-      expect(stored(id)).toEqual({ size: 1 });
+      expect(rows.get(`connector_config:${id}`)).toBe(row);
     }
   }
 });
@@ -221,13 +241,18 @@ it("refuses a save when another writer changes the row at each of five tries, an
 
 it("the settings service of extensions takes only a string as the settings id", () => {
   const ids = [PLAIN, SIGN_IN];
-  const id = { toString: () => ids.shift() ?? SIGN_IN } as never;
   const sentence = "take a string as their id";
-  expect(() => setExtensionConnectorConfig("@made-up/pack", id, { clientSecret: "black" })).toThrow(sentence);
-  expect(() => getExtensionConnectorConfig("@made-up/pack", id, {})).toThrow(sentence);
-  expect(() => deleteExtensionConnectorConfig("@made-up/pack", id)).toThrow(sentence);
+  for (const id of [{ toString: () => ids.shift() ?? SIGN_IN }, 7, [SIGN_IN], undefined] as never[]) {
+    expect(() => setExtensionConnectorConfig("@made-up/pack", id, { clientSecret: "black" })).toThrow(sentence);
+    expect(() => getExtensionConnectorConfig("@made-up/pack", id, {})).toThrow(sentence);
+    expect(() => deleteExtensionConnectorConfig("@made-up/pack", id)).toThrow(sentence);
+  }
+  expect(deleteConnectorConfig).not.toHaveBeenCalled();
   expect([...rows]).toEqual([]);
   setExtensionConnectorConfig("@made-up/pack", SIGN_IN, { clientSecret: "black" });
   expect(stored(SIGN_IN)).toEqual({ clientSecret: SEALED });
+  cache()?.clear();
   expect(getExtensionConnectorConfig("@made-up/pack", SIGN_IN, {})).toEqual({ clientSecret: "black" });
+  deleteExtensionConnectorConfig("@made-up/pack", SIGN_IN);
+  expect(vi.mocked(deleteConnectorConfig).mock.calls).toEqual([[SIGN_IN]]);
 });
