@@ -201,6 +201,8 @@ function recordSetupQueries(schema: string, hash: string): QueryInput[] {
 
 /** The statements of the list that repair or copy rows: an UPDATE, INSERT or DELETE, or
  *  a block with one that names no change of the schema. They run for every new process.
+ *  The two SELECTs that rename slugs in use twice are left out: a whole setup ends with
+ *  unique indexes on those slugs, so none can be there.
  *  An open transaction that only reads does not hold them up; one that changed
  *  the same rows does, and so does an ALTER TABLE that waits for one of their tables. */
 function changesRowsOnly({ text }: QueryInput): boolean {

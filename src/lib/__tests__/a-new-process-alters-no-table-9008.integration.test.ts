@@ -5,6 +5,12 @@
  * back the statements of each of its sends. `startHere` does the same in this process,
  * where a case can give it another list of statements.
  *
+ * EVERY CASE RUNS IN A DATABASE THAT THIS FILE MAKES AND DROPS. The setup changes the
+ * tables of the sign-in library, which all schemas of a database share, and some cases
+ * take parts of them away. The database that SUPABASE_DB_URL names is only connected to;
+ * the last case proves that its shared tables have the same columns, indexes, constraints
+ * and triggers as before.
+ *
  * DB-gated exactly as its siblings in this tier are. Run with:
  *   SUPABASE_DB_URL='<your scratch-database DSN>' pnpm test:lifecycle-moment
  */
@@ -33,7 +39,8 @@ if (process.env.CINATRA_LIFECYCLE_MOMENT_REALDB === "1" && process.env.X2928_ALL
   throw new Error("The cinatra#9008 leg of the lifecycle-moment lane needs SUPABASE_DB_URL to name a scratch database.");
 }
 
-const schema = `cinatra_x9008_${randomUUID().slice(0, 8)}`;
+const database = `x9008_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+const schema = "cinatra_x9008";
 /** Another application schema of the same database. */
 const other = `${schema}_other`;
 const root = path.resolve(__dirname, "../../..");
@@ -56,13 +63,14 @@ const PROCESS = `
 `;
 
 describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#9008)", () => {
+  /** Connected to the database that was named; makes and drops the one of this file. */
+  let admin: Client;
   let db: Client;
+  let ownUrl: string;
   let statements: string[];
   /** What each send of a start is, by name. */
   let named: Record<"asks and changes rows" | "runs the list", (texts: string[]) => boolean>;
-  /** The triggers another schema of this database has on the shared tables: each setup takes them over. */
-  let othersTriggers: string[] = [];
-  const before = { schema: process.env.SUPABASE_SCHEMA, ready: globalThis.__cinatraPostgresSchemaInitialized };
+  const before = { url: process.env.SUPABASE_DB_URL, schema: process.env.SUPABASE_SCHEMA, ready: globalThis.__cinatraPostgresSchemaInitialized };
   const marker = path.join(tmpdir(), `cinatra-schema-init-${schema}-${process.pid}.done`);
 
   const rows = async (text: string) => (await db.query(text)).rows;
@@ -83,6 +91,24 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
     }
   }
 
+  /** A setup whose list fails in the middle, and that it failed there and not elsewhere. */
+  async function failHalfWay() {
+    const failure = await startHere((all) => all.toSpliced(500, 0, { text: "SELECT 1 / 0" })).then(() => "no failure", String);
+    expect(failure).toBe("Error: division by zero");
+  }
+
+  /** What the sign-in library's side of a database looks like. */
+  const sharedTables = async (client: Client) =>
+    (await client.query(`
+      SELECT 'column ' || table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '') AS part
+        FROM information_schema.columns WHERE table_schema = 'public'
+      UNION ALL SELECT 'index ' || indexdef FROM pg_indexes WHERE schemaname = 'public'
+      UNION ALL SELECT 'constraint ' || conrelid::regclass || ' ' || conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint WHERE connamespace = 'public'::regnamespace
+      UNION ALL SELECT 'trigger ' || pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal
+      UNION ALL SELECT 'schema ' || nspname FROM pg_namespace WHERE nspname NOT LIKE 'pg\\_%'
+      ORDER BY 1`)).rows.map(({ part }) => part as string);
+  let givenDatabase: string[];
+
   async function start(): Promise<string[]> {
     const file = path.join(tmpdir(), `x9008-${randomUUID()}`);
     const child = spawn(process.execPath, ["--import", "tsx", "-e", PROCESS], {
@@ -96,7 +122,8 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
     const [code, signal] = await once(child, "close");
     const sends = existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]) : [];
     rmSync(file, { force: true });
-    expect({ code, signal }, errors.replaceAll(DB_URL, "<database>").slice(-2000)).toEqual({ code: 0, signal: null });
+    rmSync(path.join(tmpdir(), `cinatra-schema-init-${schema}-${child.pid}.done`), { force: true });
+    expect({ code, signal }, errors.replaceAll(ownUrl, "<database>").slice(-2000)).toEqual({ code: 0, signal: null });
     return sends.map((texts) => Object.entries(named).find(([, is]) => is(texts))?.[0] ?? `${texts.length} statements, first ${texts[0]}`);
   }
 
@@ -104,19 +131,25 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
    *  session do `meanwhile` when all of them wait for it. */
   async function startBehindTheLock(count: number, meanwhile: () => Promise<unknown> = async () => {}) {
     await db.query(`SELECT pg_advisory_lock(${LOCK})`);
-    let started: Promise<string[][]>;
-    try {
-      started = Promise.all(Array.from({ length: count }, start));
-      started.catch(() => {});
-      await vi.waitFor(
-        async () => expect(await rows(`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND objid = ${LOCK}::oid`)).toHaveLength(count),
-        { timeout: 20_000, interval: 50 },
-      );
-      await meanwhile();
-    } finally {
-      await db.query(`SELECT pg_advisory_unlock(${LOCK})`);
-    }
-    return started;
+    const [sends] = await Promise.all([
+      Promise.all(Array.from({ length: count }, start)),
+      (async () => {
+        try {
+          await vi.waitFor(
+            async () =>
+              expect(
+                await rows(`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND objid = ${LOCK}::oid
+                  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`),
+              ).toHaveLength(count),
+            { timeout: 20_000, interval: 50 },
+          );
+          await meanwhile();
+        } finally {
+          await db.query(`SELECT pg_advisory_unlock(${LOCK})`);
+        }
+      })(),
+    ]);
+    return sends;
   }
 
   async function expectUpToDate() {
@@ -127,10 +160,19 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
   }
 
   beforeAll(async () => {
+    admin = new Client({ connectionString: DB_URL });
+    await admin.connect();
+    givenDatabase = await sharedTables(admin);
+    await admin.query(`CREATE DATABASE "${database}"`);
+    const own = new URL(DB_URL);
+    own.pathname = `/${database}`;
+    ownUrl = own.toString();
+    process.env.SUPABASE_DB_URL = ownUrl;
     process.env.SUPABASE_SCHEMA = schema;
-    db = new Client({ connectionString: DB_URL });
+    db = new Client({ connectionString: ownUrl });
     await db.connect();
-    othersTriggers = (await rows(`SELECT pg_get_triggerdef(oid) AS text FROM pg_trigger WHERE ${TRIGGERS}`)).map(({ text }) => text as string);
+    expect(await rows("SELECT current_database() AS name")).toEqual([{ name: database }]);
+    await db.query(readFileSync(path.join(root, "tests/e2e/rbac/fixtures/public-schema.sql"), "utf8"));
     const actual = await vi.importActual<typeof import("@/lib/drizzle-store")>("@/lib/drizzle-store");
     statements = actual.buildCreateStoreSchemaQueries(schema).map(({ text }) => text);
     const plain = (text: string) => /^\s*(UPDATE|INSERT|DELETE)\b/.test(text);
@@ -153,19 +195,19 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
 
   afterAll(async () => {
     globalThis.__cinatraPostgresSchemaInitialized = before.ready;
-    if (before.schema === undefined) delete process.env.SUPABASE_SCHEMA;
-    else process.env.SUPABASE_SCHEMA = before.schema;
+    for (const [name, value] of [["SUPABASE_DB_URL", before.url], ["SUPABASE_SCHEMA", before.schema]] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
     rmSync(marker, { force: true });
-    await db.query(`DROP SCHEMA IF EXISTS "${other}" CASCADE`);
-    await db.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
-    for (const text of othersTriggers) await db.query(text);
-    await db.end();
+    await db?.end();
+    await admin.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
+    await admin.end();
   });
 
   const ROWS = ["asks and changes rows"];
   const LIST = ["asks and changes rows", "runs the list"];
   const longer = (all: Statement[]) => [...all, { text: "SELECT 1" }];
-  const failing = (all: Statement[]) => all.toSpliced(500, 0, { text: "SELECT 1 / 0" });
 
   describe.each([
     { state: "an up-to-date database", make: async () => startHere(), records: 1, sends: ROWS },
@@ -193,8 +235,7 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
       state: "a database whose setup failed half way",
       make: async () => {
         await startHere();
-        const failure = await startHere(failing).then(() => "none", String);
-        expect(failure).toContain("division by zero");
+        await failHalfWay();
       },
       records: 0,
       sends: LIST,
@@ -246,11 +287,12 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
 
   it("a second process finishes beside an open transaction and an ALTER TABLE that waits for it", async () => {
     await startHere();
-    const reader = new Client({ connectionString: DB_URL });
-    const altering = new Client({ connectionString: DB_URL });
-    await Promise.all([reader.connect(), altering.connect()]);
+    const reader = new Client({ connectionString: ownUrl });
+    const altering = new Client({ connectionString: ownUrl });
     let altered: Promise<unknown> | undefined;
     try {
+      await reader.connect();
+      await altering.connect();
       await reader.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
       await reader.query(`SELECT 1 FROM "${schema}".assistant_threads LIMIT 1`);
       altered = altering.query(`ALTER TABLE "${schema}".assistant_threads ADD COLUMN IF NOT EXISTS x9008 text`);
@@ -261,9 +303,9 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
       // The two others stood in the way for the whole of it.
       expect(await waits()).toHaveLength(1);
     } finally {
-      await reader.query("ROLLBACK");
+      await reader.end();
       await altered;
-      await Promise.all([reader.end(), altering.end()]);
+      await altering.end();
     }
   });
 
@@ -286,9 +328,14 @@ describe.skipIf(!HAS_DB)("a new process and the schema of the database (cinatra#
     await db.query(`COMMENT ON SCHEMA "${schema}" IS 'kept by the operations team'`);
     await startHere();
     expect(await comment()).toEqual([{ text: "kept by the operations team" }]);
-    await startHere(failing).catch(() => {});
+    await failHalfWay();
+    expect(await record()).toEqual([]);
     expect(await comment()).toEqual([{ text: "kept by the operations team" }]);
     await startHere();
     expect(await comment()).toEqual([{ text: "kept by the operations team" }]);
+  });
+
+  it("leaves the shared tables of the database that was named as they were", async () => {
+    expect(await sharedTables(admin)).toEqual(givenDatabase);
   });
 });
