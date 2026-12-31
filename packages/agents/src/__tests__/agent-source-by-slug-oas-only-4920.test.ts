@@ -598,7 +598,7 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
         const item = items.find((i) => i.path === canonical(d))!;
         if (shadowed[d]) {
           expect(item.shadowed?.by).toBe(path.normalize(shadowed[d]));
-          expect(item.shadowed?.note).toContain(`a read of slug ${path.basename(d)} `);
+          expect(item.shadowed?.note).toContain(`compile and publish of slug ${path.basename(d)} `);
         } else {
           expect(item.shadowed).toBeNull();
         }
@@ -611,7 +611,7 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
         const warning = result.warnings.find((w: string) => w.startsWith(`${r.dir} is an agent in the old layout`));
         expect(warning).toBeDefined();
         for (const text of [...r.found, path.normalize(r.at), ...(r.also ? [r.also] : [])]) expect(warning).toContain(text);
-        if (shadowed[r.dir]) expect(warning).toContain(`is also shadowed: a read of slug`);
+        if (shadowed[r.dir]) expect(warning).toContain(`is also shadowed: compile and publish of slug`);
       }
 
       // The by-slug read agrees with the listing, for every slug in the row.

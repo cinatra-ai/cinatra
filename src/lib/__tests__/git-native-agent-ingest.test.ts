@@ -161,14 +161,14 @@ describe("ingestGitNativeAgentDefinitions", () => {
         const failure = report.failures.find((f) => f.definitionPath === path.normalize(r.dir));
         expect(failure).toBeDefined();
         for (const text of [...r.found, path.normalize(r.at), ...(r.also ? [r.also] : [])]) expect(failure!.reason).toContain(text);
-        if (shadowed[r.dir]) expect(failure!.reason).toContain("is also shadowed: a read of slug");
+        if (shadowed[r.dir]) expect(failure!.reason).toContain("is also shadowed: compile and publish of slug");
         else expect(failure!.reason).not.toContain("shadowed");
       }
       // A READ directory a by-slug read does not select is still loaded (above) and has its line.
       const lines = warn.mock.calls.map((c) => String(c[0]));
       for (const d of row.read.filter((x) => !shadowed[x])) expect(lines.some((l) => l.includes(`${path.normalize(d)} is shadowed`))).toBe(false);
       for (const d of row.read.filter((x) => shadowed[x])) {
-        expect(lines.find((l) => l.includes(`${path.normalize(d)} is shadowed: a read of slug`))).toContain(path.normalize(shadowed[d]));
+        expect(lines.find((l) => l.includes(`${path.normalize(d)} is shadowed: compile and publish of slug`))).toContain(path.normalize(shadowed[d]));
       }
     });
   }

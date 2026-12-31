@@ -225,6 +225,17 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("the source tools ask who may s
     expect(await listed("member")).toEqual({ names: [], warnings: [] });
   });
 
+  it("a caller that only carries the user id of a person is not that person", async () => {
+    const source = await seedSource(VENDOR, "planner", "team");
+    await seedSource(VENDOR, "draft");
+    const carried = { actorType: "a2a" };
+    for (const tool of named) {
+      await expectMissing(tool, "teammate", source.name, carried);
+      for (const name of [source.name, "draft"]) await expectMissing(tool, "platformAdmin", name, carried);
+    }
+    for (const person of ["teammate", "platformAdmin"] as const) expect((await listed(person, carried)).names).toEqual([]);
+  });
+
   describe("two vendors have a package of one short name", () => {
     const setUp = async () => ({
       restricted: await seedSource(VENDOR, "planner", "team"), open: await seedSource(FIRST_PARTY, "planner", "organization"),

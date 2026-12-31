@@ -143,10 +143,10 @@ export function agentSourceShadowNote(state: AgentSourceDir, base: string = proc
   if (!by) return null;
   const show = (p: string) => relative(base, p) || p;
   if (by.state === "read") {
-    return `a read of slug ${state.slug} uses ${show(by.dir)} instead of ${show(state.dir)}; keep one of the two directories or give one of them another slug.`;
+    return `compile and publish of slug ${state.slug} use ${show(by.dir)} instead of ${show(state.dir)}; keep one of the two directories or give one of them another slug.`;
   }
   const files = by.found.join(" and ");
-  return `a read of slug ${state.slug} is decided by ${show(by.dir)}, which holds ${files} and is not read; move ${files} to ${show(by.definitionPath)} or remove the directory.`;
+  return `compile and publish of slug ${state.slug} are decided by ${show(by.dir)}, which holds ${files} and is not read; move ${files} to ${show(by.definitionPath)} or remove the directory.`;
 }
 
 /**

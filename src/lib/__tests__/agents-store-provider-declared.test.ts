@@ -394,11 +394,11 @@ describe("readProviderDeclaredAgents + readAgentsForSkillMatching union", () => 
         const warning = warnings.find((w) => w.startsWith(`[agents] ${rel(r.dir)} is an agent in the old layout`));
         expect(warning).toBeDefined();
         for (const text of [...r.found, rel(r.at), ...(r.also ? [r.also] : [])]) expect(warning).toContain(text);
-        if (shadowed[r.dir]) expect(warning).toContain(`is also shadowed: a read of slug`);
+        if (shadowed[r.dir]) expect(warning).toContain(`is also shadowed: compile and publish of slug`);
       }
       // A READ directory a by-slug read does not select is still surfaced (above) and has its line.
       for (const d of shadowedRead) {
-        expect(warnings.find((w) => w.startsWith(`[agents] ${rel(d)} is shadowed: a read of slug`))).toContain(rel(shadowed[d]));
+        expect(warnings.find((w) => w.startsWith(`[agents] ${rel(d)} is shadowed: compile and publish of slug`))).toContain(rel(shadowed[d]));
       }
       warn.mockRestore();
     });
