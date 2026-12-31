@@ -97,8 +97,8 @@ function modelField(container: HTMLElement): Element {
 }
 
 /** Opens a select and reads its complete list. */
-async function optionsOf(field: Element): Promise<(string | null)[]> {
-  await act(async () => void field.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+function optionsOf(field: Element): (string | null)[] {
+  act(() => void field.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
   return [...document.querySelectorAll('[role="option"]')].map((option) => option.textContent);
 }
 
@@ -130,12 +130,12 @@ describe("DefaultProvidersCard — Objects classification row removed (#2335)", 
     expect(container.textContent ?? "").not.toContain("Objects classification");
   });
 
-  it("offers no bare gpt-4* classification model option", async () => {
+  it("offers no bare gpt-4* classification model option", () => {
     // The retired row was the ONLY place this card offered gpt-4* ids; the
     // agent-creation options are the models the active connector declares.
     const container = renderCard({ agentCreationPinActive: true });
     expect(container.textContent ?? "").not.toMatch(/gpt-4/);
-    expect(await optionsOf(modelField(container))).toEqual(["first-model", "second-model"]);
+    expect(optionsOf(modelField(container))).toEqual(["first-model", "second-model"]);
   });
 
   it("still renders the two remaining rows unchanged", () => {
@@ -144,14 +144,14 @@ describe("DefaultProvidersCard — Objects classification row removed (#2335)", 
     expect(text).toContain("Image generation");
   });
 
-  it("draws the agent-creation row when no active connector declares a model", async () => {
+  it("draws the agent-creation row when no active connector declares a model", () => {
     let container!: HTMLElement;
     expect(() => {
       container = renderCard({ agentCreationPinActive: true, agentCreationModels: {} });
     }).not.toThrow();
     expect(container.textContent).toContain("Agent creation");
     expect(modelField(container).textContent).toBe("Default model");
-    expect(await optionsOf(modelField(container))).toEqual([]);
+    expect(optionsOf(modelField(container))).toEqual([]);
   });
 
   it("hides the save button when nothing on the card is editable", () => {
