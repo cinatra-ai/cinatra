@@ -898,11 +898,39 @@ describe("a run that waits at its publish card", () => {
     }
   });
 
-  it("the schedule keeps its own form's controls: the publish step does not lock it", async () => {
-    readPublishStepWait.mockResolvedValue({ allowAgain: false, mayDecide: true });
-    await mod.runWindowTurn({ runId: "run-1", surface: "armed-trigger", prompt: "move it to Tuesdays at 9" });
-    expect(sent().boundCard?.candidateRefs).toHaveLength(1);
-    expect(sent().runFrame).toContain("- Waiting on: publish card.");
+  // The windows under another card keep that card, whether the publish step waits or could not be read.
+  const bothReadings = async (surface: "schedule" | "armed-trigger" | "review", check: () => void) => {
+    for (const [reading, words] of [
+      [async () => ({ allowAgain: false, mayDecide: true }), "- Waiting on: publish card."],
+      [async () => { throw new Error("db down"); }, "could not be read"],
+    ] as const) {
+      lastTurnArgs = null;
+      readPublishStepWait.mockImplementation(reading);
+      await mod.runWindowTurn({
+        runId: "run-1",
+        surface,
+        prompt: "change it as I said",
+        ...(surface === "review" ? { boundCard: { candidateRefs: ["gate-ref"], focusedRef: "gate-ref" } } : {}),
+      });
+      expect(sent().runFrame).toContain(words);
+      expect(sent().boundCard?.screenRunIds).toBeUndefined();
+      expect(sent().boundCard?.candidateRefs).toHaveLength(1);
+      check();
+    }
+  };
+
+  it("the SCHEDULE screen keeps its own form", async () => {
+    await bothReadings("schedule", () =>
+      expect(decodeScheduleFormRef(sent().boundCard!.candidateRefs[0]!)).toEqual({ runId: "run-1" }));
+  });
+
+  it("the ARMED-trigger tab keeps its own card", async () => {
+    await bothReadings("armed-trigger", () =>
+      expect(decodeScheduleRunRef(sent().boundCard!.candidateRefs[0]!)).toEqual({ runId: "run-1" }));
+  });
+
+  it("the REVIEW page keeps the card it names", async () => {
+    await bothReadings("review", () => expect(sent().boundCard!.candidateRefs).toEqual(["gate-ref"]));
   });
 });
 
