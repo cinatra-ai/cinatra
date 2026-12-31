@@ -120,6 +120,57 @@ export function assertAssignmentScope(input: {
   return verdict.scope;
 }
 
+/** The person's present roles, as the caller resolved them for this request. An
+ *  axis that is not there grants nothing. */
+export type ScopePerson = {
+  principalId?: string | null;
+  platformRole?: string | null;
+  /** The organization `orgRole` is held in. */
+  organizationId?: string | null;
+  orgRole?: string | null;
+  teamRoles?: Readonly<Record<string, string>> | null;
+  projectGrants?: ReadonlyArray<{ projectId: string; effectiveRole?: string }> | null;
+};
+
+/**
+ * Does the person ADMINISTER exactly this scope? Belonging to it is not enough.
+ *
+ *   workspace     its administrators (`platform_admin`)
+ *   organization  its owners and administrators
+ *   team          its team administrators
+ *   project       the people whose access to it is `admin` or `owner`
+ *   user          the person
+ *
+ * No role reaches beyond its own scope: an administrator of the workspace does
+ * not administer an organization by that role, and nobody administers another
+ * person's personal area. What a caller grants beside this is its own rule.
+ */
+export function administersScope(
+  person: ScopePerson,
+  scope: { scopeKind: string; scopeId: string },
+): boolean {
+  const verdict = evaluateAssignmentScope(scope);
+  if (!verdict.ok) return false;
+  const { scopeKind, scopeId } = verdict.scope;
+  switch (scopeKind) {
+    case "workspace":
+      return person.platformRole === "platform_admin";
+    case "organization":
+      return (
+        person.organizationId === scopeId &&
+        (person.orgRole === "org_owner" || person.orgRole === "org_admin")
+      );
+    case "team":
+      return person.teamRoles?.[scopeId] === "team_admin";
+    case "project": {
+      const grant = person.projectGrants?.find((g) => g.projectId === scopeId);
+      return grant?.effectiveRole === "owner" || grant?.effectiveRole === "admin";
+    }
+    case "user":
+      return person.principalId === scopeId;
+  }
+}
+
 /**
  * The advisory-lock key for one (namespace, package, exact scope).
  *
