@@ -49,6 +49,14 @@ const {
   enqueueArtifactMatchRunMock: vi.fn(async (): Promise<void> => {}),
 }));
 
+/** The run that the writer reads: its stored scope is the organization. */
+const { readAgentRunByIdMock } = vi.hoisted(() => ({
+  readAgentRunByIdMock: vi.fn(async (_runId: string): Promise<unknown> => ({
+    projectId: null,
+    oboCeiling: [{ tier: "organization", id: "org-a" }],
+  })),
+}));
+vi.mock("@cinatra-ai/agents/store", () => ({ readAgentRunById: readAgentRunByIdMock }));
 vi.mock("@/lib/db/pooled", async () => ({
   ...await vi.importActual<typeof import("@/lib/db/pooled")>("@/lib/db/pooled"),
   getPooledDb: () => ({ query: poolQueryMock, connect: async () => ({ query: poolQueryMock, release: () => {} }) }),
@@ -1203,6 +1211,7 @@ describe("cinatra#5559 - an uploaded agent's write is decided by its installed c
     for (const [orgId, rows] of [["org-b", [orgB, ownFromRegistry]], ["org-a", [row, ownFromRegistry]]] as const) {
       installedRowsMock.mockResolvedValue([...rows]);
       getAgentPackageMock.mockClear();
+      readAgentRunByIdMock.mockResolvedValueOnce({ projectId: null, oboCeiling: [{ tier: "organization", id: orgId }] });
       expect(await materializeToolArtifact({ ...INPUT, orgId })).toMatchObject({ ok: true });
       expect(getAgentPackageMock).not.toHaveBeenCalled();
     }

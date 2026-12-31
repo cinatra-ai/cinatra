@@ -1027,9 +1027,9 @@ async function seedAssertion(row: {
 
 async function seedRun(runId: string) {
   await sql(
-    `INSERT INTO ${q(S())}."agent_runs" (id, template_id, org_id, run_by, status, input_params, package_version)
-       VALUES ($1, $2, $3, $4, 'running', '{}', $5)`,
-    [runId, TEMPLATE, ORG, USER, producer.packageVersion],
+    `INSERT INTO ${q(S())}."agent_runs" (id, template_id, org_id, run_by, status, input_params, package_version, obo_ceiling)
+       VALUES ($1, $2, $3, $4, 'running', '{}', $5, $6)`,
+    [runId, TEMPLATE, ORG, USER, producer.packageVersion, JSON.stringify([{ tier: "organization", id: ORG }])],
   );
 }
 

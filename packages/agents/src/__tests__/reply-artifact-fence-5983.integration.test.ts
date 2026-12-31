@@ -63,9 +63,9 @@ async function seedSendingRun(): Promise<string> {
   const id = `run-${randomUUID()}`;
   await admin.query(
     `INSERT INTO ${T("agent_runs")} (id, template_id, org_id, status, input_params, run_by, pause_generation,
-       pause_claim_token, pause_claim_phase, pause_claim_expires_at)
-     VALUES ($1, $2, $3, 'running', '{}', 'user-5983', 1, $4, 'sending', now() + interval '1 day')`,
-    [id, `tpl-${randomUUID()}`, ORG, TOKEN],
+       pause_claim_token, pause_claim_phase, pause_claim_expires_at, obo_ceiling)
+     VALUES ($1, $2, $3, 'running', '{}', 'user-5983', 1, $4, 'sending', now() + interval '1 day', $5)`,
+    [id, `tpl-${randomUUID()}`, ORG, TOKEN, JSON.stringify([{ tier: "organization", id: ORG }])],
   );
   return id;
 }

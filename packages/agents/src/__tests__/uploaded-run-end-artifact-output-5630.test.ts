@@ -180,7 +180,8 @@ vi.mock("@/lib/artifacts/run-artifact-titles", () => ({
 }));
 
 const storeMock = vi.hoisted(() => ({
-  readAgentRunById: vi.fn(),
+  // The run that the artifact writer reads: its stored scope is the organization (cinatra#7632).
+  readAgentRunById: vi.fn(async () => ({ projectId: null, oboCeiling: [{ tier: "organization", id: "org-up" }] })),
   readAgentTemplateById: vi.fn(async () => null),
   readAgentTemplates: vi.fn(async () => []),
   readAgentTemplateVersionBySemver: vi.fn(async () => null),

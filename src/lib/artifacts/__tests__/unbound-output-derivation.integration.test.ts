@@ -64,6 +64,9 @@ vi.mock("../run-artifact-materializer", async (importOriginal) => {
     ),
   };
 });
+// The root config aliases the database module to an inert stand-in; the archive check of a project
+// reads through it, so this suite takes the real one.
+vi.mock("@/lib/database", () => import("../../database"));
 // The heavy app-boot registrar must not clobber the types this suite registers
 // directly (the #1868 pattern).
 vi.mock("@/lib/register-all-object-types", () => ({ registerAllObjectTypes: () => {} }));
@@ -97,6 +100,8 @@ const S = () => q(TEST_SCHEMA);
 async function seedTemplateAndRun(input: {
   packageName: string | null;
   templateName?: string;
+  /** The project the run was started in: its row and its stored scope name it. */
+  startedIn?: string;
 }): Promise<{ templateId: string; runId: string }> {
   const templateId = `tmpl-${randomUUID()}`;
   const runId = `run-${randomUUID()}`;
@@ -110,9 +115,18 @@ async function seedTemplateAndRun(input: {
     [templateId, input.templateName ?? "Test Agent", ORG, input.packageName ?? `@test/${templateId}`],
   );
   await client.query(
-    `INSERT INTO "${S()}"."agent_runs" (id, template_id, input_params, status, org_id)
-     VALUES ($1, $2, '{}', 'completed', $3)`,
-    [runId, templateId, ORG],
+    `INSERT INTO "${S()}"."agent_runs" (id, template_id, input_params, status, org_id, project_id, obo_ceiling)
+     VALUES ($1, $2, '{}', 'completed', $3, $4, $5)`,
+    [
+      runId,
+      templateId,
+      ORG,
+      input.startedIn ?? null,
+      JSON.stringify([
+        { tier: "organization", id: ORG },
+        ...(input.startedIn ? [{ tier: "project", id: input.startedIn }] : []),
+      ]),
+    ],
   );
   return { templateId, runId };
 }
@@ -290,6 +304,33 @@ describe.skipIf(!HAS_DB)(
       const second = await deriveMod.deriveUnboundRunOutput({ runId, orgId: ORG });
       expect(second.outcome).toBe("skipped");
       expect(await derivedLedgerCount(runId)).toBe(1);
+    });
+
+    it("files nothing for a run that was moved to another project while its derivation was pending (cinatra#7632)", async () => {
+      const EXT = "@cinatra-ai/moved-run-artifact";
+      const TYPE = `${EXT}:document`;
+      registerArtifactType(TYPE, EXT, ["application/json"]);
+      await seedActiveClaim({ typeId: TYPE, extension: EXT });
+      for (const id of ["project-from", "project-to"]) {
+        await client.query(
+          `INSERT INTO "${S()}"."projects" (id, name, slug, owner_level, owner_id, organization_id)
+           VALUES ($1, $1, $1, 'organization', $2, $2)`,
+          [id, ORG],
+        );
+      }
+      const { templateId, runId } = await seedTemplateAndRun({ packageName: EXT, startedIn: "project-from" });
+      contextByTemplate.set(templateId, { producesRefs: [{ extension: EXT, objectTypeId: TYPE }], hasBindings: false });
+      await seedOutbox({ runId, templateId, content: JSON.stringify({ moved: true }), contentIsJson: true });
+
+      const { buildResourceProjectMoveQueries } = await import("@/lib/resource-project-move");
+      const [move] = buildResourceProjectMoveQueries({
+        schemaName: TEST_SCHEMA, auditId: randomUUID(), table: "agent_runs", resourceKind: "agent_run",
+        resourceId: runId, oldProjectId: "project-from", newProjectId: "project-to", actorId: "user-x",
+      });
+      expect((await client.query(move!.text, move!.values)).rowCount).toBe(1);
+
+      expect((await deriveMod.deriveUnboundRunOutput({ runId, orgId: ORG })).outcome).toBe("no_match");
+      expect(await derivedLedgerCount(runId)).toBe(0);
     });
 
     it("multi-produce: the classifier tiebreaks AMONG the declared produces and materializes the chosen one", async () => {

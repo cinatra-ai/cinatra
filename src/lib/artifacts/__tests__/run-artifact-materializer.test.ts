@@ -36,6 +36,14 @@ const {
   enqueueArtifactMatchRunMock: vi.fn(async (): Promise<void> => {}),
 }));
 
+/** The run that the writer reads: its stored scope is the organization. */
+const { readAgentRunByIdMock } = vi.hoisted(() => ({
+  readAgentRunByIdMock: vi.fn(async (_runId: string): Promise<unknown> => ({
+    projectId: null,
+    oboCeiling: [{ tier: "organization", id: "org-a" }],
+  })),
+}));
+vi.mock("@cinatra-ai/agents/store", () => ({ readAgentRunById: readAgentRunByIdMock }));
 vi.mock("@/lib/db/pooled", async () => ({
   ...await vi.importActual<typeof import("@/lib/db/pooled")>("@/lib/db/pooled"),
   getPooledDb: () => ({ query: poolQueryMock, connect: async () => ({ query: poolQueryMock, release: () => {} }) }),
@@ -230,7 +238,12 @@ describe("materializeRunArtifacts — scope-derived ownership (#1885 C1 / D10)",
     owner_level: string | null;
     owner_id: string | null;
     project_id?: string | null;
+    scope?: Array<{ tier: string; id: string }>;
   }) {
+    readAgentRunByIdMock.mockResolvedValueOnce({
+      projectId: anchor.project_id ?? null,
+      oboCeiling: anchor.scope ?? [{ tier: "organization", id: "org-a" }],
+    });
     poolQueryMock.mockImplementation((sql: string) => {
       if (sql.includes("package_name")) {
         return Promise.resolve({ rows: [{ package_name: "@test/agent" }] });
@@ -240,15 +253,12 @@ describe("materializeRunArtifacts — scope-derived ownership (#1885 C1 / D10)",
           rows: [{ owner_level: anchor.owner_level, owner_id: anchor.owner_id }],
         });
       }
-      if (sql.includes("project_id")) {
-        return Promise.resolve({ rows: [{ project_id: anchor.project_id ?? null }] });
-      }
       return Promise.resolve({ rows: [] });
     });
   }
 
   it("team-anchored run → team-owned / team-visible row (was hard-coded organization)", async () => {
-    anchorMock({ owner_level: "team", owner_id: "team-9" });
+    anchorMock({ owner_level: "team", owner_id: "team-9", scope: [{ tier: "team", id: "team-9" }, { tier: "organization", id: "org-a" }] });
     await materializeRunArtifacts(BASE_INPUT);
     expect(createSemanticArtifactMock.mock.calls[0][0]).toMatchObject({
       ownerLevel: "team",
@@ -258,7 +268,7 @@ describe("materializeRunArtifacts — scope-derived ownership (#1885 C1 / D10)",
   });
 
   it("user-anchored run → user-owned / private row", async () => {
-    anchorMock({ owner_level: "user", owner_id: "u-7" });
+    anchorMock({ owner_level: "user", owner_id: "u-7", scope: [{ tier: "user", id: "u-7" }, { tier: "organization", id: "org-a" }] });
     await materializeRunArtifacts(BASE_INPUT);
     expect(createSemanticArtifactMock.mock.calls[0][0]).toMatchObject({
       ownerLevel: "user",
@@ -268,13 +278,22 @@ describe("materializeRunArtifacts — scope-derived ownership (#1885 C1 / D10)",
   });
 
   it("project-anchored run → organization-owned, PRIVATE, project-refined", async () => {
-    anchorMock({ owner_level: "project", owner_id: "proj-42" });
+    anchorMock({ owner_level: "project", owner_id: "proj-42", scope: [{ tier: "project", id: "proj-42" }, { tier: "organization", id: "org-a" }] });
     await materializeRunArtifacts(BASE_INPUT);
     expect(createSemanticArtifactMock.mock.calls[0][0]).toMatchObject({
       ownerLevel: "organization",
       ownerId: "org-a",
       visibility: "private",
+      runScopeProjectId: "proj-42",
     });
+  });
+
+  it("a stored scope without the organization: a failed outcome per binding, no claim, no write, no throw", async () => {
+    anchorMock({ owner_level: "project", owner_id: "proj-42", scope: [{ tier: "project", id: "proj-42" }] });
+    const outcomes = await materializeRunArtifacts(BASE_INPUT);
+    expect(outcomes).toEqual([expect.objectContaining({ ok: false, error: expect.stringContaining("scope of the run does not hold") })]);
+    expect(claimMaterializationMock).not.toHaveBeenCalled();
+    expect(createSemanticArtifactMock).not.toHaveBeenCalled();
   });
 
   it("null anchor (pre-backfill) → organization-owned / org-visible (safe default, no throw)", async () => {

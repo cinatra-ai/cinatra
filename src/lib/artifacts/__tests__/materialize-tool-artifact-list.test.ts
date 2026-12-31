@@ -66,6 +66,14 @@ const {
   };
 });
 
+/** The run that the writer reads: its stored scope is the organization. */
+const { readAgentRunByIdMock } = vi.hoisted(() => ({
+  readAgentRunByIdMock: vi.fn(async (_runId: string): Promise<unknown> => ({
+    projectId: null,
+    oboCeiling: [{ tier: "organization", id: "org-a" }],
+  })),
+}));
+vi.mock("@cinatra-ai/agents/store", () => ({ readAgentRunById: readAgentRunByIdMock }));
 vi.mock("@/lib/db/pooled", async () => ({
   ...await vi.importActual<typeof import("@/lib/db/pooled")>("@/lib/db/pooled"),
   getPooledDb: () => ({ query: poolQueryMock, connect: async () => ({ query: poolQueryMock, release: () => {} }) }),
