@@ -148,6 +148,11 @@
       "road": "mcp"
     },
     {
+      "primitiveName": "agent_run_trigger_list",
+      "file": "packages/agents/src/mcp/schemas.ts",
+      "road": "mcp"
+    },
+    {
       "primitiveName": "agent_run_trigger_set",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp"

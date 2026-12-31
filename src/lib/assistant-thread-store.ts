@@ -1055,6 +1055,21 @@ export function bindThreadContainerIfUnbound(
   return verdict === "bindable" ? { kind: "raced" } : { kind: verdict };
 }
 
+/** Derive the preview and the freeze from the same creation columns. */
+export function previewAssistantThreadAssignmentScopeText(row: {
+  owner_user_id?: string | null;
+  org_id?: string | null;
+}): string | null {
+  const ownerUserId = typeof row.owner_user_id === "string" ? row.owner_user_id.trim() : "";
+  return buildThreadAssignmentScopeSnapshotText({
+    orgId: row.org_id ?? null,
+    // No project, deliberately: see the freeze below.
+    scopeActor: ownerUserId
+      ? { principalType: "HumanUser", principalId: ownerUserId, teamIds: [] }
+      : null,
+  });
+}
+
 /**
  * Freeze a conversation's assignment scopes when the row carries none
  * (cinatra#2815 S3, epic #2812).
@@ -1090,8 +1105,8 @@ export function bindThreadContainerIfUnbound(
  * Returns true only when this call was the one that wrote.
  */
 export function freezeAssistantThreadAssignmentScopeIfAbsent(threadId: string): boolean {
-  const id = typeof threadId === "string" ? threadId.trim() : "";
-  if (id === "") return false;
+  // The id is used exactly as the caller checked it.
+  if (typeof threadId !== "string" || threadId === "") return false;
   try {
     ensurePostgresSchema();
     const schema = schemaIdent();
@@ -1102,7 +1117,7 @@ export function freezeAssistantThreadAssignmentScopeIfAbsent(threadId: string): 
           text: `SELECT owner_user_id, org_id
                  FROM "${schema}"."assistant_threads"
                  WHERE id = $1 AND assignment_scope_snapshot IS NULL`,
-          values: [id],
+          values: [threadId],
         },
       ],
     });
@@ -1110,14 +1125,7 @@ export function freezeAssistantThreadAssignmentScopeIfAbsent(threadId: string): 
       | { owner_user_id?: string | null; org_id?: string | null }
       | undefined;
     if (!row) return false;
-    const ownerUserId = typeof row.owner_user_id === "string" ? row.owner_user_id.trim() : "";
-    const snapshotText = buildThreadAssignmentScopeSnapshotText({
-      orgId: row.org_id ?? null,
-      // No project, deliberately: see above.
-      scopeActor: ownerUserId
-        ? { principalType: "HumanUser", principalId: ownerUserId, teamIds: [] }
-        : null,
-    });
+    const snapshotText = previewAssistantThreadAssignmentScopeText(row);
     if (snapshotText === null) return false;
     const [res] = runPostgresQueriesSync({
       connectionString: getPostgresConnectionString(),
@@ -1126,7 +1134,7 @@ export function freezeAssistantThreadAssignmentScopeIfAbsent(threadId: string): 
           text: `UPDATE "${schema}"."assistant_threads"
                  SET assignment_scope_snapshot = $2::jsonb
                  WHERE id = $1 AND assignment_scope_snapshot IS NULL`,
-          values: [id, snapshotText],
+          values: [threadId, snapshotText],
         },
       ],
     });
@@ -1199,7 +1207,8 @@ export function listAssistantThreadsForOrgVisibleTo(
  *  creates one if absent); the most-recently-updated match is returned defensively
  *  via the partial team index (`assistant_threads_team_updated_idx`, team_id +
  *  updated_at DESC WHERE team_id IS NOT NULL). NO durable-content filter — this is
- *  an EXISTENCE/ownership probe, so a freshly-minted (empty) team thread is found;
+ *  an EXISTENCE/ownership probe, so a freshly-minted (empty) team thread is found.
+ *  A person's own thread that names the team is not the team's (cinatra#7807);
  *  NO authorization — callers apply their own active-org membership policy. Returns
  *  null when the team has no thread. */
 export function getAssistantThreadByTeamId(teamId: string): AssistantThread | null {
@@ -1212,6 +1221,7 @@ export function getAssistantThreadByTeamId(teamId: string): AssistantThread | nu
         text: `SELECT id, assistant_user_id, owner_user_id, org_id, project_id, team_id, origin, title, context_id, assistant_package, instance_id, title_slug, created_at, updated_at
                FROM "${schema}"."assistant_threads"
                WHERE team_id = $1
+                 AND owner_user_id IS NULL
                ORDER BY updated_at DESC, id
                LIMIT 1`,
         values: [teamId],
@@ -1406,6 +1416,43 @@ export function findAssistantTurnByRunId(runId: string): AssistantTurn | null {
   });
   const row = res?.rows?.[0] as Record<string, unknown> | undefined;
   return row ? mapAssistantTurnRow(row) : null;
+}
+
+/**
+ * The owner, the team and the person's membership of the chat the run `runId` plays in, or null. Which chat and whose
+ * chat are read in ONE statement (cinatra#7807): a chat deleted and written anew under its id has none of the old
+ * chat's turns, so the answer is never that of another chat than the run's.
+ */
+export function readRunChatAccess(
+  runId: string,
+  actorUserId: string,
+): { ownerUserId: string | null; teamId: string | null; isActorTeamMember: boolean } | null {
+  ensurePostgresSchema();
+  const schema = schemaIdent();
+  const [res] = runPostgresQueriesSync({
+    connectionString: getPostgresConnectionString(),
+    queries: [
+      {
+        text: `SELECT c.owner_user_id, c.team_id,
+                 EXISTS (SELECT 1 FROM public."team" t JOIN public."member" m ON m."organizationId" = t."organizationId"
+                         WHERE t.id = c.team_id AND m."userId" = $2) AS reader_in_team_org
+               FROM "${schema}"."assistant_turns" u
+               JOIN "${schema}"."assistant_threads" c ON c.id = u.thread_id
+               WHERE u.run_id = $1
+               ORDER BY u.created_at DESC, u.id
+               LIMIT 1`,
+        values: [runId, actorUserId],
+      },
+    ],
+  });
+  const row = res?.rows?.[0] as Record<string, unknown> | undefined;
+  return row
+    ? {
+        ownerUserId: toStringOrNull(row.owner_user_id),
+        teamId: toStringOrNull(row.team_id),
+        isActorTeamMember: row.reader_in_team_org === true,
+      }
+    : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1798,16 +1845,21 @@ export type AssistantThreadSummary = {
  *  audience seam (handleListAssistantThreads / users/[userId] / fetchChatThreads).
  *  Scoped in BOTH axes via the structured mirror's `org_id` + `owner_user_id`
  *  anchors (chat_threads carries neither): only rows the caller OWNS AND anchored
- *  to the acting org. Excludes PRE-CUTOVER threads — a thread is listable iff it
+ *  to the acting org. A person's own thread that names a team is listed with
+ *  `forOwner` only (cinatra#7807): where its org anchor is the acting org, or,
+ *  without an anchor, where the team's organization is. The person's chat
+ *  lists ask for that; the profile box does not. Excludes
+ *  PRE-CUTOVER threads — a thread is listable iff it
  *  has >=1 legacy-mirror content turn (the SAME durable-content predicate as
  *  listAssistantThreadIdsWithDurableContent, applied as a correlated EXISTS so the
  *  scope + content gate + ordering are one indexed scan). Team threads
- *  (owner_user_id NULL / team_id set) never enter an owner-scoped list. Ordered
+ *  (owner_user_id NULL, team_id set) never enter an owner-scoped list. Ordered
  *  createdAt DESC to match the PINNED legacy sidebar ordering (#1037 PR2). */
 export function listAssistantThreadSummariesForOwnerInOrg(
   orgId: string,
   ownerUserId: string,
   limit = 200,
+  { forOwner = false }: { forOwner?: boolean } = {},
 ): AssistantThreadSummary[] {
   ensurePostgresSchema();
   const schema = schemaIdent();
@@ -1818,8 +1870,10 @@ export function listAssistantThreadSummariesForOwnerInOrg(
       {
         text: `SELECT at.id, at.owner_user_id, at.team_id, at.origin, at.title, at.assistant_package, at.instance_id, at.title_slug, at.created_at, at.updated_at
                FROM "${schema}"."assistant_threads" at
-               WHERE at.org_id = $1
-                 AND at.owner_user_id = $2
+               WHERE at.owner_user_id = $2
+                 AND ((at.org_id = $1 AND ($4::boolean OR at.team_id IS NULL))
+                      OR ($4::boolean AND at.org_id IS NULL AND at.team_id IN
+                          (SELECT t.id FROM public."team" t WHERE t."organizationId" = $1)))
                  AND EXISTS (
                    SELECT 1 FROM "${schema}"."assistant_turns" tt
                    WHERE tt.thread_id = at.id
@@ -1829,7 +1883,7 @@ export function listAssistantThreadSummariesForOwnerInOrg(
                  )
                ORDER BY at.created_at DESC, at.id
                LIMIT $3`,
-        values: [orgId, ownerUserId, limit],
+        values: [orgId, ownerUserId, limit, forOwner],
       },
     ],
   });
@@ -2911,6 +2965,142 @@ export function assembleThreadPayloadFromParts(
   return payload;
 }
 
+/** The columns of a thread that decide who may read it, and whether the reader is
+ *  in the organization its team belongs to. */
+export type ThreadReadAxes = {
+  ownerUserId: string | null;
+  teamId: string | null;
+  orgId: string | null;
+  isActorTeamMember: boolean;
+  /** On the thread's team itself, and that team is in the reader's `activeOrgId`. */
+  isActorOnTeamInActiveOrg: boolean;
+};
+
+/** Who reads a thread, and the rule for it. */
+export type ThreadReader = { actorUserId: string; activeOrgId?: string; admits: (thread: ThreadReadAxes) => boolean };
+
+/** The thread's own row and, for a reader, their memberships as of that row. */
+export function threadRowQuery(schema: string, threadId: string, reader?: ThreadReader) {
+  return {
+    text: `SELECT id, assistant_user_id, owner_user_id, org_id, project_id, team_id, origin, scalars, title, context_id, assistant_package, instance_id, title_slug, created_at, updated_at${
+      reader
+        ? `,
+      EXISTS (SELECT 1 FROM public."team" t JOIN public."member" m ON m."organizationId" = t."organizationId"
+              WHERE t.id = assistant_threads.team_id AND m."userId" = $2) AS reader_in_team_org,
+      EXISTS (SELECT 1 FROM public."team" t JOIN public."teamMember" tm ON tm."teamId" = t.id
+              WHERE t.id = assistant_threads.team_id AND tm."userId" = $2 AND t."organizationId" = $3) AS reader_on_team`
+        : ""
+    }
+    FROM "${schema}"."assistant_threads" WHERE id = $1 LIMIT 1`,
+    values: reader ? [threadId, reader.actorUserId, reader.activeOrgId ?? null] : [threadId],
+  };
+}
+
+export function readerIsAdmitted(reader: ThreadReader, row: Record<string, unknown>): boolean {
+  return reader.admits({
+    ...mapAssistantThreadRow(row),
+    isActorTeamMember: row.reader_in_team_org === true,
+    isActorOnTeamInActiveOrg: row.reader_on_team === true,
+  });
+}
+
+/** The content turns and the pause set of one thread, in the order the assembler expects. */
+export function threadContentQueries(schema: string, threadId: string) {
+  const prefix = RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX;
+  return [
+    {
+      // BOTH representations, in ONE snapshot (cinatra#2823 S9j): the
+      // legacy-mirror spine AND the run-bound durable turns the stream route
+      // wrote. The assembler is what keeps them apart and decides which of the
+      // run-bound rows is folded in — reading them in a second query would put
+      // the two halves in different revisions, which is the exact thing this
+      // REPEATABLE READ transaction exists to prevent.
+      //
+      // ORDERING serves the spine, which is what it always did: mirror rows
+      // carry an `ordinal` and MUST come back in it. Run-bound rows have none,
+      // so `NULLS LAST` puts them after the spine and the assembler re-sorts
+      // them by `created_at` itself; the spine's own order is untouched.
+      //
+      // SUPERSEDED ROWS ARE NOT READ (cinatra#2823). A run-bound
+      // turn the user deliberately removed — by editing and resending, or
+      // regenerating — is tombstoned by the truncating save itself, in that
+      // save's own transaction (`buildSupersedeRunBoundTurnsQuery`). The row
+      // stays, because it is also the resume/authorization anchor; it simply
+      // stops being a turn the transcript folds back in. The lookup of the
+      // turn an agent run plays out in (`readAgentRunTurnRow`) skips it too.
+      // BOUNDED IN SQL, both ways (cinatra#2823). Widening
+      // the read to the run-bound rows meant every thread read shipped every
+      // historical raw tool RESULT the sink ever captured — the durable
+      // `tool_result` part keeps the full payload for faithful reconstruction
+      // after Redis loss, and a long thread's worth of those is megabytes the
+      // assembler then discards. Two bounds, each mirroring exactly what the
+      // JS side would have done with the rows:
+      //
+      //   * ROWS. Only a run-bound row that actually carries lifecycle render
+      //     state is selected, which is the same predicate
+      //     `carriesLifecycleRenderState` applies — for this format the ONLY
+      //     source of a renderable view or a pinned run is a non-empty
+      //     `dataParts` (a run pin is an `agent_run` DATA_PART), so a row
+      //     without one could never have participated in the fold-in.
+      //   * COLUMNS. The raw `result` is stripped from the run-bound rows that
+      //     DO come back. `projectDurableAssistantTurn` reads a tool_result's
+      //     `id`/`resultLabel`/`serverLabel` and never its `result`, and these
+      //     rows reach nothing but that projection. The SPINE's content is
+      //     never touched — those rows must round-trip losslessly.
+      text: `SELECT id, thread_id, run_id, assistant_user_id, role, status,
+                    CASE
+                      WHEN run_id IS NULL THEN content
+                      WHEN jsonb_typeof(content->'parts') <> 'array' THEN content
+                      ELSE jsonb_set(content, '{parts}', (
+                        SELECT COALESCE(
+                                 jsonb_agg(
+                                   CASE WHEN jsonb_typeof(e.part) = 'object' THEN e.part - 'result' ELSE e.part END
+                                   ORDER BY e.ord
+                                 ),
+                                 '[]'::jsonb)
+                          FROM jsonb_array_elements(content->'parts') WITH ORDINALITY AS e(part, ord)
+                      ))
+                    END AS content,
+                    created_at, updated_at
+             FROM "${schema}"."assistant_turns"
+             WHERE thread_id = $1
+               AND content IS NOT NULL
+               AND (
+                 (run_id IS NULL AND id LIKE '${prefix}%')
+                 OR (
+                   run_id IS NOT NULL
+                   AND superseded_at IS NULL
+                   AND content->>'format' = '${DURABLE_ASSISTANT_TURN_FORMAT}'
+                   AND jsonb_typeof(content->'dataParts') = 'array'
+                   AND jsonb_array_length(content->'dataParts') > 0
+                 )
+               )
+             ORDER BY ordinal NULLS LAST, created_at, id`,
+      values: [threadId],
+    },
+    {
+      text: `SELECT participant_id FROM "${schema}"."assistant_thread_pause_state"
+             WHERE thread_id = $1 ORDER BY participant_id`,
+      values: [threadId],
+    },
+  ];
+}
+
+/** The payload of one thread from its row and the rows of `threadContentQueries`. */
+export function threadPayloadFromRows(
+  threadRow: Record<string, unknown>,
+  turnRows: ReadonlyArray<Record<string, unknown>>,
+  pauseRows: ReadonlyArray<Record<string, unknown>>,
+): Record<string, unknown> | null {
+  const thread = mapAssistantThreadRow(threadRow);
+  const scalars = toContentOrNull(threadRow.scalars);
+  const turns = turnRows.map((r) => mapAssistantTurnRow(r as Record<string, unknown>));
+  const pausedParticipants = pauseRows.map(
+    (r) => String((r as Record<string, unknown>).participant_id),
+  );
+  return assembleThreadPayloadFromParts(thread, turns, pausedParticipants, scalars);
+}
+
 /**
  * Reconstruct the full /chat thread payload for a thread from the STRUCTURED
  * store (cinatra#1037 P5.6 PR2 CUTOVER) — the authoritative read source
@@ -2924,11 +3114,13 @@ export function assembleThreadPayloadFromParts(
  * Returns null when the thread is absent OR pre-cutover (content-less) — callers
  * 404 / exclude. Which run-bound turns reach the transcript, and where, is
  * `assembleThreadPayloadFromParts`'s narrow fold-in rule.
+ *
+ * It applies no reader rule. A read for a person goes through
+ * `readAssistantThreadSnapshot` (`assistant-thread-snapshot.ts`).
  */
 export function reconstructThreadPayload(threadId: string): Record<string, unknown> | null {
   ensurePostgresSchema();
   const schema = schemaIdent();
-  const prefix = RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX;
   const [, threadRes, turnsRes, pauseRes] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     transaction: true,
@@ -2936,98 +3128,13 @@ export function reconstructThreadPayload(threadId: string): Record<string, unkno
       // Snapshot isolation for the multi-statement read (BEGIN was issued by the
       // runner; SET TRANSACTION must precede the first query in the tx).
       { text: `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`, values: [] },
-      {
-        text: `SELECT id, assistant_user_id, owner_user_id, org_id, project_id, team_id, origin, scalars, title, context_id, assistant_package, instance_id, title_slug, created_at, updated_at
-               FROM "${schema}"."assistant_threads" WHERE id = $1 LIMIT 1`,
-        values: [threadId],
-      },
-      {
-        // BOTH representations, in ONE snapshot (cinatra#2823 S9j): the
-        // legacy-mirror spine AND the run-bound durable turns the stream route
-        // wrote. The assembler is what keeps them apart and decides which of the
-        // run-bound rows is folded in — reading them in a second query would put
-        // the two halves in different revisions, which is the exact thing this
-        // REPEATABLE READ transaction exists to prevent.
-        //
-        // ORDERING serves the spine, which is what it always did: mirror rows
-        // carry an `ordinal` and MUST come back in it. Run-bound rows have none,
-        // so `NULLS LAST` puts them after the spine and the assembler re-sorts
-        // them by `created_at` itself; the spine's own order is untouched.
-        //
-        // SUPERSEDED ROWS ARE NOT READ (cinatra#2823). A run-bound
-        // turn the user deliberately removed — by editing and resending, or
-        // regenerating — is tombstoned by the truncating save itself, in that
-        // save's own transaction (`buildSupersedeRunBoundTurnsQuery`). The row
-        // stays, because it is also the resume/authorization anchor; it simply
-        // stops being a turn the transcript folds back in. The lookup of the
-        // turn an agent run plays out in (`readAgentRunTurnRow`) skips it too.
-        // BOUNDED IN SQL, both ways (cinatra#2823). Widening
-        // the read to the run-bound rows meant every thread read shipped every
-        // historical raw tool RESULT the sink ever captured — the durable
-        // `tool_result` part keeps the full payload for faithful reconstruction
-        // after Redis loss, and a long thread's worth of those is megabytes the
-        // assembler then discards. Two bounds, each mirroring exactly what the
-        // JS side would have done with the rows:
-        //
-        //   * ROWS. Only a run-bound row that actually carries lifecycle render
-        //     state is selected, which is the same predicate
-        //     `carriesLifecycleRenderState` applies — for this format the ONLY
-        //     source of a renderable view or a pinned run is a non-empty
-        //     `dataParts` (a run pin is an `agent_run` DATA_PART), so a row
-        //     without one could never have participated in the fold-in.
-        //   * COLUMNS. The raw `result` is stripped from the run-bound rows that
-        //     DO come back. `projectDurableAssistantTurn` reads a tool_result's
-        //     `id`/`resultLabel`/`serverLabel` and never its `result`, and these
-        //     rows reach nothing but that projection. The SPINE's content is
-        //     never touched — those rows must round-trip losslessly.
-        text: `SELECT id, thread_id, run_id, assistant_user_id, role, status,
-                      CASE
-                        WHEN run_id IS NULL THEN content
-                        WHEN jsonb_typeof(content->'parts') <> 'array' THEN content
-                        ELSE jsonb_set(content, '{parts}', (
-                          SELECT COALESCE(
-                                   jsonb_agg(
-                                     CASE WHEN jsonb_typeof(e.part) = 'object' THEN e.part - 'result' ELSE e.part END
-                                     ORDER BY e.ord
-                                   ),
-                                   '[]'::jsonb)
-                            FROM jsonb_array_elements(content->'parts') WITH ORDINALITY AS e(part, ord)
-                        ))
-                      END AS content,
-                      created_at, updated_at
-               FROM "${schema}"."assistant_turns"
-               WHERE thread_id = $1
-                 AND content IS NOT NULL
-                 AND (
-                   (run_id IS NULL AND id LIKE '${prefix}%')
-                   OR (
-                     run_id IS NOT NULL
-                     AND superseded_at IS NULL
-                     AND content->>'format' = '${DURABLE_ASSISTANT_TURN_FORMAT}'
-                     AND jsonb_typeof(content->'dataParts') = 'array'
-                     AND jsonb_array_length(content->'dataParts') > 0
-                   )
-                 )
-               ORDER BY ordinal NULLS LAST, created_at, id`,
-        values: [threadId],
-      },
-      {
-        text: `SELECT participant_id FROM "${schema}"."assistant_thread_pause_state"
-               WHERE thread_id = $1 ORDER BY participant_id`,
-        values: [threadId],
-      },
+      threadRowQuery(schema, threadId),
+      ...threadContentQueries(schema, threadId),
     ],
   });
-
   const threadRow = threadRes?.rows?.[0] as Record<string, unknown> | undefined;
   if (!threadRow) return null;
-  const thread = mapAssistantThreadRow(threadRow);
-  const scalars = toContentOrNull(threadRow.scalars);
-  const turns = (turnsRes?.rows ?? []).map((r) => mapAssistantTurnRow(r as Record<string, unknown>));
-  const pausedParticipants = (pauseRes?.rows ?? []).map(
-    (r) => String((r as Record<string, unknown>).participant_id),
-  );
-  return assembleThreadPayloadFromParts(thread, turns, pausedParticipants, scalars);
+  return threadPayloadFromRows(threadRow, turnsRes?.rows ?? [], pauseRes?.rows ?? []);
 }
 
 /** One pending @mention of an assistant on a user message (cinatra#1037 P5.6 PR2

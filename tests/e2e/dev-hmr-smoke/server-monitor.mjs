@@ -12,6 +12,13 @@ const INTERVAL_MS = 100;
 // Matched main's valid sampled tree peak (18_367_098_880 bytes) plus 20%.
 // Keep the exact decimal-byte result; neither GB/GiB rounding nor HWM sums.
 const LIMIT_BYTES = 22_040_518_656;
+// One round is one call of sample(). It is affected when the first read of a
+// process record was unreadable text and the process is not proven outside the
+// server tree. Every attempted round is in the denominator. The 32 nightly runs
+// from 2026-11-29 to 2026-12-30 had at most 13 such reads in 2824 samples (0.46%);
+// 1% is about twice that. This covers first reads only: the second stat read and
+// the status read of sample() keep their own handling.
+const AFFECTED_ROUNDS_PERCENT = 1;
 const LIFETIME_MS = 18 * 60_000; // readiness (5m) + walk step (12m) + cleanup
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const key = (p) => `${p.pid}:${p.start}`;
@@ -19,7 +26,8 @@ const REASON_CODES = new Set([...Object.keys(constants.errno), "parse-null", "sc
 
 /**
  * @typedef {{ pid: number, ppid: number, group: number, start: number, state: string }} ProcStatRow
- * @typedef {{ site: string, code: string, pid: number | null, owned: boolean | null }} ReadErrorReason
+ * @typedef {{ field: "layout" | "pid" | "state" | "ppid" | "group" | "start", text: string | null }} RejectedStatField
+ * @typedef {{ site: string, code: string, pid: number | null, owned: boolean | null, rejected?: RejectedStatField }} ReadErrorReason
  * @typedef {{
  *   samples: number,
  *   firstSampleAtMs: number | null,
@@ -28,6 +36,9 @@ const REASON_CODES = new Set([...Object.keys(constants.errno), "parse-null", "sc
  *   maxScanDurationMs: number,
  *   readErrors: number,
  *   outsideTreeReadErrors: number,
+ *   unreadableFirstReads: number,
+ *   rounds: number,
+ *   affectedRounds: number,
  *   readErrorReasons: ReadErrorReason[],
  *   omittedReadErrorReasons: number,
  *   exitRaces: number,
@@ -61,6 +72,29 @@ export function parseProcStat(text) {
     ? { pid, ppid, group, start, state } : null;
 }
 
+/**
+ * Names the first field parseProcStat rejects. Its text is given only when it is
+ * a plain number: any other text could be a piece of a command name. A cut-off
+ * record is named "layout" without a text, because its last ") " can stand inside
+ * the command name. A complete record has 50 fields after the name and ends with
+ * a line break (proc_pid_stat(5)); no command name is long enough to hold them.
+ * @returns {RejectedStatField}
+ */
+export function rejectedStatField(text) {
+  const end = text.lastIndexOf(") ");
+  const fields = text.slice(end + 2).trim().split(/\s+/);
+  if (end <= 0 || fields.length < 50 || !text.endsWith("\n")) return { field: "layout", text: null };
+  const rejected = (field, value) => ({ field, text: /^-?\d{1,20}$/.test(value) ? value : null });
+  const pid = text.slice(0, text.indexOf(" "));
+  if (!Number.isSafeInteger(Number(pid)) || Number(pid) <= 0) return rejected("pid", pid);
+  if (!/^[A-Za-z]$/.test(fields[0])) return rejected("state", fields[0]);
+  for (const [field, index] of /** @type {const} */ ([["ppid", 1], ["group", 2], ["start", 19]])) {
+    if (!Number.isSafeInteger(Number(fields[index])) || Number(fields[index]) < 0) return rejected(field, fields[index]);
+  }
+  // Every field is readable, so the record named another process than the one asked for.
+  return rejected("pid", pid);
+}
+
 export function selectOwned(rows, group, known) {
   // A live, previously observed identity anchors group ownership even after the
   // leader exits. Never signal a newly reused group/PID on its number alone.
@@ -77,15 +111,15 @@ export function selectOwned(rows, group, known) {
 /** @returns {SamplerPeak} */
 export function createPeak() {
   return { samples: 0, firstSampleAtMs: null, lastSampleAtMs: null, maxSampleGapMs: 0, maxScanDurationMs: 0,
-    readErrors: 0, outsideTreeReadErrors: 0, readErrorReasons: [], omittedReadErrorReasons: 0,
+    readErrors: 0, outsideTreeReadErrors: 0, unreadableFirstReads: 0, rounds: 0, affectedRounds: 0, readErrorReasons: [], omittedReadErrorReasons: 0,
     exitRaces: 0, emptySamples: 0, sampledProcessTreePeakBytes: null, lowestRunnerMemAvailableBytes: null,
     largestObservedProcessHwmBytes: null, observedProcessHwmSumBytes: null, observedProcessCount: 0, highWaters: {} };
 }
 
-function readError(peak, site, code, pid = null, owned = null) {
+function readError(peak, site, code, pid = null, owned = null, rejected = null) {
   // No exception message, path, command or environment can reach the reading.
   const safeCode = REASON_CODES.has(code) ? code : "unknown";
-  const reason = { site, code: safeCode, pid: Number.isSafeInteger(pid) && pid > 0 ? pid : null, owned };
+  const reason = { site, code: safeCode, pid: Number.isSafeInteger(pid) && pid > 0 ? pid : null, owned, ...(rejected ? { rejected } : {}) };
   // Only an inventory error with positive exclusion proof is non-invalidating.
   // Listing, owned reads, meminfo and teardown always stay conservative.
   if (site === "stat-scan" && owned === false) peak.outsideTreeReadErrors++;
@@ -121,7 +155,10 @@ export function publicPeak(peak) {
 }
 
 export function readingUnderLimit(peak) {
-  if (!peak.samples || peak.readErrors) return null;
+  // Only an unreadable first read is tolerated, and only in a few rounds. Every
+  // other read error leaves the run without a verdict.
+  if (!peak.samples || peak.readErrors !== peak.unreadableFirstReads) return null;
+  if (peak.affectedRounds * 100 > peak.rounds * AFFECTED_ROUNDS_PERCENT) return null;
   // The observed sum is intentionally separate: it is NOT a simultaneous peak.
   return peak.sampledProcessTreePeakBytes < LIMIT_BYTES;
 }
@@ -212,10 +249,13 @@ export function readRows(peak, io = sampleIo, ownership = {}) {
     }
     try {
       let code;
+      let rejected = null;
       try {
-        const row = parseProcStat(reader.read());
+        const text = reader.read();
+        const row = parseProcStat(text);
         if (row && row.pid === Number(name)) { rows.push(row); continue; }
         code = "parse-null";
+        rejected = rejectedStatField(text);
       } catch (error) {
         if (error.code === "ENOENT" || error.code === "ESRCH") continue;
         code = error.code;
@@ -226,11 +266,17 @@ export function readRows(peak, io = sampleIo, ownership = {}) {
       // path-only injected reader cannot establish this identity and stays unknown.
       let recovered = null;
       if (io.openStat) {
-        try { recovered = parseProcStat(reader.read()); } catch { /* Unknown remains invalidating. */ }
+        try { recovered = parseProcStat(reader.read()); }
+        catch (error) {
+          // One failure keeps one reason. A real read error outranks an unreadable
+          // text, which is tolerated. A process that is gone now adds nothing: its
+          // first read still counts.
+          if (code === "parse-null" && error.code !== "ENOENT" && error.code !== "ESRCH") { code = error.code; rejected = null; }
+        }
       }
       if (recovered?.pid !== Number(name)) recovered = null;
       if (recovered) rows.push(recovered);
-      failures.push({ pid: Number(name), code, recovered });
+      failures.push({ pid: Number(name), code, recovered, rejected });
     } finally {
       try { reader.close(); }
       catch (error) { readError(peak, "stat-close", error.code, Number(name)); complete = false; }
@@ -238,8 +284,11 @@ export function readRows(peak, io = sampleIo, ownership = {}) {
   }
   for (const failure of failures) {
     const owned = errorOwnership(failure.recovered, rows, ownership);
-    readError(peak, "stat-scan", failure.code, failure.pid, owned);
-    if (owned !== false) complete = false;
+    readError(peak, "stat-scan", failure.code, failure.pid, owned, failure.rejected);
+    if (owned !== false) {
+      complete = false;
+      if (failure.code === "parse-null") peak.unreadableFirstReads++;
+    }
   }
   return { rows, complete };
 }
@@ -253,6 +302,8 @@ export function readRows(peak, io = sampleIo, ownership = {}) {
  */
 export function sample(state, known, io = sampleIo) {
   const started = io.now();
+  const unreadableBefore = state.peak.unreadableFirstReads;
+  state.peak.rounds++;
   let inventory = { rows: [], complete: false };
   try {
     inventory = readRows(state.peak, io, { group: state.group, known });
@@ -286,6 +337,7 @@ export function sample(state, known, io = sampleIo) {
     } catch (error) { readError(state.peak, "meminfo", error.code); }
     recordPeak(state.peak, readings, io.now(), availableBytes);
   } catch (error) { readError(state.peak, "sample", error.code); }
+  if (state.peak.unreadableFirstReads > unreadableBefore) state.peak.affectedRounds++;
   state.peak.maxScanDurationMs = Math.max(state.peak.maxScanDurationMs, io.now() - started);
   state.known = [...known];
   return inventory;

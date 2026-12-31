@@ -1373,3 +1373,27 @@ describe("public catalog reads are bounded (cinatra#2539)", () => {
     expect((init.signal as AbortSignal).aborted).toBe(false);
   });
 });
+
+describe("the declared license of the public detail", () => {
+  it.each([
+    ["a declared one", { license: "MIT" }, "MIT"],
+    ["none declared", { license: null }, null],
+    ["an empty text", { license: " " }, null],
+    ["another type", { license: 7 }, null],
+    ["an answer without the field", {}, null],
+  ])("maps %s", async (_case, wire, expected) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ name: "@vendor/x", ...wire }), { status: 200 })),
+    );
+    try {
+      const out = await fetchPublicMarketplaceExtensionDetail(
+        { packageName: "@vendor/x" },
+        { baseUrl: "https://mk.test" },
+      );
+      expect(out.license).toBe(expected);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

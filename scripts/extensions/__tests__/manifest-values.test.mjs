@@ -19,6 +19,7 @@ import { CONNECTOR_ACCESS_SCOPES, connectorAccessSlugFromPackageName, parseConne
 import { planDependencyInstall } from "../../../src/lib/extension-dependency-plan";
 import { preflightExtensionMigrationsFromStore } from "../../../src/lib/extension-migration-host";
 import { readKindRoleFindingsFromStore } from "../../../src/lib/extension-kind-role-install-gate";
+import { computeSkillPackagingSignals } from "../../../src/lib/skill-packaging-install-gate";
 
 // The real function, with a count of its calls.
 vi.mock("../../../packages/extensions/check/src/manifest-values.mjs", async (importOriginal) => {
@@ -35,7 +36,8 @@ const FOLDER = "manifest.migrations-folder-invalid";
 const FIXED = "manifest.connector-fixed-scope";
 const START = "manifest.connector-start-file-missing";
 const VISIBILITY = "manifest.connector-visibility";
-const NEW = [IDENTITY, AGENTS, GIT, ACCESS, RETIRED, FOLDER, FIXED, START, VISIBILITY];
+const SKILL = "manifest.skill-not-in-package";
+const NEW = [IDENTITY, AGENTS, GIT, ACCESS, RETIRED, FOLDER, FIXED, START, VISIBILITY, SKILL];
 const [FIXED_SLUG] = Object.keys(PROTECTED_CONNECTOR_SLUGS);
 const TIMEOUT = 60_000;
 const sdkRoot = fileURLToPath(new URL("../../../", import.meta.url));
@@ -47,10 +49,14 @@ afterAll(() => {
   for (const t of temps) rmSync(t, { recursive: true, force: true });
 });
 
-const packageOf = ({ pkg = {}, cinatra = {}, kind = "connector", config = CONFIG, files = {} } = {}) => ({
-  "package.json": JSON.stringify({ name: NAME, version: "0.1.0", license: "MIT", files: ["src", "cinatra"], cinatra: { kind, apiVersion: "cinatra.ai/v1", ...(kind === "connector" ? { serverEntry: "./src/index.ts" } : {}), ...cinatra }, ...pkg }),
+const SKILL_FILE = "skills/sample/SKILL.md";
+const SKILL_TEXT = "---\nname: sample\ndescription: Say what is made up.\n---\n\n# Sample\n";
+/** A made-up package. One of kind skill holds a skill, unless `skill` is false. */
+const packageOf = ({ pkg = {}, cinatra = {}, kind = "connector", config = CONFIG, files = {}, skill = kind === "skill" } = {}) => ({
+  "package.json": JSON.stringify({ name: NAME, version: "0.1.0", license: "MIT", files: ["src", "cinatra", "skills"], cinatra: { kind, apiVersion: "cinatra.ai/v1", ...(kind === "connector" ? { serverEntry: "./src/index.ts" } : {}), ...cinatra }, ...pkg }),
   "src/index.ts": "export const made = 1;\n",
   ...(config === null ? {} : { "cinatra/config.json": typeof config === "string" ? config : JSON.stringify(config) }),
+  ...(skill ? { [SKILL_FILE]: SKILL_TEXT } : {}),
   ...files,
 });
 
@@ -89,6 +95,7 @@ describe.each([["file list", listed], ["repository check", gate]])("%s: each rul
     ["another scope than the fixed one", { pkg: { name: `@example-org/${FIXED_SLUG}-connector` } }, one(FIXED, "cinatra/config.json"), 'must be {"only":"admin"}, and it is {"default":"user"}'],
     ["a connector without a start file", { cinatra: { serverEntry: undefined } }, one(START), "the connector names no start file"],
     ["a connector with a scope in package.json", { cinatra: { visibility: "admin" } }, one(VISIBILITY), 'cinatra.visibility is "admin"'],
+    ["a skill package without a skill", { kind: "skill", skill: false }, one(SKILL), "must ship exactly one skill bundle (found 0)"],
     ["nothing wrong", {}, []],
   ])("%s", (_name, parts, expected, says = "") => {
     const found = check(packageOf(parts));
@@ -560,6 +567,61 @@ describe("cinatra.visibility", () => {
 
   it.each(["agent", "artifact", "skill"])("is not judged by this rule for kind %s", (kind) => {
     expect(ofNew(listed(packageOf({ kind, cinatra: { visibility: "admin" } })))).toEqual([]);
+  });
+});
+
+describe("the skill of a skill package", () => {
+  const holding = (paths, more = {}) => packageOf({ kind: "skill", skill: false, files: Object.fromEntries(paths.map((path) => [path, SKILL_TEXT])), ...more });
+  /** What the installation refuses about the package as a whole and about its stray files. */
+  const installation = async (files) => {
+    const { violations } = await computeSkillPackagingSignals(onDisk(files), { allowlistPolicy: { entries: [] }, ledger: { exceptions: [] }, legacyEmbeddedSkillKeys: new Set() });
+    return violations.filter((v) => v.code === "not-exactly-one-bundle").map((v) => v.message);
+  };
+
+  it.each([
+    ["no SKILL.md", []],
+    ["a SKILL.md at the root only", ["SKILL.md"]],
+    ["a SKILL.md beside the folders of skills only", ["skills/SKILL.md"]],
+    ["a SKILL.md one folder too deep only", ["skills/a/b/SKILL.md"]],
+    ["a SKILL.md in another folder only", ["src/skills/a/SKILL.md"]],
+    ["a file with a longer name only", ["skills/a/SKILL.md.txt"]],
+    ["a file in other capitals only", ["skills/a/skill.md"]],
+  ])("is missing with %s, and an installation refuses the package with the same sentence", async (_, paths) => {
+    const files = holding(paths);
+    const found = listed(files).filter((f) => NEW.includes(f.rule));
+    expect(ofNew(found)).toEqual(one(SKILL));
+    const [refusal] = await installation(files);
+    expect(refusal).toContain('a kind:"skill" extension must ship EXACTLY ONE skill bundle (found 0)');
+    expect(found[0].detail).toBe(`${NAME}: a kind:"skill" extension must ship exactly one skill bundle (found 0). No file of the package is skills/<name>/SKILL.md. Put the skill there, and publish the folder skills.`);
+  });
+
+  it("is there with one, and an installation does not miss it", async () => {
+    const files = holding([SKILL_FILE]);
+    expect(ofNew(listed(files))).toEqual([]);
+    expect(await installation(files)).toEqual([]);
+  });
+
+  it("a second skill, a stray SKILL.md and an empty file are not judged by this rule", () => {
+    expect(ofNew(listed(holding([SKILL_FILE, "skills/other/SKILL.md", "SKILL.md"])))).toEqual([]);
+    expect(ofNew(listed(packageOf({ kind: "skill", files: { [SKILL_FILE]: "" } })))).toEqual([]);
+  });
+
+  it("the check of a repository reads the files that npm publishes", () => {
+    expect(ofNew(gate(holding([SKILL_FILE])))).toEqual([]);
+    expect(ofNew(gate(holding([SKILL_FILE], { pkg: { files: ["src", "cinatra"] } })))).toEqual(one(SKILL));
+  }, TIMEOUT);
+
+  it("a package without a name is told so without one", () => {
+    const [, found] = listed(holding([], { pkg: { name: undefined } })).filter((f) => NEW.includes(f.rule));
+    expect(found.detail).toMatch(/^the package: a kind:"skill" extension must ship/);
+  });
+
+  it.each(["agent", "artifact", "connector"])("is not asked of kind %s", (kind) => {
+    expect(ofNew(listed(packageOf({ kind })))).toEqual([]);
+  });
+
+  it("is asked by the kind the caller accepted the package as", () => {
+    expect(ofNew(listed(packageOf({ kind: "agent" }), { expectedKind: "skill" }))).toEqual(one(SKILL));
   });
 });
 

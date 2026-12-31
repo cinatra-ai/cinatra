@@ -52,6 +52,9 @@ export const FIXES = Object.freeze({
   "flow.environment-placeholder": "Keep only {{CINATRA_BASE_URL}} as an environment placeholder. Pass other values as flow inputs such as {{name}}. An input written in all capitals as {{NAME}} still counts as an environment placeholder.",
   "flow.catch-node-or-reserved-name": "Remove runtime catch nodes. To allow a step to fail, declare metadata.cinatra.optional on the step. Rename ids and component keys that start with cinatra_optional_.",
   "flow.model-step-data-as-text": "In cinatra/oas.json, write the data of the named step as an object instead of one text. Write the provider and the capability it needs in its cinatra_llm settings without a template. A template can stand in the other values.",
+  "flow.model-step-without-model": "In cinatra/oas.json, write the data of the named step as an object and add cinatra_llm to it, an object with the preferredProvider, the preferredModel and any capabilityRequired that metadata.cinatra.llm of the flow states.",
+  "flow.model-step-without-toolboxes": "In cinatra/oas.json, write the data of the named step as an object and add toolbox_ids to it, a list of the toolboxes that metadata.cinatra.toolboxes of the flow names.",
+  "flow.step-tools-invalid": "In cinatra/oas.json, keep metadata.cinatra.tools only on steps that call the model, as a list of different tool names in lower case without blanks, and give each of these steps its own id. Remove it from every other step.",
   "flow.model-step-not-read": "In cinatra/oas.json, move the named step into the $referenced_components at the top of the file and reference it with $component_ref.",
   "flow.visible-input-not-asked": "In cinatra/oas.json, put the start step in the $referenced_components at the top of the file, point start_node to it with $component_ref and list the named input in metadata.cinatra.required on that step. Or give the input a default in the inputs of both the flow and the start step.",
   "flow.review-targets-not-supplied": "In cinatra/oas.json, make the named review step an InputMessageNode in the $referenced_components at the top of the file and list it in the nodes of the flow with $component_ref. Declare its targets input in the inputs of both the flow and the start step in $referenced_components, or in the inputs of the review step with metadata.cinatra.surfaceGateInputs set to true on that step.",
@@ -138,6 +141,7 @@ export const FIXES = Object.freeze({
   "manifest.connector-fixed-scope": "In cinatra/config.json declare the fixed scope that the finding names, in access.scope.only and without access.scope.default.",
   "manifest.connector-start-file-missing": 'Name the start file of the connector in cinatra.serverEntry. Only a connector that comes with the image of the application declares cinatra.uiSurface "bundled-react" instead.',
   "manifest.connector-visibility": "Remove cinatra.visibility from package.json and declare the scope of the connector in cinatra/config.json.",
+  "manifest.skill-not-in-package": "Put the skill at skills/<name>/SKILL.md, and include the folder skills in the published files.",
   "manifest.connector-connection-fields": "Follow the stated format or omit the invalid field, including the whole category if necessary. For setup pages keep a valid settingsOwner such as person.",
   "manifest.connector-settings-owner-advisory": "Declare who owns the settings in cinatra.settingsOwner, for example person.",
   "manifest.webhooks-shape": "List one or more objects in cinatra.webhooks.hooks with distinct kebab-case ids, handler paths like ./src/post and factory identifiers.",
@@ -226,8 +230,8 @@ function nonblank(value, otherwise) {
 function entry(finding) {
   const rule = nonblank(field(finding, "rule"), "unknown");
   const level = field(finding, "severity");
-  // This rule's file field is a key of path and specifier, not a file; its message names both.
-  const file = rule === "imports.sharing-panels-in-extension" ? undefined : field(finding, "file");
+  // This rule's file field is a key of path and specifier, not a file; its path stands in sourceFile.
+  const file = field(finding, rule === "imports.sharing-panels-in-extension" ? "sourceFile" : "file");
   const line = field(finding, "line");
   return {
     rule,
