@@ -70,16 +70,41 @@ const DETAIL: MarketplaceDetailView = {
   vendor: { name: SEEDED_MODAL_FIXTURE.vendorName, slug: "cinatra-fixtures", storeUrl: null },
 };
 
+/** The same listing with five reviews, for the stars, the average and the bars of the Reviews tab. */
+const DETAIL_WITH_REVIEWS: MarketplaceDetailView = {
+  ...DETAIL,
+  ratingSummary: { average: 4.4, total: 5, counts: { "1": 0, "2": 0, "3": 1, "4": 1, "5": 3 } },
+  reviews: [
+    { author: "Dana Weber", verifiedOwner: true, date: "2026-06-24T09:00:00.000Z", rating: 5, text: "Sends each signal to the right agent. The setup took ten minutes." },
+    { author: "Priya Nair", verifiedOwner: true, date: "2026-06-18T09:00:00.000Z", rating: 5, text: "Reliable, and the log shows where a signal went." },
+    { author: "Jonas Keller", verifiedOwner: false, date: "2026-06-11T09:00:00.000Z", rating: 4, text: "Works well. More filters would help." },
+    { author: "Amara Osei", verifiedOwner: false, date: "2026-05-30T09:00:00.000Z", rating: 5, text: "It replaced three scripts of ours." },
+    { author: "Luis Romero", verifiedOwner: true, date: "2026-05-12T09:00:00.000Z", rating: 3, text: "Good for simple routes. Long chains need care." },
+  ],
+};
+
 export function DetailModalConformanceFixture() {
   return (
     <div data-surface-id="extension-detail-modal" className="w-40">
-      <MarketplaceDetailModal
-        card={CARD}
-        loadDetail={async (): Promise<MarketplaceDetailLoadResult> => ({
-          ok: true,
-          detail: DETAIL,
-        })}
-      />
+      <DetailModal detail={DETAIL} />
     </div>
+  );
+}
+
+/** No surface of its own: the drawn surface is the mount above. */
+export function DetailModalWithReviewsFixture() {
+  return (
+    <div data-fixture="extension-detail-modal-reviews" className="w-40">
+      <DetailModal detail={DETAIL_WITH_REVIEWS} />
+    </div>
+  );
+}
+
+function DetailModal({ detail }: { detail: MarketplaceDetailView }) {
+  return (
+    <MarketplaceDetailModal
+      card={CARD}
+      loadDetail={async (): Promise<MarketplaceDetailLoadResult> => ({ ok: true, detail })}
+    />
   );
 }
