@@ -4,7 +4,7 @@
 // reads the values the rules compare with from the SDK source files, and asks
 // npm which files the published package holds.
 
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
@@ -500,10 +500,13 @@ export const PACKLIST_RUN_TIMEOUT_MS = 60_000;
 export const PACKLIST_RUN_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 export const PACKLIST_RUN_ARGS = Object.freeze(["pack", "--ignore-scripts", "--location=global"]);
 
+// The programs of the read: npm starts node, and tar starts gzip.
+const PROGRAMS = ["npm", "node", "tar", "gzip"];
+
 /**
  * The absolute entries of PATH, each as the real folder it names now. An entry is left out when
  * its folder does not exist or has the separator of PATH in its name, or when a folder or a
- * link on the way to it lies in `pkgDir`.
+ * link on the way to it, or to one of the PROGRAMS in it, lies in `pkgDir`.
  */
 function programFolders(pkgDir) {
   const root = realpathSync(pkgDir);
@@ -518,12 +521,27 @@ function programFolders(pkgDir) {
   const folders = (process.env.PATH ?? "").split(delimiter).flatMap((entry) => {
     try {
       const folder = realpathSync(entry);
-      return isAbsolute(entry) && !folder.includes(delimiter) && !passesPackage(resolve(entry)) ? [folder] : [];
+      const places = [resolve(entry), ...PROGRAMS.map((name) => join(folder, name)).filter((file) => existsSync(file))];
+      return isAbsolute(entry) && !folder.includes(delimiter) && !places.some(passesPackage) ? [folder] : [];
     } catch {
       return [];
     }
   });
   return folders.join(delimiter);
+}
+
+/** The real path of the program `name` in the folders `path` (`programFolders`). */
+function programPath(name, path) {
+  const file = path.split(delimiter).map((folder) => join(folder, name)).find((candidate) => {
+    try {
+      accessSync(candidate, constants.X_OK);
+      return statSync(candidate).isFile();
+    } catch {
+      return false;
+    }
+  });
+  if (file === undefined) throw new Error(`PATH holds no program ${name} outside the package`);
+  return realpathSync(file);
 }
 
 /** The whole environment of the packlist run of `pkgDir`; `home` is a fresh, empty folder. */
@@ -603,7 +621,7 @@ function packedFiles(home, run) {
 }
 
 /** Does package.json of the folder `pkgDir` declare a script `prepare`? The file was read before (`packlistRunRefusal`). */
-const declaresPrepare = (pkgDir) => Boolean(JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")).scripts?.prepare);
+const declaresPrepare = (pkgDir) => JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")).scripts?.prepare !== undefined;
 
 /** @param {{ timeoutMs?: number }} [options] */
 export function resolvePacklist(pkgDir, { timeoutMs = PACKLIST_RUN_TIMEOUT_MS } = {}) {
@@ -618,7 +636,8 @@ export function resolvePacklist(pkgDir, { timeoutMs = PACKLIST_RUN_TIMEOUT_MS } 
     // --ignore-scripts: never execute lifecycle scripts from a package this
     // checker is merely INSPECTING (see checkPacklist's note).
     const run = (program, args, cwd) =>
-      execFileSync(program, args, {
+      execFileSync(programPath(program, env.PATH), args, {
+        argv0: program,
         cwd,
         env,
         encoding: "utf8",

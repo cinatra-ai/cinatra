@@ -6,7 +6,7 @@
 // PATH inside each test's temp folder, so no real package manager is needed;
 // a few cases also run the real one when it is installed.
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
@@ -418,10 +418,17 @@ describe("the file list read runs no package script", () => {
 
   it.each(["11.0.0", "12.1.0"])("npm %s makes it", (version) => {
     const npm = fakeNpm({ ships: ["package.json"], version });
-    expect(resolvePacklist(withScripts("prepare"))).toEqual({ files: ["package.json"], error: null });
+    const dir = withScripts("prepare");
+    expect(resolvePacklist(dir)).toEqual({ files: ["package.json"], error: null });
     // Both runs start in the package folder: a version manager can choose npm by the folder.
-    const [asked, packed] = npm.runs();
-    expect([asked.args[0], packed.args[0], packed.cwd]).toEqual(["--version", "pack", asked.cwd]);
+    expect(npm.runs().map((run) => [run.args[0], run.cwd])).toEqual([["--version", realpathSync(dir)], ["pack", realpathSync(dir)]]);
+  });
+
+  it("an empty prepare is declared too", () => {
+    const npm = fakeNpm({ ships: ["package.json"], version: "10.9.8" });
+    const dir = pkgFolder({ "package.json": JSON.stringify({ name: "made-up", version: "1.0.0", scripts: { prepare: "" } }) });
+    expect(resolvePacklist(dir)).toEqual({ files: null, error: "the list of this package needs npm 11 or newer, not 10.9.8" });
+    expect(npm.runs()).toHaveLength(1);
   });
 });
 
@@ -504,5 +511,52 @@ describe("the programs of the file list read (cinatra#8725)", () => {
     expect(resolvePacklist(dir)).toEqual({ files: ["package.json"], error: null });
     expect(existsSync(join(dir, "made.txt"))).toBe(false);
     expect(npm.runs()[0].env.PATH.split(delimiter)[0]).toBe(process.cwd());
+  });
+
+  // npm starts node, and tar starts gzip, so these two are looked up in PATH as well.
+  it.each(["npm", "node", "tar", "gzip"])("are those of the machine: %s", (program) => {
+    const npm = fakeNpm({ ships: ["package.json"] });
+    const dir = withOwnNpm();
+    writeFileSync(join(dir, "program"), `#!/bin/sh\necho made > "${join(dir, "made.txt")}"\nexit 1\n`);
+    chmodSync(join(dir, "program"), 0o755);
+    const outside = tempDir("packlist-outside-");
+    symlinkSync(join(dir, "program"), join(outside, program));
+    process.env.PATH = `${outside}${delimiter}${process.env.PATH}`;
+    expect(resolvePacklist(dir)).toEqual({ files: ["package.json"], error: null });
+    expect(existsSync(join(dir, "made.txt"))).toBe(false);
+    expect(npm.runs()).toHaveLength(1);
+  });
+
+  it("are started by their real path", () => {
+    fakeNpm({ sleepMs: 30_000 });
+    const real = process.env.PATH.split(delimiter)[0];
+    const links = tempDir("packlist-link-");
+    symlinkSync(join(real, "npm"), join(links, "npm"));
+    process.env.PATH = `${links}${delimiter}${ORIGINAL_PATH}`;
+    expect(resolvePacklist(withOwnNpm(), { timeoutMs: 300 })).toEqual({ files: null, error: `spawnSync ${realpathSync(join(real, "npm"))} ETIMEDOUT` });
+  });
+
+  it("keep their own name, by which a program with many names chooses what it does", () => {
+    const links = tempDir("packlist-link-");
+    symlinkSync("/bin/sh", join(links, "npm"));
+    process.env.PATH = `${links}${delimiter}${ORIGINAL_PATH}`;
+    // The shell finds no script `pack` and begins its message with the name it was started by.
+    const { files, error } = resolvePacklist(pkgFolder({ "package.json": JSON.stringify({ name: "made-up", version: "1.0.0" }) }));
+    expect(files).toBeNull();
+    expect(error).toMatch(/^npm: .*pack/m);
+  });
+
+  it("are looked for past a folder and a file that is no program, and are named when there is none", () => {
+    const npm = fakeNpm({ ships: ["package.json"] });
+    const folder = tempDir("packlist-none-");
+    mkdirSync(join(folder, "npm"));
+    const file = tempDir("packlist-none-");
+    writeFileSync(join(file, "npm"), "");
+    process.env.PATH = [folder, file, process.env.PATH].join(delimiter);
+    const dir = withOwnNpm();
+    expect(resolvePacklist(dir)).toEqual({ files: ["package.json"], error: null });
+    expect(npm.runs()).toHaveLength(1);
+    process.env.PATH = [folder, file].join(delimiter);
+    expect(resolvePacklist(dir)).toEqual({ files: null, error: "PATH holds no program npm outside the package" });
   });
 });
