@@ -874,7 +874,7 @@ describe("the text of an answer in its row", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(console, "warn").mockImplementation(() => {});
     mocks.getAssistantThread.mockReturnValue(thread());
-    const found = [];
+    const found: unknown[] = [];
     for (const { name, answers } of READS) {
       const given = [...answers].map((letter, at) => ANSWERS[letter](at + 1));
       mocks.listAssistantTurns.mockReturnValue(given.flatMap(({ status, content }, at) => [
@@ -953,7 +953,7 @@ describe("the text of an answer in its row", () => {
   it("assistant_send stores the text with the end, and a text that is refused never keeps an answer open", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    const found = [];
+    const found: unknown[] = [];
     for (const { name, assistant, refuses = () => false } of ENDS) {
       const steps: string[] = [];
       const rows: Array<Record<string, unknown>> = [];
