@@ -1149,37 +1149,14 @@ export function freezeAssistantThreadAssignmentScopeIfAbsent(threadId: string): 
   }
 }
 
-/** List an org's threads, most-recently-updated first (uses the org index). */
-export function listAssistantThreadsForOrg(orgId: string, limit = 50): AssistantThread[] {
-  ensurePostgresSchema();
-  const schema = schemaIdent();
-  const [res] = runPostgresQueriesSync({
-    connectionString: getPostgresConnectionString(),
-    queries: [
-      {
-        text: `SELECT id, assistant_user_id, owner_user_id, org_id, project_id, team_id, origin, title, context_id, assistant_package, instance_id, title_slug, created_at, updated_at
-               FROM "${schema}"."assistant_threads"
-               WHERE org_id = $1
-               ORDER BY updated_at DESC, id
-               LIMIT $2`,
-        values: [orgId, limit],
-      },
-    ],
-  });
-  return (res?.rows ?? []).map((r) => mapAssistantThreadRow(r as Record<string, unknown>));
-}
-
-/** List the org threads VISIBLE TO one non-admin actor, most-recently-updated
- *  first: personally owned rows plus rows whose bound assistant principal IS
- *  the actor (the participant axis). The SQL predicate is the store-side twin
- *  of the non-admin branch of `evaluateAssistantThreadAccess`
- *  (src/lib/assistant-thread-access.ts) so a page of `limit` rows can never be
- *  crowded out by newer rows the actor may not see (cinatra#1037 P5.5; codex
- *  round-1 #1). Callers still re-apply the pure decision per row —
- *  defense-in-depth against predicate drift. */
+/** List the org threads VISIBLE TO one actor, most-recently-updated first: personally
+ *  owned rows, rows whose bound assistant principal IS the actor (the participant axis)
+ *  and, for a platform admin, rows without an owner. The predicate stands in the query so
+ *  a page of `limit` rows is never crowded out by newer rows the actor may not see
+ *  (cinatra#1037 P5.5). The caller asks `evaluateChatThreadAccess` about each row. */
 export function listAssistantThreadsForOrgVisibleTo(
   orgId: string,
-  actorUserId: string,
+  actor: { userId: string; isPlatformAdmin: boolean },
   limit = 50,
 ): AssistantThread[] {
   ensurePostgresSchema();
@@ -1191,10 +1168,10 @@ export function listAssistantThreadsForOrgVisibleTo(
         text: `SELECT id, assistant_user_id, owner_user_id, org_id, project_id, team_id, origin, title, context_id, assistant_package, instance_id, title_slug, created_at, updated_at
                FROM "${schema}"."assistant_threads"
                WHERE org_id = $1
-                 AND (owner_user_id = $2 OR assistant_user_id = $2)
+                 AND (owner_user_id = $2 OR assistant_user_id = $2 OR ($3::boolean AND owner_user_id IS NULL))
                ORDER BY updated_at DESC, id
-               LIMIT $3`,
-        values: [orgId, actorUserId, limit],
+               LIMIT $4`,
+        values: [orgId, actor.userId, actor.isPlatformAdmin, limit],
       },
     ],
   });
