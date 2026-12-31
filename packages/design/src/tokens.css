@@ -35,10 +35,10 @@
  * the document in the frame's mode.
  *
  * The retro blocks keep the class names `.cinatra` and `.dark` in their
- * selector lists. The application no longer sets them on the root; they are
- * the scope names the token pin, the snapshot, the source gate and the
- * brand-colour generator read the retro blocks by, and the review island's
- * frame still carries them.
+ * selector lists. The application sets them nowhere, the review island's
+ * frame included (cinatra#7928); they are the scope names the token pin, the
+ * snapshot, the source gate and the brand-colour generator read the retro
+ * blocks by.
  *
  * GENERATED NEUTRAL BLOCKS (cinatra#5876). The declarations of the two
  * neutral blocks are written by `scripts/design/generate-pack-tokens.mjs`

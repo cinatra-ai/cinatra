@@ -1452,25 +1452,16 @@ export function useLifecycleCardFrame(): LifecycleCardFrame | null {
 // document, every document declares its palette the same way, and the widget is
 // simply the host where the declaration was never being read.
 
-/** The two palettes the app paints in. `light` is the app's `cinatra` palette. */
+/** The two palettes the app paints in. */
 export type LifecycleColorScheme = "light" | "dark";
 
 /** The root attribute that carries the resolved mode (cinatra#4727): the
  *  app's theme provider writes `data-mode="light|dark"` on the document root. */
 const MODE_ATTRIBUTE = "data-mode";
 
-/** The legacy class each palette is painted with — the `.cinatra` / `.dark`
- *  token blocks in the design package. Kept on the root in step with the mode
- *  until #4728 migrates those blocks; read here as the fallback for a root
- *  that declares a class and no mode. */
-const PALETTE_CLASS: Record<LifecycleColorScheme, string> = {
-  light: "cinatra",
-  dark: "dark",
-};
-
 /**
- * The palette a document root is painting: its `data-mode` first, its legacy
- * class list when no mode is declared.
+ * The palette a document root is painting: its `data-mode`, and nothing else
+ * (cinatra#7928).
  *
  * Pure, and the ONLY rule this mechanism has. The declaration on the root IS
  * the palette, whoever wrote it — the app's theme provider on every shipped
@@ -1481,14 +1472,11 @@ const PALETTE_CLASS: Record<LifecycleColorScheme, string> = {
  * it stood before this mechanism existed.
  */
 export function colorSchemeOfRoot(
-  root: { classList: DOMTokenList; getAttribute(name: string): string | null } | null | undefined,
+  root: { getAttribute(name: string): string | null } | null | undefined,
 ): LifecycleColorScheme | null {
   if (!root) return null;
   const mode = root.getAttribute(MODE_ATTRIBUTE);
-  if (mode === "dark" || mode === "light") return mode;
-  if (root.classList.contains(PALETTE_CLASS.dark)) return "dark";
-  if (root.classList.contains(PALETTE_CLASS.light)) return "light";
-  return null;
+  return mode === "dark" || mode === "light" ? mode : null;
 }
 
 function subscribeToHostPalette(onChange: () => void): () => void {
@@ -1498,7 +1486,7 @@ function subscribeToHostPalette(onChange: () => void): () => void {
   const observer = new MutationObserver(onChange);
   observer.observe(document.documentElement, {
     attributes: true,
-    attributeFilter: [MODE_ATTRIBUTE, "class"],
+    attributeFilter: [MODE_ATTRIBUTE],
   });
   return () => observer.disconnect();
 }
