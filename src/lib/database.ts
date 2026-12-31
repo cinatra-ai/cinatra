@@ -882,7 +882,7 @@ export function deleteConnectorConfig(connectorId: string) {
 // (e.g. `ext:<pkg>:` settings or `ext-secret:<pkg>:` secrets for an uninstalled
 // extension, across all orgs). Evicts matching cache entries. The underlying
 // query escapes LIKE wildcards in the prefix so it can only ever match the
-// literal prefix. Returns nothing — callers treat teardown as best-effort.
+// literal prefix. Returns nothing, and throws when the deletion fails.
 export function deleteConnectorConfigByPrefix(connectorIdPrefix: string) {
   const cacheKeyPrefix = `connector_config:${connectorIdPrefix}`;
   deleteMetadataByPrefixInternal(cacheKeyPrefix);
