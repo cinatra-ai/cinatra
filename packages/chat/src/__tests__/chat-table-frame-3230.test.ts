@@ -159,7 +159,9 @@ describe("chat table renderer — the frame carries only what the drawing gives 
   it("6. a column of linked numbers is right-aligned, whatever page the links open (cinatra#5375)", () => {
     for (const path of ["/campaigns/1", "/things/1"]) {
       const frame = frameOf(["| Item | Count |", "| --- | --- |", `| a | [12](${path}) |`, `| b | [7](${path}) |`].join("\n"));
-      for (const td of bodyCells(frame, 1)) {
+      const cells = bodyCells(frame, 1);
+      expect(cells).toHaveLength(2);
+      for (const td of cells) {
         expect(td.querySelector("a")?.getAttribute("href")).toBe(path);
         expect(td.classList.contains(RIGHT)).toBe(true);
       }

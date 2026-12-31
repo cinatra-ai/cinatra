@@ -242,7 +242,7 @@ export function createCoreMarked(hooks: CoreMarkedHooks) {
           .map((cells, rowIndex) => {
             // audit-allow: markdown-content
             const tds = cells
-              .map((c, col) => `<td class="border-b border-line px-4 py-3 text-sm text-foreground${rightAligned[col] ? " text-right" : ""}">${c.replace(/([^\n]) • /g, "$1<br>• ")}</td>`)
+              .map((c, col) => `<td class="border-b border-line px-4 py-3 text-sm text-foreground${rightAligned[col] ? " text-right" : ""}">${c.replace(/<[^>]*>|(?<=[^\n]) • /g, (part) => (part[0] === "<" ? part : "<br>• "))}</td>`)
               .join("");
             // audit-allow: markdown-content
             return `<tr data-chat-table-row="${rowIndex}" class="${rowIndex >= pageSize ? "hidden" : ""}">${tds}</tr>`;

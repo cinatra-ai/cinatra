@@ -27,24 +27,37 @@ function renderMath(src: string, displayMode: boolean): string {
   }
 }
 
+/** A placeholder name that the text does not hold, so nothing written is taken for one. */
+export function unusedMark(name: string, text: string): string {
+  let n = 0;
+  while (text.includes(`%%${name}${n}`)) n += 1;
+  return `${name}${n}`;
+}
+
 /**
  * Preprocess text by replacing math fragments with placeholders and returning
  * a restoration map. Intended to run BEFORE marked parses the text.
+ * `restoreKept` puts back what the caller took out of the text, for a formula
+ * that holds such a part.
  */
-export function preprocessMath(text: string): { text: string; placeholders: MathMap } {
+export function preprocessMath(
+  text: string,
+  mark = "MATH",
+  restoreKept: (src: string) => string = (src) => src,
+): { text: string; placeholders: MathMap } {
   const placeholders: MathMap = new Map();
   let i = 0;
 
   // Display math first (greedier marker), so $$ does not interfere with $ inline.
   let result = text.replace(DISPLAY_RE, (_m, src) => {
-    const key = `%%MATH_BLOCK_${i++}%%`;
-    placeholders.set(key, `<div class="my-3 overflow-x-auto">${renderMath(src.trim(), true)}</div>`);
+    const key = `%%${mark}_BLOCK_${i++}%%`;
+    placeholders.set(key, `<div class="my-3 overflow-x-auto">${renderMath(restoreKept(src).trim(), true)}</div>`);
     return key;
   });
 
   result = result.replace(INLINE_RE, (_m, pre: string, src: string) => {
-    const key = `%%MATH_INLINE_${i++}%%`;
-    placeholders.set(key, renderMath(src.trim(), false));
+    const key = `%%${mark}_INLINE_${i++}%%`;
+    placeholders.set(key, renderMath(restoreKept(src).trim(), false));
     return `${pre}${key}`;
   });
 

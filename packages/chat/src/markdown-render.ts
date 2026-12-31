@@ -7,7 +7,7 @@
 // prompt-injectable, tool output is remote-controlled, and stored/shared
 // threads replay arbitrary past content — so every interpolation here must
 // escape text and scheme-allowlist URLs.
-import { type Tokens } from "marked";
+import { Tokenizer, type Tokens } from "marked";
 // THE RENDERER ITSELF MOVED (cinatra#2934, W5c). The per-run prompt window has
 // to draw the same assistant prose /chat draws, and `@cinatra-ai/chat` depends
 // on `@cinatra-ai/agents` — so the shared half lives one package DOWN, where
@@ -30,7 +30,7 @@ export {
   resolveColumnRightAligned,
 } from "@cinatra-ai/agents/markdown-render-core";
 import { getHighlightedSync, type ThemeName } from "./syntax-highlight";
-import { preprocessMath, restoreMath } from "./math-render";
+import { preprocessMath, restoreMath, unusedMark } from "./math-render";
 // The chart PAYLOAD schema + validator are host-owned and live in the shared
 // protocol contract (epic #1620 AC2); the `chart` renderable-view COMPONENT is
 // extension-provided (@cinatra-ai/chart-artifact via the generated cinatra.views
@@ -69,6 +69,67 @@ function createMarkedInstance(theme: ThemeName = "github-light", appLinksInNewTa
   });
 }
 
+// The address of a link and its title, as markdown writes them: `(address "title")`,
+// with round brackets in the address up to six deep.
+const ADDRESS_CHAR = String.raw`\\[^\s]|[^\s()\\]`;
+const ADDRESS = Array.from({ length: 6 }).reduce<string>(
+  (inner) => String.raw`${ADDRESS_CHAR}|\((?:${inner})*\)`,
+  ADDRESS_CHAR,
+);
+// A title ends at the paragraph's end at the latest.
+const NO_BLANK_LINE = String.raw`(?!\n[ \t]*\n)`;
+const TITLE = [`"(?:X[^"\\\\])*"`, `'(?:X[^'\\\\])*'`, String.raw`\((?:X[^()\\])*\)`]
+  .join("|")
+  .replaceAll("X", String.raw`\\[\s\S]|${NO_BLANK_LINE}`);
+const TARGET = String.raw`(?:<(?:\\.|[^\n<>\\])*>|(?:${ADDRESS})+)(?:(?:[ \t]*\n)?[ \t]*(?<=\s)(?:${TITLE}))?`;
+const LINK_TARGET = String.raw`(?<=\])\(\s*${TARGET}\s*\)`;
+const LINK_TARGET_RE = new RegExp(LINK_TARGET, "g");
+const WEB_OR_MAIL = String.raw`(?:https?:\/\/|mailto:)`;
+// The target of a link or an image, the line of a reference, an address in <>.
+// A line such as `[1]: $$x$$` is a labelled formula: a reference counts only when
+// an address the renderer links (`safeHref`) follows.
+const KEPT_RE = new RegExp(
+  [
+    LINK_TARGET,
+    String.raw`^[ >]*\[[^\]\n]+\]:[ \t]*(?=<?(?:[/#?]|\.\.?\/|${WEB_OR_MAIL}))${TARGET}(?=[ \t]*$)`,
+    String.raw`(?<=<)${WEB_OR_MAIL}[^\s<>]*(?=>)`,
+  ].join("|"),
+  "gim",
+);
+
+/**
+ * Takes the targets of links out of the text, so that no step between here and
+ * the markdown parser rewrites them. They are not prose: a `$$` in an address is
+ * no formula, and a bullet in a title starts no list. `restore` puts them back
+ * as they were written, wherever they stand.
+ */
+function keepLinkTargets(text: string) {
+  const mark = unusedMark("KEEP", text);
+  const kept: string[] = [];
+  const out = text.replace(KEPT_RE, (written) => {
+    kept.push(written);
+    // An inline formula is known by one of these characters: the mark shows
+    // whether the part it stands for holds one.
+    return `%%${mark}-${/[\\_^{}]/.test(written) ? "_" : ""}${kept.length - 1}%%`;
+  });
+  const markRe = new RegExp(`%%${mark}-_?(\\d+)%%`, "g");
+  return { text: out, restore: (src: string) => src.replace(markRe, (_m, index: string) => kept[Number(index)]!) };
+}
+
+/**
+ * The parser splits a table row at every bare pipe, one in a link's target too.
+ * The pipe is escaped here, where the parser has found a table, and not before:
+ * the same line in a code block is no row.
+ */
+function readTable(this: Tokenizer, src: string): Tokens.Table | undefined {
+  const raw = this.rules.block.table.exec(src)?.[0];
+  if (raw === undefined) return undefined;
+  const escaped = raw.replace(LINK_TARGET_RE, (target) => target.replace(/(?<!\\)\|/g, "\\|"));
+  const token = Tokenizer.prototype.table.call(this, escaped);
+  // `raw` tells the parser how much of the text the table took.
+  return token && { ...token, raw };
+}
+
 export function renderMarkdown(
   text: string,
   theme: ThemeName,
@@ -76,6 +137,7 @@ export function renderMarkdown(
   appLinksInNewTab = false,
 ) {
   const md = createMarkedInstance(theme, appLinksInNewTab);
+  md.use({ tokenizer: { table: readTable } });
 
   // Strip mermaid fenced blocks so marked never sees them — they are rendered
   // separately as MermaidBlock React components beside the markdown HTML.
@@ -92,14 +154,20 @@ export function renderMarkdown(
     .replace(/\[widget:[a-z0-9.-]+:[a-f0-9-]{36}\]/gi, "")
     .replace(/\[confirm-[a-z_-]+:[a-f0-9-]{36}\]/gi, "");
 
+  const kept = keepLinkTargets(cleaned);
+
   // Pre-process math: replace $$...$$ and $...$ with placeholders before marked
   // parses, so marked does not interfere with $ or \ escaping inside LaTeX.
-  const { text: mathProcessed, placeholders: mathPlaceholders } = preprocessMath(cleaned);
+  const { text: mathProcessed, placeholders: mathPlaceholders } = preprocessMath(
+    kept.text,
+    unusedMark("MATH", cleaned),
+    kept.restore,
+  );
   cleaned = mathProcessed;
 
   // The model-output shape fixes are the same on every surface, so they are
   // stated once beside the renderer.
-  cleaned = normalizeCoreMarkdown(cleaned);
+  cleaned = kept.restore(normalizeCoreMarkdown(cleaned));
 
   let html = md.parse(cleaned, { async: false }) as string;
 
