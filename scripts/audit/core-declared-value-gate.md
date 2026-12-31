@@ -234,8 +234,8 @@ are not read:
   `@{scope}/campaign`. JSX drops a line break beside braces, so a run on the line before or after
   touches them too, unless another space, such as a no-break space, stands between. `{" "}` is a space and touches nothing;
 - a run that holds anything written like an entity, `&`, a name or number and `;`, such as `voyage&rsquo;s`.
-  In JSX text and attributes an entity for a space (`&nbsp;`, `&ensp;`, `&emsp;`, `&thinsp;` or its number,
-  such as `&#160;`) is a space.
+  In JSX text and attributes six of them are a space: `&nbsp;`, `&#160;`, `&#xA0;`, `&ensp;`, `&emsp;`
+  and `&thinsp;`.
 
 A tag ends a run.
 

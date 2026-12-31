@@ -72,12 +72,8 @@ const VALUE = "\uFFFC";
 const continues = (node) => Boolean(node) && ts.isJsxExpression(node)
   && !(node.expression && ts.isStringLiteral(node.expression) && /^\s+$/u.test(node.expression.text));
 
-/** An entity that stands for a space is a space. The length stays, for the line numbers. */
-const withSpaces = (text) => text.replace(/&(?:nbsp|ensp|emsp|thinsp|#(\d+)|#x([\da-fA-F]+));/g, (entity, decimal, hex) => {
-  const code = decimal ? Number(decimal) : parseInt(hex, 16);
-  const isSpace = !(decimal || hex) || (code <= 0x10ffff && /\s/u.test(String.fromCodePoint(code)));
-  return isSpace ? "\u00a0".repeat(entity.length) : entity;
-});
+/** These entities are a space that JSX never drops. The length stays, for the line numbers. */
+const withSpaces = (text) => text.replace(/&(?:nbsp|#160|#x[aA]0|ensp|emsp|thinsp);/g, (entity) => "\u00a0".repeat(entity.length));
 
 /** The text between two tags or braces. JSX drops spaces, tabs and line breaks at its ends when a line
  *  break stands there, so a `{...}` on the next line touches it too. Any other space stays. */
