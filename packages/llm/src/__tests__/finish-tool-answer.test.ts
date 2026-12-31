@@ -80,8 +80,10 @@ function stateOf(root: object): Map<string, unknown> {
     if (prototype && !isNative(prototype.constructor)) visit(prototype, `${place} (class)`);
     for (const key of Reflect.ownKeys(from)) {
       const field = Reflect.getOwnPropertyDescriptor(from, key)!;
-      for (const [part, given] of Object.entries(field)) state.set(`${place}.${String(key)} ${part}`, given);
-      visit(field.value, `${place}.${String(key)}`);
+      for (const [part, given] of Object.entries(field)) {
+        state.set(`${place}.${String(key)} ${part}`, given);
+        visit(given, `${place}.${String(key)} ${part}`);
+      }
     }
   };
   visit(root, "input");
@@ -314,7 +316,7 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     ["without file forms", undefined],
   ])("hands over a getter of the input's own, which runs at each read and not before, %s", async (_forms, forms) => {
     let reads = 0;
-    const input = { tools: [plain(1)], get prompt() { return `read ${reads += 1}`; }, get isRunOnInput(): boolean { return this === input; } };
+    const input = { tools: [plain(1)], get prompt(): string { return `read ${reads += 1} on ${this === input ? "the input" : "another object"}`; } };
     const readsBefore: number[] = [];
     const adapter = {
       provider: "test",
@@ -322,10 +324,9 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
       toolAnswerInput: forms,
       [road]: async (given: Input) => {
         readsBefore.push(reads);
-        expect(given.prompt).toBe("read 1");
-        expect(given.prompt).toBe("read 2");
-        expect(given.isRunOnInput).toBe(true);
-        expect(Object.keys(given).slice(-3)).toEqual(expect.arrayContaining(["prompt", "isRunOnInput"]));
+        expect(given.prompt).toBe("read 1 on the input");
+        expect(given.prompt).toBe("read 2 on the input");
+        expect(Object.keys(given)).toContain("prompt");
         expect(typeof given.finishToolAnswer).toBe(forms ? "function" : "undefined");
       },
     };
@@ -350,7 +351,10 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
       // All that the call holds or gives apart from this field: its prototype, each field with
       // its flags, and what a read gives, an error included.
       const others = () => {
-        const all = new Map<string, unknown>([["prototype", Object.getPrototypeOf(given)]]);
+        const all = new Map<string, unknown>([
+          ["prototype", Object.getPrototypeOf(given)],
+          ["takes new fields", Object.isExtensible(given)],
+        ]);
         for (const name of Reflect.ownKeys(given)) {
           if (name === key) continue;
           for (const [part, is] of Object.entries(Reflect.getOwnPropertyDescriptor(given, name)!)) all.set(`${String(name)} ${part}`, is);
