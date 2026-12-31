@@ -1220,21 +1220,19 @@ it("38 a type of an outside package that is given types is not read either, and 
 it("39 a type that takes in the type of a value that is not written out is not read (a stated limit), and the same one written down as a type fails", () => {
   // The value, the type that is made of it, and the same one with the type of the value written down. The fourth is the declaration that then takes the place of the first.
   const forms = [
-    // The value has a part from an outside package.
-    ["", "typeof dated & { title: string }", "Due & { title: string }"],
-    ["const more = { ...dated, title: '' };", "typeof more", "Due & { title: string }"],
-    ["const held = { row: { title: '', dueDate: '' }, ...dated };", "(typeof held)['row']", "{ row: { title: string; dueDate: string } }['row']"],
-    ["const LIST = [dated];", "(typeof LIST)[number] & { title: string }", "Due[][number] & { title: string }"],
-    ["const held = { of: dated };", "typeof held.of & { title: string }", "{ of: Due }['of'] & { title: string }"],
-    ["const held = { dated };", "(typeof held)['dated'] & { title: string }", "{ dated: Due }['dated'] & { title: string }"],
-    ["const held = { of: dated };", "(typeof held)[keyof typeof held] & { title: string }", "{ of: Due }[keyof { of: Due }] & { title: string }"],
-    ["", "ReturnType<typeof get> & { title: string }", "ReturnType<() => Due> & { title: string }"],
-    ["const row = {} as Dated;", "typeof row & { title: string }", "Due & { title: string }"],
-    ["class Held { of = dated; }", "Held['of'] & { title: string }", "Held['of'] & { title: string }", "class Held { of: Due = due; }"],
-    ["const Row = dated; type Row = typeof Row & { title: string };", "Row", "Due & { title: string }"],
     // What is left of a value, what a call or a choice gives, a function with a body in braces, a class, a module, an enum.
     ["const { ...rest } = due;", "typeof rest & { title: string }", "Due & { title: string }"],
+    ["const { row } = { row: due };", "typeof row & { title: string }", "Due & { title: string }"],
+    ["const KEY = 'row'; const held = { row: due, more: dated };", "(typeof held)[typeof KEY] & { title: string }", "(typeof held)['row'] & { title: string }"],
     ["const own = getDue();", "typeof own & { title: string }", "Due & { title: string }"],
+    // A `freeze` that is not TypeScript's own gives back what it likes.
+    ["declare const box: { freeze(row: Due): Dated }; const own = box.freeze(due);", "typeof own & { title: string }", "Due & { title: string }"],
+    // A value that gets its type later, a static field, a member of a function.
+    ["const list = []; list.push(due); const own = list[0];", "typeof own & { title: string }", "Due & { title: string }"],
+    ["let own; own = due;", "typeof own & { title: string }", "Due & { title: string }"],
+    ["class Held { static row = due; } const own = Held.row;", "typeof own & { title: string }", "Due & { title: string }"],
+    ["function make() {} make.row = due; const own = make.row;", "typeof own & { title: string }", "Due & { title: string }"],
+    ["function pick(a: string): Due; function pick(a: number): Due; function pick(a: any) { return { ...due, a }; }", "ReturnType<typeof pick> & { title: string }", "Due & { title: string }"],
     ["const own = Object.assign({ title: '' }, due);", "typeof own", "Due & { title: string }"],
     ["const own = Math.random() > 1 ? due : { dueDate: '' };", "typeof own & { title: string }", "Due & { title: string }"],
     ["const load = async () => makeTask();", "Awaited<ReturnType<typeof load>>", "Awaited<ReturnType<() => Promise<{ title: string; dueDate: string }>>>"],
@@ -1248,6 +1246,8 @@ it("39 a type that takes in the type of a value that is not written out is not r
     ["for (const row of [due]) { type T = typeof row & { title: string }; void ({} as T); }", "for (const row of [due]) { type T = Due & { title: string }; void ({} as [T, typeof row]); }"],
     ["declare function isDated(x: unknown): x is Dated; export const f = (x: unknown) => { if (!isDated(x)) return; type T = typeof x & { title: string }; void ({} as T); };", "export const f = (x: unknown) => { type T = Due & { title: string }; void ({} as [T, typeof x]); };"],
     ["declare function isDated(x: unknown): x is Dated; export const f = (x: any) => { if (!isDated(x)) return; type T = typeof x & { title: string }; void ({} as T); };", "export const f = (x: any) => { type T = Due & { title: string }; void ({} as [T, typeof x]); };"],
+    ["declare function isDated(x: unknown): x is Dated; export const f = (x: { row: unknown }) => { if (!isDated(x.row)) return; type T = typeof x.row & { title: string }; void ({} as T); };", "export const f = (x: { row: unknown }) => { type T = Due & { title: string }; void ({} as [T, typeof x.row]); };"],
+    ["declare function isDated(x: unknown): x is Dated; export const f = (x: { row: unknown }) => { if (!isDated(x['row'])) return; const row = x['row']; type T = typeof row & { title: string }; void ({} as T); };", "export const f = (x: { row: unknown }) => { const row = x['row']; type T = Due & { title: string }; void ({} as [T, typeof row]); };"],
     ["declare function hasDate(x: unknown): x is { id?: string } & Partial<Dated>; export const f = (x: { id?: string }) => { if (!hasDate(x)) return; type T = typeof x & { title: string }; void ({} as T); };", "export const f = (x: { id?: string }) => { type T = { id?: string } & Partial<Due> & { title: string }; void ({} as [T, typeof x]); };"],
     ["declare function each(run: (row: Dated) => void): void; each((row) => { type T = typeof row & { title: string }; void ({} as T); });", "declare function each(run: (row: Dated) => void): void; each((row) => { type T = Due & { title: string }; void ({} as [T, typeof row]); });"],
     ["declare function each(run: (row: Dated) => void): void; each((row = due) => { type T = typeof row & { title: string }; void ({} as T); });", "declare function each(run: (row: Dated) => void): void; each((row = due) => { type T = Due & { title: string }; void ({} as [T, typeof row]); });"],
@@ -1310,6 +1310,136 @@ it("48 a type that takes in the type of a value that is written out, or that is 
   );
   expect(typesIn(inFiles(forms))).toEqual([...forms.map((_, i) => `src/lib/form-${i}.ts type T`), "src/lib/parts.ts type Both"].sort());
 }, 120_000);
+
+/**
+ * Each construction twice: with a part that has an outside base (`Dated`, `dated`), which passes, and the very same one with a
+ * part of core in its place, which fails. Only that part differs, so the second shows that the construction itself is read.
+ */
+const expectReadByPart = (forms) => {
+  const ofCore = (source) => source.replace(/\bDated\b/g, "Due").replace(/\bdated\b/g, "due").replace(/\bget\b/g, "getDue");
+  const named = (files) => typesIn(files).filter((found) => found.endsWith(" type T"));
+  const sourceOf = (found) => forms[Number(/form-(\d+)/.exec(found)[1])];
+  expect(named(inFiles(forms)).map(sourceOf)).toEqual([]);
+  const read = new Set(named(inFiles(forms.map(ofCore))).map(sourceOf));
+  expect(forms.filter((form) => !read.has(form))).toEqual([]);
+};
+const LATER = "export type T = typeof taken & { title: string };";
+
+it("50 a value with a part from an outside package passes, and the same one with a part of core fails, for each way a value gets its type", () => {
+  expectReadByPart([
+    "const taken = dated;",
+    "const taken = (dated);",
+    "const taken = dated!;",
+    "const taken = { ...dated };",
+    "const taken = {} as Dated;",
+    "const taken = <Dated>{};",
+    "const taken = dated satisfies { dueDate: string };",
+    "declare const taken: Dated;",
+    "declare const taken: Readonly<Dated>;",
+    "const taken = Object.freeze(dated);",
+    "const taken = Object.freeze({ ...dated });",
+    "const taken = Object.freeze<Dated>({ dueDate: '' });",
+    "const taken = Object.freeze({ dueDate: '' } as Dated);",
+    "const taken: Dated = { dueDate: '' };",
+    "interface Held extends Dated { id: string } declare const taken: Held;",
+    "declare const taken: Dated & { id: string };",
+  ].map((value) => `${value} ${LATER}`).concat([
+    "export type T = ReturnType<typeof get> & { title: string };",
+    "const make = () => dated; export type T = ReturnType<typeof make> & { title: string };",
+    "declare function save(row: Dated): void; export type T = Parameters<typeof save>[0] & { title: string };",
+    "class Held { of = dated; } export type T = Held['of'] & { title: string };",
+    "const held = { row: { title: '', dueDate: '' }, ...dated }; export type T = (typeof held)['row'];",
+    "declare function make<X>(): Dated; export type T = ReturnType<typeof make<string>> & { title: string };",
+    // A function that names itself.
+    "declare function make(again: typeof make): Dated; export type T = ReturnType<typeof make> & { title: string };",
+    // A value and a type with one name.
+    "const Row = dated; type Row = typeof Row & { title: string }; export type T = Row;",
+  ]));
+}, 120_000);
+
+/** How a value with the member `row` gets its type. `more` stands beside the member and has an outside part in both. */
+const HOLDERS = [
+  "const held = { row: dated };",
+  "const held = { row: dated, more: {} as Later };",
+  "const held = { row: dated } as const;",
+  "const row = dated; const held = { row };",
+  "const held = { row: { dueDate: '' } as Dated };",
+  "const held = { row: { ...dated } };",
+  "const held = { row: dated } satisfies { row: { dueDate: string } };",
+  "const held = { row: dated } satisfies Record<'row', { dueDate: string }>;",
+  "const held = { row: dated } as { row: Dated };",
+  "const held = Object.freeze({ row: dated });",
+  "const held = Object.freeze<{ row: Dated }>({ row: { dueDate: '' } });",
+  "const held = Object.freeze<Record<'row', Dated>>({ row: { dueDate: '' } });",
+  "declare const held: { row: Dated };",
+  "declare const held: { row: Dated; more: Later };",
+  "declare const held: { row: Dated } | undefined;",
+  "interface Held { row: Dated } declare const held: Held;",
+  "declare const held: Readonly<{ row: Dated }>;",
+  "declare const held: { id: string } & { row: Dated };",
+  "declare const held: Record<'row', Dated>;",
+  "declare const held: Record<'row' | 'other', Dated>;",
+  "type Kind = 'row' | 'other'; declare const held: Record<Kind, Dated>;",
+  "declare const held: { [K in 'row']: Dated };",
+  "declare const held: Record<string, Dated>;",
+  "declare const held: { [id: string]: Dated };",
+];
+it("51 a member that is taken out of a value is read, for each way to take it and each way the value gets its type", () => {
+  const ways = [
+    "const taken = held!.row;",
+    "const taken = held!['row'];",
+    "const taken = held![`row`];",
+    "const KEY = 'row'; const taken = held![KEY];",
+    "const KEYS = { row: 'row' } as const; const taken = held![KEYS.row];",
+    "const taken = (held!).row;",
+    "const taken = held?.row!;",
+    "const taken = held?.['row']!;",
+    "const outer = { held }; const taken = outer.held!.row;",
+    "const outer = { held }; const taken = outer['held']!['row'];",
+    // In the type itself.
+    "type Of = NonNullable<typeof held>['row']; declare const taken: Of;",
+  ];
+  expectReadByPart(HOLDERS.flatMap((holder) => ways.map((way) => `${holder} ${way} ${LATER}`)));
+  // `typeof held.row` is written for a value that is always there.
+  expectReadByPart(HOLDERS.filter((holder) => !holder.includes("undefined")).flatMap((holder) => ["typeof held.row", "(typeof held)['row']"].map((of) => `${holder} export type T = ${of} & { title: string };`)));
+}, 240_000);
+
+it("52 a member taken with a key that is not known, or out of a class field or a module, is read by all that the key can name", () => {
+  expectReadByPart([
+    "const held = { row: dated, other: dated }; declare const key: keyof typeof held; const taken = held[key];",
+    "const held = { row: dated, other: due }; declare const key: 'row' | 'other'; const taken = held[key];",
+    "declare const held: Record<string, Dated>; declare const key: string; const taken = held[key];",
+    "interface Rows extends Array<{ id: string }> { row: Dated } declare const list: Rows; const taken = list['row'];",
+    "class Held { row = dated; } declare const held: Held; const taken = held.row;",
+    "class Held { row = dated; } declare const held: Held; const taken = held['row'];",
+    "import * as parts from './parts'; const taken = parts.dated;",
+    "import * as parts from './parts'; const taken = parts['dated'];",
+  ].map((value) => `${value} ${LATER}`));
+}, 120_000);
+
+it("53 an element that is taken out of a list is read, for each way to take it and each way the list gets its type", () => {
+  const lists = [
+    "const list = [dated];",
+    "const list = [dated] as const;",
+    "const list = [...[dated]];",
+    // What a member of an element holds does not count.
+    "const list = [{ ...dated, more: {} as Later }];",
+    "declare const list: { dueDate: Dated['dueDate']; more: Later; of: Dated }['of'][];",
+    "const list = [dated] satisfies { dueDate: string }[];",
+    "const list = [{ dueDate: '' }] as Dated[];",
+    "const list = Object.freeze([dated]);",
+    "const list = Object.freeze<Dated[]>([{ dueDate: '' }]);",
+    "declare const list: Dated[];",
+    "declare const list: readonly Dated[];",
+    "declare const list: [Dated];",
+    "declare const list: Readonly<Dated[]>;",
+    "declare const list: Dated[] & { id: string };",
+    "interface Rows extends Array<Dated> { id: string } declare const list: Rows;",
+    "declare const list: Record<number, Dated>;",
+  ];
+  const ways = ["const taken = list[0];", "const AT = 0; const taken = list[AT];", "declare const at: number; const taken = list[at];", "type Of = (typeof list)[number]; declare const taken: Of;", "type Of = (typeof list)[0]; declare const taken: Of;"];
+  expectReadByPart(lists.flatMap((list) => ways.filter((way) => !(list.includes(": [") && way.includes("at: number"))).map((way) => `${list} ${way} ${LATER}`)));
+}, 240_000);
 
 it("49 other types of such values pass", () => {
   const forms = [

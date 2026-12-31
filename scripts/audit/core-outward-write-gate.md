@@ -105,11 +105,16 @@ file or in another one of core:
 
 - a variable (`const`, `let`) or a parameter with a written type. That type is then read as anywhere else;
 - a variable without one whose value is written out: a text, a number, `true`, `null`, `undefined`, a template, an object
-  in braces, a list, the name of another such variable or a member of it, each also in brackets, with `as`, `as const` or `satisfies` behind it, or in
-  `Object.freeze(...)`. What is spread into an object or a list (`...due`), and each element of a list, has to be such a value too. What a member of an
+  in braces, a list, the name of another such variable or a member of it, each also in brackets, with `as`, `as const`, `satisfies` or `!` behind it, or in
+  `Object.freeze(...)`. With `as Row` and with `Object.freeze<Row>(...)` the written type is read, not the value. What is spread into an object or a list (`...due`), and each element of a list, has to be such a value too. What a member of an
   object holds is asked for only when the member is taken out, as in a type in braces: `{ title: "", dueDate: load() }` has both fields;
 - a function whose parameters and result have written types, or one without a written result that gives such a value directly
   (`() => ({ title: "", dueDate: "" })`).
+
+A member is taken out of a value as `held.row`, `held?.row`, `held["row"]` or `held[KEY]`, where the type of `KEY` is a text or a number that is
+written out. Then only that member counts, not those beside it. That is so for a value written out and for one with a written type:
+braces, an interface, a `Record` or a mapped type with written keys, `Readonly`. An element of a list (`LIST[0]`, `LIST[at]`) counts as the
+whole list. With a key that is only known as a `string` or as `keyof typeof held`, all members count.
 
 A field of a class without a written type (`row = { ... }`) is read by its value in the same way when it is taken out (`Props["row"]`).
 The value itself is no type: it counts where a type is made of it.
@@ -199,7 +204,7 @@ Each row is one test with the same number.
 | 36 | each written form of such a type | fails |
 | 37 | other types; a type whose title, name or planning field is only a method, a function, `static`, never there or not known; a test, the SDK | passes |
 | 38 | a type that takes in a part from an outside package / the same one with a part of core, or with a generic type of TypeScript's own, in its place | passes / fails |
-| 39 | a type that takes in the type of a value that is not written out, or that has a part from an outside package / the same one written down as a type | passes / fails |
+| 39 | a type that takes in the type of a value that is not written out / the same one written down as a type | passes / fails |
 | 40 | a type with type parameters, or that takes in such a type of core / one that is no type for tasks | fails / passes |
 | 41 | a member taken out with one computed key after another, out of what a `Record` or a mapped type holds with a computed one, or out of a class with a computed one / the same one with a written key last | passes / fails |
 | 42 | a title or a planning field whose own type depends on a type parameter / the same one written down | passes / fails |
@@ -210,6 +215,10 @@ Each row is one test with the same number.
 | 47 | beside such a base, a body that writes only one of them, or one of them not as a value | passes |
 | 48 | a type that takes in the type of a value that is written out, or that is declared with a type | fails |
 | 49 | other types of such values: the names or the texts in them, a list as a whole, a function, two choices | passes |
+| 50 | for each way a value gets its type: with a part from an outside package / the same value with a part of core | passes / fails |
+| 51 | the same for a member taken out of a value, for each way to take it and each way the value gets its type | passes / fails |
+| 52 | the same for a member taken with a key that is not known, or out of a class field or a module | passes / fails |
+| 53 | the same for an element of a list | passes / fails |
 
 ## Forms left out on purpose
 
@@ -243,13 +252,17 @@ item and `wrap(async () => ...)` a function, and both are a call that takes in a
   packages, so it does not know what such a type holds. Only braces, or the body of an interface or a class, that hold both by themselves are read there. A `.mjs` file of core is not read either and counts the same.
   So a title or a planning field that only the outside part has is not seen either; no test shows that case.
 - The type of a value that is not written out is not read: what a call gives (`const task = loadTask()`; only `Object.freeze` is known), a choice
-  or a fallback (`a ? b : c`, `a ?? b`), an element taken out (`LIST[0]`), what `await` or `new` gives, what is left or taken when a value is taken apart
-  (`const { ...rest } = task`), the variable of a loop,
+  or a fallback (`a ? b : c`, `a ?? b`), what `await` or `new` gives, what is left or taken when a value is taken apart
+  (`const { ...rest } = task`, `const { row } = held`), the variable of a loop,
   a name to which a condition gives a type it was not declared with (`isDated(x)`), an object that a file gives as its default (`export default { ... }`), and a
   parameter without a written type.
-  Neither is a function without a written result whose body is in braces (`() => { return { ... }; }`), nor one with a parameter without a written type.
+  A key that is itself the type of a value (`(typeof held)[typeof KEY]`) is a computed one: every member counts, so an outside part beside the member hides it.
+  Not read is also a function without a written result whose body is in braces (`() => { return { ... }; }`), nor one with a parameter without a written type.
   A class as a value (`InstanceType<typeof Task>`), a class whose base is a value, an enum, a module
-  (`typeof import("...")`, also with a member of it) and a call with given types (`typeof f<string>`) are not read either.
+  (`typeof import("...")`, also with a member of it) are not read either.
+- Of a value that gets its type later nothing is read: a list that is written empty and filled (`const list = []; list.push(task)`), a variable that is
+  declared without a type and assigned later (`let task; task = due`), and a member that is added to a function (`make.task = due`). Neither is a
+  `static` field (`Task.first`), a member of `this` (`typeof this.task`), nor a function with several signatures of which the one with the body has no written result.
 - `z.infer<typeof schema>` and the row of a drizzle table (`typeof tasks.$inferSelect`) need the outside package: the fields that a
   schema (`z.object({ ... })`) lists are not read. The table itself is.
 - A type that is itself made of a type parameter is not read, also when another type gives it later: `X & { ... }`,

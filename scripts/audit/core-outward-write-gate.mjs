@@ -519,7 +519,7 @@ export function scan(repoRoot = REPO_ROOT) {
    */
   const valueUnread = (node, seen, open) => {
     if (ts.isAssertionExpression(node) && !ts.isConstTypeReference(node.type)) return hasUnread(node.type, seen, open);
-    if (ts.isAssertionExpression(node) || ts.isParenthesizedExpression(node) || ts.isSatisfiesExpression(node)) return valueUnread(node.expression, seen, open);
+    if (ts.isAssertionExpression(node) || ts.isParenthesizedExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node)) return valueUnread(node.expression, seen, open);
     // A text, a number, `true` or `null`: no other part stands in its type.
     if (ts.isLiteralExpression(node) || ts.isTemplateExpression(node) || ts.isPrefixUnaryExpression(node) || VALUE_WORDS.includes(node.kind)) return false;
     if (ts.isArrayLiteralExpression(node)) return node.elements.some((e) => valueUnread(ts.isSpreadElement(e) ? e.expression : e, seen, open));
@@ -529,26 +529,47 @@ export function scan(repoRoot = REPO_ROOT) {
       return node.properties.some((p) => (ts.isSpreadAssignment(p) ? valueUnread(p.expression, spread, open) : open && declarationUnread(p, seen, false)));
     }
     if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) return declarationUnread(node, seen, open);
-    if (ts.isCallExpression(node)) return !isFreeze(node.expression) || node.arguments.length !== 1 || valueUnread(node.arguments[0], seen, open);
-    return nameUnread(node, seen, open);
+    // A type given to `Object.freeze<T>(...)` says what comes back, not the value.
+    if (ts.isCallExpression(node)) return !isFreeze(node.expression) || node.arguments.length !== 1 || (node.typeArguments ?? node.arguments).some((part) => partUnread(part, seen, open));
+    return ts.isIdentifier(node) ? nameUnread(node, seen, open) : accessUnread(node, seen, open);
   };
   const isFreeze = (n) => ts.isPropertyAccessExpression(n) && n.name.text === "freeze" && Boolean(checker.getSymbolAtLocation(n.name)?.declarations?.every(isTypeScripts));
-  /** `valueUnread` for a name, `a` or `a.b`. */
-  const nameUnread = (node, seen, open) => {
-    const [object, name] = ts.isQualifiedName(node) ? [node.left, node.right] : ts.isPropertyAccessExpression(node) ? [node.expression, node.name] : [undefined, node];
-    if (!ts.isIdentifier(name)) return true;
+  /** True when a condition gives a name or a member a part of its own (`isDated(x)`). One of the choices it was declared with, or a text or a number, is none. */
+  const isMadeNarrower = (here, declaredTypes) => {
+    const choices = declaredTypes.flatMap(waysOf);
+    return waysOf(checker.getTypeAtLocation(here)).some((t) => !choices.includes(t) && !(t.flags & PLAIN));
+  };
+  /** `valueUnread` for a name. */
+  const nameUnread = (name, seen, open) => {
     const symbol = declared(ts.isShorthandPropertyAssignment(name.parent) ? checker.getShorthandAssignmentValueSymbol(name.parent) : checker.getSymbolAtLocation(name));
     if (!symbol?.declarations) return name.text !== "undefined";
-    // A condition can give a name a part of its own (`isDated(x)`). One of the choices it was declared with, or a text or a number, is none.
-    const choices = waysOf(checker.getTypeOfSymbol(symbol));
-    if (waysOf(checker.getTypeAtLocation(name)).some((t) => !choices.includes(t) && !(t.flags & PLAIN))) return true;
-    if (object && !(declared(checker.getSymbolAtLocation(object))?.flags & ts.SymbolFlags.Namespace)) return memberUnread(object, name.text, seen, open);
-    const values = symbol.declarations.filter((d) => !ts.isTypeAliasDeclaration(d) && !ts.isInterfaceDeclaration(d)); // a type can have the same name
+    return isMadeNarrower(name, [checker.getTypeOfSymbol(symbol)]) || symbolUnread(symbol, seen, open);
+  };
+  const symbolUnread = (symbol, seen, open) => {
+    const values = (symbol?.declarations ?? []).filter((d) => !ts.isTypeAliasDeclaration(d) && !ts.isInterfaceDeclaration(d)); // a type can have the same name
     return !values.length || values.some((d) => !(ts.isFunctionDeclaration(d) || ((ts.isVariableDeclaration(d) || ts.isParameter(d)) && ts.isIdentifier(d.name))) || (!wasSeen(seen, open, d) && declarationUnread(d, seen, open)));
+  };
+  /** `valueUnread` for a member taken out of a value: `a.b`, `a["b"]`, `a[KEY]` or `a[0]`. The type of a key says which members it can name. */
+  const accessUnread = (node, seen, open) => {
+    const inBrackets = ts.isElementAccessExpression(node);
+    if (!inBrackets && !ts.isPropertyAccessExpression(node) && !ts.isQualifiedName(node)) return true;
+    const object = ts.isQualifiedName(node) ? node.left : node.expression;
+    const name = ts.isQualifiedName(node) ? node.right : node.name;
+    const from = checker.getNonNullableType(checker.getTypeAtLocation(object));
+    const keyTypes = inBrackets ? waysOf(checker.getTypeAtLocation(node.argumentExpression)) : [];
+    const isKnown = keyTypes.every((t) => t.isStringLiteral() || t.isNumberLiteral());
+    const members = !isKnown ? checker.getPropertiesOfType(from) : (inBrackets ? keyTypes.map((t) => String(t.value)) : [name.text]).map((key) => checker.getPropertyOfType(from, key) ?? key);
+    const indexed = checker.getIndexInfosOfType(from).map((info) => info.type);
+    if (isMadeNarrower(name ?? node, [...members.filter((m) => typeof m !== "string").map((m) => checker.getTypeOfSymbol(m)), ...indexed])) return true;
+    if (declared(checker.getSymbolAtLocation(object))?.flags & ts.SymbolFlags.Namespace) return members.some((m) => typeof m === "string" || symbolUnread(declared(m), seen, open));
+    // An element of a list is taken as a whole.
+    if (inBrackets && isList(from) && keyTypes.every((t) => t.flags & ts.TypeFlags.NumberLike)) return valueUnread(object, seen, open);
+    if (!isKnown) return open || valueUnread(object, seen, true);
+    return members.some((m) => memberUnread(object, typeof m === "string" ? m : m.name, seen, open));
   };
   /** `hasUnread` for the member that a written key takes out of a type, or a name out of a value. */
   const memberUnread = (object, key, seen, open) => {
-    const from = ts.isTypeNode(object) ? checker.getTypeFromTypeNode(object) : checker.getTypeAtLocation(object);
+    const from = ts.isTypeNode(object) ? checker.getTypeFromTypeNode(object) : checker.getNonNullableType(checker.getTypeAtLocation(object));
     const member = checker.getPropertyOfType(from, key);
     if (!member) return open || partUnread(object, seen, true);
     const written = (member.declarations ?? []).filter((d) => !ts.isSetAccessor(d));
@@ -575,7 +596,7 @@ export function scan(repoRoot = REPO_ROOT) {
       const type = checker.getTypeFromTypeNode(node);
       if (type.flags & ts.TypeFlags.Any && type !== checker.getAnyType()) return true;
     }
-    if (ts.isTypeQueryNode(node)) return Boolean(node.typeArguments) || valueUnread(node.exprName, seen, open);
+    if (ts.isTypeQueryNode(node)) return valueUnread(node.exprName, seen, open); // what is given to it (`typeof f<Row>`) stands where a type parameter does, and that is not read
     if (ts.isIndexedAccessTypeNode(node)) {
       const key = ts.isTypeReferenceNode(node.indexType) ? seen.names.get(checker.getSymbolAtLocation(node.indexType.typeName)) : undefined;
       const keys = key === undefined ? namesOfKey(node.indexType) : [key];
