@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// cinatra#6427 — the form of the proposal limits keeps what was typed, whatever the save answers.
+// cinatra#6427 — the form of the proposal limits shows the saved values after a kept save, and keeps what was typed after any other.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -40,8 +40,8 @@ describe("the form of the proposal limits", () => {
         <Form notRead={<p>not read</p>}>
           {stored ? (
             <div>
-              <Input name="first" defaultValue={stored[0]} />
-              <Input name="second" defaultValue={stored[1]} />
+              <Input name="first" type="number" defaultValue={stored[0]} />
+              <Input name="second" type="number" defaultValue={stored[1]} />
               <Button type="submit">Save limits</Button>
             </div>
           ) : null}
@@ -51,21 +51,28 @@ describe("the form of the proposal limits", () => {
   /** The fields that stand in the form on the page now, read again each time. */
   const onPage = () => [...document.querySelectorAll<HTMLInputElement>("form input")].map((field) => field.value);
 
-  it.each([
-    ["is refused", async () => ({ ok: false, error: "Nothing was saved: a reason." }), "Proposal limits not saved"],
-    ["has no known end", async () => ({ ok: false, unknown: true }), "Not known whether the proposal limits were saved"],
-    ["gets no answer", async () => Promise.reject(new Error("network")), "Not known whether the proposal limits were saved"],
-    ["is kept", async () => ({ ok: true }), "Proposal limits saved"],
-  ])("a save that %s leaves the form on the page with the typed values", async (_what, answer, title) => {
+  const type = (...values: string[]) =>
+    document.querySelectorAll<HTMLInputElement>("form input").forEach((field, i) => {
+      field.value = values[i]!;
+    });
+  const submit = () => act(async () => host.querySelector("button")!.click());
+
+  const REFUSED = { ok: false, error: "Nothing was saved: a reason." };
+  const ENDS = [
+    ["is refused", async () => REFUSED, "Proposal limits not saved", false],
+    ["has no known end", async () => ({ ok: false, unknown: true }), "Not known whether the proposal limits were saved", false],
+    ["gets no answer", async () => Promise.reject(new Error("network")), "Not known whether the proposal limits were saved", false],
+    ["is kept", async () => ({ ok: true }), "Proposal limits saved", true],
+  ] as const;
+
+  it.each(ENDS)("a save that %s leaves the form on the page with the typed values", async (_what, answer, title, kept) => {
     const Form = await loadForm();
     expect(Form, "the form exists").toBeTypeOf("function");
     if (!Form) return;
     h.save.mockImplementation(answer);
     await show(Form, [5, 60]);
-    const [first, second] = document.querySelectorAll<HTMLInputElement>("form input");
-    first!.value = "9";
-    second!.value = "90";
-    await act(async () => host.querySelector("button")!.click());
+    type("9", "90");
+    await submit();
 
     expect(h.save).toHaveBeenCalledTimes(1);
     expect(Object.fromEntries(h.save.mock.calls[0]![0] as FormData)).toEqual({ first: "9", second: "90" });
@@ -76,8 +83,45 @@ describe("the form of the proposal limits", () => {
     await show(Form, null);
     expect(onPage()).toEqual(["9", "90"]);
     expect(host.textContent).not.toContain("not read");
+    // After a kept save nothing on the page is unsaved, so it follows what is stored.
     await show(Form, [6, 70]);
-    expect(onPage()).toEqual(["9", "90"]);
+    expect(onPage()).toEqual(kept ? ["6", "70"] : ["9", "90"]);
+  });
+
+  it.each(ENDS)("a value typed while a save runs that %s: the fields show it only when nothing was confirmed", async (_what, answer, title, kept) => {
+    const Form = await loadForm();
+    expect(Form, "the form exists").toBeTypeOf("function");
+    if (!Form) return;
+    let end = () => {};
+    h.save.mockImplementation(() => new Promise<void>((resolve) => (end = resolve)).then(answer));
+    await show(Form, [5, 60]);
+    type("9", "90");
+    await submit();
+    type("12", "90");
+    expect(h.notify).not.toHaveBeenCalled();
+    await act(async () => end());
+
+    expect(Object.fromEntries(h.save.mock.calls[0]![0] as FormData)).toEqual({ first: "9", second: "90" });
+    expect(h.notify).toHaveBeenCalledWith(expect.objectContaining({ title }));
+    expect(onPage()).toEqual(kept ? ["9", "90"] : ["12", "90"]);
+  });
+
+  it("a kept save leaves the fields alone while a later save runs, so its refusal keeps what was typed", async () => {
+    const Form = await loadForm();
+    expect(Form, "the form exists").toBeTypeOf("function");
+    if (!Form) return;
+    const ends: Array<(answer: unknown) => void> = [];
+    h.save.mockImplementation(() => new Promise((resolve) => ends.push(resolve)));
+    await show(Form, [5, 60]);
+    type("9", "90");
+    await submit();
+    type("12", "120");
+    await submit();
+    expect(ends).toHaveLength(2);
+    await act(async () => ends[0]!({ ok: true }));
+    expect(onPage()).toEqual(["12", "120"]);
+    await act(async () => ends[1]!(REFUSED));
+    expect(onPage()).toEqual(["12", "120"]);
   });
 
   it("without limits that could be read there is no form; it comes when they can be read", async () => {

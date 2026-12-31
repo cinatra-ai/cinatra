@@ -4,7 +4,7 @@
 // established `Save*Form` + `useNotify` pattern of the other configuration
 // screens.
 
-import { startTransition, useState, type FormEvent } from "react";
+import { startTransition, useRef, useState, type FormEvent } from "react";
 
 import { useNotify } from "@/context/notification-context";
 import { saveAgentProposalLimitsAction } from "@/app/configuration/agents/proposals/actions";
@@ -15,6 +15,19 @@ const UNKNOWN = {
   body: "The answer was lost. Reload this page to see the limits that are stored now.",
   kind: "error",
 } as const;
+
+/**
+ * Makes the saved values the form's own, so that no field shows a value typed
+ * while the save ran. A later refresh of the page can still replace them.
+ */
+function showSaved(form: HTMLFormElement | null, saved: FormData) {
+  if (!form) return;
+  for (const field of form.querySelectorAll<HTMLInputElement>("input[name]")) {
+    const value = saved.get(field.name);
+    if (typeof value === "string") field.defaultValue = value;
+  }
+  form.reset();
+}
 
 export function SaveAgentProposalLimitsForm({
   children,
@@ -34,10 +47,16 @@ export function SaveAgentProposalLimitsForm({
   const [shown, setShown] = useState(children);
   if (children && children !== shown) setShown(children);
 
+  const form = useRef<HTMLFormElement>(null);
+  const saves = useRef(0);
+
   async function handleSubmit(formData: FormData) {
+    const save = ++saves.current;
     try {
       const result = await saveAgentProposalLimitsAction(formData);
       if (result.ok) {
+        // A later save that still runs has the fields: it may be refused.
+        if (save === saves.current) showSaved(form.current, formData);
         addNotification({
           title: "Proposal limits saved",
           body: "Every proposal and edit is checked against the new limits within ten seconds.",
@@ -60,7 +79,7 @@ export function SaveAgentProposalLimitsForm({
   }
 
   // React empties a form to its first values when its action ends, also when
-  // the save was refused. Submitted from here, the fields keep what was typed.
+  // the save was refused. Submitted from here, the fields keep what was typed until a save is kept.
   // `action` stays for a submit before the page is ready.
   function submitAndKeepValues(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -71,7 +90,7 @@ export function SaveAgentProposalLimitsForm({
   const fields = children || shown;
   if (!fields) return notRead;
   return (
-    <form action={handleSubmit} onSubmit={submitAndKeepValues} className={className}>
+    <form ref={form} action={handleSubmit} onSubmit={submitAndKeepValues} className={className}>
       {fields}
     </form>
   );
