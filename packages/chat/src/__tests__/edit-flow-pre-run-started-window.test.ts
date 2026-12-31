@@ -49,6 +49,7 @@ vi.mock("../actions", () => ({
   resolveMessageRouting: vi.fn(async () => ({ shouldCallLlm: true })),
 }));
 
+import { resolveMessageRouting } from "../actions";
 import { editAndResend, type EditAndResendDeps } from "../message-edit-flow";
 import { createTurnStreamRegistry, type TurnStreamRegistry } from "../turn-stream-registry";
 import type { UiMessage as Message } from "../types";
@@ -454,4 +455,18 @@ describe("an edit made inside the pre-RUN_STARTED window", () => {
     const intent = saved[0] as { removedRunIds?: string[] };
     expect(intent).not.toHaveProperty("removedRunIds");
   });
+});
+
+it("an edited message that names an outside assistant shows that on the message, and it is waited for", async () => {
+  // red-first-expect: to deeply equal
+  const outside = { shouldCallLlm: false, activeHandle: "other", externalMentions: [{ handle: "other", assistantUserId: "id-other", offset: 0, length: 6 }] };
+  vi.mocked(resolveMessageRouting).mockResolvedValueOnce(outside);
+  const showAsked = vi.fn();
+  const waitForOutside = vi.fn();
+  let shown: Message[] = [];
+  const setMessages: EditAndResendDeps["setMessages"] = (next) => { shown = typeof next === "function" ? next(shown) : next; };
+  await editAndResend(deps(createTurnStreamRegistry(), { showAsked, waitForOutside, setMessages }), "u2", "@other look again");
+  const edited = shown.find((m) => m.content === "@other look again")!;
+  expect(showAsked.mock.calls).toEqual([[edited.id, outside]]);
+  expect(waitForOutside.mock.calls.map(([handle, id, context]) => [handle, id, context.at(-1)])).toEqual([["other", edited.id, edited]]);
 });

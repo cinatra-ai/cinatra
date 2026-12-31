@@ -88,14 +88,18 @@ describe("who answers a message without a name", () => {
     expect(await whoAnswers(OTHER)).toEqual(own(OWN));
   });
 
-  it.each([
-    ["a chat without an assistant of its own", stored(null), undefined],
-    ["a stored chat of Cinatra, although the page names another", stored("@cinatra-ai/cinatra-assistant"), OTHER],
-    ["the chat of a team, although the page names another", { ...stored(null), ownerUserId: null, teamId: "team-1" }, OTHER],
-  ])("is Cinatra in %s", async (_which, chat, place) => {
-    // red-first-pin: is Cinatra in
-    getAssistantThread.mockReturnValue(chat);
-    expect(await whoAnswers(place)).toEqual(CINATRA);
+  it("is Cinatra where the chat has no assistant of its own, whatever the page names", async () => {
+    // red-first-pin: is Cinatra where the chat has no assistant of its own
+    const answers: Record<string, unknown> = {};
+    for (const [which, chat, place] of [
+      ["a chat without an assistant of its own", stored(null), undefined],
+      ["a stored chat of Cinatra, although the page names another", stored("@cinatra-ai/cinatra-assistant"), OTHER],
+      ["the chat of a team, although the page names another", { ...stored(null), ownerUserId: null, teamId: "team-1" }, OTHER],
+    ] as const) {
+      getAssistantThread.mockReturnValue(chat);
+      answers[which] = await whoAnswers(place);
+    }
+    expect(Object.values(answers)).toEqual([CINATRA, CINATRA, CINATRA]);
   });
 
   it("tells nothing about the chat of another person", async () => {
