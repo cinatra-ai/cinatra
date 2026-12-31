@@ -100,7 +100,11 @@ vi.mock("@/lib/better-auth-db", () => ({
   readProjectsForUser: vi.fn().mockResolvedValue([]),
 }));
 
-// The import road's collaborators outside the row write.
+// The import road's collaborators outside the row write. No package here has an
+// install record.
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionsByPackageName: vi.fn(async () => []),
+}));
 vi.mock("@cinatra-ai/extensions/destination-resolver", () => ({
   resolvePublishDestination: async () => ({ registryUrl: "https://registry.test" }),
 }));
