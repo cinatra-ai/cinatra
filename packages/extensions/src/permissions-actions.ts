@@ -143,13 +143,13 @@ function editDeniedError(kind: ExtensionKind): string {
 
 const KIND_REVALIDATE_PATHS: Record<ExtensionKind, string[]> = {
   agent_run: ["/agents"],
-  agent_template: ["/configuration/extensions"],
+  agent_template: ["/configuration/extensions/installations"],
   skill_package: ["/skills"],
   skill: ["/skills"],
   // Installed-extension-anchored kinds.
   connector: ["/connectors"],
-  artifact: ["/configuration/extensions"],
-  workflow: ["/configuration/extensions"],
+  artifact: ["/configuration/extensions/installations"],
+  workflow: ["/configuration/extensions/installations"],
   // Per-connection grants (cinatra#951) surface on the connectors screens.
   connection: ["/connectors"],
 };
@@ -738,7 +738,13 @@ export async function addExtensionCoOwner(
     }
   }
 
-  await addExtensionCoOwnerStore(kind, resourceId, targetUserId, userId);
+  if (kind === "agent_run") {
+    const { addRunOwner } = await import("@cinatra-ai/agents/store");
+    const added = await addRunOwner(resourceId, targetUserId, userId);
+    if (!added.ok) return added;
+  } else {
+    await addExtensionCoOwnerStore(kind, resourceId, targetUserId, userId);
+  }
 
   // Mirror to the kind-specific co-owner projection.
   try {
@@ -775,7 +781,13 @@ export async function removeExtensionCoOwner(
     return { ok: false, error: editDeniedError(kind) };
   }
 
-  await removeExtensionCoOwnerStore(kind, resourceId, targetUserId);
+  if (kind === "agent_run") {
+    const { removeRunOwner } = await import("@cinatra-ai/agents/store");
+    const removed = await removeRunOwner(resourceId, targetUserId, userId);
+    if (!removed.ok) return removed;
+  } else {
+    await removeExtensionCoOwnerStore(kind, resourceId, targetUserId);
+  }
 
   // Mirror to the kind-specific co-owner projection.
   try {

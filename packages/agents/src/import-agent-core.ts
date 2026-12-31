@@ -502,7 +502,7 @@ export async function importAgentTemplateCore(
           live
             ? `"${effectivePackageName}" is already installed. Nothing was changed.`
             : "This package is archived in the installed-extensions store — restore it from the " +
-                "Archived tab on /configuration/extensions to relist it. Nothing was changed.",
+                "Archived tab on /configuration/extensions/installations to relist it. Nothing was changed.",
         );
       }
     }

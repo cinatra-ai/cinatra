@@ -23,11 +23,13 @@ export async function proxy(request: NextRequest) {
 // removes no protection: `guardAppRoute` passes both on untouched (they are on
 // its public list), and such a route checks its caller itself.
 //
-// NO TEST FINDS A NEW ROUTE THAT ACCEPTS MORE THAN 10 MB. Whoever adds one has to
-// add its exact address, ending in `$`, to the matcher below and to the public
-// list of `guardAppRoute`, to check the caller in the route, and to enter the
-// address in src/lib/__tests__/proxy-body-limit.test.ts, which compares the
-// matcher as a whole. Otherwise the route reads a cut body.
+// Whoever adds a route that accepts more than that has to add its exact address,
+// ending in `$`, to the matcher below and to the public list of `guardAppRoute`,
+// to check the caller in the route, and to enter the address in
+// src/lib/__tests__/proxy-body-limit.test.ts, which compares the matcher as a
+// whole. Otherwise the route reads a cut body. That test fails for a whole number
+// of MiB above the proxy's limit, written in such a route or in a module it
+// imports; its header says what it does not read.
 //
 // The matcher has to stay a literal in this file: Next.js reads it at build time.
 export const config = {

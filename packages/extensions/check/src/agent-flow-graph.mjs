@@ -130,8 +130,8 @@ function* walkFlows(node, visited) {
  * @returns {FlowComponent | null}
  */
 export function extractFlow(raw) {
-  const flowId =
-    typeof raw.id === "string" ? raw.id : /** @type {string} */ (raw.name) ?? "<unknown>";
+  // The findings show this name; nothing is compared with it.
+  const flowId = shortened([raw.id, raw.name].find((name) => typeof name === "string") ?? "<unknown>");
   const flowInputs = Array.isArray(raw.inputs) ? raw.inputs : [];
   const flowInputTitles = flowInputs
     .filter(isPlainObject)
@@ -307,6 +307,16 @@ export function inferPlaceholderSet(text) {
     result.add(name);
   }
   return result;
+}
+
+/**
+ * A long place or name with its middle left out: a document can have many faults below
+ * one long key, and each finding names its place.
+ * @param {string} text
+ * @returns {string}
+ */
+export function shortened(text) {
+  return text.length <= 500 ? text : `${text.slice(0, 250)}…${text.slice(-249)}`;
 }
 
 /**

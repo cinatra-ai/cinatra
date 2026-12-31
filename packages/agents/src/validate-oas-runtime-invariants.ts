@@ -198,29 +198,35 @@ export type { StepToolDeclaration };
 // and the integration into `validateOasAgentJson` live below.
 // ---------------------------------------------------------------------------
 
+/** Adds one by one: a document can hold more findings than a call takes arguments. */
+function addEach(findings: ReviewFinding[], found: ReviewFinding[]): void {
+  for (const finding of found) findings.push(finding);
+}
+
 export function scanOasForRuntimeInvariantFindings(
   parsed: Record<string, unknown>,
 ): ReviewFinding[] {
   const findings: ReviewFinding[] = [];
-  findings.push(...scanForJsTernaryPlaceholders(parsed));
-  findings.push(...scanForFloatPropertyIntegerDefault(parsed));
-  findings.push(...scanForCinatraLlmInSource(parsed));
-  findings.push(...scanForToolboxIdsInSource(parsed));
-  findings.push(...scanForStepToolDeclarations(parsed));
-  findings.push(...scanForInternalA2aAgentMisuse(parsed));
-  findings.push(...inputGateMountFindings(parsed));
-  findings.push(...reviewTargetFindings(parsed));
-  findings.push(...modelStepPlaceFindings(parsed));
-  findings.push(...environmentPlaceholderFindings(parsed, describeAgentForFindings(parsed)));
-  findings.push(...authoredCatchFindings(parsed));
+  const add = (found: ReviewFinding[]) => addEach(findings, found);
+  add(scanForJsTernaryPlaceholders(parsed));
+  add(scanForFloatPropertyIntegerDefault(parsed));
+  add(scanForCinatraLlmInSource(parsed));
+  add(scanForToolboxIdsInSource(parsed));
+  add(scanForStepToolDeclarations(parsed));
+  add(scanForInternalA2aAgentMisuse(parsed));
+  add(inputGateMountFindings(parsed));
+  add(reviewTargetFindings(parsed));
+  add(modelStepPlaceFindings(parsed));
+  add(environmentPlaceholderFindings(parsed, describeAgentForFindings(parsed)));
+  add(authoredCatchFindings(parsed));
   // Placeholder/inputs parity + agent_run_id propagation + EndNode source
   // all walk the per-Flow graph, so we compose them per-Flow component.
   for (const flow of iterFlowComponents(parsed)) {
-    findings.push(...scanApiNodePlaceholderInputsParity(flow));
-    findings.push(...scanAgentRunIdPropagation(flow));
-    findings.push(...scanEndNodeOutputSources(flow));
+    add(scanApiNodePlaceholderInputsParity(flow));
+    add(scanAgentRunIdPropagation(flow));
+    add(scanEndNodeOutputSources(flow));
   }
-  findings.push(...scanOasForVisibleInputContractFindings(parsed));
+  add(scanOasForVisibleInputContractFindings(parsed));
   // OAS-RUNTIME-014 scans the START-CONVERSATION surface only — the TOP-LEVEL
   // Flow. That is the one input set the A2A start message has to satisfy. A
   // nested subflow's inputs are fed by its parent's DataFlowEdges, never by the
@@ -230,8 +236,8 @@ export function scanOasForRuntimeInvariantFindings(
     const rootFlow = extractFlow(parsed);
     if (rootFlow) {
       const packageName = resolvePackageName(parsed);
-      findings.push(
-        ...unsatisfiableHiddenInputFindings(rootFlow, describeAgentForFindings(parsed), (title) =>
+      add(
+        unsatisfiableHiddenInputFindings(rootFlow, describeAgentForFindings(parsed), (title) =>
           isExemptFromUnsatisfiableInputCheck(packageName, title),
         ),
       );
@@ -694,19 +700,20 @@ export function scanOasForArtifactParityFindings(
 
   // OAS-RUNTIME-010 — passthrough write nodes must have declared dataflow deps.
   for (const flow of iterFlowComponents(parsed)) {
-    findings.push(...scanPassthroughWriteDataflow(flow));
+    addEach(findings, scanPassthroughWriteDataflow(flow));
   }
 
   // OAS-RUNTIME-011 (riskClass mislabel) + OAS-RUNTIME-012 (legacy prose) walk
   // the whole component tree — a node can carry metadata.cinatra.riskClass at any
   // depth, and prose can live in any prompt field.
-  findings.push(...scanRiskClassMislabels(parsed));
-  findings.push(...scanLegacyPersistenceProse(parsed));
+  addEach(findings, scanRiskClassMislabels(parsed));
+  addEach(findings, scanLegacyPersistenceProse(parsed));
 
   // OAS-RUNTIME-013 — a step that saves a type the agent neither declares nor
   // depends on (enabler 0.16 of `PLAN: Agents Lifecycle (C)`).
-  findings.push(
-    ...scanOasForUndeclaredTypeSaves(parsed, {
+  addEach(
+    findings,
+    scanOasForUndeclaredTypeSaves(parsed, {
       produces,
       dependsOn: opts?.dependsOn ?? null,
       resolveTypeOwner: opts?.resolveTypeOwner ?? null,

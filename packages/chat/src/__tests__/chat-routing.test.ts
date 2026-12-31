@@ -9,6 +9,7 @@ import {
   shouldEnterSlackModeOnSend,
   applyExternalMentionsToMessages,
   applyHostRuntimeMentionToMessages,
+  attachRoutingMentionsToMessage,
   collectNewlyTaggedIds,
   resolveDispatchPlan,
 } from "../chat-routing";
@@ -46,13 +47,14 @@ describe("countMentions / shouldEnterSlackModeOnSend", () => {
 });
 
 describe("mention transforms", () => {
-  it("attaches mentions + pending mentionState to the sent user message only", () => {
+  it("attaches the mentions to the sent user message only, and no delivery mark", () => {
     const other: UiMessage = { id: "a0", role: "assistant", content: "prev" };
+    // red-first-expect: to be undefined
     const m = mention();
     const next = applyExternalMentionsToMessages([other, userMsg()], "u1", [m]);
     expect(next[0]).toBe(other);
     expect(next[1].mentions).toEqual([m]);
-    expect(next[1].mentionState).toEqual({ "au-1": "pending" });
+    expect(next[1].mentionState).toBeUndefined();
   });
 
   it("attaches the host-runtime assistant mention without mentionState", () => {
@@ -60,6 +62,14 @@ describe("mention transforms", () => {
     const next = applyHostRuntimeMentionToMessages([userMsg()], "u1", m);
     expect(next[0].mentions).toEqual([m]);
     expect(next[0].mentionState).toBeUndefined();
+  });
+
+  it("writes with the names who sent the message", () => {
+    // red-first-expect: to deeply equal
+    const m = mention();
+    const routed = [{ externalMentions: [m] }, { hostRuntimeMention: m }].map((names) =>
+      attachRoutingMentionsToMessage([userMsg()], "u1", { shouldCallLlm: false, askedBy: "bea", ...names })[0]);
+    expect(routed.map((message) => message.askedBy)).toEqual([{ "au-1": "bea" }, { "au-1": "bea" }]);
   });
 
   it("collects only non-empty assistantUserIds", () => {

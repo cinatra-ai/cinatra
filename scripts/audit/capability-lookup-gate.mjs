@@ -19,7 +19,7 @@ const SDK = "packages/sdk-extensions/";
 const LIST = "scripts/audit/capability-lookup-gate.recorded.json";
 const GATE = "scripts/audit/capability-lookup-gate.mjs";
 const STAGE = 1;
-const excluded = new Set([...SKIP_DIRS, "test", "testing", "fixtures", "mocks", "test-support", "e2e"]);
+const excluded = new Set([...SKIP_DIRS, "test", "testing", "fixture", "fixtures", "mock", "mocks", "test-support", "e2e"]);
 // Where the product declares its lookups. Their names are read, never listed here.
 const REGISTRY = "src/lib/extension-capabilities-registry.ts";
 const PORT = `${SDK}src/host-context.ts`;
@@ -279,6 +279,9 @@ function recorded(text, base = false) {
   }
   return { stage, ids, wrappers: byName, testOnly: files };
 }
+
+/** The files of core that the list records as test-only, for every check that reads core's product files. */
+export const testOnlyFiles = (root) => new Set(recorded(read(root, LIST)).testOnly.keys());
 
 export function runCheck({ repoRoot = ROOT, env = process.env } = {}) {
   const lines = [];

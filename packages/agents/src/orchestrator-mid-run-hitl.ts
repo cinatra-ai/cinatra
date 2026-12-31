@@ -47,23 +47,10 @@ export function hasMidRunOutputBinding(xRenderer: string): boolean {
 }
 
 /**
- * Classify a renderer ID as a mid-run HITL gate.
- *
- * The current implementation is a hybrid:
- *   - manifest-flagged renderer IDs use strict-equality matching via the
- *     registry (hasMidRunHitlBinding) to close the namespace-collision
- *     hazard, and so do bindings that declare an A2UI mid-run translator
- *     (hasMidRunOutputBinding, cinatra#5444);
- *   - a step whose binding declares the setup form kind is found by that
- *     declaration (cinatra#5445);
- *   - some renderer families still use the `endsWith(...)` fallback until
- *     they can be narrowed by a dedicated audit.
+ * A mid-run gate is identified by its exact binding's midRunHitl flag,
+ * A2UI translator or setup form kind. The renderer ID suffix is irrelevant.
  */
 export function classifyMidRunHitl(xRenderer: string): boolean {
   if (hasMidRunHitlBinding(xRenderer) || hasMidRunOutputBinding(xRenderer)) return true;
-  if (hasSetupFormBinding(xRenderer)) return true;
-  return (
-    xRenderer.endsWith(":scrape-schema-review") || // Gate 1 - list-curator
-    xRenderer.endsWith(":final-list-review") // Gate 2 - list-curator
-  );
+  return hasSetupFormBinding(xRenderer);
 }

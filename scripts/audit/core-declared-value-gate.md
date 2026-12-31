@@ -1,7 +1,8 @@
-# Extension model ids, skill names, tool prefixes and personas in core
+# Extension model ids, skill names, tool prefixes, personas and family words in core
 
 Core must not repeat an extension model id, skill name or persona line. It must not
-register a tool whose name starts with an extension's prefix.
+register a tool whose name starts with an extension's prefix. A text on a core screen
+must not name the things of one extension family (cinatra#8997).
 The root test suite runs this check (cinatra#7327).
 
 ```sh
@@ -183,14 +184,125 @@ model and skill scan. Each unlisted match fails the check.
 | Dropped entry | The recorded file after the declaration disappears | Rejects removal while a literal still contains the line. |
 | Missing development checkout | A development-only pack without a checkout | Names the pack and skips it. |
 
+## Family words
+
+A family word names a kind of record that an artifact extension brings, such as a
+campaign. Core's screens speak about core's own things and leave these words to the
+extensions. This stage reads few forms, and those exactly.
+
+### Where the words come from
+
+The check reads the pinned `package.json` of each pack whose `cinatra.kind` is `artifact`
+and that `cinatra-dev-extensions.lock.json` pins. A pack of the required lock gives no word:
+those packs name kinds of content, such as an image or a PDF, that every installation has.
+
+| Source | Read when it is | Example | Word |
+|---|---|---|---|
+| `cinatra.displayName` | words of ASCII letters (`A`-`Z`, `a`-`z`) with one space between them | `Blog Post` | blog post |
+| The record name in `cinatra.artifact.objectTypes[].type`, written `@vendor/pack:name` with a vendor and a pack of ASCII letters, digits, `_` and `-`, as the product requires | words of `a`-`z` with one hyphen between them | `@vendor/pack:sent-email` | sent email |
+| A key of the top-level `properties` in the `schema` of such an entry | letters `a`-`z` and then `Id` | `campaignId` | campaign |
+
+The whole name is the word. Nothing is added to it and nothing is taken from it: "Voyage Records"
+gives "voyage records" and not "voyage". A name in any other form gives no word and does not fail
+the check; "Next stage" names those forms. A name of one or two letters gives no word either.
+
+A package name gives no word. An extension may have any name, so words from names cannot be
+the border (cinatra#5060).
+
+Each of these fields is read by itself. A field that is missing or of another type, such as a
+`displayName` that is `null`, gives no word and does not fail the check; the other fields are still
+read. The product judges the manifest, not this check.
+
+### Which texts are read
+
+Files ending in `.tsx`, from the same folders and with the same exclusions as the source scan.
+
+- The plain text between JSX tags or braces, but not in `<style>` and `<script>`.
+- A quoted string that is the whole value of a JSX attribute (`label="..."`) or of a key in an
+  object literal (`label: "..."`) with one of these names: `title`, `subtitle`, `heading`,
+  `label`, `description`, `placeholder`, `hint`, `tooltip`, `caption`, `blurb`, `badge`,
+  `message`, `text`, `body`, `error`, `alt`, `aria-label`, `aria-description`,
+  `aria-roledescription`, `aria-placeholder`, `aria-valuetext`, or a name that ends in `Title`,
+  `Label`, `Description`, `Placeholder`, `Message` or `Text`.
+
+Each such text is read by itself; it is never joined with the text beside it. Three things in it
+are not read:
+
+- a run of characters without a space that holds `://` or `@`: an address, a handle, a package
+  name or an email address. A path without these signs, such as `/campaign`, is text;
+- a run that touches a `{...}`, because the braces can hold more of the word: `campaign{ending}`,
+  `@{scope}/campaign`. JSX drops a line break beside braces, so a run on the line before or after
+  touches them too, unless another space, such as a no-break space, stands between. `{" "}` is a space and touches nothing;
+- a run that holds anything written like an entity, `&`, a name or number and `;`, such as `voyage&rsquo;s`.
+  In JSX text and attributes six of them are a space: `&nbsp;`, `&#160;`, `&#xA0;`, `&ensp;`, `&emsp;`
+  and `&thinsp;`.
+
+A tag ends a run.
+
+### When a word counts
+
+A word counts in upper and lower case, only in the form that was declared, and only as a whole
+word: a letter of any script, a digit or an underscore beside it, or an accent behind it, continues it. Between
+the words of a phrase stands white space or one hyphen. Where two words overlap, the one that
+starts first counts, and of two that start together the longer. The report and the recorded list
+name the declared word in lower case.
+
+### General words
+
+Some declared words are also words of core or of ordinary English. They pass in the form given
+here. The list stands with its reasons in `scripts/audit/lib/family-words.mjs`
+(`GENERAL_WORDS`). It only permits words. A pack never has to be added to it or to declare
+anything for it.
+
+| Word | Reason |
+|---|---|
+| artifact | core keeps artifacts of every type and has a page for them |
+| run | core runs agents and shows each run |
+| connector | a kind of extension that core installs and lists |
+| thread | a conversation in core's chat |
+| audit | core's own audit log |
+| profile | the profile of a person or a vendor |
+| recipient | who receives an invitation or an email that core sends |
+| body | ordinary English for the main part of a text |
+| contract | ordinary English for an agreed form between two programs |
+| screenshot | ordinary English for a picture of a screen |
+| guide | ordinary English for instructions |
+| post | also a verb and an HTTP method |
+| contact | also a verb, as in "Contact your administrator" |
+| company | ordinary English, as in "Company name" |
+
+### Next stage
+
+Not read yet (cinatra#8997):
+
+- Other forms of a word: the plural of a declared singular and the singular of a declared plural; a
+  name without its last "Artifacts" or "Records", so "Drupal Artifacts" does not give "Drupal"
+  (cinatra#9019).
+- Display names with a letter outside `A`-`Z` and `a`-`z`, such as an accent or another script; with
+  a digit, a hyphen or another sign, such as "A/B Test"; with more than one space together or a space
+  at an end.
+- Types in another form than `@vendor/pack:name`; record names with a capital letter, a digit, `_` or more than one hyphen together.
+- `Id` keys of several words (`shellLogId`, `shell_log_id`), with a capital at the start, an accent or
+  a digit, or with `ID`; and `Id` keys deeper in a schema.
+- Spellings on the screen: a phrase with another dash in it; a word or phrase with an invisible sign
+  in it.
+- Texts in `.tsx` files: strings and templates in braces, also `label={"..."}`; templates and
+  strings joined with `+` as a value; the branches of conditions, `&&`, `||` and `??`; a run that
+  touches braces, also braces that hold only a comment; a run that holds an entity; a phrase over two texts, over an element or
+  over an entity that is no space; strings in lists; texts that come from a variable, a default value or a function
+  call; a text under an attribute or key with another name, such as an error code; a value in
+  parentheses or with `as` or `satisfies`; a computed key; a class field; an assignment.
+- Other places: texts in `.ts` files, prompts, and strings that are arguments of a call, such as a
+  toast, an error or a tool registration. An object in such a call is read by the names above.
+
 ## The recorded list
 
 `core-declared-value-gate.recorded.json` records a count and an issue for
 each kind, file and value. For a tool, the value is its full name.
 
-The list must say `"stage": 4`. It may be empty. The reading of skill names and
-persona lines in templates with substitutions found no place on main, so it
-came without a new stage.
+The list must say `"stage": 5`. It may be empty. Stage 5 added the family words. The
+reading of skill names and persona lines in templates with substitutions found no place on
+main, so it came without a new stage.
 Every match needs an entry with the exact count.
 Lower the count as matches disappear. Remove an entry only when its last
 match leaves the file. This holds even if the pack or declaration goes away.
@@ -215,8 +327,8 @@ If the list grew against the base, the base moved and the branch left the
 list untouched, the check compares growth with the merge base. A merge
 group run always compares with its own base commit.
 
-Higher counts and new tool or persona entries fail. A new model entry or a new
-skill entry needs all of the following.
+Higher counts and new tool or persona entries fail. A new model, skill or family
+word entry needs all of the following.
 
 - The base file and both base locks must parse.
 - The same file must hold at least the recorded number of matches at the

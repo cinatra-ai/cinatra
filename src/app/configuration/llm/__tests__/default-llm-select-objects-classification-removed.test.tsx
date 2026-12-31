@@ -50,6 +50,14 @@ import { DefaultProvidersCard } from "../_default-llm-select";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
 
+// What the real select needs from a browser to open its list.
+globalThis.ResizeObserver ??= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+};
+Element.prototype.scrollIntoView ??= () => {};
+
 const mountedRoots: Root[] = [];
 
 function renderCard(
@@ -58,6 +66,7 @@ function renderCard(
     anthropicConnected?: boolean;
     geminiConnected?: boolean;
     agentCreationPinActive?: boolean;
+    agentCreationModels?: Record<string, string[]>;
   } = {},
 ): HTMLElement {
   const container = document.createElement("div");
@@ -72,8 +81,7 @@ function renderCard(
         openaiConnected={overrides.openaiConnected ?? true}
         anthropicConnected={overrides.anthropicConnected ?? false}
         geminiConnected={overrides.geminiConnected ?? false}
-        anthropicModels={["claude-opus-4-8", "claude-sonnet-4-5"]}
-        agentCreationOpenaiModels={["gpt-5.5", "gpt-5"]}
+        agentCreationModels={overrides.agentCreationModels ?? { openai: ["first-model", "second-model"] }}
         agentCreationProvider={null}
         agentCreationModel={null}
         agentCreationPinActive={overrides.agentCreationPinActive ?? false}
@@ -81,6 +89,17 @@ function renderCard(
     );
   });
   return container;
+}
+
+/** The model field of the agent-creation row, the last select of the card. */
+function modelField(container: HTMLElement): Element {
+  return [...container.querySelectorAll('[role="combobox"]')].at(-1)!;
+}
+
+/** Opens a select and reads its complete list. */
+function optionsOf(field: Element): (string | null)[] {
+  act(() => void field.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+  return [...document.querySelectorAll('[role="option"]')].map((option) => option.textContent);
 }
 
 /** The single "Save defaults" button (the select triggers are buttons too). */
@@ -113,15 +132,26 @@ describe("DefaultProvidersCard — Objects classification row removed (#2335)", 
 
   it("offers no bare gpt-4* classification model option", () => {
     // The retired row was the ONLY place this card offered gpt-4* ids; the
-    // agent-creation option set is the gpt-5 family.
+    // agent-creation options are the models the active connector declares.
     const container = renderCard({ agentCreationPinActive: true });
     expect(container.textContent ?? "").not.toMatch(/gpt-4/);
+    expect(optionsOf(modelField(container))).toEqual(["first-model", "second-model"]);
   });
 
   it("still renders the two remaining rows unchanged", () => {
     const text = renderCard({ geminiConnected: true }).textContent ?? "";
     expect(text).toContain("Standard");
     expect(text).toContain("Image generation");
+  });
+
+  it("draws the agent-creation row when no active connector declares a model", () => {
+    let container!: HTMLElement;
+    expect(() => {
+      container = renderCard({ agentCreationPinActive: true, agentCreationModels: {} });
+    }).not.toThrow();
+    expect(container.textContent).toContain("Agent creation");
+    expect(modelField(container).textContent).toBe("Default model");
+    expect(optionsOf(modelField(container))).toEqual([]);
   });
 
   it("hides the save button when nothing on the card is editable", () => {

@@ -6,7 +6,9 @@ import "server-only";
 // that the host reads the text they send from the released revision (`outward.bind.revisionText`). For every other step
 // the card stays at the recorded revisions. The same holds for a card whose items the call would refuse for another reason
 // (an item listed twice, a missing value, a text that cannot be sent): no corrected card offers an Allow that the call
-// would refuse for a reason that can be read before the click.
+// would refuse for a reason that can be read before the click. One refusal does not hold a card back, corrected or not: an
+// item already sent before a person retried the run (cinatra#7272). Its call is refused for that item alone and the step
+// goes on, so the card's other items can still be sent.
 // Covered are cards with exactly one items row (readPublishItemVersions) and runs that are served the default version of
 // every extension whose tool the step names (readRunToolStatements). Every other card stays as one whole at its recorded revisions.
 // ---------------------------------------------------------------------------
@@ -16,7 +18,7 @@ import type { PlannedOutwardDeclaration } from "@cinatra-ai/mcp-server/capabilit
 
 import type { ActorRoleHints } from "./auth-policy";
 import { publishRowTargets } from "./declared-review-pause";
-import { publishRowKind, type PublishItemVersions } from "./publish-decision-card";
+import { publishRevisionAt, publishRowKind, type PublishItemVersions } from "./publish-decision-card";
 import { readPublishItemVersions, readRunBoundGraph, type PublishDecisionRow } from "./publish-decision-store";
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -84,8 +86,7 @@ export async function readShownItemVersions(
   if (sends.length === 0) return {};
   const { boundRunCallCanBeFilled } = await import("@/lib/extension-host-context");
   for (const subject of recordedItems(decision)) {
-    const recorded = subject.representationRevisionId;
-    const textRevision = Object.hasOwn(versions, recorded) ? versions[recorded]! : recorded;
+    const textRevision = publishRevisionAt(subject.representationRevisionId, versions);
     for (const outward of sends) {
       if (!(await boundRunCallCanBeFilled({ orgId, outward, decision, subject, textRevision }))) return {};
     }

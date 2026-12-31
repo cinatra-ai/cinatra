@@ -1,16 +1,22 @@
 // cinatra#7999: a connector asks no model. What belongs to a model is read from
 // the connectors that declare a model provider, so no provider is named here.
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { runConformanceGate } from "../conformance-gate.mjs";
 import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
 import * as rules from "../../../packages/extensions/check/src/conformance-rules.mjs";
-import { pinnedPacks } from "../../audit/lib/assert-extensions-cloned.mjs";
-import { pinnedExtensionsNotOnDisk } from "../../audit/lib/tool-names-stale-entries.mjs";
+import { pinnedPacks, readPinnedPack } from "../../audit/lib/assert-extensions-cloned.mjs";
 import { optionalPackages, requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
+
+// The check is run with a list of made-up names, so that a new pin, which can take any name from the list that ships or
+// add one, changes no result here. One test below reads the list that ships and compares it with the pins.
+vi.mock("../../../packages/extensions/check/src/model-provider-facts.mjs", () => ({
+  PINNED_MODEL_FACTS: { libraries: ["@spark/sdk"], hosts: ["api.spark.example"] },
+}));
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const RULE = "connector.asks-model";
@@ -216,14 +222,42 @@ export const others = [import("@spark/sdk-colors"), import("zod"), import("./lib
     expect(beside(connector(SUMMARY + REQUEST), plain, PROVIDER)).toEqual([HOST, LIBRARY]);
   });
 
-  it("a file with an address that does not parse is an error beside the providers, also when they name no host, and is not read in one package alone", () => {
+  it("a file with an address that does not parse is an error beside the providers, also when they name no host, and in one package alone", () => {
+    // red-first-expect: to throw an error
     const broken = connector('export const ask = () => fetch("https://api.spark.example/v1/ask";\n');
     const hostless = { ...PROVIDER, "src/index.ts": 'import { Spark } from "@spark/sdk";\nexport default Spark;\n' };
     const nameless = connector(NONE, { block: { llmProvider } });
     expect(namedBy(asPackage(hostless))).toEqual({ libraries: ["@spark/sdk"], hosts: [], passing: [] });
     for (const provider of [PROVIDER, hostless, nameless]) expect(() => beside(broken, provider)).toThrow("src/index.ts does not parse");
-    const { pkg, files, readText } = asPackage(broken);
-    expect(rules.connectorModelFindings(pkg, files, readText)).toEqual([]);
+    expect(() => listed(broken)).toThrow("src/index.ts does not parse");
+  });
+
+  // Every file parses first, whatever the connector declares; only then a declared provider is exempt from the question who asks a model.
+  describe.each([
+    ["declares a model provider", { llmProvider }, []],
+    ["declares none", {}, [HOST, LIBRARY]],
+  ])("a connector that %s", (_who, block, asks) => {
+    const facts = { libraries: ["@spark/sdk"], hosts: ["api.spark.example"] };
+    const check = (code, more) => {
+      const { pkg, files, readText } = asPackage(connector(code, { block, more }));
+      return refusals(rules.connectorModelFindings(pkg, files, readText, facts));
+    };
+    const BROKEN = { "src/broken.ts": "export const x = ;\n" };
+
+    // red-first-pin: a connector that declares a model provider is read for what it asks when every file parses
+    // red-first-pin: a connector that declares none is read for what it asks when every file parses
+    it("is read for what it asks when every file parses", () => {
+      expect(check(NONE, { "src/other.ts": NONE })).toEqual([]);
+      expect(check(SUMMARY + REQUEST, { "src/other.ts": NONE })).toEqual(asks);
+    });
+
+    it.each([
+      ["that nothing imports", NONE],
+      ["that its start file imports", 'export { x } from "./broken";\n'],
+    ])("is an error with a broken file %s", (_how, code) => {
+      // red-first-expect: to throw an error
+      expect(() => check(code, BROKEN)).toThrow("src/broken.ts does not parse");
+    });
   });
 
   it("is refused with an address whose slashes are escaped, and a provider that writes its own so is fine", () => {
@@ -407,7 +441,7 @@ const listed = (all) =>
   refusals(checkExtensionFiles(Object.entries(all).map(([path, text]) => ({ path, bytes: new TextEncoder().encode(text) }))).findings);
 
 /** What the rule refuses, by the check of an extension repository. */
-function repository(all) {
+function repository(all, others = []) {
   const packageDir = mkdtempSync(join(tmpdir(), "connector-model-"));
   try {
     for (const [path, text] of Object.entries(all)) {
@@ -416,8 +450,8 @@ function repository(all) {
     }
     const result = runConformanceGate({ packageDir, sdkRoot: root, strict: true });
     expect(result.infra).toBe(false);
-    // Nothing else is wrong with the made-up connector.
-    expect(result.blocking.filter((f) => f.rule !== RULE)).toEqual([]);
+    // Nothing else is wrong with the made-up connector, unless the test says so with null.
+    if (others) expect(result.blocking.filter((f) => f.rule !== RULE)).toEqual(others);
     return refusals(result.blocking);
   } finally {
     rmSync(packageDir, { recursive: true, force: true });
@@ -446,27 +480,31 @@ describe.each([
   });
 });
 
-/** The files below `dir`, with `/` between the names on every system. Installed packages are not entered: they are most of the disk. */
-const filesBelow = (dir, prefix = "") =>
-  readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    if (entry.isDirectory()) return ["node_modules", ".git"].includes(entry.name) ? [] : filesBelow(join(dir, entry.name), `${prefix}${entry.name}/`);
-    return entry.isFile() ? [`${prefix}${entry.name}`] : [];
-  });
-
 /**
- * Every pinned extension of the tree at `base`, read from its folder. One that is not on disk fails the test. Only an
- * optional one may be absent, and only in the run with only the required extensions.
+ * Every pinned extension of the tree at `base`, read from its pinned commit, never from its working tree. One that does
+ * not hold that commit fails the test. Only an optional one may be absent, and only when `requiredOnly`, the signal of
+ * the run with only the required extensions; it is absent when its folder is not there, so a damaged one is never left out.
  */
-function pinnedExtensions(base = root, requiredOnly = requiredOnlyTree()) {
-  const names = pinnedPacks(base).map((pack) => pack.name);
-  const missing = pinnedExtensionsNotOnDisk(base, names);
+function pinnedExtensions(base = root, requiredOnly = requiredOnlyTree(), read = readPinnedPack) {
+  const packs = pinnedPacks(base);
+  const missing = packs.map((pack) => pack.name).filter((name) => !existsSync(join(base, `extensions/${name.slice(1)}`)));
   const mayBeAbsent = requiredOnly ? optionalPackages(base) : [];
   expect(missing.filter((name) => !mayBeAbsent.includes(name)), "Missing pinned extensions").toEqual([]);
-  return names.filter((name) => !missing.includes(name)).map((name) => {
-    const dir = join(base, "extensions", name.slice(1));
-    const files = filesBelow(dir);
-    return { pkg: JSON.parse(readFileSync(join(dir, "package.json"), "utf8")), files, readText: (rel) => readFileSync(join(dir, rel), "utf8") };
-  });
+  return packs.filter((pack) => !missing.includes(pack.name)).map((pack) => read(base, pack));
+}
+
+/**
+ * Fails, with the right values, unless `list` is what the pinned providers of the tree at `base` name. Only in the run with
+ * only the required extensions may the list hold more, for an optional provider that is absent; never less.
+ */
+function expectListOfPins(list, base = root, requiredOnly = requiredOnlyTree()) {
+  const pinned = pinnedExtensions(base, requiredOnly);
+  const facts = pinned.map(({ pkg, files, readText }) => rules.modelFactsOf(pkg, files, readText));
+  const named = Object.fromEntries(["libraries", "hosts"].map((key) => [key, [...new Set(facts.flatMap((f) => f[key]))].sort()]));
+  const absent = requiredOnly && pinned.length < pinnedPacks(base).length;
+  const right = Object.entries(named).every(([key, values]) => (absent ? values.every((v) => list[key].includes(v)) : JSON.stringify(list[key]) === JSON.stringify(values)));
+  if (right) return;
+  throw new Error(`packages/extensions/check/src/model-provider-facts.mjs does not hold what the pinned model providers name. ${absent ? "It must hold at least" : "It must hold exactly"} ${JSON.stringify(named)}`);
 }
 
 describe("the pinned extensions", () => {
@@ -494,12 +532,117 @@ describe("the pinned extensions", () => {
         mkdirSync(dirname(join(base, path)), { recursive: true });
         writeFileSync(join(base, path), JSON.stringify(value));
       }
-      const read = () => pinnedExtensions(base, requiredOnly).map(({ pkg }) => pkg.name).sort();
+      const read = () => pinnedExtensions(base, requiredOnly, (_base, { name }) => ({ pkg: { name } })).map(({ pkg }) => pkg.name).sort();
       if (result === RED) expect(read).toThrow(RED);
       else expect(read()).toEqual([...result].sort());
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
+  });
+
+  /** A tree with one pinned provider, a git checkout whose commit names `@spark/sdk`. */
+  function providerTree(name, run) {
+    const base = mkdtempSync(join(tmpdir(), "connector-model-tree-"));
+    try {
+      const dir = join(base, "extensions", name.slice(1));
+      const git = (...args) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+      const provider = (library) => writeFileSync(join(dir, "package.json"), JSON.stringify({ name, dependencies: { [library]: "1" }, cinatra: { kind: "connector", llmProvider, serverExternalPackages: [library] } }));
+      const pin = (sha) => {
+        const lock = (kind) => JSON.stringify({ packages: (name === REQUIRED) === (kind === "required") ? [{ packageName: name, resolvedSha: sha }] : [] });
+        for (const kind of ["required", "dev"]) writeFileSync(join(base, `cinatra-${kind}-extensions.lock.json`), lock(kind));
+        writeFileSync(join(base, "package.json"), JSON.stringify({ cinatra: { extensions: [`${REQUIRED}@1.0.0`], devExtensions: name === OPTIONAL ? { [OPTIONAL]: "https://example.invalid/x.git" } : {} } }));
+      };
+      mkdirSync(dir, { recursive: true });
+      git("init", "-q");
+      provider("@spark/sdk");
+      git("add", "-A");
+      git("commit", "-qm", "one");
+      const head = git("rev-parse", "HEAD");
+      pin(head);
+      run({ base, dir, git, head, pin, provider, libraries: (requiredOnly) => pinnedExtensions(base, requiredOnly).flatMap(({ pkg, files, readText }) => rules.modelFactsOf(pkg, files, readText).libraries) });
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  }
+
+  describe.each([
+    ["with all of them", false, REQUIRED],
+    ["with only the required ones, for an optional one that is there", true, OPTIONAL],
+  ])("in the run %s", (_run, requiredOnly, name) => {
+    it("the pinned commit is read, not an edit on disk", () => {
+      // red-first-expect: is not a function
+      providerTree(name, ({ provider, libraries }) => {
+        provider("@edited/sdk");
+        expect(libraries(requiredOnly)).toEqual(["@spark/sdk"]);
+      });
+    });
+
+    it("the pinned commit is read when the manifest on disk is deleted", () => {
+      // red-first-expect: is not a function
+      providerTree(name, ({ dir, libraries }) => {
+        rmSync(join(dir, "package.json"));
+        expect(libraries(requiredOnly)).toEqual(["@spark/sdk"]);
+      });
+    });
+
+    it("a checkout one revision behind fails", () => {
+      // red-first-expect: to throw error including
+      providerTree(name, ({ head, pin, libraries }) => {
+        const next = "b".repeat(40);
+        pin(next);
+        expect(() => libraries(requiredOnly)).toThrow(`does not contain the pinned commit ${next} of ${name}; the checkout is at ${head}`);
+      });
+    });
+
+    it("an emptied folder fails, it does not count as absent", () => {
+      // red-first-expect: to throw error including
+      providerTree(name, ({ dir, libraries }) => {
+        rmSync(dir, { recursive: true });
+        mkdirSync(dir);
+        expect(() => libraries(requiredOnly)).toThrow(`the pinned pack ${name} is not checked out`);
+      });
+    });
+
+    it("a provider whose code does not parse fails", () => {
+      // red-first-expect: to throw error including
+      providerTree(name, ({ base, dir, git, pin }) => {
+        mkdirSync(join(dir, "src"));
+        writeFileSync(join(dir, "src/index.ts"), 'fetch("https://api.spark.example"');
+        git("add", "-A");
+        git("commit", "-qm", "two");
+        pin(git("rev-parse", "HEAD"));
+        expect(() => expectListOfPins({ libraries: ["@spark/sdk"], hosts: [] }, base, requiredOnly)).toThrow("src/index.ts does not parse");
+      });
+    });
+
+    it("a list that lacks what a package that is there names fails and prints the right values", () => {
+      // red-first-expect: is not a function
+      providerTree(name, ({ base }) => {
+        expectListOfPins({ libraries: ["@spark/sdk"], hosts: [] }, base, requiredOnly);
+        expect(() => expectListOfPins({ libraries: [], hosts: [] }, base, requiredOnly)).toThrow('{"libraries":["@spark/sdk"],"hosts":[]}');
+      });
+    });
+
+    it("a folder that is no git checkout fails", () => {
+      // red-first-expect: to throw error including
+      providerTree(name, ({ dir, libraries }) => {
+        rmSync(join(dir, ".git"), { recursive: true });
+        expect(() => libraries(requiredOnly)).toThrow("is not a git checkout of its own");
+      });
+    });
+  });
+
+  it("the list may hold more only while an optional package is absent in the run with only the required ones", () => {
+    // red-first-expect: to throw error including
+    providerTree(REQUIRED, ({ base, head }) => {
+      const list = { libraries: ["@further/sdk", "@spark/sdk"], hosts: [] };
+      const MORE = "It must hold exactly";
+      for (const requiredOnly of [true, false]) expect(() => expectListOfPins(list, base, requiredOnly)).toThrow(MORE);
+      writeFileSync(join(base, "cinatra-dev-extensions.lock.json"), JSON.stringify({ packages: [{ packageName: OPTIONAL, resolvedSha: head }] }));
+      expectListOfPins(list, base, true);
+      expect(() => expectListOfPins({ ...list, libraries: ["@further/sdk"] }, base, true)).toThrow("It must hold at least");
+      expect(() => expectListOfPins(list, base, false)).toThrow(RED);
+    });
   });
 
   /** What the rule says of packages that stand together: what each declared provider names is refused without its declaration, and the findings. */
@@ -517,7 +660,92 @@ describe("the pinned extensions", () => {
     expect(judge([...tree, connector(SERVICE)].map(asPackage)).findings).toEqual([["@example-org/report-connector", "src/index.ts", "service llm-provider-adapter"]]);
   });
 
+  it("the list that ships with the check is what the pinned providers name", async () => {
+    // red-first-expect: Cannot find module
+    const { PINNED_MODEL_FACTS } = await vi.importActual("../../../packages/extensions/check/src/model-provider-facts.mjs");
+    expectListOfPins(PINNED_MODEL_FACTS);
+  }, 120_000);
+
   it("no connector asks a model but the declared providers, and what these name is refused in any other connector", () => {
     expect(judge(pinnedExtensions())).toEqual(ACCEPTED);
+  }, 120_000);
+});
+
+describe.each([
+  ["a list of files", listed, (all) => listed(all).map(([file]) => file)],
+  ["an extension repository", repository, (all) => repository(all, null).map(([file]) => file)],
+])("a connector that uses what the list names, read by the check of %s", (_road, refused, refusedFiles) => {
+  const names = { library: "@spark/sdk", host: "api.spark.example" };
+  const load = (library) => `import Client from ${JSON.stringify(library)};\nexport default Client;\n`;
+
+  it.each([
+    ["a static import", (library) => load(library), "library"],
+    ["a re-export of a subpath", (library) => `export * from ${JSON.stringify(`${library}/sub`)};\n`, "library"],
+    ["import()", (library) => 'export const client = () => import("LIBRARY");\n'.replace("LIBRARY", library), "library"],
+    ["an address", (_library, host) => `export const BASE = ${JSON.stringify(`https://${host}/v1`)};\n`, "host"],
+    ["the start of a template", (_library, host) => "export const at = (p: string) => `https://" + host + "/v1/${p}`;\n", "host"],
+    ["the host as a whole string", (_library, host) => `export const options = { hostname: ${JSON.stringify(host)} };\n`, "host"],
+  ])("is refused with %s", (_what, code, kind) => {
+    // red-first-expect: to deeply equal
+    expect(refused(connector(code(names.library, names.host)))).toEqual([["src/index.ts", `${kind} ${names[kind]}`]]);
+  });
+
+  // red-first-pin: read by the check of a list of files passes with a sentence that begins with an address of a listed host
+  // red-first-pin: read by the check of an extension repository passes with a sentence that begins with an address of a listed host
+  it("passes with a sentence that begins with an address of a listed host, also one whose first part ends in a blank", () => {
+    const { host } = names;
+    const template = "export const help = (d: string) => `https://" + host + "/help ${d}`;\n";
+    const plain = `export const hint = ${JSON.stringify(`https://${host}/help has the whole story`)};\n`;
+    expect(refused(connector(template))).toEqual([]);
+    expect(refused(connector(plain))).toEqual([]);
+  });
+
+  // `src/` is always read. Outside it `files` decides, as npm reads it, but for the last rows: what the check does not read counts as published.
+  const [SRC, LIB, TOOLS] = ["src/in.mjs", "lib/out.mjs", "tools/other.mjs"];
+  it.each([
+    ["no list", undefined, [SRC, LIB, TOOLS]],
+    ["an empty list", [], [SRC]],
+    ["a list with src", ["src"], [SRC]],
+    ["a list without src", ["lib"], [SRC, LIB]],
+    ["a list with src and another folder", ["src", "lib"], [SRC, LIB]],
+    ["a folder with a slash at its end", ["lib/"], [SRC, LIB]],
+    ["a folder with ./ before it", ["./lib"], [SRC, LIB]],
+    ["a folder in capitals", ["LIB"], [SRC, LIB]],
+    ["one file", ["lib/out.mjs"], [SRC, LIB]],
+    ["the pattern dir/*", ["lib/*"], [SRC, LIB]],
+    ["the pattern dir/**", ["lib/**"], [SRC, LIB]],
+    ["the pattern dir/**/*", ["lib/**/*"], [SRC, LIB]],
+    ["the pattern *", ["*"], [SRC, LIB, TOOLS]],
+    ["an empty text", [""], [SRC, LIB, TOOLS]],
+    ["only a negation", ["!lib"], [SRC]],
+    ["a list with src and a negation", ["src", "!lib"], [SRC]],
+    ["a negation of a published file, more than npm", ["lib", "!lib/out.mjs"], [SRC, LIB]],
+    ["another pattern, more than npm", ["lib/*.mjs"], [SRC, LIB, TOOLS]],
+    ["the folder itself, more than npm", ["."], [SRC, LIB, TOOLS]],
+    ["no text in the list, more than npm", ["lib", 1], [SRC, LIB, TOOLS]],
+  ])("reads the files that `files` publishes: %s", (_what, list, read) => {
+    // red-first-expect: to deeply equal
+    const all = connector(NONE, { manifest: { files: list }, more: Object.fromEntries([SRC, LIB, TOOLS].map((file) => [file, load(names.library)])) });
+    expect(refusedFiles(all).sort()).toEqual([...read].sort());
+  });
+
+  // `files` as this check reads it today: an entry that starts with "!" is dropped before anything else is asked of it.
+  it.each([
+    ["a folder left out", "!docs/(drafts)"],
+    // npm reads this one as a pattern that publishes; the check does not (a stated gap).
+    ["a pattern with a group", "!(docs)"],
+  ])("does not read an unpublished file when `files` holds %s as an entry that starts with !", (_what, entry) => {
+    // red-first-expect: to deeply equal
+    const { library } = names;
+    const manifest = { files: ["src", "cinatra", entry] };
+    expect(refused(connector(NONE, { manifest, more: { "tools/client.ts": load(library) } }))).toEqual([]);
+    expect(refused(connector(NONE, { manifest, more: { "src/client.ts": load(library) } }))).toEqual([["src/client.ts", `library ${library}`]]);
+  });
+});
+
+describe("a connector that declares a library of the list", () => {
+  it.each(["dependencies", "optionalDependencies", "peerDependencies"])("is refused for %s by the check of a list of files", (field) => {
+    // red-first-expect: to deeply equal
+    expect(listed(connector(NONE, { manifest: { [field]: { "@spark/sdk": "^1.0.0" } } }))).toEqual([["package.json", `${field} @spark/sdk`]]);
   });
 });
