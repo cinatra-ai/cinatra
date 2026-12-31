@@ -792,6 +792,17 @@ describe.each([...SURFACES, ON_WEBSITE])("%s: one text field named userResponse 
       expect(recorded()).toEqual({ userResponse: stands });
     },
   );
+
+  it("a second field named userResponseFieldName keeps its answer", async () => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, { type: "object", properties: { userResponse: text, userResponseFieldName: text }, required: ["userResponse"] });
+    draw();
+    await fill({ userResponse: "Warm.", userResponseFieldName: "userResponse" });
+    await pressContinue();
+    expect(sentText()).toBe("Warm.");
+    // The text of userResponse is not recorded beside a second field, as before (a later piece of cinatra#8711).
+    const { approved: _approved, approvedAt: _approvedAt, ...answer } = recorded()!;
+    expect(answer).toEqual({ userResponseFieldName: "userResponse" });
+  });
 });
 
 describe("a question that needs an answer refuses a press without one", () => {

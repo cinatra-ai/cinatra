@@ -1692,9 +1692,10 @@ export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?:
   const isAsked = (name: string) => !isFactProperty(reading.renderSchema.properties, name) && !isDecisionProperty(reading.renderSchema.properties, name);
   if (!reading.fields.some(isAsked)) return values;
   if ((reading.renderSchema.required as string[]).some(isAsked)) throw new GateAnswerMissingError();
-  const { userResponseFieldName, ...unnamed } = given;
+  const { userResponseFieldName: _named, ...unnamed } = given;
+  void _named;
   // The `{}` is no typed text, so it is not named as one (cinatra#8711).
-  return { ...(userResponseFieldName === "userResponse" ? unnamed : given), userResponse: "{}" };
+  return { ...(holdsFormsMark(given, schema, xRenderer) ? unnamed : given), userResponse: "{}" };
 }
 
 /**
@@ -1727,6 +1728,15 @@ function soleTextField(schema: unknown, xRenderer?: unknown): string | null {
 export function nameTypedText<T>(gate: { reviewTaskId: string; schema: unknown; xRenderer: string }, payload: T): T {
   if (isSetupGateTaskId(gate.reviewTaskId) || !isPlainSchemaObject(payload) || !isAnswerText(payload.userResponse)) return payload;
   return soleTextField(gate.schema, gate.xRenderer) === "userResponse" ? { ...payload, userResponseFieldName: "userResponse" } : payload;
+}
+
+/**
+ * Whether the values hold the mark that `nameTypedText` sets. The question the
+ * server stored decides it: in any other question the name can be a field of its
+ * own. Another name on that question is another sender's (a Try again of a choice).
+ */
+function holdsFormsMark(values: Record<string, unknown>, schema: unknown, xRenderer: unknown): boolean {
+  return soleTextField(schema, xRenderer) === "userResponse" && ownValue(values, "userResponseFieldName") === "userResponse";
 }
 
 /** Whether a text is one with files packed around it, exactly as `wrapUserResponseWithAttachments` writes it. */
@@ -1777,14 +1787,11 @@ export function readWayflowSubmittedValues(
 ): Record<string, unknown> | null {
   if (values === null || typeof values !== "object" || Array.isArray(values)) return null;
   let valuesObj = values as Record<string, unknown>;
-  if (ownValue(valuesObj, "userResponseFieldName") === "userResponse") {
-    const { userResponseFieldName: _named, ...others } = valuesObj;
-    void _named;
+  if (question !== null && holdsFormsMark(valuesObj, question.schema, question.xRenderer)) {
+    const { userResponseFieldName: _mark, ...others } = valuesObj;
+    void _mark;
     const text = others.userResponse;
-    if (question !== null && soleTextField(question.schema, question.xRenderer) === "userResponse" && isAnswerText(text) && !holdsPackedFiles(text)) {
-      return { userResponse: text };
-    }
-    // Not that question: the values are read as if nothing was named.
+    if (isAnswerText(text) && !holdsPackedFiles(text)) return { userResponse: text };
     valuesObj = others;
   }
   const own = (key: string): unknown =>

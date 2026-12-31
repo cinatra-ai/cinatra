@@ -22,6 +22,7 @@ import { describe, expect, it } from "vitest";
 import { GATE_DRAWING_HINT } from "@cinatra-ai/agent-ui-protocol";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import { buildChatGateSubmitPayload, carryGateAnswer, nameTypedText, requireGivenAnswer } from "../hitl-gate-submit";
+import { choiceRetryPayload, isChoiceRetryRecord } from "../orchestrator-gate-predicate";
 import { wrapUserResponseWithAttachments } from "../wayflow-user-response-envelope";
 
 type Reader = (values: unknown, question?: { schema: unknown; xRenderer: string } | null) => Record<string, unknown> | null;
@@ -108,11 +109,59 @@ describe("a question whose one field is a text named userResponse (cinatra#8711)
     ["no stored question", null],
   ])("any other question records what it recorded before, named or not: %s", async (_what, question) => {
     const read = await reader();
-    for (const values of [...TEXTS.map((userResponse) => ({ ...STAMP, userResponse })), { ...STAMP, note: "n", userResponse: "Warm." }, { ...STAMP, approvalNote: "n" }, { ...STAMP, userResponse: 42 }]) {
-      const before = read(values);
-      expect(read(values, question)).toEqual(before);
-      expect(read({ ...values, ...NAMED }, question)).toEqual(before);
+    // The values, and what main recorded of them. A key `userResponseFieldName` is kept like any other: it can be a field.
+    for (const [values, recorded] of [
+      [{ userResponse: "Warm." }, { ...STAMP }],
+      [{ userResponse: "42" }, null],
+      [{ userResponse: '{"a":1}' }, { a: 1 }],
+      [{ note: "n", userResponse: "Warm." }, { ...STAMP, note: "n" }],
+      [{ approvalNote: "n" }, { ...STAMP, approvalNote: "n" }],
+      [{ userResponse: 42 }, { ...STAMP }],
+      [{ ...NAMED, userResponse: "Warm." }, { ...STAMP, ...NAMED }],
+      [{ ...NAMED, userResponse: "42" }, null],
+      [{ ...NAMED, userResponse: '{"a":1}' }, { a: 1 }],
+      [{ ...NAMED, note: "n", userResponse: "Warm." }, { ...STAMP, ...NAMED, note: "n" }],
+      [{ ...NAMED, approvalNote: "n" }, { ...STAMP, ...NAMED, approvalNote: "n" }],
+      [{ ...NAMED, userResponse: 42 }, { ...STAMP, ...NAMED }],
+    ] as Array<[Record<string, unknown>, unknown]>) {
+      expect(read({ ...STAMP, ...values }, question), JSON.stringify(values)).toEqual(recorded);
     }
+  });
+
+  it.each<[string, Record<string, unknown>, Record<string, unknown>, Record<string, unknown> | null]>([
+    ["one text named userResponse", { userResponse: text }, { userResponse: "Warm.", ...NAMED }, { userResponse: "Warm." }],
+    ["one text of another name", { address: text }, { address: "42", userResponse: "42", userResponseFieldName: "address" }, { address: "42" }],
+    ["one text named userResponseFieldName, as the page and the cards send it", { userResponseFieldName: text }, { userResponse: "userResponse", ...NAMED }, { ...STAMP, ...NAMED }],
+    // The list of steps writes the field's name over its answer; that answer is lost before this change too.
+    ["one text named userResponseFieldName, as the list of steps sends it", { userResponseFieldName: text }, { userResponse: "Warm.", userResponseFieldName: "userResponseFieldName" }, { ...STAMP, userResponseFieldName: "userResponseFieldName" }],
+    ["userResponse and userResponseFieldName", { userResponse: text, userResponseFieldName: text }, { userResponse: "Warm.", ...NAMED }, { ...STAMP, ...NAMED }],
+    ["userResponseFieldName and another field", { userResponseFieldName: text, note: text }, { ...NAMED, note: "n", userResponse: JSON.stringify({ ...NAMED, note: "n" }) }, { ...NAMED, note: "n" }],
+    ["userResponse beside another field", { userResponse: text, note: text }, { userResponse: "Warm.", note: "n" }, { ...STAMP, note: "n" }],
+  ])("the stored question decides what is recorded: %s", async (_what, properties, values, recorded) => {
+    const read = await reader();
+    expect(read({ ...STAMP, ...values }, form(asks(properties)))).toEqual(recorded);
+  });
+
+  it.each(["Again", "42", '{"retry":true}'])("a Try again of a choice step stays one, also where the step asks for that text: %s", async (retry) => {
+    const read = await reader();
+    for (const question of [form(SOLE), form(asks({ note: text })), null]) {
+      const recorded = read(requireGivenAnswer(question?.schema, choiceRetryPayload(retry), question?.xRenderer), question);
+      expect(recorded).toEqual({ choiceRetryRecord: retry });
+      expect(isChoiceRetryRecord(recorded)).toBe(true);
+    }
+  });
+
+  it("another name on that question is read as before", async () => {
+    const read = await reader();
+    expect(read({ ...STAMP, userResponse: "Warm.", userResponseFieldName: "other" }, form(SOLE))).toEqual({ ...STAMP, userResponseFieldName: "other" });
+    expect(read({ ...STAMP, other: "42", userResponse: "42", userResponseFieldName: "other" }, form(SOLE))).toEqual({ other: "42" });
+  });
+
+  it("the server's own {} drops the name only for that question", () => {
+    const optional = (schema: unknown, values: Record<string, unknown>) => requireGivenAnswer(schema, values, SCHEMA_FIELD_FALLBACK_RENDERER_ID);
+    expect(optional(SOLE, { ...STAMP, ...NAMED })).toEqual({ ...STAMP, userResponse: "{}" });
+    expect(optional(SOLE, { ...STAMP, userResponseFieldName: "other" })).toEqual({ ...STAMP, userResponseFieldName: "other", userResponse: "{}" });
+    expect(optional(asks({ note: text }), { ...STAMP, ...NAMED })).toEqual({ ...STAMP, ...NAMED, userResponse: "{}" });
   });
 
   it("that question records what it recorded before: without a name, with files, and without words", async () => {
