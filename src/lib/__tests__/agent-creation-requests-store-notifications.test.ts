@@ -190,7 +190,7 @@ describe("editRejectedRequest", () => {
       // readAgentCreationRequestById (pre-check)
       { rows: [dbRow()], rowCount: 1 },
       // UPDATE
-      { rows: [], rowCount: 1 },
+      { rows: [{ places: 1, edits: 1 }], rowCount: 1 },
       // readAgentCreationRequestById (returned row)
       {
         rows: [
@@ -207,41 +207,43 @@ describe("editRejectedRequest", () => {
       },
     ];
     const row = editRejectedRequest({
+      placeId: "place-1",
       id: "req-1",
       orgId: "org-1",
       authorId: "user-author",
       basedOn: { snapshotHash: "hash-1", reviewReport: null },
       newSnapshot: { oas: {}, packageJson: {}, skillMd: null },
     });
-    const update = capturedQueries.find((q) => q.text.startsWith("UPDATE"));
+    const update = capturedQueries.find((q) => q.text.includes("SET proposal_snapshot"));
     expect(update).toBeDefined();
     expect(update!.text).toContain("notification_state = NULL");
-    expect(row.notificationState).toBeNull();
-    expect(row.status).toBe("proposed");
+    expect(row!.notificationState).toBeNull();
+    expect(row!.status).toBe("proposed");
   });
 
   it("is written only to the status, snapshot and review report it was based on", () => {
     const edit = () =>
       editRejectedRequest({
+        placeId: "place-1",
         id: "req-1",
         orgId: "org-1",
         authorId: "user-author",
-        basedOn: { snapshotHash: "hash-0", reviewReport: { reviewRuns: ["r0"] } },
+        basedOn: { snapshotHash: "hash-0", reviewReport: { reviewedAt: "r0" } },
         newSnapshot: { oas: {}, packageJson: {}, skillMd: null },
       });
     // Pre-check, an UPDATE that finds no such row, and the row as it is now.
     const missed = (now: Record<string, unknown>) => [
       { rows: [dbRow()], rowCount: 1 },
-      { rows: [], rowCount: 0 },
+      { rows: [{ places: 1, edits: 0 }], rowCount: 1 },
       { rows: [dbRow(now)], rowCount: 1 },
     ];
     cannedResults = missed({ snapshot_hash: "hash-1" });
     expect(edit).toThrow(StaleProposalError);
-    const update = capturedQueries.find((q) => q.text.startsWith("UPDATE"))!;
+    const update = capturedQueries.find((q) => q.text.includes("SET proposal_snapshot"))!;
     expect(update.text).toMatch(
       /WHERE id = \$1 AND org_id = \$2\s+AND status = 'rejected' AND snapshot_hash = \$7 AND review_report IS NOT DISTINCT FROM \$8::jsonb/,
     );
-    expect(update.values.slice(6)).toEqual(["hash-0", JSON.stringify({ reviewRuns: ["r0"] })]);
+    expect(update.values.slice(6)).toEqual(["hash-0", JSON.stringify({ reviewedAt: "r0" }), "place-1"]);
     cannedResults = missed({ status: "approved" });
     expect(edit).toThrow(/^The proposal changed since this edit began\. Nothing was saved\. Read the proposal again\.$/);
   });

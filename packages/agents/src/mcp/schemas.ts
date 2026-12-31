@@ -827,7 +827,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       "transitions the row back to 'proposed' with a fresh snapshot_hash (the CAS guard is reset). " +
       "When the review's fixed rule check finds a blocker, the edit is not saved: the request stays " +
       "'rejected', nothing is published, and the answer has code 'review_blocked' and names the " +
-      "blockers (the review run still counts toward the author's review limit).",
+      "blockers (the review run still counts toward the person's limit of automatic checks in 24 hours).",
     inputSchema: z
       .object({
         id: z.string().describe("agent_creation_request id."),

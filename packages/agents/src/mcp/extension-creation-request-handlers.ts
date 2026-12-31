@@ -4,7 +4,6 @@ import type {
   ExtensionCreationRequestKind,
   ExtensionCreationRequestRow,
   ExtensionCreationRequestStatus,
-  OpenProposalLimits,
   ProposedFile,
 } from "@/lib/extension-creation-request-store";
 import type { ProposalFilesVerdict } from "@/lib/extension-creation-request-files";
@@ -30,26 +29,14 @@ import type { ToolMeta } from "./schemas";
 // proposal by reviewer agents is not run here either (the creation review
 // issue of the epic); the stored report stays empty until then.
 //
-// Bounds, as on the agent road (`checkAgentCreationLimits`): an author has at
-// most 5 open (`proposed`) proposals of a kind and an organization at most 25;
-// every author is bound, an administrator included. Propose and the edit that
-// reopens a rejected proposal are refused by name (`extension_creation_limit_reached`)
-// before the file check runs, and the write itself counts again in the same
-// statement. A decision on an open proposal frees its slot. The agent road's
-// third limit counts its model reviews; this road runs none yet.
+// Limits (cinatra#8895, src/lib/extension-submission-limits.ts): propose and
+// edit each run one automatic check, the file check. Before it they reserve that
+// check, which counts the submissions of every kind, agents included, and
+// refuses by name; the write takes the reserved place.
 // The list pages in the standard MCP list form (src/lib/mcp-pagination.ts):
 // the answer carries `total` and, while rows remain, the next page's token.
 // ---------------------------------------------------------------------------
 
-/** The open proposals one author, and one organization, may have of a kind (the agent road's defaults). */
-export const EXTENSION_CREATION_OPEN_LIMITS = {
-  maxOpenProposalsPerAuthor: 5,
-  maxOpenProposalsPerOrganization: 25,
-} as const;
-const STORE_LIMITS: OpenProposalLimits = {
-  perAuthor: EXTENSION_CREATION_OPEN_LIMITS.maxOpenProposalsPerAuthor,
-  perOrganization: EXTENSION_CREATION_OPEN_LIMITS.maxOpenProposalsPerOrganization,
-};
 const DEFAULT_PAGE_SIZE = 20;
 
 // ---------------------------------------------------------------------------
@@ -177,9 +164,8 @@ export type ExtensionCreationRequestStore = {
     packageName: string;
     packageVersion: string;
     files: ProposedFile[];
-    limits: OpenProposalLimits;
+    placeId: string;
   }): Promise<ExtensionCreationRequestRow | null>;
-  countOpen(input: { orgId: string; kind: ExtensionCreationRequestKind; authorId?: string }): Promise<number>;
   readById(id: string, orgId: string, kind: ExtensionCreationRequestKind): Promise<ExtensionCreationRequestRow | null>;
   list(input: {
     orgId: string;
@@ -197,7 +183,7 @@ export type ExtensionCreationRequestStore = {
     packageName: string;
     packageVersion: string;
     files: ProposedFile[];
-    limits: OpenProposalLimits;
+    placeId: string;
   }): Promise<ExtensionCreationRequestRow | null>;
 };
 
@@ -210,7 +196,6 @@ async function defaultStore(): Promise<ExtensionCreationRequestStore> {
   const s = await import("@/lib/extension-creation-request-store");
   return {
     create: s.createExtensionCreationRequest,
-    countOpen: s.countOpenExtensionCreationRequests,
     readById: s.readExtensionCreationRequestById,
     list: s.listExtensionCreationRequests,
     editRejected: s.editRejectedExtensionCreationRequest,
@@ -242,44 +227,6 @@ const refused = (kind: ExtensionCreationRequestKind, verdict: Extract<ProposalFi
   refusals: verdict.refusals,
 });
 
-type LimitRefusal = {
-  error: string;
-  code: "extension_creation_limit_reached";
-  limit: keyof typeof EXTENSION_CREATION_OPEN_LIMITS;
-  max: number;
-};
-
-/** Refuse, by name, a write that would open one proposal over a limit; null when it is under both. */
-async function openLimitRefusal(
-  store: ExtensionCreationRequestStore,
-  kind: ExtensionCreationRequestKind,
-  who: { userId: string; orgId: string },
-): Promise<LimitRefusal | null> {
-  const L = EXTENSION_CREATION_OPEN_LIMITS;
-  if ((await store.countOpen({ orgId: who.orgId, kind, authorId: who.userId })) >= L.maxOpenProposalsPerAuthor) {
-    return {
-      code: "extension_creation_limit_reached",
-      limit: "maxOpenProposalsPerAuthor",
-      max: L.maxOpenProposalsPerAuthor,
-      error:
-        `You already have ${L.maxOpenProposalsPerAuthor} ${kind} proposals waiting for a decision, the most one person may ` +
-        "have open. Wait until an administrator approves or rejects one of them, then send this again.",
-    };
-  }
-  if ((await store.countOpen({ orgId: who.orgId, kind })) >= L.maxOpenProposalsPerOrganization) {
-    return {
-      code: "extension_creation_limit_reached",
-      limit: "maxOpenProposalsPerOrganization",
-      max: L.maxOpenProposalsPerOrganization,
-      error:
-        `This organization has ${L.maxOpenProposalsPerOrganization} ${kind} proposals waiting for an administrator's ` +
-        "decision, the most it may have open. A slot frees only when an administrator approves or rejects one of them. " +
-        "Ask an administrator to decide on them, then send this again.",
-    };
-  }
-  return null;
-}
-
 /** A list row names its files without their text; `get` returns the text. */
 const summary = ({ files, ...rest }: ExtensionCreationRequestRow) => ({ ...rest, filePaths: files.map((f) => f.path) });
 
@@ -288,6 +235,27 @@ type KindHandlers = { propose: Handler; edit: Handler; list: Handler; get: Handl
 function handlersFor(kind: ExtensionCreationRequestKind, deps: ExtensionCreationRequestDeps): KindHandlers {
   const store = async () => deps.store ?? (await defaultStore());
   const checkFiles = deps.checkFiles ?? defaultCheckFiles;
+  // The file check, counted before it runs. Without a package to write the place is given back.
+  const countedCheck = async (
+    kind: ExtensionCreationRequestKind,
+    who: { userId: string; orgId: string },
+    files: ProposedFile[],
+    save: (verdict: Extract<ProposalFilesVerdict, { ok: true }>, placeId: string) => Promise<unknown>,
+  ): Promise<unknown> => {
+    const { reserveSubmissionCheck, endSubmissionPlace } = await import("@/lib/extension-submission-limits");
+    const reserved = await reserveSubmissionCheck({ orgId: who.orgId, authorId: who.userId, kind });
+    if ("code" in reserved) return reserved;
+    let answered = false;
+    try {
+      const verdict = await checkFiles(kind, files);
+      if (!verdict.ok) return refused(kind, verdict);
+      const answer = await save(verdict, reserved.placeId);
+      answered = true;
+      return answer;
+    } finally {
+      if (!answered) await endSubmissionPlace(reserved.placeId);
+    }
+  };
   const notFound = (id: string) => ({ error: `${kind}_creation_request '${id}' not found` });
 
   return {
@@ -296,22 +264,19 @@ function handlersFor(kind: ExtensionCreationRequestKind, deps: ExtensionCreation
       const who = identity(req.actor);
       if ("error" in who) return who;
       const s = await store();
-      const over = await openLimitRefusal(s, kind, who);
-      if (over) return over;
-      const verdict = await checkFiles(kind, input.files);
-      if (!verdict.ok) return refused(kind, verdict);
-      const row = await s.create({
-        orgId: who.orgId,
-        authorId: who.userId,
-        kind,
-        packageName: verdict.packageName,
-        packageVersion: verdict.packageVersion,
-        files: input.files,
-        limits: STORE_LIMITS,
+      return countedCheck(kind, who, input.files, async (verdict, placeId) => {
+        const row = await s.create({
+          orgId: who.orgId,
+          authorId: who.userId,
+          kind,
+          packageName: verdict.packageName,
+          packageVersion: verdict.packageVersion,
+          files: input.files,
+          placeId,
+        });
+        if (!row) return (await import("@/lib/extension-submission-limits")).SUBMISSION_CHECK_TOO_LONG;
+        return { request: row };
       });
-      // Null: another proposal took the last open slot during the file check.
-      if (!row) return (await openLimitRefusal(s, kind, who)) ?? { error: "the open proposal limit was reached meanwhile; send this again" };
-      return { request: row };
     },
     edit: async (req) => {
       const input = EditInputSchema.parse(req.input);
@@ -322,25 +287,21 @@ function handlersFor(kind: ExtensionCreationRequestKind, deps: ExtensionCreation
       if (!cur) return notFound(input.id);
       if (cur.authorId !== who.userId) return { error: "only the original author may edit a rejected request" };
       if (cur.status !== "rejected") return { error: `only a rejected request can be edited; this one is '${cur.status}'` };
-      // The edit reopens the proposal, so it takes an open slot.
-      const over = await openLimitRefusal(s, kind, who);
-      if (over) return over;
-      const verdict = await checkFiles(kind, input.files);
-      if (!verdict.ok) return refused(kind, verdict);
-      const row = await s.editRejected({
-        id: input.id,
-        orgId: who.orgId,
-        kind,
-        authorId: who.userId,
-        packageName: verdict.packageName,
-        packageVersion: verdict.packageVersion,
-        files: input.files,
-        limits: STORE_LIMITS,
+      // The edit reopens the proposal, so it takes a place too.
+      return countedCheck(kind, who, input.files, async (verdict, placeId) => {
+        const row = await s.editRejected({
+          id: input.id,
+          orgId: who.orgId,
+          kind,
+          authorId: who.userId,
+          packageName: verdict.packageName,
+          packageVersion: verdict.packageVersion,
+          files: input.files,
+          placeId,
+        });
+        if (row) return { request: row };
+        return { error: "Nothing was saved: the request changed meanwhile, or its automatic check took too long. Read it again, then send it again." };
       });
-      if (row) return { request: row };
-      // Null: the row changed between the read and the update (decided or edited
-      // meanwhile), or another proposal took the last open slot.
-      return (await openLimitRefusal(s, kind, who)) ?? { error: "the request changed meanwhile; read it again" };
     },
     list: async (req) => {
       const input = ListInputSchema.parse(req.input ?? {});

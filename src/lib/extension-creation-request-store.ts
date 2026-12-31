@@ -2,6 +2,7 @@ import "server-only";
 
 import { randomUUID, createHash } from "node:crypto";
 import { getPooledDb } from "@/lib/db/pooled";
+import { takePlaceSql } from "@/lib/extension-submission-limits";
 
 // ---------------------------------------------------------------------------
 // extension_creation_request store (cinatra#6304).
@@ -95,37 +96,8 @@ export function computeFilesHash(files: ProposedFile[]): string {
 }
 
 /**
- * The most open (`proposed`) proposals of one kind: per author and per
- * organization. The write that opens a proposal (create, or the edit that
- * reopens a rejected one) checks both in the same statement.
- */
-export type OpenProposalLimits = { perAuthor: number; perOrganization: number };
-
-/** How many proposals of this kind are open (`proposed`) in the organization, or of one author there. */
-export async function countOpenExtensionCreationRequests(input: {
-  orgId: string;
-  kind: ExtensionCreationRequestKind;
-  authorId?: string;
-}): Promise<number> {
-  const values: unknown[] = [input.orgId, input.kind];
-  let author = "";
-  if (input.authorId) {
-    values.push(input.authorId);
-    author = " AND author_id = $3";
-  }
-  const { rows } = await pool().query<{ count: string | number }>(
-    `SELECT count(*) AS count FROM ${TABLE} WHERE org_id = $1 AND kind = $2${author} AND status = 'proposed'`,
-    values,
-  );
-  return Number(rows[0]?.count ?? 0);
-}
-
-/**
- * Store a new proposal, unless the author or the organization already has the
- * most open proposals of this kind: then nothing is written and the answer is
- * null. The count and the insert are one statement; two calls that run at the
- * very same moment can each pass it, so the bound can be passed by the calls
- * that overlap, never more.
+ * Store a new proposal in the place its check holds (cinatra#8895). When the
+ * place is gone nothing is written and the answer is null.
  */
 export async function createExtensionCreationRequest(input: {
   orgId: string;
@@ -135,13 +107,12 @@ export async function createExtensionCreationRequest(input: {
   packageVersion: string;
   files: ProposedFile[];
   reviewReport?: unknown;
-  limits: OpenProposalLimits;
+  placeId: string;
 }): Promise<ExtensionCreationRequestRow | null> {
   const { rows } = await pool().query<Row>(
-    `INSERT INTO ${TABLE} (id, org_id, author_id, kind, package_name, package_version, status, files, snapshot_hash, review_report)
-SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, 'proposed', $7::jsonb, $8::text, $9::jsonb
-WHERE (SELECT count(*) FROM ${TABLE} WHERE org_id = $2 AND kind = $4 AND author_id = $3 AND status = 'proposed') < $10
-  AND (SELECT count(*) FROM ${TABLE} WHERE org_id = $2 AND kind = $4 AND status = 'proposed') < $11
+    `WITH place AS (${takePlaceSql("$10")})
+INSERT INTO ${TABLE} (id, org_id, author_id, kind, package_name, package_version, status, files, snapshot_hash, review_report)
+SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, 'proposed', $7::jsonb, $8::text, $9::jsonb FROM place
 RETURNING *`,
     [
       randomUUID(),
@@ -153,8 +124,7 @@ RETURNING *`,
       JSON.stringify(input.files),
       computeFilesHash(input.files),
       input.reviewReport === undefined ? null : JSON.stringify(input.reviewReport),
-      input.limits.perAuthor,
-      input.limits.perOrganization,
+      input.placeId,
     ],
   );
   return rows[0] ? toRecord(rows[0]) : null;
@@ -212,8 +182,7 @@ export async function listExtensionCreationRequests(input: {
  * The author replaces the files of a REJECTED proposal; it goes back to
  * `proposed` with a fresh hash and its decision fields cleared. Returns null
  * when no rejected row of this author, organization and kind has that id, or
- * when reopening it would pass the open limits (the caller reads the row and
- * counts first to name the reason).
+ * when the place the edit's check held is gone (cinatra#8895).
  */
 export async function editRejectedExtensionCreationRequest(input: {
   id: string;
@@ -224,15 +193,15 @@ export async function editRejectedExtensionCreationRequest(input: {
   packageVersion: string;
   files: ProposedFile[];
   reviewReport?: unknown;
-  limits: OpenProposalLimits;
+  placeId: string;
 }): Promise<ExtensionCreationRequestRow | null> {
   const { rows } = await pool().query<Row>(
-    `UPDATE ${TABLE}
+    `WITH place AS (${takePlaceSql("$10")})
+UPDATE ${TABLE}
 SET files = $5, snapshot_hash = $6, package_name = $7, package_version = $8, review_report = $9,
     status = 'proposed', decided_by = NULL, decided_at = NULL, rejection_reason = NULL, updated_at = now()
 WHERE id = $1 AND org_id = $2 AND kind = $3 AND author_id = $4 AND status = 'rejected'
-  AND (SELECT count(*) FROM ${TABLE} WHERE org_id = $2 AND kind = $3 AND author_id = $4 AND status = 'proposed') < $10
-  AND (SELECT count(*) FROM ${TABLE} WHERE org_id = $2 AND kind = $3 AND status = 'proposed') < $11
+  AND EXISTS (SELECT 1 FROM place)
 RETURNING *`,
     [
       input.id,
@@ -244,8 +213,7 @@ RETURNING *`,
       input.packageName,
       input.packageVersion,
       input.reviewReport === undefined ? null : JSON.stringify(input.reviewReport),
-      input.limits.perAuthor,
-      input.limits.perOrganization,
+      input.placeId,
     ],
   );
   return rows[0] ? toRecord(rows[0]) : null;

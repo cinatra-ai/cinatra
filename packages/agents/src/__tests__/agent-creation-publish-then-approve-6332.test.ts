@@ -94,6 +94,13 @@ const storeMock = vi.hoisted(() => {
 vi.mock("@/lib/agent-creation-requests-store", () => storeMock);
 
 vi.mock("@/lib/authz/audit", () => ({ logAuditEventStrict: vi.fn(async () => ({ id: "audit" })) }));
+// cinatra#8895 — the limits on submissions have their own test, on Postgres.
+const placesMock = vi.hoisted(() => ({
+  reserveSubmissionCheck: vi.fn(async (): Promise<Record<string, unknown>> => ({ placeId: "place-1" })),
+  endSubmissionPlace: vi.fn(async () => {}),
+  SUBMISSION_CHECK_TOO_LONG: { code: "extension_submission_check_too_long", error: "too long" },
+}));
+vi.mock("@/lib/extension-submission-limits", () => placesMock);
 vi.mock("@/lib/database", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/database")>()),
   readConnectorConfigFromDatabase: vi.fn(() => state.config),
@@ -367,8 +374,6 @@ describe("agent creation: built in a private folder, published under `proposed`,
     state.rows.clear();
     state.metadata.clear();
     state.config = { allowSelfApproval: false };
-    // The limits' holds live in this process; a refused filing's run is kept in the metadata store.
-    globalThis.__cinatraAgentCreationInFlight?.clear();
     state.token = "fixture-token";
     registry.packages.clear();
     registry.tarballs.clear();
@@ -494,13 +499,6 @@ describe("agent creation: built in a private folder, published under `proposed`,
   };
   const reviewWith = (report: { blockers?: unknown[]; warnings?: unknown[] }) =>
     reviewMock.handleAgentCreationReview.mockResolvedValue({ blockers: [], warnings: [], suggestions: [], findings: [], ...report } as never);
-  // The refused filings' review runs of one author, as the metadata store keeps them.
-  const blockedRunsOf = (actor: Record<string, unknown>) =>
-    (state.metadata.get(
-      `agent_creation_blocked_review_runs:${JSON.stringify([actor.organizationId, actor.userId])}`,
-    ) ?? []) as string[];
-  const heldCalls = () => globalThis.__cinatraAgentCreationInFlight?.size ?? 0;
-
   it("a proposal whose creation review found a blocker of its fixed rule check is not filed: no row, no notification, nothing published", async () => {
     reviewWith({ blockers: [ruleBlocker] });
 
@@ -518,29 +516,8 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
     expect(registry.puts).toEqual([]);
     expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
-    // Each refused review run is kept in the shared metadata store, none only in this process.
-    expect(blockedRunsOf(author)).toHaveLength(1);
-    expect(blockedRunsOf(admin)).toHaveLength(1);
-    expect(heldCalls()).toBe(0);
-  });
-
-  it("a refused filing's review run still counts after a restart: the review limit then refuses the next proposal", async () => {
-    state.config = { allowSelfApproval: false, maxReviewsPerAuthorPerWindow: 1 };
-    reviewWith({ blockers: [ruleBlocker] });
-
-    const blocked = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
-    expect(blocked.code).toBe("review_blocked");
-
-    // A fresh process: no hold of this process is left.
-    globalThis.__cinatraAgentCreationInFlight = undefined;
-    reviewWith({});
-    const next = (await propose(proposal("lantern-notes-agent", "0.1.0"), author)) as Answer & { limit?: string };
-
-    expect(next.code).toBe("agent_creation_limit_reached");
-    expect(next.limit).toBe("maxReviewsPerAuthorPerWindow");
-    expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(1);
-    expect(storeMock.createAgentCreationRequest).not.toHaveBeenCalled();
-    expect(registry.puts).toEqual([]);
+    // Each refused filing gave back the place its check held (cinatra#8895).
+    expect(placesMock.endSubmissionPlace).toHaveBeenCalledTimes(2);
   });
 
   it("a proposal with warnings and review-agent advice only is filed and published", async () => {
@@ -576,8 +553,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(state.rows.get(id)!.status).toBe("rejected");
     expect(Object.keys(packument("@fixture-ns/lantern-notes-agent")!.versions)).toEqual(["0.1.0"]);
     expect(createNotificationForRecipient).not.toHaveBeenCalled();
-    expect(blockedRunsOf(author)).toHaveLength(1);
-    expect(heldCalls()).toBe(0);
+    expect(placesMock.endSubmissionPlace).toHaveBeenCalledTimes(1);
 
     reviewWith({});
     const edited = await edit("0.2.0");

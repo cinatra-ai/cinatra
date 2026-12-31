@@ -17,9 +17,10 @@
 // result through buildCreateStoreSchemaQueries, so the boot SSOT contract is
 // unchanged.
 //
-// The file also holds extensionCreationRequestSchemaQueries (cinatra#6304), a
-// second additive table of the extension road, under the same contract: a file of
-// its own would add a module to every route that reaches drizzle-store.ts.
+// The file also holds extensionCreationRequestSchemaQueries (cinatra#6304,
+// cinatra#8895), two more additive tables of the extension road, under the same
+// contract: a file of its own would add a module to every route that reaches
+// drizzle-store.ts.
 export function extensionUpdateReadModelSchemaQueries(
   schemaName: string,
 ): { text: string }[] {
@@ -71,5 +72,18 @@ export function extensionCreationRequestSchemaQueries(schemaName: string): { tex
     )` },
     { text: `CREATE INDEX IF NOT EXISTS extension_creation_request_org_kind_status_idx ON "${s}"."extension_creation_request" (org_id, kind, status)` },
     { text: `CREATE INDEX IF NOT EXISTS extension_creation_request_author_idx ON "${s}"."extension_creation_request" (author_id, kind, status)` },
+    // extension_submission_check (cinatra#8895) — one row per automatic check of a
+    // submission of any kind. `running_until` holds its place among the open
+    // submissions while it runs (src/lib/extension-submission-limits.ts).
+    { text: `CREATE TABLE IF NOT EXISTS "${s}"."extension_submission_check" (
+      id            text PRIMARY KEY,
+      org_id        text NOT NULL,
+      author_id     text NOT NULL,
+      kind          text NOT NULL,
+      started_at    timestamptz NOT NULL,
+      running_until timestamptz,
+      CONSTRAINT esc_kind_chk CHECK (kind IN ('agent','artifact','skill'))
+    )` },
+    { text: `CREATE INDEX IF NOT EXISTS extension_submission_check_org_author_idx ON "${s}"."extension_submission_check" (org_id, author_id, started_at)` },
   ];
 }

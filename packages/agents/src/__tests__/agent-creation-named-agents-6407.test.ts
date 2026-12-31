@@ -27,6 +27,12 @@ const storeMock = vi.hoisted(() => ({
   InvalidStateTransitionError: class extends Error {},
 }));
 vi.mock("@/lib/agent-creation-requests-store", () => storeMock);
+// cinatra#8895 — the limits on submissions have their own test, on Postgres.
+vi.mock("@/lib/extension-submission-limits", () => ({
+  reserveSubmissionCheck: vi.fn(async (): Promise<Record<string, unknown>> => ({ placeId: "place-1" })),
+  endSubmissionPlace: vi.fn(async () => {}),
+  SUBMISSION_CHECK_TOO_LONG: { code: "extension_submission_check_too_long", error: "too long" },
+}));
 
 const auditMock = vi.hoisted(() => ({ logAuditEventStrict: vi.fn(async () => ({ id: "audit-1" })) }));
 vi.mock("@/lib/authz/audit", () => auditMock);

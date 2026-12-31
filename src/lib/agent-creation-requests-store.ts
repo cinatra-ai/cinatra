@@ -7,6 +7,7 @@ import {
   ensurePostgresSchema,
   postgresSchema,
 } from "@/lib/database";
+import { takePlaceSql } from "@/lib/extension-submission-limits";
 
 // ---------------------------------------------------------------------------
 // agent_creation_request store.
@@ -168,7 +169,9 @@ function rowToRecord(row: Row): AgentCreationRequestRow {
   };
 }
 
+/** Store a new proposal in the place its check holds (cinatra#8895); null, and nothing is written, when the place is gone. */
 export function createAgentCreationRequest(input: {
+  placeId: string;
   orgId: string;
   authorId: string;
   packageSlug: string;
@@ -177,19 +180,20 @@ export function createAgentCreationRequest(input: {
   proposalSnapshot: AgentCreationRequestSnapshot;
   reviewReport?: unknown;
   resolvedApproverIds?: string[];
-}): AgentCreationRequestRow {
+}): AgentCreationRequestRow | null {
   ensurePostgresSchema();
   const schema = q();
   const id = randomUUID();
   const snapshotHash = computeSnapshotHash(input.proposalSnapshot);
-  runPostgresQueriesSync({
+  const [created] = runPostgresQueriesSync({
     connectionString: conn(),
     queries: [
       {
-        text: `INSERT INTO "${schema}"."agent_creation_request" (
+        text: `WITH place AS (${takePlaceSql("$11")})
+INSERT INTO "${schema}"."agent_creation_request" (
   id, org_id, author_id, package_slug, package_name, package_version,
   status, proposal_snapshot, review_report, snapshot_hash, resolved_approver_ids
-) VALUES ($1, $2, $3, $4, $5, $6, 'proposed', $7, $8, $9, $10)`,
+) SELECT $1, $2, $3, $4, $5, $6, 'proposed', $7::jsonb, $8::jsonb, $9, $10::jsonb FROM place`,
         values: [
           id,
           input.orgId,
@@ -201,10 +205,12 @@ export function createAgentCreationRequest(input: {
           input.reviewReport ? JSON.stringify(input.reviewReport) : null,
           snapshotHash,
           input.resolvedApproverIds ? JSON.stringify(input.resolvedApproverIds) : null,
+          input.placeId,
         ],
       },
     ],
   });
+  if ((created?.rowCount ?? 0) !== 1) return null;
   return readAgentCreationRequestById(id, input.orgId)!;
 }
 
@@ -266,8 +272,10 @@ LIMIT ${limitParam}`,
 /** Author-edit a rejected request — re-snapshot, re-hash, transition back to
  *  proposed (reopenable). Allowed only when current status is `rejected`. The
  *  UPDATE names what the edit replaces, `basedOn`: it lands only when the row
- *  is rejected and still holds that snapshot and that review report. */
+ *  is rejected and still holds that snapshot and that review report, and only
+ *  in the place the edit's check holds (cinatra#8895); null when that is gone. */
 export function editRejectedRequest(input: {
+  placeId: string;
   id: string;
   orgId: string;
   authorId: string;
@@ -276,7 +284,7 @@ export function editRejectedRequest(input: {
   newSnapshot: AgentCreationRequestSnapshot;
   newReviewReport?: unknown;
   packageVersion?: string;
-}): AgentCreationRequestRow {
+}): AgentCreationRequestRow | null {
   const cur = readAgentCreationRequestById(input.id, input.orgId);
   if (!cur) throw new AgentCreationRequestNotFoundError(input.id);
   // The edit read a rejected request, so another status means that it changed since.
@@ -297,7 +305,8 @@ export function editRejectedRequest(input: {
     connectionString: conn(),
     queries: [
       {
-        text: `UPDATE "${schema}"."agent_creation_request"
+        text: `WITH place AS (${takePlaceSql("$9")}), edited AS (
+UPDATE "${schema}"."agent_creation_request"
 SET proposal_snapshot = $3,
     review_report = $4,
     snapshot_hash = $5,
@@ -310,7 +319,9 @@ SET proposal_snapshot = $3,
     publish_result = NULL,
     updated_at = now()
 WHERE id = $1 AND org_id = $2
-  AND status = 'rejected' AND snapshot_hash = $7 AND review_report IS NOT DISTINCT FROM $8::jsonb`,
+  AND status = 'rejected' AND snapshot_hash = $7 AND review_report IS NOT DISTINCT FROM $8::jsonb
+  AND EXISTS (SELECT 1 FROM place) RETURNING id)
+SELECT (SELECT count(*) FROM place)::int AS places, (SELECT count(*) FROM edited)::int AS edits`,
         values: [
           input.id,
           input.orgId,
@@ -320,13 +331,16 @@ WHERE id = $1 AND org_id = $2
           input.packageVersion ?? null,
           input.basedOn.snapshotHash,
           input.basedOn.reviewReport ? JSON.stringify(input.basedOn.reviewReport) : null,
+          input.placeId,
         ],
       },
     ],
   });
   const now = readAgentCreationRequestById(input.id, input.orgId);
   if (!now) throw new AgentCreationRequestNotFoundError(input.id);
-  if ((updated?.rowCount ?? 0) === 1) return now;
+  const landed = updated?.rows?.[0] as { places: number; edits: number } | undefined;
+  if (landed?.edits === 1) return now;
+  if (landed?.places === 0) return null;
   throw changed(now.status);
 }
 

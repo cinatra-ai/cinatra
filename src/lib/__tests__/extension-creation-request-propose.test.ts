@@ -56,8 +56,21 @@ type Handler = (req: { primitiveName: string; input: unknown; actor: Record<stri
 const NAMES = ["artifact", "skill"].flatMap((k) => ["propose", "edit", "list", "get"].map((v) => `${k}_creation_request_${v}`));
 
 let rows: Row[];
-/** Runs in the stand-in store right before a write (another call writing meanwhile). */
-let beforeWrite: (() => void) | null;
+/** The places reserved for a check and not taken by a write (cinatra#8895); `refuse` stands for a reached limit. */
+const limits = vi.hoisted(() => ({ places: new Set<string>(), reserved: [] as unknown[], refuse: null as null | Record<string, unknown> }));
+const { places } = limits;
+let writeFails = false;
+vi.mock("@/lib/extension-submission-limits", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/extension-submission-limits")>()),
+  reserveSubmissionCheck: async (input: unknown) => {
+    limits.reserved.push(input);
+    if (limits.refuse) return limits.refuse;
+    const placeId = `place-${limits.reserved.length}`;
+    limits.places.add(placeId);
+    return { placeId };
+  },
+  endSubmissionPlace: async (placeId: string) => void limits.places.delete(placeId),
+}));
 let handlers: Record<string, Handler>;
 
 /** A delegated chat member, as the tool server's actor envelope carries one. */
@@ -109,30 +122,24 @@ async function loadHandlers(): Promise<Record<string, Handler>> {
     mod = null;
   }
   expect(mod?.createExtensionCreationRequestHandlers, "the proposal tools of artifact types and skill packages").toBeTypeOf("function");
-  type Limits = { perAuthor: number; perOrganization: number };
-  const countOpen = async (q: { orgId: string; kind: string; authorId?: string }) =>
-    rows.filter((r) => r.orgId === q.orgId && r.kind === q.kind && r.status === "proposed" && (!q.authorId || r.authorId === q.authorId)).length;
-  // As the Postgres store: the write that opens a proposal counts in the same step.
-  const underLimits = async (q: { orgId: string; kind: string; authorId: string; limits: Limits }) =>
-    (await countOpen(q)) < q.limits.perAuthor && (await countOpen({ orgId: q.orgId, kind: q.kind })) < q.limits.perOrganization;
   const store = {
-    create: async (input: Row & { limits: Limits }) => {
-      beforeWrite?.();
-      if (!(await underLimits(input))) return null;
-      const { limits: _limits, ...rest } = input;
+    create: async (input: Row & { placeId: string }) => {
+      if (writeFails) throw new Error("the connection was lost");
+      const { placeId, ...rest } = input;
+      if (!places.delete(placeId)) return null;
       const row = { ...rest, id: `req-${rows.length + 1}`, status: "proposed" } as Row;
       rows.push(row);
       return row;
     },
-    countOpen,
     readById: async (id: string, orgId: string, kind: string) => rows.find((r) => r.id === id && r.orgId === orgId && r.kind === kind) ?? null,
     list: async (q: { orgId: string; kind: string; authorId?: string; limit: number; offset: number }) => {
       const all = rows.filter((r) => r.orgId === q.orgId && r.kind === q.kind && (!q.authorId || r.authorId === q.authorId)).reverse();
       return { rows: all.slice(q.offset, q.offset + q.limit), total: all.length };
     },
-    editRejected: async (input: Row & { limits: Limits }) => {
+    editRejected: async (input: Row & { placeId: string }) => {
+      if (writeFails) throw new Error("the connection was lost");
       const row = rows.find((r) => r.id === input.id && r.status === "rejected" && r.authorId === input.authorId);
-      if (!row || !(await underLimits(input))) return null;
+      if (!places.delete(input.placeId) || !row) return null;
       Object.assign(row, { files: input.files, status: "proposed" });
       return row;
     },
@@ -142,7 +149,9 @@ async function loadHandlers(): Promise<Record<string, Handler>> {
 
 beforeEach(() => {
   sql.respond = null;
-  beforeWrite = null;
+  places.clear();
+  limits.reserved.length = 0;
+  limits.refuse = null;
   rows = [];
   handlers = {};
   liveTools.created = 0;
@@ -324,11 +333,10 @@ describe("cinatra#6304 — the file set of a proposal is untrusted input (securi
       store = null;
     }
     expect(store?.readExtensionCreationRequestById, "the proposal store").toBeTypeOf("function");
-    const limits = { perAuthor: 5, perOrganization: 25 };
     await store!.readExtensionCreationRequestById!("req-1", "org-example", "skill");
     await store!.listExtensionCreationRequests!({ orgId: "org-example", kind: "artifact", authorId: "user-member", limit: 20, offset: 40 });
     await store!.editRejectedExtensionCreationRequest!({
-      id: "req-1", orgId: "org-example", kind: "skill", authorId: "user-member", packageName: "@example/x", packageVersion: "0.1.0", files: [], limits,
+      id: "req-1", orgId: "org-example", kind: "skill", authorId: "user-member", packageName: "@example/x", packageVersion: "0.1.0", files: [], placeId: "place-1",
     });
     const [read, list, listCount, edit] = sql.calls;
     expect(read!.text).toMatch(/WHERE id = \$1 AND org_id = \$2 AND kind = \$3$/);
@@ -341,30 +349,24 @@ describe("cinatra#6304 — the file set of a proposal is untrusted input (securi
     expect(listCount!.text).toMatch(/^SELECT count\(\*\) AS count FROM .* WHERE org_id = \$1 AND kind = \$2 AND author_id = \$3$/);
     expect(edit!.text).toMatch(/WHERE id = \$1 AND org_id = \$2 AND kind = \$3 AND author_id = \$4 AND status = 'rejected'/);
     expect(edit!.values.slice(0, 4)).toEqual(["req-1", "org-example", "skill", "user-member"]);
-    // Reopening counts the open proposals of the author and of the organization in the same statement.
-    expect(edit!.text).toMatch(/AND author_id = \$4 AND status = 'proposed'\) < \$10\s+AND \(SELECT count\(\*\) FROM .* WHERE org_id = \$2 AND kind = \$3 AND status = 'proposed'\) < \$11/);
-    expect(edit!.values.slice(9)).toEqual([5, 25]);
+    // Reopening takes the place its check holds, in the same statement.
+    expect(edit!.text).toMatch(/^WITH place AS \(UPDATE .*"extension_submission_check" SET running_until = NULL WHERE id = \$10 AND running_until > /);
+    expect(edit!.text).toMatch(/AND EXISTS \(SELECT 1 FROM place\)/);
+    expect(edit!.values.slice(9)).toEqual(["place-1"]);
   });
 
-  it("the Postgres store writes a new proposal only under the open limits, counted in the same statement", async () => {
+  it("the Postgres store writes a new proposal only in the place its check holds, in the same statement", async () => {
     sql.calls = [];
     const store = (await import("@/lib/extension-creation-request-store")) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
-    expect(store.countOpenExtensionCreationRequests, "the open count").toBeTypeOf("function");
     const created = await store.createExtensionCreationRequest!({
-      orgId: "org-example", authorId: "user-member", kind: "skill", packageName: "@example/x", packageVersion: "0.1.0", files: [],
-      limits: { perAuthor: 5, perOrganization: 25 },
+      orgId: "org-example", authorId: "user-member", kind: "skill", packageName: "@example/x", packageVersion: "0.1.0", files: [], placeId: "place-1",
     });
-    // The recording pool returns no row: the limit held, nothing was written.
+    // The recording pool returns no row: the place is gone, nothing was written.
     expect(created).toBeNull();
-    await store.countOpenExtensionCreationRequests!({ orgId: "org-example", kind: "skill", authorId: "user-member" });
-    const [insert, count] = sql.calls;
-    expect(insert!.text).toMatch(/^INSERT INTO .*\nSELECT /);
-    expect(insert!.text).toMatch(/WHERE org_id = \$2 AND kind = \$4 AND author_id = \$3 AND status = 'proposed'\) < \$10/);
-    expect(insert!.text).toMatch(/WHERE org_id = \$2 AND kind = \$4 AND status = 'proposed'\) < \$11/);
+    const [insert] = sql.calls;
+    expect(insert!.text).toMatch(/^WITH place AS \(UPDATE .*"extension_submission_check" SET running_until = NULL WHERE id = \$10 AND running_until > .*\)\nINSERT INTO .*\nSELECT .* FROM place\n/);
     expect(insert!.values.slice(1, 4)).toEqual(["org-example", "user-member", "skill"]);
-    expect(insert!.values.slice(9)).toEqual([5, 25]);
-    expect(count!.text).toMatch(/WHERE org_id = \$1 AND kind = \$2 AND author_id = \$3 AND status = 'proposed'$/);
-    expect(count!.values).toEqual(["org-example", "skill", "user-member"]);
+    expect(insert!.values.slice(9)).toEqual(["place-1"]);
   });
 });
 
@@ -453,7 +455,7 @@ describe("cinatra#6304 — the proposed package.json cannot make npm read outsid
   });
 });
 
-describe("cinatra#6304 — the proposals are bounded and the list pages (first review of #6501)", () => {
+describe("cinatra#6304 — each proposal reserves its check (cinatra#8895) and the list pages (first review of #6501)", () => {
   /** A stored proposal of `kind`, written straight into the stand-in store. */
   const seed = (n: number, over: Partial<Row>) => {
     for (let i = 0; i < n; i++) {
@@ -461,56 +463,58 @@ describe("cinatra#6304 — the proposals are bounded and the list pages (first r
     }
   };
 
-  it("an author has at most 5 open proposals of a kind, an administrator included; a decision frees a slot", async () => {
+  it("propose and edit reserve one check of their kind, and a stored proposal takes the place", async () => {
     handlers = await loadHandlers();
-    for (let i = 0; i < 5; i++) {
-      const ok = await call("skill_creation_request_propose", { files: skillFiles() });
-      expect(ok.error, JSON.stringify(ok)).toBeUndefined();
-    }
-    const over = await call("skill_creation_request_propose", { files: skillFiles() });
-    expect([over.code, over.limit, over.max]).toEqual(["extension_creation_limit_reached", "maxOpenProposalsPerAuthor", 5]);
-    expect(rows).toHaveLength(5);
-    // The other kind is its own count.
-    expect((await call("artifact_creation_request_propose", { files: artifactFiles() })).error).toBeUndefined();
-    // An administrator is bound the same way.
-    seed(5, { authorId: "user-admin" });
-    const admin = { ...member("user-admin"), platformRole: "platform_admin" };
-    expect((await call("skill_creation_request_propose", { files: skillFiles() }, admin)).limit).toBe("maxOpenProposalsPerAuthor");
-    // A decision on an open proposal frees its slot.
+    await call("skill_creation_request_propose", { files: skillFiles() });
+    await call("artifact_creation_request_propose", { files: artifactFiles() });
     rows[0]!.status = "rejected";
-    expect((await call("skill_creation_request_propose", { files: skillFiles() })).error).toBeUndefined();
+    await call("skill_creation_request_edit", { id: rows[0]!.id, files: skillFiles() });
+    expect(limits.reserved).toEqual(["skill", "artifact", "skill"].map((kind) => ({ orgId: "org-example", authorId: "user-member", kind })));
+    expect(rows.map((r) => r.status)).toEqual(["proposed", "proposed"]);
+    expect(places.size).toBe(0);
   });
 
-  it("an organization has at most 25 open proposals of a kind", async () => {
-    handlers = await loadHandlers();
-    for (let a = 0; a < 5; a++) seed(5, { authorId: `user-${a}` });
-    const over = await call("skill_creation_request_propose", { files: skillFiles() });
-    expect([over.code, over.limit, over.max]).toEqual(["extension_creation_limit_reached", "maxOpenProposalsPerOrganization", 25]);
-    expect(rows).toHaveLength(25);
-    // Another organization is not counted.
-    expect((await call("skill_creation_request_propose", { files: skillFiles() }, { ...member(), orgId: "org-other" })).error).toBeUndefined();
-  });
-
-  it("the edit that reopens a rejected proposal takes a slot, so it is bound too", async () => {
+  it("a reached limit refuses both, an administrator's too, before the file check and any write", async () => {
     handlers = await loadHandlers();
     seed(1, { status: "rejected" });
-    seed(5, {});
-    const answer = await call("skill_creation_request_edit", { id: "seed-1", files: skillFiles() });
-    expect([answer.code, answer.limit]).toEqual(["extension_creation_limit_reached", "maxOpenProposalsPerAuthor"]);
-    expect(rows[0]!.status).toBe("rejected");
+    limits.refuse = { code: "extension_submission_limit_reached", limit: "openPerPerson", max: 5, error: "reached" };
+    const admin = { ...member(), platformRole: "platform_admin" };
+    // No package at all: the file check would refuse it with its own code.
+    expect(await call("skill_creation_request_propose", { files: [] }, admin)).toEqual(limits.refuse);
+    expect(await call("skill_creation_request_edit", { id: "seed-1", files: [] })).toEqual(limits.refuse);
+    expect(rows.map((r) => r.status)).toEqual(["rejected"]);
   });
 
-  it("a write that loses the last slot to another call during the file check is refused by name", async () => {
+  it("a write that throws gives the place back", async () => {
     handlers = await loadHandlers();
-    seed(4, {});
-    // The count before the file check sees 4; the write then sees 5, as when another call wrote meanwhile.
-    beforeWrite = () => {
-      beforeWrite = null;
-      seed(1, {});
-    };
-    const answer = await call("skill_creation_request_propose", { files: skillFiles() });
-    expect([answer.code, answer.limit]).toEqual(["extension_creation_limit_reached", "maxOpenProposalsPerAuthor"]);
-    expect(rows).toHaveLength(5);
+    seed(1, { status: "rejected" });
+    writeFails = true;
+    try {
+      await expect(call("skill_creation_request_propose", { files: skillFiles() })).rejects.toThrow("the connection was lost");
+      await expect(call("skill_creation_request_edit", { id: "seed-1", files: skillFiles() })).rejects.toThrow("the connection was lost");
+    } finally {
+      writeFails = false;
+    }
+    expect([limits.reserved.length, places.size]).toEqual([2, 0]);
+  });
+
+  it("a refused package gives its place back, and a lost place stores nothing", async () => {
+    handlers = await loadHandlers();
+    expect((await call("skill_creation_request_propose", { files: [] })).code).toBe("proposal_refused");
+    expect([limits.reserved.length, places.size]).toEqual([1, 0]);
+    seed(1, { status: "rejected" });
+    const lose = vi.spyOn(places, "delete").mockReturnValue(false);
+    const proposed = await call("skill_creation_request_propose", { files: skillFiles() });
+    const edited = await call("skill_creation_request_edit", { id: "seed-1", files: skillFiles() });
+    lose.mockRestore();
+    expect(proposed).toEqual({
+      code: "extension_submission_check_too_long",
+      error: "Nothing was saved, because the automatic check took too long. Send this again.",
+    });
+    expect(edited).toEqual({
+      error: "Nothing was saved: the request changed meanwhile, or its automatic check took too long. Read it again, then send it again.",
+    });
+    expect(rows.map((r) => r.status)).toEqual(["rejected"]);
   });
 
   it("the list pages until every proposal was read", async () => {
@@ -566,7 +570,7 @@ describe("cinatra#6304 — the proposal tools through the live tool registry (fi
     sql.calls = [];
     sql.respond = (text, values) => {
       if (text.startsWith("SELECT count(*)")) return [{ count: "0" }];
-      if (!text.startsWith("INSERT")) return undefined;
+      if (!text.includes("INSERT INTO")) return undefined;
       const at = "2026-12-20T00:00:00.000Z";
       return [{
         id: values[0], org_id: values[1], author_id: values[2], kind: values[3], package_name: values[4], package_version: values[5],
@@ -591,7 +595,7 @@ describe("cinatra#6304 — the proposal tools through the live tool registry (fi
       orgId: "org-example",
     });
     expect(JSON.parse((result.content as { text: string }[])[0]!.text)).toEqual(structured);
-    expect(sql.calls.some((c) => c.text.startsWith("INSERT INTO"))).toBe(true);
+    expect(sql.calls.some((c) => c.text.includes("INSERT INTO"))).toBe(true);
 
     const list = await run("skill_creation_request_list", {});
     expect(list.structuredContent).toEqual({ items: [], total: 0 });

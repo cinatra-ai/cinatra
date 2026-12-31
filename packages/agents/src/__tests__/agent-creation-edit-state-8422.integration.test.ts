@@ -33,7 +33,8 @@ import {
   editRejectedRequest,
   readAgentCreationRequestById,
 } from "@/lib/agent-creation-requests-store";
-import { readMetadataValueFromDatabase } from "@/lib/database";
+import { getPooledDb } from "@/lib/db/pooled";
+import { reserveSubmissionCheck } from "@/lib/extension-submission-limits";
 import { handleAgentCreationRequestEdit } from "../mcp/agent-creation-request-handlers";
 
 const ORG = `org-${randomUUID()}`;
@@ -42,16 +43,22 @@ const CHANGED =
   "The proposal changed since this edit began. Nothing was saved. Read the proposal again, then send the edit again.";
 /** The same where the request can no longer be edited. */
 const CHANGED_AND_CLOSED = "The proposal changed since this edit began. Nothing was saved. Read the proposal again.";
-const FIRST = "2026-01-01T00:00:00.000Z";
 const oas = { agentspec_version: "26.1.0", component_type: "Flow", name: "tide notes" };
 
-function rejected() {
+/** The place a write takes (cinatra#8895). */
+async function place(): Promise<string> {
+  const reserved = await reserveSubmissionCheck({ orgId: ORG, authorId: AUTHOR, kind: "agent" });
+  if ("code" in reserved) throw new Error(reserved.error);
+  return reserved.placeId;
+}
+async function rejected() {
   const slug = `tide-${randomUUID().slice(0, 8)}`;
   const row = createAgentCreationRequest({
+    placeId: await place(),
     orgId: ORG, authorId: AUTHOR, packageSlug: slug, packageName: `@quarry/${slug}`, packageVersion: "0.1.0",
     proposalSnapshot: { oas, packageJson: { name: `@quarry/${slug}`, version: "0.1.0", license: "MIT" }, skillMd: null },
-    reviewReport: { ok: true, blockers: [], reviewRuns: [FIRST] },
-  });
+    reviewReport: { ok: true, blockers: [], reviewedAt: "2026-01-01T00:00:00.000Z" },
+  })!;
   reject(row.id);
   return row.id;
 }
@@ -65,72 +72,78 @@ const edit = (id: string, packageVersion: string) =>
     primitiveName: "agent_creation_request_edit", input: { id, packageVersion },
     actor: { actorType: "human", source: "ui", userId: AUTHOR, organizationId: ORG, platformRole: "member" }, mode: "deterministic",
   } as never).catch((e: unknown) => ({ thrown: String(e) }));
-/** The author's review runs whose filing was refused: the review limit counts them beside the requests'. */
-const refusedRuns = () => readMetadataValueFromDatabase<string[]>(`agent_creation_blocked_review_runs:${JSON.stringify([ORG, AUTHOR])}`, []);
-const runsOf = (id: string) => (readAgentCreationRequestById(id, ORG)!.reviewReport as { reviewRuns: string[] }).reviewRuns;
+/** How many checks the author ran; a late edit whose filing is refused counts too, for every process. */
+const checks = async () => {
+  const { rows } = await getPooledDb({ name: "edit-state-8422-test" }).query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM "${process.env.SUPABASE_SCHEMA?.trim() || "cinatra"}"."extension_submission_check" WHERE org_id = $1`,
+    [ORG],
+  );
+  return rows[0]!.n;
+};
+const reviewedAt = (id: string) => (readAgentCreationRequestById(id, ORG)!.reviewReport as { reviewedAt: string }).reviewedAt;
 
 describe.skipIf(!process.env.CINATRA_TEST_DB_URL)("an edit and what happens to its request meanwhile", () => {
   beforeEach(() => Object.assign(hooks, { duringReview: null, beforeUpdate: null }));
 
-  it("control: two edits one after the other keep all three review runs", async () => {
-    const id = rejected();
+  it("control: two edits one after the other are both saved, and each counts as a check", async () => {
+    const id = await rejected();
+    const before = await checks();
     await edit(id, "0.2.0");
     reject(id);
     await edit(id, "0.3.0");
-    expect(runsOf(id)).toHaveLength(3);
+    expect(readAgentCreationRequestById(id, ORG)).toMatchObject({ status: "proposed", packageVersion: "0.3.0" });
+    expect(await checks()).toBe(before + 2);
   });
 
-  it("an edit that ran and was rejected while another edit was in review keeps its review run", async () => {
-    const id = rejected();
-    let between: string[] = [];
-    const refusedBefore = refusedRuns().length;
+  it("an edit that ran and was rejected while another edit was in review keeps its review", async () => {
+    const id = await rejected();
+    let between = "";
+    const before = await checks();
     hooks.duringReview = async () => {
       await edit(id, "0.2.0");
       reject(id);
-      between = runsOf(id);
+      between = reviewedAt(id);
     };
     const answer = await edit(id, "0.3.0");
-    expect(between).toHaveLength(2);
-    expect(runsOf(id)).toEqual(between);
-    // The run of the late edit counts too, for every process.
-    expect(refusedRuns()).toHaveLength(refusedBefore + 1);
+    expect(reviewedAt(id)).toBe(between);
+    expect(await checks()).toBe(before + 2);
     expect(readAgentCreationRequestById(id, ORG)).toMatchObject({ status: "rejected", packageVersion: "0.2.0" });
     expect(answer).toEqual({ error: CHANGED });
   });
 
   it("an edit that was filed and waits for its decision stays, and the late edit is told", async () => {
-    const id = rejected();
-    const refusedBefore = refusedRuns().length;
+    const id = await rejected();
+    const before = await checks();
     hooks.duringReview = async () => void (await edit(id, "0.2.0"));
     const answer = await edit(id, "0.3.0");
     expect(readAgentCreationRequestById(id, ORG)).toMatchObject({ status: "proposed", packageVersion: "0.2.0" });
-    expect(runsOf(id)).toHaveLength(2);
-    expect(refusedRuns()).toHaveLength(refusedBefore + 1);
+    expect(await checks()).toBe(before + 2);
     expect(answer).toEqual({ error: CHANGED_AND_CLOSED });
   });
 
   it("the same holds when the other edit filed the same content again", async () => {
-    const id = rejected();
+    const id = await rejected();
     const { proposalSnapshot, snapshotHash } = readAgentCreationRequestById(id, ORG)!;
-    const refusedBefore = refusedRuns().length;
+    const before = await checks();
     hooks.duringReview = async () => {
       await edit(id, "0.1.0");
       reject(id);
     };
     const answer = await edit(id, "0.3.0");
     expect(readAgentCreationRequestById(id, ORG)).toMatchObject({ status: "rejected", proposalSnapshot, snapshotHash });
-    expect(runsOf(id)).toHaveLength(2);
-    expect(refusedRuns()).toHaveLength(refusedBefore + 1);
+    expect(await checks()).toBe(before + 2);
     expect(answer).toEqual({ error: CHANGED });
   });
 
   it("a request that was edited and approved between the edit's check and its write stays approved", async () => {
-    const id = rejected();
-    const refusedBefore = refusedRuns().length;
+    const id = await rejected();
+    const placeId = await place();
+    const before = await checks();
     // The edit has checked that the request is rejected; another edit and an approval land before it writes.
     hooks.beforeUpdate = () => {
       const cur = readAgentCreationRequestById(id, ORG)!;
       editRejectedRequest({
+        placeId,
         id, orgId: ORG, authorId: AUTHOR, basedOn: cur, newSnapshot: cur.proposalSnapshot, newReviewReport: cur.reviewReport, packageVersion: "0.2.0",
       });
       decide(id, "approve");
@@ -138,7 +151,7 @@ describe.skipIf(!process.env.CINATRA_TEST_DB_URL)("an edit and what happens to i
     };
     const answer = await edit(id, "0.3.0");
     expect(readAgentCreationRequestById(id, ORG)).toMatchObject({ status: "approved", packageVersion: "0.2.0", decidedBy: "user-admin" });
-    expect(refusedRuns()).toHaveLength(refusedBefore + 1);
+    expect(await checks()).toBe(before + 1);
     expect(answer).toEqual({ error: CHANGED_AND_CLOSED });
   });
 });
