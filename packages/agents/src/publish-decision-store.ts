@@ -141,7 +141,8 @@ function deserialize(row: StoredRow): PublishDecisionRow {
   // The count of publishing calls in flight is the call check's own state (claimPublishCall), never part of the record.
   // The release basis is read as one of its two values (checked above); a row read without the column carries none.
   // cinatra#5983: the first call's time is not part of the record either: nothing reads it yet.
-  const { callsInFlight: _inFlight, releaseBasis: _basis, firstCallAt: _firstCall, ...record } = row;
+  // cinatra#6469: nor is the leg of a stop for held calls: only reportComesAfterStop asks for it, in its own read.
+  const { callsInFlight: _inFlight, releaseBasis: _basis, firstCallAt: _firstCall, heldCallsLeg: _leg, ...record } = row;
   // cinatra#6437: a stored `infinity` (no expiry) reads as an invalid Date from the driver; it is answered as null.
   const expiresAt = record.expiresAt instanceof Date && Number.isFinite(record.expiresAt.getTime()) ? record.expiresAt : null;
   return { ...record, expiresAt, status: row.status, surfacedValues, declaredRows, runGeneration: row.runGeneration ?? null, releasedPauseGeneration,
@@ -218,9 +219,10 @@ export interface InsertParkedDecisionInput {
   gateTaskId: string;
   a2aContextId: string | null;
   surfacedValues: Record<string, unknown>;
-  /** The rows the dispatched plan declares for this node, kept with the decision; null or absent = not recorded.
-   *  A publishing step always names them, if only as an empty list: a decision without any is a stop for held calls (cinatra#6469). */
+  /** The rows the dispatched plan declares for this node, kept with the decision; null or absent = not recorded. */
   declaredRows?: ReadonlyArray<PublishDeclaredRow> | null;
+  /** cinatra#6469: given only for a stop for the calls an AI step left for a person: the leg of the run that stopped. */
+  heldCallsLeg?: number;
   /** cinatra#4762: the reset generation of the attempt that reached the stop. The insert lands only while the run is at
    *  it and held at a gate (running or pending_approval), checked under a share lock on the run row in the insert's own
    *  transaction, so a retry's reset cannot land between the check and the insert. A stale attempt inserts nothing and
@@ -273,11 +275,16 @@ export async function insertParkedDecision(
   if (attempt !== undefined && !(Number.isSafeInteger(attempt) && attempt >= 0)) {
     throw new PublishDecisionError("invalid-input", "attemptGeneration must be a safe integer >= 0");
   }
+  const heldCallsLeg = input.heldCallsLeg;
+  if (heldCallsLeg !== undefined && !(Number.isInteger(heldCallsLeg) && heldCallsLeg >= 0 && heldCallsLeg < 2 ** 31)) {
+    throw new PublishDecisionError("invalid-input", "heldCallsLeg must be an integer >= 0 that its column can hold");
+  }
   const insertVia = (via: Pick<typeof db, "insert">) => via
     .insert(agentRunPublishDecisions)
     .values({
       id: randomUUID(), orgId, runId, nodeId, gateTaskId, a2aContextId, status: "parked", surfacedValues: surfaced,
       declaredRows: declared,
+      heldCallsLeg: heldCallsLeg ?? null,
       // cinatra#6469: in a transaction of the caller the time of this statement. That transaction can have begun before the
       // wait for the run's lock, and the newest decision of the run is the one that was written last.
       ...(executor === db ? {} : { createdAt: sql`clock_timestamp()` }),
@@ -576,14 +583,12 @@ export async function readDecisionOfRun(runId: string, decisionId: string): Prom
 }
 
 /** Whether a report of the run's leg `leg` comes after a stop for held calls: the decision of a stop of that leg or of a
- *  later one is recorded, whatever its status, or the run is in another leg by now. The decision of such a stop has no
- *  card rows and keeps its leg among its values; the decision of a publishing step always has its rows, and what it keeps
- *  is its author's, so it is not read. `executor`: a transaction to read in. */
+ *  later one is recorded, whatever its status, or the run is in another leg by now. Only the decision of such a stop has a
+ *  `held_calls_leg`. `executor`: a transaction to read in. */
 export async function reportComesAfterStop(runId: string, leg: number, executor: Pick<typeof db, "execute"> = db): Promise<boolean> {
   const d = agentRunPublishDecisions;
   const found = await executor.execute(sql`
-    SELECT 1 WHERE EXISTS (SELECT 1 FROM ${d} WHERE ${d.runId} = ${runId}
-        AND CASE WHEN ${d.declaredRows} IS NULL THEN (${d.surfacedValues}::jsonb->>'leg')::integer >= ${leg} END)
+    SELECT 1 WHERE EXISTS (SELECT 1 FROM ${d} WHERE ${d.runId} = ${runId} AND ${d.heldCallsLeg} >= ${leg})
       OR EXISTS (SELECT 1 FROM ${agentRuns} WHERE ${agentRuns.id} = ${runId} AND ${agentRuns.executionLeg} IS DISTINCT FROM ${leg})`);
   return rowsOf(found).length > 0;
 }

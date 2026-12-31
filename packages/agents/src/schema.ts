@@ -1091,6 +1091,9 @@ export const agentRunPublishDecisions = cinatraSchema.table("agent_run_publish_d
   // completed (the call may have failed, timed out or been cut off). null = no publishing call was ever started under
   // it, or every call under it was started by code older than the column. Nothing reads it yet.
   firstCallAt:    timestamp("first_call_at", { withTimezone: true }),
+  // cinatra#6469: set only on the decision of a stop for the calls an AI step left for a person: the leg of the run that
+  // stopped. null = the decision of a publishing step. Only this tells the two apart: names and values can be an author's.
+  heldCallsLeg:   integer("held_calls_leg"),
 }, (t) => ({
   parkUniq: uniqueIndex("agent_run_publish_decisions_park_uniq").on(t.runId, t.nodeId, t.gateTaskId),
   dueIdx:   index("agent_run_publish_decisions_due_idx").on(t.expiresAt).where(sql`status = 'parked'`),

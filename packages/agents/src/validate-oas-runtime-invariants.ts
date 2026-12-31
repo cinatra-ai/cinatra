@@ -1251,6 +1251,16 @@ function placeNodes(root: Obj, onFlow?: (flow: Obj, scopes: readonly Obj[]) => v
   return placed;
 }
 
+/** Whether `id` is the id of a step of the flow, or of a flow one of its steps holds as its own (`heldFlows`), at any depth. A component no flow
+ *  lists as a step, and a value that only looks like one, is none. null: the text is no flow. */
+export function flowListsStep(source: string, id: string): boolean | null {
+  try {
+    const document: unknown = JSON.parse(source);
+    if (!isObj(document) || document.component_type !== "Flow") return null;
+    return [...placeNodes(document).keys()].some((node) => node.id === id);
+  } catch { return null; }
+}
+
 type StepDataEdge = { source: Obj; output: string; destination: Obj; input: string };
 
 /** The written data edges between steps of the same flow, at any depth, both ends resolved in that flow's scopes. A

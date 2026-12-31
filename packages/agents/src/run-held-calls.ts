@@ -13,6 +13,7 @@ import { insertParkedDecision, reportComesAfterStop } from "./publish-decision-s
 import { runIsAtGeneration, transitionRunStatus } from "./run-transition";
 import { RunTransitionError } from "./run-status";
 import { updateAgentRunA2AContextId, type AgentRunRecord } from "./store";
+import { flowListsStep } from "./validate-oas-runtime-invariants";
 
 /** The name of the waiting step after the AI step `<step>` begins with this prefix. An author may give a step such a name
  *  too, so the name alone says nothing: see `isPlacedWaitingStep`. */
@@ -22,25 +23,14 @@ const HELD_CALLS_GATE_NODE_PREFIX = "cinatra_held_calls_gate__";
  *  not say), and the flow the runtime loaded, which also holds the steps it placed itself. */
 export type DispatchedFlow = { mounted?: string; declared: string };
 
-/** Whether the flow holds a component with this id, at any depth. A text that only says the id is none. */
-function holdsComponent(flow: string, id: string): boolean {
-  let found = false;
-  JSON.parse(flow, (_key, value: unknown) => {
-    const part = value as { component_type?: unknown; id?: unknown } | null;
-    if (typeof part?.component_type === "string" && part.id === id) found = true;
-    return value;
-  });
-  return found;
-}
-
 /**
- * Whether `node` is a waiting step the runtime placed: the flow it loaded holds the step, and the file of its author does
+ * Whether `node` is a waiting step the runtime placed: the flow it loaded lists the step, and the file of its author does
  * not. An author cannot write that. Every other step is the author's, whatever its name, and a pause there is an ordinary
- * one; so is a step of a flow that is not known whole.
+ * one; so is a pause of a flow when either text is missing or is no flow.
  */
 export function isPlacedWaitingStep(node: string, flow: DispatchedFlow | undefined): boolean {
   if (!node.startsWith(HELD_CALLS_GATE_NODE_PREFIX) || flow?.mounted === undefined) return false;
-  return holdsComponent(flow.declared, node) && !holdsComponent(flow.mounted, node);
+  return flowListsStep(flow.declared, node) === true && flowListsStep(flow.mounted, node) === false;
 }
 
 /**
@@ -152,7 +142,7 @@ export async function tellStopForHeldCalls(args: {
         if (heldCallIds.length === 0) throw new StopRefused("no_waiting_call");
         const { inserted } = await insertParkedDecision({
           orgId: run.orgId, runId: run.id, nodeId: claim.node, gateTaskId: task.id, a2aContextId: contextId ?? null,
-          surfacedValues: { heldCallIds, leg: args.leg }, declaredRows: null, attemptGeneration,
+          surfacedValues: { heldCallIds }, heldCallsLeg: args.leg, attemptGeneration,
         }, tx);
         if (!inserted) throw new Error("a decision of another leg stands at this step and task");
         // Always written: another answer may have named another conversation since this run was read. The resume reads it here.
