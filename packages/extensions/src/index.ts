@@ -1032,7 +1032,10 @@ async function syncCanonicalManifestInstall(
       // installed under the same name.
       const suppliedSource = op === "install" ? suppliedRowSource(ref) : null;
       let takeBack: (() => Promise<void>) | undefined;
-      for (const row of existing) {
+      let notBroughtBack: unknown;
+      // The default comes first: when it cannot come back, no copy is touched.
+      const defaultFirst = [...existing].sort((a, b) => Number(own.includes(b)) - Number(own.includes(a)));
+      for (const row of defaultFirst) {
         if (row.status === "archived") {
           // An archived copy comes back too, but the run is never about it.
           const isOwn = own.includes(row);
@@ -1051,9 +1054,25 @@ async function syncCanonicalManifestInstall(
               reason: "dispatcher re-install",
             });
             if (isOwn) reactivatedArchivedRow = { id: row.id, source: row.source };
-          } catch {
-            /* locked / race — ignore */
-            if (isOwn) await takeBack?.();
+          } catch (err) {
+            const undoError = isOwn ? await takeBack?.().then(() => undefined, (e: unknown) => e) : undefined;
+            if (undoError !== undefined) {
+              const [first, second] = [err, undoError].map((e) => (e instanceof Error ? e.message : String(e)));
+              throw new Error(
+                `${first}; the archived row also could not get back the source it had (${second}), ` +
+                  `RECOVERY REQUIRED: it may name the package that was not installed`,
+                { cause: err },
+              );
+            }
+            // The run is about this row, so it failed. A copy that stays archived does not
+            // stop the run on the default.
+            if (op === "install" && isOwn) throw err;
+            notBroughtBack = err;
+            console.warn(
+              '[cinatra:extensions] an archived version of "%s" could not be brought back:',
+              packageName,
+              err instanceof Error ? err.message : err,
+            );
           }
         }
       }
@@ -1113,6 +1132,8 @@ async function syncCanonicalManifestInstall(
       if (live && KINDS_USING_ACTIVATE_HOOK.has(kind)) {
         return { needsPipeline: true, rowId: live.id, ownsRollback: false };
       }
+      // No row is live and none came back: nothing is installed.
+      if (!live) throw notBroughtBack;
       // INSTALL of an already-finalized live row for a NON-hot-loadable kind —
       // already installed; no runtime module to re-activate. No pipeline re-run (a
       // restore handled archived rows above). ownsRollback:false.

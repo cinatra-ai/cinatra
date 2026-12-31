@@ -21,24 +21,40 @@ type Row = {
   dependencies: unknown[];
 };
 
-const { store, pipeline, agent } = vi.hoisted(() => ({
-  agent: { runs: 0 },
-  // `writes` holds every write in its order, so one that is undone later still shows.
-  store: { rows: [] as Row[], writes: [] as { id: string; wrote: object | "insert" | "delete" }[] },
-  pipeline: vi.fn(),
-}));
+type Write = { id: string; wrote: object | "insert" | "delete" };
+const { store, write, pipeline, snapshot, agent } = vi.hoisted(() => {
+  const store = {
+    rows: [] as Row[],
+    // Every write in its order, so one that is undone later still shows.
+    writes: [] as Write[],
+    // Every write that was asked for, also a refused one; `refuse` names those by their number.
+    asked: [] as Write[],
+    refuse: (() => false) as (number: number) => boolean,
+  };
+  return {
+    agent: { runs: 0 },
+    store,
+    write: (id: string, wrote: Write["wrote"]) => {
+      store.asked.push({ id, wrote: structuredClone(wrote) });
+      if (store.refuse(store.asked.length)) throw new Error("the store refused a write");
+      store.writes.push({ id, wrote: structuredClone(wrote) });
+    },
+    pipeline: vi.fn(),
+    snapshot: vi.fn(),
+  };
+});
 const at = (r: { organizationId?: string | null; ownerLevel: string; ownerId: string | null }) =>
   [r.organizationId ?? null, r.ownerLevel, r.ownerId].join("/");
 
 vi.mock("@cinatra-ai/extensions/canonical-store", () => {
   const change = (id: string, patch: Partial<Row>) => {
     const row = store.rows.find((r) => r.id === id)!;
-    store.writes.push({ id, wrote: structuredClone(patch) });
+    write(id, patch);
     Object.assign(row, patch);
     return structuredClone(row);
   };
   const remove = (id: string) => {
-    store.writes.push({ id, wrote: "delete" });
+    write(id, "delete");
     store.rows = store.rows.filter((r) => r.id !== id);
   };
   return {
@@ -52,7 +68,7 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => {
       const row = { ...input, isDefault: input.isDefault ?? true, version: input.version ?? input.source.version };
       const twin = store.rows.find((r) => at(r) === at(row) && (r.version === row.version || (r.isDefault && row.isDefault)));
       if (twin) throw new Error("duplicate key value violates unique constraint");
-      store.writes.push({ id: row.id, wrote: "insert" });
+      write(row.id, "insert");
       store.rows.push(structuredClone(row));
       return row;
     },
@@ -79,8 +95,11 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => {
 });
 vi.mock("@/lib/extension-install-pipeline", () => ({
   installExtensionFromRegistry: pipeline,
+  installExtensionFromSuppliedSnapshot: pipeline,
   makeDefaultInstallPipelineDeps: async () => ({}),
 }));
+// The bytes of an upload: not readable unless a test says so.
+vi.mock("@/lib/extension-package-store", async (original) => ({ ...(await original<object>()), readSuppliedSnapshot: snapshot }));
 // No entry in the journal: a row counts as unfinished by its own integrity.
 vi.mock("@/lib/extension-install-ops", async (original) => ({
   ...(await original<object>()),
@@ -176,6 +195,9 @@ const install = (kind: string, version: string) => extensionRegistry.install(kin
 beforeEach(() => {
   vi.clearAllMocks();
   store.writes = [];
+  store.asked = [];
+  store.refuse = () => false;
+  snapshot.mockRejectedValue(new Error("no such file"));
   agent.runs = 0;
   setExtensionCapabilityTeardownHook(teardown);
   // These packages stored no settings; an uninstall that deletes them asks for this to have run.
@@ -188,8 +210,9 @@ beforeEach(() => {
   // write the version column.
   pipeline.mockImplementation(async (input: { packageName: string; version: string; orgId: string | null }) => {
     const target = pickSingleActiveRow(store.rows, input.orgId) ?? pickSingleWorkspaceAnchoredActiveRow(store.rows);
-    const source = finishedSource(input.version);
-    store.writes.push({ id: target!.id, wrote: { source } });
+    const files = finishedSource(input.version);
+    const source = target!.source.type === "verdaccio" ? files : { ...target!.source, activeDigest: files.activeDigest };
+    write(target!.id, { source });
     Object.assign(target!, { source });
     // The package of these tests declares no assistant; the dispatcher records that as its last step.
     return { installed: true, activated: true, version: input.version, storeDir: "/none", packageName: input.packageName, digest: source.activeDigest, assistantDeclaration: null };
@@ -409,4 +432,161 @@ describe("an install works on the default row only (cinatra#8353)", () => {
       expect(defaults()).toMatchObject([{ id: "default", status: "active", source: { version: "3.0.0" }, ...WORKSPACE }]);
     },
   );
+});
+
+// After which failed write does the caller still hear success? Each run is made once to
+// count its writes. Then each write is refused, alone and with every one after it, so
+// that the undo of the run fails too.
+describe("an install that could not write says so (cinatra#8353)", () => {
+  const platformAdmin: Actor = { ...actor, platformRole: "platform_admin" };
+  const upload = { ...ref("3.0.0"), provenance: { type: "local", path: "/none/upload.tgz", contentDigest: "a".repeat(64) } };
+  const reinstall = async () => {
+    const result = await reinstallLatestExtensionPackage(PACKAGE, actor);
+    if (!result.success) throw new Error(result.error);
+  };
+  const forWorkspace = (kind: string) => extensionRegistry.install(kind, ref("3.0.0"), platformAdmin, { rowOwnership: WORKSPACE });
+  const RUNS: Record<string, (kind: string) => Promise<unknown>> = {
+    install: (kind) => install(kind, "3.0.0"),
+    upload: (kind) => extensionRegistry.install(kind, upload as never, actor),
+    update: (kind) => extensionRegistry.update(kind, ref("3.0.0"), actor),
+    reinstall,
+    "install for the workspace": forWorkspace,
+    "install for the workspace, the rows are the organization's": forWorkspace,
+  };
+  const REFUSED = /is here only in a version that was kept/;
+  /** How the run ends when every write goes through. */
+  const expected = (run: string, def: State | "missing", copy: State | "missing"): string | RegExp | null => {
+    if (run === "update") return copy === "missing" ? "success" : null; // It still chooses among all rows.
+    if (run.endsWith("organization's")) return "success"; // The workspace itself has no row yet.
+    if (run === "reinstall") {
+      if (def === "missing" && copy === "missing") return /Could not resolve/;
+      if (def !== "missing" && copy !== "missing" && (def === "archived" || copy === "archived")) return /Ambiguous/;
+    }
+    return def === "missing" && copy !== "missing" ? REFUSED : "success";
+  };
+  const FAULTS: Record<string, () => void> = {
+    "nothing else fails": () => undefined,
+    "the pipeline fails": () => pipeline.mockRejectedValue(new Error("the registry is away")),
+    "the handler fails": () => [handler.install, handler.update].forEach((step) => step.mockRejectedValue(new Error("the handler broke"))),
+    "the package does not start": () => {
+      const works = pipeline.getMockImplementation()!;
+      pipeline.mockImplementation(async (input) => ({ ...(await works(input)), activated: false }));
+    },
+  };
+  const CASES = Object.keys(RUNS).flatMap((run) =>
+    KINDS.flatMap((kind) =>
+      (["missing", ...DEFAULTS] as const).flatMap((def) => (["missing", ...COPIES] as const).map((copy) => ({ run, kind, def, copy }))),
+    ),
+  );
+
+  it.each(CASES)("$run of a $kind, default $def, copy $copy", async ({ run, kind, def, copy }) => {
+    registerKind(kind);
+    snapshot.mockResolvedValue(new Uint8Array());
+    const place = run === "install for the workspace" ? WORKSPACE : ORGANIZATION;
+    const before = () => [
+      ...(copy === "missing" ? [] : [row("copy", "0.9.0", kind, copy, place)]),
+      ...(def === "missing" ? [] : [row("default", "1.0.0", kind, def, place)]),
+    ];
+    // A new row has an id of its own each time.
+    const rowsNow = () => store.rows.map((r) => ({ ...r, id: ["copy", "default"].includes(r.id) ? r.id : "new" }));
+    const attempt = async (refuse: (n: number) => boolean) => {
+      store.rows = before();
+      store.asked = [];
+      store.writes = [];
+      store.refuse = refuse;
+      return RUNS[run]!(kind).then(() => "success", (e: Error) => e.message);
+    };
+    const works = pipeline.getMockImplementation()!;
+    for (const [fault, begin] of Object.entries(FAULTS)) {
+      pipeline.mockImplementation(works);
+      handler.install.mockResolvedValue(undefined);
+      handler.update.mockResolvedValue(undefined);
+      begin();
+      for (const step of [pipeline, handler.install, handler.update]) step.mockClear();
+      const outcome = await attempt(() => false);
+      // A step that fails and was run is heard, also when every write goes through.
+      const pipelineRan = pipeline.mock.calls.length > 0;
+      const handlerRan = handler.install.mock.calls.length + handler.update.mock.calls.length > 0;
+      if (fault === "the pipeline fails" && pipelineRan) expect(outcome, fault).not.toBe("success");
+      if (fault === "the handler fails" && handlerRan) expect(outcome, fault).not.toBe("success");
+      // Only a connector is started here.
+      if (fault === "the package does not start" && pipelineRan && kind === "connector") expect(outcome, fault).not.toBe("success");
+      const total = store.asked.length;
+      const end = structuredClone(rowsNow());
+      const wanted = expected(run, def, copy);
+      if (fault === "nothing else fails" && wanted !== null) expect(outcome).toEqual(typeof wanted === "string" ? wanted : expect.stringMatching(wanted));
+      if (fault === "nothing else fails" && wanted === "success") {
+        expect(defaults().filter((r) => r.status === "active")).toHaveLength(1);
+        const status = run.endsWith("organization's") ? "archived" : "active";
+        if (copy !== "missing") expect(copyNow()).toEqual({ ...row("copy", "0.9.0", kind, copy, place), status });
+      }
+      // A run that asks for no write leaves the rows as they are; one that installs does ask.
+      if (total === 0) expect(store.rows).toEqual(before());
+      if (outcome === "success" && def !== "live") expect(total).toBeGreaterThan(0);
+      for (let n = 1; n <= total; n++) {
+        for (const refuse of [(i: number) => i === n, (i: number) => i >= n]) {
+          const now = await attempt(refuse);
+          const refused = store.asked[n - 1]!;
+          const heard = `${fault}, write ${n} of ${total} refused (${refused.id} ${JSON.stringify(refused.wrote)}): ${now}`;
+          // The one exception: an archived copy that stays archived beside a default that is installed.
+          const copyStays = refused.id === "copy" && (refused.wrote as { status?: string }).status === "active";
+          if (now === "success" && copyStays) {
+            // Everything else is as after the run in which nothing was refused.
+            if (run !== "update") expect(rowsNow(), heard).toEqual(end.map((r) => (r.id === "copy" ? { ...r, status: "archived" } : r)));
+            else {
+              expect(copyNow(), heard).toMatchObject({ status: "archived", version: "0.9.0" });
+              expect(defaults(), heard).toMatchObject([{ status: "active", source: { version: "3.0.0" } }]);
+            }
+          } else expect(now, heard).not.toBe("success");
+        }
+      }
+    }
+  });
+
+  const beside = (kind: string, copy: State | "missing") => [
+    ...(copy === "missing" ? [] : [row("copy", "0.9.0", kind, copy)]),
+    row("default", "1.0.0", kind, "archived"),
+  ];
+  it.each(KINDS.flatMap((kind) => (["missing", ...COPIES] as const).map((copy) => ({ kind, copy }))))(
+    "an archived default of a $kind that cannot be brought back, copy $copy: the install fails, and no row and no copy is changed",
+    async ({ kind, copy }) => {
+      store.rows = beside(kind, copy);
+      registerKind(kind);
+      store.refuse = (n) => n === 1;
+      await expect(install(kind, "3.0.0")).rejects.toThrow(/could not ensure its canonical install row \(the store refused a write\)/);
+      expect(store.asked).toEqual([{ id: "default", wrote: { status: "active" } }]);
+      expect(store.rows).toEqual(beside(kind, copy));
+      expectNothingBegan();
+    },
+  );
+
+  it.each(KINDS)("an archived copy of a %s that cannot be brought back stays archived, and the default is installed", async (kind) => {
+    store.rows = beside(kind, "archived");
+    registerKind(kind);
+    store.refuse = (n) => n === 2;
+    await install(kind, "3.0.0");
+    expect(store.asked[1]).toEqual({ id: "copy", wrote: { status: "active" } });
+    expect(copyNow()).toEqual(row("copy", "0.9.0", kind, "archived"));
+    expect(defaults()).toMatchObject([{ status: "active", source: { version: "3.0.0" } }]);
+  });
+
+  it("an upload over an archived default that cannot be brought back: its source is put back, and the install fails", async () => {
+    store.rows = beside("agent", "archived");
+    registerKind("agent");
+    store.refuse = (n) => n === 2;
+    await expect(extensionRegistry.install("agent", upload as never, actor)).rejects.toThrow(/the store refused a write/);
+    expect(store.rows).toEqual(beside("agent", "archived"));
+    expect(writesOn("copy")).toEqual([]);
+    expect(pipeline).not.toHaveBeenCalled();
+  });
+
+  it("and when its source cannot be put back either, the message says that too", async () => {
+    store.rows = beside("agent", "missing");
+    registerKind("agent");
+    store.refuse = (n) => n >= 2;
+    await expect(extensionRegistry.install("agent", upload as never, actor)).rejects.toThrow(
+      /the store refused a write; the archived row also could not get back the source it had .*RECOVERY REQUIRED/,
+    );
+    expect(store.rows).toMatchObject([{ id: "default", status: "archived", source: { path: "/none/upload.tgz" } }]);
+  });
 });
