@@ -651,8 +651,14 @@ it("24 each operation on tasks that core declares itself counts, in each written
     (name) => `export const t = { ["${name}"]: () => null };`,
     (name) => `export const t = { get ${name}() { return null; } };`,
     (name) => `export const t = (${name}: any) => ({ ${name} });`,
+    // A variable that holds a function.
+    (name) => `export const ${name} = async () => null;`,
+    (name) => `export const ${name} = function () { return null; };`,
+    (name) => `export let ${name}: (id: string) => null = () => null;`,
+    (name) => `export function f() { const ${name} = () => null; return ${name}(); }`,
+    (name) => `export const ${name} = (() => null) satisfies () => null;`,
   ]);
-  expect(places).toHaveLength(9 * 14);
+  expect(places).toHaveLength(9 * 19);
   expect(found(files).sort()).toEqual(places);
 }, 120_000);
 
@@ -691,9 +697,16 @@ it("25 each place that takes an operation out of an object counts; another name 
     // A parameter taken apart in a type or in a declaration without a body takes nothing.
     "export type F = ({ createWorkItem }: any) => void;",
     "export declare function f({ createWorkItem }: any): void;",
-    // Not read yet: a variable, also when it holds a function.
-    "export const createWorkItem = async () => null;",
+    // A variable that holds no function, or holds one only inside something else.
+    "export const createWorkItem = null, getWorkItem = { make: () => null }, listWorkItems = [() => null];",
+    "export declare const createWorkItem: () => Promise<void>;",
+    "export const f = (createWorkItem = () => null, { make: getWorkItem = () => null }: any = {}) => [createWorkItem, getWorkItem];",
+    "export const createItem = async () => null;",
+    // Not read yet: a function behind a fallback or a choice, one that a call makes, one that is assigned later.
     "export const f = (opts: any) => { const createWorkItem = opts.create ?? (async () => null); return createWorkItem(); };",
+    "export const f = (on: boolean) => { const createWorkItem = on ? () => 1 : () => 2; return createWorkItem(); };",
+    "export const f = (wrap: any) => { const createWorkItem = wrap(async () => null); return createWorkItem(); };",
+    "export const f = () => { let createWorkItem; createWorkItem = () => null; return createWorkItem(); };",
   ];
   const names = "const a = 1;\nexport const b = 2;\nexport default a;\n";
   expect(right.filter((source) => found({ "src/lib/names.ts": names, "src/lib/right.ts": `${source}\n` }).length)).toEqual([]);

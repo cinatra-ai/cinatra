@@ -185,7 +185,7 @@
     {
       "packageName": "@cinatra-ai/drupal-assistant-connector",
       "repo": "cinatra-ai/drupal-assistant-connector",
-      "resolvedSha": "603ca4b488a0109fd54c8c43ee8344b580a4a20b"
+      "resolvedSha": "e126f7dc1f3bb41f4528d8c4cd2f7e880cffec84"
     },
     {
       "packageName": "@cinatra-ai/drupal-mcp-connector",

@@ -25,7 +25,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.26.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.27.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -209,6 +209,12 @@ The ABI is semantic-versioned independently of the npm package version (see
   `WidgetActorOverride`. A connector starts no content edit: an edit from a
   website goes through the assistant. A connector that still looks the service
   up finds no provider (cinatra#7789).
+- **`2.27.0`** — added `withConnectionForCurrentCall` on the host connection
+  gate. A connector passes the connector key, the connection id, a source word
+  and its own read of the connection. The host decides for the current call,
+  runs the read, decides once more and only then returns what was read. A call
+  that the person makes is answered, only for a key that the asking connector
+  alone declares. A call of an agent run is refused (cinatra#7169).
 
 ### ABI-evolution policy
 
@@ -394,6 +400,13 @@ states its own owner, list at least two different values, each only once.
 The host reads ownership only from this field. A connector that saves nothing
 leaves it out. For a connector with a setup page, the check reports a missing
 field as an advisory. A missing value never implies any of the three owners.
+
+## `cinatra.pairedBrand` — a card drawn paired with Cinatra (NOT part of the ABI)
+
+A connector MAY declare the name of the brand it connects in both directions, for
+example `"pairedBrand": "Example"`. Its card then shows the declared logo, an arrow
+and the Cinatra mark, and names the brand for screen readers. Without the field, or
+with a blank value, the card shows the logo alone.
 
 ## `cinatra.devServices` — the connector's development services (NOT part of the ABI)
 
