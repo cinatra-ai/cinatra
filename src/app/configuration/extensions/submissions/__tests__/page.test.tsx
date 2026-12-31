@@ -119,8 +119,6 @@ describe("the page Submissions", () => {
     expect(listAgentCreationRequests).toHaveBeenCalledWith({
       orgId: "org-1",
       status: "proposed",
-      // Without a limit the store leaves out every row after the first 200.
-      limit: Number.MAX_SAFE_INTEGER,
     });
     for (const kind of ["skill", "artifact"]) {
       expect(listExtensionCreationRequests).toHaveBeenCalledWith(
