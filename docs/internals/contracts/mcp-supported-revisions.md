@@ -284,6 +284,10 @@ exactly what the implementation above does).
 
 ### CURRENT
 
+`packages/agents/src/external-mcp-caller.ts` and its two tests were removed with
+the compile tool it served, its only caller (cinatra#6311). It is no longer a
+surface; what this document says about it records its migration.
+
 **Zero of the four outbound surfaces run `@modelcontextprotocol/sdk`.** The
 client migration to `@modelcontextprotocol/client@2.0.0` ran one surface at a
 time and all four have landed — the connector-instance transport was the last
@@ -433,7 +437,6 @@ both are comments with no effect on resolution or the wire.
 | `src/lib/connector-instance-mcp-transport.ts` | **`@modelcontextprotocol/client@2.0.0`** | **`{ mode: 'auto' }` — explicit, live-wire-measured** | nothing on a modern peer (`server/discover` instead); `2025-11-25` on the legacy fallback | `2026-07-28` where the peer answers the probe; today's pinned WordPress adapter, the five legacy revisions |
 | `http-client.ts` in `packages/marketplace-mcp-client` | **`@modelcontextprotocol/client@2.0.0`** | **`{ mode: 'auto' }` — explicit, measured** | `2026-07-28` on the probe, then `2025-11-25` on the legacy fallback | `2026-07-28` when the peer offers it; today the five legacy revisions |
 | `packages/objects/src/graphiti-client.ts` | **`@modelcontextprotocol/client@2.0.0`** | **`{ mode: 'legacy' }` — explicit, measured** | `2025-11-25` | the five legacy revisions |
-| `packages/agents/src/external-mcp-caller.ts` | **`@modelcontextprotocol/client@2.0.0`** | **`{ mode: 'auto' }` — explicit, wire-observed** | nothing on a modern peer (`server/discover` instead); `2025-11-25` on the legacy fallback | `2026-07-28` where the peer answers the probe, else the five legacy revisions |
 
 **The graphiti row moved with cinatra#2218 L2a**, and its mode is a measured
 decision rather than a holding position. The peer is a digest-pinned image —
@@ -664,7 +667,7 @@ each mode**:
 | `src/lib/connector-instance-mcp-transport.ts` | **LANDED** (L2d) | **`{ mode: 'auto' }`**, live-wire-measured: peers are customer-operated adapter instances, so no pinned-peer exception applies | `2026-07-28` preferred; the five legacy revisions via fallback |
 | `http-client.ts` in `packages/marketplace-mcp-client` | **LANDED** (L2b) | **`{ mode: 'auto' }`**, measured: the peer refuses `server/discover` today and `auto` falls back cleanly, but it is a hosted service that can move without a cinatra change | `2026-07-28` preferred; the five legacy revisions via fallback |
 | `packages/objects/src/graphiti-client.ts` | **LANDED** (L2a) | **`{ mode: 'legacy' }`**, measured: the pinned image rejects `server/discover`. Flip to `{ mode: 'auto' }` when the image pin moves to one that answers it | the five legacy revisions |
-| `packages/agents/src/external-mcp-caller.ts` | **LANDED** (L2c) | **`{ mode: 'auto' }`**, wire-observed against both peer classes | `2026-07-28` preferred; the five legacy revisions via fallback |
+| `packages/agents/src/external-mcp-caller.ts` | **LANDED** (L2c), since **REMOVED** (cinatra#6311) | **`{ mode: 'auto' }`**, wire-observed against both peer classes | `2026-07-28` preferred; the five legacy revisions via fallback |
 
 Whichever mode a surface lands on, the migration must **prove** it: an assertion
 that `server/discover` was (or was not) issued and that the expected revision was

@@ -51,7 +51,6 @@ vi.mock("@/lib/mcp-logging", () => ({ writeMcpServerLogFile: async () => undefin
 
 import { createMcpServerMount } from "../../../../../packages/mcp-server/src/index";
 import { mcpRequestContextStorage, type DelegatedMcpActor } from "../../../../../packages/mcp-server/src/request-context";
-import { personWhoCalls } from "../../../../../packages/agents/src/frame-role-hints";
 import { buildReplayedExtensionToolConfig, createSelfPrimitiveRecordingServer } from "@/lib/extension-mcp-registry";
 import { __resetHostSelfPrimitiveHandlers, callHostPrimitive } from "@/lib/extension-self-mcp";
 
@@ -59,11 +58,11 @@ const token = (claims: object) => ["{}", JSON.stringify(claims), "s"].map((part)
 const PERSON_TOKEN = token({ sub: "person-1", azp: "client-1" });
 const MACHINE_TOKEN = token({ azp: "machine" });
 
-/** A tool of the host that answers with the person its caller is, under a name the authorization inventory classifies. */
+/** A tool of the host that records the person the transport states for its call, under a name the authorization inventory classifies. */
 const compile = (server: { registerTool: (...args: never[]) => unknown }, seen: unknown[]) =>
   (server.registerTool as (...args: unknown[]) => unknown)("agent_update", { title: "Who", description: "who", inputSchema: z.object({}) }, async () => {
     const store = mcpRequestContextStorage.getStore();
-    seen.push(personWhoCalls({ actorType: "model", userId: store?.userId }));
+    seen.push(store?.personOfCall ?? null);
     return { content: [{ type: "text", text: "ok" }] };
   });
 
