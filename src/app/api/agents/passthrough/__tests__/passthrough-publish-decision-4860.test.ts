@@ -112,7 +112,7 @@ const CTX = "ctx-run-1";
 const NODE = "flow-step-node-1";
 const ATTEMPT = "attempt-1";
 const DECISION = "decision-2";
-const RUN = { id: "run-1", orgId: "org-1", runBy: "user-1", templateId: "tpl-1", packageVersion: null, oboCeiling: null };
+const RUN = { id: "run-1", orgId: "org-1", runBy: "user-1", templateId: "tpl-1", packageVersion: null, oboCeiling: [{ tier: "organization", id: "org-1" }] };
 const RUN_SCOPED_TOOL = "agent_run_hitl_prompts_list";
 const FRAMELESS_TOOL = "trigger_config_set";
 const SOURCE = {
@@ -290,7 +290,7 @@ describe("the passthrough road verifies the signed publish decision of a call", 
     expect(res.status).toBe(200);
     expect(h.observed).toHaveLength(1);
     expect(h.observed[0]!.frame).toEqual({ runId: RUN.id, verifiedRunScopeId: RUN.id, userId: RUN.runBy, orgId: RUN.orgId,
-      verifiedStepId: NODE, verifiedExecutedSource: VERIFIED_SOURCE, orgWriteAuthority: AUTHORITY });
+      verifiedStepId: NODE, oboCeiling: RUN.oboCeiling, verifiedExecutedSource: VERIFIED_SOURCE, orgWriteAuthority: AUTHORITY });
   });
 });
 

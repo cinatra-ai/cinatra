@@ -687,6 +687,29 @@ describe("composeOboCeilingChain — child = child anchor ∪ parent chain", () 
     expect(parseOboCeilingChain(JSON.stringify([{ tier: "user", id: "u1", within: [{ tier: "team" }] }, orgFloor]))).toBeNull();
   });
 
+  it("only a wider owner can stand in `within`; any other element there is no valid place (cinatra#7659)", () => {
+    const tiers = ["user", "team", "organization", "workspace", "project"] as const;
+    const valid = new Set(["user in team", "user in workspace", "team in workspace"]);
+    for (const tier of tiers) {
+      // Only a person or a team says that nothing wider bounds it.
+      expect([tier, isOboCeilingChain([{ tier, id: "narrow", within: [] }, orgFloor])]).toEqual([tier, tier === "user" || tier === "team"]);
+      for (const above of tiers) {
+        const stored = [{ tier, id: "narrow", within: [{ tier: above, id: "wide" }] }, orgFloor];
+        const pair = `${tier} in ${above}`;
+        expect([pair, isOboCeilingChain(stored)]).toEqual([pair, valid.has(pair)]);
+        expect([pair, parseOboCeilingChain(JSON.stringify(stored)) !== null]).toEqual([pair, valid.has(pair)]);
+        // Nor does it let an agent of that place act.
+        expect([pair, runPlaceHoldsAgent(stored, [{ tier: above, id: "wide" }])]).toEqual([pair, valid.has(pair)]);
+      }
+    }
+    // One wrong element spoils the place, and a wider owner names no further one.
+    const team = { tier: "team", id: "t1" };
+    const place = (...within: object[]) => [{ tier: "user", id: "u1", within }, orgFloor];
+    expect(isOboCeilingChain(place(team, { tier: "team", id: "t2" }))).toBe(true);
+    expect(isOboCeilingChain(place(team, { tier: "project", id: "p1" }))).toBe(false);
+    expect(isOboCeilingChain(place({ ...team, within: [{ tier: "workspace", id: "w1" }] }))).toBe(false);
+  });
+
   it("MIXED owner tiers, INCOMPLETE facts (no single global-narrowest) → fail closed", () => {
     // Two owner elements, only an unrelated fact supplied → neither ⊆ the other.
     const parent: OboCeilingChain = [{ tier: "team", id: "t1" }, orgFloor];

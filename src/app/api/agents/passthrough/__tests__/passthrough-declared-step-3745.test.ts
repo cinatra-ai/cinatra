@@ -16,9 +16,9 @@ vi.mock("@cinatra-ai/agents", () => ({
     if (h.claim !== null) hold(async () => undefined, { decisionId: h.claim });
     return true;
   },
-  readAgentRunById: async (id: string) => ({ id, orgId: "org-1", runBy: "user-1", templateId: "tpl-1", packageVersion: null, oboCeiling: null }),
+  readAgentRunById: async (id: string) => ({ id, orgId: "org-1", runBy: "user-1", templateId: "tpl-1", packageVersion: null, oboCeiling: [{ tier: "organization", id: "org-1" }] }),
   readAgentTemplateById: async () => null,
-  readAgentRunByContextId: async () => ({ id: "run-1", orgId: "org-1", runBy: "user-1", templateId: "tpl-1", packageVersion: null, oboCeiling: null }),
+  readAgentRunByContextId: async () => ({ id: "run-1", orgId: "org-1", runBy: "user-1", templateId: "tpl-1", packageVersion: null, oboCeiling: [{ tier: "organization", id: "org-1" }] }),
 }));
 vi.mock("@cinatra-ai/agents/store", async () => {
   class RunStepToolPolicyRefusal extends Error {

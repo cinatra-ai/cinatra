@@ -87,7 +87,7 @@ const RUN = {
   runBy: "user-1",
   templateId: "tpl-1",
   packageVersion: null,
-  oboCeiling: null,
+  oboCeiling: [{ tier: "team", id: "team-a" }, { tier: "organization", id: "org-1" }],
 };
 const SOURCE = {
   sourceSha256: "b".repeat(64),
@@ -155,6 +155,14 @@ describe("cinatra#5278 — list_bind on the passthrough", () => {
     expect(call.tool).toBe("list_bind");
     expect(call.input).toEqual(INPUT);
     expect(call.run).toMatchObject({ id: RUN.id, orgId: RUN.orgId, runBy: RUN.runBy, verifiedStepId: NODE });
+  });
+
+  it("is refused for a run without a stored place, before any dispatch (cinatra#7659)", async () => {
+    h.readAgentRunById.mockResolvedValue({ ...RUN, oboCeiling: null });
+    const res = await POST(makeReq(sourceHeaders()));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: "run_scope_missing" });
+    expect(h.scoped).not.toHaveBeenCalled();
   });
 
   it("is refused for a caller without the bridge token, before any dispatch", async () => {

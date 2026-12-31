@@ -67,7 +67,7 @@ const RUN = {
   packageVersion: "1.0.0",
   versionId: "ver-4154",
   dependentInstallId: "install-parent-4154",
-  oboCeiling: null,
+  oboCeiling: [{ tier: "organization", id: "org-1" }],
 };
 const KEY_BEFORE = process.env.CINATRA_CONTEXT_ATTEST_KEY;
 

@@ -15,7 +15,7 @@ const llm = vi.hoisted(() => ({
   upload: vi.fn(),
 }));
 /** The run of the calls; every test has its own, so nothing is kept from another. */
-const RUN = { id: "run-0", orgId: "org-1", runBy: null, templateId: "tpl", sourceType: null, projectId: null };
+const RUN = { id: "run-0", orgId: "org-1", runBy: null, oboCeiling: [{ tier: "organization", id: "org-1" }], templateId: "tpl", sourceType: null, projectId: null };
 
 const store = vi.hoisted(() => ({ readRunModel: vi.fn(), keepRunModel: vi.fn() }));
 vi.mock("@cinatra-ai/agents/run-model-store", async (original) => {

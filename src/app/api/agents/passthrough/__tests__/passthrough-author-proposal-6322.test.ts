@@ -57,7 +57,7 @@ vi.mock("@/lib/extension-host-context", () => ({
 
 import { POST } from "@/app/api/agents/passthrough/route";
 
-const RUN = { id: "run-6322", orgId: "org-1", runBy: "user-1", templateId: "tpl-author", oboCeiling: null };
+const RUN = { id: "run-6322", orgId: "org-1", runBy: "user-1", templateId: "tpl-author", oboCeiling: [{ tier: "organization", id: "org-1" }] };
 const DRAFT = JSON.stringify({ package: { name: "@example-org/x-agent" }, oas: {}, skills: [] });
 
 function proposeRequest() {

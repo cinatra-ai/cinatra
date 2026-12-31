@@ -299,8 +299,18 @@ describe("a run anchored to a team: a tool module's save writes as objects_save 
     expect(h.upsert).not.toHaveBeenCalled();
   });
 
-  it("lets the same run owner overwrite that row through a module when the run has no ceiling", async () => {
+  it("saves nothing for a run without a stored place (cinatra#7659)", async () => {
     RUN.oboCeiling = null;
+    for (const call of [saveOne({ key: "a" }), saveByModule({ key: "b" })]) {
+      const res = await POST(call);
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: "run_scope_missing" });
+    }
+    expect(h.upsert).not.toHaveBeenCalled();
+  });
+
+  it("lets the same run owner overwrite that row through a module when the run is that person's own", async () => {
+    RUN.oboCeiling = [{ tier: "user", id: "user-1" }, { tier: "organization", id: "org-1" }];
     h.getObjectById.mockReturnValue(USER_OWNED_ROW);
     expect((await POST(saveByModule({ key: "taken" }))).status).toBe(200);
     expect(upserted().map((u) => [u.ownerLevel, u.ownerId])).toEqual([["user", "user-1"]]);

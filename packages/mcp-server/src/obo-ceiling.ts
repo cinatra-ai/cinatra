@@ -55,7 +55,23 @@ const OBO_CEILING_TIERS: ReadonlySet<string> = new Set([
   "project",
 ]);
 
-/** Type guard for a single ceiling element (tier in the 5-set, non-empty id). */
+/** The owners that can be wider than an owner. Only they can stand in its `within`. */
+const WIDER_OWNERS: Partial<Record<OboCeilingTier, readonly OboCeilingTier[]>> = {
+  user: ["team", "workspace"],
+  team: ["workspace"],
+};
+
+/** The form that `composeOboCeilingChain` writes: wider owners, none of them with a `within` of its own. */
+function isWithin(value: unknown, tier: OboCeilingTier): value is OboCeiling[] {
+  const wider = WIDER_OWNERS[tier];
+  return (
+    wider !== undefined &&
+    Array.isArray(value) &&
+    value.every((w) => isOboCeiling(w) && w.within === undefined && wider.includes(w.tier))
+  );
+}
+
+/** Type guard for a single ceiling element (tier in the 5-set, non-empty id, only wider owners in `within`). */
 export function isOboCeiling(value: unknown): value is OboCeiling {
   if (typeof value !== "object" || value === null) return false;
   const v = value as { tier?: unknown; id?: unknown; within?: unknown };
@@ -64,7 +80,7 @@ export function isOboCeiling(value: unknown): value is OboCeiling {
     OBO_CEILING_TIERS.has(v.tier) &&
     typeof v.id === "string" &&
     v.id.length > 0 &&
-    (v.within === undefined || (Array.isArray(v.within) && v.within.every(isOboCeiling)))
+    (v.within === undefined || isWithin(v.within, v.tier as OboCeilingTier))
   );
 }
 
@@ -312,7 +328,7 @@ export function runPlaceHoldsAgent(
   stored: OboCeilingChain | null | undefined,
   agent: OboCeilingChain,
 ): boolean {
-  if (!stored || stored.length === 0) return false;
+  if (!isOboCeilingChain(stored)) return false;
   const places = stored.flatMap((c) => [c, ...(c.within ?? [])]);
   return agent.every((a) => places.some((c) => c.tier === a.tier && c.id === a.id));
 }

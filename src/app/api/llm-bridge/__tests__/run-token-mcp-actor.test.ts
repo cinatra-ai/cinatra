@@ -846,20 +846,19 @@ describe("bridge run-token selection for MCP OBO minting", () => {
     expect(dispatchArg.toolboxBuildContext).toEqual({ surface: "agent_run" });
   });
 
-  it("W1: persisted ceiling MISSING on the run → fail closed (no OBO mint)", async () => {
-    readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
+  it.each([
+    ["a person", "user-victim"],
+    ["nobody", null],
+  ])("W1: persisted ceiling MISSING on a run of %s → the step is refused, before any model is asked (cinatra#7659)", async (_who, runBy) => {
+    readAgentRunByTokenHashMock.mockResolvedValue({ ...PROBE, runBy });
     // A run whose backfill was missed / anchor was corrupt → obo_ceiling NULL.
-    readAgentRunByIdMock.mockResolvedValue({ ...VICTIM_RUN, oboCeiling: null });
+    readAgentRunByIdMock.mockResolvedValue({ ...VICTIM_RUN, runBy, oboCeiling: null });
     const res = await POST(
       makeReqH({ user: "hi" }, { "x-cinatra-run-token": RUN_TOKEN }),
     );
-    expect(res.status).toBe(200);
-    const override = await invokeOverride();
-    expect(resolveAgentRunMcpActorMock).toHaveBeenCalledTimes(1);
-    // Missing persisted chain is never contained → machine-token fallback
-    // (denied at the boundary), never an un-ceilinged OBO mint. #1195 mints
-    // the fallback in-bridge (same tool, plus the durable binding).
-    expect(override).toEqual(expect.objectContaining({ type: "mcp" }));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: "run_scope_missing" });
+    expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
     expect(buildLlmMcpServerToolForAgentRunMock).not.toHaveBeenCalled();
   });
 

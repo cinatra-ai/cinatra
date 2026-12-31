@@ -281,8 +281,18 @@ describe("a run anchored to a scope: objects_save and objects_save_many write al
     expect(h.upsert).not.toHaveBeenCalled();
   });
 
-  it("lets the same run owner overwrite that row through either tool when the run has no ceiling", async () => {
+  it("saves nothing for a run without a stored place (cinatra#7659)", async () => {
     RUN.oboCeiling = null;
+    for (const call of [saveOne({ key: "a" }), saveMany([{ key: "b" }])]) {
+      const res = await POST(call);
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: "run_scope_missing" });
+    }
+    expect(h.upsert).not.toHaveBeenCalled();
+  });
+
+  it("lets the same run owner overwrite that row through either tool when the run is that person's own", async () => {
+    RUN.oboCeiling = [{ tier: "user", id: "user-1" }, { tier: "organization", id: "org-1" }];
     h.getObjectById.mockReturnValue(USER_OWNED_ROW);
     expect((await POST(saveOne({ key: "taken" }))).status).toBe(200);
     expect((await POST(saveMany([{ key: "taken" }]))).status).toBe(200);

@@ -1554,6 +1554,14 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       { status: 403 },
     );
   }
+  // cinatra#7659: a run without a readable stored place takes no model step, as
+  // it makes no tool call of a flow step.
+  if (runFromToken && !runFromToken.oboCeiling) {
+    return NextResponse.json(
+      { error: "This run has no stored place, so it can take no step.", code: "run_scope_missing" },
+      { status: 403 },
+    );
+  }
 
   // cinatra#3745 — the verified step of the calling model step. The flow
   // runtime signs the executing step's id over the run's context id with its
