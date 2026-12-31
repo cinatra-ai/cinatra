@@ -142,19 +142,23 @@ const SOURCE_ENDINGS = { ".js": [".ts", ".tsx"], ".jsx": [".ts", ".tsx"], ".mjs"
 /**
  * The file of the package that the path `name` stands for, as the release build finds it: the file
  * itself, the name with an ending, the source of a built name, the index file of a folder. After
- * these the other endings of source code (`candidateFile`). Null when there is none, and for a named
- * file that is no code file (data such as JSON): no port is read of it.
+ * these the other endings of source code (`candidateFile`). The paths of `names` are looked up in
+ * their order, and the first that a file stands for decides. Null when there is none, and for a
+ * named file that is no code file (data such as JSON): no port is read of it.
  */
-function namedFile(tree, name) {
-  const ending = posix.extname(name);
-  if (ending && !CODE_FILE_RE.test(name) && tree.isFile(name)) return null;
-  const candidates = [
-    name,
-    ...BUILD_ENDINGS.map((e) => `${name}${e}`),
-    ...(SOURCE_ENDINGS[ending] ?? []).map((e) => `${name.slice(0, -ending.length)}${e}`),
-    ...BUILD_ENDINGS.map((e) => `${name}/index${e}`),
-  ];
-  return candidates.find((c) => tree.isFile(c)) ?? candidateFile(tree, name);
+function namedFile(tree, ...names) {
+  for (const name of names) {
+    const ending = posix.extname(name);
+    const candidates = [
+      name,
+      ...BUILD_ENDINGS.map((e) => `${name}${e}`),
+      ...(SOURCE_ENDINGS[ending] ?? []).map((e) => `${name.slice(0, -ending.length)}${e}`),
+      ...BUILD_ENDINGS.map((e) => `${name}/index${e}`),
+    ];
+    const found = candidates.find((c) => tree.isFile(c)) ?? candidateFile(tree, name);
+    if (found) return found === name && ending && !CODE_FILE_RE.test(name) ? null : found;
+  }
+  return null;
 }
 
 /**
@@ -197,8 +201,11 @@ export function contextPortFindings(tree, pkg, readCode, rules) {
 
   const filesToScan = [entryFile];
   const entryText = readCode(entryFile);
-  for (const m of entryText.matchAll(LOCAL_REEXPORT_RE)) {
-    const resolved = namedFile(tree, posix.join(posix.dirname(entryFile), m[1]));
+  for (const [, written] of entryText.matchAll(LOCAL_REEXPORT_RE)) {
+    const folder = posix.dirname(entryFile);
+    // A written name that no file stands for is looked up without its query or fragment, as the
+    // release build does. They are cut from the written name, never from the folder.
+    const resolved = namedFile(tree, posix.join(folder, written), posix.join(folder, written.split(/[?#]/)[0]));
     if (resolved && !filesToScan.includes(resolved)) filesToScan.push(resolved);
   }
 

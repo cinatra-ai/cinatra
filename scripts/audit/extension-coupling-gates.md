@@ -2032,7 +2032,9 @@ not match is not read.
   with `.tsx`, `.ts`, `.jsx` or `.js`; for a name that ends in `.js` or `.jsx`
   the `.ts` or `.tsx` file, in `.mjs` the `.mts` file, in `.cjs` the `.cts` file;
   the index file of a folder. After these, the other endings of source code. A
-  named file that is no code file, such as JSON, is not read.
+  named file that is no code file, such as JSON, is not read. Where no file
+  stands for the name a re-export writes, it is looked up again without its query
+  or fragment (`?…`, `#…`), as the release build does.
 - **The files** of the import, file system, environment and connector border
   rules: those that npm publishes, with the ending `.ts`, `.tsx`, `.mts`, `.cts`,
   `.mjs`, `.cjs`, `.js` or `.jsx`. The list is npm's own, taken from the archive of
@@ -2080,6 +2082,11 @@ a file of ports.
   another name, and a function of another file that is called with it.
 - A file that the start file imports and then exports, and a second step of
   re-exports.
+- A re-exported folder whose own `package.json` names another file in `main`:
+  the release build takes that file, the rule reads the index file.
+- A name without ending that has a `.json` or `.css` file beside a `.mjs` or
+  `.cjs` file: the release build takes the former, the rule reads the latter.
+- A percent-encoded name is not decoded.
 - A map of `exports` under `cinatra.serverEntry` as the application's own bundle
   reads it, by the condition `node` or by the order of the keys, where that
   differs from the loader.
