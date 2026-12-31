@@ -57,6 +57,7 @@ import { getAuthSession, resolveUserContextForUserId } from "@/lib/auth-session"
 import { resolveBoundTurnActor } from "./bound-turn-actor";
 import { encodeScheduleFormRef, encodeScheduleRunRef } from "./lifecycle-card-ref";
 import { openTurnStop, stopTurn } from "@/lib/assistant-runtime/turn-stop";
+import type { RunWindowPublishStep } from "./run-window-frame";
 
 // THE ASSISTANT RUNTIME IS REACHED LAZILY, and that is load-bearing rather
 // than a style choice. `canRespondInRunWindow` below is called by the SERVER
@@ -79,6 +80,20 @@ async function loadAssistantRuntime() {
 // `canRespondInRunWindow` only to decide whether to draw a box.
 async function loadRunWindowFrame() {
   return import("./run-window-frame");
+}
+
+/** Whether the run waits at its publish card, for this person. Reached lazily for the reason above; a read that fails says so. */
+async function readPublishStep(
+  run: RunWindowAccess["run"],
+  { actor, roleHints }: ResolvedWindowActor,
+): Promise<RunWindowPublishStep> {
+  if (!run) return null;
+  try {
+    const { readPublishStepWait } = await import("@cinatra-ai/agents/publish-decision-card-core");
+    return await readPublishStepWait(run, { actor, roleHints });
+  } catch {
+    return "unreadable";
+  }
 }
 
 /**
@@ -506,11 +521,14 @@ async function answerInWindow(
   // under this person's access, exactly as it re-checks a page's claim. Which
   // surface gets which is `boundScreenClaimForSurface` above.
   const surfaceBinding = boundScreenClaimForSurface(input.surface, input.runId);
-  const screenRunIds = surfaceBinding.screenRunIds;
-  const candidateRefs = [
-    ...(claim?.candidateRefs ?? []),
-    ...surfaceBinding.candidateRefs,
-  ];
+  // AT THE PUBLISH STEP A WINDOW UNDER THE RUN'S OWN SCREEN LENDS NOTHING (cinatra#7458): the newest stored screen is a
+  // form a person already answered, and the publish card is answered on the card. The same when the step cannot be read.
+  const publishStep = await readPublishStep(run, actor);
+  const lendsNothing = publishStep !== null && surfaceBinding.screenRunIds.length > 0;
+  const screenRunIds = lendsNothing ? [] : surfaceBinding.screenRunIds;
+  const candidateRefs = lendsNothing
+    ? []
+    : [...(claim?.candidateRefs ?? []), ...surfaceBinding.candidateRefs];
 
   // The person's message is committed BEFORE the model runs. A turn that dies
   // in the model still leaves what the person typed on the run.
@@ -568,6 +586,7 @@ async function answerInWindow(
         run: run as never,
         template: template as never,
         surface: input.surface,
+        publishStep,
         // THE READER, so the frame's own reads happen as this person and not as
         // the platform. The gate list is the run's, behind the run door this
         // module just opened; a reviewed target is an artifact and carries its

@@ -4,6 +4,7 @@ import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
 import { readChatThreadForClassifier } from "@/lib/database";
+import { readAssistantThreadSnapshot } from "@/lib/assistant-thread-snapshot";
 import type {
   ArtifactObjectData,
   ArtifactOriginKind,
@@ -749,10 +750,11 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
       // module's Promise (all exports `undefined`), which made this block
       // silently drop chatContext on every upload (TypeError swallowed by
       // the fail-soft catch below).
-      const resolved = readChatThreadForClassifier({
+      const resolved = await readChatThreadForClassifier({
         threadId: input.chatContextSource.threadId,
         actorUserId: input.createdBy,
         activeOrgId: input.orgId,
+        readSnapshot: readAssistantThreadSnapshot,
       });
       if (resolved && resolved.messages.length > 0) {
         chatContext = {

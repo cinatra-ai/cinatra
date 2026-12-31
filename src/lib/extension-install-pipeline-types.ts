@@ -14,6 +14,7 @@
 // ---------------------------------------------------------------------------
 
 import type { ExtensionDependency } from "@cinatra-ai/extensions/canonical-types";
+import type { ResolvedAssistantDeclaration } from "@cinatra-ai/sdk-extensions/assistant-declaration";
 import type { OwnershipGrantInstallHooks } from "@/lib/extension-capability-ownership-grants";
 import type { ConnectorAccessDeclarationInstallDeps } from "@/lib/connector-access-config-host";
 import type { WidgetAuthTokenKeysInstallDeps } from "@/lib/extension-install-canonical-row-deps";
@@ -440,6 +441,9 @@ export type InstallPipelineResult = {
   digest: string;
   integrity: string;
   contentHash: string;
+  /** What the package declares about its assistant (`null` = none). Not recorded here:
+   *  the install dispatcher does that as its last step. */
+  assistantDeclaration: ResolvedAssistantDeclaration | null;
   requestedPorts: string[];
   grantStatus: "approved" | "pending";
   /** Always true once this function returns (the install committed + finalized).

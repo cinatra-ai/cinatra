@@ -77,6 +77,21 @@ function settingsIn(/** @type {unknown} */ data, /** @type {string} */ place) {
 }
 
 /**
+ * The places of the model steps whose data is written as a text with a sign of a template, which
+ * `settingsIn` does not read.
+ * @param {unknown} flow
+ * @returns {string[]}
+ */
+export function templateTextDataPlaces(flow) {
+  /** @type {string[]} */
+  const places = [];
+  forEachRunStep(flow, ({ node, path }) => {
+    if (isModelBridgeApiNode(node) && typeof node.data === "string" && TEMPLATE.test(node.data)) places.push(`${path}.data`);
+  });
+  return places;
+}
+
+/**
  * One item for each different need at the root of the flow and at its model
  * steps, subflows included, sorted. Which steps a flow has and which of them call
  * a model is the reading of the run (agent-flow.mjs). An empty list means that

@@ -97,7 +97,7 @@ vi.mock("@cinatra-ai/agents", () => ({
   withInstallLock: async (_p: string, fn: () => Promise<unknown>) => fn(),
 }));
 vi.mock("@cinatra-ai/agents/store", () => ({
-  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
+  readTrustedOptionalModelStep: () => false,
   readCurrentRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
   RunStepToolPolicyRefusal: class extends Error {
     constructor(readonly code: string) { super(code); }

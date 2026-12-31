@@ -131,7 +131,7 @@ export type { ObjectSyncAdapterConfigRow } from "./sync-adapters/config-store";
 // a real sync adapter implementation exists.
 
 // MCP + integration surface.
-export { createObjectsPrimitiveHandlers } from "./mcp/handlers";
+export { createObjectsPrimitiveHandlers, takesOwnerFromActor } from "./mcp/handlers";
 export { registerObjectsPrimitives } from "./mcp/registry";
 // Loud-drop diagnostics (cinatra#1948 (a)): the metric + subscription hook a
 // metrics sink consumes so a mis-scoped internal/system read that

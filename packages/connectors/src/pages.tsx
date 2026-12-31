@@ -9,7 +9,7 @@ import {
   readOrgsWithTeamsForUserActiveOnly,
   readProjectsForUser,
 } from "@/lib/better-auth-db";
-import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
+import { GENERATED_CONNECTOR_PAIRED_BRANDS, STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
 import { Main } from "@/components/layout/main";
 import {
   ConnectorsClient,
@@ -29,13 +29,14 @@ import { readExtensionAccessPolicies } from "@cinatra-ai/extensions/permissions-
 // built-in probe module registers them (side effect).
 import "@/lib/connector-readiness.server";
 import { readConnectorCardReadiness } from "@/lib/connector-card-readiness.server";
+import { readConnectorReadiness } from "@/lib/connector-readiness-read.server";
 import {
   listConnectorRegistryEntries,
 } from "@/lib/connectors-registry.server";
 import {
   resolveInstalledCatalogConnectorIds,
   listRuntimeOnlyConnectorCards,
-  readRuntimeInstalledCatalogLogo,
+  readRuntimeInstalledCatalogBrand,
 } from "@/lib/installed-connectors.server";
 import { isConnectorVisibleToActor } from "@/lib/connector-policy";
 import { connectorCatalogDefaultVisibility } from "@/lib/connector-access-config-host";
@@ -127,10 +128,9 @@ export async function ConnectorsPage({ searchParams }: ConnectorsPageProps) {
   }
 
   // Readiness resolves through each registry entry's probe (registered by the
-  // built-in probe module or at runtime); a connector without a probe reports
-  // not connected. A bundled connector's own answer stands in for the probe in
-  // the one case `readConnectorCardReadiness` names. Read only for the cards the
-  // actor can see.
+  // built-in probe module or at runtime); a connector without a probe reads
+  // not connected, cause unknown. An installed version that is not the default one can answer
+  // itself (`readConnectorReadiness`). Read only for the cards the actor can see.
   const readinessContext = { userId: session.user?.id ?? null };
   // cinatra#658 (F1): the card filter is now RUNTIME-SOURCED (the #657 payoff).
   // A catalog connector is shown iff it is "installed" for THIS actor — a live
@@ -179,19 +179,23 @@ export async function ConnectorsPage({ searchParams }: ConnectorsPageProps) {
       // FAIL-SOFT per connector (cinatra#110): one throwing probe degrades its
       // own card to "not connected" instead of 500-ing the whole index.
       const readiness: ReadinessSnapshot = await resolveReadinessFailSoft(entry.slug, () =>
-        readConnectorCardReadiness(entry.packageId, readinessContext, entry.readinessProbe),
+        readConnectorReadiness(entry.packageId, { ...readinessContext, actor }, () =>
+          readConnectorCardReadiness(entry.packageId, readinessContext, entry.readinessProbe),
+        ),
       );
       // Prefer the extension's own self-describing identity (manifest
       // displayName + sanitized logo data URI) over the static host catalog, so
       // a connector renders its own card. Falls back to the catalog displayName
-      // (always present) and, for the logo, to the client icon map when null. A
-      // connector installed at run time is not in the manifest; its declared logo
-      // is read from its verified package.
+      // (always present). A connector installed at run time is not in the
+      // manifest; its declared logo and paired brand are read from its verified
+      // package.
       const manifest = STATIC_EXTENSION_MANIFEST[entry.packageId];
+      const installed = manifest ? null : await readRuntimeInstalledCatalogBrand(entry.packageId, actor);
       return {
         slug: entry.slug,
         name: manifest?.displayName ?? entry.displayName,
-        logo: manifest?.logo ?? (await readRuntimeInstalledCatalogLogo(entry.packageId, actor)),
+        logo: manifest?.logo ?? installed?.logo,
+        pairedBrand: GENERATED_CONNECTOR_PAIRED_BRANDS[entry.packageId] ?? installed?.pairedBrand,
         connected: readiness.connected,
         connectedLabel: readiness.connectedLabel,
         href: entry.setupHref,
@@ -199,15 +203,24 @@ export async function ConnectorsPage({ searchParams }: ConnectorsPageProps) {
     }),
   );
   // Runtime-only cards: their setup href is the dispatch route derived from the
-  // trusted package-name identity. Readiness is "not connected" (no catalog
-  // readiness probe exists for a non-catalog connector).
-  const runtimeOnlyCardData: ConnectorCardData[] = runtimeOnlyCards.map((card) => ({
-    slug: card.slug,
-    name: card.displayName,
-    logo: card.logo,
-    connected: false,
-    href: `/connectors/${card.vendor}/${card.slug}/setup`,
-  }));
+  // trusted package-name identity. No catalog readiness probe exists for a
+  // non-catalog connector, so its built-in answer is "not connected".
+  const runtimeOnlyCardData: ConnectorCardData[] = await Promise.all(
+    runtimeOnlyCards.map(async (card) => {
+      const readiness = await readConnectorReadiness(card.packageName, { ...readinessContext, actor }, () => ({
+        connected: false,
+      }));
+      return {
+        slug: card.slug,
+        name: card.displayName,
+        logo: card.logo,
+        pairedBrand: card.pairedBrand,
+        connected: readiness.connected,
+        connectedLabel: readiness.connectedLabel,
+        href: `/connectors/${card.vendor}/${card.slug}/setup`,
+      };
+    }),
+  );
   const cards: ConnectorCardData[] = [...catalogCards, ...runtimeOnlyCardData];
 
   // cinatra#2357 scope 4: both install affordances on this page (the toolbar's

@@ -1,5 +1,5 @@
 import { eq, ne, desc, max, asc, and, or, ilike, sql, inArray, isNull, isNotNull, type SQL } from "drizzle-orm";
-import { restoreGateSchema, storeGateSchema } from "./gate-keys-not-from-run-inputs";
+import { restoreGateSchema, storedPauseSchema } from "./gate-keys-not-from-run-inputs";
 import type { PublishRowsMap } from "./publish-decision-card";
 import type { AgentIOSpec } from "@cinatra-ai/objects";
 import { listSavedNangoConnections } from "@/lib/nango-system";
@@ -105,6 +105,7 @@ import {
   agentForks,
   agentRunMessages,
   agentTemplateVersions,
+  agentRunTriggers,
   runCoOwners,
 } from "./schema";
 // GatedStep type used in CreateAgentTemplateInput patches +
@@ -558,7 +559,7 @@ export {
   BUILT_IN_DRUPAL_ASSISTANT_TEMPLATE_ID,
   BUILT_IN_DRUPAL_ASSISTANT_PACKAGE_NAME,
   upsertBuiltInAssistantAgentTemplate,
-  readAssistantConfigByPrincipalId,
+  readAssistantRecordByPrincipalId,
 } from "./builtin-assistant-template";
 
 export type ReadAgentTemplatesOptions = {
@@ -1054,7 +1055,8 @@ export async function _runAgentTemplateUpdate(
   return deserializeTemplate(row);
 }
 
-export async function deleteAgentTemplate(id: string): Promise<boolean> {
+/** `withRecords`: an uninstall also deletes the agent's saved versions, registry entries, their sharing and its own fork record. Runs always refuse. */
+export async function deleteAgentTemplate(id: string, options?: { withRecords?: boolean }): Promise<boolean> {
   // Clean up the polymorphic
   // `extension_co_owners` + `extension_access_policy` rows for this
   // agent_template BEFORE removing the template row. The polymorphic
@@ -1081,6 +1083,13 @@ export async function deleteAgentTemplate(id: string): Promise<boolean> {
   // in-use protections, which stay intact), the version rows survive with it.
   const result = await db.transaction(async (tx) => {
     await tx.delete(agentVersions).where(eq(agentVersions.templateId, id));
+    if (options?.withRecords) {
+      await tx.delete(agentTemplateVersions).where(eq(agentTemplateVersions.templateId, id));
+      const entries = tx.select({ id: agentRegistryEntries.id }).from(agentRegistryEntries).where(eq(agentRegistryEntries.templateId, id));
+      await tx.delete(agentShareBindings).where(inArray(agentShareBindings.registryEntryId, entries));
+      await tx.delete(agentRegistryEntries).where(eq(agentRegistryEntries.templateId, id));
+      await tx.delete(agentForks).where(eq(agentForks.forkedTemplateId, id));
+    }
     return tx.delete(agentTemplates).where(eq(agentTemplates.id, id));
   });
   const deleted = (result.rowCount ?? 0) > 0;
@@ -1738,6 +1747,12 @@ export async function clearAgentRunFailureMetadata(id: string): Promise<void> {
     .where(eq(agentRuns.id, id));
 }
 
+export async function readAgentRunLaunchScopeAnchor(id: string, orgId: string): Promise<unknown> {
+  const [row] = await db.select({ anchor: agentRuns.launchScopeAnchor }).from(agentRuns)
+    .where(and(eq(agentRuns.id, id), eq(agentRuns.orgId, orgId))).limit(1);
+  return row?.anchor ?? null;
+}
+
 /** The run a start key already created in this org, or null (see ./run-start-creation-preflight). */
 export async function readAgentRunByIdempotencyKey(idempotencyKey: string, orgId: string): Promise<AgentRunRecord | null> {
   const [row] = await db.select().from(agentRuns)
@@ -1947,6 +1962,8 @@ export async function readAgentRunsByTemplate(
 // ---------------------------------------------------------------------------
 
 export type ReadAgentRunsOptions = {
+  /** Only this run. */
+  runId?: string;
   runBy?: string;
   templateId?: string;
   templateIds?: string[];
@@ -1963,11 +1980,14 @@ export type ReadAgentRunsOptions = {
   // adds `AND agent_runs.project_id = $projectId`. Handler-side
   // assertProjectReadAccess gates upstream.
   projectId?: string | null;
+  /** Only runs that hold a schedule: a one-time start or a repetition. */
+  withSchedule?: boolean;
 };
 
 /** Which runs a run list asks for, before anybody's access is looked at. */
 export function runListWhere(opts: Omit<ReadAgentRunsOptions, "limit" | "offset">): SQL | undefined {
   const conditions: SQL[] = [];
+  if (opts.runId !== undefined) conditions.push(eq(agentRuns.id, opts.runId));
   if (opts.runBy !== undefined) conditions.push(eq(agentRuns.runBy, opts.runBy));
   // templateIds takes precedence over templateId
   if (opts.templateIds && opts.templateIds.length > 0) {
@@ -1986,6 +2006,13 @@ export function runListWhere(opts: Omit<ReadAgentRunsOptions, "limit" | "offset"
   const effectiveProjectId = sealedRoomFilterValue("agent_runs", opts.projectId);
   if (effectiveProjectId !== null) {
     conditions.push(eq(agentRuns.projectId, effectiveProjectId));
+  }
+  if (opts.withSchedule) {
+    conditions.push(sql`exists (
+      select 1 from ${agentRunTriggers}
+      where ${agentRunTriggers.runId} = ${agentRuns.id}
+        and ${agentRunTriggers.triggerType} in ('scheduled', 'recurring')
+    )`);
   }
 
   return conditions.length > 0 ? and(...conditions) : undefined;
@@ -2424,6 +2451,8 @@ export type DurableHitlGateArtifact = {
   readonly values: Record<string, unknown>;
   /** Setup-loop gates only — the single schema property the form writes back. */
   readonly fieldName?: string;
+  /** A list step only: its gate node, when the host proved it on the message `values.output` keeps (cinatra#7457). */
+  readonly signedChoiceNode?: string;
 };
 
 /** Minimal parameterized-query seam; tests inject a double. */
@@ -2482,7 +2511,7 @@ export async function writeDurableHitlGateArtifact(
       artifact.runId,
       artifact.reviewTaskId,
       artifact.xRenderer,
-      JSON.stringify(storeGateSchema(artifact.inputSchema ?? {})),
+      JSON.stringify(storedPauseSchema(artifact)),
       JSON.stringify(artifact.values ?? {}),
       artifact.fieldName ?? null,
       materializedAt,
@@ -4005,7 +4034,7 @@ export {
 
 // #3745 public package subpath remains ./store; no held export-map edit.
 export { bindRunStepToolPolicy, readRunPauseSteps, readRunStepToolPolicy, readCurrentRunStepToolPolicy, verifyRunExecutedSource, isRunExecutedSourceCurrent, withRunActionPolicyTransaction } from "./agent-run-serde";
-export { selectWayflowRunStepToolPolicy, createRunStepToolPolicy, parseRunStepToolPolicy, readTrustedStepToolDeclaration, readTrustedOptionalStepToolLimit, assertRunStepToolAllowed, RunStepToolPolicyRefusal } from "./agent-run-serde";
+export { selectWayflowRunStepToolPolicy, createRunStepToolPolicy, parseRunStepToolPolicy, readTrustedStepToolDeclaration, readTrustedOptionalModelStep, assertRunStepToolAllowed, RunStepToolPolicyRefusal } from "./agent-run-serde";
 // cinatra#3745: the single-use consumption of a person's decision; its caller is the host's guarded outward run action.
 export { assertPassthroughStepTool, consumeRunActionDecision, filedAnswerOutputs, rememberFiledAnswer, readBoundRunActionValues, readReviewedStepArguments, readRunDecisionItemsUsed, type RunDecisionItemsUsed, type RunDecisionItemUse, type RunActionBoundRowSource, type RunActionSubject, type RunActionToolIdentity, type RunActionDecisionConsumption } from "./run-action-decision-consumption";
 export type { RunStepToolPolicy, StepToolReading } from "./agent-run-serde";

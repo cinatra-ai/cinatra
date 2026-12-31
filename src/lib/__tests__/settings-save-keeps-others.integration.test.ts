@@ -27,6 +27,7 @@ import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 import { postgresSchema } from "@/lib/postgres-config";
 import { createMcpServerMount } from "../../../packages/mcp-server/src/index";
 import { setMcpPublicBaseUrl, writeLlmMcpCredentials } from "../../../packages/mcp-server/src/llm-credentials";
+import { readSkillAutosaveConfig, writeSkillAutosaveConfig } from "@/lib/skill-autosave";
 
 const ROW = "instance_identity";
 
@@ -191,6 +192,18 @@ describe("access settings that share one stored row", () => {
       expect(() => setMcpPublicBaseUrl("https://new.example/path")).toThrow("an origin without a path");
       expect(await stored("mcp_server")).toBeNull();
     });
+  });
+});
+
+describe("the autosave settings", () => {
+  it("saving one of them keeps the others, and answers with what is stored", async () => {
+    writeSkillAutosaveConfig({ enabled: false, userCanConfigure: false, userCanSeeIndicator: false });
+    const [a, b] = [newProcess(), newProcess()];
+    for (const one of [a, b]) await one(readSkillAutosaveConfig);
+    await a(() => writeSkillAutosaveConfig({ userCanConfigure: true, userCanSeeIndicator: true }));
+    const answer = await b(() => writeSkillAutosaveConfig({ enabled: true }));
+    expect(answer).toEqual({ enabled: true, userCanConfigure: true, userCanSeeIndicator: true });
+    expect(await stored("skill_autosave")).toEqual(answer);
   });
 });
 

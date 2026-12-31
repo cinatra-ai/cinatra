@@ -11,6 +11,9 @@ export const FILE_LIST_LIMITS = Object.freeze({
 // (read-tarball.mjs): far more than a package needs.
 export const PATH_PARTS_LIMIT = 64;
 
+/** The rules about the limits, by their ids. */
+export const FILE_LIST_RULES = Object.freeze(["files.too-many-entries", "files.file-too-large", "files.total-too-large", "files.unsafe-path"]);
+
 export function isPlainPath(path) {
   return typeof path === "string" &&
     !/^[A-Za-z]:/.test(path) &&

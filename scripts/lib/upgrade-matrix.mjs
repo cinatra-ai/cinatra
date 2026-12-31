@@ -23,7 +23,8 @@ export const MATRIX_PATH = join(HERE, "..", "..", "config", "upgrade", "upgrade-
 // change, and `volume` is consumer-visible.
 // rev 5 (cinatra#5374): the rows of one connector's demo services left together with
 // the services; the connector's repository holds them now.
-export const MATRIX_REVISION = 5;
+// rev 6 (cinatra#5374): the same for a second connector.
+export const MATRIX_REVISION = 6;
 export const MATRIX_SCHEMA_MAJOR = 1;
 
 /** Load and JSON-parse the matrix (no schema validation — that is the check script's job). */

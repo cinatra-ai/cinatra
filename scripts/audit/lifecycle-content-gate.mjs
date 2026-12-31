@@ -27,6 +27,7 @@ import { fileURLToPath } from "node:url";
 
 import ts from "typescript";
 
+import { codeKey, flowKey, readRecorded, REASONED, SECTIONS } from "../../packages/extensions/check/src/agent-flow-recorded.mjs";
 import { listRows, readSteps, stepsWithoutItem } from "../../packages/extensions/check/src/agent-flow-steps.mjs";
 import { ScannerError } from "../../packages/extensions/check/src/conformance-rules.mjs";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
@@ -41,11 +42,10 @@ export const BASE_VAR = "LIFECYCLE_CONTENT_BASE";
 const TAG = `[${GATE}]`;
 const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
 const FLOW_RE = /^cinatra\/[^/]+\.json$/;
-const ISSUE_RE = /^cinatra#\d+$/;
 
 /** The lifecycle code, by repo-relative path. */
 export const CODE_PATTERNS = Object.freeze([
-  /^packages\/agents\/src\/(publish-decision|review|agent-hitl|agentic-run|hitl|run|verification|lifecycle|a2ui|schema-field)[^/]*\.[jt]sx?$/,
+  /^packages\/agents\/src\/(publish-decision|review|agent-hitl|agentic-run|hitl|run|verification|lifecycle|a2ui|schema-field|orchestrator)[^/]*\.[jt]sx?$/,
   /^packages\/agents\/src\/result-renderers\/.+\.[jt]sx?$/,
   /^packages\/chat\/src\/.+\.[jt]sx?$/,
   /^src\/app\/agents\/(.+\/)?review\/.+\.[jt]sx?$/,
@@ -184,6 +184,7 @@ export function scanFlows(root) {
   const returns = [];
   const pairs = [];
   const withoutItem = [];
+  const twice = [];
   const notRead = [];
   const packs = pinnedPacks(root);
   const counts = { pinned: packs.length, packsRead: 0, flowsRead: 0 };
@@ -202,42 +203,13 @@ export function scanFlows(root) {
       const count = listRows(parsed);
       if (count) items.push({ pack: name, file: e.rel, count });
       const steps = readSteps(parsed);
+      for (const id of steps.twice) twice.push(`${name} :: ${e.rel} :: ${id} (is defined twice; give each its own name)`);
       for (const step of steps.returns) returns.push({ pack: name, file: e.rel, step });
       for (const two of steps.pairs) pairs.push({ pack: name, file: e.rel, ...two });
       for (const step of stepsWithoutItem(parsed)) withoutItem.push({ pack: name, file: e.rel, step });
     }
   }
-  return { items, returns, pairs, withoutItem, notRead: notRead.sort(), counts };
-}
-
-const codeKey = (e) => `${e.file} :: ${e.what}`;
-const flowKey = (e) => `${e.pack} :: ${e.file}`;
-const SECTIONS = [["code", codeKey], ["flows", flowKey]];
-const returnKey = (e) => `${e.pack} :: ${e.file} :: ${e.step}`;
-const pairKey = (e) => `${e.pack} :: ${e.file} :: ${e.first}, then ${e.second}`;
-/** The parts whose entries carry a reason instead of a count. */
-const REASONED = [["returns", returnKey], ["pairs", pairKey], ["withoutItem", returnKey]];
-
-/** What is wrong with the shape of the recorded list (one line each). */
-export function dataProblems(recorded) {
-  if (!isPlainObject(recorded)) return ["the list is not an object"];
-  const sections = [...SECTIONS, ...REASONED];
-  const out = sections.filter(([s]) => !Array.isArray(recorded[s])).map(([s]) => `${s} is not an array`);
-  if (out.length) return out;
-  for (const [s, keyOf] of sections) {
-    const seen = new Set();
-    recorded[s].forEach((e, i) => {
-      const names = { code: ["file", "what"], flows: ["pack", "file"], returns: ["pack", "file", "step"], pairs: ["pack", "file", "first", "second"], withoutItem: ["pack", "file", "step"] }[s];
-      if (!isPlainObject(e) || names.some((k) => typeof e[k] !== "string")) return out.push(`${s}[${i}] needs ${names.join(" and ")} (strings)`);
-      if (REASONED.some(([r]) => r === s)) {
-        if (typeof e.reason !== "string" || !e.reason.trim()) out.push(`${s}[${i}] needs a reason`);
-      } else if (!Number.isInteger(e.count) || e.count < 1) out.push(`${s}[${i}] needs a count of 1 or more`);
-      if (typeof e.issue !== "string" || !ISSUE_RE.test(e.issue)) out.push(`${s}[${i}] names no issue (cinatra#<n>)`);
-      if (seen.has(keyOf(e))) out.push(`${s}[${i}] records ${keyOf(e)} a second time`);
-      seen.add(keyOf(e));
-    });
-  }
-  return out;
+  return { items, returns, pairs, withoutItem, twice, notRead: notRead.sort(), counts };
 }
 
 /**
@@ -263,15 +235,15 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env, requiredOnly
     lines.push(`${TAG} FAIL — ${title}:`);
     for (const i of items) lines.push(`  ${mark} ${i}`);
   };
-  let recorded;
+  let text;
   try {
-    recorded = JSON.parse(readFileSync(join(repoRoot, RECORDED_REL), "utf8"));
+    text = readFileSync(join(repoRoot, RECORDED_REL), "utf8");
   } catch (e) {
     return { ok: false, lines: [`${TAG} FAIL — ${RECORDED_REL} cannot be read: ${e?.message ?? e}`], counts: null };
   }
-  const shape = dataProblems(recorded);
-  if (shape.length) {
-    fail(`${RECORDED_REL} is not well formed`, shape, "!");
+  const { recorded, problems } = readRecorded(text);
+  if (problems.length) {
+    fail(`${RECORDED_REL} is not well formed`, problems, "!");
     return { ok: false, lines, counts: null };
   }
 
@@ -319,13 +291,22 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env, requiredOnly
       if (f < l) fewer.push(`${key} (${f} found, ${l} listed)`);
     }
   }
-  /** The found steps or pairs that are not listed; a listed one that is gone goes to `fewer`. */
+  const waiting = [];
+  const arrived = [];
+  /**
+   * The found steps or pairs that are not listed. A listed one that is not found goes to `fewer`, or
+   * to `waiting` when it is recorded ahead; one that is recorded ahead and found goes to `arrived`.
+   */
   const unlisted = ([s, keyOf], why) => {
     const found = new Set(flows[s].map(keyOf));
-    const listed = new Set(recorded[s].filter((e) => !absent.has(e.pack)).map(keyOf));
-    for (const key of listed) if (!found.has(key)) fewer.push(`${key} (0 found, 1 listed)`);
+    const listed = new Map(recorded[s].filter((e) => !absent.has(e.pack)).map((e) => [keyOf(e), e.ahead === true]));
+    for (const [key, ahead] of listed) {
+      if (ahead) (found.has(key) ? arrived : waiting).push(key);
+      else if (!found.has(key)) fewer.push(`${key} (0 found, 1 listed)`);
+    }
     return [...found].filter((key) => !listed.has(key)).map((key) => `${key} (${why})`).sort();
   };
+  fail("one name of a flow leads to two different components. The runtime refuses a name that it loads twice", flows.twice, "+");
   const [returned, paired] = [unlisted(REASONED[0], "comes back to one review or publish step"), unlisted(REASONED[1], "one run can pass both")];
   const noItem = unlisted(REASONED[2], "shows no item");
   fail(
@@ -348,6 +329,8 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env, requiredOnly
   );
   fail(`the lifecycle draws or is handed the content of an item in a place that is not on the list. ${WHAT_TO_DO}`, more.sort(), "+");
   fail(`a listed place is gone (lower or remove its entry in ${RECORDED_REL})`, fewer.sort(), "-");
+  fail(`a step recorded ahead is at the pin now (remove "ahead" from its entry in ${RECORDED_REL}; the entry stays)`, arrived.sort(), "!");
+  if (waiting.length) lines.push(`${TAG} recorded ahead, not at the pin yet: ${waiting.sort().join("; ")}.`);
   if (flows.notRead.length && requiredOnly) lines.push(`${TAG} not read (the tree holds only the required extensions; pinned only for development): ${flows.notRead.join(", ")}.`);
   else fail("a pinned pack is not checked out, so its flows are not read (run `node scripts/ci/sync-dev-extensions.mjs --pinned --shallow`)", flows.notRead, "!");
 

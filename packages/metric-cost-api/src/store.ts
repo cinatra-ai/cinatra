@@ -44,7 +44,7 @@ export type CostSummaryRow = {
 export type CostByProviderRow = {
   provider: string;
   /**
-   * Which producer the rows came from — "llm", "apollo", "graphiti",
+   * Which producer the rows came from — "llm", "graphiti" or
    * "service" (cinatra#2582). Carried so the breakdown can say what a row COUNTS: a
    * graphiti row counts episodes handed to the knowledge-graph indexer, each of
    * which fans out to an unknown number of provider requests, and its cost is
@@ -125,11 +125,6 @@ export type CostTimeSeriesRow = {
   cost: number | null;
   /** @see {@link UnknownCostCount} */
   unknownCostCount: UnknownCostCount;
-};
-
-export type SubscriptionCosts = {
-  apolloMonthlyUsd: number | null;
-  apifyMonthlyUsd: number | null;
 };
 
 // ---------------------------------------------------------------------------
@@ -476,32 +471,6 @@ export async function readRecentEvents({ limit, provider }: { limit: number; pro
         `
   );
   return rows.rows;
-}
-
-const SUBSCRIPTION_COSTS_KEY = "metrics_cost:subscription_costs";
-
-export async function readSubscriptionCosts(): Promise<SubscriptionCosts> {
-  const rows = await db
-    .select({ value: metadataTable.value })
-    .from(metadataTable)
-    .where(eq(metadataTable.key, SUBSCRIPTION_COSTS_KEY))
-    .limit(1);
-  if (!rows[0]) return { apolloMonthlyUsd: null, apifyMonthlyUsd: null };
-  const parsed = JSON.parse(rows[0].value) as Partial<SubscriptionCosts>;
-  return {
-    apolloMonthlyUsd: parsed.apolloMonthlyUsd ?? null,
-    apifyMonthlyUsd: parsed.apifyMonthlyUsd ?? null,
-  };
-}
-
-export async function writeSubscriptionCosts(costs: SubscriptionCosts): Promise<void> {
-  await db
-    .insert(metadataTable)
-    .values({ key: SUBSCRIPTION_COSTS_KEY, value: JSON.stringify(costs) })
-    .onConflictDoUpdate({
-      target: metadataTable.key,
-      set: { value: JSON.stringify(costs) },
-    });
 }
 
 // ---------------------------------------------------------------------------

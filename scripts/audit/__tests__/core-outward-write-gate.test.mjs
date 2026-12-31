@@ -5,10 +5,12 @@
 // red-first-expect: [core-outward-write]
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
+import ts from "typescript";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
 import { PULL_REQUEST_RUN, envWithoutBase, makeFloorRepo } from "./floor-base-fixture.mjs";
@@ -28,7 +30,6 @@ const WRITERS = {
   invokeConnectorInstanceTool: "src/lib/connector-instance-invoker.ts",
   callConnectorInstanceMcpTool: "src/lib/connector-instance-mcp-transport.ts",
   sendPlatformEmail: "src/lib/email-system.ts",
-  sendEmailThroughSystem: "src/lib/email-system.ts",
   syncRunTriggerPmTask: "src/lib/pm-integration-providers.ts",
   deleteRunTriggerPmTask: "src/lib/pm-integration-providers.ts",
   pushSkillStoreToGitHub: "packages/skills/src/github.ts",
@@ -89,6 +90,8 @@ const PATHS = {
   "@cinatra-ai/sdk-extensions/project-template-contract": ["./packages/sdk-extensions/src/project-template-contract.ts"],
   "@cinatra-ai/sdk-extensions/email-contract": ["./packages/sdk-extensions/src/email-connector-contract.ts"],
 };
+/** The options TypeScript reads core with: the product's own, which the check takes from the tree it reads. */
+const OPTIONS = ts.parseConfigFileTextToJson("tsconfig.json", readFileSync(new URL("../../../tsconfig.json", import.meta.url), "utf8")).config.compilerOptions;
 const PROJECT_TYPES = { "pm-work-store-contract.ts": ["PmWorkItem", "PmWorkStore"], "project-template-contract.ts": ["ApprovalGate", "ProjectTemplate"] };
 const PASSES_ON = [
   { file: "packages/webhooks/src/index.ts", imports: ["deliverOutbound"], kind: "agent call", reason: "The package passes its own function on." },
@@ -97,7 +100,7 @@ const PASSES_ON = [
 
 function coreFiles(extra = {}, list = {}) {
   const files = {
-    "tsconfig.json": JSON.stringify({ compilerOptions: { paths: PATHS } }),
+    "tsconfig.json": JSON.stringify({ compilerOptions: { ...OPTIONS, paths: PATHS } }),
     "packages/webhooks/src/index.ts": `export { deliverOutbound } from "./outbound";\nexport const verifyInbound = 1;\n`,
     // A harmless function beside the writer; the writer itself is added below.
     "packages/webhooks/src/outbound.ts": `export const describe = 1;\n`,
@@ -289,6 +292,7 @@ it("6 against the base branch a new recorded import fails, a removed one passes"
   };
   const grown = run({}, { recorded: [RECORDED] }, { [FILE]: HELPER });
   expect(grown.ok, text(grown)).toBe(false);
+  expect(text(grown)).toContain("GREW");
   expect(gate.recordedGrowth({ recorded: [] }, { recorded: [RECORDED] })).toEqual([KEY]);
   const removed = run({ recorded: [RECORDED] }, {}, {});
   expect(removed.ok, text(removed)).toBe(true);
@@ -536,8 +540,8 @@ it("18 another member taken by a computed text name passes, and so does the memb
 
 it("18 a parameter taken apart in a type or in a declaration without a body is no use", () => {
   const r = check({
-    "src/lib/a.ts": `${HOOKS}export type Send = ({ register }: Hooks) => void;\nexport type Make = new ({ remove: drop }: Hooks) => object;\n`,
-    "src/lib/b.ts": `${HOOKS}export interface Sender {\n  run({ ["register"]: add }: Hooks): void;\n  each: ({ webhookSubscriptions: { remove } }: WordPressInstanceAdminClient) => void;\n}\n`,
+    "src/lib/a.ts": `${HOOKS}export type Send = ({ register }: Hooks) => void;\nexport type Make = new ({ remove: drop }: Hooks) => { used: typeof drop };\n`,
+    "src/lib/b.ts": `${HOOKS}export interface Sender {\n  run({ ["register"]: add }: Hooks): typeof add;\n  each: ({ webhookSubscriptions: { remove } }: WordPressInstanceAdminClient) => void;\n}\n`,
     "src/lib/c.ts": `${HOOKS}export declare function send({ register }: Hooks): void;\nexport abstract class Sender {\n  abstract run({ remove }: Hooks): void;\n}\n`,
   });
   expect(r.ok, text(r)).toBe(true);
@@ -598,6 +602,18 @@ it("22 each written form of such a table is read", () => {
     [columns(`{ label: text("title").notNull(), due: text("due_date").default("a").notNull() }`)]: ["task table project_tasks"],
     [columns(`(c) => { return { title: c.text(), dueAt: c.text() }; }`)]: ["task table project_tasks"],
     [columns(`(c) => ({ title: c.text(), assigneeId: c.text() })`)]: ["task table project_tasks"],
+    // Given by an ordinary function expression.
+    [columns(`function (c) { return { title: c.text(), dueAt: c.text() }; }`)]: ["task table project_tasks"],
+    [columns(`function build(c) { const due = c.text("due_date"); return ({ label: c.text("title"), due: due, dueDate: due }); }`)]: ["task table project_tasks"],
+    // With a type behind the columns, behind what a function returns, or behind the function.
+    [columns(`{ title: text("title"), dueDate: text("due_date") } as const`)]: ["task table project_tasks"],
+    [columns(`{ title: text("title"), dueDate: text("due_date") } satisfies Record<string, unknown>`)]: ["task table project_tasks"],
+    [columns(`({ title: text("title"), dueDate: text("due_date") } as const) satisfies Record<string, unknown>`)]: ["task table project_tasks"],
+    [columns(`(c) => ({ title: c.text(), dueDate: c.text() } as const)`)]: ["task table project_tasks"],
+    [columns(`(c) => { return { title: c.text(), dueDate: c.text() } satisfies Record<string, unknown>; }`)]: ["task table project_tasks"],
+    [columns(`function (c) { return { title: c.text(), dueDate: c.text() } as const; }`)]: ["task table project_tasks"],
+    [columns(`((c) => ({ title: c.text(), dueDate: c.text() })) satisfies (c: any) => unknown`)]: ["task table project_tasks"],
+    [columns(`(function (c) { return { title: c.text(), dueDate: c.text() }; }) as any`)]: ["task table project_tasks"],
     [`import { pgTable, text } from "drizzle-orm/pg-core";\nexport const t = pgTable("tasks", { name: text("name"), startDate: text() });`]: ["task table tasks"],
     [`import { pgTable, text } from "drizzle-orm/pg-core";\nexport const t = pgTable("tasks" as const, { name: text("name"), startDate: text() });`]: ["task table tasks"],
     [`import { pgSchema } from "drizzle-orm/pg-core";\nexport const t = pgSchema("c").table("project_leases" as const, {});`]: ["table project_leases"],
@@ -609,16 +625,22 @@ it("22 each written form of such a table is read", () => {
   expect(files.map((_, i) => all.filter((k) => k.startsWith(`src/lib/form-${i}.ts `)).map((k) => k.slice(k.indexOf(" ") + 1)))).toEqual(wanted);
 }, 120_000);
 
-it("23 a table without a planning field passes, one without a title or a name, and a type or a value", () => {
+it("23 a table without a planning field passes, one without a title or a name, and a value", () => {
   const right = `import { pgSchema, text } from "drizzle-orm/pg-core";
 const s = pgSchema("c");
 export const teams = s.table("teams", { id: text("id"), name: text("name"), title: text("title"), status: text("status") });
 export const windows = s.table("windows", { startDate: text("start_date"), dueDate: text("due_date") });
 export const labels = s.table("labels", { nameOfTask: text("name_of_task"), dueDates: text("due_dates"), assigneeName: text("assignee_name") });
 export const window = { title: "Review", dueDate: "2027-01-01" };
-export type Row = { title: string; dueDate: string };
+export const teams2 = s.table("teams2", { id: text("id"), title: text("title") } as const);
+export const teams3 = s.table("teams3", { id: text("id"), title: text("title") } satisfies Record<string, unknown>);
+export const teams4 = s.table("teams4", function (c) { const window = { title: "", dueDate: "" }; return { id: c.text(), title: c.text(), note: c.text(window.title) }; });
+export const teams5 = s.table("teams5", function (c) { return { id: c.text(), dueDate: c.text() }; }, () => [{ title: "", dueDate: "" }]);
 `;
   expect(found({ [FILE]: right, "src/lib/wrong.ts": TASK_TABLE })).toEqual(["src/lib/wrong.ts task table project_tasks"]);
+  // A declaration file makes no table, by drizzle or by SQL text.
+  const declared = { "src/types/drizzle.d.ts": TASK_TABLE, "src/types/sql.d.ts": "export declare const sql = `CREATE TABLE tasks (title text, due_date date)`;\n" };
+  expect(found({ ...declared, "src/lib/wrong.ts": TASK_TABLE })).toEqual(["src/lib/wrong.ts task table project_tasks"]);
   // The name of a column is a text; a variable that is given to the column is no name.
   expect(found({ [FILE]: columns(`{ label: text(title), due: text(dueDate) }`), "src/lib/wrong.ts": TASK_TABLE })).toEqual(["src/lib/wrong.ts task table project_tasks"]);
 }, 120_000);
@@ -647,8 +669,32 @@ it("24 each operation on tasks that core declares itself counts, in each written
     (name) => `export const t = { ["${name}"]: () => null };`,
     (name) => `export const t = { get ${name}() { return null; } };`,
     (name) => `export const t = (${name}: any) => ({ ${name} });`,
+    // A variable that holds a function.
+    (name) => `export const ${name} = async () => null;`,
+    (name) => `export const ${name} = function () { return null; };`,
+    (name) => `export let ${name}: (id: string) => null = () => null;`,
+    (name) => `export function f() { const ${name} = () => null; return ${name}(); }`,
+    (name) => `export const ${name} = (() => null) satisfies () => null;`,
+    (name) => `export function f() { for (let ${name} = () => null; ; ) return ${name}(); }`,
+    // One behind a fallback or a choice, on either side.
+    (name) => `export const f = (o: any) => { const ${name} = o.create ?? (async () => null); return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = o.create || function () { return null; }; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = (() => null) ?? o.create; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = (() => null) || o.create; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = o.on && (() => null); return ${name}; };`,
+    (name) => `export const f = (o: any) => { const ${name} = (o.seen(), () => null); return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = o.on ? () => null : o.create; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = o.on ? o.create : () => null; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = o.a ? o.create : (o.b ?? (() => null)) as any; return ${name}(); };`,
+    // One that is assigned later.
+    (name) => `export const f = () => { let ${name}; ${name} = () => null; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { let ${name} = o.create; ${name} ??= async () => null; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { let ${name} = o.create; ${name} ||= () => null; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { let ${name} = o.create; ${name} &&= () => null; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { let ${name}: any; (${name} as any) = o.on ? () => null : o.create; return ${name}(); };`,
+    (name) => `export const f = () => { let ${name}: any, other: any; ${name} = other = () => null; return [${name}, other]; };`,
   ]);
-  expect(places).toHaveLength(9 * 14);
+  expect(places).toHaveLength(9 * 35);
   expect(found(files).sort()).toEqual(places);
 }, 120_000);
 
@@ -687,9 +733,22 @@ it("25 each place that takes an operation out of an object counts; another name 
     // A parameter taken apart in a type or in a declaration without a body takes nothing.
     "export type F = ({ createWorkItem }: any) => void;",
     "export declare function f({ createWorkItem }: any): void;",
-    // Not read yet: a variable, also when it holds a function.
-    "export const createWorkItem = async () => null;",
-    "export const f = (opts: any) => { const createWorkItem = opts.create ?? (async () => null); return createWorkItem(); };",
+    // A variable that holds no function, or holds one only inside something else.
+    "export const createWorkItem = null, getWorkItem = { make: () => null }, listWorkItems = [() => null];",
+    "export declare const createWorkItem: () => Promise<void>;",
+    "export const f = (createWorkItem = () => null, { make: getWorkItem = () => null }: any = {}) => [createWorkItem, getWorkItem];",
+    "export const createItem = async () => null;",
+    // A function that only decides, or that the variable never gets.
+    "export const f = (o: any) => { const createWorkItem = (() => null) && o.list; return createWorkItem; };",
+    "export const f = (o: any) => { const createWorkItem = (() => null) ? o.a : o.b; return createWorkItem; };",
+    "export const f = (o: any) => { const createWorkItem = ((() => null), o.list); return createWorkItem; };",
+    "export const f = (o: any) => { const createWorkItem = o.a === (() => null); return createWorkItem; };",
+    // One assigned later that holds no function, and a comparison.
+    "export const f = (o: any) => { let createWorkItem; createWorkItem = o.a ?? null; createWorkItem = { make: () => null }; return createWorkItem; };",
+    "export const f = (o: any, createWorkItem: any) => createWorkItem === (() => null) || createWorkItem !== o.a;",
+    "export const f = (o: any) => { let createItem; createItem = () => o; return createItem; };",
+    // Not read yet: a function that a call makes.
+    "export const f = (wrap: any) => { const createWorkItem = wrap(async () => null); return createWorkItem(); };",
   ];
   const names = "const a = 1;\nexport const b = 2;\nexport default a;\n";
   expect(right.filter((source) => found({ "src/lib/names.ts": names, "src/lib/right.ts": `${source}\n` }).length)).toEqual([]);
@@ -891,4 +950,578 @@ it("34 a table made by SQL text can only be recorded, and against the base branc
     expect(text(added)).toContain("GREW");
     expect(text(added)).toContain(`${FILE} ${grown}`);
   }
+}, 120_000);
+
+// A type for the tasks of a project tool, as code is normally written here (cinatra#8001).
+const TASK_TYPE = `export interface ProjectTask { id: string; title: string; dueDate: string | null }\n`;
+const REACT = fileURLToPath(new URL("../../../node_modules/@types/react/index.d.ts", import.meta.url));
+/**
+ * What TypeScript reports in these files: a form with a name that nothing declares would not be read for a reason that is not meant.
+ * The check itself does not find the package `react`; here it is there, with its real types.
+ */
+const errorsIn = (files) => {
+  const root = "/made-up/";
+  const options = { strict: true, noEmit: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, jsx: ts.JsxEmit.Preserve, skipLibCheck: true, types: [], paths: { react: [REACT] } };
+  const host = ts.createCompilerHost(options);
+  const { getSourceFile, fileExists, readFile } = host;
+  const own = (file) => (file.startsWith(root) ? files[file.slice(root.length)] : undefined);
+  host.getSourceFile = (file, version) => (own(file) === undefined ? getSourceFile(file, version) : ts.createSourceFile(file, own(file), version, true));
+  host.fileExists = (file) => own(file) !== undefined || (!file.startsWith(root) && fileExists(file));
+  host.readFile = (file) => own(file) ?? readFile(file);
+  host.directoryExists = undefined; // the made-up folders are not on disk
+  const program = ts.createProgram(Object.keys(files).map((file) => root + file), options, host);
+  return Object.keys(files).flatMap((file) => [...program.getSyntacticDiagnostics(program.getSourceFile(root + file)), ...program.getSemanticDiagnostics(program.getSourceFile(root + file))])
+    .map((d) => `${d.file.fileName.slice(root.length)}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`);
+};
+/** The types for tasks the check finds in these files. */
+const allTypesIn = (files) => {
+  expect(errorsIn(files)).toEqual([]);
+  return gate.scan(tree(files)).taskTypes?.sort();
+};
+/** Those with a name. The ones without a name are read in the tests 44 and 45. */
+const typesIn = (files) => allTypesIn(files).filter((found) => !found.includes(" type without a name "));
+/** Each source in a file of its own, `src/lib/form-<n>.ts`, beside a file with types and values to take from. */
+const PARTS = `import * as React from "react";
+export type Due = { dueDate: string };
+export type Both = { id: string; title: string; dueDate: string };
+export const makeTask = () => ({ title: "", dueDate: "" });
+export type DueProps = React.AriaAttributes & Due;
+export interface Dated extends React.AriaAttributes { dueDate: string }
+export interface Later extends Dated { id: string }
+export declare function get(): Dated;
+export declare const dated: Dated;
+export declare const due: Due;
+export declare function getDue(): Due;
+export interface Page<X> { title: string; body: X }
+export interface PageOfText { title: string; body: string }
+export interface Card extends React.AriaAttributes { task: Due & { title: string }; of: Due; icon: React.ReactNode }
+`;
+const TAKES = 'import * as React from "react"; import type { Both, Dated, Due, DueProps, Later, Page, PageOfText } from "./parts"; import { dated, due, get, getDue, makeTask } from "./parts";';
+const inFiles = (forms) => ({ ...Object.fromEntries(forms.map((source, i) => [`src/lib/form-${i}.ts`, `${TAKES}\n${source}\nexport {};\n`])), "src/lib/parts.ts": PARTS });
+
+it("35 a type for the tasks of a project tool fails, and no list lets it pass", () => {
+  expect(typesIn({ [FILE]: TASK_TYPE })).toEqual([`${FILE} type ProjectTask`]);
+  const entry = { file: FILE, imports: ["type ProjectTask"] };
+  for (const list of [{}, { recorded: [{ ...entry, issue: "cinatra#1" }] }, { allowed: [{ ...ALLOWED, ...entry }] }]) {
+    const r = check({ [FILE]: TASK_TYPE }, list);
+    expect(r.ok, text(r)).toBe(false);
+    expect(text(r)).toContain("core declares a type for tasks");
+    expect(text(r)).toContain(`+ ${FILE} type ProjectTask`);
+    expect(text(r)).toContain("name it to the maintainers");
+  }
+}, 120_000);
+
+it("36 each written form of such a type is read", () => {
+  const forms = [
+    "export type T = { name: string; due_date?: string };",
+    "type T = { readonly title: string; readonly 'dueDate': Date };",
+    "export class T { title = ''; dueDate?: Date; }",
+    "export class T { constructor(readonly title: string, private dueDate: Date) {} }",
+    "export class T { get title() { return ''; } dueDate = 1; }",
+    "export class T extends Error { name = 'late'; constructor(readonly deadline: Date) { super('late'); } }",
+    "export class T implements React.AriaAttributes { title = ''; dueDate = ''; 'aria-label' = ''; }",
+    "export function f() { interface T { title: string; dueDate: string } return {} as T; }",
+    // The members can come from another type of core, also from one of another file.
+    "export interface T extends Due { title: string }",
+    "export type T = Due & { title: string };",
+    "export type T = Pick<Both, 'title' | 'dueDate'>;",
+    "export type T = Partial<Omit<Both, 'id'>>;",
+    "export type T = Record<'title' | 'dueDate', string>;",
+    "export type T = { kind: 'note'; text: string } | (Due & { kind: 'task'; title: string });",
+    "export type T = { [K in keyof Both]: Both[K] };",
+    "export type T = Due extends object ? Both : never;",
+    "export type T = Awaited<Promise<Both>>;",
+    // A text with a gap in it is a type of its own, and so is `Uppercase` of a text.
+    "export type T = Omit<Both, `x-${string}`>;",
+    "export type T = Both & Record<Uppercase<'a'>, string>;",
+    // What another member holds is no part of the type.
+    "export type T = Both & { icon: React.ReactNode; more: Record<string, any>; from: Dated; made: typeof dated };",
+    "export type T = Record<string, any> & Both;",
+    "export type T = Partial<Both & { icon: React.ReactNode }>;",
+    // Of a member that is taken out by its written name, only that one counts, not those beside it.
+    "type Props = { row: Due & { title: string }; icon: React.ReactNode }; export type T = Props['row'];",
+    "interface Props { row: Due & { title: string }; icon: React.ReactNode; made: typeof dated } export type T = Partial<Props>['row'];",
+    "class Props { row!: Due & { title: string }; icon: React.ReactNode; } export type T = Props['row'];",
+    "type Props = { row: Due & { title: string }; note: Due; icon: React.ReactNode }; export type T = Props['row' | 'note'];",
+    "type Props = { list: { row: Due & { title: string }; icon: React.ReactNode }; icon: React.ReactNode }; export type T = Props['list']['row'];",
+    "type Props = { row: Due & { icon: React.ReactNode } }; export type T = Props['row'] & { title: string };",
+    "interface Props extends React.HTMLAttributes<HTMLElement> { row: Due & { title: string } } export type T = Props['row'];",
+    "class Props extends React.Component { row!: Due & { title: string }; } export type T = Props['row'];",
+    "type Props = Record<'row', Due & { title: string }>; export type T = Props['row'];",
+    "export type T = import('./parts').Card['task'];",
+    "type Props = { card: import('./parts').Card }; export type T = Props['card']['task'];",
+    "type Props = { cards: import('./parts').Card[] }; export type T = Props['cards'][number]['task'];",
+    "type Props = Record<'row', Due & { title: string; icon: React.ReactNode }>; export type T = Props['row'];",
+    "type Props = { [K in 'row' | 'note']: { task: Due & { title: string }; icon: React.ReactNode } }; export type T = Props['row']['task'];",
+    "declare function Button(props: { id: string }): React.ReactNode; interface Props extends React.ComponentProps<typeof Button> { row: Due & { title: string } } export type T = Props['row'];",
+    "type Made = ReturnType<typeof get>; interface Props extends Made { rows: (Due & { title: string })[] } export type T = Props['rows'][number];",
+    "interface Props extends Pick<import('./parts').Page<string>, 'title'> { row: Due & { title: string } } export type T = Props['row'];",
+    "type Props = Record<string, Due & { title: string; icon: React.ReactNode }>; export type T = Props['row'];",
+    "type Props = { rows: Record<string, Due & { title: string; icon: React.ReactNode }> }; export type T = Props['rows'][string];",
+    "class Props { get row(): Due & { title: string } { return {} as Both; } set row(to) {} } export type T = Props['row'];",
+    "class Props extends React.Component { constructor(readonly row: Due & { title: string }) { super({}); } } export type T = Props['row'];",
+    // A mapped type is read with the key that is taken out of it, not with each key it has.
+    "type Props = { row: Due & { title: string }; icon: React.ReactNode }; export type T = { [K in keyof Props]: Props[K] }['row'];",
+    "type Props = { row: Due & { title: string }; icon: React.ReactNode }; type Same = { [K in keyof Props]?: Props[K] }; export type T = Same['row'];",
+    "type Props = { row: Due & { title: string }; icon: React.ReactNode }; export type T = { [K in 'row' | 'icon']: Props[K] }['row'];",
+    "type Props = { row: Due & { title: string }; icon: React.ReactNode }; export type T = Record<'all', { [K in keyof Props]: Props[K] }>['all']['row'];",
+    "type Props = { row: Due & { title: string }; icon: React.ReactNode }; export type T = Record<string, { [K in keyof Props]: Props[K] }>[string]['row'];",
+    "type Props = { row: Due & { title: string }; icon: React.ReactNode }; export type T = { [K in keyof Props]: Props[K] }[][number]['row'];",
+    "type Props = Due & { icon: React.ReactNode }; export type T = { [K in keyof Props]: Props[K] } & { title: string };",
+    "type Props = { row: (Due & { title: string; icon: React.ReactNode })[]; note: string[] }; export type T = { [K in keyof Props]: Props[K][number] }['row'];",
+    // What the mapped type gives counts, not what the type it maps over holds.
+    "type Props = { row: React.ReactNode }; export type T = { [K in keyof Props]: Both }['row'];",
+    // With a computed key each member counts, not what it holds.
+    "type Props = { row: Due & { title: string; icon: React.ReactNode } }; export type T = Props[keyof Props];",
+    "export type T = { [K in 'row' | 'note']: Due & { title: string; icon: React.ReactNode } }['row' | 'note'];",
+    "interface Props { [name: string]: Due & { title: string; icon: React.ReactNode } } export type T = Props['row'];",
+    "type Kind = 'row' | 'note'; export type T = { [K in Kind]: Due & { kind: K; title: string; icon: React.ReactNode } }[Kind];",
+    "type Kind = 'row' | 'note'; type Props = Record<Kind, Due & { title: string; icon: React.ReactNode }>; export type T = Props[keyof Props];",
+    // One that is an argument of its own base.
+    "export interface T extends Array<T> { title: string; dueDate: string }",
+    // An element is taken as a whole.
+    "type Row = Due & { icon: React.ReactNode }; export type T = [Row, Row & { id: string }][0 | 1] & { title: string };",
+    "type Row = Due & { icon: React.ReactNode }; interface Rows extends Array<Row> { more: string } export type T = Rows[number] & { title: string };",
+    "type Row = Due & { icon: React.ReactNode }; type Rows = Row[] | (Row & { id: string })[]; export type T = Rows[number] & { title: string };",
+    "type Props = { rows: (Due & { title: string; icon: React.ReactNode })[] }; export type T = Props['rows'][number];",
+    "type Props = { rows: { task: Due & { title: string }; icon: React.ReactNode }[] }; export type T = Props['rows'][number]['task'];",
+    "export type T = Parameters<(from: { task: Due & { title: string }; icon: React.ReactNode }) => void>[0]['task'];",
+    // One that has type parameters is no part where only a member holds it.
+    "export type T = Both & { page: import('./parts').Page<string>; pages: import('./parts').Page<Dated>[] };",
+    // The same holds for a type that is handed on as a whole.
+    "export type T = Awaited<Promise<Due & { title: string; icon: React.ReactNode }>>;",
+    "export type T = ReturnType<() => Due & { title: string; icon: React.ReactNode }>;",
+    "export type T = Due extends object ? Due & { title: string; icon: React.ReactNode } : never;",
+    "type Part = Due & { icon: React.ReactNode }; export type T = Part extends object ? Part & { title: string } : never;",
+    // TypeScript's own types are known: those of the browser too, by the product's options.
+    "export type T = HTMLElement & Both;",
+    // An empty list and a class without a name, which TypeScript does not write out by default.
+    "export interface T { title: string; assignees: [] | [string] }",
+    "export type T = { title: string; dueDate: { kind: 'none'; args: [] } };",
+    "export class T { title = ''; dueDate = new (class { at = 1; })(); }",
+    // A text or a function: the member can hold a value.
+    "export type T = { title: string | (() => string); dueDate: string };",
+    ...["dueDate", "dueAt", "dueOn", "deadline", "startDate", "assignee", "assignees", "assigneeId", "assigneeIds", "dependsOn"].map((f) => `export interface T { title: string; ${f}: string }`),
+  ];
+  // `Both` is one for tasks itself.
+  expect(typesIn(inFiles(forms))).toEqual([...forms.map((_, i) => `src/lib/form-${i}.ts type T`), "src/lib/parts.ts type Both"].sort());
+}, 120_000);
+
+it("37 other types pass, and so does one whose field is never there, only a function, or not known", () => {
+  const right = `import * as React from "react";
+import type { Change, Never } from "./parts";
+import type { Task } from "./wrong";
+export type Team = { id: string; name: string; title: string; status: string };
+export interface Window { startDate: string; dueDate: string }
+export type Label = { nameOfTask: string; dueDates: string[]; assigneeName: string };
+export type Methods = { title: string; dueDate(): string };
+export type Functions = { title: string; assignee: (id: string) => void; dueDate?: Change };
+export interface Reads { name: () => string; deadline: number }
+export type Neither = { title: string; dueDate?: never; dueAt?: undefined; deadline: Never };
+export type Without = Task & { dueDate?: never };
+export type Empty = { title: string; dueDate: null };
+export class Clock { static deadline = 1; name = "clock"; startDate() { return 1; } }
+export class Marks { static title = "marks"; static deadline = 1; }
+export type MarksClass = typeof Marks;
+export type Either = { title: string } | { dueDate: string };
+export type Chosen = ({ kind: "a"; title: string } | { kind: "b" }) & { kind: "b"; dueDate: string };
+export type Names = "title" | "dueDate";
+export type List = Task[];
+export type Slots = { title: string; assignee: React.ComponentType };
+// The name is a member of TypeScript's own type.
+export class Late extends Error { constructor(readonly deadline: Date) { super("late"); } }
+export type Upload = Pick<File, "name"> & { dueDate: string };
+export type Circle = { title: string; up: Circle | null };
+export const value = { title: "Review", dueDate: "2027-01-01" };
+`;
+  expect(typesIn({
+    [FILE]: right,
+    "src/lib/parts.ts": "export type Change = (at: Date) => void;\nexport type Never = never;\n",
+    "src/lib/wrong.ts": "export type Task = { title: string; dueDate: string };\n",
+    "src/lib/__tests__/example.test.ts": TASK_TYPE,
+    "packages/sdk-extensions/src/task.ts": TASK_TYPE,
+  })).toEqual(["src/lib/wrong.ts type Task"]);
+}, 120_000);
+
+/** What the forms take from the package, as a file of core without type parameters: `React` is then core's own. Only the import changes. */
+const UI = `export interface AriaAttributes { "aria-label"?: string }
+export type ReactNode = string | null;
+export type Key = string;
+export class Component { state = ""; }
+`;
+const withUi = (files) => ({ ...Object.fromEntries(Object.entries(files).map(([file, source]) => [file, source.replace(/(["'])react\1/g, '"./ui"')])), "src/lib/ui.ts": UI });
+
+it("38 a type that takes in a part from an outside package is not read (a stated limit), and the same one with a part of core fails", () => {
+  const forms = [
+    "export interface T extends Dated { title: string }",
+    "class Held extends React.Component { dueDate = ''; } export class T extends Held { title = ''; }",
+    // Through a name, an interface or a generic type.
+    "export type T = Dated & { title: string };",
+    "export interface T extends Later { title: string }",
+    "export type T = (Dated | { kind: 'note' }) & { title: string };",
+    "export type T = Partial<Dated> & { title: string };",
+    "export type T = { [K in keyof Dated]: Dated[K] } & { title: string };",
+    "export type T = { all: Dated }['all'] & { title: string };",
+    "export type T = Omit<Dated, 'id'> & { title: string };",
+    "export type T = Pick<Dated, 'dueDate'> & { title: string };",
+    "export type T = (Dated extends { dueDate: string } ? Dated : never) & { title: string };",
+    "export type T = ReturnType<() => Dated> & { title: string };",
+    "export type T = Awaited<Promise<Dated>> & { title: string };",
+    "export type T = Both & Record<`x-${React.Key}`, string>;",
+    "export type T = Pick<React.AriaAttributes, 'aria-label'> & { title: string; dueDate: string };",
+    // Taken out of a member of another type.
+    "interface Held { of: Dated } export type T = Held['of'] & { title: string };",
+    "type Props = { row: Due & { title: string }; more: Dated }; export type T = Props[keyof Props];",
+    "type Props = { row: Dated; icon: string }; export type T = Props['row'] & { title: string };",
+    "interface Get { (): Dated } export type T = ReturnType<Get> & { title: string };",
+    "type Props = { rows: Dated[] }; export type T = Props['rows'][number] & { title: string };",
+    "interface Rows { [at: number]: Dated } export type T = Rows[number] & { title: string };",
+    "type Props = Record<'row', { of: Dated }>; export type T = Props['row']['of'] & { title: string };",
+    "type Props = Record<'row', Dated>; export type T = Props['row'] & { title: string };",
+    "interface Props { [name: string]: Dated } export type T = Props['row'] & { title: string };",
+    "interface Props { [name: string]: Dated } export type T = Props[number] & { title: string };",
+    "interface Props { [name: string]: Dated } export type T = Props[string] & { title: string };",
+    "type Props = Record<string, Dated>; export type T = Props[string] & { title: string };",
+    "type Props = { 0: Dated }; export type T = Props[0] & { title: string };",
+    "type Kind = 'row' | 'note'; export type T = { [K in Kind]: Dated }[Kind] & { title: string };",
+    "type Kind = 'row' | 'note'; export type T = Record<Kind, Dated>[Kind] & { title: string };",
+    "type Props = { row: Dated; id: Due }; export type T = { [K in keyof Props]: Props[K] }[keyof Props] & { title: string };",
+    "type Props = { row: Dated; id: Due }; export type T = { [K in keyof Props]: Props[K] }['row'] & { title: string };",
+    "type Props = { row: Dated; id: Due }; type Same = { [K in 'row' | 'id']: Props[K] }; export type T = Same['id' | 'row'] & { title: string };",
+    "export type T = { [K in string]: Dated }[string] & { title: string };",
+    "export type T = { [K in string]: Dated }['row'] & { title: string };",
+    "type Rows = Readonly<{ [id: string]: Dated }>; export type T = Rows[string] & { title: string };",
+    "type Rows = Partial<{ [id: string]: Dated }>; export type T = NonNullable<Rows['row']> & { title: string };",
+    "type Kind = 'row' | 'note'; export type T = Record<Kind, { [J in 'of']: Dated }>[Kind]['of'] & { title: string };",
+    "export type T = Record<string, { [J in 'of']: Dated }>['row']['of'] & { title: string };",
+    "export type T = Pick<import('react').AriaAttributes, 'aria-label'> & { title: string; dueDate: string };",
+    "export type T = Record<'all', { [K in 'row']: Dated }>['all']['row'] & { title: string };",
+    "export type T = { [K in 'row']: { [J in 'of']: Dated } }['row']['of'] & { title: string };",
+    "interface Saves { save(task: Dated): void } export type T = Parameters<Saves['save']>[0] & { title: string };",
+    "export type T = (Due extends object ? Dated : never) & { title: string };",
+    // Here TypeScript itself does not know the type or its fields, so the check has nothing to leave out.
+    "export type T = React.AriaAttributes & { title: string; dueDate: string };",
+    "export type T = import('react').AriaAttributes & { title: string; dueDate: string };",
+    "export type T = DueProps & { title: string };",
+    "export type T = Record<'title' | 'dueDate', React.ReactNode>;",
+  ];
+  const files = inFiles([...forms, "export type T = Both;"]);
+  expect(typesIn(files)).toEqual([`src/lib/form-${forms.length}.ts type T`, "src/lib/parts.ts type Both"]);
+  expect(typesIn(withUi(files))).toEqual([...[...forms, ""].map((_, i) => `src/lib/form-${i}.ts type T`), "src/lib/parts.ts type Both"].sort());
+}, 120_000);
+
+it("38 a type of an outside package that is given types is not read either, and one of TypeScript's own in its place is", () => {
+  const forms = (outside) => inFiles([`interface Held extends ${outside}<Due> { dueDate: string } export interface T extends Held { title: string }`, `export type T = Pick<${outside}<{ id: string }>, 'id'> & Both;`]);
+  const both = "src/lib/parts.ts type Both";
+  expect(typesIn(forms("React.PropsWithChildren"))).toEqual([both]);
+  expect(typesIn(forms("Partial"))).toEqual([0, 1].map((i) => `src/lib/form-${i}.ts type T`).concat(both));
+}, 120_000);
+
+it("39 a type that takes in the type of a value is not read (a stated limit), and the same one written down as a type fails", () => {
+  // The value, the type that is made of it, and the same one with the type of the value written down. The fourth is the declaration that then takes the place of the first.
+  const forms = [
+    ["const own = { title: '', dueDate: '' };", "typeof own", "{ title: string; dueDate: string }"],
+    ["", "typeof due & { title: string }", "Due & { title: string }"],
+    ["const { ...rest } = due;", "typeof rest & { title: string }", "Due & { title: string }"],
+    ["const more = { ...due, title: '' };", "typeof more", "Due & { title: string }"],
+    ["const LIST = [{ title: '', dueDate: '' }];", "(typeof LIST)[number]", "{ title: string; dueDate: string }[][number]"],
+    ["", "ReturnType<typeof makeTask>", "ReturnType<() => { title: string; dueDate: string }>"],
+    ["", "Omit<ReturnType<typeof getDue>, 'id'> & { title: string }", "Omit<ReturnType<() => Due>, 'id'> & { title: string }"],
+    ["const load = async () => makeTask();", "Awaited<ReturnType<typeof load>>", "Awaited<ReturnType<() => Promise<{ title: string; dueDate: string }>>>"],
+    ["declare function save(task: Both): void;", "Parameters<typeof save>[0]", "Parameters<(task: Both) => void>[0]"],
+    ["class Made { dueDate = ''; }", "InstanceType<typeof Made> & { title: string }", "Made & { title: string }"],
+    ["", "(typeof import('./parts'))['due'] & { title: string }", "import('./parts').Due & { title: string }"],
+    ["class Held { of = due; }", "Held['of'] & { title: string }", "Held['of'] & { title: string }", "class Held { of: Due = due; }"],
+    ["interface Saves { save(task: typeof due): void }", "Parameters<Saves['save']>[0] & { title: string }", "Parameters<Saves['save']>[0] & { title: string }", "interface Saves { save(task: Due): void }"],
+    ["declare function rows(): { row: Due }[];", "ReturnType<typeof rows>[number]['row'] & { title: string }", "ReturnType<() => { row: Due }[]>[number]['row'] & { title: string }"],
+    ["const KEYS = { row: 1 };", "{ row: Due }[keyof typeof KEYS] & { title: string }", "{ row: Due }[keyof { row: number }] & { title: string }"],
+    ["declare const card: import('./parts').Card;", "(typeof card)['of'] & { title: string }", "import('./parts').Card['of'] & { title: string }"],
+  ].map(([value, made, written, then = value]) => [`${value} export type T = ${made};`, `${then} export type T = ${written};`]);
+  forms.push(
+    ["type Own = ReturnType<typeof getDue>; export interface T extends Own { title: string }", "type Own = ReturnType<() => Due>; export interface T extends Own { title: string }"],
+    // The base of a class.
+    ["const make = () => class { dueDate = ''; }; export class T extends make() { title = ''; }", "class Made { dueDate = ''; } export class T extends Made { title = ''; }"],
+    ["class Part { dueDate = ''; } const Base = Part; export class T extends Base { title = ''; }", "class Part { dueDate = ''; } export class T extends Part { title = ''; }"],
+  );
+  const both = "src/lib/parts.ts type Both";
+  expect(typesIn(inFiles(forms.map(([made]) => made)))).toEqual([both]);
+  expect(typesIn(inFiles(forms.map(([, written]) => written)))).toEqual([...forms.map((_, i) => `src/lib/form-${i}.ts type T`), both].sort());
+}, 120_000);
+
+it("40 a type with type parameters, and one that takes in such a type of core, is read by its members and fails", () => {
+  const forms = [
+    "export interface T<X> { title: string; dueDate: string; body: X }",
+    "export type T<X extends React.ElementType = 'li'> = { title: string; dueDate: string; as?: X };",
+    "export class T<X> { title = ''; dueDate = ''; more?: X; }",
+    "export type T<X> = Both & { more: X };",
+    "export type T<X> = { [K in 'title' | 'dueDate']: string } & { more: X };",
+    // The keys of a `Record` are written down, and only what one of them holds depends on `X`.
+    "export type T<X> = Record<'body', X> & { title: string; dueDate: string };",
+    "export type T<X> = Record<'title' | 'dueDate', string> & Record<'body' | 'more', X[]>;",
+    "export type T = Both & Record<'icon', React.ReactNode>;",
+    "export type T = Record<string, React.ReactNode> & Both;",
+    "export type T<X> = Record<string, X | string> & Both;",
+    "export type T = { [K in string]: React.ReactNode } & Both;",
+    "export type T<X> = { [K in 'a' as `x${K}`]: X } & Both;",
+    // Through a name, a base, an argument, a key. What is given can be a type parameter again, or an outside part.
+    "export type T = Page<string> & Due;",
+    "export type T = Page<Both> & Due;",
+    "export type T = Page<React.ReactNode> & Due;",
+    "export type T<X> = Page<X> & Due;",
+    "export type T = import('./parts').Page<string> & Due;",
+    "export interface T extends Page<string> { dueDate: string }",
+    "export interface T<X> extends Page<X> { dueDate: string }",
+    "class Base<X> { title = ''; more?: X; } export class T extends Base<string> { dueDate = ''; }",
+    "export type T = Partial<Page<string>> & Due;",
+    "interface Named<X> { title: X } export type T = Named<string> & Due;",
+    "interface Named<X> { title: keyof X } export type T = Named<Both> & Due;",
+    "interface Props<X> { row: Both; more: X } export type T = Props<string>['row'];",
+    "interface Props<X> { row: Both; more: X } export type T<X> = Props<X>['row'];",
+    "interface Props<X> extends React.HTMLAttributes<HTMLElement> { row: { title: string; dueDate: string; extra: X } } export type T = Props<string>['row'];",
+    "interface Props<X> { row: Both; more: X } type Held = { props: Props<string> }; export type T = Held['props']['row'];",
+    // The part beside it does not hold the key that is taken out.
+    "type Box<X> = Record<'meta', X> & { row: Both }; export type T = Box<string>['row'];",
+    "type Box<X> = { row: Both } & Partial<Record<'meta' | 0, X[]>>; export type T = Box<string>['row'];",
+    "type Box<X> = { [K in 'meta']: X } & { row: Both }; export type T = Box<string>['row'];",
+    "type Box<X> = Record<keyof Due, X> & { row: Both }; type Held = { box: Box<string> }; export type T = Held['box']['row'];",
+    "type Box = Record<'meta', React.ReactNode> & { row: Both }; export type T = Box['row'];",
+    "type Box<X> = Record<'meta', X> & Record<'row', Both>; export type T = Box<string>['row'];",
+    "type Box<X> = Record<never, X> & { row: Both }; export type T = Box<string>['row'];",
+    "type Box<X> = { [K in never]: X } & { row: Both }; export type T = Box<string>['row'];",
+    "type Box<X> = Record<number, X> & { row: Both }; export type T = Box<string>['row'];",
+    "type Box<X> = Record<`${string}-id`, X> & { row: Both }; export type T = Box<string>['row'];",
+    // Below the key that is taken out, a `Record` with that key again is a member.
+    "type Box<X> = Record<'row', Record<'row', X> & Both>; export type T = Box<string>['row'];",
+    // A type parameter that the field declares itself is no open one.
+    "export type T<X> = { title: string; dueDate: { at<Y>(y: Y): Y }; more: X };",
+    // One that is given to itself.
+    "export interface T<X> { title: string; dueDate: string; next: T<X[]>; of: X }",
+  ];
+  expect(typesIn(inFiles(forms))).toEqual([...forms.map((_, i) => `src/lib/form-${i}.ts type T`), "src/lib/parts.ts type Both"].sort());
+}, 120_000);
+
+it("40 other types with type parameters pass", () => {
+  expect(typesIn(inFiles([
+    // The task is what a member holds.
+    "export type Row = Page<Both>;",
+    "export type Row<X> = Record<'task', Both> & { more: X };",
+    // The field can only be a function, or is never there.
+    "export interface T<X> { title: string; assignee: (row: string) => void; more: X }",
+    "export interface T<X> { title: string; dueDate?: never; more: X }",
+    "export type T<X> = { title: string; dueDate?: string; more: X } & { dueDate?: never };",
+    "interface Slots<X> { title: string; assignee: X } export type T = Slots<() => void>;",
+  ]))).toEqual(["src/lib/parts.ts type Both"]);
+}, 120_000);
+
+it("42 a title or a planning field whose own type depends on a type parameter does not count, and the same one written down does", () => {
+  const forms = [
+    "X", "X | null", "NonNullable<X>", "Id<X>", "X[]", "readonly [X, string]", "{ of: X }", "Page<X>",
+    "keyof X", "X[keyof X]", "X['id']", "X extends true ? string : number", "X extends { id: infer Y } ? Y : never",
+    "{ [K in keyof X]: string }", "Partial<X>", "Record<S, string>", "Pick<X, 'id'>", "Awaited<X>", "Extract<S, string>",
+    // The parameter in the part of a long type that is left out when it is shortened, and one beside another of the same name that the type declares itself.
+    `{ ${Array.from({ length: 60 }, (_, i) => `member${i}: "a text of some length ${i}"`).join("; ")}; of: X; next: string; last: string }`, "{ at<X>(row: X): X; of: X }",
+    "Ref<X>[]", "S", "`due-${S}`", "Uppercase<S>", "S extends string ? S : never",
+  ];
+  const parts = "type Id<A> = A | string; interface Ref<A> { id: string } ";
+  const made = (field) => inFiles(forms.flatMap((form) => ["title", "dueDate"].map((name) => {
+    const other = name === "title" ? "dueDate" : "title";
+    return `${parts}export interface T<X extends { id: string }, S extends string> { ${name}: ${field(form)}; ${other}: string; more: [X, S] }`;
+  })));
+  const both = "src/lib/parts.ts type Both";
+  expect(typesIn(made((form) => form))).toEqual([both]);
+  // The same form with the type parameters given.
+  const given = (form) => form.replace(/\bX\b/g, "Both").replace(/\bS\b/g, "'a'");
+  expect(typesIn(made(given))).toEqual([...forms.flatMap((_, i) => [2 * i, 2 * i + 1]).map((i) => `src/lib/form-${i}.ts type T`), both].sort());
+  // Also in a function with type parameters, behind a name of its own.
+  const local = (type) => inFiles([`export function f<X>() { type Title = ${type} | string; interface T { title: Title; dueDate: string; more: X } return {} as T; }`]);
+  expect(typesIn(local("X"))).toEqual([both]);
+  expect(typesIn(local("number"))).toEqual(["src/lib/form-0.ts type T", both]);
+}, 120_000);
+
+it("43 a type that is itself made of a type parameter is not read (a stated limit), and the same one with that part written down fails", () => {
+  const forms = [
+    ["export type T<X> = X & Both;", "export type T<X> = { more: X } & Both;"],
+    ["export type T<X extends Both> = X;", "export type T<X extends Both> = Both;"],
+    ["export function f<X>() { type T = X & Both; return {} as T; }", "export function f<X>() { type T = { more: X } & Both; return {} as T; }"],
+    ["export type T<X> = { title: string; dueDate: string; (row: X): void };", "export type T<X> = { title: string; dueDate: string; (row: string): void; more: X };"],
+    ["export interface T<X> extends Due { title: string; new (row: X): object }", "export interface T<X> extends Due { title: string; new (row: string): object; more: X }"],
+    ["type Id<X> = X; export type T = Id<Both>;", "type Id<X> = Both; export type T = Id<Both>;"],
+    ["type Keys<X extends string> = { [K in X]: string }; export type T = Keys<'title' | 'dueDate'>;", "type Keys<X extends string> = { [K in 'title' | 'dueDate']: string }; export type T = Keys<'title' | 'dueDate'>;"],
+    ["export type T<X extends string> = Record<X, string> & Both;", "export type T<X extends string> = Record<'a', string> & Both;"],
+    ["type Same<X> = { [K in keyof X]: X[K] }; export type T = Same<Both>;", "type Same<X> = { [K in keyof Both]: Both[K] }; export type T = Same<Both>;"],
+    ["type Fixed<X> = Readonly<X>; export type T = Fixed<Both>;", "type Fixed<X> = Readonly<Both>; export type T = Fixed<Both>;"],
+    ["type Of<X extends { of: Both }> = X['of']; export type T = Of<{ of: Both }>;", "type Of<X extends { of: Both }> = { of: Both }['of']; export type T = Of<{ of: Both }>;"],
+    ["interface Box<X> { data: X } export type T = Box<Both>['data'];", "interface Box<X> { data: Both; more: X } export type T = Box<Both>['data'];"],
+    ["type Rec<X> = Record<'row', X>; export type T = Rec<Both>['row'];", "type Rec<X> = Record<'row', Both> & { more: X }; export type T = Rec<Both>['row'];"],
+    ["type Result<X> = X extends true ? { title: string; dueDate: string } : { error: string }; export type T = Result<true>;", "type Result<X> = true extends true ? { title: string; dueDate: string } : { error: string }; export type T = Result<true>;"],
+    // The part beside it holds the key too, or its keys are not known.
+    ["type Box<X> = Record<'row' | 'meta', X> & { row: Both }; export type T = Box<{ of: string }>['row'];", "type Box<X> = Record<'more' | 'meta', X> & { row: Both }; export type T = Box<{ of: string }>['row'];"],
+    ["type Box<X> = Record<string, X> & { row: Both }; export type T = Box<{ of: string }>['row'];", "type Box<X> = Record<'more', X> & { row: Both }; export type T = Box<{ of: string }>['row'];"],
+    ["enum Key { Row = 'row' } type Box<X> = Record<Key, X> & { row: Both }; export type T = Box<{ of: string }>['row'];", "enum Key { Row = 'more' } type Box<X> = Record<Key, X> & { row: Both }; export type T = Box<{ of: string }>['row'];"],
+    ["type Box<X> = Record<number, X> & { 2: Both }; export type T = Box<{ of: string }>['2'];", "type Box<X> = Record<3, X> & { 2: Both }; export type T = Box<{ of: string }>['2'];"],
+    ["type Box<X> = { [K in 'row']: X } & { row: Both }; export type T = Box<{ of: string }>['row'];", "type Box<X> = { [K in 'more']: X } & { row: Both }; export type T = Box<{ of: string }>['row'];"],
+    ["type Box<X> = { [K in 'more' as `${K}s`]: X } & { row: Both }; export type T = Box<{ of: string }>['row'];", "type Box<X> = { [K in 'more']: X } & { row: Both }; export type T = Box<{ of: string }>['row'];"],
+    ["type Box<X, S extends string> = Record<S, X> & { row: Both }; export type T = Box<string, 'more'>['row'];", "type Box<X, S extends string> = Record<'more', X | S> & { row: Both }; export type T = Box<string, 'more'>['row'];"],
+    ["type Fn<X> = (row: X) => Both; export type T = ReturnType<Fn<string>>;", "type Fn<X> = (row: string) => Both & { more: X }; export type T = ReturnType<Fn<string>>;"],
+    ["type Fn<X> = () => X; export type T = ReturnType<Fn<Both>>;", "type Fn<X> = () => Both & { more: X }; export type T = ReturnType<Fn<Both>>;"],
+    ["export type T<X> = X extends true ? Both : never;", "export type T<X> = true extends true ? Both : never;"],
+    ["type Of<X> = X extends { of: infer Y } ? Y : never; export type T = Of<{ of: Both }>;", "type Of<X> = { of: Both } extends { of: object } ? Both : never; export type T = Of<{ of: Both }>;"],
+    ["type Held = { of: Both }; export type T = Held extends { of: infer X } ? X : never;", "type Held = { of: Both }; export type T = Held extends { of: object } ? Held['of'] : never;"],
+    // A part from an outside package counts as in any other type.
+    ["class Base<X> extends React.Component { more?: X; dueDate = ''; } export class T extends Base<string> { title = ''; }", "class Base<X> { more?: X; dueDate = ''; } export class T extends Base<string> { title = ''; }"],
+    ["export type T<X> = Dated & { title: string; more: X };", "export type T<X> = Due & { title: string; more: X };"],
+  ];
+  const both = "src/lib/parts.ts type Both";
+  expect(typesIn(inFiles(forms.map(([open]) => open)))).toEqual([both]);
+  // The first type of a row then holds a task itself in some of them.
+  expect(typesIn(inFiles(forms.map(([, written]) => written))).filter((found) => found.endsWith(" type T"))).toEqual(forms.map((_, i) => `src/lib/form-${i}.ts type T`).sort());
+}, 120_000);
+
+it("41 a member taken out with one computed key after another, out of what a `Record` or a mapped type holds with a computed one, or out of a class with a computed one, is not read (a stated limit), and the same one with a written key last fails", () => {
+  const forms = [
+    ["type Props = { row: { of: Due } };", "Props[keyof Props]", "[keyof Props['row']]", "['of']"],
+    ["type Props = Record<'row', { of: Due }>;", "Props['row']", "[keyof Props['row']]", "['of']"],
+    ["type Row = { of: Due };", "Record<string, Row>[string]", "[keyof Row]", "['of']"],
+    ["type Row = { of: Due };", "Record<string, Row>['row']", "[keyof Row]", "['of']"],
+    ["type Props = { row: string }; type Row = { of: Due };", "{ [K in keyof Props]: Row }['row']", "[keyof Row]", "['of']"],
+    ["class Held { of: Due = due; }", "Held", "[keyof Held]", "['of']"],
+  ].map(([part, from, computed, written]) => [computed, written].map((key) => `${part} export type T = ${from}${key} & { title: string };`));
+  const both = "src/lib/parts.ts type Both";
+  expect(typesIn(inFiles(forms.map(([computed]) => computed)))).toEqual([both]);
+  expect(typesIn(inFiles(forms.map(([, written]) => written)))).toEqual([...forms.map((_, i) => `src/lib/form-${i}.ts type T`), both].sort());
+}, 120_000);
+
+it("44 a type for tasks without a name of its own fails, at each place, once", () => {
+  const forms = [
+    "export type Props = { id: string; tasks: { title: string; dueDate: string }[] };",
+    "export interface Props { task?: { title: string; dueDate: string } | null }",
+    "export function List({ tasks }: { tasks: { title: string; dueDate: string }[] }) { return tasks.length; }",
+    "export const save = async (task: { title: string; dueDate: string }) => task.title;",
+    "export async function load(): Promise<{ name: string; assignee: string }[]> { return []; }",
+    "export const tasks: { title: string; due_date?: string }[] = [];",
+    "export const read = (row: unknown) => (row as { title: string; dueDate: string }).title;",
+    "declare function useState<S>(first: S): [S, (next: S) => void]; export function View() { return useState<{ title: string; dueDate: string }[]>([]); }",
+    "export const byId = new Map<string, { title: string; dueDate: string }>();",
+    "export class Store { private rows: { title: string; dueDate: string }[] = []; count() { return this.rows.length; } }",
+    "export type Rows = Page<{ title: string; dueDate: string }>;",
+    "export function first<X>(row: { title: string; dueDate: string; more: X }) { return row.more; }",
+    // Put together from types of core.
+    "export const save = (task: Due & { title: string }) => task.title;",
+    "export const save = (task: { title: string } & { dueDate: string }) => task.title;",
+    "export const save = (task: ({ kind: 'note' } | { kind: 'task'; title: string }) & Due) => task.kind;",
+    "export const save = (task: { [K in 'title' | 'dueDate']: string }) => task.title;",
+    "export function save<X extends boolean>(task: X extends true ? { title: string; dueDate: string } : { note: string }) { return task; }",
+    // Each condition that names a type parameter, whatever stands in the other branch or around it.
+    "export type Result<X> = X extends true ? { title: string; dueDate: string } : { error: string };",
+    "export type Result<X> = (X extends true ? { title: string; dueDate: string } : never) & { id: string };",
+    "export type Result<X> = X extends 1 ? { error: string } : X extends 2 ? { id: string } : { title: string; dueDate: string };",
+    // One in another counts once.
+    "export type Props = { task: { title: string; dueDate: string; parent: { title: string; dueDate: string } } };",
+    // Beside a part that is not read, what stands in the braces counts by itself.
+    "export function Row(props: React.HTMLAttributes<HTMLElement> & { title: string; dueDate: string }) { return props.title; }",
+    "export type Row = React.HTMLAttributes<HTMLElement> & { title: string; dueDate: string };",
+    "export type Row<X extends { of: unknown }> = X['of'] & { title: string; dueDate: string };",
+    // A class without a name.
+    "export const Task = class { title = ''; dueDate = ''; };",
+    "export default class { title = ''; dueDate = ''; }",
+    "class Base { title = ''; } export const Task = class extends Base { dueDate = ''; };",
+  ];
+  const expected = forms.map((_, i) => `src/lib/form-${i}.ts type without a name in line 2`);
+  expect(allTypesIn(inFiles(forms)).filter((found) => !found.startsWith("src/lib/parts.ts"))).toEqual(expected.sort());
+  const r = check({ [FILE]: `\n${forms[2]}\n` });
+  expect(r.ok, text(r)).toBe(false);
+  expect(text(r)).toContain(`+ ${FILE} type without a name in line 2`);
+}, 120_000);
+
+it("45 other types without a name pass, and these forms are not read (stated limits)", () => {
+  const other = [
+    "export const save = (team: { id: string; name: string; status: string }) => team.name;",
+    "export const save = (at: { startDate: string; dueDate: string }) => at.dueDate;",
+    "export const save = (row: { title: string; dueDate?: never; assignee: (id: string) => void }) => row.title;",
+    "export const save = (row: { title: string } | { dueDate: string }) => row;",
+    "export const save = (row: { title: string; at: Due }) => row.title;",
+    // The whole says which members there are, not one part.
+    "export type Row = Due extends string ? { title: string; dueDate: string } : { id: string };",
+    "export const save = (row: { title: string; dueDate?: string } & { dueDate?: never }) => row.title;",
+    "export const save = (row: ({ title: string; dueDate?: string } | { title: string; id: string }) & { dueDate?: never }) => row.title;",
+    "export function save<X extends { dueDate?: string }>(row: X & { title: string; dueDate?: never }) { return row.title; }",
+    "export function save<X extends () => void>(row: { title: string; assignee: X }) { return row.title; }",
+    "export const Clock = class { static deadline = 1; name = 'clock'; };",
+  ];
+  const found = (files) => allTypesIn(files).filter((one) => !one.startsWith("src/lib/parts.ts"));
+  expect(found(inFiles(other))).toEqual([]);
+  // A condition that is decided counts as a whole: the first is no type for tasks, the second is one, with the same parts.
+  const decided = [
+    ["export const save = (row: Due extends string ? Due & { title: string } : { id: string }) => row;", "export const save = (row: Due extends object ? Due & { title: string } : { id: string }) => row;"],
+    ["export const save = (row: Due extends string ? { title: string; dueDate: string } : { id: string }) => row;", "export const save = (row: Due extends object ? { title: string; dueDate: string } : { id: string }) => row;"],
+    ["export const rows: (Due extends object ? { title: string; dueDate?: string } & { dueDate?: never } : never)[] = [];", "export const rows: (Due extends object ? { title: string; dueDate?: string } & { id?: never } : never)[] = [];"],
+    ["export const save = (row: (Due extends object ? { title: string; dueDate?: string } : never) & { dueDate?: never }) => row;", "export const save = (row: (Due extends object ? { title: string; dueDate?: string } : never) & { id?: never }) => row;"],
+  ];
+  expect(found(inFiles(decided.map(([other]) => other)))).toEqual([]);
+  expect(found(inFiles(decided.map(([, task]) => task)))).toEqual(decided.map((_, i) => `src/lib/form-${i}.ts type without a name in line 2`));
+  // The form that is not read, and the same one with that part written so that it is.
+  const limits = [
+    // Neither braces, `&` nor a condition.
+    ["export const save = (row: Record<'title' | 'dueDate', string>) => row.title;", "export const save = (row: Record<'title' | 'dueDate', string> & { id: string }) => row.title;"],
+    ["export const save = (row: Omit<import('./parts').Card['task'], 'id'>) => row.title;", "export const save = (row: Omit<import('./parts').Card['task'], 'id'> & { id: string }) => row.title;"],
+    // The braces hold no type for tasks by themselves, and the part beside them is not read.
+    ["export const save = (row: Dated & { title: string }) => row.title;", "export const save = (row: Due & { title: string }) => row.title;"],
+    ["export const save = (row: typeof due & { title: string }) => row.title;", "export const save = (row: Due & { title: string }) => row.title;"],
+    ["class Held extends React.Component { dueDate = ''; } export const Task = class extends Held { title = ''; };", "class Held { dueDate = ''; } export const Task = class extends Held { title = ''; };"],
+    // The type that TypeScript finds for a value.
+    ["export const value = { title: 'Review', dueDate: '2027-01-01' };", "export const value: { title: string; dueDate: string } = { title: 'Review', dueDate: '2027-01-01' };"],
+  ];
+  expect(found(inFiles(limits.map(([form]) => form)))).toEqual([]);
+  expect(found(inFiles(limits.map(([, read]) => read)))).toEqual(limits.map((_, i) => `src/lib/form-${i}.ts type without a name in line 2`));
+}, 120_000);
+
+it("46 an interface or a class whose own body writes a title and a planning field fails, whatever its base or its type parameters are", () => {
+  const named = [
+    "export interface T extends React.ComponentProps<'li'> { title: string; assignee: string }",
+    "export interface T extends Omit<React.HTMLAttributes<HTMLElement>, 'title'> { title: string; due_date?: string }",
+    "export interface T extends Dated { name: string; dueDate: string }",
+    "export interface T<X> extends React.DOMAttributes<X> { title: string; dueDate: string; body: X }",
+    "export interface T<X> { title: string; dueDate: string; new (row: X): object }",
+    "export class T extends React.Component { title = ''; dueDate = ''; }",
+    "export class T extends React.Component { constructor(readonly title: string, readonly dueDate: string) { super({}); } }",
+    "class Base<X> extends React.Component { more?: X; } export class T extends Base<string> { title = ''; dueDate = ''; }",
+    // The base is the type of a value.
+    "type Own = typeof due; export interface T extends Own { title: string; dueDate: string }",
+    "const make = () => class { id = ''; }; export class T extends make() { title = ''; dueDate = ''; }",
+  ];
+  const unnamed = [
+    "export const Task = class extends React.Component { title = ''; dueDate = ''; };",
+    "export default class extends React.Component { title = ''; dueDate = ''; }",
+  ];
+  const expected = [...named.map((_, i) => `src/lib/form-${i}.ts type T`), ...unnamed.map((_, i) => `src/lib/form-${named.length + i}.ts type without a name in line 2`)];
+  expect(allTypesIn(inFiles([...named, ...unnamed])).filter((found) => !found.startsWith("src/lib/parts.ts"))).toEqual(expected.sort());
+}, 120_000);
+
+it("46 a class without a name whose base is a parameter of the function around it is read by its own body", () => {
+  const files = inFiles([
+    "type Made = new (...given: any[]) => object; export const mix = <B extends Made>(Base: B) => class extends Base { title = ''; dueDate = ''; };",
+    "type Made = new (...given: any[]) => { dueDate: string }; export const mix = <B extends Made>(Base: B) => class extends Base { title = ''; };",
+  ]);
+  expect(() => gate.scan(tree(files))).not.toThrow();
+  expect(allTypesIn(files).filter((found) => !found.startsWith("src/lib/parts.ts"))).toEqual(["src/lib/form-0.ts type without a name in line 2"]);
+}, 120_000);
+
+it("47 beside such a base, a body that does not write both as a value passes", () => {
+  const forms = [
+    "export interface T extends React.AriaAttributes { title: string; status: string }",
+    "export interface T extends React.AriaAttributes { startDate: string; dueDate: string }",
+    // The base has the planning field: it is not added to what the body writes (a stated limit).
+    "export interface T extends Later { title: string }",
+    "class Held extends React.Component { title = ''; } export class T extends Held { dueDate = ''; }",
+    // The field is not known, never there, a function, static, made of a type parameter, or stands in what a member holds.
+    "export interface T extends React.AriaAttributes { title: React.ReactNode; dueDate: string }",
+    "interface Named extends React.AriaAttributes { name: string } export interface T extends Named { title: React.ReactNode; dueDate: string }",
+    "export interface T extends React.AriaAttributes { title: string; dueDate?: never }",
+    "export interface T extends React.AriaAttributes { title: string; assignee(id: string): void }",
+    "export interface T extends React.AriaAttributes { title: string; assignee: (id: string) => void }",
+    "export class T extends React.Component { static deadline = 1; title = ''; }",
+    "export interface T<X> extends React.DOMAttributes<X> { title: string; dueDate: X }",
+    "export interface T extends React.AriaAttributes { title: string; at: Due }",
+  ];
+  expect(allTypesIn(inFiles(forms)).filter((found) => !found.startsWith("src/lib/parts.ts"))).toEqual([]);
 }, 120_000);

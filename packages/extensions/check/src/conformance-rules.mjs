@@ -41,9 +41,11 @@ import {
 import { contextSlotProblemsInFlow, SCOPED_PACKAGE_NAME_RE } from "./context-slots.mjs";
 import { authoredCatchFindings, environmentPlaceholderFindings, modelStepPlaceFindings } from "./agent-flow.mjs";
 import { visibleInputFindings } from "./agent-flow-inputs.mjs";
+import { scanForCinatraLlmInSource, scanForStepToolDeclarations, scanForToolboxIdsInSource } from "./agent-flow-model-steps.mjs";
+import { listRows, readSteps, stepsWithoutItem } from "./agent-flow-steps.mjs";
 import { reviewTargetFindings } from "./agent-flow-review.mjs";
 import { builtInRules } from "./constants.mjs";
-import { UnreadableNeed, llmRequirementsFromFlow, sameNeeds } from "./llm-requirements.mjs";
+import { UnreadableNeed, llmRequirementsFromFlow, sameNeeds, templateTextDataPlaces } from "./llm-requirements.mjs";
 
 /**
  * Does the declared SDK ABI range ADMIT the host ABI? (cinatra#5131)
@@ -116,6 +118,13 @@ export const SOURCE_RULES = Object.freeze({
   processEnv: "env-ban.direct-process-env-access",
 });
 
+/** The rules over the text of a connector's source files; their names stand here, beside their day. */
+export const CONNECTOR_SOURCE_RULES = Object.freeze({
+  createsArtifact: "border.connector-creates-artifact",
+  writesObject: "border.connector-writes-object",
+  floorStale: "border.connector-floor-stale",
+});
+
 /** The host capability that hands a connector the objects provider (cinatra#4529). */
 export const OBJECTS_INTEGRATION_ROAD = "@cinatra-ai/host:objects-integration";
 
@@ -143,13 +152,21 @@ export const PRIVATE_ORG_REPO_SLUGS = [
   "cinatra-ai/ops",
 ];
 
+/** An address in a text: no letter from A to Z and no digit stands beside it, but the end of an escape (`\n`, `\u003c`) or of a percent
+ *  code (`%2F`) before it is no part of it. An underscore may stand there (`_..._` is emphasis in Markdown), so this is not `\b`. */
+const address = (parts) => new RegExp(String.raw`(?:(?<![0-9A-Za-z])|(?<=\\[nrt]|\\u[0-9A-Fa-f]{4}|%[0-9A-Fa-f]{2}))${parts}(?![0-9A-Za-z])`);
+
 /** Internal-infra hostname fragments that must never leak into a public repo. */
 export const INTERNAL_HOSTNAME_PATTERNS = [
   /\.internal\.cinatra\.ai\b/,
   /konsoleh/i,
   /coolify/i,
-  /\b10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/,
-  /\b192\.168\.\d{1,3}\.\d{1,3}\b/,
+  address(String.raw`10\.\d{1,3}\.\d{1,3}\.\d{1,3}`),
+  // The private range 172.16/12
+  address(String.raw`172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}`),
+  address(String.raw`192\.168\.\d{1,3}\.\d{1,3}`),
+  // The shared range of network providers, 100.64/10
+  address(String.raw`100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}`),
 ];
 
 // ---------------------------------------------------------------------------
@@ -358,15 +375,39 @@ export const RULE_DAYS = Object.freeze({
     "manifest.kind-retired",
   ],
   "2026-12-30": [
+    "files.path-too-long",
+    "manifest.agent-entrypoint",
+    "manifest.agent-field-invalid",
+    "manifest.agent-graph-not-in-package",
     "manifest.agent-llm-requirements-differs",
     "manifest.agent-llm-requirements-missing",
+    "flow.model-step-data-as-text",
     "flow.model-step-not-read",
+    "flow.name-defined-twice",
+    "flow.publish-list-row",
+    "flow.publish-step-without-item",
     "flow.review-targets-not-supplied",
+    "flow.step-reached-again",
+    "flow.two-steps-of-one-kind",
     "manifest.agent-dependencies-invalid",
+    "manifest.agent-top-level-dependencies",
     "manifest.connector-access-config-invalid",
+    "manifest.connector-fixed-scope",
+    "manifest.connector-start-file-missing",
+    "manifest.connector-visibility",
     "manifest.dependency-git-reference",
+    "manifest.library-not-in-package",
+    "manifest.migrations-folder-invalid",
     "manifest.migrations-retired",
     "manifest.package-identity",
+    "manifest.start-file-not-built",
+    "secrets.key-in-package",
+  ],
+  "2026-12-31": [
+    "flow.model-step-without-model",
+    "flow.model-step-without-toolboxes",
+    "flow.step-tools-invalid",
+    "manifest.skill-not-in-package",
   ],
 });
 
@@ -374,6 +415,7 @@ export const RULE_DAYS = Object.freeze({
 export const SUBMISSION_RULES = Object.freeze({
   installScript: "install.lifecycle-script",
   machineCode: "install.machine-code",
+  secret: "secrets.key-in-package",
 });
 
 // ---------------------------------------------------------------------------
@@ -586,12 +628,29 @@ export const OTHER_KIND_EXPORT_SUBPATHS = Object.freeze({
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const kindOf = (pkg) => pkg?.cinatra?.kind;
 const kindLabel = (pkg) => JSON.stringify(kindOf(pkg) ?? null);
+/** A value of a package file where a text or a key is wanted: the text, or "" for any other value. */
+const textOrEmpty = (value) => (typeof value === "string" ? value : "");
 /**
  * A finding. `item` (cinatra#5424) names the one crossing inside `file` when a
  * rule can report several crossings in the same file: the known-findings key
  * is then `rule::file::item`, so a recorded crossing never covers another one.
+ * `line` is where the first crossing stands in `file`, counted from 1; it is no
+ * part of that key, and a rule that only knows the file gives none.
  */
-const finding = (rule, file, detail, item) => (item === undefined ? { rule, file, detail } : { rule, file, detail, item });
+const finding = (rule, file, detail, item, line) => {
+  const made = { rule, file, detail };
+  if (item !== undefined) made.item = item;
+  if (line !== undefined) made.line = line;
+  return made;
+};
+
+/** The line of the parsed file `sf` on which `node` starts, after its comments, counted from 1. */
+const lineOf = (sf, node) => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+
+/** Keep the first line of `key`. The keys keep the order in which they came. */
+function keepFirst(lines, key, line) {
+  if (!(lines.get(key) <= line)) lines.set(key, line);
+}
 
 /** Only an artifact declares a display: `cinatra.artifact` that carries `ui`. */
 export function artifactDisplayFindings(pkg) {
@@ -801,6 +860,8 @@ function nodeOutcome(resolve, key, exact) {
     const result = resolve();
     return { outcome: result === null || result === undefined ? "not-exported" : "served", key, exact };
   } catch (e) {
+    // A stack that runs out is no outcome of the resolution: it goes on to the caller.
+    if (e instanceof RangeError) throw e;
     return { outcome: e?.code ?? "unexpected-error", key, exact };
   }
 }
@@ -1066,7 +1127,7 @@ export const AGENT_ROLE_RULES = Object.freeze({
 const AGENT_KIND = "agent";
 /** A manifest of the agent kind: the one whose definition the manifest rules read and the install compiles. */
 export const isAgentManifest = (pkg) => kindOf(pkg) === AGENT_KIND;
-const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, textOrEmpty(key));
 const absent = (v) => v === undefined || v === null;
 
 /** Each `cinatra.tools` declaration as a finding; a value that is present and is not an array is a finding too. Absent, `null` and `[]` pass. */
@@ -1202,7 +1263,27 @@ export const MANIFEST_VALUE_RULES = Object.freeze({
   agentDependencies: "manifest.agent-dependencies-invalid",
   gitReference: "manifest.dependency-git-reference",
   accessConfig: "manifest.connector-access-config-invalid",
+  fixedScope: "manifest.connector-fixed-scope",
   migrationsRetired: "manifest.migrations-retired",
+  migrationsFolder: "manifest.migrations-folder-invalid",
+  startFile: "manifest.connector-start-file-missing",
+  visibility: "manifest.connector-visibility",
+  skill: "manifest.skill-not-in-package",
+});
+
+/** The rules of ./finished-package.mjs. */
+export const FINISHED_PACKAGE_RULES = Object.freeze({
+  libraryMissing: "manifest.library-not-in-package",
+  startFileNotBuilt: "manifest.start-file-not-built",
+  pathTooLong: "files.path-too-long",
+});
+
+/** The rules of ./agent-manifest.mjs. */
+export const AGENT_MANIFEST_RULES = Object.freeze({
+  field: "manifest.agent-field-invalid",
+  libraries: "manifest.agent-top-level-dependencies",
+  entrypoint: "manifest.agent-entrypoint",
+  graph: "manifest.agent-graph-not-in-package",
 });
 
 /** Does one of `entries` (`{ rel }`) lie at, or below, the path `p`? */
@@ -1329,7 +1410,8 @@ function parseCodeFile(ts, rel, text, label) {
   if (diag.length) {
     const d = diag[0];
     const { line, character } = sf.getLineAndCharacterOfPosition(d.start ?? 0);
-    throw new ScannerError(`${label} does not parse (${ts.flattenDiagnosticMessageText(d.messageText, " ")} at ${line + 1}:${character + 1}); the check fails closed`);
+    const failed = new ScannerError(`${label} does not parse (${ts.flattenDiagnosticMessageText(d.messageText, " ")} at ${line + 1}:${character + 1}); the check fails closed`);
+    throw Object.assign(failed, { file: label, line: line + 1 });
   }
   return sf;
 }
@@ -1509,16 +1591,21 @@ export function episodeWriteLines(rel, text, label = rel) {
  * ScannerError naming `label`.
  */
 export function uiImportSpecifiers(rel, text, label = rel) {
+  return [...uiImportLines(rel, text, label).keys()].sort();
+}
+
+/** The same specifiers, each with the first line that writes it. */
+function uiImportLines(rel, text, label) {
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, label);
-  const found = new Set();
+  const found = new Map();
   const visit = (node) => {
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
-      if (isUiSpecifier(node.moduleSpecifier.text)) found.add(node.moduleSpecifier.text);
+      if (isUiSpecifier(node.moduleSpecifier.text)) keepFirst(found, node.moduleSpecifier.text, lineOf(sf, node.moduleSpecifier));
     }
   };
   walkTree(ts, sf, visit);
-  return [...found].sort();
+  return found;
 }
 
 export const UI_IMPORT_RULES = Object.freeze({
@@ -1539,9 +1626,10 @@ export function uiImportFindings(pkg, files, readText) {
   loadTypeScriptParser();
   const found = [];
   for (const rel of files.filter(isUiImportFile).sort()) {
-    for (const spec of uiImportSpecifiers(rel, readText(rel))) {
+    const lines = uiImportLines(rel, readText(rel), rel);
+    for (const spec of [...lines.keys()].sort()) {
       // cinatra#5424: the item is the imported specifier as a JSON string (`imports[<specifier>]`); one finding per file and specifier.
-      found.push(finding(UI_IMPORT_RULES.uiImport, rel, `a package of kind ${kindLabel(pkg)} imports or re-exports the UI package ${JSON.stringify(spec)} (${rel} -> ${spec}). An agent, a skill or a workflow ships no screen: core draws an agent's HITL step from its declaration.`, `imports[${JSON.stringify(spec)}]`));
+      found.push(finding(UI_IMPORT_RULES.uiImport, rel, `a package of kind ${kindLabel(pkg)} imports or re-exports the UI package ${JSON.stringify(spec)} (${rel} -> ${spec}). An agent, a skill or a workflow ships no screen: core draws an agent's HITL step from its declaration.`, `imports[${JSON.stringify(spec)}]`, lines.get(spec)));
     }
   }
   return found;
@@ -1570,7 +1658,8 @@ const DISPATCH_ID = "@cinatra-ai/host:content-editor-dispatch";
 const DISPATCH_KEY = "contentEditorDispatch";
 const CHAT_ROUTES = ["/api/chat", "/api/assistants/chat"];
 
-function connectorWorkInFile(rel, text) {
+/** The rules the file breaks; `lines` gets the first line of each. */
+function connectorWorkInFile(rel, text, lines) {
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, rel);
   const literal = (node) => ts.isStringLiteralLike(node) ? node.getText(sf).slice(1, -1) : undefined;
@@ -1585,10 +1674,12 @@ function connectorWorkInFile(rel, text) {
     const value = literal(node);
     if (value === DISPATCH_ID || (ts.isIdentifier(node) ? node.getText(sf) : value) === DISPATCH_KEY) {
       found.add(CONNECTOR_WORK_RULES.startsAgent);
+      keepFirst(lines, CONNECTOR_WORK_RULES.startsAgent, lineOf(sf, node));
     }
     if (ts.isCallExpression(node) && node.arguments.length &&
       CHAT_ROUTES.includes(literal(unwrap(node.arguments[0]))) && isFetch(unwrap(node.expression))) {
       found.add(CONNECTOR_WORK_RULES.callsChatRoute);
+      keepFirst(lines, CONNECTOR_WORK_RULES.callsChatRoute, lineOf(sf, unwrap(node.arguments[0])));
     }
   };
   walkTree(ts, sf, visit);
@@ -1603,11 +1694,12 @@ export function connectorWorkFindings(pkg, files, readText) {
     const text = readText(rel);
     // Only files that spell a capability or a chat path need the parser.
     if (!text.includes(DISPATCH_ID) && !text.includes(DISPATCH_KEY) && !CHAT_ROUTES.some((route) => text.includes(route))) continue;
-    for (const rule of connectorWorkInFile(rel, text)) {
+    const lines = new Map();
+    for (const rule of connectorWorkInFile(rel, text, lines)) {
       const detail = rule === CONNECTOR_WORK_RULES.startsAgent
         ? "This file references content editor dispatch. Leave agent starts to the platform."
         : "This file calls a chat route with fetch. Leave chat calls to an agent or the platform.";
-      found.push(finding(rule, rel, detail));
+      found.push(finding(rule, rel, detail, undefined, lines.get(rule)));
     }
   }
   return found;
@@ -1775,21 +1867,28 @@ export function programFileInAgentFindings(pkg, shipped) {
     .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
 
-/** The rules of a flow document the app refuses at an installation, by the code it shows (./agent-flow.mjs, ./agent-flow-inputs.mjs, ./agent-flow-review.mjs). */
+/**
+ * The rules of a flow document, by the code the app shows: those it refuses at an installation
+ * (./agent-flow.mjs, ./agent-flow-inputs.mjs, ./agent-flow-review.mjs) and those it refuses only
+ * where an agent is written (./agent-flow-model-steps.mjs).
+ */
 export const AGENT_FLOW_RULES = Object.freeze({
   "visible_input_setup_omission": "flow.visible-input-not-asked",
+  "OAS-RUNTIME-006": "flow.model-step-without-model",
+  "OAS-RUNTIME-007": "flow.model-step-without-toolboxes",
   "OAS-RUNTIME-013": "flow.review-targets-not-supplied",
+  "OAS-RUNTIME-015": "flow.step-tools-invalid",
   "OAS-RUNTIME-016": "flow.model-step-not-read",
   "OAS-RUNTIME-017": "flow.environment-placeholder",
   "OAS-RUNTIME-018": "flow.catch-node-or-reserved-name",
 });
 
 /**
- * What the app refuses in the flow document of an agent package (cinatra#7020),
- * as warnings: the installation still refuses it by the same functions. A
- * package of another kind, one without the document (an assistant) and a
- * document that is no JSON object give nothing here; the manifest rules judge
- * those. A finding of one component names its place as `item`.
+ * What the app refuses in the flow document of an agent package, as warnings: at an
+ * installation (cinatra#7020), or only where an agent is written (cinatra#7021), by the
+ * same functions. A package of another kind, one without the document (an
+ * assistant) and a document that is no JSON object give nothing here; the manifest
+ * rules judge those. A finding of one component names its place as `item`.
  * @param {any} pkg
  * @param {readonly string[]} files
  * @param {(rel: string) => string} readText
@@ -1809,24 +1908,99 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
     if (document === null || typeof document !== "object" || Array.isArray(document)) return [];
     // The placeholders of the file's text and of the parsed document, as the compile reads both: a
     // repeated key leaves its first value in the text only, a JSON escape shows its name when parsed.
-    const refused = [
-      ...visibleInputFindings(document, String(pkg.name)),
+    const atInstall = [
+      ...visibleInputFindings(document, textOrEmpty(pkg.name)),
       ...reviewTargetFindings(document),
       ...modelStepPlaceFindings(document),
-      ...environmentPlaceholderFindings([text, document], String(pkg.name)),
+      ...environmentPlaceholderFindings([text, document], textOrEmpty(pkg.name)),
       ...authoredCatchFindings(document),
+    ];
+    const whereWritten = [
+      ...scanForCinatraLlmInSource(document),
+      ...scanForToolboxIdsInSource(document),
+      ...scanForStepToolDeclarations(document),
+    ];
+    const refused = [
+      ...atInstall.map((f) => ({ ...f, by: "An installation refuses this flow" })),
+      ...whereWritten.map((f) => ({ ...f, by: "The application refuses this flow when an agent is written or changed there" })),
     ].map((f) => ({
-      ...finding(AGENT_FLOW_RULES[f.code], rel, `An installation refuses this flow (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location),
+      ...finding(AGENT_FLOW_RULES[f.code], rel, `${f.by} (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location),
       severity: "advisory",
     }));
-    return [...refused, ...needFindings(pkg.cinatra.llmRequirements, document, rules)];
+    const unread = templateTextDataPlaces(document).map((place) => ({
+      ...finding(
+        LLM_NEED_RULES.dataAsText,
+        rel,
+        `The data at ${place} is written as a text with a sign of a template ({{, {% or {#), so a need for a model that it states is not read. ` +
+          "Write the data as an object, with the provider and the capability in cinatra_llm written out; a template can stand in its other values.",
+        place,
+      ),
+      severity: "advisory",
+    }));
+    return [...refused, ...unread, ...needFindings(pkg.cinatra.llmRequirements, document, rules)];
   });
 }
 
-/** The rules that compare `cinatra.llmRequirements` with the flow (cinatra#7022). */
+/** The rules on the review and publish steps of a flow (cinatra#7909; scripts/audit/lifecycle-content-gate.md says what each reads). */
+export const FLOW_STEP_RULES = Object.freeze({
+  definedTwice: "flow.name-defined-twice",
+  listRow: "flow.publish-list-row",
+  returns: "flow.step-reached-again",
+  pairs: "flow.two-steps-of-one-kind",
+  withoutItem: "flow.publish-step-without-item",
+});
+/** Core's file with what is recorded for a package, each step with its reason. A caller hands its content over. */
+export const FLOW_RECORDED_REL = "scripts/audit/lifecycle-content-gate.recorded.json";
+export { readRecorded } from "./agent-flow-recorded.mjs";
+
+/**
+ * What the review and publish steps of a package's flow files break and `recorded`, the list of
+ * FLOW_RECORDED_REL as `readRecorded` gives it without a problem, does not hold for this package and file. Without `recorded` nothing is known to be
+ * recorded, so the findings are warnings, except a name with two definitions, which cannot be recorded. A file that is no JSON, or whose root is
+ * no Flow, gives nothing here. An entry that matches nothing is no finding: the package may be ahead
+ * of core's pin of it, and core's own check fails such an entry.
+ */
+export function flowStepFindings(pkg, files, readText, recorded = null) {
+  const found = files.filter((rel) => FLOW_FILE_RE.test(rel)).sort().flatMap((rel) => {
+    let flow;
+    try {
+      flow = JSON.parse(readText(rel));
+    } catch (err) {
+      if (err instanceof SyntaxError) return [];
+      throw err;
+    }
+    if (!isPlainObject(flow) || flow.component_type !== "Flow") return [];
+    const listed = (part) => (recorded?.[part] ?? []).filter((e) => e.pack === pkg.name && e.file === rel);
+    const { twice, returns, pairs } = readSteps(flow);
+    const out = twice.map((name) => finding(FLOW_STEP_RULES.definedTwice, rel, `the name ${name} is defined twice; give each its own name.`, `name[${name}]`));
+    const rows = listRows(flow);
+    const known = listed("flows")[0]?.count ?? 0;
+    if (rows > known) {
+      out.push(finding(FLOW_STEP_RULES.listRow, rel, `the flow gives the publish card ${rows} rows of kind "list" (${known} recorded). An agent files an item and gives the card that item: a publish row of kind "artifacts".`));
+    }
+    for (const step of returns) {
+      if (listed("returns").some((e) => e.step === step)) continue;
+      out.push(finding(FLOW_STEP_RULES.returns, rel, `one run can reach the review or publish step ${step} more than once. One item gets one review and one publish card, in one whole revision. When the flow has to come back, for example with a new revision after a refusal, the change of core that pins this commit records the step, with an issue and the reason, under "returns" in ${FLOW_RECORDED_REL}.`, `returns[${step}]`));
+    }
+    for (const { first, second } of pairs) {
+      if (listed("pairs").some((e) => e.first === first && e.second === second)) continue;
+      out.push(finding(FLOW_STEP_RULES.pairs, rel, `one run can pass both ${first} and ${second}, two review steps or two publish steps. One item gets one of each, never one for each part. When they are not two parts of one item, the change of core that pins this commit records the pair, with an issue and what each of them carries, under "pairs" in ${FLOW_RECORDED_REL}.`, `pairs[${first}, then ${second}]`));
+    }
+    for (const step of stepsWithoutItem(flow)) {
+      if (listed("withoutItem").some((e) => e.step === step)) continue;
+      out.push(finding(FLOW_STEP_RULES.withoutItem, rel, `the publish step ${step} shows no item. File the item and give the step a publish row of kind "artifacts" with it. When the step releases no item, the change of core that pins this commit records it, with an issue and the reason, under "withoutItem" in ${FLOW_RECORDED_REL}.`, `withoutItem[${step}]`));
+    }
+    return out;
+  });
+  if (recorded !== null) return found;
+  return found.map((f) => f.rule === FLOW_STEP_RULES.definedTwice ? f : ({ ...f, detail: `${f.detail} This is a warning, because core's recorded exceptions are not at hand here. Core refuses it when it pins this commit, unless it is recorded.`, severity: "advisory" }));
+}
+
+/** The rules that compare `cinatra.llmRequirements` with the flow, and the one for step data that is not read for it (cinatra#7022). */
 export const LLM_NEED_RULES = Object.freeze({
   missing: "manifest.agent-llm-requirements-missing",
   differs: "manifest.agent-llm-requirements-differs",
+  dataAsText: "flow.model-step-data-as-text",
 });
 
 /**
@@ -2355,8 +2529,13 @@ export function connectorSkillFindings(pkg, files) {
 //     `peerDependencies`;
 //   - a static `import` or `export ... from` of a library or a subpath of it,
 //     unless the declaration or every name in it is marked `type`;
+//   - the same loaded with `import()`, its name written as one plain string, also
+//     with brackets or a type around it (`import("x" as const)`);
 //   - an address with one of the hosts: a string that is an address as a whole,
 //     or a template that begins with one (http, https, ws, wss);
+//   - one of the hosts as the whole text of a string (`hostname: "api.example.com"`),
+//     but for a word without a dot (`localhost`) and a host of digits and dots only. A
+//     provider's hosts are still learned from its addresses only;
 //   - a string that is as a whole one of MODEL_SERVICES.
 // What is gone when the code runs is no use and passes: a comment, a type, an
 // import or an export of types only, a name marked `type` in a mixed list, and
@@ -2364,15 +2543,17 @@ export function connectorSkillFindings(pkg, files) {
 // method or constructor without a body (an overload). So do the name of a class
 // field without a value, in quotes or in brackets, and the plain quoted value of
 // an attribute of a page element (a link).
-// NEXT STAGE: a library or host that no pinned provider names, so also a
-// provider whose host stands only inside its library; libraries and hosts in an
-// extension's own repository and at the installation; `import()`, `require()`,
-// `import x = require()`, `createRequire`, an alias in the dependencies; a host written without its
-// scheme, with a blank in it, or put together from parts; an address in JSON or
+// `require(...)` is not read by this rule; extension packages are ES modules.
+// NEXT STAGE: a library or host that no pinned provider names; libraries and hosts in an
+// extension's own repository and at the installation; an alias in the
+// dependencies; a host with a blank in it, or put together from parts, or
+// without its scheme in other letters or with more text beside it; an address in JSON or
 // another field of the manifest; code of a bundled package, of an unpublished file
 // outside `src/` that other code loads, or of a file that `main`, `bin`, `browser`
 // or `serverEntry` names and `files` leaves out; a service id taken from a constant of the SDK.
-// LIMITS: in one package alone, a service spelled with an escape in its string;
+// LIMITS: an address that no provider writes in its own code cannot be learned (one
+// pinned provider has its address only inside its library); `import()` of a name that stands in a constant or is put together from
+// parts; in one package alone, a service spelled with an escape in its string;
 // every address in a provider's code counts as its host, also one that
 // is no model's; an address that is a setting; the model of a connected MCP
 // client; instruction text in code, which the review judges; a connector that
@@ -2399,10 +2580,10 @@ function addressHostOf(text) {
   return /^(?:https?|wss?):\/\/\S+$/i.test(text) && URL.canParse(text) ? new URL(text).hostname : undefined;
 }
 
-/** What the code file `rel` uses: `modules` it imports as a value, `hosts` of its addresses, `services` of the host that reach a model. */
+/** What the code file `rel` uses: `modules` it imports as a value or loads with `import()`, `hosts` of its addresses, `texts` it writes as a string of their own, `services` of the host that reach a model; each with the first line that writes it. */
 function modelUses(rel, text) {
   const ts = loadTypeScriptParser();
-  const uses = { modules: new Set(), hosts: new Set(), services: new Set() };
+  const uses = { modules: new Map(), hosts: new Map(), texts: new Map(), services: new Map() };
   const typesOnly = (node) => {
     const clause = ts.isImportDeclaration(node) ? node.importClause : node;
     if (!clause) return false;
@@ -2427,7 +2608,8 @@ function modelUses(rel, text) {
     return ts.isStringLiteralLike(name);
   };
   // A list of its own, no recursion: a packed file joins thousands of calls in one expression, each one level deeper.
-  const open = [parseCodeFile(ts, rel, text, rel)];
+  const sf = parseCodeFile(ts, rel, text, rel);
+  const open = [sf];
   const add = (node) => void open.push(node);
   while (open.length > 0) {
     const node = open.pop();
@@ -2438,11 +2620,16 @@ function modelUses(rel, text) {
     }
     if (node.parent && isEmptyFieldName(node)) continue;
     if (ts.isJsxAttribute(node) && node.initializer && ts.isStringLiteral(node.initializer)) continue;
-    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) uses.modules.add(node.moduleSpecifier.text);
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) keepFirst(uses.modules, node.moduleSpecifier.text, lineOf(sf, node.moduleSpecifier));
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      const name = unwrapped(ts, node.arguments[0]);
+      if (name && ts.isStringLiteralLike(name)) keepFirst(uses.modules, name.text, lineOf(sf, name));
+    }
     if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node)) {
       const host = addressHostOf(node.text);
-      if (host) uses.hosts.add(host);
-      if (ts.isStringLiteralLike(node) && MODEL_SERVICES.includes(node.text)) uses.services.add(node.text);
+      if (host) keepFirst(uses.hosts, host, lineOf(sf, node));
+      if (ts.isStringLiteralLike(node)) keepFirst(uses.texts, node.text, lineOf(sf, node));
+      if (ts.isStringLiteralLike(node) && MODEL_SERVICES.includes(node.text)) keepFirst(uses.services, node.text, lineOf(sf, node));
     }
     ts.forEachChild(node, add);
   }
@@ -2454,15 +2641,16 @@ export function modelFactsOf(pkg, files, readText) {
   if (!declaresModelProvider(pkg)) return NO_MODEL_FACTS;
   const declared = pkg.cinatra.serverExternalPackages;
   const dependsOn = (name) => MODEL_DEPENDENCY_FIELDS.some((field) => isPlainObject(pkg[field]) && hasOwn(pkg[field], name));
-  const hosts = modelRuleFiles(pkg, files).flatMap((rel) => [...modelUses(rel, readText(rel)).hosts]);
-  return { libraries: Array.isArray(declared) ? declared.filter(dependsOn) : [], hosts: [...new Set(hosts)].sort() };
+  const hosts = modelRuleFiles(pkg, files).flatMap((rel) => [...modelUses(rel, readText(rel)).hosts.keys()]);
+  const libraries = Array.isArray(declared) ? declared.map(textOrEmpty).filter((name) => name !== "" && dependsOn(name)) : [];
+  return { libraries, hosts: [...new Set(hosts)].sort() };
 }
 
 /** RULE: a connector that declares no model provider asks no model. `facts` are given, also empty ones, when all connectors stand together; without them one package is read alone, and only for the host's services. */
 export function connectorModelFindings(pkg, files, readText, facts) {
   if (kindOf(pkg) !== CONNECTOR_KIND || declaresModelProvider(pkg)) return [];
-  const refused = (file, what, item) =>
-    finding(MORE_ROLE_RULES.connectorModel, file, `this connector ${what}, with which a model is asked. Work that needs a model is done by an agent with a skill; only a connector that declares cinatra.llmProvider is the connection to one.`, item);
+  const refused = (file, what, item, line) =>
+    finding(MORE_ROLE_RULES.connectorModel, file, `this connector ${what}, with which a model is asked. Work that needs a model is done by an agent with a skill; only a connector that declares cinatra.llmProvider is the connection to one.`, item, line);
   const together = facts !== undefined;
   const { libraries, hosts } = facts ?? NO_MODEL_FACTS;
   const found = [];
@@ -2477,12 +2665,21 @@ export function connectorModelFindings(pkg, files, readText, facts) {
     const text = readText(rel);
     if (!mayUse(text)) continue;
     const uses = modelUses(rel, text);
+    // The first line that writes the host, in an address or as a string of its own.
+    const hostLine = (host) => Math.min(uses.hosts.get(host) ?? Infinity, (host.includes(".") && !/^[\d.]+$/.test(host) && uses.texts.get(host)) || Infinity);
+    // The first line that loads the library or one of its subpaths.
+    // A loop, not a spread into Math.min: the package decides how many specifiers there are.
+    const libraryLine = (name) => {
+      let first = Infinity;
+      for (const [spec, line] of uses.modules) if (line < first && (spec === name || spec.startsWith(`${name}/`))) first = line;
+      return first;
+    };
     const items = [
-      ...libraries.filter((name) => [...uses.modules].some((spec) => spec === name || spec.startsWith(`${name}/`))).map((name) => `library ${name}`),
-      ...hosts.filter((host) => uses.hosts.has(host)).map((host) => `host ${host}`),
-      ...[...uses.services].map((id) => `service ${id}`),
+      ...libraries.map((name) => [`library ${name}`, libraryLine(name)]).filter(([, line]) => line !== Infinity),
+      ...hosts.map((host) => [`host ${host}`, hostLine(host)]).filter(([, line]) => line !== Infinity),
+      ...[...uses.services].map(([id, line]) => [`service ${id}`, line]),
     ];
-    for (const item of items.sort()) found.push(refused(rel, `uses the ${item}`, item));
+    for (const [item, line] of items.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) found.push(refused(rel, `uses the ${item}`, item, line));
   }
   return found;
 }
@@ -2725,7 +2922,7 @@ function refusedRegistrations(rel, text, readImported) {
 export function assistantChatFindings(pkg, files, readText) {
   const mark = assistantMarkOf(pkg, files, readText);
   if (mark === null) return [];
-  const refused = (rule, file, what, reason, item) => finding(rule, file, `This package is an assistant (${mark}) and ${what}: ${reason}. ${CHAT_IS_CORES}`, item);
+  const refused = (rule, file, what, reason, item, line) => finding(rule, file, `This package is an assistant (${mark}) and ${what}: ${reason}. ${CHAT_IS_CORES}`, item, line);
   const { requestedHostPorts: ports, views } = pkg.cinatra;
   const found = [];
   if (!absent(views)) found.push(refused(ASSISTANT_RULES.manifestField, "package.json", "declares cinatra.views", VIEWS_REASON, "cinatra.views"));
@@ -2744,7 +2941,7 @@ export function assistantChatFindings(pkg, files, readText) {
       return target !== null && CODE_FILE_RE.test(target) ? { rel: target, text: readText(target) } : null;
     };
     const uses = new Map(refusedRegistrations(rel, readText(rel), readImported).reverse().map(({ id, line }) => [id, line]));
-    for (const [id, line] of uses) found.push(refused(ASSISTANT_RULES.provider, rel, `registers the capability ${id} (line ${line})`, ASSISTANT_REFUSED_PROVIDERS[id], id));
+    for (const [id, line] of uses) found.push(refused(ASSISTANT_RULES.provider, rel, `registers the capability ${id} (line ${line})`, ASSISTANT_REFUSED_PROVIDERS[id], id, line));
   }
   return found;
 }
@@ -2804,11 +3001,16 @@ export const SHARING_PANELS_RULES = Object.freeze({
  * not parse is a ScannerError naming `label`.
  */
 export function moduleSpecifiers(rel, text, label = rel) {
+  return [...moduleSpecifierLines(rel, text, label).keys()].sort();
+}
+
+/** The same specifiers, each with the first line that writes it. */
+function moduleSpecifierLines(rel, text, label) {
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, label);
-  const found = new Set();
+  const found = new Map();
   const take = (node) => {
-    if (node && ts.isStringLiteralLike(node)) found.add(node.text);
+    if (node && ts.isStringLiteralLike(node)) keepFirst(found, node.text, lineOf(sf, node));
   };
   const isRequire = (callee) =>
     (ts.isIdentifier(callee) && callee.text === "require") ||
@@ -2820,7 +3022,7 @@ export function moduleSpecifiers(rel, text, label = rel) {
     else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) take(node.argument.literal);
   };
   walkTree(ts, sf, visit);
-  return [...found].sort();
+  return found;
 }
 
 /**
@@ -2876,7 +3078,8 @@ export function ruleNamesInCode(rel, text) {
  * parsed; one that holds one is parsed, and only a parsed specifier is a
  * finding, compared after `normalizedModuleSpecifier`. One finding per file
  * and specifier, its `file` `<path> -> <specifier>` (the specifier as written),
- * so each crossing has a key of its own in the known-findings list.
+ * so each crossing has a key of its own in the known-findings list;
+ * `sourceFile` is the path alone.
  */
 export function sharingPanelsImportFindings(pkg, files, readText, specifiers) {
   if (!Array.isArray(specifiers) || specifiers.length === 0) return [];
@@ -2885,9 +3088,10 @@ export function sharingPanelsImportFindings(pkg, files, readText, specifiers) {
   for (const rel of files.filter(isUiImportFile).sort()) {
     const text = readText(rel);
     if (!specifiers.some((s) => text.includes(s))) continue;
-    for (const spec of moduleSpecifiers(rel, text)) {
+    const lines = moduleSpecifierLines(rel, text, rel);
+    for (const spec of [...lines.keys()].sort()) {
       if (!wanted.has(normalizedModuleSpecifier(spec))) continue;
-      found.push(finding(SHARING_PANELS_RULES.sharingPanelsImport, `${rel} -> ${spec}`, `a package of kind ${kindLabel(pkg)} imports the sharing panels ${JSON.stringify(spec)} (${rel}). The application draws a connector's Sharing tab; an extension package draws no Sharing page of its own.`));
+      found.push({ ...finding(SHARING_PANELS_RULES.sharingPanelsImport, `${rel} -> ${spec}`, `a package of kind ${kindLabel(pkg)} imports the sharing panels ${JSON.stringify(spec)} (${rel}). The application draws a connector's Sharing tab; an extension package draws no Sharing page of its own.`, undefined, lines.get(spec)), sourceFile: rel });
     }
   }
   return found;
@@ -3003,7 +3207,7 @@ function loaderExportsTarget(exportsMap, key) {
   return typeof target === "string" && target.startsWith("./") ? target : null;
 }
 
-/** `cinatra.serverEntry` as the loader resolves it: `{ rel }` (a path of the package), `{ problem }`, or null without one. */
+/** `cinatra.serverEntry` as the loader resolves it: `{ rel, written }` (a path of the package, and as the manifest writes it), `{ problem }`, or null without one. */
 export function declaredServerEntry(pkg) {
   const entry = pkg.cinatra?.serverEntry;
   if (absent(entry)) return null;
@@ -3013,7 +3217,7 @@ export function declaredServerEntry(pkg) {
   if (target === null) return { problem: 'its exports key has no target the loader takes (a "./" path, or one under import, default or require)' };
   const rel = target.replace(/^\.\//, "");
   if (rel.startsWith("/") || rel.split(/[\\/]/).includes("..")) return { problem: `${JSON.stringify(target)} leaves the package` };
-  return { rel: normalizePackagePath(rel) };
+  return { rel: normalizePackagePath(rel), written: target };
 }
 
 /** A relative path without `.` and empty parts, `..` applied; null when it leaves the package. */
@@ -3172,30 +3376,49 @@ export function sdkCopyFindings(pkg, shipped, roleFiles = shipped) {
  * The specifiers `text` (the code file `rel`) loads at run time: an import or
  * re-export that is not type-only as a whole (`import { type X }` still loads
  * the module), `import x = require()`, `import()` and `require()`.
+ * What stands around the name of an `import()` or `require()` (brackets, a type, `!`) is taken off.
+ * Without `byRequire` only what is loaded as an import: neither `require()` in both its
+ * forms, nor the static imports of a `.cts` file, which TypeScript builds into calls of it.
  */
-export function runtimeModuleSpecifiers(rel, text) {
+export function runtimeModuleSpecifiers(rel, text, options) {
+  return [...runtimeModuleLines(rel, text, options).keys()].sort();
+}
+
+/** The same specifiers, each with the first line that loads it. */
+function runtimeModuleLines(rel, text, { byRequire = true } = {}) {
   const ts = loadTypeScriptParser();
-  const found = new Set();
-  const take = (node) => {
-    if (node && ts.isStringLiteralLike(node)) found.add(node.text);
+  const sf = parseCodeFile(ts, rel, text, rel);
+  const found = new Map();
+  const take = (written) => {
+    const node = unwrapped(ts, written);
+    if (node && ts.isStringLiteralLike(node)) keepFirst(found, node.text, lineOf(sf, node));
   };
+  const staticallyRead = byRequire || !/\.cts$/i.test(rel);
   const isRequire = (callee) =>
     (ts.isIdentifier(callee) && callee.text === "require") ||
     (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "module" && callee.name.text === "require");
   const visit = (node) => {
     if (ts.isImportDeclaration(node)) {
-      if (!node.importClause?.isTypeOnly) take(node.moduleSpecifier);
+      if (staticallyRead && !node.importClause?.isTypeOnly) take(node.moduleSpecifier);
     } else if (ts.isExportDeclaration(node)) {
-      if (!node.isTypeOnly) take(node.moduleSpecifier);
+      if (staticallyRead && !node.isTypeOnly) take(node.moduleSpecifier);
     } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
-      if (!node.isTypeOnly) take(node.moduleReference.expression);
-    } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || isRequire(node.expression))) take(node.arguments[0]);
+      if (byRequire && !node.isTypeOnly) take(node.moduleReference.expression);
+    } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (byRequire && isRequire(node.expression)))) take(node.arguments[0]);
   };
-  walkTree(ts, parseCodeFile(ts, rel, text, rel), visit);
-  return [...found].sort();
+  walkTree(ts, sf, visit);
+  return found;
 }
 
 const RUNTIME_EXTENSIONS = Object.freeze([".ts", ".tsx", ".mts", ".cts", ".mjs", ".cjs", ".js", ".jsx"]);
+
+/** The first file that is tried for `path`, or null. With `anyCapitals` the ending of a built file counts in capitals too. */
+function fileTried(files, path, { anyCapitals = false } = {}) {
+  // A TypeScript source names the built file: `./x.js` is `./x.ts` or `./x.tsx` before the build.
+  const built = anyCapitals ? path.replace(/\.[mc]?jsx?$/i, (ending) => ending.toLowerCase()) : path;
+  const sources = /\.[mc]?jsx?$/.test(built) ? [built.replace(/js(x?)$/, "ts$1"), built.replace(/js$/, "tsx")] : [];
+  return [path, ...sources, ...RUNTIME_EXTENSIONS.map((ext) => path + ext), ...RUNTIME_EXTENSIONS.map((ext) => `${path}/index${ext}`)].find((p) => files.has(p)) ?? null;
+}
 
 /** The file of the package a specifier of `from` loads, or null: a relative path, or the package's own name through `exports`. */
 function packageFileOf(pkg, files, from, spec) {
@@ -3206,9 +3429,52 @@ function packageFileOf(pkg, files, from, spec) {
     path = target === null ? null : normalizePackagePath(target);
   }
   if (path === null) return null;
-  // A TypeScript source names the built file: `./x.js` is `./x.ts` or `./x.tsx` before the build.
-  const sources = /\.[mc]?jsx?$/.test(path) ? [path.replace(/js(x?)$/, "ts$1"), path.replace(/js$/, "tsx")] : [];
-  return [path, ...sources, ...RUNTIME_EXTENSIONS.map((ext) => path + ext), ...RUNTIME_EXTENSIONS.map((ext) => `${path}/index${ext}`)].find((p) => files.has(p)) ?? null;
+  return fileTried(files, path);
+}
+
+/**
+ * The path in the package that a file `from` imports by the relative name `spec`, or null. The name
+ * is an address, as Node reads it. The path of a folder is "" or ends in "/".
+ */
+function importedPath(from, spec) {
+  if (!/^\.\.?(\/|$)/.test(spec)) return null;
+  // The folders of `from` are names on a disk, so they are encoded for the address.
+  const address = new URL(spec, `file://${PACKAGE_FOLDER}${from.split("/").map(encodeURIComponent).join("/")}`).pathname;
+  if (!address.startsWith(PACKAGE_FOLDER) || /%2f|%5c/i.test(address)) return null;
+  try {
+    return decodeURIComponent(address.slice(PACKAGE_FOLDER.length)).replace(/\/{2,}/g, "/").replace(/^\//, "");
+  } catch {
+    return null; // a "%" that is no code of a character
+  }
+}
+
+/** The file that an imported `path` leads to, or null. `files` answers `has(path)`; `options` as in `fileTried`. */
+export function importedFile(files, path, options) {
+  // A folder is asked for its index file, and no file beside the folder.
+  if (path === "" || path.endsWith("/")) return RUNTIME_EXTENSIONS.map((ext) => `${path}index${ext}`).find((p) => files.has(p)) ?? null;
+  return fileTried(files, path, options);
+}
+
+/**
+ * What the files `start` import by a relative name, followed through the package's own code files: each
+ * `spec` of a file `rel`, and the `path` in the package it names. `filesAt(path)` gives the files that are
+ * read there. Each file stands under the name `as` that it should have: its own imports are looked up from that name.
+ * No file below node_modules is read. `require()` is not read.
+ */
+export function* serverEntryImports(start, filesAt, readText) {
+  const queue = new Map();
+  const follow = (files) => {
+    for (const { rel, as } of files) if (CODE_FILE_RE.test(rel) && !rel.split("/").includes("node_modules")) queue.set(JSON.stringify([rel, as]), { rel, as });
+  };
+  follow(start);
+  for (const { rel, as } of queue.values()) {
+    for (const spec of runtimeModuleSpecifiers(rel, readText(rel), { byRequire: false })) {
+      const path = importedPath(as, spec);
+      if (path === null) continue;
+      yield { rel, spec, path };
+      follow(filesAt(path));
+    }
+  }
 }
 
 /** RULE: no file the server entry loads at run time, followed through the package's own files, imports a host peer as a value. */
@@ -3220,9 +3486,10 @@ export function hostPeerValueImportFindings(pkg, files, readText) {
   const found = [];
   for (const rel of queue) {
     if (!CODE_FILE_RE.test(rel)) continue;
-    for (const spec of runtimeModuleSpecifiers(rel, readText(rel))) {
+    const lines = runtimeModuleLines(rel, readText(rel));
+    for (const spec of [...lines.keys()].sort()) {
       if (HOST_PEER_PACKAGES.some((p) => spec === p || spec.startsWith(`${p}/`))) {
-        found.push(finding(MANIFEST_SHAPE_RULES.hostPeerValueImport, rel, `${rel} loads ${spec} at run time, from the server entry. The host keeps this package to itself: import types only ("import type"), and take values from the register context.`, spec));
+        found.push(finding(MANIFEST_SHAPE_RULES.hostPeerValueImport, rel, `${rel} loads ${spec} at run time, from the server entry. The host keeps this package to itself: import types only ("import type"), and take values from the register context.`, spec, lines.get(spec)));
       }
       const next = packageFileOf(pkg, all, rel, spec);
       if (next !== null && !queue.includes(next)) queue.push(next);
@@ -3756,7 +4023,7 @@ export function validateArtifactObjectTypeClaims(packageName, cinatra) {
   const claims =
     artifact && typeof artifact === "object" ? artifact.objectTypes : undefined;
   if (claims === undefined) return errors;
-  const p = (msg) => `${packageName}: ${msg}`;
+  const p = (msg) => `${textOrEmpty(packageName)}: ${msg}`;
   if (!Array.isArray(claims) || claims.length === 0) {
     return [p("cinatra.artifact.objectTypes must be a non-empty array of claim entries")];
   }
@@ -3935,7 +4202,7 @@ export function candidateFile(tree, relNoExt) {
 export const DEFAULT_SCOPE_DIRS = ["src", "cinatra"];
 
 export function isInScope(relPath, filesField) {
-  const entries = Array.isArray(filesField) && filesField.length > 0 ? filesField : DEFAULT_SCOPE_DIRS;
+  const entries = (Array.isArray(filesField) && filesField.length > 0 ? filesField : DEFAULT_SCOPE_DIRS).map(textOrEmpty);
   // npm's `files` glob entries tolerate a trailing slash on a directory
   // entry ("src/__tests__/" === "src/__tests__") — strip it before matching,
   // or a trailing-slash negation silently fails to exclude anything (found
@@ -4706,7 +4973,7 @@ function checkArtifactUiRenderers(tree, pkg, renderers, rules) {
             detail:
               `${at} declares a display but the package declares NO "exports" subpath map — an artifact extension ` +
               `publishes its display through its OWN exports, so a consumer imports ` +
-              `"${pkg.name}/${generatorExportsKeyForEntry(renderer.entry).slice(2)}" rather than a deep internal path the ` +
+              `"${textOrEmpty(pkg.name)}/${generatorExportsKeyForEntry(renderer.entry).slice(2)}" rather than a deep internal path the ` +
               `host has to keep alive with a per-extension alias. Add ` +
               `"exports": { "${generatorExportsKeyForEntry(renderer.entry)}": "${renderer.entry}" }.`,
           });
@@ -5685,7 +5952,7 @@ export function applyConnectorKnownFindingsFloor(pkg, findings, CONNECTOR_KNOWN_
   }
   const seenKeys = new Set();
   for (const f of findings) {
-    const floorKey = `${pkg.name}:${f.file}:${f.rule}`;
+    const floorKey = `${textOrEmpty(pkg.name)}:${f.file}:${f.rule}`;
     const hard = f.severity !== "advisory" && f.severity !== "info";
     if (hard && KNOWN_FINDINGS_FLOOR_RULES.has(f.rule) && Object.prototype.hasOwnProperty.call(CONNECTOR_KNOWN_FINDINGS_FLOOR, floorKey)) {
       seenKeys.add(floorKey);
@@ -5694,7 +5961,7 @@ export function applyConnectorKnownFindingsFloor(pkg, findings, CONNECTOR_KNOWN_
       out.findings.push(f);
     }
   }
-  const prefix = `${pkg.name}:`;
+  const prefix = `${textOrEmpty(pkg.name)}:`;
   for (const key of Object.keys(CONNECTOR_KNOWN_FINDINGS_FLOOR)) {
     if (!key.startsWith(prefix) || seenKeys.has(key)) continue;
     const rest = key.slice(prefix.length);
@@ -5730,7 +5997,8 @@ export function findingKey(f) {
 export function partitionAgainstBaseline(pkgName, findings, baseline, strict, BASELINE_REL) {
   const advisory = findings.filter((f) => f.severity === "advisory" || f.severity === "info");
   const hard = findings.filter((f) => !advisory.includes(f));
-  const recorded = Object.prototype.hasOwnProperty.call(baseline, pkgName) ? baseline[pkgName] : {};
+  const name = textOrEmpty(pkgName);
+  const recorded = hasOwn(baseline, name) ? baseline[name] : {};
   const blocking = [];
   const known = [];
   const matched = new Set();

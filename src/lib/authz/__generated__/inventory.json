@@ -148,6 +148,11 @@
       "road": "mcp"
     },
     {
+      "primitiveName": "agent_run_trigger_list",
+      "file": "packages/agents/src/mcp/schemas.ts",
+      "road": "mcp"
+    },
+    {
       "primitiveName": "agent_run_trigger_set",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp"
@@ -291,6 +296,26 @@
       "primitiveName": "artifact_content_read",
       "file": "src/lib/extension-scoped-tools.ts",
       "road": "passthrough"
+    },
+    {
+      "primitiveName": "artifact_creation_request_edit",
+      "file": "packages/agents/src/mcp/extension-creation-request-handlers.ts",
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "artifact_creation_request_get",
+      "file": "packages/agents/src/mcp/extension-creation-request-handlers.ts",
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "artifact_creation_request_list",
+      "file": "packages/agents/src/mcp/extension-creation-request-handlers.ts",
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "artifact_creation_request_propose",
+      "file": "packages/agents/src/mcp/extension-creation-request-handlers.ts",
+      "road": "mcp"
     },
     {
       "primitiveName": "artifact_extension_get",
@@ -880,6 +905,26 @@
     {
       "primitiveName": "schedule_proposal_render",
       "file": "src/lib/lifecycle/schedule-proposal-mcp.ts",
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "skill_creation_request_edit",
+      "file": "packages/agents/src/mcp/extension-creation-request-handlers.ts",
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "skill_creation_request_get",
+      "file": "packages/agents/src/mcp/extension-creation-request-handlers.ts",
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "skill_creation_request_list",
+      "file": "packages/agents/src/mcp/extension-creation-request-handlers.ts",
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "skill_creation_request_propose",
+      "file": "packages/agents/src/mcp/extension-creation-request-handlers.ts",
       "road": "mcp"
     },
     {

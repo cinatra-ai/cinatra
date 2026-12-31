@@ -2489,6 +2489,14 @@
   border-color: var(--line);
 }
 
+/* The switch row of the menu behind the plus of the prompt field (cinatra#8745):
+   its words start in line with the words beside an icon, 28px in this theme.
+   The class comes from the call site (`pl-8`), so this rule sits outside the
+   layers. */
+[data-theme="retro"] [data-slot="dropdown-menu-checkbox-item"][class~="pl-8"] {
+  padding-left: calc(var(--spacing) * 7);
+}
+
 /* The tile of an extension card without a logo (cinatra#4517): the letter takes
    the type of the avatar, at 21px. The component holds the type of the default
    pack in utilities, so this rule sits outside the layers. */
@@ -2515,7 +2523,10 @@
   box-shadow: var(--shadow-md);
 }
 
-/* The same letter on the connector tiles: 26/56 of the 40px and of the 32px tile. */
+/* The same letter on the other tiles: 26/56 of the 64px, the 40px and the 32px tile. */
+:where([data-theme="retro"]) [data-slot="extension-card-letter"][data-tile="detail"] {
+  font-size: 30px;
+}
 :where([data-theme="retro"]) [data-slot="extension-card-letter"][data-tile="card"] {
   font-size: 19px;
 }
@@ -2812,4 +2823,18 @@
   border-color: var(--foreground);
   background-color: var(--foreground);
   color: var(--background);
+}
+
+/* The price line of the extension details window. The default theme draws it
+   at 16px and weight 500; the retro theme keeps 14px bold. cinatra#7026. */
+[data-theme="retro"] [data-slot="marketplace-modal-price"] {
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  font-weight: var(--font-weight-bold);
+}
+
+/* The number of a rating. The default theme draws it in the grey of its stars;
+   the retro theme keeps the ink beside its own star colour. */
+[data-theme="retro"] :is([data-slot="marketplace-rating-average"], [data-slot="marketplace-rating-value"]) {
+  color: var(--foreground);
 }

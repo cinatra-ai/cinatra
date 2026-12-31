@@ -14,7 +14,7 @@ vi.mock("@/lib/database", () => ({
 }));
 const store = vi.hoisted(() => ({ rows: [] as Array<Record<string, string | null>> }));
 vi.mock("../../../packages/metric-cost-api/src/db", () => ({
-  db: { select: () => ({ from: () => ({ where: () => ({ limit: async () => store.rows }) }) }) },
+  db: { select: () => ({ from: () => ({ where: () => ({ orderBy: () => ({ limit: async () => store.rows }) }) }) }) },
 }));
 
 vi.mock("../../../packages/metric-cost-api/src/store", () => ({
@@ -25,7 +25,7 @@ vi.mock("../../../packages/metric-cost-api/src/store", () => ({
 }));
 
 import { runLiteLlmSync } from "../../../packages/metric-cost-api/src/litellm-sync";
-import { chooseModelPriceListProvider, getLlmProviderSurface } from "@/lib/llm-provider-surfaces";
+import { chooseModelPriceListProvider, getLlmProviderSurface, listLlmProviderSurfaces } from "@/lib/llm-provider-surfaces";
 import { __resetCapabilityRegistry, registerCapabilityProvider, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import {
   GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS,
@@ -122,6 +122,38 @@ describe("a default installation is still priced by the pinned connectors", () =
       expect(await pricedModels(Array.from(names, (model) => ({ provider, model })))).toEqual([]);
     });
   }
+
+  it("prices no image without a rate a connector states, for every model the connectors declare or price", async () => {
+    const known: ProviderModel[] = [{ provider: "gemini", model: "gemini-2.5-flash-image" }];
+    for (const declaration of Object.values(GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS)) {
+      const { provider, models } = declaration as { provider: string; models: { allowed: string[] } };
+      for (const model of models.allowed) known.push({ provider, model });
+    }
+    const installConnectors = async () => {
+      for (const packageName of Object.keys(GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS)) {
+        if (present(packageName)) await registerPackage(packageName);
+      }
+    };
+    await installConnectors();
+    for (const surface of listLlmProviderSurfaces()) {
+      const provider = surface.providerId;
+      for (const { model } of surface.readPricing?.() ?? []) {
+        if (!known.some((k) => k.provider === provider && k.model === model)) known.push({ provider, model });
+      }
+    }
+    __resetCapabilityRegistry();
+    expect(known.length).toBeGreaterThan(Object.keys(GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS).length);
+    const priced = () => known.filter((pair) => computeImageCostUsd({ ...pair, images: 1, inputTokens: 0 }) !== null);
+    // No connector is installed.
+    expect(priced()).toEqual([]);
+    // The connectors are installed: only a pair with a stated image rate has a price.
+    await installConnectors();
+    expect(priced()).toEqual(
+      known.filter(({ provider, model }) =>
+        getLlmProviderSurface(provider)?.readPricing?.().some((p) => p.model === model && p.perImageUsd !== undefined),
+      ),
+    );
+  });
 
   it("detects a connector's text rates but ignores a batch multiplier alone", async () => {
     const provider = "acme";

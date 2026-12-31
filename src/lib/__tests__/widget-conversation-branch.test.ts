@@ -232,20 +232,26 @@ describe("the conversation grants (#2683)", () => {
 describe("the widget thread read is org-walled (#2683)", () => {
   it("refuses a thread anchored in another org, and one with no anchor", async () => {
     vi.resetModules();
-    const getAssistantThread = vi.fn();
-    const loadChatThreadForActorAccess = vi.fn();
+    const storedThread = vi.fn();
     vi.doMock("@/lib/assistant-thread-store", () => ({
-      getAssistantThread: (...a: unknown[]) => getAssistantThread(...a),
-      reconstructThreadPayload: async () => ({ messages: [] }),
+      getAssistantThread: () => null,
       listAssistantThreadIdsWithDurableContent: () => [],
       listAssistantThreadSummariesForOwnerInOrg: () => [],
     }));
+    // The read asks the reader's rule about the row it reads (cinatra#7807).
+    vi.doMock("@/lib/assistant-thread-snapshot", () => ({
+      readAssistantThreadSnapshot: async (id: string, reader: { admits: (thread: object) => boolean }) => {
+        const row = storedThread(id);
+        return row && reader.admits({ ownerUserId: "u1", teamId: null, isActorTeamMember: false, ...row })
+          ? { messages: [] }
+          : null;
+      },
+    }));
     vi.doMock("@/lib/chat-thread-store", () => ({
-      loadChatThreadForActorAccess: (...a: unknown[]) => loadChatThreadForActorAccess(...a),
+      loadChatThreadForActorAccess: () => null,
       isActorTeamMemberForChat: () => false,
       readChatThreadOwnershipById: () => null,
     }));
-    vi.doMock("@/lib/chat-thread-access", () => ({ evaluateChatThreadAccess: () => true }));
     vi.doMock("@/lib/database", () => ({ upsertChatThreadInDatabase: () => {} }));
     vi.doMock("@/lib/auth-session", () => ({
       getAuthSession: async () => null,
@@ -254,29 +260,23 @@ describe("the widget thread read is org-walled (#2683)", () => {
     const { handleGetAssistantThreadByIdForWidget } = await import(
       "@/lib/assistant-thread-http"
     );
-    loadChatThreadForActorAccess.mockReturnValue({
-      ownerUserId: "u1",
-      teamId: null,
-      isActorTeamMember: false,
-    });
-
     // Another org's thread — the reader may own it, and may read it IN THE APP;
     // through a credential bound elsewhere they may not.
-    getAssistantThread.mockReturnValue({ id: "t", orgId: "org-B" });
+    storedThread.mockReturnValue({ id: "t", orgId: "org-B" });
     expect(
       (await handleGetAssistantThreadByIdForWidget("t", { userId: "u1", orgId: "org-A" }))
         .status,
     ).toBe(404);
 
     // No anchor at all — refused, because the anchor is the proof.
-    getAssistantThread.mockReturnValue({ id: "t", orgId: null });
+    storedThread.mockReturnValue({ id: "t", orgId: null });
     expect(
       (await handleGetAssistantThreadByIdForWidget("t", { userId: "u1", orgId: "org-A" }))
         .status,
     ).toBe(404);
 
     // The token's own org — the shared matrix then decides, as it always did.
-    getAssistantThread.mockReturnValue({ id: "t", orgId: "org-A" });
+    storedThread.mockReturnValue({ id: "t", orgId: "org-A" });
     expect(
       (await handleGetAssistantThreadByIdForWidget("t", { userId: "u1", orgId: "org-A" }))
         .status,

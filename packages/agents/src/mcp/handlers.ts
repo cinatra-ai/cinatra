@@ -49,6 +49,7 @@ import { enqueueDepsForTemplate } from "@/lib/agent-run-enqueue";
 import {
   setRunTriggerForActor,
   getRunTriggerForActor,
+  readRunScheduleState,
   deleteRunTriggerForActor,
   type TriggerActorContext,
   type SetTriggerForActorArgs,
@@ -128,6 +129,7 @@ import { personWhoCalls, resolveCallerPlatformRole, resolveStartProbeRoleHints, 
 import { withRunAccess } from "../run-access";
 import { runAuthorityRefusal } from "../org-write-run-seam";
 import { readReadableRuns } from "../readable-run-ids";
+import { effectiveScheduleTime } from "../trigger-store";
 import { resolveRequiredCreationSkillIds } from "../resolve-required-creation-skill-ids";
 // packageName alias resolver for agent_run.
 import { aliasPackageNameToCanonicalScope } from "../package-name-alias";
@@ -2364,8 +2366,13 @@ async function handleAgentBuilderImport(
     // Delegate to importAgentTemplate with redirect: false (MCP handlers must not trigger Next.js redirects) and requireRuntimeMount: false
     // (cinatra#3493: this primitive RESTORES a draft and neither registers nor publishes anything, so it keeps its previous contract on an
     // instance with no agent runtime configured, while the screen’s supplied-install road requires the mount). The upsert-by-packageName path is handled inside importAgentTemplate.
+    // Because it writes no runtime files, it refuses an installed package (cinatra#7738).
     const { importAgentTemplate } = await import("../import-export-actions");
-    const result = await importAgentTemplate(zipBase64, name ?? undefined, { redirect: false, requireRuntimeMount: false });
+    const result = await importAgentTemplate(zipBase64, name ?? undefined, {
+      redirect: false,
+      requireRuntimeMount: false,
+      refuseInstalledPackage: true,
+    });
 
     return {
       templateId: result.templateId,
@@ -3017,8 +3024,10 @@ async function handleAgentBuilderGitWriteFiles(
   const packageJsonPath = join(agentRoot, "package.json");
   const skillMdPath = join(agentRoot, "skills", packageSlug, "SKILL.md");
 
+  let isNewPackage = false;
   try {
-    await mkdir(agentRoot, { recursive: true });
+    // mkdir names the first folder it made, and nothing when the package was there.
+    isNewPackage = (await mkdir(agentRoot, { recursive: true })) !== undefined;
     // cinatra/ dir kept — oas.json (written by handleAgentBuilderGitWrite) needs it.
     await mkdir(join(agentRoot, "cinatra"), { recursive: true }); // INNER pkg dir (oas.json) — not vendor
     await writeFile(packageJsonPath, JSON.stringify(parsedPackageJson, null, 2) + "\n", "utf8");
@@ -3028,8 +3037,8 @@ async function handleAgentBuilderGitWriteFiles(
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    // Best-effort cleanup so a failed write doesn't leave a partial directory behind.
-    await rm(agentRoot, { recursive: true, force: true }).catch(() => {});
+    // Best-effort cleanup of a new package. A package that existed before is never removed.
+    if (isNewPackage) await rm(agentRoot, { recursive: true, force: true }).catch(() => {});
     return { error: `Failed to write files: ${message}` };
   }
 
@@ -4317,27 +4326,95 @@ export async function handleAgentRunTriggerSet(
 export async function handleAgentRunTriggerGet(
   request: PrimitiveRequest<{ runId: string }>,
 ): Promise<unknown> {
-  const actor = actorContextFromRequest(request);
-  if (!actor) return { error: "unauthorized" };
-  // The service-layer call enforces ownership BEFORE returning trigger
-  // metadata — prevents information disclosure of scheduled times / cron
-  // / releasedAt to non-owners (mitigation).
-  const result = await getRunTriggerForActor(actor, request.input.runId);
-  if (!result.ok) return { error: result.error };
+  const { runId } = request.input;
+  const actor = request.actor as PrimitiveActorContext;
+  let result: Awaited<ReturnType<typeof getRunTriggerForActor>>;
+  try {
+    result = await getRunTriggerForActor(actor, runId, await resolveRoleHintsFromSession(request.actor as RoleHintsActor));
+  } catch (err) {
+    // The session names an organization the caller is no member of.
+    if (!(err instanceof AuthzError)) throw err;
+    result = { ok: false, error: "forbidden" };
+  }
+  if (!result.ok) {
+    if (result.error === "forbidden") emitReadDenialAudit(actor, runId);
+    return { error: result.error };
+  }
   const trigger = result.trigger;
   if (!trigger) return null;
+  const { scheduledAt, cronExpression } = effectiveScheduleTime(trigger);
   // Serialize Date objects to ISO for the wire (MCP transport is JSON).
   return {
     runId: trigger.runId,
     triggerType: trigger.triggerType,
-    scheduledAt: trigger.scheduledAt?.toISOString() ?? null,
-    cronExpression: trigger.cronExpression,
+    scheduledAt: scheduledAt?.toISOString() ?? null,
+    cronExpression,
     timezone: trigger.timezone,
     enabled: trigger.enabled,
     releasedAt: trigger.releasedAt?.toISOString() ?? null,
     createdAt: trigger.createdAt.toISOString(),
     updatedAt: trigger.updatedAt.toISOString(),
   };
+}
+
+/**
+ * The schedules of the runs the caller may read (cinatra#7957). Who may read a run may see its
+ * schedule, so the list is the run list's own access decision over the runs that hold one.
+ */
+async function handleAgentRunTriggerList(
+  request: PrimitiveRequest<{ limit?: number; cursor?: string }>,
+): Promise<unknown> {
+  const { limit, cursor } = request.input;
+  const offset = decodeCursor(cursor);
+  try {
+    // The organization of the list, resolved as for `agent_run_list`.
+    const organizationId = await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined);
+    const isAdmin = await resolveIsPlatformAdminFromSession(request.actor as { platformRole?: string } | undefined);
+    if (!organizationId && !isAdmin) return { error: "Run access denied." };
+
+    const actor = request.actor as PrimitiveActorContext;
+    const page = await readReadableRuns(
+      {
+        withSchedule: true,
+        organizationId,
+        /* @admin-cross-org */ // admin without an active org reads all orgs.
+        skipOrgFilter: isAdmin && !organizationId,
+      },
+      { actor, op: "read", roles: await resolveRoleHintsFromSession(request.actor as RoleHintsActor, { organizationId }) },
+      { limit, offset },
+    );
+    for (const runId of page.hidden) emitReadDenialAudit(actor, runId);
+
+    const templateIds = [...new Set(page.items.map((run) => run.templateId))];
+    const templates = new Map(
+      await Promise.all(templateIds.map(async (id) => [id, await readAgentTemplateById(id)] as const)),
+    );
+    const schedules = await Promise.all(
+      page.items.map(async (run) => {
+        // The statement that gave the run asked for its schedule too, so each run here has one.
+        const trigger = page.schedules.get(run.id);
+        if (!trigger) return [];
+        const { scheduledAt, cronExpression } = effectiveScheduleTime(trigger);
+        const { state, nextRunAt } = await readRunScheduleState(trigger, run.status);
+        const template = templates.get(run.templateId);
+        return [{
+          runId: run.id,
+          agent: { packageName: template?.packageName ?? null, name: template?.name ?? null },
+          triggerType: trigger.triggerType,
+          scheduledAt: scheduledAt?.toISOString() ?? null,
+          cronExpression,
+          timezone: trigger.timezone,
+          nextRunAt: nextRunAt?.toISOString() ?? null,
+          projectId: run.projectId ?? null,
+          state,
+        }];
+      }),
+    );
+    return buildListPage(schedules.flat(), page.total, offset, limit ?? 50);
+  } catch (err) {
+    if (err instanceof AuthzError) return { error: "Run access denied." };
+    return { error: `Schedule list failed: ${err instanceof Error ? err.message : String(err)}` };
+  }
 }
 
 export async function handleAgentRunTriggerDelete(
@@ -4581,8 +4658,9 @@ async function handleArtifactSourceWrite(
   const packageJsonPath = join(pkgRoot, "package.json");
   const skillMdPath = join(pkgRoot, "skills", packageSlug, "SKILL.md");
 
+  let isNewPackage = false;
   try {
-    await mkdir(pkgRoot, { recursive: true });
+    isNewPackage = (await mkdir(pkgRoot, { recursive: true })) !== undefined;
     await writeFile(packageJsonPath, JSON.stringify(parsedPackageJson, null, 2) + "\n", "utf8");
     if (typeof skillMd === "string" && skillMd.length > 0) {
       await mkdir(join(pkgRoot, "skills", packageSlug), { recursive: true });
@@ -4590,7 +4668,7 @@ async function handleArtifactSourceWrite(
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    await rm(pkgRoot, { recursive: true, force: true }).catch(() => {});
+    if (isNewPackage) await rm(pkgRoot, { recursive: true, force: true }).catch(() => {});
     return { error: `Failed to write files: ${message}` };
   }
 
@@ -4937,14 +5015,15 @@ async function handleSkillSourceWrite(
   const packageJsonPath = join(pkgRoot, "package.json");
   const skillMdPath = join(pkgRoot, "skills", skillSlug, "SKILL.md");
 
+  let isNewPackage = false;
   try {
-    await mkdir(pkgRoot, { recursive: true });
+    isNewPackage = (await mkdir(pkgRoot, { recursive: true })) !== undefined;
     await mkdir(join(pkgRoot, "skills", skillSlug), { recursive: true });
     await writeFile(packageJsonPath, JSON.stringify(parsedPackageJson, null, 2) + "\n", "utf8");
     await writeFile(skillMdPath, skillMd, "utf8");
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    await rm(pkgRoot, { recursive: true, force: true }).catch(() => {});
+    if (isNewPackage) await rm(pkgRoot, { recursive: true, force: true }).catch(() => {});
     return { error: `Failed to write files: ${message}` };
   }
 
@@ -5620,6 +5699,8 @@ export function createAgentBuilderPrimitiveHandlers(): Record<
       handleAgentRunTriggerGet(
         req as Parameters<typeof handleAgentRunTriggerGet>[0],
 ),
+    agent_run_trigger_list: (req) =>
+      handleAgentRunTriggerList(req as Parameters<typeof handleAgentRunTriggerList>[0]),
     agent_run_trigger_delete: (req) =>
       handleAgentRunTriggerDelete(
         req as Parameters<typeof handleAgentRunTriggerDelete>[0],
@@ -5740,7 +5821,13 @@ async function handleAgentBuilderRegistryPublish(
     registryPublishConfig,
     // cinatra#6400 — the checks a version must pass before it is recorded.
     { checkPackageDir: (await import("./agent-source-review-checks")).ownRegistryRecordRefusal },
-);
+  ).catch((err: unknown) => {
+    // cinatra#8339 — a key in a file of the package: nothing was sent. The answer
+    // has the form of the other publish tools; every other failure is thrown on.
+    if (err instanceof Error && err.name === "PackageKeyRefusal") return { refusal: `Publish failed: ${err.message}` };
+    throw err;
+  });
+  if ("refusal" in result) return { error: result.refusal };
 
   // persist origin coordinates after successful publish.
   // single source of truth: scope comes from registryPublishConfig.packageScope,
