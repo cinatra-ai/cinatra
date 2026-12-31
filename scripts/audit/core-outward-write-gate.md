@@ -125,7 +125,8 @@ as the texts and numbers that its type names, and each member that they name cou
 all of its parts are read.
 The type behind `satisfies` says whether a text in the value stays that text and whether a list has fixed places. So a value with `satisfies` is
 not read, unless `as const` stands before it and no function or call in it. Each part of a template counts
-when its text can stay what is put together: with `as const`, or in what is given to a call (`Object.freeze`). A key that takes a member out is no known key when it is such a value, or one that is not written out.
+where its text can stay what is put together: with `as const`, as a key in brackets, or in what is given to a call (`Object.freeze`). As the value
+of a name, a member or a list, or as what an arrow function gives, it is any `string`. A key that takes a member out is no known key when it is such a value, or one that is not written out.
 
 A field of a class without a written type (`row = { ... }`) is read by its value in the same way when it is taken out (`Props["row"]`).
 The value itself is no type: it counts where a type is made of it.

@@ -455,6 +455,8 @@ export function scan(repoRoot = REPO_ROOT) {
 
   const waysOf = (type) => (type.isUnion() ? type.types : [type]);
   const PLAIN = ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BigIntLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Never;
+  const WIDENS = [ts.SyntaxKind.VariableDeclaration, ts.SyntaxKind.VariableDeclarationList, ts.SyntaxKind.PropertyDeclaration, ts.SyntaxKind.PropertyAssignment, ts.SyntaxKind.ObjectLiteralExpression,
+    ts.SyntaxKind.ArrayLiteralExpression, ts.SyntaxKind.ParenthesizedExpression, ts.SyntaxKind.ArrowFunction];
   const VALUE_WORDS = [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword];
   const isTypeScripts = (d) => program.isSourceFileDefaultLibrary(d.getSourceFile());
   const NO_VALUE = ts.TypeFlags.Any | ts.TypeFlags.Never | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void;
@@ -561,10 +563,11 @@ export function scan(repoRoot = REPO_ROOT) {
     }
     // A text, a number, `true` or `null`: no other part stands in its type.
     if (ts.isLiteralExpression(node) || ts.isPrefixUnaryExpression(node) || VALUE_WORDS.includes(node.kind)) return false;
-    // A template is any `string`. With `as const`, or in what is given to a call (`Object.freeze`), it can be the text that is put together: then each part counts.
+    // A template is any `string` where it only becomes the value of a name, a member or a list, or what an arrow function gives. Elsewhere (`as const`, a key, what is
+    // given to `Object.freeze`) TypeScript can keep the text that is put together: then each part counts.
     if (ts.isTemplateExpression(node)) {
-      const around = ts.findAncestor(node, (up) => ts.isStatement(up) || ts.isCallExpression(up) || (ts.isAssertionExpression(up) && ts.isConstTypeReference(up.type)));
-      return !ts.isStatement(around) && node.templateSpans.some((span) => valueUnread(span.expression, unseen(), false));
+      const isAnyText = ts.isStatement(ts.findAncestor(node.parent, (up) => ts.isStatement(up) || !WIDENS.includes(up.kind)));
+      return !isAnyText && node.templateSpans.some((span) => valueUnread(span.expression, unseen(), false));
     }
     if (ts.isArrayLiteralExpression(node)) return node.elements.some((e) => eachUnread(ts.isSpreadElement(e) ? e.expression : e, seen, open));
     if (ts.isObjectLiteralExpression(node)) {
