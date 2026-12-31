@@ -475,6 +475,29 @@ export function buildMirrorAssignmentScopeSnapshotText(args: {
 }
 
 /**
+ * Whom a save marks and adds was read before its transaction. These queries go first into it:
+ * the chat is locked, so nothing is waited for afterwards, and then it is noted whether that
+ * still stands (`condition`). If not, the save is written without the marks that wait and without the
+ * assistants that it adds (`unlessItStands`); what is stored of them stays (cinatra#7877).
+ */
+function buildAudienceStandsQueries(
+  schemaName: string,
+  threadId: string,
+  condition: { text: string; values: unknown[] },
+): Array<{ text: string; values: unknown[] }> {
+  return [
+    { text: `SELECT 1 FROM "${schemaName.replaceAll('"', '""')}"."assistant_threads" WHERE id = $1 FOR UPDATE`, values: [threadId] },
+    { text: `SELECT set_config('cinatra.audience_moved', CASE WHEN ${condition.text} THEN '' ELSE 'yes' END, true)`, values: condition.values },
+  ];
+}
+
+/** SQL: whether whom a save marks and adds stands no longer (`buildAudienceStandsQueries`). */
+const STANDS_NO_LONGER = "COALESCE(current_setting('cinatra.audience_moved', true), '') = 'yes'";
+
+/** SQL: takes `key` from an object (jsonb) of a save then. */
+const unlessItStands = (key: string): string => ` - CASE WHEN ${STANDS_NO_LONGER} THEN ARRAY['${key}'] ELSE '{}'::text[] END`;
+
+/**
  * Build the assistant_threads mirror upsert. Semantics (codex-converged):
  *   - title mirrors the server-sanitized payload wholesale (the payload is the
  *     full truth on every legacy write);
@@ -523,7 +546,7 @@ export function buildAssistantThreadMirrorUpsertQuery(args: {
   const schema = args.schemaName.replaceAll('"', '""');
   return {
     text: `INSERT INTO "${schema}"."assistant_threads" (id, owner_user_id, org_id, project_id, team_id, origin, scalars, title, created_at, updated_at, assignment_scope_snapshot)
-VALUES ($1, $2, $3, $4, $5, 'legacy-chat', $6::jsonb, $7, COALESCE($8::timestamptz, now()), COALESCE($9::timestamptz, now()), $10::jsonb)
+VALUES ($1, $2, $3, $4, $5, 'legacy-chat', $6::jsonb${unlessItStands("taggedAssistantUserIds")}, $7, COALESCE($8::timestamptz, now()), COALESCE($9::timestamptz, now()), $10::jsonb)
 -- The frozen assignment scopes are written on INSERT and are NAMED BY NO CLAUSE
 -- below (cinatra#2815 S3): they belong to the moment the row is created, and a
 -- later write carries the project the conversation may since have moved to.
@@ -645,6 +668,25 @@ export function extractRemovedRunIdsFromThread(
 export const isSameQuestion = (stored: string, other: string): string =>
   `${stored}->>'role' = 'user' AND ${other}->>'role' = 'user' AND ${stored}->'content' = ${other}->'content'`;
 
+/** SQL: the names of a message (jsonb) that is saved again: those of the save, and behind them
+ *  each stored one of an assistant that the save does not name. A list that is none counts as
+ *  empty, and without a stored list the save's own value stands. */
+const allNames = (stored: string, saved: string): string => {
+  const list = (message: string) => `CASE WHEN jsonb_typeof(${message}->'mentions') = 'array' THEN ${message}->'mentions' ELSE '[]'::jsonb END`;
+  return `CASE WHEN jsonb_typeof(${stored}->'mentions') = 'array' THEN jsonb_build_object('mentions', ${list(saved)} || COALESCE((
+           SELECT jsonb_agg(name.value ORDER BY name.place) FROM jsonb_array_elements(${stored}->'mentions') WITH ORDINALITY AS name(value, place)
+           WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(${list(saved)}) AS own(value) WHERE own.value->'assistantUserId' IS NOT DISTINCT FROM name.value->'assistantUserId')), '[]'::jsonb))
+         ELSE '{}'::jsonb END`;
+};
+
+/** SQL: what a message (jsonb) says for each assistant under `key`; a value that is no object says nothing. */
+const objectAt = (message: string, key: "mentionState" | "askedBy"): string =>
+  `CASE WHEN jsonb_typeof(${message}->'${key}') = 'object' THEN ${message}->'${key}' ELSE '{}'::jsonb END`;
+
+/** SQL: whether a message (jsonb) names an assistant. */
+const isNamed = (message: string, assistantUserId: string): string =>
+  `COALESCE(${message}->'mentions' @> jsonb_build_array(jsonb_build_object('assistantUserId', ${assistantUserId})), false)`;
+
 /** SQL: whether the mention of one assistant on a message (jsonb) has this state. A mark
  *  that is no object holds no state. */
 export const mentionStateIs = (state: "pending" | "handled", message: string, assistantUserId: string): string =>
@@ -677,7 +719,8 @@ export const mentionStateIs = (state: "pending" | "handled", message: string, as
  *      re-written message (edit/regenerate reusing the same id) refreshes its
  *      durable content. While the message stays the same question, its stored marks stay:
  *      the save's own (`namedAssistants` in assistant-thread-http.ts) add to them or say "handled", and
- *      the stored names stay when the save has none. The identity metadata
+ *      the stored names stay with them (`allNames`), and so does who asked for each
+ *      (`askedBy`): for a stored name only a save of that person makes it wait. The identity metadata
  *      (role/created_at/attribution) is immutable and left as first inserted.
  *      The outside answers that the DELETE kept and the save does not contain get new
  *      numbers with it: they stand behind the saved messages, in the order they had.
@@ -746,7 +789,10 @@ WHERE thread_id = $1
   if (args.turns.length > 0) {
     queries.push({
       text: `INSERT INTO "${schema}"."assistant_turns" (id, thread_id, run_id, assistant_user_id, role, status, content, ordinal, created_at, updated_at)
-SELECT t.id, $1, NULL, t.assistant_user_id, t.role, 'completed', t.content::jsonb, t.ordinal::int,
+SELECT t.id, $1, NULL, t.assistant_user_id, t.role, 'completed', t.content::jsonb${unlessItStands("mentionState")}
+         || CASE WHEN ${STANDS_NO_LONGER} THEN COALESCE((
+           SELECT jsonb_build_object('mentionState', jsonb_object_agg(key, value)) FROM jsonb_each(${objectAt("t.content::jsonb", "mentionState")})
+           WHERE value = '"handled"'::jsonb HAVING count(*) > 0), '{}'::jsonb) ELSE '{}'::jsonb END, t.ordinal::int,
        COALESCE(t.created_at::timestamptz, now()), COALESCE(t.created_at::timestamptz, now())
 FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::int[]) AS t(id, assistant_user_id, role, created_at, content, ordinal)
 UNION ALL
@@ -755,14 +801,23 @@ SELECT id, thread_id, NULL, assistant_user_id, role, status, content,
 FROM "${schema}"."assistant_turns"
 WHERE thread_id = $1 AND id LIKE '${LEGACY_MIRROR_TURN_ID_PREFIX}%' AND NOT (id = ANY($2::text[]))
 ON CONFLICT (id) DO UPDATE SET content = CASE
-         WHEN ${isSameQuestion('"assistant_turns".content', "EXCLUDED.content")} THEN jsonb_strip_nulls(jsonb_build_object('mentions', "assistant_turns".content->'mentions')) || EXCLUDED.content || COALESCE((
-           SELECT jsonb_build_object('mentionState', CASE
-             WHEN jsonb_typeof(EXCLUDED.content->'mentionState') = 'object' THEN EXCLUDED.content->'mentionState' ELSE '{}'::jsonb END
-             || jsonb_object_agg(mark.key, mark.value))
-           FROM jsonb_each(CASE
-             WHEN jsonb_typeof("assistant_turns".content->'mentionState') = 'object' THEN "assistant_turns".content->'mentionState' ELSE '{}'::jsonb END) AS mark
-           WHERE mark.value = '"handled"'::jsonb
-             OR (mark.value = '"pending"'::jsonb AND EXCLUDED.content->'mentionState'->mark.key IS DISTINCT FROM '"handled"'::jsonb)
+         WHEN ${isSameQuestion('"assistant_turns".content', "EXCLUDED.content")} THEN EXCLUDED.content
+           - CASE WHEN jsonb_typeof(EXCLUDED.content->'mentionState') = 'object' THEN ARRAY['askedBy', 'mentionState'] ELSE ARRAY['askedBy'] END
+           || ${allNames('"assistant_turns".content', "EXCLUDED.content")}
+           || COALESCE((
+           SELECT jsonb_build_object('askedBy', jsonb_object_agg(asked.key, asked.value)) FROM (
+             SELECT key, value FROM jsonb_each(${objectAt("EXCLUDED.content", "askedBy")}) WHERE NOT ${isNamed('"assistant_turns".content', "key")}
+             UNION ALL
+             SELECT key, value FROM jsonb_each(${objectAt('"assistant_turns".content', "askedBy")})) AS asked
+           HAVING count(*) > 0), '{}'::jsonb)
+           || COALESCE((
+           SELECT jsonb_build_object('mentionState', jsonb_object_agg(mark.key, mark.value ORDER BY mark.stored)) FROM (
+             SELECT false AS stored, key, value FROM jsonb_each(${objectAt("EXCLUDED.content", "mentionState")})
+             WHERE value = '"handled"'::jsonb OR NOT ${isNamed('"assistant_turns".content', "key")}
+               OR "assistant_turns".content->'askedBy'->key IS NOT DISTINCT FROM EXCLUDED.content->'askedBy'->key
+             UNION ALL
+             SELECT true, key, value FROM jsonb_each(${objectAt('"assistant_turns".content', "mentionState")})
+             WHERE value = '"handled"'::jsonb OR (value = '"pending"'::jsonb AND EXCLUDED.content->'mentionState'->key IS DISTINCT FROM '"handled"'::jsonb)) AS mark
            HAVING count(*) > 0), '{}'::jsonb)
          ELSE EXCLUDED.content END, ordinal = EXCLUDED.ordinal, updated_at = now()`,
       values: [
@@ -862,6 +917,8 @@ export function buildAssistantThreadMirrorQueries(args: {
    *  principal — NEVER a payload field. Only the tombstone reads it, and only
    *  to refuse itself on a thread this actor does not personally own. */
   actorUserId?: string | null;
+  /** Condition (SQL) under which the save may mark and add assistants (`buildAudienceStandsQueries`). */
+  stands?: { text: string; values: unknown[] };
 }): Array<{ text: string; values: unknown[] }> {
   const { schemaName, thread } = args;
   // Structured pause set (PR1 EXPAND): null == payload omitted the field, so
@@ -873,6 +930,7 @@ export function buildAssistantThreadMirrorQueries(args: {
   // was retired with the boot backfill it existed for.
   const turns = extractAssistantTurnMirrorRowsFromThread(thread);
   return [
+    ...(args.stands ? buildAudienceStandsQueries(schemaName, thread.id, args.stands) : []),
     buildAssistantThreadMirrorUpsertQuery({
       schemaName,
       threadId: thread.id,

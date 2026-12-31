@@ -13,7 +13,9 @@ import {
   isActorTeamMemberForChat,
   readChatThreadOwnershipById,
 } from "@/lib/chat-thread-store";
-import { readAssistantRegistryForActor, resolveAssistantAudienceContext } from "@/lib/assistant-registry-reader";
+import {
+  readNamedAssistantsForActor,
+} from "@/lib/assistant-registry-reader";
 import { readAssistantThreadPayloadForActor } from "@/lib/assistant-thread-read";
 import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
 import {
@@ -107,7 +109,9 @@ type ThreadSummary = {
   updatedAt: string;
 };
 
-type SavedMessage = { role?: unknown; content?: unknown; mentions?: unknown; mentionState?: unknown };
+type Caller = Parameters<typeof readNamedAssistantsForActor>[0];
+type SaveOptions = NonNullable<Parameters<typeof upsertChatThreadInDatabase>[1]>;
+type SavedMessage = { role?: unknown; content?: unknown; mentions?: unknown; mentionState?: unknown; askedBy?: unknown };
 
 /** Whom a user message with a text names (`Mention`). */
 function namedIn(message: SavedMessage | null): string[] {
@@ -120,31 +124,41 @@ function namedIn(message: SavedMessage | null): string[] {
  *
  * THE MARKS. A save brings names and no marks. A message waits for each assistant that it
  * names, that this caller may see, and that is told by webhook or by poll; the upsert keeps
- * a mark that is stored already. A copy that says "handled" was read after the answer: it does
- * not ask again, and it settles a mark that waits, as before.
+ * a mark that is stored already. A copy that says "handled" was read after the answer: it
+ * does not ask again, and it settles a mark that waits, as before, whoever saves it.
  *
- * WHO TAKES PART is told later messages: those that take part already, and those that this
- * caller may see. Others are left out.
+ * WHO ASKS. `askedBy` says for each name whose save brought it, and only a save of that
+ * person makes the message wait for that assistant: in a chat of several people nobody else's
+ * rights count. The server writes it; what is stored first stays (the upsert). When a copy
+ * brings back a message that is gone, a name that somebody else brought is asked by nobody
+ * (`null`).
  *
- * When it cannot be read whom the caller may see, nobody is added and the chat is still
- * saved: the next save brings the names again.
+ * WHO TAKES PART is told later messages. A save adds those that this caller may see and
+ * passes on no other one. Those that are stored stay, by the upsert.
+ *
+ * When it cannot be read whom the caller may see, or that has changed when the save is
+ * written (`stands`), nobody is asked or added and the chat is still saved: the next save brings the
+ * names again.
  */
 async function namedAssistants(
   thread: { id: string } & Record<string, unknown>,
-  caller: Parameters<typeof resolveAssistantAudienceContext>[0],
-): Promise<Record<string, unknown>> {
+  caller: Caller,
+): Promise<{ said: Record<string, unknown>; stands?: SaveOptions["stands"] }> {
   const messages: (SavedMessage | null)[] = Array.isArray(thread.messages) ? thread.messages : [];
   const tagged: unknown[] | null = Array.isArray(thread.taggedAssistantUserIds) ? thread.taggedAssistantUserIds : null;
-  const persisted = tagged && tagged.length > 0 ? reconstructThreadPayload(thread.id)?.taggedAssistantUserIds : undefined;
-  const takesPart = new Set<unknown>(Array.isArray(persisted) ? persisted : []);
+  const visible = new Set<unknown>();
   const outside = new Set<string>();
-  if (messages.some((message) => namedIn(message).length > 0) || tagged?.some((id) => !takesPart.has(id))) {
+  const named = new Set<unknown>([...messages.flatMap(namedIn), ...(tagged ?? [])]);
+  let stands: SaveOptions["stands"];
+  if (named.size > 0) {
     try {
-      for (const { assistantUserId, delivery } of await readAssistantRegistryForActor(await resolveAssistantAudienceContext(caller))) {
+      const seen = await readNamedAssistantsForActor(caller, named);
+      for (const { assistantUserId, delivery } of seen.assistants) {
         if (!assistantUserId) continue;
-        takesPart.add(assistantUserId);
+        visible.add(assistantUserId);
         if (delivery === "webhook" || delivery === "mcp-poll") outside.add(assistantUserId);
       }
+      stands = seen.stands;
     } catch (error) {
       console.error("[assistant-threads] the assistants of the caller could not be read:", error);
     }
@@ -152,13 +166,21 @@ async function namedAssistants(
   const marked = messages.map((message) => {
     if (typeof message !== "object" || message === null) return message;
     const copy = message.mentionState as Record<string, unknown> | null | undefined;
-    const marks = namedIn(message).filter((id) => outside.has(id)).map((id) => [id, copy?.[id] === "handled" ? "handled" : "pending"]);
-    return { ...message, mentionState: marks.length > 0 ? Object.fromEntries(marks) : undefined };
+    const names = namedIn(message);
+    const asked = message.askedBy as Record<string, unknown> | null | undefined;
+    const asks = (id: string) => asked?.[id] === undefined || asked[id] === caller.userId;
+    const marks = names.flatMap((id) => copy?.[id] === "handled" ? [[id, "handled"]] : outside.has(id) && asks(id) ? [[id, "pending"]] : []);
+    return {
+      ...message,
+      mentionState: marks.length > 0 ? Object.fromEntries(marks) : undefined,
+      askedBy: names.length > 0 ? Object.fromEntries(names.map((id) => [id, asks(id) ? caller.userId : null])) : undefined,
+    };
   });
-  return {
+  const said = {
     ...(Array.isArray(thread.messages) ? { messages: marked } : {}),
-    ...(tagged ? { taggedAssistantUserIds: tagged.filter((id) => takesPart.has(id)) } : {}),
+    ...(tagged ? { taggedAssistantUserIds: tagged.filter((id) => visible.has(id)) } : {}),
   };
+  return { said, stands };
 }
 
 /** POST /api/assistants/threads — upsert (save) a chat thread.
@@ -233,7 +255,6 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
   delete thread.teamId;
   if (ownerUserId) thread.ownerUserId = ownerUserId;
   if (teamId) thread.teamId = teamId;
-  Object.assign(thread, await namedAssistants(thread, { userId: callerId, activeOrgId: orgId, isPlatformAdmin: isAdmin }));
 
   // ONE membership read, for TWO answers this save owes (cinatra#2815 S3): the
   // read grants that decide whether the body's project is reachable, and the
@@ -263,13 +284,15 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
   // tombstone authorizes against it and would hand back its whole self-harm
   // boundary to a spoofable field. On a team or legacy-unowned thread this
   // caller is one writer among several, and the tombstone refuses itself there.
-  upsertChatThreadInDatabase(thread, {
+  const { said, stands } = await namedAssistants(thread, { userId: callerId, activeOrgId: orgId, isPlatformAdmin: isAdmin });
+  upsertChatThreadInDatabase({ ...thread, ...said }, {
     orgId,
     assistantMirrorOrgId: orgId,
     actorUserId: callerId,
     // The creator's teams for the creation-time scope freeze. Read above from
     // this caller's own membership, never from the body.
     creatorTeamIds: teamIds,
+    ...(stands ? { stands } : {}),
   });
   return Response.json({ ok: true });
 }
@@ -472,18 +495,18 @@ export async function handleSaveAssistantThreadForWidget(
       : {}),
   };
 
-  Object.assign(thread, await namedAssistants(thread, { userId: principal.userId, activeOrgId: principal.orgId, isPlatformAdmin: false }));
-
   // BOTH orgs are the TOKEN's org: the pin-sync scope and the structured
   // mirror's set-once anchor. The anchor already equals this value (the check
   // above proved it), so this states the invariant rather than moving anything.
-  upsertChatThreadInDatabase(thread, {
+  const { said, stands } = await namedAssistants(thread, { userId: principal.userId, activeOrgId: principal.orgId, isPlatformAdmin: false });
+  upsertChatThreadInDatabase({ ...thread, ...said }, {
     orgId: principal.orgId,
     assistantMirrorOrgId: principal.orgId,
     // The token-verified widget principal. The write already proved this thread
     // is personally owned BY that principal (the `writable` check above), so the
     // tombstone's own ownership predicate simply re-states what was authorized.
     actorUserId: principal.userId,
+    ...(stands ? { stands } : {}),
   });
   return Response.json({ ok: true });
 }

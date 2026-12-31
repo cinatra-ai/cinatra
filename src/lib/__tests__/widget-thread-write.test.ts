@@ -58,8 +58,9 @@ vi.mock("@/lib/chat-thread-store", () => ({
 }));
 const readAssistantRegistryForActor = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/assistant-registry-reader", () => ({
-  resolveAssistantAudienceContext: async (caller: unknown) => caller,
-  readAssistantRegistryForActor,
+  readNamedAssistantsForActor: async (caller: unknown, named: ReadonlySet<unknown>) => ({
+    assistants: (await readAssistantRegistryForActor(caller)).filter((entry: { assistantUserId: unknown }) => named.has(entry.assistantUserId)), stands: { text: "true", values: [] },
+  }),
 }));
 vi.mock("@/lib/database", () => ({
   upsertChatThreadInDatabase: (...a: unknown[]) => upsertChatThreadInDatabase(...a),
@@ -204,6 +205,7 @@ describe("the widget thread write — what it accepts", () => {
   // They are carried forward FROM THE PERSISTED ROW — which also means the
   // caller can neither set them nor clear them.
   it("CARRIES FORWARD the project scope and the /chat render state it does not own", async () => {
+    readAssistantRegistryForActor.mockResolvedValueOnce([{ assistantUserId: "assistant-7" }]);
     getAssistantThread.mockReturnValue({ ...OWN_ROW, projectId: "proj-real" });
     reconstructThreadPayload.mockReturnValue({
       id: "t-widget",

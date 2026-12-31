@@ -321,7 +321,8 @@ describe("buildAssistantTurnMirrorReconcileQueries", () => {
       threadId: "t1",
       turns,
     });
-    expect(ins.text).toContain("SELECT t.id, $1, NULL, t.assistant_user_id, t.role, 'completed', t.content::jsonb, t.ordinal::int");
+    expect(ins.text).toContain("SELECT t.id, $1, NULL, t.assistant_user_id, t.role, 'completed', t.content::jsonb");
+    expect(ins.text).toContain(", t.ordinal::int");
   });
 
   it("writes durable content + ordinal (PR1/PR2) and refreshes them on conflict", () => {

@@ -1118,6 +1118,7 @@ export function upsertChatThreadInDatabase(
     // distinguishes explicit null from "unspecified"; set-once SQL keeps it.
     assistantMirrorOrgId?: string | null;
     actorUserId?: string | null; creatorTeamIds?: readonly string[] | null; // TRANSPORT-VERIFIED acting writer, never a payload field — read by ONE statement: the self-harm-only truncation tombstone (src/lib/assistant-turn-supersede.ts). Null authorizes none. cinatra#2815 S3: creatorTeamIds is the team membership the calling route resolved for this person under this thread's organization; it reaches the mirror's creation-time scope freeze and nothing else, and it rides this line because this module is at its file-size ceiling.
+    stands?: { text: string; values: unknown[] }; // SQL condition: while it holds, the save may mark and add assistants (cinatra#7877)
   },
 ) {
   ensurePostgresSchema();
@@ -1141,8 +1142,7 @@ export function upsertChatThreadInDatabase(
       refs: mod.extractAttachmentRefsFromThreadPayload(thread),
     });
   }
-  // Same-transaction projection of the payload write (builders live in
-  // src/lib/project-inheritance.ts, unit-tested in isolation): the cinatra#1037
+  // Same-transaction projection of the payload write (builders: src/lib/project-inheritance.ts): the cinatra#1037
   // P5.6 drop-history structured mirror — assistant_threads identity +
   // assistant_turns rows carrying METADATA + attribution AND the durable per-turn
   // `content` jsonb (run_id stays NULL on the bespoke wire) + assistant_thread_
@@ -1172,7 +1172,7 @@ export function upsertChatThreadInDatabase(
           options && "assistantMirrorOrgId" in options
             ? (options.assistantMirrorOrgId ?? null)
             : null,
-        actorUserId: options?.actorUserId ?? null, creatorTeamIds: options?.creatorTeamIds ?? null,
+        actorUserId: options?.actorUserId ?? null, creatorTeamIds: options?.creatorTeamIds ?? null, stands: options?.stands,
       }),
     ],
   });

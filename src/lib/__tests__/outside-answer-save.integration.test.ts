@@ -37,8 +37,9 @@ const SEEN = [
 ];
 const registry = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/assistant-registry-reader", () => ({
-  resolveAssistantAudienceContext: async (caller: unknown) => caller,
-  readAssistantRegistryForActor: registry,
+  readNamedAssistantsForActor: async (caller: unknown, named: ReadonlySet<unknown>) => ({
+    assistants: (await registry(caller)).filter((entry: { assistantUserId: unknown }) => named.has(entry.assistantUserId)), stands: { text: "true", values: [] },
+  }),
 }));
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: async () => ({ user: { id: "u" }, session: { activeOrganizationId: "org" } }),
@@ -627,6 +628,7 @@ describe.skipIf(!RUN)("the mark that a save of the chat page leaves (real Postgr
   const KEPT = { none: "none", pending: "pending", handled: "handled" };
   const GONE = { none: "gone", pending: "gone", handled: "gone" };
   const NONE = { none: "none", pending: "none", handled: "none" };
+  const ANSWERED = { none: "handled", pending: "handled", handled: "handled" };
   const ASKED_AGAIN = { none: "pending", pending: "pending", handled: "pending" };
   const SAVES: Record<string, Saves> = {
     "the second save of a new message": {
@@ -667,11 +669,11 @@ describe.skipIf(!RUN)("the mark that a save of the chat page leaves (real Postgr
     },
     "a save whose copy says handled": {
       saves: (id, a) => pageSaves(id, [HELLO, read(a, "handled")]),
-      expected: { told: { none: "handled", pending: "handled", handled: "handled" }, "not told": KEPT },
+      expected: { told: ANSWERED, "not told": ANSWERED },
     },
     "a save whose copy says handled, after an edit removed the message": {
       saves: async (id, a) => { await pageSaves(id, [HELLO], { removedMessageIds: ["u1"] }); await pageSaves(id, [HELLO, read(a, "handled")]); },
-      expected: { told: { none: "handled", pending: "handled", handled: "handled" }, "not told": NONE },
+      expected: { told: ANSWERED, "not told": ANSWERED },
     },
   };
   const WHO = [["poll", "told"], ["webhook", "told"], ["in the chat", "not told"], ["not to be seen", "not told"]] as const;
@@ -694,6 +696,44 @@ describe.skipIf(!RUN)("the mark that a save of the chat page leaves (real Postgr
     expect(offered).toHaveLength(after === "pending" ? 1 : 0);
     // Whom the marks are for stays with them.
     if (after === "pending" || after === "handled") expect(stored(id).messages.find((m) => m.id === "u1")?.mentions).toEqual(named(who).mentions);
+  });
+
+  // Another tab has the same question with other names: what is stored for whom stays whole.
+  const NAME = (id: string) => (named(id).mentions as object[])[0];
+  const LISTS: ReadonlyArray<readonly [string, unknown, (id: string) => unknown[]]> = [
+    ["no names", undefined, (id) => [NAME(id)]],
+    ["an empty list", [], (id) => [NAME(id)]],
+    ["null", null, (id) => [NAME(id)]],
+    ["no list", "poll", (id) => [NAME(id)]],
+    ["a list without an assistant", [{ handle: "x" }], (id) => [{ handle: "x" }, NAME(id)]],
+    ["the name of another", [NAME("another")], (id) => [NAME("another"), NAME(id)]],
+  ];
+  it.each(LISTS.flatMap(([what, list, names]) => (["none", "pending", "handled"] as const).map((before) => [what, before, list, names] as const)))(
+    "keeps the names of a message for a copy with %s, with the stored mark %s", async (what, before, list, names) => {
+      // red-first-expect: to deeply equal
+      const id = `names ${what} ${before}`;
+      const who = before === "none" ? "in the chat" : "poll";
+      await pageSaves(id, [HELLO, named(who)]);
+      if (before === "handled") expect(await answerNow(id, "one", "poll")).toBe(true);
+      for (let time = 0; time < 2; time++) await pageSaves(id, [HELLO, { ...ASKED, mentions: list }]);
+      expect(markOf(id, who)).toBe(before);
+      expect(stored(id).messages.find((m) => m.id === "u1")?.mentions).toEqual(names(who));
+      expect(store.scanPendingMentionsForAssistant(who).map((item) => item.mentions)).toEqual(before === "pending" ? [names(who)] : []);
+    });
+
+  it("a copy that names the assistant at another place has its own place", async () => {
+    // red-first-pin: at another place has its own place
+    await pageSaves("place", [named("poll")]);
+    const moved = [{ handle: "acme", assistantUserId: "poll", offset: 5, length: 5 }];
+    await pageSaves("place", [{ ...ASKED, mentions: moved }]);
+    expect(stored("place").messages[0].mentions).toEqual(moved);
+  });
+
+  it("another question under the same id has its own names", async () => {
+    // red-first-pin: has its own names
+    await pageSaves("own", [named("poll")]);
+    await pageSaves("own", [{ ...ASKED, content: "and then?", mentions: [] }]);
+    expect(stored("own").messages[0].mentions).toEqual([]);
   });
 
   it("marks each of several assistants for itself", async () => {
