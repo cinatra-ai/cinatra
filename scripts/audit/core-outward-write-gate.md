@@ -121,7 +121,8 @@ members beside it. So it is with a key that is only known as a `string` or a `nu
 for a `string` and one for a `number` both count, and so does each member of an object with a key that is put together (`{ [at]: row, other }`). A key with another type than a text (`typeof KEY`, `keyof typeof held`, a member of an enum) counts
 as the texts and numbers that its type names, and each member that they name counts.
 
-`Parameters` reads only the parameters of a function, and `ReturnType` only its result.
+`Parameters` reads only the parameters of a function, and `ReturnType` only its result. Where a condition or `Extract` chooses the function,
+all of its parts are read.
 The type behind `satisfies` says whether a text in the value stays that text and whether a list has fixed places. So a value with `satisfies` is
 not read, unless `as const` stands before it and no function or call in it. A text that is put together
 with `as const` is not read either. A key that takes a member out is no known key when it is such a value, or one that is not written out.
@@ -235,6 +236,7 @@ Each row is one test with the same number.
 | 55 | each written form of a value, `undefined`, `null` and `-1` among them, beside a type for tasks in a list | fails |
 | 54 | the same for each way a key is given: a declared member, an index signature alone or beside members, a dictionary in another one, in a member or in a list | passes / fails |
 | 59 | a value with `satisfies`, or a text put together with `as const`, taken as a key, by its place in a list or by its names / with `as const` before `satisfies` | passes / fails |
+| 60 | `Parameters` or `ReturnType` of a function that a condition or `Extract` chooses by a type from an outside package / of core | passes / fails |
 
 ## Forms left out on purpose
 

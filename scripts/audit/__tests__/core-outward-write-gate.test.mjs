@@ -1634,6 +1634,22 @@ it("53 an element that is taken out of a list is read, for each way to take it a
   expectReadByPart(lists.flatMap((list) => ways.filter((way) => !(list.includes(": [") && way.includes("at: number"))).map((way) => `${list} ${way} ${LATER}`)));
 }, 240_000);
 
+it("60 what chooses a function counts for `Parameters` and `ReturnType`, also when they do not take that part of it", () => {
+  const byEvent = (e) => `declare function mouse(e: ${e("React.MouseEvent", "'a'")}): { text: string }; declare function keys(e: ${e("React.KeyboardEvent", "'b'")}): { deadline: number };`;
+  const byResult = (e) => `declare function mouse(e: { text: string }): ${e("React.MouseEvent", "'a'")}; declare function keys(e: { deadline: number }): ${e("React.KeyboardEvent", "'b'")};`;
+  const forms = (e) => [
+    `${byEvent(e)} export type T = ReturnType<Extract<typeof mouse | typeof keys, (e: ${e("React.MouseEvent", "'a'")}) => unknown>> & { title: string };`,
+    `${byEvent(e)} type Of<F> = F extends (e: ${e("React.MouseEvent", "'a'")}) => unknown ? F : never; export type T = ReturnType<Of<typeof mouse | typeof keys>> & { title: string };`,
+    `${byEvent(e)} export type T = ReturnType<typeof mouse extends (e: ${e("React.KeyboardEvent", "'b'")}) => unknown ? typeof keys : typeof mouse> & { title: string };`,
+    `${byResult(e)} export type T = Parameters<Extract<typeof mouse | typeof keys, (...e: never[]) => ${e("React.MouseEvent", "'a'")}>>[0] & { title: string };`,
+  ];
+  expect(typesIn(inFiles(forms((outside) => outside)))).toEqual(["src/lib/parts.ts type Both"]);
+  // With types of core there it is known which function is chosen, and `NonNullable` chooses none. A type that is made of its own type parameter is not read in either case.
+  const chosen = forms((_, own) => own).filter((form) => !form.includes("type Of<F>")).map((form) => form.replace("{ text: string }", "{ dueDate: string }"));
+  chosen.push("declare const make: ((e: React.MouseEvent) => { dueDate: string }) | undefined; export type T = ReturnType<NonNullable<typeof make>> & { title: string };");
+  expect(typesIn(inFiles(chosen))).toEqual(["src/lib/parts.ts type Both", ...chosen.map((_, i) => ["src/lib/form-", i, ".ts type T"].join(""))].sort());
+}, 240_000);
+
 it("59 a value with `satisfies` and a text that is put together with `as const` are not read, unless `as const` stands before `satisfies`", () => {
   const button = "React.ButtonHTMLAttributes<HTMLButtonElement>['type']";
   const at = `const at = { row: 'button', deep: { row: 'button' } } satisfies { row: ${button}; deep: { row: ${button} } };`;
