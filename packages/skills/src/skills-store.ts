@@ -1130,7 +1130,7 @@ export async function upsertSkill(input: {
   // bytes already match records NO new revision. See resolveUpsertBundleFiles.
   bundleFiles?: readonly UpsertBundleFile[];
   // EXTENSION REGISTRATION (cinatra#2398): an extension package's co-located
-  // skill, not a user-authored one. Passed ONLY by register-extension-skill.ts.
+  // skill, not a user-authored one. Set by its registrar, kept by later saves.
   extensionRegistered?: boolean; ownerOnly?: boolean; level?: SkillLevel; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>; // level: recorded in place of `type`, for the skill only when it has no access rule; guardWrite: called last before the write, under whose lock its statements run
 }): Promise<PersistedSkill> {
   const [unmoved, existingCatalog] = input.guardWrite ? [await readSkillCatalogUnmovedGuard(), await readSkillsCatalogSnapshot()] : [[], await readSkillsCatalog()]; // guarded: snapshot read after its token

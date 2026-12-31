@@ -22,6 +22,7 @@ import {
 // A read tool passes `{ snapshot: true }` to every registry and assignment read
 // it makes, so it writes no row and queues no job (cinatra#6471).
 import {
+  isExtensionRegisteredSkill,
   readSkillCatalogUnmovedGuard,
   readSkillsCatalogSnapshot,
   rebuildSkillsCatalog,
@@ -1074,6 +1075,7 @@ export function createSkillsPrimitiveHandlers() {
                 packageName: ownPackage.startsWith("@") ? ownPackage : existing.packageName,
                 storagePackagePath: ownSkillFolder(existing, ownPackage, catalog.skills),
                 agentId: existing.agentId,
+                extensionRegistered: isExtensionRegisteredSkill(existing),
               }
             : { type: level, packageName: existing.packageName }),
           name: existing.name,

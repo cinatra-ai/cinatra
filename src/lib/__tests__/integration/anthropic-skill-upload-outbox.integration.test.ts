@@ -1221,6 +1221,8 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       expect(await readFile(String(theirPath), "utf8")).toBe(delivered);
       expect(stored(theirs)).toMatchObject({ content, sourcePath: theirPath });
       expect(stored(ours).sourcePath).toBe(join(storePath, "workspace", folder, "SKILL.md"));
+      // Only a skill that an extension registered has the mark of an extension.
+      expect(stored(ours).source).toMatchObject({ origin: kind.endsWith("repository") ? "custom" : "extension" });
       expect(await readFile(String(stored(ours).sourcePath), "utf8")).toBe(text);
       if (kind.endsWith("agent")) expect(await filesOf(ours)).toEqual({ ...files, "SKILL.md": text });
 
@@ -1246,6 +1248,22 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       expect(other.sourcePath).toBe(sourcePath);
       expect(await edit(id)).toMatchObject({ content, sourcePath: join(storePath, "workspace", "acme", "short", "outline", "SKILL.md") });
       expect(await readFile(String(sourcePath), "utf8")).toBe(delivered);
+    }, 120_000);
+
+    it.each(["workspace", "personal"])("keeps the package of an extension's only skill, at the level %s, with the package's access rule", async (level) => {
+      const { id } = await fromExtension("acme", `single-${level}`);
+      patchSkill(id, { level });
+      const packageId = String(stored(id).packageId);
+      expect(await (await store()).writeSkillPackageAccessPolicy(packageId, teamOnly as never)).toEqual({ ok: true });
+      const packageRow = () => db.readSkillCatalogFromDatabase().skillPackages.find((pkg) => pkg.packageId === packageId);
+      const before = packageRow();
+      expect(before).toMatchObject({ accessPolicy: teamOnly });
+
+      expect(await edit(id)).toMatchObject({ content: text });
+      await sync();
+      expect(stored(id)).toMatchObject({ content: text, level, packageId, isCustom: false, source: { origin: "extension" } });
+      expect(packageRow()).toEqual(before);
+      expect(await access(id)).toMatchObject(teamOnly);
     }, 120_000);
 
     it("keeps the level of an own skill that has no access rule, in the folder of its package", async () => {

@@ -209,8 +209,8 @@ export interface SkillSourceWriteInput extends SkillSourceResolvable {
    *
    * The two extension registrars (`registerExtensionSkill`,
    * `registerPackageAgentSkill`) pass `"extension"` here so the row records
-   * what it actually is. Nothing derives this value — an extension-origin
-   * `source` blob is written by those registrars alone, which is exactly what
+   * what it actually is, and a later save keeps it. Nothing derives this value: an
+   * extension-origin `source` blob starts at those registrars alone, which is what
    * lets the catalog rebuild treat it as an OWNERSHIP marker (the rows it must
    * preserve, and the rows whose vanished bundles it may retire).
    */
