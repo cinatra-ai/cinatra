@@ -6,7 +6,7 @@
 // (cinatra#7021).
 
 import { gateLabel } from "./agent-flow.mjs";
-import { edgeSourceOf, GATE_INPUT_TITLE_RE, inferPlaceholderSet, isPlainObject, isPythonTruthy, listedCallsOf, walkComponentObjects } from "./agent-flow-graph.mjs";
+import { edgeSourceOf, GATE_INPUT_TITLE_RE, inferPlaceholderSet, isPlainObject, isPythonTruthy, listedCallsOf, startOutputsOf, walkComponentObjects } from "./agent-flow-graph.mjs";
 
 /** @typedef {import("./agent-flow.mjs").FlowFinding} FlowFinding */
 /** @typedef {import("./agent-flow-graph.mjs").FlowComponent} FlowComponent */
@@ -280,10 +280,10 @@ function runIdOf(node) {
 export function scanAgentRunIdPropagation(flow) {
   /** @type {FlowFinding[]} */
   const findings = [];
-  const startInputs = new Set(flow.startNode?.inputTitles);
+  const startOutputs = startOutputsOf(flow);
   const flowInputs = new Set(flow.flowInputTitles);
   // The lists stand in the finding of each step, so they are written once and kept short.
-  const lists = `Flow inputs: [${shortList(flowInputs)}]. StartNode inputs: [${shortList(startInputs)}].`;
+  const lists = `Flow inputs: [${shortList(flowInputs)}]. StartNode outputs: [${shortList(startOutputs)}].`;
   /** @type {Map<string, FlowComponent["dfes"]>} */
   const runIdEdges = new Map();
   for (const edge of flow.dfes) {
@@ -368,7 +368,7 @@ export function scanAgentRunIdPropagation(flow) {
       const src = e.sourceOutput;
       if (
         (src === "cinatra_run_id" || src === "agent_run_id") &&
-        startInputs.has(src) &&
+        startOutputs.has(src) &&
         flowInputs.has(src)
       ) {
         satisfied = true;
@@ -385,7 +385,8 @@ export function scanAgentRunIdPropagation(flow) {
           `from the StartNode (component_ref="${flow.startNodeRef}") with ` +
           `source_output "cinatra_run_id" (canonical email-outreach pattern) or ` +
           `"agent_run_id" (legacy variant), and that name must appear in BOTH ` +
-          `the Flow root inputs[] AND the StartNode inputs[]. ${lists}`,
+          `the Flow root inputs[] AND the StartNode inputs[] (and its outputs[], where it declares them), ` +
+          `with the StartNode in the nodes[] of the flow. ${lists}`,
         location: `$referenced_components.${node.id} (Flow "${flow.flowId}")`,
         source: "deterministic",
       });
@@ -407,9 +408,7 @@ export function scanEndNodeOutputSources(flow) {
   const findings = [];
   if (!flow.endNode) return findings;
   const flowInputTitles = new Set(flow.flowInputTitles);
-  const startInputTitles = flow.startNode
-    ? new Set(flow.startNode.inputTitles)
-    : /** @type {Set<string>} */ (new Set());
+  const startOutputs = startOutputsOf(flow);
 
   /** @type {Map<string, FlowComponent["dfes"]>} */
   const edgesInto = new Map();
@@ -469,7 +468,7 @@ export function scanEndNodeOutputSources(flow) {
     // (b) Same-named Flow input that trickles through StartNode (start.X → end.X
     // requires StartNode to declare it; the pyagentspec graph tolerates the
     // missing explicit edge in many cases as the loader auto-binds names).
-    if (flowInputTitles.has(output) && startInputTitles.has(output)) continue;
+    if (flowInputTitles.has(output) && startOutputs.has(output)) continue;
     findings.push({
       code: "OAS-RUNTIME-005",
       severity: "blocker",

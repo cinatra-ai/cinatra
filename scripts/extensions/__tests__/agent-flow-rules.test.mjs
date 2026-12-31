@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
+import { inferPlaceholderSet } from "../../../packages/extensions/check/src/agent-flow-graph.mjs";
 import { runConformanceGate } from "../conformance-gate.mjs";
 import { validateOasAgentJson } from "../../../packages/agents/src/validate-agent-json";
 import { scanOasForInstallFindings, scanOasForRuntimeInvariantFindings } from "../../../packages/agents/src/validate-oas-runtime-invariants";
@@ -475,6 +476,71 @@ describe("what the flow service does not load or run is a warning of the check",
     expect(both(sending({ components: { send } }))).toEqual([]);
   });
 
+  it.each([
+    ["with an output of that name", { inputs: FILLED_BY_PLATFORM, outputs: FILLED_BY_PLATFORM }, true],
+    ["with the output only", { outputs: FILLED_BY_PLATFORM }, true],
+    ["with an empty list of outputs", { inputs: FILLED_BY_PLATFORM, outputs: [] }, false],
+    ["with another output", { inputs: FILLED_BY_PLATFORM, outputs: [input("other")] }, false],
+  ])("a run id and an output without an edge from a start step %s", (_, form, given) => {
+    const start = { component_type: "StartNode", id: "start", name: "start", ...form };
+    // red-first-expect: to deeply equal
+    expect(seen(both(sending({ components: { start } })))).toEqual(given ? [] : [[RUN, at("call")]]);
+    expect(seen(both(sending({ components: { start }, call: { data: {}, inputs: [] }, end: FILLED_BY_PLATFORM, edges: [] })))).toEqual(given ? [] : [[OUTPUT, at("end")]]);
+  });
+
+  it("a start step that the flow does not list, and one that stands with the flow around it", () => {
+    const nodes = ["call", "end"].map((name) => ({ $component_ref: name }));
+    // red-first-expect: expected [] to deeply equal
+    expect(seen(both(sending({ more: { nodes } })))).toEqual([[RUN, at("call")]]);
+    const sub = sending({ more: { start_node: { $component_ref: "begin" }, nodes: [{ $component_ref: "begin" }, ...nodes] }, edges: [edge("begin", "cinatra_run_id", "call", "agent_run_id"), edge("call", "body", "end", "answer")] });
+    expect(both(sending({ components: { ...inside(sub), begin: { component_type: "StartNode", id: "begin", name: "begin", inputs: FILLED_BY_PLATFORM } } }))).toEqual([]);
+  });
+
+  it("reads a step that is named by its bare id, as the compile does", () => {
+    const bare = (oas) => ({
+      ...oas,
+      start_node: "start",
+      nodes: ["start", "call", "end"],
+      data_flow_connections: oas.data_flow_connections.map((e) => ({ ...e, source_node: e.source_node.$component_ref, destination_node: e.destination_node.$component_ref })),
+    });
+    expect(both(bare(sending()))).toEqual([]);
+    // red-first-expect: to deeply equal
+    expect(seen(both(bare(sending({ edges: [edge("call", "body", "end", "answer")] }))))).toEqual([[RUN, at("call")]]);
+    expect(seen(both(bare(sending({ edges: [RUN_EDGE, edge("call", "text", "end", "answer")] }))))).toEqual([[OUTPUT, at("end")]]);
+  });
+
+  it("an end step without outputs has its inputs as outputs, and one with an empty list has none", () => {
+    const end = (more) => ({ end: { component_type: "EndNode", id: "end", name: "end", inputs: [input("answer")], ...more } });
+    const edges = [RUN_EDGE, edge("call", "text", "end", "answer")];
+    // red-first-expect: expected [] to deeply equal
+    expect(seen(both(sending({ components: end({}), edges })))).toEqual([[OUTPUT, at("end")]]);
+    expect(seen(both(sending({ components: end({ outputs: null }), edges })))).toEqual([[OUTPUT, at("end")]]);
+    expect(both(sending({ components: end({}) }))).toEqual([]);
+    expect(both(sending({ components: end({ outputs: [] }), edges: [RUN_EDGE] }))).toEqual([]);
+  });
+
+  it("reads the end step that the flow lists, not an unused one before it", () => {
+    const oas = sending();
+    const { start, call, end } = oas.$referenced_components;
+    oas.$referenced_components = { old: { component_type: "EndNode", id: "old", name: "old", outputs: [input("gone")] }, start, call, end };
+    // red-first-expect: to deeply equal []
+    expect(both(oas)).toEqual([]);
+    oas.data_flow_connections = [RUN_EDGE];
+    expect(seen(both(oas))).toEqual([[OUTPUT, at("end")]]);
+  });
+
+  it("takes as space in a placeholder what Python takes, and nothing else", () => {
+    const PYTHON_SPACE = [9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 0x85, 0xa0, 0x1680, ...Array.from({ length: 11 }, (_, i) => 0x2000 + i), 0x2028, 0x2029, 0x202f, 0x205f, 0x3000];
+    const taken = [];
+    for (let code = 0; code < 0x10000; code++) {
+      // A third brace only moves the opening.
+      if (code !== 123 && inferPlaceholderSet(`{{${String.fromCharCode(code)}note }}`).has("note")) taken.push(code);
+    }
+    // red-first-expect: to deeply equal
+    expect(taken).toEqual(PYTHON_SPACE);
+    expect(PYTHON_SPACE.every((code) => inferPlaceholderSet(`{{ note${String.fromCharCode(code)}}}`).has("note"))).toBe(true);
+  });
+
   it("a condition of another language in a key", () => {
     // red-first-expect: expected [] to deeply equal
     expect(seen(both(sending({ call: { data: { run: "{{ agent_run_id }}", [NOTE]: 1 } } })))).toEqual([[CONDITION, `${REFS}.call.data.${NOTE}`]]);
@@ -540,7 +606,7 @@ describe("what the flow service does not load or run is a warning of the check",
     const [found] = ofLoaded(fromList(pack(sending({ start: names }))));
     // red-first-expect: Cannot read properties of undefined
     expect(found.rule).toBe(RUN);
-    expect(found.detail).toContain("StartNode inputs: [i0, i1, ");
+    expect(found.detail).toContain("StartNode outputs: [i0, i1, ");
     expect(found.detail.length).toBeLessThan(3_000);
   });
 

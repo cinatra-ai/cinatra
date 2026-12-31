@@ -12,8 +12,10 @@ import { extractDefaultedTitles, extractStartStringList, resolveComponentRef } f
 // placeholders (`{{ x | tojson }}`), dotted forms (`{{ obj.field }}`),
 // and JS-ternaries (`{{ x ? a : b }}`) are intentionally INVISIBLE — the
 // inferred placeholder set match must mirror pyagentspec exactly.
-// Python counts the letters and digits of every script as `\w`.
-const PLACEHOLDER_REGEX = /\{\{\s*([\p{L}\p{N}_]+)\s*\}\}/gu;
+// Python counts the letters and digits of every script as `\w`, and its `\s` is
+// not that of JavaScript: it has U+001C to U+001F and U+0085, and not U+FEFF.
+const PLACEHOLDER_REGEX =
+  /\{\{[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*([\p{L}\p{N}_]+)[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*\}\}/gu;
 
 // `docker/wayflow/agent_loader.py::_substitute_placeholders` fills
 // `{{CINATRA_BASE_URL}}` BEFORE pyagentspec sees the OAS and refuses any other
@@ -59,7 +61,6 @@ const APINODE_PLACEHOLDER_SOURCES = [
  *   flowInputTitles: string[],
  *   flowInputDefaults: Set<string>,
  *   startNodeRef: string,
- *   startNode: { inputTitles: string[] } | null,
  *   startHidden: string[],
  *   endNodeRef: string,
  *   endNode: { outputTitles: string[] } | null,
@@ -155,21 +156,18 @@ export function extractFlow(raw, around = null) {
     .filter((t) => typeof t === "string");
   const flowInputDefaults = extractDefaultedTitles(raw.inputs);
 
-  const startNodeRef = resolveComponentRef(raw.start_node) ?? "start";
+  const startNodeRef = nameOf(raw.start_node) ?? "start";
+  const listedNodes = Array.isArray(raw.nodes) ? new Set(raw.nodes.flatMap(nameOfListedNode)) : null;
+  // An end step that the flow does not list is not part of it; it is read only when no other is there.
   const endNodes = listEndNodes(raw);
-  const endNodeRef = endNodes[0]?.id ?? "end";
+  const endNode = endNodes.find(({ id }) => listedNodes?.has(id)) ?? endNodes[0] ?? null;
+  const endNodeRef = endNode?.id ?? "end";
 
   const refs = isPlainObject(raw.$referenced_components)
     ? raw.$referenced_components
     : {};
 
-  const startComponent = refs[startNodeRef];
-  const startNode =
-    isPlainObject(startComponent) && startComponent.component_type === "StartNode"
-      ? extractIoNode(startComponent)
-      : null;
   const startHidden = extractStartStringList(refs[startNodeRef], "hidden");
-  const endNode = endNodes[0] ?? null;
 
   const apiNodes = Object.entries(refs).flatMap(([id, value]) => (isApiNode(value) ? [extractApiNode(id, value)] : []));
 
@@ -184,11 +182,10 @@ export function extractFlow(raw, around = null) {
     .map((e) => {
       const o = e;
       return {
-        sourceNodeRef: resolveComponentRef(o.source_node) ?? "<unknown>",
-        sourceNamed: resolveComponentRef(o.source_node) !== null,
+        sourceNodeRef: nameOf(o.source_node) ?? "<unknown>",
+        sourceNamed: nameOf(o.source_node) !== null,
         sourceOutput: typeof o.source_output === "string" ? o.source_output : "",
-        destinationNodeRef:
-          resolveComponentRef(o.destination_node) ?? "<unknown>",
+        destinationNodeRef: nameOf(o.destination_node) ?? "<unknown>",
         destinationInput:
           typeof o.destination_input === "string" ? o.destination_input : "",
       };
@@ -199,17 +196,24 @@ export function extractFlow(raw, around = null) {
     flowInputTitles,
     flowInputDefaults,
     startNodeRef,
-    startNode,
     startHidden,
     endNodeRef,
-    endNode: endNode
-      ? { outputTitles: endNode.outputs.map((o) => o.title) }
-      : null,
+    endNode: endNode ? { outputTitles: endNode.outputTitles } : null,
     apiNodes,
     dfes,
     components: { own: refs, around, calls: new Map(apiNodes.map((node) => [node.id, node])) },
-    listedNodes: Array.isArray(raw.nodes) ? new Set(raw.nodes.flatMap(nameOfListedNode)) : null,
+    listedNodes,
   };
+}
+
+/**
+ * The name that a reference to a step holds, or null. A bare id counts, as the
+ * compile and the loader read it (`_component_ref_or_id` in docker/wayflow/agent_loader.py).
+ * @param {unknown} value
+ * @returns {string | null}
+ */
+function nameOf(value) {
+  return typeof value === "string" ? value : resolveComponentRef(value);
 }
 
 /**
@@ -219,7 +223,7 @@ export function extractFlow(raw, around = null) {
  * @returns {string[]}
  */
 function nameOfListedNode(entry) {
-  const name = resolveComponentRef(entry) ?? (isPlainObject(entry) ? entry.id : null);
+  const name = nameOf(entry) ?? (isPlainObject(entry) ? entry.id : null);
   return typeof name === "string" ? [name] : [];
 }
 
@@ -297,9 +301,30 @@ export function edgeSourceOf(flow, name) {
   // The name of every type of step ends so, and that of no other component.
   if (typeof node.component_type !== "string" || !node.component_type.endsWith("Node")) return { kind: "no-step" };
   if (flow.listedNodes && !flow.listedNodes.has(name)) return { kind: "not-listed" };
-  if (Array.isArray(node.outputs)) return { kind: "step", outputs: new Set(titlesOf(node.outputs)) };
-  const byDefault = DEFAULT_OUTPUTS.get(node.component_type);
-  return byDefault ? { kind: "step", outputs: new Set(byDefault(node)) } : { kind: "step" };
+  const outputs = outputTitlesOf(node);
+  return outputs ? { kind: "step", outputs: new Set(outputs) } : { kind: "step" };
+}
+
+/**
+ * The outputs of a step: those it declares, else those its type has by default;
+ * undefined when it does not say them itself.
+ * @param {Record<string, unknown>} node
+ * @returns {string[] | undefined}
+ */
+function outputTitlesOf(node) {
+  return Array.isArray(node.outputs) ? titlesOf(node.outputs) : DEFAULT_OUTPUTS.get(node.component_type)?.(node);
+}
+
+/**
+ * What the start step of this flow gives to its other steps; nothing when the flow
+ * names no StartNode that it lists.
+ * @param {FlowComponent} flow
+ * @returns {Set<string>}
+ */
+export function startOutputsOf(flow) {
+  if (componentOf(flow, flow.startNodeRef)?.component.component_type !== "StartNode") return new Set();
+  const source = edgeSourceOf(flow, flow.startNodeRef);
+  return (source.kind === "step" && source.outputs) || new Set();
 }
 
 /**
@@ -398,35 +423,13 @@ export function listedCallsOf(flow) {
 
 /**
  * @param {Record<string, unknown>} raw
- * @returns {{ inputTitles: string[] } | null}
- */
-function extractIoNode(raw) {
-  return { inputTitles: titlesOf(raw.inputs) };
-}
-
-/**
- * @param {Record<string, unknown>} raw
- * @returns {Array<{ id: string, outputs: Array<{ title: string }> }>}
+ * @returns {Array<{ id: string, outputTitles: string[] }>}
  */
 function listEndNodes(raw) {
-  const refs = isPlainObject(raw.$referenced_components)
-    ? raw.$referenced_components
-    : {};
-  /** @type {Array<{ id: string, outputs: Array<{ title: string }> }>} */
-  const result = [];
-  for (const [id, value] of Object.entries(refs)) {
-    if (!isPlainObject(value)) continue;
-    const v = value;
-    if (v.component_type !== "EndNode") continue;
-    const outputs = Array.isArray(v.outputs) ? v.outputs : [];
-    const outputTitles = outputs
-      .filter(isPlainObject)
-      .map((o) => o.title)
-      .filter((t) => typeof t === "string")
-      .map((t) => ({ title: t }));
-    result.push({ id, outputs: outputTitles });
-  }
-  return result;
+  const refs = isPlainObject(raw.$referenced_components) ? raw.$referenced_components : {};
+  return Object.entries(refs).flatMap(([id, value]) =>
+    isPlainObject(value) && value.component_type === "EndNode" ? [{ id, outputTitles: outputTitlesOf(value) ?? [] }] : [],
+  );
 }
 
 /**
