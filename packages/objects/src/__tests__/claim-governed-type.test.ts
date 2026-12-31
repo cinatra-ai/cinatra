@@ -333,3 +333,54 @@ describe("a pack's own claim governs a type nobody registers", () => {
     expect(objectTypeRegistry.resolve(RECORD)).toBeNull();
   });
 });
+
+describe("the record identity of a type the pack owns (cinatra#4859)", () => {
+  const OWN = `${CLAIMANT}:record`;
+  const scan = (schema: Record<string, unknown> | undefined) => registerParsedArtifactManifest(manifest(OWN, schema), CLAIMANT);
+  const of = (data: Record<string, unknown>) => resolveIdentity(OWN, data);
+
+  it("is the fields its schema declares, compared as written", () => {
+    scan(recordSchema(["runId", "key"]));
+    expect(of({ runId: "r-1", key: "a" })).not.toBeNull();
+    expect(of({ runId: "r-1", key: "a" })).toBe(of({ runId: "r-1", key: "a", address: "x" }));
+    expect(of({ runId: "r-1", key: "a" })).not.toBe(of({ runId: "r-1", key: "A" }));
+    expect(of({ runId: "r-1", key: "a" })).not.toBe(of({ runId: "r-2", key: "a" }));
+    expect(of({ runId: "r-1" })).toBeNull();
+  });
+
+  it("is none where the schema declares none", () => {
+    scan(recordSchema());
+    expect(of({ runId: "r-1", key: "a" })).toBeNull();
+  });
+
+  it("leaves the type registered, with a warning, where the declaration is malformed", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    scan(recordSchema(["absent"]));
+    expect(objectTypeRegistry.definerOf(OWN)).toBe(CLAIMANT);
+    expect(of({ runId: "r-1", absent: "x" })).toBeNull();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("registered without that identity"));
+  });
+
+  it("registered in code, stays when the manifest is read again", () => {
+    objectTypeRegistry.register(
+      { ...definition(OWN), identityKey: (data) => (data as { key?: string }).key ?? null, identityKeyIsExact: true },
+      CLAIMANT,
+    );
+    scan(recordSchema());
+    const first = of({ runId: "r-1", key: "a" });
+    scan(recordSchema());
+    expect(first).not.toBeNull();
+    expect(of({ runId: "r-2", key: "a" })).toBe(first);
+    expect(of({ runId: "r-1", key: "A" })).not.toBe(first);
+    // What the manifest declares comes before what was registered in code.
+    scan(recordSchema(["runId"]));
+    expect(of({ runId: "r-2", key: "a" })).not.toBe(of({ runId: "r-1", key: "a" }));
+  });
+
+  it("read from a manifest, goes when the manifest no longer declares it", () => {
+    scan(recordSchema(["runId"]));
+    expect(of({ runId: "r-1" })).not.toBeNull();
+    scan(recordSchema());
+    expect(of({ runId: "r-1" })).toBeNull();
+  });
+});
