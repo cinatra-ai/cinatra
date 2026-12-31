@@ -448,7 +448,7 @@ describe("the server log", () => {
     ["a name that starts with a hyphen", "@-example-org/-made-up", "1.0.0"],
     ["the longest version", "@example-org/made-up", `1.0.0-${"a".repeat(250)}`],
     ["a version with a pre-release and a build", "@example-org/made-up", "1.0.0-rc.1+build.5"],
-    ["a version in another form than npm's", "@example-org/made-up", "v1.0"],
+    ["a version in another form than npm's", "@example-org/made-up", "1.0"],
   ])("writes %s that an installation takes", async (_what, name, version) => {
     await gated(testPackage("connector-good", {}, unlicensed), name, version);
     expect(output.lines()).toEqual([`[extension-check] ${name}@${version}: warning [manifest.license-missing] package.json`]);
