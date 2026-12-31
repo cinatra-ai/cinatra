@@ -151,13 +151,21 @@ export const PRIVATE_ORG_REPO_SLUGS = [
   "cinatra-ai/ops",
 ];
 
+/** An address in a text: no letter from A to Z and no digit stands beside it, but the end of an escape (`\n`, `\u003c`) or of a percent
+ *  code (`%2F`) before it is no part of it. An underscore may stand there (`_..._` is emphasis in Markdown), so this is not `\b`. */
+const address = (parts) => new RegExp(String.raw`(?:(?<![0-9A-Za-z])|(?<=\\[nrt]|\\u[0-9A-Fa-f]{4}|%[0-9A-Fa-f]{2}))${parts}(?![0-9A-Za-z])`);
+
 /** Internal-infra hostname fragments that must never leak into a public repo. */
 export const INTERNAL_HOSTNAME_PATTERNS = [
   /\.internal\.cinatra\.ai\b/,
   /konsoleh/i,
   /coolify/i,
-  /\b10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/,
-  /\b192\.168\.\d{1,3}\.\d{1,3}\b/,
+  address(String.raw`10\.\d{1,3}\.\d{1,3}\.\d{1,3}`),
+  // The private range 172.16/12
+  address(String.raw`172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}`),
+  address(String.raw`192\.168\.\d{1,3}\.\d{1,3}`),
+  // The shared range of network providers, 100.64/10
+  address(String.raw`100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}`),
 ];
 
 // ---------------------------------------------------------------------------
