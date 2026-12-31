@@ -551,6 +551,13 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
     expect(sawAbort).toBe(true);
   });
 
+  it("gives the answer that runs already when the conversation could not be touched (cinatra#7964)", async () => {
+    touchAssistantThread.mockImplementationOnce(() => { throw new Error("database away"); });
+    const res = await POST(chatReq({ threadId: "th1", messages: [{ role: "user", content: "hi" }] }));
+    expect(await readSse(res)).toContain('"type":"RUN_FINISHED"');
+    expect(endAnswer.mock.calls.map(([end]) => end.status)).toEqual(["completed"]);
+  });
+
   it("an error sink event after content terminates the run as an error", async () => {
     runChatTurn.mockImplementation(async (args: { send: (e: string, d: unknown) => void }) => {
       args.send("text", { content: "partial" });
