@@ -44,7 +44,7 @@ export type CostSummaryRow = {
 export type CostByProviderRow = {
   provider: string;
   /**
-   * Which producer the rows came from — "llm", "apollo", "graphiti",
+   * Which producer the rows came from — "llm", "graphiti" or
    * "service" (cinatra#2582). Carried so the breakdown can say what a row COUNTS: a
    * graphiti row counts episodes handed to the knowledge-graph indexer, each of
    * which fans out to an unknown number of provider requests, and its cost is
