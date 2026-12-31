@@ -8,7 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
  * namespace to render its content. Extracted (cinatra#2753) from the
  * Environment → Registries tab (src/app/configuration/environment/page.tsx),
  * which was the ONLY surface handling the unconfigured-namespace condition
- * gracefully — the Extensions page instead let the same condition
+ * gracefully — the page of the installed extensions instead let the same condition
  * (`InstanceNamespaceNotConfiguredError`, thrown by `loadVerdaccioConfigForReads`
  * inside `loadInstalledCardRows`) propagate into a hard 500.
  *

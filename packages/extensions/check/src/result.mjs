@@ -1,3 +1,5 @@
+import { IMPORT_STEP_FIXES } from "./import-findings.mjs";
+
 // These declarations are checked even on packages that must omit them.
 const viewFix = (action) => `Remove cinatra.views from agents and assistants. Elsewhere ${action}`;
 const providerFix = (action) => `Remove cinatra.llmProvider from artifacts. Elsewhere ${action}`;
@@ -5,6 +7,7 @@ const uiFix = (action) => `In a connector or artifact, remove the stray cinatra/
 
 // Some rules report several faults. Their detail names the affected field or file.
 export const FIXES = Object.freeze({
+  ...IMPORT_STEP_FIXES,
   "files.too-many-entries": "Reduce the package to at most 20,000 files.",
   "files.file-too-large": "Shrink each oversized file to at most 64 MiB or omit it if unused.",
   "files.total-too-large": "Reduce the combined size of the files to at most 128 MiB.",
@@ -73,6 +76,8 @@ export const FIXES = Object.freeze({
   "flow.step-reached-again": "Connect the steps so that one run reaches the named review or publish step only once. If the flow has to come back to it, have it recorded, with an issue and the reason, under returns in scripts/audit/lifecycle-content-gate.recorded.json in the change of cinatra-ai/cinatra that pins this commit.",
   "flow.two-steps-of-one-kind": "Put all parts of the item into one whole revision with one review step and one publish step. If the two named steps carry different items, have it recorded, with an issue and the reason, under pairs in scripts/audit/lifecycle-content-gate.recorded.json in the change of cinatra-ai/cinatra that pins this commit.",
   "flow.publish-step-without-item": "File the item and give the named publish step a row of kind artifacts with it. If the step releases no item, have it recorded, with an issue and the reason, under withoutItem in scripts/audit/lifecycle-content-gate.recorded.json in the change of cinatra-ai/cinatra that pins this commit.",
+  "flow.publish-item-not-filled": "Declare the named input of the publish step as a list of items and fill it with a data edge of the flow. The publish card shows nothing for a row that no edge fills.",
+  "flow.publish-item-not-sent": "Use the named input in the call of the publish step, so that it sends the item that its card shows. If the call names the item in another way, have it recorded, with an issue and the reason, under notSent in scripts/audit/lifecycle-content-gate.recorded.json in the change of cinatra-ai/cinatra that pins this commit.",
   "imports.host-peer-value-import": "Remove cinatra.serverEntry from agents and artifacts and omit program files from agents. Elsewhere, remove runtime imports, re-exports and require calls for this package. Use import type for types and the register context for values.",
   "imports.sharing-panels-in-extension": "In an agent, omit the program file. Elsewhere remove all imports, re-exports and require calls for the sharing panels. The application draws the Sharing tab.",
 
@@ -157,10 +162,10 @@ export const FIXES = Object.freeze({
   "manifest.artifact-extraneous-keys": "Remove the listed keys from the artifact’s cinatra object.",
   "manifest.artifact-sdk-abi-range-present": "Remove sdkAbiRange from the top level of the artifact’s cinatra object.",
   "manifest.artifact-descriptor-invalid": "Set cinatra.artifact.accepts to match the content, such as {\"file\":{\"mimeTypes\":[\"text/plain\"]}} or {\"dashboard\":true}. Remove unknown keys and repair or omit invalid optional sections such as objectTypes.",
-  "manifest.artifact-ui-shape": "Use an object with abiVersion 1, sdkAbiRange \"^2.27.0\" and a nonempty renderers map or registryItems list.",
+  "manifest.artifact-ui-shape": "Use an object with abiVersion 1, sdkAbiRange \"^2.28.0\" and a nonempty renderers map or registryItems list.",
   "manifest.artifact-ui-extraneous-key": "Remove the unexpected keys listed for cinatra.artifact.ui.",
   "manifest.artifact-ui-abi-version": "Set cinatra.artifact.ui.abiVersion to the number 1.",
-  "manifest.artifact-ui-sdk-abi-range": "Set cinatra.artifact.ui.sdkAbiRange to a range that includes the current SDK ABI, such as ^2.27.0.",
+  "manifest.artifact-ui-sdk-abi-range": "Set cinatra.artifact.ui.sdkAbiRange to a range that includes the current SDK ABI, such as ^2.28.0.",
   "manifest.artifact-ui-empty": "Add a nonempty registryItems list or a renderers map with at least one exported renderer.",
   "manifest.artifact-ui-renderers-empty": "Map a supported slot such as detail to an exported renderer with entry and propsApiVersion 1.",
   "manifest.artifact-ui-exports-invalid": "Keep only explicit subpaths at the top of exports and map each renderer directly to its file under its path without the .ts or .tsx suffix.",

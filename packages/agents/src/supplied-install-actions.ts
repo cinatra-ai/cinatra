@@ -146,7 +146,7 @@ export type SuppliedPreviewResult =
 const KIND_OBSERVABLE: Record<SuppliedPackageKind, SuppliedInstallObservable> = {
   agent: { label: "See it in the agents list", href: "/agents" },
   skill: { label: "See it in the skills catalog", href: "/skills" },
-  artifact: { label: "See it in installed extensions", href: "/configuration/extensions" },
+  artifact: { label: "See it in installed extensions", href: "/configuration/extensions/installations" },
   connector: { label: "Open its configuration", href: "/connectors" },
 };
 
@@ -155,7 +155,7 @@ const KIND_OBSERVABLE: Record<SuppliedPackageKind, SuppliedInstallObservable> = 
  *  picker does not carry. */
 const INSTALLED_EXTENSIONS_OBSERVABLE: SuppliedInstallObservable = {
   label: "See it in installed extensions",
-  href: "/configuration/extensions",
+  href: "/configuration/extensions/installations",
 };
 
 /**

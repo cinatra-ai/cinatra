@@ -1018,7 +1018,7 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
             title: `${rootPackage} is installed, but an agent is not loaded`,
             body: warning,
             kind: "warning",
-            href: "/configuration/extensions",
+            href: "/configuration/extensions/installations",
           },
         );
       }

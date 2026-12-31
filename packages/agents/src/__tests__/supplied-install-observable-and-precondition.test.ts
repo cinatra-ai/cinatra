@@ -174,7 +174,7 @@ describe("the agent install points at a listing that actually carries it", () =>
     const result = await installAgent();
     expect(result.ok).toBe(true);
     if (result.ok) {
-      expect(result.observable.href).toBe("/configuration/extensions");
+      expect(result.observable.href).toBe("/configuration/extensions/installations");
       expect(result.observable.label.length).toBeGreaterThan(0);
     }
   });
@@ -199,7 +199,7 @@ describe("the agent install points at a listing that actually carries it", () =>
     vi.mocked(readInstalledAgentTemplates).mockRejectedValueOnce(new Error("store down") as never);
     const result = await installAgent();
     expect(result.ok).toBe(true);
-    if (result.ok) expect(result.observable.href).toBe("/configuration/extensions");
+    if (result.ok) expect(result.observable.href).toBe("/configuration/extensions/installations");
   });
 });
 
@@ -287,7 +287,7 @@ describe("the skill install points at the catalog queried by package name", () =
       accessTarget: { level: "workspace", id: "org-1" },
     });
     expect(result.ok).toBe(true);
-    if (result.ok) expect(result.observable.href).toBe("/configuration/extensions");
+    if (result.ok) expect(result.observable.href).toBe("/configuration/extensions/installations");
   });
 });
 

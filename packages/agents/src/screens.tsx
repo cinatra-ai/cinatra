@@ -789,7 +789,7 @@ export async function RegistryPermissionsScreen() {
           <h2 className="text-sm font-semibold text-foreground mb-3">What To Use Instead</h2>
           <div className="flex flex-col gap-3 text-sm text-muted-foreground leading-6">
             <p>
-              Browse published extensions in <Link href="/configuration/extensions" className="text-foreground hover:underline">Extensions</Link>,
+              Browse published extensions in <Link href="/configuration/extensions/installations" className="text-foreground hover:underline">Installations</Link>,
               then use <span className="text-foreground">Install</span> or <span className="text-foreground">Install &amp; Open Run</span> to bring an extension into the local workspace.
             </p>
             <p>

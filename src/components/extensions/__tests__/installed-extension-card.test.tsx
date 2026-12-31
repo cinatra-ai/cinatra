@@ -20,6 +20,7 @@
  *   - The description clamps to 2 lines by default (§III, cinatra#1005) and
  *     under an explicit `descriptionLineClamp={2}` (§IV).
  */
+import { JSDOM } from "jsdom";
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -527,16 +528,16 @@ describe("InstalledExtensionCard — §III description survives every update-chi
 describe("InstalledExtensionCard — post-install needs-review strip", () => {
   const NEEDS = [
     {
-      packageName: "@cinatra-ai/linkedin-oauth-connector",
-      displayName: "LinkedIn",
-      slug: "linkedin-oauth-connector",
-      settingsHref: "/connectors/cinatra-ai/linkedin-oauth-connector/setup",
+      packageName: "@example/note-login-connector",
+      displayName: "NoteBoard",
+      slug: "note-login-connector",
+      settingsHref: "/connectors/example/note-login-connector/setup",
     },
     {
-      packageName: "@cinatra-ai/apollo-connector",
-      displayName: "Apollo",
-      slug: "apollo-connector",
-      settingsHref: "/connectors/cinatra-ai/apollo-connector/setup",
+      packageName: "@example/contact-source-connector",
+      displayName: "ContactSource",
+      slug: "contact-source-connector",
+      settingsHref: "/connectors/example/contact-source-connector/setup",
     },
   ];
 
@@ -565,12 +566,18 @@ describe("InstalledExtensionCard — post-install needs-review strip", () => {
     expect(html).toContain('data-conformance="install-config-needs-callout"');
     expect(html).toContain("Set up connections first:");
     // Each connector's HUMAN-READABLE displayName is the label…
-    expect(html).toContain(">LinkedIn<");
-    expect(html).toContain(">Apollo<");
+    expect(html).toContain(">NoteBoard<");
+    expect(html).toContain(">ContactSource<");
     // …deep-linked to its own setup page, tagged as the manifest.displayName field.
-    expect(html).toContain('href="/connectors/cinatra-ai/linkedin-oauth-connector/setup"');
-    expect(html).toContain('href="/connectors/cinatra-ai/apollo-connector/setup"');
-    expect(html).toContain('data-field="manifest.displayName"');
+    const doc = new JSDOM(html).window.document;
+    const links = [...doc.querySelectorAll('a[data-field="manifest.displayName"]')].map((link) => [
+      link.textContent,
+      link.getAttribute("href"),
+    ]);
+    expect(links).toEqual([
+      ["NoteBoard", "/connectors/example/note-login-connector/setup"],
+      ["ContactSource", "/connectors/example/contact-source-connector/setup"],
+    ]);
   });
 
   it("flips the card into the greyed archived treatment (marks needs-review, mutes zones)", () => {
