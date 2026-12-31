@@ -305,8 +305,11 @@ export async function setExtensionInstalledBy(
   return result.rowCount > 0;
 }
 
+/** The kinds other than a run. Its owners change under its lock: `store-run-owners.ts` of the agents. */
+type OtherKind = Exclude<ExtensionKind, "agent_run">;
+
 export async function addExtensionCoOwner(
-  resourceKind: ExtensionKind,
+  resourceKind: OtherKind,
   resourceId: string,
   userId: string,
   grantedBy: string,
@@ -328,7 +331,7 @@ export async function addExtensionCoOwner(
 }
 
 export async function removeExtensionCoOwner(
-  resourceKind: ExtensionKind,
+  resourceKind: OtherKind,
   resourceId: string,
   userId: string,
 ): Promise<void> {

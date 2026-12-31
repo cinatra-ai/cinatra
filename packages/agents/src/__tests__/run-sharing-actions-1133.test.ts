@@ -75,7 +75,7 @@ const h = vi.hoisted(() => {
     readRunCoOwners: vi.fn(async () => [] as Array<{ userId: string }>),
     addRunCoOwnerStore: vi.fn(async () => undefined),
     removeRunCoOwnerStore: vi.fn(async () => undefined),
-    clearRunRunByStore: vi.fn(async () => undefined),
+    removeRunStarterStore: vi.fn(async () => ({ ok: true })),
   };
 });
 
@@ -95,7 +95,7 @@ vi.mock("../store", () => ({
   readRunCoOwners: h.readRunCoOwners,
   addRunCoOwner: h.addRunCoOwnerStore,
   removeRunCoOwner: h.removeRunCoOwnerStore,
-  clearRunRunBy: h.clearRunRunByStore,
+  removeRunStarter: h.removeRunStarterStore,
 }));
 
 // Faithful re-implementation of the real resolveEffectivePolicy resolution
