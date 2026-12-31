@@ -35,6 +35,8 @@
 //     connector's declared connection fields on installed_extension (additive,
 //     ships with migrations/core/core__0145).
 
+import { everyNewProcess } from "@/lib/schema-statement";
+
 /** DDL for the admin-approved `extension_capability_ownership_grant` table +
  * its anti-squat partial unique indexes. Spread into
  * `buildCreateStoreSchemaQueries`. */
@@ -175,7 +177,9 @@ export function versionIdentitySchemaQueries(schemaName: string): { text: string
     // — the COALESCE floor '0.0.0' for those is LOAD-BEARING (a NULL version
     // could never satisfy the NOT NULL identity column).
     { text: `ALTER TABLE "${q}"."installed_extension" ADD COLUMN IF NOT EXISTS version text` },
+    everyNewProcess(
     { text: `UPDATE "${q}"."installed_extension" SET version = COALESCE(source->>'version', '0.0.0') WHERE version IS NULL` },
+    ),
     { text: `ALTER TABLE "${q}"."installed_extension" ALTER COLUMN version SET NOT NULL` },
     // is_default: NOT NULL DEFAULT true self-backfills every existing row to the
     // default (each is the sole row for its identity today — see the one-default
