@@ -142,6 +142,12 @@ describe("vendor names in an attribute that core gives to a component", () => {
     for (const value of ["qu#ill", "qu=ill", "#quilling", "?a=tranquill"]) expect(details(`<Connect provider="${value}" />`), value).toEqual([]);
   });
 
+  it("reads the name in every writing of the same word", () => {
+    for (const value of ["Quill", "QUILL", "quillKey", "openQuill", "quill_key", "quill.key", "quill2"]) {
+      expect(details(`<Connect provider="${value}" />`), value).toEqual([place(value)]);
+    }
+  });
+
   it("leaves a string that a call receives to the rules for calls", () => {
     expect(scan('<Connect provider={pick("quill", { from: "quill" }, ["quill"])} />')).toMatchObject({
       findings: [],

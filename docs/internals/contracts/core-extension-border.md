@@ -2293,7 +2293,7 @@ reads it only as a whole string literal:
 | An object key without quotes | `{ plane: 1 }` | none |
 | The word inside a longer name or text | `execution-plane.ts`, `planeParts` | none |
 | Stack files and addresses | `services.plane` | none |
-| A string in another place, such as a call argument | `open("plane")` | not read |
+| A string in another place, such as a call argument or an attribute of a component | `open("plane")` | not read |
 
 A type or kind belongs to a connector or a connection when the compared expression or the picked type says
 so: `connectorKind`, `connection.kind`, `ConnectorRow["kind"]`. Stated limit: a name around it does not count.
@@ -2778,7 +2778,7 @@ both when it is removed. Eight recorded places stay in core. They belong to the 
 from a repository that a person chooses, which is core's own function.
 
 The next stage covers the names of attributes, such as `quillReady`. The other rows that are not read are
-stated limits.
+stated limits, and so is a name declared as an ordinary word.
 
 ### Vendor names in stack files (cinatra#7328, stages 1 and 3–5)
 
