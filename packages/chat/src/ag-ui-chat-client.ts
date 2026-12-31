@@ -318,6 +318,11 @@ async function foldSseBody(
 
 const GENERIC_TURN_REJECTION = "Chat request failed.";
 
+/** The server's name for the run, on its response to a turn (cinatra#7964). The same literal
+ *  as in the host's `ag-ui-stream-route.ts`, which this module cannot import; a test of the
+ *  route reads it with this client. */
+const RUN_ID_HEADER = "X-Cinatra-Run-Id";
+
 /**
  * The ONE rejection code whose server-supplied reason this client will render.
  *
@@ -404,6 +409,8 @@ export async function streamAssistantTurn(
   const resumeHeaders = options.resumeAuthHeaders?.() ?? {};
 
   let state = initialConversationState();
+  let anyEvent = false;
+  let broken: { err: unknown } | null = null;
   const emit = (event: AgUiEvent, next: ConversationViewState): void => {
     options.onState(next);
     options.onEvent?.(event, next);
@@ -454,6 +461,7 @@ export async function streamAssistantTurn(
 
   try {
     state = await foldSseBody(response.body, state, (event, next) => {
+      anyEvent = true;
       state = next;
       emit(event, next);
     });
@@ -471,16 +479,29 @@ export async function streamAssistantTurn(
     ) {
       return await resumeOnce(state.runId).catch(() => state);
     }
-    return state;
+    if (anyEvent || options.signal.aborted) return state;
   } catch (err) {
     if (options.signal.aborted) throw err; // user abort / thread switch
     // Mid-run transport drop — resume from the durable run-stream tail.
     const runId = state.runId;
-    if (!runId) throw err;
-    return await resumeOnce(runId).catch(() => {
-      throw err; // surface the ORIGINAL transport failure
-    });
+    if (runId) {
+      return await resumeOnce(runId).catch(() => {
+        throw err; // surface the ORIGINAL transport failure
+      });
+    }
+    if (anyEvent || !response.headers.has(RUN_ID_HEADER)) throw err;
+    broken = { err };
   }
+  // NO EVENT AT ALL (cinatra#7964). A response that names its run says that the server took
+  // the turn. To ask again would start a second answer, so the page reads the log of that
+  // run first. A reading without an end is an error. When the log cannot be read, a broken
+  // connection stays what it was: the caller asks the turn again.
+  const named = response.headers.get(RUN_ID_HEADER);
+  const read = named ? await resumeOnce(named).catch(() => null) : null;
+  options.signal.throwIfAborted();
+  if (!read && broken) throw broken.err;
+  if (read?.status !== "finished" && read?.status !== "error") throw new Error(GENERIC_TURN_REJECTION);
+  return read;
 }
 
 // ---------------------------------------------------------------------------
