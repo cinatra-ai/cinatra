@@ -26,8 +26,8 @@ vi.mock("@/lib/instance-identity-store", async original => ({
 }));
 /** The source root, and every look at the disk below it. */
 const disk = vi.hoisted(() => ({ root: "", looks: [] as string[] }));
-const noted = vi.hoisted(() => <T extends (...args: never[]) => unknown>(real: T) => ((...args: Parameters<T>) => {
-  if (disk.root && String(args[0]).startsWith(disk.root)) disk.looks.push(String(args[0]));
+const noted = vi.hoisted(() => <T extends (...args: never[]) => unknown>(what: string, real: T) => ((...args: Parameters<T>) => {
+  if (disk.root && String(args[0]).startsWith(disk.root)) disk.looks.push(`${what} ${String(args[0])}`);
   return real(...args);
 }) as T);
 vi.mock("../agent-runtime-mount", async original => ({
@@ -39,12 +39,12 @@ vi.mock("../agent-runtime-mount", async original => ({
 }));
 vi.mock("node:fs", async original => {
   const fs = await original<typeof import("node:fs")>();
-  const watched = { ...fs, existsSync: noted(fs.existsSync) };
+  const watched = { ...fs, existsSync: noted("exists", fs.existsSync) };
   return { ...watched, default: watched };
 });
 vi.mock("node:fs/promises", async original => {
   const fs = await original<typeof import("node:fs/promises")>();
-  const watched = { ...fs, readFile: noted(fs.readFile) };
+  const watched = { ...fs, readFile: noted("read", fs.readFile) };
   return { ...watched, default: watched };
 });
 
@@ -178,25 +178,28 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
       expect(planner).toEqual(tool === "agent_source_read"
         ? { content: flow("the planner"), path: relative(process.cwd(), path) } : { valid: true, errors: [] });
       // The same doubles that show no look for a refused call do see this one.
-      expect(disk.looks).toEqual(expect.arrayContaining(["the source root", path]));
-      expect(disk.looks.filter(look => look === path)).toHaveLength(2);
+      expect(disk.looks).toEqual(expect.arrayContaining(["the source root", `exists ${path}`, `read ${path}`]));
       const draft = await call(tool, "platformAdmin", { packageSlug: "draft" });
       expect(draft).toEqual(tool === "agent_source_read"
         ? { content: flow("the draft"), path: relative(process.cwd(), path).replace("planner", "draft") } : { valid: true, errors: [] });
       await put("acme-tools/draft/cinatra/oas.json", wrongFlow);
       expect(await call(tool, "platformAdmin", { packageSlug: "draft" })).toEqual(tool === "agent_source_read"
-        ? expect.objectContaining({ content: wrongFlow }) : { valid: false, errors: WRONG_FLOW });
+        ? { content: wrongFlow, path: relative(process.cwd(), path).replace("planner", "draft") } : { valid: false, errors: WRONG_FLOW });
       expect(audit).not.toHaveBeenCalled();
     });
 
     it("tells a platform administrator what is wrong with the name or the file", async () => {
-      expect(JSON.stringify(await call(tool, "platformAdmin", { packageSlug: "../planner" }))).toContain("must not contain path separators");
-      expect(await call(tool, "platformAdmin", { packageSlug: "planner" })).toEqual(missing(tool, "planner"));
-      await put("acme-tools/planner/cinatra/oas.json", "{");
-      expect(JSON.stringify(await call(tool, "platformAdmin", { packageSlug: "planner" }))).toContain("not valid JSON");
-      await rm(join(disk.root, "acme-tools/planner/cinatra/oas.json"));
-      await put("acme-tools/planner/cinatra/agent.json", "{}");
-      expect(JSON.stringify(await call(tool, "platformAdmin", { packageSlug: "planner" }))).toContain("in the old layout");
+      const ask = (packageSlug: string) => call(tool, "platformAdmin", { packageSlug });
+      expect(await ask("../planner")).toEqual(says(tool, "packageSlug must not contain path separators or '..'."));
+      expect(await ask("planner")).toEqual(missing(tool, "planner"));
+      const path = await put("acme-tools/planner/cinatra/oas.json", "{");
+      const shown = relative(process.cwd(), path);
+      expect(await ask("planner")).toEqual(says(tool, `${tool === "agent_source_read" ? shown : "content"} is not valid JSON.`));
+      await rm(path);
+      const old = relative(process.cwd(), await put("acme-tools/planner/cinatra/agent.json", "{}"));
+      expect(await ask("planner")).toEqual(says(tool,
+        `Agent definition is in the old layout: found ${old} in ${old.replace("/cinatra/agent.json", "")}, which is no longer read. ` +
+        `The definition must be at ${shown}; move it there.`));
       expect(audit).not.toHaveBeenCalled();
     });
 
@@ -280,12 +283,15 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
     expect(audit).not.toHaveBeenCalled();
   });
 
-  it("agent_source_validate reads what the administrator has just written", async () => {
+  it("agent_source_validate reads what the administrator has just written, and what stands there later", async () => {
+    const path = relative(process.cwd(), join(disk.root, "acme-tools/written/cinatra/oas.json"));
     const written = await call("agent_source_write", "platformAdmin", { packageSlug: "written", content: JSON.stringify(flow("written")) });
-    expect(written).not.toHaveProperty("error");
+    expect(written).toMatchObject({ written: true, path });
     disk.looks = [];
     expect(await call("agent_source_validate", "platformAdmin", { packageSlug: "written" })).toEqual({ valid: true, errors: [] });
-    expect(disk.looks).toContain(join(disk.root, "acme-tools/written/cinatra/oas.json"));
-    expect(await call("agent_source_read", "platformAdmin", { packageSlug: "written" })).toMatchObject({ content: flow("written") });
+    expect(disk.looks).toContain(`read ${join(disk.root, "acme-tools/written/cinatra/oas.json")}`);
+    expect(await call("agent_source_read", "platformAdmin", { packageSlug: "written" })).toEqual({ content: flow("written"), path });
+    await put("acme-tools/written/cinatra/oas.json", wrongFlow);
+    expect(await call("agent_source_validate", "platformAdmin", { packageSlug: "written" })).toEqual({ valid: false, errors: WRONG_FLOW });
   });
 });
