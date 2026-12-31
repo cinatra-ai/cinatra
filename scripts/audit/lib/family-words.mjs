@@ -33,7 +33,6 @@ export const TEXT_NAMES = [
 export const TEXT_NAME_ENDINGS = ["Title", "Label", "Description", "Placeholder", "Message", "Text"];
 
 const isTextName = (name) => TEXT_NAMES.includes(name) || TEXT_NAME_ENDINGS.some((end) => name.endsWith(end));
-const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 
 /** The words of a text in lower case, each with its place. Names and screen texts both pass through it. */
 const wordsOf = (text) => [...text.matchAll(/[\p{L}\p{Nd}_][\p{L}\p{M}\p{Nd}_]*/gu)].map((match) => (
@@ -59,8 +58,7 @@ export function declaredFamilyWords(cinatra) {
   const types = cinatra.artifact?.objectTypes;
   for (const entry of Array.isArray(types) ? types : []) {
     take(RECORD_TYPE, entry?.type);
-    const properties = entry?.schema?.properties;
-    for (const key of isObject(properties) ? Object.keys(properties) : []) take(ID_KEY, key);
+    for (const key of Object.keys(entry?.schema?.properties ?? {})) take(ID_KEY, key);
   }
   return [...new Set(names)].filter((word) => word.replaceAll(" ", "").length > 2 && !GENERAL.has(word));
 }

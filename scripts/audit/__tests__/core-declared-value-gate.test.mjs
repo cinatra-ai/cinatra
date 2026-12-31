@@ -671,6 +671,7 @@ describe("family words", () => {
       ["display name: a line break", named("Shell\nLog"), []],
       ["display name: empty", named(""), []],
       ["display name: two letters", named("AB"), []],
+      ["display name: two letters with a space", named("A B"), []],
       ["display name: a general word", named("Run"), []],
       // Not read: a record name in another form.
       ["record name: a capital", record("Voyage"), []],
@@ -680,6 +681,7 @@ describe("family words", () => {
       ["record name: a hyphen at the start", record("-voyage"), []],
       ["record name: a digit", record("web2-log"), []],
       ["record name: two letters", record("ab"), []],
+      ["record name: two letters with a hyphen", record("a-b"), []],
       ["record name: a general word", record("artifact"), []],
       ["type without a record name", changed({ type: "shell" }), [NAME, NOUN]],
       // Not read: a key in another form or place.
@@ -711,7 +713,7 @@ describe("family words", () => {
     const SHOWN = [
       "Tide almanac", "voyage", "voyages", "shell log", "shell-log", "shell_log", "shelllog", "shell--log", "shell", "log", "logs", "linkedin note",
       "crm", "voyage 2", "voyage2", "a/b voyage", "a b voyage", "gr\u00f6\u00dfe", "gr", "vox\u0301", "vox", "\u0301 voyage", "\u0130lan", "ilan", "lan",
-      "null", "\u822a\u6d77\u65e5\u8a8c", "\u{20bb7}\u91ce\u5bb6", "web2-log", "web2 log", "web", "ab", "\u00e9cole", "cole", "run", "artifact", "origin",
+      "null", "\u822a\u6d77\u65e5\u8a8c", "\u{20bb7}\u91ce\u5bb6", "web2-log", "web2 log", "web", "ab", "a b", "\u00e9cole", "cole", "run", "artifact", "origin",
     ].join(", ");
 
     it.each(ROWS)("%s", async (_, cinatra, words) => {
@@ -764,6 +766,7 @@ describe("family words", () => {
       ["a space entity in an attribute", 'const x = <Field label="Voyage&nbsp;@example" />;', ["voyage:1"]],
       ["a phrase over a space entity", "const x = <p>Shell&nbsp;log</p>;", ["shell log:1"]],
       ["a line after an address", `const x = <p>\n  https://example.com/${"a".repeat(40)}\n  voyage\n</p>;`, ["voyage:3"]],
+      ["a line after space entities", `const x = <p>\n  ${"&nbsp;".repeat(8)}\n  voyage\n</p>;`, ["voyage:3"]],
       ["a line after an entity", `const x = <p>\n  ${"&rsquo;".repeat(8)}\n  voyage\n</p>;`, ["voyage:3"]],
       ["a line after a run that touches braces", `const x = <p>{n}\n  ${"a".repeat(40)}\n  voyage\n</p>;`, ["voyage:3"]],
       ["a line after another text", `const x = <p>${"a".repeat(40)}</p>;\nconst y = <p>\n  voyage</p>;`, ["voyage:3"]],
@@ -819,7 +822,7 @@ describe("family words", () => {
       ["a run before braces, with spaces and a tab at the line break", "const x = <p>Voyage \t\n\t {ending}</p>;"],
       ["a run after braces, with spaces and a tab at the line break", "const x = <p>{prefix} \t\n\t Voyage</p>;"],
       ["a run beside a string in braces", 'const x = <p>voyage{"s"}</p>;'],
-      ["an entity in the value of a key", 'const x = { label: "Voyage&nbsp;@example" };'],
+      ["an entity in the value of a key", 'const x = { label: "Voyage&nbsp;Box" };'],
       ["a run beside a comment in braces", "const x = <p>voyage{/* a */}</p>;"],
       ["an entity", "const x = <p>&copy; 2026</p>;"],
       ["a phrase over an entity that is no space", "const x = <p>Shell&middot;log</p>;"],
