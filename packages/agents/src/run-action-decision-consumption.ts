@@ -52,8 +52,8 @@
 // passes its own text on.
 //
 // After a person retried a failed run, a call that names an item the same publishing
-// node already used is refused, unless the application recorded that it refused the
-// earlier call before the handler ran (cinatra#7272).
+// node already sent at the same version (`publishRevisionAt`) is refused, unless the
+// application recorded that it refused the earlier call before the handler ran (cinatra#7272).
 // ---------------------------------------------------------------------------
 import { and, desc, eq, getTableColumns, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
