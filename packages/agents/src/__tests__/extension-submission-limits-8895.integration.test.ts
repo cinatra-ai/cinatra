@@ -271,28 +271,37 @@ RETURNING started_at + interval '24 hours' AS room_at`,
       // The next whole minute, never one before there is room.
       expect(answer.retryAfter).toBe(new Date(Math.ceil(room_at.getTime() / 60_000) * 60_000).toISOString());
     }
-    const [agent] = await sql(`SELECT id FROM "${schema}"."agent_creation_request" WHERE org_id = $1`, [org]);
-    for (const [kind, rejected] of [["agent", agent.id], ["skill", id]] as const) {
-      await rejectAll();
-      expect((await refusedAtOnce(() => change(kind, rejected))).limit, `changed ${kind}`).toBe("checksPerPersonIn24Hours");
-    }
     // Another person has room, and the same person has in another organization.
     expect((await submit("agent", "user-moss")).code, "another person").toBeUndefined();
     const here = org;
     org = `org-${randomUUID()}`;
     expect((await submit("agent")).code, "another organization").toBeUndefined();
     org = here;
-    // The oldest check of the person leaves the 24 hours: room for one.
-    await sql(
-      `UPDATE "${schema}"."extension_submission_check" SET started_at = started_at - interval '24 hours'
-WHERE id = (SELECT id FROM "${schema}"."extension_submission_check" WHERE org_id = $1 AND author_id = 'user-fennel' ORDER BY started_at LIMIT 1)`,
-      [org],
-    );
-    const kept = await checkCount();
+    // The oldest check of the person counts to the end of the 24 hours, and no longer.
+    const own = await sql(`SELECT id FROM "${schema}"."extension_submission_check" WHERE org_id = $1 AND author_id = 'user-fennel' ORDER BY started_at`, [org]);
+    const [oldest, second] = own.map((row) => row.id as string);
+    const age = (check: string, past: string) =>
+      sql(`UPDATE "${schema}"."extension_submission_check" SET started_at = clock_timestamp() - interval '24 hours' - $2::interval WHERE id = $1`, [check, past]);
+    await age(oldest!, "-1 minute");
+    expect((await refusedAtOnce(() => submit("skill"))).limit).toBe("checksPerPersonIn24Hours");
+    await age(oldest!, "1 minute");
+    await age(second!, "-1 minute");
     expect((await submit("skill")).code).toBeUndefined();
-    expect(await checkCount(), "the old one is deleted, the new one is stored").toBe(kept);
-    expect((await submit("skill")).limit).toBe("checksPerPersonIn24Hours");
+    const left = (await sql(`SELECT id FROM "${schema}"."extension_submission_check" WHERE org_id = $1`, [org])).map((row) => row.id);
+    expect([left.includes(oldest), left.includes(second)], "only the one that is past the 24 hours is deleted").toEqual([false, true]);
+    expect((await refusedAtOnce(() => submit("skill"))).limit).toBe("checksPerPersonIn24Hours");
   });
+
+  it.each(WRITERS.flatMap((writer) => (["openPerPerson", "openInOrganization", "checksPerPersonIn24Hours"] as const).map((limit) => ({ writer, limit }))))(
+    "a reached limit is answered at once, no check runs and none is counted: $writer, $limit",
+    async ({ writer, limit }) => {
+      const send = await ready(writer, "user-fennel");
+      expect((await submit("skill")).code).toBeUndefined();
+      await setLimits({ [limit]: 1 });
+      expect((await refusedAtOnce(send)).limit).toBe(limit);
+      expect(await openCount()).toBe(1);
+    },
+  );
 
   const pairs = WRITERS.flatMap((first, i) => WRITERS.slice(i).map((second) => [first, second] as const));
 
@@ -302,6 +311,7 @@ WHERE id = (SELECT id FROM "${schema}"."extension_submission_check" WHERE org_id
       const users = limit === "openPerPerson" ? ["user-fennel", "user-fennel"] : ["user-fennel", "user-moss"];
       const send = [await ready(first, users[0]!), await ready(second, users[1]!)];
       await setLimits({ [limit]: 1 });
+      const before = await checkCount();
       // Both have started, so both had room; then both reach their write while another session holds the lock.
       let started = 0;
       let open!: () => void;
@@ -320,7 +330,8 @@ WHERE id = (SELECT id FROM "${schema}"."extension_submission_check" WHERE org_id
         await held.release();
       }
       expect((await answers).map((a) => a.limit).filter(Boolean)).toEqual([limit]);
-      expect(await openCount()).toBe(1);
+      // The check of the refused one ran, so it stays counted.
+      expect([await openCount(), (await checkCount()) - before]).toEqual([1, 2]);
     },
   );
 
@@ -358,6 +369,7 @@ WHERE id = (SELECT id FROM "${schema}"."extension_submission_check" WHERE org_id
       const [{ id }] = await sql(`SELECT id FROM ${tableOf(kind)} WHERE org_id = $1`, [org]);
       const next = await ready(second, "user-moss");
       await setLimits({ openInOrganization: 1 });
+      const before = await checkCount();
       const row = await hold(`SELECT 1 FROM ${tableOf(kind)} WHERE id = $1 FOR UPDATE`, [id]);
       let answered = 0;
       const answers: Promise<Answer>[] = [];
@@ -384,7 +396,7 @@ WHERE id = (SELECT id FROM "${schema}"."extension_submission_check" WHERE org_id
         await row.release();
       }
       expect((await Promise.all(answers)).map((a) => a.limit)).toEqual([undefined, "openInOrganization"]);
-      expect(await openCount()).toBe(1);
+      expect([await openCount(), (await checkCount()) - before]).toEqual([1, 1]);
     },
   );
 

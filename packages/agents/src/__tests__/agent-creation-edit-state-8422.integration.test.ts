@@ -118,8 +118,11 @@ describe.skipIf(!process.env.CINATRA_TEST_DB_URL)("an edit and what happens to i
     expect(answer).toEqual({ error: CHANGED_AND_CLOSED });
   });
 
-  it("the same holds when the other edit filed the same content again", async () => {
+  it("the same holds when the other edit filed the same content again and its review found the same", async () => {
     const id = await rejected();
+    // The report the late edit is based on comes from a review too: only its time tells it from the next one.
+    await edit(id, "0.1.0");
+    reject(id);
     const { proposalSnapshot, snapshotHash } = readAgentCreationRequestById(id, ORG)!;
     const before = await checks();
     hooks.duringReview = async () => {
