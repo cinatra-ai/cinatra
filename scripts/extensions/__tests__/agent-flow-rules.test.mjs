@@ -383,8 +383,8 @@ describe("what the flow service does not load or run is a warning of the check",
     expect(seen(both(sending({ call: { data } })))).toEqual([[INPUTS, at("call")]]);
   });
 
+  const PYTHON_SPACE = [9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 0x85, 0xa0, 0x1680, ...Array.from({ length: 11 }, (_, i) => 0x2000 + i), 0x2028, 0x2029, 0x202f, 0x205f, 0x3000];
   it("takes as space in a placeholder what Python takes, and nothing else", () => {
-    const PYTHON_SPACE = [9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 0x85, 0xa0, 0x1680, ...Array.from({ length: 11 }, (_, i) => 0x2000 + i), 0x2028, 0x2029, 0x202f, 0x205f, 0x3000];
     const taken = [];
     for (let code = 0; code < 0x10000; code++) {
       // A third brace only moves the opening.
@@ -393,6 +393,52 @@ describe("what the flow service does not load or run is a warning of the check",
     // red-first-expect: to deeply equal
     expect(taken).toEqual(PYTHON_SPACE);
     expect(PYTHON_SPACE.every((code) => inferPlaceholderSet(`{{ note${String.fromCharCode(code)}}}`).has("note"))).toBe(true);
+  });
+
+  // Jinja takes a question mark in a quoted text, a comment and a raw block only.
+  describe.each([["a value", (text) => ({ note: text })], ["a key", (text) => ({ [text]: 1 })]])("as %s", (_, holding) => {
+    const read = (text) => seen(both(sending({ call: { data: { run: "{{ agent_run_id }}", ...holding(text) } } }))).map(([rule]) => rule);
+
+    it.each(["'", '"'].flatMap((q) => [
+      ["a quoted question mark and a slice", `{{ name.split(${q}?${q})[0][:20] }}`],
+      ["a quoted question mark and a quoted colon", `{{ ${q}who? me: ${q} + name }}`],
+      ["a quoted question mark after an escaped quote sign", `{{ ${q}\\${q}?${q} ~ name[1:] }}`],
+      ["a quoted question mark and a slice before a placeholder that never ends", `{{ name.split(${q}?${q})[0][:20] }} {{ name`],
+      ["a quoted opening in a statement", `{% if ${q}{{${q} in text %}{{ ${q}Missing value? Check: ${q} }}{% endif %}{{ text | trim }}`],
+      ["a quoted end of a statement", `{% if {${q}%}{{${q}: {}} %}{{ ${q}who? me: ${q} }}{% endif %}`],
+      ["a comment", `{# it${q}s {{ a ? b : c }} #}{{ name | trim }}`],
+      ["a raw block", `{%- raw -%} it${q}s {{ a ? b : c }} {% endraw %}{{ name | trim }}`],
+    ]))("nothing for %s: %s", (_, text) => {
+      // red-first-expect: to deeply equal
+      expect(read(text)).toEqual([]);
+    });
+
+    it.each(["'", '"'].flatMap((q) => [
+      ["a quoted question mark alone", `{{ name.split(${q}?${q})[0] }}`],
+      ["a quoted question mark and an object", `{{ {${q}a?${q}: name} | tojson }}`],
+      ["a slice alone", `{{ name[:20] }} {{ name[${q}a${q}][1:] }}`],
+    ]))("nothing for %s: %s", (_, text) => expect(read(text)).toEqual([]));
+
+    it.each(["'", '"'].flatMap((q) => [
+      ["beside a quoted question mark", `{{ name == ${q}?${q} ? name[:20] : other }}`],
+      ["with quoted signs in its parts", `{{ name ? ${q}?${q} : ${q}:${q} }}`],
+      ["after a valid placeholder with a quoted question mark", `{{ name.split(${q}?${q})[0][:20] }} {{ a ? b : c }}`],
+      ["after a placeholder that never ends", `{{{{ - }} {{ a ? ${q}b${q} : c }}`],
+      ["with a quote sign whose partner stands behind it", `{{ a ? b${q}s : c }} and d${q}s`],
+      ["after a quoted opening in a statement", `{% if ${q}{{${q} in text %}{{ ready ? ${q}yes${q} : {} }}{% endif %}`],
+      ["after a comment and a raw block", `{# it${q}s {{ #}{% raw %} ${q}{{ {% endraw %}{{ a ? {} : c }}`],
+      ["in a text between backticks", `{{ \`Title: \${title ? title : ${q}${q}}\` }}`],
+      ["with its parts between backticks", "{{ `a ? b` + `: c }}` }}"],
+      ["after a comment that never ends", `{# {{ a ? b : c }}`],
+      ["after a raw block that never ends", `{% raw %}{{ a ? b : c }}`],
+    ]))("a condition %s: %s", (_, text) => expect(read(text)).toEqual([CONDITION]));
+  });
+
+  it("takes as space in the tags of a raw block what Python takes, and nothing else", () => {
+    const passes = (text) => scanOasForRuntimeInvariantFindings(sending({ more: { description: text } })).length === 0;
+    const spaces = [...PYTHON_SPACE, 0x200b, 0xfeff].map((code) => String.fromCharCode(code));
+    // red-first-expect: to deeply equal
+    expect(spaces.map((c) => passes(`{%${c}raw${c}%}{{ a ? b : c }}{%${c}endraw${c}%}`))).toEqual([...PYTHON_SPACE.map(() => true), false, false]);
   });
 
   it("a condition of another language in a key", () => {
@@ -431,7 +477,20 @@ describe("what the flow service does not load or run is a warning of the check",
     expect(ofLoaded(fromList(pack(LOAD_CASES[0][1], { kind: "skill" })))).toEqual([]);
   });
 
-  it("reads a long text with many openings once", () => {
+  it.each([
+    ["conditions below a long key", { more: { metadata: { ["x".repeat(20_000)]: Array(500).fill({ [NOTE]: NOTE }) } } }, CONDITION, 1000],
+    ["numbers below a long key", { more: { metadata: { ["x".repeat(20_000)]: Array(500).fill(input("share", { type: "number", default: 1 })) } } }, NUMBER, 500],
+    ["conditions below many keys", { more: { metadata: Array.from({ length: 800 }).reduce((held) => ({ [NOTE]: held }), {}) } }, CONDITION, 800],
+    ["calls of a flow with a long id", { more: { id: "x".repeat(20_000) }, components: Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`call${i}`, step({ id: `call${i}`, name: `call${i}`, data: { run: "{{\n agent_run_id }}" }, inputs: [] })])) }, INPUTS, 500],
+  ])("names the place of each fault in a short text: %s", (_, parts, rule, count) => {
+    const oas = sending(parts);
+    const found = both(oas).filter((f) => f.rule === rule);
+    expect(found).toHaveLength(count);
+    // red-first-expect: to be less than
+    expect(Math.max(...[...found, ...scanOasForRuntimeInvariantFindings(oas)].map((f) => JSON.stringify(f).length))).toBeLessThan(4_000);
+  });
+
+  it("reads a long text with many openings to its end", () => {
     const text = `${"{{".repeat(1_000_000)}}}${NOTE}`;
     const [found, ...more] = ofLoaded(fromList(pack(sending({ more: { description: text } }))));
     // red-first-expect: expected [ undefined, [] ] to deeply equal
@@ -443,6 +502,8 @@ describe("what the flow service does not load or run is a warning of the check",
     ["quote signs without a partner", `{{ ${"\\'".repeat(1_000_000)}`],
     ["backticks without a partner", `{{ ${"\\`".repeat(1_000_000)}`],
     ["many short placeholders", "{{ {} }}".repeat(200_000)],
+    ["statements that never end", "{% raw ".repeat(400_000)],
+    ["raw blocks that never end", "{% raw %}{% endraw".repeat(200_000)],
   ])("reads a long text with braces or quotes in a short time: %s", (_, long) => {
     const began = performance.now();
     expect(ofLoaded(fromList(pack(sending({ more: { description: long } }))))).toEqual([]);

@@ -6,6 +6,9 @@
 
 import { extractDefaultedTitles, extractStartStringList, resolveComponentRef } from "./agent-flow-inputs.mjs";
 
+/** What `\s` takes in a regular expression of Python; that of JavaScript takes other signs. */
+export const PYTHON_SPACE = String.raw`[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]`;
+
 // pyagentspec's exact placeholder regex from
 // `pyagentspec/templating.TEMPLATE_PLACEHOLDER_REGEXP`. Filtered
 // placeholders (`{{ x | tojson }}`), dotted forms (`{{ obj.field }}`),
@@ -13,8 +16,7 @@ import { extractDefaultedTitles, extractStartStringList, resolveComponentRef } f
 // inferred placeholder set match must mirror pyagentspec exactly.
 // Python counts the letters and digits of every script as `\w`, and its `\s` is
 // not that of JavaScript: it has U+001C to U+001F and U+0085, and not U+FEFF.
-const PLACEHOLDER_REGEX =
-  /\{\{[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*([\p{L}\p{N}_]+)[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*\}\}/gu;
+const PLACEHOLDER_REGEX = new RegExp(`\\{\\{${PYTHON_SPACE}*([\\p{L}\\p{N}_]+)${PYTHON_SPACE}*\\}\\}`, "gu");
 
 // `docker/wayflow/agent_loader.py::_substitute_placeholders` fills
 // `{{CINATRA_BASE_URL}}` BEFORE pyagentspec sees the OAS and refuses any other
@@ -133,7 +135,8 @@ function* walkFlows(node, visited) {
  * @returns {FlowComponent | null}
  */
 export function extractFlow(raw) {
-  const flowId = [raw.id, raw.name].find((name) => typeof name === "string") ?? "<unknown>";
+  // The findings show this name; nothing is compared with it.
+  const flowId = shortened([raw.id, raw.name].find((name) => typeof name === "string") ?? "<unknown>");
   const flowInputs = Array.isArray(raw.inputs) ? raw.inputs : [];
   const flowInputTitles = flowInputs
     .filter(isPlainObject)
@@ -316,6 +319,16 @@ export function inferPlaceholderSet(text) {
     result.add(name);
   }
   return result;
+}
+
+/**
+ * A long place or name with its middle left out: a document can have many faults below
+ * one long key, and each finding names its place.
+ * @param {string} text
+ * @returns {string}
+ */
+export function shortened(text) {
+  return text.length <= 500 ? text : `${text.slice(0, 250)}…${text.slice(-249)}`;
 }
 
 /**
