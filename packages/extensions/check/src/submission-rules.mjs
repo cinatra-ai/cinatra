@@ -57,6 +57,9 @@ import { isPlainPath } from "./list-limits.mjs";
 /** The search for tokens and keys failed: a fault of the check, not of the package. */
 export class SearchError extends ScannerError {}
 
+/** Where a package.json that is no JSON stands, beside its error: the error itself holds a sentence and a stack alone. */
+export const FAILED_AT = new WeakMap();
+
 const INSTALL_SCRIPTS = ["preinstall", "install", "postinstall", "prepare"];
 
 // The first four bytes of WebAssembly, ELF, Mach-O and Java class files.
@@ -175,9 +178,12 @@ function installScripts(name, bytes) {
   let scripts;
   try {
     scripts = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))?.scripts;
-  } catch {
-    // Bytes that are no UTF-8 end here too. The reason can quote the text, so it is left out.
-    throw new ScannerError(`${name} is no valid JSON; the check fails closed.`);
+  } catch (error) {
+    // Bytes that are no UTF-8 end here too. The reason can quote the text, so it is left out: only the line is kept.
+    const at = /\(line (\d+) column \d+\)$/.exec(error.message)?.[1];
+    const failed = new ScannerError(`${name} is no valid JSON; the check fails closed.`);
+    FAILED_AT.set(failed, { file: name, ...(at ? { line: Number(at) } : {}) });
+    throw failed;
   }
   return INSTALL_SCRIPTS.filter((script) => typeof scripts?.[script] === "string" && scripts[script].trim() !== "");
 }

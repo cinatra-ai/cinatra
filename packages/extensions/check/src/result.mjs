@@ -226,8 +226,8 @@ function nonblank(value, otherwise) {
 function entry(finding) {
   const rule = nonblank(field(finding, "rule"), "unknown");
   const level = field(finding, "severity");
-  // This rule's file field is a key of path and specifier, not a file; its message names both.
-  const file = rule === "imports.sharing-panels-in-extension" ? undefined : field(finding, "file");
+  // This rule's file field is a key of path and specifier, not a file; its path stands in sourceFile.
+  const file = field(finding, rule === "imports.sharing-panels-in-extension" ? "sourceFile" : "file");
   const line = field(finding, "line");
   return {
     rule,
