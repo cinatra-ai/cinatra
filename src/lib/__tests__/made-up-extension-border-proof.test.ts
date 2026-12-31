@@ -1295,10 +1295,16 @@ import { getLlmProviderSurface, getLlmProviderAdapterSurface } from "@/lib/llm-p
 import { resolveProviderAdapter } from "../../../packages/llm/src/registry";
 import { findEmailSendProvider } from "@/lib/email-send-providers";
 import { listEmailProvidersWithStatus, sendPlatformEmail, setEmailPurposeProvider } from "@/lib/email-system";
-import type { EmailConnector, EmailConnectorDefinition, EmailSystemProvider } from "@cinatra-ai/sdk-extensions";
-import { resolveBlogSystem } from "@/lib/blog-system-provider";
+import type { BlogSystemProvider, EmailConnector, EmailConnectorDefinition, EmailSystemProvider } from "@cinatra-ai/sdk-extensions";
 import { resolveSocialMediaSystem } from "@/lib/social-media-system-provider";
 import { chooseCapabilityProvider, setCapabilityProviderChoice } from "@/lib/pm-work-store-selection";
+
+// Core has no blog-system reader of its own (cinatra#4864): the generic chooser reads the family.
+const resolveBlogSystem = () =>
+  chooseCapabilityProvider(
+    BLOG_SYSTEM_CAPABILITY,
+    (impl): impl is BlogSystemProvider => typeof (impl as { buildDraftPayload?: unknown } | null)?.buildDraftPayload === "function",
+  );
 import "@/lib/register-crm-providers";
 import "@/lib/register-pm-providers";
 import { lookupCrmProvider, lookupPmProvider } from "@cinatra-ai/sdk-extensions";

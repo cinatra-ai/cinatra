@@ -35,17 +35,14 @@ would lose the contract.
 
 Where the code holds it today:
 
-- The chooser is `chooseCapabilityProvider` in `src/lib/pm-work-store-selection.ts`. The blog
-  system (`src/lib/blog-system-provider.ts`), the social media system
-  (`src/lib/social-media-system-provider.ts`), the email system facade
+- The chooser is `chooseCapabilityProvider` in `src/lib/pm-work-store-selection.ts`. The social
+  media system (`src/lib/social-media-system-provider.ts`), the email system facade
   (`src/lib/email-transport-provider.ts`) and the CRM pointer writer
   (`src/lib/crm-integration-providers.ts`) resolve their provider through it. Platform mail
   chooses per purpose in `src/lib/email-system.ts`: the assigned provider if it is connected and
   can send system mail; with no assignment, the only such provider. An assignment that is not
   eligible gives no provider; it does not fall back. The choice is stored in the connector
   config store under `capability_provider_choice:<capability id>`, one key per capability.
-- The blog publish step in `src/lib/blog/generation.ts` passes no connector id to the social media
-  system, so the facade routes.
 - An extension asks the host for the choice with `ctx.capabilities.resolveChosenProvider(capability)`
   (optional port method, SDK ABI 2.6.0, implemented in `src/lib/extension-host-context.ts`). The
   CRM connector's facade uses it and holds no vendor id at the commit the lock pins.
@@ -2877,7 +2874,7 @@ arguments, exported and local capability constants) matched names against a list
 They are removed: an extension may have any name, so a list of words cannot be the border. Their
 ledger entries are gone and the rule ids stand in `RETIRED_RULES` of the gate, so a base ledger that
 still ratchets them does not fail; a head ledger cannot name them. The vendor and domain modules
-those words found in core (for example `src/lib/blog`) are tracked by their clean-up issues
+those words found in core are tracked by their clean-up issues
 (cinatra#4513 to cinatra#4530), not by a check.
 
 ### The tool-name check (cinatra#4531, cinatra#5355)

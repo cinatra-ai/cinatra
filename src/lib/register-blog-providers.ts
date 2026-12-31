@@ -1,15 +1,14 @@
 import "server-only";
 
 // ---------------------------------------------------------------------------
-// Host-side blog ROUTING services.
+// Host-side blog ROUTING service and the SDK blog provider slot.
 //
-// Transport-registration cutover: this module no longer imports the blog facade package. The
-// blog facade extension configures ITSELF at activation (its `serverEntry`
-// `register(ctx)` calls its own `configureBlogSystem` + registers the generic
-// default connector), resolving the HOST-side impl this module publishes
-// under the `@cinatra-ai/host:blog-routing` capability:
+// Core holds no blog code (cinatra#4864). This module stays only as long as the
+// pinned blog connector asks for it, and goes with cinatra#4864:
 //
-//   - the blog project store.
+//   - its `register(ctx)` refuses to activate unless the host publishes the
+//     `@cinatra-ai/host:blog-routing` service. The service is published empty:
+//     core has no blog project store.
 //
 // This module also keeps the SDK blog provider slot bound, routing a site
 // connector's `registerBlogConnectorViaProvider(...)` into the generic
@@ -20,7 +19,6 @@ import "server-only";
 
 import { setBlogConnectorProvider } from "@cinatra-ai/sdk-extensions";
 import { BLOG_PROVIDER_CAPABILITY, HOST_CONNECTOR_SERVICE_CAPABILITIES } from "@cinatra-ai/sdk-extensions/internal";
-import { createBlogProjectStore } from "@/lib/blog-project-store";
 import { registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
 
 let _registered = false;
@@ -32,7 +30,7 @@ export function registerBlogProviders(): void {
   registerCapabilityProvider(HOST_CONNECTOR_SERVICE_CAPABILITIES.blogRouting, {
     packageName: "@cinatra-ai/host",
     impl: {
-      projectStore: createBlogProjectStore(),
+      projectStore: undefined,
     },
   });
 

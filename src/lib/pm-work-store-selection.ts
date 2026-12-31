@@ -9,7 +9,7 @@ import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registr
 import type { HostChosenCapabilityProvider } from "@cinatra-ai/sdk-extensions";
 
 // Provider CHOICE for single-provider capability families (cinatra#4850):
-// which registered provider serves a capability such as `blog-system` or
+// which registered provider serves a capability such as
 // `social-media-system` when more than one extension registers one.
 //
 // The rule: by assignment, else the only eligible provider.

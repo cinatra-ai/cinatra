@@ -28,7 +28,7 @@
 // Tests are STRUCTURAL (file content invariants), zero runtime cost.
 
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -80,12 +80,15 @@ describe("actor-context consumers use the leaf subpath, not the bare barrel", ()
     { file: "src/lib/objects-store.ts", symbol: "getActorContext" },
     // red-first-expect: to import (getActorContext) from
     { file: "src/lib/external-mcp-registry.ts", symbol: "getActorContext" },
-    { file: "src/lib/blog/store.ts", symbol: "getActorContext" },
     { file: "src/app/api/a2a/route.ts", symbol: "withActorContext" },
     { file: "src/app/api/agents/passthrough/route.ts", symbol: "withActorContext" },
     { file: "packages/a2a/src/agent-executor.ts", symbol: "getActorContext" },
     { file: "packages/agents/src/mcp/agent-tools-registry.ts", symbol: "getActorContext" },
   ];
+
+  it("the blog store left this list with the module (cinatra#4864)", () => {
+    expect(existsSync(path.join(REPO_ROOT, "src/lib/blog/store.ts"))).toBe(false);
+  });
 
   for (const c of CONSUMERS) {
     it(`${c.file} imports actor-context symbol from the /actor-context subpath`, () => {

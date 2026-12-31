@@ -1046,9 +1046,8 @@ that is removed (cinatra#5060, epic cinatra#5056): an extension may have any
 name, so a list of words cannot be the border, and a pin advance needs no
 declaration from an extension.
 
-The vendor and domain modules the word lists found in core (for example
-`src/lib/blog`) are tracked by their clean-up issues (cinatra#4513 to
-cinatra#4530), not by a check. The entry `node scripts/audit/vendor-token-core-gate.mjs`,
+The vendor and domain modules the word lists found in core are tracked by
+their clean-up issues (cinatra#4513 to cinatra#4530), not by a check. The entry `node scripts/audit/vendor-token-core-gate.mjs`,
 which the "Vendor-token core gate" step of `build-image.yml` and the closeout
 suite still call, prints that its word rules are retired and exits 0 until a
 workflow change removes the step.

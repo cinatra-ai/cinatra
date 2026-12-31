@@ -22,7 +22,6 @@ vi.mock("@/lib/auth-session", () => ({
 
 import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, planPrimitiveRegistration } from "@cinatra-ai/mcp-server/capability-plan";
 import { createAssistantMcpModule } from "@/lib/assistant-mcp";
-import { registerBlogContentPrimitives } from "@/lib/blog/mcp/registry";
 import { createConnectorInventoryMcpModule } from "@/lib/connector-inventory-mcp";
 import { registerBoundScreenFillPrimitive } from "@/lib/lifecycle/bound-screen-fill-mcp";
 import { registerLentActionPrimitive } from "@/lib/lifecycle/lent-action-mcp";
@@ -58,7 +57,7 @@ const LIFECYCLE: Register[] = [
   registerNamedAgentStartPrimitive,
 ];
 const CONVERSATION: Register[] = [createAssistantMcpModule().registerCapabilities, registerChatPrimitives];
-const OTHER: Register[] = [registerTriggerPrimitives, createConnectorInventoryMcpModule().registerCapabilities, registerBlogContentPrimitives];
+const OTHER: Register[] = [registerTriggerPrimitives, createConnectorInventoryMcpModule().registerCapabilities];
 
 /** A tool that only reads this instance's own store. */
 const reads = (title: string) => ({ title, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });

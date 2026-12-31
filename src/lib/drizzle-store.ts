@@ -1052,11 +1052,6 @@ END $$` },
   END IF;
 END $$`,
     },
-    {
-      text: `UPDATE "${schemaName.replaceAll('"', '""')}"."metadata"
-  SET key = 'source_config:asset-blog'
-  WHERE key = 'source_config:content-blog'`,
-    },
     // agent_templates, agent_versions, agent_runs for @cinatra/agent-builder
     { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."agent_templates" (
       id text PRIMARY KEY,

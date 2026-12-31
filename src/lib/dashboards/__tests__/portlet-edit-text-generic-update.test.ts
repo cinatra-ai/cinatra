@@ -273,8 +273,8 @@ describe("artifact-edit-text writes through the generic object update", () => {
   });
 });
 
-describe("a stored tile that names the legacy alias (shrink-only, leaves with cinatra#4522)", () => {
-  it("still saves and writes the artifact AND its revision in one update", async () => {
+describe("core declares no primitive of a content domain (cinatra#4862)", () => {
+  it("a tile that names the removed blog alias is refused before any artifact is created", async () => {
     h.row = {
       ...h.row,
       data: { heading: "Kept", postArtifactId: "art-current", postRepresentationRevisionId: "rev-current" },
@@ -286,25 +286,7 @@ describe("a stored tile that names the legacy alias (shrink-only, leaves with ci
       title: "New body",
       content: "new text",
     });
-    expect(res).toEqual({ ok: true, artifactId: "art-new" });
-    expect(h.upsertSpy).toHaveBeenCalledTimes(1);
-    const written = h.upsertSpy.mock.calls[0][0] as { upsertInput: { data: Record<string, unknown> } };
-    expect(written.upsertInput.data).toEqual({
-      heading: "Kept",
-      postArtifactId: "art-new",
-      postRepresentationRevisionId: "rev-new",
-    });
-  });
-
-  it("refuses any other field before an artifact is created", async () => {
-    const res = await editArtifactTextAction({
-      parentObjectId: "note-1",
-      parentObjectField: "bodyArtifactId",
-      refSwapPrimitive: "blog_post_update",
-      title: "New body",
-      content: "new text",
-    });
-    expect(res).toMatchObject({ ok: false, code: "port_edit_text_undeclared_field" });
+    expect(res).toMatchObject({ ok: false, code: "port_edit_text_unsupported_refswap" });
     expect(h.authorSpy).not.toHaveBeenCalled();
     expect(h.upsertSpy).not.toHaveBeenCalled();
   });
