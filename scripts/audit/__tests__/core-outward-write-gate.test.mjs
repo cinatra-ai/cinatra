@@ -1224,6 +1224,8 @@ it("39 a type that takes in the type of a value that is not written out is not r
     ["const { ...rest } = due;", "typeof rest & { title: string }", "Due & { title: string }"],
     ["const { row } = { row: due };", "typeof row & { title: string }", "Due & { title: string }"],
     ["const KEY = 'row'; const held = { row: due, more: dated };", "(typeof held)[typeof KEY] & { title: string }", "(typeof held)['row'] & { title: string }"],
+    // A dictionary put beside the member with `&` can give the key too.
+    ["declare const held: { [id: string]: { dueDate: string } & Partial<Later> } & { row: Due };", "typeof held.row & { title: string }", "{ row: Due }['row'] & { title: string }"],
     ["const own = getDue();", "typeof own & { title: string }", "Due & { title: string }"],
     // A `freeze` that is not TypeScript's own gives back what it likes.
     ["declare const box: { freeze(row: Due): Dated }; const own = box.freeze(due);", "typeof own & { title: string }", "Due & { title: string }"],
@@ -1415,6 +1417,86 @@ it("52 a member taken with a key that is not known, or out of a class field or a
     "import * as parts from './parts'; const taken = parts.dated;",
     "import * as parts from './parts'; const taken = parts['dated'];",
   ].map((value) => `${value} ${LATER}`));
+}, 120_000);
+
+it("54 a member is read by what gives its key: a declared member, an index signature, or a dictionary in another one", () => {
+  // How `held` gives the key `row`, and the key that is not known, when it gives that one too.
+  const beside = "[id: string]: Dated; other: Later";
+  const holders = [
+    ["{ row: Dated; other: Later }", false],
+    ["{ [id: string]: { dueDate: string }; row: Dated }", false],
+    ["{ [id: string]: Dated }", true],
+    [`{ ${beside} }`, true],
+    [`Readonly<{ ${beside} }>`, true],
+    ["{ [id: string]: Dated; [at: number]: Later; other: Later }", true],
+    ["Record<string, Dated>", true],
+    ["Partial<Record<string, Dated>>", true],
+    ["Readonly<Record<string, Dated>>", true],
+    ["{ [K in string]: Dated }", true],
+    ["Record<string, Dated> & { id: string }", true],
+  ];
+  // The dictionary itself, or in another one: one and two deep, in a declared member, and with a declared member between.
+  const nests = [
+    [(type) => type, "held"],
+    [(type) => `Record<string, ${type}>`, "held['group']"],
+    [(type) => `Record<string, ${type}>`, "held.group"],
+    [(type) => `Record<string, ${type}>`, "held[key]"],
+    [(type) => `{ [id: string]: ${type}; more: ${type} & Later }`, "held['group']"],
+    [(type) => `{ [id: string]: ${type}; more: ${type} & Later }`, "held[key]"],
+    [(type) => `Record<string, Record<string, ${type}>>`, "held['group']['inner']"],
+    [(type) => `Record<string, Record<string, ${type}>>`, "held[key][key]"],
+    [(type) => `{ group: ${type}; more: Later }`, "held.group"],
+    [(type) => `{ group: Record<string, ${type}>; more: Later }`, "held.group[key]"],
+    [(type) => `Record<string, { group: ${type}; more: Later }>`, "held[key].group"],
+    [(type) => `Record<number, ${type}>`, "held[1]"],
+    [(type) => `Record<number, ${type}>`, "held[at]"],
+    [(type) => `(${type})[]`, "held[0]"],
+  ];
+  const declared = "declare const key: string; declare const at: number;";
+  const values = holders.flatMap(([type, isOpen]) => nests.flatMap(([nest, group]) => [".row", "['row']", ...(isOpen ? ["[key]"] : [])].map((end) => `${declared} declare const held: ${nest(type)}; const taken = ${group}${end}!; ${LATER}`)));
+  // The same keys in a type.
+  const inType = (path) => path.replace(/\.(\w+)/g, "['$1']").replace(/\[key\]/g, "[string]").replace(/\[at\]/g, "[number]").replace("held", "(typeof held)");
+  const types = holders.flatMap(([type, isOpen]) => nests.flatMap(([nest, group]) => ["['row']", ...(isOpen ? ["[string]"] : [])].map((end) => `declare const held: ${nest(type)}; export type T = NonNullable<${inType(group)}${end}> & { title: string };`)));
+  expectReadByPart([...values, ...types]);
+}, 240_000);
+
+it("54 an interface, a class and an object with a key that is put together give a key in the same way", () => {
+  expectReadByPart([
+    "interface Held { [id: string]: Dated | Later | string; row: Dated } declare const held: Held; const taken = held.row;",
+    "interface Held { [id: string]: Dated } declare const held: Held; const taken = held['row'];",
+    "interface Held { [id: string]: Dated; other: Later } declare const held: Record<string, Held>; const taken = held['group']['row'];",
+    "class Held { [id: string]: Dated; } declare const held: Held; const taken = held['row'];",
+    "declare const key: string; const held = { [key]: dated }; const taken = held['row'];",
+    "declare const key: string; const held = { group: { [key]: dated }, more: {} as Later }; const taken = held.group[key];",
+    "declare const key: string; const held = { [key]: due, other: dated }; const taken = held['row'];",
+    "declare const held: { row: Dated; other: Later } | { [id: string]: Dated }; const taken = held['row'];",
+    // The index signature is the only outside part.
+    "declare const held: { row: Due } | { [id: string]: Dated }; const taken = held['row'];",
+    "declare const held: Readonly<{ [id: string]: Dated }>; const taken = held['row'];",
+    // `Omit` takes the declared member away: the index signature gives the key.
+    "interface Held { row: Due; [id: string]: Dated } declare const held: Omit<Held, 'row'>; const taken = held['row'];",
+    "declare const held: Omit<{ row: Due; [id: string]: Dated }, 'more'>; const taken = held.row;",
+    // `Pick` makes a member of it again, which no source writes.
+    "declare const held: Pick<Omit<{ row: Due; [id: string]: Dated }, 'more'>, 'row'>; const taken = held.row;",
+    "declare const held: Record<string, Pick<Omit<{ row: Due; [id: string]: Dated }, 'row'>, 'row'>>; const taken = held['group']['row'];",
+    "declare const held: Record<string, Omit<{ row: Due; [id: string]: Dated }, 'more'>>; const taken = held['group']['row'];",
+    "declare const held: Omit<{ row: Due; [id: string]: Dated }, 'more'> | { row: Due }; const taken = held.row;",
+    "declare const key: string; const all = { [key]: dated, row: due }; declare const held: Omit<typeof all, 'row'>; const taken = held['row'];",
+  ].map((value) => `${value} ${LATER}`));
+}, 120_000);
+
+it("54 a member that an interface writes in its own body is read below a dictionary too, whatever the base of the interface is", () => {
+  const held = "interface Held extends Dated { of: Due }";
+  const forms = [
+    `${held} export type T = { [id: string]: Held }['a']['of'] & { title: string };`,
+    `${held} export type T = Record<string, Held>['a']['of'] & { title: string };`,
+    `${held} export type T = Record<string, Record<string, Held>>[string]['a']['of'] & { title: string };`,
+    `${held} declare const all: Record<string, Held>; export type T = (typeof all)[string]['of'] & { title: string };`,
+    `${held} declare const all: { [id: string]: Held; more: Held & Later }; const taken = all['a'].of; ${LATER}`,
+    `${held} declare const key: string; const all = { [key]: {} as Held }; const taken = all['a'].of; ${LATER}`,
+  ];
+  const found = typesIn(inFiles(forms)).filter((name) => name.endsWith(" type T"));
+  expect(forms.filter((_, i) => !found.some((name) => name.includes(`form-${i}.`)))).toEqual([]);
 }, 120_000);
 
 it("53 an element that is taken out of a list is read, for each way to take it and each way the list gets its type", () => {

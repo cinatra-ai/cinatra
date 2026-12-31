@@ -114,7 +114,9 @@ file or in another one of core:
 A member is taken out of a value as `held.row`, `held?.row`, `held["row"]` or `held[KEY]`, where the type of `KEY` is a text or a number that is
 written out. Then only that member counts, not those beside it. That is so for a value written out and for one with a written type:
 braces, an interface, a `Record` or a mapped type with written keys, `Readonly`. An element of a list (`LIST[0]`, `LIST[at]`) counts as the
-whole list. With a key that is only known as a `string` or as `keyof typeof held`, all members count.
+whole list. A key that no member has is given by the index signature (`[id: string]: Row`, `Record<string, Row>`), and then only that counts, not the
+members beside it. So it is with a key that is only known as a `string` or a `number`, also in one dictionary inside another one
+(`held[group][id]`, `held.groups["row"]`) and in a type (`Held[string]["row"]`). With `keyof typeof held` each member that it names counts.
 
 A field of a class without a written type (`row = { ... }`) is read by its value in the same way when it is taken out (`Props["row"]`).
 The value itself is no type: it counts where a type is made of it.
@@ -219,6 +221,7 @@ Each row is one test with the same number.
 | 51 | the same for a member taken out of a value, for each way to take it and each way the value gets its type | passes / fails |
 | 52 | the same for a member taken with a key that is not known, or out of a class field or a module | passes / fails |
 | 53 | the same for an element of a list | passes / fails |
+| 54 | the same for each way a key is given: a declared member, an index signature alone or beside members, a dictionary in another one, in a member or in a list | passes / fails |
 
 ## Forms left out on purpose
 
@@ -292,7 +295,8 @@ item and `wrap(async () => ...)` a function, and both are a call that takes in a
   written with. A mapped type is followed with the key that is taken out: `{ [K in keyof Props]: Props[K] }["row"]` is
   read as `Props["row"]`. When it renames its keys (`as`), each member counts, and so it does for
   a member below that key (`{ [K in keyof Props]: { value: Props[K] } }["row"]["value"]`).
-  Inside another type (`Partial`, an intersection) the member that `Props` writes counts too.
+  Inside another type (`Partial`, an intersection) the member that `Props` writes counts too. A dictionary put beside a member with `&`
+  (`Record<string, Row> & { row: Task }`) counts with it: it can give the key as well.
   With another key (`Props[keyof Props]`) and with an index signature that core writes itself, each member
   counts, not what it holds; a class with such a key, and one such key after another,
   are not read. Neither is a member of what a `Record` or a mapped type holds, when it is taken out with a computed key
