@@ -6,6 +6,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AuthzError } from "@/lib/authz/errors";
+import { publishItemVersionsKey } from "@/lib/lifecycle/lifecycle-card-ref";
 
 const storeMock = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
@@ -24,13 +25,30 @@ const decisions = vi.hoisted(() => ({
   decide: vi.fn(),
   readDecisionForRunNode: vi.fn(),
   readLatestDecisionForRun: vi.fn(),
+  readAllowedRunEnd: vi.fn(),
   readOpenDecisionForRun: vi.fn(),
   listDueParked: vi.fn(async () => [] as unknown[]),
   listSettledWithWaitingRun: vi.fn(async () => [] as unknown[]),
   readRunBoundGraph: vi.fn(async (_runId: string): Promise<string | null> => null),
 }));
 // cinatra#5203: the card's rows and the items answer are the store's own (real); a decision with no artifacts row reads nothing.
-vi.mock("../publish-decision-store", async (importOriginal) => ({ ...(await importOriginal<object>()), ...decisions }));
+// cinatra#7468: the revisions a corrected item stands at; unset, the store's own item readings answer. `sent`: whether
+// the step's call would go through with them.
+const corrected = vi.hoisted(() => ({ versions: null as Record<string, string> | null, sendable: null as Record<string, string> | null, sent: true }));
+vi.mock("../publish-item-versions", () => ({ readShownItemVersions: async () => (corrected.sent ? (corrected.sendable ?? corrected.versions ?? {}) : {}) }));
+vi.mock("../publish-decision-store", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../publish-decision-store")>();
+  return {
+    ...real,
+    ...decisions,
+    readPublishItemVersions: (...a: Parameters<typeof real.readPublishItemVersions>) =>
+      corrected.versions ? Promise.resolve(corrected.versions) : real.readPublishItemVersions(...a),
+    lockDecisionArtifacts: (...a: Parameters<typeof real.lockDecisionArtifacts>) =>
+      corrected.versions ? Promise.resolve() : real.lockDecisionArtifacts(...a),
+    publishDecisionItemsShown: (...a: Parameters<typeof real.publishDecisionItemsShown>) =>
+      corrected.versions ? Promise.resolve({ shown: true as const }) : real.publishDecisionItemsShown(...a),
+  };
+});
 
 // cinatra#4762: the graph a run is bound to execute (its step tool policy's source), as the loader composed it: a publish
 // gate in front of a publishing ParallelFlowNode whose branches call `urls`. By default every call goes to a checked host
@@ -142,6 +160,9 @@ const moves = () => storeMock.transitionRunStatus.mock.calls.map((c) => (c as un
 
 beforeEach(() => {
   vi.clearAllMocks();
+  corrected.versions = null;
+  corrected.sent = true;
+  corrected.sendable = null;
   for (const m of [storeMock.readAgentRunById, storeMock.readAgentTemplateById, storeMock.transitionRunStatus,
     decisions.decide, decisions.readOpenDecisionForRun, decisions.readLatestDecisionForRun, sendWayflowResume,
     enforceRunAccess, resolveOrgRoleForUser, assertAgentRunDispatchAuthorized, resolveLatestWayflowGateTaskId,
@@ -153,6 +174,7 @@ beforeEach(() => {
   storeMock.transitionRunStatus.mockResolvedValue(undefined);
   decisions.readOpenDecisionForRun.mockResolvedValue(decision());
   decisions.readLatestDecisionForRun.mockResolvedValue(null);
+  decisions.readAllowedRunEnd.mockResolvedValue("other");
   decisions.decide.mockImplementation(async (id: string, change: { to: string }) => ({
     outcome: "won", decision: decision({ id, status: change.to }),
   }));
@@ -193,6 +215,36 @@ describe("Allow from the site widget (cinatra#4758)", () => {
     await expect(approveAsWidget({ runId: "run-1", actorContext: ACTOR })).rejects.toMatchObject({ statusCode: 403 });
     expect(decisions.decide).not.toHaveBeenCalled();
     expect(sendWayflowResume).not.toHaveBeenCalled();
+  });
+});
+
+// cinatra#7708: while one Allow holds the run's pause, the decision is still parked. A second press must not be told that
+// the request closed: the first one can still be refused.
+describe("two presses of Allow that overlap (cinatra#7708)", () => {
+  const who = { actor: ACTOR, roleHints: ROLE_HINTS } as never;
+  const allow = () => decidePublishDecisionCardForActor({ runId: "run-1", decisionId: "d1", answer: "approve" }, who);
+
+  it("the second reads the card again, and the request stays open when the first is then refused", async () => {
+    // The pause claim as the run row keeps it: one holder at a time.
+    let held = false;
+    claims.claimPause.mockImplementation(async () => (held ? refused("held") : ((held = true), CLAIMED)));
+    claims.releasePauseClaim.mockImplementation(async () => ((held = false), "released"));
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision());
+    // The first press waits under the claim, in the review read that then refuses it.
+    let goOn!: () => void;
+    const waiting = new Promise<void>((resolve) => { goOn = resolve; });
+    reviewSeam.listReviews.mockImplementationOnce(async () => { await waiting; return []; });
+
+    const first = allow();
+    await vi.waitFor(() => expect(reviewSeam.listReviews).toHaveBeenCalled());
+    expect(await allow()).toBe("reread");
+    goOn();
+    expect(await first).toBe("failed");
+
+    expect(claims.claimPause).toHaveBeenCalledTimes(2);
+    expect(decisions.decide).not.toHaveBeenCalled();
+    expect(sendWayflowResume).not.toHaveBeenCalled();
+    expect(await publishDecisionCardStateForRun(run() as never, who)).toMatchObject({ state: "pending", decisionId: "d1" });
   });
 });
 
@@ -501,7 +553,7 @@ describe("Publish (A7)", () => {
     resolveLatestWayflowGateTaskId.mockRejectedValue(new Error("redis down"));
     expect(await publishDecisionCardStateForRun(movedOn as never, who)).toMatchObject({ state: "approved" });
     resolveLatestWayflowGateTaskId.mockResolvedValue(null);
-    expect(await decidePublishDecisionCardForActor({ runId: "run-1", decisionId: "d1", answer: "approve" }, who)).toBe("not_open");
+    expect(await decidePublishDecisionCardForActor({ runId: "run-1", decisionId: "d1", answer: "approve" }, who)).toBe("reread");
     expect(decisions.decide).not.toHaveBeenCalled();
     expect(moves()).toEqual([]);
     expect(sendWayflowResume).not.toHaveBeenCalled();
@@ -1168,5 +1220,54 @@ describe("cinatra#6074 - the Allow hands on the leg its fence started", () => {
     expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR, roleHints: ROLE_HINTS } as never))
       .toEqual({ ok: true, resumed: true });
     expect((sendWayflowResume.mock.calls[0]![0] as { resumed?: unknown }).resumed).toEqual({ leg: 5, previousLegEnded });
+  });
+});
+
+// cinatra#7468: a corrected item goes out only by an Allow of a person who may read it.
+describe("Allow of a card that shows a person's correction (cinatra#7468)", () => {
+  const RECORDED = { artifactId: "art-1", representationRevisionId: "rev-1" };
+  const allow = () => {
+    // Asserted before it is called, so a tree without the key fails on this line and not on a call of nothing.
+    expect(publishItemVersionsKey, "the key of the shown revisions exists").toBeTypeOf("function");
+    return approvePublishDecision({ runId: "run-1", actorContext: ACTOR, decisionId: "d1",
+      shownVersions: { what: publishItemVersionsKey([{ artifactId: "art-1", representationRevisionId: "rev-2" }]) } } as never);
+  };
+
+  beforeEach(() => {
+    corrected.versions = { "rev-1": "rev-2" };
+    decisions.readOpenDecisionForRun.mockResolvedValue(decision({
+      declaredRows: [{ label: "What", input: "what", kind: "artifacts" }], surfacedValues: { what: [RECORDED] } }));
+  });
+
+  it("releases the correction of a person who may read the item", async () => {
+    reviewSeam.releaserMayReadArtifacts.mockResolvedValueOnce(true);
+    expect(await allow()).toEqual({ ok: true, resumed: true });
+    expect(reviewSeam.releaserMayReadArtifacts).toHaveBeenCalledWith({
+      orgId: "org-1", runId: "run-1", userId: "user-a", artifactIds: ["art-1"],
+    });
+    expect(decisions.decide).toHaveBeenCalledWith("d1", expect.objectContaining({ to: "released", releasedItems: { "rev-1": "rev-2" } }), TX);
+  });
+
+  it("releases nothing where the step's call would not go through", async () => {
+    corrected.sent = false;
+    reviewSeam.releaserMayReadArtifacts.mockResolvedValueOnce(true);
+    expect(await allow()).toMatchObject({ ok: false, code: "publish_decision_items_not_shown" });
+    expect(decisions.decide).not.toHaveBeenCalled();
+    expect(sendWayflowResume).not.toHaveBeenCalled();
+  });
+
+  it("releases nothing when the item was saved again after the call was found to go through", async () => {
+    // What was found sendable is an older correction; the card names the newer one.
+    corrected.sendable = { "rev-1": "rev-1b" };
+    reviewSeam.releaserMayReadArtifacts.mockResolvedValueOnce(true);
+    expect(await allow()).toMatchObject({ ok: false, code: "publish_decision_items_not_shown" });
+    expect(decisions.decide).not.toHaveBeenCalled();
+  });
+
+  it("releases nothing for a person who may not read the item", async () => {
+    reviewSeam.releaserMayReadArtifacts.mockResolvedValueOnce(false);
+    expect(await allow()).toMatchObject({ ok: false, code: "publish_decision_items_not_shown" });
+    expect(decisions.decide).not.toHaveBeenCalled();
+    expect(sendWayflowResume).not.toHaveBeenCalled();
   });
 });

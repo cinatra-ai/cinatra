@@ -4,9 +4,9 @@ import "server-only";
 // lazy/guarded host-access cutover): each LLM connector registers its
 // settings/status/catalog surface (readers, writers, gated actions) from its
 // own `register(ctx)`; the host's consumers — campaign actions, the
-// setup/telemetry/logging pages, the connection-status and llm-access test
-// routes, the setup wizard, dev auto-connect — resolve them HERE at call time,
-// never by value-importing a connector package.
+// setup/telemetry/logging pages, the llm-access test route, the setup wizard,
+// dev auto-connect — resolve them HERE at call time, never by value-importing a
+// connector package.
 //
 // Degraded mode: surface absent (connector not installed/active) → null /
 // omitted from lists; each consumer degrades per feature (a 400/disabled row/
@@ -32,7 +32,7 @@ import {
   LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY,
   MODEL_PRICE_LIST_CAPABILITY,
 } from "@cinatra-ai/sdk-extensions/internal";
-import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
+import { readDeclaredConnectionKeys, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
 import {
   findActivatedLlmProviderDeclarationPackage,
@@ -61,6 +61,28 @@ export function getLlmProviderSurface(providerId: string): LlmProviderSurface | 
 }
 
 /**
+ * The one owner of a provider with the surface it registered, from ONE look at
+ * the registry that reads each provider name once. A caller that goes on to use
+ * the surface takes it from here: asked again, the answer can be another one.
+ * Null on the terms of {@link getLlmProviderSurfacePackageName}.
+ */
+export function getLlmProviderSurfaceOwner(
+  providerId: string,
+): { packageName: string; surface: LlmProviderSurface } | null {
+  const claiming = resolveCapabilityProviders(LLM_PROVIDER_SURFACE_CAPABILITY).filter(
+    (p) =>
+      providerId !== "" &&
+      typeof p.impl === "object" &&
+      p.impl !== null &&
+      (p.impl as { providerId?: unknown }).providerId === providerId,
+  );
+  const registering = new Set(claiming.map((p) => p.packageName));
+  const declaring = findActivatedLlmProviderDeclarationPackage(providerId);
+  if (registering.size !== 1 || declaring === undefined || !registering.has(declaring)) return null;
+  return { packageName: declaring, surface: claiming[0].impl as LlmProviderSurface };
+}
+
+/**
  * The EXTENSION PACKAGE that owns one provider (S5, cinatra#2390): the only one
  * that registers its surface, and the only active one that declares it. Null when
  * it is absent or when the two do not name one same package (cinatra#5115). A
@@ -72,13 +94,30 @@ export function getLlmProviderSurface(providerId: string): LlmProviderSurface | 
  * renames and third-party providers for free.
  */
 export function getLlmProviderSurfacePackageName(providerId: string): string | null {
-  const registering = new Set(
-    resolveCapabilityProviders(LLM_PROVIDER_SURFACE_CAPABILITY)
-      .filter((p) => isLlmProviderSurface(p.impl) && p.impl.providerId === providerId)
-      .map((p) => p.packageName),
+  return getLlmProviderSurfaceOwner(providerId)?.packageName ?? null;
+}
+
+/**
+ * The provider id each declared connection key stands for (cinatra#5066): the one
+ * that the connector declaring the key in `cinatra.connectionKeys` registered its
+ * adapter for. Calls are resolved through that registration too
+ * (`getLlmProviderAdapterSurface`), so usage is counted under the same id. A key
+ * is not in the answer when no connector that declares it has an adapter
+ * registered, or when the ones that have serve different providers.
+ */
+export async function readLlmProvidersByConnectionKey(): Promise<Map<string, string>> {
+  const servedBy = new Map(
+    resolveCapabilityProviders(LLM_PROVIDER_ADAPTER_CAPABILITY).map(({ packageName, impl }) => [
+      packageName,
+      (impl as { providerId?: unknown } | null | undefined)?.providerId,
+    ]),
   );
-  const declaring = findActivatedLlmProviderDeclarationPackage(providerId);
-  return registering.size === 1 && declaring !== undefined && registering.has(declaring) ? declaring : null;
+  const providers = new Map<string, string>();
+  for (const [key, declarers] of await readDeclaredConnectionKeys()) {
+    const served = new Set([...declarers].map((name) => servedBy.get(name)).filter((id) => typeof id === "string" && id !== ""));
+    if (served.size === 1) providers.set(key, [...served][0] as string);
+  }
+  return providers;
 }
 
 /** Fail-loud variant for actions that cannot proceed without the provider. */
@@ -107,8 +146,7 @@ function isModelPriceListProvider(impl: unknown): impl is ModelPriceListProvider
  * picks first and the read is checked after, so a provider without the read
  * never makes the host turn to one nobody chose. "not-installed" (nothing
  * registers the capability) and "none-usable" (several and none chosen, or the
- * picked one has no read) stay apart, because the price sync reads its own
- * source only in the first case.
+ * picked one has no read) have different error messages.
  */
 export function chooseModelPriceListProvider(): ModelPriceListProvider | "not-installed" | "none-usable" {
   const choice = chosenCapabilityProviderId(MODEL_PRICE_LIST_CAPABILITY);

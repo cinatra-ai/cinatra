@@ -116,9 +116,9 @@ concurrency:
 # the runner services on the box carry today.
 # Enforced by scripts/audit/vitest-worker-cap.mjs.
 env:
-  # End a git transfer that gets no byte for 60 seconds, so that a dead fetch
-  # fails and the checkout action tries it again.
-  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  # End a git transfer that stays under 1000 bytes a second for 60 seconds, so
+  # that a dead fetch fails and the checkout action tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
   GIT_HTTP_LOW_SPEED_TIME: "60"
   VITEST_MAX_WORKERS: "3"
 
@@ -4233,6 +4233,14 @@ jobs:
         if: ${{ !cancelled() && needs.detect.outputs.skip_runtime != 'true' }}
         shell: bash
         run: pnpm test:screen-fill
+
+      # cinatra#7964. The table lets one answer run per conversation, and the
+      # migration goes up, down and up again on a database with rows: these are
+      # questions to a real Postgres, and this job has one.
+      - name: Server-owned answer, real-DB tier (cinatra#7964)
+        if: ${{ !cancelled() && needs.detect.outputs.skip_runtime != 'true' }}
+        shell: bash
+        run: pnpm test:server-owned-answer
 
       # cinatra#3027 (epic #3023, lifecycle-c W3). The NON-FILE REVISION READER
       # (enabler 0.10) needs a real Postgres to prove anything: its whole subject

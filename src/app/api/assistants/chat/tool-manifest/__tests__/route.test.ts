@@ -28,6 +28,7 @@ const state = vi.hoisted(() => ({
   },
   registered: true,
   config: {
+    assistantPackageName: "@cinatra-ai/cinatra-assistant",
     skillIdNamespace: "@cinatra-ai/chat",
     skillIds: [] as string[],
     allowedTools: [] as string[],
@@ -176,6 +177,7 @@ vi.mock("@/lib/assistant-runtime/tool-manifest-report", async (importOriginal) =
 
 vi.mock("@/lib/assistant-assigned-skills-delivery", () => ({
   resolveAssistantAssignedSkillIds: (...a: unknown[]) => reads.resolveAssistantAssignedSkillIds(...a),
+  readThreadAssignmentScope: () => null,
 }));
 
 vi.mock("@cinatra-ai/llm", () => {
@@ -224,6 +226,8 @@ vi.mock("@/lib/assistant-thread-store", () => ({
   bindThreadContainerIfUnbound: writes.bindThreadContainerIfUnbound,
   freezeAssistantThreadAssignmentScopeIfAbsent: writes.freezeAssistantThreadAssignmentScopeIfAbsent,
   getAssistantThread: vi.fn(() => null),
+  previewAssistantThreadAssignmentScopeText: vi.fn(),
+  buildThreadAssignmentScopeSnapshotText: (input: unknown) => ({ derivedFrom: input }),
   touchAssistantThread: vi.fn(),
 }));
 vi.mock("@cinatra-ai/a2a", () => ({
@@ -313,6 +317,7 @@ beforeEach(() => {
   state.session = { user: { id: "u1", role: "user" }, session: { activeOrganizationId: "o1" } };
   state.registered = true;
   state.config = {
+    assistantPackageName: "@cinatra-ai/cinatra-assistant",
     skillIdNamespace: "@cinatra-ai/chat",
     skillIds: [...SKILLS],
     allowedTools: [],
@@ -738,7 +743,10 @@ describe("one snapshot", () => {
     expect(reads.areInstalledSkillsRegistered).toHaveBeenCalledTimes(1);
     expect(reads.resolveBoundDefaultAdapter).toHaveBeenCalledTimes(1);
     expect(reads.resolveChatExternalMcpTools).toHaveBeenCalledTimes(1);
-    expect(reads.resolveChatExternalMcpTools).toHaveBeenCalledWith("openai", { surface: "chat" });
+    // red-first-expect: to be called with arguments
+    expect(reads.resolveChatExternalMcpTools).toHaveBeenCalledWith(
+      "openai", { surface: "chat" }, { userId: "u1", organizationId: "o1", authSource: "ui" },
+    );
     expect(reads.deliver).toHaveBeenCalledTimes(1);
     expect(reads.readChatMcpCatalogState).toHaveBeenCalledTimes(1);
   });
@@ -752,6 +760,29 @@ describe("one snapshot", () => {
     expect(sessions[0]).toBe(THREAD_ID);
     expect(sessions[1]).not.toBe(THREAD_ID);
     expect(sessions[1]).toMatch(/^assistant-turn:/);
+  });
+
+  it("hands the delivery the scopes a new thread is created with, and leaves the window's to its own read", async () => {
+    await get();
+    const calls = reads.resolveAssistantAssignedSkillIds.mock.calls;
+    expect(calls.map((call) => call.length)).toEqual([2, 2]);
+    const [composer, window] = calls.map(
+      (call) => (call[1] as { readThreadScope: (id: string) => unknown }).readThreadScope,
+    );
+    const scopeActor = await reads.requireActorContext.mock.results[0].value;
+    expect(composer(THREAD_ID)).toEqual({
+      snapshot: { derivedFrom: { orgId: "o1", scopeActor } },
+      orgId: "o1",
+    });
+    expect(window("assistant-turn:any")).toBeNull();
+  });
+
+  it("both roads ask for the assigned skills under the assistant's own package, not the skill namespace", async () => {
+    await get();
+    const asked = reads.resolveAssistantAssignedSkillIds.mock.calls.map(
+      (call) => (call[0] as { agentId: string }).agentId,
+    );
+    expect(asked).toEqual(["@cinatra-ai/cinatra-assistant", "@cinatra-ai/cinatra-assistant"]);
   });
 
   it("different inputs on the two roads give two reads and reports that differ", async () => {
@@ -780,11 +811,15 @@ describe("one snapshot", () => {
     expect(body.composer.manifestHash).not.toBe(body.window.manifestHash);
   });
 
-  it("a different organization on the window road reads the catalog state once per distinct subject", async () => {
+  it("a different organization on the window road reads the catalog state and the external tools once per distinct subject", async () => {
     state.windowContextOrgId = "o2";
     state.windowUser = { userId: "u1", orgId: "o2", platformRole: "member" };
     await get();
     expect(reads.readChatMcpCatalogState).toHaveBeenCalledTimes(2);
-    expect(reads.resolveChatExternalMcpTools).toHaveBeenCalledTimes(1);
+    const askedFor = reads.resolveChatExternalMcpTools.mock.calls.map((call: unknown[]) => {
+      const { userId, organizationId } = call[2] as { userId: string; organizationId: string };
+      return `${userId} in ${organizationId}`;
+    });
+    expect(askedFor.sort()).toEqual(["u1 in o1", "u1 in o2"]);
   });
 });

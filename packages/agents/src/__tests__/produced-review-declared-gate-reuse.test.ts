@@ -38,6 +38,8 @@ const state = vi.hoisted(() => ({
   gates: new Map<string, Gate>(),
   epoch: null as { id: string; membership: Target[] } | null,
   phase: [] as string[],
+  /** How often an artifact's kind was read from the database. */
+  kindReads: 0,
 }));
 
 function params(where: SQL | undefined): unknown[] {
@@ -81,6 +83,7 @@ const dbFake = {
       if (keys.includes("templateId")) return [{ templateId: "template", packageVersion: "1.0.0" }];
       if (keys.includes("hasArtifactBindings")) return [{ lifecycleConfig: null, hasArtifactBindings: true, packageVersion: "1.0.0" }];
       if (keys.includes("path")) return [{ path: "end_node_binding" }];
+      if (keys.includes("type")) state.kindReads += 1;
       if (keys.includes("type")) return keys.includes("id")
         ? state.events.map(e => ({ id: e.artifactId, type: "artifact-blog-post-body" }))
         : [{ type: "artifact-blog-post-body", deletedAt: null }];
@@ -174,8 +177,6 @@ vi.mock("../run-wait-notifier", async (orig) => ({
   dispatchAutoGateOpen: (input: unknown) => notify(input),
   dispatchAutoGateResolved: vi.fn(),
 }));
-const suggest = vi.fn<(input: unknown) => Promise<undefined>>(async () => undefined);
-vi.mock("../lifecycle-suggestion-producer-lane", () => ({ produceSuggestionsForGateTargets: (input: unknown) => suggest(input) }));
 const seal = vi.fn(async (input: { candidateMembers: Target[] }) => {
   const reused = state.epoch !== null;
   state.epoch ??= { id: "epoch", membership: input.candidateMembers };
@@ -248,7 +249,7 @@ const autoGates = () => [...state.gates.values()].filter(g => isAutoReviewTaskId
 
 beforeEach(() => {
   vi.clearAllMocks();
-  state.events = []; state.gates.clear(); state.epoch = null; state.phase = [];
+  state.events = []; state.gates.clear(); state.epoch = null; state.phase = []; state.kindReads = 0;
 });
 
 describe("a declared gate that pins the revision is reused (cinatra#4225)", () => {
@@ -264,7 +265,6 @@ describe("a declared gate that pins the revision is reused (cinatra#4225)", () =
     expect(emit).not.toHaveBeenCalled();
     expect(autoGates()).toHaveLength(0);
     expect(notify).not.toHaveBeenCalled();
-    expect(suggest).not.toHaveBeenCalled();
     // The automatic road's order, on the declared gate: park -> link -> mark.
     const p = state.phase;
     expect(p.indexOf(`park:${declared.gateId}:${e.eventId}`)).toBeGreaterThanOrEqual(0);
@@ -281,7 +281,6 @@ describe("a declared gate that pins the revision is reused (cinatra#4225)", () =
     expect(emit).not.toHaveBeenCalled();
     expect(autoGates()).toHaveLength(0);
     expect(notify).not.toHaveBeenCalled();
-    expect(suggest).not.toHaveBeenCalled();
     // The automatic road's order, on the per-artifact leg: park -> link -> mark.
     const p = state.phase;
     expect(p.indexOf(`park:${declared.gateId}:${e.eventId}`)).toBeGreaterThanOrEqual(0);
@@ -336,6 +335,8 @@ describe("a revision no declared gate pins opens the automatic gate exactly as t
     expect(e.continuationAddress).toBe(auto.gateId);
     expect(e.status).toBe("processed");
     expect(notify).toHaveBeenCalledWith({ runId: "run", reviewTaskId: autoReviewTaskId(e.eventId) });
+    // The kind is read for the policy alone; no second read asks for suggestions.
+    expect(state.kindReads).toBe(1);
   });
 });
 

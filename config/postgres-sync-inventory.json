@@ -1,7 +1,7 @@
 {
   "generatedBy": "scripts/build-postgres-sync-inventory.mjs",
   "note": "DO NOT EDIT BY HAND. Re-run `pnpm sync:inventory`. Per-file classification + justification lives in src/lib/postgres-sync-inventory.ts.",
-  "totalCallSites": 396,
+  "totalCallSites": 399,
   "callers": [
     {
       "file": "packages/extensions/src/permissions-store.ts",
@@ -101,7 +101,7 @@
     },
     {
       "file": "src/lib/artifacts/context-resolver.ts",
-      "calls": 1
+      "calls": 2
     },
     {
       "file": "src/lib/artifacts/context-selection-finalize.ts",
@@ -165,7 +165,7 @@
     },
     {
       "file": "src/lib/assistant-thread-store.ts",
-      "calls": 26
+      "calls": 29
     },
     {
       "file": "src/lib/boot/phases/artifact-data-root-guard.ts",
@@ -201,7 +201,7 @@
     },
     {
       "file": "src/lib/database.ts",
-      "calls": 16
+      "calls": 15
     },
     {
       "file": "src/lib/demo-seed-runner.ts",

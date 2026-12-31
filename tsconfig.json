@@ -95,6 +95,7 @@
       "@cinatra-ai/agents/trigger-schedule-proposal-service": ["./packages/agents/src/trigger-schedule-proposal-service.ts"],
       "@cinatra-ai/agents/trigger-schedule-propose": ["./packages/agents/src/trigger-schedule-propose.ts"],
       "@cinatra-ai/agents/trigger-recurrence": ["./packages/agents/src/trigger-recurrence.ts"],
+      "@cinatra-ai/agents/trigger-timezone": ["./packages/agents/src/trigger-timezone.ts"],
       "@cinatra-ai/agents/auditor-apply": ["./packages/agents/src/auditor-apply.ts"],
       "@cinatra-ai/agents/agent-runtime-mount": ["./packages/agents/src/agent-runtime-mount.ts"],
       "@cinatra-ai/agents/client-entry": ["./packages/agents/src/client-entry.ts"],
@@ -557,6 +558,8 @@
       "@cinatra-ai/registries/src/version-compare": ["./packages/registries/src/version-compare.ts"],
       "@cinatra-ai/registries/src/update-read-model": ["./packages/registries/src/update-read-model.ts"],
       "@cinatra-ai/registries/types": ["./packages/registries/src/types.ts"],
+      "@cinatra-ai/llm-provider-price-list-connector": ["./extensions/cinatra-ai/llm-provider-price-list-connector/src/index.ts"],
+      "@cinatra-ai/llm-provider-price-list-connector/register": ["./extensions/cinatra-ai/llm-provider-price-list-connector/src/register.ts"],
       "@cinatra-ai/google-oauth-connector/register": ["./extensions/cinatra-ai/google-oauth-connector/src/register.ts"],
       "@cinatra-ai/nango-connector/connect-window": ["./extensions/cinatra-ai/nango-connector/src/connect-window.ts"],
       "@cinatra-ai/registries/install": ["./packages/registries/src/install/install-with-deps.ts"]

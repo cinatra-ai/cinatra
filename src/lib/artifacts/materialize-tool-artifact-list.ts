@@ -27,6 +27,7 @@ import { materializeToolArtifact } from "./run-artifact-materializer";
 type SingleFilingInput = Parameters<typeof materializeToolArtifact>[0];
 
 export type ToolArtifactListMember = {
+  memberKey?: string;
   content: string;
   title: string;
   /** cinatra#5278: the member's echoed fields, already checked by the shaper. */
@@ -59,7 +60,7 @@ export type ToolArtifactListMaterialization =
     };
 
 export async function materializeToolArtifactList(
-  input: Omit<SingleFilingInput, "title" | "content" | "ledgerOutputId" | "installedCopyReads"> & {
+  input: Omit<SingleFilingInput, "title" | "content" | "ledgerOutputId" | "memberKey" | "installedCopyReads"> & {
     members: readonly ToolArtifactListMember[];
   },
 ): Promise<ToolArtifactListMaterialization> {
@@ -85,9 +86,13 @@ export async function materializeToolArtifactList(
       title: member.title,
       content: member.content,
       ledgerOutputId: materializeListMemberOutputId(base.nodeId, index),
+      ...(member.memberKey !== undefined ? { memberKey: member.memberKey } : {}),
       installedCopyReads,
     });
     if (!outcome.ok) {
+      // The ledger refuses another member key under the same identity, so a
+      // repeat meets that refusal again and promises nothing about the rest.
+      const rest = outcome.error.includes("different member key") ? "." : "; a repeat of the step files only the rest.";
       return {
         ok: false,
         reason: outcome.reason ?? "member_refused",
@@ -95,7 +100,7 @@ export async function materializeToolArtifactList(
         error:
           `member ${index} of the list was not filed: ${outcome.error}. ` +
           (index > 0
-            ? `Members 0 to ${index - 1} stay filed as unreviewed drafts; a repeat of the step files only the rest.`
+            ? `Members 0 to ${index - 1} stay filed as unreviewed drafts${rest}`
             : "Nothing was filed."),
       };
     }

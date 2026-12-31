@@ -10,7 +10,7 @@
 import { placeInFolder } from "../../../packages/extensions/check/src/package-files.mjs";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { resolve, sep } from "node:path";
-import { LOGO_FORM, MAX_LOGO_BYTES, sanitizeSvgToDataUri } from "../../../packages/extensions/check/src/logo-content.mjs";
+import { LOGO_FORM, logoProblem, MAX_LOGO_BYTES, sanitizeSvgToDataUri } from "../../../packages/extensions/check/src/logo-content.mjs";
 
 /**
  * Resolve a DECLARED `cinatra.logo` to `{ dataUri, error }` (cinatra#1482).
@@ -87,7 +87,7 @@ export function resolveDeclaredLogoInPackage(packageRoot, logoRel) {
     // untrusted, so an oversize file is never loaded and a pipe never opened.
     const stat = statSync(realAbs);
     if (!stat.isFile()) throw new Error("not a regular file");
-    svg = stat.size > MAX_LOGO_BYTES ? null : readFileSync(realAbs, "utf8");
+    svg = stat.size > MAX_LOGO_BYTES ? null : readFileSync(realAbs);
   } catch {
     return { dataUri: null, error: `cinatra.logo "${rel}" could not be read` };
   }
@@ -96,7 +96,7 @@ export function resolveDeclaredLogoInPackage(packageRoot, logoRel) {
     return {
       dataUri: null,
       error:
-        `cinatra.logo "${rel}" was REJECTED by the SVG sanitizer — it must be ${LOGO_FORM}`,
+        `cinatra.logo "${rel}" was REJECTED by the SVG sanitizer — ${logoProblem(svg)} The file must be ${LOGO_FORM}`,
     };
   }
   return { dataUri, error: null };

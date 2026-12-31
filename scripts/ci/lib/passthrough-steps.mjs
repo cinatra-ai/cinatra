@@ -45,11 +45,11 @@ function isPlainObject(value) {
 /**
  * Every flow component of a flow document (an object with a string `component_type`), nested
  * subflows included, in the product's order. A mirror of walkFlowComponents in
- * packages/agents/src/validate-oas-runtime-invariants.ts (the walk under forEachRunStep, the one
+ * packages/extensions/check/src/agent-flow.mjs (the walk under forEachRunStep, the one
  * traversal of the steps the run reads): it follows only the component links (`$referenced_components`,
  * a node's `subflow`, a ParallelFlowNode's `subflows`), never a node's payload (`data`, `metadata`,
- * `inputs`, `outputs`), so an object that merely looks like a step inside a payload is not one. A
- * script cannot import that TypeScript function; the border test compares the two on the same flows.
+ * `inputs`, `outputs`), so an object that merely looks like a step inside a payload is not one. The
+ * border test compares the two on the same flows.
  */
 export function flowComponents(document) {
   const out = [];

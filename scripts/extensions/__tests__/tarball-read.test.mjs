@@ -40,6 +40,13 @@ describe("reading a package tarball", () => {
     ]);
   });
 
+  it("gives the files in the form the submission check takes", async () => {
+    const { checkSubmissionFiles } = await import("../../../packages/extensions/check/src/submission-rules.mjs").catch(() => ({}));
+    expect(checkSubmissionFiles, "the check package has the submission check").toBeTypeOf("function");
+    const files = await readPackageTarball(archive(good, file("package/package.json", JSON.stringify({ scripts: { install: "run" } }))));
+    expect((await checkSubmissionFiles(files)).findings).toMatchObject([{ rule: "install.lifecycle-script", file: "package.json" }]);
+  });
+
   it("accepts explicit folders before or after their contents and omits them", async () => {
     const input = archive(folder("package/"), header("package/src/a"), folder("package/src"), folder("package/empty/"));
     expect(await readPackageTarball(input)).toEqual([{ path: "src/a", bytes: new Uint8Array() }]);
@@ -328,10 +335,12 @@ describe("reading a package tarball", () => {
     await refuses(archive(good, header("package/a", "File", 0, "package/ok")), "invalid-archive", "package/a");
   });
 
-  it("refuses a broken checksum", async () => {
+  it("refuses a broken checksum without the name of that block", async () => {
     const bad = header("package/bad");
     bad[100] ^= 1;
-    await refuses(archive(good, bad), "invalid-archive", "package/bad");
+    const error = await readPackageTarball(archive(good, bad)).then(() => null, (reason) => reason);
+    expect(error).toBeInstanceOf(TarballError);
+    expect([error.code, error.message]).toEqual(["invalid-archive", "The gzip tar archive is damaged or incomplete."]);
   });
 
   it("refuses a truncated file", async () => {

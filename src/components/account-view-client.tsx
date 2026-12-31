@@ -14,8 +14,10 @@ import {
 } from "@daveyplate/better-auth-ui";
 import { authClient } from "@/lib/auth-client";
 import { SidebarNav } from "@/components/sidebar-nav";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { StatusPill } from "@/components/ui/status-pill";
+import { AVATAR_LOGO_CLASS } from "@/lib/user-avatar";
 
 // These components must live in the main app to share the same @daveyplate/better-auth-ui
 // module instance as AuthUIProvider (pnpm creates separate virtual-store instances per package).
@@ -91,9 +93,11 @@ function GoogleProviderCard() {
     >
       <div className="grid gap-4 px-6">
         <div className="flex items-center gap-3 rounded-xl border px-4 py-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-line bg-surface-muted text-foreground">
-            <GoogleIcon className="h-5 w-5" />
-          </div>
+          <Avatar size="lg">
+            <AvatarFallback className={AVATAR_LOGO_CLASS}>
+              <GoogleIcon />
+            </AvatarFallback>
+          </Avatar>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-3">
               <p className="truncate text-sm font-semibold text-foreground">Google sign-in</p>

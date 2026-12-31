@@ -13,6 +13,7 @@ import {
   buildUpsertSkillPackageQuery,
   buildWriteMetadataQuery,
 } from "@/lib/drizzle-store";
+import type { readAssistantThreadSnapshot } from "@/lib/assistant-thread-snapshot";
 import type { ExtensionLifecycleAuditRow } from "@/lib/drizzle-store";
 // S6 un-fencing (cinatra#2093): global-default eligibility DERIVES from the ABI
 // v2 `defaultCapable` flag. Read from the SDK LEAF (not the agents policy leaf)
@@ -41,11 +42,13 @@ import { kickAnthropicSkillReconcileDrain } from "@/lib/skill-lifecycle-store";
 import {
   canonicalizeSealedFields,
   hasSecretFields,
+  plainSettings,
   prepareSealedWrite,
   unsealSecretFields,
   // cinatra#2581: body-logging default for the `openai_connection` row.
   resolveOpenAIBodyLoggingDefault,
 } from "@/lib/connector-config-secret-fields";
+import { readConnectorConfigInScope } from "@/lib/connector-config-fresh-scope";
 import {
   buildBumpSkillCatalogGenerationQuery,
   buildCatalogWriteLeaseGuardQuery,
@@ -757,6 +760,8 @@ const CONNECTOR_CONFIG_CACHE_TTL_MS = 10_000;
 
 export function readConnectorConfigFromDatabase<T>(connectorId: string, fallback: T): T {
   const cacheKey = `connector_config:${connectorId}`;
+  const inScope = readConnectorConfigInScope(cacheKey, () => readMetadataValueInternal<T | undefined>(cacheKey, undefined));
+  if (inScope) return unsealConnectorConfigForReturn(connectorId, clonePersistedValue(inScope.value === undefined ? fallback : inScope.value));
   const cache = getConnectorConfigCache();
   const cached = cache.get(cacheKey);
 
@@ -839,7 +844,7 @@ export function readConnectorConfigFromDatabase<T>(connectorId: string, fallback
   return unsealed as T;
 }
 
-/** Unseal a cache-HIT clone for return without re-running the migration path. */
+/** Unseal a cloned value without writing to the store. */
 function unsealConnectorConfigForReturn<T>(connectorId: string, value: T): T {
   if (!hasSecretFields(connectorId)) return value;
   return unsealSecretFields(connectorId, value).value as T;
@@ -847,21 +852,24 @@ function unsealConnectorConfigForReturn<T>(connectorId: string, value: T): T {
 
 export function writeConnectorConfigToDatabase(connectorId: string, value: unknown) {
   const cacheKey = `connector_config:${connectorId}`;
-  let toPersist = value;
-
-  if (hasSecretFields(connectorId)) {
-    // Read the RAW at-rest row so prepareSealedWrite can fall back to an
-    // existing sealed secret when this write omits it (preserve-on-blank-save,
-    // MF#3), then seal the plaintext secret fields (encrypt-on-write, MF#1).
-    // Throws fail-closed if the key is missing/invalid — write does NOT persist
-    // plaintext (MF#5).
-    const currentRaw = readMetadataValueInternal<unknown>(cacheKey, null);
-    toPersist = prepareSealedWrite(connectorId, toPersist, currentRaw) as typeof toPersist;
+  const settings = plainSettings(connectorId, value);
+  // The RAW row decides which secrets a write keeps (MF#3), so it is written only if it
+  // has not changed since. A plain secret is never persisted without a usable key (MF#5).
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const raw = readRawMetadataStringInternal(cacheKey);
+    const toPersist = prepareSealedWrite(connectorId, settings, raw === null ? null : safeParseJson<unknown>(raw, null));
+    const saved =
+      raw === null
+        ? writeMetadataValueIfAbsentInternal(cacheKey, toPersist)
+        : compareAndSwapMetadataValueInternal(cacheKey, JSON.stringify(toPersist), raw);
+    if (!saved) continue;
+    // Cache the SEALED value (never plaintext — MF#1).
+    getConnectorConfigCache().set(cacheKey, { value: clonePersistedValue(toPersist), expiresAt: Date.now() + CONNECTOR_CONFIG_CACHE_TTL_MS });
+    return;
   }
-
-  writeMetadataValueInternal(cacheKey, toPersist);
-  // Cache the SEALED value (never plaintext — MF#1).
-  getConnectorConfigCache().set(cacheKey, { value: clonePersistedValue(toPersist), expiresAt: Date.now() + CONNECTOR_CONFIG_CACHE_TTL_MS });
+  // The next read takes the row as the other writer stored it.
+  getConnectorConfigCache().delete(cacheKey);
+  throw new Error(`The settings "${connectorId}" were not saved, because they kept changing. Try again.`);
 }
 
 // Physically delete a single connector-config key (true row removal, NOT a
@@ -877,7 +885,7 @@ export function deleteConnectorConfig(connectorId: string) {
 // (e.g. `ext:<pkg>:` settings or `ext-secret:<pkg>:` secrets for an uninstalled
 // extension, across all orgs). Evicts matching cache entries. The underlying
 // query escapes LIKE wildcards in the prefix so it can only ever match the
-// literal prefix. Returns nothing — callers treat teardown as best-effort.
+// literal prefix. Returns nothing, and throws when the deletion fails.
 export function deleteConnectorConfigByPrefix(connectorIdPrefix: string) {
   const cacheKeyPrefix = `connector_config:${connectorIdPrefix}`;
   deleteMetadataByPrefixInternal(cacheKeyPrefix);
@@ -889,23 +897,6 @@ export function deleteConnectorConfigByPrefix(connectorIdPrefix: string) {
 
 export function readAnthropicConnectionFromDatabase() {
   return readConnectorConfigFromDatabase<{ apiKey?: string; lastValidatedAt?: string } | null>("anthropic_connection", null);
-}
-
-// Anthropic request-logging enabled flag — the PERSISTED authority (#1715 D2).
-//
-// Historically the enabled flag was core MODULE STATE (anthropic-logging-state.ts)
-// toggled from the admin UI. Once the Anthropic adapter relocates into its
-// connector (epic #1711) that module state lives in a DIFFERENT realm than the
-// host toggle, so the admin switch stops reaching the log writer. The flag now
-// lives in the connector-config store — a single process-wide authority every
-// realm reads through this host accessor, mirroring OpenAI's stateless
-// connection-config-driven logging. Default ENABLED (absent/`{}` ⇒ true); only
-// an explicit `enabled === false` disables — identical to the prior default.
-export const ANTHROPIC_LOGGING_CONFIG_KEY = "anthropic-logging";
-
-export function readAnthropicLoggingEnabledFromDatabase(): boolean {
-  const config = readConnectorConfigFromDatabase<{ enabled?: boolean }>(ANTHROPIC_LOGGING_CONFIG_KEY, {});
-  return config.enabled !== false;
 }
 
 export function readDefaultLlmProviderFromDatabase() {
@@ -1072,6 +1063,9 @@ export function readChatThreadsFromDatabase(): Array<Record<string, unknown>> {
  * the ONE place that authorizes that intersection for the classifier
  * intake.
  *
+ * The rule is asked about the row whose messages are returned, in one snapshot
+ * (`readAssistantThreadSnapshot`, cinatra#7807).
+ *
  * Returns the stripped last-N messages on success, or `null` for any
  * deny case (best-effort intake — caller upgrades the upload silently
  * when null is returned; never a 4xx on the upload).
@@ -1087,91 +1081,28 @@ export function readChatThreadsFromDatabase(): Array<Record<string, unknown>> {
  * Server-only — never exposed to the client; the import-boundary test
  * pins the module's caller surface.
  */
-export function readChatThreadForClassifier(input: {
+export async function readChatThreadForClassifier(input: {
   threadId: string;
   actorUserId: string;
   activeOrgId: string;
-}): { threadId: string; messages: Array<{ role: "user" | "assistant"; content: string }> } | null {
-  ensurePostgresSchema();
-  const schema = postgresSchema.replaceAll('"', '""');
-  // SINGLE-SNAPSHOT authz read (cinatra#1037 P5.6 PR2 CUTOVER, codex hardening):
-  // the ownership axes, the org anchor, AND the team-membership decision are
-  // resolved in ONE statement against the AUTHORITATIVE structured mirror
-  // (assistant_threads) so they cannot straddle two concurrent revisions (a
-  // tenant-sensitive TOCTOU between "read ownership" and "check membership").
-  // The team-membership EXISTS keys on the mirror's OWN team_id column, evaluated
-  // on the same snapshot as the ownership fields. chat_threads is NO LONGER read:
-  // the messages are reconstructed from the durable assistant_turns.content below
-  // (a message-only TOCTOU is harmless — messages are not an authz input).
-  const [threadRes] = runPostgresQueriesSync({
-    connectionString: getPostgresConnectionString(),
-    queries: [
-      {
-        text: `SELECT
-                 at.owner_user_id AS owner_user_id,
-                 at.team_id       AS team_id,
-                 at.org_id        AS mirror_org_id,
-                 EXISTS (
-                   SELECT 1
-                   FROM public."team" t
-                   JOIN public."teamMember" tm ON tm."teamId" = t.id
-                   WHERE t.id = at.team_id
-                     AND tm."userId" = $2
-                     AND t."organizationId" = $3
-                 ) AS team_member_ok
-               FROM "${schema}"."assistant_threads" at
-               WHERE at.id = $1
-               LIMIT 1`,
-        values: [input.threadId, input.actorUserId, input.activeOrgId],
-      },
-    ],
+  /** Handed in by the caller: the store stays out of this module's graph, which every page reaches. */
+  readSnapshot: typeof readAssistantThreadSnapshot;
+}): Promise<{ threadId: string; messages: Array<{ role: "user" | "assistant"; content: string }> } | null> {
+  const thread = await input.readSnapshot(input.threadId, {
+    actorUserId: input.actorUserId,
+    activeOrgId: input.activeOrgId,
+    admits: (row) =>
+      // A global row without owner and team is never captured.
+      Boolean(row.ownerUserId || row.teamId) &&
+      // A personal chat: its owner's, and anchored in the active organization.
+      (!row.ownerUserId || (row.ownerUserId === input.actorUserId && row.orgId === input.activeOrgId)) &&
+      // A chat that names a team: the actor is on that team, in the active organization.
+      (!row.teamId || row.isActorOnTeamInActiveOrg),
   });
-  const row = threadRes?.rows?.[0] as
-    | {
-        owner_user_id?: string | null;
-        team_id?: string | null;
-        mirror_org_id?: string | null;
-        team_member_ok?: boolean;
-      }
-    | undefined;
-  if (!row) return null; // no structured row → thread absent → refuse capture.
-  const ownerUserId =
-    typeof row.owner_user_id === "string" ? row.owner_user_id : undefined;
-  const teamId = typeof row.team_id === "string" ? row.team_id : undefined;
-
-  // 1) Legacy global row — refuse classifier capture.
-  if (!ownerUserId && !teamId) return null;
-
-  // 2) Owner (personal) path — must match actorUserId AND be an ACTIVE-ORG
-  //    thread. The org predicate (codex hardening) prevents an Org-A chat from
-  //    influencing an Org-B upload: the mirror's org anchor MUST equal the
-  //    caller's activeOrgId. Fail-closed — a personal thread whose mirror org is
-  //    NULL / mismatched is refused (best-effort intake; null just skips capture).
-  if (ownerUserId) {
-    if (ownerUserId !== input.actorUserId) return null;
-    if ((row.mirror_org_id ?? null) !== input.activeOrgId) return null;
-  }
-
-  // 3) Team path — actor must be a member of the team AND the team must belong
-  //    to activeOrgId (the EXISTS above enforces both, on the same snapshot).
-  if (teamId && !row.team_member_ok) return null;
-
-  // 5) Authorized — strip the messages payload to {role, content}, cap
-  //    last-3, content cap 1000 (matches the leaf module's defaults).
-  //    Importing the leaf via dynamic require keeps this server-only
-  //    file out of `@cinatra-ai/objects`'s import-time graph (which
-  //    would pull in heavy mcp/registries surface). The dynamic require
-  //    is the same pattern used for `artifact-refs-store` above.
-  // Reconstruct the messages from the durable structured turns (NOT
-  // chat_threads.payload). Lazy require matches this module's cross-store
-  // convention (project-inheritance / artifact-refs-store) and keeps the
-  // sync-leaf assistant-thread-store out of the import-time graph.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const threadStore = require("@/lib/assistant-thread-store") as typeof import("@/lib/assistant-thread-store");
-  const reconstructed = threadStore.reconstructThreadPayload(input.threadId);
-  const rawMessages = Array.isArray(reconstructed?.messages) ? reconstructed.messages : [];
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const leaf = require("@cinatra-ai/objects/classifier-signals") as typeof import("@cinatra-ai/objects/classifier-signals");
+  if (!thread) return null;
+  const rawMessages = Array.isArray(thread.messages) ? thread.messages : [];
+  // The stripper keeps {role, content}, the last 3, content cap 1000.
+  const leaf = await import("@cinatra-ai/objects/classifier-signals");
   const stripped = leaf.stripChatMessagesForClassifier(
     rawMessages as Array<Record<string, unknown>>,
   );

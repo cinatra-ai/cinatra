@@ -164,7 +164,7 @@ describe("background-jobs authority — per-row classification snapshot", () => 
       ENVIRONMENT_LAYER_GC_REAP: { kind: "system-maintenance", actorSource: "dispatcher-system-identity", orgSource: "global-org-attributed", caps: [], runField: null, purposes: null },
       PM_SCHEDULE_RECONCILE: { kind: "system-maintenance", actorSource: "dispatcher-system-identity", orgSource: "parent-ref", caps: [], runField: null, purposes: null },
       // no-org-write (17)
-      LITELLM_PRICING_SYNC: { kind: "no-org-write", actorSource: "none", orgSource: null, caps: null, runField: null, purposes: null },
+      MODEL_PRICE_LIST_SYNC: { kind: "no-org-write", actorSource: "none", orgSource: null, caps: null, runField: null, purposes: null },
       REGISTRY_POLL: { kind: "no-org-write", actorSource: "none", orgSource: null, caps: null, runField: null, purposes: null },
       SKILL_PREFILL_GENERATION: { kind: "no-org-write", actorSource: "none", orgSource: null, caps: null, runField: null, purposes: null },
       CHAT_CAPTURE_DETECTION: { kind: "no-org-write", actorSource: "enqueuer-attribution-only", orgSource: null, caps: null, runField: null, purposes: null },

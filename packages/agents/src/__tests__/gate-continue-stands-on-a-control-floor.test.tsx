@@ -112,3 +112,48 @@ describe("every gate page draws the same control floor", () => {
     expect(screen.queryByRole("button", { name: /Continue/i })).toBeNull();
   });
 });
+
+/**
+ * The Continue and the fields are the shared controls as they are drawn
+ * (`specs/shadcn-neutral/app-lifecycle-cards.html` section V.1 and the field
+ * examples of `app-components.html`): a Continue of the default height, 32px,
+ * and a field without a visible border at rest.
+ */
+const TEXT_PROPERTY = { spec: { type: "string", title: "Spec" } };
+const CONTINUES: Array<[string, Record<string, unknown>, unknown]> = [
+  ...FIELDS,
+  ["a yes-or-no field", { type: "boolean", title: "Go on" }, false],
+  ["an object field with one text", { type: "object", title: "Payload", properties: TEXT_PROPERTY }, {}],
+  [
+    "an object field with several fields",
+    { type: "object", title: "Payload", properties: { ...TEXT_PROPERTY, count: { type: "number", title: "Count" } } },
+    {},
+  ],
+];
+const BORDERED_KINDS: Array<[string, Record<string, unknown>, unknown]> = [
+  ...CONTINUES.filter(([, schema]) => schema.format === undefined && schema.type !== "boolean"),
+  ["a field with fixed choices", { type: "string", title: "Tone", enum: ["plain", "warm"] }, "plain"],
+];
+
+describe("the controls of a step are the shared ones, as drawn", () => {
+  for (const [name, schema, value] of CONTINUES) {
+    it(`draws the Continue in its default height on ${name}`, () => {
+      renderField(schema, value);
+      expect(screen.getByRole("button", { name: /Continue/i }).getAttribute("data-size")).toBe("default");
+    });
+  }
+
+  for (const [name, schema, value] of BORDERED_KINDS) {
+    it(`draws no visible border at rest on ${name}`, () => {
+      const { container } = renderField(schema, value);
+      const controls = [
+        ...container.querySelectorAll('[data-slot="input"], [data-slot="textarea"], [data-slot="select-trigger"]'),
+      ];
+      expect(controls.length).toBeGreaterThan(0);
+      for (const control of controls) {
+        expect(control.classList.contains("border-transparent")).toBe(true);
+        expect(control.classList.contains("border-line")).toBe(false);
+      }
+    });
+  }
+});

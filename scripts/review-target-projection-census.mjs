@@ -118,7 +118,6 @@ export const NOT_TARGET_RULES = [
   ["src/lib/artifacts/artifact-refs-store.ts", "`${a.artifactId}::${a.representationRevisionId}`", "a reference row's membership key inside one store call; never an address, a drawn key or a header"],
   ["src/lib/artifacts/artifact-revision-append.ts", "#append:", "the append ledger's output id; never an address, a drawn key or a header"],
   ["src/lib/lifecycle/lifecycle-produced-event.ts", "const material = `${artifactId}", "hash material for an event id; never an address, a drawn key or a header"],
-  ["src/lib/lifecycle/lifecycle-suggestion-producer.ts", "idScope: `${entry.target.artifactId}", "the scope a suggestion id is hashed under; never an address, a drawn key or a header"],
   ["src/lib/lifecycle/lifecycle-suggestion-producer.ts", "const key = `${t.target.artifactId}", "a length-prefixed set key for dedupe; never an address, a key a surface draws by, or a header"],
   ["src/lib/artifacts/matcher-enqueue.ts", "artifact-match__", "the matcher job's id; never an address, a drawn key or a header"],
   ["src/lib/artifacts/matcher-runtime.ts", "return `${args.artifactId}${ext}`;", "the stored file name of a matched artifact's bytes; never an address, a drawn key or a header"],
