@@ -941,6 +941,7 @@ vi.mock("../../../../packages/skills/src/llm-matching", () => ({}));
 // The installer reaches the skills package by its name, which this suite stubs.
 vi.mock("@cinatra-ai/skills", async () => ({
   ...(await vi.importActual<object>("../../../../packages/skills/src/skills-store")),
+  ...(await vi.importActual<object>("../../../../packages/skills/src/skill-packages")),
   ...(await vi.importActual<object>("../../../../packages/skills/src/skills-registry")),
   ...(await vi.importActual<object>("../../../../packages/skills/src/extension-skill-resolver")),
 }));
@@ -1260,6 +1261,36 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       const now = { ...files, "SKILL.md": change.content ?? delivered };
       expect(await recorded(id)).toEqual(now);
       expect(await filesOf(id)).toEqual(now);
+    }, 120_000);
+
+    it.each<[string, "mount" | "install", Record<string, unknown> | undefined, Record<string, unknown> | undefined]>([
+      ["that a run stored for the workspace", "mount", undefined, undefined],
+      ["of the agent", "install", undefined, undefined],
+      ["that is shared with a team", "install", { runListVisibility: ["team:group"] }, undefined],
+      ["whose access rule is set meanwhile", "mount", undefined, { runListVisibility: ["team:group"] }],
+    ])("puts a skill %s back as it stood when an install of the agent fails", async (what, writer, rule, meanwhile) => {
+      const { writeSkillAccessPolicy } = await store();
+      const { readRegisteredSkills, restoreRegisteredSkills } = await import("../../../../packages/agents/src/agent-skill-registration");
+      const agentId = `@acme/failed-${what.replaceAll(" ", "-")}-agent`;
+      const id = `${agentId}:outline`;
+      const share = async (set: Record<string, unknown>) => expect(await writeSkillAccessPolicy(id, { ...teamOnly, ...set } as never)).toEqual({ ok: true });
+      const writers = await agentWriters(agentId, "outline");
+      await writers[writer]();
+      if (rule) await share(rule);
+      await edit(id);
+      await sync();
+      const before = stored(id);
+      const registered = await readRegisteredSkills(agentId);
+      await writeFiles(join(storePath, "source/agents", agentId, "skills/outline"), { "SKILL.md": delivered + "Newer.\n" });
+      await writeFiles(join(storePath, "source/agents", agentId, "skills/added"), files);
+      await writers.install();
+      expect(stored(id)).toMatchObject({ content: delivered + "Newer.\n", agentId });
+      if (meanwhile) await share(meanwhile);
+      await restoreRegisteredSkills(agentId, registered);
+      expect(stored(id)).toEqual(meanwhile ? { ...before, accessPolicy: { ...teamOnly, ...meanwhile }, level: "team", scope: "group" } : before);
+      expect(await readFile(before.sourcePath, "utf8")).toBe(text);
+      expect((await recorded(id))["SKILL.md"]).toBe(text);
+      expect(rows().skills.filter((row) => String(row.id).startsWith(agentId)).map((row) => row.id)).toEqual([id]);
     }, 120_000);
 
     it("keeps the skills of two vendors apart when their agents and folders have the same names", async () => {

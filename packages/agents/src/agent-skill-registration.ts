@@ -5,18 +5,10 @@ import {
   deriveSkillRegistration,
   parseFrontmatter,
   readSkillsCatalog,
+  restoreSkillRows,
   upsertSkill,
 } from "@cinatra-ai/skills";
-
-// Inline slugify — mirrors the same function in packages/agent-builder/src/mcp/handlers.ts
-// and packages/skills/src/skills-store.ts so slug shapes stay consistent.
-export function slugify(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
+import { slugify } from "@cinatra-ai/skills/agent-skill-paths";
 
 /** Scan `<skillsDir>/<entry>/SKILL.md` and upsert each into the skills catalog
  *  (shared by the handler, for the package it was called for, and by the
@@ -82,8 +74,8 @@ export async function readRegisteredSkills(packageName: string): Promise<Registe
 /**
  * Put the skills of `packageName` back to `before` after a failed install over
  * an installed agent (cinatra#5567): skills the attempt added go, skills it
- * rewrote get their text back. Rows are rewritten in place, so their access
- * settings stay. Best effort: the caller reports the failure that led here.
+ * rewrote get their text back, and then the rest of their row, level and agent
+ * included. An access rule set meanwhile stays. Best effort: the caller reports the failure that led here.
  */
 export async function restoreRegisteredSkills(
   packageName: string,
@@ -113,6 +105,7 @@ export async function restoreRegisteredSkills(
         extensionRegistered: skill.isCustom === false,
       });
     }
+    await restoreSkillRows(before);
   } catch (err) {
     console.error("[agent-skills] Putting the previous skills back failed:", err);
   }

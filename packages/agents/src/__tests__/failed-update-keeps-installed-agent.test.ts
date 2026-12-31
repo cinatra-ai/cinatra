@@ -122,6 +122,9 @@ const upsertSkill = vi.hoisted(() => vi.fn());
 vi.mock("@cinatra-ai/skills", async () => ({
   deriveSkillRegistration: (await vi.importActual<typeof import("../../../skills/src/extension-skill-resolver")>("../../../skills/src/extension-skill-resolver")).deriveSkillRegistration,
   upsertSkill,
+  restoreSkillRows: async (rows: Skill[]) => {
+    state.skills = state.skills.map((now) => rows.find((row) => row.id === now.id && row.content === now.content) ?? now);
+  },
   readSkillsCatalog: async () => ({ skillPackages: [], skills: state.skills }),
   deleteAgentSkillsForSlugs: async (slugs: string[], keepIds: string[] = []) => {
     state.skills = state.skills.filter((s) => s.level !== "agent" || !slugs.includes(s.packageSlug as string) || keepIds.includes(s.id));
@@ -232,7 +235,7 @@ const skillId = (name: string) => `${PACK}:${name}`;
 /** The store gives every skill the slug of its package. */
 const slugOf = (name: string) => name.slice(1).replace("/", "-");
 const storedSkills = () =>
-  state.skills.map(({ id, content, accessPolicy }) => ({ id, content, accessPolicy }));
+  state.skills.map(({ id, content, accessPolicy, level, agentId }) => ({ id, content, accessPolicy, level, agentId }));
 const snapshot = () =>
   structuredClone({
     template: state.template,
@@ -384,8 +387,8 @@ describe.each([
     expect(flowOnDisk()).toBe("2.0.0");
     expect(state.versions).toHaveLength(2);
     expect(storedSkills().sort((a, b) => a.id.localeCompare(b.id))).toEqual([
-      { id: skillId("naming"), content: "# naming 2.0.0", accessPolicy: undefined },
-      { id: skillId("sorting"), content: "# sorting 2.0.0", accessPolicy: { runPolicy: "admins" } },
+      { id: skillId("naming"), content: "# naming 2.0.0", accessPolicy: undefined, level: "agent", agentId: PACK },
+      { id: skillId("sorting"), content: "# sorting 2.0.0", accessPolicy: { runPolicy: "admins" }, level: "agent", agentId: PACK },
     ]);
   });
 
@@ -398,7 +401,7 @@ describe.each([
   it.each([
     ["that a run stored for the workspace", { level: "workspace", agentId: undefined, accessPolicy: undefined }],
     ["that is shared with a team", { level: "team" }],
-  ])("whose skills cannot be registered leaves the text of a skill %s", async (_what, row) => {
+  ])("whose skills cannot be registered leaves the text, the level and the agent of a skill %s", async (_what, row) => {
     state.skills = [{ ...state.skills[0]!, ...row, content: "# sorting, edited" }];
     before = snapshot();
     failAtTheLastSkill();

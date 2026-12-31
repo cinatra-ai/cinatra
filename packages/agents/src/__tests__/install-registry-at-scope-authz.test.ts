@@ -868,4 +868,35 @@ describe("registry uninstall", () => {
       expect(deleteAgentSkillsForSlugs).not.toHaveBeenCalled();
     }
   });
+
+  async function uninstallWith(arrange: (store: { deleteAgentTemplate: ReturnType<typeof vi.fn> }) => void) {
+    vi.clearAllMocks();
+    setActor(actorOrgAdminNotTeamAdmin());
+    const { uninstallRegistryPackage } = await importAction();
+    const { canDo } = await import("@/lib/authz");
+    const store = await import("../store");
+    vi.mocked(canDo).mockReturnValue(true);
+    vi.mocked(store.readAgentTemplateByPackageName).mockResolvedValue({ id: input.templateId, orgId: ORG_A, packageVersion: "1.0.0" } as never);
+    vi.mocked(store.deleteAgentTemplate).mockResolvedValue(true);
+    arrange(store as never);
+    return uninstallRegistryPackage(input).then(() => "returned", (error: Error) => error.message);
+  }
+
+  it("keeps the skills of an agent that has runs, which the database refuses to delete", async () => {
+    const outcome = await uninstallWith(({ deleteAgentTemplate }) =>
+      deleteAgentTemplate.mockRejectedValue(new Error("violates foreign key constraint agent_runs_template_id_fkey")));
+    expect(outcome).toContain("agent_runs_template_id_fkey");
+    expect(deleteAgentSkillsForSlugs).not.toHaveBeenCalled();
+  });
+
+  it("removes the agent, and logs it when its skills cannot be removed", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failure = new Error("skill store error");
+    const outcome = await uninstallWith(() => deleteAgentSkillsForSlugs.mockRejectedValueOnce(failure));
+    const lines = logged.mock.calls;
+    logged.mockRestore();
+    expect(outcome).toContain("__REDIRECT__");
+    expect(lines).toEqual([[expect.stringContaining("its skills are not"), input.packageName, failure]]);
+    expect(auditMock.logAuditEvent).toHaveBeenCalledWith(expect.objectContaining({ decision: "allowed", metadata: expect.objectContaining({ deleted: true }) }));
+  });
 });

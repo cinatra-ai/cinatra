@@ -74,6 +74,7 @@ const skills = vi.hoisted(() => ({
 vi.mock("@cinatra-ai/skills", async () => ({
   deriveSkillRegistration: (await vi.importActual<typeof import("../../../skills/src/extension-skill-resolver")>("../../../skills/src/extension-skill-resolver")).deriveSkillRegistration,
   ...skills,
+  restoreSkillRows: vi.fn(),
   parseFrontmatter: vi.fn(() => ({ attributes: { name: "Sorting" } })),
   enqueueInlineForAgent: vi.fn(),
   cleanupForAgent: vi.fn(),

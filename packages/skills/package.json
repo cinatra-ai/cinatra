@@ -9,6 +9,7 @@
     ".": "./src/index.ts",
     "./actions": "./src/actions.ts",
     "./agent-package-resolver": "./src/agent-package-resolver.ts",
+    "./agent-skill-paths": "./src/agent-skill-paths.ts",
     "./agent-skill-assignability": "./src/agent-skill-assignability.ts",
     "./assignable-skill-search": "./src/assignable-skill-search.ts",
     "./bundled-skill-registration": "./src/bundled-skill-registration.ts",

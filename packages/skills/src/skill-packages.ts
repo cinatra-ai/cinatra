@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { isDeepStrictEqual } from "node:util";
 import type { SkillPackageDefinition } from "@cinatra-ai/sdk-extensions";
 import { AgentAuthPolicySchema } from "@cinatra-ai/agents/auth-policy";
 import type { AgentAuthPolicy, AgentAuthPolicyVisibility } from "@cinatra-ai/agents/auth-policy";
@@ -1090,4 +1091,28 @@ export async function retryWhileSkillCatalogMoves<T>(write: () => Promise<T>, at
       }
     }
   }
+}
+
+/**
+ * Puts the rows of stored skills back as they stood in `before`: level, agent,
+ * place and the rest. For a caller that has put their texts back already: a skill
+ * that is gone or has another text by now is left alone. An access rule that was
+ * set meanwhile stays, with the level and the scope that follow from it.
+ */
+export async function restoreSkillRows(before: readonly PersistedSkill[]): Promise<void> {
+  const { replaceSkillCatalogInDatabase } = await loadDb();
+  await retryWhileSkillCatalogMoves(async () => {
+    const rowGuard = await readSkillCatalogUnmovedGuard();
+    const { skillPackages, skills } = await readSkillsCatalogSnapshot();
+    const stood = new Map(before.map((row) => [row.id, row]));
+    const next = skills.map((now) => {
+      const row = stood.get(now.id);
+      if (!row || row.content !== now.content) return now;
+      if (isDeepStrictEqual(row.accessPolicy ?? null, now.accessPolicy ?? null)) return row;
+      return { ...row, accessPolicy: now.accessPolicy, level: now.level, scope: now.scope };
+    });
+    if (next.some((row, at) => JSON.stringify(row) !== JSON.stringify(skills[at]))) {
+      replaceSkillCatalogInDatabase({ skillPackages, skills: next, rowGuard });
+    }
+  });
 }

@@ -18,7 +18,8 @@ import {
   enqueueInlineForAgent,
   cleanupForAgent,
 } from "@cinatra-ai/skills";
-import { readRegisteredSkills, restoreRegisteredSkills, slugify, upsertSkillsFromDir } from "./agent-skill-registration";
+import { slugify } from "@cinatra-ai/skills/agent-skill-paths";
+import { readRegisteredSkills, restoreRegisteredSkills, upsertSkillsFromDir } from "./agent-skill-registration";
 import {
   FIRST_PARTY_PACKAGE_SCOPE,
   InstanceNamespaceNotConfiguredError,
