@@ -229,8 +229,7 @@ export const others = [import("@spark/sdk-colors"), import("zod"), import("./lib
     const nameless = connector(NONE, { block: { llmProvider } });
     expect(namedBy(asPackage(hostless))).toEqual({ libraries: ["@spark/sdk"], hosts: [], passing: [] });
     for (const provider of [PROVIDER, hostless, nameless]) expect(() => beside(broken, provider)).toThrow("src/index.ts does not parse");
-    const { pkg, files, readText } = asPackage(broken);
-    expect(() => rules.connectorModelFindings(pkg, files, readText, { libraries: [], hosts: [] })).toThrow("src/index.ts does not parse");
+    expect(() => listed(broken)).toThrow("src/index.ts does not parse");
   });
 
   // Every file parses first, whatever the connector declares; only then a declared provider is exempt from the question who asks a model.
@@ -442,7 +441,7 @@ const listed = (all) =>
   refusals(checkExtensionFiles(Object.entries(all).map(([path, text]) => ({ path, bytes: new TextEncoder().encode(text) }))).findings);
 
 /** What the rule refuses, by the check of an extension repository. */
-function repository(all) {
+function repository(all, others = []) {
   const packageDir = mkdtempSync(join(tmpdir(), "connector-model-"));
   try {
     for (const [path, text] of Object.entries(all)) {
@@ -451,8 +450,8 @@ function repository(all) {
     }
     const result = runConformanceGate({ packageDir, sdkRoot: root, strict: true });
     expect(result.infra).toBe(false);
-    // Nothing else is wrong with the made-up connector.
-    expect(result.blocking.filter((f) => f.rule !== RULE)).toEqual([]);
+    // Nothing else is wrong with the made-up connector, unless the test says so with null.
+    if (others) expect(result.blocking.filter((f) => f.rule !== RULE)).toEqual(others);
     return refusals(result.blocking);
   } finally {
     rmSync(packageDir, { recursive: true, force: true });
@@ -673,9 +672,9 @@ describe("the pinned extensions", () => {
 });
 
 describe.each([
-  ["a list of files", listed],
-  ["an extension repository", repository],
-])("a connector that uses what the list names, read by the check of %s", (_road, refused) => {
+  ["a list of files", listed, (all) => listed(all).map(([file]) => file)],
+  ["an extension repository", repository, (all) => repository(all, null).map(([file]) => file)],
+])("a connector that uses what the list names, read by the check of %s", (_road, refused, refusedFiles) => {
   const names = { library: "@spark/sdk", host: "api.spark.example" };
   const load = (library) => `import Client from ${JSON.stringify(library)};\nexport default Client;\n`;
 
@@ -699,6 +698,35 @@ describe.each([
     const plain = `export const hint = ${JSON.stringify(`https://${host}/help has the whole story`)};\n`;
     expect(refused(connector(template))).toEqual([]);
     expect(refused(connector(plain))).toEqual([]);
+  });
+
+  // `src/` is always read. Outside it `files` decides, as npm reads it, but for the last rows: what the check does not read counts as published.
+  const [SRC, LIB, TOOLS] = ["src/in.mjs", "lib/out.mjs", "tools/other.mjs"];
+  it.each([
+    ["no list", undefined, [SRC, LIB, TOOLS]],
+    ["an empty list", [], [SRC]],
+    ["a list with src", ["src"], [SRC]],
+    ["a list without src", ["lib"], [SRC, LIB]],
+    ["a list with src and another folder", ["src", "lib"], [SRC, LIB]],
+    ["a folder with a slash at its end", ["lib/"], [SRC, LIB]],
+    ["a folder with ./ before it", ["./lib"], [SRC, LIB]],
+    ["a folder in capitals", ["LIB"], [SRC, LIB]],
+    ["one file", ["lib/out.mjs"], [SRC, LIB]],
+    ["the pattern dir/*", ["lib/*"], [SRC, LIB]],
+    ["the pattern dir/**", ["lib/**"], [SRC, LIB]],
+    ["the pattern dir/**/*", ["lib/**/*"], [SRC, LIB]],
+    ["the pattern *", ["*"], [SRC, LIB, TOOLS]],
+    ["an empty text", [""], [SRC, LIB, TOOLS]],
+    ["only a negation", ["!lib"], [SRC]],
+    ["a list with src and a negation", ["src", "!lib"], [SRC]],
+    ["a negation of a published file, more than npm", ["lib", "!lib/out.mjs"], [SRC, LIB]],
+    ["another pattern, more than npm", ["lib/*.mjs"], [SRC, LIB, TOOLS]],
+    ["the folder itself, more than npm", ["."], [SRC, LIB, TOOLS]],
+    ["no text in the list, more than npm", ["lib", 1], [SRC, LIB, TOOLS]],
+  ])("reads the files that `files` publishes: %s", (_what, list, read) => {
+    // red-first-expect: to deeply equal
+    const all = connector(NONE, { manifest: { files: list }, more: Object.fromEntries([SRC, LIB, TOOLS].map((file) => [file, load(names.library)])) });
+    expect(refusedFiles(all).sort()).toEqual([...read].sort());
   });
 
   // `files` as this check reads it today: an entry that starts with "!" is dropped before anything else is asked of it.

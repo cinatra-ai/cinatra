@@ -574,6 +574,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      fails closed; libraries and hosts in code are not read there, and a library is
      refused as a dependency. A
      `files` entry that starts with `!` is dropped, also a pattern like `!(...)`.
+     An empty `files` list publishes nothing, no `files` everything; `src/` is always read.
      Not read are the plain quoted value of an attribute of a page element and the
      name of a class field without a value. A published CommonJS file with an old
      form that the TypeScript parser rejects (an octal number or escape) does not

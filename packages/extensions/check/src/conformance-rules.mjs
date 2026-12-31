@@ -1747,7 +1747,7 @@ export const AGENT_HOST_READ_DIRS = Object.freeze(["cinatra", "src", "skills"]);
 // whole repository (an install from a repository or an uploaded archive), so
 // this reads the manifest's `files` itself. It errs to one side only: what it
 // cannot read counts as shipped. A file outside AGENT_HOST_READ_DIRS counts when
-//   - `files` lists it or a folder above it. No `files`, or an entry with a
+//   - `files` lists it or a folder above it (an empty list lists nothing). No `files`, or an entry with a
 //     pattern other than a trailing `/*`, `/**` or `/**/*`, ships every file; an entry
 //     with a leading `!` and an ignore file take nothing out. Names npm never
 //     publishes (NEVER_PUBLISHED) do not count;
@@ -1775,10 +1775,10 @@ const isBlank = (char) => char !== undefined && /\s/.test(char);
 /** A line terminator: a heading or a bullet text holds none. */
 const LINE_END = /[\n\r\u2028\u2029]/;
 
-/** Does the manifest's `files` publish `rel`? Compared without case, as npm does. */
+/** Does the manifest's `files` publish `rel`? Compared without case, as npm does. An empty list publishes nothing, as for npm; no list publishes everything. */
 function filesFieldReader(pkg) {
   const field = pkg?.files;
-  if (!Array.isArray(field) || field.length === 0 || field.some((e) => typeof e !== "string")) return () => true;
+  if (!Array.isArray(field) || field.some((e) => typeof e !== "string")) return () => true;
   const entries = field
     .filter((e) => !e.startsWith("!"))
     .map((e) => withoutTrailingSlashes(e.replace(/\/{2,}/g, "/").replace(/^\.?\/+/, "").replace(/\/(?:\*|\*\*|\*\*\/\*)$/, "")).toLowerCase());
@@ -2520,7 +2520,7 @@ export function connectorSkillFindings(pkg, files) {
 // WHICH FILES: package.json, and every code file under `src/` or that the
 // manifest's `files` publishes (`filesFieldReader`: `dist/*`, `dist/**` and
 // `dist/**/*` are the folder `dist`, as npm packs them; an entry with any other
-// pattern, or no `files`, counts as everything; an entry that starts with `!` is
+// pattern, or no `files`, counts as everything, an empty list as nothing; an entry that starts with `!` is
 // dropped before that is asked, also one that npm reads as a pattern, `!(...)`).
 // Not read: declaration files, `node_modules`, and tests (`*.test.*`,
 // `*.spec.*`, `__tests__/`, `tests/`, `test/`). With the TypeScript parser every
