@@ -311,6 +311,8 @@ export const GENERATED_CONNECTOR_PAIRED_BRANDS: Record<string, string> = {
   "@cinatra-ai/wordpress-assistant-connector": "WordPress",
 };
 
+(globalThis as Record<symbol, unknown>)[Symbol.for("cinatra.built-in-connector-descriptors")] = [];
+
 // Every loader-map entry below carries the generator-owned presence
 // classification: resolution "required" (cinatra.systemExtensions member —
 // unguarded import, absence fails loudly) | "guardedOptional" (loader
