@@ -101,15 +101,15 @@ async function check({
   source = code(), entries = [], rows = [row("example_lookup")], cinatra = manifest,
   folder, linked, missing, base, main, dirty = false, files = {},
   change = "moved", previous, secondPack, missingLock, unreadable,
-  config, previousConfig, workingConfig, development = false,
+  config, previousConfig, workingConfig, development = false, secondDevelopment,
 } = {}) {
   const g = await load();
   const primary = pack(PACK, cinatra, base && change === "moved", folder, previous, linked, config, previousConfig);
-  const secondManifest = { same: cinatra, unrelated }[secondPack] ?? manifest;
+  const secondManifest = secondDevelopment ?? { same: cinatra, unrelated }[secondPack] ?? manifest;
   const other = secondPack && pack("@example-org/second", secondManifest, secondPack === "moved");
   const locks = (pins, second = other?.after) => ({
-    [REQUIRED]: { packages: [...(development || missing === "dev" ? [] : pins), ...(other ? [second] : [])] },
-    [DEV]: { packages: development || missing === "dev" ? pins : [] },
+    [REQUIRED]: { packages: [...(development || missing === "dev" ? [] : pins), ...(other && !secondDevelopment ? [second] : [])] },
+    [DEV]: { packages: [...(development || missing === "dev" ? pins : []), ...(secondDevelopment ? [second] : [])] },
   });
   const headPins = change === "removed" ? [] : [primary.after];
   const head = { [JOBS]: jobs(), [FILE]: source, [LIST]: list(entries), [GATE]: "// fixture", ...files, ...locks(headPins) };
@@ -691,6 +691,7 @@ describe("family words", () => {
       ["record name: two letters with a hyphen", record("a-b"), []],
       ["record name: a general word", record("artifact"), []],
       ["type with a sign before the vendor", changed({ type: "x@a/b:crm" }), [NAME, NOUN]],
+      ["type with a colon in the vendor", changed({ type: "@a:b/c:crm" }), [NAME, NOUN]],
       ["type with a pack of two parts", changed({ type: "@a/b/c:crm" }), [NAME, NOUN]],
       ["type with two record names", changed({ type: "@a/b:c:crm" }), [NAME, NOUN]],
       ["type without a record name", changed({ type: "shell" }), [NAME, NOUN]],
@@ -893,6 +894,23 @@ describe("family words", () => {
       await passes(screen(held, { entries: [item("voyage")], base: base(held), previous: unrelated }));
       await refuses(screen(held, { entries: [item("voyage")], base: base("const x = 1;"), previous: unrelated }), `${key("voyage")} (new)`);
     });
+
+    // The word stands at the base in each case, so only the named condition refuses the entry.
+    const declared = { entries: [item("voyage")], base: base(held), previous: unrelated };
+    it.each([
+      ["an unchanged pin", held, { ...declared, change: "unchanged" }],
+      ["one unchanged pack of two that declare it", held, { ...declared, secondPack: "unchanged", secondDevelopment: family }],
+      ["no pack that declares it", held, { ...declared, previous: family, cinatra: unrelated }],
+      ["a pack that is not read", held, { ...declared, previous: family, cinatra: unrelated, missing: "dev", secondPack: "moved", secondDevelopment: family }],
+      ["fewer places at the base", "const x = <p>A voyage, a voyage</p>;", { ...declared, entries: [item("voyage", 2)] }],
+    ])("refuses a new entry with %s", (_, source, options) => refuses(screen(source, options), `${key("voyage")} (new)`));
+    it("reads the base with the words it records, so a shorter word is not found inside a longer one", () =>
+      refuses(screen(held, {
+        entries: [item("voyage")], base: base("const x = <p>A voyage log</p>;", [item("voyage log")]),
+        previous: { kind: "artifact", displayName: "Voyage Log" }, cinatra: { kind: "artifact", displayName: "Voyage" },
+      }), `${key("voyage")} (new)`));
+    it("accepts a new entry when both packs that declare it moved", () =>
+      passes(screen(held, { ...declared, secondPack: "moved", secondDevelopment: family })));
 
     it("refuses a new entry when the base file does not parse", () =>
       refuses(screen(held, { entries: [item("voyage")], base: base(`${held} const y =`), previous: unrelated }), `${key("voyage")} (new)`));

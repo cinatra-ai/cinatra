@@ -41,7 +41,7 @@ const keyOf = (words) => words.map(({ word }) => word).join(" ");
 
 /** The forms of a name that give a word. They hold plain ASCII letters only. */
 const DISPLAY_NAME = /^([A-Za-z]+(?: [A-Za-z]+)*)$/;
-const RECORD_TYPE = /^@[^/]+\/[^/:]+:([a-z]+(?:-[a-z]+)*)$/;
+const RECORD_TYPE = /^@[^/:]+\/[^/:]+:([a-z]+(?:-[a-z]+)*)$/;
 const ID_KEY = /^([a-z]+)Id$/;
 
 /** The family words an artifact pack declares, as they stand. A pack of another kind declares none.
