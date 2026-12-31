@@ -256,9 +256,11 @@ const TASK_WORDS = new Set([...TASK_NAMES, ...TASK_FIELDS].map(plain));
 const forTasks = (columns) => [TASK_NAMES, TASK_FIELDS].every((names) => names.some((n) => columns.some((c) => plain(c) === plain(n))));
 /** The columns of a drizzle table: each key, and the database name its column is given (`text("due_date")`). */
 function columnNames(columns) {
-  let body = columns;
-  if (body && ts.isArrowFunction(body)) body = ts.isBlock(body.body) ? body.body.statements.find(ts.isReturnStatement)?.expression : body.body;
-  while (body && ts.isParenthesizedExpression(body)) body = body.expression;
+  let body = columns && ts.skipOuterExpressions(columns); // brackets, `as` and `satisfies`
+  if (body && (ts.isArrowFunction(body) || ts.isFunctionExpression(body))) {
+    const given = ts.isBlock(body.body) ? body.body.statements.find(ts.isReturnStatement)?.expression : body.body;
+    body = given && ts.skipOuterExpressions(given);
+  }
   if (!body || !ts.isObjectLiteralExpression(body)) return [];
   return body.properties.flatMap((p) => {
     let call = p.initializer; // `text("a").notNull()`: the innermost call makes the column

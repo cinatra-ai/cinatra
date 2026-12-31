@@ -51,7 +51,9 @@ workspace packages.
 - **A table for tasks** (`TASK_NAMES`, `TASK_FIELDS`): a table declared through drizzle or made by SQL text that has `title` or
   `name` together with one of the planning fields `dueDate`, `dueAt`, `dueOn`, `deadline`, `startDate`,
   `assignee`, `assignees`, `assigneeId`, `assigneeIds`, `dependsOn`. `due_date` is read as `dueDate`. The
-  keys of its columns and their database names are read. The list holds it as `task table <name>`.
+  keys of its columns and their database names are read. In drizzle the columns are read where they are written in
+  the declaration: braces, or the braces that an arrow function or an ordinary function expression returns, each also in
+  brackets or with `as` (`as const`) or `satisfies` behind it. The list holds it as `task table <name>`.
 - **SQL text** (`textTablesOf`): each text and each template of a file that holds
   `CREATE TABLE <name> (...)`, in any place of the text, also with `TEMP` or `UNLOGGED`, `IF NOT EXISTS`, a schema,
   and names with or without quotes. The columns are the first name of each part between the brackets. A
@@ -190,6 +192,23 @@ Each row is one test with the same number.
 | 46 | an interface or a class, with a name or without one, whose own body writes a title and a planning field, beside a base or a type parameter that is not read | fails |
 | 47 | beside such a base, a body that writes only one of them, or one of them not as a value | passes |
 
+## Forms left out on purpose
+
+These forms were looked at one by one, and no rule was built for them (cinatra#8772). Each was counted in the 7797 TypeScript and
+JavaScript files under `src/` and `packages/`, tests included, on 2026-12-31 at commit `2ae7ba0ed3b0`. There is none of them.
+
+| Form | What the check does | Places |
+|---|---|---|
+| A variable with the name of an operation whose function another call makes: `const createWorkItem = wrap(async () => ...)` | not read | 0 |
+| In SQL text a `CREATE TABLE` in a literal between dollar signs that is no `DO` block: `$$ CREATE TABLE ... $$` | counts, also when it is only a text | 0 |
+| A template whose words `CREATE TABLE` come from a constant: `${CREATE} tasks (...)` | not read, unless the rest of the template holds both words too (`created_at`, `my_table`) | 0 |
+| A field of a class without a written type, taken out by its key: `Props["row"]` of `class Props { row = { ... } }` | not read | 0 |
+| A mapped type whose type parameter stands only in the renamed key: `{ [K in 'value' as X]: string }` | read, although it is made of a type parameter | 0 |
+| A list around braces that hold both fields, in a branch of a condition that is never reached: `A extends B ? { title: string; dueDate: string }[] : ...` | counts, although the type never becomes that branch | 0 |
+
+The first one has no rule because the rule would refuse work that is fine. `const getWorkItem = rows.find((r) => ...)` holds an
+item and `wrap(async () => ...)` a function, and both are a call that takes in a function. The check does not know what a call gives back.
+
 ## Next stage
 
 - A name that a file takes from a module by a computed text (`const { ["a"]: b } = await import("...")`) is
@@ -200,8 +219,6 @@ Each row is one test with the same number.
   `ALTER TABLE` adds, a statement that is itself a text in SQL (`EXECUTE '...'`), and a text that is put together with
   `+` or `join`. A name from another file or from a call (`${quoteIdent(NAME)}`) is not known, so one of the four tables written that way is
   not seen; a table for tasks is. The `.mjs` files, the migrations among them, are no source the check reads.
-- In SQL text a literal between dollar signs is read like the body of a `DO` block, so a statement in such a
-  literal counts. A template whose words `CREATE TABLE` come from a constant is not read.
 - A type that takes in a part from an outside package is not read as one for tasks, also when one of the two fields stands in core's own
   base: `interface Row extends Dated { title: string }`, where `Dated` writes `dueDate` and has an outside base. The check does not read those
   packages, so it does not know what such a type holds. Only braces, or the body of an interface or a class, that hold both by themselves are read there. A `.mjs` file of core is not read either and counts the same.
@@ -243,10 +260,6 @@ Each row is one test with the same number.
   last (`Rows["row"][keyof Row]`).
 - When this was built, 515 of the 6780 declarations in core were not read in full for one of these reasons, 33 of them only
   because they are made of a type parameter. Of an interface or a class among them the own body is read.
-- A mapped type whose type parameter stands only in the renamed key (`{ [K in 'value' as X]: string }`) is read, although it is made of a
-  type parameter. A list around braces that hold both, in a branch of a condition that is never reached
-  (`A extends B ? { title: string; dueDate: string }[] : ...`), counts. Core has neither form.
-- A field of a class without a written type is not read when it is taken out by its key (`Props["row"]` of `class Props { row = { ... } }`).
 - A type without a name that has neither braces, `&` nor a condition is not read: `Record<"title" | "dueDate", string>` or
   `Omit<Props["task"], "id">` at a parameter. Neither is the type TypeScript finds for a value (`const task = { title, dueDate }`),
   nor a member with a `#` before its name.
@@ -265,10 +278,8 @@ Each row is one test with the same number.
   (`declare const createWorkItem: () => ...`). Neither is a member named in a type
   (`Store["createWorkItem"]`), an attribute of an element, a member of an enum, nor an export that gives a
   function the name of an operation (`export { a as createWorkItem }`).
-- The columns of a table that are given by an ordinary function expression are not read. Core has none.
-- The columns of a table that stand in the declaration with `as const` or `satisfies` behind them are not read. Core has none.
-- Columns that a table takes from another object, or that an arrow function returns from more than one place,
-  and the migration files are not read for these fields. A table whose name is not written out in the
+- Columns that a table takes from another object and the migration files are not read for these fields. Of a function that
+  gives the columns only the first `return` that stands directly in its body is read. A table whose name is not written out in the
   declaration, or whose schema is a parameter or comes from another file, is not seen. Neither is one of a `drizzle-orm/pg-core` taken as a
   whole (`import * as pg`), one whose schema is held by a `let` or by a second name.
 - A file that only passes a writer or a contract on is not followed when it is taken as a whole

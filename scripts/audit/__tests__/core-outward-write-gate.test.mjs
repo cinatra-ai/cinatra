@@ -603,6 +603,18 @@ it("22 each written form of such a table is read", () => {
     [columns(`{ label: text("title").notNull(), due: text("due_date").default("a").notNull() }`)]: ["task table project_tasks"],
     [columns(`(c) => { return { title: c.text(), dueAt: c.text() }; }`)]: ["task table project_tasks"],
     [columns(`(c) => ({ title: c.text(), assigneeId: c.text() })`)]: ["task table project_tasks"],
+    // Given by an ordinary function expression.
+    [columns(`function (c) { return { title: c.text(), dueAt: c.text() }; }`)]: ["task table project_tasks"],
+    [columns(`function build(c) { const due = c.text("due_date"); return ({ label: c.text("title"), due: due, dueDate: due }); }`)]: ["task table project_tasks"],
+    // With a type behind the columns, behind what a function returns, or behind the function.
+    [columns(`{ title: text("title"), dueDate: text("due_date") } as const`)]: ["task table project_tasks"],
+    [columns(`{ title: text("title"), dueDate: text("due_date") } satisfies Record<string, unknown>`)]: ["task table project_tasks"],
+    [columns(`({ title: text("title"), dueDate: text("due_date") } as const) satisfies Record<string, unknown>`)]: ["task table project_tasks"],
+    [columns(`(c) => ({ title: c.text(), dueDate: c.text() } as const)`)]: ["task table project_tasks"],
+    [columns(`(c) => { return { title: c.text(), dueDate: c.text() } satisfies Record<string, unknown>; }`)]: ["task table project_tasks"],
+    [columns(`function (c) { return { title: c.text(), dueDate: c.text() } as const; }`)]: ["task table project_tasks"],
+    [columns(`((c) => ({ title: c.text(), dueDate: c.text() })) satisfies (c: any) => unknown`)]: ["task table project_tasks"],
+    [columns(`(function (c) { return { title: c.text(), dueDate: c.text() }; }) as any`)]: ["task table project_tasks"],
     [`import { pgTable, text } from "drizzle-orm/pg-core";\nexport const t = pgTable("tasks", { name: text("name"), startDate: text() });`]: ["task table tasks"],
     [`import { pgTable, text } from "drizzle-orm/pg-core";\nexport const t = pgTable("tasks" as const, { name: text("name"), startDate: text() });`]: ["task table tasks"],
     [`import { pgSchema } from "drizzle-orm/pg-core";\nexport const t = pgSchema("c").table("project_leases" as const, {});`]: ["table project_leases"],
@@ -621,6 +633,10 @@ export const teams = s.table("teams", { id: text("id"), name: text("name"), titl
 export const windows = s.table("windows", { startDate: text("start_date"), dueDate: text("due_date") });
 export const labels = s.table("labels", { nameOfTask: text("name_of_task"), dueDates: text("due_dates"), assigneeName: text("assignee_name") });
 export const window = { title: "Review", dueDate: "2027-01-01" };
+export const teams2 = s.table("teams2", { id: text("id"), title: text("title") } as const);
+export const teams3 = s.table("teams3", { id: text("id"), title: text("title") } satisfies Record<string, unknown>);
+export const teams4 = s.table("teams4", function (c) { const window = { title: "", dueDate: "" }; return { id: c.text(), title: c.text(), note: c.text(window.title) }; });
+export const teams5 = s.table("teams5", function (c) { return { id: c.text(), dueDate: c.text() }; }, () => [{ title: "", dueDate: "" }]);
 `;
   expect(found({ [FILE]: right, "src/lib/wrong.ts": TASK_TABLE })).toEqual(["src/lib/wrong.ts task table project_tasks"]);
   // The name of a column is a text; a variable that is given to the column is no name.
