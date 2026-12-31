@@ -848,6 +848,9 @@ describe("family words", () => {
       await refuses(screen(held, { entries: [item("voyage")], base: base("const x = 1;"), previous: unrelated }), `${key("voyage")} (new)`);
     });
 
+    it("refuses a new entry when the base file does not parse", () =>
+      refuses(screen(held, { entries: [item("voyage")], base: base(`${held} const y =`), previous: unrelated }), `${key("voyage")} (new)`));
+
     it("keeps the entry after the declaration leaves until core drops the word", async () => {
       const options = { cinatra: unrelated, previous: family, base: base(held, [item("voyage")]) };
       await passes(screen(held, { ...options, entries: [item("voyage")] }));
@@ -1054,6 +1057,10 @@ describe("against the base branch", () => {
     await passes({ ...options, entries: [item] });
     await refuses(options, `${value}. The base records this value`);
   });
+
+  it("refuses a new skill entry when the base file does not parse", () =>
+    refuses({ base: floor(`${sourceSkill} const y =`), source: sourceSkill, entries: [skill], change: "moved" },
+      `skill name :: ${FILE} :: ${SKILL} (new)`));
 
   it("does not take a name that a substitution touches at the base for a whole skill name", () =>
     refuses({ base: floor("const x = `" + SKILL + "${a}`;"), source: sourceSkill, entries: [skill], change: "moved" },

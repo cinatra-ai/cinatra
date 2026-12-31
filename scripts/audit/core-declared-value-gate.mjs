@@ -323,7 +323,9 @@ function stoodAtBase({ repoRoot, ref }, { kind, file, value, count }, readers) {
   const r = readFileAtBase(repoRoot, ref, file);
   if (!r.ok) return false;
   try {
-    const matches = readers[kind](file, kind === "family word" ? r.text : fixedTextPieces({ file, text: r.text }));
+    // Throws when the base file does not parse, for every kind.
+    const pieces = fixedTextPieces({ file, text: r.text });
+    const matches = readers[kind](file, kind === "family word" ? r.text : pieces);
     return [...matches].filter((t) => t.value === value).length >= count;
   } catch {
     return false;
