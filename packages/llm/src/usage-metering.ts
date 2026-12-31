@@ -50,8 +50,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { emitUsageEvent } from "@cinatra-ai/metric-usage-api";
 import type { LlmUsageOperation } from "@cinatra-ai/metric-usage-api";
-import { withCallFields, withFinishToolAnswer } from "./finish-tool-answer";
-import type { LlmFinishToolAnswer } from "@cinatra-ai/sdk-extensions/llm-provider-adapter-contract";
+import { hostArgumentsOf } from "./finish-tool-answer";
 import type {
   LlmImageResponse,
   LlmImageUsage,
@@ -335,7 +334,6 @@ type AdapterCallInput = {
   model?: string;
   logLabel?: string;
   onUsageData?: (usage: LlmUsageData) => void;
-  finishToolAnswer?: LlmFinishToolAnswer;
 };
 
 type GenerateImageInput = {
@@ -445,9 +443,10 @@ export function meterLlmProviderAdapter(
     if (typeof prop === "string" && RESPONSE_METHODS.has(prop)) {
       return remember(prop, value, async (input: AdapterCallInput): Promise<LlmResponse> => {
         const attribution = getUsageAttribution();
-        // The other two response methods take no tools.
         const response = (await Reflect.apply(value, target, [
-          prop === "generate" ? withFinishToolAnswer(target, input) : input,
+          input,
+          // The other two response methods take no tools.
+          ...(prop === "generate" ? hostArgumentsOf(target) : []),
         ])) as LlmResponse;
         if (response?.usage) {
           emitLlmUsage({
@@ -490,10 +489,11 @@ export function meterLlmProviderAdapter(
             requestedProvider: attribution?.requestedProvider ?? null,
             effectiveProvider: attribution?.effectiveProvider ?? null,
           });
-          if (callerOnUsageData) Reflect.apply(callerOnUsageData, input, [usage]);
+          callerOnUsageData?.(usage);
         };
         return Reflect.apply(value, target, [
-          withCallFields(withFinishToolAnswer(target, input), { onUsageData }),
+          { ...input, onUsageData },
+          ...hostArgumentsOf(target),
         ]) as Promise<void>;
       });
     }

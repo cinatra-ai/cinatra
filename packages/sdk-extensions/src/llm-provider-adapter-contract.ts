@@ -512,15 +512,23 @@ export type LlmStreamCallbacks = {
 // ---------------------------------------------------------------------------
 
 /**
- * Finishes the answer of a tool for the model that asked (cinatra#7758). Only the host
- * sets it, and only for an adapter that states `toolAnswerInput`. The adapter runs
+ * Finishes the answer of a tool for the model that asked (cinatra#7758). The adapter runs
  * `execute` as always, then hands over the tool it ran and the result (for the shell and
  * the sandbox the text it makes of the result). It sends the parts it gets: `answer` in
  * the answer of the tool, `message` in the message after it. The text is already cut at
  * the common limit. A native shell that wants the fields of the result gets those from
- * the adapter as before. Without this function an adapter answers in its own way.
+ * the adapter as before.
  */
 export type LlmFinishToolAnswer = (tool: LlmTool, result: unknown) => PreparedLlmToolAnswer;
+
+/**
+ * What the host gives an adapter beside the input of one call. It comes as the second
+ * argument of `generate` and `stream`, only for an adapter that states `toolAnswerInput`.
+ * Without it an adapter answers in its own way.
+ */
+export type LlmCallHost = {
+  readonly finishToolAnswer: LlmFinishToolAnswer;
+};
 
 export type GenerateInput = {
   /** Optional report of tools removed for a reduced attempt; see LlmToolReduction. */
@@ -530,8 +538,6 @@ export type GenerateInput = {
   prompt: string;
   messages?: LlmMessage[]; // Prior conversation to prepend before `prompt` (resume support)
   tools?: LlmTool[];
-  /** Set by the host only; see LlmFinishToolAnswer. */
-  finishToolAnswer?: LlmFinishToolAnswer;
   maxSteps?: number;
   maxTokens?: number;
   outputSchema?: Record<string, unknown>;
@@ -576,8 +582,6 @@ export type StreamInput = {
   system: string;
   messages: LlmMessage[];
   tools?: LlmTool[];
-  /** Set by the host only; see LlmFinishToolAnswer. */
-  finishToolAnswer?: LlmFinishToolAnswer;
   maxSteps?: number;
   maxTokens?: number;
   signal?: AbortSignal;
@@ -1160,9 +1164,9 @@ export interface LlmProviderAdapter {
   readonly provider: LlmProvider;
   readonly defaultModel: string;
 
-  generate(input: GenerateInput): Promise<LlmResponse>;
+  generate(input: GenerateInput, host?: LlmCallHost): Promise<LlmResponse>;
 
-  stream(input: StreamInput): Promise<void>;
+  stream(input: StreamInput, host?: LlmCallHost): Promise<void>;
 
   generateWithFileInput?(input: FileInputGenerateInput): Promise<LlmResponse>;
 

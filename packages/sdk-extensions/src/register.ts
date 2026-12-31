@@ -113,9 +113,9 @@ import type { ExtensionHostContext } from "./host-context";
  * 2.27.0: added `withConnectionForCurrentCall` on the host connection gate: the
  *   host decides whether the current call may use a saved connection, around
  *   the connector's own read of it (cinatra#7169).
- * 2.28.0: added the optional `finishToolAnswer` on the input of `generate` and
- *   `stream` of an LLM adapter: the host gives the finished parts of a tool's
- *   answer (cinatra#7758). */
+ * 2.28.0: added the optional second argument `host` of `generate` and `stream`
+ *   of an LLM adapter. Its `finishToolAnswer` gives the finished parts of a
+ *   tool's answer (cinatra#7758). */
 export const SDK_EXTENSIONS_ABI_VERSION = "2.28.0" as const;
 
 /**

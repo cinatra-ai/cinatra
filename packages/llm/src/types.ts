@@ -227,9 +227,8 @@ export type LlmConnectionStatus = {
 // `resolvedAttachments` is INTERNAL — set by the entry point from
 // resolveAttachments(), NEVER by a caller. Omit it from the public orchestrate
 // inputs so it can't be smuggled into the adapter past the resolver (bypassing
-// stale-cache self-heal + provider validation). `finishToolAnswer` is set by the
-// metering wrapper alone (cinatra#7758), so it is no public input either.
-export type OrchestrateGenerateInput = Omit<GenerateInput, "resolvedAttachments" | "finishToolAnswer"> & {
+// stale-cache self-heal + provider validation).
+export type OrchestrateGenerateInput = Omit<GenerateInput, "resolvedAttachments"> & {
   provider?: LlmProvider;
   /**
    * When provided AND no outer ALS frame is active, generate wraps
@@ -275,7 +274,7 @@ export type OrchestrateGenerateInput = Omit<GenerateInput, "resolvedAttachments"
 // cache revalidation.
 export type OrchestrateStreamInput = Omit<
   StreamInput,
-  "resolvedAttachments" | "messages" | "finishToolAnswer"
+  "resolvedAttachments" | "messages"
 > & {
   messages: Omit<LlmMessage, "resolvedAttachments">[];
   provider?: LlmProvider;
