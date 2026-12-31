@@ -24,7 +24,7 @@ import {
   type TriggerType,
   type TriggerRecord,
 } from "./trigger-store";
-import { agentStartRefusalSentence } from "./auth-policy";
+import { agentStartRefusalSentence, agentStartUnreadableSentence } from "./auth-policy";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
 import { naiveDatetimeToUtcMs } from "./trigger-schedule-propose";
 import { readInstallIntent } from "./trigger-schedule-proposal-store";
@@ -187,7 +187,8 @@ export type SetTriggerForActorArgs = {
 
 export type SetTriggerForActorResult =
   | { ok: true; runId: string; jobSchedulerId: string | null }
-  | { ok: false; error: string };
+  /** `retryable`: a read failed and nothing was decided or written, so the same call may be made again. */
+  | { ok: false; error: string; retryable?: true };
 
 /**
  * What a caller of `setRunTriggerForActor` adds to its own questions (cinatra#2788). The
@@ -645,6 +646,8 @@ export async function setRunTriggerForActor(
     } catch (err) {
       const refusal = agentStartRefusalSentence(err);
       if (refusal) return { ok: false, error: refusal };
+      const unreadable = agentStartUnreadableSentence(err);
+      if (unreadable) return { ok: false, error: unreadable, retryable: true };
       throw err;
     }
   }

@@ -310,6 +310,7 @@ import {
   readTeamsForUser,
   readProjectGrantsForUser,
   type AuthReadExecutor,
+  type ReadErrorOption,
   type TeamMembershipRow,
 } from "@/lib/better-auth-db";
 
@@ -430,10 +431,14 @@ export async function resolveActorGrantsForUserInOrg(
   tx?: AuthReadExecutor,
   /** The pages list the own projects of every organization; a tool call reads those of `orgId` only. Not together with `tx`. */
   readProjectGrants: typeof readProjectGrantsForUser = readProjectGrantsForUser,
+  /** Every read fails loudly but the one whether team roles exist; this makes that one fail loudly too. */
+  opts: ReadErrorOption = {},
 ): Promise<ResolvedActorGrants> {
   if (!userId || !orgId) return { projectGrants: [], teamIds: [] };
   const orgRole = tx ? await readOrgRole(orgId, userId, tx) : await cachedResolveOrgRole(orgId, userId);
-  const teams = tx ? await readTeamsForUser(userId, orgId, tx) : await readTeamsForUser(userId, orgId);
+  const teams = tx || opts.throwOnReadError
+    ? await readTeamsForUser(userId, orgId, tx, opts)
+    : await readTeamsForUser(userId, orgId);
   const teamIds = teams.map((t) => t.id);
   const teamRoles = toKernelTeamRoles(teams);
   const projectGrants = await readProjectGrants(userId, orgId, {
