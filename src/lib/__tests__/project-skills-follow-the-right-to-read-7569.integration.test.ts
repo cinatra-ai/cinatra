@@ -1,6 +1,7 @@
 /**
- * The skills assigned for the project a chat was opened in, at each turn, on a
- * real database: the stored chat, the assignments and the person's rights.
+ * The skills that are resolved for a turn from the project a chat was opened in,
+ * on a real database: the stored chat, the assignments and the person's rights.
+ * No turn runs here.
  *
  * Runs with `pnpm test:lifecycle-moment` (vitest/integration/2928.config.ts) and
  * creates a database of its own on the server that SUPABASE_DB_URL names.
@@ -100,7 +101,7 @@ describe.skipIf(!enabled)("the skills of a chat's project, on a real database", 
     await db.query(rows);
   });
 
-  /** The skills the next turn of this person in this chat is offered. */
+  /** The skills that are resolved for a turn of this person in this chat. */
   async function offered(userId: string, sessionId = "in the garden", platformRole: "member" | "platform_admin" = "member") {
     const { resolveAssistantAssignedSkillIds } = await import("@/lib/assistant-assigned-skills-delivery");
     return resolveAssistantAssignedSkillIds({ agentId: assistant, sessionId, userId, platformRole });
