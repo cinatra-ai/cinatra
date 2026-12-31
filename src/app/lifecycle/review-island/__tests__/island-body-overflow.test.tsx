@@ -171,6 +171,8 @@ describe("the island body is the container a wide representation scrolls inside"
       const classes = classesOf(body);
       expect(classes).toContain("overflow-x-auto");
       expect(classes).toContain("min-w-0");
+      // What the wrapper draws without a named palette stays, class by class.
+      expect(classes).toEqual(expect.arrayContaining(islandBodyClassName(null).split(" ")));
       // The palette wave's own readings are untouched by this leg.
       expect(classes).toContain("min-h-dvh");
       expect(classes).toContain("text-foreground");

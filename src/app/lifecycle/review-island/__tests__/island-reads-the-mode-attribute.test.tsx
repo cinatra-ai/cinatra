@@ -40,6 +40,9 @@ const BLOCK = {
   "neutral dark": ':root[data-theme="neutral"][data-mode="dark"]',
 } as const;
 
+/** The scope of a light-mode rule of the host: a frame that names light itself, or a light root. */
+const LIGHT_SCOPE = ':is([data-mode="light"], :where(:root:not([data-mode="dark"])))';
+
 /** The blocks that declare the page ground: the palette blocks. */
 const PALETTES = rulesOf(TOKENS).filter((rule) => /(^|\s)--background\s*:/.test(rule.body));
 
@@ -81,16 +84,23 @@ describe("the palette rules match the review frame by the two attributes", () =>
     }
   });
 
-  it("each light-mode rule of the host lists a frame that names light itself", () => {
-    const LIGHT_ROOT = ':root:not([data-mode="dark"])';
-    const SCOPE = `:is([data-mode="light"], :where(${LIGHT_ROOT})) `;
-    const selectors = rulesOf(HOST).map((rule) => rule.selector);
-    expect(selectors.filter((selector) => selector.startsWith(SCOPE)).length).toBeGreaterThan(0);
-    const otherForms = selectors.filter((selector) => {
-      const rest = selector.replaceAll(SCOPE, "");
-      return rest.includes(LIGHT_ROOT) || /\.cinatra(?![\w-])/.test(rest);
-    });
-    expect(otherForms).toEqual([]);
+  it.each(["body", ".soft-panel", ".ink-button", ".ink-button:hover", ".badge", "select"])(
+    "the light-mode rule of the host for `%s` lists a frame that names light itself",
+    (subject) => {
+      expect(rulesOf(HOST).map((rule) => rule.selector)).toContain(`${LIGHT_SCOPE} ${subject}`);
+    },
+  );
+
+  it("no other rule of the host names light, by its attribute, a class or a negated dark, except the branding slot", () => {
+    // The branding slot shows one of two logos (cinatra#4730); the review frame draws none.
+    const BRANDING =
+      '[data-branding-mode="light"]:is(.dark *, [data-mode="dark"] *), [data-branding-mode="dark"]:not(:is(.dark *, [data-mode="dark"] *))';
+    const light = /\[data-mode=["']?light|\.(?:cinatra|light)(?![\w-])/;
+    const negatedDark = /:not\([^)]*(?:\.dark(?![\w-])|\[data-mode)/;
+    const selectors = rulesOf(HOST)
+      .map((rule) => rule.selector.replaceAll(`${LIGHT_SCOPE} `, ""))
+      .filter((selector) => selector !== BRANDING);
+    expect(selectors.filter((selector) => light.test(selector) || negatedDark.test(selector))).toEqual([]);
   });
 
   it.each(PACKS.flatMap((pack) => MODES.map((around) => ({ pack, around }))))(

@@ -22,8 +22,8 @@
  * document present in the DOM. The editable Code view is a transparent textarea
  * over the highlighted text; the control-ground rule below is UNLAYERED, and an
  * unlayered rule beats the layered utility that made the textarea transparent,
- * so the control ground painted an opaque sheet over the document. It reads the
- * light theme's own class, which is why the same view drew correctly in dark.
+ * so the control ground painted an opaque sheet over the document. It holds
+ * in light mode only, which is why the same view drew correctly in dark.
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -118,9 +118,9 @@ describe("the tab strip's indigo is a token that is indigo in both themes", () =
 });
 
 describe("the control ground the Code view's editor has to answer", () => {
-  it("is written UNLAYERED and scoped to the light theme's own class", () => {
+  it("is written UNLAYERED and scoped to the light mode of the retro pack", () => {
     // If this rule is ever moved into a cascade layer, or stops being scoped to
-    // the theme class, the display's own override can be re-read rather than
+    // light mode, the display's own override can be re-read rather than
     // left as a rule nobody remembers the reason for.
     // Since cinatra#4728 the light-mode scope is written with `:is()` and
     // `:where()`, at the specificity of one attribute. Since

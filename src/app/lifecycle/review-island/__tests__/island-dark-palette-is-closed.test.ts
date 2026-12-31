@@ -53,7 +53,7 @@ const BLOCKS = {
 
 // red-first-pin: neutral: the dark block declares every token
 // red-first-pin: retro: the dark block declares every token
-describe("the dark palette is closed, so a dark frame inherits no light token", () => {
+describe("the dark palette is closed over the light one", () => {
   it.each(["neutral", "retro"] as const)("%s: the dark block declares every token that the light block gives the document", (pack) => {
     const light = BLOCKS[pack].lightDocument.flatMap((selector) => [...tokensOf(selector).keys()]);
     const dark = tokensOf(BLOCKS[pack].darkFrame);
@@ -67,7 +67,7 @@ describe("the dark palette is closed, so a dark frame inherits no light token", 
 });
 
 // red-first-pin: imports no component beside the mount and the floor view
-describe("the panel imports the mount and the floor view as its only named components (cinatra#3862 leg 8)", () => {
+describe("the panel imports the mount and the floor view as its only components (cinatra#3862 leg 8)", () => {
   // The pinned before/after pictures that the panel used to draw under the mount
   // painted their own frame in the island's document. They are not drawn
   // anywhere now (lifecycle cards, section III), so the panel imports the mount
@@ -80,9 +80,8 @@ describe("the panel imports the mount and the floor view as its only named compo
       ),
       "utf8",
     );
-    const components = [...source.matchAll(/^import \{([^}]*)\} from "[^"]+";$/gm)]
-      .flatMap((m) => m[1]!.split(","))
-      .map((name) => name.trim())
+    const components = [...source.matchAll(/^import (?!type\b)([^;"']*) from /gm)]
+      .flatMap((m) => m[1]!.replace(/\btype \w+/g, "").split(/[{},\s]+/))
       .filter((name) => /^[A-Z]/.test(name))
       .sort();
     expect(components).toEqual(["ArtifactStructuredDataView", "ReviewTargetMount"]);
