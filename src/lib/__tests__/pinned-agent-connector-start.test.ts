@@ -4,7 +4,7 @@
 // the store's rows, the audit and the vault are stubbed. No pack is named.
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type Row = { id: string; status: string; organizationId: string | null; ownerId: string | null; ownerLevel: string; isDefault: boolean };
 const store = vi.hoisted(() => ({ rows: new Map<string, unknown[]>(), down: false }));
@@ -17,10 +17,12 @@ vi.mock("@cinatra-ai/extensions/canonical-store", async (original) => ({
 }));
 const audit = vi.hoisted(() => vi.fn(async (_event: { resourceId?: string; decision?: string }) => undefined));
 vi.mock("@/lib/authz/audit", () => ({ logAuditEvent: audit }));
+const declared = vi.hoisted(() => ({ access: null as object | null }));
 vi.mock("@/lib/connector-access-resolver", () => ({
-  resolveConnectorCanonicalAccessSync: () => ({ status: "found", access: { resourceId: "r", owner: { ownerLevel: "workspace", ownerId: null, organizationId: null }, policy: null, coOwnerUserIds: [], installedByUserId: null, accessDeclaration: null } }),
+  resolveConnectorCanonicalAccessSync: () => ({ status: "found", access: { resourceId: "r", owner: { ownerLevel: "workspace", ownerId: null, organizationId: null }, policy: null, coOwnerUserIds: [], installedByUserId: null, accessDeclaration: declared.access } }),
 }));
-vi.mock("@/lib/connection-use-gate", () => ({ hasRequiredConnectorConnectionForUse: async () => true }));
+const connected = vi.hoisted(() => vi.fn(async (_input: { packageId: string }) => true));
+vi.mock("@/lib/connection-use-gate", () => ({ hasRequiredConnectorConnectionForUse: connected }));
 
 import { listConnectorDescriptors } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import { asActionablePreflightError } from "../../../packages/agents/src/actionable-preflight-error";
@@ -45,6 +47,8 @@ beforeEach(() => {
   store.rows.clear();
   store.down = false;
   audit.mockClear();
+  declared.access = null;
+  connected.mockReset().mockResolvedValue(true);
 });
 
 // The pinned agents, by the two pin files, with what the generated manifest says they require.
@@ -116,5 +120,47 @@ describe("a required connector outside the catalog", () => {
     expect((await refusalOf({ [foreign]: "*" }))?.packageId).toBe(foreign);
     store.rows.set(foreign, [row()]);
     expect(await refusalOf({ [foreign]: "*" })).toBeNull();
+  });
+});
+
+// The build adds a connector with a setup form and a connection key to the catalog (cinatra#5317).
+describe("a required built-in connector without a hand entry", () => {
+  const PKG = "@acme/ledger-connector";
+  const required = { [PKG]: { range: "*", requirement: "required" } };
+  const host = globalThis as Record<symbol, unknown>;
+  const key = Symbol.for("cinatra.built-in-connector-descriptors");
+  const published = host[key];
+  async function build(connectionKeys?: string[]) {
+    // red-first-expect: Cannot find module '/scripts/extensions/lib/built-in-connectors.mjs'
+    const { builtInConnectorDescriptors } = await import("../../../scripts/extensions/lib/built-in-connectors.mjs");
+    host[key] = builtInConnectorDescriptors([
+      { packageName: PKG, kind: "connector", hasSetupPage: false, uiSurface: "schema-config", connectorConnectionDeclaration: connectionKeys && { connectionKeys } },
+    ]);
+    // Open to every member, as its access file says. Nobody has a saved connection here.
+    declared.access = { formatVersion: 1, mode: "default", scope: "workspace", source: "declared" };
+    connected.mockResolvedValue(false);
+  }
+  afterEach(() => {
+    host[key] = published;
+  });
+
+  it.each([["says that it has no connection key", []], ["says nothing of a connection key", undefined]])("asks for no connection when it %s: installed is enough", async (_name, keys) => {
+    await build(keys);
+    expect(await refusalOf(required)).toMatchObject({ packageId: PKG, reason: "unknown_connector" });
+    store.rows.set(PKG, [row()]);
+    expect(await refusalOf(required)).toBeNull();
+    expect(connected).not.toHaveBeenCalled();
+    // The refusal and the start are both recorded.
+    expect(audit.mock.calls.map(([e]) => [e.resourceId, e.decision])).toEqual([[PKG, "denied"], [PKG, "allowed"]]);
+  });
+
+  it("needs a connection when it declares a connection key, installed or not", async () => {
+    await build(["ledger"]);
+    expect(await refusalOf(required)).toMatchObject({ packageId: PKG, reason: "no_usable_connection" });
+    store.rows.set(PKG, [row()]);
+    expect(await refusalOf(required)).toMatchObject({ packageId: PKG, reason: "no_usable_connection" });
+    connected.mockResolvedValue(true);
+    expect(await refusalOf(required)).toBeNull();
+    expect(connected.mock.calls.map(([input]) => input.packageId)).toEqual([PKG, PKG, PKG]);
   });
 });

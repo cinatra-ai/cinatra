@@ -24,10 +24,10 @@ vi.mock("@cinatra-ai/connectors-catalog/descriptors.mjs", async (importOriginal)
   const real = await importOriginal<typeof import("@cinatra-ai/connectors-catalog/descriptors.mjs")>();
   return {
     ...real,
-    getConnectorDescriptorBySlug: (slug: string) =>
-      NEEDED.includes(slug)
-        ? { packageId: `@test/${slug}`, slug, displayName: slug }
-        : real.getConnectorDescriptorBySlug(slug),
+    getConnectorDescriptorByPackageId: (packageId: string) => {
+      const slug = NEEDED.find((name) => packageId === `@test/${name}`);
+      return slug ? { packageId, slug, displayName: slug } : real.getConnectorDescriptorByPackageId(packageId);
+    },
   };
 });
 
@@ -147,7 +147,6 @@ describe("dispatch route: no top-right badge", () => {
   });
 
   it("names no status card component in the source of the route", () => {
-    // red-first-expect: the route names no status card component
     // The route test covers what is drawn; this reads the route's text only.
     const named = ["ConnectorStatusProbeCard", "ConnectionStatusCard", "ConnectionsStatusCard"].filter((card) => ROUTE_SRC.includes(card));
     expect(named, "the route names no status card component").toEqual([]);
