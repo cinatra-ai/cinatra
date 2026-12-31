@@ -9,6 +9,9 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 const hoisted = vi.hoisted(() => ({
   ran: [] as string[],
   refused: false,
+  // Awaited by the boundary before it answers.
+  boundary: Promise.resolve() as Promise<unknown>,
+  input: undefined as unknown,
   end: (async () => ({ structuredContent: { ok: true } })) as () => Promise<unknown>,
   tools: new Map<string, unknown>(),
   // The pending row the store reads for a case that goes through the chat's surface.
@@ -20,8 +23,10 @@ vi.mock("@cinatra-ai/mcp-server", async () => ({
   mcpRequestContextStorage: (await import("@cinatra-ai/mcp-server/request-context")).mcpRequestContextStorage,
 }));
 vi.mock("@/lib/authz/mcp-boundary", () => ({
-  enforceMcpBoundary: async () =>
-    hoisted.refused ? { allowed: false, shouldBlock: true, reason: "not_admitted" } : { allowed: true },
+  enforceMcpBoundary: async () => {
+    await hoisted.boundary;
+    return hoisted.refused ? { allowed: false, shouldBlock: true, reason: "not_admitted" } : { allowed: true };
+  },
 }));
 vi.mock("@cinatra-ai/mcp-server/delegated-chat-admission", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -113,14 +118,25 @@ const throws = async () => {
   throw new Error("the site is down");
 };
 
+/** A record of ends that notes each failure code. */
+function noted() {
+  const written: unknown[] = [];
+  const recordOutcome = vi.fn<NonNullable<PendingCallExecutorDeps["recordOutcome"]>>(async (_id, end) => {
+    written.push(end.failureCode);
+    return { record: { status: end.status, failureCode: end.failureCode ?? null } as never, lateUpgrade: false };
+  });
+  return { written, recordOutcome };
+}
+
 /** Installs `version` of the extension; `label` is what its registration's handler notes when it runs. */
 function installRecords(version: string, label: string) {
   registerExtensionMcpTool(
     "@acme/records",
     {
       name: OWN, outward: {},
-      handler: async () => {
+      handler: async (input: unknown) => {
         hoisted.ran.push(label);
+        hoisted.input = input;
         return hoisted.end();
       },
     } as never,
@@ -139,6 +155,8 @@ function installRecords(version: string, label: string) {
 beforeEach(() => {
   hoisted.ran.length = 0;
   hoisted.refused = false;
+  hoisted.boundary = Promise.resolve();
+  hoisted.input = undefined;
   hoisted.end = async () => ({ structuredContent: { ok: true } });
   hoisted.tools.clear();
   _resetExtensionMcpForTests();
@@ -158,6 +176,7 @@ describe.each(["session", "chat"] as const)("a confirmed %s call of an extension
   it("runs the registration's handler, not the captured one", async () => {
     expect(await confirm(OWN, surface)).toMatchObject({ status: "executed" });
     expect(hoisted.ran).toEqual(["registration"]);
+    expect(hoisted.input).toEqual({ id: "r1" });
   });
 
   it.each([
@@ -229,6 +248,40 @@ it.each(["session", "chat"] as const)(
   },
 );
 
+it.each(["session", "chat"] as const)(
+  "runs nothing when a %s call's registration is replaced while its serving version is read (cinatra#6324)",
+  async (surface) => {
+    const read = registry.listExtensionMcpTools;
+    const installed = [...read()];
+    let reads = 0;
+    const listed = vi.spyOn(registry, "listExtensionMcpTools").mockImplementation(() => {
+      if (reads++ > 0) return read();
+      queueMicrotask(() => {
+        _resetExtensionMcpForTests();
+        installRecords("1.0.0", "replacement");
+      });
+      return installed;
+    });
+    const end = await confirm(OWN, surface);
+    listed.mockRestore();
+    expect(end).toMatchObject({ status: "failed", failureCode: "error" });
+    expect(hoisted.ran).toEqual([]);
+  },
+);
+
+it.each<[string, Awaited<ReturnType<NonNullable<PendingCallExecutorDeps["readToolIdentity"]>>>]>([
+  ["the tool is not found", null],
+  ["its target changed", { owner: { kind: "host", packageName: "@acme/other", version: "1.0.0", name: OWN }, declaredOutward: {} }],
+  ["its declaration is gone", { owner: { kind: "extension-default", packageName: "@acme/records", version: "1.0.0", name: OWN }, declaredOutward: null }],
+])("records a refusal again when its first write fails: %s (cinatra#6324)", async (_label, identity) => {
+  const { written, recordOutcome } = noted();
+  recordOutcome.mockRejectedValueOnce(new Error("database down"));
+  const end = await confirm(OWN, "session", { recordOutcome, readToolIdentity: async () => identity });
+  expect(end).toMatchObject({ status: "failed", failureCode: "error" });
+  expect(written).toEqual(["error"]);
+  expect(hoisted.ran).toEqual([]);
+});
+
 it("leaves a call that nobody confirmed on the captured function (cinatra#6324)", async () => {
   await expect(callHostPrimitive(OWN, {})).resolves.toEqual({ ok: true });
   expect(hoisted.ran).toEqual(["captured"]);
@@ -274,6 +327,46 @@ describe("a confirmed call of a tool of the host (cinatra#6324)", () => {
     recordOutcome.mockRejectedValueOnce(new Error("database down"));
     expect(await confirm(HOST, "session", { recordOutcome })).toMatchObject({ failureCode: "outcome_unknown" });
     expect(written).toEqual([expect.objectContaining({ status: "failed", failureCode: "outcome_unknown" })]);
+  });
+
+  it("is told as not executed when the boundary refuses it after the time limit", async () => {
+    let answer: () => void = () => {};
+    hoisted.boundary = new Promise<void>((resolve) => { answer = resolve; });
+    hoisted.refused = true;
+    const { written, recordOutcome } = noted();
+    expect(await confirm(HOST, "session", { recordOutcome, executeTimeoutMs: 200 })).toMatchObject({
+      failureCode: "execution_interrupted",
+    });
+    answer();
+    await vi.waitFor(() => expect(written).toEqual(["execution_interrupted", "error"]));
+    expect(hoisted.ran).toEqual([]);
+  });
+
+  it("is told as outcome unknown when the time limit passes and that cannot be written", async () => {
+    let answer: () => void = () => {};
+    hoisted.boundary = new Promise<void>((resolve) => { answer = resolve; });
+    const { written, recordOutcome } = noted();
+    recordOutcome.mockRejectedValueOnce(new Error("database down"));
+    expect(await confirm(HOST, "session", { recordOutcome, executeTimeoutMs: 200 })).toMatchObject({
+      failureCode: "outcome_unknown",
+    });
+    expect(written).toEqual(["outcome_unknown"]);
+    answer();
+    await vi.waitFor(() => expect(hoisted.ran).toEqual(["host"]));
+  });
+
+  it("is told as outcome unknown when the tool throws at once, with no promise", async () => {
+    register("host_at_once", { kind: "host", packageName: "@cinatra-ai/host" }, (() => {
+      hoisted.ran.push("at once");
+      throw new Error("the site is down");
+    }) as never);
+    expect(await confirm("host_at_once")).toMatchObject({ status: "failed", failureCode: "outcome_unknown" });
+    expect(hoisted.ran).toEqual(["at once"]);
+  });
+
+  it("is told as executed when only its data says error", async () => {
+    hoisted.end = async () => ({ structuredContent: { isError: true } });
+    expect(await confirm(HOST)).toMatchObject({ status: "executed" });
   });
 
   it("is told as outcome unknown when the tool throws after the time limit", async () => {
