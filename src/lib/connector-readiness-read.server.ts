@@ -14,6 +14,9 @@ import "server-only";
 // installations that cannot be read. An answer registered under the package name
 // alone is never asked here: it does not say which installation it belongs to.
 //
+// The label is drawn on the card, so only a count is taken over, as the built-in
+// answers give one. Any other text is left out, and the card says "connected".
+//
 // An answer that fails or is malformed reads "not connected". The log names the
 // package only: what a connector throws may carry a secret.
 
@@ -48,6 +51,9 @@ async function versionThatMayAnswer(
   return pickActiveInstall(rows, scope)?.version ?? null;
 }
 
+/** A whole number above zero, of at most six digits. */
+const COUNT = /^[1-9][0-9]{0,5}$/;
+
 /** Asks what a version registered, and copies its answer. A promise in place of a value is never one. */
 async function plainAnswer(
   { impl, read, isPromise }: VersionKeyedReadiness,
@@ -71,9 +77,10 @@ async function plainAnswer(
   const connectedLabel = take(() => answer.connectedLabel);
   // `await` leaves a promise without a usable `then` as it is.
   if (lookAfter(answer) || take(() => answer.then) !== undefined) return "malformed";
-  return typeof connected === "boolean" && (connectedLabel === undefined || typeof connectedLabel === "string")
-    ? { connected, connectedLabel }
-    : "malformed";
+  if (typeof connected !== "boolean") return "malformed";
+  if (connectedLabel === undefined) return { connected };
+  if (typeof connectedLabel !== "string") return "malformed";
+  return COUNT.test(connectedLabel) ? { connected, connectedLabel } : { connected };
 }
 
 export async function readConnectorReadiness(

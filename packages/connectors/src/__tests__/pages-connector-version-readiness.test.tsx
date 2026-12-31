@@ -193,10 +193,28 @@ describe("a version that is not the default one answers itself", () => {
     catalogConnector(false);
     installed({ org: "org-2", version: "1.0.0", isDefault: true }, { org: "org-1", version: "2.0.0", isDefault: false });
     const other = versionAnswers("3.0.0", { connected: false });
-    const own = versionAnswers("2.0.0", { connected: true, connectedLabel: "2 calendars" });
-    expect(await card()).toMatchObject({ connected: true, connectedLabel: "2 calendars" });
+    const own = versionAnswers("2.0.0", { connected: true, connectedLabel: "2" });
+    expect(await card()).toMatchObject({ connected: true, connectedLabel: "2" });
     expect(own.read.mock.calls).toEqual([[{ userId: "user-1" }]]);
     expect(other.read).not.toHaveBeenCalled();
+  });
+
+  it("shows a label only when it is a whole number of at most six digits, as the count of the built-in answers", async () => {
+    catalogConnector(false);
+    installed({ org: "org-1", version: "2.0.0", isDefault: false });
+    const own = versionAnswers("2.0.0", undefined);
+    for (const label of ["1", "20", "999999"]) {
+      own.read.mockResolvedValue({ connected: true, connectedLabel: label });
+      expect(await card(), label).toMatchObject({ connected: true, connectedLabel: label });
+    }
+    const others = ["2 calendars", "Ready", "", " 2", "2\n", "-2", "+2", "2.5", "2,000", "0", "02", "1e3", "0x2", "\u0662", "NaN", "Infinity", "1000000", "9".repeat(10_000)];
+    for (const label of others) {
+      own.read.mockResolvedValue({ connected: true, connectedLabel: label });
+      const shown = await card();
+      expect(shown, JSON.stringify(label.slice(0, 20))).toMatchObject({ connected: true });
+      expect(shown.connectedLabel, JSON.stringify(label.slice(0, 20))).toBeUndefined();
+    }
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it("shows it beside a default from any source that this person cannot use, in either order", async () => {
@@ -223,8 +241,8 @@ describe("a version that is not the default one answers itself", () => {
   it("shows it on the card of a connector that is not in the catalog", async () => {
     state.runtimeOnly.push(NAME);
     installed({ org: "org-1", version: "2.0.0", isDefault: false });
-    versionAnswers("2.0.0", { connected: true, connectedLabel: "2 calendars" });
-    expect(await card()).toMatchObject({ connected: true, connectedLabel: "2 calendars" });
+    versionAnswers("2.0.0", { connected: true, connectedLabel: "2" });
+    expect(await card()).toMatchObject({ connected: true, connectedLabel: "2" });
   });
 
   it("reads not connected when the answer fails, and logs the package only", async () => {
@@ -249,10 +267,10 @@ describe("a version that is not the default one answers itself", () => {
       },
       get connectedLabel() {
         labelReads += 1;
-        return labelReads === 1 ? "2 calendars" : 2;
+        return labelReads === 1 ? "2" : 2;
       },
     });
-    expect(await card()).toMatchObject({ connected: true, connectedLabel: "2 calendars" });
+    expect(await card()).toMatchObject({ connected: true, connectedLabel: "2" });
     expect({ reads, labelReads }).toEqual({ reads: 1, labelReads: 1 });
   });
 
@@ -311,8 +329,8 @@ describe("a version that changes while the installations are read", () => {
     catalogConnector(false);
     installed({ org: "org-1", version: "2.0.0", isDefault: false });
     const before = versionAnswers("2.0.0", { connected: false });
-    state.duringRead = () => void versionAnswers("2.0.0", { connected: true, connectedLabel: "after" });
-    expect(await card()).toMatchObject({ connected: true, connectedLabel: "after" });
+    state.duringRead = () => void versionAnswers("2.0.0", { connected: true, connectedLabel: "3" });
+    expect(await card()).toMatchObject({ connected: true, connectedLabel: "3" });
     expect(before.read).not.toHaveBeenCalled();
   });
 
