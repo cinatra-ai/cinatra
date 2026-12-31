@@ -1,4 +1,5 @@
 import "server-only";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "crypto";
 import type { PrimitiveInvocationRequest, PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 // Value import: the structured, typed error the fail-closed write boundary
@@ -64,6 +65,7 @@ import {
   isDispositionGovernedType,
   resolveTypeProjectionDisposition,
 } from "../registry";
+import type { HeldObjectType } from "../registry";
 // Write paths go through Postgres-primary CRUD; the legacy
 // shadowUpsertObject (kept in src/lib/objects-dual-write.ts because asset-blog
 // and agent-builder still depend on it) is no longer called from this file.
@@ -1038,13 +1040,14 @@ async function enforceActivatedTypePayload(
   objectTypeId: string,
   orgId: string | null,
   data: unknown,
+  held?: HeldObjectType["definition"],
 ): Promise<void> {
   // No org context (the A2A_DEV_BYPASS sessionless-model path) → no scope to
   // resolve an org/platform claim against; the dev bypass is already a trusted
   // write path, so skip enforcement rather than probe with a null scope.
   if (orgId == null) return;
   if (process.env.CINATRA_DISABLE_ACTIVATED_TYPE_ENFORCEMENT === "true") return;
-  const def = objectTypeRegistry.resolve(objectTypeId);
+  const def = held ?? objectTypeRegistry.resolve(objectTypeId);
   if (!def) return;
   // Lazy-import the app-layer gate so the objects_save handler graph gains NO
   // static edge to it — the route-graph budgets (and the in-flight #1473
@@ -2085,6 +2088,15 @@ const OBJECTS_COLLISION_ROW_DELETED = "OBJECTS_COLLISION_ROW_DELETED" as const;
  *  gives no identity (cinatra#6285; documented in packages/objects/AGENTS.md):
  *  without an identity there is no record it could be absent by. */
 const OBJECTS_IF_ABSENT_NO_IDENTITY = "OBJECTS_IF_ABSENT_NO_IDENTITY" as const;
+const OBJECTS_EXACT_TYPE_NOT_HELD = "OBJECTS_EXACT_TYPE_NOT_HELD" as const;
+
+/**
+ * The held type an in-process caller admitted. A save of that type under it is EXACT: it is saved
+ * as that type or not at all. This never travels as input, so no request can ask for it.
+ */
+const admittedDefinitions = new AsyncLocalStorage<HeldObjectType>();
+export const withAdmittedDefinition = <T>(admitted: HeldObjectType, save: () => Promise<T>): Promise<T> =>
+  admittedDefinitions.run(admitted, save);
 
 /**
  * THE ANSWER OF AN `ifAbsent` SAVE THAT FOUND ITS RECORD (cinatra#6285): the
@@ -2279,6 +2291,10 @@ export function createObjectsPrimitiveHandlers() {
   return {
     "objects_save": async (request: PrimitiveInvocationRequest<unknown>) => {
       const input = schemas.objectsSaveSchema.parse(request.input);
+      // An exact save uses the definition its caller admitted for every step: no later registration
+      // of the type is asked about the record.
+      const handed = admittedDefinitions.getStore();
+      const held = handed && handed.definition.type === input.typeHint ? handed : undefined;
       const actorExt = getActorExt(request.actor);
       const orgId = actorExt.orgId;
       if (!orgId && process.env.A2A_DEV_BYPASS !== "true") {
@@ -2441,7 +2457,9 @@ export function createObjectsPrimitiveHandlers() {
       // unclassifiable save is rejected, never persisted under a catch-all.
       let classification: ClassifierOutput | null = null;
       try {
-        classification = await classifyObject(rawData, input.typeHint);
+        classification = held
+          ? await classifyObject(rawData, input.typeHint, { exact: true })
+          : await classifyObject(rawData, input.typeHint);
       } catch (err) {
         // Memory-concept saves MUST fail closed with their own envelope error
         // (cinatra#1376). A memory-declared save never actually reaches here —
@@ -2516,7 +2534,15 @@ export function createObjectsPrimitiveHandlers() {
       // identifier. We do NOT pass it as the Graphiti episode UUID:
       // knowledge-graph-mcp 1.0.x rejects custom UUIDs for new episodes;
       // Graphiti assigns its own and we locate episodes by _cinatra.objectId.
-      const identityHash = resolveIdentity(persistedType, persistedData);
+      const identityHash = resolveIdentity(persistedType, persistedData, held?.definition);
+      const exactTypeNotHeld = () =>
+        new PrimitiveInvocationError({
+          code: OBJECTS_EXACT_TYPE_NOT_HELD,
+          message: `"${persistedType}" no longer stands as it was named, or gives this record no identity`,
+          retryable: false,
+          details: { attemptedType: persistedType },
+        });
+      if (held && !identityHash) throw exactTypeNotHeld();
       if (ifAbsent && !identityHash) {
         throw new PrimitiveInvocationError({
           code: OBJECTS_IF_ABSENT_NO_IDENTITY,
@@ -2739,7 +2765,16 @@ export function createObjectsPrimitiveHandlers() {
       // invalid payload for an activated (dedicated-claimed + registered-schema)
       // type BEFORE it is persisted. No-op for the generic fallback type (its
       // schema accepts any object) and for unclaimed types.
-      await enforceActivatedTypePayload(persistedType, orgId, persistedData);
+      await enforceActivatedTypePayload(persistedType, orgId, persistedData, held?.definition);
+      // An exact save is checked by the schema of its held type, whatever claim the type carries.
+      if (held && held.definition.schema?.safeParse(persistedData).success !== true) {
+        throw new PrimitiveInvocationError({
+          code: OBJECTS_EXACT_TYPE_NOT_HELD,
+          message: `"${persistedType}" does not accept this record`,
+          retryable: false,
+          details: { attemptedType: persistedType },
+        });
+      }
       // The memory gates above key on the DECLARED `typeHint`, which is how
       // every memory write actually arrives — the type resolves statically on
       // an exact typeHint and the sync client always sends it. A save that
@@ -2792,16 +2827,31 @@ export function createObjectsPrimitiveHandlers() {
         upsertInput: {
           id: objectId,
           type: persistedType,
-          parentId: input.parentId ?? null,
-          parentType: null,
+          // An exact save that names no parent keeps the relation the record has. The write
+          // replaces both fields, and the guard below pins the row they were read from.
+          ...(held && input.parentId === undefined
+            ? { parentId: existingRow?.parentId ?? null, parentType: existingRow?.parentType ?? null }
+            : { parentId: input.parentId ?? null, parentType: null }),
           data: dataForWrite,
-          createdBy: actorExt.userId,
           orgId,
-          source: actorExt.storedSource ?? null,
-          runId: actorExt.runId,
-          agentId: actorExt.agentId,
-          packageVersion: actorExt.packageVersion,
-          agentSpecVersion: actorExt.agentSpecVersion,
+          // An exact save that writes a record again keeps where it came from.
+          ...(held && existingRow
+            ? {
+                createdBy: existingRow.createdBy,
+                source: existingRow.source ?? null,
+                runId: existingRow.runId ?? null,
+                agentId: existingRow.agentId ?? null,
+                packageVersion: existingRow.packageVersion ?? null,
+                agentSpecVersion: existingRow.agentSpecVersion ?? null,
+              }
+            : {
+                createdBy: actorExt.userId,
+                source: actorExt.storedSource ?? null,
+                runId: actorExt.runId,
+                agentId: actorExt.agentId,
+                packageVersion: actorExt.packageVersion,
+                agentSpecVersion: actorExt.agentSpecVersion,
+              }),
           // Write the resolved ownership tuple.
           ownerLevel: normalizeOwnerLevel(ownershipForWrite.ownerLevel),
           ownerId: ownershipForWrite.ownerId,
@@ -2830,6 +2880,11 @@ export function createObjectsPrimitiveHandlers() {
       };
       let record: ReturnType<typeof runGuardedSaveUpsert>;
       try {
+        // An exact save writes only while the registration it held still stands. Nothing is
+        // awaited between this comparison and the write.
+        if (held && objectTypeRegistry.registrationOf(persistedType) !== held.registration) {
+          throw exactTypeNotHeld();
+        }
         record = runGuardedSaveUpsert(saveWrite);
       } catch (err) {
         if (

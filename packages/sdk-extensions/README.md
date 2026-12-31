@@ -25,7 +25,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.27.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.29.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -215,6 +215,15 @@ The ABI is semantic-versioned independently of the npm package version (see
   runs the read, decides once more and only then returns what was read. A call
   that the person makes is answered, only for a key that the asking connector
   alone declares. A call of an agent run is refused (cinatra#7169).
+- **`2.29.0`** — a tool registration may state `records` (`typeId`,
+  `resultField`): after a successful call the host stores what the result holds
+  as records of a type an artifact dependency owns (the dependency states `kind: "artifact"`). Only a type with a record
+  identity is stored: its manifest names it with `x-cinatra-identity` in the
+  type's schema; the named fields are non-empty strings. A declaration the host
+  cannot use (unreadable, or on a tool marked `readOnlyHint`) is not refused: the
+  tool runs, nothing is stored and the host logs one warning. Only the default
+  version of a package stores. A type no artifact dependency owns is refused at the
+  save, with a logged reason, and the call succeeds. Additive optional field.
 
 ### ABI-evolution policy
 
