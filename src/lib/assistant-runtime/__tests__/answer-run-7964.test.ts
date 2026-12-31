@@ -1,6 +1,7 @@
 // cinatra#7964: an answer stores its own end, and the response to the page only reads its log.
 // Each case runs the real response with its real run. The log, the reading of it and the
 // database are small ones of this file, so that each can refuse, fall silent or be slow.
+import { access } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const store = vi.hoisted(() => ({ appendAssistantTurn: vi.fn(), updateAssistantTurn: vi.fn() }));
@@ -159,6 +160,13 @@ const CASES: Array<[name: string, steps: Array<[step: string, server: string, pa
   ]],
 ];
 
+type Asked = Parameters<typeof streamAgUiChatTurn>[0];
+const ask = (runProducer: Asked["runProducer"], signal?: AbortSignal) => streamAgUiChatTurn({
+  request: new Request("https://app.test/api/assistants/chat", { method: "POST", signal }),
+  threadId: "t-1", mirrorOrgId: null, needsStructuredRow: false, userId: "u-1", isAdmin: false,
+  container: { assistantPackage: "@cinatra-ai/cinatra-assistant", instanceId: null } as Asked["container"], runProducer,
+});
+
 /** Plays one case, and gives what each step brought. */
 async function play(steps: string[]): Promise<Array<[string, string, string]>> {
   const kept: Event[] = [];
@@ -234,16 +242,11 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
   let leaves: { well: () => void; badly: (reason: Error) => void } = { well: () => {}, badly: () => {} };
   let body: ReadableStreamDefaultReader<Uint8Array>;
   const asks = async () => {
-    const response = await streamAgUiChatTurn({
-      request: new Request("https://app.test/api/assistants/chat", { method: "POST", signal: page.signal }),
-      threadId: "t-1", mirrorOrgId: null, needsStructuredRow: false, userId: "u-1", isAdmin: false,
-      container: { assistantPackage: "@cinatra-ai/cinatra-assistant", instanceId: null } as Parameters<typeof streamAgUiChatTurn>[0]["container"],
-      runProducer: (say, signal) => {
-        send = say;
-        signal.addEventListener("abort", () => server.push("told to stop"), { once: true });
-        return new Promise<void>((well, badly) => { leaves = { well, badly }; });
-      },
-    });
+    const response = await ask((say, signal) => {
+      send = say;
+      signal.addEventListener("abort", () => server.push("told to stop"), { once: true });
+      return new Promise<void>((well, badly) => { leaves = { well, badly }; });
+    }, page.signal);
     body = response.body!.getReader();
     void (async () => {
       for (;;) {
@@ -310,5 +313,25 @@ describe("an answer and its end (cinatra#7964)", () => {
 
   it.each(CASES)("%s", async (_name, steps) => {
     expect(await play(steps.map(([step]) => step))).toEqual(steps);
+  });
+
+  // One slow query blocks the whole process, also for the answers that it has nothing to do with.
+  it("takes no reply for missing that came while the process stood still", async () => {
+    vi.useRealTimers();
+    const later = globalThis.setTimeout;
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((go: () => void, ms = 0) => later(go, ms / 100)) as typeof setTimeout);
+    store.appendAssistantTurn.mockReturnValue({ id: "turn-1" });
+    store.updateAssistantTurn.mockReset();
+    log.expireRunStream.mockResolvedValue(undefined);
+    log.xaddRunEvent.mockReset().mockResolvedValue("2-0").mockImplementationOnce(async () => {
+      const reply = access("package.json");
+      // The limit is 100 ms here.
+      setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300));
+      await reply;
+      return "1-0";
+    });
+    reading.subscribeToAgUiEventsWithId.mockImplementation(async function* () {});
+    await (await ask(async (send) => { send("text", { content: "Hi" }); send("done", {}); })).text();
+    expect(store.updateAssistantTurn.mock.calls).toEqual([["turn-1", { status: "completed", content: expect.objectContaining({ content: "Hi" }) }]]);
   });
 });

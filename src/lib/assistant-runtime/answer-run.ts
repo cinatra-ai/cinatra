@@ -58,7 +58,9 @@ export const streamFailed = (threadId: string, runId: string): AgUiEvent => ({
 async function publishToRunLog(runId: string, event: AgUiEvent): Promise<void> {
   let late: NodeJS.Timeout | undefined;
   const limit = new Promise<never>((_, reject) => {
-    late = setTimeout(() => reject(new Error("The log of the run did not reply.")), LOG_EVENT_MS);
+    const tooLate = () => reject(new Error("The log of the run did not reply."));
+    // A process that stood still, for a slow query, first reads the replies that wait for it.
+    late = setTimeout(() => setImmediate(tooLate), LOG_EVENT_MS);
   });
   const written = xaddRunEvent(runId, { channel: "ag-ui", ...(event as unknown as Record<string, unknown>) });
   await Promise.race([written, limit]).finally(() => clearTimeout(late));
