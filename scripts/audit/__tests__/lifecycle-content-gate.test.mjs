@@ -715,6 +715,8 @@ describe("the item on the publish card is the item that the step sends", () => {
     "a part of it": "{{ posts[0].artifactId }}",
     "a value inside an object": '{{ {"a": {"b": posts}} | tojson }}',
     "a value after an object and a quoted end": '{{ {"a": {"b": 1}, "c": "}}", "d": "it\\"s", "e": posts} }}',
+    "a value after two ends of an object": '{{ {"a": {"b": {"c": 1}}, "d": posts} | tojson }}',
+    "a placeholder after inputs named like a statement": "{{ raw }}{{ if_empty }}{{ posts }}",
     "a loop": "{% for p in posts %}{{ p.artifactId }}{% endfor %}",
     "a loop that trims": "{%- for p in posts -%}{{ p.artifactId }}{%- endfor -%}",
     "a name set for it": "{% set all = posts %}{{ all }}",
