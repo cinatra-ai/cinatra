@@ -91,9 +91,7 @@ const ACTOR = {
  * capture, so the page can open a boundary per target the moment the preflight
  * is through instead of waiting for the whole set.
  */
-// The targets carry no capture pair (cinatra#3862 leg 8); a page that still
-// reads one fails on the missing promise.
-// red-first-expect: Cannot read properties of undefined (reading 'catch')
+// The targets carry no capture pair (cinatra#3862 leg 8).
 function target(artifactId: string) {
   const prepared = {
     target: { artifactId, representationRevisionId: `${artifactId}-rev` },
@@ -697,6 +695,10 @@ describe("the island paints in the palette the host named", () => {
 
   const classOf = (el: ReactElement): string | undefined =>
     (el.props as { className?: string }).className;
+  /** The mode the frame's wrapper names; the one palette reading of the
+   *  stylesheet (cinatra#7928). */
+  const modeOf = (el: ReactElement): string | undefined =>
+    (el.props as { "data-mode"?: string })["data-mode"];
 
   it("reads the parameter the card writes", () => {
     expect(REVIEW_ISLAND_COLOR_SCHEME_PARAM).toBe("scheme");
@@ -706,7 +708,8 @@ describe("the island paints in the palette the host named", () => {
     ready();
     const el = await renderIsland(REF, { scheme: "dark" });
     expect(classOf(el)).toBe(`${islandBodyClassName("dark")} ${ISLAND_SOLE_PDF_FLOOR_CLASSES}`);
-    expect(classOf(el)).toMatch(/(^| )dark( |$)/);
+    expect(modeOf(el)).toBe("dark");
+    expect(classOf(el)).not.toMatch(/(^| )(dark|cinatra)( |$)/);
     expect((el.props as { "data-island-color-scheme"?: string })["data-island-color-scheme"]).toBe(
       "dark",
     );
@@ -746,11 +749,12 @@ describe("the island paints in the palette the host named", () => {
     expect(JSON.stringify(el)).not.toContain("color-scheme");
   });
 
-  it("carries the LIGHT palette as the app's own light palette class", async () => {
+  it("carries the LIGHT palette onto the body as its mode, with no palette class", async () => {
     ready();
     const el = await renderIsland(REF, { scheme: "light" });
     expect(classOf(el)).toBe(`${islandBodyClassName("light")} ${ISLAND_SOLE_PDF_FLOOR_CLASSES}`);
-    expect(classOf(el)).toMatch(/(^| )cinatra( |$)/);
+    expect(modeOf(el)).toBe("light");
+    expect(classOf(el)).not.toMatch(/(^| )(dark|cinatra)( |$)/);
   });
 
   it("draws exactly what it drew before when the host names no palette", async () => {
@@ -760,14 +764,16 @@ describe("the island paints in the palette the host named", () => {
     expect(
       (named.props as { "data-island-color-scheme"?: string })["data-island-color-scheme"],
     ).toBeUndefined();
+    expect(modeOf(named)).toBeUndefined();
   });
 
-  it("refuses an unknown palette word rather than putting it in a class", async () => {
+  it("refuses an unknown palette word rather than putting it in the mode or in a class", async () => {
     ready();
     for (const junk of ["", "DARK", "cinatra", "system", "dark ", "'/><script>"]) {
       expect(parseIslandColorScheme(junk)).toBeNull();
       const el = await renderIsland(REF, { scheme: junk });
       expect(classOf(el)).toBe(`flex min-w-0 flex-col gap-3 overflow-x-auto bg-surface p-3 ${ISLAND_SOLE_PDF_FLOOR_CLASSES}`);
+      expect(modeOf(el)).toBeUndefined();
     }
   });
 
@@ -780,7 +786,8 @@ describe("the island paints in the palette the host named", () => {
     ];
     for (const el of denials) {
       expect(isEmptyIsland(el)).toBe(true);
-      expect(classOf(el)).toMatch(/(^| )dark( |$)/);
+      expect(modeOf(el)).toBe("dark");
+      expect(classOf(el)).not.toMatch(/(^| )(dark|cinatra)( |$)/);
     }
     const shapes = new Set(denials.map((el) => JSON.stringify(el.props)));
     expect(shapes.size).toBe(1);

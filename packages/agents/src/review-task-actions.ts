@@ -136,14 +136,11 @@ export function assertSetupValuesMatchDeclaredObjectTypes(
 // ---------------------------------------------------------------------------
 
 /**
- * The values to resume a paused gate with, or `GateAnswerMissingError`
- * (`requireGivenAnswer`, cinatra#5649). Used by the approve core below and by
- * the `agent_run_resume` tool. The question (its schema and the renderer that
- * draws it) is read from the gate row the pause wrote, else from the run's latest
- * interrupt when that names this gate. A gate
- * neither of them holds cannot be read as a question and keeps its values.
+ * The question of a paused gate as the server stored it: its schema and the
+ * renderer that draws it. It is read from the gate row the pause wrote, else from
+ * the run's latest interrupt when that names this gate; null when neither holds it.
  */
-export async function requireAnswerToPausedGate<T>(runId: string, reviewTaskId: string, values: T): Promise<T> {
+async function readPausedQuestion(runId: string, reviewTaskId: string): Promise<{ schema: unknown; xRenderer: string } | null> {
   let gate: { schema: unknown; xRenderer: string } | null = null;
   try {
     const stored = await readDurableHitlGateForContinue(runId, reviewTaskId);
@@ -160,6 +157,17 @@ export async function requireAnswerToPausedGate<T>(runId: string, reviewTaskId: 
       // Neither can be read: the gate cannot be read as a question.
     }
   }
+  return gate;
+}
+
+/**
+ * The values to resume a paused gate with, or `GateAnswerMissingError`
+ * (`requireGivenAnswer`, cinatra#5649), for the `agent_run_resume` tool; the
+ * approve core below reads the question itself. A gate whose question cannot be
+ * read (`readPausedQuestion`) keeps its values.
+ */
+export async function requireAnswerToPausedGate<T>(runId: string, reviewTaskId: string, values: T): Promise<T> {
+  const gate = await readPausedQuestion(runId, reviewTaskId);
   return gate ? (requireGivenAnswer(gate.schema, values, gate.xRenderer) as T) : values;
 }
 
@@ -1017,7 +1025,8 @@ export async function approveReviewTaskInternal(
     // A question that has fields is never resumed as an approval without its
     // answer (cinatra#5649): refused here, before the gate is claimed, nothing
     // is recorded or sent and the question stays open.
-    values = await requireAnswerToPausedGate(run.id, reviewTaskId, values);
+    const question = await readPausedQuestion(run.id, reviewTaskId);
+    if (question) values = requireGivenAnswer(question.schema, values, question.xRenderer);
 
     // -------------------------------------------------------------------
     // THE GATE IS DECIDED ONCE (cinatra#3423).
@@ -1116,7 +1125,7 @@ export async function approveReviewTaskInternal(
     // Extract structured submission payload: a named single text answer under
     // its field (cinatra#4244), else parsed userResponse JSON, else values minus
     // userResponse, else null. The resume text above is unchanged by this.
-    const submittedValues = readWayflowSubmittedValues(values);
+    const submittedValues = readWayflowSubmittedValues(values, question);
 
     // THE CLAIM IS RELEASED WHEN THE ANSWER NEVER LEAVES (cinatra#3423).
     //
