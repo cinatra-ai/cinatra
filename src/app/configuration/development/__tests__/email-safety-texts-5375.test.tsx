@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** cinatra#5375: the two email safety texts name no campaign. */
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -29,16 +29,19 @@ const NOTICE =
 const DESCRIPTION =
   "In development mode, outgoing emails are redirected to one override address instead of the stored recipient addresses.";
 
+async function pageText(mode: string) {
+  vi.stubEnv("CINATRA_RUNTIME_MODE", mode);
+  return render(await SettingsDevelopmentPage({})).container.textContent;
+}
+
 it("shows both texts outside development mode", async () => {
-  vi.stubEnv("CINATRA_RUNTIME_MODE", "production");
-  render(await SettingsDevelopmentPage({}));
-  expect(screen.getByText(NOTICE)).toBeTruthy();
-  expect(screen.getByText(DESCRIPTION)).toBeTruthy();
+  const text = await pageText("production");
+  expect(text).toContain(NOTICE);
+  expect(text).toContain(DESCRIPTION);
 });
 
 it("shows only the description in development mode", async () => {
-  vi.stubEnv("CINATRA_RUNTIME_MODE", "development");
-  render(await SettingsDevelopmentPage({}));
-  expect(screen.queryByText(NOTICE)).toBeNull();
-  expect(screen.getByText(DESCRIPTION)).toBeTruthy();
+  const text = await pageText("development");
+  expect(text).not.toContain(NOTICE);
+  expect(text).toContain(DESCRIPTION);
 });
