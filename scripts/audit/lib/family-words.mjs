@@ -111,11 +111,10 @@ function screenTexts(sf) {
   return found;
 }
 
-/** An address (`://`), a handle, a package name or an email address (`@`) is no text, and neither is
- *  the name of an entity such as `&copy;`. */
-const withoutAddresses = (text) => text
-  .replace(/\S*(?::\/\/|@)\S*/gu, (run) => VALUE.repeat(run.length))
-  .replace(/&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);/giu, (entity) => VALUE.repeat(entity.length));
+/** A run without a space is not read when it holds `://` or `@` (an address, a handle, a package name)
+ *  or anything written like an entity (`&copy;`), which can stand for a letter or for one of these signs. */
+const withoutAddresses = (text) => text.replace(
+  /\S*(?::\/\/|@|&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);)\S*/giu, (run) => VALUE.repeat(run.length));
 
 /** Every place of a family word in the screen texts of a file. `recorded` gives, for a file, the
  *  recorded words that no pack declares any more. */
