@@ -1502,16 +1502,6 @@
       "reason": "The repair declaration of the blog pipeline names the role of a blog post. cinatra#4865 moves it out of core."
     },
     {
-      "rule": "single-family-field-name-in-core",
-      "key": "packages/agents/src/hitl-gate-submit.ts::listName",
-      "reason": "No pinned agent declares the final list review screen; its removal is the next step, and whoever lands second drops this entry."
-    },
-    {
-      "rule": "single-family-field-name-in-core",
-      "key": "packages/agents/src/hitl-gate-submit.ts::memberCount",
-      "reason": "No pinned agent declares the final list review screen; its removal is the next step, and whoever lands second drops this entry."
-    },
-    {
       "rule": "unbounded-host-service-member",
       "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostConnectorConfigService: read < T > ( connectorId : string , fallback : T ) : T",
       "reason": "The connector configuration service reads a value by a free connector ID string and accepts a fallback of a caller-chosen generic type. It stood in the SDK when this rule landed (cinatra#7329). cinatra#5346 removes it."
@@ -1580,16 +1570,6 @@
       "rule": "unbounded-port-member",
       "key": "packages/sdk-extensions/src/host-context.ts::settings.set",
       "reason": "The settings port stores a value of a caller-chosen generic type under a free key string. It stood in the SDK when this rule landed. cinatra#5346 removes it."
-    },
-    {
-      "rule": "unused-step-kind",
-      "key": "packages/agents/src/register-default-renderers.ts::final-list-review",
-      "reason": "No pinned agent declares this kind any more; its screen and submit handling stay until a later change removes them. cinatra#5849."
-    },
-    {
-      "rule": "unused-step-kind",
-      "key": "packages/agents/src/register-default-renderers.ts::scrape-schema-review",
-      "reason": "No pinned agent declares this kind any more; its screen and submit handling stay until a later change removes them. cinatra#5849."
     },
     {
       "rule": "unused-step-kind",
