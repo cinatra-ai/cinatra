@@ -40,7 +40,7 @@ const TOOL = "examplemail_send";
 const code = (...values) => `const values = ${JSON.stringify(values)};\n`;
 const row = (primitiveName, road = "mcp") => ({ primitiveName, file: FILE, road });
 const entry = (count = 1, value = MODEL, kind = "model id") => ({ kind, file: FILE, value, count, issue: "cinatra#1" });
-const list = (entries) => ({ stage: 4, note: "fixture", entries });
+const list = (entries) => ({ stage: 5, note: "fixture", entries });
 const text = (result) => result.lines.join("\n");
 const unrelated = { mcpPrimitivePrefixes: ["exampleother_"] };
 const manifest = {
@@ -591,6 +591,273 @@ describe("assistant personas", () => {
   });
 });
 
+describe("family words", () => {
+  const SCREEN = "src/example.tsx";
+  const family = {
+    kind: "artifact",
+    displayName: "Tide Almanac",
+    artifact: { objectTypes: [{
+      type: "@example-org/example-pack:shell-log",
+      schema: { type: "object", properties: { voyageId: { type: "string" }, runId: { type: "string" } } },
+    }] },
+  };
+  const screen = (source, more = {}) => ({ cinatra: family, development: true, files: { [SCREEN]: source }, ...more });
+  const key = (word) => `family word :: ${SCREEN} :: ${word}`;
+  const item = (word, count = 1) => ({ ...entry(count, word, "family word"), file: SCREEN });
+
+  it.each([
+    ["the display name", "Your tide almanac is ready.", "tide almanac"],
+    ["a record type", "Open the shell log", "shell log"],
+    ["an id property", "Outgoing voyage emails", "voyage"],
+  ])("refuses a word from %s", (_, words, word) =>
+    refuses(screen(`const x = <p>${words}</p>;`), `${key(word)} at ${SCREEN}:1 (${PACK})`));
+
+  it("passes a screen without a family word, and a general word", () =>
+    passes(screen("const x = <p>Every run has an artifact. Contact your administrator.</p>;")));
+
+  it("reads .tsx files only", () => passes({ ...screen("const x = <p>Open</p>;"), source: 'const x = { label: "Voyage" };' }));
+
+  it("takes no word from a pack of another kind or from a required pack", async () => {
+    const source = "const x = <p>A voyage</p>;";
+    await refuses(screen(source), key("voyage"));
+    await passes(screen(source, { cinatra: { ...family, kind: "connector" } }));
+    await passes(screen(source, { development: false }));
+  });
+
+  // Every row runs through the whole check. The screen holds each name of the tables and the words that
+  // a careless reading would make of them, so a row without a word passes only if the pack gives none.
+  describe("the words a pack declares", () => {
+    const TYPE = "@example-org/example-pack:";
+    const named = (displayName) => ({ kind: "artifact", displayName });
+    const record = (local) => ({ kind: "artifact", artifact: { objectTypes: [{ type: TYPE + local }] } });
+    const rows = (schema) => ({ kind: "artifact", artifact: { objectTypes: [{ type: `${TYPE}run`, schema }] } });
+    const idKey = (name) => rows({ properties: { [name]: { type: "string" } } });
+    const inner = { properties: { voyageId: { type: "string" } } };
+    const changed = (change) => ({ ...family, artifact: { objectTypes: [{ ...family.artifact.objectTypes[0], ...change }] } });
+    const [NAME, RECORD, NOUN] = ["tide almanac", "shell log", "voyage"];
+
+    const ROWS = [
+      // Read: a display name of ASCII letters with single spaces.
+      ["display name: one word", named("Voyage"), ["voyage"]],
+      ["display name: several words", named("Shell Log"), ["shell log"]],
+      ["display name: capitals", named("CRM"), ["crm"]],
+      ["display name: a capital inside", named("LinkedIn Note"), ["linkedin note"]],
+      ["display name: a plural stays as it is", named("Voyages"), ["voyages"]],
+      // Read: a record name of a-z with single hyphens.
+      ["record name: one word", record("voyage"), ["voyage"]],
+      ["record name: several words", record("shell-log"), ["shell log"]],
+      // Read: a top-level key of a-z and Id.
+      ["Id key", idKey("voyageId"), ["voyage"]],
+      ["one word from two fields", { ...named("Voyage"), ...idKey("voyageId") }, ["voyage"]],
+      ["all three fields", family, [NAME, RECORD, NOUN]],
+
+      // Not read: a display name in another form.
+      ["display name: a digit", named("Voyage 2"), []],
+      ["display name: a hyphen", named("Shell-Log"), []],
+      ["display name: an underscore", named("Shell_Log"), []],
+      ["display name: another sign", named("A/B Voyage"), []],
+      ["display name: an accent in a letter", named("Gr\u00f6\u00dfe"), []],
+      ["display name: an accent apart", named("Vox\u0301"), []],
+      ["display name: an accent alone", named("\u0301 Voyage"), []],
+      ["display name: a letter whose lower case is longer", named("\u0130lan"), []],
+      ["display name: letters of another script", named("\u822a\u6d77\u65e5\u8a8c"), []],
+      ["display name: letters outside the basic plane", named("\u{20bb7}\u91ce\u5bb6"), []],
+      ["display name: two spaces", named("Shell  Log"), []],
+      ["display name: a space at the start", named(" Voyage"), []],
+      ["display name: a space at the end", named("Voyage "), []],
+      ["display name: a line break", named("Shell\nLog"), []],
+      ["display name: empty", named(""), []],
+      ["display name: two letters", named("AB"), []],
+      ["display name: a general word", named("Run"), []],
+      // Not read: a record name in another form.
+      ["record name: a capital", record("Voyage"), []],
+      ["record name: a capital inside", record("shellLog"), []],
+      ["record name: an underscore", record("shell_log"), []],
+      ["record name: two hyphens", record("shell--log"), []],
+      ["record name: a hyphen at the start", record("-voyage"), []],
+      ["record name: a digit", record("web2-log"), []],
+      ["record name: two letters", record("ab"), []],
+      ["record name: a general word", record("artifact"), []],
+      ["type without a record name", changed({ type: "voyage" }), [NAME, NOUN]],
+      // Not read: a key in another form or place.
+      ["Id key: several words", idKey("shellLogId"), []],
+      ["Id key: a capital at the start", idKey("VoyageId"), []],
+      ["Id key: an acronym", idKey("CRMId"), []],
+      ["Id key: ID", idKey("voyageID"), []],
+      ["Id key: an underscore", idKey("voyage_id"), []],
+      ["Id key: a digit", idKey("voyage2Id"), []],
+      ["Id key: an accent", idKey("\u00e9coleId"), []],
+      ["Id key: two letters", idKey("abId"), []],
+      ["Id key: a general word", idKey("runId"), []],
+      ["key without Id", idKey("voyage"), []],
+      ["Id key in a property", rows({ properties: { origin: inner } }), []],
+      ["Id key in items", rows({ items: inner }), []],
+      ["Id key in $defs", rows({ $defs: { origin: inner } }), []],
+      ["Id key in a default", rows({ default: inner }), []],
+      ["Id key in required", rows({ required: ["voyageId"] }), []],
+      // A field of the wrong type gives no word, and the other fields are still read.
+      ["kind of another extension", { ...family, kind: "connector" }, []],
+      ["displayName null", { ...family, displayName: null }, [RECORD, NOUN]],
+      ["artifact null", { ...family, artifact: null }, [NAME]],
+      ["objectTypes an object", { ...family, artifact: { objectTypes: {} } }, [NAME]],
+      ["an entry null", { ...family, artifact: { objectTypes: [null, ...family.artifact.objectTypes] } }, [NAME, RECORD, NOUN]],
+      ["type a number", changed({ type: 7 }), [NAME, NOUN]],
+      ["schema null", changed({ schema: null }), [NAME, RECORD]],
+      ["properties a list", changed({ schema: { properties: ["voyageId"] } }), [NAME, RECORD]],
+    ];
+    const SHOWN = [
+      "Tide almanac", "voyage", "voyages", "shell log", "shell-log", "shell_log", "shelllog", "shell--log", "shell", "log", "logs", "linkedin note",
+      "crm", "voyage 2", "voyage2", "a/b voyage", "a b voyage", "gr\u00f6\u00dfe", "gr", "vox\u0301", "vox", "\u0301 voyage", "\u0130lan", "ilan", "lan",
+      "\u822a\u6d77\u65e5\u8a8c", "\u{20bb7}\u91ce\u5bb6", "web2-log", "web2 log", "web", "ab", "\u00e9cole", "cole", "run", "artifact", "origin",
+    ].join(", ");
+
+    it.each(ROWS)("%s", async (_, cinatra, words) => {
+      const r = await check(screen(`const x = <p>${SHOWN}</p>;`, { cinatra }));
+      expect([...new Set([...text(r).matchAll(/family word :: \S+ :: (.+?) at /gu)].map((match) => match[1]))].sort(), text(r)).toEqual([...words].sort());
+      expect(r.ok, text(r)).toBe(words.length === 0);
+      expect(r.counts?.familyWords, text(r)).toBe(words.length);
+    });
+
+    it("no two rows write the same manifest", () => {
+      const written = ROWS.map(([, cinatra]) => JSON.stringify(cinatra));
+      expect(written.filter((one, index) => written.indexOf(one) !== index)).toEqual([]);
+    });
+
+    it.each([
+      "Artifact", "Run", "Connector", "Thread", "Audit", "Profile", "Recipient", "Body", "Contract", "Screenshot", "Guide", "Post", "Contact", "Company",
+    ])("the general word %s is no family word, and a phrase with it is one", async (word) => {
+      const { declaredFamilyWords } = await import("../lib/family-words.mjs");
+      expect(declaredFamilyWords(named(word))).toEqual([]);
+      expect(declaredFamilyWords(named(`Voyage ${word}`))).toEqual([`voyage ${word.toLowerCase()}`]);
+    });
+  });
+
+  describe("the texts of a screen", () => {
+    const words = ["voyage", "shell log", "voyage log", "copy", "log book"];
+    /** The places of the words in one `.tsx` text, as "word:line". */
+    const found = async (source) => {
+      const { familyReader } = await import("../lib/family-words.mjs");
+      return [...familyReader(new Map(words.map((word) => [word, new Set([PACK])])), new Map())(SCREEN, source)].map(({ value, line }) => `${value}:${line}`);
+    };
+
+    it.each([
+      ["a text between tags", "const x = <p>A voyage</p>;", ["voyage:1"]],
+      ["a fragment", "const x = <>A voyage</>;", ["voyage:1"]],
+      ["an element in a condition", "const x = a ? <p>A voyage</p> : <p>{b && <i>voyage</i>}</p>;", ["voyage:1", "voyage:1"]],
+      ["a text over several lines", "const x = <p>\n  Outgoing\n  voyage emails\n</p>;", ["voyage:3"]],
+      ["Windows line ends", `const x = <p>\r\n${"  a\r\n".repeat(20)}  voyage emails\r\n</p>;`, ["voyage:22"]],
+      ["a line after letters whose lower case is longer", `const x = <p>\n  ${"\u0130".repeat(12)}\n  voyage\n</p>;`, ["voyage:3"]],
+      ["a line after an address", `const x = <p>\n  https://example.com/${"a".repeat(40)}\n  voyage\n</p>;`, ["voyage:3"]],
+      ["a line after an entity", `const x = <p>\n  ${"&rsquo;".repeat(8)}\n  voyage\n</p>;`, ["voyage:3"]],
+      ["a line after a run that touches braces", `const x = <p>{n}\n  ${"a".repeat(40)}\n  voyage\n</p>;`, ["voyage:3"]],
+      ["a line after another text", `const x = <p>${"a".repeat(40)}</p>;\nconst y = <p>\n  voyage</p>;`, ["voyage:3"]],
+      ["an attribute over two lines", 'const x = <input\n  title="Search\n  voyage" />;', ["voyage:3"]],
+      ["an object key on the next line", 'const x = {\n  label:\n    "Voyage" };', ["voyage:3"]],
+      ["an attribute", 'const x = <input placeholder="Search voyage" />;', ["voyage:1"]],
+      ["an attribute with a listed ending", 'const x = <Form submitLabel="Save voyage" />;', ["voyage:1"]],
+      ["an object key", 'const x = [{ label: "Voyage", href: "/x" }];', ["voyage:1"]],
+      ["a quoted object key", "const x = { 'aria-label': 'Voyage' };", ["voyage:1"]],
+      ["any letter case", "const x = <p>VOYAGE, Voyage</p>;", ["voyage:1", "voyage:1"]],
+      ["signs beside a word", "const x = <p>(voyage), voyage's voyage.</p>;", ["voyage:1", "voyage:1", "voyage:1"]],
+      ["a phrase with a hyphen", "const x = <p>The shell-log page</p>;", ["shell log:1"]],
+      ["a phrase over a line break", "const x = <p>The shell\n  log page</p>;", ["shell log:1"]],
+      ["a space before braces", "const x = <p>A voyage {n} voyage</p>;", ["voyage:1", "voyage:1"]],
+      ["a space in braces", 'const x = <p>\n  A voyage{" "}\n  <b>box</b>{" "}\n  voyage\n</p>;', ["voyage:2", "voyage:4"]],
+      ["a word away from the braces", "const x = <p>voyage box{n}box voyage</p>;", ["voyage:1", "voyage:1"]],
+      ["a word beside an entity", "const x = <p>voyage&rsquo;s</p>;", ["voyage:1"]],
+      ["a word beside an address", "const x = <p>voyage me@example.com voyage</p>;", ["voyage:1", "voyage:1"]],
+      ["a word after an emoji", "const x = <p>\u26a0\ufe0fVoyage, \u2709\ufe0fShell log, voyage\u2714\ufe0f</p>;", ["voyage:1", "shell log:1", "voyage:1"]],
+      ["the first of two words that overlap", "const x = <p>A voyage log book</p>;", ["voyage log:1"]],
+      ["the shorter word when the longer one does not go on", "const x = <p>A voyage logger, a shell voyage log</p>;", ["voyage:1", "voyage log:1"]],
+      ["the longer of two words at one start", "const x = <p>A voyage log of a voyage</p>;", ["voyage log:1", "voyage:1"]],
+    ])("reads %s", async (_, source, places) => expect(await found(source)).toEqual(places));
+
+    // Written out, so a name that leaves the list turns its row red.
+    it.each([
+      "title", "subtitle", "heading", "label", "description", "placeholder", "hint", "tooltip", "caption", "blurb", "badge", "message",
+      "text", "body", "error", "alt", "aria-label", "aria-description", "aria-roledescription", "aria-placeholder", "aria-valuetext",
+      "pageTitle", "submitLabel", "emptyDescription", "searchPlaceholder", "errorMessage", "helpText",
+    ])("reads the attribute and the key %s", async (name) => {
+      expect(await found(`const x = <Box ${name}="A voyage" />;`)).toEqual(["voyage:1"]);
+      expect(await found(`const x = { "${name}": "A voyage" };`)).toEqual(["voyage:1"]);
+    });
+    it.each(["name", "value", "href", "className", "reason", "titles", "labelled", "Titled"])("does not read the attribute and the key %s", async (name) => {
+      expect(await found(`const x = <Box ${name}="A voyage" />;`)).toEqual([]);
+      expect(await found(`const x = { ${name}: "A voyage" };`)).toEqual([]);
+    });
+
+    it.each([
+      ["a longer word", "const x = <p>Voyager, prevoyage, voyage_id, voyage2</p>;"],
+      ["a word that an accent or a letter of another script continues", "const x = <p>voyage\u0301, \u00e9voyage, voyage\u00e9, voyage\u822a</p>;"],
+      ["another form of the word", "const x = <p>All voyages</p>;"],
+      ["another name", 'const x = <p className="voyage" id="voyage" />;'],
+      ["another key", 'const x = { kind: "voyage", [label]: "voyage" };'],
+      ["an address", 'const x = <input placeholder="https://example.com/voyage" />;'],
+      ["a handle and a package name", "const x = <p>@voyage @example/voyage-tool voyage@example.com</p>;"],
+      ["a name put together after @", "const x = <p>@{scope}/voyage and @{scope}-voyage</p>;"],
+      ["an address put together", "const x = <p>https://{host}/voyage</p>;"],
+      ["a run before braces", "const x = <p>A voyage{ending}</p>;"],
+      ["a run before braces on the next line", "const x = <p>\n  A voyage\n  {ending}\n</p>;"],
+      ["a run after braces on the line before", "const x = <p>\n  {prefix}\n  voyage\n</p>;"],
+      ["a run beside braces, with old line ends", "const x = <p>\r  A voyage\r  {ending}\r  voyage\r</p>;"],
+      ["a run beside a comment in braces", "const x = <p>voyage{/* a */}</p>;"],
+      ["an entity", "const x = <p>&copy; 2026</p>;"],
+      ["a phrase over an entity", "const x = <p>Shell&nbsp;log</p>;"],
+      ["a phrase over another sign", "const x = <p>Shell - log, shell--log, shell, log, shell\u2011log, shell\u2013log</p>;"],
+      ["a phrase over an address", "const x = <p>Shell @example/pack log, shell https://example.com log</p>;"],
+      ["a phrase over braces", 'const x = <p>Shell {n} log, shell{" "}log</p>;'],
+      ["a phrase over an element", "const x = <p>Shell <br /> log</p>;"],
+      ["a string in braces", 'const x = <p title={"voyage"}>{"voyage"}</p>;'],
+      ["a template", "const x = <p title={`voyage`}>{`voyage`}</p>;"],
+      ["a template as the value of a key", "const x = { label: `voyage` };"],
+      ["joined strings", 'const x = { label: "A " + "voyage" };'],
+      ["a value with as or in parentheses", 'const x = { label: "voyage" as const, title: ("voyage") };'],
+      ["a condition", 'const x = <p title={a ? "voyage" : "box"}>{a && "voyage"}</p>;'],
+      ["a style sheet and a script", "const x = <><style>voyage</style><script>voyage</script></>;"],
+      ["a comment", "const x = <p>{/* voyage */}Open</p>; // voyage"],
+    ])("does not read %s", async (_, source) => expect(await found(source)).toEqual([]));
+  });
+
+  describe("recorded list", () => {
+    const held = "const x = <p>A voyage</p>;";
+    const base = (source, entries = []) => ({ [JOBS]: jobs(), [GATE]: "// fixture", [LIST]: list(entries), [FILE]: code(), [SCREEN]: source });
+
+    it("holds the exact count", async () => {
+      await passes(screen(held, { entries: [item("voyage")] }));
+      await refuses(screen("const x = <p>A voyage, a voyage</p>;", { entries: [item("voyage")] }), "count 1 -> 2");
+      await refuses(screen("const x = <p>Open</p>;", { entries: [item("voyage")] }), "a listed value is gone");
+    });
+
+    it("refuses a new entry and a higher count against the base", async () => {
+      const unchanged = { change: "unchanged" };
+      await refuses(screen(held, { ...unchanged, entries: [item("voyage")], base: base("const x = 1;") }), `${key("voyage")} (new)`);
+      const two = "const x = <p>A voyage, a voyage</p>;";
+      await refuses(screen(two, { ...unchanged, entries: [item("voyage", 2)], base: base(held, [item("voyage")]) }), "(count 1 -> 2)");
+    });
+
+    it("accepts an entry when a moved pin declares a word that core already held", async () => {
+      await passes(screen(held, { entries: [item("voyage")], base: base(held), previous: unrelated }));
+      await refuses(screen(held, { entries: [item("voyage")], base: base("const x = 1;"), previous: unrelated }), `${key("voyage")} (new)`);
+    });
+
+    it("refuses a new entry when the base file does not parse", () =>
+      refuses(screen(held, { entries: [item("voyage")], base: base(`${held} const y =`), previous: unrelated }), `${key("voyage")} (new)`));
+
+    it("keeps the entry after the declaration leaves until core drops the word", async () => {
+      const options = { cinatra: unrelated, previous: family, base: base(held, [item("voyage")]) };
+      await passes(screen(held, { ...options, entries: [item("voyage")] }));
+      await refuses(screen(held, options), `${key("voyage")}. The base records this value`);
+      await passes(screen("const x = <p>Open</p>;", options));
+    });
+  });
+
+  it("gives every general word a reason", async () => {
+    const { GENERAL_WORDS } = await import("../lib/family-words.mjs");
+    expect(GENERAL_WORDS.filter(({ word, reason }) => !word || !reason)).toEqual([]);
+    expect(new Set(GENERAL_WORDS.map(({ word }) => word)).size).toBe(GENERAL_WORDS.length);
+  });
+});
+
 describe("tool prefixes", () => {
   it.each([
     [row(TOOL, "passthrough"), false],
@@ -658,7 +925,7 @@ it.each([
 });
 
 describe("reading errors", () => {
-  it.each([undefined, 1, 2, 3, 5])("refuses head stage %s", (stage) =>
+  it.each([undefined, 1, 2, 3, 4, 6])("refuses head stage %s", (stage) =>
     refuses({ files: { [LIST]: { stage, entries: [] } } }, "is not well formed: stage"));
 
   it("refuses malformed entries", () =>
@@ -734,7 +1001,7 @@ describe("against the base branch", () => {
     expect(r.counts.skillNames).toBe(0);
   });
 
-  it.each([undefined, 1, 2, 3])("compares no entry with a base list of stage %s", async (stage) => {
+  it.each([undefined, 1, 2, 3, 4])("compares no entry with a base list of stage %s", async (stage) => {
     const source = code(SKILL, MODEL, MODEL);
     const base = { ...floor(source), [LIST]: { stage, entries: [entry()] } };
     const r = await check({ base, source, entries: [skill, entry(2)], change: "unchanged" });
@@ -746,7 +1013,7 @@ describe("against the base branch", () => {
     refuses({ base: { ...floor(head.source), [LIST]: { stage: 2, entries: [] } }, source: head.source }, `${MODEL} at ${FILE}:1`));
 
   it.each([
-    ["of a later stage", { stage: 5, entries: [] }, "stage must be"],
+    ["of a later stage", { stage: 6, entries: [] }, "stage must be"],
     ["of this stage with a bad entry", list([entry(0)]), "positive whole count"],
   ])("refuses a base list %s", (_, doc, message) =>
     refuses({ base: { [LIST]: doc } }, message));
@@ -782,6 +1049,10 @@ describe("against the base branch", () => {
     await passes({ ...options, entries: [item] });
     await refuses(options, `${value}. The base records this value`);
   });
+
+  it("refuses a new skill entry when the base file does not parse", () =>
+    refuses({ base: floor(`${sourceSkill} const y =`), source: sourceSkill, entries: [skill], change: "moved" },
+      `skill name :: ${FILE} :: ${SKILL} (new)`));
 
   it("does not take a name that a substitution touches at the base for a whole skill name", () =>
     refuses({ base: floor("const x = `" + SKILL + "${a}`;"), source: sourceSkill, entries: [skill], change: "moved" },
