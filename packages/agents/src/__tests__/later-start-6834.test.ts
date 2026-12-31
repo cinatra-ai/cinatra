@@ -314,6 +314,19 @@ describe("a call whose key already names a run", () => {
     expect(h.steps).toEqual([]);
   });
 
+  it("counts the places a scope limit is within, in any order (cinatra#7659)", async () => {
+    const person = (...within: object[]) => [{ tier: "user", id: "user-1", within }, { tier: "organization", id: "org-1" }];
+    const [one, two] = [{ tier: "team", id: "team-1" }, { tier: "team", id: "team-2" }];
+    h.trigger = trigger();
+    h.ceiling.mockImplementation(async () => JSON.stringify(person(one, two)));
+    h.row = row({ status: "armed", oboCeiling: person(two, one) });
+    expect((await repeat()).error).toBeUndefined();
+    for (const within of [[], [one], [two]]) {
+      h.row = row({ status: "armed", oboCeiling: person(...within) });
+      expect(await repeat()).toMatchObject({ code: "AGENT_RUN_START_KEY_OTHER_SCOPE" });
+    }
+  });
+
   it("is refused without a word about the run when the run or the scope limit cannot be read", async () => {
     const refused = { code: "AGENT_RUN_START_KEY_NOT_COMPARED", error: "This key already names a run that could not be compared with this call. Nothing was started or changed." };
     h.row = row({ status: "armed" });

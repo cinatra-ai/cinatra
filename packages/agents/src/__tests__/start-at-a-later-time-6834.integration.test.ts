@@ -177,6 +177,8 @@ afterAll(async () => {
   await sql(`DELETE FROM "${SCHEMA}"."agent_templates" WHERE org_id = $1`, [ORG]);
   await sql(`DELETE FROM "${SCHEMA}"."project_access" WHERE project_id = ANY($1)`, [[PROJECT, OTHER_PROJECT]]);
   await sql(`DELETE FROM "${SCHEMA}"."projects" WHERE organization_id = $1`, [ORG]);
+  await sql(`DELETE FROM public."teamMember" WHERE "userId" = $1`, [PERSON]);
+  await sql(`DELETE FROM public."team" WHERE "organizationId" = $1`, [ORG]);
   await sql(`DELETE FROM public."organization" WHERE id = $1`, [ORG]);
   await sql(`DELETE FROM public."user" WHERE id = $1`, [PERSON]);
 });
@@ -199,7 +201,7 @@ beforeEach(async () => {
   if (hasDb) await grantProject();
 });
 
-async function makeTemplate(packageName: string): Promise<string> {
+async function makeTemplate(packageName: string, owner: object = {}): Promise<string> {
   const { createAgentTemplate } = await import("../store");
   const id = `t_${randomUUID()}`;
   await createAgentTemplate({
@@ -211,6 +213,7 @@ async function makeTemplate(packageName: string): Promise<string> {
     inputSchema: {},
     approvalPolicy: { steps: [] },
     orgId: ORG,
+    ...owner,
   } as never);
   return id;
 }
@@ -415,6 +418,25 @@ describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinat
     await reach(t0 + 3 * HOUR);
     expect(h.executed).toEqual([first.runId, second.runId]);
   }, 120_000);
+
+  it("a personal run starts the agent of a team later: the new run stores both places, and the repeat finds it (cinatra#7659)", async () => {
+    const team = `team-later-start-${SUITE}`;
+    await sql(`INSERT INTO public."team" (id, name, slug, "organizationId", "createdAt") VALUES ($1, $1, $1, $2, now())`, [team, ORG]);
+    await sql(`INSERT INTO public."teamMember" (id, "teamId", "userId", "createdAt", role) VALUES ($1, $1, $2, now(), 'member')`, [team, PERSON]);
+    await import("@/lib/authz/owner-containment-resolver");
+    const packageName = `${LATER_AGENT}-of-a-team`;
+    await makeTemplate(packageName, { ownerLevel: "team", ownerId: team });
+    const starter = await makeStarter(null);
+    await sql(`UPDATE "${SCHEMA}"."agent_runs" SET obo_ceiling = $2 WHERE id = $1`, [starter, JSON.stringify([{ tier: "user", id: PERSON }, { tier: "organization", id: ORG }])]);
+    const call = { packageName, startAt: iso(Date.now() + HOUR), key: `${starter}:task` };
+    const made = await start(starter, call);
+    expect(made).toMatchObject({ status: "armed" });
+    const place = [{ tier: "user", id: PERSON, within: [{ tier: "team", id: team }] }, { tier: "organization", id: ORG }];
+    const stored = (await runOf(made.runId!)).oboCeiling;
+    expect(stored).toHaveLength(2);
+    expect(stored).toEqual(expect.arrayContaining(place));
+    expect(await start(starter, call)).toMatchObject({ runId: made.runId, alreadyStarted: true });
+  }, 60_000);
 
   // The stored run is read here by the port's own default read; the records are stand-ins.
   it("each later run reads the record of its starter that its inputs name, and not the other run's", async () => {

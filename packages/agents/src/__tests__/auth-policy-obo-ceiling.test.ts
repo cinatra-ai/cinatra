@@ -9,6 +9,7 @@
  * (no `oboCeiling` field) is skipped; a real run with a corrupt (null) chain
  * fails closed.
  */
+// red-first-expect: promise resolved "undefined" instead of rejecting
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 import * as authz from "@/lib/authz";
@@ -75,6 +76,20 @@ describe("enforceRunAccess — OBO scope-ceiling (W2/#1051)", () => {
     await expect(
       enforceRunAccess(run, oboActor(teamChain), "read"),
     ).rejects.toMatchObject({ statusCode: 403, reason: "forbidden" });
+  });
+
+  it("a personal run narrowed from a team may not see a personal run of the same person that is not (cinatra#7659)", async () => {
+    const confined: OboCeilingChain = [
+      { tier: "user", id: U, within: [{ tier: "team", id: TEAM }] },
+      { tier: "organization", id: ORG },
+    ];
+    const run = { id: "r1", runBy: U, orgId: ORG, oboCeiling: userChain };
+    await expect(
+      enforceRunAccess(run, oboActor(confined), "read"),
+    ).rejects.toMatchObject({ statusCode: 403, reason: "forbidden" });
+    await expect(
+      enforceRunAccess({ ...run, oboCeiling: confined }, oboActor(confined), "read"),
+    ).resolves.toBeUndefined();
   });
 
   it("fails closed on a real run whose persisted chain is corrupt (null)", async () => {

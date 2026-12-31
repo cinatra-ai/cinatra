@@ -26,7 +26,7 @@ import {
   type ExecutionSurface,
 } from "@cinatra-ai/llm/execution-plane";
 import { ExecutionVoucherVerifier, commandDigest } from "@cinatra-ai/execution-plane";
-import type { OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
+import { composeOboCeilingChain, type OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
 
 import {
   createCommandVoucherMinter,
@@ -197,6 +197,21 @@ describe("the OBO ceiling gate — re-derive + CONTAINMENT compare", () => {
       }),
     });
     expect((await mint(request())).ok).toBe(true);
+  });
+
+  it("mints for the agent of a team that a personal run started, and not for the agent of another team (cinatra#7659)", async () => {
+    const person = { tier: "user" as const, id: "u1" };
+    const team = { tier: "team" as const, id: "t1" };
+    const floor = { tier: "organization" as const, id: "org-1" };
+    const composed = composeOboCeilingChain([person, floor], [team, floor], [{ narrower: person, wider: team }]);
+    if (!composed.ok) throw new Error(composed.reason);
+    const mintFor = async (ownerId: string) =>
+      harness({
+        readRun: async () => ({ ...RUN, oboCeiling: composed.chain }),
+        readTemplate: async () => ({ ownerLevel: "team", ownerId }),
+      }).mint(request());
+    expect(await mintFor("t1")).toMatchObject({ ok: true });
+    expect(await mintFor("t2")).toMatchObject({ ok: false, reason: "obo_ceiling_mismatch" });
   });
 
   it("DENIES a MISSING persisted chain on surface=agent_run", async () => {

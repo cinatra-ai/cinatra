@@ -718,5 +718,9 @@ describe("the start key helpers", () => {
     expect(key([org, team("a"), org])).toBe(base);
     for (const other of [[team("b"), org], [org], null]) expect(key(other)).not.toBe(base);
     expect(key(undefined)).toBe(key(null));
+    // The runs above count too: one person, started under two teams, has two keys.
+    const person = (...within: Array<ReturnType<typeof team>>) => [{ tier: "user", id: "u", within } as const, org];
+    expect(key(person(team("a"), team("b")))).toBe(key(person(team("b"), team("a"))));
+    expect(new Set([person(), person(team("a")), person(team("b")), person(team("a"), team("b"))].map(key)).size).toBe(4);
   });
 });

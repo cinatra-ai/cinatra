@@ -208,7 +208,7 @@ describe("deriveRunOboCeilingJson — child-run composition (W5)", () => {
     const chain = parse(json)!;
     expect(chain).toEqual(
       expect.arrayContaining([
-        { tier: "user", id: "u1" },
+        { tier: "user", id: "u1", within: [{ tier: "team", id: "t1" }] },
         { tier: "organization", id: ORG },
       ]),
     );
@@ -248,7 +248,7 @@ describe("deriveRunOboCeilingJson — child-run composition (W5)", () => {
       expect(resolver).toHaveBeenCalledOnce();
       expect(chain).toEqual(
         expect.arrayContaining([
-          { tier: "user", id: "u1" },
+          { tier: "user", id: "u1", within: [{ tier: "team", id: "t1" }] },
           { tier: "organization", id: ORG },
         ]),
       );
