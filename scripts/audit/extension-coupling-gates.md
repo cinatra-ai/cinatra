@@ -1929,10 +1929,11 @@ when the installation learns the form (cinatra#1876).
 **What the import of an agent file asks of the license** (cinatra#7704,
 `packages/extensions/check/src/license-entry.mjs`). The check asks the functions that the
 import asks (`detectSpdxLicense`), for a package of kind `agent`:
-`manifest.license-entry-refused` for a `license` entry that names no license, is longer
-than 255 bytes, or holds `UNLICENSED` or `SEE LICENSE IN` among other words;
+`manifest.license-entry-refused` for a `license` entry that the import refuses and the
+older license rules let through: longer than 255 bytes, `UNLICENSED` or
+`SEE LICENSE IN` among other words, or a name of letters nobody sees;
 `manifest.license-missing` for a package that names its license only in the old field
-`licenses` and has no SPDX header in a license file; `manifest.license-file-missing` where
+`licenses` and has no SPDX header the import accepts in a license file; `manifest.license-file-missing` where
 the text the entry points at is not a file the import reads. A package of another kind is
 judged as before, because no install road judges its entry. A package without any license
 field is reported by the check also where the import would take an SPDX header.
@@ -1944,8 +1945,9 @@ which slot of the agent satisfies a slot of an agent it embeds. An installation 
 line that does not fit (`checkParentSatisfiedContextSlots`, called by
 `src/lib/extension-install-pipeline.ts`); the check calls the same function and says
 `manifest.context-slot-fit` for each conflict. The gate of an installation only warns of
-it, because the pipeline refuses it itself. The lines of a package with a wrong slot list
-are not judged: the list has its own finding.
+it, because the pipeline refuses it itself. The import of an agent file does not run this
+gate. The lines of a package with a wrong slot list are not judged: the list has its own
+finding.
 
 **Stated limits.**
 
