@@ -193,6 +193,18 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
       expect(audit).not.toHaveBeenCalled();
     });
 
+    it("tells everyone that a name is required when none is given", async () => {
+      await seed();
+      for (const person of Object.keys(users) as Person[]) {
+        for (const extra of [{}, { orgId: undefined }]) {
+          expect(await call(tool, person, { packageSlug: "" }, extra)).toEqual(says(tool, tool === "agent_source_read"
+            ? "packageSlug is required." : "content (JSON string) or packageSlug is required."));
+        }
+      }
+      expect(disk.looks).toEqual([]);
+      expect(audit).not.toHaveBeenCalled();
+    });
+
     const noOrganization = says(tool, "Active organization required.");
     const limited = { oboCeiling: [{ tier: "organization", id: org }] };
     it.each([
