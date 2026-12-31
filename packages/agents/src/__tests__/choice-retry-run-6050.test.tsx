@@ -691,6 +691,12 @@ describe("cinatra#7457: reading an empty list again", () => {
     { what: "a title of 2001 characters", candidates: [swan, { id: "q-3", title: "q".repeat(2001) }] },
     { what: "a detail of 2001 characters", candidates: [{ ...swan, detail: "q".repeat(2001) }] },
     { what: "more bytes than one frame holds", candidates: swans(181).map((quill, i) => (i === 0 ? quill : { ...quill, title: "\u20ac".repeat(2000) })) },
+    { what: "201 rows and one id twice", candidates: [...swans(200), swan] },
+    { what: "201 rows and a row that is no object", candidates: [...swans(200), "Quill"] },
+    { what: "201 rows and a row id that is no text", candidates: [...swans(200), { id: 7, title: "Quill" }] },
+    { what: "201 rows and a title that is no text", candidates: [...swans(200), { id: "q-999", title: 7 }] },
+    { what: "201 rows and a detail that is no text", candidates: [...swans(200), { id: "q-999", title: "Quill", detail: 7 }] },
+    { what: "one id twice", candidates: [swan, swan] },
   ])("a list with $what shows the failed read, takes no pick and can be read again", async ({ candidates }) => {
     await pause([{ candidates }]);
     open();
