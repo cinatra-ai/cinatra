@@ -652,6 +652,7 @@ describe("the card's answer (cinatra#4758)", () => {
 
 // cinatra#7458: what a prompt window's assistant is told of the publish step. Unlike the card, which draws nothing when
 // it cannot be read, this read tells "does not wait there" (null) apart from "cannot be told" (it throws).
+// red-first-expect: readPublishStepWait is not a function
 describe("whether a run waits at its publish card, for one reader", () => {
   const wait = (run: Record<string, unknown> = {}) => readPublishStepWait({ ...RUN, ...run } as unknown as Run, WHO);
   const released = () => decision({ status: "released", decidedBy: "user-b", gateTaskId: "task-1" });
