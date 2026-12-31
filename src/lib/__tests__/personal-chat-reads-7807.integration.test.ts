@@ -512,11 +512,11 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
   }
   const replacements: Replacement[] = ["another person's", "a team's, without an owner", "the same person's, in another organization"];
 
-  /** A chat of the owner with one turn of a run, and the request that resumes that run's stream. */
-  async function runInOwnChat() {
+  /** A chat (the owner's own, unless said otherwise) with one turn of a run, and the request that resumes that run's stream. */
+  async function runInChat(owned: Owned = ownedBy("personal")) {
     const id = randomUUID();
     const runId = `run-${id}`;
-    await write(id, "original", ownedBy("personal"));
+    await write(id, "original", owned);
     await db.query(
       `INSERT INTO "${schema}".assistant_turns (id, thread_id, run_id, role) VALUES ($1, $2, $1, 'assistant')`,
       [runId, id],
@@ -527,45 +527,55 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     return { id, resume };
   }
 
-  it("the owner resumes a run of the own chat, and another person does not", async () => {
-    const { resume } = await runInOwnChat();
+  it("the owner resumes a run of the own chat in one database step, and another person does not", async () => {
+    const { resume } = await runInChat();
     signIn("owner");
+    between.calls = 0;
+    between.at = 0;
     expect((await resume()).status).toBe(200);
+    expect(between.calls).toBe(1);
     signIn("member");
     expect((await resume()).status).toBe(404);
   });
 
-  it.each([1, 2])(
-    "a person gets no stream of a run when its chat is replaced by their own in front of step %s of the request",
-    async (step) => {
-      const { id, resume } = await runInOwnChat();
-      const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
-      signIn("member");
-      between.calls = 0;
-      between.at = step;
-      between.meanwhile = () => {
-        runPostgresQueriesSync({
-          connectionString: DB_URL,
-          queries: [{ text: `DELETE FROM "${schema}".assistant_threads WHERE id = $1`, values: [id] }],
-        });
-        writeNow(id, "replacement", { ownerUserId: idOf("member") });
-      };
-      try {
-        expect((await resume()).status).toBe(404);
-      } finally {
-        between.meanwhile = null;
-      }
-    },
-  );
+  it.each([
+    { whose: "the team of the reader's organization", owned: { teamId: team }, status: 200 },
+    { whose: "a team of another organization", owned: { teamId: teamElsewhere }, status: 404 },
+  ])("a member who resumes a run in a chat of $whose gets $status", async ({ owned, status }) => {
+    const { resume } = await runInChat(owned);
+    signIn("member");
+    expect((await resume()).status).toBe(status);
+  });
+
+  it("a person gets no stream of a run when its chat is replaced by their own in front of the request's database step", async () => {
+    const { id, resume } = await runInChat();
+    const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
+    signIn("member");
+    between.calls = 0;
+    between.at = 1;
+    between.meanwhile = () => {
+      runPostgresQueriesSync({
+        connectionString: DB_URL,
+        queries: [{ text: `DELETE FROM "${schema}".assistant_threads WHERE id = $1`, values: [id] }],
+      });
+      writeNow(id, "replacement", { ownerUserId: idOf("member") });
+    };
+    try {
+      expect((await resume()).status).toBe(404);
+      expect(between.meanwhile).toBeNull();
+    } finally {
+      between.meanwhile = null;
+    }
+  });
 
   it("a save writes nothing when its chat gets a team inside the request, with nothing else changed", async () => {
     const http = await import("@/lib/assistant-thread-http");
     const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
     const { reconstructThreadPayload } = await import("@/lib/assistant-thread-store");
     signIn("owner");
-    for (const save of [
-      (id: string) => http.handleSaveAssistantThread(saveOf(id)),
-      (id: string) => http.handleSaveAssistantThreadForWidget(saveOf(id), { userId: idOf("owner"), orgId: org }),
+    for (const { save, status } of [
+      { save: (id: string) => http.handleSaveAssistantThread(saveOf(id)), status: 403 },
+      { save: (id: string) => http.handleSaveAssistantThreadForWidget(saveOf(id), { userId: idOf("owner"), orgId: org }), status: 404 },
     ]) {
       const id = randomUUID();
       await write(id, "original", ownedBy("personal"));
@@ -577,7 +587,7 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
         });
         changed = reconstructThreadPayload(id);
       };
-      expect([403, 404]).toContain((await save(id)).status);
+      expect((await save(id)).status).toBe(status);
       expect(changed).not.toBeNull();
       expect(reconstructThreadPayload(id)).toEqual(changed);
     }
@@ -620,6 +630,31 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
         ownerUserId: idOf("owner"), title: "theirs, again", messages: [{ id: "typed", content: "typed again" }],
       });
     }
+  });
+
+  it("a member's save of a team chat lands, and the chat stays the team's", async () => {
+    const id = randomUUID();
+    await write(id, "original", ownedBy("team"));
+    const http = await import("@/lib/assistant-thread-http");
+    const { reconstructThreadPayload } = await import("@/lib/assistant-thread-store");
+    signIn("member");
+    expect((await http.handleSaveAssistantThread(saveOf(id))).status).toBe(200);
+    const stored = reconstructThreadPayload(id);
+    expect(stored).toMatchObject({ teamId: team, title: "theirs" });
+    expect(stored?.ownerUserId ?? null).toBeNull();
+    expect(stored?.messages).toEqual(expect.arrayContaining([expect.objectContaining({ id: "typed" })]));
+  });
+
+  it("a widget's save of the owner's own chat lands", async () => {
+    const id = randomUUID();
+    await write(id, "original", ownedBy("personal"));
+    const http = await import("@/lib/assistant-thread-http");
+    const { reconstructThreadPayload } = await import("@/lib/assistant-thread-store");
+    const response = await http.handleSaveAssistantThreadForWidget(saveOf(id), { userId: idOf("owner"), orgId: org });
+    expect(response.status).toBe(200);
+    const stored = reconstructThreadPayload(id);
+    expect(stored).toMatchObject({ ownerUserId: idOf("owner"), title: "theirs" });
+    expect(stored?.messages).toEqual(expect.arrayContaining([expect.objectContaining({ id: "typed" })]));
   });
 
   it("the read for a reader and the plain reconstruction give the same payload of a personal chat", async () => {

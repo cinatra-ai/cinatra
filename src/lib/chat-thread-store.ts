@@ -52,17 +52,18 @@ export type ChatThreadAccessInputs = {
 };
 
 /**
- * Tenant-safe single-thread loader for the route that resumes a run's stream.
- * The thread read itself decides on the row it reads (`assistant-thread-read.ts`).
+ * Tenant-safe single-thread loader for the chat actions that rename a chat and
+ * pause an assistant in it. The thread read itself decides on the row it reads
+ * (`assistant-thread-read.ts`).
  *
  * Fetches the payload and, only on the branch that needs it, resolves the
  * actor's membership in the team's owning org, returning the raw inputs. The
  * pure decision itself lives in `evaluateChatThreadAccess`
- * (src/lib/chat-thread-access.ts); the route applies it (which keeps the
+ * (src/lib/chat-thread-access.ts); the caller applies it (which keeps the
  * decision helper unit-testable without a database).
  *
  * Returns `null` only when the row does not exist; access is decided by the
- * caller so a denial can be surfaced as a 404 (existence not disclosed).
+ * caller, so a chat it may not use and a missing one get the same answer.
  */
 export function loadChatThreadForActorAccess(input: {
   threadId: string;

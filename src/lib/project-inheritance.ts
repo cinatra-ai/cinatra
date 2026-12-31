@@ -832,12 +832,6 @@ WHERE id = $1`,
 // id set directly from the mirror's owner_user_id + origin axes), closing the
 // cross-tenant global-wipe vuln — a set-form mirror arm is no longer meaningful.
 
-/**
- * One-call composition of the full P2b mirror for a legacy thread write: the
- * assistant_threads upsert followed by the assistant_turns reconcile pair,
- * with the org anchor resolved centrally (resolveAssistantMirrorOrgId).
- * database.ts spreads the result into the legacy upsert's transaction.
- */
 /** What the database says when the row a save would replace is another one. */
 export const THREAD_OWNER_CHANGED = "chat-owner-changed";
 
@@ -875,6 +869,12 @@ SELECT CAST(CASE WHEN EXISTS (SELECT 1 FROM written) THEN '1' ELSE '${THREAD_OWN
   };
 }
 
+/**
+ * One-call composition of the full P2b mirror for a legacy thread write: the
+ * assistant_threads upsert followed by the assistant_turns reconcile pair,
+ * with the org anchor resolved centrally (resolveAssistantMirrorOrgId).
+ * database.ts spreads the result into the legacy upsert's transaction.
+ */
 export function buildAssistantThreadMirrorQueries(args: {
   schemaName: string;
   thread: { id: string } & Record<string, unknown>;

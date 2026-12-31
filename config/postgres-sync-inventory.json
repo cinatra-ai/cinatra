@@ -169,7 +169,7 @@
     },
     {
       "file": "src/lib/assistant-thread-store.ts",
-      "calls": 28
+      "calls": 29
     },
     {
       "file": "src/lib/boot/phases/artifact-data-root-guard.ts",
