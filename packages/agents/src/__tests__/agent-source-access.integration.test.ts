@@ -444,6 +444,15 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("the source tools ask who may s
       }
     });
 
+    it("the list names a folder without package.json by its place, not by what its text claims", async () => {
+      await withoutAgent();
+      await rm(place("planner", "package.json"));
+      const claimed = (await other()).name;
+      await writeFile(place("planner", ...oas), JSON.stringify({ ...contentOf(full), packageName: claimed, metadata: { cinatra: { packageName: claimed } } }));
+      const list = await call("agent_source_list", "platformAdmin") as { items: { packageName: string; path: string }[] };
+      expect(list.items.filter(item => item.path.includes("planner")).map(item => item.packageName)).toEqual([full]);
+    });
+
     it("a folder without package.json is not for a run of an administrator that is limited to a scope", async () => {
       await withAgent();
       await rm(place("planner", "package.json"));

@@ -2576,8 +2576,8 @@ async function handleAgentBuilderGitList(
       const cinatra = (content.metadata as Record<string, unknown> | undefined)?.cinatra as Record<string, unknown> | undefined;
       items.push({
         path: relative(process.cwd(), source.definitionPath),
-        // The name the check was asked about; a folder without a package.json has only what its text says.
-        packageName: found.name ?? cinatra?.packageName ?? content.packageName ?? null,
+        // The name the folder stands for, which is the one that was checked; never one the text claims.
+        packageName: `@${relative(root, found.dir)}`,
         packageVersion: cinatra?.packageVersion ?? content.packageVersion ?? text(manifest.version),
         name: content.name ?? null,
         description: (content.description as string | null | undefined) || text(manifest.description),
