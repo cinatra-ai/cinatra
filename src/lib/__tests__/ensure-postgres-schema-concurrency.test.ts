@@ -39,8 +39,10 @@ vi.mock("server-only", () => ({}));
 
 type Input = { queries: Array<{ text: string }> };
 /** Whether the database answers that it is up to date (cinatra#9008). */
-const answer = (current: boolean) => ({ queries }: Input) =>
-  queries.map(({ text }) => ({ rows: text.includes("obj_description") ? [{ current }] : [] }));
+const answer = (current: boolean) => ({ queries }: Input): unknown[] => {
+  if (!current && queries.some(({ text }) => text.includes("$ask$"))) throw new Error("cinatra-schema-setup: not up to date");
+  return queries.map(() => ({ rows: [] }));
+};
 const mockRunPostgresQueriesSync = vi.fn(answer(false));
 /** The statements of each send. */
 const sent = () => mockRunPostgresQueriesSync.mock.calls.map(([{ queries }]) => queries.map(({ text }) => text));
@@ -123,19 +125,20 @@ describe("ensurePostgresSchema concurrency guard (cold-boot regression)", () => 
     ensurePostgresSchema(); // sees sentinel → skips
     ensurePostgresSchema(); // sees in-memory flag → skips immediately
 
-    // The question, and then the list under the lock, with the hash taken away first and written last.
-    expect(sent()).toEqual([
-      [expect.stringContaining("obj_description")],
-      [
-        expect.stringContaining("pg_advisory_lock"),
-        expect.stringMatching(/COMMENT ON SCHEMA "cinatra" IS NULL/),
-        "CREATE SCHEMA IF NOT EXISTS cinatra",
-        expect.stringContaining("UPDATE t SET slug"),
-        expect.stringContaining("DO $$ BEGIN UPDATE"),
-        expect.stringContaining("VALIDATE CONSTRAINT"),
-        expect.stringMatching(/COMMENT ON SCHEMA "cinatra" IS 'cinatra-schema-setup:[0-9a-f]{64}'/),
-      ],
+    // The question under the lock, and then the list under it, with the record taken away first and written last.
+    const [asked, ran, ...more] = sent();
+    expect(asked.slice(0, 2)).toEqual([expect.stringContaining("pg_advisory_lock"), expect.stringContaining("$ask$")]);
+    expect(ran).toEqual([
+      expect.stringContaining("pg_advisory_lock"),
+      expect.stringContaining("DELETE FROM \"cinatra\".\"schema_setup\""),
+      "CREATE SCHEMA IF NOT EXISTS cinatra",
+      expect.stringContaining("UPDATE t SET slug"),
+      expect.stringContaining("DO $$ BEGIN UPDATE"),
+      expect.stringContaining("VALIDATE CONSTRAINT"),
+      expect.stringContaining("CREATE TABLE IF NOT EXISTS \"cinatra\".\"schema_setup\""),
+      expect.stringContaining("INSERT INTO \"cinatra\".\"schema_setup\""),
     ]);
+    expect(more).toEqual([]);
   });
 
   it("sends only the statements that change rows when the database is up to date", async () => {
@@ -145,9 +148,9 @@ describe("ensurePostgresSchema concurrency guard (cold-boot regression)", () => 
     ensurePostgresSchema();
 
     expect(sent()).toEqual([
-      [expect.stringContaining("obj_description")],
       [
         expect.stringContaining("pg_advisory_lock"),
+        expect.stringContaining("$ask$"),
         expect.stringContaining("UPDATE t SET slug"),
         expect.stringContaining("DO $$ BEGIN UPDATE"),
       ],
@@ -193,7 +196,7 @@ describe("ensurePostgresSchema concurrency guard (cold-boot regression)", () => 
     // "in-flight sentinel" design which had to explicitly unlink the
     // sentinel on failure.
 
-    mockRunPostgresQueriesSync.mockImplementationOnce(answer(false)).mockImplementationOnce(() => {
+    mockRunPostgresQueriesSync.mockImplementationOnce(answer(false)).mockImplementationOnce((): unknown[] => {
       throw new Error("simulated DDL failure");
     });
 
@@ -210,7 +213,7 @@ describe("ensurePostgresSchema concurrency guard (cold-boot regression)", () => 
 
     ensurePostgresSchema();
     // Twice the question and twice the list.
-    expect(sent().map((texts) => texts.length)).toEqual([1, 7, 1, 7]);
+    expect(sent().map((texts) => texts.length)).toEqual([4, 8, 4, 8]);
   });
 
   it("rejects a stale done-marker from a recycled PID and refreshes mtime after re-running DDL", async () => {
@@ -235,7 +238,7 @@ describe("ensurePostgresSchema concurrency guard (cold-boot regression)", () => 
     ensurePostgresSchema();
 
     // DDL must have run (stale marker was rejected by the freshness check), after the question.
-    expect(sent().map((texts) => texts.length)).toEqual([1, 7]);
+    expect(sent().map((texts) => texts.length)).toEqual([4, 8]);
 
     // Marker mtime must be REFRESHED so sibling threads now pass the
     // freshness check on the fast path.

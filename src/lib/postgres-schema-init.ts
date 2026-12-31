@@ -139,52 +139,69 @@ function setSchemaInitDoneMarker(schema: string): void {
 // transaction that reads the table, while every later read waits behind it. The
 // development server starts such a process for a request to a route with a parameter.
 //
-// So the setup leaves the hash of its statements as the comment of the schema, and
-// a new process compares it with the hash of its own list. Any change of the list
-// is another hash, and the list runs. A comment needs no table and goes with a
-// dropped schema. The question reads the catalog only and locks no table of the
-// product, so no open transaction and no waiting `ALTER TABLE` holds the question up.
+// So the setup leaves the hash of its statements in a table of its own, and a new process
+// compares it with the hash of its own list. Any change of the list is another hash, and
+// the list runs. The table goes with a dropped schema, no statement of the list alters
+// it, and it is no setting that a person or another part of the product writes.
+//
+// The question is asked under the lock of the setup, so its answer still holds when the
+// statements after it run: a process that waits for another one's setup asks after it. It
+// reads the catalog and that table only, so an open transaction or a waiting `ALTER TABLE`
+// on a table of the product does not hold it up; a setup that is running does.
 // A change made by hand under the same hash is not noticed.
 // ---------------------------------------------------------------------------
 
 type QueryInput = ReturnType<typeof buildCreateStoreSchemaQueries>[number];
 
-const quoted = (schema: string) => `"${schema.replaceAll('"', '""')}"`;
+const NOT_UP_TO_DATE = "cinatra-schema-setup: not up to date";
 
-function hashOfSetup(queries: QueryInput[]): string {
-  return `cinatra-schema-setup:${createHash("sha256").update(JSON.stringify(queries)).digest("hex")}`;
-}
+const literal = (value: string) => `'${value.replaceAll("'", "''")}'`;
+const recordTable = (schema: string) => `"${schema.replaceAll('"', '""')}"."schema_setup"`;
+const hashOfSetup = (queries: QueryInput[]) => createHash("sha256").update(JSON.stringify(queries)).digest("hex");
 
-/** Whether the last whole setup of this schema was this list. The tables of the sign-in
- *  library are shared by every schema of the database and can be made anew: what the
- *  setup puts on them has to be there too, and the triggers have to be this schema's. */
-function isCurrentQuery(schema: string, hash: string): QueryInput {
+/** Ends the send with `NOT_UP_TO_DATE` unless the last whole setup of this schema was this
+ *  list. The tables of the sign-in library are shared by every schema of the database and
+ *  can be made anew, or after the setup: the triggers (this schema's), the index and the
+ *  column that the setup puts on them have to be there too. */
+function refuseUnlessCurrentQuery(schema: string, hash: string): QueryInput {
   return {
-    text: `SELECT obj_description(to_regnamespace($1), 'pg_namespace') = $2
-        AND to_regclass('public.member_org_user_uniq') IS NOT NULL
-        AND (SELECT count(*) FROM pg_trigger t
-             JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace shared ON shared.oid = c.relnamespace
-             JOIN pg_proc f ON f.oid = t.tgfoid JOIN pg_namespace own ON own.oid = f.pronamespace
-             WHERE shared.nspname = 'public' AND own.nspname = $3
-               AND t.tgname IN ('user_slug_move_trg', 'team_slug_move_trg', 'org_slug_move_trg')) = 3 AS current`,
-    values: [quoted(schema), hash, schema],
+    text: `DO $ask$ DECLARE is_current boolean := false; BEGIN
+      IF to_regclass(${literal(recordTable(schema))}) IS NOT NULL THEN
+        SELECT EXISTS (SELECT 1 FROM ${recordTable(schema)} WHERE statements_hash = ${literal(hash)})
+          AND to_regclass('public.member_org_user_uniq') IS NOT NULL
+          AND (to_regclass('public.session') IS NULL OR EXISTS (SELECT 1 FROM pg_attribute
+               WHERE attrelid = to_regclass('public.session') AND attname = 'cinatra_db_created_at' AND NOT attisdropped))
+          AND (SELECT count(*) FROM pg_trigger t
+               JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace shared ON shared.oid = c.relnamespace
+               JOIN pg_proc f ON f.oid = t.tgfoid JOIN pg_namespace own ON own.oid = f.pronamespace
+               WHERE shared.nspname = 'public' AND own.nspname = ${literal(schema)}
+                 AND t.tgname IN ('user_slug_move_trg', 'team_slug_move_trg', 'org_slug_move_trg')) = 3
+        INTO is_current;
+      END IF;
+      IF NOT is_current THEN RAISE EXCEPTION ${literal(NOT_UP_TO_DATE)}; END IF;
+    END $ask$`,
   };
 }
 
-/** Writes the hash, or takes it away before the list starts, so that a setup that fails
- *  leaves none. A role that does not own the schema may not write it: every process
- *  then runs the list. */
-function noteSetupQuery(schema: string, hash: string | null): QueryInput {
+/** Takes the record away before the list starts, so that a setup that fails leaves none. */
+function forgetSetupQuery(schema: string): QueryInput {
   return {
-    text: `DO $note$ BEGIN
-      COMMENT ON SCHEMA ${quoted(schema)} IS ${hash === null ? "NULL" : `'${hash}'`};
-    EXCEPTION WHEN insufficient_privilege OR invalid_schema_name THEN NULL; END $note$`,
+    text: `DO $forget$ BEGIN
+      IF to_regclass(${literal(recordTable(schema))}) IS NOT NULL THEN DELETE FROM ${recordTable(schema)}; END IF;
+    END $forget$`,
   };
+}
+
+function recordSetupQueries(schema: string, hash: string): QueryInput[] {
+  return [
+    { text: `CREATE TABLE IF NOT EXISTS ${recordTable(schema)} (statements_hash text PRIMARY KEY)` },
+    { text: `INSERT INTO ${recordTable(schema)} (statements_hash) VALUES ($1)`, values: [hash] },
+  ];
 }
 
 /** The statements of the list that repair or copy rows: an UPDATE, INSERT or DELETE, or
- *  a block with one that names no change of the schema. They run for every new process, as
- *  before. An open transaction that only reads does not hold them up; one that changed
+ *  a block with one that names no change of the schema. They run for every new process.
+ *  An open transaction that only reads does not hold them up; one that changed
  *  the same rows does, and so does an ALTER TABLE that waits for one of their tables. */
 function changesRowsOnly({ text }: QueryInput): boolean {
   const [verb] = /\b[A-Z]+\b/.exec(text.replace(/^(?:\s|--[^\n]*\n)+/, "")) ?? [];
@@ -215,19 +232,13 @@ export function ensurePostgresSchema() {
     return;
   }
 
-  const __t0 = process.hrtime.bigint();
-  const setup = buildCreateStoreSchemaQueries(postgresSchema);
-  const hash = hashOfSetup(setup);
-  const send = (queries: QueryInput[]) =>
-    runPostgresQueriesSync({ connectionString: getPostgresConnectionString(), timeoutMs: 120_000, queries });
-  const isCurrent = send([isCurrentQuery(postgresSchema, hash)])[0]?.rows[0]?.current === true;
-
   // Slow path: serialize across worker PROCESSES via a Postgres advisory
   // lock and run the (idempotent) DDL set. EVERY cold-init thread/process
-  // that finds the database not up to date takes this path — first acquirer
-  // does the real ~30s DDL work, subsequent acquirers that asked before it
-  // was done run fast IF-NOT-EXISTS no-ops (~5s) under the
-  // lock. No winner/loser distinction: by the time the send
+  // takes this path — first acquirer does the real ~30s DDL work. One that
+  // finds the database up to date under the lock sends only the statements
+  // that change rows; one that found it not up to date runs the list, fast
+  // IF-NOT-EXISTS no-ops (~5s) when another process was quicker.
+  // No winner/loser distinction: by the time the send
   // returns, this thread has provably committed (or re-validated) every
   // table/column/index/trigger the rest of the codebase will read.
   //
@@ -239,7 +250,8 @@ export function ensurePostgresSchema() {
   // as `relation does not exist` / missing-column errors. With a true
   // post-DDL done-marker plus an advisory lock that serializes the slow
   // path, the only way to mark initialized in this branch is to FIRST
-  // synchronously run the DDL ourselves; siblings cannot race past us.
+  // synchronously run the DDL ourselves, or to learn under its lock that a
+  // whole run was recorded; siblings cannot race past us.
   //
   // ## Lock shape: SESSION-scoped (not xact-scoped) — auto-release on
   // ## worker session end
@@ -278,18 +290,29 @@ export function ensurePostgresSchema() {
   // contender blocks ~30s on the lock, then runs idempotent IF-NOT-EXISTS
   // DDL (~5s when tables already exist). Bumped to 120s so neither the
   // wait nor the replay trips "Timed out while executing Postgres query."
-  //
-  // An up-to-date database takes the lock too, for the statements that change
-  // rows: a process that starts while another one sets up or migrates waits for it.
-  send([
-    {
-      text: "SELECT pg_advisory_lock(hashtext($1))",
-      values: ["cinatra-schema-init"],
-    },
-    ...(isCurrent
-      ? setup.filter(changesRowsOnly)
-      : [noteSetupQuery(postgresSchema, null), ...setup, noteSetupQuery(postgresSchema, hash)]),
-  ]);
+  const __t0 = process.hrtime.bigint();
+  const setup = buildCreateStoreSchemaQueries(postgresSchema);
+  const hash = hashOfSetup(setup);
+  const sendUnderLock = (queries: QueryInput[]) =>
+    runPostgresQueriesSync({
+      connectionString: getPostgresConnectionString(),
+      timeoutMs: 120_000,
+      queries: [
+        {
+          text: "SELECT pg_advisory_lock(hashtext($1))",
+          values: ["cinatra-schema-init"],
+        },
+        ...queries,
+      ],
+    });
+  let isCurrent = true;
+  try {
+    sendUnderLock([refuseUnlessCurrentQuery(postgresSchema, hash), ...setup.filter(changesRowsOnly)]);
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== NOT_UP_TO_DATE) throw error;
+    isCurrent = false;
+    sendUnderLock([forgetSetupQuery(postgresSchema), ...setup, ...recordSetupQueries(postgresSchema, hash)]);
+  }
 
   // DDL run returned successfully (no try/catch needed — a thrown error
   // here legitimately means schema init failed and we should propagate;
