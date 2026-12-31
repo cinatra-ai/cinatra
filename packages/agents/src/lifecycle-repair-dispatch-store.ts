@@ -89,13 +89,12 @@ import { and, asc, eq, isNotNull, or, sql } from "drizzle-orm";
 
 import { agentBuilderPool, db } from "./db";
 import { agentRuns, agentTemplates, artifactReviewGates, lifecycleRepair } from "./schema";
+import { storedRunCeiling } from "./agent-run-serde";
 import { advanceAgentRun, clearRunLifecycleMomentOrThrow, launchAgentRun } from "./lifecycle-coordinator";
 import { carryDeclaredReviewDecision, markRepairDispatched } from "./lifecycle-repair-store";
 import { RunTransitionError, TERMINAL_RUN_STATUSES, runExecutionIsOver, type AgentRunStatus } from "./run-status";
 import { REPAIR_ENDED_NOTICE_NONE, REPAIR_ENDED_NOTICE_OWED } from "./run-wait-notifier";
 import { stopRunRespectingPauseClaim } from "./run-resume-under-claim";
-
-import type { OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
 
 import type { ChangesRequestedRequest, RepairFinding } from "@/lib/lifecycle/lifecycle-repair";
 import {
@@ -631,7 +630,8 @@ async function deliverRepair(row: typeof lifecycleRepair.$inferSelect): Promise<
           // parent's PERSISTED chain is the compose operand only, never copied.
           // cinatra#4264 B1b: a Regenerate's parent is the provenance run.
           parentRunId: segmentParentRunId ?? row.producerRunId ?? null,
-          parentOboCeiling: producer.parentOboCeiling,
+          // A stored value that is not a valid chain starts nothing.
+          parentOboCeiling: storedRunCeiling(producer.storedCeiling),
           // A re-drain re-derives the same key, so an at-least-once delivery
           // converges on the SAME repair run.
           idempotencyKey: `lifecycle-repair:${row.id}`,
@@ -731,9 +731,9 @@ async function stopRunAtEndedPause(
 async function resolveProducingTemplate(producerRunId: string | null, orgId: string): Promise<{
   templateId: string;
   packageName: string | null;
-  /** The producing run's PERSISTED OBO ceiling chain — the compose operand for
-   * the child repair run (server-read, never caller input). */
-  parentOboCeiling: OboCeilingChain | null;
+  /** The producing run's PERSISTED OBO ceiling chain as stored, not yet judged —
+   * the compose operand for the child repair run (server-read, never caller input). */
+  storedCeiling: string | null;
   /**
    * The ORIGINATING producing run's `runBy` (cinatra#2286 S10 PR2, the
    * principal fix) — read off the SAME already-open run row (a one-line
@@ -773,14 +773,6 @@ async function resolveProducingTemplate(producerRunId: string | null, orgId: str
     .where(eq(agentTemplates.id, run.templateId))
     .limit(1);
   if (!tmpl) return null;
-  let parentOboCeiling: OboCeilingChain | null = null;
-  if (run.oboCeiling) {
-    try {
-      parentOboCeiling = JSON.parse(run.oboCeiling) as OboCeilingChain;
-    } catch {
-      parentOboCeiling = null;
-    }
-  }
   let originatingInputParams: Record<string, unknown> = {};
   if (run.inputParams) {
     try {
@@ -795,7 +787,7 @@ async function resolveProducingTemplate(producerRunId: string | null, orgId: str
   return {
     templateId: tmpl.id,
     packageName: tmpl.packageName ?? null,
-    parentOboCeiling,
+    storedCeiling: run.oboCeiling,
     originatingRunBy: run.runBy ?? null,
     originatingInputParams,
     lifecycle: parseLifecycleConfigText(tmpl.lifecycleConfig ?? null),

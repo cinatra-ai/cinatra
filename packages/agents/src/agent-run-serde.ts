@@ -20,6 +20,7 @@ import {
   deriveOboCeilingChain,
   parseOboCeilingChain,
   composeOboCeilingChain,
+  isOboCeilingChain,
   OboCeilingCompositionError,
   type OboCeiling,
   type OboCeilingChain,
@@ -120,8 +121,16 @@ export async function starterRunCeiling(
   if (!starter || starter.orgId !== organizationId) {
     throw new Error("The verified starter run could not be read in this organization; no child was started.");
   }
-  const raw = starter.oboCeiling;
-  if (raw === null || raw === undefined) return frameCeiling ?? null;
+  return storedRunCeiling(starter.oboCeiling) ?? frameCeiling ?? null;
+}
+
+/**
+ * The stored scope ceiling of a run, read RAW, as the limit of a run that is
+ * started under it. Null: none is stored. A stored value that is not a valid
+ * chain is refused, so nothing is started.
+ */
+export function storedRunCeiling(raw: unknown): OboCeilingChain | null {
+  if (raw === null || raw === undefined) return null;
   const chain = typeof raw === "string" ? parseOboCeilingChain(raw) : null;
   if (!chain) {
     throw new Error("The verified starter run's stored scope ceiling is not a valid chain; no child was started.");
@@ -329,6 +338,10 @@ export async function deriveRunOboCeilingJson(input: {
   /** Verified owner-axis containment facts (#1884 C1 wiring; default none). */
   ownerContainments?: OboOwnerContainment[];
 }): Promise<string | null> {
+  // A handed-over chain is judged before anything is read or composed. An empty
+  // one is no "none": every chain carries at least its organization.
+  const parentChain = input.parentOboCeiling ?? null;
+  if (parentChain !== null && !isOboCeilingChain(parentChain)) throw new OboCeilingCompositionError({ reason: "invalid_chain" });
   const [tmpl] = await db
     .select({
       ownerLevel: agentTemplates.ownerLevel,
@@ -348,7 +361,7 @@ export async function deriveRunOboCeilingJson(input: {
   if (!childChain) return null;
   // Genuine child dispatch → fold the parent chain in on top of the freshly
   // derived child anchor (never copy the parent as the child's own anchor).
-  if (input.parentOboCeiling && input.parentOboCeiling.length > 0) {
+  if (parentChain !== null) {
     // Owner-axis containment facts (#1885 C1; C4 handoff). When the composed
     // chain carries ≥2 DISTINCT owner tiers, resolve LIVE membership so a
     // legitimate mixed-owner-tier child collapses to its verified-narrowest
@@ -358,11 +371,11 @@ export async function deriveRunOboCeilingJson(input: {
     const ownerContainments = await resolveOwnerContainmentsForCompose({
       orgId: input.orgId,
       childChain,
-      parentChain: input.parentOboCeiling,
+      parentChain,
       explicit: input.ownerContainments,
     });
     const composed = composeOboCeilingChain(
-      input.parentOboCeiling,
+      parentChain,
       childChain,
       ownerContainments,
     );

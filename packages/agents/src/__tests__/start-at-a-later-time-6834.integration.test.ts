@@ -438,6 +438,29 @@ describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinat
     expect(await start(starter, call)).toMatchObject({ runId: made.runId, alreadyStarted: true });
   }, 60_000);
 
+  it("a run whose stored place is not valid starts nothing later, and its repeated start finds nothing (cinatra#7659)", async () => {
+    const { starter, call, runs } = await scene("place-not-valid");
+    const at = Date.now() + HOUR;
+    const first = await call(at);
+    expect(first).toMatchObject({ status: "armed" });
+    const before = await runs();
+    expect(before).toHaveLength(1);
+    const organization = { tier: "organization", id: ORG };
+    const person = { tier: "user", id: PERSON };
+    for (const place of [
+      person,
+      [],
+      [{ tier: "galaxy", id: "g" }, organization],
+      [{ ...person, within: [{ tier: "project", id: "p" }] }, organization],
+      [{ ...person, within: [{ tier: "team", id: "t", within: [{ tier: "workspace", id: "w" }] }] }, organization],
+    ]) {
+      await sql(`UPDATE "${SCHEMA}"."agent_runs" SET obo_ceiling = $2 WHERE id = $1`, [starter, JSON.stringify(place)]);
+      expect(await call(at, { key: "another" }), JSON.stringify(place)).toMatchObject({ error: expect.stringContaining("stored scope ceiling is not a valid chain") });
+      expect(await call(at), JSON.stringify(place)).toMatchObject({ code: "AGENT_RUN_START_KEY_NOT_COMPARED" });
+      expect(await runs()).toEqual(before);
+    }
+  }, 60_000);
+
   // The stored run is read here by the port's own default read; the records are stand-ins.
   it("each later run reads the record of its starter that its inputs name, and not the other run's", async () => {
     const { starter, call } = await scene("record");

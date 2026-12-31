@@ -579,7 +579,7 @@ describe("composeOboCeilingChain — child = child anchor ∪ parent chain", () 
     const child: OboCeilingChain = [{ tier: "team", id: "t2" }, orgFloor];
     const result = composeOboCeilingChain(parent, child);
     expect(result.ok).toBe(false);
-    if (result.ok || result.reason === "unverified_owner_containment") {
+    if (result.ok || !("tier" in result)) {
       throw new Error("expected disjoint_axis denial");
     }
     expect(result.reason).toBe("disjoint_axis");
@@ -592,7 +592,7 @@ describe("composeOboCeilingChain — child = child anchor ∪ parent chain", () 
     const child: OboCeilingChain = [{ tier: "project", id: "p2" }, orgFloor];
     const result = composeOboCeilingChain(parent, child);
     expect(result.ok).toBe(false);
-    if (result.ok || result.reason === "unverified_owner_containment") {
+    if (result.ok || !("tier" in result)) {
       throw new Error("expected disjoint_axis denial");
     }
     expect(result.reason).toBe("disjoint_axis");
@@ -604,7 +604,7 @@ describe("composeOboCeilingChain — child = child anchor ∪ parent chain", () 
     const child: OboCeilingChain = [{ tier: "user", id: "u1" }, { tier: "organization", id: "org-B" }];
     const result = composeOboCeilingChain(parent, child);
     expect(result.ok).toBe(false);
-    if (result.ok || result.reason === "unverified_owner_containment") {
+    if (result.ok || !("tier" in result)) {
       throw new Error("expected cross_org denial");
     }
     expect(result.reason).toBe("cross_org");
@@ -685,6 +685,20 @@ describe("composeOboCeilingChain — child = child anchor ∪ parent chain", () 
     expectChainMembers(again, parent);
     expect(parseOboCeilingChain(JSON.stringify(parent))).toEqual(parent);
     expect(parseOboCeilingChain(JSON.stringify([{ tier: "user", id: "u1", within: [{ tier: "team" }] }, orgFloor]))).toBeNull();
+  });
+
+  it.each<[string, unknown]>([
+    ["an empty chain", []],
+    ["an unknown kind of place", [{ tier: "galaxy", id: "g1" }, orgFloor]],
+    ["an unknown kind within a place", [{ tier: "user", id: "u1", within: [{ tier: "galaxy", id: "g1" }] }, orgFloor]],
+    ["a place within one that is not wider", [{ tier: "user", id: "u1", within: [{ tier: "project", id: "p1" }] }, orgFloor]],
+    ["a wider place that names a further one", [{ tier: "user", id: "u1", within: [{ tier: "team", id: "t1", within: [{ tier: "workspace", id: "w1" }] }] }, orgFloor]],
+  ])("%s is composed with nothing, on neither side (cinatra#7659)", (_what, chain) => {
+    const person: OboCeilingChain = [{ tier: "user", id: "u1" }, orgFloor];
+    expect(composeOboCeilingChain(chain as OboCeilingChain, person)).toEqual({ ok: false, reason: "invalid_chain" });
+    expect(composeOboCeilingChain(person, chain as OboCeilingChain)).toEqual({ ok: false, reason: "invalid_chain" });
+    // The same person, with a valid wider place, is composed.
+    expect(composeOboCeilingChain([{ tier: "user", id: "u1", within: [{ tier: "team", id: "t1" }] }, orgFloor], person)).toMatchObject({ ok: true });
   });
 
   it("only a wider owner can stand in `within`; any other element there is no valid place (cinatra#7659)", () => {

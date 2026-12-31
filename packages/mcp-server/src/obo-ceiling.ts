@@ -412,6 +412,7 @@ export type OboOwnerContainment = { narrower: OboCeiling; wider: OboCeiling };
 
 /** Reason a composition is provably empty / not admissibly satisfiable. */
 export type OboCeilingComposeDenial =
+  | { reason: "invalid_chain" }
   | { reason: "cross_org"; tier: "organization"; ids: [string, string] }
   | { reason: "disjoint_axis"; tier: OboCeilingTier; ids: [string, string] }
   | { reason: "unverified_owner_containment"; ceilings: [OboCeiling, OboCeiling] };
@@ -518,14 +519,17 @@ function boundedBy(element: OboCeiling, places: OboCeiling[]): OboCeiling {
  *    enforcement.
  *
  * Both chain inputs must be non-empty, well-formed chains (each already carries
- * its org floor). `ownerContainments` defaults to none. Composition is
- * order-insensitive on membership.
+ * its org floor). One that is not is refused (`invalid_chain`) before anything is
+ * composed: composing would write a valid chain from it. `ownerContainments`
+ * defaults to none. Composition is order-insensitive on membership.
  */
 export function composeOboCeilingChain(
   parent: OboCeilingChain,
   child: OboCeilingChain,
   ownerContainments: OboOwnerContainment[] = [],
 ): ComposeOboCeilingResult {
+  if (!isOboCeilingChain(parent) || !isOboCeilingChain(child)) return { ok: false, reason: "invalid_chain" };
+
   // Union + dedup (child first so its freshly-derived anchor leads the chain).
   const merged: OboCeiling[] = [...child];
   for (const p of parent) {
@@ -573,9 +577,9 @@ export function composeOboCeilingChain(
 
 /**
  * Structured error thrown when a child-run dispatch composes a non-satisfiable
- * ceiling chain: a provably-disjoint same-axis id conflict / cross-org, OR a
- * mixed owner-tier composition with no verified containment relation. Dispatch
- * sites catch this and surface a structured failure (no child run created/
+ * ceiling chain: one that is not a valid chain, a provably-disjoint same-axis id
+ * conflict / cross-org, OR a mixed owner-tier composition with no verified
+ * containment relation. Dispatch sites catch this and surface a structured failure (no child run created/
  * enqueued) — the same fail-closed pattern as the executor's `AGENT_CROSS_ORG`
  * outcome. `code` is stable for site-level branching without instanceof coupling
  * across bundles.
@@ -591,6 +595,7 @@ export class OboCeilingCompositionError extends Error {
 }
 
 function composeDenialMessage(denial: OboCeilingComposeDenial): string {
+  if (denial.reason === "invalid_chain") return "child-run OBO ceiling composition was given a scope ceiling that is not a valid chain";
   if (denial.reason === "unverified_owner_containment") {
     const [a, b] = denial.ceilings;
     return `child-run OBO ceiling composition mixes owner tiers with no verified containment (${a.tier}:${a.id} vs ${b.tier}:${b.id})`;

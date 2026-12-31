@@ -395,7 +395,7 @@ describe("repair start inputs satisfy the actual producing root contracts", () =
 
 describe("input data cannot become repair authorization", () => {
   it("keeps the server's human, organization, authority, producer and OBO ceiling outside inherited input data", async () => {
-    const parentCeiling = { marker: "original-parent-ceiling" };
+    const parentCeiling = [{ tier: "project", id: "original-project" }, { tier: "organization", id: "repair-org" }];
     arrangeProducer({ instructions: "Old", orgId: "forged-org", runBy: "forged-user", authority: "forged-authority", parentRunId: "forged-parent",
       launchScopeAnchor: { v: 1, kind: "workspace" } },
       { oboCeiling: JSON.stringify(parentCeiling) });

@@ -402,6 +402,53 @@ describe.skipIf(!HAS_DB)("cinatra#2047 D-1 — the repair round-trip is reachabl
     }
   });
 
+  it.each<[string, (person: object, organization: object) => string]>([
+    ["no text of a chain", () => "not json"],
+    ["an empty text", () => ""],
+    ["no chain at all", (person) => JSON.stringify(person)],
+    ["an empty chain", () => "[]"],
+    ["an unknown kind of place", (_person, organization) => JSON.stringify([{ tier: "galaxy", id: "g" }, organization])],
+    ["a place within one that is not wider", (person, organization) => JSON.stringify([{ ...person, within: [{ tier: "project", id: "p" }] }, organization])],
+    ["a wider place that names a further one", (person, organization) =>
+      JSON.stringify([{ ...person, within: [{ tier: "team", id: "t", within: [{ tier: "workspace", id: "w" }] }] }, organization])],
+  ])("a producing run whose stored place is %s starts no repair; with a valid one the same repair starts (cinatra#7659)", async (_what, stored) => {
+    const templateId = await seedTemplate(`@cinatra-ai/declared-${randomUUID()}-agent`, MANIFEST_REPAIR_CAPABLE);
+    await pool(`UPDATE "${q(TEST_SCHEMA)}"."agent_templates" SET owner_level = 'user', owner_id = $2 WHERE id = $1`, [templateId, MEMBER_USER]);
+    const producerRunId = await seedRun(templateId);
+    const person = { tier: "user", id: MEMBER_USER };
+    const organization = { tier: "organization", id: ORG };
+    const store = (place: string) => pool(`UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET obo_ceiling = $2 WHERE id = $1`, [producerRunId, place]);
+    await store(stored(person, organization));
+    const ev = await produce({ producerRunId });
+    await orch.sweepReviewOrchestration({ limit: 50 });
+    const cr = await crStore.recordReviewSurfaceChangesRequested({
+      runId: producerRunId,
+      reviewTaskId: autoReviewTaskId(ev.eventId),
+      baseTarget: { artifactId: ev.artifactId, representationRevisionId: ev.representationRevisionId },
+      currentBaseRevisionId: ev.representationRevisionId,
+      feedback: "tighten the headline",
+    });
+    if (!cr.ok) throw new Error("the change request was not taken");
+    const repairRuns = async () =>
+      (await pool(`SELECT obo_ceiling::json AS place FROM "${q(TEST_SCHEMA)}"."agent_runs" WHERE id = $1`, [dispatchStore.repairRunId(cr.repairId)])).rows;
+
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await dispatchStore.dispatchPendingProducerRepairs();
+      expect(await repairRuns()).toEqual([]);
+      const ofThisRepair = said.mock.calls.map((call) => String(call[0])).filter((text) => text.includes(cr.repairId));
+      expect(ofThisRepair).toEqual([expect.stringContaining("stored scope ceiling is not a valid chain")]);
+    } finally {
+      said.mockRestore();
+    }
+    expect((await repairRow(cr.repairId))!.status).toBe("requested");
+
+    await store(JSON.stringify([person, organization]));
+    await dispatchStore.dispatchPendingProducerRepairs();
+    expect(await repairRuns()).toEqual([{ place: [person, organization] }]);
+    expect((await repairRow(cr.repairId))!.status).toBe("dispatched");
+  });
+
   it("REPRO INVERTED + DELIVER + CHAIN: changes_requested to repair to successor gate to verification record", async () => {
     // A producer whose MANIFEST declares the capability — the ingestion path this
     // PR opens (`installAgentFromPackage` compiles `cinatra.lifecycle` onto the

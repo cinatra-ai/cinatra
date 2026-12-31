@@ -150,6 +150,29 @@ describe("deriveRunOboCeilingJson — child-run composition (W5)", () => {
     ).rejects.toMatchObject({ code: "AGENT_OBO_CEILING_DISJOINT" });
   });
 
+  it.each<[string, unknown]>([
+    ["no chain at all", { tier: "user", id: "u1" }],
+    ["an empty chain", []],
+    ["an unknown kind of place", [{ tier: "galaxy", id: "g1" }, { tier: "organization", id: ORG }]],
+    ["a place within one that is not wider", [{ tier: "user", id: "u1", within: [{ tier: "project", id: "p1" }] }, { tier: "organization", id: ORG }]],
+    ["a wider place that names a further one", [{ tier: "user", id: "u1", within: [{ tier: "team", id: "t1", within: [{ tier: "workspace", id: "w1" }] }] }, { tier: "organization", id: ORG }]],
+  ])("child dispatch: a parent that is %s → THROWS before the agent or a membership is read (cinatra#7659)", async (_what, parent) => {
+    queryState.rows = [{ ownerLevel: "user", ownerId: "u1" }];
+    const read = vi.spyOn(mockDb as { select: () => unknown }, "select");
+    const resolver = vi.fn(async () => []);
+    publishOwnerContainmentResolver(resolver as unknown as OwnerContainmentResolver);
+    try {
+      await expect(
+        deriveRunOboCeilingJson({ templateId: "tmpl-child", orgId: ORG, projectId: null, parentOboCeiling: parent as OboCeilingChain }),
+      ).rejects.toMatchObject({ code: "AGENT_OBO_CEILING_DISJOINT", denial: { reason: "invalid_chain" } });
+      expect(read).not.toHaveBeenCalled();
+      expect(resolver).not.toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+      publishOwnerContainmentResolver(undefined);
+    }
+  });
+
   it("corrupt child anchor + parent chain → null (fail-closed at mint), NOT a throw", async () => {
     // Non-org owner tier with a missing id = corrupt partial anchor (W1).
     queryState.rows = [{ ownerLevel: "user", ownerId: null }];

@@ -107,11 +107,21 @@ const OUTSIDER = "outsider-place-7659";
 const ORGANIZATION = { tier: "organization", id: ORG } as const;
 const OF_THE_AGENT: OboCeilingChain = [{ tier: "team", id: TEAM }, ORGANIZATION];
 const OF_THE_PERSON: OboCeilingChain = [{ tier: "user", id: PERSON }, ORGANIZATION];
+/** Values that are no valid place, by what is wrong with them. */
+const NOT_VALID: [string, unknown][] = [
+  ["no chain at all", { tier: "user", id: PERSON }],
+  ["an empty chain", []],
+  ["an unknown kind of place", [{ tier: "galaxy", id: "g" }, ORGANIZATION]],
+  ["a place within one that is not wider", [{ tier: "user", id: PERSON, within: [{ tier: "project", id: "p" }] }, ORGANIZATION]],
+  ["a wider place that names a further one", [{ tier: "user", id: PERSON, within: [{ tier: "team", id: TEAM, within: [{ tier: "workspace", id: "w" }] }] }, ORGANIZATION]],
+];
 /** The place of the person, narrowed from the place of the agent. */
 const NARROWED: OboCeilingChain = [{ tier: "user", id: PERSON, within: [{ tier: "team", id: TEAM }] }, ORGANIZATION];
 
 let db: Client;
 let agentId: string;
+/** An agent of the person. */
+let ownAgentId: string;
 let packageName: string;
 
 /** One start at `launchAgentRun`; `more` is what the road hands over beside the run itself. */
@@ -207,6 +217,19 @@ async function runAbove(place: unknown, person = PERSON): Promise<string> {
   return id;
 }
 
+/** A run that a personal run really started, over the start of a conversation: it names that run, and its place is narrowed. */
+async function startedByAPersonalRun(): Promise<string> {
+  const starter = await runAbove(OF_THE_PERSON);
+  const before = new Set((await runs()).map((run) => run.id));
+  await launch("chat_or_widget_dispatch", PERSON, await UNDER_A_RUN.chat_or_widget_dispatch!(starter));
+  const { rows } = await db.query(`SELECT id FROM "${SCHEMA}"."agent_runs" WHERE started_by_run_id = $1`, [starter]);
+  expect(rows).toHaveLength(1);
+  const id = rows[0].id as string;
+  expect(before.has(id)).toBe(false);
+  expect(inOrder(await storedPlace(id))).toEqual(inOrder(NARROWED));
+  return id;
+}
+
 async function removeSeed(): Promise<void> {
   await db.query(`DELETE FROM "${SCHEMA}"."agent_run_triggers" WHERE run_id IN (SELECT id FROM "${SCHEMA}"."agent_runs" WHERE org_id = $1)`, [ORG]);
   await db.query(`DELETE FROM "${SCHEMA}"."agent_runs" WHERE org_id = $1`, [ORG]);
@@ -240,6 +263,11 @@ describe.skipIf(!hasDb)("the place of a new run on every road (cinatra#7659)", (
       id: agentId, name: "agent of a team", packageName, status: "published", sourceNl: "test", compiledPlan: [], inputSchema: {},
       approvalPolicy: { steps: [] }, orgId: ORG, creatorId: PERSON, ownerLevel: "team", ownerId: TEAM,
     });
+    ownAgentId = `t_${randomUUID()}`;
+    await createAgentTemplate({
+      id: ownAgentId, name: "agent of a person", packageName: "@test-7659/agent-of-a-person", status: "published", sourceNl: "test", compiledPlan: [], inputSchema: {},
+      approvalPolicy: { steps: [] }, orgId: ORG, creatorId: PERSON, ownerLevel: "user", ownerId: PERSON,
+    });
   }, 60_000);
 
   afterAll(async () => {
@@ -268,15 +296,15 @@ describe.skipIf(!hasDb)("the place of a new run on every road (cinatra#7659)", (
     };
 
     it.each([
-      ["a personal run", OF_THE_PERSON],
-      ["a run that was narrowed itself", NARROWED],
-    ])("under %s it stores the person, within the team of its agent, and the checks before it acts find that team", async (_what, place) => {
-      const stored = await placeBy(producer, await start(await runAbove(place)));
+      ["a personal run", () => runAbove(OF_THE_PERSON)],
+      ["a run that a personal run started", startedByAPersonalRun],
+    ])("under %s it stores the person, within the team of its agent, and the checks before it acts find that team", async (_what, above) => {
+      const stored = await placeBy(producer, await start(await above()));
       expect(inOrder(stored)).toEqual(inOrder(NARROWED));
       expect(runPlaceHoldsAgent(stored, OF_THE_AGENT)).toBe(true);
     });
 
-    it("under a run of the organization it stores the place of its agent, which is narrower", async () => {
+    it("under a run in the place of the organization it stores the place of its agent, which is narrower", async () => {
       expect(inOrder(await placeBy(producer, await start(await runAbove([ORGANIZATION]))))).toEqual(inOrder(OF_THE_AGENT));
     });
 
@@ -284,13 +312,27 @@ describe.skipIf(!hasDb)("the place of a new run on every road (cinatra#7659)", (
       ["another team", [{ tier: "team", id: OTHER_TEAM }, ORGANIZATION], "disjoint_axis"],
       ["a person outside the agent's team", [{ tier: "user", id: OUTSIDER }, ORGANIZATION], "unverified_owner_containment"],
       ["another organization", [{ tier: "organization", id: "org-elsewhere-7659" }], "cross_org"],
-    ])("under a run of %s nothing starts", async (_what, place, reason) => {
+    ])("under a run in the place of %s nothing starts", async (_what, place, reason) => {
       await expectNoRun(await start(await runAbove(place)), { code: "AGENT_OBO_CEILING_DISJOINT", denial: { reason } });
     });
 
     // The stated limit of this change: such a run hands on nothing that could narrow the new one.
     it("under a run without a stored place it stores the place of its agent", async () => {
       expect(await placeBy(producer, await start(await runAbove(null)))).toEqual(OF_THE_AGENT);
+    });
+  });
+
+  // The place that a road hands over, as it is: judged where every new run gets its place, for an agent of the team and one of the person.
+  describe.each(["chat_or_widget_dispatch", "agent_as_tool", "external_a2a_invocation", "lifecycle_repair"])("%s, with a place that is not valid", (producer) => {
+    it.each(NOT_VALID)("%s starts nothing", async (_what, place) => {
+      for (const templateId of [agentId, ownAgentId]) {
+        await expectNoRun(() => launch(producer, PERSON, { templateId, parentOboCeiling: place }), { code: "AGENT_OBO_CEILING_DISJOINT", denial: { reason: "invalid_chain" } });
+      }
+    });
+    it("the place of the person starts both agents", async () => {
+      for (const [templateId, place] of [[agentId, NARROWED], [ownAgentId, OF_THE_PERSON]] as const) {
+        expect(inOrder(await placeBy(producer, () => launch(producer, PERSON, { templateId, parentOboCeiling: OF_THE_PERSON })))).toEqual(inOrder(place));
+      }
     });
   });
 
@@ -301,18 +343,14 @@ describe.skipIf(!hasDb)("the place of a new run on every road (cinatra#7659)", (
     expect(inOrder(stored)).toEqual(inOrder(NARROWED));
   });
 
-  it.each([[[]], [{ tier: "team", id: TEAM }], [[{ tier: "user", id: PERSON, within: [{ tier: "project", id: "p" }] }]]])(
-    "a stored place %j that is not valid is refused as the limit of a new run",
-    async (place) => {
-      const above = await runAbove(place);
-      await expect(starterRunCeiling(above, ORG, OF_THE_PERSON)).rejects.toThrow("not a valid chain");
-    },
-  );
+  it.each(NOT_VALID)("a stored place that is %s is refused as the limit of a new run", async (_what, place) => {
+    const above = await runAbove(place);
+    await expect(starterRunCeiling(above, ORG, OF_THE_PERSON)).rejects.toThrow("stored scope ceiling is not a valid chain");
+  });
 
   describe("recurring_trigger_tick", () => {
-    /** The schedule of a run with this place comes due once. */
-    const tick = async (place: OboCeilingChain, person = PERSON) => {
-      const runId = await runAbove(place, person);
+    /** The schedule of this run comes due once. */
+    const tick = async (runId: string) => {
       await db.query(`UPDATE "${SCHEMA}"."agent_runs" SET status = 'completed' WHERE id = $1`, [runId]);
       const jobSchedulerId = `trigger-release-${runId}`;
       await createOrUpdateRunTrigger({ runId, triggerType: "recurring", cronExpression: "0 9 * * MON", timezone: "UTC", enabled: true, jobSchedulerId });
@@ -320,15 +358,15 @@ describe.skipIf(!hasDb)("the place of a new run on every road (cinatra#7659)", (
     };
 
     it("the next run of a schedule stores the place of its agent", async () => {
-      expect(await placeBy("recurring_trigger_tick", await tick(OF_THE_AGENT))).toEqual(OF_THE_AGENT);
+      expect(await placeBy("recurring_trigger_tick", await tick(await runAbove(OF_THE_AGENT)))).toEqual(OF_THE_AGENT);
     });
 
     it("so it does when the run that holds the schedule was started by another one", async () => {
-      expect(await placeBy("recurring_trigger_tick", await tick(NARROWED))).toEqual(OF_THE_AGENT);
+      expect(await placeBy("recurring_trigger_tick", await tick(await startedByAPersonalRun()))).toEqual(OF_THE_AGENT);
     });
 
     it("the schedule of a person outside the agent's team makes no run", async () => {
-      await expectNoRun(await tick(OF_THE_AGENT, OUTSIDER), notInTheTeam());
+      await expectNoRun(await tick(await runAbove(OF_THE_AGENT, OUTSIDER)), notInTheTeam());
     });
   });
 });
