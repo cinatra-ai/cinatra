@@ -77,6 +77,8 @@ vi.mock("@/lib/chat-thread-store", () => ({
   readChatThreadOwnershipById: (id: string) => readChatThreadOwnershipById(id),
   isActorTeamMemberForChat: () => false,
 }));
+// Before the claim, the route put the row of an answer in by itself.
+// red-first-expect: No "appendAssistantTurn" export
 vi.mock("@/lib/assistant-answer-store", () => ({
   ANSWER_RENEW_MS: 3_000,
   claimAnswer: (...a: unknown[]) => claimAnswer(...a),

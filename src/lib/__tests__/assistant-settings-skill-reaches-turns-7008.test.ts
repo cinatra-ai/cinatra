@@ -298,6 +298,13 @@ vi.mock("@/lib/auth-session", () => ({
   }),
   isPlatformAdmin: () => false,
 }));
+// The place of the answer (cinatra#7964): it is free.
+vi.mock("@/lib/assistant-answer-store", () => ({
+  ANSWER_RENEW_MS: 3_000,
+  claimAnswer: async () => ({ kind: "started", runId: "run-row", turnId: "turn-row" }),
+  renewAnswer: async () => true,
+  endAnswer: async () => true,
+}));
 // The event log. The tail ends at once; the harness then waits for the turn.
 vi.mock("@cinatra-ai/a2a", () => ({
   xaddRunEvent: async () => "1-1",
@@ -461,6 +468,7 @@ async function offeredInChatTurn(threadId: string): Promise<string[]> {
     scopeActor: actorContext,
     mirrorOrgId: authz.mirrorOrgId,
     needsStructuredRow: authz.needsStructuredRow,
+    checked: authz.checked,
     userId: ME,
     isAdmin: false,
     container: { assistantPackage: BUILT_IN, instanceId: null },
