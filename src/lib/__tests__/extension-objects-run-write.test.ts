@@ -1,6 +1,6 @@
 // A record an extension writes through its objects port inside an agent run stays
 // in the scope of the run: the real objects handlers and the real access check.
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
@@ -54,7 +54,7 @@ vi.mock("@/lib/objects/claim-activation-gate", () => ({
   typeHasActiveDedicatedClaim: async () => false,
 }));
 vi.mock("@/lib/objects/draftable-lock-gate", () => ({ assertDraftableWriteAllowed: async () => {} }));
-const host = vi.hoisted(() => ({ orgRole: "member" as string | undefined, grants: [] as object[], asked: [] as string[][] }));
+const host = vi.hoisted(() => ({ orgRole: "member" as string | undefined, grants: [] as object[], teams: [] as string[], asked: [] as string[][] }));
 vi.mock("@/lib/project-writable", async (original) => {
   const real = await original<typeof import("@/lib/project-writable")>();
   return {
@@ -68,7 +68,7 @@ vi.mock("@/lib/auth-session", () => ({
   resolveOrgRoleForUser: async () => "member",
   resolveActorGrantsForUserInOrg: async (userId: string, orgId: string) => {
     host.asked.push([userId, orgId]);
-    return { orgRole: host.orgRole, projectGrants: host.grants, teamIds: ["team-1", "team-2"] };
+    return { orgRole: host.orgRole, projectGrants: host.grants, teamIds: host.teams };
   },
   getActorContext: async () => undefined,
 }));
@@ -108,10 +108,15 @@ const read = (userId: string, objectId: string, teamIds: string[] = []) =>
     mode: "agentic",
   } as never) as Promise<{ object: unknown }>;
 
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
 beforeEach(() => {
   store.clear();
   host.orgRole = "member";
   host.grants = [grant("write")];
+  host.teams = ["team-1", "team-2"];
   host.asked.length = 0;
   objectTypeRegistry.removeByPackage("@example/records");
   objectTypeRegistry.register(
@@ -208,6 +213,13 @@ describe("a record an extension writes inside an agent run", () => {
     expect(rows()).toEqual([["team", "team-1", "team"]]);
   });
 
+  it("of a team run is not read back by a person who has left that team", async () => {
+    const port = () => createExtensionHostContext("@example/connector", ["objects"]).objects;
+    const saved = await inFrame(run("team", "team-1"), () => port().write(TYPE, { key: "k-1" }));
+    host.teams = ["team-2"];
+    expect(await inFrame(run("team", "team-1"), () => port().read(TYPE, saved.id))).toBeNull();
+  });
+
   // The person has both teams and a grant on the project; a run reads back what its own scope names.
   it.each([
     ["an organization", "organization", "org-1", { ownerLevel: "team", ownerId: "team-2", visibility: "team" }],
@@ -234,7 +246,8 @@ describe("a record an extension writes inside an agent run", () => {
     expect(await inFrame(run("team", "team-1"), () => port().read(TYPE, saved.id))).toBeNull();
   });
 
-  it("is not written onto a record of the same key in another team", async () => {
+  it.each(["", "true"])("is not written onto a record of the same key in another team (A2A_DEV_BYPASS=%s)", async (bypass) => {
+    vi.stubEnv("A2A_DEV_BYPASS", bypass);
     // An admin holds the update right, so that only the scope of the run can refuse.
     const admin = (team: string) => ({ ...run("team", team), orgRole: "org_admin" });
     await inFrame(admin("team-1"), () => write());
