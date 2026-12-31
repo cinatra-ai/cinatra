@@ -19,6 +19,7 @@ import type {
   LlmFinishToolAnswer,
   LlmProviderAdapter,
   LlmTool,
+  LlmUsageData,
 } from "@cinatra-ai/sdk-extensions/llm-provider-adapter-contract";
 import { meterLlmProviderAdapter } from "../usage-metering";
 
@@ -297,14 +298,17 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     const given = await seenBy(road, input as unknown as Input, FORMS);
     expect(given.finishToolAnswer).toBeTypeOf("function");
     const before = stateOf(input);
-    const others = () =>
-      new Map(Object.entries(Object.getOwnPropertyDescriptors(given)).filter(([key]) => key !== "prompt" && key !== "tools")
-        .flatMap(([key, field]) => Object.entries(field).map(([part, value]) => [`${key} ${part}`, value] as const)));
-    const othersBefore = others();
-    given.prompt = "changed";
-    given.tools = [];
-    sameState(before, stateOf(input));
-    sameState(othersBefore, others());
+    // Each write changes the one field on the call, and nothing else on the call or the input.
+    for (const [key, value] of [["prompt", "changed"], ["tools", []]] as const) {
+      const others = () =>
+        new Map(Object.entries(Object.getOwnPropertyDescriptors(given)).filter(([name]) => name !== key)
+          .flatMap(([name, field]) => Object.entries(field).map(([part, is]) => [`${name} ${part}`, is] as const)));
+      const othersBefore = others();
+      (given as Record<string, unknown>)[key] = value;
+      expect(given[key]).toBe(value);
+      sameState(othersBefore, others());
+      sameState(before, stateOf(input));
+    }
     expect(given.prompt).toBe("changed");
     expect(given.tools).toEqual([]);
     expect(input.prompt).toBe("from a private field");
@@ -424,7 +428,14 @@ it.each([
   ["of its own, without file forms", ordinary, undefined],
 ])("a stream runs the caller's own usage report on the caller's input: %s", async (_which, make, forms) => {
   const input = make();
-  const counts = () => ({ inputTokens: 1, outputTokens: 2, totalTokens: 3, cachedInputTokens: 4, reasoningOutputTokens: 5 });
+  const counts = (): Required<LlmUsageData> => ({
+    inputTokens: 1,
+    outputTokens: 2,
+    cachedInputTokens: 3,
+    reasoningOutputTokens: 4,
+    cacheReadInputTokens: 5,
+    cacheCreationInputTokens: 6,
+  });
   const usage = counts();
   const isReported = () => {
     // The report itself, and what it held when the caller got it.
