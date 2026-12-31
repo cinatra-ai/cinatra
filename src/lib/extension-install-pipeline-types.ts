@@ -343,6 +343,8 @@ export type InstallPipelineDeps = {
     contentHash: string;
     approvedPorts: readonly string[];
     storeRoot?: string;
+    /** Set by the side-by-side install: the version is not the default one. */
+    nonDefaultVersion?: boolean;
   }) => Promise<{ supersedes: boolean; ok: boolean; reason?: string }>;
   /**
    * GC a single just-materialized (failed) store dir + its sibling `.tgz`. Called

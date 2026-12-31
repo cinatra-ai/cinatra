@@ -20,7 +20,7 @@ import type { ExtensionToolRecordsDeclaration } from "@cinatra-ai/sdk-extensions
 import type { HostMcpToolRegistration, DelegatedChatToolClass } from "@cinatra-ai/sdk-extensions";
 import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
 import type { LoadedExtensionIdentity } from "@/lib/extension-capabilities-registry";
-import { resolveVersionKeyedMcpTools } from "@/lib/extension-version-keyed-serving";
+import { checkedExtensionMcpTool, resolveVersionKeyedMcpTools } from "@/lib/extension-version-keyed-serving";
 import {
   clampDelegatedChatClassToMarkings,
   normalizeDelegatedChatToolClass,
@@ -103,14 +103,7 @@ class ExtensionMcpRegistryImpl {
     // declares `read` or `discovery` is taken as `dispatch`. Every reader (the
     // install's admission writer, the replay and its plan, the boundary) reads
     // this one value, so they agree.
-    // Refused here, before anything is registered: a declaration nobody could read.
-    // What is checked of such a tool is what is kept: the markings are copied and frozen, so
-    // that a later change of the extension's object does not make it a read.
-    const checked =
-      (tool as { records?: unknown }).records === undefined
-        ? tool
-        : { ...tool, annotations: Object.freeze({ ...tool.annotations }) };
-    const records = readDeclaredRecords(checked);
+    const { checked, records } = checkedExtensionMcpTool(tool, { defaultVersion: true });
     this.entries.set(name, {
       ...checked,
       ...(records ? { handler: storingHandler({ packageName, packageVersion: options?.resolvedVersion ?? null, installId: options?.installId ?? null, imageCode: options?.imageCode === true, declaredDependencies: options?.declaredDependencies }, records, checked.handler) } : {}),
@@ -151,21 +144,6 @@ class ExtensionMcpRegistryImpl {
   _clearForTests(): void {
     this.entries.clear();
   }
-}
-
-/** The registration's `records`, or null when it states none. A value the host cannot read throws. */
-function readDeclaredRecords(tool: HostMcpToolRegistration): ExtensionToolRecordsDeclaration | null {
-  const stated: unknown = (tool as { records?: unknown }).records;
-  if (stated === undefined) return null;
-  const { typeId, resultField } = (typeof stated === "object" && stated !== null ? stated : {}) as Record<string, unknown>;
-  if (typeof typeId !== "string" || !typeId || typeof resultField !== "string" || !resultField) {
-    throw new Error(`tool "${tool.name}": \`records\` must name a \`typeId\` and a \`resultField\``);
-  }
-  // A tool that states records writes; a read-only mark would admit it as a read.
-  if (readField(readField(tool, "annotations"), "readOnlyHint") === true) {
-    throw new Error(`tool "${tool.name}": a tool that states \`records\` writes and cannot be marked readOnlyHint`);
-  }
-  return Object.freeze({ typeId, resultField });
 }
 
 /** The handler of a tool that states records: the call first, then the host stores what the result holds. */

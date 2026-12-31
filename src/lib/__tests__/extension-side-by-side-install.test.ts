@@ -80,6 +80,7 @@ const installExtensionFromRegistry = vi.fn((input: unknown, deps: never) =>
   pipelineImpl(input, deps),
 );
 const basePreflightMigrations = vi.fn(async () => false);
+const baseVerifyActivatable = vi.fn(async () => ({ supersedes: false, ok: true }));
 const baseReadGrantForScope = vi.fn(async () => null as unknown);
 // cinatra#1391 PORTS AXIS: named base grant spies the side-by-side union path wraps.
 const baseRecordRequestedGrant = vi.fn(async () => undefined);
@@ -109,6 +110,7 @@ vi.mock("@/lib/extension-install-pipeline", () => ({
     approveOwnershipGrant: (...a: unknown[]) => baseApproveOwnershipGrant(...(a as [])),
     revokeOwnershipGrant: (...a: unknown[]) => baseRevokeOwnershipGrant(...(a as [])),
     activateInProcess: vi.fn(async () => ({ activated: true })),
+    verifyActivatableBeforeFinalize: (...a: unknown[]) => baseVerifyActivatable(...(a as [])),
   }),
 }));
 
@@ -263,6 +265,9 @@ describe("installExtensionVersionSideBySide — pipeline wiring", () => {
     // The prior-op read observes only the version namespace (fresh-install semantics).
     versionOps["0.3.0"] = null;
     expect(await (pipeDeps.readInstallOp as (p: string, o: null) => Promise<unknown>)(PKG, null)).toBeNull();
+    // The install probe is told that the version under trial is not the default one.
+    await (pipeDeps.verifyActivatableBeforeFinalize as (i: unknown) => Promise<unknown>)({ packageName: PKG, storeDir: "/store/x" });
+    expect(baseVerifyActivatable.mock.calls).toEqual([[{ packageName: PKG, storeDir: "/store/x", nonDefaultVersion: true }]]);
     // Activation is inert (versioned activation = S4).
     const act = await (pipeDeps.activateInProcess as () => Promise<{ activated: boolean; reason?: string }>)();
     expect(act.activated).toBe(false);

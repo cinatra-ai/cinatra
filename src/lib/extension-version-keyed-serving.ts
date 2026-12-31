@@ -54,7 +54,7 @@ import "server-only";
 // its global registrations (a whole-package clear ignores attempt ownership by
 // design — a teardown drops every version unconditionally).
 
-import type { HostMcpToolRegistration } from "@cinatra-ai/sdk-extensions";
+import type { ExtensionToolRecordsDeclaration, HostMcpToolRegistration } from "@cinatra-ai/sdk-extensions";
 import {
   clampDelegatedChatClassToMarkings,
   normalizeDelegatedChatToolClass,
@@ -179,6 +179,42 @@ export type VersionKeyedRegistrationSink = {
 };
 
 /**
+ * What the host takes of a tool declaration that states records, or the reason it refuses it. The
+ * one reading for every place that takes or tries a registration: the live registries and the
+ * probe an install runs, so that the install takes no `records` the running host refuses. Only the
+ * default version of a package may state records. What is checked of such a tool is what is
+ * kept: the markings are copied and frozen, so that a later change of the extension's object
+ * does not make it a read.
+ */
+export function checkedExtensionMcpTool(
+  tool: HostMcpToolRegistration,
+  { defaultVersion }: { defaultVersion: boolean },
+): { checked: HostMcpToolRegistration; records: ExtensionToolRecordsDeclaration | null } {
+  if ((tool as { records?: unknown }).records === undefined) return { checked: tool, records: null };
+  // Refused and not left out, so that no side-by-side call succeeds with its records silently lost.
+  if (!defaultVersion) {
+    throw new Error(`tool "${tool.name}" states records, which only the default version of a package may do`);
+  }
+  const checked = { ...tool, annotations: Object.freeze({ ...tool.annotations }) };
+  return { checked, records: readDeclaredRecords(checked) };
+}
+
+/** The registration's `records`, or null when it states none. A value the host cannot read throws. */
+function readDeclaredRecords(tool: HostMcpToolRegistration): ExtensionToolRecordsDeclaration | null {
+  const stated: unknown = (tool as { records?: unknown }).records;
+  if (stated === undefined) return null;
+  const { typeId, resultField } = (typeof stated === "object" && stated !== null ? stated : {}) as Record<string, unknown>;
+  if (typeof typeId !== "string" || !typeId || typeof resultField !== "string" || !resultField) {
+    throw new Error(`tool "${tool.name}": \`records\` must name a \`typeId\` and a \`resultField\``);
+  }
+  // A tool that states records writes; a read-only mark would admit it as a read.
+  if (tool.annotations?.readOnlyHint === true) {
+    throw new Error(`tool "${tool.name}": a tool that states \`records\` writes and cannot be marked readOnlyHint`);
+  }
+  return Object.freeze({ typeId, resultField });
+}
+
+/**
  * Begin a NON-DEFAULT version's registration attempt. Creates a FRESH,
  * NON-servable entry keyed by `(packageName, version)` (replacing any prior entry
  * for that exact identity, so a re-activation replaces rather than stacks) and
@@ -220,14 +256,8 @@ export function beginVersionKeyedRegistration(
           `[extension-version-keyed-serving] ${packageName}@${version} MCP tool "${name}" has no handler`,
         );
       }
-      // cinatra#4859: only the default version's records are kept. Refused here, so
-      // that no side-by-side call succeeds with its records silently left out.
-      if (tool.records !== undefined) {
-        throw new Error(
-          `[extension-version-keyed-serving] ${packageName}@${version} MCP tool "${name}" states records, ` +
-            `which only the default version of a package may do`,
-        );
-      }
+      // cinatra#4859: the registry's own reading, which refuses records of a non-default version.
+      checkedExtensionMcpTool(tool, { defaultVersion: false });
       // Same structural validation the default registry applies
       // (cinatra#2771) — a RETAINED non-default version's declaration is read
       // by the same edge-bound serve paths, so it must be normalized on the

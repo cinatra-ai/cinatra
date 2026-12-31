@@ -989,6 +989,9 @@ async function runLocked(input: {
       // install would run this non-default version's DDL out of the cross-version
       // order — a no-op at install keeps the ordering owned by the union seam.
       applyMigrations: async () => undefined,
+      // cinatra#4859: tried as what it is, so that a declaration only the default version may
+      // make is refused here and not by the running host.
+      verifyActivatableBeforeFinalize: (i) => base.verifyActivatableBeforeFinalize!({ ...i, nonDefaultVersion: true }),
       // NO in-process activation — versioned runtime activation is S4. The
       // finalized row is durable; the S4 loader slice makes it addressable.
       activateInProcess: async () => ({

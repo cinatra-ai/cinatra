@@ -217,7 +217,7 @@ The ABI is semantic-versioned independently of the npm package version (see
   alone declares. A call of an agent run is refused (cinatra#7169).
 - **`2.29.0`** — a tool registration may state `records` (`typeId`,
   `resultField`): after a successful call the host stores what the result holds
-  as records of a type an artifact dependency owns. Only a type with a record
+  as records of a type an artifact dependency owns (the dependency states `kind: "artifact"`). Only a type with a record
   identity is stored: its manifest names it with `x-cinatra-identity` in the
   type's schema; the named fields are non-empty strings. An unreadable declaration
   refuses the registration; a type no artifact dependency owns is refused at the

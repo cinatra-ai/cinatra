@@ -55,6 +55,7 @@ import {
 import { getAppRuntimeMode } from "@/lib/runtime-mode";
 import { assertPrimitiveDeclared, type ConsumesDeclaration } from "@/lib/extension-declared-consumes";
 import { registerExtensionMcpTool } from "@/lib/extension-mcp-registry";
+import { checkedExtensionMcpTool } from "@/lib/extension-version-keyed-serving";
 import { deleteConnectorConfig, readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
 import { devFixtureProvenanceKey } from "@/lib/extension-fixture-provenance";
 import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
@@ -2023,6 +2024,8 @@ export function createExtensionProbeHostContext(
   // OWN capability reads, so a pre-verify resolves the same edge-bound
   // substituted providers the real activation would.
   identity?: ExtensionRecordIdentityInput,
+  // The version under trial is installed beside the default one.
+  options: { nonDefaultVersion?: boolean } = {},
 ): {
   ctx: ExtensionHostContext;
   recorder: {
@@ -2054,6 +2057,8 @@ export function createExtensionProbeHostContext(
   // port is self-contained and never reads off the ungranted real port.
   const probeMcp: ExtensionHostContext["mcp"] = {
     registerTool: (tool) => {
+      // cinatra#4859: the same refusal as the live registration, so that an install fails here.
+      checkedExtensionMcpTool(tool, { defaultVersion: !options.nonDefaultVersion });
       recorder.mcpTools.push(tool);
     },
     callPrimitive: async () => {
@@ -2211,7 +2216,7 @@ export function createNonDefaultVersionHostContext(
   // dispatch-time `callPrimitive` below.
   identity?: ExtensionRecordIdentityInput,
 ): ExtensionHostContext {
-  const { ctx: base } = createExtensionProbeHostContext(packageName, grantedPorts, envInput, identity);
+  const { ctx: base } = createExtensionProbeHostContext(packageName, grantedPorts, envInput, identity, { nonDefaultVersion: true });
   const granted = new Set<HostPortName>([...grantedPorts, ...AMBIENT_PORTS]);
   const inertVoid = async () => {};
 

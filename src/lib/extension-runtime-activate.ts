@@ -245,6 +245,8 @@ export async function verifyDigestImportsAndRegisters(
      * with the loader). Default false — the strict connector semantics.
      */
     metadataOnlyOk?: boolean;
+    /** The version under trial is installed beside the default one. */
+    nonDefaultVersion?: boolean;
   } = {},
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
   try {
@@ -305,6 +307,8 @@ export async function verifyDigestImportsAndRegisters(
         packageName,
         trusted.approvedPorts as import("@cinatra-ai/sdk-extensions").HostPortName[],
         { envOverrides: rec.envOverrides },
+        undefined,
+        { nonDefaultVersion: opts.nonDefaultVersion },
       );
       await server.register(ctx);
     } catch (err) {
@@ -1687,6 +1691,7 @@ export async function probeUpdateActivatableBeforeFinalize(i: {
   contentHash: string;
   approvedPorts: readonly string[];
   storeRoot?: string;
+  nonDefaultVersion?: boolean;
 }): Promise<{ supersedes: boolean; ok: boolean; reason?: string }> {
   const storeRoot =
     i.storeRoot ?? (await import("@/lib/extension-data-root")).resolveExtensionDataRoot();
@@ -1700,7 +1705,7 @@ export async function probeUpdateActivatableBeforeFinalize(i: {
       contentHash: i.contentHash,
       approvedPorts: i.approvedPorts,
     },
-    { metadataOnlyOk: true },
+    { metadataOnlyOk: true, nonDefaultVersion: i.nonDefaultVersion },
   );
   const supersedes = superseded.length > 0;
   return verdict.ok
