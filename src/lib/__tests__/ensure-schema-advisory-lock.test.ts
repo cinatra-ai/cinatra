@@ -26,9 +26,10 @@ import { dirname, resolve } from "node:path";
 // IF-NOT-EXISTS DDL doesn't trip "Timed out while executing Postgres query."
 //
 // Crucially: there is NO "first wins, others skip" branch. EVERY cold-init
-// thread/process runs the DDL under the lock (idempotent IF-NOT-EXISTS is
-// fast when the schema already exists), and the per-process done-marker
-// file is written ONLY AFTER `runPostgresQueriesSync` returns successfully
+// thread/process that finds the database not up to date (cinatra#9008) runs the
+// DDL under the lock (idempotent IF-NOT-EXISTS is fast when the schema already
+// exists), and the per-process done-marker
+// file is written ONLY AFTER the send returns successfully
 // — so by the time any sibling sees the marker, the DDL is provably done.
 // The prior O_EXCL "in-flight" sentinel and the waitForSchemaInitDone()
 // helper that tried to close the race after-the-fact are both gone.
@@ -40,7 +41,7 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const DATABASE_TS = resolve(REPO_ROOT, "src/lib/postgres-schema-init.ts");
 
 function extractEnsureSchemaDdlCall(src: string): string {
-  // Find the runPostgresQueriesSync call in ensurePostgresSchema's slow
+  // Find the send of the DDL list in ensurePostgresSchema's slow
   // path (the only DDL run in this file). The slow-path comment block
   // opens with "Slow path: serialize across worker PROCESSES" — anchor
   // there.
@@ -52,7 +53,7 @@ function extractEnsureSchemaDdlCall(src: string): string {
     );
   }
   // 4500 chars after the marker covers the entire commented block + the
-  // runPostgresQueriesSync call + the setSchemaInitDoneMarker call.
+  // send + the setSchemaInitDoneMarker call.
   return src.slice(start, start + 4500);
 }
 
@@ -82,25 +83,26 @@ describe("ensurePostgresSchema cross-process advisory-lock serialization", () =>
     ).toBe(true);
   });
 
-  it("places pg_advisory_lock as the FIRST query in the queries array", () => {
-    // Extract the first object literal inside `queries: [ ... ]`. The lock
+  it("places pg_advisory_lock as the FIRST query of the send", () => {
+    // Extract the first object literal inside `send([ ... ])`. The lock
     // SQL appearing somewhere in the block isn't enough — it MUST be the
     // first entry so the rest of the DDL runs under the lock.
-    const queriesArrayMatch = block.match(/queries:\s*\[\s*\{([\s\S]*?)\}/);
+    const queriesArrayMatch = block.match(/send\(\[\s*\{([\s\S]*?)\}/);
     expect(
       queriesArrayMatch,
-      "Could not parse `queries: [ { ... }` — the DDL call shape has changed; review the test extraction.",
+      "Could not parse `send([ { ... }` — the DDL call shape has changed; review the test extraction.",
     ).not.toBeNull();
     if (!queriesArrayMatch) return;
     const firstEntry = queriesArrayMatch[1];
     expect(
       /pg_advisory_lock/.test(firstEntry),
-      "The FIRST entry in the `queries` array must be the advisory lock — putting it anywhere else leaves the leading DDL queries unprotected.",
+      "The FIRST entry of the send must be the advisory lock — putting it anywhere else leaves the leading DDL queries unprotected.",
     ).toBe(true);
   });
 
   it("elevates the sync-query timeout above the 30s default", () => {
-    const match = block.match(/timeoutMs:\s*([\d_]+)/);
+    // The one sender of this module carries it, for the question too.
+    const match = src.match(/const send = [\s\S]*?timeoutMs:\s*([\d_]+)/);
     expect(
       match,
       "DDL run must pass an explicit `timeoutMs` above the 30s default so a second-acquirer can wait on the lock + replay idempotent DDL without timing out.",
@@ -111,18 +113,18 @@ describe("ensurePostgresSchema cross-process advisory-lock serialization", () =>
   });
 
   it("writes the done-marker ONLY after the DDL run returns successfully", () => {
-    // The marker write must come AFTER runPostgresQueriesSync — otherwise a
+    // The marker write must come AFTER the send — otherwise a
     // sibling that hits the marker fast path can race against an
     // in-progress DDL run. setSchemaInitDoneMarker should also NOT be
     // inside a try/catch swallowing the DDL failure: a failed init must
     // NOT mark the schema done.
-    const ddlIdx = block.search(/runPostgresQueriesSync\s*\(/);
+    const ddlIdx = block.search(/send\(\[/);
     const markerIdx = block.search(/setSchemaInitDoneMarker\s*\(/);
-    expect(ddlIdx, "Expected `runPostgresQueriesSync(` in the slow-path block.").toBeGreaterThan(-1);
+    expect(ddlIdx, "Expected `send([` in the slow-path block.").toBeGreaterThan(-1);
     expect(markerIdx, "Expected `setSchemaInitDoneMarker(` in the slow-path block.").toBeGreaterThan(-1);
     expect(
       markerIdx > ddlIdx,
-      "`setSchemaInitDoneMarker(...)` must appear AFTER `runPostgresQueriesSync(...)` so the marker reflects a successfully-committed DDL run. If the call moves before the DDL run, sibling threads can hit the marker fast path while the DDL is still in flight.",
+      "`setSchemaInitDoneMarker(...)` must appear AFTER `send([...])` so the marker reflects a successfully-committed DDL run. If the call moves before the DDL run, sibling threads can hit the marker fast path while the DDL is still in flight.",
     ).toBe(true);
   });
 
