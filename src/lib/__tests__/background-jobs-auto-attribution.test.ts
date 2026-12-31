@@ -198,10 +198,11 @@ describe("enqueueBackgroundJob auto-attribution cascade", () => {
     alsCurrent = undefined;
     requestActorMock.mockResolvedValue(undefined);
     await enqueueBackgroundJob(
-      BACKGROUND_JOB_NAMES.LITELLM_PRICING_SYNC,
+      BACKGROUND_JOB_NAMES.MODEL_PRICE_LIST_SYNC,
       {},
       { skipWorker: true, jobId: "test-no-attribution" },
     );
+    expect(queueAddMock.mock.calls[0]?.[0]).toBe("model-price-list-sync");
     expect(lastPayload()?.__actorContext).toBeUndefined();
   });
 
@@ -209,7 +210,7 @@ describe("enqueueBackgroundJob auto-attribution cascade", () => {
     alsCurrent = humanUserCtx; // would attribute if not opted out
     requestActorMock.mockResolvedValue(humanUserCtx);
     await enqueueBackgroundJob(
-      BACKGROUND_JOB_NAMES.LITELLM_PRICING_SYNC,
+      BACKGROUND_JOB_NAMES.MODEL_PRICE_LIST_SYNC,
       {},
       {
         skipWorker: true,
