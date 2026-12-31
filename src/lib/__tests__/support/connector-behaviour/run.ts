@@ -8,10 +8,9 @@ import { bundle, checkInputs, support } from "./bundle"
 import { credentials } from "./made-up-keys"
 import { changes, connect, databases, installTriggers, type Database } from "./database"
 import { checkRaw, leaveOut, numberIds, redact, unusedOf } from "./recording"
-import { hostsOf, readJson, serve, type Answers, type emptyState } from "./service"
+import { functionsOf, type Connector, type Step } from "./steps"
+import { hostsOf, readJson, serve, addConnection, emptyState, type Answers } from "./service"
 
-type Action = { action: string; body: Record<string, string> }
-export type Connector = { save: Action; disconnect: Action }
 type Answer = { status: number; body: string; runId?: string }
 type Snapshot = { db: Database; state?: ReturnType<typeof emptyState>; ids?: Map<string, number> }
 
@@ -63,7 +62,7 @@ export function harness(service: string, list: Record<string, string>, idList: R
         BETTER_AUTH_SECRET: credentials["session secret"], CINATRA_ENCRYPTION_KEY: credentials["encryption key"],
         CINATRA_RUNTIME_MODE, REDIS_URL, SUPABASE_SCHEMA, SUPABASE_DB_URL: db.url,
         CONNECTOR_BEHAVIOUR_DATABASE: db.name, CONNECTION_SERVICE: service, OUTSIDE_HOSTS: hosts.join(), BLOCKED: blocked,
-        NODE_EXTRA_CA_CERTS: cert, NODE_COMPILE_CACHE: join(out, "cc"), ...env,
+        CINATRA_EXTENSION_DATA_ROOT: join(temp, "data"), NODE_EXTRA_CA_CERTS: cert, NODE_COMPILE_CACHE: join(out, "cc"), ...env,
       },
     })
     let answer: Answer | undefined
@@ -87,12 +86,13 @@ export function harness(service: string, list: Record<string, string>, idList: R
     return { status: answer.status, body: readJson(answer.body) }
   }
 
-  async function setup(names: string[]) {
+  async function setup(connectors: Record<string, Connector>) {
+    const names = Object.keys(connectors)
     execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
       "-subj", "/CN=test", "-addext", "subjectAltName=DNS:api.openai.com,DNS:connection-service.invalid",
       "-keyout", key, "-out", cert,
     ].map(arg => arg.startsWith("subjectAltName=") ? [arg, ...hosts].join(",DNS:") : arg), { stdio: "pipe" })
-    const metafile = await bundle(out, runId)
+    const metafile = await bundle(out, runId, functionsOf(connectors))
     checkInputs(metafile, names, service)
     seed = { db: await pool.create() }
     await enqueue(() => child(seed.db, { CLOCK: String(clock), CONNECTORS: names.join(",") }))
@@ -100,16 +100,23 @@ export function harness(service: string, list: Record<string, string>, idList: R
     return metafile
   }
 
-  function attempt(name: string, action: Action, person = "administrator", from = seed, index = 0, ink?: string) {
+  function attempt(name: string, written: Step, person = "administrator", from = seed, index = 0, ink?: string) {
     return enqueue(async () => {
       const db = await pool.create(from.db)
       await connect(db, client => client.query("DELETE FROM recording.changes"))
-      const server = await serve(tls(), structuredClone(from.state), index === 2, answers)
+      const step: Step = JSON.parse(JSON.stringify(written).replaceAll("<key>", keys[index]))
+      const state = structuredClone(from.state) ?? emptyState()
+      // The person has just logged in elsewhere, so the service has the connection before core is told of it.
+      // A refused save names one that the service does not have.
+      if ("connection" in step) {
+        if (index === 2) state.connections.clear()
+        else addConnection(state, step.connection)
+      }
+      const server = await serve(tls(), state, index === 2, answers)
       try {
         const answer = await child(db, {
           CLOCK: String(from === seed ? clock : clock + 3_600_000),
-          CONNECTOR: name, ACTION: action.action, PERSON: person, INK: ink,
-          BODY: JSON.stringify(action.body).replaceAll("<key>", keys[index]),
+          CONNECTOR: name, STEP: JSON.stringify(step), PERSON: person, INK: ink,
           PLAIN_PORT: server.plain, SECURE_PORT: server.secure,
         }, server)
         const database = await connect(db, changes)
@@ -131,7 +138,7 @@ export function harness(service: string, list: Record<string, string>, idList: R
       first, attempt(name, save, "member"), attempt(name, save, ""),
       first.then(snapshot => attempt(name, save, "administrator", snapshot, 1)),
       first.then(snapshot => attempt(name, save, "administrator", snapshot, 2)),
-      first.then(snapshot => attempt(name, disconnect, "administrator", snapshot)),
+      ...(disconnect ? [first.then(snapshot => attempt(name, disconnect, "administrator", snapshot))] : []),
     ])
     const labels = ["first save", "member save", "signed out", "second save", "refused save", "disconnect"]
     const [saved, member, nobody, second, refused, cleared] = results.map((item, index) => {
@@ -139,7 +146,7 @@ export function harness(service: string, list: Record<string, string>, idList: R
       return item.value.result
     })
     return {
-      administrator: { "first save": saved, "second save": second, "refused save": refused, disconnect: cleared },
+      administrator: { "first save": saved, "second save": second, "refused save": refused, ...(cleared && { disconnect: cleared }) },
       member: { "first save": member }, "nobody signed in": { "first save": nobody },
     }
   }
@@ -148,6 +155,10 @@ export function harness(service: string, list: Record<string, string>, idList: R
   const saveInk = { action: "storeInk", body: { token: "<key>" } }
   async function sample(mode: string) {
     return (await attempt(ink, saveInk, "administrator", seed, 0, mode)).result
+  }
+
+  async function samplePage(name: string) {
+    return (await attempt(ink, { function: name })).result.answer
   }
 
   async function sampleSaves(mode: string) {
@@ -163,7 +174,7 @@ export function harness(service: string, list: Record<string, string>, idList: R
     }
   }
   return {
-    setup, tls, observe, sample, sampleSaves, close, ids, checkId,
+    setup, tls, observe, sample, samplePage, sampleSaves, close, ids, checkId,
     unused: () => unusedOf({ ...list, ...idList, ...answers }, used), scratch: () => pool.create(seed.db),
   }
 }

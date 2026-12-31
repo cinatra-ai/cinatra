@@ -5,7 +5,8 @@
 // Each child process has a fixed clock. The recorded file lists what is not compared,
 // and random IDs, which are numbered in the order in which they first appear.
 // It doesn't record the headers of the answer, database reads, other roles or people, or two requests in one
-// process. The registration of the built-in assistants is left out.
+// process. It keeps no order between a request and a row change, or between two headers of one request, and not that
+// a page was refreshed or a cookie set. The registration of the built-in assistants is left out.
 // scripts/audit/connector-behaviour.connectors.json lists the connectors this test runs. The merge queue also runs it with
 // only the required extensions present: then it runs the listed connectors that the required lock names, and no others.
 // To rewrite the recording outside CI, set SUPABASE_DB_URL to a scratch PostgreSQL server
@@ -24,11 +25,13 @@ import { absent, compare, explain, type Rows } from "./support/connector-behavio
 import { credentials, keys, privateValues } from "./support/connector-behaviour/made-up-keys"
 import { adminUrl, changes, connect, freshDatabase } from "./support/connector-behaviour/database"
 import { observedOf, unexplained } from "./support/connector-behaviour/present"
+import { pageAnswer } from "./support/connector-behaviour/page-answer"
 import { checkRaw, leaveOut, numberIds, unusedOf } from "./support/connector-behaviour/recording"
 import { answers } from "./support/connector-behaviour/outside-answers"
 import { answers as inkAnswers } from "./support/connector-behaviour/ink"
-import { harness, type Connector } from "./support/connector-behaviour/run"
-import { readJson, serve } from "./support/connector-behaviour/service"
+import { harness } from "./support/connector-behaviour/run"
+import type { Connector } from "./support/connector-behaviour/steps"
+import { addConnection, emptyState, readJson, serve } from "./support/connector-behaviour/service"
 
 const file = "scripts/audit/connector-behaviour.recorded.json"
 const recorded: {
@@ -70,8 +73,9 @@ beforeAll(async () => {
   checkConnectors(listed, service)
   run = harness(service, recorded["not compared"], recorded["random ids"], answers)
   ink = harness(service, recorded["not compared"], recorded["random ids"], { ...inkAnswers, [idleAnswer]: {} })
-  metafile = await run.setup(names)
-  await ink.setup(names)
+  const present = Object.fromEntries(names.map(key => [key, connectors[key]]))
+  metafile = await run.setup(present)
+  await ink.setup(present)
   const modes = ["normal", "same", "changed", "elsewhere", "unknown", "key in a row", "session", "tunnel", "key as ciphertext",
     "silent connection", "key in the answer", "account", "account, newer library", "account, other page"]
   const real = Promise.allSettled(names.map(key => run.observe(key, connectors[key])))
@@ -90,7 +94,7 @@ it("rejects an empty list and an unpinned connector in either role", () => {
 it("runs the code that this run bundled from this tree", () => {
   checkInputs(metafile, names, service)
   expect(() => checkInputs({ ...metafile, inputs: {} }, names, service)).toThrow("Missing bundle input")
-  expect(run.ids).toHaveLength(1 + 6 * names.length)
+  expect(run.ids).toHaveLength(1 + 5 * names.length + names.filter(key => connectors[key].disconnect).length)
   run.ids.forEach(run.checkId)
   expect(ink.ids).toHaveLength(1 + samples.length + 3 * kept.length)
   ink.ids.forEach(ink.checkId)
@@ -393,6 +397,108 @@ it.each([
   expect(readJson(first)).not.toEqual(readJson(second))
 })
 
+/** The answer of a page function as a run keeps it: written in the child, read and compared here. */
+const pageRun = async (run: () => unknown) => {
+  const { status, body } = await pageAnswer(run)
+  return { [name]: { status, body: readJson(body) } }
+}
+it("keeps every field of an object with texts, and each text as it is", async () => {
+  const texts = { status: "connected", "": "", " a": "null", quote: '"\\\n\u2028\ud800', number: "1" }
+  expect(await pageAnswer(() => texts)).toEqual({ status: 200, body: JSON.stringify({ result: texts }) })
+  expect(await pageRun(() => texts)).toEqual({ [name]: { status: 200, body: { result: texts } } })
+  expect(compare(await pageRun(() => ({ status: "connected" })), await pageRun(() => ({ status: "incomplete" })))).toEqual(
+    [{ connector: name, line: "body: result: status", before: "connected", after: "incomplete" }])
+})
+
+it("ends the run for a text that stands alone", async () => {
+  await expect(pageRun(() => "connected")).rejects.toThrow("something else than an object with texts")
+})
+
+class Ink { color = "blue" }
+it.each<[string, unknown]>([
+  ["undefined", undefined],
+  ["null", null],
+  ["a boolean", true],
+  ["a number", 1],
+  ["NaN", NaN],
+  ["a large integer", BigInt(1)],
+  ["a symbol", Symbol("ink")],
+  ["a registered symbol", Symbol.for("ink")],
+  ["a function", () => "ink"],
+  ["a list", ["ink"]],
+  ["an empty list", []],
+  ["a date", new Date(0)],
+  ["a map", new Map([["a", "b"]])],
+  ["a set", new Set(["a"])],
+  ["bytes", new Uint8Array(1)],
+  ["an address", new URL("http://ink.invalid")],
+  ["an error", new Error("ink")],
+  ["an error of another class", new TypeError("ink")],
+  ["an error under another name", Object.assign(new Error("ink"), { name: "AbortError" })],
+  ["a text as an object", Object("ink")],
+  ["an object of a class", new Ink()],
+  ["an object without a prototype", Object.assign(Object.create(null), { a: "b" })],
+])("ends the run for %s, returned or in a field", async (_, value) => {
+  await expect(pageRun(() => value)).rejects.toThrow("something else than an object with texts")
+  await expect(pageRun(() => ({ status: "connected", ink: value }))).rejects.toThrow("a field that is no text: ink")
+})
+
+it.each<[string, unknown, string]>([
+  ["an object in a field", { ink: { a: "b" } }, "ink"],
+  ["a hidden field", Object.defineProperty({}, "ink", { value: "a" }), "ink"],
+  ["a computed field", { get ink() { return "a" } }, "ink"],
+  ["a field named by a symbol", { [Symbol("ink")]: "a" }, "Symbol(ink)"],
+])("ends the run for %s", async (_, value, field) => {
+  await expect(pageRun(() => value)).rejects.toThrow("a field that is no text: " + field)
+})
+
+it("records what a page function returns, and how it leads on in the product, from the process that runs it", async () => {
+  const names = ["a text", "a move", "a move that replaces", "a lasting move"]
+  const leads = (history: string, status: number) => ({ status: 303, body: { redirect: { to: "/ink", history, status } } })
+  expect(await Promise.all(names.map(ink.samplePage))).toEqual([
+    { status: 200, body: { result: { status: "connected" } } }, leads("push", 307), leads("replace", 307), leads("replace", 308),
+  ])
+  await expect(ink.samplePage("an undefined field")).rejects.toThrow(/^Child exit 1 without an answer\n[^]*a field that is no text: error/)
+  await expect(ink.samplePage("an object of a class")).rejects.toThrow(/^Child exit 1 without an answer\n[^]*something else than an object with texts/)
+})
+
+const leads = (digest: unknown) => () => { throw Object.assign(new Error("ink"), { digest }) }
+it("keeps where, how and with which status a page function leads on", async () => {
+  const first = await pageRun(leads("NEXT_REDIRECT;push;/ink?a=1;2;307;"))
+  expect(first).toEqual({ [name]: { status: 303, body: { redirect: { to: "/ink?a=1;2", history: "push", status: 307 } } } })
+  for (const [digest, lines] of [
+    ["NEXT_REDIRECT;push;/ink?a=1;2;307;", []],
+    ["NEXT_REDIRECT;push;/ink?a=1;307;", ["body: redirect: to"]],
+    ["NEXT_REDIRECT;replace;/ink?a=1;2;307;", ["body: redirect: history"]],
+    ["NEXT_REDIRECT;push;/ink?a=1;2;308;", ["body: redirect: status"]],
+    ["NEXT_REDIRECT;push;/ink?a=1;2;303;", ["body: redirect: status"]],
+  ] as const) expect(compare(first, await pageRun(leads(digest))).map(({ line }) => line)).toEqual(lines)
+})
+
+it.each<[string, unknown]>([
+  ["without a digest", undefined],
+  ["with a digest that is no text", ["NEXT_REDIRECT;push;/ink;307;"]],
+  ["with another digest", "NEXT_HTTP_ERROR_FALLBACK;404"],
+  ["with a longer code", "NEXT_REDIRECTED;push;/ink;307;"],
+  ["with text before the code", "a NEXT_REDIRECT;push;/ink;307;"],
+  ["with the code alone", "NEXT_REDIRECT"],
+  ["without a kind", "NEXT_REDIRECT;/ink;307;"],
+  ["with another kind", "NEXT_REDIRECT;reload;/ink;307;"],
+  ["without an address", "NEXT_REDIRECT;push;307;"],
+  ["with an empty address", "NEXT_REDIRECT;push;;307;"],
+  ["without a status", "NEXT_REDIRECT;push;/ink;"],
+  ["with an empty status", "NEXT_REDIRECT;push;/ink;;"],
+  ["with another status", "NEXT_REDIRECT;push;/ink;200;"],
+  ["without the end", "NEXT_REDIRECT;push;/ink;307"],
+  ["with text after the end", "NEXT_REDIRECT;push;/ink;307;a"],
+])("ends the run on an error %s", async (_, digest) => {
+  await expect(pageRun(leads(digest))).rejects.toThrow("ink")
+})
+
+it("ends the run when a page function throws no error", async () => {
+  await expect(pageRun(() => { throw null })).rejects.toBe(null)
+})
+
 it("numbers list positions from one and explains removals and changed values", () => {
   const diff = compare({ ink: { items: [1, null] } }, { ink: { items: [2] } })
   expect(explain(diff)).toContain("ink — items: 1\n  before: 1\n  after: 2\nink — items: 2\n  before: null\n  after: absent")
@@ -464,10 +570,11 @@ it("leaves out only listed text and keeps other bytes, non-text values and nulls
 })
 
 it("leaves out the empty lists of the connections, and keeps every list with an entry, of any connector", () => {
-  const entry = "metadata.value: connections: []"
-  const left = (value: string, table = "metadata") => {
-    const database = [{ table, row: { value } as Record<string, unknown> }]
-    const used = leaveOut(database, { [entry]: "says nothing" })
+  const entry = "metadata.value of connector_config:nango_connections: connections: []"
+  const left = (value: string, table = "metadata", key = "connector_config:nango_connections") => {
+    const database = [{ table, row: { key, value } as Record<string, unknown> }]
+    // An entry is for the row that it names.
+    const used = leaveOut(database, { [entry]: "says nothing", "metadata.value of connector_config:pen: connections: []": "another row" })
     return [database[0].row.value, [...used]]
   }
   const full = '{"models":[],"connections":{"ink":[{"id":1,"tags":[]}],"paper":[null],"pen":{}},"secret":null}'
@@ -477,6 +584,7 @@ it("leaves out the empty lists of the connections, and keeps every list with an 
     '{"other":{"connections":{"ink":[]}}}', 'null', 'connections', '{"connections":{"ink":[]}'
   ]) expect(left(value)).toEqual([value, []])
   expect(left('{"connections":{"ink":[]}}', "other")).toEqual(['{"connections":{"ink":[]}}', []])
+  expect(left('{"connections":{"ink":[]}}', "metadata", "connector_config:ink")).toEqual(['{"connections":{"ink":[]}}', []])
 })
 
 it("shows whether two rows carry the same random ID, also in a later attempt", () => {
@@ -620,6 +728,29 @@ it("reports a member's save that is no longer refused: the answer, each request 
 
 it("names a listed answer that was never sent, and only that one", () => {
   expect(ink.unused().filter(entry => entry.includes("://"))).toEqual([idleAnswer])
+})
+
+it("answers for the integration and the connection that a request names, and for no other", async () => {
+  const state = emptyState()
+  state.integrations.push({ unique_key: "ink" }, { unique_key: "pen" })
+  addConnection(state, { provider_config_key: "pen", connection_id: "first" })
+  const server = await serve(run.tls(), state)
+  const ask = (path: string, headers: Record<string, string> = {}) => new Promise<unknown[]>((resolve, reject) => {
+    request({ port: server.plain, path, headers: { host: "connection-service.invalid", authorization: "Bearer " + credentials["service key"], ...headers } }, res => {
+      let text = ""
+      res.setEncoding("utf8").on("data", part => { text += part }).on("end", () => resolve([res.statusCode, JSON.parse(text)]))
+    }).on("error", reject).end()
+  })
+  const account = (key: string, id: string) => ask("/proxy/oauth2/v3/userinfo", { "provider-config-key": key, "connection-id": id })
+  try {
+    expect(await ask("/integrations/pen")).toEqual([200, { data: { unique_key: "pen" } }])
+    expect((await ask("/integrations/paper"))[0]).toBe(404)
+    expect(await account("pen", "first")).toEqual([200, { sub: "made-up-account", email: "account@example.invalid", email_verified: true }])
+    expect((await account("pen", "second"))[0]).toBe(404)
+    expect((await account("ink", "first"))[0]).toBe(404)
+  } finally {
+    server.close()
+  }
 })
 
 it("counts a listed answer as used only when the request was answered", async () => {
