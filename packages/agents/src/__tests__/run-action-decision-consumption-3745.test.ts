@@ -1273,6 +1273,63 @@ describe("the values a bound outward call takes from the released decision (cina
         });
       });
 
+      // The version that counts is the one that was sent: the corrected one where the card released a correction.
+      // `at`: the version the card recorded. `as`: the version it was corrected to, if any.
+      describe("compares the version that was sent", () => {
+        type Card = { at: string; as?: string };
+        const CONSUMED = "action_bound_item_already_consumed";
+        const known = (id: string) => { if (!h.revisions.some((r) => r.id === id)) {
+          h.revisions.push({ id, orgId: "org-1", artifactId: ITEM.artifactId, createdByRunId: "run-1" }); } };
+        /** The release of a card over the item as `card` says, and the item its call names. */
+        function released({ at, as }: Card) {
+          known(at);
+          if (as) known(as);
+          const subject = { ...ITEM, representationRevisionId: at };
+          return { subject, row: row({ ...SURFACED, items: [ITEMS[0], subject] }, ROWS, as ? { releasedItems: JSON.stringify({ [at]: as }) } : {}) };
+        }
+        const call = (card: { subject: object }, over: Record<string, unknown> = {}) =>
+          itemInput({ subject: card.subject, contentFromRevision: true, ...over });
+
+        it.each<[string, Card, "before" | "not before", string | null]>([
+          ["the recorded version", { at: "rev-2" }, "not before", null],
+          ["the corrected version", { at: "rev-2", as: "rev-3" }, "not before", null],
+          ["the recorded version", { at: "rev-2" }, "before", CONSUMED],
+          ["the corrected version", { at: "rev-2", as: "rev-3" }, "before", CONSUMED],
+        ])("first attempt, %s %j, sent %s: %s", async (_name, card, sent, answer) => {
+          const first = released(card);
+          h.tables.set(agentRunPublishDecisions, [first.row]);
+          if (sent === "before") await consume(call(first));
+          expect(await codeOf(call(first))).toBe(answer);
+        });
+
+        it.each<[string, Card | null, Card, string | null]>([
+          ["the recorded version, not sent before", null, { at: "rev-2" }, null],
+          ["the corrected version, not sent before", null, { at: "rev-2", as: "rev-3" }, null],
+          ["the recorded version, sent before", { at: "rev-2" }, { at: "rev-2" }, USED],
+          ["the corrected version, sent before under the same recorded one", { at: "rev-2", as: "rev-3" }, { at: "rev-2", as: "rev-3" }, USED],
+          ["a correction of the version sent before", { at: "rev-2" }, { at: "rev-2", as: "rev-3" }, null],
+          ["a later correction than the one sent before", { at: "rev-2", as: "rev-3" }, { at: "rev-2", as: "rev-4" }, null],
+          ["the version sent before as a correction, now the recorded one", { at: "rev-2", as: "rev-3" }, { at: "rev-3" }, USED],
+          ["the version sent before as the recorded one, now a correction", { at: "rev-3" }, { at: "rev-2", as: "rev-3" }, USED],
+        ])("after the retry, %s: %j then %j: %s", async (_name, before, now, answer) => {
+          const first = released(before ?? { at: "rev-2" });
+          h.tables.set(agentRunPublishDecisions, [first.row]);
+          if (before) await consume(call(first));
+          const next = released(now);
+          const again = retry(next.row);
+          expect(await codeOf(call(next, again))).toBe(answer);
+          expect(consumptions()).toHaveLength((before ? 1 : 0) + (answer === null ? 1 : 0));
+          // The other item of the card is open in every row.
+          expect(await codeOf(itemInput({ ...again, subject: ITEMS[0], contentFromRevision: true }))).toBeNull();
+        });
+
+        it("refuses when an earlier release cannot be read", async () => {
+          await consume(itemInput());
+          releases()[0]!.releasedItems = "{";
+          expect(await codeOf(itemInput(retry()))).toBe("action_person_decision_unavailable");
+        });
+      });
+
       it("refuses the item under a release after the retry that has no generation", async () => {
         await consume(itemInput());
         const again = retry();
@@ -1339,13 +1396,14 @@ describe("the values a bound outward call takes from the released decision (cina
       });
 
       /** One call on the road an extension's tool runs on: the use, then the dispatch the use is settled by. */
-      async function send(handler: () => unknown, live = true) {
+      async function send(handler: () => unknown, live: boolean | "until the last read" = true) {
         const registry = await import("@/lib/extension-mcp-registry");
         const { dispatchAuthorizedExtensionPrimitive } = await import("@/lib/extension-authorized-dispatch");
         const { observeOutwardCall } = await import("@/lib/outward-call-outcome");
         const first = await consume(itemInput());
         const registration = { name: BOUND_TOOL, packageName: boundAction.packageName, resolvedVersion: "1", handler };
         const listed = vi.spyOn(registry, "listExtensionMcpTools").mockReturnValue(live ? [registration] : []);
+        if (live === "until the last read") listed.mockReturnValueOnce([registration]).mockReturnValue([]);
         try {
           return await observeOutwardCall(first.recordOutcome)(() => dispatchAuthorizedExtensionPrimitive({
             kind: "extension-default", name: BOUND_TOOL, packageName: boundAction.packageName, version: "1", registration }, ITEM));
@@ -1354,9 +1412,9 @@ describe("the values a bound outward call takes from the released decision (cina
         }
       }
 
-      it("opens the item again when the tool was gone before its handler could run", async () => {
+      it.each([false, "until the last read" as const])("opens the item again when the tool was gone before its handler could run (listed: %s)", async (live) => {
         const handler = vi.fn();
-        await expect(send(handler, false)).rejects.toThrow("is no longer the registered");
+        await expect(send(handler, live)).rejects.toThrow("is no longer the registered");
         expect(handler).not.toHaveBeenCalled();
         expect(outcomes()).toEqual(["refused_before_run"]);
         expect(await codeOf(itemInput(retry()))).toBeNull();

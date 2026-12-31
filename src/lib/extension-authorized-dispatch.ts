@@ -112,7 +112,7 @@ export async function dispatchAuthorizedExtensionPrimitive(
   const atTheHandler = () => {
     const listed = listExtensionMcpTools().includes(tool);
     beforeHandler?.(listed); // a refusal of the caller's own comes first
-    if (!listed) throw new Error(`[mcp] "${target.name}" of ${target.packageName} is no longer the registered default`);
+    if (!listed) refuseRegistration(new Error(`[mcp] "${target.name}" of ${target.packageName} is no longer the registered default`));
   };
   const raw = await dispatchPlannedExtensionMcpTool({ expected: "default", tool, beforeHandler: atTheHandler }, input);
   return wrapExtensionToolResult(raw);

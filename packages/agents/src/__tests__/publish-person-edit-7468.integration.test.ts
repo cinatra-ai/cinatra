@@ -533,3 +533,75 @@ describe.skipIf(!HAS_DB)("a later version no person saved", () => {
     expect(await statusOf(run)).toBe("parked");
   }, 30_000);
 });
+
+// cinatra#7272: an item sent before a person retried the failed run is not sent again, and the version that counts is the
+// one that was sent. The card stays whole: its other items can still be allowed and sent.
+describe.skipIf(!HAS_DB)("a corrected item after a person retried the failed run", () => {
+  type Target = { artifactId: string; representationRevisionId: string };
+  /** The run fails, a person retries it, and its new attempt stops at a new publish card over `targets`. */
+  async function retried(run: Run, targets: Target[]): Promise<Run> {
+    await store.transitionRunStatus(run.id, "running", "failed", { error: "no answer" }, dispatchOf(ORG));
+    await store.transitionRunStatus(run.id, "failed", "pending_input", { resetGeneration: 0 }, dispatchOf(ORG));
+    const [ctx, attempt, gateTask] = [run.proof.contextId!, randomUUID(), `task-${randomUUID()}`];
+    await admin.query(`UPDATE ${S}."agent_runs" SET status = 'running', execution_attempt_id = $2,
+      execution_deadline_at = now() + interval '1 hour' WHERE id = $1`, [run.id, attempt]);
+    const policy = serde.createRunStepToolPolicy({ contextId: ctx, rawSource: FLOW });
+    await serde.bindRunStepToolPolicy({ orgId: ORG, runId: run.id, executionAttemptId: attempt, policy, authority: dispatchOf(ORG) });
+    await store.transitionRunStatus(run.id, "running", "pending_approval", { pauseTaskId: gateTask }, dispatchOf(ORG));
+    const { decision } = await decisions.insertParkedDecision({ orgId: ORG, runId: run.id, nodeId: STEP, gateTaskId: gateTask, a2aContextId: ctx,
+      declaredRows: rows, surfacedValues: { title: "A title", emailBodies: targets } });
+    return { ...run, decision: decision.id, gateTask, proof: { ...run.proof, executionAttemptId: attempt } };
+  }
+  const target = (run: Run, representationRevisionId = run.item.revisionId): Target => ({ artifactId: run.item.itemId, representationRevisionId });
+  /** Runs `act` while the store of reviews answers that every item was approved in an earlier run. */
+  async function approvedEarlier<T>(act: () => Promise<T>): Promise<T> {
+    const slot = globalThis as { __cinatraArtifactReviewGateSeam?: Record<string, unknown> };
+    const bound = slot.__cinatraArtifactReviewGateSeam!;
+    slot.__cinatraArtifactReviewGateSeam = { ...bound,
+      listReviews: async () => [],
+      listReviewsOfRevisions: async ({ targets }: { targets: object[] }) => targets.map((t) => ({ ...t,
+        reviews: [{ runId: "an-earlier-run", status: "resolved", disposition: "approve", fingerprint: "e".repeat(64), resolvedBy: "reviewer" }] })),
+      releaserMayReadArtifacts: async () => true,
+    };
+    try { return await act(); } finally { slot.__cinatraArtifactReviewGateSeam = bound; }
+  }
+  /** A run that listed two items and sent the first, as a person had corrected it, before it failed. */
+  async function sentCorrected() {
+    const run = await seedRun();
+    const other: Run = { ...run, ...(await seedItem(run.id)) };
+    await admin.query(`UPDATE ${S}."agent_run_publish_decisions" SET surfaced_values = $2 WHERE id = $1`, [run.decision,
+      JSON.stringify({ title: "A title", emailBodies: [target(run), target(other)] })]);
+    const corrected = await personSaves(run);
+    expect(await allow(run, (await card(run)).ref)).toBe("decided");
+    expect((await send(run)).body).toBe(`body of ${corrected}`);
+    return { run, other, corrected };
+  }
+
+  it("is refused at the version that was sent, and the card still releases the item that was not", () => approvedEarlier(async () => {
+    const { run, other, corrected } = await sentCorrected();
+    const again = await retried(run, [target(run), target(other)]);
+    const shown = await card(again);
+    expect(await drawn(again, shown.ref)).toEqual([corrected, other.item.revisionId]);
+    expect(await allow(again, shown.ref)).toBe("decided");
+    expect(await send(again)).toEqual({ answer: "action_already_used_in_run" });
+    expect((await send({ ...again, item: other.item })).body).toBe(`body of ${other.item.revisionId}`);
+    const used = await (await import("../run-action-decision-consumption")).readRunDecisionItemsUsed({ orgId: ORG, runId: run.id, stepId: STEP });
+    expect(used.items.map((item) => item.used)).toEqual([true, true]);
+  }), 30_000);
+
+  it("is refused when the version that was sent is now the recorded one", () => approvedEarlier(async () => {
+    const { run, other, corrected } = await sentCorrected();
+    const again = await retried(run, [target(run, corrected), target(other)]);
+    expect(await allow(again, (await card(again)).ref)).toBe("decided");
+    expect(await send({ ...again, item: { ...run.item, revisionId: corrected } })).toEqual({ answer: "action_already_used_in_run" });
+    expect(await sends(run)).toBe(1);
+  }), 30_000);
+
+  it("is sent at a later correction than the one that was sent", () => approvedEarlier(async () => {
+    const { run, other } = await sentCorrected();
+    const again = await retried(run, [target(run), target(other)]);
+    const later = await personSaves(run);
+    expect(await allow(again, (await card(again)).ref)).toBe("decided");
+    expect((await send(again)).body).toBe(`body of ${later}`);
+  }), 30_000);
+});

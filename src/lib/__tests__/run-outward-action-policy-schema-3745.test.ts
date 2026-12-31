@@ -26,7 +26,7 @@ const normalize = (s: string) =>
 
 describe("core__0132: migration, bootstrap and schema parity", () => {
   it("adds the same nullable outcome on upgrade and bootstrap", async () => {
-    const { up: addOutcome } = await import("../../../migrations/core/core__0165_publish-call-outcome.mjs");
+    const { up: addOutcome } = await import("../../../migrations/core/core__0168_publish-call-outcome.mjs");
     const statements: string[] = [];
     addOutcome({ sql: (s: string) => statements.push(normalize(s)) });
     expect(statements).toEqual(["ALTER TABLE artifact_review_action_consumptions ADD COLUMN IF NOT EXISTS outcome text"]);
@@ -42,7 +42,7 @@ describe("core__0132: migration, bootstrap and schema parity", () => {
       const ddl = migration.find((s: string) => s.includes(` ${config.name} `));
       expect(ddl).toBeTruthy();
       for (const col of config.columns) {
-        if (col === artifactReviewActionConsumptions.outcome) continue; // Added by 0165.
+        if (col === artifactReviewActionConsumptions.outcome) continue; // Added by 0168.
         expect(ddl).toContain(`${col.name} `);
         if (col.primary) expect(ddl).toContain(`${col.name} text PRIMARY KEY`);
       }

@@ -73,7 +73,7 @@ import {
   agentRuns,
   artifactReviewActionConsumptions,
 } from "./schema";
-import { ATTEMPT_GENERATION, CURRENT_ATTEMPT, decisionRevisionsCurrent, decodeStoredPublishDecision, lockDecisionArtifacts, publishDecisionItemsShown, publishRowItemsRecorded, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
+import { ATTEMPT_GENERATION, CURRENT_ATTEMPT, decisionRevisionsCurrent, decodeReleasedItems, decodeStoredPublishDecision, lockDecisionArtifacts, publishDecisionItemsShown, publishRowItemsRecorded, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
 import { cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -81,7 +81,7 @@ import type { ArtifactReviewGateSeam } from "./artifact-review-gate-seam";
 import { isHostPassthroughUrl } from "./artifact-binding";
 import { findOptionalDeclarationOnPath, findPublishingAncestor, forEachRunStep, readStepDataEdges } from "./validate-oas-runtime-invariants";
 import { db } from "./db";
-import { PUBLISH_LIST_ROW_ITEMS_MAX, drawnPublishText, isDrawnPublishRecord, publishDecisionCardRows, publishRowKind,
+import { PUBLISH_LIST_ROW_ITEMS_MAX, drawnPublishText, isDrawnPublishRecord, publishDecisionCardRows, publishRevisionAt, publishRowKind,
   type PublishListRowDeclaration, type PublishRowDeclaration } from "./publish-decision-card";
 import { normalizeReviewTargets } from "@/lib/artifacts/artifact-review-target";
 
@@ -235,19 +235,26 @@ export function readDecisionNode(source: string, stepId: string): string {
   return ancestor.nodeId;
 }
 
-/** The item and revision a recorded use named, as its key text; null when the call named none. */
-function usedItemPair(identity: unknown): string | null {
+/** The item and the revision its call sends (`publishRevisionAt`), as key text. Both sides of the comparison below use it:
+ *  a corrected item is the same item only when the corrected revision is the one that was sent. */
+const sentItemPair = (item: RunActionSubject, released: PublishDecisionRow["releasedItems"]): string =>
+  itemPair({ artifactId: item.artifactId, representationRevisionId: publishRevisionAt(item.representationRevisionId, released) });
+
+/** The item and revision a recorded use named; null when the call named none. */
+function usedItem(identity: unknown): RunActionSubject | null {
   const subject = isRecord(identity) ? ownValue(identity, "subject") : null;
   if (!isRecord(subject)) return null;
   const { artifactId, representationRevisionId } = subject;
   return typeof artifactId === "string" && typeof representationRevisionId === "string"
-    ? itemPair({ artifactId, representationRevisionId }) : null;
+    ? { artifactId, representationRevisionId } : null;
 }
 
 /**
- * The items this publishing node used before a person retried the failed run, each with the time of a use (cinatra#7272).
- * Only a use that named its item and revision counts, and not one the application refused before the handler ran. The
- * retry stamps every release that had no generation, so one without it belongs to the current attempt.
+ * The items this publishing node used before a person retried the failed run, each at the revision that was sent
+ * (`sentItemPair`), with the time of its latest use (cinatra#7272). Only a use that named its item and revision counts,
+ * and not one the application refused before the handler ran. A use records the revision its decision recorded; what the
+ * card had corrected it to stands in that decision's release. The retry stamps every release that had no generation, so
+ * one without it belongs to the current attempt.
  */
 async function itemsUsedBeforeRetry(reader: ItemsUsedReader, input: { orgId: string; runId: string; nodeId: string;
   runGeneration: number }): Promise<Map<string, Date>> {
@@ -255,16 +262,18 @@ async function itemsUsedBeforeRetry(reader: ItemsUsedReader, input: { orgId: str
   if (input.runGeneration < 1) return items; // The run was never retried.
   const c = artifactReviewActionConsumptions;
   const d = agentRunPublishDecisions;
-  const releases = await reader.select({ id: d.id }).from(d)
-    .where(and(eq(d.runId, input.runId), eq(d.nodeId, input.nodeId), lt(d.runGeneration, input.runGeneration)));
+  const releases = (await reader.select({ id: d.id, releasedItems: d.releasedItems }).from(d)
+    .where(and(eq(d.runId, input.runId), eq(d.nodeId, input.nodeId), lt(d.runGeneration, input.runGeneration))))
+    .map((release) => ({ key: PUBLISH_DECISION_CONSUMPTION_PREFIX + release.id, released: decodeReleasedItems(release.releasedItems) }));
   const uses = await reader.select({ gateId: c.gateId, outcome: c.outcome, toolIdentity: c.toolIdentity, consumedAt: c.consumedAt })
     .from(c).where(and(eq(c.runId, input.runId), eq(c.orgId, input.orgId)));
-  const keys = releases.map((release) => PUBLISH_DECISION_CONSUMPTION_PREFIX + release.id);
   for (const { gateId, outcome, toolIdentity, consumedAt } of uses) {
-    const pair = outcome === "refused_before_run" ? null : usedItemPair(toolIdentity);
-    if (pair !== null && keys.some((key) => gateId === key || gateId.startsWith(key + PUBLISH_DECISION_ITEM_SEPARATOR))) {
-      items.set(pair, consumedAt);
-    }
+    const item = outcome === "refused_before_run" ? null : usedItem(toolIdentity);
+    const release = item && releases.find(({ key }) => gateId === key || gateId.startsWith(key + PUBLISH_DECISION_ITEM_SEPARATOR));
+    if (!item || !release) continue;
+    const sent = sentItemPair(item, release.released);
+    const known = items.get(sent);
+    if (!known || known < consumedAt) items.set(sent, consumedAt);
   }
   return items;
 }
@@ -377,7 +386,8 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
  *   - `action_subject_not_released`: the call's item and revision are not among the items the released decision
  *     surfaced;
  *   - `action_bound_item_not_drawn`: the card does not show that item any more (`publishRowItemsShown`, cinatra#4893);
- *   - `action_already_used_in_run`: before a retry of the failed run, this node used the item and revision the call names;
+ *   - `action_already_used_in_run`: before a retry of the failed run, this node used the item at the revision this call
+ *     would send (the corrected one, where the card released a correction);
  *   - `action_person_decision_already_consumed`: it was used before (by this or any other action); for a call that
  *     is not per item, also when any of its items was used by a per-item call; for a per-item call, when the whole
  *     decision was used by a call that is not per item;
@@ -444,7 +454,8 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
       } else if (used.some((key) => typeof key === "string" && key.startsWith(decisionKey + PUBLISH_DECISION_ITEM_SEPARATOR))) {
         refuse("action_person_decision_already_consumed");
       }
-      if (subject && (await itemsUsedBeforeRetry(tx, { orgId, runId, nodeId: decision.nodeId, runGeneration })).has(itemPair(subject))) {
+      if (subject && (await itemsUsedBeforeRetry(tx, { orgId, runId, nodeId: decision.nodeId, runGeneration }))
+        .has(sentItemPair(subject, decision.releasedItems))) {
         refuse("action_already_used_in_run");
       }
       const inserted = await tx.insert(artifactReviewActionConsumptions).values({
@@ -685,9 +696,7 @@ export async function readBoundRunActionValues(input: ReadBoundRunActionValuesIn
       if (!fromRevision) assertNotReleasedOnEarlierReviews(decision);
       else {
         // cinatra#7468: the call keeps naming the recorded revision; the text it sends is of the released one.
-        const released = decision.releasedItems ?? {};
-        options?.onContentRevision?.(Object.hasOwn(released, subject.representationRevisionId)
-          ? released[subject.representationRevisionId]! : subject.representationRevisionId);
+        options?.onContentRevision?.(publishRevisionAt(subject.representationRevisionId, decision.releasedItems));
       }
       const source = Object.getOwnPropertyDescriptor(input, OUTWARD_BELONGS_TO_ARGUMENT);
       if (source && (!source.enumerable || !("value" in source) || source.value === undefined)) {
@@ -1067,7 +1076,7 @@ export async function readRunDecisionItemsUsed(input: { orgId: string; runId: st
   return Object.freeze({
     decisionUsedWhole: usedAt.has(wholeKey),
     items: Object.freeze(items.map(({ artifactId, representationRevisionId, key }) => {
-      const at = usedAt.get(key) ?? earlier.get(itemPair({ artifactId, representationRevisionId }));
+      const at = usedAt.get(key) ?? earlier.get(sentItemPair({ artifactId, representationRevisionId }, decision.releasedItems));
       return Object.freeze(at ? { artifactId, representationRevisionId, used: true, usedAt: at.toISOString() }
         : { artifactId, representationRevisionId, used: false });
     })),

@@ -119,6 +119,19 @@ function isStatus(value: unknown): value is PublishDecisionStatus {
   return (PUBLISH_DECISION_STATUSES as readonly unknown[]).includes(value);
 }
 
+/** cinatra#7468: the stored `released_items` text; undefined on a row read without the column. */
+export function decodeReleasedItems(stored: unknown): PublishItemVersions | null | undefined {
+  if (stored === null || stored === undefined) return stored;
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(stored as string);
+  } catch { /* reported below */ }
+  if (!isPlainObject(parsed) || !Object.values(parsed).every((id) => typeof id === "string" && id.length > 0)) {
+    throw new PublishDecisionError("malformed-row", "a stored decision has unreadable released items");
+  }
+  return parsed as PublishItemVersions;
+}
+
 /** A stored row this module cannot read is an error, never a quiet default. Errors name no id or value. */
 function deserialize(row: StoredRow): PublishDecisionRow {
   if (!isStatus(row.status)) throw new PublishDecisionError("malformed-row", "a stored decision has an unknown status");
@@ -147,18 +160,7 @@ function deserialize(row: StoredRow): PublishDecisionRow {
   if (releaseBasis !== undefined && releaseBasis !== null && !(PUBLISH_RELEASE_BASES as readonly unknown[]).includes(releaseBasis)) {
     throw new PublishDecisionError("malformed-row", "a stored decision has an unreadable release basis");
   }
-  const storedItems = (row as { releasedItems?: unknown }).releasedItems;
-  let releasedItems: PublishItemVersions | null | undefined = storedItems === null ? null : undefined;
-  if (storedItems !== null && storedItems !== undefined) {
-    let parsed: unknown = null;
-    try {
-      parsed = JSON.parse(storedItems as string);
-    } catch { /* reported below */ }
-    if (!isPlainObject(parsed) || !Object.values(parsed).every((id) => typeof id === "string" && id.length > 0)) {
-      throw new PublishDecisionError("malformed-row", "a stored decision has unreadable released items");
-    }
-    releasedItems = parsed as PublishItemVersions;
-  }
+  const releasedItems = decodeReleasedItems((row as { releasedItems?: unknown }).releasedItems);
   // The count of publishing calls in flight is the call check's own state (claimPublishCall), never part of the record.
   // The release basis is read as one of its two values (checked above); a row read without the column carries none.
   // cinatra#5983: the first call's time is not part of the record either: nothing reads it yet.

@@ -231,6 +231,30 @@ describe("which items of the run's released decision were used (cinatra#4860)", 
     ] });
   });
 
+  // The version that counts is the one that was sent, as in the call check: the corrected one where the card released one.
+  it.each<[string, { at: string; as?: string }, { at: string; as?: string }, boolean]>([
+    ["the recorded version, sent before", { at: "rev-1" }, { at: "rev-1" }, true],
+    ["the corrected version, sent before", { at: "rev-1", as: "rev-1b" }, { at: "rev-1", as: "rev-1b" }, true],
+    ["a correction of the version sent before", { at: "rev-1" }, { at: "rev-1", as: "rev-1b" }, false],
+    ["a later correction than the one sent before", { at: "rev-1", as: "rev-1b" }, { at: "rev-1", as: "rev-1c" }, false],
+    ["the version sent before as a correction, now the recorded one", { at: "rev-1", as: "rev-1b" }, { at: "rev-1b" }, true],
+    ["the version sent before as the recorded one, now a correction", { at: "rev-1b" }, { at: "rev-1", as: "rev-1b" }, true],
+  ])("after the retry, %s: %j then %j, used %s", async (_name, before, now, isUsed) => {
+    const artifactId = ITEMS[0]!.artifactId;
+    const release = (id: string, runGeneration: number, { at, as }: { at: string; as?: string }) => decisionRow({ id, runGeneration,
+      createdAt: new Date(`2026-12-01T1${runGeneration}:00:00Z`), releasedItems: as ? JSON.stringify({ [at]: as }) : null,
+      surfacedValues: JSON.stringify({ items: [{ artifactId, representationRevisionId: at }] }) });
+    for (const id of ["rev-1b", "rev-1c"]) t.revisions.push({ id, orgId: "org-1", artifactId, createdByRunId: "run-1" });
+    t.runs = [{ id: "run-1", orgId: "org-1", resetGeneration: 1 }];
+    t.decisions = [release("decision-1", 0, before), release("decision-2", 1, now)];
+    const sent = { artifactId, representationRevisionId: before.at };
+    // Used twice under the first release's attempt: the latest time is the one answered, in whatever order they are read.
+    t.consumptions = [used(itemKey("decision-1", sent), "2026-12-01T09:05:00Z", { outcome: null, toolIdentity: { subject: sent } }),
+      used("publish_decision:decision-1", "2026-12-01T09:01:00Z", { outcome: null, toolIdentity: { subject: sent } })];
+    expect(await readUsed()).toEqual({ decisionUsedWhole: false, items: [{ artifactId, representationRevisionId: now.at, used: isUsed,
+      ...(isUsed ? { usedAt: "2026-12-01T09:05:00.000Z" } : {}) }] });
+  });
+
   it.each([1, null])("asks for the reviews of the run's current attempt when the run did not make an item, release of generation %s", async (runGeneration) => {
     t.runs = [{ id: "run-1", orgId: "org-1", resetGeneration: 1 }];
     t.decisions = [decisionRow({ runGeneration })];
