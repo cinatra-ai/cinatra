@@ -1179,7 +1179,8 @@ export async function uploadChatAttachments(
           "X-Artifact-Filename": file.name,
           "X-Artifact-Title": file.name,
           // Opt-in chat-context signal — only when a thread id is known.
-          ...(threadId ? { "X-Artifact-Chat-Thread-Id": threadId } : {}),
+          // Encoded: a header drops the blanks around its value, and the server decodes it once.
+          ...(threadId ? { "X-Artifact-Chat-Thread-Id": encodeURIComponent(threadId) } : {}),
           // Built at call time, never held — see the options doc.
           ...(options.authHeaders?.() ?? {}),
         },

@@ -57,6 +57,9 @@ describe("uploadChatAttachments — thread header", () => {
     expect(refusals).toHaveLength(0);
     expect(refs).toHaveLength(1);
     expect(sentHeaders(fetchMock)["X-Artifact-Chat-Thread-Id"]).toBe("thread-xyz");
+    // Encoded: a header would drop the blanks around an id.
+    await uploadChatAttachments([file("a.txt", "text/plain")], { threadId: " thread" });
+    expect((fetchMock.mock.calls[1]?.[1]?.headers as Record<string, string>)["X-Artifact-Chat-Thread-Id"]).toBe("%20thread");
     // The uploaded ref is enriched with the original File metadata.
     expect(refs[0].filename).toBe("a.txt");
   });

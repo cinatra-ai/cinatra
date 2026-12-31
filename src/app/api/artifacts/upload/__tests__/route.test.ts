@@ -69,7 +69,7 @@ async function POST(
   if (opts?.filename) headers.set("x-artifact-filename", opts.filename);
   if (opts?.contentLength) headers.set("content-length", opts.contentLength);
   if (opts?.chatThreadId)
-    headers.set("x-artifact-chat-thread-id", opts.chatThreadId);
+    headers.set("x-artifact-chat-thread-id", encodeURIComponent(opts.chatThreadId));
   if (body != null) headers.set("content-type", "text/plain");
   const req = new Request(`http://localhost:3000/api/artifacts/upload${opts?.query ?? ""}`, {
     method: "POST",
@@ -248,6 +248,16 @@ describe("POST /api/artifacts/upload", () => {
     expect(call?.classifierSignals).toBeUndefined();
   });
 
+  it("decodes the chat id once, and refuses one that is not encoded", async () => {
+    getAuthSession.mockResolvedValue({ user: { id: "u1" }, session: { activeOrganizationId: "org1" } });
+    writeUploadedArtifact.mockResolvedValue({});
+    expect((await POST("hi", { filename: "a.txt", chatThreadId: " thread %41 " })).status).toBe(201);
+    expect(writeUploadedArtifact.mock.calls[0]?.[0]).toMatchObject({ chatContextSource: { threadId: " thread %41 " } });
+    const raw = await POST("hi", { filename: "a.txt", headers: { "x-artifact-chat-thread-id": "50%" } });
+    expect(raw.status).toBe(400);
+    expect(writeUploadedArtifact).toHaveBeenCalledTimes(1);
+  });
+
   it("header absence means NO chatContextSource (back-compat invariant)", async () => {
     getAuthSession.mockResolvedValue({
       user: { id: "u1" },
@@ -354,7 +364,7 @@ describe("POST /api/artifacts/upload", () => {
     expect(writeUploadedArtifact).not.toHaveBeenCalled();
   });
 
-  it("header value is truncated to 256 chars (cap-floor; the leaf schema also enforces)", async () => {
+  it("an id of more than 256 characters is left out of the signals, never shortened", async () => {
     getAuthSession.mockResolvedValue({
       user: { id: "u1" },
       session: { activeOrganizationId: "org1" },
@@ -374,7 +384,7 @@ describe("POST /api/artifacts/upload", () => {
     const longId = "t".repeat(1000);
     await POST("hi", { filename: "a.txt", chatThreadId: longId });
     const call = writeUploadedArtifact.mock.calls[0]?.[0] as Record<string, unknown>;
-    expect((call?.chatContextSource as { threadId: string }).threadId).toHaveLength(256);
+    expect(call?.chatContextSource).toBeUndefined();
   });
 
   // ---------------------------------------------------------------------------

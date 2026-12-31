@@ -29,6 +29,18 @@ vi.mock("@/lib/widget-conversation-branch", () => ({ authenticateWidgetConversat
 vi.mock("@/lib/postgres-schema-init", () => ({ ensurePostgresSchema: () => {} }));
 vi.mock("@/lib/register-all-object-types", () => ({ registerAllObjectTypes: () => {} }));
 vi.mock("@/lib/artifacts/matcher-enqueue", () => ({ enqueueArtifactMatchRun: async () => {} }));
+// The writer reads the chat of an upload between its two transactions; a test can act at that point.
+const between = vi.hoisted(() => ({ run: null as null | (() => Promise<void>) }));
+vi.mock("@/lib/database", async (original) => {
+  const actual = await original<typeof import("@/lib/database")>();
+  return {
+    ...actual,
+    readChatThreadForClassifier: async (input: Parameters<typeof actual.readChatThreadForClassifier>[0]) => {
+      await between.run?.();
+      return actual.readChatThreadForClassifier(input);
+    },
+  };
+});
 const PACKAGE = "@fixture/text-artifact";
 vi.mock("@cinatra-ai/extensions/required-in-prod", async (original) => ({
   ...(await original<Record<string, unknown>>()),
@@ -132,6 +144,7 @@ describe.skipIf(!enabled)("a file that is uploaded in a chat, on a real database
 
   beforeEach(async () => {
     signIn.widget = null;
+    between.run = null;
     await db.query(rows);
   });
 
@@ -142,17 +155,18 @@ describe.skipIf(!enabled)("a file that is uploaded in a chat, on a real database
     };
   }
 
-  async function upload(person: string, chat?: string, headers: Record<string, string> = {}) {
+  async function upload(person: string, chat?: string, headers: Record<string, string> = {}, body: BodyInit = `notes ${randomUUID()}`) {
     as(person);
     const { POST } = await import("@/app/api/artifacts/upload/route");
     const response = await POST(new Request("http://localhost:3000/api/artifacts/upload", {
       method: "POST",
       headers: {
         "content-type": "text/plain", "x-artifact-filename": "notes.txt",
-        ...(chat ? { "x-artifact-chat-thread-id": chat } : {}), ...headers,
+        ...(chat ? { "x-artifact-chat-thread-id": encodeURIComponent(chat) } : {}), ...headers,
       },
-      body: `notes ${randomUUID()}`,
-    }));
+      body,
+      duplex: "half",
+    } as RequestInit));
     const { artifactId } = (await response.json()) as { artifactId?: string };
     const { rows: files } = await db.query(
       "SELECT owner_level, owner_id, visibility, project_id, org_id FROM cinatra.objects WHERE id = $1", [artifactId ?? null],
@@ -162,12 +176,12 @@ describe.skipIf(!enabled)("a file that is uploaded in a chat, on a real database
   const privateTo = (person: string, project: string | null = null) =>
     ({ owner_level: "user", owner_id: person, visibility: "private", project_id: project, org_id: "org" });
 
-  /** Who of these four opens the file, by the rights the product gives each of them. */
-  async function readers(artifactId: string) {
+  /** Who of these people opens the file, by the rights the product gives each of them. */
+  async function readers(artifactId: string, owner?: string) {
     const { requireActorContext } = await import("@/lib/auth-session");
     const { readArtifactForDetail } = await import("@/lib/artifacts/artifact-service");
     const may: string[] = [];
-    for (const person of ["ada", "ben", "tom", "cyd"]) {
+    for (const person of ["ada", "ben", "tom", "cyd", ...(owner ? [owner] : [])]) {
       as(person);
       if (readArtifactForDetail({ orgId: "org", artifactId, actor: await requireActorContext() }).kind === "ok") may.push(person);
     }
@@ -189,10 +203,11 @@ describe.skipIf(!enabled)("a file that is uploaded in a chat, on a real database
     // Who may send in the chat but is not in its project opens the file as its owner.
     ["team", "tom", ["ada", "ben", "tom"]],
     ["team", "cyd", ["ada", "ben", "cyd"]],
+    ["team", "wes", ["ada", "ben", "wes"]],
   ])("in the %s chat of a project, uploaded by %s: its owner and the members of the project open it", async (chat, person, may) => {
     const { status, artifactId, file } = await upload(person, chat);
     expect({ status, file }).toEqual({ status: 201, file: privateTo(person, "project") });
-    expect(await readers(artifactId)).toEqual(may);
+    expect(await readers(artifactId, person === "wes" ? person : undefined)).toEqual(may);
   });
 
   it.each(["personal", "team"])("in the %s chat of a project, after an ordinary save of the chat: the same", async (chat) => {
@@ -247,6 +262,62 @@ describe.skipIf(!enabled)("a file that is uploaded in a chat, on a real database
   it.each(["%70ersonal", "a?b", "a/b", "..", "."])("in a chat with the id %j: the file is private", async (id) => {
     await db.query("INSERT INTO cinatra.assistant_threads (id, owner_user_id, org_id, project_id) VALUES ($1, 'ada', 'org', 'project')", [id]);
     expect((await upload("ada", id)).file).toEqual(privateTo("ada"));
+  });
+
+  // As the page sends it: a header drops the blanks around its value, and these are two chats.
+  it.each([" personal", "personal "])("in a chat with the id %j, beside the chat \"personal\" of a project: the file is private", async (id) => {
+    await db.query("INSERT INTO cinatra.assistant_threads (id, owner_user_id, org_id) VALUES ($1, 'ada', 'org')", [id]);
+    as("ada");
+    const { POST } = await import("@/app/api/artifacts/upload/route");
+    const { uploadChatAttachments } = await import("../../../../packages/chat/src/ag-ui-chat-client");
+    vi.stubGlobal("fetch", (path: string, init: RequestInit) =>
+      POST(new Request(`http://localhost:3000${path}`, { ...init, duplex: "half" } as RequestInit)));
+    const { refs, refusals } = await uploadChatAttachments([new File([`notes ${randomUUID()}`], "notes.txt", { type: "text/plain" })], { threadId: id });
+    expect(refusals).toEqual([]);
+    const { rows: files } = await db.query("SELECT project_id FROM cinatra.objects WHERE id = $1", [refs[0]!.artifactId]);
+    expect(files).toEqual([{ project_id: null }]);
+  });
+
+  const archive = () => db.query("UPDATE cinatra.projects SET archived_at = now() WHERE id = 'project'");
+  /** The rows alone: bytes that arrived before a refusal go with the clean-up of the file store. */
+  const rowsSoFar = async () => ({ ...(await storedSoFar()), files: null });
+
+  it("a project that is archived while the file is sent: refused, and no row is stored", async () => {
+    const before = await rowsSoFar();
+    const body = new ReadableStream({
+      async pull(stream) {
+        await archive();
+        stream.enqueue(new TextEncoder().encode(`notes ${randomUUID()}`));
+        stream.close();
+      },
+    }, { highWaterMark: 0 });
+    expect((await upload("ada", "personal", {}, body)).status).toBe(403);
+    expect(await rowsSoFar()).toEqual(before);
+  });
+
+  it("a project that is archived between the two transactions of the write: refused, and no row is stored", async () => {
+    const before = await rowsSoFar();
+    between.run = async () => void (await archive());
+    expect((await upload("ada", "personal")).status).toBe(403);
+    expect(await rowsSoFar()).toEqual(before);
+  });
+
+  it("the same, while another person uploads the same bytes: that file keeps its content", async () => {
+    const bytes = `notes ${randomUUID()}`;
+    let other: Awaited<ReturnType<typeof upload>> | undefined;
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+    between.run = async () => {
+      // Another request: it is not in the project frame of the first one.
+      other = await mcpRequestContextStorage.exit(() => upload("cyd", undefined, {}, bytes));
+      await archive();
+    };
+    expect((await upload("ada", "personal", {}, bytes)).status).toBe(403);
+    expect(other).toMatchObject({ status: 201, file: privateTo("cyd") });
+    const { rows: content } = await db.query(
+      `SELECT b.id FROM cinatra.representation r JOIN cinatra.resource s ON s.id = r.resource_id
+         JOIN cinatra.artifact_blobs b ON b.id = s.metadata->>'blobId' WHERE r.artifact_id = $1`, [other!.artifactId],
+    );
+    expect(content).toHaveLength(1);
   });
 
   it("the chat window on another website gives a private file", async () => {

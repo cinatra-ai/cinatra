@@ -3,7 +3,6 @@ import { authorizeThreadForTurn } from "@/lib/assistant-runtime/ag-ui-stream-rou
 import { getAssistantThread } from "@/lib/assistant-thread-store";
 import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
 import { AuthzError } from "@/lib/authz/errors";
-import { assertProjectWritableSync } from "@/lib/project-writable";
 import { readProjectById } from "@/lib/projects-store-dao";
 import {
   authenticateWidgetConversationRequest,
@@ -121,7 +120,7 @@ async function resolveUploader(
  * in no project of this organization, or it is not stored yet.
  *
  * Who may add a file is asked of the check that the send of the chat asks. Throws
- * an AuthzError when that check refuses, or when the project is archived.
+ * an AuthzError when that check refuses. An archived project is refused by the writer.
  */
 async function projectOfChat(input: {
   threadId: string;
@@ -137,7 +136,6 @@ async function projectOfChat(input: {
   if (encodeURIComponent(threadId) !== threadId || threadId === "." || threadId === "..") return null;
   const projectId = getAssistantThread(threadId)?.projectId;
   if (!projectId || (await readProjectById(projectId))?.organizationId !== orgId) return null;
-  assertProjectWritableSync(projectId);
   return projectId;
 }
 
@@ -189,20 +187,18 @@ export async function POST(request: Request): Promise<Response> {
   // x-artifact-filename/x-artifact-title convention, carries a chat-thread
   // handle. The service-layer composer authorizes via
   // readChatThreadForClassifier; unknown, cross-user, or wrong-org threads are
-  // silently omitted. Cap the header value at 256 chars so a bad caller cannot
-  // exhaust the signals byte cap before validation.
-  const rawThreadHeader = request.headers.get("x-artifact-chat-thread-id");
-  const chatThreadId =
-    typeof rawThreadHeader === "string" && rawThreadHeader.length > 0
-      ? rawThreadHeader.slice(0, 256)
-      : undefined;
+  // silently omitted. The page sends the id encoded, and it is decoded once, here:
+  // every reader below gets the id as it is stored, never a trimmed or shortened one.
+  let threadId: string;
+  try {
+    threadId = decodeURIComponent(request.headers.get("x-artifact-chat-thread-id") ?? "");
+  } catch {
+    return Response.json({ ok: false, error: "Invalid chat id" }, { status: 400 });
+  }
 
   try {
-    // The whole id: a shortened one could name another chat.
     const projectId =
-      app && rawThreadHeader
-        ? await projectOfChat({ threadId: rawThreadHeader, userId, isAdmin: app.isAdmin, orgId })
-        : null;
+      app && threadId ? await projectOfChat({ threadId, userId, isAdmin: app.isAdmin, orgId }) : null;
     const upload: Parameters<typeof createUploadedArtifact>[0] = {
       orgId,
       createdBy: userId,
@@ -222,7 +218,8 @@ export async function POST(request: Request): Promise<Response> {
         request.body as ReadableStream<Uint8Array>,
       ),
       maxBytes: MAX_UPLOAD_BYTES,
-      ...(chatThreadId ? { chatContextSource: { threadId: chatThreadId } } : {}),
+      // A longer id is left out of the signals, so that it cannot exhaust their byte cap.
+      ...(threadId && threadId.length <= 256 ? { chatContextSource: { threadId } } : {}),
     };
     const result = await (projectId
       ? mcpRequestContextStorage.run({ projectContext: { projectId } }, () => createUploadedArtifact(upload))
