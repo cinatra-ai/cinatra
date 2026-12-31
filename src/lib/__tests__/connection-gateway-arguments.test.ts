@@ -130,8 +130,8 @@ function changeAll(value: unknown): void {
 }
 
 it("the connection for all stays as it is where nothing can tell who a manager is", async () => {
-  await expect(call("removeNangoConnectionRecord", ["stated", "c-1"])).rejects.toThrow('The "stated" connection serves the whole installation, so only an admin can change it.');
-  expect(log).toEqual([]);
+  const answer = await call("removeNangoConnectionRecord", ["stated", "c-1"]).then(() => "changed", (error: Error) => error.message);
+  expect([answer, log]).toEqual(['The "stated" connection serves the whole installation, so only an admin can change it.', []]);
 });
 
 describe.each(MEMBERS)("$member", ({ member, args, gets = args(), asks }) => {
