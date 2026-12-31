@@ -142,6 +142,17 @@ export type RunStarter =
   | { startedByRunId: string; parentRunId?: null; parentOboCeiling?: null }
   | { startedByRunId?: null; parentRunId: string; parentOboCeiling?: null };
 
+/** A creation that takes no run above and no place of one, not even from a wider object. */
+export type NoRunAbove = { startedByRunId?: never; parentRunId?: never; parentOboCeiling?: never };
+
+/** The same for an object the type did not check: refused, never dropped or stored. */
+export function assertNoRunAbove(input: object): void {
+  const said = input as Partial<Record<keyof NoRunAbove, unknown>>;
+  if (said.startedByRunId != null || said.parentRunId != null || said.parentOboCeiling != null) {
+    throw new Error("A run that waits for its input takes no run above it; nothing was created.");
+  }
+}
+
 /**
  * The run above a new run and the place of the new run, as the row stores them.
  * Both creators store these three columns only from here. Refused before any

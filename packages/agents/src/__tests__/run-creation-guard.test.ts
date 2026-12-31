@@ -331,14 +331,17 @@ describe("createAgentRunPendingInput — the guarded creation perimeter", () => 
 
 describe("the real guarded create writers retain independent starter provenance (#3749)", () => {
   const PLACE = JSON.stringify([{ tier: "organization", id: ORG }]);
+  // Narrower than the agent, so a new run that only keeps its own place is seen.
+  const NARROWER = [{ tier: "organization", id: ORG }, { tier: "user", id: "user-above" }];
   const child = { id: "child", templateId: "tmpl-1", orgId: ORG, inputParams: {} };
   it.each([
     [{ startedByRunId: "above" }, { startedByRunId: "above", parentRunId: null }],
     [{ parentRunId: "above" }, { startedByRunId: null, parentRunId: "above" }],
   ])("the full writer stores %j in its own column, with the place of that run (#7659)", async (above, stored) => {
-    shared.runRows = [{ ...fakeRunRowDefaults(), id: "above", orgId: ORG, oboCeiling: PLACE }];
+    shared.runRows = [{ ...fakeRunRowDefaults(), id: "above", orgId: ORG, oboCeiling: JSON.stringify(NARROWER) }];
     const run = await createAgentRun({ ...child, ...above } as never, SESSION);
-    expect(shared.insertedValues[0]).toMatchObject({ ...stored, oboCeiling: PLACE });
+    expect(shared.insertedValues[0]).toMatchObject(stored);
+    expect(JSON.parse(shared.insertedValues[0].oboCeiling as string)).toEqual(NARROWER);
     expect(run).toMatchObject(stored);
   });
   it("a missing starter is refused before the writer inserts", async () => {
@@ -350,10 +353,19 @@ describe("the real guarded create writers retain independent starter provenance 
     ["parentRunId", null],
     ["startedByRunId", "[]"],
     ["parentRunId", "not json"],
-  ])("neither writer stores %s of a run whose stored place is %j (#7659)", async (id, oboCeiling) => {
+  ])("no run is stored under %s of a run whose stored place is %j (#7659)", async (id, oboCeiling) => {
     shared.runRows = [{ ...fakeRunRowDefaults(), id: "above", orgId: ORG, oboCeiling }];
     await expect(createAgentRun({ ...child, [id]: "above" } as never, SESSION)).rejects.toThrow(/not a valid chain/);
-    await expect(createAgentRunPendingInput({ templateId: "tmpl-1", runBy: null, orgId: ORG, [id]: "above" } as never, SESSION)).rejects.toThrow(/not a valid chain/);
+    expect(shared.insertCalls).toBe(0);
+  });
+  it.each([
+    [{ startedByRunId: "above" }],
+    [{ parentRunId: "above" }],
+    [{ parentOboCeiling: NARROWER }],
+  ])("the writer for runs that wait for their input refuses %j, also when that place is valid (#7659)", async (above) => {
+    shared.runRows = [{ ...fakeRunRowDefaults(), id: "above", orgId: ORG, oboCeiling: JSON.stringify(NARROWER) }];
+    const pending = { templateId: "tmpl-1", runBy: null, orgId: ORG };
+    await expect(createAgentRunPendingInput({ ...pending, ...above } as never, SESSION)).rejects.toThrow(/takes no run above it/);
     expect(shared.insertCalls).toBe(0);
   });
   it.each([

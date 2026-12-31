@@ -112,8 +112,9 @@ export type CreateAndEnqueueAgentRunFn = (
 // (`resolveRunCreationAuthority`); a Service/Internal/External principal ⇒
 // the system `mintExternalA2ADispatchAuthority` mint — then the guarded
 // `createAgentRun`.
+// The protocol tells no run above, so a caller hands over the place alone.
 export type CreateRunWithAuthorityFn = (
-  input: CreateAgentRunInput,
+  input: CreateAgentRunInput & { startedByRunId?: null; parentRunId?: null },
 ) => Promise<AgentRunRecord>;
 
 // ---------------------------------------------------------------------------

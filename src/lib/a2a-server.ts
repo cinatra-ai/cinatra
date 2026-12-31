@@ -118,8 +118,8 @@ async function buildA2AMount(): Promise<A2AMount> {
         actorCtx?.principalType === "HumanUser"
           ? await resolveRunCreationAuthority(input.orgId, { userId: actorCtx.principalId })
           : mintExternalA2ADispatchAuthority(input.orgId);
-      // child-dispatch-obo-ceiling-structural.test.ts (#1035) statically greps
-      // this call's own argument text for "parentOboCeiling" — the field IS
+      // child-dispatch-obo-ceiling-structural.test.ts (#1035) statically reads
+      // this call's own arguments for "parentOboCeiling" — the field IS
       // already present on `input` (agent-executor.ts's execute() sets it from
       // actorCtx.oboCeiling before calling this contract); re-affirming it
       // explicitly here keeps that guarantee honestly visible at the literal
@@ -146,8 +146,8 @@ async function buildA2AMount(): Promise<A2AMount> {
         },
         create: {
           kind: "full",
-          // A peer names no run above; the place alone is handed on.
-          input: { ...input, startedByRunId: null, parentRunId: null, parentOboCeiling: input.parentOboCeiling, scopeActor: actorCtx ?? null },
+          // A peer names no run above. One that came all the same is not dropped: the creation reads its place or refuses it.
+          input: { ...input, parentOboCeiling: input.parentOboCeiling, scopeActor: actorCtx ?? null },
         },
       });
       if (launched.carrier.kind !== "run") {

@@ -142,7 +142,9 @@ import {
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import {
   deserializeRun,
+  assertNoRunAbove,
   placeOfNewRun,
+  type NoRunAbove,
   type RunStarter,
 } from "./agent-run-serde";
 // cinatra#2485 C — the shared run-scope guard rides the run-serde slice; it is
@@ -3116,11 +3118,12 @@ export async function createAgentRunPendingInput(
     /** Companion writes committed ATOMICALLY WITH THE RUN ROW (cinatra#2569) —
      *  contract + rationale on `GuardedRunCompanionWrite`. */
     withinCreateTx?: GuardedRunCompanionWrite;
-  },
+  } & NoRunAbove,
   // cinatra#1940 P3 (Decision 2): see createAgentRun's authority param doc —
   // same REQUIRED-trailing-param, same fail-closed-on-undefined contract.
   authority: OrgWriteAuthority | undefined,
 ): Promise<AgentRunRecord> {
+  assertNoRunAbove(input);
   const id = randomUUID();
   // cinatra#2485 C (layer 1): the SAME gate — a `pending_input` run is a run,
   // and the Run button dispatches it later without re-entering `createAgentRun`.
@@ -3137,8 +3140,7 @@ export async function createAgentRunPendingInput(
   // persist-at-dispatch OBO ceiling — same derivation as createAgentRun, so a
   // pending-input run (incl. the recurring-trigger clone) carries the chain the
   // mint path re-derives. A copied projectId (recurring clone) flows in here.
-  // No run above is said here; one that is handed over untyped is refused there.
-  const place = await placeOfNewRun({ ...input, id });
+  const place = await placeOfNewRun({ id, templateId: input.templateId, orgId: input.orgId, projectId: input.projectId });
   await guardedRunWrite(
     authority,
     { orgId: input.orgId, runId: id, capability: "run.execute" },

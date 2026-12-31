@@ -8,7 +8,7 @@
  * engine deletion — and, critically, that a NEW un-ceilinged dispatch path
  * cannot be added silently.
  *
- * It is REGISTRY-DRIVEN + GREP-ANCHORED, not a hard-coded allow-list of the
+ * It is REGISTRY-DRIVEN + ANCHORED IN THE CODE, not a hard-coded allow-list of the
  * three known sites:
  *
  *   1. It STATICALLY scans the whole product tree (src/ + packages/{*}/src,
@@ -26,6 +26,11 @@
  *      freshly-derived child anchor via the shared compose primitive and throws
  *      OboCeilingCompositionError on a provably-disjoint chain (fail-closed). A
  *      "child-dispatch" site with none of the three FAILS.
+ *      Read from the syntax tree of the call: one of the three as a property or
+ *      shorthand, with a value that is not a literal null or undefined. Not read:
+ *      an input built outside the call (write the field in the call), which branch
+ *      of a condition applies, what the value is when the program runs, and the
+ *      `inputParams` of the new run, which say nothing about the run above.
  *   4. `db.insert(agentRuns)` may live ONLY in the store (the primitive), so no
  *      code can bypass createAgentRun to mint an un-ceilinged child run.
  *
@@ -36,6 +41,7 @@
 import { describe, it, expect } from "vitest";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import ts from "typescript";
 
 const ROOT = process.cwd();
 
@@ -135,21 +141,43 @@ function collectFiles(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-/** Extract the balanced-paren argument text of the call opening at `openParen`. */
-function balancedArgs(src: string, openParen: number): string {
-  let depth = 0;
-  for (let i = openParen; i < src.length; i++) {
-    const c = src[i];
-    if (c === "(") depth++;
-    else if (c === ")") {
-      depth--;
-      if (depth === 0) return src.slice(openParen, i + 1);
+type Site = { file: string; says: string[] };
+
+const CREATORS = new Set(["createAgentRunForLaunchFrame", "createAgentRun", "launchAgentRun"]);
+const RUN_ABOVE = new Set(["startedByRunId", "parentRunId", "parentOboCeiling"]);
+
+/** The fields of the call that say the run above or its place; a literal null or undefined says none. */
+function fieldsOfRunAbove(node: ts.Node): string[] {
+  if (ts.isShorthandPropertyAssignment(node)) return RUN_ABOVE.has(node.name.text) ? [node.name.text] : [];
+  if (ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name))) {
+    const value = node.initializer;
+    if (RUN_ABOVE.has(node.name.text)) {
+      const none = value.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(value) && value.text === "undefined");
+      return none ? [] : [node.name.text];
     }
+    // What the new run is given to work with says nothing about the run above it.
+    if (node.name.text === "inputParams") return [];
   }
-  return src.slice(openParen); // unbalanced (shouldn't happen) — whole tail
+  const found: string[] = [];
+  ts.forEachChild(node, (child) => void found.push(...fieldsOfRunAbove(child)));
+  return found;
 }
 
-type Site = { file: string; args: string };
+/** The run-creation calls of one file, read from its syntax tree: a comment, a definition or an import is none. */
+function callSitesIn(file: string, src: string): Site[] {
+  const sites: Site[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : "";
+      if (CREATORS.has(name)) sites.push({ file, says: node.arguments.flatMap(fieldsOfRunAbove) });
+    }
+    ts.forEachChild(node, visit);
+  };
+  const kind = file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  visit(ts.createSourceFile(file, src, ts.ScriptTarget.Latest, false, kind));
+  return sites;
+}
 
 /**
  * Every RUN-CREATION call site (not the definition/import) in the product tree.
@@ -165,27 +193,11 @@ type Site = { file: string; args: string };
  * goes through.
  */
 function findCreateAgentRunCallSites(): Site[] {
-  const sites: Site[] = [];
-  const files = SCAN_ROOTS.flatMap((r) => collectFiles(join(ROOT, r)));
-  const CALL = /(?:createAgentRunForLaunchFrame|createAgentRun|launchAgentRun)\s*\(/g;
-  for (const abs of files) {
+  return SCAN_ROOTS.flatMap((r) => collectFiles(join(ROOT, r))).flatMap((abs) => {
     const src = readFileSync(abs, "utf8");
-    const rel = abs.slice(ROOT.length + 1);
-    let m: RegExpExecArray | null;
-    CALL.lastIndex = 0;
-    while ((m = CALL.exec(src)) !== null) {
-      const before = src.slice(Math.max(0, m.index - 40), m.index);
-      // Skip the definition and any import/type reference — we want invocations.
-      if (/\bfunction\s+$/.test(before) || /\bimport\b[^\n]*$/.test(before)) continue;
-      // Skip matches inside a `//` line comment or a `*`/`/*` block-comment line.
-      const lineBefore = src.slice(src.lastIndexOf("\n", m.index) + 1, m.index);
-      const trimmed = lineBefore.trimStart();
-      if (lineBefore.includes("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) continue;
-      const openParen = m.index + m[0].length - 1;
-      sites.push({ file: rel, args: balancedArgs(src, openParen) });
-    }
-  }
-  return sites;
+    // Parsing the whole tree is slow; a file that names no creator has no call.
+    return [...CREATORS].some((name) => src.includes(name)) ? callSitesIn(abs.slice(ROOT.length + 1), src) : [];
+  });
 }
 
 describe("child-dispatch OBO-ceiling structural guard (#1035)", () => {
@@ -222,12 +234,37 @@ describe("child-dispatch OBO-ceiling structural guard (#1035)", () => {
     for (const s of sites) {
       const entry = DISPATCH_SITES[s.file];
       if (!entry || entry.role !== "child-dispatch") continue;
-      if (!/parentOboCeiling|(?:startedByRunId|parentRunId): (?!null)/.test(s.args)) offenders.push(s.file);
+      if (s.says.length === 0) offenders.push(s.file);
     }
     expect(
       offenders,
       `child-dispatch createAgentRun call(s) that name no run above and pass no parentOboCeiling (the un-ceilinged path #1035 forbids):\n  ${offenders.join("\n  ")}`,
     ).toEqual([]);
+  });
+
+  it.each([
+    ["launchAgentRun({ create: { kind: 'full', input: { id, startedByRunId: above } } })", ["startedByRunId"]],
+    ["createAgentRun({ id, parentRunId }, authority)", ["parentRunId"]],
+    ["store.createAgentRun({ id, parentRunId: segment ?? producer.runId }, authority)", ["parentRunId"]],
+    ["createAgentRun({ id, parentOboCeiling: ctx?.oboCeiling ?? null }, authority)", ["parentOboCeiling"]],
+    ["createAgentRunForLaunchFrame({ id, ...(above ? { startedByRunId: above } : { startedByRunId: null }) })", ["startedByRunId"]],
+    ["createAgentRun({ id }, authority)", []],
+    ["createAgentRun({ id, parentRunId: undefined }, authority)", []],
+    ["createAgentRun({ id, inputParams: { parentRunId: above } }, authority)", []],
+    ["createAgentRun({ id, startedByRunId: null, parentRunId: null, parentOboCeiling: undefined }, authority)", []],
+    ["createAgentRun({ id /* parentOboCeiling: chain */, note: 'parentRunId: above' }, authority)", []],
+  ])("reads what a call says about the run above: %s", (call, says) => {
+    expect(callSitesIn("fixture.ts", `await ${call};`)).toEqual([{ file: "fixture.ts", says }]);
+  });
+
+  it("a repair names the run above by its id and hands over no place beside it (#7659)", () => {
+    const repair = "packages/agents/src/lifecycle-repair-dispatch-store.ts";
+    expect(sites.filter((s) => s.file === repair)).toEqual([{ file: repair, says: ["parentRunId"] }]);
+  });
+
+  it("a definition, an import and a comment are no call", () => {
+    const src = "import { createAgentRun } from './store';\n// createAgentRun({})\nasync function launchAgentRun(input: object) {}";
+    expect(callSitesIn("fixture.ts", src)).toEqual([]);
   });
 
   it("createAgentRun is the ONLY inserter of agent_runs rows (no bypass of the ceiling primitive)", () => {

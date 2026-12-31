@@ -347,9 +347,12 @@ describe.skipIf(!HAS_DB)("cinatra#2047 D-1 — the repair round-trip is reachabl
   it.each([
     ["the start place of the run it repairs", { v: 1, kind: "team", id: "team-7660" }],
     ["no start place when that run has none", null],
-  ])("the repair run stores %s (cinatra#7660)", async (_what, startPlace) => {
+  ])("the repair run stores the place of the run it repairs (cinatra#7659) and %s (cinatra#7660)", async (_what, startPlace) => {
     const templateId = await seedTemplate(`@cinatra-ai/declared-${randomUUID()}-agent`, MANIFEST_REPAIR_CAPABLE);
     const producerRunId = await seedRun(templateId, MEMBER_USER, startPlace);
+    // Narrower than its agent: the repair has to take it from the run, not from the agent.
+    const place = [{ tier: "organization", id: ORG }, { tier: "user", id: MEMBER_USER }];
+    await pool(`UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET obo_ceiling = $2 WHERE id=$1`, [producerRunId, JSON.stringify(place)]);
     const ev = await produce({ producerRunId });
     await orch.sweepReviewOrchestration({ limit: 50 });
     const cr = await crStore.recordReviewSurfaceChangesRequested({
@@ -362,11 +365,11 @@ describe.skipIf(!HAS_DB)("cinatra#2047 D-1 — the repair round-trip is reachabl
     if (!cr.ok) throw new Error("the change request was not taken");
     expect((await dispatchStore.dispatchPendingProducerRepairs()).dispatched).toBe(1);
     const { rows } = await pool(
-      `SELECT parent_run_id, launch_producer, launch_scope_anchor FROM "${q(TEST_SCHEMA)}"."agent_runs" WHERE id=$1`,
+      `SELECT parent_run_id, launch_producer, launch_scope_anchor, obo_ceiling::json AS place FROM "${q(TEST_SCHEMA)}"."agent_runs" WHERE id=$1`,
       [dispatchStore.repairRunId(cr.repairId)],
     );
     expect(rows).toEqual([
-      { parent_run_id: producerRunId, launch_producer: "lifecycle_repair", launch_scope_anchor: startPlace },
+      { parent_run_id: producerRunId, launch_producer: "lifecycle_repair", launch_scope_anchor: startPlace, place },
     ]);
   });
 

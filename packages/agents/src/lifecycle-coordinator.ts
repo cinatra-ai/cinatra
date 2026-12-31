@@ -64,7 +64,7 @@ import {
   type CreateAgentRunFields,
   type CreateAgentRunInput,
 } from "./store";
-import type { RunStarter } from "./agent-run-serde";
+import type { NoRunAbove, RunStarter } from "./agent-run-serde";
 import type { GuardedRunCompanionWrite } from "./org-write-run-seam";
 import type { AgentStartPermit } from "./agent-start-access";
 import { maybeHoldRunForRecommendation } from "./recommendation-hold";
@@ -560,7 +560,7 @@ export type LaunchPendingInput = {
   scopeActor?: CreateAgentRunInput["scopeActor"];
   /** Companion writes committed ATOMICALLY WITH THE RUN ROW. */
   withinCreateTx?: GuardedRunCompanionWrite;
-};
+} & NoRunAbove;
 
 /**
  * Which creator this launch uses.
