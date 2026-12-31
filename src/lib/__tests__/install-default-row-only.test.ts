@@ -138,6 +138,7 @@ import { extensionRegistry, setExtensionActivateHook, type Actor } from "@cinatr
 import { reinstallLatestExtensionPackage } from "@cinatra-ai/extensions/actions";
 import { setExtensionArtifactClaimArchivalHook } from "../../../packages/extensions/src/artifact-claim-lifecycle-hook";
 import { setExtensionCapabilityTeardownHook } from "../../../packages/extensions/src/capability-teardown-hook";
+import { setExtensionInstallOpPhaseReader } from "../../../packages/extensions/src/install-op-phase-hook";
 import { setExtensionDataTeardownHook } from "../../../packages/extensions/src/data-teardown-hook";
 import { pickSingleActiveRow, pickSingleWorkspaceAnchoredActiveRow } from "@/lib/extension-install-anchor";
 import { runHostExtensionInstallAndActivate } from "@/lib/extension-runtime-activate";
@@ -145,7 +146,7 @@ import { runHostExtensionInstallAndActivate } from "@/lib/extension-runtime-acti
 const PACKAGE = "@acme/harbor-thing";
 const ORGANIZATION = { organizationId: "org-1", ownerLevel: "organization" as const, ownerId: "org-1" };
 const WORKSPACE = { organizationId: null, ownerLevel: "workspace" as const, ownerId: "__platform__" };
-const PLATFORM = { organizationId: null, ownerLevel: "platform", ownerId: null };
+const PLATFORM = { organizationId: null, ownerLevel: "platform" as const, ownerId: null };
 const actor: Actor = { actorType: "human", userId: "u1", source: "ui", orgId: "org-1", orgRole: "org_admin" };
 
 type State = "live" | "archived" | "never finished";
@@ -199,6 +200,7 @@ beforeEach(() => {
   store.refuse = () => false;
   snapshot.mockRejectedValue(new Error("no such file"));
   agent.runs = 0;
+  setExtensionInstallOpPhaseReader(null);
   setExtensionCapabilityTeardownHook(teardown);
   // These packages stored no settings; an uninstall that deletes them asks for this to have run.
   setExtensionDataTeardownHook(dataTeardown);
@@ -274,7 +276,7 @@ describe("an install works on the default row only (cinatra#8353)", () => {
     `that removes it everywhere in Cinatra.`;
 
   it.each(
-    ["connector", "agent", "skill", "artifact"].flatMap((kind) => COPIES.map((copy) => ({ kind, copy }))),
+    ["connector", "agent", "skill", "artifact"].flatMap((kind) => (["live", "archived"] as const).map((copy) => ({ kind, copy }))),
   )("a $kind, no default, only a $copy copy: refused with the reason, nothing written or started", async ({ kind, copy }) => {
     given(kind, "missing", copy);
     // Another version, and the version the copy has.
@@ -284,6 +286,84 @@ describe("an install works on the default row only (cinatra#8353)", () => {
     }
     expect(store.rows).toEqual([row("copy", "0.9.0", kind, copy)]);
     expectNothingBegan();
+  });
+
+  // Where every copy left is a live one that never finished, there is nothing to keep.
+  const UNFINISHED = {
+    1: '"@acme/harbor-thing" was here only in a version that never finished installing. That version was removed. Install it again.',
+    2: '"@acme/harbor-thing" was here only in versions that never finished installing. These versions were removed. Install it again.',
+  };
+  it.each(
+    ["connector", "agent", "skill", "artifact"].flatMap((kind) =>
+      // A connector is never installed at the platform's place.
+      [ORGANIZATION, WORKSPACE, ...(kind === "connector" ? [] : [PLATFORM])].flatMap((place) => ([1, 2] as const).map((copies) => ({ kind, place, where: place.ownerLevel, copies }))),
+    ),
+  )("a $kind, place $where, only $copies copy(s) that never finished: the install removes them and fails, the next one works", async ({ kind, place, copies }) => {
+    const other = { ...row("other-place", "0.9.0", kind, "never finished"), organizationId: "org-2", ownerId: "org-2" };
+    store.rows = [row("copy", "0.9.0", kind, "never finished", place), row("copy-2", "0.8.0", kind, "never finished", place)].slice(0, copies);
+    store.rows.push(other);
+    registerKind(kind);
+    const run = () =>
+      place === PLATFORM
+        ? extensionRegistry.install(kind, ref("3.0.0"), noOrganization)
+        : extensionRegistry.install(kind, ref("3.0.0"), place === WORKSPACE ? platformAdmin : actor, { rowOwnership: place });
+    const error = await run().then(() => null, (e: Error) => e);
+    expect(error?.message).toBe(UNFINISHED[copies]);
+    expect(store.rows).toEqual([other]);
+    expect(store.writes).toEqual(["copy", "copy-2"].slice(0, copies).map((id) => ({ id, wrote: "delete" })));
+    store.writes = [];
+    expectNothingBegan();
+    await run();
+    expect(store.rows.filter((r) => r.isDefault)).toMatchObject([{ status: "active", source: { version: "3.0.0", integrity: "sha512-real" }, ...place }]);
+  });
+
+  it("without an organization, only a copy that never finished, the workspace's default archived: the copy is removed, and the way named works", async () => {
+    const archived = row("default", "1.0.0", "agent", "archived", WORKSPACE);
+    store.rows = [row("copy", "0.9.0", "agent", "never finished", PLATFORM), archived];
+    registerKind("agent");
+    const error = await extensionRegistry.install("agent", ref("3.0.0"), noOrganization).then(() => null, (e: Error) => e);
+    expect(error?.message).toBe(UNFINISHED[1].replace("Install it again.", "Install it for the workspace instead."));
+    expect(store.rows).toEqual([archived]);
+    expect(store.writes).toEqual([{ id: "copy", wrote: "delete" }]);
+    await extensionRegistry.install("agent", ref("3.0.0"), platformAdmin, { rowOwnership: WORKSPACE });
+    expect(store.rows).toMatchObject([{ id: "default", status: "active", ...WORKSPACE }]);
+  });
+
+  const finishedUpload = { type: "local", path: "/none/kept.tgz", contentDigest: "b".repeat(64), resolvedCommitOrTreeHash: "b".repeat(64), activeDigest: "files" };
+  it.each([
+    { what: "a live finished copy", kept: () => row("kept", "0.8.0", "agent", "live") },
+    { what: "an archived copy", kept: () => row("kept", "0.8.0", "agent", "archived") },
+    { what: "an archived copy that never finished", kept: () => ({ ...row("kept", "0.8.0", "agent", "never finished"), status: "archived" }) },
+    { what: "a finished copy of an upload", kept: () => ({ ...row("kept", "0.8.0", "agent", "live"), source: finishedUpload as never }) },
+  ])("$what is never removed, alone or beside one that never finished, also when the journal calls the install unfinished", async ({ kept }) => {
+    registerKind("agent");
+    setExtensionInstallOpPhaseReader(async () => "materialized");
+    for (const others of [[], [row("copy", "0.9.0", "agent", "never finished")]]) {
+      const before = [...others, kept()];
+      store.rows = structuredClone(before);
+      const error = await install("agent", "3.0.0").then(() => null, (e: Error) => e);
+      expect(error?.message).toBe(refusal(before.length as 1 | 2));
+      expect(store.rows).toEqual(before);
+      expectNothingBegan();
+    }
+  });
+
+  it.each([1, 2])("the removal of copy %i of two is refused: the install fails and says so, and the next one finishes the removal", async (at) => {
+    store.rows = [row("copy", "0.9.0", "agent", "never finished"), row("copy-2", "0.8.0", "agent", "never finished")];
+    registerKind("agent");
+    store.refuse = (n) => n === at;
+    const error = await install("agent", "3.0.0").then(() => null, (e: Error) => e);
+    expect(error?.message).toBe(
+      '"@acme/harbor-thing" is here only in versions that never finished installing, and they could not all be removed ' +
+        "(the store refused a write). Install it again to retry the removal.",
+    );
+    expect(store.rows.map((r) => r.id)).toEqual(["copy", "copy-2"].slice(at - 1));
+    store.writes = [];
+    expectNothingBegan();
+    store.refuse = () => false;
+    await expect(install("agent", "3.0.0")).rejects.toThrow(/removed. Install it again/);
+    await install("agent", "3.0.0");
+    expect(store.rows).toMatchObject([{ isDefault: true, status: "active", source: { version: "3.0.0" } }]);
   });
 
   it("what the refusal tells to do works: a force-delete removes every copy at every place, and the install then goes through", async () => {
@@ -462,7 +542,8 @@ describe("an install that could not write says so (cinatra#8353)", () => {
       if (def === "missing" && copy === "missing") return /Could not resolve/;
       if (def !== "missing" && copy !== "missing" && (def === "archived" || copy === "archived")) return /Ambiguous/;
     }
-    return def === "missing" && copy !== "missing" ? REFUSED : "success";
+    if (def !== "missing" || copy === "missing") return "success";
+    return copy === "never finished" && run !== "reinstall" ? /never finished installing/ : REFUSED;
   };
   const FAULTS: Record<string, () => void> = {
     "nothing else fails": () => undefined,

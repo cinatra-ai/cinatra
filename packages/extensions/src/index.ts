@@ -38,7 +38,7 @@ import type { InstallRowOwnership } from "./canonical-types";
 // itself stays behind its existing dynamic imports.
 import type { LifecycleRowSelector } from "./lifecycle-target-resolver";
 import { assertNobodyOnlySignsInThrough } from "./sign-in-use";
-import { isNonFinalizedLiveRowAware } from "./non-finalized-row";
+import { isNonFinalizedLiveRow, isNonFinalizedLiveRowAware } from "./non-finalized-row";
 import { defaultRowsForInstall, rowsAtInstallPlace, workspaceDefaultRows } from "./static-bundle-anchor";
 
 // ---------------------------------------------------------------------------
@@ -883,13 +883,46 @@ function assertNotOnlyCopies(
   const copies = rowsAtInstallPlace(all, rowAnchor).length;
   if (copies === 0 || defaultRowsForInstall(all, rowAnchor).length > 0) return;
   const kept = copies === 1 ? "a version that was" : "versions that were";
-  const archivedForWorkspace = rowAnchor.ownerLevel === "platform" && workspaceDefaultRows(all).length > 0;
   throw new Error(
     `"${packageName}" is here only in ${kept} kept beside the main one, and the main version ` +
-      (archivedForWorkspace
+      (archivedForWorkspace(all, rowAnchor)
         ? `is archived for the workspace — refusing to install it. Install it for the workspace instead.`
         : `is gone — refusing to install it. Force-delete the extension, then ` +
           `install it again; that removes it everywhere in Cinatra.`),
+  );
+}
+
+/** An install without an organization, where the workspace's default is there but archived. */
+const archivedForWorkspace = (all: readonly InstalledExtension[], rowAnchor: { ownerLevel: string }): boolean =>
+  rowAnchor.ownerLevel === "platform" && workspaceDefaultRows(all).length > 0;
+
+/** Where every row at the place of an install is a live copy that never finished, there
+ *  is nothing to keep, and a refusal would leave no way on: the copies are removed. It
+ *  still throws, so the next install is the one that works. "Never finished" is read from
+ *  the row alone: the journal is kept by package and could name a finished copy. */
+async function removeOnlyUnfinishedCopies(
+  packageName: string,
+  all: readonly InstalledExtension[],
+  rowAnchor: { organizationId: string | null; ownerLevel: string },
+): Promise<void> {
+  const rows = rowsAtInstallPlace(all, rowAnchor);
+  if (rows.length === 0 || !rows.every((r) => r.isDefault === false && isNonFinalizedLiveRow(r))) return;
+  if (defaultRowsForInstall(all, rowAnchor).length > 0) return;
+  const one = rows.length === 1;
+  const only = `only in ${one ? "a version" : "versions"} that never finished installing`;
+  try {
+    const { deleteNonFinalizedCanonicalRow } = await import("./lifecycle-primitive");
+    for (const row of rows) await deleteNonFinalizedCanonicalRow(row.id);
+  } catch (err) {
+    throw new Error(
+      `"${packageName}" is here ${only}, and ${one ? "it could not" : "they could not all"} be removed ` +
+        `(${err instanceof Error ? err.message : String(err)}). Install it again to retry the removal.`,
+      { cause: err },
+    );
+  }
+  throw new Error(
+    `"${packageName}" was here ${only}. ${one ? "That version was" : "These versions were"} removed. ` +
+      (archivedForWorkspace(all, rowAnchor) ? "Install it for the workspace instead." : "Install it again."),
   );
 }
 
@@ -997,7 +1030,10 @@ async function syncCanonicalManifestInstall(
     assertNoWorkspaceSupersession(packageName, all, rowAnchor);
   }
   // Outside the try/catch for the reason given above.
-  if (op === "install") assertNotOnlyCopies(packageName, all, rowAnchor);
+  if (op === "install") {
+    await removeOnlyUnfinishedCopies(packageName, all, rowAnchor);
+    assertNotOnlyCopies(packageName, all, rowAnchor);
+  }
 
   try {
     const { installExtensionManifest, transitionExtensionLifecycle } = await import(
