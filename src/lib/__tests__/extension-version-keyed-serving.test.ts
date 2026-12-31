@@ -121,6 +121,16 @@ describe("retain → commit → serve (positive path)", () => {
   });
 });
 
+describe("the readiness answer of a version", () => {
+  it("is not served to an extension, also not to one that is bound to this version", () => {
+    const sink = beginVersionKeyedRegistration(PKG, V);
+    sink.retainCapabilityProvider("connector-readiness", { packageName: PKG, impl: { read: async () => ({ connected: true }) } });
+    sink.commit();
+    const served = resolveVersionKeyedCapabilityProviders(PKG, V, "connector-readiness");
+    expect(served).toMatchObject({ kind: "refuse", code: "NO_SUCH_HANDLER" });
+  });
+});
+
 describe("FAIL-CLOSED matrix — a lookup never falls through to a default/global serve", () => {
   it("UNPINNED: a lookup with no version refuses (never matches a default)", () => {
     retainAndCommit(PKG, V);
