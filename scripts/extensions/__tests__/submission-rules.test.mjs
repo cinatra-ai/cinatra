@@ -378,7 +378,7 @@ describe("private keys", () => {
       [`an open key behind ${header} without quotes`, ...FORTY.map((key) => `# Alice's KEY=${[OPENS, header, "", key].join("\\n")}`)],
     ]),
     ["an open key in single quotes, with double quotes in its header", ...FORTY.map((key) => `const key = '${[OPENS, HEADERS[1], "", key].join("\\n")}';`)],
-    ["an open key in single quotes, with a written apostrophe in its header", ...FORTY.map((key) => `const key = '${[OPENS, HEADERS[0].replace("'", "\\'"), "", key].join("\\n")}';`)],
+    ["an open key in single quotes, with a written apostrophe in its header", ...FORTY.map((key) => `const key = '${[OPENS, "Comment: Alice\\'s backup", "", key].join("\\n")}';`)],
     ["a second open key on a line", ...FORTY.map((key) => JSON.stringify([FIRST, `made up ${OPENS}\n${HEADERS[0]}\n\n${key}`]))],
   ])("are read as one text in %s, with 40 signs and not with 39", async (_what, key, none) => {
     expect(await scan("a.txt", key)).toEqual([secret("a.txt", 1)]);
