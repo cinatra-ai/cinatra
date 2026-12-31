@@ -546,13 +546,38 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
    - The connector model rule (`connector.asks-model`, cinatra#7999,
      `connectorModelFindings`): a connector asks no model unless its manifest
      declares `cinatra.llmProvider`. `checkMoreRoleRules` runs it over one
-     package, in CI and at the installation, and reads there the ids of the two
-     host services that reach a model. Core's tests run it over all pinned
-     extensions together (`connectorModelFindingsTogether`) and read the
-     libraries and hosts too. The rule holds no name of a provider: the libraries
-     are what the declared providers list in `cinatra.serverExternalPackages` and
-     depend on, the hosts are the addresses in their code. The next stage and the limits stand at
-     the rule. No pinned package breaks it.
+     package, on the command line, for a submitted package and at the
+     installation, with the libraries and hosts of the model providers that core
+     pins and the ids of the two host services that reach a model. The list ships
+     with the check (`model-provider-facts.mjs`), a plain committed file. A test
+     (`connector-model-rule.test.mjs`) compares it with the commits that the locks
+     pin, never with the working tree, and fails when a checkout or a commit is
+     missing or a provider's code does not parse. Only in the required-only run
+     (`requiredOnlyTree()`) may an optional package be absent; what the packages
+     there name must still stand in the list. A pin that changes a provider's
+     libraries or hosts turns that test red until the list is edited; the test
+     prints the right values. Core's tests also run the rule over all pinned
+     extensions together.
+     The rule holds no name of a provider: the libraries are what the declared
+     providers list in `cinatra.serverExternalPackages` and depend on, the hosts
+     are the addresses in their code.
+     What it reads: a library as a key of `dependencies`,
+     `optionalDependencies` or `peerDependencies`; in the code under `src/` or
+     published by `files`, a static `import` or `export ... from` of a library or
+     a subpath (not of types only), the same by `import()` of a plain string, a
+     string or the start of a template that is as a whole an address with a model
+     host and holds no blank, a model host as a whole string (not a word without
+     a dot, not digits and dots only), and the ids of the two services. With the
+     TypeScript parser every such file is parsed. Without it (the product and both
+     workflows have it) only one that writes a service id is parsed, and that run
+     fails closed; libraries and hosts in code are not read there, and a library is
+     refused as a dependency. A
+     `files` entry that starts with `!` is dropped, also a pattern like `!(...)`.
+     Not read are the plain quoted value of an attribute of a page element and the
+     name of a class field without a value. A published CommonJS file with an old
+     form that the TypeScript parser rejects (an octal number or escape) does not
+     parse, so it is an error.
+     The next stage and the limits stand at the rule. No pinned package breaks it.
    - The assistant chat rule (`assistant.chat-port`, `assistant.chat-provider`,
      `assistant.chat-manifest-field`, cinatra#8000, `assistantChatFindings`, run by
      `checkMoreRoleRules`): what is the same for every assistant is built once, in

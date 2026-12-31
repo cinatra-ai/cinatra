@@ -6,6 +6,8 @@
 // role rules, judged by the effective kind.
 
 import { describe, it, expect, afterAll } from "vitest";
+
+import { PINNED_MODEL_FACTS } from "../../../packages/extensions/check/src/model-provider-facts.mjs";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -682,6 +684,37 @@ describe("install road × the manifest rules of the conformance check (cinatra#5
     const ui = { abiVersion: installGate.manifestRuleValues().artifactUiAbiVersion, sdkAbiRange: "^2", renderers: { detail: { entry: "./bundle.js", propsApiVersion: 1 } } };
     const dir = madeUpPackage(base(NAME, "artifact", { artifact: { accepts: { dashboard: true }, ui } }), { "bundle.js": "export default 1;\n" });
     const r = await install(dir, NAME);
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
+  });
+});
+
+/** A declaration of a model provider as the manifest rules ask for it. */
+const LLM_PROVIDER = {
+  abiVersion: 2,
+  provider: "made-up",
+  capabilities: { function_tools: true, media_input: false, native_mcp: { status: "unsupported" } },
+  models: { default: "made-up-1", allowed: ["made-up-1"] },
+  defaultCapable: false,
+  wizardEligible: false,
+};
+
+describe("install road × the connector model rule with the list of the pinned providers (cinatra#7999)", () => {
+  const ask = (library: string) => ({ "src/ask.ts": `// made up\nimport Client from ${JSON.stringify(library)};\nexport default Client;\n` });
+
+  it("refuses a library of a pinned provider, with the file", async () => {
+    const [library] = PINNED_MODEL_FACTS.libraries;
+    const r = await install(madeUpPackage(base(NAME, "connector"), ask(library!)), NAME);
+    expect((r.error as Error | null)?.message).toContain(`[${MORE_ROLE_RULES.connectorModel}] src/ask.ts: this connector uses the library `);
+    expect(r.begun).toBe(0);
+  });
+
+  // Each installation stands alone here, so this says nothing about one installed package reaching another: it shows
+  // that both are judged by the list that ships, which does not hold the common library.
+  it("a provider that lists a common library installs, and so does a connector that uses it: the list that ships judges each", async () => {
+    const provider = madeUpPackage({ name: "@example-org/spark-connector", version: "1.0.0", dependencies: { zod: "^4.0.0" }, cinatra: { ...base(NAME, "connector").cinatra as object, serverExternalPackages: ["zod"], llmProvider: LLM_PROVIDER } });
+    expect((await install(provider, "@example-org/spark-connector")).error).toBeNull();
+    const r = await install(madeUpPackage(base(NAME, "connector"), ask("zod")), NAME);
     expect(r.error).toBeNull();
     expect(r.begun).toBe(1);
   });

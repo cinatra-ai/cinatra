@@ -184,7 +184,11 @@ describe("a look for warnings that fails", () => {
 
   // red-first-expect: expected undefined to deeply equal
   it("lets a connector install whose file only that look parses", async () => {
-    expect(await install(testPackage("connector-good", { "src/a.mjs": 'fetch("/api/chat"' }))).toEqual({ state: "could-not-run" });
+    // Outside what `files` publishes: a published file is parsed by the connector model rule too, and that one refuses (cinatra#7999).
+    const publishes = (manifest: Manifest) => void ((manifest as Record<string, unknown>).files = ["src", "cinatra"]);
+    const broken = 'fetch("/api/chat"';
+    expect(await install(testPackage("connector-good", { "tools/a.mjs": broken }, publishes))).toEqual({ state: "could-not-run" });
+    await expect(install(testPackage("connector-good", { "src/a.mjs": broken }, publishes))).rejects.toThrow("src/a.mjs does not parse");
   });
 });
 
