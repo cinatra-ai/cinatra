@@ -42,6 +42,8 @@ const TAKEN_FROM_THE_CHECK: Record<string, string> = {
   RULES_BY_PART: "names of rules, for the list of settings",
   agentFilesShippedFromTree: "which files of a repository the agent ships: an input of the entry",
   connectorConnectionProblems: "only asks whether the list of sign-in methods is well formed, before the application compares it with its own library; the entry reports what it finds, and nothing of it is reported here",
+  builtInRules: "values that the rules compare with: an input of the entry",
+  formatFindings: "gives the findings of the entry one form and runs no rule",
   isAgentManifest: "which kind the manifest has: an input of the entry",
   isAgentPack: "which kind the package has: an input of the entry",
   loadTypeScriptParser: "hands the application's parser to the rules",
@@ -149,10 +151,15 @@ describe("the one entry", () => {
 
   // red-first-expect: expected [Function] to throw an error
   it("does not run a part whose rules are all left out, so a file only that part reads cannot stop it", () => {
-    const tree = treeOf({ "package.json": JSON.stringify(connector), "src/a.ts": 'fetch("/api/chat"' });
-    expect(() => packageFindings(tree, connector)).toThrow("src/a.ts does not parse");
-    const without = packageFindings(tree, connector, { unusedRules: new Set(RULES_BY_PART.connectorWork) });
+    // Outside what `files` publishes, so that the connector model rule, of another part, does not read it.
+    const manifest = { ...connector, files: ["src"] };
+    const tree = treeOf({ "package.json": JSON.stringify(manifest), "tools/a.ts": 'fetch("/api/chat"' });
+    expect(() => packageFindings(tree, manifest)).toThrow("tools/a.ts does not parse");
+    const without = packageFindings(tree, manifest, { unusedRules: new Set(RULES_BY_PART.connectorWork) });
     expect(without.map((f) => f.rule)).toContain("manifest.connector-missing-access-config");
+    // Published code is read by the model rule too, so there the broken file still stops the run.
+    const published = treeOf({ "package.json": JSON.stringify(manifest), "src/a.ts": 'fetch("/api/chat"' });
+    expect(() => packageFindings(published, manifest, { unusedRules: new Set(RULES_BY_PART.connectorWork) })).toThrow("src/a.ts does not parse");
   });
 
   // red-first-expect: expected [] to deeply equal [ 'manifest.package-identity'

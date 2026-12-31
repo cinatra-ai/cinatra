@@ -368,6 +368,7 @@ describe.skipIf(!HAS_DB)("review field order", () => {
     const agentId = "example";
     const submittedValues = { explanation: "Fits", decision: "yes", slotId: "slot", resolutionMode: "override", selectedRefs: [] };
     const promptId = await prompts.captureHitlPromptForContinue({
+      answeredBy: "person",
       runId, agentId, stepKey: "task-a", message: "Yes", submittedValues, schemaSnapshot: gate.inputSchema,
     });
     for (const read of [prompts.readHitlPromptsForRun, prompts.readAllHitlPromptsForRun]) {
@@ -404,6 +405,7 @@ describe.skipIf(!HAS_DB)("review field order", () => {
     const agentId = "example";
     const submittedValues = { a: "Yes", slotId: "slot", resolutionMode: "override", selectedRefs: [] };
     const promptId = await prompts.captureHitlPromptForContinue({
+      answeredBy: "person",
       runId, agentId, stepKey: "task-a", message: "Yes", submittedValues, schemaSnapshot: gate.inputSchema,
     });
     await prompts.recordSuccessfulContinue({

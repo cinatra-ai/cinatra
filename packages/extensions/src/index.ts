@@ -2374,11 +2374,21 @@ class ExtensionRegistryImpl {
     // (no orphaned live claim). A no-op for non-artifact kinds.
     await fireArtifactClaimArchivalAllScopesForPackage(typeId, ref, actor);
     await handler.uninstall(ref, actor);
+    // The settings and secrets go BEFORE the install records, and must go: a step
+    // that fails or is interrupted leaves a record, so a second uninstall can
+    // delete what is left. The backing goes first: a refused one leaves the
+    // settings of a package that stays.
+    const { fireExtensionDataTeardown } = await import("./data-teardown-hook");
+    const { dataDeleted } = await fireExtensionDataTeardown(ref.packageName);
+    if (!dataDeleted) {
+      throw new Error(`The stored settings of ${ref.packageName} could not be deleted. Uninstall it again.`);
+    }
     await syncCanonicalPackageGlobalTransition(ref.packageName, "uninstall", actor);
     // Process-local deregistration — fires for the HARD-DELETE branch too (then
     // the durable teardown below removes DB rows).
     fireExtensionCapabilityTeardown(ref.packageName);
-    // Durable teardown of this package's org-scoped settings/secrets rows. Fires
+    // Durable teardown of this package's org-scoped settings/secrets rows, once
+    // more: for what was saved since the first one above. Fires
     // ONLY in this HARD-DELETE branch — NOT the archive branch above, which
     // preserves run history and is restorable. Awaited + idempotent + best-effort.
     //
@@ -2386,7 +2396,6 @@ class ExtensionRegistryImpl {
     // when the extension was never USED (the predicate above routes anything
     // with run history to archive), so there are no run rows and therefore no
     // sandbox jobs or workspaces bound to them — see the FK note above.
-    const { fireExtensionDataTeardown } = await import("./data-teardown-hook");
     await fireExtensionDataTeardown(ref.packageName);
   }
 

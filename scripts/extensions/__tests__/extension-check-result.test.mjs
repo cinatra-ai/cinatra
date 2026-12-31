@@ -103,6 +103,7 @@ describe("the extension check result", () => {
       ["install.lifecycle-script", "error"],
       ["manifest.license-missing", "error"],
       ["manifest.sdk-abi-range-missing", "warning"],
+      ["manifest.skill-not-in-package", "error"],
     ];
     expect(found).toHaveLength(expected.length);
     expect(result).toStrictEqual(expected.map(([rule, severity]) => {
@@ -122,7 +123,7 @@ it.each(["skill", "workflow", "connector", "artifact"])("gives the step screen d
   expect(fixes({})).toStrictEqual([fix]);
 });
 
-it("gives a sharing panels import no file, and its message names the file and the specifier", () => {
+it("gives a sharing panels import its file and line, not the key of path and specifier", () => {
   const path = "src/a -> b.tsx";
   const specifier = "@cinatra-ai/sdk-ui/connector-sharing-panels?label=a -> b";
   const files = Object.entries({
@@ -134,7 +135,7 @@ it("gives a sharing panels import no file, and its message names the file and th
   expect(more).toStrictEqual([]);
   expect(result).toStrictEqual({
     rule: "imports.sharing-panels-in-extension", severity: "error",
-    message: found[0].detail, fix: FIXES["imports.sharing-panels-in-extension"],
+    file: path, line: 1, message: found[0].detail, fix: FIXES["imports.sharing-panels-in-extension"],
   });
   expect(result.message).toContain(path);
   expect(result.message).toContain(specifier);
@@ -149,7 +150,7 @@ describe("advice that another rule bears on", () => {
   function check(cinatra, extra = {}) {
     const pkg = { name: "example", version: "1.0.0", license: "MIT", cinatra, ...extra };
     const readme = "# Example\n\n" + "A description of the extension. ".repeat(8) + "\n\n## Capabilities\n\n- Read\n- Write";
-    return formatFindings(checkExtensionFiles(Object.entries({ "package.json": JSON.stringify(pkg), "README.md": readme })
+    return formatFindings(checkExtensionFiles(Object.entries({ "package.json": JSON.stringify(pkg), "README.md": readme, ...(cinatra.kind === "skill" ? { "skills/sample/SKILL.md": "# Sample\n" } : {}) })
       .map(([path, text]) => ({ path, bytes: Buffer.from(text) }))).findings);
   }
 

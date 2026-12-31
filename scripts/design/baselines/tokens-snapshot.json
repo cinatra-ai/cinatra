@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-27T12:45:58.567Z",
+  "generatedAt": "2026-12-30T22:13:34.090Z",
   "source": [
     "packages/design/src/tokens.css",
     "packages/design/src/theme.css"
@@ -302,7 +302,7 @@
       "--cinatra-red": "var(--destructive)",
       "--brand-mustard": "var(--foreground)",
       "--indigo-ink": "var(--primary)",
-      "--rating-star": "var(--foreground)",
+      "--rating-star": "var(--muted-foreground)",
       "--rating-star-muted": "oklch(0.87 0 0)",
       "--attention-foreground": "var(--surface-strong)",
       "--indigo-ink-foreground": "var(--primary-foreground)",
@@ -404,7 +404,7 @@
       "--cinatra-red": "var(--destructive)",
       "--brand-mustard": "var(--foreground)",
       "--indigo-ink": "var(--primary)",
-      "--rating-star": "var(--foreground)",
+      "--rating-star": "var(--muted-foreground)",
       "--rating-star-muted": "oklch(0.371 0 0)",
       "--attention-foreground": "var(--surface-strong)",
       "--indigo-ink-foreground": "var(--primary-foreground)",

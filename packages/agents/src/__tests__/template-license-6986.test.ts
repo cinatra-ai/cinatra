@@ -1,6 +1,8 @@
 // red-first-pin: with no source folder
 // red-first-pin: with no package name
 // red-first-pin: with no license entry
+// red-first-pin: with a null license entry
+// red-first-pin: with an empty license entry
 // red-first-pin: with a license file alone
 // red-first-pin: beside an old folder of the same short name
 import { execFileSync } from "node:child_process";
@@ -17,6 +19,22 @@ vi.mock("../agent-runtime-mount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agent-runtime-mount")>()),
   resolveDevExtensionSourceRoot: () => state.sourceRoot,
 }));
+// The real search for literal keys, with what it was given kept; `findingOn` adds a finding for one line.
+const search = vi.hoisted(() => ({ lines: [] as string[], flows: [] as unknown[], findingOn: null as string | null }));
+vi.mock("../validate-agent-json", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../validate-agent-json")>();
+  return {
+    ...real,
+    detectCredentialPattern: (line: string) => {
+      search.lines.push(line);
+      return line === search.findingOn ? "lantern-kind" : real.detectCredentialPattern(line);
+    },
+    scanOasForLiteralSecrets: (flow: Record<string, unknown>) => {
+      search.flows.push(flow);
+      return real.scanOasForLiteralSecrets(flow);
+    },
+  };
+});
 vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: vi.fn(() => ({ instanceNamespace: "lantern-ns" })) }));
 vi.mock("@/lib/dev-extensions", () => ({ readEffectivePublishScopeOverride: vi.fn(() => null) }));
 
@@ -30,12 +48,14 @@ type Sent = { versions: Record<string, { license?: unknown }>; _attachments: Rec
 let server: Server;
 let registryUrl = "";
 let sent: Sent[] = [];
+let asked: string[] = [];
 let work = "";
 
 beforeAll(async () => {
   server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
+    asked.push(req.method ?? "");
     res.setHeader("content-type", "application/json");
     if (req.method === "PUT") sent.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
     res.statusCode = req.method === "PUT" ? 201 : 404;
@@ -50,6 +70,8 @@ afterAll(() => {
 });
 beforeEach(async () => {
   sent = [];
+  asked = [];
+  Object.assign(search, { lines: [], flows: [], findingOn: null });
   work = await realpath(await mkdtemp(path.join(tmpdir(), "lantern-template-license-")));
   state.sourceRoot = path.join(work, "extensions");
 });
@@ -105,7 +127,7 @@ async function refused(reason: RegExp) {
 const PLAIN = ["README.md", "cinatra", "package.json"];
 
 describe("cinatra#6986: the license name of a package published from a stored template", () => {
-  it.each(["MIT", "Apache-2.0", "apache-2.0", "mIt AND (IsC OR bSd-3-cLaUsE)", "MIT OR Apache-2.0", "(MIT AND ISC) OR BSD-3-Clause"])("sends %s and no license file", async (license) => {
+  it.each(["MIT", "Apache-2.0", "apache-2.0", "mIt AND (IsC OR bSd-3-cLaUsE)", "MIT OR Apache-2.0", "(MIT AND ISC) OR BSD-3-Clause", "BSD-2-Clause", "0BSD", "Unlicense"])("sends %s and no license file", async (license) => {
     await writeSource({ license }, { LICENSE: "Lantern terms." });
     await publish();
     const got = await received();
@@ -117,6 +139,8 @@ describe("cinatra#6986: the license name of a package published from a stored te
     ["with no source folder", async () => {}, PKG],
     ["with no package name", async () => {}, null],
     ["with no license entry", async () => void (await writeSource({})), PKG],
+    ["with a null license entry", async () => void (await writeSource({ license: null })), PKG],
+    ["with an empty license entry", async () => void (await writeSource({ license: "" })), PKG],
     ["with a license file alone", async () => void (await writeSource({}, { LICENSE: "Lantern terms." })), PKG],
   ])("publishes as before %s", async (_what, prepare, name) => {
     await prepare();
@@ -124,6 +148,29 @@ describe("cinatra#6986: the license name of a package published from a stored te
     const got = await received();
     expect([got.license, got.listed]).toEqual([undefined, undefined]);
     expect(got.files).toEqual(PLAIN);
+  });
+
+  it("searches the files that are sent, the license entry included", async () => {
+    await writeSource({ license: "MIT" });
+    await publish();
+    const { dir } = await received();
+    const text = (file: string) => readFile(path.join(dir, file), "utf8");
+    const lines = [...(await text("package.json")).split("\n"), ...(await text("README.md")).split("\n")];
+    expect(lines).toContain('  "license": "MIT"');
+    expect(search.lines.slice(-lines.length)).toEqual(lines);
+    expect(search.flows).toHaveLength(2);
+    expect(search.flows[1]).toEqual(JSON.parse(await text("cinatra/oas.json")));
+    expect(asked).toEqual(["GET", "PUT"]);
+  });
+
+  it("sends nothing when the search finds a key in the files with the license entry", async () => {
+    await writeSource({ license: "MIT" });
+    search.findingOn = '  "license": "MIT"';
+    const error = await publish().then(() => null, (cause: Error) => cause);
+    expect(error?.name).toBe("PackageKeyRefusal");
+    expect(error?.message).toMatch(/nothing was sent to the registry: package\.json has 1 finding \(lantern-kind\)\./);
+    expect(asked).toEqual(["GET"]);
+    expect(sent).toEqual([]);
   });
 
   it("ignores a license supplied by the caller", async () => {

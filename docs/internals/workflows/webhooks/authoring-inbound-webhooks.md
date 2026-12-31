@@ -94,8 +94,6 @@ that, the hook shows up in `/webhooks` and the route is live.
 
 ## Related
 
-- [Outbound webhook delivery](./outbound-delivery.md) — how Cinatra *sends* signed
-  webhooks (the Standard-Webhooks signature convention receivers verify).
 - The public type surface (`VerifiedWebhook`, `WebhookContext`,
   `WebhookHandlerOutcome`, `WebhookHandlerFactory`) lives in
   `@cinatra-ai/webhooks` (`packages/webhooks/src/types.ts`).

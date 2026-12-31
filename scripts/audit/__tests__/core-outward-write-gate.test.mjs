@@ -30,13 +30,10 @@ const WRITERS = {
   invokeConnectorInstanceTool: "src/lib/connector-instance-invoker.ts",
   callConnectorInstanceMcpTool: "src/lib/connector-instance-mcp-transport.ts",
   sendPlatformEmail: "src/lib/email-system.ts",
-  sendEmailThroughSystem: "src/lib/email-system.ts",
   syncRunTriggerPmTask: "src/lib/pm-integration-providers.ts",
   deleteRunTriggerPmTask: "src/lib/pm-integration-providers.ts",
   pushSkillStoreToGitHub: "packages/skills/src/github.ts",
-  deliverOutbound: "packages/webhooks/src/outbound.ts",
   googleApiFetch: "packages/google-oauth-connection/src/index.ts",
-  deliverMentionWebhook: "src/lib/assistant-webhook.ts",
 };
 const CONTRACTS = {
   EmailConnector: `${SDK}/email-connector-contract.ts`,
@@ -85,8 +82,6 @@ const PATHS = {
   "@/*": ["./src/*"],
   "@cinatra-ai/skills": ["./packages/skills/src/index.ts"],
   "@cinatra-ai/google-oauth-connection": ["./packages/google-oauth-connection/src/index.ts"],
-  "@cinatra-ai/webhooks": ["./packages/webhooks/src/index.ts"],
-  "@cinatra-ai/webhooks/outbound": ["./packages/webhooks/src/outbound.ts"],
   "@cinatra-ai/sdk-extensions": ["./packages/sdk-extensions/src/index.ts"],
   "@cinatra-ai/sdk-extensions/project-template-contract": ["./packages/sdk-extensions/src/project-template-contract.ts"],
   "@cinatra-ai/sdk-extensions/email-contract": ["./packages/sdk-extensions/src/email-connector-contract.ts"],
@@ -95,16 +90,14 @@ const PATHS = {
 const OPTIONS = ts.parseConfigFileTextToJson("tsconfig.json", readFileSync(new URL("../../../tsconfig.json", import.meta.url), "utf8")).config.compilerOptions;
 const PROJECT_TYPES = { "pm-work-store-contract.ts": ["PmWorkItem", "PmWorkStore"], "project-template-contract.ts": ["ApprovalGate", "ProjectTemplate"] };
 const PASSES_ON = [
-  { file: "packages/webhooks/src/index.ts", imports: ["deliverOutbound"], kind: "agent call", reason: "The package passes its own function on." },
   { file: "packages/skills/src/index.ts", imports: ["getRepositoryClient", "pushSkillStoreToGitHub"], kind: "core function", reason: "The package passes its own functions on." },
 ];
 
 function coreFiles(extra = {}, list = {}) {
   const files = {
     "tsconfig.json": JSON.stringify({ compilerOptions: { ...OPTIONS, paths: PATHS } }),
-    "packages/webhooks/src/index.ts": `export { deliverOutbound } from "./outbound";\nexport const verifyInbound = 1;\n`,
     // A harmless function beside the writer; the writer itself is added below.
-    "packages/webhooks/src/outbound.ts": `export const describe = 1;\n`,
+    "packages/google-oauth-connection/src/index.ts": `export const describe = 1;\n`,
     "packages/skills/src/index.ts": `export * from "./github";\nexport const skillName = 1;\n`,
     // The admin client of a connected site: two of its members change the site.
     [`${SDK}/host-connector-services-contract.ts`]: `type Site = { siteUrl: string };\nexport type HostWordPressMcpService = {\n  readInstanceById(id: string): Site | null;\n  webhookSubscriptions: {\n    list(site: Site): Promise<string[]>;\n    register(site: Site, subscription: { target_url: string }): Promise<string>;\n    remove(site: Site, id: string): Promise<void>;\n  };\n};\n`,
@@ -153,67 +146,113 @@ it("1 a file imports a writer by value, also under another name or over another 
   expect(found({
     "src/lib/a.ts": `export { sendPlatformEmail as mail } from "@/lib/email-system";\n`,
     "src/lib/b.ts": `import { mail } from "./a";\nexport const f = () => mail(1);\n`,
-    "src/lib/c.ts": `export * from "@cinatra-ai/webhooks/outbound";\n`,
-  })).toEqual(["src/lib/a.ts sendPlatformEmail", "src/lib/b.ts sendPlatformEmail", "src/lib/c.ts deliverOutbound"]);
+    "src/lib/c.ts": `export * from "@cinatra-ai/google-oauth-connection";\n`,
+  })).toEqual(["src/lib/a.ts sendPlatformEmail", "src/lib/b.ts sendPlatformEmail", "src/lib/c.ts googleApiFetch"]);
 }, 120_000);
 
 it("2 a file takes the file of a writer or a contract as a whole", () => {
   const forms = {
-    a: `import * as hooks from "@cinatra-ai/webhooks/outbound";\nexport const f = hooks.deliverOutbound;`,
-    b: `export const f = () => import("@cinatra-ai/webhooks/outbound").then((hooks) => hooks.deliverOutbound({}));`,
-    b2: `export const f = () => (import("@cinatra-ai/webhooks/outbound") as Promise<typeof import("@cinatra-ai/webhooks/outbound")>).then((hooks) => hooks.deliverOutbound({}));`,
-    c: `export const f = async () => { const { ...rest } = await import("@cinatra-ai/webhooks/outbound"); return rest; };`,
-    d: `export const f = () => require("@cinatra-ai/webhooks/outbound");`,
-    e: `import hooks = require("@cinatra-ai/webhooks/outbound");\nexport const f = hooks;`,
-    f: `export * as hooks from "@cinatra-ai/webhooks/outbound";`,
+    a: `import * as hooks from "@cinatra-ai/google-oauth-connection";\nexport const f = hooks.googleApiFetch;`,
+    b: `export const f = () => import("@cinatra-ai/google-oauth-connection").then((hooks) => hooks.googleApiFetch({}));`,
+    b2: `export const f = () => (import("@cinatra-ai/google-oauth-connection") as Promise<typeof import("@cinatra-ai/google-oauth-connection")>).then((hooks) => hooks.googleApiFetch({}));`,
+    c: `export const f = async () => { const { ...rest } = await import("@cinatra-ai/google-oauth-connection"); return rest; };`,
+    d: `export const f = () => require("@cinatra-ai/google-oauth-connection");`,
+    e: `import hooks = require("@cinatra-ai/google-oauth-connection");\nexport const f = hooks;`,
+    f: `export * as hooks from "@cinatra-ai/google-oauth-connection";`,
   };
   const files = Object.fromEntries(Object.entries(forms).map(([k, source]) => [`src/lib/${k}.ts`, source]));
-  expect(found(files)).toEqual(Object.keys(forms).map((k) => `src/lib/${k}.ts * from packages/webhooks/src/outbound.ts`));
+  expect(found(files)).toEqual(Object.keys(forms).map((k) => `src/lib/${k}.ts * from packages/google-oauth-connection/src/index.ts`));
   expect(found({ [FILE]: `import type * as mail from "@cinatra-ai/sdk-extensions/email-contract";\nexport type M = mail.EmailConnector;\n` })).toEqual([`${FILE} * from ${CONTRACTS.EmailConnector}`]);
 }, 120_000);
 
 it("2 a file that names what it takes is judged by that, also over a file in between", () => {
   expect(found({
-    "src/lib/a.ts": `export const f = async () => { const { deliverOutbound: send } = await import("@cinatra-ai/webhooks/outbound"); await send({}); };`,
-    "src/lib/b.ts": `export const f = () => { const { deliverOutbound } = require("@cinatra-ai/webhooks") as { deliverOutbound: () => void }; deliverOutbound(); };`,
-    "src/lib/c.ts": `const deliverOutbound = () => 1;\nexport const f = async () => { const { verifyInbound } = await import("@cinatra-ai/webhooks"); return [verifyInbound, deliverOutbound()]; };`,
-    "src/lib/d.ts": `import { verifyInbound } from "@cinatra-ai/webhooks";\nconst deliverOutbound = () => 1;\nexport const f = [verifyInbound, deliverOutbound()];`,
-    "src/lib/e.ts": `import type * as hooks from "@cinatra-ai/webhooks";\nexport type V = typeof hooks.verifyInbound;`,
+    "src/lib/a.ts": `export const f = async () => { const { googleApiFetch: send } = await import("@cinatra-ai/google-oauth-connection"); await send({}); };`,
+    "src/lib/b.ts": `export const f = () => { const { pushSkillStoreToGitHub } = require("@cinatra-ai/skills") as { pushSkillStoreToGitHub: () => void }; pushSkillStoreToGitHub(); };`,
+    "src/lib/c.ts": `const pushSkillStoreToGitHub = () => 1;\nexport const f = async () => { const { skillName } = await import("@cinatra-ai/skills"); return [skillName, pushSkillStoreToGitHub()]; };`,
+    "src/lib/d.ts": `import { skillName } from "@cinatra-ai/skills";\nconst pushSkillStoreToGitHub = () => 1;\nexport const f = [skillName, pushSkillStoreToGitHub()];`,
     "src/lib/f.ts": `export const f = async () => (await import("@cinatra-ai/skills")).pushSkillStoreToGitHub(1);`,
     "src/lib/g.ts": `export const f = async () => (await import("@/lib/own/mail")).address;`,
     "src/lib/own/mail.ts": `export { sendPlatformEmail } from "@/lib/email-system";\nexport const address = 1;`,
-  })).toEqual(["src/lib/a.ts deliverOutbound", "src/lib/b.ts deliverOutbound", "src/lib/f.ts pushSkillStoreToGitHub", "src/lib/own/mail.ts sendPlatformEmail"]);
+  })).toEqual(["src/lib/a.ts googleApiFetch", "src/lib/b.ts pushSkillStoreToGitHub", "src/lib/f.ts pushSkillStoreToGitHub", "src/lib/own/mail.ts sendPlatformEmail"]);
 }, 120_000);
 
 it("2 a name taken in then() or from Promise.all is read, over a file in between and from the file itself", () => {
   expect(found({
     "src/lib/own/other.ts": `export const other = 1;`,
     "src/lib/a.ts": `export const f = () => import("@cinatra-ai/skills").then(({ pushSkillStoreToGitHub: push }) => push(1));`,
-    "src/lib/b.ts": `export const f = async () => { const [{ other }, { deliverOutbound }] = await Promise.all([import("./own/other"), import("@cinatra-ai/webhooks")]); return deliverOutbound(other); };`,
+    "src/lib/b.ts": `export const f = async () => { const [{ other }, { pushSkillStoreToGitHub }] = await Promise.all([import("./own/other"), import("@cinatra-ai/skills")]); return pushSkillStoreToGitHub(other); };`,
     "src/lib/c.ts": `export const f = () => import("@/lib/email-system").then(function ({ sendPlatformEmail }) { return sendPlatformEmail(1); });`,
     // Harmless functions of the same files, and the writer's name at another place of the list.
-    "src/lib/d.ts": `export const f = () => import("@cinatra-ai/webhooks/outbound").then(({ describe }) => describe);`,
-    "src/lib/e.ts": `export const f = async () => { const [{ describe }, { other }] = await Promise.all([import("@cinatra-ai/webhooks/outbound"), import("./own/other")]); return [describe, other]; };`,
-    "src/lib/g.ts": `export const f = async () => { const [{ verifyInbound }, { deliverOutbound }] = await Promise.all([import("@cinatra-ai/webhooks"), import("./own/hooks")]); return [verifyInbound, deliverOutbound]; };`,
-    "src/lib/own/hooks.ts": `export const deliverOutbound = 1;`,
-  })).toEqual(["src/lib/a.ts pushSkillStoreToGitHub", "src/lib/b.ts deliverOutbound", "src/lib/c.ts sendPlatformEmail"]);
+    "src/lib/d.ts": `export const f = () => import("@cinatra-ai/google-oauth-connection").then(({ describe }) => describe);`,
+    "src/lib/e.ts": `export const f = async () => { const [{ describe }, { other }] = await Promise.all([import("@cinatra-ai/google-oauth-connection"), import("./own/other")]); return [describe, other]; };`,
+    "src/lib/g.ts": `export const f = async () => { const [{ skillName }, { pushSkillStoreToGitHub }] = await Promise.all([import("@cinatra-ai/skills"), import("./own/hooks")]); return [skillName, pushSkillStoreToGitHub]; };`,
+    "src/lib/own/hooks.ts": `export const pushSkillStoreToGitHub = 1;`,
+  })).toEqual(["src/lib/a.ts pushSkillStoreToGitHub", "src/lib/b.ts pushSkillStoreToGitHub", "src/lib/c.ts sendPlatformEmail"]);
 }, 120_000);
 
 it("2 a name taken by an assignment is read", () => {
   expect(found({
     "src/lib/a.ts": `export const f = async () => { let push; ({ pushSkillStoreToGitHub: push } = await import("@cinatra-ai/skills")); return push(1); };`,
-    "src/lib/b.ts": `export const f = async () => { let deliverOutbound; ({ deliverOutbound } = await import("@cinatra-ai/webhooks")); return deliverOutbound(1); };`,
-    "src/lib/c.ts": `export const f = async () => { let describe; ({ describe } = await import("@cinatra-ai/webhooks/outbound")); return describe; };`,
-    "src/lib/d.ts": `export const f = async () => { let rest; ({ ...rest } = await import("@cinatra-ai/webhooks/outbound")); return rest; };`,
-  })).toEqual(["src/lib/a.ts pushSkillStoreToGitHub", "src/lib/b.ts deliverOutbound", "src/lib/d.ts * from packages/webhooks/src/outbound.ts"]);
+    "src/lib/b.ts": `export const f = async () => { let pushSkillStoreToGitHub; ({ pushSkillStoreToGitHub } = await import("@cinatra-ai/skills")); return pushSkillStoreToGitHub(1); };`,
+    "src/lib/c.ts": `export const f = async () => { let describe; ({ describe } = await import("@cinatra-ai/google-oauth-connection")); return describe; };`,
+    "src/lib/d.ts": `export const f = async () => { let rest; ({ ...rest } = await import("@cinatra-ai/google-oauth-connection")); return rest; };`,
+  })).toEqual(["src/lib/a.ts pushSkillStoreToGitHub", "src/lib/b.ts pushSkillStoreToGitHub", "src/lib/d.ts * from packages/google-oauth-connection/src/index.ts"]);
 }, 120_000);
 
-it("2 a file in between that is taken as a whole is not followed (a stated limit)", () => {
+// A file in between passes the writer on; each other file takes that one as a whole.
+const PASS_ON = {
+  "export { a } from": { of: `export { sendPlatformEmail } from "@/lib/email-system";` },
+  "export { a as b } from": { of: `export { sendPlatformEmail as tell } from "@/lib/email-system";` },
+  "import { a }, then export { a }": { of: `import { sendPlatformEmail } from "@/lib/email-system";\nexport { sendPlatformEmail };` },
+  "export { a as default } from": { of: `export { sendPlatformEmail as default } from "@/lib/email-system";`, isDefault: true },
+  "export * from": { of: `export * from "@/lib/email-system";` },
+  "export { a } from, over two files": { of: `export { sendPlatformEmail } from "./FURTHER";`, further: `export { sendPlatformEmail } from "@/lib/email-system";` },
+  "export * from, over two files": { of: `export * from "./FURTHER";`, further: `export * from "@/lib/email-system";` },
+  "export * from a file with export { a } from": { of: `export * from "./FURTHER";`, further: `export { sendPlatformEmail } from "@/lib/email-system";` },
+  "export { a } from a file with export * from": { of: `export { sendPlatformEmail } from "./FURTHER";`, further: `export * from "@/lib/email-system";` },
+  // As a type, or another function: the file that takes it cannot call the writer.
+  "export type { a } from": { of: `export type { sendPlatformEmail } from "@/lib/email-system";`, isHarmless: true },
+  "export type * from": { of: `export type * from "@/lib/email-system";`, isHarmless: true },
+  "export * from a file with export type * from": { of: `export * from "./FURTHER";`, further: `export type * from "@/lib/email-system";`, isHarmless: true },
+  "export type * from a file with export { a } from": { of: `export type * from "./FURTHER";`, further: `export { sendPlatformEmail } from "@/lib/email-system";`, isHarmless: true },
+  "export * from a file that only exports others": { of: `export * from "./FURTHER";`, further: `export { describe } from "@cinatra-ai/google-oauth-connection";`, isHarmless: true },
+};
+const TAKE_WHOLE = {
+  "import * as m": (from) => `import * as mail from "${from}";\nexport const f = mail;`,
+  "const m = await import()": (from) => `export const f = async () => { const mail = await import("${from}"); return mail; };`,
+  "import().then((m) => ...)": (from) => `export const f = () => import("${from}").then((mail) => mail);`,
+  "const { ...rest } = await import()": (from) => `export const f = async () => { const { ...rest } = await import("${from}"); return rest; };`,
+  "require()": (from) => `export const f = () => require("${from}");`,
+  "import m = require()": (from) => `import mail = require("${from}");\nexport const f = mail;`,
+  "export * as m from": (from) => `export * as mail from "${from}";`,
+  "export * from": (from) => `export * from "${from}";`,
+};
+const WHOLE_ROWS = Object.entries(PASS_ON).flatMap(([passed, how], i) => Object.entries(TAKE_WHOLE).map(([taken, source], k) => {
+  const [between, further, file] = [`src/lib/own/pass-${i}`, `further-${i}`, `src/lib/each/take-${i}-${k}.ts`];
+  const isStar = taken === "export * from"; // It names each writer, and it leaves a default export out.
+  const what = how.isHarmless || (isStar && how.isDefault) ? [] : [`${file} ${isStar ? "sendPlatformEmail" : `* from ${between}.ts`}`];
+  return { taken, passed, what, result: what.length ? "found" : "not found", file, files: {
+    [`${between}.ts`]: how.of.replace("FURTHER", further),
+    ...(how.further ? { [`src/lib/own/${further}.ts`]: how.further } : {}),
+    [file]: source(`../own/pass-${i}`),
+  } };
+}));
+let wholeFound;
+it.each(WHOLE_ROWS)("2 a file in between is taken as a whole: $taken over $passed is $result", ({ file, what }) => {
+  wholeFound ??= found(Object.assign({}, ...WHOLE_ROWS.map((row) => row.files)));
+  expect(wholeFound.filter((k) => k.startsWith(`${file} `))).toEqual(what);
+}, 120_000);
+
+it("2 a package that passes a writer on is taken as a whole, and files that pass each other on end", () => {
   expect(found({
-    "src/lib/a.ts": `import * as hooks from "@cinatra-ai/webhooks";\nexport const f = hooks.verifyInbound;`,
-    "src/lib/b.ts": `export const f = async () => { const skills = await import("@cinatra-ai/skills"); return skills.skillName; };`,
-    "src/lib/c.ts": `export * from "@cinatra-ai/webhooks";\n`,
-  })).toEqual([]);
+    "src/lib/a.ts": `export const f = async () => { const skills = await import("@cinatra-ai/skills"); await skills.pushSkillStoreToGitHub(1); };`,
+    "src/lib/b.ts": `export * from "@cinatra-ai/skills";\n`,
+    "src/lib/c.ts": `import * as own from "./own/one";\nexport const f = own.one;`,
+    "src/lib/d.ts": `export const f = async () => { const { skillName, ...rest } = await import("@cinatra-ai/skills"); return [skillName, rest]; };`,
+    "src/lib/own/one.ts": `export * from "./two";\nexport const one = 1;\n`,
+    "src/lib/own/two.ts": `export * from "./one";\nexport type * from "@/lib/email-system";\n`,
+  })).toEqual(["src/lib/a.ts * from packages/skills/src/index.ts", "src/lib/b.ts getRepositoryClient", "src/lib/b.ts pushSkillStoreToGitHub", "src/lib/d.ts * from packages/skills/src/index.ts"]);
 }, 120_000);
 
 it("3 a file imports a contract, as a type or a value, also in a declaration file", () => {
@@ -260,6 +299,13 @@ it.each(Object.entries(AS_A_TYPE))("4 a type-only use of a writer passes: %s", (
   expect(found(files)).toEqual([]);
 }, 120_000);
 
+it("4 a file that takes a file in between as a whole, as a type, passes", () => {
+  expect(found({
+    "src/lib/own/mail.ts": `export * from "@/lib/email-system";\n`,
+    [FILE]: `import type * as mail from "./own/mail";\nexport type A = typeof mail.sendPlatformEmail;\n`,
+  })).toEqual(["src/lib/own/mail.ts sendPlatformEmail"]);
+}, 120_000);
+
 it("4 another function of the same name and a test pass", () => {
   const r = check({
     "src/lib/d.ts": `function sendPlatformEmail() {}\nexport const d = () => sendPlatformEmail();\n`,
@@ -300,9 +346,9 @@ it("6 against the base branch a new recorded import fails, a removed one passes"
 }, 120_000);
 
 it("7 a watched name that is no longer in its file fails", () => {
-  const r = check({ "packages/webhooks/src/outbound.ts": "export const x = 1;\n" });
+  const r = check({ "packages/google-oauth-connection/src/index.ts": "export const x = 1;\n" });
   expect(r.ok).toBe(false);
-  expect(text(r)).toContain("no longer declares `deliverOutbound`");
+  expect(text(r)).toContain("no longer declares `googleApiFetch`");
   const template = check({ "packages/sdk-extensions/src/project-template-contract.ts": "const x = 1;\n" });
   expect(template.ok).toBe(false);
   expect(text(template)).toContain("no longer declares a contract");
@@ -603,6 +649,18 @@ it("22 each written form of such a table is read", () => {
     [columns(`{ label: text("title").notNull(), due: text("due_date").default("a").notNull() }`)]: ["task table project_tasks"],
     [columns(`(c) => { return { title: c.text(), dueAt: c.text() }; }`)]: ["task table project_tasks"],
     [columns(`(c) => ({ title: c.text(), assigneeId: c.text() })`)]: ["task table project_tasks"],
+    // Given by an ordinary function expression.
+    [columns(`function (c) { return { title: c.text(), dueAt: c.text() }; }`)]: ["task table project_tasks"],
+    [columns(`function build(c) { const due = c.text("due_date"); return ({ label: c.text("title"), due: due, dueDate: due }); }`)]: ["task table project_tasks"],
+    // With a type behind the columns, behind what a function returns, or behind the function.
+    [columns(`{ title: text("title"), dueDate: text("due_date") } as const`)]: ["task table project_tasks"],
+    [columns(`{ title: text("title"), dueDate: text("due_date") } satisfies Record<string, unknown>`)]: ["task table project_tasks"],
+    [columns(`({ title: text("title"), dueDate: text("due_date") } as const) satisfies Record<string, unknown>`)]: ["task table project_tasks"],
+    [columns(`(c) => ({ title: c.text(), dueDate: c.text() } as const)`)]: ["task table project_tasks"],
+    [columns(`(c) => { return { title: c.text(), dueDate: c.text() } satisfies Record<string, unknown>; }`)]: ["task table project_tasks"],
+    [columns(`function (c) { return { title: c.text(), dueDate: c.text() } as const; }`)]: ["task table project_tasks"],
+    [columns(`((c) => ({ title: c.text(), dueDate: c.text() })) satisfies (c: any) => unknown`)]: ["task table project_tasks"],
+    [columns(`(function (c) { return { title: c.text(), dueDate: c.text() }; }) as any`)]: ["task table project_tasks"],
     [`import { pgTable, text } from "drizzle-orm/pg-core";\nexport const t = pgTable("tasks", { name: text("name"), startDate: text() });`]: ["task table tasks"],
     [`import { pgTable, text } from "drizzle-orm/pg-core";\nexport const t = pgTable("tasks" as const, { name: text("name"), startDate: text() });`]: ["task table tasks"],
     [`import { pgSchema } from "drizzle-orm/pg-core";\nexport const t = pgSchema("c").table("project_leases" as const, {});`]: ["table project_leases"],
@@ -621,8 +679,15 @@ export const teams = s.table("teams", { id: text("id"), name: text("name"), titl
 export const windows = s.table("windows", { startDate: text("start_date"), dueDate: text("due_date") });
 export const labels = s.table("labels", { nameOfTask: text("name_of_task"), dueDates: text("due_dates"), assigneeName: text("assignee_name") });
 export const window = { title: "Review", dueDate: "2027-01-01" };
+export const teams2 = s.table("teams2", { id: text("id"), title: text("title") } as const);
+export const teams3 = s.table("teams3", { id: text("id"), title: text("title") } satisfies Record<string, unknown>);
+export const teams4 = s.table("teams4", function (c) { const window = { title: "", dueDate: "" }; return { id: c.text(), title: c.text(), note: c.text(window.title) }; });
+export const teams5 = s.table("teams5", function (c) { return { id: c.text(), dueDate: c.text() }; }, () => [{ title: "", dueDate: "" }]);
 `;
   expect(found({ [FILE]: right, "src/lib/wrong.ts": TASK_TABLE })).toEqual(["src/lib/wrong.ts task table project_tasks"]);
+  // A declaration file makes no table, by drizzle or by SQL text.
+  const declared = { "src/types/drizzle.d.ts": TASK_TABLE, "src/types/sql.d.ts": "export declare const sql = `CREATE TABLE tasks (title text, due_date date)`;\n" };
+  expect(found({ ...declared, "src/lib/wrong.ts": TASK_TABLE })).toEqual(["src/lib/wrong.ts task table project_tasks"]);
   // The name of a column is a text; a variable that is given to the column is no name.
   expect(found({ [FILE]: columns(`{ label: text(title), due: text(dueDate) }`), "src/lib/wrong.ts": TASK_TABLE })).toEqual(["src/lib/wrong.ts task table project_tasks"]);
 }, 120_000);
@@ -657,8 +722,26 @@ it("24 each operation on tasks that core declares itself counts, in each written
     (name) => `export let ${name}: (id: string) => null = () => null;`,
     (name) => `export function f() { const ${name} = () => null; return ${name}(); }`,
     (name) => `export const ${name} = (() => null) satisfies () => null;`,
+    (name) => `export function f() { for (let ${name} = () => null; ; ) return ${name}(); }`,
+    // One behind a fallback or a choice, on either side.
+    (name) => `export const f = (o: any) => { const ${name} = o.create ?? (async () => null); return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = o.create || function () { return null; }; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = (() => null) ?? o.create; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = (() => null) || o.create; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = o.on && (() => null); return ${name}; };`,
+    (name) => `export const f = (o: any) => { const ${name} = (o.seen(), () => null); return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = o.on ? () => null : o.create; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = o.on ? o.create : () => null; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { const ${name} = o.a ? o.create : (o.b ?? (() => null)) as any; return ${name}(); };`,
+    // One that is assigned later.
+    (name) => `export const f = () => { let ${name}; ${name} = () => null; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { let ${name} = o.create; ${name} ??= async () => null; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { let ${name} = o.create; ${name} ||= () => null; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { let ${name} = o.create; ${name} &&= () => null; return ${name}(); };`,
+    (name) => `export const f = (o: any) => { let ${name}: any; (${name} as any) = o.on ? () => null : o.create; return ${name}(); };`,
+    (name) => `export const f = () => { let ${name}: any, other: any; ${name} = other = () => null; return [${name}, other]; };`,
   ]);
-  expect(places).toHaveLength(9 * 19);
+  expect(places).toHaveLength(9 * 35);
   expect(found(files).sort()).toEqual(places);
 }, 120_000);
 
@@ -702,11 +785,17 @@ it("25 each place that takes an operation out of an object counts; another name 
     "export declare const createWorkItem: () => Promise<void>;",
     "export const f = (createWorkItem = () => null, { make: getWorkItem = () => null }: any = {}) => [createWorkItem, getWorkItem];",
     "export const createItem = async () => null;",
-    // Not read yet: a function behind a fallback or a choice, one that a call makes, one that is assigned later.
-    "export const f = (opts: any) => { const createWorkItem = opts.create ?? (async () => null); return createWorkItem(); };",
-    "export const f = (on: boolean) => { const createWorkItem = on ? () => 1 : () => 2; return createWorkItem(); };",
+    // A function that only decides, or that the variable never gets.
+    "export const f = (o: any) => { const createWorkItem = (() => null) && o.list; return createWorkItem; };",
+    "export const f = (o: any) => { const createWorkItem = (() => null) ? o.a : o.b; return createWorkItem; };",
+    "export const f = (o: any) => { const createWorkItem = ((() => null), o.list); return createWorkItem; };",
+    "export const f = (o: any) => { const createWorkItem = o.a === (() => null); return createWorkItem; };",
+    // One assigned later that holds no function, and a comparison.
+    "export const f = (o: any) => { let createWorkItem; createWorkItem = o.a ?? null; createWorkItem = { make: () => null }; return createWorkItem; };",
+    "export const f = (o: any, createWorkItem: any) => createWorkItem === (() => null) || createWorkItem !== o.a;",
+    "export const f = (o: any) => { let createItem; createItem = () => o; return createItem; };",
+    // Not read yet: a function that a call makes.
     "export const f = (wrap: any) => { const createWorkItem = wrap(async () => null); return createWorkItem(); };",
-    "export const f = () => { let createWorkItem; createWorkItem = () => null; return createWorkItem(); };",
   ];
   const names = "const a = 1;\nexport const b = 2;\nexport default a;\n";
   expect(right.filter((source) => found({ "src/lib/names.ts": names, "src/lib/right.ts": `${source}\n` }).length)).toEqual([]);
@@ -1111,8 +1200,8 @@ const withUi = (files) => ({ ...Object.fromEntries(Object.entries(files).map(([f
 
 it("38 a type that takes in a part from an outside package is not read (a stated limit), and the same one with a part of core fails", () => {
   const forms = [
-    "export interface T extends React.AriaAttributes { title: string; dueDate: string }",
-    "export class T extends React.Component { title = ''; dueDate = ''; }",
+    "export interface T extends Dated { title: string }",
+    "class Held extends React.Component { dueDate = ''; } export class T extends Held { title = ''; }",
     // Through a name, an interface or a generic type.
     "export type T = Dated & { title: string };",
     "export interface T extends Later { title: string }",
@@ -1169,7 +1258,7 @@ it("38 a type that takes in a part from an outside package is not read (a stated
 }, 120_000);
 
 it("38 a type of an outside package that is given types is not read either, and one of TypeScript's own in its place is", () => {
-  const forms = (outside) => inFiles([`export interface T extends ${outside}<Due> { title: string; dueDate: string }`, `export type T = Pick<${outside}<{ id: string }>, 'id'> & Both;`]);
+  const forms = (outside) => inFiles([`interface Held extends ${outside}<Due> { dueDate: string } export interface T extends Held { title: string }`, `export type T = Pick<${outside}<{ id: string }>, 'id'> & Both;`]);
   const both = "src/lib/parts.ts type Both";
   expect(typesIn(forms("React.PropsWithChildren"))).toEqual([both]);
   expect(typesIn(forms("Partial"))).toEqual([0, 1].map((i) => `src/lib/form-${i}.ts type T`).concat(both));
@@ -1302,7 +1391,7 @@ it("43 a type that is itself made of a type parameter is not read (a stated limi
     ["export type T<X extends Both> = X;", "export type T<X extends Both> = Both;"],
     ["export function f<X>() { type T = X & Both; return {} as T; }", "export function f<X>() { type T = { more: X } & Both; return {} as T; }"],
     ["export type T<X> = { title: string; dueDate: string; (row: X): void };", "export type T<X> = { title: string; dueDate: string; (row: string): void; more: X };"],
-    ["export interface T<X> { title: string; dueDate: string; new (row: X): object }", "export interface T<X> { title: string; dueDate: string; new (row: string): object; more: X }"],
+    ["export interface T<X> extends Due { title: string; new (row: X): object }", "export interface T<X> extends Due { title: string; new (row: string): object; more: X }"],
     ["type Id<X> = X; export type T = Id<Both>;", "type Id<X> = Both; export type T = Id<Both>;"],
     ["type Keys<X extends string> = { [K in X]: string }; export type T = Keys<'title' | 'dueDate'>;", "type Keys<X extends string> = { [K in 'title' | 'dueDate']: string }; export type T = Keys<'title' | 'dueDate'>;"],
     ["export type T<X extends string> = Record<X, string> & Both;", "export type T<X extends string> = Record<'a', string> & Both;"],
@@ -1326,7 +1415,7 @@ it("43 a type that is itself made of a type parameter is not read (a stated limi
     ["type Of<X> = X extends { of: infer Y } ? Y : never; export type T = Of<{ of: Both }>;", "type Of<X> = { of: Both } extends { of: object } ? Both : never; export type T = Of<{ of: Both }>;"],
     ["type Held = { of: Both }; export type T = Held extends { of: infer X } ? X : never;", "type Held = { of: Both }; export type T = Held extends { of: object } ? Held['of'] : never;"],
     // A part from an outside package counts as in any other type.
-    ["class Base<X> extends React.Component { more?: X; } export class T extends Base<string> { title = ''; dueDate = ''; }", "class Base<X> { more?: X; } export class T extends Base<string> { title = ''; dueDate = ''; }"],
+    ["class Base<X> extends React.Component { more?: X; dueDate = ''; } export class T extends Base<string> { title = ''; }", "class Base<X> { more?: X; dueDate = ''; } export class T extends Base<string> { title = ''; }"],
     ["export type T<X> = Dated & { title: string; more: X };", "export type T<X> = Due & { title: string; more: X };"],
   ];
   const both = "src/lib/parts.ts type Both";
@@ -1425,10 +1514,61 @@ it("45 other types without a name pass, and these forms are not read (stated lim
     // The braces hold no type for tasks by themselves, and the part beside them is not read.
     ["export const save = (row: Dated & { title: string }) => row.title;", "export const save = (row: Due & { title: string }) => row.title;"],
     ["export const save = (row: typeof due & { title: string }) => row.title;", "export const save = (row: Due & { title: string }) => row.title;"],
-    ["export const Task = class extends React.Component { title = ''; dueDate = ''; };", "class Part { id = ''; } export const Task = class extends Part { title = ''; dueDate = ''; };"],
+    ["class Held extends React.Component { dueDate = ''; } export const Task = class extends Held { title = ''; };", "class Held { dueDate = ''; } export const Task = class extends Held { title = ''; };"],
     // The type that TypeScript finds for a value.
     ["export const value = { title: 'Review', dueDate: '2027-01-01' };", "export const value: { title: string; dueDate: string } = { title: 'Review', dueDate: '2027-01-01' };"],
   ];
   expect(found(inFiles(limits.map(([form]) => form)))).toEqual([]);
   expect(found(inFiles(limits.map(([, read]) => read)))).toEqual(limits.map((_, i) => `src/lib/form-${i}.ts type without a name in line 2`));
+}, 120_000);
+
+it("46 an interface or a class whose own body writes a title and a planning field fails, whatever its base or its type parameters are", () => {
+  const named = [
+    "export interface T extends React.ComponentProps<'li'> { title: string; assignee: string }",
+    "export interface T extends Omit<React.HTMLAttributes<HTMLElement>, 'title'> { title: string; due_date?: string }",
+    "export interface T extends Dated { name: string; dueDate: string }",
+    "export interface T<X> extends React.DOMAttributes<X> { title: string; dueDate: string; body: X }",
+    "export interface T<X> { title: string; dueDate: string; new (row: X): object }",
+    "export class T extends React.Component { title = ''; dueDate = ''; }",
+    "export class T extends React.Component { constructor(readonly title: string, readonly dueDate: string) { super({}); } }",
+    "class Base<X> extends React.Component { more?: X; } export class T extends Base<string> { title = ''; dueDate = ''; }",
+    // The base is the type of a value.
+    "type Own = typeof due; export interface T extends Own { title: string; dueDate: string }",
+    "const make = () => class { id = ''; }; export class T extends make() { title = ''; dueDate = ''; }",
+  ];
+  const unnamed = [
+    "export const Task = class extends React.Component { title = ''; dueDate = ''; };",
+    "export default class extends React.Component { title = ''; dueDate = ''; }",
+  ];
+  const expected = [...named.map((_, i) => `src/lib/form-${i}.ts type T`), ...unnamed.map((_, i) => `src/lib/form-${named.length + i}.ts type without a name in line 2`)];
+  expect(allTypesIn(inFiles([...named, ...unnamed])).filter((found) => !found.startsWith("src/lib/parts.ts"))).toEqual(expected.sort());
+}, 120_000);
+
+it("46 a class without a name whose base is a parameter of the function around it is read by its own body", () => {
+  const files = inFiles([
+    "type Made = new (...given: any[]) => object; export const mix = <B extends Made>(Base: B) => class extends Base { title = ''; dueDate = ''; };",
+    "type Made = new (...given: any[]) => { dueDate: string }; export const mix = <B extends Made>(Base: B) => class extends Base { title = ''; };",
+  ]);
+  expect(() => gate.scan(tree(files))).not.toThrow();
+  expect(allTypesIn(files).filter((found) => !found.startsWith("src/lib/parts.ts"))).toEqual(["src/lib/form-0.ts type without a name in line 2"]);
+}, 120_000);
+
+it("47 beside such a base, a body that does not write both as a value passes", () => {
+  const forms = [
+    "export interface T extends React.AriaAttributes { title: string; status: string }",
+    "export interface T extends React.AriaAttributes { startDate: string; dueDate: string }",
+    // The base has the planning field: it is not added to what the body writes (a stated limit).
+    "export interface T extends Later { title: string }",
+    "class Held extends React.Component { title = ''; } export class T extends Held { dueDate = ''; }",
+    // The field is not known, never there, a function, static, made of a type parameter, or stands in what a member holds.
+    "export interface T extends React.AriaAttributes { title: React.ReactNode; dueDate: string }",
+    "interface Named extends React.AriaAttributes { name: string } export interface T extends Named { title: React.ReactNode; dueDate: string }",
+    "export interface T extends React.AriaAttributes { title: string; dueDate?: never }",
+    "export interface T extends React.AriaAttributes { title: string; assignee(id: string): void }",
+    "export interface T extends React.AriaAttributes { title: string; assignee: (id: string) => void }",
+    "export class T extends React.Component { static deadline = 1; title = ''; }",
+    "export interface T<X> extends React.DOMAttributes<X> { title: string; dueDate: X }",
+    "export interface T extends React.AriaAttributes { title: string; at: Due }",
+  ];
+  expect(allTypesIn(inFiles(forms)).filter((found) => !found.startsWith("src/lib/parts.ts"))).toEqual([]);
 }, 120_000);

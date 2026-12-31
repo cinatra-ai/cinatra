@@ -13,7 +13,7 @@
 // inconsistent: bare runId, `agent-builder-${runId}`,
 // `resume-${reviewTaskId}`, or A2A auto-assigned).
 //
-// Non-agent jobs (blog-post-*, skill-*, litellm-pricing-sync) carry no
+// Non-agent jobs (blog-post-*, skill-*, model-price-list-sync) carry no
 // `data.runId` -> this returns undefined -> the notification is link-less,
 // exactly as before (no behavior change for those jobs).
 //

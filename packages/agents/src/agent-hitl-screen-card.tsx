@@ -174,6 +174,7 @@ import {
   midRunBooleanFieldHidesSubmit,
   readSchemaFieldGateForm,
   setupFieldRendererValue,
+  nameTypedText,
   withContextSelectorEnvelope,
   withDeclaredRendererValues,
   wrapPrimitiveSetupPayload,
@@ -955,7 +956,7 @@ export function AgentHitlScreenFields({
                   if (hideRendererSubmit === true) {
                     setSetupDraft({ key: flushKey, value: next });
                   }
-                  await onSubmitField(payload, payloadFieldName);
+                  await onSubmitField(nameTypedText({ reviewTaskId: gate.reviewTaskId, schema: gate.inputSchema, xRenderer: gate.xRenderer }, payload), payloadFieldName);
                 }
           }
           context={context}

@@ -6,7 +6,8 @@ import { STATIC_EXTENSION_MANIFEST as manifest } from "../../../generated/extens
 
 export const support = resolve("src/lib/__tests__/support/connector-behaviour")
 
-export async function bundle(outdir: string, runId: string) {
+/** Bundles the child process. `functions` are those of the connectors it can call, as `functionsOf` names them. */
+export async function bundle(outdir: string, runId: string, functions: string[]) {
   const { metafile } = await build({
     define: { __CONNECTOR_RUN_ID__: JSON.stringify(runId) },
     entryPoints: [resolve(support, "child.ts")],
@@ -22,6 +23,16 @@ export async function bundle(outdir: string, runId: string) {
         // The first session read of a process registers the built-in assistants, unrelated to connectors.
         plugin.onResolve({ filter: /^@\/lib\/assistant-agent-registration$/ }, () =>
           ({ path: resolve(support, "assistants.ts") }))
+        plugin.onResolve({ filter: /^connector-functions$/ }, () => ({ path: "functions", namespace: "functions" }))
+        plugin.onLoad({ filter: /.*/, namespace: "functions" }, () => ({
+          resolveDir: resolve(),
+          contents: "export const functions = {" + functions.map(entry => {
+            const [file, name] = entry.split("#")
+            const packageName = file.split("/", 2).join("/")
+            const path = resolve(manifest[packageName].sourceDir, file.slice(packageName.length + 1))
+            return JSON.stringify(entry) + ": async () => (await import(" + JSON.stringify(path) + "))[" + JSON.stringify(name) + "]"
+          }).join() + "}",
+        }))
         plugin.onResolve({ filter: /^server-only$/ }, () => ({ path: "server-only", namespace: "empty" }))
         plugin.onLoad({ filter: /.*/, namespace: "empty" }, () => ({ contents: "" }))
 

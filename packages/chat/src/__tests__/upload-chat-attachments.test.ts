@@ -80,6 +80,32 @@ describe("uploadChatAttachments — thread header", () => {
   });
 });
 
+describe("uploadChatAttachments — a file that belongs to the chat (cinatra#7751)", () => {
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  it.each([
+    ["thread-xyz", "1"],
+    ["t".repeat(256), "1"],
+    ["t".repeat(257), undefined],
+    [" thread", undefined],
+    ["thread ", undefined],
+    ["a/b", undefined],
+    ["%41", undefined],
+    [".", undefined],
+    ["..", undefined],
+    [undefined, undefined],
+  ])("for the chat %j the marker is %j, and the id is sent as it is", async (threadId, marker) => {
+    const fetchMock = vi.fn(async () => jsonResponse(okRef()));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    await uploadChatAttachments([file("a.txt", "text/plain")], { threadId });
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, { headers: Record<string, string> }];
+    expect(init.headers["X-Artifact-In-Chat"]).toBe(marker);
+    expect(init.headers["X-Artifact-Chat-Thread-Id"]).toBe(threadId);
+  });
+});
+
 describe("uploadChatAttachments — refusal surfacing (no silent drop)", () => {
   beforeEach(() => {
     globalThis.fetch = realFetch;

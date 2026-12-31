@@ -441,6 +441,38 @@ export async function isVersionPublished(
   }
 }
 
+/** cinatra#8339: the refusal of a package with a literal key in one of its files. */
+class PackageKeyRefusal extends Error {
+  override name = "PackageKeyRefusal";
+}
+
+/** The kinds of the literal keys in one packed file, one for each finding of the search that all tools share: over the flow, and over the lines of every other file. Null for a flow that cannot be read. */
+async function keyKindsInFile(name: string, text: string): Promise<string[] | null> {
+  const { detectCredentialPattern, scanOasForLiteralSecrets } = await import("../validate-agent-json");
+  if (name !== "cinatra/oas.json") return text.split("\n").flatMap((line) => detectCredentialPattern(line) ?? []);
+  try {
+    // A finding ends with the name of its kind, behind the last "=".
+    return scanOasForLiteralSecrets(JSON.parse(text) as Record<string, unknown>).map((f) => f.message.slice(f.message.lastIndexOf("=") + 1));
+  } catch {
+    return null;
+  }
+}
+
+/** Throws a `PackageKeyRefusal` when that search finds a literal key in a packed file or the flow cannot be read. It names the file, the number of findings and their kinds, and holds no text of the package: a name in it can be a key too. */
+async function refuseKeysInPackedFiles(files: Record<string, string>): Promise<void> {
+  const problems: string[] = [];
+  for (const [name, text] of Object.entries(files)) {
+    const kinds = await keyKindsInFile(name, text);
+    if (kinds === null) problems.push(`${name} could not be searched`);
+    else if (kinds.length > 0) problems.push(`${name} has ${kinds.length} finding${kinds.length === 1 ? "" : "s"} (${[...new Set(kinds)].join(", ")})`);
+  }
+  if (problems.length === 0) return;
+  throw new PackageKeyRefusal(
+    `the package was searched for literal credentials and nothing was sent to the registry: ${problems.join("; ")}. Move credentials to /settings/connections (Nango).`,
+  );
+}
+
+/** Throws a `PackageKeyRefusal`, before the registry is written, when the search finds a literal key in a file of the package (cinatra#8339). */
 export async function publishAgentPackage(
   input: PublishAgentPackageInput,
   config?: VerdaccioConfig,
@@ -451,6 +483,7 @@ export async function publishAgentPackage(
 ): Promise<PublishAgentPackageResult> {
   const resolvedConfig = ensureConfig(config, "publishAgentPackage");
   let packageFiles = buildAgentPackageFiles(input, resolvedConfig);
+  await refuseKeysInPackedFiles(packageFiles.files);
 
   if (await isVersionPublished(resolvedConfig, packageFiles.packageName, packageFiles.packageVersion)) {
     return {
@@ -463,7 +496,11 @@ export async function publishAgentPackage(
   }
 
   const license = await templateLicense(input.template.packageName);
-  if (license !== undefined) packageFiles = buildAgentPackageFiles(input, resolvedConfig, license);
+  if (license !== undefined) {
+    packageFiles = buildAgentPackageFiles(input, resolvedConfig, license);
+    // cinatra#8339: the files with the license are the ones packed, so they are searched too.
+    await refuseKeysInPackedFiles(packageFiles.files);
+  }
 
   const tempDir = await mkdtemp(path.join(tmpdir(), "cinatra-agent-publish-"));
 

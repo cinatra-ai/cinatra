@@ -77,6 +77,18 @@ function mayStartTurn(
   return thread.ownerUserId ? thread.ownerUserId === callerId : isAdmin;
 }
 
+/** Who may send in a stored chat, decided on the row that the caller has read: its owner
+ *  alone; in a chat of a team, a member of the team's organization or an administrator.
+ *  A legacy unowned thread is grandfathered writable (save-route parity). */
+export function maySendInStoredThread(
+  thread: { ownerUserId: string | null; teamId: string | null },
+  callerId: string,
+  isAdmin: boolean,
+): boolean {
+  if (thread.ownerUserId) return mayStartTurn(thread, callerId, isAdmin);
+  return !thread.teamId || isAdmin || isActorTeamMemberForChat(thread.teamId, callerId);
+}
+
 export type ThreadAuthorization =
   | { ok: true; mirrorOrgId: string | null; needsStructuredRow: boolean }
   | { ok: false; status: number; error: string };
@@ -95,31 +107,13 @@ export function authorizeThreadForTurn(params: {
 
   const legacy = readChatThreadOwnershipById(threadId);
   if (legacy) {
-    if (legacy.ownerUserId) {
-      if (!mayStartTurn(legacy, callerId, isAdmin)) return { ok: false, ...FORBIDDEN };
-      return {
-        ok: true,
-        mirrorOrgId: sessionOrgId,
-        needsStructuredRow: getAssistantThread(threadId) === null,
-      };
-    }
-    if (legacy.teamId) {
-      if (!isAdmin && !isActorTeamMemberForChat(legacy.teamId, callerId)) {
-        return { ok: false, status: 403, error: "Forbidden" };
-      }
-      // Team threads keep the NULL org anchor (P2b mirror policy; the
-      // team→org anchoring decision is flagged on #1218 — set-once keeps it
-      // repairable).
-      return {
-        ok: true,
-        mirrorOrgId: null,
-        needsStructuredRow: getAssistantThread(threadId) === null,
-      };
-    }
-    // Legacy unowned thread — grandfathered writable (save-route parity).
+    if (!maySendInStoredThread(legacy, callerId, isAdmin)) return { ok: false, ...FORBIDDEN };
     return {
       ok: true,
-      mirrorOrgId: null,
+      // Team threads keep the NULL org anchor (P2b mirror policy; the
+      // team→org anchoring decision is flagged on #1218 — set-once keeps it
+      // repairable), and so does a legacy unowned thread.
+      mirrorOrgId: legacy.ownerUserId ? sessionOrgId : null,
       needsStructuredRow: getAssistantThread(threadId) === null,
     };
   }

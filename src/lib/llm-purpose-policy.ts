@@ -105,7 +105,7 @@ export const LLM_PURPOSE_INVENTORY: readonly LlmPurposeEntry[] = Object.freeze([
   },
   {
     purpose: "llm-bridge-passthrough",
-    file: "src/app/api/llm-bridge/route.ts",
+    file: "src/app/api/llm-bridge/_step-needs.ts",
     what: "Agent LLM calls through /api/llm-bridge that carry no metadata.cinatra.llm.preferredProvider.",
     policy: "exact-default",
     rationale:

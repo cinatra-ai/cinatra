@@ -55,7 +55,7 @@
 // `enforceMcpBoundary` still refuses every outward call on a run frame. The
 // guarded invocation that calls it before the effect is a later part.
 // ---------------------------------------------------------------------------
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { OUTWARD_BELONGS_TO_ARGUMENT } from "@cinatra-ai/mcp-server/capability-plan";
@@ -219,7 +219,7 @@ function rowsReleasingSubject(decision: PublishDecisionRow, subject: RunActionSu
  *  than one, or it declares no publication, and when the step declares `metadata.cinatra.optional` or sits inside a node
  *  that does (cinatra#6415: a step that acts outward is never one a run may carry on past when it fails; the compile
  *  refuses such a flow, and this is the call's own refusal of a bound graph that still holds one). */
-function readDecisionNode(source: string, stepId: string): string {
+export function readDecisionNode(source: string, stepId: string): string {
   let document: unknown;
   try { document = JSON.parse(source); } catch { return refuse("action_decision_node_unresolved"); }
   const ancestor = findPublishingAncestor(document, stepId);
@@ -277,7 +277,7 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
   // precision. All of them are locked.
   const rows = (await tx.select().from(agentRunPublishDecisions)
     .where(and(eq(agentRunPublishDecisions.runId, runId), eq(agentRunPublishDecisions.nodeId, decisionNodeId),
-      CURRENT_ATTEMPT))
+      isNull(agentRunPublishDecisions.heldCallsLeg), CURRENT_ATTEMPT))
     .orderBy(desc(agentRunPublishDecisions.createdAt), desc(agentRunPublishDecisions.id))
     .for("update")).filter((r) => r.runId === runId && r.nodeId === decisionNodeId);
   // The decision of the call's own visit: the one it names, else the node's only one. A named decision that is not
@@ -455,8 +455,13 @@ export type ReadBoundRunActionValuesInput = {
 };
 
 /** cinatra#5649: how the host fills the call. `contentFromRevision`: the text the call sends is read from the item's
- *  pinned revision (`bind.revisionText`); see ConsumeRunActionDecisionInput.contentFromRevision. */
-export type ReadBoundRunActionValuesOptions = { readonly contentFromRevision?: boolean };
+ *  pinned revision (`bind.revisionText`); see ConsumeRunActionDecisionInput.contentFromRevision.
+ *  `onContentRevision` (cinatra#7468): told which revision of the item that text is read from: the one the card showed
+ *  when the Allow was given (a person's correction), else the recorded one. */
+export type ReadBoundRunActionValuesOptions = {
+  readonly contentFromRevision?: boolean;
+  readonly onContentRevision?: (representationRevisionId: string) => void;
+};
 
 const ownValue = (o: object, k: string): unknown =>
   Object.prototype.hasOwnProperty.call(o, k) ? (o as Record<string, unknown>)[k] : undefined;
@@ -624,6 +629,12 @@ export async function readBoundRunActionValues(input: ReadBoundRunActionValuesIn
       const fromRevision = options?.contentFromRevision === true;
       await assertBoundItemDrawn(tx, { orgId, runId, decision, subject, runGeneration, fromRevision });
       if (!fromRevision) assertNotReleasedOnEarlierReviews(decision);
+      else {
+        // cinatra#7468: the call keeps naming the recorded revision; the text it sends is of the released one.
+        const released = decision.releasedItems ?? {};
+        options?.onContentRevision?.(Object.hasOwn(released, subject.representationRevisionId)
+          ? released[subject.representationRevisionId]! : subject.representationRevisionId);
+      }
       const source = Object.getOwnPropertyDescriptor(input, OUTWARD_BELONGS_TO_ARGUMENT);
       if (source && (!source.enumerable || !("value" in source) || source.value === undefined)) {
         return refuse("action_decision_input_invalid");
@@ -890,6 +901,9 @@ async function assertRowDrawn(tx: RunActionPolicyTx, input: { orgId: string; run
   const rows = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
   const shown = await publishRowItemsShown({ run: { id: runId, orgId }, decision, declared: rows,
     input: rowInput, executor: tx, item: input.subject,
+    // cinatra#7468: an item the release showed at a corrected revision is shown here only to a call whose text the host
+    // reads from that revision. Every other call would send the replaced one, so it stays refused.
+    ...(fromRevision && decision.releasedItems ? { versions: decision.releasedItems } : {}),
     // Without pinned text, both the release and the current approval must be the run's own.
     // Pinned text also permits earlier reviews, the only basis accepted for legacy releases.
     elsewhere: async () => {
@@ -954,7 +968,7 @@ export async function readRunDecisionItemsUsed(input: { orgId: string; runId: st
   if (!fieldValid(stepId)) return refuse("run_decision_step_invalid");
   const d = agentRunPublishDecisions;
   const [stored] = await executor.select().from(d)
-    .where(and(eq(d.runId, runId), eq(d.nodeId, stepId), eq(d.status, "released"), CURRENT_ATTEMPT))
+    .where(and(eq(d.runId, runId), eq(d.nodeId, stepId), isNull(d.heldCallsLeg), eq(d.status, "released"), CURRENT_ATTEMPT))
     .orderBy(desc(d.createdAt), desc(d.id))
     .limit(1);
   if (!stored) return refuse("run_decision_not_released");

@@ -36,6 +36,13 @@ import path from "node:path";
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 
+// cinatra#4150: every resume road reads the run's newest publish decision. This suite is about another question, so no
+// publish decision holds its run.
+vi.mock("../publish-decision-store", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  readLatestDecisionForRun: async () => null,
+}));
+
 // ---------------------------------------------------------------------------
 // Stub lucide-react so jsdom does not hit React-version mismatches.
 // (Same pattern as schema-field-renderer-multiline.test.tsx.)
@@ -102,7 +109,9 @@ const dbMock = vi.hoisted(() => {
       }),
     };
   };
-  return { state, baseTx: { update, execute: async () => ({ rows: [] }) } };
+  // cinatra#6469: the write reads the run again under its lock; the run waits where the approval was read for.
+  const select = () => ({ from: () => ({ where: () => ({ for: async () => [{ id: "locked-row", status: "pending_approval", a2aTaskId: null, pauseGeneration: 1 }] }) }) });
+  return { state, baseTx: { select, update, execute: async () => ({ rows: [] }) } };
 });
 (globalThis as { __dbWrites__?: unknown[] }).__dbWrites__ = dbWrites;
 
@@ -135,7 +144,10 @@ const storeMock = vi.hoisted(() => ({
   readAgentRunByTaskId: vi.fn(),
   writeHitlPrompt: vi.fn(async () => undefined),
 }));
-vi.mock("../store", () => storeMock);
+vi.mock("../store", () => ({
+  ...storeMock,
+  readAgentRunById: async (id: string) => { const run = await storeMock.readAgentRunById(id); return run && { pauseGeneration: 1, ...run }; },
+}));
 
 vi.mock("../wayflow-url", async (orig) => ({
   ...(await orig<typeof import("../wayflow-url")>()),

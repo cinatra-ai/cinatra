@@ -1,4 +1,5 @@
 import { eq, ne, desc, max, asc, and, or, ilike, sql, inArray, isNull, isNotNull, type SQL } from "drizzle-orm";
+import type { AgentInstallPlace } from "./auth-policy-types";
 import { restoreGateSchema, storedPauseSchema } from "./gate-keys-not-from-run-inputs";
 import type { PublishRowsMap } from "./publish-decision-card";
 import type { AgentIOSpec } from "@cinatra-ai/objects";
@@ -105,6 +106,7 @@ import {
   agentForks,
   agentRunMessages,
   agentTemplateVersions,
+  agentRunTriggers,
   runCoOwners,
 } from "./schema";
 // GatedStep type used in CreateAgentTemplateInput patches +
@@ -202,6 +204,7 @@ export type AgentTemplateRecord = {
   // install (a project-axis anchor), distinct from the 4 ownership tiers.
   ownerLevel: string | null;
   ownerId: string | null;
+  installedFor?: AgentInstallPlace | null; // the place chosen at the install (cinatra#7661); see schema.ts
   creatorId: string | null;
   name: string;
   description: string | null;
@@ -378,6 +381,8 @@ export type CreateAgentTemplateInput = {
   // (back-compat for legacy create paths and legacy rows).
   ownerLevel?: "user" | "team" | "organization" | "workspace" | "project";
   ownerId?: string;
+  installedFor?: AgentInstallPlace | null;
+  keepInstalledFor?: boolean; // update only: a place the row already has stays, decided by the UPDATE itself
 };
 
 export type CreateAgentVersionInput = {
@@ -558,7 +563,7 @@ export {
   BUILT_IN_DRUPAL_ASSISTANT_TEMPLATE_ID,
   BUILT_IN_DRUPAL_ASSISTANT_PACKAGE_NAME,
   upsertBuiltInAssistantAgentTemplate,
-  readAssistantConfigByPrincipalId,
+  readAssistantRecordByPrincipalId,
 } from "./builtin-assistant-template";
 
 export type ReadAgentTemplatesOptions = {
@@ -851,7 +856,7 @@ export async function _runAgentTemplateUpdate(
       .where(eq(agentTemplates.id, id));
     assertNotAssistantPublication(existing?.agentKind, patch.status);
   }
-  const updates: Partial<ReturnType<typeof serializeTemplate>> & { updatedAt?: Date } = {
+  const updates: Omit<Partial<ReturnType<typeof serializeTemplate>>, "installedFor"> & { updatedAt?: Date; installedFor?: AgentInstallPlace | SQL | null } = {
     updatedAt: new Date(),
   };
   if (patch.seededFlowDigest !== undefined) updates.seededFlowDigest = patch.seededFlowDigest;
@@ -930,6 +935,11 @@ export async function _runAgentTemplateUpdate(
   // keeps prior scope). null clears the column; omit to leave unchanged.
   if (patch.ownerLevel !== undefined) updates.ownerLevel = patch.ownerLevel ?? null;
   if (patch.ownerId !== undefined) updates.ownerId = patch.ownerId ?? null;
+  if (patch.installedFor !== undefined) {
+    updates.installedFor = patch.keepInstalledFor && patch.installedFor
+      ? sql`coalesce(${agentTemplates.installedFor}, ${JSON.stringify(patch.installedFor)}::jsonb)`
+      : patch.installedFor;
+  }
 
   // pre-run gate for ownership reassignment.
   //
@@ -1961,6 +1971,8 @@ export async function readAgentRunsByTemplate(
 // ---------------------------------------------------------------------------
 
 export type ReadAgentRunsOptions = {
+  /** Only this run. */
+  runId?: string;
   runBy?: string;
   templateId?: string;
   templateIds?: string[];
@@ -1977,11 +1989,14 @@ export type ReadAgentRunsOptions = {
   // adds `AND agent_runs.project_id = $projectId`. Handler-side
   // assertProjectReadAccess gates upstream.
   projectId?: string | null;
+  /** Only runs that hold a schedule: a one-time start or a repetition. */
+  withSchedule?: boolean;
 };
 
 /** Which runs a run list asks for, before anybody's access is looked at. */
 export function runListWhere(opts: Omit<ReadAgentRunsOptions, "limit" | "offset">): SQL | undefined {
   const conditions: SQL[] = [];
+  if (opts.runId !== undefined) conditions.push(eq(agentRuns.id, opts.runId));
   if (opts.runBy !== undefined) conditions.push(eq(agentRuns.runBy, opts.runBy));
   // templateIds takes precedence over templateId
   if (opts.templateIds && opts.templateIds.length > 0) {
@@ -2000,6 +2015,13 @@ export function runListWhere(opts: Omit<ReadAgentRunsOptions, "limit" | "offset"
   const effectiveProjectId = sealedRoomFilterValue("agent_runs", opts.projectId);
   if (effectiveProjectId !== null) {
     conditions.push(eq(agentRuns.projectId, effectiveProjectId));
+  }
+  if (opts.withSchedule) {
+    conditions.push(sql`exists (
+      select 1 from ${agentRunTriggers}
+      where ${agentRunTriggers.runId} = ${agentRuns.id}
+        and ${agentRunTriggers.triggerType} in ('scheduled', 'recurring')
+    )`);
   }
 
   return conditions.length > 0 ? and(...conditions) : undefined;
@@ -2288,6 +2310,7 @@ export async function updateAgentRunAuthPolicy(
 }
 
 export { writeAgentTemplateAccessPolicy } from "./store-agent-template-policy";
+export { addRunOwner, removeRunOwner, removeRunStarter } from "./store-run-owners";
 
 // ---------------------------------------------------------------------------
 // run_co_owners DAO — extracted to `./run-co-owners-store` (cinatra#2569).
@@ -2301,7 +2324,6 @@ export {
   resolveRunCoOwnerUserIds,
   addRunCoOwner,
   removeRunCoOwner,
-  clearRunRunBy,
   type RunCoOwnerRecord,
 } from "./run-co-owners-store";
 
@@ -4023,7 +4045,7 @@ export {
 export { bindRunStepToolPolicy, readRunPauseSteps, readRunStepToolPolicy, readCurrentRunStepToolPolicy, verifyRunExecutedSource, isRunExecutedSourceCurrent, withRunActionPolicyTransaction } from "./agent-run-serde";
 export { selectWayflowRunStepToolPolicy, createRunStepToolPolicy, parseRunStepToolPolicy, readTrustedStepToolDeclaration, readTrustedOptionalModelStep, assertRunStepToolAllowed, RunStepToolPolicyRefusal } from "./agent-run-serde";
 // cinatra#3745: the single-use consumption of a person's decision; its caller is the host's guarded outward run action.
-export { assertPassthroughStepTool, consumeRunActionDecision, filedAnswerOutputs, rememberFiledAnswer, readBoundRunActionValues, readReviewedStepArguments, readRunDecisionItemsUsed, type RunDecisionItemsUsed, type RunDecisionItemUse, type RunActionBoundRowSource, type RunActionSubject, type RunActionToolIdentity, type RunActionDecisionConsumption } from "./run-action-decision-consumption";
+export { assertPassthroughStepTool, boundRunActionRowValues, consumeRunActionDecision, filedAnswerOutputs, rememberFiledAnswer, readBoundRunActionValues, readReviewedStepArguments, readRunDecisionItemsUsed, type RunDecisionItemsUsed, type RunDecisionItemUse, type RunActionBoundRowSource, type RunActionSubject, type RunActionToolIdentity, type RunActionDecisionConsumption } from "./run-action-decision-consumption";
 export type { RunStepToolPolicy, StepToolReading } from "./agent-run-serde";
 // cinatra#6459: the decision a package job queued from an agent run carries is read again when the job acts outward.
 export { readDecisionOfRun } from "./publish-decision-store";

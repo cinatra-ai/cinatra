@@ -12,8 +12,6 @@ import { z } from "zod";
 import { NextResponse } from "next/server";
 import {
   runResolvedSkillAwareDeterministicLlmTask,
-  resolveConfiguredLlmRuntime,
-  resolveImplicitGlobalProviderOrder,
   resolveProviderAdapter,
   READ_ONLY_STEP_BUILTIN_TOOLS,
   createLocalSkillShellTool,
@@ -79,7 +77,7 @@ import {
 // catalog (openai|anthropic ⇔ native_mcp). The host app sits above both
 // `@cinatra-ai/agents` and `@cinatra-ai/llm`, so importing the agents policy
 // here does not invert the package layering.
-import { canProviderSatisfyCapability } from "@cinatra-ai/agents/llm-provider-policy";
+import { allowedModelIdsFor, canProviderSatisfyCapability } from "@cinatra-ai/agents/llm-provider-policy";
 import {
   deriveOboCeilingChain,
   oboCeilingContains,
@@ -141,12 +139,12 @@ import { POLICY_VERSION, type ActorContext } from "@/lib/authz/actor-context";
 // usage at all.
 import { withUsageAttribution } from "@cinatra-ai/llm/usage-metering";
 import {
-  resolveCinatraLlmDispatch,
   inferMimeTypeFromUrlOrHeader,
   MEDIA_MAX_BYTES,
   readMediaInputStatement,
   streamFetchWithSizeCap,
 } from "./_llm-dispatch";
+import { resolveStepDispatch } from "./_step-needs";
 import {
   BridgeUrlError,
   isUrlHostListed,
@@ -176,18 +174,6 @@ const BUILT_IN_BRIDGE_TOOLS: ReadonlySet<string> = new Set(["web_search"]);
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-// Cost-DoS defense: model_id must be in this allow-list. Adding a new model
-// requires a code change, which adds intentional friction against forged
-// payloads. The local name avoids collision with `ALLOWED_MODEL_IDS` from
-// @cinatra-ai/agents (per-provider policy map).
-const MODEL_ID_ALLOWLIST = new Set<string>([
-  "gpt-5.5",
-  "gpt-5.4",
-  "gpt-5.4-mini",
-  "gpt-4o",
-  "gpt-4o-mini",
-]);
-
 const RequestSchema = z.object({
   user: z.string(),
   // Explicit opt-in for the WayFlow text-only `{text, attachments}` JSON
@@ -209,7 +195,8 @@ const RequestSchema = z.object({
   agent_id: z.string().optional(),
   package_version: z.string().optional(),
   agent_spec_version: z.string().optional(),
-  // Per-agent model override — validated against ALLOWED_MODEL_IDS below.
+  // Per-agent model override: one of the models the provider that answers the
+  // call declares (checked below, once that provider is decided).
   model_id: z.string().optional(),
   // Compiled toolbox IDs — filters MCP injection to only declared toolboxes.
   toolbox_ids: z.array(z.string()).optional(),
@@ -228,8 +215,8 @@ const RequestSchema = z.object({
   // and end with SKILL.md (path traversal guard). When absent, the route
   // auto-discovers from agents/<agent_id>/skills/<agent_id>/SKILL.md.
   skill_source_path: z.string().optional(),
-  // The provider field is intentionally absent. The runtime is resolved via
-  // resolveConfiguredLlmRuntime(), not from request input. When multi-provider
+  // The provider field is intentionally absent. The runtime is decided by
+  // resolveStepDispatch (_step-needs.ts), not from request input. When multi-provider
   // support accepts caller input here, re-add the field as a Zod enum and
   // thread it into getLlmMcpCredentials.
   // cinatra_llm block: provider/model/capability hint injected by the OAS
@@ -1392,13 +1379,6 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   }
   const body = parsed.data;
 
-  if (body.model_id !== undefined && !MODEL_ID_ALLOWLIST.has(body.model_id)) {
-    return NextResponse.json(
-      { error: "Unknown model_id", code: "UNKNOWN_MODEL_ID", model_id: body.model_id },
-      { status: 400 },
-    );
-  }
-
   // ---------------------------------------------------------------------------
   // #1193 RUN-IDENTITY GATE — runs BEFORE dispatch resolution, the media branch,
   // skill loading and any provider call.
@@ -1677,13 +1657,30 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   //   - "dispatch"    (call orchestration with explicit preferredProvider)
   //   - "error"       (400 model_provider_mismatch OR 503 capability_unsatisfiable)
   // ---------------------------------------------------------------------------
-  const isAdapterAvailable = async (provider: LlmProvider): Promise<boolean> => {
-    const adapter = await resolveProviderAdapter(provider).catch(() => null);
-    return adapter !== null;
-  };
-  const dispatch = await resolveCinatraLlmDispatch(body.cinatra_llm, isAdapterAvailable);
-  if (dispatch.kind === "error") {
-    return NextResponse.json(dispatch.body, { status: dispatch.status });
+  // cinatra#6978: the step's provider is decided ONCE, here, from what it
+  // declares and the tools it carries. Everything below runs `runtime` and
+  // `dispatch` as decided and reads `needs`; nothing chooses a provider again.
+  // The media road below still looks its adapter up itself.
+  const decision = await resolveStepDispatch(
+    { cinatraLlm: body.cinatra_llm, toolboxIds: body.toolbox_ids, hasMedia: body.media !== undefined, runId: body.agent_run_id },
+    async (provider) => resolveProviderAdapter(provider).catch(() => null),
+  );
+  if (decision.refused) {
+    return NextResponse.json(decision.refused.body, { status: decision.refused.status });
+  }
+  const { needs, dispatch, runtime: resolvedRuntime } = decision;
+  // Cost-DoS defense: a call may name only a model that the active connector of
+  // the provider answering it declares (cinatra#5115). The scripted test
+  // runtime is no provider and declares none.
+  if (
+    body.model_id !== undefined &&
+    resolvedRuntime.provider !== "scripted" &&
+    !allowedModelIdsFor(resolvedRuntime.provider)?.includes(body.model_id)
+  ) {
+    return NextResponse.json(
+      { error: "Unknown model_id", code: "UNKNOWN_MODEL_ID", model_id: body.model_id },
+      { status: 400 },
+    );
   }
   // Soft fallback log: single machine-parseable warn line.
   if (dispatch.kind === "passthrough" && dispatch.requestedProvider !== null) {
@@ -2024,33 +2021,6 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         { status: 500 },
       );
     }
-  }
-
-  // PURPOSE POLICY: exact-default (llm-purpose-policy.ts, purpose
-  // "llm-bridge-passthrough"). An agent that states no `preferredProvider` is
-  // asking for "the instance's provider" — so S6 (cinatra#2093) binds this to
-  // the STORED provider exactly. When it is unavailable the 503 now NAMES it
-  // instead of the undifferentiated "No LLM provider configured", which was
-  // indistinguishable from "this instance was never set up" and sent operators
-  // to the wrong place.
-  const resolvedRuntime = await resolveConfiguredLlmRuntime().catch((e: unknown) => {
-    console.error("[llm-bridge] resolveConfiguredLlmRuntime threw:", e);
-    return null;
-  });
-  if (!resolvedRuntime) {
-    const { storedProvider, policy } = resolveImplicitGlobalProviderOrder();
-    return NextResponse.json(
-      {
-        error:
-          policy === "exact"
-            ? `The configured default LLM provider "${storedProvider}" is not available`
-            : `No LLM provider is available (configured default "${storedProvider}", ordered failover found no alternative)`,
-        code: "NO_LLM_PROVIDER",
-        provider: storedProvider,
-        failoverPolicy: policy,
-      },
-      { status: 503 },
-    );
   }
 
   // cinatra#2910 — the runtime the resolver returned may be the DETERMINISTIC
@@ -2411,6 +2381,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       ) {
         attachmentResolverPorts = buildBridgeAttachmentResolverPorts({
           orgId: runForPorts.orgId,
+          reader: { withoutPerson: "a step of a run opens the files of the organization of its run" },
         });
       }
       // Build the cinatra-mcp delegated-token override ONLY when the
@@ -2729,10 +2700,11 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         // Forwarded to the provider's delivery adapter, whose own cap is now a
         // defence-in-depth invariant: the authoritative cap already ran.
         skillSelectionMode: "general",
-        // llm-providers S1 (#1712): thread the agent's pinned capability down to
-        // the adapter so it can fail closed at runtime (Anthropic native_mcp —
-        // no silent function-tool degrade). Absent ⇒ no capability gate.
-        capabilityRequired: body.cinatra_llm?.capabilityRequired,
+        // llm-providers S1 (#1712): thread the step's requirement down to the
+        // adapter so it can fail closed at runtime (Anthropic native_mcp — no
+        // silent function-tool degrade). cinatra#6978: a named MCP toolbox
+        // requires it as a declaration does. Absent ⇒ no capability gate.
+        capabilityRequired: needs.adapterRequirement,
         system: body.system ?? "",
         user: envelope.text,
         maxSteps,

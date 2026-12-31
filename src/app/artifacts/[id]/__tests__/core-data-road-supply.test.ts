@@ -46,7 +46,7 @@ import * as hostProps from "@/lib/artifacts/artifact-renderer-props";
 import { ArtifactStructuredDataView } from "@/components/artifacts/artifact-structured-data-view";
 import { bindArtifactReviewPorts } from "../review-target-prepare";
 import * as surfaceRoads from "../review-surface-roads";
-import { readDashboardLiveAddress } from "../artifact-type-read-gate";
+import { readRecordLiveAddress } from "../artifact-type-read-gate";
 
 const REPO_ROOT = resolve(__dirname, "..", "..", "..", "..", "..");
 const CUBE_ROUTE = "/api/dashboards/cubejs-api/v1";
@@ -183,9 +183,9 @@ describe("(2) the surface chooses the road", () => {
     const roads = (make as () => Record<string, unknown>)();
     // Both read with the reader's session cookie: the session data road and the
     // dashboard read gate's live address reader (cinatra#4311). No other road.
-    expect(Object.keys(roads).sort()).toEqual(["dashboardLiveAddress", "dataRoad"]);
+    expect(Object.keys(roads).sort()).toEqual(["dataRoad", "recordLiveAddress"]);
     expect(roads.dataRoad).toBe(namedRoad());
-    expect(roads.dashboardLiveAddress).toBe(readDashboardLiveAddress);
+    expect(roads.recordLiveAddress).toBe(readRecordLiveAddress);
   });
 
   it("every surface that loads a review gate is classified: the review page and the island, each naming its road", () => {
@@ -257,6 +257,6 @@ describe("(5) the roads a surface can choose (cinatra#3862 leg 8)", () => {
     )?.[1];
     expect(body).toBeDefined();
     const fields = [...body!.matchAll(/^ {2}([A-Za-z_$][\w$]*)\??:/gm)].map((m) => m[1]);
-    expect(fields).toEqual(["byteMinter", "buildContent", "dataRoad", "dashboardLiveAddress"]);
+    expect(fields).toEqual(["byteMinter", "buildContent", "dataRoad", "recordLiveAddress"]);
   });
 });

@@ -2394,19 +2394,23 @@ describe("cinatra#4920 — the checker loads from the reusable workflow's sparse
 // cinatra#5331: the UI imports role rule needs the TypeScript parser. Both
 // workflows that run the checker install it at the version core's own install
 // resolves; without it an agent, a skill or a workflow fails closed (exit 2)
-// and a connector never loads it.
+// and a connector does so only for a start file or a file that names a model
+// service (cinatra#7999).
 describe("cinatra#5331 — the parser the UI imports rule reads with", () => {
   const SCREEN = 'import React from "react";\nexport const V = () => <div />;\n';
-  const fixture = (kind) =>
+  const fixture = (kind, more = {}) =>
     writeFixture({
       "package.json": JSON.stringify({ name: `@example-org/made-up-${kind}`, version: "0.0.1", license: "Apache-2.0", files: ["src"], cinatra: { kind, apiVersion: "cinatra.ai/v1", dependencies: [] } }),
       "README.md": FIXTURE_README,
       "src/view.tsx": SCREEN,
+      ...more,
     });
-  const sparseRun = (kind, withParser) => {
-    const sdkRoot = realpathSync(sdkRootFrom());
+  const sparseRun = (kind, withParser, more) => {
+    // The checker's copy gets a list of made-up names, so that a new pin changes no result here.
+    const list = 'export const PINNED_MODEL_FACTS = { libraries: ["@spark/sdk"], hosts: ["api.spark.example"] };\n';
+    const sdkRoot = realpathSync(sdkRootFrom((files) => ({ ...files, "packages/extensions/check/src/model-provider-facts.mjs": list })));
     if (withParser) installParser(sdkRoot);
-    const pkgDir = fixture(kind);
+    const pkgDir = fixture(kind, more);
     try {
       return runSparse(sdkRoot, pkgDir);
     } finally {
@@ -2429,6 +2433,37 @@ describe("cinatra#5331 — the parser the UI imports rule reads with", () => {
   it("a connector runs without the parser package", () => {
     const run = sparseRun("connector", false);
     expect(run.status, run.stderr).not.toBe(2);
+  });
+  // Without the parser the model rule reads in code only the ids of the two model services; a library is still refused as a dependency.
+  // A connector with a start file needs the parser for other rules, so this one has none; that is its one finding.
+  const NO_START = ["manifest.connector-start-file-missing", "package.json", undefined];
+  const whole = (manifest = {}) => ({
+    "package.json": JSON.stringify({ name: "@example-org/made-up-connector", version: "0.0.1", license: "Apache-2.0", files: ["src", "cinatra"], ...manifest, cinatra: { kind: "connector", apiVersion: "cinatra.ai/v1", dependencies: [] } }),
+    "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }),
+  });
+  const bareConnector = (more, manifest) => {
+    const run = sparseRun("connector", false, { ...whole(manifest), ...more });
+    return { status: run.status, blocking: JSON.parse(run.stdout).blocking.map((f) => [f.rule, f.file, f.item]) };
+  };
+  // red-first-pin: without the parser package the model rule finds nothing in a connector that only mentions a provider
+  it("without the parser package the model rule finds nothing in a connector that only mentions a provider", () => {
+    const code = '// import Client from "@spark/sdk"\n// see https://api.spark.example/v1\nimport type Client from "@spark/sdk";\nexport const help = \'import Client from "@spark/sdk"\';\nexport const entry = { "@spark/sdk": { rank: 1 } };\n';
+    expect(bareConnector({ "src/ask.ts": code })).toEqual({ status: 1, blocking: [NO_START] });
+  });
+  // red-first-pin: without the parser package an import and an address in code are not read
+  it("without the parser package an import and an address in code are not read", () => {
+    const code = 'import Client from "@spark/sdk";\nexport const at = () => [Client, "https://api.spark.example/v1"];\n';
+    expect(bareConnector({ "src/ask.ts": code })).toEqual({ status: 1, blocking: [NO_START] });
+  });
+  it("without the parser package a declared library of the list is still refused", () => {
+    // red-first-expect: to deeply equal
+    expect(bareConnector({}, { dependencies: { "@spark/sdk": "^1.0.0" } })).toEqual({ status: 1, blocking: [NO_START, ["connector.asks-model", "package.json", "dependencies @spark/sdk"]] });
+  });
+  // red-first-pin: without the parser package a file that names a model service fails closed with exit 2
+  it("without the parser package a file that names a model service fails closed with exit 2", () => {
+    const run = sparseRun("connector", false, { "src/ask.ts": 'export const id = "llm-provider-adapter";\n' });
+    expect(run.status, run.stderr).toBe(2);
+    expect(run.stderr).toMatch(/cannot load the TypeScript parser/);
   });
   it("both workflows install the parser next to the checker, at the version core's own install resolves", () => {
     const version = JSON.parse(readFileSync(join(REPO_ROOT, "node_modules", "typescript", "package.json"), "utf8")).version;
