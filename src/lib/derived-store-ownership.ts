@@ -27,6 +27,12 @@
  */
 
 import type { ActorContext } from "@/lib/authz/actor-context";
+import {
+  ORGANIZATION_OPEN_VISIBILITIES,
+  resourceReadableInCeiling,
+  resourceWithinCeiling,
+  type ReadableResource,
+} from "@cinatra-ai/mcp-server/obo-ceiling";
 
 // ---------------------------------------------------------------------------
 // Canonical vocabulary
@@ -264,15 +270,15 @@ export function buildOwnershipFilter(actor: ActorContext): OwnershipFilterFragme
 
   // OBO scope-ceiling narrowing (agent-run delegated actors ONLY). When the
   // actor carries an anchored-scope ceiling CHAIN (`actor.oboCeiling`), the row
-  // must ALSO satisfy EVERY ceiling element (satisfy-all) — the ad-hoc-resolvable
-  // adoption of the shared `resourceWithinCeiling` semantics, expressed in SQL.
+  // must ALSO satisfy EVERY ceiling element (satisfy-all) as the shared reading
+  // rule `resourceReadableInCeiling` says it, expressed in SQL.
   // It is AND-ed on top of the visibility OR-set, so it can only NARROW, never
   // widen: even the widened `public` clause a platform-admin invoker gets
   // above stays ceiling-bounded (the load-bearing ordering — the ceiling is
   // NOT written into the OR-set). Non-OBO actors (no oboCeiling) are unaffected.
   // Shared with objects-store.ts (intentional double-cover with the #1051 kernel
   // surface; conflicting edits to this function are not).
-  const ceilingSql = buildCeilingClause(actor.oboCeiling, ph);
+  const ceilingSql = buildCeilingClause(actor, ph);
   return {
     sql: ceilingSql ? `(${visibilitySql} AND ${ceilingSql})` : visibilitySql,
     params,
@@ -280,65 +286,71 @@ export function buildOwnershipFilter(actor: ActorContext): OwnershipFilterFragme
 }
 
 /**
- * Translate an OBO ceiling CHAIN into a satisfy-ALL SQL predicate over the
- * canonical ownership columns, mirroring `resourceWithinCeiling`
- * (@cinatra-ai/mcp-server/obo-ceiling) element-for-element:
+ * The SQL form of the READING rule of a run (`resourceReadableInCeiling`,
+ * @cinatra-ai/mcp-server/obo-ceiling) over the canonical ownership columns:
  *
  *   - organization → `org_id = <id>`                 (tenancy floor)
- *   - user/team/workspace → `owner_level = <tier> AND owner_id = <id>`
- *                                                     (owner-axis anchor)
- *   - project → `project_id = <id>`                   (project refinement — the
- *                                                     canonical column, post
- *                                                     core__0033; the composite
- *                                                     'project:<id>' visibility
- *                                                     encoding is retired)
+ *   - project      → `project_id = <id>`             (project refinement)
+ *   - workspace    → `owner_level + owner_id`
+ *   - team         → `owner_level + owner_id`, or the row is open to the
+ *                    organization of the chain
+ *   - user         → as team, or a team of this same person owns the row
+ *   - what team and user open beyond the owner is AND-joined with the same
+ *     clause of each place the element was narrowed from (`within`)
  *
- * Elements are AND-joined (a resource must satisfy every applicable ceiling).
- * Returns null when there is no ceiling so callers keep their exact pre-ceiling
- * SQL. `actor.oboCeiling`, when set, is a validated NON-EMPTY chain.
+ * Elements are AND-joined (a row must satisfy every element). Returns null when
+ * there is no ceiling so callers keep their exact pre-ceiling SQL. A write does
+ * not ask this filter alone: see `rowWithinRunPlace`.
  */
 function buildCeilingClause(
-  chain: ActorContext["oboCeiling"],
+  actor: ActorContext,
   ph: (v: unknown) => string,
 ): string | null {
+  const chain = actor.oboCeiling;
   if (!chain || chain.length === 0) return null;
-  const parts: string[] = [];
-  for (const c of chain) {
-    if (c.tier === "organization") {
-      parts.push(`org_id = ${ph(c.id)}`);
-    } else if (c.tier === "project") {
-      parts.push(`project_id = ${ph(c.id)}`);
-    } else {
-      // user | team | workspace — owner-axis anchor.
-      parts.push(`(owner_level = ${ph(c.tier)} AND owner_id = ${ph(c.id)})`);
+  const organization = chain.find((c) => c.tier === "organization");
+  const clause = (c: (typeof chain)[number]): string => {
+    if (c.tier === "organization") return `org_id = ${ph(c.id)}`;
+    if (c.tier === "project") return `project_id = ${ph(c.id)}`;
+    const own = `(owner_level = ${ph(c.tier)} AND owner_id = ${ph(c.id)})`;
+    if (c.tier === "workspace") return own;
+    const opened: string[] = [];
+    if (organization) {
+      opened.push(
+        `(visibility = ANY(${ph([...ORGANIZATION_OPEN_VISIBILITIES])}::text[]) AND org_id = ${ph(organization.id)})`,
+      );
     }
-  }
-  return parts.length > 0 ? `(${parts.join(" AND ")})` : null;
+    if (c.tier === "user" && actor.principalId === c.id) {
+      opened.push(`(owner_level = 'team' AND owner_id = ANY(${ph(actor.teamIds ?? [])}::text[]))`);
+    }
+    if (opened.length === 0) return own;
+    const bounds = (c.within ?? []).map((place) => clause({ tier: place.tier, id: place.id }));
+    return `(${own} OR ${[`(${opened.join(" OR ")})`, ...bounds].join(" AND ")})`;
+  };
+  return `(${chain.map(clause).join(" AND ")})`;
+}
+
+/** A row's ownership columns as the facets the ceiling rules compare. */
+function ceilingFacets(row: OwnershipEvalRow): ReadableResource {
+  return {
+    orgId: row.orgId,
+    owner:
+      row.ownerLevel != null && row.ownerId != null
+        ? ({ tier: row.ownerLevel, id: row.ownerId } as ReadableResource["owner"])
+        : null,
+    projectId: row.projectId,
+    visibility: row.visibility,
+  };
 }
 
 /**
- * Row-predicate MIRROR of `buildCeilingClause` — the same satisfy-ALL OBO
- * ceiling semantics as a pure boolean over an evaluated row. Element-for-element
- * identical to the SQL projection (organization → org_id; project → project_id;
- * user/team/workspace → owner_level+owner_id). Empty/absent chain ⇒ no
- * narrowing (true), mirroring the SQL builder returning null (clause omitted).
+ * Is the row inside the place of the run? The strict rule every WRITE asks; a
+ * surface that decides a write by "may the actor see this row" asks this too,
+ * because a run reads more than it may change. An actor without a ceiling (a
+ * person's own call) is not narrowed.
  */
-function matchesCeiling(
-  chain: ActorContext["oboCeiling"],
-  row: OwnershipEvalRow,
-): boolean {
-  if (!chain || chain.length === 0) return true;
-  for (const c of chain) {
-    if (c.tier === "organization") {
-      if (!sqlEq(row.orgId, c.id)) return false;
-    } else if (c.tier === "project") {
-      if (!sqlEq(row.projectId, c.id)) return false;
-    } else {
-      // user | team | workspace — owner-axis anchor.
-      if (!(row.ownerLevel === c.tier && sqlEq(row.ownerId, c.id))) return false;
-    }
-  }
-  return true;
+export function rowWithinRunPlace(actor: ActorContext, row: OwnershipEvalRow): boolean {
+  return !actor.oboCeiling || resourceWithinCeiling(ceilingFacets(row), actor.oboCeiling);
 }
 
 // ---------------------------------------------------------------------------
@@ -365,7 +377,12 @@ export function evaluateOwnershipVisibility(
 ): boolean {
   const visible = OWNERSHIP_VISIBILITY_CLAUSES.some((c) => c.matches(vantage, row));
   if (!visible) return false;
-  return matchesCeiling(ceiling, row);
+  // No ceiling means no narrowing, as the SQL form leaves the clause out.
+  if (!ceiling || ceiling.length === 0) return true;
+  return resourceReadableInCeiling(ceilingFacets(row), ceiling, {
+    userId: vantage.principalId,
+    teamIds: vantage.teamIds,
+  });
 }
 
 /**

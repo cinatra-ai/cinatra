@@ -256,11 +256,6 @@
       "reason": "The root Vitest config excludes this file and no step runs it directly."
     },
     {
-      "file": "src/lib/__tests__/integration/scope-vantage-lockstep.test.ts",
-      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
-      "reason": "The root Vitest config excludes this file and no step runs it directly."
-    },
-    {
       "file": "src/lib/__tests__/integration/seed-v64-canonical-adopt.test.ts",
       "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
       "reason": "The root Vitest config excludes this file and no step runs it directly."

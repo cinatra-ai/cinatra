@@ -40,6 +40,8 @@ export type OboCeiling = {
    * The wider owners that a composition dropped for this narrower one: of the runs
    * above a started run, or of its own agent. A resource inside the element is
    * inside them too, so `resourceWithinCeiling` does not ask them.
+   * They bound what the READING rule opens beyond the element
+   * (`resourceReadableInCeiling`).
    */
   within?: OboCeiling[];
 };
@@ -620,6 +622,64 @@ export function resourceWithinCeiling(
 ): boolean {
   if (!chain || chain.length === 0) return false;
   return chain.every((c) => satisfiesCeiling(resource, c));
+}
+
+/** What the READING rule needs beyond the ownership facets. */
+export type ReadableResource = CeilingResource & {
+  /** The row's share axis. */
+  visibility?: string | null;
+};
+
+/** The person a run acts for, with the teams of this person. */
+export type CeilingReader = { userId?: string | null; teamIds?: readonly string[] | null };
+
+/** The share values that open a row to everybody of its own organization. */
+export const ORGANIZATION_OPEN_VISIBILITIES = ["organization", "public"] as const;
+
+/**
+ * May a run with this chain READ the resource? The one rule for choosing and
+ * for reading an item:
+ *
+ *   - inside the chain (`resourceWithinCeiling`): yes;
+ *   - a team or a person as the owner element is also satisfied by a resource
+ *     that is open to the whole organization of the chain;
+ *   - a person as the owner element is also satisfied by a resource of a team
+ *     of this same person;
+ *   - what these two open to a STARTED run must also be readable in each place
+ *     the element was narrowed from (`within`), so a started run never reads
+ *     beyond its own place what the runs above it do not;
+ *   - a workspace, a project and the organization element stay strict, so a
+ *     run of a project reads what carries this project, and a run of the
+ *     workspace what the workspace owns.
+ *
+ * This never answers whether the run may CHANGE the resource: every write asks
+ * `resourceWithinCeiling`. `src/lib/derived-store-ownership.ts` holds the SQL
+ * form of this rule; the lockstep suite there compares the two.
+ */
+export function resourceReadableInCeiling(
+  resource: ReadableResource,
+  chain: OboCeilingChain | null | undefined,
+  reader: CeilingReader,
+): boolean {
+  if (!chain || chain.length === 0) return false;
+  const openToOrganization =
+    (ORGANIZATION_OPEN_VISIBILITIES as readonly (string | null | undefined)[]).includes(resource.visibility) &&
+    chain.some((c) => c.tier === "organization" && satisfiesCeiling(resource, c));
+  const opened = (c: OboCeiling): boolean => {
+    if (c.tier !== "team" && c.tier !== "user") return false;
+    if (openToOrganization) return true;
+    return (
+      c.tier === "user" &&
+      reader.userId === c.id &&
+      resource.owner?.tier === "team" &&
+      (reader.teamIds ?? []).includes(resource.owner.id)
+    );
+  };
+  return chain.every(
+    (c) =>
+      satisfiesCeiling(resource, c) ||
+      (opened(c) && (c.within ?? []).every((place) => satisfiesCeiling(resource, place) || opened(place))),
+  );
 }
 
 function satisfiesCeiling(r: CeilingResource, c: OboCeiling): boolean {

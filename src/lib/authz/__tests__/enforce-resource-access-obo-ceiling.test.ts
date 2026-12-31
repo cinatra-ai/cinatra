@@ -158,4 +158,31 @@ describe("OBO ceiling in enforceResourceAccess (W2/#1051)", () => {
     expect(writeErr).toBeInstanceOf(AuthzError);
     expect((writeErr as AuthzError).statusCode).toBe(403);
   });
+
+  it("a run of a team READS an object that is open to the organization, and changes nothing outside the team", async () => {
+    const open: ResourceForAccessCheck = {
+      resourceType: "object",
+      resourceId: "o-open",
+      organizationId: ORG,
+      ownerLevel: "organization",
+      ownerId: ORG,
+      visibility: "organization",
+    };
+    const admin = { platformRole: "platform_admin", roles: ["platform_admin"] };
+    const refused = (op: Permission, over: Partial<ResourceForAccessCheck> = {}) =>
+      enforceResourceAccess({ ...open, ...over }, actor(teamChain, admin), op).then(() => false, () => true);
+    expect(await refused("object.read")).toBe(false);
+    expect(await refused("object.read", { visibility: "private" })).toBe(true);
+    expect(await refused("object.read", { organizationId: "another-org" })).toBe(true);
+    expect(await refused("object.update")).toBe(true);
+    expect(await refused("object.delete")).toBe(true);
+    // Only objects have the wider reading rule.
+    expect(await refused("project.read" as Permission, { resourceType: "project" })).toBe(true);
+  });
+
+  it("a personal run READS an object of a team of this same person, and does not change it", async () => {
+    const admin = { platformRole: "platform_admin", roles: ["platform_admin"], teamIds: [TEAM] };
+    await expect(enforceResourceAccess(teamObject, actor(userChain, admin), "object.read")).resolves.toBeUndefined();
+    await expect(enforceResourceAccess(teamObject, actor(userChain, admin), "object.update")).rejects.toBeInstanceOf(AuthzError);
+  });
 });
