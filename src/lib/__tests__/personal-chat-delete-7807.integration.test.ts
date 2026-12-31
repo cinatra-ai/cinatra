@@ -28,6 +28,9 @@ vi.mock("@/lib/postgres-sync", async (importOriginal) => {
     ...actual,
     runPostgresQueriesSync: (input: Parameters<typeof actual.runPostgresQueriesSync>[0]) => {
       if (between.kept) {
+        // The pair tests send these statements in one transaction, so the writer has to do so too.
+        if (between.kept.length > 0) throw new Error("a writer sends more than one batch");
+        if (input.queries.length > 1 && !input.transaction) throw new Error("a writer sends its statements without a transaction");
         between.kept.push(...input.queries);
         return input.queries.map(() => ({ rows: [], rowCount: 0 }));
       }
@@ -475,6 +478,11 @@ describe.skipIf(!HAS_DB)("who renames and deletes a chat (cinatra#7807)", () => 
 
     const ALL = "a delete of all own chats";
     const names = Object.keys(WRITERS);
+    it.each(names)("%s alone changes the stored rows", async (writer) => {
+      const untouched = await end(await start(ONE_EACH));
+      expect(await inTurn([writer], ONE_EACH)).not.toEqual(untouched);
+    });
+
     const pairs = names.flatMap((first) => names.filter((second) => second !== first).map((second) => [first, second] as const));
     /** The saves behind which a delete of all own chats is not serial, each with the statement from which it finds the chat and deletes it. */
     const KNOWN_FAULT: Record<string, number> = { "a save that adds a pin": 5, "a save in another organization": 3 };
