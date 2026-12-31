@@ -448,8 +448,16 @@ export function scan(repoRoot = REPO_ROOT) {
     const name = watched.get(declared(symbol));
     return name && (isContract(name) || !(symbol.flags & ts.SymbolFlags.Alias) || !checker.getTypeOnlyAliasDeclaration(symbol)) ? name : undefined;
   };
-  /** The watched names a module declares itself. What it passes on from another file is not followed. */
-  const holds = (module) => moduleExports(module).filter((s) => declared(s).declarations?.some((d) => d.getSourceFile() === module.declarations[0].getSourceFile())).map(nameOf).filter(Boolean);
+  /** True when a module gives this export as a value: its own, or over an `export *` that is not `export type *`. */
+  const givesValue = (module, symbol, seen = new Set()) => {
+    if (!module || seen.has(module)) return false;
+    seen.add(module);
+    return module.exports.has(symbol.escapedName) || (module.exports.get("__export")?.declarations ?? [])
+      .some((d) => !d.isTypeOnly && givesValue(moduleOf(d.moduleSpecifier, fileOf(module)), symbol, seen));
+  };
+  /** The watched names a module declares or passes on, over as many files as there are. An `export *` leaves the default out. */
+  const holds = (module, overStar = false) => moduleExports(module).filter((s) => !(overStar && s.name === "default"))
+    .filter((s) => isContract(nameOf(s)) || givesValue(module, s)).map(nameOf).filter(Boolean);
 
   const waysOf = (type) => (type.isUnion() ? type.types : [type]);
   const isTypeScripts = (d) => program.isSourceFileDefaultLibrary(d.getSourceFile());
@@ -621,7 +629,7 @@ export function scan(repoRoot = REPO_ROOT) {
       if (ts.isImportSpecifier(n) || ts.isExportSpecifier(n)) take(checker.getSymbolAtLocation(n.name), false);
       else if (ts.isImportClause(n) && n.name) take(checker.getSymbolAtLocation(n.name), false);
       else if (ts.isNamespaceImport(n)) takeWhole(n.parent.parent.moduleSpecifier, n.parent.isTypeOnly);
-      else if (ts.isExportDeclaration(n) && n.moduleSpecifier && !n.exportClause) for (const name of holds(moduleOf(n.moduleSpecifier, rel))) { if (!n.isTypeOnly || isContract(name)) found.add(name); }
+      else if (ts.isExportDeclaration(n) && n.moduleSpecifier && !n.exportClause) for (const name of holds(moduleOf(n.moduleSpecifier, rel), true)) { if (!n.isTypeOnly || isContract(name)) found.add(name); }
       else if (ts.isExportDeclaration(n) && n.moduleSpecifier && ts.isNamespaceExport(n.exportClause)) takeWhole(n.moduleSpecifier, n.isTypeOnly);
       else if (ts.isExternalModuleReference(n)) takeWhole(n.expression, n.parent.isTypeOnly);
       else if (ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument)) {

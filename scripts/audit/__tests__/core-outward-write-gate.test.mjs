@@ -171,7 +171,6 @@ it("2 a file that names what it takes is judged by that, also over a file in bet
     "src/lib/b.ts": `export const f = () => { const { pushSkillStoreToGitHub } = require("@cinatra-ai/skills") as { pushSkillStoreToGitHub: () => void }; pushSkillStoreToGitHub(); };`,
     "src/lib/c.ts": `const pushSkillStoreToGitHub = () => 1;\nexport const f = async () => { const { skillName } = await import("@cinatra-ai/skills"); return [skillName, pushSkillStoreToGitHub()]; };`,
     "src/lib/d.ts": `import { skillName } from "@cinatra-ai/skills";\nconst pushSkillStoreToGitHub = () => 1;\nexport const f = [skillName, pushSkillStoreToGitHub()];`,
-    "src/lib/e.ts": `import type * as hooks from "@cinatra-ai/skills";\nexport type V = typeof hooks.skillName;`,
     "src/lib/f.ts": `export const f = async () => (await import("@cinatra-ai/skills")).pushSkillStoreToGitHub(1);`,
     "src/lib/g.ts": `export const f = async () => (await import("@/lib/own/mail")).address;`,
     "src/lib/own/mail.ts": `export { sendPlatformEmail } from "@/lib/email-system";\nexport const address = 1;`,
@@ -201,12 +200,59 @@ it("2 a name taken by an assignment is read", () => {
   })).toEqual(["src/lib/a.ts pushSkillStoreToGitHub", "src/lib/b.ts pushSkillStoreToGitHub", "src/lib/d.ts * from packages/google-oauth-connection/src/index.ts"]);
 }, 120_000);
 
-it("2 a file in between that is taken as a whole is not followed (a stated limit)", () => {
+// A file in between passes the writer on; each other file takes that one as a whole.
+const PASS_ON = {
+  "export { a } from": { of: `export { sendPlatformEmail } from "@/lib/email-system";` },
+  "export { a as b } from": { of: `export { sendPlatformEmail as tell } from "@/lib/email-system";` },
+  "import { a }, then export { a }": { of: `import { sendPlatformEmail } from "@/lib/email-system";\nexport { sendPlatformEmail };` },
+  "export { a as default } from": { of: `export { sendPlatformEmail as default } from "@/lib/email-system";`, isDefault: true },
+  "export * from": { of: `export * from "@/lib/email-system";` },
+  "export { a } from, over two files": { of: `export { sendPlatformEmail } from "./FURTHER";`, further: `export { sendPlatformEmail } from "@/lib/email-system";` },
+  "export * from, over two files": { of: `export * from "./FURTHER";`, further: `export * from "@/lib/email-system";` },
+  "export * from a file with export { a } from": { of: `export * from "./FURTHER";`, further: `export { sendPlatformEmail } from "@/lib/email-system";` },
+  "export { a } from a file with export * from": { of: `export { sendPlatformEmail } from "./FURTHER";`, further: `export * from "@/lib/email-system";` },
+  // As a type, or another function: the file that takes it cannot call the writer.
+  "export type { a } from": { of: `export type { sendPlatformEmail } from "@/lib/email-system";`, isHarmless: true },
+  "export type * from": { of: `export type * from "@/lib/email-system";`, isHarmless: true },
+  "export * from a file with export type * from": { of: `export * from "./FURTHER";`, further: `export type * from "@/lib/email-system";`, isHarmless: true },
+  "export type * from a file with export { a } from": { of: `export type * from "./FURTHER";`, further: `export { sendPlatformEmail } from "@/lib/email-system";`, isHarmless: true },
+  "export * from a file that only exports others": { of: `export * from "./FURTHER";`, further: `export { describe } from "@cinatra-ai/google-oauth-connection";`, isHarmless: true },
+};
+const TAKE_WHOLE = {
+  "import * as m": (from) => `import * as mail from "${from}";\nexport const f = mail;`,
+  "const m = await import()": (from) => `export const f = async () => { const mail = await import("${from}"); return mail; };`,
+  "import().then((m) => ...)": (from) => `export const f = () => import("${from}").then((mail) => mail);`,
+  "const { ...rest } = await import()": (from) => `export const f = async () => { const { ...rest } = await import("${from}"); return rest; };`,
+  "require()": (from) => `export const f = () => require("${from}");`,
+  "import m = require()": (from) => `import mail = require("${from}");\nexport const f = mail;`,
+  "export * as m from": (from) => `export * as mail from "${from}";`,
+  "export * from": (from) => `export * from "${from}";`,
+};
+const WHOLE_ROWS = Object.entries(PASS_ON).flatMap(([passed, how], i) => Object.entries(TAKE_WHOLE).map(([taken, source], k) => {
+  const [between, further, file] = [`src/lib/own/pass-${i}`, `further-${i}`, `src/lib/each/take-${i}-${k}.ts`];
+  const isStar = taken === "export * from"; // It names each writer, and it leaves a default export out.
+  const what = how.isHarmless || (isStar && how.isDefault) ? [] : [`${file} ${isStar ? "sendPlatformEmail" : `* from ${between}.ts`}`];
+  return { taken, passed, what, result: what.length ? "found" : "not found", file, files: {
+    [`${between}.ts`]: how.of.replace("FURTHER", further),
+    ...(how.further ? { [`src/lib/own/${further}.ts`]: how.further } : {}),
+    [file]: source(`../own/pass-${i}`),
+  } };
+}));
+let wholeFound;
+it.each(WHOLE_ROWS)("2 a file in between is taken as a whole: $taken over $passed is $result", ({ file, what }) => {
+  wholeFound ??= found(Object.assign({}, ...WHOLE_ROWS.map((row) => row.files)));
+  expect(wholeFound.filter((k) => k.startsWith(`${file} `))).toEqual(what);
+}, 120_000);
+
+it("2 a package that passes a writer on is taken as a whole, and files that pass each other on end", () => {
   expect(found({
-    "src/lib/a.ts": `import * as hooks from "@cinatra-ai/skills";\nexport const f = hooks.skillName;`,
-    "src/lib/b.ts": `export const f = async () => { const skills = await import("@cinatra-ai/skills"); return skills.skillName; };`,
-    "src/lib/c.ts": `export * from "@cinatra-ai/skills";\n`,
-  })).toEqual([]);
+    "src/lib/a.ts": `export const f = async () => { const skills = await import("@cinatra-ai/skills"); await skills.pushSkillStoreToGitHub(1); };`,
+    "src/lib/b.ts": `export * from "@cinatra-ai/skills";\n`,
+    "src/lib/c.ts": `import * as own from "./own/one";\nexport const f = own.one;`,
+    "src/lib/d.ts": `export const f = async () => { const { skillName, ...rest } = await import("@cinatra-ai/skills"); return [skillName, rest]; };`,
+    "src/lib/own/one.ts": `export * from "./two";\nexport const one = 1;\n`,
+    "src/lib/own/two.ts": `export * from "./one";\nexport type * from "@/lib/email-system";\n`,
+  })).toEqual(["src/lib/a.ts * from packages/skills/src/index.ts", "src/lib/b.ts getRepositoryClient", "src/lib/b.ts pushSkillStoreToGitHub", "src/lib/d.ts * from packages/skills/src/index.ts"]);
 }, 120_000);
 
 it("3 a file imports a contract, as a type or a value, also in a declaration file", () => {
@@ -251,6 +297,13 @@ const AS_A_TYPE = {
 
 it.each(Object.entries(AS_A_TYPE))("4 a type-only use of a writer passes: %s", (_form, files) => {
   expect(found(files)).toEqual([]);
+}, 120_000);
+
+it("4 a file that takes a file in between as a whole, as a type, passes", () => {
+  expect(found({
+    "src/lib/own/mail.ts": `export * from "@/lib/email-system";\n`,
+    [FILE]: `import type * as mail from "./own/mail";\nexport type A = typeof mail.sendPlatformEmail;\n`,
+  })).toEqual(["src/lib/own/mail.ts sendPlatformEmail"]);
 }, 120_000);
 
 it("4 another function of the same name and a test pass", () => {

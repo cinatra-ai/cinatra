@@ -109,10 +109,12 @@ A file must be on the list when it takes one of them in one of these ways:
   `const [{ a }] = await Promise.all([import("...")])`. What counts is the declaration behind the name. Another name, a subpath or a file in between changes
   nothing. A harmless function of the same module does not count, and neither does a function of the
   same name declared elsewhere.
-- **The file that declares it, as a whole**: `import * as m`, `import("...")`, `require("...")`,
+- **A file that declares it or passes it on, as a whole**: `import * as m`, `import("...")`, `require("...")`,
   `import m = require("...")`, `export * as m from`. This counts whatever the file then does with it;
-  a file that needs a harmless function takes it by name. The list says `* from <file>`.
-- **`export * from`** the file that declares it: each writer and contract of that file counts.
+  a file that needs a harmless function takes it by name. The list says `* from <file>`, the file that is
+  taken. A file passes a name on with `export { a } from`, `export * from` or `import { a }` and `export { a }`, over
+  as many files as there are. A writer that is passed on as a type does not count.
+- **`export * from`** such a file: each writer and contract that it gives counts.
 
 A member of `MEMBERS` counts at each place that takes it out of its object: `a.b`, `a?.b`, `a["b"]`,
 `a?.["b"]`, `const { b } = a` and `const { ["b"]: c } = a`, also under another name, in a parameter or in a nested pattern, whether it is called there
@@ -146,7 +148,7 @@ Each row is one test with the same number.
 | Row | Case | Result |
 |---|---|---|
 | 1 | a file imports a writer by value, also under another name or over another file, or passes it on | fails |
-| 2 | a file takes the file of a writer or a contract as a whole / names a harmless function of it, or takes a file in between as a whole | fails / passes |
+| 2 | a file takes the file of a writer or a contract, or a file that passes one on, as a whole / names a harmless function of it | fails / passes |
 | 3 | a file imports a contract, as a type or a value, also in a declaration file | fails |
 | 4 | a type-only use of a writer, in each form and also over a file in between; another function of the same name, the file's own or imported; a test | passes |
 | 5 | a listed import / one that is gone, or an entry without its issue or reason | passes / fails |
@@ -215,8 +217,6 @@ item and `wrap(async () => ...)` a function, and both are a call that takes in a
 
 - A name that a file takes from a module by a computed text (`const { ["a"]: b } = await import("...")`) is
   not read as a name: the module counts as taken as a whole.
-- A name taken beside a rest element from a file in between (`const { a, ...rest } = await import("...")`,
-  also with `require`) is not seen.
 - In SQL text these are not read: a table made by `CREATE TABLE ... AS`, `PARTITION OF` or `OF`, a column that
   `ALTER TABLE` adds, a statement that is itself a text in SQL (`EXECUTE '...'`), and a text that is put together with
   `+` or `join`. A name from another file or from a call (`${quoteIdent(NAME)}`) is not known, so one of the four tables written that way is
@@ -284,9 +284,6 @@ item and `wrap(async () => ...)` a function, and both are a call that takes in a
   gives the columns only the first `return` that stands directly in its body is read. A table whose name is not written out in the
   declaration, or whose schema is a parameter or comes from another file, is not seen. Neither is one of a `drizzle-orm/pg-core` taken as a
   whole (`import * as pg`), one whose schema is held by a `let` or by a second name.
-- A file that only passes a writer or a contract on is not followed when it is taken as a whole
-  (`import * as m`, `const m = await import("...")`, `import("...").then((m) => m.a)`,
-  `export * from`). A name taken from it is.
 - A writer imported by value counts also when the file uses it only as a type; `import type` does not.
 - A recorded file that is renamed counts as new. Its write is removed first, by the issue it names.
 - A listed file can add a further write without a change of the list. The check does not
