@@ -1199,6 +1199,8 @@ export function deleteChatThreadFromDatabase(
   const schema = postgresSchema.replaceAll('"', '""');
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const inheritance = require("@/lib/project-inheritance") as typeof import("@/lib/project-inheritance");
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const refs = require("@/lib/artifacts/artifact-refs-store") as typeof import("@/lib/artifacts/artifact-refs-store");
   const mirrorDelete = inheritance.buildAssistantThreadMirrorDeleteQuery(postgresSchema, threadId, checked);
   const stillAsChecked = `SELECT 1 FROM "${schema}"."assistant_threads" WHERE ${inheritance.STILL_AS_CHECKED}`;
   // A row of chat_threads is a leftover of the old store; a new thread has none.
@@ -1207,9 +1209,10 @@ export function deleteChatThreadFromDatabase(
     connectionString: getPostgresConnectionString(),
     transaction: true,
     queries: [
-      // The pins and then the thread stay locked until all of it is deleted: a save takes
-      // them in the same order, so the two wait for each other in one direction only. The
-      // thread itself goes last: the statements before it ask for it.
+      // The locks in the order that every writer of a chat keeps (`buildReferrerLockQuery`):
+      // the chat's own lock, its pins, the thread. They are held until all of it is deleted.
+      // The thread itself goes last: the statements before it ask for it.
+      refs.buildReferrerLockQuery("chat_thread", threadId),
       {
         text: `SELECT 1 FROM "${schema}"."artifact_refs" WHERE referrer_kind = 'chat_thread' AND referrer_id = $1 FOR UPDATE`,
         values: [threadId],
