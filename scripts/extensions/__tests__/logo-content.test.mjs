@@ -102,7 +102,7 @@ This package lets a workspace store a short report and open it again later. Each
 const AGENT_FIELDS = { packageType: "agent", manifestVersion: 1, sourceTemplateId: "made-up", sourceVersionId: "made-up-1", sourceVersionNumber: 1, riskLevel: "low", hasApprovalGates: false, toolAccess: [], ownerOrgId: null };
 /** What a conforming package of each kind that a package may declare holds beside its README, its logo and the common fields. */
 const OF_KIND = {
-  agent: { cinatra: AGENT_FIELDS, files: { "cinatra/oas.json": '{ "component_type": "Flow" }' } },
+  agent: { cinatra: AGENT_FIELDS, files: { "cinatra/oas.json": '{ "component_type": "Flow", "$referenced_components": { "start": { "component_type": "StartNode" }, "end": { "component_type": "EndNode" } } }' } },
   connector: {
     cinatra: { serverEntry: "./src/index.ts" },
     files: { "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }), "src/index.ts": "export const made = 1;\n" },

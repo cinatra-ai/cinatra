@@ -44,7 +44,6 @@ const counted = (findings, rule) => findings.filter((f) => f.rule === rule).leng
 
 describe("a very long report", () => {
   it("of the gate holds each warning, and its one error blocks", () => {
-    // red-first-expect: Maximum call stack size exceeded
     const result = runConformanceGate({ packageDir: packageWith(MANY), sdkRoot: REPO_ROOT, baseline: {} });
     expect(counted(result.advisory, WARNING)).toBe(MANY);
     expect(result.blocking.map((f) => f.rule)).toEqual([ERROR]);
@@ -54,7 +53,6 @@ describe("a very long report", () => {
   it.each([["as JSON", ["--json"]], ["as lines", []]])("of the command line arrives whole through a pipe: %s", (_, options) => {
     const run = spawnSync(process.execPath, [join(REPO_ROOT, "scripts/extensions/conformance-gate.mjs"), "--package", packageWith(5_000), ...options], { encoding: "utf8", maxBuffer: 2 ** 28 });
     expect(run.status, run.stderr).toBe(1);
-    // red-first-expect: the report ends early
     if (options.length === 0) expect(run.stdout.split("\n").filter((line) => line.startsWith(`  WARN  [${WARNING}]`)).length, "the report ends early").toBe(5_000);
     else {
       expect(run.stdout.endsWith("}\n"), "the report ends early").toBe(true);
@@ -71,7 +69,6 @@ describe("a very long report", () => {
     const { advisory, blocking, known } = partitionAgainstBaseline("@example-org/made-up-agent", findings, {}, false, "list.json");
     const took = performance.now() - began;
     expect([advisory.length, blocking, known]).toEqual([MANY, [error], []]);
-    // red-first-expect: to be less than
     expect(took).toBeLessThan(2_000);
   }, 60_000);
 

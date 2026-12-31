@@ -801,7 +801,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // The text of a file without its comments, as the rules over the source text read it.
   const readCode = (rel) => stripComments(readFileSync(join(packageDir, rel), "utf8"));
 
-  const findings = [
+  let findings = [
     ...importFindings(pkg, publishedSource, readCode, rules),
     ...checkManifest(packageDir, pkg, rules, { packed: packlist }),
     ...contextPortFindings(folderTree(packageDir, packlist), pkg, readCode, rules),
@@ -836,9 +836,9 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // cinatra#3828: the root README.md by the README contract.
     ...readmeFindings(pkg, (rel) => readFileSync(join(packageDir, rel), "utf8")),
   ];
-  // One by one: a package can have more findings than a call takes arguments.
+  // One by one: a call takes only so many arguments, and a rule can find more than that in one file.
   const add = (found) => {
-    for (const finding of found) findings.push(finding);
+    for (const f of found) findings.push(f);
   };
   // cinatra#5331: the UI imports role rule reads the files core's own reader
   // reads: every regular file of the package tree (core reads every entry of
@@ -853,7 +853,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // cinatra#7010: a file whose path differs from an expected one only in capitals,
     // among the regular files of the tree and among the published ones. Where npm
     // gives no list, every file counts as published, as at install. It stands first.
-    findings.unshift(...fileNameCaseFindings(pkg, namedFiles, { published: packlist.files ?? namedFiles, readme: true, readText }));
+    findings = [...fileNameCaseFindings(pkg, namedFiles, { published: packlist.files ?? namedFiles, readme: true, readText }), ...findings];
     // A definition behind a linked folder makes the package an agent for this rule too (cinatra#3828).
     const linkedDefinition = AGENT_DEFINITION_PATHS.filter((p) => !regularFiles.includes(p) && existsSync(join(packageDir, p)));
     add(uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
@@ -876,8 +876,9 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     add(checkMoreRoleRules(pkg, regularFiles, readText, undefined, PINNED_MODEL_FACTS));
     // cinatra#3828: an agent ships no program file, declared or not.
     add(programFileInAgentFindings(pkg, agentShippedFiles(packageDir, published)));
-    // cinatra#7020: what an installation refuses in the agent's flow document, as warnings.
-    add(agentFlowFindings(pkg, regularFiles, readText, rules));
+    // cinatra#7020: what the app refuses in the agent's flow document, as warnings. A draft
+    // that is not published, for example beside an assistant, is no part of the package.
+    add(agentFlowFindings(pkg, regularFiles.filter((rel) => packed.has(rel)), readText, rules));
     // cinatra#7909: one item gets one review and one publish card, and the card shows the item.
     add(flowStepFindings(pkg, regularFiles, readText, recordedFlowSteps()));
   } catch (err) {
@@ -948,8 +949,6 @@ function printHumanReport(result) {
   if (result.conform) console.log("  conform");
 }
 
-// The command sets the exit code and ends by itself: process.exit() drops what a pipe has
-// not taken yet, so a long report would end early.
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.listAgainstBase) {
@@ -988,6 +987,7 @@ async function main() {
   } else {
     printHumanReport(result);
   }
+  // No process.exit: it would drop the output that a pipe has not taken yet.
   process.exitCode = result.conform ? 0 : 1;
 }
 
