@@ -20,6 +20,7 @@
  *   - The description clamps to 2 lines by default (§III, cinatra#1005) and
  *     under an explicit `descriptionLineClamp={2}` (§IV).
  */
+import { JSDOM } from "jsdom";
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -568,9 +569,10 @@ describe("InstalledExtensionCard — post-install needs-review strip", () => {
     expect(html).toContain(">NoteBoard<");
     expect(html).toContain(">ContactSource<");
     // …deep-linked to its own setup page, tagged as the manifest.displayName field.
-    const links = [...html.matchAll(/<a\b[^>]*data-field="manifest\.displayName"[^>]*>[^<]*<\/a>/g)].map(([link]) => [
-      link.replace(/<[^>]*>/g, ""),
-      /href="([^"]*)"/.exec(link)?.[1],
+    const doc = new JSDOM(html).window.document;
+    const links = [...doc.querySelectorAll('a[data-field="manifest.displayName"]')].map((link) => [
+      link.textContent,
+      link.getAttribute("href"),
     ]);
     expect(links).toEqual([
       ["NoteBoard", "/connectors/example/note-login-connector/setup"],
