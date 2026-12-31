@@ -629,7 +629,6 @@ export async function importAgentTemplateCore(
         });
 
         // Persist origin coordinates after successful upsert.
-        // Skips if no packageName (startup ensureAgentPackage paths may omit it).
         if (effectivePackageName && options?.destination) {
           try {
             const zipIdentity = readInstanceIdentity();
@@ -742,7 +741,6 @@ export async function importAgentTemplateCore(
     });
 
     // Persist origin coordinates after successful create.
-    // Skips if no packageName (startup ensureAgentPackage paths may omit it).
     if (effectivePackageName && options?.destination) {
       try {
         const createIdentity = readInstanceIdentity();

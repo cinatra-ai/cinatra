@@ -300,12 +300,12 @@ describe("cinatra#3493 — the supplied-install road materializes and mounts wha
     await expect(suppliedInstall()).rejects.toThrow(/no_base_url/);
   });
 
-  it("writes NO template row at all when the package cannot be materialized under the mount", async () => {
-    // An unscoped name has no `<vendor>/<slug>` mount path, so the materializer
-    // refuses it — and the refusal lands BEFORE any durable write.
+  it("writes NO template row at all for a name that has no mount path", async () => {
+    // An unscoped name has no `<vendor>/<slug>` mount path: the import refuses
+    // it before the materializer and BEFORE any durable write (cinatra#6311).
     COMPILED.packageName = "blog-drafter";
 
-    await expect(suppliedInstall()).rejects.toThrow(/could not be materialized/i);
+    await expect(suppliedInstall()).rejects.toThrow(/declares no package name of the form/);
 
     expect(createTemplate).not.toHaveBeenCalled();
     expect(updateTemplate).not.toHaveBeenCalled();

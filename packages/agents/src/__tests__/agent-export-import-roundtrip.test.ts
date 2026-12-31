@@ -1053,10 +1053,13 @@ describe("agent_import reports what the common check finds", () => {
     expect(check.sdkVersion).toEqual({ declared: sdkAbiRange ?? null, host: SDK_EXTENSIONS_ABI_VERSION, admitsHost });
   });
 
-  it("says that an archive without a package.json was not checked when the import takes it", async () => {
-    // A license file that names its license by identifier is enough for the import.
-    const check = await checkOf(null, [{ name: "LICENSE", content: "SPDX-License-Identifier: MIT\n" }]);
-    expect(check).toEqual({ state: "could-not-run", reason: expect.stringContaining("package.json") });
+  it("says that an archive without a package.json was not checked when only its name is missing", async () => {
+    // The license file names its license by identifier, so the import refuses
+    // the archive for the missing package name alone (cinatra#6311).
+    const answer = await importArchive(null, [{ name: "LICENSE", content: "SPDX-License-Identifier: MIT\n" }]);
+    expect(answer.error).toContain("declares no package name");
+    expect(state.createCalls).toHaveLength(0);
+    expect(answer.check).toEqual({ state: "could-not-run", reason: expect.stringContaining("package.json") });
   });
 
   it.each<[string, Manifest]>([

@@ -20,7 +20,10 @@
 // required input and read the row from that package, which is the package,
 // review and install road itself. Tools registered outside the agents package
 // are not walked: no module outside it calls these roads except the two boot
-// loaders of files on disk, which are not tools.
+// loaders of files on disk, which are not tools. The tools the registry adds
+// for each published agent start runs and are not walked either. The walk reads
+// the functions of the MCP modules; a helper elsewhere in the package counts
+// when its own name is one of the roads.
 //
 // The package names below are made up and occur nowhere in core.
 
@@ -32,6 +35,10 @@ import { createZipBuffer } from "../zip-helpers";
 const PKG = "@quillbrook-labs/tally-sketch-agent";
 
 vi.mock("server-only", () => ({}));
+// The registry's other registrations (a run tool per published agent, the
+// discovery surfaces) read the database; the tool maps are what is checked.
+vi.mock("../mcp/agent-tools-registry", () => ({ registerPublishedAgentTools: vi.fn(async () => {}) }));
+vi.mock("../mcp/discovery", () => ({ registerAgentBuilderDiscovery: vi.fn() }));
 vi.mock("next/navigation", () => ({
   redirect: () => {
     throw new Error("redirect() must not be reached with { redirect: false }");
@@ -222,7 +229,11 @@ function calledNames(src: string): Set<string> {
 /** The registered tool maps. A call into one dispatches to a registered tool,
  *  and every registered tool is checked on its own, so the walk does not
  *  expand them. */
-const TOOL_MAPS = new Set(["createAgentBuilderPrimitiveHandlers", "createAgentsPrimitiveHandlers"]);
+const TOOL_MAPS = new Set([
+  "createAgentBuilderPrimitiveHandlers",
+  "createAgentsPrimitiveHandlers",
+  "createExtensionCreationRequestHandlers",
+]);
 
 /** The row-write roads a registered tool reaches: its handler's source, then
  *  every MCP-module function it calls, transitively. */
@@ -314,9 +325,11 @@ type ToolHandler = (req: unknown) => Promise<unknown>;
 /** The tools the agents MCP registry registers (mcp/registry.ts). */
 async function registeredTools(): Promise<Record<string, ToolHandler>> {
   const mod = await import("../mcp/handlers");
+  const proposals = await import("../mcp/extension-creation-request-handlers");
   return {
     ...(mod.createAgentsPrimitiveHandlers() as unknown as Record<string, ToolHandler>),
     ...mod.createAgentBuilderPrimitiveHandlers(),
+    ...(proposals.createExtensionCreationRequestHandlers() as unknown as Record<string, ToolHandler>),
   };
 }
 
@@ -333,6 +346,18 @@ describe("cinatra#6311: no MCP tool writes an agent row without a package", () =
     const names = Object.keys(await registeredTools());
     expect(names).toContain("agent_run");
     for (const name of REMOVED) expect(names, name).not.toContain(name);
+  });
+
+  it("the tools walked here are the tools the agents MCP registry registers", async () => {
+    const { registerAgentBuilderPrimitives } = await import("../mcp/registry");
+    const registered: string[] = [];
+    await registerAgentBuilderPrimitives({
+      registerTool: (name: string) => {
+        registered.push(name);
+      },
+    } as never);
+    expect(registered.sort()).toEqual(Object.keys(await registeredTools()).sort());
+    for (const name of REMOVED) expect(registered, name).not.toContain(name);
   });
 
   it("the tool metadata does not describe the removed tools", async () => {
