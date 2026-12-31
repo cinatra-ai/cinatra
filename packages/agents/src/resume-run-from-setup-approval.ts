@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 import type {
   OrgWriteAuthority,
   OrgWriteDb,
@@ -58,8 +58,8 @@ export async function resumeRunFromSetupApproval(
   inputParamsMerge: SQL | null,
   authority: OrgWriteAuthority | undefined,
   /** `readAt` (cinatra#6469): the wait the approval was read for. The run is stale at another wait, when the number of the
-   *  wait could not be read, and while it waits at a publish decision. */
-  opts?: { db?: OrgWriteDb<OrgWriteTx>; readAt?: { pauseGeneration: number | undefined } },
+   *  wait could not be read, and while it waits for the review of its output or at a publish decision. */
+  opts: { readAt: { pauseGeneration: number | undefined }; db?: OrgWriteDb<OrgWriteTx> },
 ): Promise<void> {
   // Fail-closed, mirroring transitionRunStatus: the org (lock + CAS scope) is
   // the authority's org; a missing authority refuses at the seam before any tx.
@@ -67,25 +67,27 @@ export async function resumeRunFromSetupApproval(
   const orgId = authority.orgId;
   await guardedRunWrite(
     authority,
-    { orgId, runId, capability: "run.execute", db: opts?.db },
+    { orgId, runId, capability: "run.execute", db: opts.db },
     async (guardedTx) => {
       const dtx = guardedTx as unknown as typeof db;
       const stale = () => new RunTransitionError({ code: "stale_from_status", runId, from: "pending_approval", to: "queued" });
-      const readAt = opts?.readAt;
-      if (readAt) {
-        // cinatra#6469: under the run row's lock, which the insert of a publish decision conflicts with. A decision is
-        // either stored before this read, or its insert comes after this write and finds the run queued.
-        const [run] = await dtx
-          .select({ id: agentRuns.id, status: agentRuns.status, a2aTaskId: agentRuns.a2aTaskId, pauseGeneration: agentRuns.pauseGeneration })
-          .from(agentRuns)
-          .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId)))
-          .for("update");
-        if (!run || readAt.pauseGeneration === undefined || run.pauseGeneration !== readAt.pauseGeneration) throw stale();
-        const { publishHoldFault, runWaitsAtPublishDecision } = await import("./publish-decision-actions");
-        const waits = await runWaitsAtPublishDecision({ ...run, status: run.status as AgentRunStatus }, dtx)
+      // cinatra#6469: under the run row's lock, which a park for a review and the insert of a publish decision wait for. Each
+      // is either stored before this read, or comes after this write and finds the run queued. A run that waits for the
+      // review of its output keeps the mark of that wait: it owes its end to that review.
+      const [run] = await dtx
+        .select({ id: agentRuns.id, status: agentRuns.status, a2aTaskId: agentRuns.a2aTaskId, pauseGeneration: agentRuns.pauseGeneration,
+          producedReviewPark: agentRuns.producedReviewPark, stepResults: agentRuns.stepResults })
+        .from(agentRuns)
+        .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId)))
+        .for("update");
+      const readAt = opts.readAt.pauseGeneration;
+      if (!run || readAt === undefined || run.pauseGeneration !== readAt) throw stale();
+      const { isParkedOnProducedReview } = await import("./run-produced-review-hold");
+      const { publishHoldFault, runWaitsAtPublishDecision } = await import("./publish-decision-actions");
+      const waitsElsewhere = isParkedOnProducedReview(run)
+        || await runWaitsAtPublishDecision({ ...run, status: run.status as AgentRunStatus }, dtx)
           .catch((err: unknown) => { throw publishHoldFault(err); });
-        if (waits) throw stale();
-      }
+      if (waitsElsewhere) throw stale();
       // ONE atomic CAS (#76): merge the approved value(s) into inputParams (when
       // present) AND flip the status back to "queued", so the re-enqueued run is
       // not skipped. Postgres evaluates the self-referential JSONB merge against
@@ -111,9 +113,6 @@ export async function resumeRunFromSetupApproval(
             eq(agentRuns.id, runId),
             eq(agentRuns.status, "pending_approval"),
             eq(agentRuns.orgId, orgId),
-            // cinatra#6469: nor while the run waits for the review of its output. It owes its end to that review, so the
-            // mark stays on the row until the review ends the run.
-            isNull(agentRuns.producedReviewPark),
             // cinatra#4245: never under another holder of the pause. A live
             // `claimed` or `sending` lease, or a change request's end mark,
             // refuses the resume (0 rows: stale_from_status); an expired lease

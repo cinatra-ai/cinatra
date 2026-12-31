@@ -64,15 +64,19 @@ beforeEach(async () => {
 afterEach(() => { vi.restoreAllMocks(); });
 afterAll(async () => {
   if (!HAS_DB) return;
+  await admin.query(`DELETE FROM public."organization" WHERE id = ANY($1)`, [orgs]);
   await endPublishDecisionSuite({
     pool: dbMod?.agentBuilderPool, admin, dropSchemaSql: `DROP SCHEMA IF EXISTS "${TEST_SCHEMA}" CASCADE`, priorSchema: PRIOR_SCHEMA,
   });
 });
 
+/** The organizations of the runs below: they stand in the shared schema, so the suite removes them itself. */
+const orgs: string[] = [];
 type Run = { runId: string; org: string; authority: never };
 /** A run in an organization of its own, whose agent asks for one text, `topic`. */
 async function seedRun(status: string, input: Record<string, unknown> = { topic: "made up" }): Promise<Run> {
   const [runId, org, template] = [`run-${randomUUID()}`, `org-6469-${randomUUID()}`, `tpl-${randomUUID()}`];
+  orgs.push(org);
   await admin.query(`INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now())`, [org]);
   await admin.query(`INSERT INTO ${T("agent_templates")} (id, org_id, owner_level, owner_id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name)
     VALUES ($1, $2, 'organization', $2, 'seed', 'seed', '[]', $3, '{}', '@acme/' || $1)`, [template, org, JSON.stringify({ type: "object", properties: { topic: { type: "string" } }, required: ["topic"] })]);
@@ -230,6 +234,10 @@ describe.skipIf(!HAS_DB)("a setup approval", () => {
   };
   it.each<[string, (run: Run) => Promise<unknown>]>([
     ["comes to wait for the review of its output", (run) => atTheSameWait(run, () => waitsForReview(run, "pending_approval"))],
+    ["comes to wait for that review by the mark in its step results alone", (run) => atTheSameWait(run, async () => {
+      await waitsForReview(run, "pending_approval");
+      await admin.query(`UPDATE ${T("agent_runs")} SET produced_review_park = NULL WHERE id = $1`, [run.runId]);
+    })],
     ["meets a publish decision", (run) => atTheSameWait(run, () => openDecision(run))],
     ["meets a publish decision that is released at once", (run) => atTheSameWait(run, async () => { await openDecision(run); await release(run); })],
     ["has gone on and waits at a publish decision", async (run) => { await goesOn(run); await waitsAtDecision(run); }],

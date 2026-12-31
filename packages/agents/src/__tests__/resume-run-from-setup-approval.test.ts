@@ -29,6 +29,10 @@ const RUN = "run-1";
 // A member session authority: grants every capability, carries no runId.
 const SESSION = { orgId: ORG, can: () => true };
 
+/** The run as its locked read finds it, at the wait the approval was read for. */
+const WAITING = { id: RUN, status: "pending_approval", a2aTaskId: null, pauseGeneration: 7, producedReviewPark: null, stepResults: null };
+const READ_AT = { pauseGeneration: 7 };
+
 type Recorded = {
   setPayloads: Array<Record<string, unknown>>;
   whereConds: unknown[];
@@ -48,7 +52,7 @@ function guardedFakeDb(answers: KernelQueryAnswers): {
   db: OrgWriteDb<OrgWriteTx>;
   rec: Recorded;
 } {
-  const rec: Recorded = { setPayloads: [], whereConds: [], updateCalls: 0, returningRows: [], runRows: [], locks: [], lockConds: [] };
+  const rec: Recorded = { setPayloads: [], whereConds: [], updateCalls: 0, returningRows: [], runRows: [WAITING], locks: [], lockConds: [] };
   const update = () => {
     rec.updateCalls += 1;
     return {
@@ -104,7 +108,7 @@ describe("resumeRunFromSetupApproval — guarded setup-resume CAS (#1939 §7.1)"
   it("refuses AgentRunOrgWriteAuthorityError('missing') with no authority; no CAS runs", async () => {
     const { db, rec } = activeDb();
     await expect(
-      resumeRunFromSetupApproval(RUN, null, undefined, { db }),
+      resumeRunFromSetupApproval(RUN, null, undefined, { db, readAt: READ_AT }),
     ).rejects.toMatchObject({ name: "AgentRunOrgWriteAuthorityError", reason: "missing" });
     expect(rec.updateCalls).toBe(0);
   });
@@ -112,7 +116,7 @@ describe("resumeRunFromSetupApproval — guarded setup-resume CAS (#1939 §7.1)"
   it("member/active org: flips pending_approval->queued and merges inputParams on the guarded tx", async () => {
     const { db, rec } = activeDb();
     const merge = sql`COALESCE('{}'::jsonb, '{}'::jsonb) || '{"name":"Alice"}'::jsonb`;
-    await resumeRunFromSetupApproval(RUN, merge, SESSION, { db });
+    await resumeRunFromSetupApproval(RUN, merge, SESSION, { db, readAt: READ_AT });
     expect(rec.updateCalls).toBe(1);
     expect(rec.setPayloads).toHaveLength(1);
     expect(rec.setPayloads[0].status).toBe("queued");
@@ -121,7 +125,7 @@ describe("resumeRunFromSetupApproval — guarded setup-resume CAS (#1939 §7.1)"
 
   it("null merge: status-flip-only write, no inputParams key in the CAS payload", async () => {
     const { db, rec } = activeDb();
-    await resumeRunFromSetupApproval(RUN, null, SESSION, { db });
+    await resumeRunFromSetupApproval(RUN, null, SESSION, { db, readAt: READ_AT });
     expect(rec.setPayloads).toHaveLength(1);
     expect(rec.setPayloads[0].status).toBe("queued");
     expect("inputParams" in rec.setPayloads[0]).toBe(false);
@@ -129,7 +133,7 @@ describe("resumeRunFromSetupApproval — guarded setup-resume CAS (#1939 §7.1)"
 
   it("the CAS WHERE is ORG-SCOPED: pins id, status = 'pending_approval', AND org_id", async () => {
     const { db, rec } = activeDb();
-    await resumeRunFromSetupApproval(RUN, null, SESSION, { db });
+    await resumeRunFromSetupApproval(RUN, null, SESSION, { db, readAt: READ_AT });
     expect(rec.whereConds).toHaveLength(1);
     const where = sqlToString(rec.whereConds[0]);
     // The org column is the wave-2 security add — a mismatched-org runId matches
@@ -143,7 +147,7 @@ describe("resumeRunFromSetupApproval — guarded setup-resume CAS (#1939 §7.1)"
     const { db, rec } = activeDb();
     rec.returningRows = [[]]; // the CAS matched 0 rows (concurrent reject/stop/fail)
     await expect(
-      resumeRunFromSetupApproval(RUN, null, SESSION, { db }),
+      resumeRunFromSetupApproval(RUN, null, SESSION, { db, readAt: READ_AT }),
     ).rejects.toMatchObject({ name: "RunTransitionError", code: "stale_from_status" });
   });
 
@@ -157,7 +161,7 @@ describe("resumeRunFromSetupApproval — guarded setup-resume CAS (#1939 §7.1)"
     rec.returningRows = [[]];
     let thrown: unknown = null;
     try {
-      await resumeRunFromSetupApproval(RUN, null, SESSION, { db });
+      await resumeRunFromSetupApproval(RUN, null, SESSION, { db, readAt: READ_AT });
     } catch (err) {
       thrown = err;
     }
@@ -175,7 +179,7 @@ describe("resumeRunFromSetupApproval — guarded setup-resume CAS (#1939 §7.1)"
     const { db, rec } = activeDb();
     rec.returningRows = [[]];
     await expect(
-      resumeRunFromSetupApproval(RUN, null, SESSION, { db }),
+      resumeRunFromSetupApproval(RUN, null, SESSION, { db, readAt: READ_AT }),
     ).rejects.toMatchObject({ name: "RunTransitionError", code: "stale_from_status" });
   });
 
@@ -184,16 +188,14 @@ describe("resumeRunFromSetupApproval — guarded setup-resume CAS (#1939 §7.1)"
       organization: { archivedAt: "2026-07-01T00:00:00Z", archiveEpoch: 1 },
     });
     await expect(
-      resumeRunFromSetupApproval(RUN, null, SESSION, { db }),
+      resumeRunFromSetupApproval(RUN, null, SESSION, { db, readAt: READ_AT }),
     ).rejects.toMatchObject({ name: "OrgWriteRefusedError", reason: "capability-denied" });
     expect(rec.updateCalls).toBe(0);
   });
 
-  const WAITING = { id: RUN, status: "pending_approval", a2aTaskId: null, pauseGeneration: 7 };
   it("cinatra#6469: takes the run at the wait the approval was read for, under the lock of its row", async () => {
     const { db, rec } = activeDb();
-    rec.runRows = [WAITING];
-    await resumeRunFromSetupApproval(RUN, null, SESSION, { db, readAt: { pauseGeneration: 7 } });
+    await resumeRunFromSetupApproval(RUN, null, SESSION, { db, readAt: READ_AT });
     expect(rec.locks).toEqual(["update"]);
     const locked = sqlToString(rec.lockConds[0]);
     for (const part of [`"value":"${RUN}"`, "org_id", `"value":"${ORG}"`]) expect(locked).toContain(part);
