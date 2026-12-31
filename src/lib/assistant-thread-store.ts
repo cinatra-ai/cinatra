@@ -24,6 +24,7 @@ import { randomUUID } from "node:crypto";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
+import { LEASE_OVER } from "@/lib/assistant-thread-schema";
 // The PURE title-slug allocator core (cinatra#1878 W3, AC#2). Zero-dep leaf —
 // keeps this sync store sync (reaches no async-root import); the container-scoped
 // atomic mint below drives it against the `assistant_threads_container_slug_uniq`
@@ -119,6 +120,8 @@ export type AssistantTurn = {
   status: AssistantTurnStatus;
   /** Durable per-turn message content (PR1 EXPAND); null when contentless. */
   content: AssistantTurnContent | null;
+  /** Somebody stopped it, so its text can be cut. Only {@link listAssistantTurns} reads it. */
+  stopped?: true;
   createdAt: string;
   updatedAt: string;
 };
@@ -258,6 +261,7 @@ export function mapAssistantTurnRow(row: Record<string, unknown>): AssistantTurn
     // jsonb is already parsed to a JS value by the pg driver. Keep only a plain
     // object (the column CHECK enforces this at rest; the mapper stays total).
     content: toContentOrNull(row.content),
+    ...(row.stopped === true ? { stopped: true } : {}),
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
   };
@@ -1275,7 +1279,9 @@ export const RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX = "legacy:";
 
 /** Append a turn (one AG-UI run) to a thread; returns the persisted record. The
  *  FK guarantees the thread exists. Does not touch the durable event log.
- *  Fail-loud rejects explicit ids in the reserved legacy-mirror namespace. */
+ *  Fail-loud rejects explicit ids in the reserved legacy-mirror namespace.
+ *  @internal Only tests write a turn this way now: an answer gets its turn together
+ *  with its place in the conversation (cinatra#7964). */
 export function appendAssistantTurn(input: AppendAssistantTurnInput): AssistantTurn {
   ensurePostgresSchema();
   if (input.id?.startsWith(RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX)) {
@@ -1558,8 +1564,8 @@ export function findAssistantTurnForAgentRun(
  * IS THIS TURN STILL RUNNING — and if not, is that a fact or an outage?
  *
  *   active   — the row is there and its status is still `running`;
- *   ended    — no run id was named, no row carries it, or the turn reached
- *              `completed`/`error`;
+ *   ended    — no run id was named, no row carries it, the turn reached
+ *              `completed`/`error`, or somebody asked it to stop (cinatra#7964);
  *   unknown  — the store could not answer at all.
  *
  * THREE answers, not two, and for the same reason the widget session predicate
@@ -1577,15 +1583,10 @@ export function findAssistantTurnForAgentRun(
  * a terminal status can no longer authorize a CMS write — even inside the
  * token's own 120 seconds.
  *
- * WHAT "ENDED" IS PRECISELY (codex round 0, MEDIUM 1). The revocation instant is
- * the terminal STATUS COMMIT, which `streamAgUiChatTurn` performs AFTER the
- * run's terminal frame has been published to the durable log — not at the frame
- * itself. So there is a short window in which a consumer has already seen
- * RUN_FINISHED and this predicate still says `active`. Nothing legitimate calls
- * in it (the producer awaits the provider stream, so the relay's last call has
- * settled before the frame exists), and it is stated here rather than papered
- * over because the alternative — writing the status before the frame — belongs
- * to the shared chat harness that also serves the cookie-session path.
+ * WHAT "ENDED" IS PRECISELY (cinatra#7964). The first of these three: the terminal
+ * STATUS COMMIT, which the run of the answer writes before it publishes RUN_FINISHED;
+ * a request to stop; and a LEASE that is over, because no server renews the turn any
+ * more. The last one is the end of a turn whose terminal status could not be written.
  *
  * NEVER THROWS.
  */
@@ -1601,7 +1602,7 @@ export function readAssistantTurnActivityByRunId(runId: unknown): AssistantTurnA
       connectionString: getPostgresConnectionString(),
       queries: [
         {
-          text: `SELECT status
+          text: `SELECT status, stop_requested_at, ${LEASE_OVER} AS lease_over
                  FROM "${schemaIdent()}"."assistant_turns"
                  WHERE run_id = $1
                  ORDER BY created_at DESC, id
@@ -1615,7 +1616,7 @@ export function readAssistantTurnActivityByRunId(runId: unknown): AssistantTurnA
     return "unknown";
   }
   if (!row) return "ended";
-  return row.status === "running" ? "active" : "ended";
+  return row.status === "running" && !row.stop_requested_at && row.lease_over !== true ? "active" : "ended";
 }
 
 /** List a thread's turns in creation order (uses the per-thread index). */
@@ -1626,7 +1627,8 @@ export function listAssistantTurns(threadId: string): AssistantTurn[] {
     connectionString: getPostgresConnectionString(),
     queries: [
       {
-        text: `SELECT id, thread_id, run_id, assistant_user_id, role, status, content, created_at, updated_at
+        text: `SELECT id, thread_id, run_id, assistant_user_id, role, status, content, created_at, updated_at,
+                      status = 'completed' AND stop_requested_at IS NOT NULL AS stopped
                FROM "${schema}"."assistant_turns"
                WHERE thread_id = $1
                ORDER BY created_at, id`,

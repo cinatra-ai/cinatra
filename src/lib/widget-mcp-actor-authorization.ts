@@ -30,9 +30,11 @@ import { readAssistantTurnActivityByRunId } from "@/lib/assistant-thread-store";
 //      capture probe and the chat resume route ask, so "the parent is dead" has
 //      one definition and this path cannot hold a laxer copy of it.
 //   2. IS THE TURN STILL RUNNING — `readAssistantTurnActivityByRunId(run)`,
-//      against the `assistant_turns` row whose status the run's terminal COMMIT
-//      writes (after the terminal frame is published, not at it — see the store
-//      predicate's own note). This is the binding the `jti` only claimed to be.
+//      against the `assistant_turns` row of the turn. The run writes a good end
+//      there BEFORE it publishes RUN_FINISHED; a RUN_ERROR is published first, and
+//      the row is closed directly after it (cinatra#7964). A request to stop and a
+//      lease that is over count as the end too — see the store predicate's own
+//      note. This is the binding the `jti` only claimed to be.
 //
 // BOTH REFUSE ON ANYTHING BUT A POSITIVE ANSWER. `unknown` — a database that
 // could not be reached, a table that is not there — refuses exactly like `dead`
@@ -73,15 +75,14 @@ import { readAssistantTurnActivityByRunId } from "@/lib/assistant-thread-store";
 //
 // AND ITS ONE DEGRADED CASE (codex round 0, MEDIUM 2). The turn's terminal
 // status is a database write. If the process dies or the store is unreachable
-// between the provider finishing and that write, the row is left `running` and
-// this predicate keeps saying `active`. The window that opens is bounded by the
-// TOKEN's own remaining life — at most 120 seconds from its mint, which happens
-// once per turn and is never refreshed — so a stale row degrades to EXACTLY the
-// pre-#2687 bound and never past it, and the parent check is unaffected, so a
-// signed-out user is still refused. A fence on the turn row's age would be
-// STRICTER than this (a turn can sit at `running` far longer than a token
-// lives), but it is not needed for the bound above and is not what this slice
-// buys, so it is not here. Recorded rather than fixed.
+// between the provider finishing and that write, the row is left `running`. Its
+// LEASE closes that window since cinatra#7964: the server of a turn renews it
+// every few seconds, and 20 seconds after the last renewal the predicate says
+// `ended`, whatever the status is. A turn without a lease (a server from before
+// that issue started it) has only the older bound, the TOKEN's own remaining life:
+// at most 120 seconds from its mint, which happens once per turn and is never
+// refreshed. The parent check does not depend on either, so a signed-out user is
+// still refused.
 // ---------------------------------------------------------------------------
 
 /**

@@ -326,6 +326,40 @@ describe("a turn that FAILS after fabricating is still marked (codex round)", ()
   });
 });
 
+describe("cinatra#7964: a tool asks before it starts", () => {
+  /** One turn whose provider lets core run a skill tool and the sandbox. */
+  const turn = async (beforeTool?: () => Promise<void>) => {
+    const ran: string[] = [];
+    const skillTool = { type: "function", name: "skill_file_read", execute: async () => void ran.push("skill") };
+    const { selectSkillDeliveryAdapter } = await import("@cinatra-ai/llm");
+    vi.mocked(selectSkillDeliveryAdapter).mockReturnValueOnce({
+      provider: "openai",
+      deliver: async () => ({ tools: [skillTool], systemContext: "", exposure: [] }),
+    } as never);
+    registerExecutionExecutorFactory(() => async () => (ran.push("sandbox"), []) as never);
+    streamBehaviour = async (input) => {
+      const tools = input.tools as { type: string; name?: string; execute?: (args: object) => Promise<unknown> }[];
+      // The provider starts the tools of the platform by itself.
+      expect(tools.filter((tool) => tool.type === "mcp")).toEqual([{ type: "mcp", name: "cinatra", serverLabel: "cinatra" }]);
+      await tools.find((tool) => tool.name === "skill_file_read")!.execute!({}).catch(() => {});
+      await (input.executionExecutor as (call: object) => Promise<unknown>)({ commands: [] }).catch(() => {});
+    };
+    await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), { ...makeArgs(vi.fn()), beforeTool });
+    return ran;
+  };
+
+  it("starts no tool when the answer has to end", async () => {
+    expect(await turn(async () => { throw new Error("assistant answer ended"); })).toEqual([]);
+  });
+
+  it("starts each tool when the answer may go on, and when nobody has to be asked", async () => {
+    const beforeTool = vi.fn(async () => {});
+    expect(await turn(beforeTool)).toEqual(["skill", "sandbox"]);
+    expect(beforeTool).toHaveBeenCalledTimes(2);
+    expect(await turn()).toEqual(["skill", "sandbox"]);
+  });
+});
+
 describe("a REAL execution stays visible in the transcript", () => {
   // The other half of render-side provenance: a genuine sandbox call must reach
   // the transcript through the tool path, or a verified turn would render

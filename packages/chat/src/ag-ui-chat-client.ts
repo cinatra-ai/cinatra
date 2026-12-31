@@ -240,6 +240,10 @@ export type StreamAssistantTurnOptions = {
      *  server mints that screen's own ref; the page claims nothing about it. */
     screenRunIds?: readonly string[];
   };
+  /** What this answer belongs to (cinatra#7964), sent as `body.answer`: the
+   *  message that will show it, and the message that it answers. The server gives
+   *  one answer per message, and one at a time in a conversation with one assistant. */
+  answer?: { messageId: string; promptMessageId?: string | null };
   resumeEndpointFor?: (runId: string) => string;
   // ----- S5 Lane B embed seams (cinatra#1221 §9.1) — ADDITIVE; every field is
   // optional and defaults to today's session behaviour so `/chat` is
@@ -428,6 +432,7 @@ export async function streamAssistantTurn(
       // when the composer has no card on screen, so an ordinary turn's body is
       // byte-identical to what it was before this field existed.
       ...(options.boundCard ? { boundCard: options.boundCard } : {}),
+      ...(options.answer ? { answer: options.answer } : {}),
     }),
     signal: options.signal,
   });
@@ -609,6 +614,8 @@ export type DriveAssistantChatTurnOptions = {
   threadId: string;
   /** The client-minted assistant bubble id (list identity in `/chat`). */
   assistantId: string;
+  /** The message that this turn answers (cinatra#7964). */
+  promptMessageId?: string | null;
   messages: AssistantTurnRequestMessage[];
   slack: boolean;
   authorUserId?: string;
@@ -719,6 +726,8 @@ export async function driveAssistantChatTurn(
         // transport hiccup cannot silently drop the person's binding and turn a
         // bound message into an unbound one.
         ...(options.boundCard ? { boundCard: options.boundCard } : {}),
+        // The retry names the SAME message, so the server never answers it twice.
+        answer: { messageId: assistantId, promptMessageId: options.promptMessageId ?? null },
         // Propagated on BOTH the initial attempt and the retry (this closure
         // is re-invoked for the retry-once path) so the producer endpoint +
         // assistant selector are never silently downgraded to the default

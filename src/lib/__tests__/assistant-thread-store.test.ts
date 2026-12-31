@@ -1883,6 +1883,19 @@ describe("readAssistantTurnActivityByRunId (#2687)", () => {
     expect(readAssistantTurnActivityByRunId("run-1")).toBe("ended");
   });
 
+  it("`ended` as soon as somebody asked the turn to stop (cinatra#7964)", () => {
+    runPostgresQueriesSync.mockReturnValue([{ rows: [{ status: "running", stop_requested_at: new Date() }] }]);
+    expect(readAssistantTurnActivityByRunId("run-1")).toBe("ended");
+  });
+
+  it("`ended` once no server renews the turn any more, also without a stored end (cinatra#7964)", () => {
+    runPostgresQueriesSync.mockReturnValue([{ rows: [{ status: "running", stop_requested_at: null, lease_over: true }] }]);
+    expect(readAssistantTurnActivityByRunId("run-1")).toBe("ended");
+    // A turn that never had a lease ends with its status only.
+    runPostgresQueriesSync.mockReturnValue([{ rows: [{ status: "running", stop_requested_at: null, lease_over: null }] }]);
+    expect(readAssistantTurnActivityByRunId("run-1")).toBe("active");
+  });
+
   it("`ended` for a run id no row carries, and for an unusable one — without a query", () => {
     runPostgresQueriesSync.mockReturnValue([{ rows: [] }]);
     expect(readAssistantTurnActivityByRunId("run-nobody-has")).toBe("ended");
@@ -1904,7 +1917,7 @@ describe("readAssistantTurnActivityByRunId (#2687)", () => {
     expect(readAssistantTurnActivityByRunId("run-1")).toBe("unknown");
   });
 
-  it("reads the newest row for the run id, and reads only its status", () => {
+  it("reads the newest row for the run id, and reads only its state", () => {
     runPostgresQueriesSync.mockReturnValue([{ rows: [{ status: "running" }] }]);
     readAssistantTurnActivityByRunId("  run-7  ");
     const call = runPostgresQueriesSync.mock.calls[0][0] as {
@@ -1936,7 +1949,6 @@ describe("a write on a chat holds only while it is still whose it was when it wa
     ["a resume", () => setAssistantThreadPauseParticipant("t1", "cinatra", false, checked), "cinatra",
       /^WITH thread AS \(SELECT id FROM "[^"]+"\."assistant_threads" WHERE CHECKED FOR UPDATE\) DELETE FROM "[^"]+"\."assistant_thread_pause_state" AS ps USING thread WHERE ps\.thread_id = thread\.id AND ps\.participant_id = \$4$/],
   ])("%s asks for the owner and the team in its own statement", (_what, write, value, statement) => {
-    // red-first-expect: is not a function
     renameAssistantThread("t0", "x", checked);
     runPostgresQueriesSync.mockClear();
     write();
