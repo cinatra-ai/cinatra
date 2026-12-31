@@ -45,6 +45,9 @@
 //
 //        exact-container id → unbound id → exact-container slug → unbound slug
 //
+//      A miss of an unbound lookup asks its exact-container twin once more:
+//      another request can have bound the thread in between (cinatra#9008).
+//
 //      Unbound-id sits BEFORE the slug lookup so #2589's id-precedence rule is
 //      preserved for unbound rows too; unbound-slug sits LAST so an EXPLICIT
 //      binding always beats the implicit alias. The unbound deps take NO

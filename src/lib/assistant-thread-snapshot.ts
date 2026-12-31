@@ -280,7 +280,7 @@ export async function getOwnedUnboundAssistantThreadBySlug(
  *   including its empty-string-is-absent reading of `team_id`/`org_id`, so a row
  *   the pure decision accepts is exactly a row this statement can repair.
  *
- * WHAT THE REPAIR DELIBERATELY CHANGES (codex round-1, MEDIUM — accepted and
+ * WHAT THE REPAIR DELIBERATELY CHANGES (accepted and
  * documented rather than papered over): once the binding is explicit, the row
  * leaves the owner-scoped alias and joins the ORDINARY, container-scoped
  * resolution namespace — where, exactly like every already-bound thread since
