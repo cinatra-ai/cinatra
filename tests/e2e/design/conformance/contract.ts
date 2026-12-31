@@ -1368,7 +1368,9 @@ async function clickUntil(
 /**
  * Open a select and pick `option` until `reacted` observes the outcome. A pick
  * can have no effect and still close the list, so each try opens a closed list
- * again; picking the same view twice changes nothing.
+ * again; picking the same view twice changes nothing. A list the step has
+ * already opened is picked from as it is: every try clicks `option`, and only
+ * a click that went through reaches `reacted`.
  */
 async function pickUntil(
   trigger: Locator,
@@ -1384,13 +1386,18 @@ async function pickUntil(
 
 /**
  * Open what `trigger` opens and go on until `opened` is shown. A trigger can
- * close what it opened, so a try clicks only while `opened` is not shown. It
- * must not be shown at the start, or the step would pass without opening it.
+ * close what it opened, so a later try clicks only while `opened` is not shown.
+ * The step must open it itself: `opened` must not be shown at the start, and no
+ * try skips the click before one has succeeded.
  */
 async function openUntil(trigger: Locator, opened: Locator): Promise<void> {
   await expect(opened).toBeHidden();
+  let clicked = false;
   await expect(async () => {
-    if (!(await opened.isVisible())) await trigger.click({ timeout: 5_000 });
+    if (!clicked || !(await opened.isVisible())) {
+      await trigger.click({ timeout: 5_000 });
+      clicked = true;
+    }
     await expect(opened).toBeVisible({ timeout: 5_000 });
   }).toPass({ timeout: 30_000 });
 }
@@ -1671,7 +1678,9 @@ function namesMarketplaceConnectorTab(url: URL): boolean {
 async function assertInstallMoreNavigates(page: Page, cta: Locator): Promise<void> {
   await expect(cta).toHaveRole("link");
   await expect(cta).toHaveAttribute("href", "/configuration/marketplace?tab=connector");
-  // A link is followed once: wait for it, never retry the navigation.
+  // A link is followed once: the page is not there yet, so wait for the link and
+  // never retry the navigation.
+  expect(namesMarketplaceConnectorTab(new URL(page.url()))).toBe(false);
   await waitForControlHydration(cta);
   await cta.click();
   await page.waitForURL((url) => namesMarketplaceConnectorTab(url), { timeout: 15_000 });
@@ -1847,7 +1856,10 @@ const CONNECTOR_GRID_DRIVER: SurfaceDriver = {
       const errorCard = root.locator(
         `${CONNECTOR_CARD_SELECTOR}[data-connector-slug="${SEEDED_CONNECTOR_ERROR_SLUG}"]`,
       );
+      // The error card shows under All too, so the sign that the filter took is
+      // that no connected card is left.
       await clickUntil(disconnectedToggle, async () => {
+        await expect(root.locator(`${CONNECTOR_CARD_SELECTOR}[data-connected]`)).toHaveCount(0, { timeout: 5_000 });
         await expect(errorCard).toBeVisible({ timeout: 5_000 });
       });
       await expect(errorCard).not.toHaveAttribute("data-connected", "");
@@ -2031,11 +2043,8 @@ const CONNECTOR_EMPTY_PANEL_DRIVER: SurfaceDriver = {
 
 async function openDetailModal(page: Page, root: Locator): Promise<Locator> {
   const dialog = page.getByRole("dialog");
-  if (!(await dialog.isVisible().catch(() => false))) {
-    await clickUntil(root.getByRole("button", { name: "More details" }), async () => {
-      await expect(dialog).toBeVisible({ timeout: 5_000 });
-    });
-  }
+  // Every check loads the page afresh, so the modal is closed and this opens it.
+  await openUntil(root.getByRole("button", { name: "More details" }), dialog);
   return dialog;
 }
 
@@ -4174,7 +4183,10 @@ const NOTIFICATIONS_LIST_DRIVER: SurfaceDriver = {
         await clickUntil(root.locator('[data-action="page-next -> paged"]'), async () => {
           await expect(prev).toBeEnabled({ timeout: 5_000 });
         });
+        // "Next" already set "paged", so the sign that "Prev" took is that page
+        // 1 is back and "Prev" is disabled again.
         await clickUntil(prev, async () => {
+          await expect(prev).toBeDisabled({ timeout: 5_000 });
           await expect(root).toHaveAttribute("data-outcome", "paged", { timeout: 2_000 });
         });
       },
@@ -5833,7 +5845,9 @@ const INSTALL_PANEL_DRIVER: SurfaceDriver = {
       run: async (_page, root) => {
         const face = await openInstallPanel(root);
         const submit = face.locator('[data-testid="extension-install-panel-submit"]');
-        // A second press would submit again, so wait and press once.
+        // A second press would submit again, so wait and press once, from a card
+        // that is not installed yet.
+        await expect(root.locator('[data-testid="extension-card-cta"][data-cta-state="installed"]')).toHaveCount(0);
         await waitForControlHydration(submit);
         await submit.click();
         // Outcome "installed": the REAL resolveMarketplaceCardCta re-derives
@@ -7684,7 +7698,9 @@ function ratifiedFloorActions(): SurfaceDriver["actions"] {
     "comment-review": {
       outcome: "annotated",
       run: async (_page, root) => {
-        // Each floor press is a decision: wait for the control, press once.
+        // Each floor press is a decision: from a floor with no outcome yet, wait
+        // for the control and press once.
+        await expect(root.locator("[data-review-outcome]")).toBeHidden();
         await waitForControlHydration(floorControl(root, "comment-review", "annotated"));
         await floorControl(root, "comment-review", "annotated").click();
         await expect(root.locator('[data-review-outcome="annotated"]')).toBeVisible();
@@ -7703,6 +7719,7 @@ function ratifiedFloorActions(): SurfaceDriver["actions"] {
     "regenerate-review": {
       outcome: "successor-gate-opened",
       run: async (_page, root) => {
+        await expect(root.locator("[data-review-outcome]")).toBeHidden();
         await waitForControlHydration(floorControl(root, "regenerate-review", "successor-gate-opened"));
         await floorControl(root, "regenerate-review", "successor-gate-opened").click();
         const notice = root.locator('[data-review-outcome="changes-requested"]');
@@ -7716,6 +7733,7 @@ function ratifiedFloorActions(): SurfaceDriver["actions"] {
     "continue-review": {
       outcome: "resolved",
       run: async (_page, root) => {
+        await expect(root.locator("[data-review-outcome]")).toBeHidden();
         await waitForControlHydration(floorControl(root, "continue-review", "resolved"));
         await floorControl(root, "continue-review", "resolved").click();
         const decided = root.locator('[data-review-outcome="decided"]');

@@ -29,9 +29,12 @@ function step(action) {
 const wanted = [
   "clickUntil",
   "openUntil",
+  "pickUntil",
+  "openDetailModal",
   "waitForControlHydration",
   "expectCardRestored",
   "assertInstallMoreNavigates",
+  "namesMarketplaceConnectorTab",
   "floorControl",
   "ratifiedFloorActions",
 ];
@@ -57,6 +60,8 @@ const instantiate = new Function(
   return {
     closePanel, openPicker, cancelInstall, submitInstall,
     openUntil: typeof openUntil === "function" ? openUntil : undefined,
+    pickUntil: typeof pickUntil === "function" ? pickUntil : undefined,
+    openDetailModal,
     installMore: (page, cta) => assertInstallMoreNavigates(page, cta),
     floor: (action, root) => ratifiedFloorActions()[action].run({}, root),
   };`,
@@ -95,6 +100,7 @@ function browser({ hydratedAt = 0, lost = 0 } = {}) {
         async toBeDisabled() {},
         async toContainText() {},
         async toHaveRole() {},
+        toBe(value) { if (actual !== value) throw new Error(`${actual} is not ${value}`); },
         async toHaveAttribute(name, value) { check((actual.attribute?.(name) ?? value) === value, `${name} is not ${value}`); },
         async toHaveCount(count) { check((actual.count?.() ?? count) === count, `the count is not ${count}`); },
       };
@@ -137,7 +143,7 @@ function installPanel(options = {}) {
   const sim = browser(options);
   let open = true;
   let listed = options.startsOpen ?? false;
-  let installed = false;
+  let installed = options.startsInstalled ?? false;
   let listedAt = 0;
   const trigger = sim.control(() => { listed = !listed; listedAt = sim.now(); }, {
     attribute: (name) => (name === "aria-expanded" ? String(listed) : undefined),
@@ -152,7 +158,13 @@ function installPanel(options = {}) {
   };
   const face = { locator: (selector) => controls[selector], count: () => (open ? 1 : 0) };
   const cta = { attribute: () => (installed ? "installed" : "install"), getByRole: () => ({}) };
-  const root = { locator: (selector) => (selector === FACE ? face : cta) };
+  const installedCard = { count: () => (installed ? 1 : 0) };
+  const root = {
+    locator(selector) {
+      if (selector === FACE) return face;
+      return selector.includes('[data-cta-state="installed"]') ? installedCard : cta;
+    },
+  };
   const page = { getByRole: () => rows };
   return {
     ...sim,
@@ -167,10 +179,11 @@ function installPanel(options = {}) {
 // no control.
 function reviewFloor(options) {
   const sim = browser(options);
-  let outcome = null;
+  let outcome = options.startsAt ?? null;
   const landed = { "comment-review": "annotated", "regenerate-review": "changes-requested", "continue-review": "decided" };
   const root = {
     locator(selector) {
+      if (selector === "[data-review-outcome]") return { shown: () => outcome !== null };
       const read = /data-review-outcome="([a-z-]+)"/.exec(selector);
       if (read) {
         return { shown: () => outcome === read[1], count: () => (outcome === read[1] ? 1 : 0), attribute: () => "requested" };
@@ -260,10 +273,144 @@ describe("the steps that click once", () => {
     expect(h.clicks).toEqual({ early: 0, ready: 1 });
   });
 
+  const HARNESS = "http://localhost/design-fixtures/conformance";
+  const TARGET = "http://localhost/configuration/marketplace?tab=connector";
+  const at = (address) => ({ url: () => address, async waitForURL() {} });
+
   it("follows the install link once, after it is ready", async () => {
     const sim = browser({ hydratedAt: 2_000 });
-    const page = { async waitForURL() {} };
-    await sim.run("installMore", null, page, sim.control());
+    await sim.run("installMore", null, at(HARNESS), sim.control());
     expect(sim.clicks).toEqual({ early: 0, ready: 1 });
+  });
+
+  // Each one-click step reads its starting state first: an outcome that is
+  // already there would otherwise be taken for the outcome of the click.
+  it("does not follow the install link from the page it leads to", async () => {
+    const sim = browser();
+    await expect(sim.run("installMore", null, at(TARGET), sim.control())).rejects.toThrow("true is not false");
+    expect(sim.clicks).toEqual({ early: 0, ready: 0 });
+  });
+
+  it("does not submit on a card that is already installed", async () => {
+    const h = installPanel({ startsInstalled: true });
+    await expect(h.step("submitInstall")).rejects.toThrow("the count is not 0");
+    expect(h.clicks).toEqual({ early: 0, ready: 0 });
+  });
+
+  it.each([
+    ["comment-review", "annotated"],
+    ["regenerate-review", "changes-requested"],
+    ["continue-review", "decided"],
+  ])("does not press %s on a floor that already shows %s", async (action, outcome) => {
+    const h = reviewFloor({ startsAt: outcome });
+    await expect(h.step(action)).rejects.toThrow("shown before the step");
+    expect(h.clicks).toEqual({ early: 0, ready: 0 });
+  });
+});
+
+// A target that nobody clicked for: hidden at the start-state reading, shown at
+// the next one.
+function selfOpening(extra = {}) {
+  let visible = false;
+  const target = {
+    shown() {
+      const now = visible;
+      visible = true;
+      return now;
+    },
+    async isVisible() {
+      return visible;
+    },
+    ...extra,
+  };
+  return target;
+}
+
+describe("the helpers that read a state before they click", () => {
+  it("openUntil clicks although the target shows itself after the start reading", async () => {
+    const sim = browser();
+    let presses = 0;
+    const trigger = sim.control(() => { presses += 1; });
+    await sim.run("openUntil", null, trigger, selfOpening());
+    expect(presses).toBe(1);
+  });
+
+  it("openUntil never passes when its click does not go through", async () => {
+    const sim = browser();
+    const trigger = sim.control(() => { throw new Error("the trigger is covered"); });
+    await expect(sim.run("openUntil", null, trigger, selfOpening())).rejects.toThrow("the trigger is covered");
+  });
+
+  // pickUntil may skip the opening, never the pick: the pick is its act.
+  // red-first-pin: pickUntil still picks from a list that is already open
+  it("pickUntil still picks from a list that is already open", async () => {
+    const sim = browser();
+    let opens = 0;
+    let picks = 0;
+    const option = { ...sim.control(() => { picks += 1; }), async isVisible() { return true; } };
+    await sim.run("pickUntil", null, sim.control(() => { opens += 1; }), option, async () => {});
+    expect({ opens, picks }).toEqual({ opens: 0, picks: 1 });
+  });
+
+  // red-first-pin: pickUntil never passes when its pick does not go through
+  it("pickUntil never passes when its pick does not go through", async () => {
+    const sim = browser();
+    const option = {
+      ...sim.control(() => { throw new Error("the option is covered"); }),
+      async isVisible() { return true; },
+    };
+    await expect(sim.run("pickUntil", null, sim.control(), option, async () => {})).rejects.toThrow("the option is covered");
+  });
+
+  it("openDetailModal fails on a modal that starts open", async () => {
+    const sim = browser();
+    const page = { getByRole: () => ({ shown: () => true, async isVisible() { return true; } }) };
+    const root = { getByRole: () => sim.control() };
+    await expect(sim.run("openDetailModal", null, page, root)).rejects.toThrow("shown before the step");
+    expect(sim.clicks).toEqual({ early: 0, ready: 0 });
+  });
+});
+
+// awaitingMount reads whether a surface is mounted and then runs the step or
+// skips the test. A skip is reported as a skip, so no step passes unrun.
+function guardedStep(mounted) {
+  const source = contract.statements
+    .find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "awaitingMount")
+    .getText(contract);
+  const code = ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  }).outputText;
+  const skip = (condition) => {
+    if (condition) throw new Error("test skipped");
+  };
+  const awaitingMount = new Function(
+    "test", "awaitedSurfaces", "pageKey", "DRAWN_SURFACES", "THEME_PACK_COOKIE", "surfaceSkipReason",
+    `${code}\nreturn awaitingMount;`,
+  )({ skip }, { async lookFor() { return mounted; } }, () => "page", new Set(), "pack", () => "reason");
+  let runs = 0;
+  const driver = awaitingMount("surface", {
+    path: "/surface",
+    present: async () => {},
+    fields: {},
+    actions: { act: { outcome: "done", run: async () => { runs += 1; } } },
+    states: {},
+  }, "reason");
+  const page = { context: () => ({ async cookies() { return []; } }) };
+  return { runs: () => runs, step: () => driver.actions.act[0].run(page, {}) };
+}
+
+describe("the guard for a surface that is not mounted yet", () => {
+  // red-first-pin: an unmounted surface is reported as skipped, never passed
+  it("an unmounted surface is reported as skipped, never passed", async () => {
+    const h = guardedStep(false);
+    await expect(h.step()).rejects.toThrow("test skipped");
+    expect(h.runs()).toBe(0);
+  });
+
+  // red-first-pin: a mounted surface runs its step
+  it("a mounted surface runs its step", async () => {
+    const h = guardedStep(true);
+    await h.step();
+    expect(h.runs()).toBe(1);
   });
 });
