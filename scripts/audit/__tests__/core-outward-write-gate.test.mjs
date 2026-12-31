@@ -2207,6 +2207,9 @@ it("64 other schemas pass, and a nested one counts only for its own fields", () 
     "declare const wide: boolean; export const s = z.object({ ...OUTSIDE, ...(wide ? { title: z.string() } : DUE_FIELD) });",
     "declare const wide: boolean; const own = (wide ? { title: z.string() } : { dueDate: z.string() }) satisfies z.ZodRawShape; export const s = z.object(own);",
     "declare const wide: boolean; const list = wide ? { title: z.string() } : { dueDate: z.string() }; export const s = z.object(list); export const t = z.object({ ...list });",
+    // A condition is no list of fields, whatever its own members are.
+    "export const make = (more?: { deadline: number }) => z.object({ title: z.string(), ...(more && { note: z.string() }) });",
+    "export const make = (more?: { name: string }) => z.object({ ...OUTSIDE, dueDate: z.string(), ...(more ? { note: z.string() } : {}) });",
     // What the outside part has is not known.
     "export const s = z.object(OUTSIDE); export const t = z.object({ ...OUTSIDE, title: z.string() });",
     "declare const picked: Pick<typeof OUTSIDE, 'title' | 'dueDate'>; export const s = z.object(picked); export const t = z.object({ ...picked });",
@@ -2221,6 +2224,9 @@ it("65 these forms of a schema are not read (stated limits)", () => {
     "const { object } = z; export const s = object({ title: z.string(), dueDate: z.string() });",
     "export const tool = { inputSchema: TASK_FIELDS };",
     "const make = () => ({ ...OUTSIDE, title: z.string(), dueDate: z.string() }); export const s = z.object(make());",
+    "const due = { dueDate: z.string() } satisfies z.ZodRawShape; const held = { due }; export const s = z.object({ title: z.string(), ...held.due });",
+    "const { due } = FIELDS; export const s = z.object({ title: z.string(), ...due });",
+    "export const s = z.object({ title: z.string(), ...FIELDS['due'] });",
     "let own: z.ZodRawShape; own = { title: z.string(), dueDate: z.string() }; export const s = z.object(own);",
     "declare const own: Record<'title' | 'dueDate', z.ZodTypeAny>; export const s = z.object(own);",
     "export const tool = { type: 'object', properties: { title: { type: 'string' }, dueDate: { type: 'string' } } };",

@@ -785,7 +785,9 @@ export function scan(repoRoot = REPO_ROOT) {
       }, [[]]);
     }
     if (ts.isConditionalExpression(value)) return [value.whenTrue, value.whenFalse].flatMap((way) => fieldNames(way, seen));
-    if (ts.isBinaryExpression(value) && LAST.includes(value.operatorToken.kind)) return [value.left, value.right].flatMap((way) => fieldNames(way, seen));
+    if (ts.isBinaryExpression(value) && LAST.includes(value.operatorToken.kind)) { // of `A && B` only B can be the list
+      return [...(EITHER.includes(value.operatorToken.kind) ? [value.left] : []), value.right].flatMap((way) => fieldNames(way, seen));
+    }
     if (ts.isCallExpression(value) && isFreeze(value.expression) && value.arguments.length) return fieldNames(value.arguments[0], seen);
     if (!ts.isIdentifier(value) && !ts.isPropertyAccessExpression(value)) return [];
     const at = declared(checker.getSymbolAtLocation(value))?.valueDeclaration;
