@@ -50,7 +50,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { emitUsageEvent } from "@cinatra-ai/metric-usage-api";
 import type { LlmUsageOperation } from "@cinatra-ai/metric-usage-api";
-import { withFinishToolAnswer } from "./finish-tool-answer";
+import { withCallFields, withFinishToolAnswer } from "./finish-tool-answer";
+import type { LlmFinishToolAnswer } from "@cinatra-ai/sdk-extensions/llm-provider-adapter-contract";
 import type {
   LlmImageResponse,
   LlmImageUsage,
@@ -334,6 +335,7 @@ type AdapterCallInput = {
   model?: string;
   logLabel?: string;
   onUsageData?: (usage: LlmUsageData) => void;
+  finishToolAnswer?: LlmFinishToolAnswer;
 };
 
 type GenerateImageInput = {
@@ -488,10 +490,10 @@ export function meterLlmProviderAdapter(
             requestedProvider: attribution?.requestedProvider ?? null,
             effectiveProvider: attribution?.effectiveProvider ?? null,
           });
-          callerOnUsageData?.(usage);
+          callerOnUsageData?.call(input, usage);
         };
         return Reflect.apply(value, target, [
-          { ...withFinishToolAnswer(target, input), onUsageData },
+          withCallFields(withFinishToolAnswer(target, input), { onUsageData }),
         ]) as Promise<void>;
       });
     }

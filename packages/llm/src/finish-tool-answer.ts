@@ -18,10 +18,43 @@ const finishToolAnswer: LlmFinishToolAnswer = (tool, result) => {
   return { answer: [{ type: "text", text }], message: [] };
 };
 
+/**
+ * The input of the caller with the fields that core adds to one call. The input may be an
+ * object of a class: a spread would lose what its prototype gives and what is not
+ * enumerable. Here each of these fields still reads as on the input: a getter runs only
+ * when the connector reads it, and getters and functions run on the input itself. What a
+ * connector writes stays with the call; the input of the caller is not changed.
+ */
+export function withCallFields<I extends object>(input: I, added: Partial<I>): I {
+  const call = Object.create(Object.getPrototypeOf(input), Object.getOwnPropertyDescriptors(added)) as I;
+  const read = (key: PropertyKey): unknown => {
+    const value: unknown = Reflect.get(input, key);
+    return typeof value === "function" ? value.bind(input) : value;
+  };
+  for (let from: object | null = input; from && from !== Object.prototype; from = Object.getPrototypeOf(from)) {
+    for (const key of Reflect.ownKeys(from)) {
+      if (key === "constructor" || Object.hasOwn(call, key)) continue;
+      const field = Reflect.getOwnPropertyDescriptor(from, key);
+      const isValue = field !== undefined && "value" in field;
+      Object.defineProperty(call, key, {
+        configurable: true,
+        enumerable: from === input && field?.enumerable === true,
+        ...(isValue
+          ? { value: read(key), writable: true }
+          : {
+              get: () => read(key),
+              set: (value: unknown) => void Object.defineProperty(call, key, { value, writable: true }),
+            }),
+      });
+    }
+  }
+  return call;
+}
+
 /** The very same input for an adapter that states no file forms: it keeps its own way. */
-export function withFinishToolAnswer<I extends object>(
+export function withFinishToolAnswer<I extends { finishToolAnswer?: LlmFinishToolAnswer }>(
   adapter: Pick<LlmProviderAdapter, "toolAnswerInput">,
   input: I,
 ): I {
-  return adapter.toolAnswerInput ? { ...input, finishToolAnswer } : input;
+  return adapter.toolAnswerInput ? withCallFields<I>(input, { finishToolAnswer } as Partial<I>) : input;
 }

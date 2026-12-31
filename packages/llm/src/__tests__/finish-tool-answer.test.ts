@@ -2,6 +2,7 @@
 // through the wrapper that every adapter of the registry gets.
 // red-first-pin: for generate changes nothing for a connector that states no file forms
 // red-first-pin: for stream changes nothing for a connector that states no file forms
+// red-first-pin: for generate hands an input of a class to a connector that states none with every field
 // red-first-pin: generateWithFileInput takes no tools and gets the input of the caller
 // red-first-pin: generateFromMediaFile takes no tools and gets the input of the caller
 import { describe, expect, it } from "vitest";
@@ -30,6 +31,40 @@ async function seenBy(road: Road | (typeof NO_TOOLS)[number], input: Input, tool
   return seen[0];
 }
 
+/** The same tool, with a list of every look at it. */
+function watched(tool: LlmTool): { tool: LlmTool; looks: string[] } {
+  const looks: string[] = [];
+  const look = (what: string) => looks.push(what);
+  return {
+    looks,
+    tool: new Proxy(tool, {
+      // A getter runs on the tool itself, which may have private fields.
+      get: (target, key) => (look(`get ${String(key)}`), Reflect.get(target, key)),
+      has: (target, key) => (look(`has ${String(key)}`), Reflect.has(target, key)),
+      ownKeys: (target) => (look("keys"), Reflect.ownKeys(target)),
+      getOwnPropertyDescriptor: (target, key) => (look(`field ${String(key)}`), Reflect.getOwnPropertyDescriptor(target, key)),
+      getPrototypeOf: (target) => (look("prototype"), Reflect.getPrototypeOf(target)),
+    }),
+  };
+}
+
+/** An input as an object of a class: what the adapter reads is not a field of its own. */
+class InputOfClass {
+  readonly #text = "from a private field";
+  reduced: unknown[] = [];
+  usage: unknown[] = [];
+  readonly tools: LlmTool[];
+  constructor(tools: LlmTool[]) {
+    this.tools = tools;
+    Object.defineProperty(this, "logLabel", { value: "not enumerable", enumerable: false });
+  }
+  get prompt() { return this.#text; }
+  get system() { return `system ${this.#text}`; }
+  get maxSteps(): number { throw new Error("read too early"); }
+  onToolsReduced(reduction: unknown) { this.reduced.push(this.#text, reduction); }
+  onUsageData(usage: unknown) { this.usage.push(this.#text, usage); }
+}
+
 /** Runs the first tool as a connector does: `execute`, then the function of the call. */
 async function answerOf(road: Road, tool: LlmTool) {
   const given = await seenBy(road, { tools: [tool] }, FORMS);
@@ -46,7 +81,7 @@ const plain = (value: unknown): LlmTool => ({
 });
 
 describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => {
-  it("leaves each tool the same object, and reads no field of it before the call", async () => {
+  it("leaves each tool the same object, and gives the call the function and nothing else", async () => {
     class Tool {
       readonly #result = { done: true };
       get name() { return "of a class"; }
@@ -74,6 +109,57 @@ describe.each(ROADS)("the answer of a tool, finished by core for %s", (road) => 
     // The input of the caller stays as it was: it may go to another adapter next.
     expect(Object.keys(input)).toEqual(["tools", "signal", "model", "maxSteps"]);
     expect(await answerOf(road, ofClass)).toEqual({ answer: [{ type: "text", text: '{"done":true}' }], message: [] });
+  });
+
+  it.each<[string, () => LlmTool]>([
+    ["a function tool", () => plain({ a: 1 })],
+    ["a frozen tool", () => Object.freeze(plain(1))],
+    ["a search", () => ({ type: "web_search" })],
+    ["a shell", () => ({ type: "shell", skills: [], execute: async () => [] })],
+  ])("looks at no field of %s before the connector has the tools", async (_what, make) => {
+    const { tool, looks } = watched(make());
+    const given = await seenBy(road, { tools: [tool] }, FORMS);
+    expect(looks).toEqual([]);
+    expect(given.finishToolAnswer).toBeTypeOf("function");
+    // The list does record a look.
+    void given.tools[0].type;
+    expect(looks).toEqual(["get type"]);
+  });
+
+  it.each([
+    ["that states its file forms", FORMS],
+    ["that states none", undefined],
+  ])("hands an input of a class to a connector %s with every field", async (_which, forms) => {
+    const tools = [plain(1)];
+    const input = new InputOfClass(tools);
+    const given = await seenBy(road, input as unknown as Input, forms);
+    expect(given.prompt).toBe("from a private field");
+    expect(given.system).toBe("system from a private field");
+    expect(given.tools).toBe(tools);
+    expect(given.logLabel).toBe("not enumerable");
+    expect(given).toBeInstanceOf(InputOfClass);
+    expect(given.constructor).toBe(InputOfClass);
+    // A getter runs when the connector reads it, not before.
+    expect("maxSteps" in given).toBe(true);
+    expect(() => given.maxSteps).toThrow("read too early");
+    // A method of the input runs on the input.
+    (given.onToolsReduced as (reduction: unknown) => void)("less");
+    expect(input.reduced).toEqual(["from a private field", "less"]);
+    expect(typeof given.finishToolAnswer).toBe(forms ? "function" : "undefined");
+  });
+
+  it("keeps what a connector writes with the call, also over a getter and on a frozen input", async () => {
+    const input = Object.freeze(new InputOfClass([plain(1)]));
+    const given = await seenBy(road, input as unknown as Input, FORMS);
+    expect(given.finishToolAnswer).toBeTypeOf("function");
+    given.prompt = "changed";
+    given.tools = [];
+    expect(given.prompt).toBe("changed");
+    expect(given.tools).toEqual([]);
+    expect(input.prompt).toBe("from a private field");
+    expect(input.tools).toHaveLength(1);
+    // A connector that copies the call keeps the function and the caller's own fields.
+    expect({ ...given }).toMatchObject({ tools: [], reduced: [], finishToolAnswer: expect.any(Function) });
   });
 
   it.each([
@@ -134,4 +220,12 @@ it.each(NO_TOOLS)("%s takes no tools and gets the input of the caller", async (m
   const input = { system: "Be brief", model: "m-2" } as unknown as Input;
   expect(await seenBy(method, input, FORMS)).toBe(input);
   expect(input).toEqual({ system: "Be brief", model: "m-2" });
+});
+
+it("the usage report of a stream runs the report of the caller on the input of the caller", async () => {
+  const input = new InputOfClass([]);
+  const given = await seenBy("stream", input as unknown as Input, undefined);
+  const usage = { inputTokens: 1, outputTokens: 2, totalTokens: 3 };
+  expect(() => (given.onUsageData as (usage: unknown) => void)(usage)).not.toThrow();
+  expect(input.usage).toEqual(["from a private field", usage]);
 });
