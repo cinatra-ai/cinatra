@@ -1197,11 +1197,6 @@
     ],
     [
       "exports",
-      "packages/objects/src/classifier-signals.ts",
-      "stripChatMessagesForClassifier"
-    ],
-    [
-      "exports",
       "packages/objects/src/connector-ref.ts",
       "applyConnectorRefVerification"
     ],
@@ -3407,11 +3402,6 @@
     ],
     [
       "files",
-      "src/lib/assistant-webhook.ts",
-      "assistant-webhook.ts"
-    ],
-    [
-      "files",
       "src/lib/blog-system-provider.ts",
       "blog-system-provider.ts"
     ],
@@ -3529,6 +3519,16 @@
       "types",
       "packages/mcp-server/src/runtime-server.ts",
       "NavigationTarget"
+    ],
+    [
+      "types",
+      "packages/webhooks/src/schema.ts",
+      "WebhookIdempotencyRow"
+    ],
+    [
+      "types",
+      "packages/webhooks/src/schema.ts",
+      "WebhookSecretBindingRow"
     ],
     [
       "types",
