@@ -1,8 +1,7 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import { createAgUiSinkAdapter } from "@/lib/assistant-runtime/ag-ui-sink-adapter";
-import { classifyAssistantRuntimeError } from "@/lib/assistant-runtime/ports";
+import { type AnswerProducer, LOG_EVENT_MS, runAnswer, streamFailed } from "@/lib/assistant-runtime/answer-run";
 import {
   appendAssistantTurn,
   bindThreadContainerIfUnbound,
@@ -10,16 +9,13 @@ import {
   freezeAssistantThreadAssignmentScopeIfAbsent,
   getAssistantThread,
   touchAssistantThread,
-  updateAssistantTurn,
   type ThreadContainer,
 } from "@/lib/assistant-thread-store";
 import {
   isActorTeamMemberForChat,
   readChatThreadOwnershipById,
 } from "@/lib/chat-thread-store";
-import { xaddRunEvent, expireRunStream } from "@cinatra-ai/a2a";
 import { subscribeToAgUiEventsWithId } from "@cinatra-ai/agent-ui-protocol/server";
-import type { AgUiEvent } from "@cinatra-ai/agent-ui-protocol";
 import { WIDGET_CHAT_RESUME_TOKEN_HEADER } from "@/lib/widget-chat-resume-token";
 
 // ---------------------------------------------------------------------------
@@ -47,23 +43,9 @@ import { WIDGET_CHAT_RESUME_TOKEN_HEADER } from "@/lib/widget-chat-resume-token"
 
 const KEEPALIVE_MS = 15_000;
 
-/** ChatStreamSink-shaped producer: drives the assistant turn, emitting bespoke
- *  sink events (`text` / `thinking_*` / `tool_*` / `citations` / `error` /
- *  `done`) that the AG-UI adapter translates. Resolves when the turn is done;
- *  the harness calls `ensureTerminal()` for producers that return without a
- *  `done` event, and surfaces a throw as a terminal RUN_ERROR. */
-export type AgUiChatRunProducer = (
-  send: (event: string, data: unknown) => void,
-  signal: AbortSignal,
-  /**
-   * The DURABLE identity of the turn the harness just bound (cinatra#2240) —
-   * the `assistant_turns` row id plus the freshly-minted AG-UI run id. Handed
-   * to the producer so the assistant runtime can key its per-turn
-   * skill-delivery record to the same row the resume/authorization paths use,
-   * instead of the runtime inventing a second identity nothing else knows.
-   */
-  turnIdentity: { turnId: string; runId: string },
-) => Promise<void>;
+/** The pause before a reading of the log that ended too early goes on. */
+const READ_AGAIN_MS = 1_000;
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** The answer to a refused start, unless the caller gives another one. */
 const FORBIDDEN = { status: 403, error: "Forbidden" };
@@ -141,23 +123,12 @@ export function authorizeThreadForTurn(params: {
   return { ok: true, mirrorOrgId: sessionOrgId, needsStructuredRow: true };
 }
 
-/** Publish one AG-UI event to the durable log. FAIL-LOUD (unlike the
- *  best-effort publishAgUiEvent): the log IS the wire here — a lost append
- *  would strand every subscriber without a terminal frame, so the adapter
- *  surfaces the failure instead of swallowing it. */
-async function publishToRunLog(runId: string, event: AgUiEvent): Promise<void> {
-  await xaddRunEvent(runId, {
-    channel: "ag-ui",
-    ...(event as unknown as Record<string, unknown>),
-  });
-}
-
 /**
  * Stream one assistant turn over the unified AG-UI wire. Binds the thread's
- * structured row (TOCTOU-safe), appends the `assistant_turns` row, drives
- * `runProducer` through the bespoke→AG-UI adapter into the durable Redis-Streams
- * log, and streams THE LOG back as SSE (each frame carrying the Redis entry id
- * as the S1 resume cursor). Returns the streaming Response.
+ * structured row (TOCTOU-safe), appends the `assistant_turns` row, lets
+ * `runAnswer` drive `runProducer` into the durable Redis-Streams log and store
+ * the end of the answer, and streams THE LOG back as SSE (each frame carrying
+ * the Redis entry id as the S1 resume cursor). Returns the streaming Response.
  *
  * Every caller has already validated the body and authorized `threadId`
  * (`authorizeThreadForTurn`) against the persisted ownership axes.
@@ -190,7 +161,7 @@ export async function streamAgUiChatTurn(params: {
   /** Resolved caller identity (owner claim + create-race reauthorization). */
   userId: string;
   isAdmin: boolean;
-  runProducer: AgUiChatRunProducer;
+  runProducer: AnswerProducer;
   /**
    * OPTIONAL resume-credential mint (S5 broker-auth widget path, cinatra#1221).
    * Given the freshly-minted `runId`, returns a DISTINCT run-bound resume token
@@ -335,75 +306,28 @@ export async function streamAgUiChatTurn(params: {
     }
   }
 
-  // Aborted when the client disconnects (stream cancel / request abort) so the
-  // in-flight run stops consuming work (#503 — legacy-parity lifecycle), and
-  // when the durable wire breaks (publish failure).
-  const runAbort = new AbortController();
-  // Aborts the log-tail subscription when the wire breaks — without this a
-  // mid-run publish failure would leave the tail waiting on a terminal frame
-  // that can never arrive (until the subscriber's inactivity timeout).
+  // The run stores the end of its answer itself (cinatra#7964). This response only
+  // reads the log. It also tells the run that its page went away, so that the
+  // in-flight work stops (#503 — legacy-parity lifecycle).
+  const run = runAnswer({ threadId, turnId: turn.id, runId, produce: runProducer });
+  // Ends the reading of the log.
   const tailAbort = new AbortController();
-  // An ALREADY-aborted request signal fires no further events — check first.
-  if (request.signal.aborted) tailAbort.abort();
-  request.signal.addEventListener("abort", () => tailAbort.abort(), { once: true });
-  let publishFailure: unknown = null;
-
-  const adapter = createAgUiSinkAdapter({
-    runId,
-    threadId,
-    publish: (event) => publishToRunLog(runId, event),
-    onPublishFailure: (err) => {
-      // The durable log IS the wire — a lost append strands every subscriber.
-      // Stop the runtime (don't burn work onto a dead wire) and release the
-      // tail immediately; the finalizer below delivers a synthetic terminal to
-      // THIS consumer.
-      publishFailure = err;
-      runAbort.abort(new Error("assistant chat durable publish failed"));
-      tailAbort.abort();
-    },
-  });
-
-  // Drive the producer concurrently with the log-tail below. The durable log
-  // decouples production from delivery; this promise owns the terminal
-  // guarantee. NEVER rejects (publish failures land in `publishFailure`).
-  const runPromise = (async () => {
-    adapter.start();
-    try {
-      await runProducer(adapter.send, runAbort.signal, { turnId: turn.id, runId });
-      adapter.ensureTerminal();
-    } catch (err) {
-      // S5 (cinatra#2390): a producer throw — including skill-delivery /
-      // provider failures raised BEFORE the runtime's own stream handling —
-      // is CLASSIFIED into a stable code + sanitized actionable copy, never
-      // forwarded raw.
-      const classified = classifyAssistantRuntimeError(err);
-      adapter.ensureTerminal(classified.message, classified.code);
-      console.error(
-        `[assistants/chat] runProducer threw (classified ${classified.code}):`,
-        err,
-      );
-    }
-    await adapter.drain().catch((err) => {
-      publishFailure = publishFailure ?? err;
-    });
-  })();
+  const tail = tailAbort.signal;
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
-      let closed = false;
-      const keepalive = setInterval(() => {
-        if (closed) return;
+      const say = (frame: string): void => {
         try {
-          controller.enqueue(encoder.encode(": keepalive\n\n"));
+          controller.enqueue(encoder.encode(frame));
         } catch {
-          // Torn down — the next tick is a no-op.
+          // The consumer went away; cancel()/onAbort tell the run.
         }
-      }, KEEPALIVE_MS);
+      };
+      const keepalive = setInterval(() => say(": keepalive\n\n"), KEEPALIVE_MS);
 
       const finish = (): void => {
-        if (closed) return;
-        closed = true;
+        tailAbort.abort();
         clearInterval(keepalive);
         try {
           controller.close();
@@ -415,83 +339,57 @@ export async function streamAgUiChatTurn(params: {
       const onAbort = (): void => {
         // The request went away without the stream's cancel() firing — stop
         // the run too (never rely on cancel() alone; #503 parity).
-        runAbort.abort(new Error("assistant chat request aborted"));
+        run.abort(new Error("assistant chat request aborted"));
         finish();
       };
       if (request.signal.aborted) onAbort();
       request.signal.addEventListener("abort", onAbort, { once: true });
 
-      try {
-        // Tail the durable log from the start of the stream — production and
-        // delivery are decoupled, so a subscriber starting after the first
-        // appends still replays the full turn. Frames carry the Redis entry
-        // id as SSE `id:` (the S1 resume cursor).
-        for await (const { id, event } of subscribeToAgUiEventsWithId(runId, {
-          signal: tailAbort.signal,
-        })) {
-          if (closed) break;
-          const frame = id
-            ? `id: ${id}\ndata: ${JSON.stringify(event)}\n\n`
-            : `data: ${JSON.stringify(event)}\n\n`;
+      let events = 0;
+      let sawEnd = false;
+      // Tail the durable log from the start of the stream — production and
+      // delivery are decoupled, so a subscriber starting after the first
+      // appends still replays the full turn. Frames carry the Redis entry
+      // id as SSE `id:` (the S1 resume cursor). A reading that breaks, or that
+      // ends because the assistant is silent for minutes, goes on after its
+      // last event.
+      const reading = (async () => {
+        for (let fromId: string | undefined; !tail.aborted && !sawEnd; ) {
           try {
-            controller.enqueue(encoder.encode(frame));
-          } catch {
-            break; // consumer went away; cancel()/onAbort abort the run
+            for await (const { id, event } of subscribeToAgUiEventsWithId(runId, { signal: tail, fromId })) {
+              say(`${id ? `id: ${id}\n` : ""}data: ${JSON.stringify(event)}\n\n`);
+              events += 1;
+              if (id) fromId = id;
+              sawEnd = event.type === "RUN_FINISHED" || event.type === "RUN_ERROR";
+            }
+          } catch (err) {
+            console.error(
+              `[assistants/chat] SSE transport error for run ${runId}:`,
+              err instanceof Error ? err.message : err,
+            );
           }
-          // subscribeToAgUiEventsWithId returns after a terminal event.
+          if (!sawEnd) await pause(READ_AGAIN_MS);
         }
-      } catch (err) {
-        console.error(
-          `[assistants/chat] SSE transport error for run ${runId}:`,
-          err instanceof Error ? err.message : err,
-        );
-      }
+      })();
 
-      // Finalize: the run promise owns terminal-exactly-once (it never
-      // rejects); reflect its outcome on the turn row and TTL the run stream
-      // (terminal replay window, per the S1 contract).
-      try {
-        await runPromise;
-        if (publishFailure !== null) {
-          // The wire broke — the log may be missing the terminal frame, so
-          // deliver one directly to THIS consumer before closing (a resume
-          // would see an incomplete log).
-          console.error(`[assistants/chat] durable publish failed for run ${runId}:`, publishFailure);
-          updateAssistantTurn(turn.id, { status: "error" });
-          try {
-            const synthetic: AgUiEvent = {
-              type: "RUN_ERROR",
-              threadId,
-              runId,
-              message: "The assistant stream failed. Please try again.",
-              timestamp: Date.now(),
-            };
-            controller.enqueue(encoder.encode(`data: ${JSON.stringify(synthetic)}\n\n`));
-          } catch {
-            /* consumer already gone */
-          }
-        } else {
-          // Persist the durable per-turn content (cinatra#1037 P5.6 drop-history
-          // PR1 EXPAND) alongside the terminal status, so a NEW conversation's
-          // assistant turn survives in Postgres — not only in the bounded/lossy
-          // Redis AG-UI log. `null` (an empty turn) leaves content untouched.
-          const durable = adapter.durableContent();
-          updateAssistantTurn(turn.id, {
-            status: adapter.outcome === "error" ? "error" : "completed",
-            ...(durable !== null ? { content: durable } : {}),
-          });
-        }
-      } finally {
-        request.signal.removeEventListener("abort", onAbort);
-        await expireRunStream(runId).catch(() => {});
-        finish();
+      // A page that saw the end finds it stored, so the response closes after both.
+      const { logComplete } = await run.ended;
+      // The rest of the log is on its way, however long it is. A reading without a
+      // word for this time is broken: the page then reads the log itself.
+      for (let before = -1; logComplete && events > before && !sawEnd && !tail.aborted; ) {
+        before = events;
+        await Promise.race([reading, pause(LOG_EVENT_MS)]);
       }
+      // The log broke and has no end, so THIS consumer gets one directly.
+      if (!logComplete && !sawEnd && !tail.aborted) say(`data: ${JSON.stringify(streamFailed(threadId, runId))}\n\n`);
+      request.signal.removeEventListener("abort", onAbort);
+      finish();
     },
     cancel(reason) {
       // Client went away (refresh / navigation / stop). Abort the run so it
       // stops promptly instead of burning metered work unheard — byte-parity
       // with the legacy POST /api/chat lifecycle (#503).
-      runAbort.abort(reason instanceof Error ? reason : new Error("assistant chat stream cancelled"));
+      run.abort(reason instanceof Error ? reason : new Error("assistant chat stream cancelled"));
       tailAbort.abort();
     },
   });
