@@ -806,23 +806,25 @@ ON CONFLICT (thread_id, participant_id) DO NOTHING`,
   return queries;
 }
 
+/** The thread is still whose it was when the caller checked it (cinatra#7807); absent or
+ *  changed, it is not found and nothing is written. $1 thread, $2 owner, $3 team. */
+export const STILL_AS_CHECKED = `id = $1 AND owner_user_id IS NOT DISTINCT FROM $2::text AND team_id IS NOT DISTINCT FROM $3::text`;
+
 /**
- * AUTHORITATIVE single-thread structured delete (cinatra#1037 P5.6 PR2 CUTOVER
- * step 4): removes the structured row (and its assistant_turns via FK cascade)
- * UNCONDITIONALLY by id. The prior EXISTS(chat_threads) guard is GONE — a
- * post-cutover thread has NO chat_threads row, so the guard would have made the
- * delete a silent no-op. The legacy chat_threads DELETE that runs alongside this
- * in deleteChatThreadFromDatabase is now pure best-effort cleanup.
+ * AUTHORITATIVE single-thread structured delete: removes the structured row, and its
+ * assistant_turns via FK cascade, while the thread is still whose it was when the caller
+ * checked it. It never asks for a chat_threads row: a thread has none since the cutover.
  */
 export function buildAssistantThreadMirrorDeleteQuery(
   schemaName: string,
   threadId: string,
+  checked: { ownerUserId: string | null; teamId: string | null },
 ): { text: string; values: unknown[] } {
   const schema = schemaName.replaceAll('"', '""');
   return {
     text: `DELETE FROM "${schema}"."assistant_threads"
-WHERE id = $1`,
-    values: [threadId],
+WHERE ${STILL_AS_CHECKED}`,
+    values: [threadId, checked.ownerUserId, checked.teamId],
   };
 }
 
