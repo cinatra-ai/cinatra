@@ -317,18 +317,18 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   },
   "agent_source_list": {
     description:
-      "Exploration tool — use before starting the source-authoring pipeline. Lists all agent definition files (cinatra/oas.json) in the extension source directory. Returns items[], total, warnings[]. Each item includes path, packageName, packageVersion, name, description, and shadowed (null, or { by, note } when another directory with the same slug is the one agent_source_read selects). A source directory that is not at <vendor>/<slug>/cinatra/oas.json (an agent.json, or a flat <slug>/ directory) is not listed; its warnings[] entry names the directory, the file found and the exact place the definition must be.",
+      "Exploration tool — use before starting the source-authoring pipeline. Lists the agent definition files (cinatra/oas.json) in the extension source directory that the caller may see. Returns items[], total, warnings[]. Each item includes path, packageName, packageVersion, name, description, and shadowed (null, or { by, note } when another listed directory with the same slug comes first; read either one by its full package name). A source directory that is not at <vendor>/<slug>/cinatra/oas.json (an agent.json, or a flat <slug>/ directory) is not listed; its warnings[] entry names the directory, the file found and the exact place the definition must be.",
     inputSchema: z.object({}),
     annotations: { title: "List agent source files", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_source_read": {
     description:
-      "Exploration tool — use before agent_source_write to inspect the current definition. Reads the OAS Flow file <vendor>/<packageSlug>/cinatra/oas.json from the extension source directory, in the operator's own vendor directory first, then in cinatra-ai. Only cinatra/oas.json is read: when the first directory that holds a definition file for the slug has only an old-layout file (cinatra/agent.json or agent.json), the call returns an error that names that file and the exact place to move it. Returns the parsed content and file path.",
+      "Exploration tool — use before agent_source_write to inspect the current definition. Reads the OAS Flow file <vendor>/<packageSlug>/cinatra/oas.json from the extension source directory. A short name stands for the package of that name in the operator's own vendor directory or in cinatra-ai; when the caller may see both, the call asks for the full package name. Only cinatra/oas.json is read: when the directory of the package has only an old-layout file (cinatra/agent.json or agent.json), the call returns an error that names that file and the exact place to move it. Returns the parsed content and file path.",
     inputSchema: z.object({
       packageSlug: z
         .string()
         .describe(
-          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-outreach'). Must not contain path separators.",
+          "The name of the package directory under `extensions/<instance namespace>/` (e.g. 'email-outreach'), or the full package name `@vendor/name`.",
         ),
     }),
     annotations: { title: "Read an agent source file", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -419,7 +419,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         .string()
         .optional()
         .describe(
-          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-test-delivery-agent'). When provided without `content`, validate auto-loads the on-disk oas.json. Must not contain path separators.",
+          "The name of the package directory under `extensions/<instance namespace>/` (e.g. 'email-test-delivery-agent'). When provided without `content`, validate auto-loads the on-disk oas.json. Also takes the full package name `@vendor/name`.",
         ),
     }),
     annotations: { title: "Validate an agent definition", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -679,7 +679,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
           .string()
           .optional()
           .describe(
-            "Package directory name under `extensions/<instance namespace>/<packageSlug>/`. Mutually exclusive with content.",
+            "The name of the package directory under `extensions/<instance namespace>/`, or the full package name `@vendor/name`. Mutually exclusive with content.",
           ),
         content: z
           .string()

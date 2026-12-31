@@ -6,7 +6,9 @@ import "server-only";
 // path-safety guard CALLS live both here (helper definitions) and at every
 // join site in handlers.ts; only the definitions moved.
 
+import { lstatSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { resolveDevExtensionSourceRoot } from "../agent-runtime-mount";
 import { findAgentDefinition } from "../agent-definition-order";
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
@@ -119,7 +121,7 @@ export function resolveAgentOasPathForRead(packageSlug: string): AgentOasRead | 
  * directory is looked at only to name an old definition file in it.
  */
 export function resolveAgentOasPathForPackage(packageName: string): AgentOasRead | { error: string } | null {
-  const [, vendor, name] = /^@([^/]+)\/([^/]+)$/.exec(packageName) ?? [];
+  const [, vendor, name] = FULL_NAME.exec(packageName) ?? [];
   return isSafePathSegment(vendor) ? definitionUnder(() => [vendor], name) : null;
 }
 
@@ -131,9 +133,69 @@ function definitionUnder(vendors: () => string[], packageSlug: string): AgentOas
     vendors: vendors(),
     slug: packageSlug,
   });
-  if (!found) return null;
+  return found && asRead(found);
+}
+
+function asRead(found: NonNullable<ReturnType<typeof findAgentDefinition>>): AgentOasRead | { error: string } {
   if (found.kind === "old") return { error: found.message };
   return { path: found.path, relPath: relative(process.cwd(), found.path), rootDir: found.rootDir };
+}
+
+const FULL_NAME = /^@([^/]+)\/([^/]+)$/;
+
+/** Whether this is neither a short name nor a full package name, `@vendor/name`. */
+export function isInvalidSourceName(name: string): boolean {
+  if (name.includes("..") || name.includes("\\")) return true;
+  const full = FULL_NAME.exec(name);
+  return full ? !isSafePathSegment(full[1]) || !isSafePathSegment(full[2]) : name.includes("/");
+}
+
+/** A package.json in the folder names the package the folder stands for. */
+export function manifestNamesPackage(dir: string, packageName: string): boolean {
+  const manifest = join(dir, "package.json");
+  try {
+    if (!lstatSync(manifest, { throwIfNoEntry: false })) return true;
+    return (JSON.parse(readFileSync(manifest, "utf8")) as { name?: unknown } | null)?.name === packageName;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The definition of the package a caller names, for a caller who may see its
+ * source (`readSourceAccess`). A short name stands for the package of that name
+ * of each vendor the readers walk; when the caller may see several of them, the
+ * answer asks for the full name. `null` when there is none the caller may see.
+ */
+export async function resolveAgentSourceAsCaller(
+  actor: PrimitiveActorContext | undefined, name: string,
+): Promise<AgentOasRead | { error: string } | null> {
+  const isFullName = name.includes("/");
+  if (!isFullName && !isSafePathSegment(name)) return null;
+  const root = resolveDevExtensionSourceRoot();
+  const packageNames = isFullName ? [name] : safeVendorSegmentsForRead().map((vendor) => `@${vendor}/${name}`);
+  const found = packageNames.flatMap((packageName) => {
+    const [, vendor, slug] = FULL_NAME.exec(packageName)!;
+    const dir = join(root, vendor, slug);
+    const definition = findAgentDefinition({ root, vendors: [vendor], slug });
+    // An old file in the flat directory belongs to no vendor's package.
+    if (!definition || (definition.kind === "old" && definition.found !== join(dir, "cinatra", "agent.json"))) return [];
+    return [{ packageName, dir, source: asRead(definition) }];
+  });
+
+  const { readSourceAccess } = await import("../agent-version-access");
+  const { writesSources, answers } = await readSourceAccess(actor, found.map((f) => f.packageName), { named: true });
+  // The flat directory has no package name, so it is for those who may write every source.
+  if (!found.length) return writesSources && !isFullName ? resolveAgentOasPathForRead(name) : null;
+  // The agent of a package answers only for a folder that holds this package.
+  const own = found.filter((f) => writesSources || manifestNamesPackage(f.dir, f.packageName));
+  const visible = own.filter((f) => answers.get(f.packageName) === "allowed");
+  if (visible.length > 1) {
+    return { error: `Several packages have the name ${name}. Use the full package name: ${visible.map((f) => f.packageName).join(" or ")}.` };
+  }
+  if (visible.length) return visible[0].source;
+  const refusal = own.map((f) => answers.get(f.packageName)).find((answer) => typeof answer === "object");
+  return refusal ?? null;
 }
 
 // Resolves the on-disk directory that contains the agent (for sibling reads

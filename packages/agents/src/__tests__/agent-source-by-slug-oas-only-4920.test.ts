@@ -189,8 +189,11 @@ vi.mock("@/lib/authz", () => ({
     reason = "denied";
   },
 }));
-// Who may export is decided elsewhere; here every agent may be read.
+// Who may read is decided elsewhere; here every agent and every source may be read.
 vi.mock("../agent-version-access", () => ({
+  readSourceAccess: async (_actor: unknown, names: string[]) => ({
+    writesSources: true, answers: new Map(names.map((name) => [name, "allowed"])),
+  }),
   readAgentAsCaller: async (_actor: unknown, id: string) => ({ done: await mockReadAgentTemplateById(id) }),
 }));
 vi.mock("../auth-policy", () => ({
@@ -291,6 +294,17 @@ function run(name: string, input: Record<string, unknown>): Promise<Result> {
     mode: "deterministic",
   }) as Promise<Result>;
 }
+
+/** The tools that ask for the full name when the caller may see a package of both vendors. */
+const ASKS_FOR_FULL_NAME = ["agent_source_read", "agent_source_validate", "agent_source_review"];
+/** Both vendors have the slug: the call for the operator's package. */
+async function runForOperator(h: Handler): Promise<Result> {
+  if (!ASKS_FOR_FULL_NAME.includes(h.name)) return run(h.name, h.input);
+  expect(h.texts(await run(h.name, h.input))).toEqual([bothVendorsMessage(SLUG)]);
+  return run(h.name, { ...h.input, packageSlug: `@${OPERATOR}/${SLUG}` });
+}
+const bothVendorsMessage = (slug: string) =>
+  `Several packages have the name ${slug}. Use the full package name: @${OPERATOR}/${slug} or @${FIRST_PARTY}/${slug}.`;
 
 type Handler = {
   name: string;
@@ -480,8 +494,8 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
 
       // Two vendors: the operator's directory is the first candidate, the
       // first-party one the second. The first directory that holds ANY
-      // definition file decides, as on main (where the first match wins), with
-      // an old-layout match turned into the migration error.
+      // definition file decides, with an old-layout match turned into the
+      // migration error. The tools that read a source ask for the full name.
       describe("two vendors", () => {
         beforeEach(() => {
           identity.vendor = OPERATOR;
@@ -490,7 +504,7 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
         it("operator old-layout + first-party canonical: the operator's migration error", async () => {
           await put(`${OPERATOR}/${SLUG}/cinatra/agent.json`, OLD_ONLY);
           await putCanonical(FIRST_PARTY);
-          const result = await run(h.name, h.input);
+          const result = await runForOperator(h);
           expect(h.texts(result)).toContain(
             message(`${OPERATOR}/${SLUG}/cinatra/agent.json`, `${OPERATOR}/${SLUG}`, `${OPERATOR}/${SLUG}/cinatra/oas.json`),
           );
@@ -502,7 +516,7 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
         it("operator canonical + first-party old-layout: the operator's canonical file", async () => {
           const canon = await putCanonical(OPERATOR);
           await put(`${FIRST_PARTY}/${SLUG}/cinatra/agent.json`, OLD_ONLY);
-          const result = await run(h.name, h.input);
+          const result = await runForOperator(h);
           h.processed(result, canon);
         });
 
@@ -603,7 +617,13 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
       // The by-slug read agrees with the listing, for every slug in the row.
       for (const by of Object.values(shadowed)) expect(row.bySlug.map((e) => e.dir)).toContain(by);
       for (const { slug, dir } of row.bySlug) {
-        const read = await run("agent_source_read", { packageSlug: slug });
+        const vendorsOfSlug = [OPERATOR, FIRST_PARTY].filter((v) => row.files.some((f) => f.startsWith(`${v}/${slug}/cinatra/`)));
+        let packageSlug = slug;
+        if (vendorsOfSlug.length > 1) {
+          expect(await run("agent_source_read", { packageSlug })).toEqual({ error: bothVendorsMessage(slug) });
+          packageSlug = `@${dir}`;
+        }
+        const read = await run("agent_source_read", { packageSlug });
         if (dir === null) {
           expect(read.error).toBeDefined();
           expect(read.error).not.toContain("old layout");

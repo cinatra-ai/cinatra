@@ -15,6 +15,7 @@ type Agent = Facts["agent"];
 type Operation = "read" | "update" | "rollback";
 
 const UNREADABLE = "The access setting of this agent cannot be read.";
+const NO_ORGANIZATION = "Active organization required.";
 
 function parseSetting(text: string): unknown {
   try {
@@ -112,18 +113,22 @@ async function onceAllowed<T>(
   });
   if (!outcome) return { error: texts.missing };
   if (!outcome.refused) return { done: outcome.done as T };
+  recordRefusal(actor, outcome.agentId, operation);
+  return { error: outcome.refused === "unreadable" ? UNREADABLE : texts.missing };
+}
+
+function recordRefusal(actor: PrimitiveActorContext | undefined, agentId: string, operation: Operation) {
   void logAuditEvent({
     actorPrincipalId: actor?.userId,
     actorPrincipalType: (actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
     authSource: (actor?.source as AuditEventInput["authSource"]) ?? "mcp",
-    resourceType: "agent_template", resourceId: outcome.agentId, operation,
+    resourceType: "agent_template", resourceId: agentId, operation,
     decision: "denied", deniedCooldown: "record_every", policyVersion: POLICY_VERSION,
   });
-  return { error: outcome.refused === "unreadable" ? UNREADABLE : texts.missing };
 }
 
 const agentTexts = (templateId: string) =>
-  ({ missing: `Template not found: ${templateId}`, noOrganization: "Active organization required." });
+  ({ missing: `Template not found: ${templateId}`, noOrganization: NO_ORGANIZATION });
 
 function versionTexts(versionId: string) {
   const missing = `agent_version_get: version ${versionId} not found`;
@@ -140,6 +145,45 @@ export async function readAgent(actor: PrimitiveActorContext | undefined, templa
 /** Only the few columns that decide on the agent, for a caller who may read it. */
 export async function readAgentAsCaller(actor: PrimitiveActorContext | undefined, templateId: string) {
   return onceAllowed(actor, { kind: "agent", templateId }, "read", agentTexts(templateId), async (_tx, agent) => agent);
+}
+
+/**
+ * May the caller see the source of each of these packages? The agent that
+ * belongs to the package decides, by the same check as reading the agent, all
+ * on one transaction. A package without an agent is for a caller who may write
+ * every source (`writesSources`): a platform administrator, not one of whose
+ * runs that is limited to a scope. An `error` is the answer for that package.
+ *
+ * `named` says that the caller asked for these packages: when none of them is
+ * allowed, each refusal of an agent is recorded. A list records none.
+ */
+export async function readSourceAccess(
+  actor: PrimitiveActorContext | undefined, packageNames: readonly string[], { named }: { named: boolean },
+) {
+  const read = await readVersionsInOneState(async (tx) => {
+    const admin = await isRecordedPlatformAdmin(actor, tx);
+    const writesSources = admin && !actor?.oboCeiling;
+    const answers = new Map<string, "allowed" | "missing" | { error: string }>();
+    const refused: string[] = [];
+    for (const packageName of packageNames) {
+      const facts = await readVersionAccessFacts(tx, { kind: "package", packageName });
+      if (!facts) {
+        answers.set(packageName, writesSources ? "allowed" : "missing");
+      } else if (!actor?.orgId) {
+        // Only an administrator is told that the organization is what is missing.
+        answers.set(packageName, writesSources ? { error: NO_ORGANIZATION } : "missing");
+      } else {
+        const decision = await decide(tx, actor, actor.orgId, admin, facts, "read");
+        if (decision !== "allowed") refused.push(facts.agent.id);
+        answers.set(packageName, decision === "allowed" ? "allowed" : decision === "unreadable" ? { error: UNREADABLE } : "missing");
+      }
+    }
+    return { writesSources, answers, refused };
+  });
+  if (named && ![...read.answers.values()].includes("allowed")) {
+    for (const agentId of read.refused) recordRefusal(actor, agentId, "read");
+  }
+  return { writesSources: read.writesSources, answers: read.answers };
 }
 
 /**

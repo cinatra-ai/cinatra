@@ -215,7 +215,7 @@ async function rawVersionPage(
 }
 
 /** What is read of an agent: the agent itself, or versions of it. */
-export type AgentQuery = { kind: "agent"; templateId: string };
+export type AgentQuery = { kind: "agent"; templateId: string } | { kind: "package"; packageName: string };
 export type VersionQuery =
   | ({ kind: "list"; templateId: string } & ReadAgentTemplateVersionsOptions)
   | { kind: "get"; versionId: string }
@@ -249,10 +249,12 @@ export async function changeInOneState<T>(change: (tx: VersionReadTx) => Promise
 export async function readVersionAccessFacts(tx: VersionReadTx, query: AgentQuery | VersionQuery) {
   const namespace = sql.identifier(process.env.SUPABASE_SCHEMA?.trim() ?? "cinatra");
   const versions = agentTemplateVersions;
-  const id = query.kind !== "get" ? query.templateId : (await tx.select({ templateId: versions.templateId })
-    .from(versions).where(eq(versions.id, query.versionId)))[0]?.templateId;
-  if (!id) return null;
   const t = agentTemplates;
+  const id = query.kind === "package"
+    ? (await tx.select({ id: t.id }).from(t).where(eq(t.packageName, query.packageName)))[0]?.id
+    : query.kind !== "get" ? query.templateId : (await tx.select({ templateId: versions.templateId })
+      .from(versions).where(eq(versions.id, query.versionId)))[0]?.templateId;
+  if (!id) return null;
   const [agent] = await tx.select({
     id: t.id, name: t.name, packageName: t.packageName, orgId: t.orgId, creatorId: t.creatorId, ownerLevel: t.ownerLevel,
     ownerId: t.ownerId, agentAuthPolicy: t.agentAuthPolicy,
