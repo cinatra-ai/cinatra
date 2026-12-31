@@ -1,8 +1,8 @@
 /**
  * WHICH STATEMENTS OF THE SETUP EVERY NEW PROCESS SENDS (cinatra#9008). They are marked where
- * they are declared, and the setup reads only the mark. This file reads the text of the built
- * list, so that a statement that changes rows without a mark, or a mark on a change of the
- * schema, does not pass unseen.
+ * they are declared, and the setup reads only the mark. This file reads the text of the entries
+ * without a mark, so that one that changes rows does not pass unseen. The entries with a mark
+ * it does not judge: a person reads each of them, and this file holds the text that was read.
  */
 import { createHash } from "node:crypto";
 
@@ -25,7 +25,7 @@ const UNREADABLE = "a form that this file does not read";
  *  This is no full reader of SQL. It knows the forms that the list uses, and a text with any
  *  other one (a block comment, an escape string, a quoted name that is not made of letters,
  *  digits, _, - and $, a body that is not in dollar quotes, a dollar quote, a block or a
- *  function in a body, a sign outside ASCII, a carriage return) is UNREADABLE and fails both checks below. */
+ *  function in a body, a sign outside ASCII, a carriage return) is UNREADABLE and counts as one that may change rows. */
 function statementsOf(sql: string, inBody = false): string[] {
   const found: string[] = [""];
   for (let at = 0; at < sql.length; ) {
@@ -69,10 +69,6 @@ const mayChangeRows = (text: string) =>
       /\b(perform|call)\b|\bexecute\b(?!\s+(function|procedure)\b)/i.test(sql) ||
       !/^(create|alter|drop|comment|do)\b/i.test(sql),
   );
-/** A command that changes the schema, takes a lock of its own on a table, or runs something else. */
-const changesSchema = (text: string) =>
-  statementsOf(text).some((sql) => sql === UNREADABLE || /\b(alter|create|drop|truncate|reindex|cluster|vacuum|refresh|lock|grant|revoke|comment\s+on|execute|perform|call)\b/i.test(sql));
-
 /** The statements of a list that may change rows: also one that names, wherever it does, a
  *  function of the list that changes them, or a function that names such a one. */
 function rowChangesIn(list: string[]): string[] {
@@ -107,6 +103,39 @@ const ONLY_BEFORE_THE_SCHEMA_IS_COMPLETE = new Map([
   ["86a870ffd6b112b2", "_decollide_project_slugs: the function"],
   ["5e8bfbfc5a0bf758", "_decollide_project_slugs: its call, before the unique index"],
 ]);
+// They have the mark: every new process sends them. Each was read as a whole and only changes
+// rows; it is held by the fingerprint of its text, so a new or a changed one is read again.
+const READ_AND_ONLY_CHANGES_ROWS = new Map([
+  ["37bb04c28388bd8b", "metadata: the renamed key"],
+  ["567ad7d50c020a8e", "agent_run_skills_used: the renamed kind"],
+  ["6330493b8cbadc24", "agent_runs: created_at"],
+  ["583526b8b6452737", "agent_runs: title"],
+  ["4bb85f9d5015f916", "agent_templates: three old system templates deleted"],
+  ["2bd70350fc87b982", "agent_runs: runs without an organization deleted"],
+  ["028450a7e5cfecef", "agent_templates: package_name"],
+  ["f77c4f3974eb7e56", "objects: owner_id"],
+  ["041b2dbfd8a4fc63", "installed_extension: version"],
+  ["8aa2e5ce581ef99d", "agent_templates: origin, in a block"],
+  ["9add588b8e80d7ba", "skill_packages: origin"],
+  ["76ad207a6ac905c9", "agent_templates: owner_level"],
+  ["eef8dc4bdabe146e", "team: slug"],
+  ["b4e3e44d88479249", "projects: slug"],
+  ["60cc89010d9da5b0", "skill_packages: scopes"],
+  ["b23b378597a93ba2", "agent_templates: first_run_at"],
+  ["63c69bb84e8281c1", "member: duplicates deleted while their index is missing, in a block"],
+  ["873c719a216a0d62", "extension_co_owners: from the runs"],
+  ["145381235ac240b3", "extension_co_owners: from the skill packages"],
+  ["b0e11f589cad42a1", "extension_co_owners: from the skills"],
+  ["23e748418b8eb99b", "extension_access_policy: from the runs"],
+  ["e308c9f4aabe5f62", "extension_access_policy: from the skill packages"],
+  ["a5146f3b77ffe41d", "extension_access_policy: from the skills"],
+  ["c6fd7acd31e11431", "assistant_cutover_marker: its one row"],
+]);
+const WHAT_TO_DO =
+  "Read the whole text of each marked repair that is new or changed, confirm that it only changes rows (no change of the schema, no lock of its own on a table, no call of a function that does either), and enter its fingerprint in READ_AND_ONLY_CHANGES_ROWS; take out the line of a repair that is gone.";
+/** The names of the marked repairs in their order; one that nobody has entered stands with its fingerprint and text. */
+const marksOf = (list: string[]) => list.map((text) => READ_AND_ONLY_CHANGES_ROWS.get(fingerprint(text)) ?? `${fingerprint(text)}: ${text}`);
+
 /** The name of an approved statement, or the text of one that is not. */
 const nameOf = (text: string) => ONLY_BEFORE_THE_SCHEMA_IS_COMPLETE.get(fingerprint(text)) ?? text;
 
@@ -141,18 +170,22 @@ describe("the statements of the setup that every new process sends", () => {
     expect(rowChangesIn(changed).map(nameOf)).not.toEqual([...ONLY_BEFORE_THE_SCHEMA_IS_COMPLETE.values()]);
   });
 
-  it("change no schema", () => {
-    expect(marked).toHaveLength(24);
-    expect(marked.filter(changesSchema)).toEqual([]);
+  it("were each read and entered", () => {
+    expect(marksOf(marked), WHAT_TO_DO).toEqual([...READ_AND_ONLY_CHANGES_ROWS.values()]);
   });
 
-  it.each(["LOCK t IN ACCESS EXCLUSIVE MODE", "lock table t", "VACUUM FULL t", "CLUSTER t", "REFRESH MATERIALIZED VIEW v", "GRANT SELECT ON t TO r", "PERFORM f()", "EXECUTE a", "CALL f()"])(
-    "a marked entry may not hold %j",
-    (command) => {
-      expect(changesSchema(`DO $$ BEGIN ${command}; UPDATE t SET a = 1; END $$`)).toBe(true);
-      expect(changesSchema(`${command}; UPDATE t SET a = 1`)).toBe(true);
-    },
-  );
+  const [first, ...others] = marked as [string, ...string[]];
+  it.each([
+    ["a new repair", [...marked, "UPDATE t SET a = 1"]],
+    ["a new repair in the place of another", ["UPDATE t SET a = 1", ...others]],
+    ["a changed repair", [`${first}; ANALYZE "cinatra".metadata`, ...others]],
+    ["a repair with a changed condition", [first.replace("WHERE", "WHERE true OR"), ...others]],
+    ["a removed repair", others],
+    ["a removed repair, and another that stands twice", [others[0]!, ...others]],
+  ])("%s has to be read and entered", (_way, list) => {
+    expect(list).not.toEqual(marked);
+    expect(marksOf(list)).not.toEqual([...READ_AND_ONLY_CHANGES_ROWS.values()]);
+  });
 
   it("would each be seen without the mark, in upper and in lower case", () => {
     expect(marked.filter((text) => !mayChangeRows(text) || !mayChangeRows(text.toLowerCase()))).toEqual([]);
@@ -203,9 +236,8 @@ describe("the statements of the setup that every new process sends", () => {
     "ALTER TABLE t ADD CHECK (a <> $é$--$é$)",
     "ALTER TABLE t ADD CHECK (a <> $x$ open)",
     "ALTER TABLE é$x$ ADD COLUMN a text",
-  ])("a text with a form that is not read passes neither check: %j", (text) => {
+  ])("a text with a form that is not read counts as a row change: %j", (text) => {
     expect(mayChangeRows(text)).toBe(true);
-    expect(changesSchema(text)).toBe(true);
   });
 
   it.each([
@@ -216,7 +248,5 @@ describe("the statements of the setup that every new process sends", () => {
     "ALTER TABLE t ADD CHECK (a IN ('update', 'delete from'))",
   ])("a change of the schema alone is not taken for one: %j", (text) => {
     expect(mayChangeRows(text)).toBe(false);
-    expect(changesSchema(text)).toBe(true);
-    expect(changesSchema(text.toLowerCase())).toBe(true);
   });
 });
