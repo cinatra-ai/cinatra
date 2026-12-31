@@ -18,10 +18,10 @@
 //             definition must be, which is a place that IS read.
 //
 // Results are keyed by PATH, never by slug: two directories with one slug each
-// get their own state, and every directory a by-slug read does NOT select is
-// marked `shadowedBy` the one it does select (selectAgentDefinition decides, so
-// the listing cannot disagree with a read). A definition file belongs to one
-// directory only: the flat `<root>/<name>/cinatra/agent.json` is not also the
+// get their own state, and every directory that compile and publish do NOT select
+// for a slug is marked `shadowedBy` the one they do select (selectAgentDefinition
+// decides, for them too). agent_source_read asks for the full name instead. A
+// definition file belongs to one directory only: the flat `<root>/<name>/cinatra/agent.json` is not also the
 // root `agent.json` of a scoped slug `cinatra` under `<root>/<name>`.
 
 import { basename, dirname, join, relative } from "node:path";
@@ -50,7 +50,7 @@ export type AgentSourceDir = (
     }
 ) & {
   slug: string;
-  /** The directory a by-slug read of `slug` selects instead of this one. */
+  /** The directory that compile and publish of `slug` select instead of this one. */
   shadowedBy?: AgentSourceDir;
 };
 
@@ -67,7 +67,7 @@ export type AgentSourceCandidate = {
 /**
  * The state of every candidate directory, in the order given; a directory with
  * no definition file is not a source and is left out. `vendors` is the vendor
- * list a by-slug read walks (operator first, then first-party); `null` when the
+ * list the lookup by slug walks (operator first, then first-party); `null` when the
  * caller does not know the operator's vendor (the boot ingest does not read the
  * instance identity), in which case a directory is marked shadowed only where
  * every possible operator vendor gives the same selection.
@@ -108,7 +108,7 @@ export function classifyAgentSourceDirs(
 }
 
 /**
- * For every slug held by more than one directory, the by-slug read selects one
+ * For every slug held by more than one directory, compile and publish select one
  * (selectAgentDefinition, never a second copy of its order); every other
  * directory of that slug is marked shadowed by it, whatever the states are.
  */
@@ -137,7 +137,7 @@ function markShadowed(states: AgentSourceDir[], root: string, vendors: readonly 
   }
 }
 
-/** The sentence for a directory a by-slug read does not select, or null. */
+/** The sentence for a directory that compile and publish of its slug do not select, or null. */
 export function agentSourceShadowNote(state: AgentSourceDir, base: string = process.cwd()): string | null {
   const by = state.shadowedBy;
   if (!by) return null;

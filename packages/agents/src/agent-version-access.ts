@@ -150,9 +150,10 @@ export async function readAgentAsCaller(actor: PrimitiveActorContext | undefined
 /**
  * May the caller see the source of each of these packages? The agent that
  * belongs to the package decides, by the same check as reading the agent, all
- * on one transaction. A package without an agent is for a caller who may write
- * every source (`writesSources`): a platform administrator, not one of whose
+ * on one transaction. A package without an agent is for a caller who may read
+ * every source (`readsEverySource`): a platform administrator, not one of whose
  * runs that is limited to a scope. An `error` is the answer for that package.
+ * A call without an organization is refused before any read, as for the agent.
  *
  * `named` says that the caller asked for these packages: when none of them is
  * allowed, each refusal of an agent is recorded. A list records none.
@@ -160,30 +161,29 @@ export async function readAgentAsCaller(actor: PrimitiveActorContext | undefined
 export async function readSourceAccess(
   actor: PrimitiveActorContext | undefined, packageNames: readonly string[], { named }: { named: boolean },
 ) {
-  const read = await readVersionsInOneState(async (tx) => {
+  const orgId = actor?.orgId;
+  if (!orgId) return { error: NO_ORGANIZATION };
+  const { refused, ...access } = await readVersionsInOneState(async (tx) => {
     const admin = await isRecordedPlatformAdmin(actor, tx);
-    const writesSources = admin && !actor?.oboCeiling;
+    const readsEverySource = admin && !actor.oboCeiling;
     const answers = new Map<string, "allowed" | "missing" | { error: string }>();
     const refused: string[] = [];
     for (const packageName of packageNames) {
       const facts = await readVersionAccessFacts(tx, { kind: "package", packageName });
       if (!facts) {
-        answers.set(packageName, writesSources ? "allowed" : "missing");
-      } else if (!actor?.orgId) {
-        // Only an administrator is told that the organization is what is missing.
-        answers.set(packageName, writesSources ? { error: NO_ORGANIZATION } : "missing");
-      } else {
-        const decision = await decide(tx, actor, actor.orgId, admin, facts, "read");
-        if (decision !== "allowed") refused.push(facts.agent.id);
-        answers.set(packageName, decision === "allowed" ? "allowed" : decision === "unreadable" ? { error: UNREADABLE } : "missing");
+        answers.set(packageName, readsEverySource ? "allowed" : "missing");
+        continue;
       }
+      const decision = await decide(tx, actor, orgId, admin, facts, "read");
+      if (decision !== "allowed") refused.push(facts.agent.id);
+      answers.set(packageName, decision === "allowed" ? "allowed" : decision === "unreadable" ? { error: UNREADABLE } : "missing");
     }
-    return { writesSources, answers, refused };
+    return { readsEverySource, answers, refused };
   });
-  if (named && ![...read.answers.values()].includes("allowed")) {
-    for (const agentId of read.refused) recordRefusal(actor, agentId, "read");
+  if (named && ![...access.answers.values()].includes("allowed")) {
+    for (const agentId of refused) recordRefusal(actor, agentId, "read");
   }
-  return { writesSources: read.writesSources, answers: read.answers };
+  return access;
 }
 
 /**

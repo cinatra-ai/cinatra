@@ -6,11 +6,14 @@ import "server-only";
 // path-safety guard CALLS live both here (helper definitions) and at every
 // join site in handlers.ts; only the definitions moved.
 
-import { lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
+import { readFile, realpath } from "node:fs/promises";
 import { join, relative } from "node:path";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { resolveDevExtensionSourceRoot } from "../agent-runtime-mount";
-import { findAgentDefinition } from "../agent-definition-order";
+import { findAgentDefinition, oldDefinitionFileMessage, selectAgentDefinition } from "../agent-definition-order";
+import { DEFINITION_PLACES } from "../agent-source-dirs";
+import { isContainedRealpath } from "@/lib/fs-safety";
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
 import {
   isSafePathSegment,
@@ -133,16 +136,11 @@ function definitionUnder(vendors: () => string[], packageSlug: string): AgentOas
     vendors: vendors(),
     slug: packageSlug,
   });
-  return found && asRead(found);
-}
-
-function asRead(found: NonNullable<ReturnType<typeof findAgentDefinition>>): AgentOasRead | { error: string } {
+  if (!found) return null;
   if (found.kind === "old") return { error: found.message };
   return { path: found.path, relPath: relative(process.cwd(), found.path), rootDir: found.rootDir };
 }
 
-/** Where a flat directory can hold an old definition file. */
-const FLAT_PLACES = [join("cinatra", "agent.json"), "agent.json"];
 const FULL_NAME = /^@([^/]+)\/([^/]+)$/;
 
 /** Whether this is neither a short name nor a full package name, `@vendor/name`. */
@@ -152,57 +150,114 @@ export function isInvalidSourceName(name: string): boolean {
   return full ? !isSafePathSegment(full[1]) || !isSafePathSegment(full[2]) : name.includes("/");
 }
 
-/** A package.json in the folder names the package the folder stands for. */
-export function manifestNamesPackage(dir: string, packageName: string): boolean {
-  const manifest = join(dir, "package.json");
+/** A package folder as it was read: once, and before anybody is asked who may see it. */
+export type OpenedPackage = {
+  dir: string;
+  /** The folder itself, behind any link to it. */
+  realDir: string;
+  /** The name in its package.json, which is the folder's `@vendor/name`; null when it has no package.json. */
+  name: string | null;
+  manifest: Record<string, unknown>;
+  /** Which of DEFINITION_PLACES it holds. */
+  present: string[];
+  /** The text of its `cinatra/oas.json`. */
+  oas: string | null;
+};
+
+/**
+ * Opens the folder of the package `@vendor/name`. The name to ask the check
+ * about comes from what is read here: the package.json has to state the name the
+ * folder stands for, and it and the definition have to be files of this folder,
+ * also behind a link. Any other folder is null, for everyone.
+ */
+export async function openPackageFolder(root: string, vendor: string, slug: string): Promise<OpenedPackage | null> {
+  const dir = join(root, vendor, slug);
   try {
-    if (!lstatSync(manifest, { throwIfNoEntry: false })) return true;
-    return (JSON.parse(readFileSync(manifest, "utf8")) as { name?: unknown } | null)?.name === packageName;
+    const realDir = await realpath(dir);
+    /** The real path of a file of the folder, or null when there is none. Throws for a link that leads nowhere or out. */
+    const own = async (place: string) => {
+      const file = join(dir, place);
+      if (!lstatSync(file, { throwIfNoEntry: false })) return null;
+      const real = await realpath(file);
+      if (!isContainedRealpath(real, realDir)) throw new Error(`${place} is outside its package`);
+      return real;
+    };
+    const present: string[] = [];
+    let oas: string | null = null;
+    for (const place of DEFINITION_PLACES) {
+      const file = await own(place);
+      if (!file) continue;
+      present.push(place);
+      if (place === "cinatra/oas.json") oas = await readFile(file, "utf8");
+    }
+    if (!present.length) return null;
+    const manifestFile = await own("package.json");
+    if (!manifestFile) return { dir, realDir, name: null, manifest: {}, present, oas };
+    const manifest = JSON.parse(await readFile(manifestFile, "utf8")) as Record<string, unknown> | null;
+    const name = `@${vendor}/${slug}`;
+    return manifest?.name === name ? { dir, realDir, name, manifest, present, oas } : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
-/**
- * The definition of the package a caller names, for a caller who may see its
- * source (`readSourceAccess`). A short name stands for the package of that name
- * of each vendor the readers walk; when the caller may see several of them, the
- * answer asks for the full name. `null` when there is none the caller may see.
- *
- * The disk is searched once, before the check, so that what is answered is what
- * the check was asked about. A source that appears meanwhile is not found.
- */
-export async function resolveAgentSourceAsCaller(
-  actor: PrimitiveActorContext | undefined, name: string,
-): Promise<AgentOasRead | { error: string } | null> {
-  const isFullName = name.includes("/");
-  if (!isFullName && !isSafePathSegment(name)) return null;
-  const root = resolveDevExtensionSourceRoot();
-  const packageNames = isFullName ? [name] : safeVendorSegmentsForRead().map((vendor) => `@${vendor}/${name}`);
-  const found = packageNames.flatMap((packageName) => {
-    const [, vendor, slug] = FULL_NAME.exec(packageName)!;
-    const dir = join(root, vendor, slug);
-    const definition = findAgentDefinition({ root, vendors: [vendor], slug });
-    // An old file in the flat directory belongs to no vendor's package.
-    if (!definition || (definition.kind === "old" && definition.found !== join(dir, "cinatra", "agent.json"))) return [];
-    return [{ packageName, dir, source: asRead(definition) }];
-  });
-  // The flat directory has no package name and is never read; only the message about its old file is given.
-  const flat = found.length || isFullName ? null : findAgentDefinition({ root, vendors: safeVendorSegmentsForRead(), slug: name });
-  const flatMessage = flat?.kind === "old" && FLAT_PLACES.some((place) => flat.found === join(root, name, place)) ? asRead(flat) : null;
-
+/** The packages the caller may see. One without a name is for those who may read every source. */
+export async function packagesOfCaller(
+  actor: PrimitiveActorContext | undefined, opened: readonly OpenedPackage[], options: { named: boolean },
+) {
   const { readSourceAccess } = await import("../agent-version-access");
-  const { writesSources, answers } = await readSourceAccess(actor, found.map((f) => f.packageName), { named: true });
-  if (!found.length) return writesSources ? flatMessage : null;
-  // The agent of a package answers only for a folder that holds this package.
-  const own = found.filter((f) => writesSources || manifestNamesPackage(f.dir, f.packageName));
-  const visible = own.filter((f) => answers.get(f.packageName) === "allowed");
-  if (visible.length > 1) {
-    return { error: `Several packages have the name ${name}. Use the full package name: ${visible.map((f) => f.packageName).join(" or ")}.` };
+  const access = await readSourceAccess(actor, opened.flatMap((p) => p.name ?? []), options);
+  if ("error" in access) return access;
+  const { readsEverySource, answers } = access;
+  const visible = opened.filter((p) => (p.name ? answers.get(p.name) === "allowed" : readsEverySource));
+  const refusal = [...answers.values()].find((answer) => typeof answer === "object");
+  return { readsEverySource, visible, refusal };
+}
+
+export type AgentSource = { text: string; relPath: string; rootDir: string };
+
+/**
+ * The source of the package a caller names, for a caller who may see it. A short
+ * name stands for the package of that name of each vendor the readers walk; when
+ * the caller may see several of them, the answer asks for the full name. `null`
+ * when there is none the caller may see.
+ *
+ * The disk is read once, before the check, and the answer is the text read then.
+ */
+export async function readAgentSourceAsCaller(
+  actor: PrimitiveActorContext | undefined, name: string,
+): Promise<AgentSource | { error: string } | null> {
+  const root = resolveDevExtensionSourceRoot();
+  const [, vendor, slug] = FULL_NAME.exec(name) ?? [undefined, undefined, name];
+  const vendors = vendor ? [vendor] : safeVendorSegmentsForRead();
+  const opened: OpenedPackage[] = [];
+  let flat: ReturnType<typeof findAgentDefinition> = null;
+  if (isSafePathSegment(slug)) {
+    for (const v of vendors) {
+      const found = await openPackageFolder(root, v, slug);
+      // A lone agent.json beside package.json is reported by the list only.
+      if (found?.present.some((place) => place !== "agent.json")) opened.push(found);
+    }
+    // A flat directory is no package and is never read; only the message about its old file is given.
+    const places = ["cinatra/agent.json", "agent.json"].map((place) => join(root, slug, place));
+    if (!vendor) flat = selectAgentDefinition({ root, vendors, slug }, (file) => places.includes(file) && existsSync(file));
   }
-  if (visible.length) return visible[0].source;
-  const refusal = own.map((f) => answers.get(f.packageName)).find((answer) => typeof answer === "object");
-  return refusal ?? null;
+
+  const access = await packagesOfCaller(actor, opened, { named: true });
+  if ("error" in access) return access;
+  const { visible, readsEverySource, refusal } = access;
+  if (visible.length > 1) {
+    const names = visible.map((p) => p.name ?? `@${relative(root, p.dir)}`);
+    return { error: `Several packages have the name ${name}. Use the full package name: ${names.join(" or ")}.` };
+  }
+  if (visible.length) {
+    const [{ dir, realDir, oas }] = visible;
+    const required = join(dir, "cinatra", "oas.json");
+    if (oas === null) return { error: oldDefinitionFileMessage(join(dir, "cinatra", "agent.json"), required) };
+    return { text: oas, relPath: relative(process.cwd(), required), rootDir: realDir };
+  }
+  if (refusal) return refusal;
+  return readsEverySource && flat?.kind === "old" ? { error: flat.message } : null;
 }
 
 // Resolves the on-disk directory that contains the agent (for sibling reads

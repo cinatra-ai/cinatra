@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { Client } from "pg";
@@ -332,12 +332,10 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("the source tools ask who may s
   });
 
   describe("a source without an agent in the store", () => {
-    it("is for a platform administrator, with or without an organization", async () => {
+    it("is for a platform administrator", async () => {
       const draft = await seedSource(VENDOR, "draft");
-      for (const extra of [{}, { orgId: undefined }]) {
-        for (const tool of named) await expectSource(tool, await ask(tool, "platformAdmin", "draft", extra), draft);
-        expect((await listed("platformAdmin", extra)).names).toEqual([draft.name]);
-      }
+      for (const tool of named) await expectSource(tool, await ask(tool, "platformAdmin", "draft"), draft);
+      expect((await listed("platformAdmin")).names).toEqual([draft.name]);
       for (const person of ["teammate", "member", "former", "stranger"] as const) {
         for (const tool of named) await expectMissing(tool, person, "draft");
         expect(await listed(person)).toEqual({ names: [], warnings: [] });
@@ -361,23 +359,122 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("the source tools ask who may s
     });
   });
 
-  it("a call without an organization gets no source that has an agent", async () => {
-    const source = await seedSource(VENDOR, "planner", "organization");
-    for (const tool of named) {
-      expect(JSON.stringify(await ask(tool, "platformAdmin", source.name, { orgId: undefined }))).toContain("Active organization required.");
-      await expectMissing(tool, "member", source.name, { orgId: undefined });
-    }
-    for (const person of ["platformAdmin", "member"] as const) expect((await listed(person, { orgId: undefined })).names).toEqual([]);
-  });
+  describe("what is asked about is what is read", () => {
+    const place = (slug: string, ...parts: string[]) => join(mount.root, VENDOR, slug, ...parts);
+    const oas = ["cinatra", "oas.json"];
+    /** Another package of the vendor, its agent for one team. The caller of a refused row must not get its text. */
+    const other = () => seedSource(VENDOR, "other", "team");
+    const link = async (target: string, at: string) => {
+      await rm(at, { recursive: true, force: true });
+      await symlink(target, at);
+    };
+    type Row = { row: string; setUp: () => Promise<unknown>; member: boolean; administrator: boolean };
+    const both = { member: true, administrator: true };
+    const administrator = { member: false, administrator: true };
+    const nobody = { member: false, administrator: false };
+    const withAgent = () => seedSource(VENDOR, "planner", "organization");
+    const withoutAgent = () => seedSource(VENDOR, "planner");
+    const states = (name: string) => writeFile(place("planner", "package.json"), JSON.stringify({ name }));
+    const rows: Row[] = [
+      { row: "the names agree, with an agent", setUp: withAgent, ...both },
+      { row: "the names agree, without an agent", setUp: withoutAgent, ...administrator },
+      { row: "package.json names another package, with an agent", setUp: async () => { await withAgent(); await states(`@${VENDOR}/nobody`); }, ...nobody },
+      { row: "package.json names another package that has the only agent", setUp: async () => { await withoutAgent(); await states((await other()).name); }, ...nobody },
+      { row: "package.json names no package", setUp: async () => { await withAgent(); await writeFile(place("planner", "package.json"), "null"); }, ...nobody },
+      { row: "package.json is no JSON", setUp: async () => { await withAgent(); await writeFile(place("planner", "package.json"), "no json"); }, ...nobody },
+      { row: "package.json is missing, with an agent", setUp: async () => { await withAgent(); await rm(place("planner", "package.json")); }, ...administrator },
+      { row: "package.json is missing, without an agent", setUp: async () => { await withoutAgent(); await rm(place("planner", "package.json")); }, ...administrator },
+      { row: "the definition is a link inside the package", setUp: async () => {
+        await withAgent();
+        await rename(place("planner", ...oas), place("planner", "flow.json"));
+        await symlink(join("..", "flow.json"), place("planner", ...oas));
+      }, ...both },
+      { row: "the definition is a link to that of another package", setUp: async () => { await withAgent(); await link(join((await other()).dir, ...oas), place("planner", ...oas)); }, ...nobody },
+      { row: "the definition is a link to that of another package, without an agent", setUp: async () => { await withoutAgent(); await link(join((await other()).dir, ...oas), place("planner", ...oas)); }, ...nobody },
+      { row: "the definition is a link that leads nowhere", setUp: async () => { await withAgent(); await link("nowhere.json", place("planner", ...oas)); }, ...nobody },
+      { row: "the folder of the definition is a link to that of another package", setUp: async () => { await withAgent(); await link(join((await other()).dir, "cinatra"), place("planner", "cinatra")); }, ...nobody },
+      { row: "package.json is a link out of the package", setUp: async () => {
+        await withAgent();
+        await rename(place("planner", "package.json"), join(mount.root, "outside.json"));
+        await symlink(join(mount.root, "outside.json"), place("planner", "package.json"));
+      }, ...nobody },
+      { row: "the package folder is a link to another package", setUp: async () => { await withAgent(); await link((await other()).dir, place("planner")); }, ...nobody },
+      { row: "an old definition beside it is a link out of the package", setUp: async () => {
+        await withAgent();
+        await rm(place("planner", ...oas));
+        await symlink(join((await other()).dir, ...oas), place("planner", "cinatra", "agent.json"));
+      }, ...nobody },
+    ];
+    const full = `@${VENDOR}/planner`;
 
-  it("the agent of a package does not open a folder whose package.json names another", async () => {
-    const source = await seedSource(VENDOR, "planner", "organization");
-    for (const manifest of [JSON.stringify({ name: `@${FIRST_PARTY}/planner` }), "null", "no json"]) {
-      await writeFile(join(source.dir, "package.json"), manifest);
-      for (const tool of named) await expectMissing(tool, "member", source.name);
-      expect((await listed("member")).names).toEqual([]);
-      expect(await ask("agent_source_read", "platformAdmin", source.name)).toMatchObject({ content: source.content });
-    }
+    it.each(rows)("$row", async ({ setUp, ...may }) => {
+      await setUp();
+      const callers = [["member", may.member], ["platformAdmin", may.administrator]] as const;
+      for (const [person, allowed] of callers) {
+        for (const tool of named) {
+          for (const name of ["planner", full]) {
+            if (allowed) {
+              const answer = await ask(tool, person, name);
+              expect(JSON.stringify(answer)).toContain(markOf(full));
+              expect(JSON.stringify(answer)).not.toContain(markOf(`@${VENDOR}/other`));
+            } else {
+              await expectMissing(tool, person, name);
+            }
+          }
+        }
+        const list = await call("agent_source_list", person) as { items: { name: string; path: string }[] };
+        const items = list.items.filter(item => !item.path.includes("other"));
+        expect(items.map(item => item.name)).toEqual(allowed ? [`flow of ${full}`] : []);
+        if (!allowed) expect(JSON.stringify(list)).not.toContain("planner");
+      }
+    });
+
+    it.each(rows)("$row: a call without an organization gets nothing", async ({ setUp }) => {
+      await setUp();
+      for (const person of ["member", "platformAdmin"] as const) {
+        for (const tool of named) {
+          for (const name of ["planner", full]) {
+            const answer = JSON.stringify(await ask(tool, person, name, { orgId: undefined }));
+            expect(answer).toContain("Active organization required.");
+            expect(answer).toBe(JSON.stringify(await ask(tool, person, "nothing-here", { orgId: undefined })));
+          }
+        }
+        expect(await call("agent_source_list", person, {}, { orgId: undefined }))
+          .toEqual({ items: [], total: 0, warnings: ["Active organization required."] });
+      }
+    });
+
+    it("a folder without package.json is not for a run of an administrator that is limited to a scope", async () => {
+      await withAgent();
+      await rm(place("planner", "package.json"));
+      const limited = { oboCeiling: [{ tier: "organization", id: org }] };
+      for (const tool of named) await expectMissing(tool, "platformAdmin", full, limited);
+      expect((await listed("platformAdmin", limited)).names).toEqual([]);
+    });
+
+    it("the text is the one read before the check", async () => {
+      for (const tool of named) {
+        const source = await withAgentOf(`kept-${randomUUID()}`);
+        during.check = () => writeFile(join(source.dir, ...oas), JSON.stringify(contentOf("@somebody/swapped")));
+        await expectSource(tool, await ask(tool, "member", source.name), source);
+        await rm(source.dir, { recursive: true });
+      }
+      const source = await withAgentOf("kept");
+      during.check = () => writeFile(join(source.dir, ...oas), JSON.stringify(contentOf("@somebody/swapped")));
+      expect((await listed("member")).names).toContain(source.name);
+    });
+    const withAgentOf = (slug: string) => seedSource(VENDOR, slug, "organization");
+
+    it("a refusal is recorded also when a second folder of the short name holds another package", async () => {
+      const refused = await seedSource(VENDOR, "planner", "team");
+      const second = await seedSource(FIRST_PARTY, "planner", "organization");
+      await writeFile(join(second.dir, "package.json"), JSON.stringify({ name: "@somebody/else" }));
+      for (const tool of named) {
+        audit.mockClear();
+        await expectMissing(tool, "member", "planner");
+        expect(refusals().map(event => event.resourceId)).toEqual([refused.id]);
+      }
+    });
   });
 
   it("the message about an old layout goes to who may see the agent; a flat folder to administrators", async () => {
@@ -418,6 +515,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("the source tools ask who may s
       const answer = await call("agent_source_validate", person, { content, packageSlug: source.name });
       expect(answer).toEqual(await call("agent_source_validate", person, { content }));
     }
+    expect(refusals()).toEqual([]);
   });
 
   it("agent_source_review takes a text or a name, not both", async () => {
@@ -442,12 +540,12 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("the source tools ask who may s
   describe("a source that comes to disk while the check runs", () => {
     const later = [["with an agent", "organization"], ["without an agent", undefined]] as const;
 
-    it.each(later)("%s is not read by its short name", async (_, setting) => {
+    it.each(later)("%s is not read", async (_, setting) => {
       for (const tool of named) {
-        for (const extra of [{}, { orgId: undefined }]) {
+        for (const full of [false, true]) {
           const slug = `late-${randomUUID()}`;
           during.check = () => seedSource(VENDOR, slug, setting);
-          const answer = JSON.stringify(await ask(tool, "platformAdmin", slug, extra));
+          const answer = JSON.stringify(await ask(tool, "platformAdmin", full ? `@${VENDOR}/${slug}` : slug));
           expect(during.check).toBeUndefined();
           expect(answer).toContain("not found");
           expect(answer).not.toContain(markOf(`@${VENDOR}/${slug}`));
@@ -461,7 +559,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("the source tools ask who may s
         await mkdir(join(mount.root, slug));
         await writeFile(join(mount.root, slug, "agent.json"), "{}");
         during.check = () => seedSource(VENDOR, slug, setting);
-        const answer = JSON.stringify(await ask(tool, "platformAdmin", slug, { orgId: undefined }));
+        const answer = JSON.stringify(await ask(tool, "platformAdmin", slug));
         expect(answer).toContain(`old layout: found ${shown(mount.root, slug, "agent.json")} `);
         expect(answer).not.toContain(markOf(`@${VENDOR}/${slug}`));
       }

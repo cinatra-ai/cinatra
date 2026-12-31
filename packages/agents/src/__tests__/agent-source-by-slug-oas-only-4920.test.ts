@@ -192,7 +192,7 @@ vi.mock("@/lib/authz", () => ({
 // Who may read is decided elsewhere; here every agent and every source may be read.
 vi.mock("../agent-version-access", () => ({
   readSourceAccess: async (_actor: unknown, names: string[]) => ({
-    writesSources: true, answers: new Map(names.map((name) => [name, "allowed"])),
+    readsEverySource: true, answers: new Map(names.map((name) => [name, "allowed"])),
   }),
   readAgentAsCaller: async (_actor: unknown, id: string) => ({ done: await mockReadAgentTemplateById(id) }),
 }));
@@ -541,12 +541,12 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
   // READ (listed) or REPORTED (a warnings[] message naming the directory, the
   // file found and the exact place the definition must be). Directories are
   // keyed by path, and no directory name is skipped (`cinatra` is a slug). A
-  // directory that a by-slug read does not select (another directory holds the
-  // same slug and comes first) is `shadowed` by the one it does select. One
-  // table, with no excluded shape; the by-slug read of every slug is checked
-  // against it: the selected directory's own outcome, its content if READ, its
-  // migration error if REPORTED, and nothing at all when no directory is selected
-  // (a by-slug read never looks at a root agent.json of a scoped directory, nor
+  // directory that compile and publish do not select (another directory holds the
+  // same slug and comes first) is `shadowed` by the one they do select. One
+  // table, with no excluded shape; the read of every slug is checked
+  // against it (by the full name where both vendors hold it): the directory's own
+  // outcome, its content if READ, its migration error if REPORTED, and nothing at all when no directory is selected
+  // (the read never looks at a root agent.json of a scoped directory, nor
   // at a flat directory that has only cinatra/oas.json; the listing reports both).
   const S = SLUG;
   const V = FIRST_PARTY;
@@ -556,9 +556,9 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
     files: string[];
     read: string[];
     reported?: Array<{ dir: string; found: string[]; at: string; also?: string }>;
-    /** directory -> the directory a by-slug read selects instead */
+    /** directory -> the directory that compile and publish select instead */
     shadowed?: Record<string, string>;
-    /** what a by-slug read of each slug selects: a directory, or null for none */
+    /** what each slug stands for: a directory, or null for none */
     bySlug: Array<{ slug: string; dir: string | null }>;
   };
   const ROWS: Row[] = [
@@ -614,7 +614,7 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
         if (shadowed[r.dir]) expect(warning).toContain(`is also shadowed: compile and publish of slug`);
       }
 
-      // The by-slug read agrees with the listing, for every slug in the row.
+      // The read of every slug in the row: the one package, or the request for the full name where both vendors have it.
       for (const by of Object.values(shadowed)) expect(row.bySlug.map((e) => e.dir)).toContain(by);
       for (const { slug, dir } of row.bySlug) {
         const vendorsOfSlug = [OPERATOR, FIRST_PARTY].filter((v) => row.files.some((f) => f.startsWith(`${v}/${slug}/cinatra/`)));

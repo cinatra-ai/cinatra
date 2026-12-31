@@ -68,9 +68,11 @@ import {
   safeVendorSegmentsForRead,
   resolveAgentOasPathForPackage,
   resolveAgentOasPathForRead,
-  resolveAgentSourceAsCaller,
+  readAgentSourceAsCaller,
   isInvalidSourceName,
-  manifestNamesPackage,
+  openPackageFolder,
+  packagesOfCaller,
+  type OpenedPackage,
   resolveAgentRootDirForRead,
   resolveAgentOasPathForWrite,
   isCanonicalExtensionKind,
@@ -2502,19 +2504,6 @@ async function handleAgentBuilderVersionDiff(
 // agent_source_list
 // ---------------------------------------------------------------------------
 
-/** The source directories the caller may see. A flat one has no package name, so it is for those who may write every source. */
-async function sourcesOfCaller(actor: PrimitiveRequest["actor"], looked: AgentSourceCandidate[]) {
-  const named = looked.filter((c) => !c.flat && c.present.length > 0)
-    .map((c) => ({ dir: c.dir, name: `@${basename(dirname(c.dir))}/${basename(c.dir)}` }));
-  const { readSourceAccess } = await import("../agent-version-access");
-  const { writesSources, answers } = await readSourceAccess(
-    actor as PrimitiveActorContext, named.map(({ name }) => name), { named: false });
-  const visible = new Set(named
-    .filter(({ dir, name }) => answers.get(name) === "allowed" && (writesSources || manifestNamesPackage(dir, name)))
-    .map(({ dir }) => dir));
-  return looked.filter((c) => (c.flat ? writesSources : visible.has(c.dir)));
-}
-
 async function handleAgentBuilderGitList(
   request: PrimitiveRequest,
 ): Promise<unknown> {
@@ -2523,13 +2512,15 @@ async function handleAgentBuilderGitList(
   // for the operator's OWN vendor dir and the first-party "cinatra-ai" dir,
   // cinatra#537) is listed; REPORTED (an old-layout or flat directory) is named
   // in warnings[] with the directory, the file found and the place to move it.
-  // Only the sources the caller may see are looked at further. Of two with one
-  // slug, the second carries `shadowed` (the first directory, and a note).
+  // Each package folder is read once, before the check (openPackageFolder), and
+  // only what the caller may see is answered, from the text read then. Of two
+  // with one slug, the second carries `shadowed` (the first one, and a note).
   const root = resolveDevExtensionSourceRoot();
   // The instance identity is read first and a failure of it escapes (it is not
   // an unreadable tree); only an unreadable source root lists nothing.
   const vendors = safeVendorSegmentsForRead();
   const present = (dir: string) => DEFINITION_PLACES.filter((place) => existsSync(join(dir, place)));
+  const opened: OpenedPackage[] = [];
   const looked: AgentSourceCandidate[] = [];
   // Walk the operator's OWN vendor dir AND the first-party "cinatra-ai" dir
   // (cinatra#537), then the top-level directories.
@@ -2543,8 +2534,8 @@ async function handleAgentBuilderGitList(
       }>;
       for (const sub of subEntries) {
         if (!sub.isDirectory()) continue;
-        const dir = join(vendorDir, sub.name);
-        looked.push({ dir, flat: false, present: present(dir) });
+        const found = await openPackageFolder(root, vendorSegment, sub.name);
+        if (found) opened.push(found);
       }
     } catch {
       /* skip if unreadable */
@@ -2563,37 +2554,33 @@ async function handleAgentBuilderGitList(
   } catch {
     /* root unreadable — what was collected so far is still listed */
   }
-  const sources = classifyAgentSourceDirs(await sourcesOfCaller(request.actor, looked), { root, vendors });
+  const access = await packagesOfCaller(request.actor as PrimitiveActorContext, opened, { named: false });
+  if ("error" in access) return { items: [], total: 0, warnings: [access.error] };
+  const visible = new Map(access.visible.map((p) => [p.dir, p]));
+  // A flat directory is no package; its place is told to those who may read every source.
+  const sources = classifyAgentSourceDirs([
+    ...access.visible.map(({ dir, present }) => ({ dir, flat: false, present })),
+    ...(access.readsEverySource ? looked : []),
+  ], { root, vendors });
   const warnings = sources.flatMap((state) => (state.state === "reported" ? [agentSourceMessage(state)] : []));
 
   const items: unknown[] = [];
   for (const source of sources) {
-    if (source.state !== "read") continue;
+    const found = visible.get(source.dir);
+    if (source.state !== "read" || !found) continue;
     try {
-      const raw = (await readFile(source.definitionPath, "utf8")) as string;
-      const content = JSON.parse(raw) as Record<string, unknown>;
-      // packageName + packageVersion live under metadata.cinatra.
+      const content = JSON.parse(found.oas ?? "") as Record<string, unknown>;
+      const { manifest } = found;
+      const text = (value: unknown) => (typeof value === "string" && value ? value : null);
+      // The version is the one under metadata.cinatra; it and the description fall back to package.json.
       const cinatra = (content.metadata as Record<string, unknown> | undefined)?.cinatra as Record<string, unknown> | undefined;
-      // description, packageName, and packageVersion fall back to the sibling
-      // package.json one level up from cinatra/ — preferred for WayFlow flow agents
-      // which don't always set metadata.cinatra.packageName in oas.json.
-      let description = (content.description as string | null | undefined) ?? null;
-      let siblingPkgName: string | null = null;
-      let siblingPkgVersion: string | null = null;
-      try {
-        const siblingPkg = JSON.parse((await readFile(join(source.dir, "package.json"), "utf8")) as string) as { name?: unknown; version?: unknown; description?: unknown };
-        if (!description && typeof siblingPkg.description === "string" && siblingPkg.description) {
-          description = siblingPkg.description;
-        }
-        if (typeof siblingPkg.name === "string" && siblingPkg.name) siblingPkgName = siblingPkg.name;
-        if (typeof siblingPkg.version === "string" && siblingPkg.version) siblingPkgVersion = siblingPkg.version;
-      } catch { /* no usable sibling package.json */ }
       items.push({
         path: relative(process.cwd(), source.definitionPath),
-        packageName: cinatra?.packageName ?? content.packageName ?? siblingPkgName ?? null,
-        packageVersion: cinatra?.packageVersion ?? content.packageVersion ?? siblingPkgVersion ?? null,
+        // The name the check was asked about; a folder without a package.json has only what its text says.
+        packageName: found.name ?? cinatra?.packageName ?? content.packageName ?? null,
+        packageVersion: cinatra?.packageVersion ?? content.packageVersion ?? text(manifest.version),
         name: content.name ?? null,
-        description,
+        description: (content.description as string | null | undefined) || text(manifest.description),
         // `by` is the first of the listed directories with this slug. Null for that one.
         shadowed: source.shadowedBy
           ? { by: relative(process.cwd(), source.shadowedBy.dir), note: agentSourceShadowNote(source) }
@@ -2621,20 +2608,14 @@ async function handleAgentBuilderGitRead(
   if (isInvalidSourceName(packageSlug)) {
     return { error: "packageSlug must be a short package name or the full one, @vendor/name." };
   }
-  const resolved = await resolveAgentSourceAsCaller(request.actor as PrimitiveActorContext, packageSlug);
+  const resolved = await readAgentSourceAsCaller(request.actor as PrimitiveActorContext, packageSlug);
   if (resolved && "error" in resolved) return { error: resolved.error };
   if (!resolved) {
     return { error: `Agent file not found: extensions/<instance namespace>/${packageSlug}/cinatra/oas.json` };
   }
-  let raw: string;
-  try {
-    raw = (await readFile(resolved.path, "utf8")) as string;
-  } catch {
-    return { error: `Agent file not found: ${resolved.relPath}` };
-  }
   let content: unknown;
   try {
-    content = JSON.parse(raw);
+    content = JSON.parse(resolved.text);
   } catch {
     return { error: `${resolved.relPath} is not valid JSON.` };
   }
@@ -3090,7 +3071,7 @@ async function handleAgentBuilderGitValidate(
     if (isInvalidSourceName(packageSlug)) {
       return { valid: false, errors: ["packageSlug must be a short package name or the full one, @vendor/name."] };
     }
-    const resolved = await resolveAgentSourceAsCaller(request.actor as PrimitiveActorContext, packageSlug);
+    const resolved = await readAgentSourceAsCaller(request.actor as PrimitiveActorContext, packageSlug);
     if (resolved && "error" in resolved) return { valid: false, errors: [resolved.error] };
     if (!resolved) {
       return {
@@ -3100,16 +3081,7 @@ async function handleAgentBuilderGitValidate(
         ],
       };
     }
-    try {
-      content = await readFile(resolved.path, "utf8");
-    } catch (err) {
-      return {
-        valid: false,
-        errors: [
-          `Failed to read ${resolved.relPath}: ${(err as Error).message}`,
-        ],
-      };
-    }
+    content = resolved.text;
   }
 
   if (!content || typeof content !== "string") {
@@ -3188,7 +3160,7 @@ async function handleAgentSourceReview(
         ranAdvisoryAgents: [],
       };
     }
-    const resolved = await resolveAgentSourceAsCaller(request.actor as PrimitiveActorContext, packageSlug);
+    const resolved = await readAgentSourceAsCaller(request.actor as PrimitiveActorContext, packageSlug);
     if (resolved && "error" in resolved) {
       return {
         blockers: [
@@ -3215,23 +3187,7 @@ async function handleAgentSourceReview(
       };
     }
     packageRoot = resolved.rootDir;
-    try {
-      rawContent = (await readFile(resolved.path, "utf8")) as string;
-    } catch (err) {
-      return {
-        blockers: [
-          {
-            code: "agent_read_failed",
-            severity: "blocker",
-            message: `Failed to read ${resolved.relPath}: ${(err as Error).message}`,
-            source: "deterministic",
-          },
-        ],
-        warnings: [],
-        suggestions: [],
-        ranAdvisoryAgents: [],
-      };
-    }
+    rawContent = resolved.text;
   }
 
   if (!rawContent || typeof rawContent !== "string") {
@@ -3297,7 +3253,7 @@ async function handleAgentSourceReview(
       };
     }
     if (content) {
-      const resolved = await resolveAgentSourceAsCaller(request.actor as PrimitiveActorContext, packageSlug);
+      const resolved = await readAgentSourceAsCaller(request.actor as PrimitiveActorContext, packageSlug);
       packageRoot = resolved && "rootDir" in resolved ? resolved.rootDir : null;
     }
     if (packageRoot) {
