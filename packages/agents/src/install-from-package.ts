@@ -1,4 +1,5 @@
 import "server-only";
+import type { AgentInstallPlace } from "./auth-policy-types";
 // Consumes @cinatra-ai/registries for tarball extraction. Agent-specific
 // schema validation is re-applied after the generic extract, and reinstall
 // uses upsert semantics so install-after-bootstrap does not collide on the
@@ -122,6 +123,8 @@ export type InstallAgentFromPackageInput = {
   // have not been updated.
   ownerLevel?: "user" | "team" | "organization" | "workspace" | "project";
   ownerId?: string;
+  /** The place a person chose for this install (cinatra#7661). Absent: the stored one stays. */
+  installedFor?: AgentInstallPlace;
   /**
    * cinatra#2616: the organization on whose behalf this install runs — the
    * IDENTITY CLAIMANT for `agent_templates.package_name`. Defaults to
@@ -751,6 +754,7 @@ async function _installAgentFromPackageImpl(
           orgId: effectiveOrgId,
           ownerLevel: input.ownerLevel,
           ownerId: input.ownerId,
+          installedFor: input.installedFor,
         };
         // The claimed row carries only its identity columns; the undo needs them all.
         const held = await readAgentTemplateByPackageName(extracted.packageName);
@@ -780,6 +784,19 @@ async function _installAgentFromPackageImpl(
       // new runs take the latest one, so none may stay from a failed install.
       if (claimed.mode !== "created") {
         await createAgentVersion({ id: versionId, templateId, contentHash, snapshot });
+      } else if (input.installedFor) {
+        // The place of a NEW agent is the last write (cinatra#7661): an install
+        // that fails before it leaves no place. Nothing is undone after it: the
+        // commit below swallows its own failure, so the catch cannot be reached.
+        // The lock holds in this process only: a place that a reinstall in
+        // another one stored since the INSERT stays.
+        const placed = await updateAgentTemplate(templateId, { installedFor: input.installedFor, keepInstalledFor: true }, claim);
+        if (!placed) {
+          throw new Error(
+            `[installAgentFromPackage] the place chosen for '${extracted.packageName}' could not be ` +
+              "stored — the template row moved or was removed mid-install. Retry the install.",
+          );
+        }
       }
 
       // Commit the materialize (deletes .old backup).
