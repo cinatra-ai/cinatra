@@ -104,7 +104,8 @@ Both stand only under `recorded`, and a further place of the same name in a file
   the file gives it: `import { z }`, `import { z as x }`, `import * as z`, `import z`. TypeScript says which fields the list has. They can stand in the
   braces, or in a list of fields of core with a name of its own, in the same file or in another one, that is spread into the braces or given
   as it is (`z.object({ ...DUE_FIELD, title: z.string() })`, `z.object(TASK_FIELDS)`). A name of a field can be put together from a written-out text (`[DUE]`). Of a list that is
-  one of several (`wide ? A : B`), each is read by itself. A spread from an outside package adds no field and hides none that core writes beside it. What
+  one of several (`wide ? A : B`, `wide && A`), each is read by itself. A spread from an outside package adds no field and hides none that core writes beside it. A
+  list with a type of zod's own (`satisfies z.ZodRawShape`), or one that names no field (`Record<string, z.ZodTypeAny>`), is read by the value it is declared with. What
   a field holds is not asked, so one that is never there (`dueDate: z.never()`) counts too. A nested schema counts only by its own fields, and one inside a schema
   for tasks is not counted again. The failure names it as `schema in line <n>`. It cannot be put on the list either.
 
@@ -310,7 +311,8 @@ item and `wrap(async () => ...)` a function, and both are a call that takes in a
   (`z.infer<typeof schema> & { dueDate: string }`) is not read. The schema and the table themselves are.
 - Of a zod schema only its own list of fields is read. Fields that another schema gives or that are added later are not: `.extend`, `.safeExtend`, `.merge`,
   `z.intersection`, and `...other.shape`. `.pick`, `.omit` and `.partial` are not followed either: the schema they start from counts as it stands. Core uses
-  none of these. Neither is a function that is taken out of zod (`const { object } = z`), a `z` that a file of core passes on, a list of fields that is
+  none of these. Neither is a list whose type names no field and that a function
+  gives, that is assigned later or that has no value in core, a function that is taken out of zod (`const { object } = z`), `zod.z.object`, a `z` that a file of core passes on, a list of fields that is
   given to something else than these three calls (`{ inputSchema: TASK_FIELDS }`), nor a JSON Schema that is written out (`{ type: "object", properties: { ... } }`),
   which core does write. No other schema library is used in core.
 - A type that is itself made of a type parameter is not read, also when another type gives it later: `X & { ... }`,

@@ -764,22 +764,33 @@ export function scan(repoRoot = REPO_ROOT) {
       return from !== undefined && ZOD.test(from) && (!ts.isImportSpecifier(d) || ["z", "default"].includes((d.propertyName ?? d.name).text));
     }));
   };
+  /** Each list of names once, whatever their order. */
+  const distinct = (lists) => [...new Set(lists.map((names) => [...new Set(names)].sort().join()))].map((names) => names.split(",").filter(Boolean));
+  const isTaskWord = (name) => name !== undefined && TASK_WORDS.has(plain(name));
   /**
-   * The names in a list of fields, once for each of the types it can have. TypeScript says which they are, those of a spread
-   * and of a list in another file among them. Beside a spread from outside it knows none: then the names that core writes count.
+   * The names of TASK_NAMES and TASK_FIELDS in a list of fields, once for each choice it can be. TypeScript says which they are,
+   * those of a list in another file among them. It knows none beside a part from outside, and none of a list with a type of zod's
+   * own (`satisfies z.ZodRawShape`): so the list is also read as it is written, through the names, spreads and choices in it.
    */
-  const fieldNames = (list) => {
+  const fieldNames = (list, seen = []) => {
     const value = ts.skipOuterExpressions(list);
-    const type = checker.getTypeAtLocation(value);
-    if (!(type.flags & ts.TypeFlags.Any)) {
-      return waysOf(type).map((way) => checker.getPropertiesOfType(way).filter((m) => m.declarations?.length && !(checker.getTypeOfSymbol(m).flags & NO_FIELD)).map((m) => m.name));
+    const typed = waysOf(checker.getTypeAtLocation(value)).map((way) => checker.getPropertiesOfType(way).filter((m) => m.declarations?.length && !(checker.getTypeOfSymbol(m).flags & NO_FIELD)).map((m) => m.name).filter(isTaskWord));
+    return distinct([...typed, ...writtenNames(value, seen)]);
+  };
+  const writtenNames = (value, seen) => {
+    if (ts.isObjectLiteralExpression(value)) {
+      return value.properties.reduce((ways, p) => {
+        const more = ts.isSpreadAssignment(p) ? fieldNames(p.expression, seen) : [[nameText(p.name) ?? checker.getSymbolAtLocation(p.name)?.name].filter(isTaskWord)];
+        return distinct(ways.flatMap((way) => more.map((names) => [...way, ...names])));
+      }, [[]]);
     }
-    if (!ts.isObjectLiteralExpression(value)) return [[]];
-    return [value.properties.flatMap((p) => {
-      if (!ts.isSpreadAssignment(p)) return [nameText(p.name) ?? checker.getSymbolAtLocation(p.name)?.name].filter(Boolean);
-      const [first, ...others] = fieldNames(p.expression);
-      return first.filter((name) => others.every((names) => names.includes(name)));
-    })];
+    if (ts.isConditionalExpression(value)) return [value.whenTrue, value.whenFalse].flatMap((way) => fieldNames(way, seen));
+    if (ts.isBinaryExpression(value) && LAST.includes(value.operatorToken.kind)) return [value.left, value.right].flatMap((way) => fieldNames(way, seen));
+    if (ts.isCallExpression(value) && isFreeze(value.expression) && value.arguments.length) return fieldNames(value.arguments[0], seen);
+    if (!ts.isIdentifier(value) && !ts.isPropertyAccessExpression(value)) return [];
+    const at = declared(checker.getSymbolAtLocation(value))?.valueDeclaration;
+    const isHeld = at && (ts.isPropertyAssignment(at) || (ts.isVariableDeclaration(at) && ts.isIdentifier(at.name)));
+    return isHeld && at.initializer && !seen.includes(at) ? fieldNames(at.initializer, [...seen, at]) : [];
   };
   /** True for a schema for tasks. What a field holds is not asked: a nested schema counts by its own fields. */
   const isTaskSchemaAt = (n) => isSchemaCall(n) && n.arguments.length > 0 && fieldNames(n.arguments[0]).some(forTasks);
