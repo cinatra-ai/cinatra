@@ -102,4 +102,8 @@ describe("a file the start file exports from is found as the release build finds
     expect(await releaseBuildReads(exportLine, beside)).toEqual(read);
     expect(portRuleReads(manifest(`./${ENTRY}`), [ENTRY, ...beside], exportLine)).toEqual([ENTRY, ...read]);
   });
+
+  it("no port is read of a data file that is named", () => {
+    expect(portRuleReads(manifest(`./${ENTRY}`), [ENTRY, "src/a.json", "src/a.ts"], 'export { default } from "./a.json";')).toEqual([ENTRY]);
+  });
 });

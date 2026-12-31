@@ -2031,7 +2031,8 @@ not match is not read.
   (`namedFile`), in the order of the release build: the file itself; the name
   with `.tsx`, `.ts`, `.jsx` or `.js`; for a name that ends in `.js` or `.jsx`
   the `.ts` or `.tsx` file, in `.mjs` the `.mts` file, in `.cjs` the `.cts` file;
-  the index file of a folder. After these, the other endings of source code.
+  the index file of a folder. After these, the other endings of source code. A
+  named file that is no code file, such as JSON, is not read.
 - **The files** of the import, file system, environment and connector border
   rules: those that npm publishes, with the ending `.ts`, `.tsx`, `.mts`, `.cts`,
   `.mjs`, `.cjs`, `.js` or `.jsx`. The list is npm's own, taken from the archive of

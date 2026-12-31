@@ -9,7 +9,7 @@
 // stands in scripts/audit/extension-coupling-gates.md, "The rules over the source text of a package".
 
 import { posix } from "node:path";
-import { CTX_NON_PORT_KEYS, SOURCE_RULES, candidateFile, declaredServerEntry } from "./conformance-rules.mjs";
+import { CODE_FILE_RE, CTX_NON_PORT_KEYS, SOURCE_RULES, candidateFile, declaredServerEntry } from "./conformance-rules.mjs";
 
 // ---------------------------------------------------------------------------
 // 1. Imports — only public SDK entrypoints, no core-internal/deep-dist/
@@ -142,10 +142,12 @@ const SOURCE_ENDINGS = { ".js": [".ts", ".tsx"], ".jsx": [".ts", ".tsx"], ".mjs"
 /**
  * The file of the package that the path `name` stands for, as the release build finds it: the file
  * itself, the name with an ending, the source of a built name, the index file of a folder. After
- * these the other endings of source code (`candidateFile`). Null when there is none.
+ * these the other endings of source code (`candidateFile`). Null when there is none, and for a named
+ * file that is no code file (data such as JSON): no port is read of it.
  */
 function namedFile(tree, name) {
   const ending = posix.extname(name);
+  if (ending && !CODE_FILE_RE.test(name) && tree.isFile(name)) return null;
   const candidates = [
     name,
     ...BUILD_ENDINGS.map((e) => `${name}${e}`),
