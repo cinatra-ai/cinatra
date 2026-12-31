@@ -513,6 +513,8 @@ export function packlistRunEnv(home) {
     npm_config_audit: "false",
     npm_config_fund: "false",
     npm_config_offline: "true",
+    // Corepack takes the npm of this machine, not one that the package folder names.
+    COREPACK_ENABLE_PROJECT_SPEC: "0",
   };
   if (process.platform === "win32") {
     env.TEMP = home;
@@ -569,6 +571,9 @@ function packedFiles(home, run) {
   return files;
 }
 
+/** Does package.json of the folder `pkgDir` declare a script `prepare`? The file was read before (`packlistRunRefusal`). */
+const declaresPrepare = (pkgDir) => Boolean(JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")).scripts?.prepare);
+
 /** @param {{ timeoutMs?: number }} [options] */
 export function resolvePacklist(pkgDir, { timeoutMs = PACKLIST_RUN_TIMEOUT_MS } = {}) {
   let result;
@@ -590,6 +595,12 @@ export function resolvePacklist(pkgDir, { timeoutMs = PACKLIST_RUN_TIMEOUT_MS } 
         maxBuffer: PACKLIST_RUN_MAX_OUTPUT_BYTES,
         windowsHide: true,
       });
+    // The list of a package that declares `prepare` is made with npm 11 or newer. Both runs start in
+    // the package folder, because a version manager can choose npm by the folder.
+    if (declaresPrepare(pkgDir)) {
+      const version = run("npm", ["--version"], pkgDir).trim();
+      if (!(Number.parseInt(version, 10) >= 11)) throw new Error(`the list of this package needs npm 11 or newer, not ${version}`);
+    }
     run("npm", [...PACKLIST_RUN_ARGS, `--pack-destination=${home}`], pkgDir);
     result = { files: packedFiles(home, run), error: null };
   } catch (err) {

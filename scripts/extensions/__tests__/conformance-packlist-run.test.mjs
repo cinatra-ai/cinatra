@@ -4,9 +4,9 @@
 // configuration file in the package folder, and is not started for a rule
 // whose finding the caller drops. The package manager is a made-up script on
 // PATH inside each test's temp folder, so no real package manager is needed;
-// one case also runs the real one when it is installed.
+// a few cases also run the real one when it is installed.
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
@@ -53,6 +53,7 @@ const FAKE_NPM = [
   'const config = JSON.parse(fs.readFileSync(path.join(__dirname, "fake-npm.json"), "utf8"));',
   'fs.appendFileSync(path.join(__dirname, "runs.jsonl"), JSON.stringify({ env: process.env, args: process.argv.slice(2), cwd: process.cwd() }) + "\\n");',
   'const home = process.argv.find((a) => a.startsWith("--pack-destination="))?.slice("--pack-destination=".length);',
+  'if (process.argv[2] === "--version") return void console.log(config.version);',
   "setTimeout(() => {",
   "  for (const [name, text] of Object.entries(config.archives ?? {})) fs.writeFileSync(path.join(home, name), text);",
   "  if (config.archives) return;",
@@ -72,10 +73,10 @@ const FAKE_NPM = [
  * environment, its arguments, its folder) to the returned record file, then
  * waits `sleepMs` and writes an archive that holds `ships`, or the files `archives` (name -> text) in its place.
  */
-function fakeNpm({ ships = [], sleepMs = 0, archives } = {}) {
+function fakeNpm({ ships = [], sleepMs = 0, archives, version = "11.0.0" } = {}) {
   const bin = tempDir("packlist-bin-");
   const record = join(bin, "runs.jsonl");
-  writeFileSync(join(bin, "fake-npm.json"), JSON.stringify({ ships, archives, sleepMs }));
+  writeFileSync(join(bin, "fake-npm.json"), JSON.stringify({ ships, archives, sleepMs, version }));
   writeFileSync(join(bin, "npm"), FAKE_NPM);
   chmodSync(join(bin, "npm"), 0o755);
   process.env.PATH = `${bin}${delimiter}${ORIGINAL_PATH}`;
@@ -93,6 +94,7 @@ const NAMED_VARIABLES = [
   "npm_config_audit",
   "npm_config_fund",
   "npm_config_offline",
+  "COREPACK_ENABLE_PROJECT_SPEC",
 ];
 
 describe("the packlist run's environment (cinatra#6387)", () => {
@@ -112,6 +114,7 @@ describe("the packlist run's environment (cinatra#6387)", () => {
     expect(run.env.TMPDIR).toBe(run.env.HOME);
     expect(run.env.npm_config_update_notifier).toBe("false");
     expect(run.env.npm_config_offline).toBe("true");
+    expect(run.env.COREPACK_ENABLE_PROJECT_SPEC).toBe("0");
     // User and global configuration: two files inside the throwaway home, which do not exist.
     expect(dirname(run.env.npm_config_userconfig)).toBe(run.env.HOME);
     expect(dirname(run.env.npm_config_globalconfig)).toBe(run.env.HOME);
@@ -363,5 +366,40 @@ describe("checkManifest's unusedRules option (cinatra#6387)", () => {
     const agent = fixtures["an agent"];
     checkManifest(pkgFolder({ "package.json": JSON.stringify(agent.pkg), ...agent.files }), agent.pkg, rules, { unusedRules: notAtInstall });
     expect(npm.runs()).toHaveLength(1);
+  });
+});
+
+describe("the file list read runs no package script", () => {
+  const mark = (name) => `echo made > made-${name}.txt`;
+  const withScripts = (...names) =>
+    pkgFolder({
+      "package.json": JSON.stringify({ name: "made-up", version: "1.0.0", scripts: Object.fromEntries(names.map((name) => [name, mark(name)])) }),
+      "index.js": "",
+    });
+
+  it("with the npm of this machine", () => {
+    const plain = withScripts("prepack", "postpack");
+    expect(resolvePacklist(plain)).toEqual({ files: ["index.js", "package.json"], error: null });
+    const all = withScripts("prepare", "prepack", "postpack");
+    const { files } = resolvePacklist(all);
+    if (files !== null) expect(files).toEqual(["index.js", "package.json"]);
+    for (const dir of [plain, all]) expect(readdirSync(dir).sort()).toEqual(["index.js", "package.json"]);
+  });
+
+  it.each(["10.9.8", "9.0.0", "none"])("npm %s makes no list of a package that declares prepare", (version) => {
+    const npm = fakeNpm({ ships: ["package.json"], version });
+    expect(resolvePacklist(withScripts("prepare"))).toEqual({ files: null, error: expect.stringContaining("npm 11 or newer") });
+    expect(npm.runs().map((run) => run.args)).toEqual([["--version"]]);
+    // Any other package is read as before, and npm is asked for nothing else.
+    expect(resolvePacklist(withScripts("prepack")).files).toEqual(["package.json"]);
+    expect(npm.runs().map((run) => run.args[0])).toEqual(["--version", "pack"]);
+  });
+
+  it.each(["11.0.0", "12.1.0"])("npm %s makes it", (version) => {
+    const npm = fakeNpm({ ships: ["package.json"], version });
+    expect(resolvePacklist(withScripts("prepare"))).toEqual({ files: ["package.json"], error: null });
+    // Both runs start in the package folder: a version manager can choose npm by the folder.
+    const [asked, packed] = npm.runs();
+    expect([asked.args[0], packed.args[0], packed.cwd]).toEqual(["--version", "pack", asked.cwd]);
   });
 });
