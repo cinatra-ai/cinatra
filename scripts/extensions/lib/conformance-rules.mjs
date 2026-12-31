@@ -4,11 +4,11 @@
 // reads the values the rules compare with from the SDK source files, and asks
 // npm which files the published package holds.
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
-import { join, relative, resolve, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   checkConnectorManifestBorder as checkConnectorManifestBorderOfTree,
   checkDeclaredLogo as checkDeclaredLogoOfTree,
@@ -492,17 +492,44 @@ export function loadLiveRules(sdkRepoRoot) {
 // that accepts `..`) and packs the bundled dependencies it names. The run is not
 // started, and the consumers fall back, when the manifest declares `workspaces`,
 // `bundleDependencies` or `bundledDependencies`, or names a `files`, `main` or
-// `bin` path with a `..` segment or a drive letter (`packlistRunRefusal`).
+// `bin` path with a `..` segment or a drive letter, or has a name or version that is no
+// plain part of a file name (`packlistRunRefusal`).
 // A run takes about a second; on a busy CI runner it can take ten or more, and
 // a timeout there is a failed check, so the limit only ends a run that hangs.
 export const PACKLIST_RUN_TIMEOUT_MS = 60_000;
 export const PACKLIST_RUN_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 export const PACKLIST_RUN_ARGS = Object.freeze(["pack", "--ignore-scripts", "--location=global"]);
 
-/** The whole environment of the packlist run; `home` is a fresh, empty folder. */
-export function packlistRunEnv(home) {
+/**
+ * The absolute entries of PATH, each as the real folder it names now. An entry is left out when
+ * its folder does not exist or has the separator of PATH in its name, or when a folder or a
+ * link on the way to it lies in `pkgDir`.
+ */
+function programFolders(pkgDir) {
+  const root = realpathSync(pkgDir);
+  const inPackage = (path) => path === root || path.startsWith(root + sep);
+  const passesPackage = (path) => {
+    if (inPackage(realpathSync(path))) return true;
+    const parent = dirname(path);
+    if (parent === path) return false;
+    if (passesPackage(parent)) return true;
+    return lstatSync(path).isSymbolicLink() && passesPackage(resolve(realpathSync(parent), readlinkSync(path)));
+  };
+  const folders = (process.env.PATH ?? "").split(delimiter).flatMap((entry) => {
+    try {
+      const folder = realpathSync(entry);
+      return isAbsolute(entry) && !folder.includes(delimiter) && !passesPackage(resolve(entry)) ? [folder] : [];
+    } catch {
+      return [];
+    }
+  });
+  return folders.join(delimiter);
+}
+
+/** The whole environment of the packlist run of `pkgDir`; `home` is a fresh, empty folder. */
+export function packlistRunEnv(home, pkgDir) {
   const env = {
-    PATH: process.env.PATH ?? "",
+    PATH: programFolders(pkgDir),
     HOME: home,
     TMPDIR: home,
     npm_config_cache: join(home, "cache"),
@@ -513,7 +540,7 @@ export function packlistRunEnv(home) {
     npm_config_audit: "false",
     npm_config_fund: "false",
     npm_config_offline: "true",
-    // Corepack takes the npm of this machine, not one that the package folder names.
+    // Corepack takes its own default npm, not one that the package folder names.
     COREPACK_ENABLE_PROJECT_SPEC: "0",
   };
   if (process.platform === "win32") {
@@ -523,6 +550,9 @@ export function packlistRunEnv(home) {
   }
   return env;
 }
+
+// npm names the archive `<name>-<version>.tgz`: a name with at most its scope before a "/", and a version without one.
+const isPlainPart = (value, scope) => value === undefined || (typeof value === "string" && !/[\\/]/.test(value.replace(scope, "")));
 
 // npm reads a leading "/" in these paths as the package root (npm-packlist
 // joins a `files` entry to the folder and writes `!/<main>`), so only a ".."
@@ -540,6 +570,7 @@ export function packlistRunRefusal(pkgDir) {
   if (pkg === null || typeof pkg !== "object" || Array.isArray(pkg)) return "package.json is not an object";
   const declared = ["workspaces", "bundleDependencies", "bundledDependencies"].filter((k) => k in pkg);
   if (declared.length > 0) return `the dry run is not started for a package that declares ${declared.join(", ")}`;
+  if (!isPlainPart(pkg.name, /^@[^\\/]+\//) || !isPlainPart(pkg.version, "")) return "the dry run is not started for a package that has no plain name and version";
   const paths = [
     ...(Array.isArray(pkg.files) ? pkg.files : []),
     pkg.main,
@@ -582,12 +613,14 @@ export function resolvePacklist(pkgDir, { timeoutMs = PACKLIST_RUN_TIMEOUT_MS } 
   try {
     if (refusal !== null) throw new Error(refusal);
     home = mkdtempSync(join(tmpdir(), "cinatra-packlist-"));
+    const env = packlistRunEnv(home, pkgDir);
+    if (env.PATH === "") throw new Error("PATH holds no folder outside the package, so npm is not run");
     // --ignore-scripts: never execute lifecycle scripts from a package this
     // checker is merely INSPECTING (see checkPacklist's note).
     const run = (program, args, cwd) =>
       execFileSync(program, args, {
         cwd,
-        env: packlistRunEnv(home),
+        env,
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
         timeout: timeoutMs,
@@ -598,7 +631,7 @@ export function resolvePacklist(pkgDir, { timeoutMs = PACKLIST_RUN_TIMEOUT_MS } 
     // The list of a package that declares `prepare` is made with npm 11 or newer. Both runs start in
     // the package folder, because a version manager can choose npm by the folder.
     if (declaresPrepare(pkgDir)) {
-      const version = run("npm", ["--version"], pkgDir).trim();
+      const version = run("npm", ["--version", "--location=global"], pkgDir).trim();
       if (!(Number.parseInt(version, 10) >= 11)) throw new Error(`the list of this package needs npm 11 or newer, not ${version}`);
     }
     run("npm", [...PACKLIST_RUN_ARGS, `--pack-destination=${home}`], pkgDir);
