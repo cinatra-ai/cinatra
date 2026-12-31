@@ -51,10 +51,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     readLog.push(String(args[0]));
     return actual.readFile(...args);
   }) as typeof actual.readFile;
-  // agent_source_read and agent_source_validate open the file and read the handle.
-  const open = ((...args: Parameters<typeof actual.open>) => {
-    readLog.push(String(args[0]));
-    return actual.open(...args);
+  // agent_source_read and agent_source_validate open the file from its opened folder and read the handle.
+  const open = (async (...args: Parameters<typeof actual.open>) => {
+    const handle = await actual.open(...args);
+    readLog.push(await actual.readlink(`/proc/self/fd/${handle.fd}`).catch(() => String(args[0])));
+    return handle;
   }) as typeof actual.open;
   return { ...actual, readFile, open, default: { ...actual, readFile, open } };
 });

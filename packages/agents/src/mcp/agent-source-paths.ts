@@ -7,11 +7,11 @@ import "server-only";
 // join site in handlers.ts; only the definitions moved.
 
 import { constants } from "node:fs";
-import { lstat, open, realpath } from "node:fs/promises";
-import { basename, dirname, join, relative } from "node:path";
+import { open, type FileHandle } from "node:fs/promises";
+import { join, relative } from "node:path";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { resolveDevExtensionSourceRoot } from "../agent-runtime-mount";
-import { findAgentDefinition } from "../agent-definition-order";
+import { agentOasPath, findAgentDefinition } from "../agent-definition-order";
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
 import {
   isSafePathSegment,
@@ -139,53 +139,93 @@ function definitionUnder(vendors: () => string[], packageSlug: string): AgentOas
   return { path: found.path, relPath: relative(process.cwd(), found.path), rootDir: found.rootDir };
 }
 
-const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = constants;
+const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK } = constants;
 
 /**
- * The text of a file, from one open: the handle is checked and then read, never
- * the path again. A link is not followed and a pipe does not block. It throws
- * for anything but a regular file at exactly this place, so also when a folder
- * above it is a link. `place` starts at the real source root.
+ * Can this system open a file from a folder that is already open? Node has no
+ * call for it; /proc gives a name to each open handle. Tried on a handle whose
+ * folder is known, once for the process.
  */
-async function readPlainFile(place: string): Promise<string> {
-  const handle = await open(place, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+let opensFromHandles: Promise<boolean> | undefined;
+async function tryOpenFromHandle(): Promise<boolean> {
+  const opened: FileHandle[] = [];
   try {
-    const opened = await handle.stat();
-    const there = await lstat(place);
-    const isThere = opened.dev === there.dev && opened.ino === there.ino && (await realpath(place)) === place;
-    if (!opened.isFile() || !isThere) throw new Error("not a regular file at its place");
-    return await handle.readFile("utf8");
+    opened.push(await open("/", O_RDONLY | O_DIRECTORY));
+    opened.push(await open(`/proc/self/fd/${opened[0].fd}/.`, O_RDONLY | O_DIRECTORY));
+    const [known, reached] = await Promise.all(opened.map((handle) => handle.stat()));
+    return known.dev === reached.dev && known.ino === reached.ino;
+  } catch {
+    return false;
   } finally {
-    await handle.close();
+    await Promise.all(opened.map((handle) => handle.close()));
   }
 }
 
+const absent = (error: NodeJS.ErrnoException) => {
+  if (error.code === "ENOENT") return null;
+  throw error;
+};
+
+type OpenedSource = { name: string | null; text: string; shownAt: string };
+
 /**
  * The package a short name stands for: the first folder that holds a definition
- * file decides, as for compile and publish. `name` is the one its package.json
- * states, which has to be the folder's `@vendor/name`; null when the folder has
- * no package.json (agent_source_write writes the definition first).
+ * file decides, the operator's own vendor before the first-party one. `name` is
+ * the one its package.json states, which has to be the folder's `@vendor/name`;
+ * null when the folder has no package.json (agent_source_write writes the
+ * definition first).
+ *
+ * Each folder is opened from the one above it and each file from its folder, so
+ * whatever is replaced meanwhile, both files belong to the one folder that was
+ * opened. A link below the source root is not followed, a pipe does not block,
+ * and only a regular file is read, from the handle that was checked.
+ *
+ * Where a system cannot open from a handle, the same walk goes by paths. It
+ * proves nothing about replaced folders, so the name stays null: such a source
+ * is for those who may read every source.
  */
-async function openSource(slug: string): Promise<{ name: string | null; text: string; shownAt: string } | null> {
+async function openSource(slug: string): Promise<OpenedSource | null> {
   const vendors = safeVendorSegmentsForRead();
   if (!isSafePathSegment(slug)) return null;
+  const byHandle = await (opensFromHandles ??= tryOpenFromHandle());
   const root = resolveDevExtensionSourceRoot();
-  const found = findAgentDefinition({ root, vendors, slug });
-  if (found?.kind !== "oas") return null;
-  const vendor = basename(dirname(found.rootDir));
+  type Folder = { handle: FileHandle; path: string };
+  const opened: FileHandle[] = [];
+  const enter = async (path: string, flags: number): Promise<Folder> => {
+    const handle = await open(path, O_RDONLY | flags);
+    opened.push(handle);
+    return { handle, path: byHandle ? `/proc/self/fd/${handle.fd}` : path };
+  };
+  const folderIn = (folder: Folder, name: string) => enter(join(folder.path, name), O_DIRECTORY | O_NOFOLLOW).catch(absent);
+  const fileIn = (folder: Folder, name: string) => enter(join(folder.path, name), O_NOFOLLOW | O_NONBLOCK).catch(absent);
+  const read = async ({ handle }: Folder) => {
+    if (!(await handle.stat()).isFile()) throw new Error("not a regular file");
+    return handle.readFile("utf8");
+  };
   try {
-    const folder = join(await realpath(root), vendor, slug);
-    const text = await readPlainFile(join(folder, "cinatra", "oas.json"));
-    const source = { text, shownAt: relative(process.cwd(), found.path) };
-    const manifest = await readPlainFile(join(folder, "package.json")).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return null;
-      throw error;
-    });
-    if (manifest === null) return { ...source, name: null };
-    const name = `@${vendor}/${slug}`;
-    return (JSON.parse(manifest) as { name?: unknown } | null)?.name === name ? { ...source, name } : null;
+    const top = await enter(root, O_DIRECTORY);
+    for (const vendor of vendors) {
+      const own = await folderIn(top, vendor);
+      const folder = own && await folderIn(own, slug);
+      const inner = folder && await folderIn(folder, "cinatra");
+      if (!inner) continue;
+      const definition = await fileIn(inner, "oas.json");
+      if (!definition) {
+        if (await fileIn(inner, "agent.json")) return null;
+        continue;
+      }
+      const text = await read(definition);
+      const manifest = await fileIn(folder, "package.json");
+      const name = `@${vendor}/${slug}`;
+      if (manifest && (JSON.parse(await read(manifest)) as { name?: unknown } | null)?.name !== name) return null;
+      const shownAt = relative(process.cwd(), agentOasPath(root, vendor, slug));
+      return { name: manifest && byHandle ? name : null, text, shownAt };
+    }
+    return null;
   } catch {
     return null;
+  } finally {
+    await Promise.all(opened.map((handle) => handle.close()));
   }
 }
 

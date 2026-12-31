@@ -31,8 +31,16 @@ const mount = vi.hoisted(() => ({ root: "" }));
 vi.mock("../agent-runtime-mount", async original => ({
   ...(await original<typeof import("../agent-runtime-mount")>()), resolveDevExtensionSourceRoot: () => mount.root,
 }));
-/** What happens on disk while the check runs, or right after a file was opened, once. Every file the tools open is noted. */
-const during = vi.hoisted((): { check?: () => Promise<unknown>; opened?: () => Promise<unknown>; files: string[] } => ({ files: [] }));
+type Change = () => Promise<unknown>;
+/**
+ * What happens on disk, once: after the check, or right before or after a file
+ * or folder of a name is opened. `files` notes the names of the files that are
+ * opened. `noProc` takes /proc away, as on a system that has none; `tried`
+ * counts how often it was asked for.
+ */
+const during = vi.hoisted((): {
+  check?: Change; open?: { when: "before" | "after"; name: string; change: Change }; files: string[]; noProc: boolean; tried: number;
+} => ({ files: [], noProc: false, tried: 0 }));
 vi.mock("../agent-version-access", async original => {
   const access = await original<typeof import("../agent-version-access")>();
   return {
@@ -51,15 +59,24 @@ vi.mock("node:fs/promises", async original => {
   const noted = {
     ...fs,
     open: async (...args: Parameters<typeof fs.open>) => {
-      during.files.push(String(args[0]));
+      const path = String(args[0]);
+      const name = path.slice(path.lastIndexOf("/") + 1);
+      if (/^[/]proc[/]self[/]fd[/][0-9]+[/][.]$/.test(path)) during.tried++;
+      if (during.noProc && path.startsWith("/proc/")) throw Object.assign(new Error("no /proc"), { code: "ENOENT" });
+      if (name.endsWith(".json")) during.files.push(name);
+      const now = async (when: "before" | "after") => {
+        const planned = during.open;
+        if (planned?.when !== when || planned.name !== name) return;
+        delete during.open;
+        await planned.change();
+      };
+      await now("before");
       const handle = await fs.open(...args);
-      const change = during.opened;
-      delete during.opened;
-      await change?.();
+      await now("after");
       return handle;
     },
     readFile: (...args: Parameters<typeof fs.readFile>) => {
-      during.files.push(String(args[0]));
+      if (String(args[0]).endsWith(".json")) during.files.push(String(args[0]));
       return fs.readFile(...args);
     },
   };
@@ -215,7 +232,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
     await admin.query(`DELETE FROM "${schema}".agent_templates`);
     audit.mockClear();
     delete during.check;
-    delete during.opened;
+    delete during.open;
     during.files = [];
   });
 
@@ -304,8 +321,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
     expect(await call("agent_source_write", "platformAdmin", { packageSlug: "written", content })).not.toHaveProperty("error");
     during.files = [];
     expect(await ask("agent_source_validate", "platformAdmin", "written")).toEqual({ valid: true, errors: [] });
-    expect(during.files).toEqual([
-      join(mount.root, VENDOR, "written", "cinatra", "oas.json"), join(mount.root, VENDOR, "written", "package.json")]);
+    expect(during.files).toEqual(["oas.json", "package.json"]);
     await expectMissing("agent_source_validate", "member", "written");
   });
 
@@ -385,15 +401,6 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
         await rename(join(mount.root, VENDOR), join(mount.root, "moved"));
         await symlink("moved", join(mount.root, VENDOR));
       },
-      "another file by the time it is checked": async () => {
-        await writeFile(join(mount.root, "next.json"), "{}");
-        const nth = place === "package.json" ? 2 : 1;
-        const swap = async () => {
-          if (during.files.length < nth) during.opened = swap;
-          else await rename(join(mount.root, "next.json"), at());
-        };
-        during.opened = swap;
-      },
     };
     it.each(Object.keys(forms).flatMap(form => tools.map(tool => [form, tool] as const)))("%s: %s", async (form, tool) => {
       await seedSource(VENDOR, "planner", "organization");
@@ -408,23 +415,167 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("agent_source_read and agent_so
       if (answer === "stalled") await (await open(at(), constants.O_RDWR | constants.O_NONBLOCK)).close();
       const nothing = JSON.stringify(await ask(tool, "platformAdmin", "nothing-here"));
       expect(JSON.stringify(answer).replaceAll("planner", "nothing-here")).toBe(nothing);
-      expect(during.opened).toBeUndefined();
-      if (form !== "another file by the time it is checked") await expectMissing(tool, "member", "planner");
+      await expectMissing(tool, "member", "planner");
     });
   });
 
-  it.each(tools)("%s opens each file once, before the check, and answers from what it read then", async (tool) => {
-    const source = await seedSource(VENDOR, "planner", "organization");
-    const files = [join(source.dir, "cinatra", "oas.json"), join(source.dir, "package.json")];
-    during.check = async () => {
-      expect(during.files).toEqual(files);
-      await writeFile(files[0], JSON.stringify(contentOf("@somebody/swapped")));
-      await writeFile(files[1], JSON.stringify({ name: "@somebody/swapped" }));
+  describe("whatever is replaced meanwhile, the text and the name are those of the one folder that was opened", () => {
+    const place = (...parts: string[]) => join(mount.root, VENDOR, "planner", ...parts);
+    const oas = join("cinatra", "oas.json");
+    /** Puts `next` in the place of what is there, by names only, as a deployment or a checkout does. */
+    const swap = async (at: string, next: string) => {
+      await rename(at, join(mount.root, `gone-${randomUUID()}`));
+      await rename(next, at);
     };
-    const answer = await ask(tool, "member", "planner");
-    expect(during.check).toBeUndefined();
-    expect(during.files).toEqual(files);
-    await expectSource(tool, answer, source);
+    /** Outside the walk: a file, a folder of the package or a vendor folder that is about to take a place. */
+    const aside = async (parts: Record<string, string>) => {
+      const dir = join(mount.root, `next-${randomUUID()}`);
+      for (const [file, text] of Object.entries(parts)) {
+        await mkdir(dirname(join(dir, file)), { recursive: true });
+        await writeFile(join(dir, file), text);
+      }
+      return dir;
+    };
+    const NEXT = "@somebody/next";
+    const text = (name: string) => JSON.stringify(contentOf(name));
+    const states = (name: string) => JSON.stringify({ name });
+    const full = `@${VENDOR}/planner`;
+    const swapFile = (file: string, content: string) => async () => swap(place(file), join(await aside({ file: content }), "file"));
+    const swapFolder = (manifest: string) => async () => swap(place(), await aside({ [oas]: text(NEXT), "package.json": states(manifest) }));
+    const swapVendor = (manifest: string) => async () =>
+      swap(dirname(place()), await aside({ [join("planner", oas)]: text(NEXT), [join("planner", "package.json")]: states(manifest) }));
+    /** The real thing moves away and a link to it, or to another folder, takes its place. */
+    const linkInstead = (at: () => string, target?: Change) => async () => {
+      const moved = join(mount.root, `moved-${randomUUID()}`);
+      await rename(at(), moved);
+      await symlink(target ? String(await target()) : moved, at());
+    };
+    const other = () => aside({ [oas]: text(NEXT), "package.json": states(full), "oas.json": text(NEXT) });
+
+    type Row = [moment: string, what: string, when: "before" | "after", name: string, change: Change, answer: "opened" | "next" | "none"];
+    const rows: Row[] = [
+      ["before the vendor folder is opened", "the vendor folder", "before", VENDOR, swapVendor(full), "next"],
+      ["before the vendor folder is opened", "the vendor folder, by a link", "before", VENDOR, linkInstead(() => dirname(place())), "none"],
+      ["before the package folder is opened", "a file", "before", "planner", swapFile(oas, text(NEXT)), "next"],
+      ["before the package folder is opened", "the package folder", "before", "planner", swapFolder(full), "next"],
+      ["before the package folder is opened", "the package folder, by one of another package", "before", "planner", swapFolder(NEXT), "none"],
+      ["before the package folder is opened", "the package folder, by a link", "before", "planner", linkInstead(() => place()), "none"],
+      ["before the package folder is opened", "the vendor folder, by a link", "before", "planner", linkInstead(() => dirname(place()), other), "opened"],
+      ["before the definition is opened", "the definition, by a link", "before", "oas.json", linkInstead(() => place(oas)), "none"],
+      ["before the definition is opened", "its folder", "before", "oas.json", linkInstead(() => place("cinatra"), other), "opened"],
+      ["before the definition is opened", "the package folder", "before", "oas.json", swapFolder(NEXT), "opened"],
+      ["before the definition is opened", "the vendor folder, by a link", "before", "oas.json", linkInstead(() => dirname(place()), other), "opened"],
+      ["between the two files", "the definition", "after", "oas.json", swapFile(oas, text(NEXT)), "opened"],
+      ["between the two files", "package.json, by one that names another package", "after", "oas.json", swapFile("package.json", states(NEXT)), "none"],
+      ["between the two files", "package.json, by a link", "after", "oas.json", linkInstead(() => place("package.json")), "none"],
+      ["between the two files", "the package folder", "after", "oas.json", swapFolder(NEXT), "opened"],
+      ["between the two files", "the package folder, by a link", "after", "oas.json", linkInstead(() => place(), other), "opened"],
+      ["between the two files", "the vendor folder", "after", "oas.json", swapVendor(NEXT), "opened"],
+      ["between the two files", "the vendor folder, by a link", "after", "oas.json", linkInstead(() => dirname(place()), other), "opened"],
+      ["after both files are opened", "package.json", "after", "package.json", swapFile("package.json", states(NEXT)), "opened"],
+      ["after both files are opened", "the package folder", "after", "package.json", swapFolder(NEXT), "opened"],
+      ["after both files are opened", "the vendor folder, by a link", "after", "package.json", linkInstead(() => dirname(place()), other), "opened"],
+    ];
+    const expectAnswer = async (tool: Tool, answer: unknown, expected: Row[5], source: Source) => {
+      if (expected === "none") {
+        expect(JSON.stringify(answer)).toContain("not found");
+        for (const name of [source.name, NEXT]) expect(JSON.stringify(answer)).not.toContain(markOf(name));
+      } else {
+        await expectSource(tool, answer, expected === "opened" ? source : { ...source, name: NEXT, content: contentOf(NEXT) });
+      }
+    };
+
+    describe.each(tools)("%s", (tool) => {
+      it.each(rows)("%s: %s", async (_moment, _what, when, name, change, expected) => {
+        const source = await seedSource(VENDOR, "planner", "organization");
+        during.open = { when, name, change };
+        const answer = await ask(tool, "member", "planner");
+        expect(during.open).toBeUndefined();
+        await expectAnswer(tool, answer, expected, source);
+      });
+
+      it.each([["after", "oas.json"], ["before", "package.json"]] as const)(
+        "between the two files, right %s %s: the folder of another package, by the right one", async (when, name) => {
+        const right = await seedSource(VENDOR, "planner", "organization");
+        const next = join(mount.root, "right");
+        await rename(place(), next);
+        await rename(await aside({ [oas]: text(NEXT), "package.json": states(NEXT) }), place());
+        during.open = { when, name, change: () => swap(place(), next) };
+        const answer = await ask(tool, "member", "planner");
+        expect(during.open).toBeUndefined();
+        await expectAnswer(tool, answer, "none", right);
+      });
+
+      it.each([
+        ["both files", async () => { await swapFile(oas, text(NEXT))(); await swapFile("package.json", states(NEXT))(); }],
+        ["the package folder", swapFolder(NEXT)],
+        ["the vendor folder, by a link", linkInstead(() => dirname(place()), other)],
+      ] as const)("between the check and the answer: %s", async (_what, change) => {
+        const source = await seedSource(VENDOR, "planner", "organization");
+        during.files = [];
+        during.check = async () => {
+          expect(during.files).toEqual(["oas.json", "package.json"]);
+          await change();
+        };
+        const answer = await ask(tool, "member", "planner");
+        expect(during.check).toBeUndefined();
+        expect(during.files).toEqual(["oas.json", "package.json"]);
+        await expectAnswer(tool, answer, "opened", source);
+      });
+
+      it("the limit: files of the opened folder that are replaced one by one can be of different age, of the same package", async () => {
+        const source = await seedSource(VENDOR, "planner", "organization");
+        // The definition is the earlier one, package.json the later one, which still states the name of the folder.
+        during.open = { when: "after", name: "oas.json", change: async () => {
+          await swapFile(oas, text(NEXT))();
+          await swapFile("package.json", JSON.stringify({ name: full, version: "0.2.0" }))();
+        } };
+        const answer = await ask(tool, "member", "planner");
+        expect(during.open).toBeUndefined();
+        await expectAnswer(tool, answer, "opened", source);
+      });
+    });
+  });
+
+  describe("on a system that cannot open a file from an opened folder", () => {
+    let kept: typeof handlers;
+    beforeAll(async () => {
+      kept = handlers;
+      during.noProc = true;
+      during.tried = 0;
+      vi.resetModules();
+      handlers = (await import("../mcp/handlers")).createAgentBuilderPrimitiveHandlers();
+    }, 90_000);
+    afterAll(() => {
+      handlers = kept;
+      during.noProc = false;
+      vi.resetModules();
+    });
+
+    it("only a platform administrator, and no run of one that is limited to a scope, gets a source", async () => {
+      const source = await seedSource(VENDOR, "planner", "organization");
+      const draft = await seedSource(VENDOR, "draft");
+      for (const tool of tools) {
+        await expectSource(tool, await ask(tool, "platformAdmin", "planner"), source);
+        await expectSource(tool, await ask(tool, "platformAdmin", "draft"), draft);
+        await expectMissing(tool, "platformAdmin", "planner", { oboCeiling: [{ tier: "organization", id: org }] });
+        for (const person of ["teammate", "member", "former", "stranger"] as const) await expectMissing(tool, person, "planner");
+        expect(JSON.stringify(await ask(tool, "platformAdmin", "planner", { orgId: undefined }))).toContain("Active organization required.");
+      }
+      // The system was asked once, not at each call.
+      expect(during.tried).toBe(1);
+    });
+
+    it("a folder that names another package and a link are still not found", async () => {
+      const { dir } = await seedSource(VENDOR, "planner", "organization");
+      const linked = await seedSource(VENDOR, "linked", "organization");
+      await writeFile(join(dir, "package.json"), JSON.stringify({ name: linked.name }));
+      await rename(linked.dir, join(mount.root, "moved"));
+      await symlink(join(mount.root, "moved"), linked.dir);
+      for (const tool of tools) {
+        for (const slug of ["planner", "linked"]) await expectMissing(tool, "platformAdmin", slug);
+      }
+    });
   });
 
   it.each(tools)("%s does not find a source that comes to disk during the check", async (tool) => {
