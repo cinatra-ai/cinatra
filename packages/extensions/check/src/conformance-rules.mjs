@@ -6023,8 +6023,9 @@ export function findingKey(f) {
 }
 
 export function partitionAgainstBaseline(pkgName, findings, baseline, strict, BASELINE_REL) {
-  const advisory = findings.filter((f) => f.severity === "advisory" || f.severity === "info");
-  const hard = findings.filter((f) => !advisory.includes(f));
+  const isAdvisory = (f) => f.severity === "advisory" || f.severity === "info";
+  const advisory = findings.filter(isAdvisory);
+  const hard = findings.filter((f) => !isAdvisory(f));
   const name = textOrEmpty(pkgName);
   const recorded = hasOwn(baseline, name) ? baseline[name] : {};
   const blocking = [];

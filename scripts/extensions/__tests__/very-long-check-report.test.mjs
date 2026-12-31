@@ -1,0 +1,107 @@
+// A very long report of the extension check (cinatra#7021): it is given whole, and an
+// error in it stays an error. Each count here is above what one call takes as arguments.
+
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { partitionAgainstBaseline } from "../../../packages/extensions/check/src/index.mjs";
+import { runLintPolicyScan, validateOasAgentJson } from "../../../packages/agents/src/validate-agent-json";
+import { scanOasForRuntimeInvariantFindings } from "../../../packages/agents/src/validate-oas-runtime-invariants";
+import { runConformanceGate } from "../conformance-gate.mjs";
+
+const REPO_ROOT = resolve(import.meta.dirname, "../../..");
+const GOOD_AGENT = join(REPO_ROOT, "packages/extensions/check/test-packages/agent-good");
+const MANY = 200_000;
+const WARNING = "flow.model-step-without-model";
+const ERROR = "manifest.requested-host-ports-unknown";
+
+const root = mkdtempSync(join(tmpdir(), "long-report-"));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+const call = (id, more = {}) => ({ component_type: "ApiNode", id, name: id, url: "{{CINATRA_BASE_URL}}/api/example", http_method: "POST", data: {}, inputs: [], outputs: [], ...more });
+const calls = (count, more) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`call${i}`, call(`call${i}`, more)]));
+/** The flow of the good test agent with these steps besides its own. */
+const flowWith = (components = {}, more = {}) => {
+  const good = JSON.parse(readFileSync(join(GOOD_AGENT, "cinatra/oas.json"), "utf8"));
+  return { ...good, ...more, $referenced_components: { ...good.$referenced_components, ...components } };
+};
+
+/** The good test agent with `count` warnings, one for each model step, and one error: it asks for a host port that does not exist. */
+function packageWith(count) {
+  const at = mkdtempSync(join(root, "package-"));
+  cpSync(GOOD_AGENT, at, { recursive: true });
+  const pkg = JSON.parse(readFileSync(join(at, "package.json"), "utf8"));
+  writeFileSync(join(at, "package.json"), JSON.stringify({ ...pkg, cinatra: { ...pkg.cinatra, requestedHostPorts: ["plum"] } }));
+  const good = flowWith();
+  const cinatra = { ...good.metadata?.cinatra, llm: { provider: "openai", model: "a-model" } };
+  const oas = flowWith(calls(count, { url: "{{CINATRA_BASE_URL}}/api/llm-bridge" }), { metadata: { ...good.metadata, cinatra } });
+  writeFileSync(join(at, "cinatra/oas.json"), JSON.stringify(oas));
+  return at;
+}
+const counted = (findings, rule) => findings.filter((f) => f.rule === rule).length;
+
+describe("a very long report", () => {
+  it("of the gate holds each warning, and its one error blocks", () => {
+    // red-first-expect: Maximum call stack size exceeded
+    const result = runConformanceGate({ packageDir: packageWith(MANY), sdkRoot: REPO_ROOT, baseline: {} });
+    expect(counted(result.advisory, WARNING)).toBe(MANY);
+    expect(result.blocking.map((f) => f.rule)).toEqual([ERROR]);
+    expect(result.conform).toBe(false);
+  }, 120_000);
+
+  it.each([["as JSON", ["--json"]], ["as lines", []]])("of the command line arrives whole through a pipe: %s", (_, options) => {
+    const run = spawnSync(process.execPath, [join(REPO_ROOT, "scripts/extensions/conformance-gate.mjs"), "--package", packageWith(5_000), ...options], { encoding: "utf8", maxBuffer: 2 ** 28 });
+    expect(run.status, run.stderr).toBe(1);
+    // red-first-expect: the report ends early
+    if (options.length === 0) expect(run.stdout.split("\n").filter((line) => line.startsWith(`  WARN  [${WARNING}]`)).length, "the report ends early").toBe(5_000);
+    else {
+      expect(run.stdout.endsWith("}\n"), "the report ends early").toBe(true);
+      const result = JSON.parse(run.stdout);
+      expect([counted(result.advisory, WARNING), result.blocking.map((f) => f.rule)]).toEqual([5_000, [ERROR]]);
+    }
+  }, 120_000);
+
+  it("is parted in a short time, and one error among the warnings stays an error", () => {
+    const warning = () => ({ rule: "a.warning", file: "a", severity: "advisory", detail: "" });
+    const error = { rule: "an.error", file: "a", detail: "" };
+    const findings = [...Array.from({ length: MANY / 2 }, warning), error, ...Array.from({ length: MANY / 2 }, warning)];
+    const began = performance.now();
+    const { advisory, blocking, known } = partitionAgainstBaseline("@example-org/made-up-agent", findings, {}, false, "list.json");
+    const took = performance.now() - began;
+    expect([advisory.length, blocking, known]).toEqual([MANY, [error], []]);
+    // red-first-expect: to be less than
+    expect(took).toBeLessThan(2_000);
+  }, 60_000);
+
+  it("of the validation of a written agent holds each refusal", () => {
+    const share = () => ({ title: "share", type: "number", default: 1 });
+    // red-first-expect: Maximum call stack size exceeded
+    const refused = validateOasAgentJson(flowWith({}, { metadata: { shares: Array.from({ length: MANY }, share) } }));
+    expect(refused.filter((text) => text.startsWith("OAS-RUNTIME-003 ")).length).toBe(MANY);
+  }, 60_000);
+
+  it("of the fixed rule check holds each warning on an input without a source", () => {
+    const names = Array.from({ length: MANY }, (_, i) => `x${i}`);
+    const save = call("save", {
+      url: "{{CINATRA_BASE_URL}}/api/agents/passthrough",
+      data: { tool: "objects_save", input: names.map((name) => `{{ ${name} }}`) },
+      inputs: names.map((title) => ({ title, type: "string" })),
+    });
+    // red-first-expect: Maximum call stack size exceeded
+    expect(runLintPolicyScan(flowWith({ save }), null).filter((f) => f.code === "OAS-RUNTIME-010").length).toBe(MANY);
+  }, 60_000);
+
+  const LONG = "x".repeat(20_000);
+  it.each([
+    ["conditions below a long key", flowWith({}, { metadata: { [LONG]: Array(500).fill("{{ a ? b : c }}") } }), "OAS-RUNTIME-002"],
+    ["numbers below a long key", flowWith({}, { metadata: { [LONG]: Array(500).fill({ title: "share", type: "number", default: 1 }) } }), "OAS-RUNTIME-003"],
+    ["steps of a flow with a long id", flowWith(calls(500, { data: { run: "{{ agent_run_id }}" } }), { id: LONG }), "OAS-RUNTIME-004"],
+  ])("does not repeat a long name in each finding: %s", (_, oas, code) => {
+    const found = scanOasForRuntimeInvariantFindings(oas).filter((f) => f.code === code);
+    expect(found.length).toBe(500);
+    // red-first-expect: to be less than
+    expect(Math.max(...found.map((f) => JSON.stringify(f).length))).toBeLessThan(4_000);
+  });
+});
