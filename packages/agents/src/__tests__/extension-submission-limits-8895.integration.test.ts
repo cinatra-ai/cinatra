@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 // The limits hold for the whole instance, so this file has a schema of its own: other files that
 // run at the same moment would stand under them too.
-const schema = vi.hoisted(() => (process.env.SUPABASE_SCHEMA = `limits_8895_${process.pid}`));
+const schema = vi.hoisted(() => (process.env.SUPABASE_SCHEMA = `limits_8895_${crypto.randomUUID().replaceAll("-", "")}`));
 const hooks = vi.hoisted(() => ({ duringCheck: null as null | (() => Promise<void>), blockers: [] as unknown[], ran: 0, refusedAtTheWrite: false, wrong: [] as unknown[], check: () => {} }));
 vi.mock("../agent-creation-review", () => ({
   handleAgentCreationReview: vi.fn(async () => {
@@ -158,10 +158,13 @@ const holdOrganization = () => hold("SELECT pg_advisory_xact_lock(hashtext('cina
 const soon = { timeout: 10_000, interval: 20 };
 
 describe.skipIf(!url)("cinatra#8895 — the limits on submissions of every kind", () => {
+  /** Set once the schema is this run's own: only then is it dropped. */
+  let created = false;
   beforeAll(async () => {
     pool = new Pool({ connectionString: url });
     // The replay leaves the tables that every schema shares as they are.
     await sql(`CREATE SCHEMA "${schema}"`);
+    created = true;
     await replayStoreSchema(pool, buildCreateStoreSchemaQueries(schema));
     globalThis.__cinatraPostgresSchemaInitialized = true;
     // Each check and each submission that is written: does the session that writes it hold the lock of the organization?
@@ -184,7 +187,7 @@ CREATE TRIGGER see_changed BEFORE UPDATE ON ${tableOf(kind)} FOR EACH ROW
   .join("")}`);
   });
   afterAll(async () => {
-    await sql(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    if (created) await sql(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
     globalThis.__cinatraPostgresSchemaInitialized = undefined;
     await pool.end();
   });
