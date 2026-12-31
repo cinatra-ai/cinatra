@@ -2217,36 +2217,6 @@
     ],
     [
       "exports",
-      "src/lib/blog/integration/asset-blog-backfill.ts",
-      "isSafeReconcileType"
-    ],
-    [
-      "exports",
-      "src/lib/blog/integration/asset-blog-backfill.ts",
-      "jsonRoundTrip"
-    ],
-    [
-      "exports",
-      "src/lib/blog/integration/asset-blog-backfill.ts",
-      "transformAssetBlogBlobToObjectRows"
-    ],
-    [
-      "exports",
-      "src/lib/blog/store.ts",
-      "appendBlogPostSavedPrompt"
-    ],
-    [
-      "exports",
-      "src/lib/blog/store.ts",
-      "markBlogPostImageGenerationStoppedIfRunning"
-    ],
-    [
-      "exports",
-      "src/lib/blog/store.ts",
-      "updateBlogPostImageGenerationState"
-    ],
-    [
-      "exports",
       "src/lib/boot/boot-state.ts",
       "__resetBootStateForTests"
     ],
@@ -3399,11 +3369,6 @@
       "files",
       "src/lib/assistant-thread-dormant-content-purge.ts",
       "assistant-thread-dormant-content-purge.ts"
-    ],
-    [
-      "files",
-      "src/lib/blog-system-provider.ts",
-      "blog-system-provider.ts"
     ],
     [
       "files",

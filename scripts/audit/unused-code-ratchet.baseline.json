@@ -867,11 +867,6 @@
     ],
     [
       "exports",
-      "src/lib/blog/integration/asset-blog-backfill.ts",
-      "LEGACY_ASSET_BLOG_TYPES"
-    ],
-    [
-      "exports",
       "src/lib/chat-capture/ledger.ts",
       "CHAT_CAPTURE_RECLAIMABLE_STATUSES"
     ],

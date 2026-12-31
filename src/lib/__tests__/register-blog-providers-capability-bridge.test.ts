@@ -57,6 +57,16 @@ function activateBlogFacade() {
   registerBlogExtension(fakeActivationCtx());
 }
 
+// Nothing has reset the registry yet, so it holds exactly what the host binding
+// published when this file imported it.
+describe("what the host binding publishes by itself (cinatra#4864)", () => {
+  it("publishes the routing service the pinned facade needs to activate, with no project store", () => {
+    const published = resolveCapabilityProviders("@cinatra-ai/host:blog-routing");
+    expect(published.map((p) => p.impl)).toStrictEqual([{ projectStore: undefined }]);
+    expect(() => registerBlogExtension(fakeActivationCtx())).not.toThrow();
+  });
+});
+
 describe("blog facade serverEntry — capability → blog facade bridge", () => {
   beforeEach(() => {
     __resetCapabilityRegistry();
