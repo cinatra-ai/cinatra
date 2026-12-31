@@ -2828,11 +2828,22 @@ export function createObjectsPrimitiveHandlers() {
           data: dataForWrite,
           createdBy: actorExt.userId,
           orgId,
-          source: actorExt.storedSource ?? null,
-          runId: actorExt.runId,
-          agentId: actorExt.agentId,
-          packageVersion: actorExt.packageVersion,
-          agentSpecVersion: actorExt.agentSpecVersion,
+          // An exact save that writes a record again keeps where it came from, as objects_update does.
+          ...(input.exactType && existingRow
+            ? {
+                source: existingRow.source ?? null,
+                runId: existingRow.runId ?? null,
+                agentId: existingRow.agentId ?? null,
+                packageVersion: existingRow.packageVersion ?? null,
+                agentSpecVersion: existingRow.agentSpecVersion ?? null,
+              }
+            : {
+                source: actorExt.storedSource ?? null,
+                runId: actorExt.runId,
+                agentId: actorExt.agentId,
+                packageVersion: actorExt.packageVersion,
+                agentSpecVersion: actorExt.agentSpecVersion,
+              }),
           // Write the resolved ownership tuple.
           ownerLevel: normalizeOwnerLevel(ownershipForWrite.ownerLevel),
           ownerId: ownershipForWrite.ownerId,

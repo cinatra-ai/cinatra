@@ -318,7 +318,13 @@ async function storeToolResultRecords(
     await ensureArtifactTypesRegisteredWithStore();
     const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
     const { betterAuthDb } = await import("@/lib/better-auth-db");
-    for (const stated of records) {
+    // A type can be registered again, also unchanged, while the lookups run. The save then
+    // writes nothing; the record is asked for once more, from the registration that stands.
+    for (let at = 0, again = false; at < records.length; at += again ? 0 : 1) {
+      const stated = records[at];
+      const retried = again;
+      again = false;
+      let held: ReturnType<typeof objectTypeRegistry.hold> = null;
       // What belongs to one record is in its own try: a lookup that fails drops that record only.
       try {
         // Installation and membership as they are now, asked again for every record.
@@ -330,7 +336,7 @@ async function storeToolResultRecords(
         // One package has to define the type here and hold its claim: the admission is
         // asked with that package's dependency alone.
         // The type is read once: this copy is what is admitted, asked for the identity and saved by.
-        const held = objectTypeRegistry.hold(declaration.typeId);
+        held = objectTypeRegistry.hold(declaration.typeId);
         const definer = held?.definer ?? null;
         // Both have to name it: the record as it stands, and the manifest of the very code
         // that registered. A record in the middle of an update can hold another version's.
@@ -381,7 +387,8 @@ async function storeToolResultRecords(
           projectId: null,
         }));
       } catch (err) {
-        report(err instanceof Error ? err.message : String(err));
+        again = !retried && held !== null && objectTypeRegistry.registrationOf(declaration.typeId) !== held.registration;
+        if (!again) report(err instanceof Error ? err.message : String(err));
       }
     }
   } catch (err) {

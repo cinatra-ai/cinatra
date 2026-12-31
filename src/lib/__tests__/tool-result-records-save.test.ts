@@ -183,20 +183,23 @@ describe("the records of a tool's result, saved", () => {
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("Access denied"));
   });
 
+  it("stores a record whose type is registered again during the lookups", async () => {
+    const same = objectTypeRegistry.resolve(TYPE)!;
+    duringLookup = () => objectTypeRegistry.register({ ...same }, "@example/records");
+    await call("user-1");
+    expect(rows()).toEqual([["user", "user-1", "private", "first"]]);
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
   it.each([
-    ["without an identity", undefined],
-    ["with another identity", (data: { key?: string }) => "other:" + data.key],
-  ])("writes nothing and asks nothing of a type defined anew %s during the lookups", async (_name, identityKey) => {
-    const later = identityKey && vi.fn(identityKey);
-    const parsed = vi.fn((data: unknown) => ({ success: true, data }));
+    ["without an identity", undefined, () => ({ success: true }), "gives this record no identity"],
+    ["with a schema that refuses", () => "k", () => ({ success: false }), "does not satisfy the registered schema"],
+  ])("writes nothing of a type defined anew %s during the lookups", async (_name, identityKey, safeParse, why) => {
     duringLookup = () =>
-      objectTypeRegistry.register({ type: TYPE, identityKey: later, schema: { safeParse: parsed } } as never, "@example/records");
+      objectTypeRegistry.register({ type: TYPE, identityKey, schema: { safeParse } } as never, "@example/records");
     await call("user-1");
     expect(rows()).toEqual([]);
-    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("no longer stands"));
-    expect(parsed).not.toHaveBeenCalled();
-    expect(original).toHaveBeenCalledWith(expect.objectContaining({ key: "k-1" }));
-    if (later) expect(later).not.toHaveBeenCalled();
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(why));
   });
 
   it("does not see a change of the registered object made during the lookups", async () => {

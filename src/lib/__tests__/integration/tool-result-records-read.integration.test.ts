@@ -167,4 +167,17 @@ describe.skipIf(!HAS_REAL_DB)("a record of a tool's result (real database)", () 
     expect((await read("user-1", stored.rows[0].id)).object).toBeTruthy();
     expect((await read("user-2", stored.rows[0].id)).object).toBeNull();
   });
+
+  it("keeps the run, the agent and the versions of a record that a later call writes again", async () => {
+    await call("user-1");
+    const table = '"' + SCHEMA + '".objects';
+    await client.query("UPDATE " + table + " SET source = 'agent', run_id = 'run-1', agent_id = 'agent-1', package_version = '1.2.3', agent_spec_version = '4'");
+    note = "second";
+    await call("user-1");
+    expect(console.warn).not.toHaveBeenCalled();
+    const rows = await client.query("SELECT source, run_id, agent_id, package_version, agent_spec_version, data->>'note' AS note FROM " + table);
+    expect(rows.rows).toEqual([
+      { source: "agent", run_id: "run-1", agent_id: "agent-1", package_version: "1.2.3", agent_spec_version: "4", note: "second" },
+    ]);
+  });
 });
