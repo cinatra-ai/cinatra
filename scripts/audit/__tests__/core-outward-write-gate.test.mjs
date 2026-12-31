@@ -1635,6 +1635,28 @@ it("53 an element that is taken out of a list is read, for each way to take it a
   expectReadByPart(lists.flatMap((list) => ways.filter((way) => !(list.includes(": [") && way.includes("at: number"))).map((way) => `${list} ${way} ${LATER}`)));
 }, 240_000);
 
+it("59 a type from outside behind `satisfies` counts for a text that is a key, and not for the members of the value", () => {
+  const kept = (type) => `const at = { row: 'button', one: 1 } satisfies ${type};`;
+  const outside = kept("{ row: React.ButtonHTMLAttributes<HTMLButtonElement>['type']; one: React.AriaAttributes['aria-level'] }");
+  const own = kept("{ row: string; one: number }");
+  const held = "declare const held: { [key: string]: { text: string } | { dueDate: string }; button: { text: string }; 1: { text: string } };";
+  const keyed = [
+    `${held} const taken = held[at.row]; export type T = typeof taken & { title: string };`,
+    `${held} const taken = held[at.one]; export type T = typeof taken & { title: string };`,
+    `${held} const AT = at.row; const taken = held[AT]; export type T = typeof taken & { title: string };`,
+    `${held} export type T = (typeof held)[typeof at.row] & { title: string };`,
+  ];
+  expect(typesIn(inFiles(keyed.map((form) => `${outside} ${form}`)))).toEqual(["src/lib/parts.ts type Both"]);
+  // With a type of core there, TypeScript knows what the text is; and what the value holds is known in either case.
+  const members = [
+    ...keyed.map((form) => `${own} ${form}`),
+    "const held = { title: '', dueDate: '' } satisfies { title: string; dueDate: React.ReactNode }; export type T = typeof held;",
+    "const names = { title: '', dueDate: '' } satisfies Record<string, React.ReactNode>; export type T = { [K in keyof typeof names]: string };",
+    "const names = { title: '', dueDate: '' } satisfies Record<string, React.ReactNode>; export type T = Record<keyof typeof names, string>;",
+  ];
+  expect(typesIn(inFiles(members))).toEqual(["src/lib/parts.ts type Both", ...members.map((_, i) => `src/lib/form-${i}.ts type T`)].sort());
+}, 240_000);
+
 it("49 other types of such values pass", () => {
   const forms = [
     "const KINDS = ['title', 'dueDate'] as const; export type T = (typeof KINDS)[number];",
