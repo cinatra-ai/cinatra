@@ -24,8 +24,8 @@
 // them by identity only.
 
 import type { ExternalMcpServerRecord } from "@/lib/external-mcp-registry";
-// red-first-expect: Cannot find package '@/lib/test-support/connector-servers-in-memory'
-import { savedEarlier } from "@/lib/test-support/connector-servers-in-memory";
+// red-first-expect: No "FOR_CALLING_CONNECTOR" export is defined
+import { savedEarlier } from "./helpers/connector-servers-in-memory";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -178,7 +178,7 @@ vi.mock("@/lib/postgres-sync", async (importOriginal) => ({
 }));
 
 vi.mock("@/lib/postgres-async", async (importOriginal) => {
-  const { answerForConnectorServers } = await import("@/lib/test-support/connector-servers-in-memory");
+  const { answerForConnectorServers } = await import("./helpers/connector-servers-in-memory");
   return {
     ...(await importOriginal<Record<string, unknown>>()),
     runPostgresQueriesAsync: async (input: { queries: Array<{ text: string; values?: unknown[] }> }) =>
@@ -223,7 +223,7 @@ function liveIdentity(connectorKey: string, connectionId: string) {
 }
 
 vi.mock("@/lib/connection-use-gate", async (importOriginal) => {
-  const { connectionForCall } = await import("@/lib/test-support/connector-servers-in-memory");
+  const { connectionForCall } = await import("./helpers/connector-servers-in-memory");
   return {
     ...(await importOriginal<Record<string, unknown>>()),
     selectConnectionForCall: async (packageName: string, call: never) =>

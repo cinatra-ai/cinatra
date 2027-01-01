@@ -13,6 +13,14 @@
 // canonical-store readers are INJECTED, so this test never loads the probe chain.
 import { describe, expect, it, vi } from "vitest";
 
+// One organization has a connection to Twenty. Only the last test loads the probe chain.
+vi.mock("@/lib/external-mcp-registry", () => ({
+  TWENTY_WORKSPACE_ROW_ID: "twenty-workspace",
+  getExternalMcpServerById: () => null,
+  getServerForCall: async (_packageName: string, call: { organizationId: string | null }) =>
+    call.organizationId === "org-1" ? { enabled: true, nangoConnectionId: "connection-1" } : null,
+}));
+
 import {
   AGENT_RUN_CONNECTIONS_UNCONFIGURED,
   assertAgentRunReadyByPackage,
@@ -241,3 +249,31 @@ describe("assertAgentRunReadyByPackage (injected deps — no DB / no probes)", (
     expect(resolveAgentDisplayName).not.toHaveBeenCalled();
   });
 });
+
+it("an agent that needs Twenty starts only in an organization that is connected", async () => {
+  await import("@/lib/connector-readiness.server");
+  const readInstalled = async () => [
+    {
+      kind: "agent" as ExtensionKind,
+      packageName: "@example/some-agent",
+      dependencies: [
+        {
+          packageName: "@cinatra-ai/twenty-connector",
+          kind: "connector",
+          edgeType: "runtime",
+          requirement: "required",
+          versionConstraint: { kind: "semver-range", range: "*" },
+        } satisfies ExtensionDependency,
+      ],
+    },
+  ];
+  const start = (organizationId: string | null) =>
+    assertAgentRunReadyByPackage("@example/some-agent", "@example/some-agent", { userId: "user-1", organizationId }, {
+      readInstalled,
+      resolveAgentDisplayName: async () => null,
+    });
+  expect(await start("org-1")).toBeNull();
+  for (const organizationId of ["org-2", null]) {
+    expect((await start(organizationId))?.unconfiguredConnectors.map((one) => one.packageName)).toEqual(["@cinatra-ai/twenty-connector"]);
+  }
+}, 60_000);

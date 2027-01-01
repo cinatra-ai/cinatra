@@ -77,6 +77,7 @@ import {
   registerSavedConnectionIdentity,
   ConnectionIdentityConflictError,
   connectorPackageForKey,
+  SHARED_CONNECTION_SEED,
 } from "@/lib/connection-identity-seam";
 import { __resetInstalledConnectorViewForTests, loadInstalledConnectorView } from "@/lib/static-bundle-lifecycle";
 import { GENERATED_CONNECTOR_CONNECTION_DECLARATIONS } from "@/lib/generated/extensions.server";
@@ -329,5 +330,23 @@ describe("registerSavedConnectionIdentity", () => {
       }),
     ).rejects.toBeInstanceOf(ConnectionIdentityConflictError);
     expect(insertNangoConnection).not.toHaveBeenCalled();
+  });
+
+  it("shares a connection for everybody with the one first setting that every save takes", async () => {
+    expect(SHARED_CONNECTION_SEED).toEqual({
+      runListVisibility: ["workspace"],
+      runDataVisibility: ["workspace"],
+      runExecuteVisibility: ["workspace"],
+      allowRunSharing: false,
+      seededDefault: true,
+    });
+    await registerSavedConnectionIdentity({
+      connectorKey: "github",
+      connectionId: "c-1",
+      ownerUserId: "user-1",
+      organizationId: "org-1",
+      seed: "workspace",
+    });
+    expect(seedExtensionAccessPolicyIfAbsent).toHaveBeenCalledWith("connection", "conn-uuid", SHARED_CONNECTION_SEED, "user-1");
   });
 });

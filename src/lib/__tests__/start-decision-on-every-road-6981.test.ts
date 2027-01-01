@@ -224,6 +224,18 @@ it("a check that throws is not readable, one that says no is missing -6981", asy
   expect(await read("present")).toEqual({ connected: true });
 });
 
+it.each(Object.keys(ROADS))("%s asks for the connections in the organization of the run", async (road) => {
+  const asked: unknown[] = [];
+  registerConnectorReadinessProbe("@example/present-connector", async (ctx) => {
+    asked.push(ctx);
+    return { connected: true };
+  });
+  state.needs = ["present"];
+  await ROADS[road]!();
+  expect(state.started).toEqual([RUN]);
+  expect(asked).toEqual([{ userId: "user-1", organizationId: "org-1" }]);
+});
+
 // red-first-pin: the release job 'missing beside present is refused' -6981
 // red-first-pin: a run right after setup 'missing beside present is refused' -6981
 // red-first-pin: a start from the chat 'missing beside present is refused' -6981

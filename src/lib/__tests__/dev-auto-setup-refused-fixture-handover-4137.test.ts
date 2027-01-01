@@ -20,8 +20,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-// red-first-expect: Cannot find package '@/lib/test-support/connector-servers-in-memory'
-import { savedEarlier } from "@/lib/test-support/connector-servers-in-memory";
+import { savedEarlier } from "./helpers/connector-servers-in-memory";
 
 const h = vi.hoisted(() => {
   const db = {
@@ -113,7 +112,7 @@ vi.mock("@/lib/postgres-sync", async (importOriginal) => ({
 // ---- the connection service ------------------------------------------------
 
 vi.mock("@/lib/postgres-async", async (importOriginal) => {
-  const { answerForConnectorServers } = await import("@/lib/test-support/connector-servers-in-memory");
+  const { answerForConnectorServers } = await import("./helpers/connector-servers-in-memory");
   return {
     ...(await importOriginal<Record<string, unknown>>()),
     runPostgresQueriesAsync: async (input: { queries: Array<{ text: string; values?: unknown[] }> }) =>
@@ -151,7 +150,7 @@ function liveIdentity(connectorKey: string, connectionId: string) {
 }
 
 vi.mock("@/lib/connection-use-gate", async (importOriginal) => {
-  const { connectionForCall } = await import("@/lib/test-support/connector-servers-in-memory");
+  const { connectionForCall } = await import("./helpers/connector-servers-in-memory");
   return {
     ...(await importOriginal<Record<string, unknown>>()),
     selectConnectionForCall: async (packageName: string, call: never) =>

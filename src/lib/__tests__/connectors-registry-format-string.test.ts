@@ -53,6 +53,17 @@ describe("connectors-registry logging never builds a tainted format string", () 
     expect(args.length).toBeGreaterThanOrEqual(1);
   });
 
+  // red-first-pin: logs neither the person nor the organization it asked for
+  it("logs neither the person nor the organization it asked for", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    registerConnectorReadinessProbe(SLUG_WITH_SPECIFIERS, async () => {
+      throw new Error("status read blew up");
+    });
+    await resolveConnectorBadgeState(SLUG_WITH_SPECIFIERS, { userId: "person-1", organizationId: "organization-1" });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/person-1|organization-1/);
+  });
+
   it("keeps every console call in the module out of interpolated-template form", () => {
     const source = readFileSync(
       join(process.cwd(), "src/lib/connectors-registry.server.ts"),

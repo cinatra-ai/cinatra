@@ -15,6 +15,7 @@
 // Both dependencies are mocked (the established pattern): the connector-catalog
 // descriptor source and the readiness/setup-href registry. `server-only` is
 // aliased to a stub by vitest.config, so importing the `.server` module works.
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
 const DESCRIPTORS: Record<string, { packageId: string; slug: string; displayName: string }> = {
@@ -398,4 +399,10 @@ describe("resolveConfigurationNeedsForAgents — bounded probe fan-out (cinatra#
       { userId: null, organizationId: null },
     );
   });
+});
+
+it("the extensions catalog asks for the needs in the person's organization", () => {
+  const source = readFileSync("packages/extensions/src/screens/registry-catalog-screen.tsx", "utf8");
+  const call = source.slice(source.indexOf("await resolveConfigurationNeedsForAgents("));
+  expect(call.slice(0, call.indexOf(").catch("))).toContain("organizationId: session.session?.activeOrganizationId ?? null");
 });

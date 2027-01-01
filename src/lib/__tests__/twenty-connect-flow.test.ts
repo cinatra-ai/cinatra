@@ -6,8 +6,7 @@
 // failure message, and the row must carry only the connection id (no key column).
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
-// red-first-expect: Cannot find package '@/lib/test-support/connector-servers-in-memory'
-import { answerForConnectorServers } from "@/lib/test-support/connector-servers-in-memory";
+import { answerForConnectorServers } from "./helpers/connector-servers-in-memory";
 
 vi.mock("server-only", () => ({}));
 

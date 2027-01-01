@@ -62,6 +62,15 @@ describe("devAttachTwentyBearerFromMintedKey — fail-closed on an unusable dev 
     expect(runPostgresQueriesSync).not.toHaveBeenCalled();
   });
 
+  it("saves for the connector that it is given: with an owner, it goes on to the address", async () => {
+    setDevActorForExternalMcp({ userId: "u1", organizationId: "org1" });
+    const r = await devAttachTwentyBearerFromMintedKey("@unit/connector", {
+      instanceUrl: "http://crm.example.com",
+      apiKey: APIKEY,
+    });
+    expect(r).toEqual({ resolved: false, connectionId: null, failure: "url" });
+  });
+
   it("the setter/getter holder round-trips (dev-boot shell pushes the owner)", () => {
     setDevActorForExternalMcp({ userId: "u1", organizationId: "org1" });
     // Clearing it restores the fail-closed default.

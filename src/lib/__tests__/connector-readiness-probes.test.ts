@@ -394,7 +394,7 @@ describe("built-in connector readiness probes", () => {
   // healthy workspace connection → Connected even when the viewer has no
   // personal connection row) and AC2 (no connection in any applicable scope →
   // Not connected).
-  // red-first-expect: No "getExternalMcpServerById" export is defined
+  // red-first-expect: promise rejected "Error: [vitest] No
   it("Twenty is Connected when a call of this person in the current organization takes a connection (AC1, AC2)", async () => {
     const entry = getConnectorRegistryEntryBySlug("twenty-connector")!;
     const server = { enabled: true, nangoConnectionId: "connection-1" };

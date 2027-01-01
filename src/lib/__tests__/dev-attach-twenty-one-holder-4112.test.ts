@@ -21,8 +21,7 @@
 // key.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-// red-first-expect: Cannot find package '@/lib/test-support/connector-servers-in-memory'
-import { answerForConnectorServers, connectionForCall, savedEarlier } from "@/lib/test-support/connector-servers-in-memory";
+import { answerForConnectorServers, connectionForCall, savedEarlier } from "./helpers/connector-servers-in-memory";
 
 vi.mock("server-only", () => ({}));
 
@@ -38,7 +37,7 @@ const OWNER_RECORD = { ownerUserId: OWNER.userId, organizationId: OWNER.organiza
 const faults = { transaction: false, dropInsert: false, readAfterSave: false, gate: false };
 const state = vi.hoisted(() => ({
   servers: new Map<string, Record<string, unknown>>(),
-  identities: [] as import("@/lib/test-support/connector-servers-in-memory").ConnectorServersInMemory["identities"],
+  identities: [] as import("./helpers/connector-servers-in-memory").ConnectorServersInMemory["identities"],
   grants: new Set<string>(),
 }));
 const savedConnection = () => [...state.servers.values()][0]?.nango_connection_id;

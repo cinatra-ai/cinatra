@@ -128,6 +128,10 @@ describe("dispatch route: no top-right badge", () => {
     expect(ROUTE_SRC).not.toMatch(/\bstatusBadge\b/);
   });
 
+  it("seeds the status card with the connections of the person's organization", () => {
+    expect(ROUTE_SRC).toMatch(/resolveConnectorBadgeState\(packageId, \{[^}]*organizationId: actor\?\.organizationId \?\? null/);
+  });
+
   it("removes the pointer-events-none overlay from the bundled-react branch", () => {
     expect(ROUTE_SRC).not.toContain("pointer-events-none");
   });

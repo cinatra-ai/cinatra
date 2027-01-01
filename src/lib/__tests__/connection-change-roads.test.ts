@@ -105,7 +105,7 @@ import {
   resolveCapabilityProviders,
 } from "@/lib/extension-capabilities-registry";
 import * as gateway from "@/lib/nango-system";
-import { ConnectionKeyOwnershipError } from "@/lib/connection-identity-seam";
+import * as identitySeam from "@/lib/connection-identity-seam";
 import { clearGoogleOAuthConnection, clearUserGoogleOAuthConnection } from "@cinatra-ai/google-oauth-connection/disconnect";
 import * as reading from "@/lib/connector-config-fresh-scope";
 import { createExtensionHostContext } from "@/lib/extension-host-context";
@@ -212,7 +212,7 @@ async function outcome(run: () => Promise<unknown>): Promise<"refused" | "passed
     if (result instanceof Response && !result.ok) return [401, 409].includes(result.status) ? "refused" : result.status;
     return "passed";
   } catch (err) {
-    if (err instanceof ConnectionKeyOwnershipError) return "refused";
+    if (err instanceof identitySeam.ConnectionKeyOwnershipError) return "refused";
     throw err;
   }
 }
@@ -490,7 +490,7 @@ it("a change outside a request is refused as one without a manager", async () =>
   arrange("one owner", MADE_UP[0], MADE_UP[1]);
   world.role = "no request";
   await expect(gateway.deleteNangoConnection(PROVIDER.chat, SAVED)).rejects.toThrow(
-    new ConnectionKeyOwnershipError('The "chat" connection serves the whole installation, so only an admin can change it.'));
+    new identitySeam.ConnectionKeyOwnershipError('The "chat" connection serves the whole installation, so only an admin can change it.'));
   expect(world.gatewayCalls).toEqual([]);
 });
 
@@ -532,4 +532,8 @@ describe("the gateway's surface", () => {
     await gateway.importNangoConnection({ providerConfigKey: "made-up-external-mcp", connectionId: "external-mcp-1", credentials: { type: "API_KEY", apiKey: "k" } });
     expect(world.gatewayCalls).toEqual(["importNangoConnection"]);
   });
+});
+
+it("the identity seam has no delete of its own", () => {
+  expect(Object.keys(identitySeam)).not.toContain("revokeConnection");
 });
