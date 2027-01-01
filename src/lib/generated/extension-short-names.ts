@@ -44,7 +44,6 @@ export const GENERATED_EXTENSION_SHORT_NAMES_BY_KIND: Readonly<Record<string, re
     "blog-post-artifact",
     "brand-voice-artifact",
     "chart-artifact",
-    "cms-snapshot-artifact",
     "competitive-analysis-artifact",
     "contract-artifact",
     "crm-artifacts",

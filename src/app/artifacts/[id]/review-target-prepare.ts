@@ -125,8 +125,8 @@ export function bindArtifactReviewPorts(ctx: {
    * what this consumer said about itself before this wave: "each a contract
    * defined here and wired for its consumers in the sibling plan". Present and
    * the pinned revision is read ON THE SERVER and carried on the props — which
-   * is what takes "the three browser fetchers — json, cms-snapshot, text" off
-   * the browser fetch that dies inside a third-party application.
+   * is what takes the json and text displays off the browser fetch that dies
+   * inside a third-party application.
    */
   buildContent?: ArtifactContentBuilder;
   /**
@@ -427,7 +427,7 @@ export function bindArtifactReviewPorts(ctx: {
     // would be a sealed capability over nothing.
     //
     // AND THE ISLAND ROAD ONLY WHERE THE ROAD RUNS. The minter answers `null`
-    // for a form that is not on the byte road — the three browser
+    // for a form that is not on the byte road — the browser
     // fetchers' forms among them — and such a revision keeps the session
     // addresses it always had rather than gaining a sealed capability to its
     // full bytes beside its capped content projection.
@@ -469,8 +469,8 @@ export function bindArtifactReviewPorts(ctx: {
     };
 
     // THE CONTENT CHANNEL (enabler 0.3, cinatra#3027). A surface that named a
-    // road reads through ITS builder — that is what takes "the three browser
-    // fetchers — json, cms-snapshot, text" off a browser fetch that dies inside
+    // road reads through ITS builder — that is what takes the json and text
+    // displays off a browser fetch that dies inside
     // a third-party application. A surface that named none reads through the
     // channel bound to this binder's own pinned read, which is the wiring
     // cinatra#3047 shipped and which no road may quietly remove. Either way a

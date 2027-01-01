@@ -51,7 +51,8 @@ import {
 } from "./store";
 import { waitingCallIdsInTx } from "./waiting-calls-of-step";
 import { resolveWayflowUrl } from "./wayflow-url";
-import type { SendFence } from "./run-status";
+import { RunTransitionError, type SendFence } from "./run-status";
+import type { HoldRunInput } from "./run-produced-review-hold";
 import { isSendFenceLost } from "./run-send-fence";
 import { claimPause, keepSenderAlive, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
 import {
@@ -88,6 +89,7 @@ export const PUBLISH_DECISION_TOO_LARGE = "publish_decision_too_large";
 /** The decision record's own cap (publish-decision-store.ts PUBLISH_DECISION_MAX_SURFACED_BYTES; a test pins the two
  *  equal). Read here as a literal so that no module that stubs the store reaches a missing export. */
 export const PUBLISH_SURFACED_VALUES_MAX_BYTES = 64 * 1024;
+const PAUSE_UNVERIFIED_TEXT = `${PUBLISH_GATE_UNVERIFIED}: the pause carries no verified step claim`;
 const PUBLISH_DECISION_UNRECORDED_TEXT = "publish_decision_unrecorded: the publish decision could not be recorded";
 const PUBLISH_RESUME_FAILED = "publish_resume_failed";
 const SWEEP_PAGE = 50;
@@ -328,7 +330,7 @@ export async function holdRunAtPublishGate(args: {
     // Not found or unreadable: only a pause that claims a publish gate fails; any other keeps today's road, as on main.
     publishes ??= typeof claim?.node === "string" && claim.node.startsWith(PUBLISH_GATE_NODE_PREFIX);
     if (!publishes) return false;
-    await moveRun(run.id, fromStatus, "failed", { error: `${PUBLISH_GATE_UNVERIFIED}: the pause carries no verified step claim`, completedAt: new Date(), ...attempt }, authority);
+    await moveRun(run.id, fromStatus, "failed", { error: PAUSE_UNVERIFIED_TEXT, completedAt: new Date(), ...attempt }, authority);
     return true;
   }
   if (!verified.startsWith(PUBLISH_GATE_NODE_PREFIX)) return false;
@@ -1331,7 +1333,7 @@ export async function sweepPublishDecisions(opts: {
 // The stop of a run for the calls an AI step left waiting for a person (cinatra#6468, cinatra#6469), reported by the answer to
 // the run's first dispatch. The flow runtime does not stop there yet, so no run comes here today.
 
-/** Why a stop is not recorded. Thrown inside the move of the run, it rolls the move back. */
+/** Why a stop is not recorded. Thrown inside the move of the run, it rolls the move back. Trying again does not help. */
 class StopRefused extends Error {
   constructor(readonly code: "late" | "no_waiting_call" | "too_many_calls" | "unverified_claim") {
     super(code);
@@ -1345,7 +1347,7 @@ const REFUSED_STOP: Record<StopRefused["code"], string> = {
   unverified_claim: "its claim could not be verified",
 };
 
-/** The stop the runtime reported is not recorded. The run and all that belongs to it stand as they were; its job fails. */
+/** The stop the runtime reported is not recorded, and the run could not be ended either: it stands as it was, and its job fails. */
 export class StopNotRecordedError extends Error {
   constructor(runId: string, cause: unknown) {
     const why = cause instanceof StopRefused ? REFUSED_STOP[cause.code] : "it could not be written";
@@ -1389,9 +1391,10 @@ function readStopReport({ id, contextId, status }: StopReport, claim: unknown, s
  * rolls the stop back. Then, or when the commit itself fails, a key can name a task the run does not wait at: the next
  * pause overwrites the one for the latest task, and the other is only read for its own.
  *
- * A stop that cannot be recorded leaves nothing written but such a key: the run stays `running`, its calls go on waiting, and a
- * StopNotRecordedError fails the job. It does not end the run, and it does not ask for a review of what the run produced.
- * A report that comes late is no error and changes nothing either: the run is not where the dispatch left it any more (another
+ * A stop that could not be written is tried again. A stop that is refused, or still cannot be written, ends the run as failed
+ * (`endForUnrecordedStop`), and the calls that wait are closed with it. Returned is the error the run ended with now, which its
+ * log has to be told, or null. Only when that end cannot be written either, a StopNotRecordedError fails the job.
+ * A report that comes late is no error and changes nothing: the run is not where the dispatch left it any more (another
  * report or a person was first, a retry set it back, it is in another leg), or a stop of its leg or of a later one is recorded.
  */
 export async function recordStopForHeldCalls(args: {
@@ -1407,44 +1410,91 @@ export async function recordStopForHeldCalls(args: {
   /** The leg this dispatch started. */
   leg: number;
   authority: OrgWriteAuthority;
-}): Promise<void> {
-  const { run, fromStatus, task, claim, attemptGeneration, leg, authority } = args;
-  // Kept beside the throw: when the connection breaks as the move is rolled back, the driver's error comes in its place.
-  let refusal: StopRefused | undefined;
-  const refuse = (code: StopRefused["code"]) => (refusal = new StopRefused(code));
-  try {
-    const { rememberLatestWayflowGateTask, rememberWayflowGateNodeClaim } = await import("@cinatra-ai/a2a");
-    const report = readStopReport(task, claim, { contextId: run.a2aContextId, attemptId: args.attemptId });
-    if (!report) throw refuse("unverified_claim");
-    const { taskId, contextId, stepId } = report;
-    await transitionRunStatus(run.id, fromStatus, "pending_approval", {
-      attemptGeneration,
-      pauseTaskId: taskId,
-      inTransaction: async (tx) => {
-        if (await reportComesAfterStop(run.id, leg, tx)) throw refuse("late");
-        const heldCallIds = await waitingCallIdsInTx(tx, { runId: run.id, orgId: run.orgId, stepId });
-        if (heldCallIds.length === 0) throw refuse("no_waiting_call");
-        const surfacedValues = { stepId, heldCallIds };
-        if (Buffer.byteLength(JSON.stringify(surfacedValues), "utf8") > PUBLISH_SURFACED_VALUES_MAX_BYTES) throw refuse("too_many_calls");
-        const { inserted } = await insertParkedDecision({
-          orgId: run.orgId, runId: run.id, nodeId: heldCallsDecisionNode(stepId), gateTaskId: taskId,
-          // The conversation stands on the run's row, written below: its column has no limit, the decision's takes 256 characters.
-          a2aContextId: null, surfacedValues, heldCallsLeg: leg, attemptGeneration,
-        }, tx);
-        if (!inserted) throw new Error("a decision of another leg stands at this step and task");
-        // Always written: another answer may have named another conversation since this run was read. The resume reads it here.
-        await updateAgentRunA2AContextId(run.id, contextId, tx);
-        await rememberLatestWayflowGateTask(run.id, taskId);
-        await rememberWayflowGateNodeClaim(run.id, taskId, claim as { node: string; attestation: string }); // verified above
-      },
-    }, authority);
-  } catch (thrown) {
-    const err = refusal ?? thrown;
-    if (err instanceof StopRefused ? err.code === "late" : (err as { code?: unknown } | null)?.code === "stale_from_status") return;
-    // Also a report that was refused before it came to the run's row can be a late one. When that cannot be read, it is not known to be.
-    const now = await readAgentRunById(run.id).catch(() => undefined);
-    const stands = now?.status === fromStatus && (now.resetGeneration ?? 0) === attemptGeneration;
-    if (now !== undefined && (!stands || await reportComesAfterStop(run.id, leg).catch(() => false))) return;
-    throw new StopNotRecordedError(run.id, err);
+}): Promise<string | null> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await writeStopForHeldCalls(args);
+      return null;
+    } catch (err) {
+      if (isStale(err) || (err instanceof StopRefused && err.code === "late")) return null;
+      const wait = err instanceof StopRefused ? undefined : STOP_WRITE_BACKOFF_MS[attempt];
+      if (wait === undefined) return endForUnrecordedStop(args, err);
+      console.warn(`[held-calls] the stop of run ${args.run.id} could not be written, attempt ${attempt + 1}: ${nameOf(err)}`);
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
   }
+}
+
+const STOP_WRITE_BACKOFF_MS = [100, 300];
+/** How long the move of a run to its stop waits for one Redis key: it holds the lock of the run's row meanwhile. */
+export const STOP_KEY_WRITE_LIMIT_MS = 2_000;
+
+async function keyWritten(write: Promise<void>): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("a key of the stop was not written in time")), STOP_KEY_WRITE_LIMIT_MS);
+  });
+  try {
+    await Promise.race([write, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function writeStopForHeldCalls(args: Parameters<typeof recordStopForHeldCalls>[0]): Promise<void> {
+  const { run, fromStatus, task, claim, attemptGeneration, leg, authority } = args;
+  const { rememberLatestWayflowGateTask, rememberWayflowGateNodeClaim } = await import("@cinatra-ai/a2a");
+  const report = readStopReport(task, claim, { contextId: run.a2aContextId, attemptId: args.attemptId });
+  if (!report) throw new StopRefused("unverified_claim");
+  const { taskId, contextId, stepId } = report;
+  await transitionRunStatus(run.id, fromStatus, "pending_approval", {
+    attemptGeneration,
+    pauseTaskId: taskId,
+    inTransaction: async (tx) => {
+      if (await reportComesAfterStop(run.id, leg, tx)) throw new StopRefused("late");
+      const heldCallIds = await waitingCallIdsInTx(tx, { runId: run.id, orgId: run.orgId, stepId });
+      if (heldCallIds.length === 0) throw new StopRefused("no_waiting_call");
+      const surfacedValues = { stepId, heldCallIds };
+      if (Buffer.byteLength(JSON.stringify(surfacedValues), "utf8") > PUBLISH_SURFACED_VALUES_MAX_BYTES) throw new StopRefused("too_many_calls");
+      const { inserted } = await insertParkedDecision({
+        orgId: run.orgId, runId: run.id, nodeId: heldCallsDecisionNode(stepId), gateTaskId: taskId,
+        // The conversation stands on the run's row, written below: its column has no limit, the decision's takes 256 characters.
+        a2aContextId: null, surfacedValues, heldCallsLeg: leg, attemptGeneration,
+      }, tx);
+      if (!inserted) throw new Error("a decision of another leg stands at this step and task");
+      // Always written: another answer may have named another conversation since this run was read. The resume reads it here.
+      await updateAgentRunA2AContextId(run.id, contextId, tx);
+      await keyWritten(rememberLatestWayflowGateTask(run.id, taskId));
+      await keyWritten(rememberWayflowGateNodeClaim(run.id, taskId, claim as { node: string; attestation: string })); // verified above
+    },
+  }, authority);
+}
+
+/**
+ * Ends the run as failed in place of a stop that is not recorded. While something the run produced still needs a review, or
+ * when the end could not be written at once, the run is parked with that end instead, and the release of produced reviews
+ * (`releaseHeldRun`) ends it when no review is open. Each move lands only while the run stands as the report found it, at the
+ * same attempt and leg, with no stop of this leg or of a later one. The error of an end that landed here, or null.
+ */
+async function endForUnrecordedStop(args: Parameters<typeof recordStopForHeldCalls>[0], cause: unknown): Promise<string | null> {
+  const { run, fromStatus, attemptGeneration, leg, authority } = args;
+  const error = cause instanceof StopRefused && cause.code === "unverified_claim" ? PAUSE_UNVERIFIED_TEXT : PUBLISH_DECISION_UNRECORDED_TEXT;
+  console.error(`[held-calls] the stop of run ${run.id} is not recorded: ${cause instanceof StopRefused ? cause.code : nameOf(cause)}`);
+  const { hasUnresolvedProducedReview, isUnpersistedHold, parkRunForItsEnd } = await import("./run-produced-review-hold");
+  const refuseIfLate: NonNullable<HoldRunInput["inTransaction"]> = async (tx) => {
+    if (await reportComesAfterStop(run.id, leg, tx)) throw new RunTransitionError({ code: "stale_from_status", runId: run.id, from: fromStatus, to: "failed" });
+  };
+  try {
+    await transitionRunStatus(run.id, fromStatus, "failed", { error, completedAt: new Date(), attemptGeneration, endParkedDecisions: true,
+      inTransaction: async (tx) => {
+        await refuseIfLate(tx);
+        if (await hasUnresolvedProducedReview(run.orgId, run.id, tx)) throw new Error("a review of what the run produced is open");
+      } }, authority);
+    return error;
+  } catch (err) {
+    if (isStale(err)) return null;
+  }
+  const parked = await parkRunForItsEnd({ runId: run.id, orgId: run.orgId, fromStatus, withheld: { status: "failed", error }, attemptGeneration, inTransaction: refuseIfLate }, authority);
+  if (isUnpersistedHold(parked)) throw new StopNotRecordedError(run.id, cause);
+  return null;
 }

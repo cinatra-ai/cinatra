@@ -264,6 +264,28 @@ export async function ScopedAgentsRoute({
   });
 }
 
+/**
+ * The project that a new chat on this page records (cinatra#7070): the one the
+ * page belongs to, when the person's save may name it. For any other,
+ * a project of another organization than the active one too, the chat works
+ * without a project; cinatra#7701 gives such a chat the organization of its page.
+ */
+async function projectOfNewChats(scope: ScopeSurfaceRef): Promise<string | undefined> {
+  if (scope.kind !== "project") return undefined;
+  const [{ requireActorContext }, { refuseUnreachableThreadProject }] = await Promise.all([
+    import("@/lib/auth-session"),
+    import("@/lib/assistant-thread-http"),
+  ]);
+  const actor = await requireActorContext();
+  const refusal = await refuseUnreachableThreadProject({
+    projectId: scope.id,
+    orgId: actor.organizationId ?? null,
+    projectGrants: actor.projectGrants ?? [],
+    isAdmin: actor.platformRole === "platform_admin",
+  });
+  return refusal ? undefined : scope.id;
+}
+
 /** `<scope-base>/assistants/…` — the settings shell, or the SAME chat renderer
  *  the bare `/chat` mount uses, with the scope base already split off. */
 export async function ScopedAssistantsRoute({
@@ -295,7 +317,7 @@ export async function ScopedAssistantsRoute({
   // a scope.
   const { default: ChatPageMount } = await import("@/app/chat/[[...slug]]/page");
   return ChatPageMount({
-    params: Promise.resolve({ slug: route.slug }),
+    params: Promise.resolve({ slug: route.slug, projectId: await projectOfNewChats(scope) }),
     searchParams,
   });
 }

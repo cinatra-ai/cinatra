@@ -3,11 +3,12 @@
  * is asked there too, and a refused choice leaves nothing behind.
  *
  * Real: the schedule setter and the access decision. Doubles: the stores, the queue, the
- * memberships and the session authority. All people are made up.
+ * memberships, the session authority and the trigger gate. All people are made up.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { triggerConfigSetSchema } from "../../../trigger/src/mcp/schemas";
 import { assertAgentStartAllowed } from "../agent-start-access";
+import { resolveActorGrantsForUserInOrg } from "@/lib/auth-session";
 import { syncRunTriggerPmTask } from "@/lib/pm-integration-providers";
 
 const RUN_ID = "run-7093";
@@ -62,6 +63,7 @@ vi.mock("../trigger-claim", async (importOriginal) => ({
 vi.mock("../store", () => store);
 vi.mock("../trigger-store", () => triggerStore);
 vi.mock("../trigger-schedule", () => schedule);
+vi.mock("../trigger-gate", () => ({ clearTriggerReleased: async () => undefined, openTriggerGateFlag: async () => undefined }));
 vi.mock("../recommendation-hold", () => ({ maybeHoldRunForRecommendation: vi.fn(async () => ({ held: false })) }));
 vi.mock("@/lib/org-write/authority", () => ({ verifySessionAuthority: vi.fn(async () => ({ ok: true })) }));
 vi.mock("@/lib/pm-integration-providers", () => ({
@@ -73,7 +75,7 @@ vi.mock("@/lib/auth-session", () => ({
   resolveActorGrantsForUserInOrg: vi.fn(async () => ({ orgRole: "member", teamIds: [], projectGrants: [] })),
   resolveOrgRoleForUser: vi.fn(async () => "member"),
 }));
-vi.mock("@/lib/better-auth-db", () => ({ readUserIsPlatformAdmin: vi.fn(async (id: string) => state.admins.includes(id)) }));
+vi.mock("@/lib/better-auth-db", () => ({ readUserIsPlatformAdminStrict: vi.fn(async (id: string) => state.admins.includes(id)) }));
 vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
   readExtensionInstalledBy: vi.fn(async () => null),
   readExtensionCoOwners: vi.fn(async () => []),
@@ -142,6 +144,22 @@ describe("the schedule step asks the access set on the agent (cinatra#7093)", ()
     const result = await setRunTriggerForActor({ userId: "creator", source: "ui" }, KINDS["a later time"]!());
     expect(result).toMatchObject({ ok: true });
     expect(triggerStore.createOrUpdateRunTrigger).toHaveBeenCalled();
+  });
+
+  it.each(Object.keys(KINDS))("answers %s with an error that can be tried again when the memberships cannot be read", async (kind) => {
+    state.runBy = "creator";
+    vi.mocked(resolveActorGrantsForUserInOrg).mockRejectedValueOnce(new Error("connection lost"));
+    const result = await setRunTriggerForActor({ userId: "creator", source: "ui" }, KINDS[kind]!());
+    expect(result).toEqual({
+      ok: false,
+      error: "Who may start this agent could not be read. Nothing was started. Try again.",
+      retryable: true,
+    });
+    nothingIsLeft();
+    // The same choice, once the memberships can be read again.
+    expect(await setRunTriggerForActor({ userId: "creator", source: "ui" }, KINDS[kind]!())).toMatchObject({ ok: true });
+    if (kind === "run now") expect(enqueue.enqueueAgentRun).toHaveBeenCalledTimes(1);
+    else expect(triggerStore.createOrUpdateRunTrigger).toHaveBeenCalled();
   });
 
   it("asks a tool call under the role of a member as a member", async () => {
