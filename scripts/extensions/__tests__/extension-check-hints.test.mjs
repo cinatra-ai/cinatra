@@ -84,10 +84,31 @@ describe("the rights hint", () => {
   });
 
   it.each([
-    ["it is no JSON", Buffer.from("{")],
-    ["a byte of it is no UTF-8", Buffer.from(manifest(["nango"]).replace("sample", "sample\u00ff"), "latin1")],
-  ])("is not given where the manifest cannot be read: %s", async (_label, text) => {
-    await expect(hintsOf(tarball({ "package.json": text, "register.mjs": "x.nango" }))).rejects.toThrow();
+    ["a list", "[]", "is not a JSON object"],
+    ["a number", "42", "is not a JSON object"],
+    ["null", "null", "is not a JSON object"],
+    ["a text", '"nango"', "is not a JSON object"],
+    ["no JSON", "{", SyntaxError],
+    ["no UTF-8", Buffer.from(manifest(["nango"]).replace("sample", "sample\u00ff"), "latin1"), TypeError],
+    ["behind a byte order mark", `\ufeff${manifest(["nango"])}`, SyntaxError],
+  ])("is not given where the check says that it cannot read package.json: %s", async (_label, text, why) => {
+    const bytes = tarball({ "package.json": text, "register.mjs": "x.nango" });
+    const said = await checkPackage({ bytes });
+    expect(said.findings.map((finding) => finding.rule)).toContain("check.package-unreadable");
+    await expect(hintsOf(bytes)).rejects.toThrow(why);
+  }, 30_000);
+
+  it.each([
+    ["a list", []],
+    ["a number", 42],
+    ["null", null],
+    ["a text", "nango"],
+  ])("has nothing where `cinatra` is %s", async (_label, cinatra) => {
+    expect(await hintsOf(tarball({ "package.json": JSON.stringify({ name: "@example-org/sample", cinatra }), "register.mjs": "x.nango" }))).toEqual([]);
+  });
+
+  it("takes from the list of rights only the texts that name a port", async () => {
+    expect(await hintsOf(packed({ "register.mjs": "export default 1;" }, [null, 42, ["ui"], { ui: true }, "nango"]))).toEqual(rights(["nango"], ["nango"]));
   });
 });
 
@@ -151,9 +172,10 @@ describe("the hints of the service", () => {
     await new Promise((done) => server.listen(0, "localhost", done));
     return new Promise((done, failed) => {
       const sent = request({ host: "localhost", port: server.address().port, path: "/check", method: "POST", headers: { "content-length": bytes.length } }, (response) => {
-        let text = "";
-        response.on("data", (part) => (text += part));
-        response.on("end", () => done(text));
+        const parts = [];
+        response.on("data", (part) => parts.push(part));
+        // Decoded once: a letter can be split between two pieces.
+        response.on("end", () => done(Buffer.concat(parts).toString("utf8")));
       });
       sent.on("error", failed);
       sent.end(bytes);
@@ -201,20 +223,20 @@ describe("the hints of the service", () => {
   });
 
   /** The answer and the log of a run whose clock stands still until the check or the copy moves it. */
-  async function timed({ checkedAt = 0, copiedAt = checkedAt, copy = (view) => new Uint8Array(view) }) {
+  async function timed({ checkedAt = 0, copiedAt = checkedAt, copy = (view) => new Uint8Array(view), result = checked, limit = { timeLimitMs: 10_000 } }) {
     let time = 0;
     let copies = 0;
     const logged = [];
     const check = async () => {
       time = checkedAt;
-      return checked;
+      return result;
     };
     const copying = (view) => {
       copies += 1;
       time = copiedAt;
       return copy(view);
     };
-    const options = { check, worker: worker(posts), timeLimitMs: 10_000, now: () => time, copy: copying, log: (line) => logged.push(line) };
+    const options = { check, worker: worker(posts), ...limit, now: () => time, copy: copying, log: (line) => logged.push(line) };
     return { answer: await checkWithHints({ bytes: sample() }, options), logged, copies };
   }
   const noTime = ["The hints had no time left."];
@@ -223,14 +245,31 @@ describe("the hints of the service", () => {
     expect(await timed({ checkedAt: 10_000 })).toEqual({ answer: checked, logged: noTime, copies: 0 });
   });
 
-  it("are left out where the copy takes longer than what is left", async () => {
-    expect(await timed({ checkedAt: 9_000, copiedAt: 10_001 })).toEqual({ answer: checked, logged: noTime, copies: 1 });
+  it("are left out where the copy leaves no time", async () => {
+    expect(await timed({ checkedAt: 9_000, copiedAt: 10_000 })).toEqual({ answer: checked, logged: noTime, copies: 1 });
   });
 
   it("give the thread only what is left after the copy", async () => {
     // One millisecond is left, and no thread answers within it.
     const stopped = ["The hints answered stopped-after-20-seconds."];
-    expect(await timed({ checkedAt: 9_000, copiedAt: 9_999 })).toEqual({ answer: checked, logged: stopped, copies: 1 });
+    expect(await timed({ copiedAt: 9_999 })).toEqual({ answer: checked, logged: stopped, copies: 1 });
+  });
+
+  it("have by default the time of one run of the check", async () => {
+    expect(await timed({ checkedAt: 20_000, limit: {} })).toEqual({ answer: checked, logged: noTime, copies: 0 });
+  });
+
+  it("make no copy of the package where the check did not check", async () => {
+    const result = { state: "could-not-run", reason: "none" };
+    expect(await timed({ result })).toEqual({ answer: result, logged: [], copies: 0 });
+  });
+
+  it("leave the bytes of the caller as they were", async () => {
+    const bytes = sample();
+    const before = Buffer.from(bytes);
+    const answer = await checkWithHints({ bytes }, { check: async () => checked });
+    expect(answer).toEqual({ ...checked, hints: rights(["nango"], ["nango"]) });
+    expect(Buffer.from(bytes)).toEqual(before);
   });
 
   it("are left out where the package cannot be copied", async () => {

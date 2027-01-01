@@ -58,7 +58,8 @@ export const RULES_BY_PART = Object.freeze({
   finished: Object.freeze(Object.values(FINISHED_PACKAGE_RULES)),
 });
 
-const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+/** A JSON object: what the check takes for a readable package.json. */
+export const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const outside = (name) => (rel) => !rel.split("/").includes(name);
 
 /**

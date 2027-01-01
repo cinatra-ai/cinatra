@@ -14,6 +14,7 @@
 
 import { CODE_FILE_RE, DECLARATION_FILE_RE, isTestFile } from "./conformance-rules.mjs";
 import { builtInRules } from "./constants.mjs";
+import { isObject } from "./index.mjs";
 
 const ALWAYS_GIVEN = new Set(["logger", "runtime"]);
 
@@ -35,8 +36,9 @@ function namedNowhere(files, asked) {
 export function submissionHints(entries) {
   const files = new Map(entries.map(({ path, bytes }) => [path, bytes]));
   // As strict as the check's own reading: a manifest that is no UTF-8 is not read.
-  const manifest = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(files.get("package.json"));
-  const declared = JSON.parse(manifest).cinatra?.requestedHostPorts;
+  const manifest = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(files.get("package.json")));
+  if (!isObject(manifest)) throw new Error("package.json is not a JSON object");
+  const declared = manifest.cinatra?.requestedHostPorts;
   // Each known port once, in the order of the SDK's list, not in that of the manifest.
   const asked = Array.isArray(declared) ? [...builtInRules().hostPortNames].filter((port) => !ALWAYS_GIVEN.has(port) && declared.includes(port)) : [];
   return asked.length > 0 ? [{ code: "rights", asked, unused: namedNowhere(files, asked) }] : [];
