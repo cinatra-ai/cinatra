@@ -126,10 +126,18 @@ describe("the instance's environment file", () => {
     expect(readEnvFile()).toBe(false);
   });
 
-  it("is read for what the caller leaves out", async () => {
+  it("is read when the caller leaves the database out", async () => {
     const { openRegistrationForFixtures } = await import("../open-registration");
     await openRegistrationForFixtures({ schema: "cinatra", waitOutReadCache: false });
     expect(readEnvFile()).toBe(true);
+  });
+});
+
+describe("the instance's environment file, with the schema left out", () => {
+  it("is read", async () => {
+    const { openRegistrationForFixtures } = await import("../open-registration");
+    await openRegistrationForFixtures({ databaseUrl: "postgresql://db.invalid/x", waitOutReadCache: false });
+    expect(filesRead.some((path) => path.endsWith(".env.local"))).toBe(true);
   });
 });
 

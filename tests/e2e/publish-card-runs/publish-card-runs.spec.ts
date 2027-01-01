@@ -11,6 +11,7 @@
  *   E2E_PUBLISH_CARD_RUNS_SITE_KIND=wordpress              or drupal
  *   E2E_PUBLISH_CARD_RUNS_SITE_URL=http://localhost:8080   the test site
  *   SUPABASE_DB_URL=...                                    the instance's database
+ *   SUPABASE_SCHEMA=...                                    its schema, when it is not "cinatra"
  *   E2E_PUBLISH_CARD_RUNS_PROVIDER=1                       the instance has a working model provider
  *   E2E_PUBLISH_CARD_RUNS_SITE_CONTAINER=...               optional: the site's container
  *   pnpm exec playwright test -c tests/e2e/config/publish-card-runs.config.ts
@@ -30,6 +31,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { Client } from "pg";
 
 import { driveHitlScreen, startAgentRun, waitForRunCompletion } from "../agents-run/hitl-actions";
+import { runRightAfterSetup } from "../extensions-upload/agent-run-steps";
 import type { AgentFixture } from "../agents-run/fixtures";
 import { closeRegistrationForFixtures, openRegistrationForFixtures } from "../open-registration";
 import { testSite, type SiteKind } from "./test-site";
@@ -48,7 +50,7 @@ const READY =
 
 const NOT_GIVEN =
   "opt-in: set E2E_PUBLISH_CARD_RUNS_BASE_URL, E2E_PUBLISH_CARD_RUNS_SITE_KIND (wordpress or drupal), " +
-  "E2E_PUBLISH_CARD_RUNS_SITE_URL, SUPABASE_DB_URL and, for an instance with a working model provider, E2E_PUBLISH_CARD_RUNS_PROVIDER=1";
+  "E2E_PUBLISH_CARD_RUNS_SITE_URL, SUPABASE_DB_URL, SUPABASE_SCHEMA for another schema than \"cinatra\" and, for an instance with a working model provider, E2E_PUBLISH_CARD_RUNS_PROVIDER=1";
 if (!READY) console.log(`[publish-card-runs] skipped: ${NOT_GIVEN}`);
 
 test.skip(!READY, NOT_GIVEN);
@@ -127,6 +129,7 @@ for (const decision of DECISIONS) {
       expectedTerminalStatus: "completed",
     };
     const runId = await startAgentRun(page, fixture);
+    const runPath = new URL(page.url()).pathname;
     // The run asks for its three required inputs one after the other, in this order.
     const inputs: Array<[string, string]> = [
       ["instanceId", instanceId],
@@ -141,6 +144,9 @@ for (const decision of DECISIONS) {
         action: { [field]: value },
       });
     }
+
+    // A run started this way then asks when it should run.
+    await runRightAfterSetup(page, runId, runPath);
 
     // First the review of the composed page, then the publish card in front of the write.
     const reviewed = page.locator('[data-action="continue-review -> resolved"]');
@@ -161,6 +167,7 @@ for (const decision of DECISIONS) {
     if (decision.saved) {
       expect(status).toBe("completed");
       expect(entry.title).toBe(after);
+      expect(entry.body).toBe(before.body);
       // The post or node keeps its status: a published one stays published, a draft stays a draft.
       expect(entry.published).toBe(before.published);
     } else {

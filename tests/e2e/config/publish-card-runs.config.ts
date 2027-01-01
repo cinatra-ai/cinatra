@@ -9,7 +9,7 @@ import { baseUse, desktopChrome, repoPath, suitePath } from "./base";
 export default defineConfig({
   testDir: suitePath("publish-card-runs"),
   outputDir: repoPath("test-results"),
-  timeout: 900_000,
+  timeout: 1_800_000,
   expect: { timeout: 30_000 },
   retries: 0,
   fullyParallel: false,
