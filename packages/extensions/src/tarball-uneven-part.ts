@@ -201,7 +201,9 @@ export async function findUnevenPart(bytes: Uint8Array): Promise<string | null> 
         if (!EXTENDED_TYPES.includes(type) && type !== "L" && type !== "K") {
           if (before) {
             const { given, byLine } = before;
-            const own = { path: longName ?? header.path, size };
+            // A name in the prefix alone ends in a slash and is still no folder, so no
+            // other value is the same.
+            const own = { path: longName ?? (block[0] === 0 ? undefined : header.path), size };
             for (const key of ["path", "size"] as const) {
               // Without a value of the extended header the entry has its own.
               if ([...byLine[key]].some((value) => (value ?? own[key]) !== (given[key] ?? own[key]))) return TWO_READINGS;
