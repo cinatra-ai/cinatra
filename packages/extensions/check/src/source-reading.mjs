@@ -79,37 +79,52 @@ const NUMBER_OBJECTS = new Set(["Math", "Number"]);
 
 const isMember = (ts, node) => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
 
-/** A number by its look: written as one, or added from two such. */
-function isWrittenNumber(ts, node) {
+/** A number by its look: written as one, counted, added from two such, or returned by `Number` or `Math`. */
+function isNumber(ts, node) {
   const at = unwrapped(ts, node);
-  if (ts.isNumericLiteral(at)) return true;
-  return ts.isBinaryExpression(at) && at.operatorToken.kind === ts.SyntaxKind.PlusToken && isWrittenNumber(ts, at.left) && isWrittenNumber(ts, at.right);
+  const kind = ts.SyntaxKind;
+  if (ts.isNumericLiteral(at) || ts.isPrefixUnaryExpression(at) || ts.isPostfixUnaryExpression(at)) return true;
+  if (ts.isCallExpression(at)) {
+    const of = unwrapped(ts, at.expression);
+    if (ts.isIdentifier(of)) return NUMBER_CALLS.has(of.text);
+    return isMember(ts, of) && NUMBER_OBJECTS.has(lastName(ts, of.expression));
+  }
+  if (!ts.isBinaryExpression(at)) return false;
+  const operator = at.operatorToken.kind;
+  if (operator === kind.PlusToken) return isNumber(ts, at.left) && isNumber(ts, at.right);
+  return [
+    kind.AsteriskToken, kind.AsteriskAsteriskToken, kind.SlashToken, kind.PercentToken, kind.MinusToken, kind.AmpersandToken, kind.BarToken,
+    kind.CaretToken, kind.LessThanLessThanToken, kind.GreaterThanGreaterThanToken, kind.GreaterThanGreaterThanGreaterThanToken,
+  ].includes(operator);
 }
 
 /** What by its look is no text to run: a function, a bound one too, a number or truth value, a name or member (`done`, `this.tick`), or a choice between these. */
 function isNoText(ts, node) {
   const at = unwrapped(ts, node);
   const kind = ts.SyntaxKind;
-  if (ts.isArrowFunction(at) || ts.isFunctionExpression(at) || ts.isIdentifier(at) || isWrittenNumber(ts, at)) return true;
-  if (ts.isPrefixUnaryExpression(at) || ts.isPostfixUnaryExpression(at) || ts.isVoidExpression(at) || ts.isMetaProperty(at)) return true;
+  if (ts.isArrowFunction(at) || ts.isFunctionExpression(at) || ts.isIdentifier(at) || isNumber(ts, at)) return true;
+  if (ts.isVoidExpression(at) || ts.isMetaProperty(at) || ts.isOmittedExpression(at)) return true;
   if ([kind.ThisKeyword, kind.SuperKeyword, kind.NullKeyword, kind.TrueKeyword, kind.FalseKeyword].includes(at.kind)) return true;
-  // A member of a list or an object written there may be a text that stands in it.
-  if (isMember(ts, at)) {
-    const of = unwrapped(ts, at.expression);
-    return !ts.isArrayLiteralExpression(of) && !ts.isObjectLiteralExpression(of);
-  }
+  if (isMember(ts, at)) return isHeld(ts, at.expression);
+  // A list or an object written there is no text only if none of its values is one.
+  if (ts.isArrayLiteralExpression(at)) return at.elements.every((e) => isNoText(ts, ts.isSpreadElement(e) ? e.expression : e));
+  if (ts.isObjectLiteralExpression(at)) return at.properties.every((p) => !ts.isPropertyAssignment(p) || isNoText(ts, p.initializer));
   if (ts.isConditionalExpression(at)) return isNoText(ts, at.whenTrue) && isNoText(ts, at.whenFalse);
-  if (ts.isCallExpression(at)) {
-    const of = unwrapped(ts, at.expression);
-    if (ts.isIdentifier(of)) return NUMBER_CALLS.has(of.text);
-    return lastName(ts, of) === "bind" || (isMember(ts, of) && NUMBER_OBJECTS.has(lastName(ts, of.expression)));
-  }
+  if (ts.isCallExpression(at)) return lastName(ts, at.expression) === "bind" && isMember(ts, unwrapped(ts, at.expression));
   if (!ts.isBinaryExpression(at)) return false;
   const operator = at.operatorToken.kind;
   if (operator === kind.EqualsToken) return isNoText(ts, at.right);
-  if ([kind.QuestionQuestionToken, kind.BarBarToken, kind.AmpersandAmpersandToken].includes(operator)) return isNoText(ts, at.left) && isNoText(ts, at.right);
-  // `+` may join texts, and an assignment of a choice keeps one; every other operator gives a number or a truth value.
-  return ![kind.PlusToken, kind.PlusEqualsToken, kind.QuestionQuestionEqualsToken, kind.BarBarEqualsToken, kind.AmpersandAmpersandEqualsToken].includes(operator);
+  const choices = [kind.QuestionQuestionToken, kind.BarBarToken, kind.AmpersandAmpersandToken, kind.QuestionQuestionEqualsToken, kind.BarBarEqualsToken, kind.AmpersandAmpersandEqualsToken];
+  if (choices.includes(operator)) return isNoText(ts, at.left) && isNoText(ts, at.right);
+  // `+` may join texts; every other operator gives a number or a truth value.
+  return ![kind.PlusToken, kind.PlusEqualsToken].includes(operator);
+}
+
+/** Whether a member of `node` is no text: what a name holds or a call returns is not written there. */
+function isHeld(ts, node) {
+  const at = unwrapped(ts, node);
+  if (isMember(ts, at)) return isHeld(ts, at.expression);
+  return ts.isCallExpression(at) || ts.isNewExpression(at) || isNoText(ts, at);
 }
 
 /** Whether `node`, the name of a timer, is what is called right there (`f(…)`, `a.f(…)`, `(0, a["f"])(…)`), or stands in a type. */

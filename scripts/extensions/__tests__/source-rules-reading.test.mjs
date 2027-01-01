@@ -68,6 +68,10 @@ describe("a text that is only shown is no use", () => {
     ["a text beside a timer given a member of what a call returns", 'setTimeout(getHandlers().tick, 1);\nexport const a = "process.env";'],
     ["a text beside a time limit read by a method of Number", 'socket.setTimeout(Number.parseInt(limit, 10));\nexport const a = "process.env";'],
     ["a text beside a time limit added from two numbers", 'socket.setTimeout(1_000 + 500);\nexport const a = "process.env";'],
+    ["a text beside a time limit counted and then added", 'socket.setTimeout(30 * 1000 + 500);\nexport const a = "process.env";'],
+    ["a text beside a timer that picks one of the functions written there", 'window.setTimeout({ dev: showDebug, prod: start, stop() {} }[mode], 10);\nexport const a = "process.env";'],
+    ["a text beside a timer given the function that stays or is set", 'setTimeout((handler ??= fallback), 0);\nexport const a = "process.env";'],
+    ["a text beside a timer given an item of a list of functions", 'setTimeout([done, ...more][index], 1);\nexport const a = "process.env";'],
   ])("%s", (_, code) => {
     expect(found(code)).toEqual(only());
   });
@@ -255,6 +259,13 @@ describe("a text that is run is not only shown", () => {
     ["a timer given an item of a list written there", 'setTimeout(["process.env.A"][0], 1);', ENV],
     ["a timer given a member of an object written there", 'setTimeout({ run: "process.env.A" }.run, 1);', ENV],
     ["a timer given a text joined with a number", 'setTimeout("wait(" + 500, 1);\nexport const a = "process.env";', ENV],
+    ["a timer given a value of an object in a list written there", 'setTimeout([{ code: "process.env.A" }, { code: "start()" }][index].code, 10);', ENV],
+    ["a timer given what a list written there holds of a call", 'setTimeout([build()][0], 1);\nexport const a = "process.env";', ENV],
+    ["a timer given an item of one of two lists written there", 'setTimeout((debug ? ["process.env.A"] : ["start()"])[0], 1);', ENV],
+    ["a timer given an item of a list spread into a list", 'setTimeout([...["process.env.A"]][0], 1);', ENV],
+    ["a timer given a list, which is read as its text", 'setTimeout(["process.env.A"], 1);', ENV],
+    ["a timer given a text that is set if there is none", 'setTimeout((code ??= "process.env.A"), 1);', ENV],
+    ["a timer given a text that replaces what is there", 'setTimeout((code &&= "process.env.A"), 1);', ENV],
     ["a timer called through call", 'setTimeout.call(window, "process.env.A", 1);', ENV],
     ["a timer bound to its text", 'window.setTimeout.bind(window, "process.env.A", 1)();', ENV],
     ["a timer given its text through apply", 'setTimeout.apply(window, ["process.env.A", 1]);', ENV],

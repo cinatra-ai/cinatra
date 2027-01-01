@@ -2110,7 +2110,8 @@ the run cannot be told from the syntax tree. A file can run a text when it
 - names `setTimeout` or `setInterval` other than to call it right there (an alias,
   `bind`, `call`, `apply`, an import of the name), or calls one with a first
   argument that by its look may be a text (a function, also a bound one, a
-  number or truth value, a name, a member and a choice between these are not);
+  number or truth value, a name, a member and a choice between these are not; a
+  list or an object written there counts when one of its values does);
 - loads a module whose name is not written out;
 - writes the name of `child_process`, `vm`, `worker_threads`, `module`,
   `cluster`, `inspector`, `repl` or `fs` (with or without `node:`), or of
