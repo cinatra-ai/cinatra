@@ -10,10 +10,15 @@
  * deliver it. A listed cell is checked too: its test fails as soon as the cell
  * holds, and the change that delivers it takes it off the list.
  *
+ * A run gets a second limit only when a team's agent runs in a project, or when the
+ * agent is for the admins of the workspace (#7661). The agent of each of the five
+ * cases is installed for the scope itself, so no run there may have one. The second
+ * limit is compared in a sixth case: a team's agent in a project.
+ *
  * Only the queue, the check of the agent runtime and the sign-in of a browser are
  * replaced. The tool belongs to this test and calls no outside system.
  */
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Client } from "pg";
 import type { DeclaredTable } from "@cinatra-ai/sdk-extensions/manifest";
@@ -23,6 +28,7 @@ import { buildLaunchScopeAnchor, canonicalRunPath, parseLaunchScopeAnchor } from
 
 const SCOPES = ["workspace", "organization", "team", "project", "personal"] as const;
 type Scope = (typeof SCOPES)[number];
+const TEAM_AGENT = "project, with the agent of a team";
 
 /** What a started run has in common with the run that its schedule was set up on. */
 const POINTS = [
@@ -38,7 +44,6 @@ const everywhere: Partial<Record<Cell, number[]>> = {
   "start place": [7138],
   address: [7138],
   owner: [7661, 7138],
-  "second limit": [7661, 7138],
   skills: [7811],
   "co-owners": [6437],
   "data stored for the scope": [7138],
@@ -49,12 +54,11 @@ const shared: Partial<Record<Cell, number[]>> = {
   "leaves the organization": [7774],
   "is deleted": [7774],
 };
-const waitsFor: Record<Scope, Partial<Record<Cell, number[]>>> = {
+const waitsFor: Record<Scope | typeof TEAM_AGENT, Partial<Record<Cell, number[]>>> = {
   // The switch to a run without an organization is #7667. It keeps the cells that hold here.
   workspace: {
     ...everywhere,
     owner: [7667, 7138],
-    "second limit": [7667, 7138],
     "waived reviews": [7138],
     "leaves the organization": [7923],
     "is deleted": [7923],
@@ -64,6 +68,7 @@ const waitsFor: Record<Scope, Partial<Record<Cell, number[]>>> = {
   project: shared,
   // The address of a personal run names no scope, so it is the same without the start place.
   personal: { ...everywhere, address: undefined, context: [7811], "leaves the organization": [7775], "is deleted": [7775] },
+  [TEAM_AGENT]: { "second limit": [7661, 7138] },
 };
 
 const clock = vi.hoisted(() => ({
@@ -102,7 +107,8 @@ const schema = `"${schemaName.replaceAll('"', '""')}"`;
 const db = new Client({ connectionString: process.env.SUPABASE_DB_URL });
 
 // The made-up extension whose tool the runs use. Its table keeps its rows by the scope of the run.
-const NOTES_PACKAGE = "@example-org/schedule-notes";
+// Its name is new in every run of this file, so its table and its role are this file's own.
+const NOTES_PACKAGE = `@example-org/schedule-notes-${randomBytes(4).toString("hex")}`;
 let notes: { tables: DeclaredTable[]; physicalTableNames: string[]; roleName: string };
 
 async function dropNotes() {
@@ -131,7 +137,6 @@ beforeAll(async () => {
   });
   if (!plan) throw new Error("The table of the test tool has no plan");
   notes = plan;
-  await dropNotes();
   await ensureExtensionDatabaseObjects({ client: db, schemaName, plan });
 }, 60_000);
 
@@ -219,8 +224,11 @@ async function callTool(runId: string, write?: string): Promise<{ notes: string[
   return reply;
 }
 
-/** Sets a schedule up in the scope, lets it start two runs, and returns the cells that hold. */
-async function runSchedule(scope: Scope, change: Change): Promise<Set<Cell>> {
+/**
+ * Sets a schedule up in the scope, lets it start two runs, and returns the cells that hold.
+ * The agent is installed for the scope itself, or with `ofTeam` for a team of the person.
+ */
+async function runSchedule(scope: Scope, change: Change, ofTeam = false): Promise<Set<Cell>> {
   const store = await import("../store");
   const { launchAgentRun } = await import("../lifecycle-coordinator");
   const { setRunTriggerForActor } = await import("../trigger-service");
@@ -234,9 +242,10 @@ async function runSchedule(scope: Scope, change: Change): Promise<Set<Cell>> {
 
   const held = new Set<Cell>();
   const orgId = randomUUID(), person = randomUUID(), peer = randomUUID(), templateId = randomUUID();
+  const teamId = randomUUID();
   const kind = scope === "personal" ? "user" : scope;
   const scopeId = {
-    workspace: WORKSPACE_SCOPE_SENTINEL, organization: orgId, team: randomUUID(), project: randomUUID(), personal: person,
+    workspace: WORKSPACE_SCOPE_SENTINEL, organization: orgId, team: teamId, project: randomUUID(), personal: person,
   }[scope];
   const projectId = scope === "project" ? scopeId : null;
   const anchor = buildLaunchScopeAnchor({ kind, id: kind === "workspace" ? undefined : scopeId });
@@ -247,8 +256,10 @@ async function runSchedule(scope: Scope, change: Change): Promise<Set<Cell>> {
   clock.queued.length = 0;
 
   const removePerson = async () => {
-    // Who leaves the organization or is deleted leaves the team and the project too.
-    await db.query('DELETE FROM public."teamMember" WHERE "userId" = $1', [person]);
+    // Leaving the scope is leaving the team or the project of the schedule. Who leaves
+    // the organization or is deleted leaves every team and project too.
+    if (change !== "leaves the scope" || scope === "team")
+      await db.query('DELETE FROM public."teamMember" WHERE "userId" = $1', [person]);
     await db.query(`DELETE FROM ${schema}.project_access WHERE principal_id = $1`, [person]);
     // The scope of an organization is left with the organization itself.
     if (change !== "leaves the scope" || scope === "organization")
@@ -265,9 +276,9 @@ async function runSchedule(scope: Scope, change: Change): Promise<Set<Cell>> {
     const context = resolveAssignmentScopeChain({ snapshot: row.assignment_scope_snapshot, durableOrgId: row.org_id }).snapshot;
     return {
       "start place": place,
-      // The columns of #7661. A run without an owner says nothing about its second limit.
+      // The columns of #7661. A value is there only when the run stores one.
       owner: row.owner_level ? [row.owner_level, row.owner_id] : undefined,
-      "second limit": row.owner_level ? [row.limit_level, row.limit_id] : undefined,
+      "second limit": row.limit_level ? [row.limit_level, row.limit_id] : undefined,
       project: row.project_id,
       address: canonicalRunPath({ agentPackageName: packageName, instanceId: runId, anchor: place }).replace(runId, "{run}"),
       "waived reviews": decision?.waiver?.waiverId,
@@ -288,11 +299,11 @@ async function runSchedule(scope: Scope, change: Change): Promise<Set<Cell>> {
       await db.query(`INSERT INTO public.member (id, "organizationId", "userId", role, "createdAt")
         VALUES ($1, $2, $3, 'member', now())`, [randomUUID(), orgId, id]);
     }
-    if (scope === "team") {
+    if (scope === "team" || ofTeam) {
       await db.query(`INSERT INTO public.team (id, name, slug, "organizationId", "createdAt")
-        VALUES ($1, $1, $1, $2, now())`, [scopeId, orgId]);
+        VALUES ($1, $1, $1, $2, now())`, [teamId, orgId]);
       await db.query('INSERT INTO public."teamMember" (id, "teamId", "userId", "createdAt") VALUES ($1, $2, $3, now())',
-        [randomUUID(), scopeId, person]);
+        [randomUUID(), teamId, person]);
     }
     if (scope === "project") {
       await db.query(`INSERT INTO ${schema}.projects (id, name, slug, owner_level, owner_id, organization_id)
@@ -303,7 +314,8 @@ async function runSchedule(scope: Scope, change: Change): Promise<Set<Cell>> {
     // An agent installed for the workspace is stored for the organization of its installer until #7667.
     await store.createAgentTemplate({
       id: templateId, packageName, name: packageName, orgId,
-      ownerLevel: scope === "workspace" ? "organization" : kind, ownerId: scope === "workspace" ? orgId : scopeId,
+      ownerLevel: ofTeam ? "team" : scope === "workspace" ? "organization" : kind,
+      ownerId: ofTeam ? teamId : scope === "workspace" ? orgId : scopeId,
       sourceNl: "test", compiledPlan: [], inputSchema: {}, approvalPolicy: { steps: [] },
     });
 
@@ -361,14 +373,17 @@ async function runSchedule(scope: Scope, change: Change): Promise<Set<Cell>> {
     if (change === "is present") {
       held.add("is present");
       const [source, started] = [await readPoints(first), await readPoints(second)];
-      // The first run has every value that main can store, so equal never means both empty.
+      // The first run has every value that main can store, so equal means both empty only
+      // for the project of a run outside a project.
       expect(source).toMatchObject({
         "start place": anchor, project: projectId, "waived reviews": expect.any(String), "co-owners": [peer],
       });
       expect(source.skills).toHaveLength(1);
       expect(source.person).toBe(person);
-      // The run of a shared schedule carries no person, so it gets nothing that is personal, such as a personal skill.
+      // The skill assignment of a shared schedule's run names no person, so no skill is
+      // assigned to it for a person. The run itself still names who set the schedule up.
       if (scope !== "personal") expect(started.person).toBeUndefined();
+      if (!ofTeam) expect([source["second limit"], started["second limit"]]).toEqual([undefined, undefined]);
       for (const point of POINTS) {
         const holds = point === "data stored for the scope"
           ? used.notes?.includes(note)
@@ -379,15 +394,22 @@ async function runSchedule(scope: Scope, change: Change): Promise<Set<Cell>> {
     }
 
     await removePerson();
+    const before = await runIds();
     let third: string | undefined;
+    let refused = false;
     try {
       third = await nextTime(2);
     } catch (error) {
       // Main refuses the start for the person. Every other error fails the test.
       if (!(error instanceof AgentTemplateScopeError)) throw error;
       expect(["cross_org", "not_team_member", "not_project_member"]).toContain(error.reason);
-      return held;
+      refused = true;
     }
+    // The personal area is the person's own: once the person is gone, no run starts there.
+    // A shared schedule stays in the queue.
+    if (scope === "personal") expect(await runIds()).toEqual(before);
+    else expect(clock.schedules.get(scheduleId)).toEqual({ runId: first });
+    if (refused) return held;
     if (scope === "personal" ? !third && !clock.schedules.has(scheduleId) : third && await callTool(third)) held.add(change);
     return held;
   } finally {
@@ -404,31 +426,39 @@ async function runSchedule(scope: Scope, change: Change): Promise<Set<Cell>> {
   }
 }
 
+const check = (of: keyof typeof waitsFor, cell: Cell, holds: boolean) => {
+  const issues = waitsFor[of][cell];
+  expect(holds, issues
+    ? `"${cell}" holds now for the scope ${of}: take it off the list waitsFor in this file`
+    : `"${cell}" no longer holds for the scope ${of}`).toBe(!issues);
+};
+const title = (of: keyof typeof waitsFor, text: string, cell: Cell) => {
+  const issues = waitsFor[of][cell];
+  return issues ? `${text}: NOT YET, waits for ${issues.map((issue) => `#${issue}`).join(" and ")}` : text;
+};
+
 describe.each(SCOPES)("a repeated schedule of the scope: %s (#7768)", (scope) => {
   let present: Set<Cell>;
   beforeAll(async () => { present = await runSchedule(scope, "is present"); }, 60_000);
 
-  const check = (cell: Cell, holds: boolean) => {
-    const issues = waitsFor[scope][cell];
-    expect(holds, issues
-      ? `"${cell}" holds now for the scope ${scope}: take it off the list waitsFor in this file`
-      : `"${cell}" no longer holds for the scope ${scope}`).toBe(!issues);
-  };
-  const title = (text: string, cell: Cell) => {
-    const issues = waitsFor[scope][cell];
-    return issues ? `${text}: NOT YET, waits for ${issues.map((issue) => `#${issue}`).join(" and ")}` : text;
-  };
-
-  for (const point of POINTS)
-    it(title(`the started run has the same ${point}`, point), () => check(point, present.has(point)));
+  // A second limit is not due in these five cases; the present case checks that no run has one.
+  for (const point of POINTS.filter((one) => one !== "second limit"))
+    it(title(scope, `the started run has the same ${point}`, point), () => check(scope, point, present.has(point)));
 
   for (const change of PERSON) {
     // The workspace and the personal area have no membership of their own that a person could leave.
     if (change === "leaves the scope" && (scope === "workspace" || scope === "personal")) continue;
     const outcome = scope === "personal" && change !== "is present" ? "the schedule ends" : "the next run starts and uses a tool";
-    it(title(`the person ${change}: ${outcome}`, change), async () => {
+    it(title(scope, `the person ${change}: ${outcome}`, change), async () => {
       const held = change === "is present" ? present : await runSchedule(scope, change);
-      check(change, held.has(change));
+      check(scope, change, held.has(change));
     }, 60_000);
   }
+});
+
+describe(`a repeated schedule of the scope: ${TEAM_AGENT} (#7768)`, () => {
+  it(title(TEAM_AGENT, "the started run has the same second limit", "second limit"), async () => {
+    const held = await runSchedule("project", "is present", true);
+    check(TEAM_AGENT, "second limit", held.has("second limit"));
+  }, 60_000);
 });
