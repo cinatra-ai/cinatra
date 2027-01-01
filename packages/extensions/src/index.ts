@@ -2327,9 +2327,7 @@ class ExtensionRegistryImpl {
     }
 
     // PLATFORM ADMIN — predicate-driven (retains today's reach).
-    const cascade = await checkDependents(ref); // throws ActiveDependentError if active dep
-    const used = await extensionHasBeenUsed(ref);
-    if (used || cascade.archivedDependentExists) {
+    if (await this.uninstallKeepsRecords(ref, actor)) {
       await handler.archive(ref, actor);
       // cinatra#1454: FAIL-CLOSED artifact claim archival before the durable row
       // transition (see the org-admin branch above). A no-op for non-artifact kinds.
@@ -2412,6 +2410,17 @@ class ExtensionRegistryImpl {
     // with run history to archive), so there are no run rows and therefore no
     // sandbox jobs or workspaces bound to them — see the FK note above.
     await fireExtensionDataTeardown(ref.packageName);
+  }
+
+  // The uninstall's choice: whether the records stay, archived, or are deleted. An org admin's
+  // uninstall archives; a platform admin's deletes what was never used and has no archived
+  // dependent. Throws ActiveDependentError where an active dependent forbids the uninstall.
+  async uninstallKeepsRecords(ref: PackageRef, actor: Actor): Promise<boolean> {
+    const { isPlatformAdminActor } = await import("./lifecycle-target-resolver");
+    if (!isPlatformAdminActor(actor)) return true;
+    const cascade = await checkDependents(ref); // throws ActiveDependentError if active dep
+    const used = await extensionHasBeenUsed(ref);
+    return used || cascade.archivedDependentExists;
   }
 
   // Explicit archive (no predicate/cascade — user-initiated). ROW-SCOPED +

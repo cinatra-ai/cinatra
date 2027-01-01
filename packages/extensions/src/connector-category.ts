@@ -84,12 +84,18 @@ export async function assertRestoredCategoryIsFree(row: InstalledExtension): Pro
 
 /**
  * Refuse a reinstall before it removes anything, where an archived record of `packageName`
- * for `organizationId` would refuse the installation that follows.
+ * for `organizationId` would refuse the installation that follows. `removalKeepsRecords` says
+ * whether the removal keeps the records: one that deletes them leaves none to come back.
  */
-export async function assertArchivedRecordsCanComeBack(packageName: string, organizationId: string | null): Promise<void> {
+export async function assertArchivedRecordsCanComeBack(
+  packageName: string,
+  organizationId: string | null,
+  removalKeepsRecords: () => Promise<boolean>,
+): Promise<void> {
   const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
   for (const row of await readInstalledExtensionsByPackageName(packageName)) {
     if (row.status !== "archived" || (row.organizationId ?? null) !== organizationId) continue;
-    await assertRestoredCategoryIsFree(row);
+    const problem = await recordCategoryProblem(row, row.organizationId);
+    if (problem && (await removalKeepsRecords())) throw new Error(`Cannot restore ${row.packageName}: ${problem}`);
   }
 }

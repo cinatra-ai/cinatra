@@ -22,7 +22,7 @@ vi.mock("../../../packages/extensions/check/src/supervise.mjs", async (importOri
   return { ...real, superviseThread: ((prepare, options) => real.superviseThread(prepare, { ...options, timeoutMs: thread.limit ?? options.timeoutMs })) as typeof real.superviseThread };
 });
 
-const registry = vi.hoisted(() => ({ install: vi.fn(), uninstall: vi.fn(), update: vi.fn() }));
+const registry = vi.hoisted(() => ({ install: vi.fn(), uninstall: vi.fn(), update: vi.fn(), uninstallKeepsRecords: vi.fn() }));
 vi.mock("../../../packages/extensions/src/index", () => ({ extensionRegistry: registry }));
 vi.mock("../../../packages/extensions/src/handler-bootstrap", () => ({}));
 // The other installed connectors.
@@ -92,6 +92,7 @@ beforeEach(() => {
   installed = "0.1.0";
   fetched = [];
   registry.uninstall.mockReset().mockImplementation(async () => void (installed = null));
+  registry.uninstallKeepsRecords.mockReset().mockResolvedValue(true);
   registry.install.mockReset().mockImplementation(async (_type: string, ref: { version: string }) => {
     await installExtensionFromRegistry({ packageName: NAME, version: ref.version, orgId: null, storeRoot: join(root, "store"), expectedKind: "connector" }, served.deps);
     installed = ref.version;
@@ -157,4 +158,20 @@ it.each([
   const answer = await reinstall();
   expect({ installed, removals: registry.uninstall.mock.calls.length }).toEqual({ installed: "0.1.0", removals: 0 });
   expect(answer.error).toContain("is already the category connector for Parcel");
+});
+
+// red-first-expect: to deeply equal { installed: '0.1.0'
+it("asks an archived record of a taken category only where the removal keeps it", async () => {
+  const category = { is: "parcel", label: "Parcel", needsProvider: false };
+  const record = { packageName: NAME, kind: "connector", organizationId: null, source: { type: "verdaccio" }, connectorConnectionDeclaration: { category } };
+  others.own = [{ ...record, id: "mine", status: "archived", ownerLevel: "platform", isDefault: true }];
+  others.rows = [{ ...record, id: "theirs", packageName: "@example-org/other-connector", status: "active" }];
+  serve(await pack());
+  const refused = await reinstall();
+  expect({ installed, removals: registry.uninstall.mock.calls.length }).toEqual({ installed: "0.1.0", removals: 0 });
+  expect(refused.error).toContain("is already the category connector for Parcel");
+  // This removal deletes the records, so none of them comes back.
+  registry.uninstallKeepsRecords.mockResolvedValue(false);
+  expect(await reinstall()).toEqual({ success: true });
+  expect({ installed, removals: registry.uninstall.mock.calls.length }).toEqual({ installed: "0.2.0", removals: 1 });
 });
