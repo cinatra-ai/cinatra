@@ -18,11 +18,11 @@ import {
   _internalDeleteInstalledExtension as deleteRow,
   _internalFollowSourceVersion as followRowVersion,
   _internalInsertInstalledExtension as insertRow,
-  _internalPutInstalledExtensionBack as putRowBack,
   _internalReanchorInstallRowAtomic as reanchorRow,
   _internalUpdateInstalledExtensionMetadata as updateRowMetadata,
   _internalUpdateInstalledExtensionSource as updateRowSource,
   _internalUpdateInstalledExtensionStatus as updateRowStatus,
+  _internalUpdateInstalledExtensionStatusAndContent as putRowBack,
   readInstalledExtensionById,
   readInstalledExtensionsByPackageName,
   readStoredContent,
@@ -120,7 +120,7 @@ const _internalFollowSourceVersion: typeof followRowVersion = (...a) =>
   signalAfter(followRowVersion(...a), (row) => row?.packageName ?? null);
 const _internalUpdateInstalledExtensionSource: typeof updateRowSource = (...a) => signalAfter(updateRowSource(...a), rowPackage);
 const _internalUpdateInstalledExtensionMetadata: typeof updateRowMetadata = (...a) => signalAfter(updateRowMetadata(...a), rowPackage);
-const _internalPutInstalledExtensionBack: typeof putRowBack = (...a) => signalAfter(putRowBack(...a), rowPackage);
+const _internalUpdateInstalledExtensionStatusAndContent: typeof putRowBack = (...a) => signalAfter(putRowBack(...a), rowPackage);
 const _internalReanchorInstallRowAtomic: typeof reanchorRow = (...a) => signalAfter(reanchorRow(...a));
 const _internalDeleteInstalledExtension: typeof deleteRow = (...a) => signalAfter(deleteRow(...a));
 
@@ -1066,7 +1066,7 @@ export async function prepareArchivedExtensionUndo(row: InstalledExtension): Pro
   const stored = await readStoredContent(row.id);
   if (!stored) throw new LifecycleTransitionError("EXT_NOT_FOUND", `installed_extension '${row.id}' not found`);
   return async () => {
-    await _internalPutInstalledExtensionBack({ ...row, status: "archived" }, stored);
+    await _internalUpdateInstalledExtensionStatusAndContent({ ...row, status: "archived" }, stored);
   };
 }
 

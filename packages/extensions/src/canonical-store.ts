@@ -1146,7 +1146,7 @@ function platformizeOwnerIdForAnchor(anchor: InstallRowOwnership): string {
  * The targets are locked first and the record second, as a move to another owner locks
  * them. `FOR SHARE` makes this wait for a move of a target, and a move wait for this.
  */
-export async function _internalPutInstalledExtensionBack(
+export async function _internalUpdateInstalledExtensionStatusAndContent(
   row: InstalledExtension,
   stored: StoredContent,
 ): Promise<InstalledExtension> {

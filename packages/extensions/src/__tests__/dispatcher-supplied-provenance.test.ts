@@ -498,6 +498,22 @@ describe("a registry install over an archived row of the same package", () => {
     expect(rows).toEqual([archived(), second]);
   });
 
+  it("puts back the record it took over when the next one cannot be read", async () => {
+    const second = { ...archived(), id: "iext_second", version: "0.9.0" };
+    rows = [archived(), second];
+    pipelineAnswers({ finalized: true, activated: true });
+    const { prepareArchivedExtensionUndo } = await import("../lifecycle-primitive");
+    vi.mocked(prepareArchivedExtensionUndo)
+      .mockImplementationOnce(async (row) => async () => void replaceRow(row.id, "archived", row as never))
+      .mockRejectedValueOnce(new Error("the database did not answer"));
+    extensionRegistry.register(makeHandler("agent"));
+
+    const outcome = await extensionRegistry.install("agent", newer, actor).then(() => "done", (err: Error) => err.message);
+
+    expect(outcome).toContain("the database did not answer");
+    expect(rows).toEqual([archived(), second]);
+  });
+
   it("names both reasons when a record cannot be made live and the one before it cannot be archived again", async () => {
     rows = [archived(), { ...archived(), id: "iext_second", version: "0.9.0" }];
     undo.failsWith = new Error("store down");

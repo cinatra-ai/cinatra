@@ -1033,8 +1033,8 @@ async function syncCanonicalManifestInstall(
       for (const row of existing) {
         if (row.status === "archived") {
           const { prepareArchivedExtensionUndo, sourceSwitchExtension } = await import("./lifecycle-primitive");
-          takenOver.push({ id: row.id, putBack: await prepareArchivedExtensionUndo(row) });
           try {
+            takenOver.push({ id: row.id, putBack: await prepareArchivedExtensionUndo(row) });
             if (suppliedSource) {
               await sourceSwitchExtension(row.id, suppliedSource, {
                 actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
@@ -1209,10 +1209,9 @@ async function syncCanonicalManifestInstall(
 // anchorable row that a later install would skip. Deletes via the internal store
 // (bypasses the lifecycle lock guard: this is a rollback of a row the SAME
 // install attempt just created/retried and that NEVER became anchorable — never
-// a healthy install). Best-effort: a rollback failure is logged, not thrown (the
-// row stays non-anchorable; a later install detects the placeholder integrity and
-// re-runs the pipeline anyway). Re-reads the row first so a row another path
-// finalized concurrently is NEVER dropped.
+// a healthy install). A failure is thrown, so the operator learns of the row that is
+// left. Re-reads the row first so a row another path finalized concurrently is
+// NEVER dropped. A taken-over archived row is put back instead (`takeBack`).
 //
 // Answers what became of the row, as the end of a sentence.
 async function rollbackNonFinalizedCanonicalRow(rowId: string, takeBack?: TakeBack): Promise<string> {
