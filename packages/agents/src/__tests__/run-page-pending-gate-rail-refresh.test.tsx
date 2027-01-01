@@ -465,7 +465,7 @@ describe("finished steps in the run frame", () => {
 
   it.each([
     ["a run whose record row is reached", "completed", true, none, true],
-    ["an ended run that a review still holds, with no review row yet", "completed", false, none, false],
+    ["an ended run with a review still open and no review row yet", "completed", false, none, false],
     ["a run with a pending review row", "completed", false, review, true],
     ["a working run that stands at a step row", "running", false, asking, true],
     ["a waiting run that stands at a step row", "pending_approval", false, asking, true],

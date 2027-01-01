@@ -1001,8 +1001,8 @@ describe("the drawn mark follows the open row, whatever its kind (cinatra#7474)"
     ["a verification", waiting, 2, "Audit"],
     ["a skipped step", waiting, 2, "Post it"],
     ["What this run made", waiting, 2, "What this run made"],
-    ["a review that holds the run", held, 3, "Check the draft"],
-    ["a finished step beside a review that holds the run", held, 3, "Choose the tone"],
+    ["a pending review", held, 3, "Check the draft"],
+    ["a finished step beside a pending review", held, 3, "Choose the tone"],
   ] as const)("%s, once open, is the one marked row", (_name, entries, activeOrdinal, label) => {
     const { container } = render(<OpenableRail entries={[...entries]} activeOrdinal={activeOrdinal} />);
     const rows = () => Array.from(container.querySelectorAll<HTMLElement>("[data-run-surface-rail-step]"));
