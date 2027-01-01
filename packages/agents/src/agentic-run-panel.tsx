@@ -59,6 +59,7 @@ import type { FieldRendererContext, FieldRendererProps } from "./field-renderer-
 import { ArrowRight } from "lucide-react";
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "./agent-builder-ids";
 import {
+  AppRouteLink,
   LifecycleCardSurfaceProvider,
   answeredHitlQuestionKey,
   runCardOwnsLifecycleCopy,
@@ -3620,9 +3621,9 @@ export function AgenticRunPanel({
                     the viewer on the generic list to hunt for it. Degrades
                     gracefully: if the gate already resolved and left no row
                     behind, the query param simply matches nothing. */}
-                <Link href={`/notifications?run=${encodeURIComponent(runId)}`}>
+                <AppRouteLink href={`/notifications?run=${encodeURIComponent(runId)}`}>
                   Review approval
-                </Link>
+                </AppRouteLink>
               </Button>
             </div>
             {renderApprovalActionsRow({
@@ -3721,12 +3722,12 @@ export function AgenticRunPanel({
               link that ends on the not-authorized panel (cinatra#2701). */}
           {isOpenAiKeyError(error) &&
             (viewerIsAdmin ? (
-              <Link
+              <AppRouteLink
                 href={LLM_PROVIDER_SETTINGS_HREF}
                 className="mt-2 inline-flex text-xs font-medium text-primary underline underline-offset-2"
               >
                 Update your OpenAI API key →
-              </Link>
+              </AppRouteLink>
             ) : (
               <p className="mt-2 text-xs text-muted-foreground">
                 Ask an administrator to update the OpenAI API key.
@@ -3738,12 +3739,12 @@ export function AgenticRunPanel({
           {isMcpUnreachableError(error) &&
             !isOpenAiKeyError(error) &&
             (viewerIsAdmin ? (
-              <Link
+              <AppRouteLink
                 href={MCP_CONFIG_HREF}
                 className="mt-2 inline-flex text-xs font-medium text-primary underline underline-offset-2"
               >
                 Check your MCP server configuration →
-              </Link>
+              </AppRouteLink>
             ) : (
               <p className="mt-2 text-xs text-muted-foreground">
                 Ask an administrator to check the MCP server configuration.
