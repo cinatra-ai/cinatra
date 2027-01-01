@@ -445,6 +445,10 @@ export async function captureConnectorConnectionDeclaration(
   const d = deps as ConnectorConnectionDeclarationInstallDeps;
   const read = d.readConnectorConnectionDeclaration ?? readConnectorConnectionDeclarationFromStore;
   const declaration = d.persistConnectorConnectionDeclaration ? await read(input.storeDir, input.expectedKind) : undefined;
+  // cinatra#7137: a connector whose package.json cannot be read would be recorded without its category.
+  if (d.persistConnectorConnectionDeclaration && declaration === undefined && input.expectedKind === "connector") {
+    throw new Error(`cannot record ${input.packageName}: its package.json could not be read`);
+  }
   const prior =
     declaration !== undefined && input.isUpdate
       ? ((await d.readCurrentConnectorConnectionDeclaration?.(input.packageName, input.orgId)) ?? null)

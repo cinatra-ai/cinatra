@@ -128,7 +128,7 @@ async function install(
   category: unknown,
   held?: { category: unknown },
   orgId: string | null = null,
-  as: { packageName?: string; withoutKind?: boolean; recorded?: (declaration: unknown) => void } = {},
+  as: { packageName?: string; withoutKind?: boolean; recorded?: (declaration: unknown) => void; unreadableForRecord?: boolean } = {},
 ) {
   const packageName = as.packageName ?? NAME;
   const storeDir = madeUpConnector(category);
@@ -158,6 +158,7 @@ async function install(
           recorded.push(p.declaration);
           as.recorded?.(p.declaration);
         },
+        ...(as.unreadableForRecord ? { readConnectorConnectionDeclaration: async () => undefined } : {}),
         ...before,
       } as Parameters<typeof installExtensionFromRegistry>[1],
     );
@@ -329,7 +330,13 @@ describe("a category has one category connector", () => {
   it("a connector whose package.json cannot be read for the rule is refused", async () => {
     secondRead.fails = true;
     const { refusal, recorded } = await install(ONE_OF_PARCEL, undefined, null, { withoutKind: true });
-    expect(refusal).toContain("its package.json could not be read");
+    expect(refusal ?? "installed").toContain("its package.json could not be read");
+    expect(recorded).toEqual([]);
+  });
+
+  it("a connector whose package.json cannot be read for its record is not installed without its category", async () => {
+    const { refusal, recorded } = await install(ONE_OF_PARCEL, undefined, null, { withoutKind: true, unreadableForRecord: true });
+    expect(refusal ?? "installed").toContain("its package.json could not be read");
     expect(recorded).toEqual([]);
   });
 

@@ -1684,7 +1684,9 @@ export async function rollBackExtensionToBundledFormAction(input: {
       // and the package is returned to exactly where it started; the failure is
       // then reported instead of a redirect that would imply it worked.
       let restoredOverride = false;
-      try {
+      // Only what this operation changed is undone: an install that was archived before it stays so.
+      // (cinatra#7137: its category can have another connector by now.)
+      if (row.status !== "archived") try {
         await transitionExtensionLifecycle(row.id, "activate", {
           actor: { source: actor.source ?? "settings", userId: actor.userId },
           reason: "roll back to bundled failed; the install was put back",

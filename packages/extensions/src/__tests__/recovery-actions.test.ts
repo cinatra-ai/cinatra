@@ -380,6 +380,15 @@ describe("rollBackExtensionToBundledFormAction: the rollback is atomic", () => {
     expect(out.returned).toEqual({ ok: false, category: "unrecoverable" });
   });
 
+  it("does not bring back an install that was archived before the rollback", async () => {
+    storeRows = [bundledAnchorRow, canonicalRow({ status: "archived" })];
+    reactivateBundled.mockResolvedValue({ ok: false, reason: "module absent" } as never);
+    const { rollBackExtensionToBundledFormAction } = await import("../actions");
+    const out = await run(() => rollBackExtensionToBundledFormAction({ packageName: PKG }));
+    expect(transition.mock.calls.map((call) => (call as unknown[])[1])).toEqual(["archive"]);
+    expect(out.returned).toEqual({ ok: false, category: "unrecoverable" });
+  });
+
   it("reports RECOVERY REQUIRED when the install cannot be put back either", async () => {
     reactivateBundled.mockResolvedValue({ ok: false, reason: "module absent" } as never);
     transition
