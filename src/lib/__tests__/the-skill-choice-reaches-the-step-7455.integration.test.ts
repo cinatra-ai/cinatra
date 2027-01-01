@@ -56,6 +56,9 @@ const gamma = "@test/notes-skill:gamma";
 const assigned = [alpha, beta, gamma];
 const projectSkills = [...assigned, "@test/notes-skill:delta", "@test/notes-skill:epsilon"].sort();
 const workspaceSkill = "@test/notes-skill:workspace";
+// An agent with a skill of its own, which a read without a person finds.
+const requiredAgent = "@test/required-agent-7455";
+const ownSkill = "@test/notes-skill:own";
 const revision = (skillId: string) => `${skillId}@7`;
 
 let admin: Client;
@@ -276,6 +279,12 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
       await admin.query(`INSERT INTO "${schema}".skills (id, payload, lifecycle_state)
         VALUES ($1, $2, 'active')`, [id, skill]);
     }
+    await admin.query(`INSERT INTO "${schema}".skills (id, payload, lifecycle_state)
+      VALUES ($1, $2, 'active')`, [ownSkill, {
+      id: ownSkill, slug: "own", name: "own", description: "own", content: "own", prefillText: "own",
+      level: "agent", agentId: requiredAgent, isCustom: true, packageId: "@test/notes-skill",
+      packageName: "Notes", packageSlug: "notes",
+    }]);
     await assign(agentId, [alpha, gamma], "organization", orgId);
     await assign(shortId, [beta], "organization", orgId);
   }, 90_000);
@@ -508,20 +517,11 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
       orgId, checkpoint: "recommendation", artifactType: "*",
       destinationClass: "none", originKind: "agent_produced",
     } as const;
-    const agent = "@test/required-agent-7455";
     const template = randomUUID();
     await store.createAgentTemplate({
-      id: template, orgId, name: "Required notes", sourceNl: "Write notes", packageName: agent,
+      id: template, orgId, name: "Required notes", sourceNl: "Write notes", packageName: requiredAgent,
       status: "active", compiledPlan: [], inputSchema: {}, approvalPolicy: { steps: [] },
     });
-    // The agent's own skill, which a read without a person finds.
-    const own = "@test/notes-skill:own";
-    await admin.query(`INSERT INTO "${schema}".skills (id, payload, lifecycle_state)
-      VALUES ($1, $2, 'active')`, [own, {
-      id: own, slug: "own", name: "own", description: "own", content: "own", prefillText: "own",
-      level: "agent", agentId: agent, isCustom: true, packageId: "@test/notes-skill", packageName: "Notes",
-      packageSlug: "notes",
-    }]);
     const root = await mkdtemp(join(tmpdir(), "agents-7455-"));
     const definition = join(root, ".agent-mount", "cinatra-ai", "broken-agent", "cinatra");
     await mkdir(definition, { recursive: true });
@@ -538,17 +538,16 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
       await policy.upsertLifecyclePolicyRule({ ...rule, bound: "required" });
       const runId = await newRun(template);
       const { run } = await runAgent(runId);
-      await expect(resolveAssignedSkillIdsForRun(run, agent, { failOnReadError: true }))
+      await expect(resolveAssignedSkillIdsForRun(run, requiredAgent, { failOnReadError: true }))
         .rejects.toThrow("could not be read");
 
-      expect(await recordedByTheWorker(runId)).toEqual([own]);
+      expect(await recordedByTheWorker(runId)).toEqual([ownSkill]);
       expect(choices.readRunSelectedSkillRevisions(runId)).toMatchObject(
-        [{ skillId: own, selectionSource: "recommended_auto_applied" }],
+        [{ skillId: ownSkill, selectionSource: "recommended_auto_applied" }],
       );
     } finally {
       score.mockRestore();
       await policy.deleteLifecyclePolicyRule(rule);
-      await admin.query(`DELETE FROM "${schema}".skills WHERE id = $1`, [own]);
       vi.stubEnv("CINATRA_EXTENSION_DATA_ROOT", dataRoot);
       await rm(root, { recursive: true, force: true });
     }
