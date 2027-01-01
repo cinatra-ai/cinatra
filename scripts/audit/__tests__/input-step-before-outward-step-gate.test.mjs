@@ -46,6 +46,7 @@ const git = (cwd, ...args) =>
 const LIST = "scripts/audit/input-step-before-outward-step-gate.recorded.json";
 const GATE = "scripts/audit/input-step-before-outward-step-gate.mjs";
 const OUTWARD = "example_post_send";
+const FILING = "agent_creation_request_propose";
 
 /** An outward step: it declares itself a publishing step, so core's card stands in front of it too. */
 const publishStep = (id) => ({ component_type: "ApiNode", id, name: id, url: "{{CINATRA_BASE_URL}}/api/llm-bridge", http_method: "POST", data: {}, metadata: { cinatra: { publishes: true } } });
@@ -116,7 +117,7 @@ function makeRoot({ packs, list = [], absent = [], required = [], root }) {
   writeFile(join(at, "cinatra-required-extensions.lock.json"), { packages: pins.required });
   writeFile(join(at, "cinatra-dev-extensions.lock.json"), { packages: pins.dev });
   writeFile(join(at, "package.json"), { name: "fixture-root", cinatra: { devExtensions: Object.fromEntries([...pins.required, ...pins.dev].map((p) => [p.packageName, "https://example.invalid/x.git"])) } });
-  writeFile(join(at, "scripts/audit/lib/outward-effect-tool-names.mjs"), `export const OUTWARD_EFFECT_TOOL_NAMES: ReadonlySet<string> = new Set(["${OUTWARD}"]);\n`);
+  writeFile(join(at, "scripts/audit/lib/outward-effect-tool-names.mjs"), `export const OUTWARD_EFFECT_TOOL_NAMES: ReadonlySet<string> = new Set(["${OUTWARD}", "${FILING}"]);\n`);
   writeFile(join(at, LIST), { note: "fixture", findings: list });
   return at;
 }
@@ -231,6 +232,44 @@ describe("an input step that asks for a value passes", () => {
     // The first outward step's card stands between the question and the second one.
     const r = await checkFlow(flow([inputStep("ask"), publishStep("send"), publishStep("second")], ["start > ask", "ask > send", "send > second", "second > end"], []));
     expect([...r.found.keys()]).toEqual([ITEM]);
+  }, 120_000);
+});
+
+describe("an input step in front of a step that files a drafted agent's proposal after its answer (cinatra#6472)", () => {
+  const filing = (cinatra = { filesAfterAnswer: { decision: "go" } }, tool = FILING) => ({ ...passStep("send", tool), metadata: { cinatra } });
+  const mapping = { go: "go", stop: "default" };
+  const ask = inputStep("ask", options("go", "stop"));
+
+  it("passes when its form offers the declared answer, as an enum or as a oneOf", async () => {
+    await expectClean(asking({ ask, mapping, send: filing() }));
+    const oneOf = ["go", "stop"].map((value) => ({ const: value, title: value }));
+    await expectClean(asking({ ask: inputStep("ask", { inputMessageSchema: { type: "object", properties: { decision: { type: "string", oneOf } } } }), mapping, send: filing() }));
+  }, 120_000);
+
+  it.each([
+    ["another value is declared", filing({ filesAfterAnswer: { decision: "yes" } })],
+    ["another field is declared", filing({ filesAfterAnswer: { title: "go" } })],
+    ["two fields are declared", filing({ filesAfterAnswer: { decision: "go", title: "go" } })],
+    ["an empty value is declared", filing({ filesAfterAnswer: { decision: "" } })],
+    ["nothing is declared", filing({})],
+    ["the publish card follows", filing({ filesAfterAnswer: { decision: "go" }, publishes: true })],
+    ["the step calls another outward tool", filing(undefined, OUTWARD)],
+  ])("fails when %s", async (_what, send) => {
+    await expectFinding(asking({ ask, mapping, send }));
+  }, 120_000);
+
+  it("another question in front of the same step fails", async () => {
+    const first = inputStep("first", { inputMessageSchema: { type: "object", properties: { ready: { type: "string", enum: ["yes", "no"] } } } });
+    const oas = flow(
+      [first, branch("ready", { yes: "yes" }), ask, branch("route", mapping), filing()],
+      ["start > first", "first > ready", "ready (yes) > ask", "ready (default) > end", "ask > route", "route (go) > send", "route (default) > end", "send > end"],
+      ["first > ready", "ask > route"],
+    );
+    await expectFinding(oas, ["@example-org/post-agent: cinatra/oas.json first before send"]);
+  }, 120_000);
+
+  it("fails when nothing takes its answer", async () => {
+    await expectFinding(flow([ask, filing()], ["start > ask", "ask > send", "send > end"], []));
   }, 120_000);
 });
 

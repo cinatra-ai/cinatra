@@ -22,8 +22,11 @@ export type SecurityContext = {
   readonly teamIds: readonly string[];
   readonly ownerLevel: OwnerLevel;
   readonly accessibleOrgIds: readonly string[];
-  /** Runs the caller may read under the run and agent access settings. */
-  readonly readableRunIds?: readonly string[];
+  /**
+   * Runs the caller may read under the run and agent access settings. Null when
+   * they could not be read: the agent runs data set then answers with an error.
+   */
+  readonly readableRunIds?: readonly string[] | null;
   /**
    * Pre-computed visibility-id lists used by the projects / teams /
    * artifacts cubes to filter rows at the SQL predicate layer via

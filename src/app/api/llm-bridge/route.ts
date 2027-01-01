@@ -81,7 +81,7 @@ import {
 import { allowedModelIdsFor, canProviderSatisfyCapability } from "@cinatra-ai/agents/llm-provider-policy";
 import {
   deriveOboCeilingChain,
-  oboCeilingContains,
+  runPlaceHoldsAgent,
 } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { resolveAgentRunCinatraMcpAllowedTools } from "@cinatra-ai/mcp-server/in-admin-cms-tool-policy";
 // #1214 — WHICH agent packages are in-admin CMS content editors is resolved by
@@ -2552,7 +2552,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
               });
               if (
                 !recomputed ||
-                !oboCeilingContains(runForPorts.oboCeiling, recomputed)
+                !runPlaceHoldsAgent(runForPorts.oboCeiling, recomputed)
               ) {
                 return buildMachineToolWithDurableBinding();
               }

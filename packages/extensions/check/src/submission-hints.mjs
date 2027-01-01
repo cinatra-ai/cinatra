@@ -34,6 +34,7 @@
 
 import { posix } from "node:path";
 import { marked } from "marked";
+import { codeHints } from "./code-hints.mjs";
 import { CODE_FILE_RE, DECLARATION_FILE_RE, isTestFile, SUBMISSION_RULES } from "./conformance-rules.mjs";
 import { builtInRules } from "./constants.mjs";
 import { isObject } from "./index.mjs";
@@ -66,7 +67,7 @@ const EMAIL = /^[^@\s,:/?]+@[^@\s,:/?]+$/;
 const SCHEME = /^[a-z][a-z0-9+.-]+:/i;
 // An "@" anywhere behind a ":" that follows the scheme. An address with a password need not be
 // well formed: a "/" or a "#" in the password ends the host, and the "//" may be left out.
-const mayHoldPassword = (written) => /:[^]*@/.test(written.replace(/^[a-z][a-z0-9+.-]*:/i, ""));
+const mayHoldPassword = (written) => /:[^]*@/.test(written.replace(/^[a-z][a-z0-9+.-]+:/i, ""));
 const unescaped = (text) => text.replace(/\\([!-/:-@[-`{-~])/g, "$1").replace(/&amp;/g, "&");
 
 // The library has no footnotes: it reads `[^1]: word` as a definition, and `[^1]` in
@@ -145,13 +146,24 @@ function hasSupportAddress(bugs) {
   return usable(bugs) || usable(bugs?.url) || usable(bugs?.email);
 }
 
+/** The hints, without the file name where the search for tokens and keys finds one in the name. */
+async function withoutSecretNames(hints) {
+  // One name on each line, so that a finding says which name it is. A name with a line end is not taken.
+  // The list is searched under the name under which the check searches a path.
+  const names = [...new Set(hints.flatMap(({ file }) => (file === undefined ? [] : [file])))];
+  if (names.length === 0) return hints;
+  const { findings } = await checkSubmissionFiles([{ path: ".npmrc", bytes: Buffer.from(names.join("\n")) }]);
+  const secret = new Set(findings.filter(({ rule }) => rule === SUBMISSION_RULES.secret).map(({ line }) => names[line - 1]));
+  return hints.map(({ file, ...hint }) => (file === undefined || secret.has(file) ? hint : { code: hint.code, file, ...hint }));
+}
+
 /** The hints about the support address and the links of the README. */
 async function supportHints(files, manifest) {
   const hints = hasSupportAddress(manifest.bugs) ? [] : [{ code: "no_support_address" }];
   const readme = files.get("README.md");
   if (readme === undefined || readme.length > README_BYTES) return hints;
   const holds = holding(new Set(files.keys()));
-  const broken = targetsOf(Buffer.from(readme).toString("utf8")).filter((target) => isBroken(target, holds));
+  const broken = targetsOf(new TextDecoder().decode(readme)).filter((target) => isBroken(target, holds));
   if (broken.length === 0) return hints;
   const link = { code: "readme_link", file: "README.md" };
   // The README as it stands, and each target as the library gives it: without its escapes.
@@ -164,7 +176,8 @@ async function supportHints(files, manifest) {
 
 /**
  * The hints over the files of a package, as `{ path, bytes }`, in the order the answer keeps:
- * rights, support address, README links. Of the package's texts only a link target stands in them.
+ * rights, support address, README links, code (code-hints.mjs). Of the package's texts only link
+ * targets and file names stand in them.
  */
 export async function submissionHints(entries) {
   const files = new Map(entries.map(({ path, bytes }) => [path, bytes]));
@@ -175,5 +188,5 @@ export async function submissionHints(entries) {
   // Each known port once, in the order of the SDK's list, not in that of the manifest.
   const asked = Array.isArray(declared) ? [...builtInRules().hostPortNames].filter((port) => !ALWAYS_GIVEN.has(port) && declared.includes(port)) : [];
   const rights = asked.length > 0 ? [{ code: "rights", asked, unused: namedNowhere(files, asked) }] : [];
-  return [...rights, ...(await supportHints(files, manifest))];
+  return [...rights, ...(await supportHints(files, manifest)), ...(await withoutSecretNames(codeHints(entries)))];
 }
