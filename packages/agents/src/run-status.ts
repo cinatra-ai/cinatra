@@ -1576,9 +1576,10 @@ function beginsItsLine(text: string, drawnTo: number, offset: number): boolean {
   let least = 0;
   let most = 0;
   let quoted = false; // an open quote block goes on until a blank line or a fence
-  for (const written of earlier) {
-    const before = written.replace(/^• /, "- "); // the chat draws a line that begins with a bullet as a list item
-    const mark = /^(\s*(?:(?:[-*+]|\d+[.)])\s+)?)(`{3,}(?=[^`\n]*$)|~{3,})([^\n]*)$/.exec(before);
+  // The lines above as the chat reads them (`normalizeCoreMarkdown`): " • " starts a line, and it is a list item.
+  const above = earlier.join("\n").replace(/([^\n]) • /g, "$1\n• ").replace(/^• /gm, "- ");
+  for (const before of above.split("\n")) {
+    const mark = /^(\s*(?:(?:[-*+]|\d+[.)])\s+)*)(`{3,}(?=[^`\n]*$)|~{3,})([^\n]*)$/.exec(before);
     if (fence) {
       // A closing fence has no list marker. After a fence on a list marker it stands in that item's text column
       // or up to three spaces deeper; otherwise no deeper than the opening one or three spaces.
@@ -1592,7 +1593,7 @@ function beginsItsLine(text: string, drawnTo: number, offset: number): boolean {
       quoted = false;
     } else if (before.trim() === "") {
       quoted = false;
-    } else if (/^\s*(?:(?:[-*+]|\d+[.)])\s+)?>/.test(before)) {
+    } else if (/^\s*(?:(?:[-*+]|\d+[.)])\s+)*>/.test(before)) {
       quoted = true;
     }
   }

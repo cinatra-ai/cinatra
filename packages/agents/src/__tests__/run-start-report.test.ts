@@ -520,6 +520,10 @@ describe("drawRunStartSentence", () => {
     ["code after a list marker and two tabs", "-\t\t" + sentence],
     ["a fence on a bullet", "• ```\n  " + sentence + "\n  ```"],
     ["a quote block on a bullet", "• > The log said:\n" + sentence],
+    ["a fence on an indented bullet", "  • ```\n  " + sentence + "\n  ```"],
+    ["a quote block on an indented bullet", "  • > The log said:\n" + sentence],
+    ["a quote block on a bullet in the middle of a line", "Log: • > It said:\n" + sentence],
+    ["a quote block on a second list marker", "- - > The log said:\n" + sentence],
   ])("keeps %s as written", (_case, quoted) => {
     expect(drawRunStartSentence(quoted)).toBe(quoted);
     expect(drawRunStartSentence(quoted, { plain: true })).toBe(quoted);
