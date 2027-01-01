@@ -100,6 +100,7 @@ import { EXTERNAL_TAKEOVER_MS } from "../chat-routing";
 import type { WidgetManifest } from "@cinatra-ai/sdk-ui";
 
 const CONTAINER = { assistantPackage: "@acme/own-assistant", instanceId: null };
+const OF_CINATRA = { assistantPackage: "@cinatra-ai/cinatra-assistant", instanceId: null };
 const THREAD = "thr-own";
 const SUMMARY = {
   id: THREAD, title: "Own", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z", ...CONTAINER,
@@ -134,7 +135,8 @@ async function mount(threadId?: string, messages: unknown[] = []) {
       await savesWait;
       return new Response("{}");
     }
-    if (u === "/api/assistants/threads") return new Response(JSON.stringify([SUMMARY]));
+    if (u === "/api/assistants/threads") return new Response(JSON.stringify([SUMMARY, { ...SUMMARY, ...OF_CINATRA, id: "thr-cinatra" }]));
+    if (u.endsWith("/thr-cinatra")) return new Response(JSON.stringify({ id: "thr-cinatra", title: "Own", createdAt: SUMMARY.createdAt, updatedAt: SUMMARY.updatedAt, messages: [{ id: "c1", role: "user", content: "a question to Cinatra" }] }));
     if (u === `/api/assistants/threads/${THREAD}`) return new Response(JSON.stringify({ ...SUMMARY, messages, pausedParticipants: paused }));
     if (u.startsWith("/api/assistants/threads/")) return new Response("null");
     if (u === "/api/assistants/list") {
@@ -223,6 +225,16 @@ describe("a sent message in the chat of another assistant", () => {
     expect(saves.map((s) => s.chatContainer)).toEqual(saves.map(() => CONTAINER));
     expect(turns()).toEqual([["what is new?", undefined], ["and now?", undefined]]);
     expect(drives.map((d) => d.authorUserId)).toEqual(["id-acme", "id-acme"]);
+  });
+
+  it("is for Cinatra in a new chat after a chat of Cinatra was opened", async () => {
+    // red-first-expect: to deeply equal
+    const view = await mount(THREAD, [QUESTION]);
+    const say = (name: string, detail?: unknown) => act(async () => { window.dispatchEvent(new CustomEvent(name, { detail })); await pass(200); });
+    await say("cinatra:chat:select", { threadId: "thr-cinatra" });
+    await say("cinatra:chat:new");
+    await send(view, "what is new?");
+    expect([resolveMessageRouting.mock.calls.map((call) => call[4]), saves[0]?.chatContainer]).toEqual([[OF_CINATRA], OF_CINATRA]);
   });
 
   it("names Cinatra in the request when the message named it", async () => {
