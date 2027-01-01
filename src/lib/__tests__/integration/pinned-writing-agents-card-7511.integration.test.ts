@@ -835,11 +835,15 @@ async function exercise(t: Trial) {
   const roleHints = { orgRole: "org_owner", actorOrganizationId: orgId, platformRole: "member" } as const;
   // The card opens: what its reader answers this person is a pending card they may decide.
   const card = await import("../../../../packages/agents/src/publish-decision-card-core");
-  expect(await card.resolvePublishDecisionCardStateForActor({ runId, who: { actor: actorContext, roleHints, orgId } }))
-    .toMatchObject({ state: "pending", decisionId, mayDecide: true });
-  // "Do not allow" as the card answers it: its own answer road reads the word and takes the decision.
-  expect(await card.decidePublishDecisionCardForActor({ runId, decisionId, answer: "decline" },
-    { actor: actorContext, roleHints, orgId })).toBe("decided");
+  const who = { actor: actorContext, roleHints, orgId };
+  const drawn = await card.resolvePublishDecisionCardStateForActor({ runId, who });
+  expect(drawn).toMatchObject({ state: "pending", runId, decisionId, mayDecide: true });
+  // The card offers "Do not allow" for a decision still to be taken; one that was allowed already offers Allow alone.
+  expect(drawn).not.toHaveProperty("resumeOnly");
+  // "Do not allow" as the card sends it, with the run and the decision the card itself names.
+  const named = drawn as { runId: string; decisionId: string };
+  expect(await card.decidePublishDecisionCardForActor(
+    { runId: named.runId, decisionId: named.decisionId, answer: "decline" }, who)).toBe("decided");
   const decision = await admin.query(`SELECT status FROM "${schema}".agent_run_publish_decisions WHERE id=$1`, [decisionId]);
   expect(decision.rows).toEqual([{ status: "declined" }]);
   expect(await status()).toBe("stopped");
