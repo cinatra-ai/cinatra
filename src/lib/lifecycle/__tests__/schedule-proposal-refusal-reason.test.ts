@@ -199,6 +199,7 @@ it("names the open fields and the start tool of the conversation, and no words f
   const proposeResult = { ok: false, reason: "needs_inputs", agent: { packageName: "@example-org/sample-agent" }, open: ["topic"] };
   for (const [store, startTool] of [[GRANTED_WIDGET, "agent_named_start"], [{ userId: "person", orgId: "org" }, "agent_run"]] as const) {
     const { sentence } = await driveHandler({ store, toolInput: GOOD_INPUT, proposeResult });
+    expect(sentence).toContain('"openInputs"'); // facts, not a sentence
     expect(JSON.parse(sentence)).toEqual({
       reason: "needs_inputs", openInputs: ["topic"], scheduled: false,
       start: { tool: startTool, packageName: "@example-org/sample-agent", alsoPass: ["inputParams", "schedule"] },
