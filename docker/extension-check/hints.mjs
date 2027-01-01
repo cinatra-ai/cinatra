@@ -4,6 +4,8 @@
 //
 // They run in a thread of their own with a heap limit and the time that the check has left of
 // the run. Where they fail or do not finish, the answer has no `hints` and the check still counts.
+// The time that is left is taken before the package is copied to that thread: the copy, a few
+// milliseconds as for the run of the check, comes on top of it.
 
 import { RUN_TIME_LIMIT_MS } from "../../packages/extensions/check/src/run-check.mjs";
 import { superviseRun } from "../../packages/extensions/check/src/run-supervisor.mjs";

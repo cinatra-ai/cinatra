@@ -36,6 +36,7 @@ export function submissionHints(entries) {
   // Where a path stands twice, the last one is the file that is installed.
   const files = new Map(entries.map(({ path, bytes }) => [path, bytes]));
   const declared = JSON.parse(Buffer.from(files.get("package.json")).toString("utf8")).cinatra?.requestedHostPorts;
+  // Each known port once, in the order of the SDK's list, not in that of the manifest.
   const asked = Array.isArray(declared) ? [...builtInRules().hostPortNames].filter((port) => !ALWAYS_GIVEN.has(port) && declared.includes(port)) : [];
   return asked.length > 0 ? [{ code: "rights", asked, unused: namedNowhere(files, asked) }] : [];
 }
