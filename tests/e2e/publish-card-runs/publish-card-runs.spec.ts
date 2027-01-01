@@ -27,6 +27,7 @@
  * workflow, which the test site does not have.
  */
 import { randomUUID } from "node:crypto";
+import { isIPv4 } from "node:net";
 import { expect, test, type Page } from "@playwright/test";
 import { Client } from "pg";
 
@@ -55,7 +56,11 @@ if (!READY) console.log(`[publish-card-runs] skipped: ${NOT_GIVEN}`);
 
 test.skip(!READY, NOT_GIVEN);
 
-const isLoopback = (url: string) => ["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname);
+/** Whether the address stands on this machine: the name, the IPv6 loopback or the IPv4 loopback block. */
+const isLoopback = (url: string) => {
+  const host = new URL(url).hostname;
+  return host === "localhost" || host === "[::1]" || (isIPv4(host) && host.startsWith("127."));
+};
 
 /** Sign up an account of this run's own and give it the agent's organization. */
 async function signInAsNewOwner(page: Page, agentPackage: string): Promise<void> {
