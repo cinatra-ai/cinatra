@@ -2342,7 +2342,7 @@ export function ReadOnlyHitlReplay(props: {
                 fieldName={HITL_PLACEHOLDER_FIELD_NAME}
                 schema={renderSchema}
                 // A text shown for reading was not sent back, so it comes from the question.
-                value={{ ...props.replayFacts, ...props.submittedValues }}
+                value={{ ...props.submittedValues, ...props.replayFacts }}
                 disabled={true}
                 mode="view"
                 // Nothing is sent from an answered question, so no renderer

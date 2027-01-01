@@ -920,7 +920,8 @@ export async function buildSubmissionMapByStepIndex(
         const gateSchema = gate?.schema ? restoreGateSchema(gate.schema) : null;
         // The host's note beside the schema is not part of the question.
         delete gateSchema?.[GATE_SIGNED_CHOICE_NODE];
-        const schemaSnapshot = gateSchema ?? prompt.schemaSnapshot ?? null;
+        // A gate that declares no fields holds the step's message, which is not sent from here.
+        const schemaSnapshot = (gateSchema?.properties ? gateSchema : null) ?? prompt.schemaSnapshot ?? null;
         const replayFacts = Object.fromEntries(factNames(gateSchema).flatMap(name => {
           const value = gate?.values?.[name];
           return typeof value === "string" ? [[name, value]] : [];
