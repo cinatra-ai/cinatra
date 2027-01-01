@@ -35,6 +35,12 @@
  *     (scripts/audit/step-tools-provided-gate.mjs): the tool list the run allows
  *     each model step (`findStepToolDeclaration`) and the `data.tool` of each
  *     passthrough step.
+ *   - A MODEL STEP WITHOUT A TOOL LIST gets the whole toolbox (cinatra#7458).
+ *     It names an outward tool when the tool's exact name stands in a text of
+ *     its `data.system` or `data.user`, with no letter, digit or underscore
+ *     directly before or after it. The step is then judged like any other. The
+ *     name counts wherever it stands, also in a sentence that tells the model
+ *     not to call the tool; such a step declares its tool list.
  *   - WHETHER IT IS A PUBLISHING STEP: the run's own reader
  *     `findPublishingAncestor` (packages/agents/src/validate-oas-runtime-invariants.ts),
  *     which the decision consumption calls: the top-level node of the flow whose
@@ -68,8 +74,10 @@
  *     a tool is not judged here; the connector stage
  *     (outward-tool-publishing-step-connectors-gate.mjs) judges the tools the
  *     pinned connectors state as outward (every tool states it, cinatra#6423).
- *   - A model step without a tool list (it gets the whole toolbox) names no
- *     tool and is not judged; a step's toolbox is not read; a tool whose name
+ *   - A model step without a tool list whose written prompt asks for a write
+ *     without naming an outward tool, or gets the tool's name only from an
+ *     input at run time or from a skill delivered to it, is not seen; a
+ *     step's toolbox is not read; a tool whose name
  *     cannot be read is the step tools check's finding, not this one; the inner
  *     name of `extension_tool` is not read.
  *   - A passthrough step on a connector's tool declared `passthroughStep` must
@@ -287,14 +295,46 @@ export function forEachPinnedAgentFlow(root, visit) {
  * check (outward-tool-publishing-step-connectors-gate.mjs) passes the tools the
  * pinned connectors state as outward.
  */
+/** Every text a model step is written with: the strings of its `data.system` and `data.user`. */
+function writtenPrompt(product, flow, stepId) {
+  const texts = [];
+  const take = (v) => {
+    if (typeof v === "string") texts.push(v);
+    else if (v !== null && typeof v === "object") Object.values(v).forEach(take);
+  };
+  product.forEachRunStep(flow, ({ node, id }) => {
+    if (node.component_type !== "ApiNode" || id !== stepId) return;
+    take(node.data?.system);
+    take(node.data?.user);
+  });
+  return texts.join("\n");
+}
+
+/** Whether `tool` stands in `text` as a whole name: no letter, digit or underscore before or after it. */
+function namesTool(text, tool) {
+  const name = tool.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\p{L}\\p{Nd}_])${name}(?![\\p{L}\\p{Nd}_])`, "u").test(text);
+}
+
 export function scan(root, product, outwardNames) {
   const outward = outwardNames ?? readOutwardSet(root);
   const found = new Map();
   let toolsNamed = 0;
   let outwardSteps = 0;
   const { notRead, counts } = forEachPinnedAgentFlow(root, (name, flow) => {
-    const { tools } = namedTools(product, flow);
+    const { tools, withoutList } = namedTools(product, flow);
     toolsNamed += tools.length;
+    // A model step without a tool list gets the whole toolbox (cinatra#7458): it names the outward tools
+    // that its written prompt names.
+    for (const stepId of withoutList) {
+      const prompt = writtenPrompt(product, flow, stepId);
+      for (const tool of outward) {
+        if (!namesTool(prompt, tool)) continue;
+        outwardSteps += 1;
+        const why = judgeStep(product, flow, stepId);
+        if (why !== null) found.set(`${name}: ${FLOW_REL} ${stepId} ${tool}`, `model step without a tool list names an outward tool in its prompt: ${why}`);
+      }
+    }
     for (const t of tools) {
       if (!outward.has(t.tool)) continue;
       outwardSteps += 1;

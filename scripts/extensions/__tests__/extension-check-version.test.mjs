@@ -102,7 +102,7 @@ describe("the version of the check", () => {
   });
 
   it("counts every code file of the package: each one lies under src/", () => {
-    const elsewhere = own.map(({ path }) => path).filter((path) => /\.[cm]?[jt]s$/.test(path) && !path.startsWith("src/") && !path.split("/").some((part) => part === "__tests__" || part.startsWith(".")));
+    const elsewhere = own.map(({ path }) => path).filter((path) => /\.[cm]?[jt]s$/.test(path) && !path.startsWith("src/") && !path.split("/").some((part) => part === "__tests__" || part === "test-packages" || part.startsWith(".")));
     expect(elsewhere).toEqual([]);
   });
 
