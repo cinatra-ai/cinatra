@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { gzipSync, zstdCompressSync } from "node:zlib";
 import { Header, Pax, createSync } from "tar";
 import { describe, expect, it } from "vitest";
-import { findUnevenPart } from "../tarball-uneven-part";
+import { findUnevenPart } from "@/lib/extension-materialization-plan-executor";
 
 const BLOCK = 512;
 const zeros = (blocks: number) => Buffer.alloc(blocks * BLOCK);

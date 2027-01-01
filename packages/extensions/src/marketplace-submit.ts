@@ -6,6 +6,7 @@ import * as tar from "tar";
 // already has for its marketplace approval sources, never through a new import
 // of the vendored client package (scripts/audit/marketplace-mcp-client-banned.mjs).
 import type { createMarketplaceClient } from "@/lib/approvals/sources/marketplace-shared";
+import { findUnevenPart } from "@/lib/extension-materialization-plan-executor";
 import { projectSubmitFailure } from "@/lib/marketplace-submit-failure";
 import { projectSubmitNotices, type SubmitNotice } from "@/lib/marketplace-submit-notices";
 import {
@@ -17,7 +18,6 @@ import {
 } from "@cinatra-ai/registries/src/version-compare";
 import { isInstallBlockingEdge } from "./dependency-closure";
 import { isPlainExactVersion } from "./screens/extension-settings-model";
-import { findUnevenPart } from "./tarball-uneven-part";
 import { parseManifestDependencyEdges, versionConstraintToRange } from "./manifest-dependencies";
 
 /**
