@@ -20,8 +20,8 @@ export async function withPackageReadBeforeReinstall<T>(input: { packageName: st
   const storeRoot = await mkdtemp(path.join(tmpdir(), "cinatra-reinstall-"));
   const removeFolder = () => rm(storeRoot, { recursive: true, force: true }).catch(() => undefined);
   try {
-    const { mat, resolvedVersion } = await acquireRegistryPackage({ packageName, version, storeRoot, expectedKind }, await makeDefaultInstallPipelineDeps());
-    const read = { storeDir: mat.storeDir, contentHash: mat.contentHash, packageName, packageVersion: resolvedVersion, expectedKind, orgId };
+    const { mat } = await acquireRegistryPackage({ packageName, version, storeRoot, expectedKind }, await makeDefaultInstallPipelineDeps());
+    const read = { storeDir: mat.storeDir, contentHash: mat.contentHash, packageName, expectedKind, orgId };
     return await withPackageRead(read, async () => {
       await removeFolder();
       return reinstall();

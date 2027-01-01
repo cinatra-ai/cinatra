@@ -44,7 +44,8 @@ import { agentLabelOf, packageNameOf, unsatisfiableHiddenInputFindings, visibleI
 import { scanForCinatraLlmInSource, scanForStepToolDeclarations, scanForToolboxIdsInSource } from "./agent-flow-model-steps.mjs";
 import { iterFlowComponents } from "./agent-flow-graph.mjs";
 import { inputGateMountFindings, scanAgentRunIdPropagation, scanApiNodePlaceholderInputsParity, scanEndNodeOutputSources, scanForFloatPropertyIntegerDefault, scanForJsTernaryPlaceholders } from "./agent-flow-runtime.mjs";
-import { flowStructureFindings, scanOasForLlmBridgeWiring, scanOasForUntrustedUrls } from "./agent-flow-structure.mjs";
+import { optionalStepFormFindings } from "./agent-flow-optional.mjs";
+import { flowStructureFindings, modelSettingsFindings, scanForInternalA2aAgentMisuse, scanOasForLlmBridgeWiring, scanOasForUntrustedUrls } from "./agent-flow-structure.mjs";
 import { itemRowFaults, listRows, readSteps, stepsWithoutItem } from "./agent-flow-steps.mjs";
 import { reviewTargetFindings } from "./agent-flow-review.mjs";
 import { builtInRules } from "./constants.mjs";
@@ -447,9 +448,12 @@ export const RULE_DAYS = Object.freeze({
   "2027-01-01": [
     "connector.setup-page-only-in-image",
     "flow.address-outside",
+    "flow.agent-called-over-a2a",
     "flow.hidden-input-not-supplied",
     "flow.input-step-form",
+    "flow.model-settings-form",
     "flow.model-step-without-agent-id",
+    "flow.optional-step-form",
     "flow.output-without-source",
     "flow.run-id-not-supplied",
     "manifest.context-slot-fit",
@@ -2120,8 +2124,8 @@ export function programFileInAgentFindings(pkg, shipped) {
 /**
  * The rules of a flow document, by the code the app shows: those it refuses at an installation
  * (./agent-flow.mjs, ./agent-flow-inputs.mjs, ./agent-flow-review.mjs) and those it refuses only
- * where an agent is written (./agent-flow-structure.mjs, some of whose faults the compile at an
- * installation refuses too, ./agent-flow-model-steps.mjs and ./agent-flow-runtime.mjs).
+ * where an agent is written (./agent-flow-structure.mjs and ./agent-flow-optional.mjs, some of
+ * whose faults the compile at an installation refuses too, ./agent-flow-model-steps.mjs and ./agent-flow-runtime.mjs).
  */
 export const AGENT_FLOW_RULES = Object.freeze({
   "legacy_field": "flow.old-field",
@@ -2132,6 +2136,10 @@ export const AGENT_FLOW_RULES = Object.freeze({
   "end_node_count": "flow.end-step-not-one",
   "untrusted_external_url": "flow.address-outside",
   "llm_bridge_missing_agent_id": "flow.model-step-without-agent-id",
+  "OAS-LLM-001": "flow.model-settings-form",
+  "OAS-LLM-003": "flow.model-settings-form",
+  "OAS-LLM-004": "flow.model-settings-form",
+  "OPTIONAL_MALFORMED": "flow.optional-step-form",
   "visible_input_setup_omission": "flow.visible-input-not-asked",
   "OAS-RUNTIME-001": "flow.step-inputs-not-as-used",
   "OAS-RUNTIME-002": "flow.placeholder-condition-form",
@@ -2140,6 +2148,7 @@ export const AGENT_FLOW_RULES = Object.freeze({
   "OAS-RUNTIME-005": "flow.output-without-source",
   "OAS-RUNTIME-006": "flow.model-step-without-model",
   "OAS-RUNTIME-007": "flow.model-step-without-toolboxes",
+  "OAS-RUNTIME-008": "flow.agent-called-over-a2a",
   "OAS-RUNTIME-013": "flow.review-targets-not-supplied",
   "OAS-RUNTIME-014": "flow.hidden-input-not-supplied",
   "OAS-RUNTIME-015": "flow.step-tools-invalid",
@@ -2221,6 +2230,9 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
       ...firstOfEach([
         ...scanOasForUntrustedUrls(document),
         ...scanOasForLlmBridgeWiring(document),
+        ...modelSettingsFindings(document, rules),
+        ...optionalStepFormFindings(document),
+        ...scanForInternalA2aAgentMisuse(document),
         ...scanForJsTernaryPlaceholders(document),
         ...scanForFloatPropertyIntegerDefault(document),
         ...scanForCinatraLlmInSource(document),

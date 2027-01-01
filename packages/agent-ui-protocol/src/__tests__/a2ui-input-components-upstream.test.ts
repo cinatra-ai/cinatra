@@ -95,6 +95,19 @@ describe("the input types against the installed schema of the spec the copy stat
     }
   });
 
+  it("the length check's value takes a list beside a string, as the schema states", (ctx) => {
+    const dir = specSchemaDir(need(ctx));
+    const functions = JSON.parse(readFileSync(path.join(dir, "catalogs/basic/catalog.json"), "utf8")).functions as Record<
+      string,
+      { properties: { args: { properties: { value: { oneOf?: { type?: string; $ref?: string }[] } } } } }
+    >;
+    const taken = (functions.length!.properties.args.properties.value.oneOf ?? []).map((alt) => alt.type ?? alt.$ref!.split("#/$defs/")[1]);
+    // The function-call form is left out of the type on purpose, as for every dynamic value.
+    expect(taken, "the length check takes a string or a list").toEqual(["string", "array", "DataBinding", "FunctionCall"]);
+    const source = readFileSync(fileURLToPath(new URL("../a2ui-messages.ts", import.meta.url)), "utf8");
+    expect(source).toContain(`"@call": "length"; args: { value: A2UiDynamicString | unknown[] } & A2UiCheckBounds }`);
+  });
+
   it("the bounds type's doc comment states each bound's schema type and minimum, which TypeScript cannot", (ctx) => {
     const dir = specSchemaDir(need(ctx));
     const functions = JSON.parse(readFileSync(path.join(dir, "catalogs/basic/catalog.json"), "utf8")).functions as Record<

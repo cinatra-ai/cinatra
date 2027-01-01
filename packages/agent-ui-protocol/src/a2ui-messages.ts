@@ -11,7 +11,7 @@
 // dependency and the installed package: the spec is the newest the package
 // ships, and the copy's names are the spec schema's.
 export const A2UI_SPEC_VERSION = "1.0";
-export const A2UI_UPSTREAM_PACKAGE_VERSION = "0.18.0";
+export const A2UI_UPSTREAM_PACKAGE_VERSION = "0.19.1";
 // Spec 1.0 writes the envelope version as the bare spec version (its message
 // schema: `"version": { "const": "1.0" }`); a test reads that constant.
 export const A2UI_ENVELOPE_VERSION = A2UI_SPEC_VERSION;
@@ -42,6 +42,8 @@ export type A2UiMessageType = (typeof A2UI_MESSAGE_TYPES)[number];
 // children: string[] (sibling list) | { componentId: string; path: string } (list template)
 // child: string (single child shorthand)
 // All additional props are component-specific (text, variant, direction, etc.)
+// `id` is an identifier, the spec's ComponentId pattern (UAX #31): no hyphen,
+// no leading digit. This type cannot say it; core's translators number theirs.
 // ---------------------------------------------------------------------------
 
 export type ComponentDefinition = {
@@ -124,7 +126,7 @@ export type A2UiCheckBounds = { min: number; max?: number } | { min?: number; ma
 export type A2UiCheckCall =
   | { "@call": "required"; args: { value: unknown } }
   | { "@call": "regex"; args: { value: A2UiDynamicString; pattern: string } }
-  | { "@call": "length"; args: { value: A2UiDynamicString } & A2UiCheckBounds }
+  | { "@call": "length"; args: { value: A2UiDynamicString | unknown[] } & A2UiCheckBounds }
   | { "@call": "numeric"; args: { value: number | A2UiDataBinding } & A2UiCheckBounds }
   | { "@call": "email"; args: { value: A2UiDynamicString } };
 
