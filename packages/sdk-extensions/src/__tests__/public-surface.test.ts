@@ -43,7 +43,6 @@ const FENCED_CAPABILITY_CONSTANTS = [
   "LLM_PROVIDER_ADAPTER_CAPABILITY",
   "LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY",
   "CHAT_USER_CONTEXT_CAPABILITY_ID",
-  "EMAIL_SENDER_IDENTITIES_CAPABILITY_ID",
   "APPOINTMENT_SCHEDULES_CAPABILITY_ID",
   "NANGO_SYSTEM_CAPABILITY",
   "CONNECTION_SERVICE_SETUP_CAPABILITY",
@@ -81,6 +80,10 @@ function reachableValueKeys(mod: Record<string, unknown>): string[] {
 describe("@cinatra-ai/sdk-extensions public surface fence", () => {
   it("omits the retired CRM list reader from the internal SDK exports", () => {
     expect(Object.values(internal)).not.toContain("crm-list-reader");
+  });
+
+  it("omits the retired sender identity id from the internal SDK exports", () => {
+    expect(Object.values(internal)).not.toContain("email-sender-identities");
   });
 
   // red-first-pin: does not expose any fenced host capability-id constants

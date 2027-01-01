@@ -13,6 +13,8 @@
  *     (the chat-user-context consumer contract);
  *   - the userId is forwarded to each provider.
  */
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -32,6 +34,10 @@ afterEach(() => {
 it("core no longer offers the agent builder a CRM list reader", async () => {
   const providers = await import("@/lib/crm-integration-providers");
   expect(Object.keys(providers)).not.toContain("resolveCrmListReader");
+});
+
+it("core no longer keeps a sender identity reader of its own", () => {
+  expect(existsSync(join(__dirname, "..", "email-sender-identities.ts"))).toBe(false);
 });
 
 describe("listAppointmentSchedules", () => {
