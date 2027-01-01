@@ -79,8 +79,9 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { ArtifactReviewGateSeam } from "./artifact-review-gate-seam";
 import { isHostPassthroughUrl } from "./artifact-binding";
-import { findOptionalDeclarationOnPath, findPublishingAncestor, forEachRunStep, readStepDataEdges } from "./validate-oas-runtime-invariants";
-import { db } from "./db";
+import { FILED_ANSWER_TOOL, findOptionalDeclarationOnPath, findPublishingAncestor, forEachRunStep, isFilingStep, readFilingAnswer, readStepDataEdges } from "./validate-oas-runtime-invariants";
+import { agentBuilderPool, db } from "./db";
+import { GATE_DRAFTS_TO_FILE, type PausedDrafts } from "./gate-keys-not-from-run-inputs";
 import { PUBLISH_LIST_ROW_ITEMS_MAX, drawnPublishText, isDrawnPublishRecord, publishDecisionCardRows, publishRevisionAt, publishRowKind,
   type PublishListRowDeclaration, type PublishRowDeclaration } from "./publish-decision-card";
 import { normalizeReviewTargets } from "@/lib/artifacts/artifact-review-target";
@@ -892,9 +893,6 @@ export async function readReviewedStepArguments(input: { orgId: string; runId: s
 // drafted agent's proposal. Which outputs those are is read from the flow the run is bound to, never from the request.
 // ---------------------------------------------------------------------------
 
-/** The tool whose call files a model step's answer under the run's owner. */
-const FILED_ANSWER_TOOL = "agent_creation_request_propose";
-
 /** A digest of an answer's value. JSON is compared as a value: the flow service hands an object on as its JSON text. */
 function answerDigest(value: unknown): string {
   let read: unknown = value;
@@ -914,15 +912,15 @@ function answerDigest(value: unknown): string {
  * is refused.
  */
 export function filedAnswerOutputs(source: string, stepId: string): string[] {
+  if (!stepId) return [];
+  return [...new Set(filingEdges(source).filter(({ source: from }) => from.id === stepId).map(({ output }) => output))];
+}
+
+/** The written data edges that end at a filing step. */
+function filingEdges(source: string): ReturnType<typeof readStepDataEdges> {
   let flow: unknown;
   try { flow = JSON.parse(source); } catch { return []; }
-  if (!stepId) return [];
-  const names = new Set<string>();
-  for (const { source: from, output, destination: to } of readStepDataEdges(flow)) {
-    if (from.id === stepId && to.component_type === "ApiNode" && isHostPassthroughUrl(to.url) &&
-      isRecord(to.data) && to.data.tool === FILED_ANSWER_TOOL) names.add(output);
-  }
-  return [...names];
+  return readStepDataEdges(flow).filter(({ destination: to }) => isFilingStep(to));
 }
 
 /** Record what the model bridge answers the proven step in the record its invocation opened. `answer` is what the
@@ -935,6 +933,85 @@ export async function rememberFiledAnswer(input: { source: string; contextId: st
     const value = isRecord(input.answer) ? ownValue(input.answer, name) : undefined;
     return value === undefined ? [] : [[name, answerDigest(value)]];
   })));
+}
+
+// ---------------------------------------------------------------------------
+// Filing after a person's answer on a paused step (cinatra#6472).
+//
+// When the run pauses, the host stores with the pause what the model step answered for the filing step. The filing step
+// then files only that draft, after a person gave the answer the step declares, once per pause. What the question
+// showed is not read here: that the flow asks about its own draft is the flow's business, and an administrator decides
+// on the proposal itself.
+// ---------------------------------------------------------------------------
+
+/**
+ * The drafts a run that pauses now could file, by filing step. A step that declares no answer, or for which not exactly
+ * one recorded model answer stands, is left out.
+ */
+export async function readDraftsToFile(runId: string, orgId: string): Promise<PausedDrafts | undefined> {
+  const b = agentRunOutwardActionPolicies;
+  const [bound] = await db.select({ policy: b.policy, attempt: b.executionAttemptId }).from(b)
+    .where(and(eq(b.runId, runId), eq(b.orgId, orgId)));
+  if (!bound) return undefined;
+  const { source, contextId } = parseRunStepToolPolicy(bound.policy);
+  const found = new Map<string, Array<PausedDrafts["steps"][string]>>();
+  for (const { source: from, output, destination: to } of filingEdges(source)) {
+    const answer = readFilingAnswer(to);
+    if (!answer || typeof from.id !== "string" || typeof to.id !== "string") continue;
+    const { readModelStepAnswer } = await import("@cinatra-ai/a2a");
+    const digest = (await readModelStepAnswer(contextId, bound.attempt, from.id))?.get(output);
+    if (digest) found.set(to.id, [...(found.get(to.id) ?? []), { digest, ...answer }]);
+  }
+  const steps = Object.fromEntries([...found].flatMap(([id, drafts]) => (drafts.length === 1 ? [[id, drafts[0]!]] : [])));
+  return Object.keys(steps).length > 0 ? { attempt: bound.attempt, steps } : undefined;
+}
+
+type FilingQuery = (text: string, values?: unknown[]) => Promise<{ rows: unknown[] }>;
+type SentDraft = { orgId: string; runId: string; proof: VerifiedExecutedRunSource; draft: unknown };
+
+/** The code of a filing that no person's answer stands behind. */
+export const DRAFT_NOT_SENT = "proposal_needs_a_released_decision";
+
+const filingTable = (name: string) => `"${(process.env.SUPABASE_SCHEMA?.trim() || "cinatra").replaceAll('"', '""')}"."${name}"`;
+const sentDraftKey = (runId: string, pause: string) => `sent_draft:${runId}/${pause}`;
+
+/**
+ * The pause whose answer files this draft, or null: the record of the run's last pause fixed this draft for the calling step,
+ * and the last answer to that pause is a person's, holds the answer the step declares, and has filed nothing yet.
+ */
+async function pauseThatFiles(query: FilingQuery, { orgId, runId, proof, draft }: SentDraft): Promise<string | null> {
+  // The lock in a statement of its own. Storing an answer or a pause takes a key lock on the run's row, so the next
+  // statement reads what was committed before, and the deadline by the clock of that moment. The run's row names the task
+  // of its last pause, of every kind: when that pause has no record here (a review), no earlier answer counts.
+  await query(`SELECT 1 FROM ${filingTable("agent_runs")} WHERE id = $1 AND org_id = $2 FOR UPDATE`, [runId, orgId]);
+  const { rows } = await query(
+    `SELECT g.review_task_id AS pause, g.input_schema -> '${GATE_DRAFTS_TO_FILE}' AS drafts, p.submitted_values AS answer
+       FROM ${filingTable("agent_runs")} r
+       JOIN ${filingTable("agent_run_hitl_gates")} g ON g.run_id = r.id AND g.review_task_id = 'wayflow-' || r.a2a_task_id
+       JOIN LATERAL (SELECT submitted_values, answered_by FROM ${filingTable("agent_run_hitl_prompts")}
+         WHERE run_id = r.id AND 'wayflow-' || step_key = g.review_task_id ORDER BY captured_at DESC, id DESC LIMIT 1) p ON true
+      WHERE r.id = $1 AND r.org_id = $2 AND r.status = 'running' AND r.execution_attempt_id = $3 AND r.a2a_context_id = $4
+        AND r.execution_deadline_at > clock_timestamp() AND p.answered_by = 'person'
+        AND NOT EXISTS (SELECT 1 FROM ${filingTable("artifact_review_action_consumptions")} WHERE gate_id = $5 || g.review_task_id)`,
+    [runId, orgId, proof.executionAttemptId, proof.contextId, sentDraftKey(runId, "")]);
+  const row = rows[0] as { pause: string; drafts: PausedDrafts | null; answer: unknown } | undefined;
+  if (!row || row.drafts?.attempt !== proof.executionAttemptId || !isRecord(row.answer)) return null;
+  const fixed = ownValue(row.drafts.steps, proof.stepId) as PausedDrafts["steps"][string] | undefined;
+  return fixed && fixed.digest === answerDigest(draft) && ownValue(row.answer, fixed.field) === fixed.value ? row.pause : null;
+}
+
+/** Whether a person sent exactly this draft. It uses nothing up. */
+export async function draftSentByPerson(input: SentDraft): Promise<boolean> {
+  return (await pauseThatFiles((text, values) => agentBuilderPool.query(text, values), input)) !== null;
+}
+
+/** The same question inside the transaction that saves the proposal, and the answer used up there. Refuses otherwise. */
+export async function spendDraftSentByPerson(query: FilingQuery, input: SentDraft): Promise<void> {
+  const pause = (await pauseThatFiles(query, input)) ?? refuse(DRAFT_NOT_SENT);
+  await query(`INSERT INTO ${filingTable("artifact_review_action_consumptions")}
+      (gate_id, run_id, org_id, step_id, tool_identity, executed_source_sha256) VALUES ($1, $2, $3, $4, $5, $6)`,
+    [sentDraftKey(input.runId, pause), input.runId, input.orgId, input.proof.stepId,
+      JSON.stringify({ toolName: FILED_ANSWER_TOOL }), input.proof.executedSourceSha256]);
 }
 
 /**

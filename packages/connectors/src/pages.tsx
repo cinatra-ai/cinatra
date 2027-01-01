@@ -129,8 +129,8 @@ export async function ConnectorsPage({ searchParams }: ConnectorsPageProps) {
 
   // Readiness resolves through each registry entry's probe (registered by the
   // built-in probe module or at runtime); a connector without a probe reads
-  // not connected, cause unknown. An installed version that is not the default one can answer
-  // itself (`readConnectorReadiness`). Read only for the cards the actor can see.
+  // not connected, cause unknown. A connector can answer itself in the cases that
+  // `readConnectorReadiness` names. Read only for the cards the actor can see.
   const readinessContext = { userId: session.user?.id ?? null, organizationId: activeOrgId };
   // cinatra#658 (F1): the card filter is now RUNTIME-SOURCED (the #657 payoff).
   // A catalog connector is shown iff it is "installed" for THIS actor — a live

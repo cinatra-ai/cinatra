@@ -38,6 +38,7 @@ export const ISSUE = "cinatra#7909";
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const GATE_REL = "scripts/audit/lifecycle-content-gate.mjs";
 export const RECORDED_REL = "scripts/audit/lifecycle-content-gate.recorded.json";
+export const PERMITS_REL = "scripts/audit/lifecycle-content-gate.permits.json";
 export const BASE_VAR = "LIFECYCLE_CONTENT_BASE";
 const TAG = `[${GATE}]`;
 const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
@@ -218,6 +219,47 @@ export function scanFlows(root) {
   return { items, returns, pairs, withoutItem, notFilled, notSent, twice, notRead: notRead.sort(), counts };
 }
 
+const growthLine = (section, key, from, to) => `${section} ${key} (${from} on the base, ${to} now)`;
+
+const PERMIT_ROW_KEYS = "file,from,issue,pack,to";
+
+/**
+ * The one growth the row of a record allows, as the line `recordedGrowth` prints
+ * for it: this pack, this file, this old and this new count of list rows. Only a
+ * count under `flows` has this road. Throws for a row that is not of the form.
+ */
+export function permittedGrowth(row) {
+  if (row === null || typeof row !== "object" || Array.isArray(row) || Object.keys(row).sort().join() !== PERMIT_ROW_KEYS) {
+    throw new Error("a row carries exactly pack, file, from, to and issue");
+  }
+  const { pack, file, from, to, issue } = row;
+  if (typeof pack !== "string" || !pack || typeof file !== "string" || !file) throw new Error("a row names its pack and its file");
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to <= from) {
+    throw new Error('"from" and "to" are counts, and "to" is the higher one');
+  }
+  if (typeof issue !== "string" || !/^cinatra#[1-9]\d*$/.test(issue)) throw new Error('"issue" names the issue as cinatra#<n>');
+  return growthLine("flows", flowKey(row), from, to);
+}
+
+/** The growths a record may still stand for: every way up to the count an entry under `flows` has now. */
+const standingGrowth = (recorded) =>
+  (Array.isArray(recorded?.flows) ? recorded.flows : []).flatMap((e) =>
+    Array.from({ length: e.count }, (_, from) => growthLine("flows", flowKey(e), from, e.count)),
+  );
+
+/** The record road of `floor-base-guard.mjs` for the counts of list rows. */
+const FLOW_PERMITS = Object.freeze({
+  path: PERMITS_REL,
+  list: "flows",
+  rowKey: permittedGrowth,
+  keyOfGrowth: (line) => line,
+  rowsOf: standingGrowth,
+  road:
+    `A count under "flows" grows only with its record in ${PERMITS_REL}, ` +
+    `{ "list": "flows", "row": { "pack", "file", "from", "to", "issue" }, "reason", "pr" }, ` +
+    `and only for a list row that feeds a call which takes its values from a list row. A count under "code" never grows.`,
+});
+
 /**
  * The growth of the recorded list against the base's copy: a new entry or a higher
  * count. `returns`, `pairs`, `withoutItem` and `notSent` are not compared: a new entry there needs a reason instead.
@@ -227,7 +269,7 @@ export function recordedGrowth(base, head) {
   for (const [s, keyOf] of SECTIONS) {
     const have = new Map((Array.isArray(base?.[s]) ? base[s] : []).map((e) => [keyOf(e), e.count]));
     for (const e of Array.isArray(head?.[s]) ? head[s] : []) {
-      if (!(e.count <= have.get(keyOf(e)))) out.push(`${s} ${keyOf(e)} (${have.get(keyOf(e)) ?? 0} on the base, ${e.count} now)`);
+      if (!(e.count <= have.get(keyOf(e)))) out.push(growthLine(s, keyOf(e), have.get(keyOf(e)) ?? 0, e.count));
     }
   }
   return out.sort();
@@ -262,6 +304,7 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env, requiredOnly
     grown: recordedGrowth,
     repoRoot,
     env,
+    permits: FLOW_PERMITS,
   });
   let guardOk = guard.ok;
   if (!guard.ok && guard.status === "unreadable" && guard.ref) {

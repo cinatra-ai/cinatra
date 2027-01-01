@@ -36,13 +36,18 @@ const without = (key) => {
   return document;
 };
 
+const ARTIFACT = "@example-org/made-up-artifact";
 const filesOf = (document) =>
   [
-    ["package.json", JSON.stringify({ name: NAME, version: "0.1.0", license: "Apache-2.0", cinatra: { kind: "agent" } })],
+    ["package.json", JSON.stringify({ name: NAME, version: "0.1.0", license: "Apache-2.0", cinatra: { kind: "agent", produces: [{ extension: ARTIFACT }] } })],
     ["cinatra/oas.json", JSON.stringify(document)],
   ].map(([path, text]) => ({ path, bytes: Buffer.from(text) }));
 const ofRule = (findings, rule = RULE) => findings.filter((f) => f.rule === rule);
 const said = (document) => ofRule(checkExtensionFiles(filesOf(document)).findings);
+/** A step on the passthrough path, which runs one tool of the host. */
+const passthrough = (id, tool, input) => step({ id, name: id, url: "{{CINATRA_BASE_URL}}/api/agents/passthrough", data: { tool, input } });
+const filing = (more = {}) => ({ extension: ARTIFACT, content: "{{ draft }}", title: "{{ title }}", declaredMime: "text/markdown", node_id: "file", ...more });
+const at = (id, field) => `$.$referenced_components.${id} (ApiNode "${id}").data.${field}: `;
 
 const REFUSED = [
   ["a flow without an id", without("id"), "id: Invalid input: expected string, received undefined"],
@@ -54,21 +59,26 @@ const REFUSED = [
   ["no end step", flow({}, { nodes: [ref("start")], control_flow_connections: [], $referenced_components: { start: { component_type: "StartNode", id: "start", name: "start", inputs: [] } } }), "flow has no EndNode"],
   ["a wait for a trigger", flow({ wait: { component_type: "TriggerWaitNode", id: "wait", name: "wait" } }), 'TRIGGER_WAIT_NOT_SUPPORTED: node "wait"'],
   ["a question without an output", flow({ ask: { component_type: "InputMessageNode", id: "ask", name: "ask", outputs: [] } }), 'MISSING_INPUT_MESSAGE_OUTPUT: InputMessageNode "ask"'],
+  ["a tool that a flow value names", flow({ call: passthrough("call", "{{ tool }}", {}) }), `${at("call", "tool")}passthrough tool selection must be a literal string`],
+  ["a filing step without a title", flow({ file: passthrough("file", "artifact_materialize", filing({ title: "" })) }), `${at("file", "input.title")}must be a non-empty string`],
+  ["a filing step of a type the package does not produce", flow({ file: passthrough("file", "artifact_materialize", filing({ extension: "@example-org/other-artifact" })) }), `${at("file", "input.extension")}"@example-org/other-artifact" is not declared in package.json cinatra.produces`],
+  ["a list binding with an unknown option", flow({ bind: passthrough("bind", "list_bind", { everything: true }) }), `${at("bind", "input.everything")}is not an option of this step`],
+  ["a list save beside ready-made records", flow({ save: passthrough("save", "objects_save_many", { listFrom: { objectId: "{{ id }}", path: "rows" }, type: "@example-org/made-up:row", listFields: { a: "a" }, items: [] }) }), `${at("save", "input.items")}may not stand beside the list form`],
 ];
 
 describe("what the compile of an installation refuses", () => {
   it.each(REFUSED)("is reported for %s", (_case, document, message) => {
     const found = said(document);
-    expect(found.map((f) => f.severity)).toContain("advisory");
+    expect(new Set(found.map((f) => f.severity ?? "error"))).toEqual(new Set(["error"]));
     expect(found.map((f) => f.detail).join("\n")).toContain(`An installation refuses this flow: ${message}`);
   });
 
   it("is not reported for a flow the compiler takes", () => {
-    expect(said(flow({ call: step(), ask: { component_type: "InputMessageNode", id: "ask", name: "ask", outputs: [{ title: "a", type: "string" }] } }))).toEqual([]);
+    expect(said(flow({ call: step(), file: passthrough("file", "artifact_materialize", filing()), ask: { component_type: "InputMessageNode", id: "ask", name: "ask", outputs: [{ title: "a", type: "string" }] } }))).toEqual([]);
   });
 
   it("refuses a submission, with a way to correct it and a day", async () => {
-    expect(ofRule(await findingsOf({ files: filesOf(without("id")) })).map((f) => f.severity)).toEqual(["error"]);
+    expect(ofRule(await findingsOf({ files: filesOf(without("id")) })).map((f) => f.severity ?? "error")).toEqual(["error"]);
     expect(FIXES[RULE]).toContain("cinatra/oas.json");
     expect(Object.values(RULE_DAYS).flat()).toContain(RULE);
   });
@@ -84,8 +94,8 @@ const SCANNED = [
 ];
 
 describe("what the installation scan refuses", () => {
-  it.each(SCANNED)("%s is an error in a submission and advice in a repository", async (rule, document) => {
-    expect(ofRule(checkExtensionFiles(filesOf(document)).findings, rule).map((f) => f.severity)).toEqual(["advisory"]);
-    expect(ofRule(await findingsOf({ files: filesOf(document) }), rule).map((f) => f.severity)).toEqual(["error"]);
+  it.each(SCANNED)("%s is an error in a submission and in a repository", async (rule, document) => {
+    expect(ofRule(checkExtensionFiles(filesOf(document)).findings, rule).map((f) => f.severity ?? "error")).toEqual(["error"]);
+    expect(ofRule(await findingsOf({ files: filesOf(document) }), rule).map((f) => f.severity ?? "error")).toEqual(["error"]);
   });
 });

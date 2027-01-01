@@ -33,7 +33,16 @@ export type OboCeilingTier =
   | "project";
 
 /** A single bound on one axis. */
-export type OboCeiling = { tier: OboCeilingTier; id: string };
+export type OboCeiling = {
+  tier: OboCeilingTier;
+  id: string;
+  /**
+   * The wider owners this one was narrowed from, when one run started another
+   * (`composeOboCeilingChain` writes them). They give no reach of their own: what
+   * a run may touch is decided by the element itself (`resourceWithinCeiling`).
+   */
+  within?: OboCeiling[];
+};
 
 /** The carried set of ceilings. A resource must satisfy ALL applicable members. */
 export type OboCeilingChain = OboCeiling[];
@@ -46,17 +55,20 @@ const OBO_CEILING_TIERS: ReadonlySet<string> = new Set([
   "project",
 ]);
 
-/** Type guard for a single ceiling element (tier in the 5-set, non-empty id). */
+/** Type guard for a single ceiling element (tier in the 5-set, non-empty id; the same for each in `within`). */
 export function isOboCeiling(value: unknown): value is OboCeiling {
   if (typeof value !== "object" || value === null) return false;
-  const v = value as { tier?: unknown; id?: unknown };
+  const v = value as { tier?: unknown; id?: unknown; within?: unknown };
   return (
     typeof v.tier === "string" &&
     OBO_CEILING_TIERS.has(v.tier) &&
     typeof v.id === "string" &&
-    v.id.length > 0
+    v.id.length > 0 &&
+    (v.within === undefined || (Array.isArray(v.within) && v.within.every(isOboCeiling)))
   );
 }
+
+const sameCeiling = (a: OboCeiling, b: OboCeiling): boolean => a.tier === b.tier && a.id === b.id;
 
 /** Type guard for a well-formed, NON-EMPTY chain. An empty array is rejected:
  *  every legitimately-derived chain carries at least the org floor, so `[]`
@@ -342,19 +354,44 @@ export function scopeOwnershipFromCeilingChain(
 }
 
 /**
- * Mint-time containment check. The PERSISTED dispatch chain is valid iff it
- * CONTAINS every freshly re-derived element (superset OK — a composed child
- * chain legitimately carries parent elements the mint path cannot re-derive).
- * A missing / empty persisted chain is never contained → fail closed.
+ * May a run with the place `asking` see a run with the place `run`? Every
+ * element of `asking` must stand in `run` itself, narrowed there from at least
+ * the same wider owners. A wider owner that `run` was narrowed from is no way
+ * into it. A missing / empty place is never seen → fail closed.
  */
 export function oboCeilingContains(
+  run: OboCeilingChain | null | undefined,
+  asking: OboCeilingChain,
+): boolean {
+  if (!run || run.length === 0) return false;
+  return asking.every((a) =>
+    run.some((r) => sameCeiling(r, a) && (a.within ?? []).every((w) => (r.within ?? []).some((q) => sameCeiling(q, w)))),
+  );
+}
+
+/**
+ * The check before a run acts: the PERSISTED place of the run must still hold
+ * every element of its own agent's freshly re-derived place, as itself or as a
+ * wider owner it was narrowed from (superset OK — a composed child chain carries
+ * parent elements the mint path cannot re-derive). It answers only whether the
+ * run may act. What it then reaches is bounded by the persisted place itself.
+ * A missing / empty persisted place holds nothing → fail closed.
+ */
+export function runPlaceHoldsAgent(
   persisted: OboCeilingChain | null | undefined,
-  recomputed: OboCeilingChain,
+  agent: OboCeilingChain,
 ): boolean {
   if (!persisted || persisted.length === 0) return false;
-  return recomputed.every((r) =>
-    persisted.some((p) => p.tier === r.tier && p.id === r.id),
+  const places = persisted.flatMap((p) => [p, ...(p.within ?? [])]);
+  return agent.every((a) => places.some((p) => sameCeiling(p, a)));
+}
+
+/** A place as a set of texts, for a comparison or a digest: order and repeats do not count, the wider owners do. */
+export function oboCeilingAsSet(chain: OboCeilingChain | null | undefined): string[] {
+  const texts = (chain ?? []).map(({ tier, id, within }) =>
+    JSON.stringify(within?.length ? [tier, id, oboCeilingAsSet(within)] : [tier, id]),
   );
+  return [...new Set(texts)].sort();
 }
 
 // ---------------------------------------------------------------------------
@@ -392,7 +429,7 @@ export function oboCeilingContains(
 // (#1884 C1) is what resolves live membership and supplies the facts (which is
 // why this composition contract must land FIRST). C1 also owns the persisted-
 // lineage / snapshot-vs-revocation policy — this pure primitive only collapses
-// against the facts it is HANDED, and mint (`oboCeilingContains`) still re-checks
+// against the facts it is HANDED, and mint (`runPlaceHoldsAgent`) still re-checks
 // the child's own freshly re-derived anchor against the persisted (collapsed)
 // chain.
 //
@@ -513,8 +550,9 @@ function reduceOwnerAxis(
  *    row. Under the visibility lattice their intersection is the verified-narrower
  *    tier — collapse to it using `ownerContainments`. With no verified nesting →
  *    fail closed `unverified_owner_containment` (never a silently-unsatisfiable
- *    persisted chain). Single or zero owner-tier elements pass through untouched
- *    (single-axis behavior is byte-stable).
+ *    persisted chain). The kept tier names every wider one it was narrowed from
+ *    in `within`, those of the parent's own chain included. A single owner tier
+ *    that was never narrowed, or none, passes through untouched.
  *  - INCOMPARABLE cross-axis pairs (owner vs project, owner vs org) are DIFFERENT
  *    resource facets → both carried, never collapsed, strict satisfy-all at
  *    enforcement.
@@ -549,10 +587,12 @@ export function composeOboCeilingChain(
     }
   }
 
-  // Owner-axis containment collapse: distinct owner tiers → single verified-narrowest.
+  // Owner-axis containment collapse: distinct owner tiers → single verified-narrowest,
+  // which names the wider ones of both sides (`within`).
   const ownerEls = merged.filter((c) => OWNER_AXIS_TIERS.has(c.tier));
-  if (ownerEls.length > 1) {
-    const reduced = reduceOwnerAxis(ownerEls, ownerContainments);
+  if (ownerEls.length > 0) {
+    const reduced =
+      ownerEls.length > 1 ? reduceOwnerAxis(ownerEls, ownerContainments) : { ok: true as const, kept: ownerEls[0]! };
     if (!reduced.ok) {
       return {
         ok: false,
@@ -561,10 +601,15 @@ export function composeOboCeilingChain(
       };
     }
     const kept = reduced.kept;
-    const collapsed = merged.filter(
-      (c) => !OWNER_AXIS_TIERS.has(c.tier) || c === kept,
-    );
-    return { ok: true, chain: collapsed };
+    const wider = new Map<string, OboCeiling>();
+    for (const c of [...child, ...parent].filter((e) => OWNER_AXIS_TIERS.has(e.tier))) {
+      for (const { tier, id } of [c, ...(c.within ?? [])]) {
+        if (!sameCeiling({ tier, id }, kept)) wider.set(ceilingKey({ tier, id }), { tier, id });
+      }
+    }
+    const narrowed = wider.size > 0 ? { ...kept, within: [...wider.values()] } : kept;
+    const collapsed = merged.filter((c) => !OWNER_AXIS_TIERS.has(c.tier) || c === kept);
+    return { ok: true, chain: collapsed.map((c) => (c === kept ? narrowed : c)) };
   }
 
   return { ok: true, chain: merged };

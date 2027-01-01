@@ -73,11 +73,11 @@ describe("withReadableRunsForCube", () => {
     expect(readRunIdsForDashboard).toHaveBeenCalledTimes(2);
   });
 
-  it("fails closed for the whole batch when the lookup fails", async () => {
+  it("marks the runs as unreadable for the whole batch when the lookup fails", async () => {
     readRunIdsForDashboard.mockRejectedValueOnce(new Error("unavailable"));
     const ctx = context();
-    expect((await withReadableRunsForCube(ctx, "agent_runs")).readableRunIds).toBeUndefined();
-    expect((await withReadableRunsForCube(ctx, "run_alias")).readableRunIds).toBeUndefined();
+    expect((await withReadableRunsForCube(ctx, "agent_runs")).readableRunIds).toBeNull();
+    expect((await withReadableRunsForCube(ctx, "run_alias")).readableRunIds).toBeNull();
     expect(readRunIdsForDashboard).toHaveBeenCalledOnce();
   });
 });

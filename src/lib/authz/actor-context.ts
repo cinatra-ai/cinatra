@@ -67,6 +67,8 @@ export type Principal =
  * are optional.
  */
 export type ActorContext = Principal & {
+  // Only server code that verified the A2A token may stamp the account's own id.
+  serviceAccountId?: string;
   organizationId?: string;
   teamIds?: string[];
   // Canonical project-grant axis. Resolved by `readProjectGrantsForUser`:
@@ -149,5 +151,6 @@ export type ActorContext = Principal & {
 export type ScopedA2AServiceAccountContext = ActorContext & {
   principalType: "ServiceAccount";
   authSource: "a2a";
+  serviceAccountId: string;
   tokenScopes: string[];
 };

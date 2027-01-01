@@ -3,11 +3,12 @@
  *
  * The chat does not draft a new agent itself. It recognises the request,
  * confirms it with the person and starts the agent that holds the
- * `agent-author` role as a run. That run drafts the agent and shows the draft
- * on its publish card; once the person releases it, the run's last flow step
- * posts the draft to `agent_creation_request_propose` on the deterministic
- * passthrough, which uses the release up and hands the call here with the run
- * the bridge binding proved.
+ * `agent-author` role as a run. That run drafts the agent and asks the person
+ * on a paused step, or on a publish card. Once the person sends or releases the
+ * draft, the run's last flow step posts it to `agent_creation_request_propose`
+ * on the deterministic passthrough, which hands the call here with the run the
+ * bridge binding proved. A release is used up before that, a sent answer with
+ * the save of the proposal.
  *
  * What this function guarantees:
  *   - Only a run of the package bound to the `agent-author` role files. The
@@ -18,10 +19,10 @@
  *   - It is an agent, and it ships no skill: an agent package carries no
  *     SKILL.md; behaviour guidance lives in a skill package the agent declares
  *     as a dependency.
- *   - What is filed is what the person released: the passthrough rebuilds the
- *     step's one argument from the publish card's released text and refuses any
- *     other argument, and `checkAuthorRunProposal` refuses a bad draft before
- *     the release is used.
+ *   - What is filed is the draft the host stored when it asked the person
+ *     (cinatra#6472), or the publish card's released text. The passthrough
+ *     checks that, and `checkAuthorRunProposal` refuses a bad draft before a
+ *     release is used.
  *   - The proposal is filed by the run's owner through the SAME handler the
  *     chat used, so the creation review runs and the row waits at `proposed`.
  *     The administrator's instant grant is withheld (`delegatedRestricted`),
@@ -34,6 +35,7 @@ import "server-only";
 import { requireAgentRole } from "./agent-roles";
 import { extractAuthorDraftFromText, AuthorDraftExtractionError } from "./author-draft";
 import { readAgentTemplateById } from "./store";
+import type { handleAgentCreationRequestPropose as HandlePropose } from "./mcp/agent-creation-request-handlers";
 
 export type AuthorRunProposalOutcome =
   | {
@@ -135,10 +137,12 @@ export async function checkAuthorRunProposal(params: {
 export async function fileAuthorRunProposal(params: {
   /** The run the bridge binding proved. */
   run: AuthorRun;
-  /** The author step's draft: on the passthrough, the text the person released on the publish card. */
+  /** The author step's draft, as the passthrough checked it. */
   draft: unknown;
   /** The primitive actor of the run's owner (built from the run row). */
   actor: Record<string, unknown>;
+  /** The draft a person sent on a paused step: their answer is used up with the save (cinatra#6472). */
+  beforeWrite?: Parameters<typeof HandlePropose>[1];
 }): Promise<AuthorRunProposalOutcome> {
   const { actor } = params;
   const checked = await checkAuthorRunProposal({ run: params.run, draft: params.draft });
@@ -161,7 +165,7 @@ export async function fileAuthorRunProposal(params: {
     // drafted proposal waits at `proposed` like every proposal from the chat.
     actor: { ...(actor as { actorType: string; source: string }), delegatedRestricted: true },
     mode: "agentic",
-  })) as {
+  }, params.beforeWrite)) as {
     error?: unknown;
     structuredContent?: {
       request?: { id?: unknown; status?: unknown } | null;

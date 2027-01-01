@@ -61,6 +61,7 @@ let gate: typeof import("../publish-decision-actions");
 let log: typeof import("@cinatra-ai/agent-ui-protocol/server");
 let execution: typeof import("../execution");
 let hold: typeof import("../run-produced-review-hold");
+let seam: typeof import("../org-write-run-seam");
 let jobs: typeof import("@/lib/background-jobs");
 let dbMod: typeof import("../db");
 let admin: Client;
@@ -101,7 +102,7 @@ const taskOf = (run: Seeded) => `task-${run.runId}`;
 
 /** `attempt`: the one the runtime signs, null for a signature over no attempt. `sent`: the attempt the dispatch named, in place of the run's.
  *  `resumed`: the answer belongs to no first dispatch. `says`: the attestation in place of the one the runtime signs. `bent`: what is done to the whole answer. */
-type Stop = { resumed?: boolean; /** The count of retries at the dispatch, in place of the run's. */ retries?: number; /** The run as its dispatch read it. */ row?: AgentRunRecord; leg?: number; key?: string; step?: string; task?: string; context?: string; attempt?: string | null; sent?: string; says?: string; state?: string; bent?: (task: Report, run: Seeded) => void };
+type Stop = { resumed?: boolean; /** The count of retries at the dispatch, in place of the run's. */ retries?: number; /** The run as its dispatch read it. */ row?: AgentRunRecord; leg?: number; key?: string; step?: string; task?: string; context?: string; attempt?: string | null; sent?: string; says?: string; state?: string; bent?: (task: Report, run: Seeded) => void; /** What the handler tells its caller of the stop. */ became?: string[] };
 /** The answer of the runtime, for a test that takes a part of it away or changes it. */
 type Report = { id?: unknown; contextId?: unknown; status: { state?: string; message?: unknown }; history?: Array<{ role?: string; parts: unknown[]; metadata?: Record<string, unknown> & { cinatra_gate_node?: unknown } }> };
 
@@ -127,7 +128,7 @@ async function stopAfterStep(run: Seeded, over: Stop = {}): Promise<void> {
     runId: run.runId, authority: AUTHORITY, fromStatus: "running", leg: "leg" in over ? over.leg : 1, attemptGeneration: over.resumed ? undefined : retries,
     attemptId: "sent" in over ? over.sent : over.retries === undefined ? run.attemptId : run.first,
     run: { ...(over.row ?? (await store.readAgentRunById(run.runId))!), resetGeneration: retries },
-    task: report as never,
+    task: report as never, onStopForHeldCalls: (became) => { over.became?.push(became); },
   });
 }
 
@@ -175,6 +176,7 @@ beforeAll(async () => {
   log = await import("@cinatra-ai/agent-ui-protocol/server");
   execution = await import("../execution");
   hold = await import("../run-produced-review-hold");
+  seam = await import("../org-write-run-seam");
   jobs = await import("@/lib/background-jobs");
   dbMod = await import("../db");
   const orchestration = await import("../lifecycle-review-orchestration-store");
@@ -669,11 +671,10 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
     await refused(wrong, { says: "h1:" }, UNVERIFIED);
   });
 
-  it("an answer with the claim of the stop that names no count of retries, as no answer but a first dispatch's does, is no stop yet: it goes the ordinary way, with no decision", async () => {
+  it("the answer to a resume, which names no count of retries, records the stop as the answer to a first dispatch does", async () => {
     const run = await seedRun();
-    await leaveCall(run);
-    await stopAfterStep(run, { resumed: true });
-    expect([(await runRow(run))?.status, await decisionsOf(run)]).toEqual(["pending_approval", []]);
+    const id = await leaveCall(run);
+    await recorded(run, { resumed: true }, [id]);
   });
 
   it("the decision that is written last is the newest, also when the transaction of the stop began before the other decision", async () => {
@@ -911,7 +912,7 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
     const run = await seedRun();
     await leaveCall(run);
     const job = await unwritten(run, { says: "h1:" });
-    expect(job.producedReviewHold).toEqual({ withheld: { status: "failed" }, attempt: { executionAttemptId: run.attemptId }, stop: { report: null, attemptGeneration: 0, leg: 1 } });
+    expect(job.producedReviewHold).toEqual({ withheld: { status: "failed" }, attempt: { executionAttemptId: run.attemptId }, stop: { report: null, attemptGeneration: 0, leg: 1, written: [] } });
     await refused(run, {}, UNVERIFIED, { report: () => later(job) });
   });
   it.each<[string, (run: Seeded) => Promise<unknown>]>([
@@ -928,6 +929,115 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
     const stood = await all(run);
     await later(job);
     expect(await all(run)).toEqual(stood);
+  });
+
+  /** The writes of the run are made one after the other as `outcomes` says: made, refused, taken back at their end, or made without the writer learning it. */
+  const writesEnd = (...outcomes: Array<"made" | "refused" | "taken back" | "made, and not confirmed">) => {
+    const { guardedRunWrite } = seam;
+    const left = [...outcomes];
+    return vi.spyOn(seam, "guardedRunWrite").mockImplementation(async (...args) => {
+      const outcome = left.shift();
+      if (outcome === "refused") throw new Error("connection lost");
+      if (outcome === "taken back") return guardedRunWrite(args[0], args[1], async (tx) => { await args[2](tx); throw new Error("connection lost"); });
+      const result = await guardedRunWrite(...args);
+      if (outcome === "made, and not confirmed") throw new Error("connection lost");
+      return result;
+    });
+  };
+  it.each([
+    ["the first write", ["made, and not confirmed"]],
+    ["the last write", ["refused", "refused", "made, and not confirmed"]],
+  ] as const)("the wait is told once when the stop is recorded and %s is not confirmed", async (_what, outcomes) => {
+    const run = await seedRun();
+    const id = await leaveCall(run);
+    writesEnd(...outcomes);
+    await recorded(run, {}, [id]);
+  });
+  it("the wait is told once by a second later try when the stop is recorded and nothing can be read until then", async () => {
+    const run = await seedRun();
+    const id = await leaveCall(run);
+    await recorded(run, {}, [id], async () => {
+      writesEnd("made, and not confirmed");
+      const read = vi.spyOn(decisions, "stopStandsRecorded").mockRejectedValue(new Error("connection lost"));
+      await expect(stopAfterStep(run)).rejects.toMatchObject({ name: "ProducedReviewHoldUnpersistedError" });
+      read.mockRestore();
+      expect(waitsTold(run)).toEqual([]);
+      const job = JSON.parse(JSON.stringify(vi.mocked(jobs.enqueueBackgroundJob).mock.calls.at(-1)![1]));
+      vi.mocked(jobs.enqueueBackgroundJob).mockClear();
+      const readAgain = vi.spyOn(decisions, "stopStandsRecorded").mockRejectedValue(new Error("connection lost"));
+      await expect(later(job)).rejects.toMatchObject({ name: "ProducedReviewHoldUnpersistedError" });
+      readAgain.mockRestore();
+      expect(waitsTold(run)).toEqual([]);
+      const second = JSON.parse(JSON.stringify(vi.mocked(jobs.enqueueBackgroundJob).mock.calls.at(-1)![1]));
+      vi.mocked(jobs.enqueueBackgroundJob).mockClear();
+      await later(second);
+    });
+  });
+  it("the wait is told once when the stop is recorded, and the run is found waiting only where its end would be kept for a review", async () => {
+    const run = await seedRun();
+    const id = await leaveCall(run);
+    await recorded(run, {}, [id], async () => {
+      const writes = writesEnd("made, and not confirmed", "made", "made", "refused", "made");
+      const read = vi.spyOn(decisions, "stopStandsRecorded").mockRejectedValueOnce(new Error("connection lost")).mockRejectedValueOnce(new Error("connection lost"));
+      await stopAfterStep(run);
+      expect([writes.mock.calls.length, read.mock.calls.length]).toEqual([5, 3]);
+    });
+  });
+  it("a later try whose own writes were taken back tells nothing at the stop of another report", async () => {
+    const run = await seedRun();
+    await leaveCall(run);
+    const writes = writesEnd("taken back", "taken back", "taken back", ...Array<"refused">(20).fill("refused"));
+    await expect(stopAfterStep(run)).rejects.toMatchObject({ name: "ProducedReviewHoldUnpersistedError" });
+    writes.mockRestore();
+    const job = JSON.parse(JSON.stringify(vi.mocked(jobs.enqueueBackgroundJob).mock.calls.at(-1)![1]));
+    expect(job.producedReviewHold.stop.written).toHaveLength(3);
+    await stopAfterStep(run);
+    expect(waitsTold(run)).toHaveLength(1);
+    const read = vi.spyOn(decisions, "stopStandsRecorded");
+    await later(job);
+    expect([await Promise.all(read.mock.results.map((result) => result.value)), waitsTold(run).length]).toEqual([[null], 1]);
+  });
+  it("a stop of its own is told apart: the run waits at it, it is answered or left, or it was never recorded", async () => {
+    const run = await seedRun();
+    await waits(run);
+    const ids = (await decisionsOf(run)).map((decision) => decision.id as string);
+    const stands = (of = ids) => decisions.stopStandsRecorded(run.runId, of);
+    expect([ids.length, await stands(), await stands(["another-decision"])]).toEqual([1, "waits", null]);
+    await setRun(run, "status = 'running'");
+    expect(await stands()).toBe("left");
+    await setRun(run, "status = 'pending_approval'");
+    await admin.query(`UPDATE ${T("agent_run_publish_decisions")} SET status = 'released', decided_by = $2, decided_at = now() WHERE run_id = $1`, [run.runId, USER]);
+    expect(await stands()).toBe("left");
+  });
+  it.each<[string, string[], (run: Seeded) => Promise<unknown>, Stop]>([
+    ["is recorded", ["recorded"], async () => {}, {}],
+    ["cannot be verified", ["failed"], async () => {}, { says: "h1:" }],
+    ["cannot be verified and the work of the run needs a review first", ["failed"], producedJustNow, { says: "h1:" }],
+    ["was recorded by another report", ["late"], async (run) => { await stopAfterStep(run); }, {}],
+  ])("the handler says what became of a stop that %s", async (_what, told, before, over) => {
+    const run = await seedRun();
+    await leaveCall(run);
+    await before(run);
+    const became: string[] = [];
+    await stopAfterStep(run, { ...over, became });
+    expect(became).toEqual(told);
+  });
+  it.each<[string, (run: Seeded) => Promise<unknown>, number]>([
+    ["another report records the stop before the second try: only that one tells it", stopAfterStep, 1],
+    ["the calls are allowed before the second try: nobody waits any more", allowed, 0],
+  ])("%s", async (_what, goOn, told) => {
+    const run = await seedRun();
+    await leaveCall(run);
+    const writes = writesEnd(told ? "taken back" : "made, and not confirmed");
+    const between: Array<Promise<unknown>> = [];
+    vi.spyOn(console, "warn").mockImplementation((text: unknown) => { if (String(text).includes("could not be written, attempt 1")) between.push(goOn(run)); });
+    const became: string[] = [];
+    await stopAfterStep(run, { became });
+    // A decision of its own that was answered meanwhile was recorded; one that was taken back never was.
+    expect(became).toEqual([told ? "late" : "recorded"]);
+    expect([between.length, writes.mock.calls.length > 1]).toEqual([1, true]);
+    await between[0];
+    expect(waitsTold(run)).toHaveLength(told);
   });
 
   it("in a later leg than its ended stop, the run stops for the calls of that leg, but not at the task of the old decision", async () => {

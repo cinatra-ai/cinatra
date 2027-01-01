@@ -18,7 +18,6 @@ const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
 const ORG = "org-7462";
 const USER = "user-7462";
 
-const wire = vi.hoisted(() => ({ sendTask: vi.fn(), minting: null as null | (() => Promise<unknown>) }));
 vi.mock("@/lib/auth-session", async (orig) => {
   const session = { user: { id: "user-7462" }, session: { activeOrganizationId: "org-7462" } };
   return {
@@ -29,9 +28,7 @@ vi.mock("@/lib/auth-session", async (orig) => {
   };
 });
 vi.mock("next/cache", () => ({ revalidatePath: () => undefined }));
-vi.mock("@cinatra-ai/a2a", async (orig) => ({ ...(await orig<Record<string, unknown>>()), createExternalA2AClient: async () => ({ sendTask: wire.sendTask }) }));
 vi.mock("../wayflow-url", async (orig) => ({ ...(await orig<Record<string, unknown>>()), resolveWayflowUrl: () => "http://wayflow.test" }));
-vi.mock("../wayflow-run-token-carrier", async (orig) => ({ ...(await orig<Record<string, unknown>>()), mintResumeRunTokenMetadata: async () => { await wire.minting?.(); return {}; } }));
 vi.mock("../store", async (orig) => ({ ...(await orig<Record<string, unknown>>()), readAgentTemplateById: async () => ({ id: "tpl", packageName: "@example-org/made-up-agent" }) }));
 
 let admin: Client;
@@ -66,7 +63,7 @@ afterAll(async () => {
   });
 });
 
-type Frame = { id: string; type: string; status?: string };
+type Frame = { id: string; type: string; status?: string; reviewTaskId?: string; xRenderer?: string };
 /** The run's frames as the page gets them. `until` ends the reading; without it the server ends the stream. */
 async function read(runId: string, query = "", until?: (frame: Frame) => boolean): Promise<Frame[]> {
   const page = new AbortController();
@@ -91,101 +88,64 @@ async function read(runId: string, query = "", until?: (frame: Frame) => boolean
 const words = (frames: Frame[]) => frames.map(({ type, status }) => (status ? `${type} ${status}` : type));
 const statusOf = async (runId: string) => (await admin.query(`SELECT status FROM "${TEST_SCHEMA}"."agent_runs" WHERE id = $1`, [runId])).rows[0].status;
 
-/** A run whose flow started and was then stopped by its person. */
+const T = (table: string) => `"${TEST_SCHEMA}"."${table}"`;
+const AUTHORITY = { orgId: ORG, can: () => true } as never;
+const stop = async (runId: string) => expect(await action.cancelOrchestratorAction(runId)).toEqual({ ok: true });
+const resume = async (runId: string) => expect(await action.resumeStoppedOrchestratorAction(runId)).toEqual({ ok: true });
+const atQuestion = (frame: Frame) => frame.type === "INTERRUPT";
+
+/** A run whose flow started, came to its question and was then stopped there by its person. */
 async function stoppedRun(): Promise<string> {
   const runId = `run-${randomUUID()}`;
-  await admin.query(`INSERT INTO "${TEST_SCHEMA}"."agent_runs" (id, template_id, org_id, status, input_params, run_by, execution_attempt_id, a2a_context_id, a2a_task_id)
-    VALUES ($1, 'tpl', $2, 'running', '{}', $3, 'attempt-before', 'ctx-' || $1, 'task-1-' || $1)`, [runId, ORG, USER]);
+  const [task, context] = [`task-1-${runId}`, `ctx-${runId}`];
+  await admin.query(`INSERT INTO ${T("agent_runs")} (id, template_id, org_id, status, input_params, run_by, execution_attempt_id, a2a_context_id, a2a_task_id)
+    VALUES ($1, 'tpl', $2, 'running', '{}', $3, 'attempt-before', $4, $5)`, [runId, ORG, USER, context, task]);
   await publishAgUiEvent(runId, { type: "RUN_STARTED", threadId: runId, runId } as never);
-  expect(await action.cancelOrchestratorAction(runId)).toEqual({ ok: true });
+  const store = await import("../store");
+  await store.writeDurableHitlGateArtifact({ runId, reviewTaskId: `wayflow-${task}`, xRenderer: "question", inputSchema: { type: "object", properties: { note: { type: "string" } } }, values: {} });
+  await admin.query(`INSERT INTO ${T("agent_run_waiting_conversations")} (run_id, org_id, context_id, task_id, flow_sha256, ciphertext, iv) VALUES ($1, $2, $3, $4, 'flow', 'text', 'iv')`, [runId, ORG, context, task]);
+  await store.transitionRunStatus(runId, "running", "pending_approval", { pauseTaskId: task }, AUTHORITY);
+  await stop(runId);
   return runId;
 }
 
-/** The resume of this run, held while the flow works; `end` lets the flow answer. */
-function resume(runId: string, state = "completed") {
-  let end!: () => void;
-  const works = new Promise<void>((go) => (end = go));
-  let sent!: () => void;
-  const working = new Promise<void>((go) => (sent = go));
-  wire.sendTask.mockImplementationOnce(async () => {
-    sent();
-    await works;
-    const said = { role: "agent", parts: [{ kind: "text", text: "Which one?" }] };
-    return { id: `task-2-${runId}`, contextId: `ctx-${runId}`, kind: "task", status: { state, message: said }, history: [said] };
-  });
-  return { answer: action.resumeStoppedOrchestratorAction(runId), working, end };
-}
-
 describe.skipIf(!HAS_DB)("the run page after a stopped run was resumed", () => {
-  it("a page that was open reads the start while the flow works, and then the end", async () => {
+  it("a page that was open reads the start and the question of the run that waits again", async () => {
     const runId = await stoppedRun();
     const seen = await read(runId);
     expect(words(seen)).toEqual(["RUN_STARTED", "RUN_FINISHED stopped"]);
-    const after = `?after=${seen.at(-1)!.id}`;
     // The page follows the log before the run has started again.
-    const start = read(runId, after, (frame) => frame.type === "RUN_STARTED");
-    const { answer, working, end } = resume(runId);
-    await working;
-    const started = await start;
-    expect(words(started)).toEqual(["RUN_STARTED"]);
-    expect(seen.map(({ id }) => id)).not.toContain(started[0].id);
-    end();
-    expect(await answer).toEqual({ ok: true });
-    const all = await read(runId, after);
-    expect(all[0].id).toBe(started[0].id);
-    expect(words(all).filter((word) => word === "RUN_STARTED")).toHaveLength(1);
-    expect(words(all).at(-1)).toBe("RUN_FINISHED completed");
+    const next = read(runId, `?after=${seen.at(-1)!.id}`, atQuestion);
+    await resume(runId);
+    const frames = await next;
+    expect(words(frames)).toEqual(["RUN_STARTED", "INTERRUPT"]);
+    expect(seen.map(({ id }) => id)).not.toContain(frames[0].id);
+    expect(await statusOf(runId)).toBe("pending_approval");
   });
 
-  it("a page loaded while the flow works reads a run that works, not its old end", async () => {
+  it("a page loaded after the resume reads the question, not the old end", async () => {
     const runId = await stoppedRun();
-    const { answer, working, end } = resume(runId);
-    await working;
-    let starts = 0;
-    expect(words(await read(runId, "", (frame) => frame.type === "RUN_STARTED" && ++starts === 2))).toEqual(["RUN_STARTED", "RUN_STARTED"]);
-    end();
-    await answer;
+    await resume(runId);
+    const frames = await read(runId, "", atQuestion);
+    expect(words(frames)).toEqual(["RUN_STARTED", "RUN_STARTED", "INTERRUPT"]);
+    expect(frames.at(-1)).toMatchObject({ reviewTaskId: `wayflow-task-1-${runId}`, xRenderer: "question" });
   });
 
-  it.each([["completed", "RUN_FINISHED completed"], ["failed", "RUN_ERROR"], ["input-required", "INTERRUPT"]])(
-    "a page loaded after the resumed flow answered '%s' reads that, not the old end", async (state, last) => {
-      const runId = await stoppedRun();
-      const { answer, end } = resume(runId, state);
-      end();
-      await answer;
-      const frames = words(await read(runId, "", (frame) => last.startsWith(frame.type) && frame.status !== "stopped"));
-      expect(frames).not.toContain("RUN_FINISHED stopped");
-      expect(frames.at(-1)).toBe(last);
-    });
-
-  it("a run stopped again after its resume reads as stopped", async () => {
+  it("a run stopped again after its resume reads as stopped, and can be resumed again", async () => {
+    let questions = 0;
     const runId = await stoppedRun();
-    const { answer, working, end } = resume(runId);
-    await working;
-    expect(await action.cancelOrchestratorAction(runId)).toEqual({ ok: true });
-    end();
-    await answer;
-    expect(words(await read(runId))).toEqual(["RUN_STARTED", "RUN_STARTED", "RUN_FINISHED stopped"]);
+    await resume(runId);
+    await stop(runId);
+    expect(words(await read(runId))).toEqual(["RUN_STARTED", "RUN_STARTED", "INTERRUPT", "RUN_FINISHED stopped"]);
+    await resume(runId);
+    expect(words(await read(runId, "", (frame) => atQuestion(frame) && ++questions === 2))).toEqual(["RUN_STARTED", "RUN_STARTED", "INTERRUPT", "RUN_STARTED", "INTERRUPT"]);
   });
 
-  it("a run that is put back because its message could not be sent reads as stopped", async () => {
+  it("a page loaded after a resume of which nothing reached the log reads on behind the old stop", async () => {
     const runId = await stoppedRun();
-    wire.sendTask.mockRejectedValueOnce(new Error("no connection"));
-    expect(await action.resumeStoppedOrchestratorAction(runId)).toEqual({ ok: false, error: "resume failed" });
-    expect(await statusOf(runId)).toBe("stopped");
-    expect(words(await read(runId))).toEqual(["RUN_STARTED", "RUN_STARTED", "RUN_FINISHED stopped"]);
-  });
-
-  it("a run stopped again before its message is sent reads as stopped", async () => {
-    const runId = await stoppedRun();
-    wire.minting = async () => {
-      wire.minting = null;
-      // A stop whose end is in the log before the start of this attempt: here it writes the row alone.
-      await admin.query(`UPDATE "${TEST_SCHEMA}"."agent_runs" SET status = 'stopped' WHERE id = $1`, [runId]);
-      throw new Error("the run no longer runs under this attempt");
-    };
-    expect(await action.resumeStoppedOrchestratorAction(runId)).toEqual({ ok: false, error: "resume failed" });
-    expect(words(await read(runId))).toEqual(["RUN_STARTED", "RUN_STARTED", "RUN_FINISHED stopped"]);
+    await admin.query(`UPDATE ${T("agent_runs")} SET status = 'pending_approval' WHERE id = $1`, [runId]);
+    await publishAgUiEvent(runId, { type: "STATE_SNAPSHOT", snapshot: {} } as never);
+    expect(words(await read(runId, "", (frame) => frame.type === "STATE_SNAPSHOT"))).toEqual(["RUN_STARTED", "STATE_SNAPSHOT"]);
   });
 
   it("every end that a start follows is passed over, a failed one too", async () => {

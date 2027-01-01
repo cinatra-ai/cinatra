@@ -115,6 +115,7 @@ const authPolicyMock = vi.hoisted(() => ({
 }));
 vi.mock("../auth-policy", async (importOriginal) => ({
   resolveEffectivePolicy: (await importOriginal<typeof import("../auth-policy")>()).resolveEffectivePolicy,
+  runListMembershipReader: () => async () => "member",
   ...authPolicyMock,
 }));
 

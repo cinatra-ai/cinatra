@@ -186,9 +186,9 @@ async function sql(text: string, values: unknown[] = []) {
 
 async function seedRun(runId: string) {
   await sql(
-    `INSERT INTO "${S()}"."agent_runs" (id, template_id, org_id, run_by, status, input_params)
-       VALUES ($1, $2, $3, $4, 'running', '{}')`,
-    [runId, TEMPLATE, ORG, USER],
+    `INSERT INTO "${S()}"."agent_runs" (id, template_id, org_id, run_by, status, input_params, obo_ceiling)
+       VALUES ($1, $2, $3, $4, 'running', '{}', $5)`,
+    [runId, TEMPLATE, ORG, USER, JSON.stringify([{ tier: "organization", id: ORG }])],
   );
 }
 

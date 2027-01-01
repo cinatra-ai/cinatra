@@ -8,7 +8,7 @@ import {
   postgresSchema,
 } from "@/lib/database";
 import { getPooledDb } from "@/lib/db/pooled";
-import { writeSubmission, type SubmissionLimitRefusal } from "@/lib/extension-submission-limits";
+import { writeSubmission, type SubmissionLimitRefusal, type SubmissionTransaction } from "@/lib/extension-submission-limits";
 
 // ---------------------------------------------------------------------------
 // agent_creation_request store.
@@ -170,7 +170,8 @@ function rowToRecord(row: Row): AgentCreationRequestRow {
   };
 }
 
-/** Store a new proposal, counted in the same transaction (cinatra#8895): the limit when one is reached, and nothing is written. */
+/** Store a new proposal, counted in the same transaction (cinatra#8895): the limit when one is reached, and nothing is written.
+ *  `beforeWrite` runs in that transaction, after the limits; when it throws, nothing is written (cinatra#6472). */
 export async function createAgentCreationRequest(input: {
   orgId: string;
   authorId: string;
@@ -180,12 +181,13 @@ export async function createAgentCreationRequest(input: {
   proposalSnapshot: AgentCreationRequestSnapshot;
   reviewReport?: unknown;
   resolvedApproverIds?: string[];
-}): Promise<AgentCreationRequestRow | SubmissionLimitRefusal> {
+}, beforeWrite?: (tx: SubmissionTransaction) => Promise<void>): Promise<AgentCreationRequestRow | SubmissionLimitRefusal> {
   ensurePostgresSchema();
   const schema = q();
   const id = randomUUID();
   const snapshotHash = computeSnapshotHash(input.proposalSnapshot);
   const refused = await writeSubmission(input, async (tx) => {
+    await beforeWrite?.(tx);
     await tx.query(
       `INSERT INTO "${schema}"."agent_creation_request" (
   id, org_id, author_id, package_slug, package_name, package_version,

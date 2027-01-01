@@ -168,7 +168,9 @@ describe("flow checks — objects_save_many in the list form (cinatra#5278)", ()
 
 describe("readSaveManyListInput — the list form's one grammar (cinatra#5278)", () => {
   async function load() {
-    return import("../list-bind-grammar");
+    const mod = await import("../../../extensions/check/src/list-bind-grammar.mjs").catch(() => null);
+    expect(mod, "the module of the list grammar exists").not.toBeNull();
+    return mod!;
   }
 
   it("tells the list form from ready-made records", async () => {

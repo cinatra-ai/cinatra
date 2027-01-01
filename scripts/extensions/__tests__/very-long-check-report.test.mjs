@@ -35,7 +35,7 @@ function packageWith(count) {
   const at = mkdtempSync(join(root, "package-"));
   cpSync(GOOD_AGENT, at, { recursive: true });
   const pkg = JSON.parse(readFileSync(join(at, "package.json"), "utf8"));
-  // With a `files` list the package says what it publishes, so no rule asks for one and the report ends with its flow warnings.
+  // With a `files` list the package says what it publishes, so no rule asks for one and the report ends with its flow findings.
   writeFileSync(join(at, "package.json"), JSON.stringify({ ...pkg, files: ["cinatra"], cinatra: { ...pkg.cinatra, requestedHostPorts: ["plum"] } }));
   const good = flowWith();
   const cinatra = { ...good.metadata?.cinatra, llm: { provider: "openai", model: "a-model" } };
@@ -43,16 +43,19 @@ function packageWith(count) {
   writeFileSync(join(at, "cinatra/oas.json"), JSON.stringify(oas));
   return at;
 }
-/** The steps that the warnings of both rules name, and the number in the last warning of each. */
+/** The steps that the findings of both rules name, and the number in the last finding of each. */
 const listed = (findings) => RULES.map((rule) => findings.filter((f) => f.rule === rule).map((f) => f.item?.split(".").at(-1) ?? /\): (\d+) more of these/.exec(f.detail)?.[1]));
 const LISTED = (count) => RULES.map(() => [...Array.from({ length: 100 }, (_, i) => `call${i}`), `${count - 100}`]);
+const others = (findings) => findings.filter((f) => !RULES.includes(f.rule)).map((f) => f.rule);
+// The one error of the package, and the form of the model settings that the flow states to make the second rule fire.
+const OTHER_ERRORS = [ERROR, "flow.model-settings-form"];
 
 describe("a very long report", () => {
-  it("of the gate has the first hundred warnings of each rule and the number of the others, and its one error blocks", () => {
+  it("of the gate has the first hundred findings of each rule and the number of the others, beside the other errors of the package", () => {
     const result = runConformanceGate({ packageDir: packageWith(MANY), sdkRoot: REPO_ROOT, baseline: {} });
     // red-first-expect: to deeply equal
-    expect(listed(result.advisory)).toEqual(LISTED(MANY));
-    expect(result.blocking.map((f) => f.rule)).toEqual([ERROR]);
+    expect(listed(result.blocking)).toEqual(LISTED(MANY));
+    expect(others(result.blocking)).toEqual(OTHER_ERRORS);
     expect(result.conform).toBe(false);
   }, 120_000);
 
@@ -64,16 +67,16 @@ describe("a very long report", () => {
     // red-first-expect: to deeply equal
     if (options.length === 0) {
       const lines = run.stdout.split("\n");
-      expect(RULES.map((rule) => lines.filter((line) => line.startsWith(`  WARN  [${rule}]`)).length), "the report ends early").toEqual([101, 101]);
+      expect(RULES.map((rule) => lines.filter((line) => line.startsWith(`  FAIL  [${rule}]`)).length), "the report ends early").toEqual([101, 101]);
       // The whole line on the faults left out, one of each rule (100 of 5,000 are listed); the second ends the report, with its line break.
       const last = Object.entries({ "flow.model-step-without-agent-id": "llm_bridge_missing_agent_id", "flow.model-step-without-model": "OAS-RUNTIME-006" }).map(([rule, code]) =>
-        `  WARN  [${rule}] cinatra/oas.json: The application refuses this flow when an agent is written or changed there (${code}): 4900 more of these faults are not listed`);
+        `  FAIL  [${rule}] cinatra/oas.json: The application refuses this flow when an agent is written or changed there (${code}): 4900 more of these faults are not listed`);
       expect(lines.filter((line) => line.includes("more of these faults")), "a last line is cut").toEqual(last);
       expect(lines.slice(-2), "the report ends early").toEqual([last[1], ""]);
     } else {
       expect(run.stdout.endsWith("}\n"), "the report ends early").toBe(true);
       const result = JSON.parse(run.stdout);
-      expect([listed(result.advisory), result.blocking.map((f) => f.rule)]).toEqual([LISTED(5_000), [ERROR]]);
+      expect([listed(result.blocking), others(result.blocking)]).toEqual([LISTED(5_000), OTHER_ERRORS]);
     }
   }, 120_000);
 

@@ -406,6 +406,34 @@ function statusOf(
 /** The stored connection. Only reads: no lease, no write, no call to the marketplace. */
 export const readMarketplaceConnection = (): MarketplaceConnectionStatus => statusOf(readStored());
 
+/** There is a connection, or it cannot be told that there is none, and it cannot be used. */
+export class MarketplaceConnectionUnusableError extends Error {
+  constructor(cause: unknown) {
+    super("The marketplace connection of this instance cannot be used.", { cause });
+    this.name = "MarketplaceConnectionUnusableError";
+  }
+}
+
+/**
+ * The login under which this instance submits an extension and lists its
+ * submissions, and the one place that decides it: the key of the connection, or
+ * `without()`, the caller's other login, when nothing is connected. A
+ * connection that is not activated or cannot be read or opened throws and never
+ * falls back. A key the marketplace no longer takes is sent all the same, and
+ * the call fails there.
+ */
+export function submissionLogin<T>(without: () => T): string | T {
+  let key: string | null = null;
+  try {
+    const record = readStored();
+    if (record?.active) key = openKey(record.active);
+    else if (record?.pending) throw new Error("not activated");
+  } catch (error) {
+    throw new MarketplaceConnectionUnusableError(error);
+  }
+  return key ?? without();
+}
+
 /**
  * Finishes what waits and reads the connection as the marketplace has it now.
  */
