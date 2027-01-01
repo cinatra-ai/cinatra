@@ -3,7 +3,7 @@
  *
  * The epic's rule in one line: **every route under `/configuration` requires the
  * platform-admin session.** This file is the enumerated fixture that holds it —
- * all 35 page routes and all 11 route-handler methods, named one by one.
+ * all 35 page routes and all 12 route-handler methods, named one by one.
  *
  * Two properties are asserted together, and the pairing is the point:
  *
@@ -224,7 +224,7 @@ const PAGE_ROUTES: Record<string, RouteEntry> = {
 };
 
 /**
- * The 11 route-handler methods. Handlers bypass BOTH the segment layout and the
+ * The 12 route-handler methods. Handlers bypass BOTH the segment layout and the
  * page gates, so each denies in its own body — and it denies the way its caller
  * can act on: a `fetch()` caller gets JSON, a browser form POST gets a 303 to
  * the sign-in / not-authorized page.
@@ -235,38 +235,50 @@ type HandlerEntry = {
   gateFile: string;
   /** Fragments the denial arm must contain, in the handler's own body. */
   denials: RegExp[];
+  /** Methods held one by one: what each one's own body must contain, instead of `denials`. */
+  own?: Record<string, RegExp[]>;
   scope?: [string, string];
 };
 
+const JSON_DENIALS = [
+  /if \(!session\) return NextResponse\.json\(\{ error: "Unauthorized" \}, \{ status: 401 \}\);/,
+  /if \(!isPlatformAdmin\(session\)\) return NextResponse\.json\(\{ error: "Forbidden" \}, \{ status: 403 \}\);/,
+];
+
+/** One exported handler, from its own line to the next export. */
+const methodBody = (source: string, method: string) =>
+  source.split(/^export /m).find((part) => part.startsWith(`async function ${method}(`)) ?? "";
+
 const ROUTE_HANDLERS: Record<string, HandlerEntry> = {
-  // marketplace#519: fetch() callers, so JSON.
+  // marketplace#519: fetch() callers, so JSON. Each method is held by itself.
   "marketplace/connect/route.ts": {
     routeFile: "src/app/configuration/marketplace/connect/route.ts",
     methods: ["GET", "POST", "DELETE"],
     gateFile: "src/app/configuration/marketplace/connect/route.ts",
-    denials: [
-      /if \(!session\) return NextResponse\.json\(\{ error: "Unauthorized" \}, \{ status: 401 \}\);/,
-      /if \(!isPlatformAdmin\(session\)\) return NextResponse\.json\(\{ error: "Forbidden" \}, \{ status: 403 \}\);/,
-    ],
+    denials: [],
+    own: { GET: JSON_DENIALS, POST: JSON_DENIALS, DELETE: JSON_DENIALS },
   },
   "marketplace/connect/refresh/route.ts": {
     routeFile: "src/app/configuration/marketplace/connect/refresh/route.ts",
-    methods: ["POST"],
+    methods: ["GET", "POST"],
     gateFile: "src/app/configuration/marketplace/connect/refresh/route.ts",
-    denials: [
-      /if \(!session\) return NextResponse\.json\(\{ error: "Unauthorized" \}, \{ status: 401 \}\);/,
-      /if \(!isPlatformAdmin\(session\)\) return NextResponse\.json\(\{ error: "Forbidden" \}, \{ status: 403 \}\);/,
-    ],
+    denials: [],
+    // GET is the old in-app link: a browser, behind the gate of the page it replaced.
+    own: { GET: [/await requireAdminSession\(\);\s*redirect\(/], POST: JSON_DENIALS },
   },
   // The browser comes back here, so 303.
   "marketplace/connect/callback/route.ts": {
     routeFile: "src/app/configuration/marketplace/connect/callback/route.ts",
     methods: ["GET"],
     gateFile: "src/app/configuration/marketplace/connect/callback/route.ts",
-    denials: [
-      /if \(!session\) return goTo\(buildSignInPath\(SETTINGS_PATH\)\);/,
-      /if \(!isPlatformAdmin\(session\)\) return goTo\("\/not-authorized"\);/,
-    ],
+    denials: [],
+    own: {
+      GET: [
+        /await requireAdminSession\(\);\s*redirect\(/,
+        /if \(!session\) return goTo\(buildSignInPath\(SETTINGS_PATH\)\);/,
+        /if \(!isPlatformAdmin\(session\)\) return goTo\("\/not-authorized"\);/,
+      ],
+    },
   },
   "mcp/connectivity-check/route.ts": {
     routeFile: "src/app/configuration/mcp/connectivity-check/route.ts",
@@ -358,13 +370,13 @@ describe("cinatra#2700 — the /configuration route table is complete", () => {
     expect(discovered.handlers.sort()).toEqual(Object.keys(ROUTE_HANDLERS).sort());
   });
 
-  it("covers the 35 page routes and the 11 handler methods of the table", () => {
+  it("covers the 35 page routes and the 12 handler methods of the table", () => {
     expect(Object.keys(PAGE_ROUTES)).toHaveLength(35);
     const methodCount = Object.values(ROUTE_HANDLERS).reduce(
       (total, handler) => total + handler.methods.length,
       0,
     );
-    expect(methodCount).toBe(11);
+    expect(methodCount).toBe(12);
   });
 });
 
@@ -543,6 +555,9 @@ describe("cinatra#2700 — the route handlers keep their own denials (handlers b
       const body = handler.scope ? sliceScope(gateSource, handler.scope) : gateSource;
       for (const denial of handler.denials) {
         expect(body).toMatch(denial);
+      }
+      for (const [method, denials] of Object.entries(handler.own ?? {})) {
+        for (const denial of denials) expect(methodBody(routeSource, method), method).toMatch(denial);
       }
     });
   }
