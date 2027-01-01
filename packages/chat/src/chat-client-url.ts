@@ -234,7 +234,7 @@ export function useChatUrlSync<T extends ThreadUrlFields & { id: string }>(
   pushChatUrl: (threadId: string | null) => void;
   pushNewChatUrl: () => void;
   restoreActiveThread: () => string | null;
-  adoptThreadBinding: (thread: ThreadUrlFields & { id?: string }) => void;
+  adoptThreadBinding: (thread: ThreadUrlFields) => void;
   newThreadSummary: (id: string, title: string, now: string) => UiThreadSummary;
   /** The container to assert on a turn for `threadId` (cinatra#2650). Reads the
    *  LIVE refs, so it is correct at DISPATCH time — after a sidebar selection, a
@@ -285,11 +285,13 @@ export function useChatUrlSync<T extends ThreadUrlFields & { id: string }>(
     [],
   );
 
-  // The list says where a chat lives; what is read of the chat itself does not. A new chat after
-  // it belongs to the same assistant (cinatra#7877), so its package and its site change together.
-  const adoptThreadBinding = useCallback((thread: ThreadUrlFields & { id?: string }) => {
-    const { assistantPackage, instanceId } = threadsRef.current.find((known) => known.id === thread.id) ?? thread;
-    if (assistantPackage) bindingRef.current = { assistantPackage, instanceId: instanceId ?? null };
+  const adoptThreadBinding = useCallback((thread: ThreadUrlFields) => {
+    if (thread.assistantPackage !== undefined || thread.instanceId !== undefined) {
+      bindingRef.current = {
+        assistantPackage: thread.assistantPackage ?? bindingRef.current.assistantPackage,
+        instanceId: thread.instanceId ?? bindingRef.current.instanceId,
+      };
+    }
   }, []);
 
   // Seed a just-created thread's summary with this mount's binding; the title-slug

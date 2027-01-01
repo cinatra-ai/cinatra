@@ -96,6 +96,7 @@ if (typeof window !== "undefined" && typeof window.localStorage?.getItem !== "fu
   });
 }
 
+import { chatBasePathForAssistant } from "../chat-client-url";
 import { EXTERNAL_TAKEOVER_MS } from "../chat-routing";
 import type { WidgetManifest } from "@cinatra-ai/sdk-ui";
 
@@ -227,14 +228,15 @@ describe("a sent message in the chat of another assistant", () => {
     expect(drives.map((d) => d.authorUserId)).toEqual(["id-acme", "id-acme"]);
   });
 
-  it("is for Cinatra in a new chat after a chat of Cinatra was opened", async () => {
+  it("is for the assistant in the address of a new chat, also after a chat of Cinatra was opened", async () => {
     // red-first-expect: to deeply equal
     const view = await mount(THREAD, [QUESTION]);
     const say = (name: string, detail?: unknown) => act(async () => { window.dispatchEvent(new CustomEvent(name, { detail })); await pass(200); });
     await say("cinatra:chat:select", { threadId: "thr-cinatra" });
     await say("cinatra:chat:new");
     await send(view, "what is new?");
-    expect([resolveMessageRouting.mock.calls.map((call) => call[4]), saves[0]?.chatContainer]).toEqual([[OF_CINATRA], OF_CINATRA]);
+    expect(window.location.pathname).toContain(`${chatBasePathForAssistant(CONTAINER.assistantPackage, null)}/`);
+    expect([resolveMessageRouting.mock.calls.map((call) => call[4]), saves[0]?.chatContainer]).toEqual([[CONTAINER], CONTAINER]);
   });
 
   it("names Cinatra in the request when the message named it", async () => {
