@@ -210,12 +210,18 @@ async function chooseAutosaveTarget(agentId: string, owner: string, existingId?:
   }
   const { createHash } = await import("node:crypto");
   const hash = createHash("sha256").update(owner + "\n" + agentId).digest("hex").slice(0, 12);
-  const id = `custom:personal-skills:autosave-${hash}`;
-  if (existingId && existingId !== id) {
+  const own = `custom:personal-skills:autosave-${hash}`;
+  if (existingId && existingId !== own) {
     const target = await readAutosaveTarget(existingId, owner, agentId);
     if (target?.skill) return target;
   }
-  return (await readAutosaveTarget(id, owner, agentId)) ?? newAutosaveTarget(owner);
+  // The autosave's own skill or, while the owner does not read that one alone,
+  // the next of its ids: a later run finds the same skill again.
+  for (let n = 1; n <= 9; n += 1) {
+    const target = await readAutosaveTarget(n === 1 ? own : `${own}-${n}`, owner, agentId);
+    if (target) return target;
+  }
+  return newAutosaveTarget(owner);
 }
 
 async function guardPrivateSkillWrite(
@@ -532,19 +538,29 @@ export async function createOrUpdateCustomSkillForAgent(input: {
   };
   if (target) {
     const { PRIVATE_SKILL_CHANGED, newAutosaveTarget, runSkillGuard } = await import("./skill-packages");
+    let handedToWrite = false;
     const save = (autosave: import("./skill-packages").AutosaveTarget) => upsertCustomSkill({
       ...write, ownerType: "user", ownerId, ownerOnly: true,
       agentId: autosave.skill?.agentId ?? input.agentId,
-      skillId: autosave.id, guardWrite: autosave.guardWrite,
+      skillId: autosave.id,
+      guardWrite: () => {
+        handedToWrite = true;
+        return autosave.guardWrite();
+      },
     });
     try {
       return await save(target);
     } catch (err) {
-      // One route for a stale target, whatever the write answered: a check
-      // before the guard can refuse it first. Its own guard is asked.
-      const standsAsRead = !String(err).includes(PRIVATE_SKILL_CHANGED) &&
-        (await target.guardWrite().then(runSkillGuard).then(() => true, () => false));
-      if (standsAsRead) throw err;
+      // A second skill is made only when the first write stored nothing: its
+      // guard refused it, or a check ahead of the guard did and the target no
+      // longer stands as it was read. Any other failure after the guard was
+      // handed to the write may follow the commit, so it is thrown.
+      if (
+        !String(err).includes(PRIVATE_SKILL_CHANGED) &&
+        (handedToWrite || (await target.guardWrite().then(runSkillGuard).then(() => true, () => false)))
+      ) {
+        throw err;
+      }
       return save(newAutosaveTarget(ownerId));
     }
   }

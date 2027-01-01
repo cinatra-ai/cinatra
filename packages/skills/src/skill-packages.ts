@@ -1108,8 +1108,10 @@ export async function runSkillGuard(queries: Array<{ text: string; values: unkno
  * Statements a catalog write runs first, under its own lock (cinatra#6807): the
  * write is aborted unless the skill is still the row that was read (owner,
  * agent, name, description, text) and is still read by its owner alone (access labels, access
- * policy of its own or its package's, co-owners). The row lock also holds back a
- * new co-owner row, which references the skill row, until the write commits.
+ * policy of its own or its package's, co-owners in both tables). A new co-owner
+ * waits for the row lock until the write commits: a `skill_co_owners` row through
+ * its foreign key, a shared-table row because its writer takes the same lock
+ * (the extensions' permissions store).
  */
 export function buildPrivateSkillUnchangedGuard(
   schema: string,
@@ -1129,7 +1131,7 @@ export function buildPrivateSkillUnchangedGuard(
         `AND COALESCE(r.j->>'description', '') = $6 ` +
         `AND r.j->>'level' = 'personal' AND COALESCE(NULLIF(r.j->>'scope', ''), $2) = $2 ` +
         `AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE jsonb_typeof(a.grants) WHEN 'array' THEN a.grants WHEN 'string' THEN jsonb_build_array(a.grants) ELSE '[]'::jsonb END) g(token) WHERE g.token <> 'owner') ` +
-        `AND NOT EXISTS (SELECT 1 FROM ${s}."skill_co_owners" c WHERE c.skill_id = k.id AND c.user_id <> $2)` +
+        `AND NOT EXISTS (${otherSkillOwners(s)})` +
         `) THEN 1 ELSE current_setting('${PRIVATE_SKILL_CHANGED}')::int END AS private_skill_guard`,
       values: [read.id, read.ownerUserId, read.agentId, read.name, read.content, read.description ?? ""],
     },

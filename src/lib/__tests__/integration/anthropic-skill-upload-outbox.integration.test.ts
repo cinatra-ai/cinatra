@@ -752,7 +752,7 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
   }
 
   async function seed(skill: Record<string, unknown> = {}, pkg: Record<string, unknown> = {}, coOwner?: string) {
-    for (const table of ["skill_co_owners", "skills", "skill_packages", "metadata"]) {
+    for (const table of ["extension_co_owners", "skill_co_owners", "skills", "skill_packages", "metadata"]) {
       await one.query(`DELETE FROM "${S}"."${table}"`);
     }
     await one.query(`INSERT INTO "${S}"."skill_packages" VALUES ('p1', $1)`, [JSON.stringify(pkg)]);
@@ -774,6 +774,7 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
     }
     await one.query(`CREATE TABLE "${S}"."skill_co_owners" (skill_id text REFERENCES "${S}"."skills"(id), user_id text)`);
     await one.query(`CREATE TABLE "${S}"."metadata" (key text PRIMARY KEY, value text NOT NULL)`);
+    await one.query(`CREATE TABLE "${S}"."extension_co_owners" (resource_kind text, resource_id text, user_id text)`);
   });
 
   afterAll(async () => {
@@ -807,6 +808,15 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
   ])("aborts the write when the skill %s", async (_case, skill, pkg, coOwner) => {
     await seed(skill, pkg, coOwner);
     expect(await write(one, buildPrivateSkillUnchangedGuard(S, read))).toBe("aborted");
+  });
+
+  it.each([
+    ["aborts", "lists another co-owner of the skill", [["skill", "s1", "u2"]], "aborted"],
+    ["lets through", "lists only the owner, another kind or another skill", [["skill", "s1", "u1"], ["skill_package", "s1", "u2"], ["skill", "s2", "u2"]], "written"],
+  ])("%s the write when the shared co-owner table %s", async (_verb, _case, rows, expected) => {
+    await seed();
+    for (const row of rows) await one.query(`INSERT INTO "${S}"."extension_co_owners" VALUES ($1, $2, $3)`, row);
+    expect(await write(one, buildPrivateSkillUnchangedGuard(S, read))).toBe(expected);
   });
 
   it("checks a standalone skill without an agentId", async () => {
@@ -861,6 +871,8 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
 
 type Database = typeof import("../../database");
 let beforeNextReplace: (() => void) | undefined;
+let afterNextReplace: (() => void) | undefined;
+let failNextAssignment = false;
 
 vi.mock("@/lib/database", async () => {
   const db = await vi.importActual<Database>("../../database");
@@ -870,7 +882,16 @@ vi.mock("@/lib/database", async () => {
       const hook = beforeNextReplace;
       beforeNextReplace = undefined;
       hook?.();
-      return db.replaceSkillCatalogInDatabase(input);
+      db.replaceSkillCatalogInDatabase(input);
+      const after = afterNextReplace;
+      afterNextReplace = undefined;
+      after?.();
+    },
+    upsertCustomSkillAssignment(input: Parameters<Database["upsertCustomSkillAssignment"]>[0]) {
+      const fail = failNextAssignment;
+      failNextAssignment = false;
+      if (fail) throw new Error("assignment not written");
+      return db.upsertCustomSkillAssignment(input);
     },
   };
 });
@@ -918,6 +939,16 @@ describe.skipIf(!hasDb)("guarded personal skill saves", () => {
     };
     const catalog = db.readSkillCatalogFromDatabase();
     return { skillPackages: catalog.skillPackages.map(withId), skills: catalog.skills.map(withId) };
+  }
+
+  // The shared co-owner table references the people it names.
+  async function addUsers(...ids: string[]) {
+    for (const id of ids) {
+      await cleanup.query(
+        `INSERT INTO public."user" (id, name, email, "emailVerified") VALUES ($1, $1, $1 || '@example.test', true) ON CONFLICT (id) DO NOTHING`,
+        [id],
+      );
+    }
   }
 
   describe("review answers", () => {
@@ -1049,6 +1080,79 @@ describe.skipIf(!hasDb)("guarded personal skill saves", () => {
       });
       expect(stored(id)).toEqual(changed);
     }, 120_000);
+
+    it.each([
+      ["the named skill", "its assignment is not written", "assignment not written"],
+      ["a new skill", "its assignment is not written", "assignment not written"],
+      ["the named skill", "the answer to its write is lost", "no answer"],
+    ])("makes no second skill when %s is stored but %s", async (target, failure, message) => {
+      const user = `${target}-${failure}`.replaceAll(" ", "-");
+      const id = target === "the named skill" ? seed(user, privateAccess.accessPolicy) : "";
+      distill.mockClear();
+      if (message === "no answer") {
+        afterNextReplace = () => {
+          throw new Error(message);
+        };
+      } else failNextAssignment = true;
+      const outcome = await save(user, id).then(() => "saved", (error: Error) => error.message);
+      const mine = readCatalog().skills.filter((row) => row.ownerUserId === user);
+      expect(mine.map((row) => row.content)).toEqual([expect.stringContaining("Use metric units.")]);
+      if (id) expect(mine[0].id).toBe(id);
+      expect(outcome).toBe(message);
+      expect(distill).toHaveBeenCalledTimes(1);
+    }, 120_000);
+
+    it("keeps to one further skill once the autosave's own skill is shared", async () => {
+      const user = "own-skill-shared";
+      const first = await save(user, "");
+      const catalog = readCatalog();
+      catalog.skills.find((row) => row.id === first.id)!.accessPolicy = shared("workspace");
+      db.replaceSkillCatalogInDatabase(catalog);
+      const before = stored(first.id);
+      const second = await save(user, first.id, "Use headings.");
+      const third = await save(user, first.id, "Use lists.");
+      expect(third.id).toBe(second.id);
+      expect(second.id).toBe(`${first.id}-2`);
+      expect(distill.mock.calls.at(-1)?.[0].user).toContain(second.content);
+      expect(stored(first.id)).toEqual(before);
+      expect(readCatalog().skills.filter((row) => row.ownerUserId === user)).toHaveLength(2);
+    }, 120_000);
+
+    it.each(["review answers", "a chat instruction"])(
+      "adds a co-owner only after the guarded write of %s is done", async (kind) => {
+        const user = `co-owner-wait-${kind}`.replaceAll(" ", "-");
+        const other = `${user}-other`;
+        const id = seed(user, privateAccess.accessPolicy);
+        const row = stored(id)!;
+        const { addExtensionCoOwner } = await import("../../../../packages/extensions/src/permissions-store");
+        const guard = kind === "review answers"
+          ? await (await skillPackages.readAutosaveTarget(id, user, agentId))!.guardWrite()
+          : skillPackages.buildPrivateSkillUnchangedGuard(db.postgresSchema, {
+              id, ownerUserId: user, agentId, name: String(row.name),
+              content: String(row.content), description: String(row.description),
+            });
+        await addUsers(user, other);
+        try {
+          await cleanup.query("BEGIN");
+          try {
+            for (const query of guard) await cleanup.query(query.text, (query.values ?? []) as never[]);
+            vi.stubEnv("PGOPTIONS", "-c lock_timeout=500ms");
+            await expect(addExtensionCoOwner("skill", id, other, user)).rejects.toThrow("lock timeout");
+          } finally {
+            vi.stubEnv("PGOPTIONS", "");
+            await cleanup.query("ROLLBACK");
+          }
+          await addExtensionCoOwner("skill", id, other, user);
+          await expect(skillPackages.runSkillGuard(guard)).rejects.toThrow(skillPackages.PRIVATE_SKILL_CHANGED);
+          const next = await save(user, id);
+          expect(next.id).not.toBe(id);
+          expect(stored(id)?.content).toBe("Original delta");
+        } finally {
+          await cleanup.query(`DELETE FROM "${chatSchema}"."extension_co_owners" WHERE resource_id = $1`, [id]);
+          await cleanup.query(`DELETE FROM public."user" WHERE id = ANY($1)`, [[user, other]]);
+        }
+      }, 120_000,
+    );
   });
 
   async function createChatSkill(ownerUserId: string) {
@@ -1092,6 +1196,27 @@ describe.skipIf(!hasDb)("guarded personal skill saves", () => {
     expect(skills.some((row) => row.id === stale.id)).toBe(true);
   }, 120_000);
 
+  it("does not write a chat skill that has a co-owner in the shared table only", async () => {
+    const { first, save, readCatalog } = await createChatSkill("chat-co-owner");
+    const table = `"${chatSchema}"."extension_co_owners"`;
+    const ids = ["chat-co-owner", "chat-co-owner-other"];
+    await addUsers(...ids);
+    try {
+      await cleanup.query(
+        `INSERT INTO ${table} (resource_kind, resource_id, user_id, granted_by) VALUES ('skill', $1, $2, $3)`,
+        [first.id, ids[1], ids[0]],
+      );
+      const stored = () => readCatalog().skills.find((row) => row.id === first.id);
+      const before = stored();
+      expect(await save("Use metric units.", "two")).toBeNull();
+      expect(stored()).toEqual(before);
+      expect(distill).toHaveBeenCalledTimes(1);
+    } finally {
+      await cleanup.query(`DELETE FROM ${table} WHERE resource_id = $1`, [first.id]);
+      await cleanup.query(`DELETE FROM public."user" WHERE id = ANY($1)`, [ids]);
+    }
+  }, 120_000);
+
   it("skips distillation until the stored personal level is restored", async () => {
     const { first, save, readCatalog } = await createChatSkill("chat-level-owner");
     const setLevel = (level?: string) => {
@@ -1117,6 +1242,8 @@ describe.skipIf(!hasDb)("guarded personal skill saves", () => {
 
   afterAll(async () => {
     beforeNextReplace = undefined;
+    afterNextReplace = undefined;
+    failNextAssignment = false;
     try {
       await cleanup.query(`DROP SCHEMA IF EXISTS "${chatSchema}" CASCADE`);
     } finally {
