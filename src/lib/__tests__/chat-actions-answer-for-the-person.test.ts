@@ -58,9 +58,7 @@ vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: { execute: read("execute"
 vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync: read("query", (q: unknown) => query(q)) }));
 vi.mock("@/lib/postgres-config", () => ({ getPostgresConnectionString: () => "", postgresSchema: "app" }));
 vi.mock("@/lib/postgres-schema-init", () => ({ ensurePostgresSchema: read("ensurePostgresSchema", () => undefined) }));
-vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
-  // The real rule of which assistant a chat belongs to.
-  ownAssistantPackageOfChat: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).ownAssistantPackageOfChat,
+vi.mock("@/lib/assistant-thread-store", () => ({
   getAssistantThread: read("getAssistantThread", (id: string) => stored(id)),
   getAssistantThreadByTeamId: read("getAssistantThreadByTeamId", (id: string) => teamChat(id)),
   setAssistantThreadPauseParticipant: writes.pause,
@@ -168,7 +166,6 @@ beforeEach(() => {
   query.mockImplementation(({ queries }: { queries: { text: string; values: unknown[] }[] }) => queries.map((q) => answer(q.text, q.values)));
 });
 
-// red-first-pin: names every action that the file exports
 it("names every action that the file exports", () => {
   // red-first-expect: to deeply equal
   expect(Object.keys(actions).sort()).toEqual([...new Set(CALLS.map(([, name]) => name)), ...Object.keys(FOR_A_PERSON)].sort());
