@@ -32,7 +32,9 @@
 # server does not boot there) and the `scale-smoke` job of
 # trusted-read-scale-smoke.yml (it loses its MCP session to a shared stack).
 # Each carries its measured reason and the condition under which it goes back to
-# a class.
+# a class. Beside those three, the two real-database tier jobs split out of
+# `chat-hitl-held-turn-e2e` (cinatra#3874) keep that job's hosted label: their
+# tiers were measured only there, and the split is not a routing change.
 #
 # THE HOST-MUTATION STEPS are a separate matter from routing: the steps that
 # reclaim runner disk or add a swapfile mutate the machine they run on, so each
@@ -3863,21 +3865,6 @@ jobs:
       # Docker cooperated it would have added a whole extra container to a job
       # whose failure below is a memory-headroom failure.
       CINATRA_SKIP_DEV_PREFLIGHT: "1"
-      # cinatra#3355 - a NARROWING override of the workflow-level cap, at the
-      # scope that owns the reason. This job is `hosted-pinned` in the gate's
-      # inventory: `runs-on: ubuntu-latest` can never reach the shared
-      # self-hosted box the cap exists for - but a workflow-level `env:` is in
-      # scope for the steps of EVERY job in the file and reaches these steps
-      # anyway, and it OVERRIDES what a vitest config declares: vitest 4
-      # resolves `fileParallelism: false` down to one worker and then lets
-      # `VITEST_MAX_WORKERS` overwrite that resolution. The real-DB tiers below
-      # each own ONE shared schema they create and drop, so a second worker
-      # races them against a single database. `1` restores the serial execution
-      # those configs already ask for. The Playwright flow in this job
-      # inherits the variable like every other step, but nothing reads it there:
-      # playwright takes its worker count from its own config.
-      # Enforced by scripts/audit/vitest-worker-cap.mjs.
-      VITEST_MAX_WORKERS: "1"
     steps:
       - name: Guard — detect must have succeeded
         if: ${{ needs.detect.result != 'success' }}
@@ -4111,93 +4098,235 @@ jobs:
           fi
           echo "chat-HITL held-turn e2e passed"
 
-      # cinatra#2936 (epic #2926 W6). Plan (B) section 6 says this plan's
-      # fixtures run inside THIS harness's job rather than a second harness, and
-      # its Conformance block says the epic's gates stay green through every
-      # wave. FOUR of the plan's own proof tiers did neither:
+      # cinatra#2936 (epic #2926 W6). Plan (B) section 6, Conformance, verbatim:
+      # "The lifecycle-screens epic's own gates — the one-card gate, the
+      # host-parity ratchet, the held-turn card contract — stay green through
+      # every wave." Two of those three were watched by CI. The ONE-CARD GATE
+      # was not: a search of this directory for the gate's name returned NOTHING
+      # on main, so `scripts/audit/chat-hitl-one-card-gate.mjs` — this epic's
+      # done-check, that every lifecycle card kind is drawn by a named owner and
+      # every mount host-declared — could go red and no check would move. It
+      # stayed unwired for a reason that has since expired: it exited 1 while
+      # `trigger_schedule_proposal` was an undrawn placeholder, and wiring a red
+      # gate would have reddened every pull request in the repository over a
+      # known gap. cinatra#3014 drew that fifth card and the gate went green,
+      # which is what this step now holds.
+      #
+      # HERE, because this job is already a `build` prerequisite: the gate
+      # becomes a merge gate through a required context that already exists, with
+      # NO branch-protection change. The gate is a pure static read of the tracked
+      # tree (it imports nothing from a dependency and touches no service), so it
+      # asks NOTHING of this job: no database, no Redis, no runtime mode, no
+      # placeholder of any kind. That is why it can join as one more step rather
+      # than as a job with a checkout and an install of its own.
+      #
+      # LAST, AND LAST IS A FREE CHOICE — said plainly so the next reader does
+      # not take it for one more ordering constraint. The gate READS files and
+      # writes nothing: no database, no schema, no file in the workspace. It can
+      # neither disturb an earlier step nor be disturbed by one.
+      #
+      # BARE FIRST, and the bare run is the one that gates. The done-check is
+      # the gate with no argument: exit 0 iff green. `--audit` is a WEAKER,
+      # different question ("no NEW false claim") and would not hold the clause
+      # on its own; it is run after, for its one-line kinds count in the log, and
+      # under `set -e` it can only add a red, never mask one.
+      #
+      # `shell: bash` and `!cancelled()` are load-bearing for two reasons: the
+      # shell stays explicit so a static reader can credit the step whatever this
+      # job's `runs-on:` resolves to, and
+      # `scripts/audit/ci-pinned-tests-exist.mjs` is exactly such a reader, its
+      # direction 5 being what keeps THIS step from being quietly deleted; and a
+      # red e2e above must not hide a red gate.
+      - name: One-card gate — every lifecycle card kind drawn by a named owner (cinatra#2936, W6)
+        if: ${{ !cancelled() && needs.detect.outputs.skip_runtime != 'true' }}
+        shell: bash
+        run: |
+          node scripts/audit/chat-hitl-one-card-gate.mjs
+          node scripts/audit/chat-hitl-one-card-gate.mjs --audit
+
+  # cinatra#3874 — the real-database tiers that ran as the last steps of
+  # `chat-hitl-held-turn-e2e`, in two jobs of their own. Behind the browser flow
+  # they made that job the slowest check of every pull request and of the merge
+  # queue. Two jobs, cut so that neither is much longer than the other: this one
+  # holds the lifecycle-moment tier and the extension-tables tier, the next one
+  # every other tier. `build` needs both, beside the browser job, so a red tier
+  # still gates through the required context. A new tier goes into one of the
+  # two. `scripts/ci/__tests__/ci-impact.test.mjs` reads the steps named
+  # `real-DB tier` and refuses one in the browser job or in a job the fan-in
+  # does not need (`extension-lifecycle-db-tests`, a check of its own, aside).
+  chat-hitl-db-tiers-moment:
+    name: Chat-HITL real-DB tiers (lifecycle moment, extension tables)
+    needs: detect
+    if: ${{ !cancelled() }}
+    # HOSTED, not the E2E class: these tiers ran as steps of the hosted-pinned
+    # held-turn job and have been measured only there. Splitting them out is
+    # not a routing change.
+    runs-on: ubuntu-latest
+    # The longest tier phase of either job on six green runs of 2027-01-01 was
+    # 13.1 minutes, beside about one minute of set-up.
+    timeout-minutes: 30
+    services:
+      # Conditional images, the required-check idiom this workflow already uses:
+      # a docs-only run must reach its green stub without provisioning sidecars.
+      postgres:
+        image: ${{ needs.detect.result == 'success' && needs.detect.outputs.skip_runtime != 'true' && 'postgres:18' || '' }}
+        credentials:
+          username: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME || '' }}
+          password: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_TOKEN || '' }}
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+        ports:
+          # Loopback address, no host port: Docker picks a RANDOM free
+          # host port, read back from `job.services.postgres.ports` in this
+          # job's first step, so two jobs holding a postgres on ONE
+          # self-hosted machine never race for 5432 (cinatra#3267).
+          - "127.0.0.1::5432"
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: ${{ needs.detect.result == 'success' && needs.detect.outputs.skip_runtime != 'true' && 'redis:8' || '' }}
+        credentials:
+          username: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME || '' }}
+          password: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_TOKEN || '' }}
+        ports:
+          # Loopback address, no host port: Docker picks a RANDOM free
+          # host port, read back from `job.services.redis.ports` in this
+          # job's first step, so two jobs holding a redis on ONE
+          # self-hosted machine never race for 6379 (cinatra#3267).
+          - "127.0.0.1::6379"
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      # The environment these tiers had as steps of `chat-hitl-held-turn-e2e`,
+      # variable for variable. No live key and no real credential: every value
+      # is a placeholder for a database and a queue that die with the runner.
+      # `SUPABASE_DB_URL` and `REDIS_URL` are set by the job's first step, from
+      # the RANDOM host ports of this job's service containers (cinatra#3267).
+      SUPABASE_SCHEMA: cinatra
+      BULLMQ_QUEUE_NAME: cinatra-chat-hitl-s9k-jobs
+      BETTER_AUTH_SECRET: chat-hitl-s9k-secret-do-not-use-in-prod-xxxxxxxxxxxxxxxxxxx
+      BETTER_AUTH_URL: http://localhost:3126
+      NEXT_PUBLIC_BETTER_AUTH_URL: http://localhost:3126
+      NEXT_PUBLIC_APP_URL: http://localhost:3126
+      NEXT_PUBLIC_SITE_URL: http://localhost:3126
+      OPENAI_API_KEY: sk-test-placeholder
+      CINATRA_ENCRYPTION_KEY: 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
+      CINATRA_RUNTIME_MODE: development
+      A2A_DEV_BYPASS: "true"
+      CINATRA_E2E_SETUP_BYPASS: "true"
+      CINATRA_SKIP_DEV_PREFLIGHT: "1"
+      # cinatra#3355 - a NARROWING override of the workflow-level cap, at the
+      # scope that owns the reason. This job is `hosted-pinned` in the gate's
+      # inventory: `runs-on: ubuntu-latest` can never reach the shared
+      # self-hosted box the cap exists for - but a workflow-level `env:` is in
+      # scope for the steps of EVERY job in the file and reaches these steps
+      # anyway, and it OVERRIDES what a vitest config declares: vitest 4
+      # resolves `fileParallelism: false` down to one worker and then lets
+      # `VITEST_MAX_WORKERS` overwrite that resolution. The real-DB tiers below
+      # each own ONE shared schema they create and drop, so a second worker
+      # races them against a single database. `1` restores the serial execution
+      # those configs already ask for.
+      # Enforced by scripts/audit/vitest-worker-cap.mjs.
+      VITEST_MAX_WORKERS: "1"
+    steps:
+      - name: Guard — detect must have succeeded
+        if: ${{ needs.detect.result != 'success' }}
+        run: |
+          echo "::error::detect job did not succeed (result=${{ needs.detect.result }}); failing this required check rather than passing it silently."
+          exit 1
+
+      - name: Docs-only stub
+        if: ${{ needs.detect.outputs.skip_runtime == 'true' }}
+        run: echo "Docs-only, draft, or already passed in the merge queue — reporting these real-database tiers as a green stub (the tiers run on code/mixed PRs)."
+
+      # Carries the same skip guard every real step below does: on a
+      # docs-only run the service images are the empty string, no container
+      # starts, and there is no mapped port to read (cinatra#3267).
+      - name: Export the mapped service ports
+        if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+        run: |
+          {
+            echo "SUPABASE_DB_URL=postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres"
+            echo "REDIS_URL=redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}"
+          } >> "$GITHUB_ENV"
+
+      - id: checkout
+        if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
+      - name: Check out again (the first try did not finish)
+        if: ${{ (needs.detect.outputs.skip_runtime != 'true') && steps.checkout.outcome != 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4
+
+      - name: Set up pnpm
+        if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      # The same companion clone as the held-turn job, which these tiers ran in:
+      # the app's module graph resolves extensions from these checkouts.
+      - name: Clone companion extension repos
+        if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+        uses: ./.github/actions/clone-extensions
+
+      - name: Install dependencies
+        if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+        run: pnpm install --frozen-lockfile
+
+      - name: Provision Better Auth tables (public schema)
+        if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+        # The store DDL these tiers replay carries foreign keys into these
+        # Better-Auth-owned `public.*` tables; each tier builds its own schema.
+        run: node scripts/apply-public-schema.mjs
+
+      # cinatra#2936 (epic #2926 W6). FOUR of plan (B)'s own proof tiers —
       # `test:lifecycle-moment` (W2a, cinatra#2928), `test:lent-action-grant`
       # (W5a, cinatra#2932), `test:named-agent-start` (W5d, cinatra#2935) and
-      # `test:run-window` (W5b, cinatra#2933) are root package scripts that NO
+      # `test:run-window` (W5b, cinatra#2933) — were root package scripts that NO
       # workflow invoked, so each could regress without reddening a single check
       # — the same vacuity class the wired `test:async-notification-seam` tier
       # closed for itself, arriving through the door
       # `scripts/audit/ci-pinned-tests-exist.mjs` did not watch: a ROOT config
       # named in a package script rather than a file path pinned inside a step.
-      # Direction 4 of that gate now watches it, so the next root tier that
-      # arrives unwired cannot be silent — and the W5b tier is the first one it
-      # held: it landed after the other three were wired here, was recorded in
-      # that gate's ledger as unwired for exactly as long as that was true, and
-      # is the fourth step below.
+      # Direction 4 of that gate watches it now, so the next root tier that
+      # arrives unwired cannot be silent.
       #
-      # HERE, AND NOT IN A JOB OF THEIR OWN, because "inside the held-turn
-      # harness rather than a second harness" is what section 6 asks for and this
-      # job already IS that job: it is a `build` prerequisite, so these tiers gate
-      # through the required context with NO branch-protection or
-      # required-context change; its services are the postgres:18 + redis:8 the
-      # tiers assume; its runtime mode and presence-only placeholders are the
-      # harness's own (no credential is introduced — the three tiers whose
-      # module graph reaches the app's auth config each supply their own fixed
-      # BETTER_AUTH_SECRET placeholder in their own config, because that graph
-      # refuses to load unbound); and the `public` schema step above has already
-      # provisioned the Better Auth tables that the store DDL those tiers replay
-      # carries foreign keys into. A separate job would have paid a second
-      # checkout and install to say something weaker.
+      # THE DATABASE IS THIS JOB'S OWN, and no dev runtime boots against it.
+      # Each tier sets its own `SUPABASE_SCHEMA` in its config, and vitest's
+      # `test.env` overrides this job's `cinatra` inside the worker. The W2a tier
+      # also seeds a row in the Better-Auth-owned `public."organization"` and
+      # leaves it behind; the tier after it in this job therefore finds that row,
+      # as it did when both were steps of the held-turn job.
       #
-      # THE W5b TIER ASKS FOR LESS THAN THE OTHER THREE, and nothing was added
-      # for it. It imports no product module at all — it opens a `pg` pool and
-      # speaks SQL — so it wants no BETTER_AUTH_SECRET, no Redis, no runtime
-      # mode and no scripted provider, and it builds the one table it measures
-      # itself (the bootstrap's own shape for `agent_run_messages`, minus the
-      # `agent_runs` foreign key), so it needs nothing from the `public` schema
-      # step either. `SUPABASE_DB_URL` — already this job's, unconditionally —
-      # is the whole of its dependency, which is why it can join as one more
-      # step rather than as a job with services of its own.
+      # `!cancelled()` so a red tier does not hide the next one: each still runs
+      # and reports on its own, and the job is red for whichever failed.
       #
-      # LAST IN THE JOB, AND THAT ORDER IS LOAD-BEARING — do not move these up.
-      # These tiers write to the SAME database the dev runtime above boots
-      # against. Schema-wise they are isolated (each config sets its own
-      # `SUPABASE_SCHEMA` — `cinatra_x2928` / `cinatra_x2932` / `cinatra_x2933` /
-      # `cinatra_x2935` — and vitest's `test.env` overrides this job's `cinatra`
-      # inside the worker; measured with `SUPABASE_SCHEMA=cinatra` exported into
-      # a real run, all four pass and that schema is left alone). But the W2a
-      # tier also seeds a row in the Better-Auth-owned `public."organization"`
-      # and deliberately leaves it behind, and a boot that finds exactly one
-      # organization anchors ownerless templates to it. Ahead of the boot that
-      # would quietly change the state this harness exercises; after the flow's
-      # own assertion it cannot reach anything.
-      #
-      # FOURTH FOR THE W5b TIER, AND FOURTH IS A FREE CHOICE — which is worth
-      # stating, so the next reader does not take it for one more constraint.
-      # That tier writes NOTHING outside its own schema: it creates
-      # `cinatra_x2933`, reads and writes exactly one table in it, drops it
-      # again in `afterAll`, and never names a `public.*` relation at all. Of
-      # the other three only W2a leaves anything behind there — the
-      # `public."organization"` row above, deliberately; W5a names no `public.*`
-      # relation either, and W5d writes a user/organization/member trio and
-      # deletes all three in its own `afterAll`. So nothing the W5b tier does
-      # can reach a later step, and nothing an earlier tier leaves is visible to
-      # it: it is safe in either position. It is APPENDED rather than inserted
-      # precisely because it is — the W2a/W5a/W5d order above was measured as it
-      # stands, and adding a step after the last of them is the one placement
-      # that cannot have changed it. What it DOES share with the three is the
-      # paragraph above: it writes to the database the dev runtime boots
-      # against, so it stays after the flow's own assertion.
-      #
-      # `!cancelled()` so a RED e2e above does not hide a red tier: the tiers
-      # still run and report on their own, and the job is red for whichever
-      # failed. The docs-only skip is unchanged.
-      #
-      # `shell: bash` IS LOAD-BEARING and stays even though this job now names
+      # `shell: bash` IS LOAD-BEARING and stays even though this job names
       # `ubuntu-latest` directly rather than a routing class. A static reader has
       # to be able to see the shell these steps run under, and an expression can
       # resolve to anything — so the reader refuses to credit a step that leaves
       # the shell implicit. `scripts/audit/ci-pinned-tests-exist.mjs` is exactly
-      # such a reader, and its direction 4 is what keeps these four steps from
-      # being quietly deleted; without this line it reports the tiers as run by
-      # nobody the moment the job goes back to a class.
-      # Explicit `bash` is `bash -eo pipefail`, which is STRICTER than the
-      # implicit `bash -e` the steps around them get — and identical for these,
-      # which run one command each and contain no pipeline.
+      # such a reader, and its direction 4 is what keeps these steps from being
+      # quietly deleted; without this line it reports the tiers as run by nobody
+      # the moment the job goes back to a class. Explicit `bash` is
+      # `bash -eo pipefail`, which is STRICTER than the implicit `bash -e` — and
+      # identical for these, which run one command each and contain no pipeline.
       #
       # Each tier gets its OWN vitest invocation — its own process, so one tier's
       # pool and schema lifecycle never touch the next. Same convention as the
@@ -4207,6 +4336,180 @@ jobs:
         shell: bash
         run: pnpm test:lifecycle-moment
 
+      # cinatra#3031 (epic #3023 W7). Same reasoning as the tier above: this
+      # tier's three suites need the postgres:18 this job runs, because
+      # everything W7 claims is a claim about what the DATABASE does — a
+      # declared table under the extension's prefix, a migration touching
+      # another table refused by the server itself, a role that reaches its own
+      # rows and nothing else, and a keyset cursor that neither drops nor
+      # repeats a row. A tier of this shape joins CI only when somebody adds a
+      # step, so here it is, next to its siblings, watched by direction 4 of
+      # scripts/audit/ci-pinned-tests-exist.mjs.
+      - name: Extension tables, data tool and artifact reads — real-DB tier (cinatra#3031, W7)
+        if: ${{ !cancelled() && needs.detect.outputs.skip_runtime != 'true' }}
+        shell: bash
+        run: pnpm test:extension-tables
+
+  # cinatra#3874 — the second of the two tier jobs; see the first.
+  chat-hitl-db-tiers-object:
+    name: Chat-HITL real-DB tiers (object contract and the others)
+    needs: detect
+    if: ${{ !cancelled() }}
+    # HOSTED, not the E2E class: these tiers ran as steps of the hosted-pinned
+    # held-turn job and have been measured only there. Splitting them out is
+    # not a routing change.
+    runs-on: ubuntu-latest
+    # The longest tier phase of either job on six green runs of 2027-01-01 was
+    # 13.1 minutes, beside about one minute of set-up.
+    timeout-minutes: 30
+    services:
+      # Conditional images, the required-check idiom this workflow already uses:
+      # a docs-only run must reach its green stub without provisioning sidecars.
+      postgres:
+        image: ${{ needs.detect.result == 'success' && needs.detect.outputs.skip_runtime != 'true' && 'postgres:18' || '' }}
+        credentials:
+          username: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME || '' }}
+          password: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_TOKEN || '' }}
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+        ports:
+          # Loopback address, no host port: Docker picks a RANDOM free
+          # host port, read back from `job.services.postgres.ports` in this
+          # job's first step, so two jobs holding a postgres on ONE
+          # self-hosted machine never race for 5432 (cinatra#3267).
+          - "127.0.0.1::5432"
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: ${{ needs.detect.result == 'success' && needs.detect.outputs.skip_runtime != 'true' && 'redis:8' || '' }}
+        credentials:
+          username: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME || '' }}
+          password: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_TOKEN || '' }}
+        ports:
+          # Loopback address, no host port: Docker picks a RANDOM free
+          # host port, read back from `job.services.redis.ports` in this
+          # job's first step, so two jobs holding a redis on ONE
+          # self-hosted machine never race for 6379 (cinatra#3267).
+          - "127.0.0.1::6379"
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      # The environment these tiers had as steps of `chat-hitl-held-turn-e2e`,
+      # variable for variable. No live key and no real credential: every value
+      # is a placeholder for a database and a queue that die with the runner.
+      # `SUPABASE_DB_URL` and `REDIS_URL` are set by the job's first step, from
+      # the RANDOM host ports of this job's service containers (cinatra#3267).
+      SUPABASE_SCHEMA: cinatra
+      BULLMQ_QUEUE_NAME: cinatra-chat-hitl-s9k-jobs
+      BETTER_AUTH_SECRET: chat-hitl-s9k-secret-do-not-use-in-prod-xxxxxxxxxxxxxxxxxxx
+      BETTER_AUTH_URL: http://localhost:3126
+      NEXT_PUBLIC_BETTER_AUTH_URL: http://localhost:3126
+      NEXT_PUBLIC_APP_URL: http://localhost:3126
+      NEXT_PUBLIC_SITE_URL: http://localhost:3126
+      OPENAI_API_KEY: sk-test-placeholder
+      CINATRA_ENCRYPTION_KEY: 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
+      CINATRA_RUNTIME_MODE: development
+      A2A_DEV_BYPASS: "true"
+      CINATRA_E2E_SETUP_BYPASS: "true"
+      CINATRA_SKIP_DEV_PREFLIGHT: "1"
+      # cinatra#3355 - a NARROWING override of the workflow-level cap, at the
+      # scope that owns the reason. This job is `hosted-pinned` in the gate's
+      # inventory: `runs-on: ubuntu-latest` can never reach the shared
+      # self-hosted box the cap exists for - but a workflow-level `env:` is in
+      # scope for the steps of EVERY job in the file and reaches these steps
+      # anyway, and it OVERRIDES what a vitest config declares: vitest 4
+      # resolves `fileParallelism: false` down to one worker and then lets
+      # `VITEST_MAX_WORKERS` overwrite that resolution. The real-DB tiers below
+      # each own ONE shared schema they create and drop, so a second worker
+      # races them against a single database. `1` restores the serial execution
+      # those configs already ask for.
+      # Enforced by scripts/audit/vitest-worker-cap.mjs.
+      VITEST_MAX_WORKERS: "1"
+    steps:
+      - name: Guard — detect must have succeeded
+        if: ${{ needs.detect.result != 'success' }}
+        run: |
+          echo "::error::detect job did not succeed (result=${{ needs.detect.result }}); failing this required check rather than passing it silently."
+          exit 1
+
+      - name: Docs-only stub
+        if: ${{ needs.detect.outputs.skip_runtime == 'true' }}
+        run: echo "Docs-only, draft, or already passed in the merge queue — reporting these real-database tiers as a green stub (the tiers run on code/mixed PRs)."
+
+      # Carries the same skip guard every real step below does: on a
+      # docs-only run the service images are the empty string, no container
+      # starts, and there is no mapped port to read (cinatra#3267).
+      - name: Export the mapped service ports
+        if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+        run: |
+          {
+            echo "SUPABASE_DB_URL=postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres"
+            echo "REDIS_URL=redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}"
+          } >> "$GITHUB_ENV"
+
+      - id: checkout
+        if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
+      - name: Check out again (the first try did not finish)
+        if: ${{ (needs.detect.outputs.skip_runtime != 'true') && steps.checkout.outcome != 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4
+
+      - name: Set up pnpm
+        if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      # The same companion clone as the held-turn job, which these tiers ran in:
+      # the app's module graph resolves extensions from these checkouts.
+      - name: Clone companion extension repos
+        if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+        uses: ./.github/actions/clone-extensions
+
+      - name: Install dependencies
+        if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+        run: pnpm install --frozen-lockfile
+
+      - name: Provision Better Auth tables (public schema)
+        if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+        # The store DDL these tiers replay carries foreign keys into these
+        # Better-Auth-owned `public.*` tables; each tier builds its own schema.
+        run: node scripts/apply-public-schema.mjs
+
+      # The other real-database tiers, by the rules written at the tier steps of
+      # `chat-hitl-db-tiers-moment` above: each tier its own vitest invocation,
+      # `shell: bash` explicit so that
+      # `scripts/audit/ci-pinned-tests-exist.mjs` can credit the step,
+      # `!cancelled()` so a red tier does not hide the next one, and wired on
+      # arrival, because a root config that no workflow invokes runs NOWHERE
+      # (direction 4 of that gate holds exactly that; it held the W5b tier when
+      # it landed unwired, and it joined as the fourth step).
+      #
+      # These tiers run against a database the lifecycle-moment tier never
+      # touched, so none of them finds the row it leaves behind in `public`.
+      #
+      # THE W5b TIER ASKS FOR LESS THAN THE OTHERS of cinatra#2936. It imports no
+      # product module at all — it opens a `pg` pool and speaks SQL — so it wants
+      # no BETTER_AUTH_SECRET, no Redis, no runtime mode and no scripted
+      # provider, and it builds the one table it measures itself (the
+      # bootstrap's own shape for `agent_run_messages`, minus the `agent_runs`
+      # foreign key). It writes nothing outside its own schema.
       - name: Lent-action grant ledger — real-DB tier (cinatra#2932, W5a)
         if: ${{ !cancelled() && needs.detect.outputs.skip_runtime != 'true' }}
         shell: bash
@@ -4246,9 +4549,8 @@ jobs:
       # (enabler 0.10) needs a real Postgres to prove anything: its whole subject
       # is that the substrate agrees about the (organization, artifact,
       # representation-revision) tuple, the form filter and the pinned
-      # configuration record. Wired here on arrival, in the same job and by the
-      # same convention as the four tiers above, so it cannot join the class of
-      # root tiers that run nowhere.
+      # configuration record. Wired on arrival, by the same convention as the
+      # tiers above, so it cannot join the class of root tiers that run nowhere.
       - name: Non-file revision reader — real-DB tier (cinatra#3027, lifecycle-c W3)
         if: ${{ !cancelled() && needs.detect.outputs.skip_runtime != 'true' }}
         shell: bash
@@ -4265,20 +4567,6 @@ jobs:
         if: ${{ !cancelled() && needs.detect.outputs.skip_runtime != 'true' }}
         shell: bash
         run: pnpm test:lifecycle-c-w2
-
-      # cinatra#3031 (epic #3023 W7). Same reasoning as the four tiers above,
-      # and the same harness: this tier's three suites need the postgres:18 this
-      # job already runs, because everything W7 claims is a claim about what the
-      # DATABASE does — a declared table under the extension's prefix, a
-      # migration touching another table refused by the server itself, a role
-      # that reaches its own rows and nothing else, and a keyset cursor that
-      # neither drops nor repeats a row. A tier of this shape joins CI only when
-      # somebody adds a step, so here it is, next to its siblings, watched by
-      # direction 4 of scripts/audit/ci-pinned-tests-exist.mjs.
-      - name: Extension tables, data tool and artifact reads — real-DB tier (cinatra#3031, W7)
-        if: ${{ !cancelled() && needs.detect.outputs.skip_runtime != 'true' }}
-        shell: bash
-        run: pnpm test:extension-tables
 
       # cinatra#3028 (lifecycle-c W4) — the object-backed contract (enabler 0.13)
       # and the typed promotion road (enabler 0.14) against a real database. The
@@ -4330,7 +4618,7 @@ jobs:
         run: pnpm test:lifecycle-c-w8
 
       # cinatra#3052 — the widget schedule grant's own real-DB tier, wired in
-      # the SAME change that adds it, beside the four tiers above and for the
+      # the SAME change that adds it, beside the tiers above and for the
       # reason the block above records: a root config that no workflow invokes
       # runs NOWHERE, and `scripts/audit/ci-pinned-tests-exist.mjs` direction 4
       # holds exactly that. This tier measures the chain from a consumed widget
@@ -4357,56 +4645,6 @@ jobs:
         shell: bash
         run: pnpm test:typed-schedule-adjust
 
-      # cinatra#2936 (epic #2926 W6). Plan (B) section 6, Conformance, verbatim:
-      # "The lifecycle-screens epic's own gates — the one-card gate, the
-      # host-parity ratchet, the held-turn card contract — stay green through
-      # every wave." Two of those three were watched by CI. The ONE-CARD GATE
-      # was not: a search of this directory for the gate's name returned NOTHING
-      # on main, so `scripts/audit/chat-hitl-one-card-gate.mjs` — this epic's
-      # done-check, that every lifecycle card kind is drawn by a named owner and
-      # every mount host-declared — could go red and no check would move. It
-      # stayed unwired for a reason that has since expired: it exited 1 while
-      # `trigger_schedule_proposal` was an undrawn placeholder, and wiring a red
-      # gate would have reddened every pull request in the repository over a
-      # known gap. cinatra#3014 drew that fifth card and the gate went green,
-      # which is what this step now holds.
-      #
-      # HERE, for the same reason the four tiers above are here: this job is
-      # already a `build` prerequisite, so the gate becomes a merge gate through
-      # a required context that already exists — NO branch-protection change and
-      # NO new required context. The gate is a pure static read of the tracked
-      # tree (it imports nothing from a dependency and touches no service), so it
-      # asks NOTHING of this job: no database, no Redis, no runtime mode, no
-      # placeholder of any kind. That is why it can join as one more step rather
-      # than as a job with a checkout and an install of its own.
-      #
-      # LAST, AND LAST IS A FREE CHOICE — said plainly so the next reader does
-      # not take it for one more ordering constraint. The gate READS files and
-      # writes nothing: no database, no schema, no file in the workspace. It can
-      # neither disturb an earlier step nor be disturbed by one. It is APPENDED
-      # rather than inserted precisely because it is free: the four tiers above
-      # were measured in the order they stand, and adding a step after the last
-      # of them is the one placement that cannot have changed that.
-      #
-      # BARE FIRST, and the bare run is the one that gates. The done-check is
-      # the gate with no argument: exit 0 iff green. `--audit` is a WEAKER,
-      # different question ("no NEW false claim") and would not hold the clause
-      # on its own; it is run after, for its one-line kinds count in the log, and
-      # under `set -e` it can only add a red, never mask one.
-      #
-      # `shell: bash` and `!cancelled()` are the siblings' and load-bearing for
-      # the same two reasons stated at the tiers above: the shell stays explicit
-      # so a static reader can credit the step whatever this job's `runs-on:`
-      # resolves to — and `scripts/audit/ci-pinned-tests-exist.mjs` is exactly
-      # such a reader, its direction 5 being what keeps THIS step from being
-      # quietly deleted — and a red e2e above must not hide a red gate.
-      - name: One-card gate — every lifecycle card kind drawn by a named owner (cinatra#2936, W6)
-        if: ${{ !cancelled() && needs.detect.outputs.skip_runtime != 'true' }}
-        shell: bash
-        run: |
-          node scripts/audit/chat-hitl-one-card-gate.mjs
-          node scripts/audit/chat-hitl-one-card-gate.mjs --audit
-
       # cinatra#3089 (lifecycle-d W1), acceptance item 5 - the email fan-out
       # cutover is forward-only. A fixture schema holds the raw body rows, the
       # recipient rows and the associations a send wrote before the cutover;
@@ -4417,10 +4655,8 @@ jobs:
       # convention as the real-DB tiers above, so it cannot join the class of
       # root tiers that run nowhere.
       #
-      # APPENDED, after the one-card gate, for the reason that gate records:
-      # adding a step after the last one is the one placement that cannot have
-      # changed the measured order of the steps above. The tier creates a schema
-      # under a name it draws for the run
+      # LAST in its job. The tier creates a schema under a name it draws for
+      # the run
       # (`cinatra_test_email_fanout_history_3089_<pid>_<random>`) and at its end
       # drops that schema without `CASCADE`, keeping it, and failing, when
       # pg_depend shows an object outside it that depends on one inside it (a
@@ -4746,6 +4982,9 @@ jobs:
   # Gating it from this fan-in rather than from `image` keeps the
   # un-serialized image build off its critical path while still making the
   # flow a merge gate WITHOUT adding a branch-protection context.
+  # `chat-hitl-db-tiers-moment` and `chat-hitl-db-tiers-object` (cinatra#3874)
+  # are coupled on the same footing: they carry the real-database tiers that ran
+  # as steps of the held-turn job.
   # `steps-browser` (cinatra#3750) is coupled on the same footing: the only job
   # that runs the step tests in a real browser, required whenever detect
   # selects it (a pull request that changes tests/e2e/steps/), and an explicit
@@ -4754,7 +4993,7 @@ jobs:
   # skip GitHub would count as satisfied; docs-only/draft PRs (detect skip) skip
   # it exactly as the old `build` did.
   build:
-    needs: [detect, image, test, skills-unit, a2a-unit, execution-plane-unit, package-unit-suites, hosted-mcp-wire-gate, chat-hitl-held-turn-e2e, steps-browser]
+    needs: [detect, image, test, skills-unit, a2a-unit, execution-plane-unit, package-unit-suites, hosted-mcp-wire-gate, chat-hitl-held-turn-e2e, chat-hitl-db-tiers-moment, chat-hitl-db-tiers-object, steps-browser]
     if: ${{ always() }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
     permissions:
@@ -6141,7 +6380,7 @@ jobs:
   # ports (cinatra#3267); no step starts a server or a step-run container, and
   # the prune writes its record to this job's own $RUNNER_TEMP, so no fixed
   # port, name or path is shared with a job on the same machine. The job-level
-  # `env:` is the one `chat-hitl-held-turn-e2e` gives most of these tiers
+  # `env:` is the one the `chat-hitl-db-tiers-*` jobs give most of these tiers
   # today, its VITEST_MAX_WORKERS "1" included (the tier configs declare
   # `fileParallelism: false`, which a larger worker cap overrides). Its URLs
   # name no server this job starts.
@@ -6265,8 +6504,8 @@ jobs:
         run: node scripts/extensions/generate-extension-manifest.mjs
 
       # The Better Auth tables the store DDL these tiers replay carries foreign
-      # keys into, as in `chat-hitl-held-turn-e2e`; each tier builds its own
-      # schema.
+      # keys into, as in the `chat-hitl-db-tiers-*` jobs; each tier builds its
+      # own schema.
       - name: Provision Better Auth tables (public schema)
         run: node scripts/apply-public-schema.mjs
 
