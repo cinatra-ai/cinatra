@@ -10,6 +10,7 @@ import { finishedPackageFindings } from "./finished-package.mjs";
 import { packageTree } from "./package-files.mjs";
 import {
   AGENT_FLOW_RULES,
+  INPUT_STEP_RULES,
   AGENT_MANIFEST_RULES,
   CONNECTOR_WORK_RULES,
   FINISHED_PACKAGE_RULES,
@@ -35,6 +36,7 @@ import {
   sharingPanelsImportFindings,
   uiImportFindings,
 } from "./conformance-rules.mjs";
+import { PINNED_MODEL_FACTS } from "./model-provider-facts.mjs";
 
 export { builtInRules } from "./constants.mjs";
 export { FILE_LIST_LIMITS, FILE_LIST_RULES, fileListFindings, isPlainPath } from "./list-limits.mjs";
@@ -53,11 +55,12 @@ export const RULES_BY_PART = Object.freeze({
   manifestValues: Object.freeze([...Object.values(MANIFEST_VALUE_RULES), ...Object.values(AGENT_MANIFEST_RULES)]),
   hostPeerImport: Object.freeze([MANIFEST_SHAPE_RULES.hostPeerValueImport]),
   sdkCopy: Object.freeze([MANIFEST_SHAPE_RULES.sdkCopy]),
-  agentFlow: Object.freeze([...Object.values(AGENT_FLOW_RULES), ...Object.values(LLM_NEED_RULES)]),
+  agentFlow: Object.freeze([...Object.values(AGENT_FLOW_RULES), ...Object.values(INPUT_STEP_RULES), ...Object.values(LLM_NEED_RULES)]),
   finished: Object.freeze(Object.values(FINISHED_PACKAGE_RULES)),
 });
 
-const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+/** A JSON object: what the check takes for a readable package.json. */
+export const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const outside = (name) => (rel) => !rel.split("/").includes(name);
 
 /**
@@ -116,7 +119,7 @@ export function packageFindings(tree, pkg, { rules = builtInRules(), unusedRules
     ...ifUsed("hostPeerImport", () => hostPeerValueImportFindings(pkg, regular, readText)),
     ...ifUsed("sdkCopy", () => sdkCopyFindings(pkg, tree.paths)),
     ...sharingPanelsImportFindings(pkg, read, readText, SHARING_PANELS_SPECIFIERS),
-    ...checkMoreRoleRules(pkg, read, readText, stepReading),
+    ...checkMoreRoleRules(pkg, read, readText, stepReading, PINNED_MODEL_FACTS),
     ...programFileInAgentFindings(pkg, (typeof shipped === "function" ? shipped() : shipped).map((rel) => ({ rel, link: false }))),
     ...ifUsed("agentFlow", () => agentFlowFindings(pkg, regular, readText, rules)),
     ...(finished ? ifUsed("finished", () => finishedPackageFindings(pkg, tree.paths)) : []),

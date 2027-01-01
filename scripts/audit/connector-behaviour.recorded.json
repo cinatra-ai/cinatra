@@ -14,6 +14,236 @@
     "extension_access_policy.resource_id": "The policy carries the random ID of its connection.",
     "notifications.id": "Each notification gets a random ID."
   },
+  "installed": {
+    "@cinatra-ai/a2a-server-connector": {
+      "access scope": {
+        "default": "admin"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/anthropic-connector": {
+      "access scope": {
+        "only": "admin"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/apify-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/apollo-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {
+        "@cinatra-ai/apollo-prospecting-agent": "required",
+        "@cinatra-ai/company-discovery-agent": "optional",
+        "@cinatra-ai/contact-discovery-agent": "optional"
+      }
+    },
+    "@cinatra-ai/blog-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/crm-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {
+        "@cinatra-ai/apollo-prospecting-agent": "required",
+        "@cinatra-ai/company-discovery-agent": "required",
+        "@cinatra-ai/contact-discovery-agent": "required",
+        "@cinatra-ai/email-outreach-agent": "required",
+        "@cinatra-ai/email-recipient-selection-agent": "required",
+        "@cinatra-ai/list-curator-agent": "required",
+        "@cinatra-ai/twenty-connector": "required"
+      }
+    },
+    "@cinatra-ai/drupal-assistant-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/drupal-mcp-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {
+        "@cinatra-ai/drupal-agent": "required"
+      }
+    },
+    "@cinatra-ai/email-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {
+        "@cinatra-ai/email-delivery-agent": "required",
+        "@cinatra-ai/email-outreach-agent": "required",
+        "@cinatra-ai/email-test-delivery-agent": "required",
+        "@cinatra-ai/resend-connector": "required"
+      }
+    },
+    "@cinatra-ai/gemini-connector": {
+      "access scope": {
+        "only": "admin"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/github-connector": {
+      "access scope": {
+        "default": "admin"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/gmail-connector": {
+      "access scope": {
+        "default": "user"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/google-appointment-schedules-connector": {
+      "access scope": {
+        "default": "user"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/google-calendar-connector": {
+      "access scope": {
+        "default": "user"
+      },
+      "needed by": {
+        "@cinatra-ai/google-appointment-schedules-connector": "required"
+      }
+    },
+    "@cinatra-ai/google-oauth-connector": {
+      "access scope": {
+        "default": "admin"
+      },
+      "needed by": {
+        "@cinatra-ai/gmail-connector": "required"
+      }
+    },
+    "@cinatra-ai/linkedin-connector": {
+      "access scope": {
+        "default": "user"
+      },
+      "needed by": {
+        "@cinatra-ai/blog-linkedin-publish-agent": "required"
+      }
+    },
+    "@cinatra-ai/linkedin-oauth-connector": {
+      "access scope": {
+        "default": "admin"
+      },
+      "needed by": {
+        "@cinatra-ai/linkedin-connector": "required"
+      }
+    },
+    "@cinatra-ai/llm-provider-price-list-connector": {
+      "access scope": {
+        "default": "admin"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/mcp-client-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/mcp-server-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/media-feeds-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {
+        "@cinatra-ai/media-feed-lister-agent": "required"
+      }
+    },
+    "@cinatra-ai/nango-connector": {
+      "access scope": {
+        "only": "admin"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/openai-connector": {
+      "access scope": {
+        "only": "admin"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/plane-connector": {
+      "access scope": {
+        "only": "admin"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/resend-connector": {
+      "access scope": {
+        "only": "admin"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/social-media-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {
+        "@cinatra-ai/linkedin-connector": "required"
+      }
+    },
+    "@cinatra-ai/tailscale-connector": {
+      "access scope": {
+        "default": "admin"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/twenty-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/wordpress-assistant-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/wordpress-mcp-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {
+        "@cinatra-ai/blog-wordpress-publish-agent": "required",
+        "@cinatra-ai/wordpress-agent": "required"
+      }
+    },
+    "@cinatra-ai/youtube-connector": {
+      "access scope": {
+        "default": "user"
+      },
+      "needed by": {}
+    }
+  },
+  "nothing to save": {
+    "@cinatra-ai/blog-connector": "It hands calls on to the blog systems that are connected, and stores no settings of its own.",
+    "@cinatra-ai/crm-connector": "It hands calls on to the CRM that is connected, and stores no settings of its own.",
+    "@cinatra-ai/llm-provider-price-list-connector": "It reads a public price list, which needs no key and no settings.",
+    "@cinatra-ai/media-feeds-connector": "It reads feeds, for YouTube with the connection of the YouTube connector, and stores no settings of its own.",
+    "@cinatra-ai/resend-connector": "It takes its key from the environment. Its function that saves settings is called by nothing in the product.",
+    "@cinatra-ai/social-media-connector": "It hands calls on to the social media systems that are connected, and stores no settings of its own."
+  },
   "connectors": {
     "@cinatra-ai/apify-connector": {
       "administrator": {

@@ -61,7 +61,7 @@ vi.mock("@cinatra-ai/agents/review-gate-states", () => ({
 import { encodeLifecycleGateRef, encodePublishDecisionIslandRef } from "@/lib/lifecycle/lifecycle-card-ref";
 import ReviewTargetIslandPage from "../page";
 
-const ROW = { runId: "run-1", decisionId: "dec-1", input: "reviewTargets" };
+const ROW = { runId: "run-1", decisionId: "dec-1", input: "reviewTargets", versions: "shown-revisions" };
 // The publish ref is computed inside the tests (beforeEach), so before the fix this file loads and every test fails
 // on the missing encoder.
 let PUBLISH_REF: string;
@@ -105,7 +105,7 @@ describe("the cookie branch", () => {
     expect(loadReviewGateSurface).not.toHaveBeenCalled();
     expect(loadPublishDecisionIslandSurface).toHaveBeenCalledTimes(1);
     const args = loadPublishDecisionIslandSurface.mock.calls[0][0] as Record<string, unknown>;
-    expect(args).toMatchObject({ runId: "run-1", decisionId: "dec-1", input: "reviewTargets", actorCtx: ACTOR });
+    expect(args).toMatchObject({ runId: "run-1", decisionId: "dec-1", input: "reviewTargets", versions: "shown-revisions", actorCtx: ACTOR });
     // The cookie reader's own roads, as a gate's cookie reader gets them.
     expect(Object.keys((args.roads as object) ?? {}).sort()).toEqual(["dataRoad", "recordLiveAddress"]);
     expect(isEmptyIsland(el)).toBe(false);
@@ -152,7 +152,7 @@ describe("the credential branch", () => {
       actorCtx: ACTOR,
       runId: "run-1",
       reviewTaskId: "publish-decision:sealed",
-      publishDecision: { decisionId: "dec-1", input: "reviewTargets" },
+      publishDecision: { decisionId: "dec-1", input: "reviewTargets", versions: "shown-revisions" },
       principal: PRINCIPAL,
     });
     const el = await renderIsland(PUBLISH_REF, { ic: CREDENTIAL });
@@ -160,7 +160,7 @@ describe("the credential branch", () => {
     expect(getAuthSession).not.toHaveBeenCalled();
     expect(loadReviewGateSurface).not.toHaveBeenCalled();
     const args = loadPublishDecisionIslandSurface.mock.calls[0][0] as Record<string, unknown>;
-    expect(args).toMatchObject({ runId: "run-1", decisionId: "dec-1", input: "reviewTargets", actorCtx: ACTOR });
+    expect(args).toMatchObject({ runId: "run-1", decisionId: "dec-1", input: "reviewTargets", versions: "shown-revisions", actorCtx: ACTOR });
     // cinatra#4738 round 2: a widget reader holds no cookie, so the session addresses load nothing there. Red at
     // ffe421ea, which names no road for a publish row.
     const roads = args.roads as { byteMinter?: unknown; buildContent?: unknown } | undefined;

@@ -112,8 +112,19 @@ import type { ExtensionHostContext } from "./host-context";
  *   its three types. A connector starts no content edit (cinatra#7789).
  * 2.27.0: added `withConnectionForCurrentCall` on the host connection gate: the
  *   host decides whether the current call may use a saved connection, around
- *   the connector's own read of it (cinatra#7169). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.27.0" as const;
+ *   the connector's own read of it (cinatra#7169).
+ * 2.28.0: added the optional second argument `host` of `generate` and `stream`
+ *   of an LLM adapter. Its `finishToolAnswer` gives the finished parts of a
+ *   tool's answer (cinatra#7758).
+ *
+ * 2.29.0: a tool registration (`HostMcpToolRegistration`) may state `records`,
+ * the field of its result that the host stores as records of an object type an
+ * artifact dependency owns. Additive optional field.
+ *
+ * 2.30.0: added the optional `storeEnvironmentKey` on `LlmProviderSurface`: the
+ *   connector stores a key that the environment supplies, if none is stored yet.
+ *   The host does not call it yet (cinatra#5114). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.30.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.

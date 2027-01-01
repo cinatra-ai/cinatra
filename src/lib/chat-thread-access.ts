@@ -15,10 +15,9 @@
  *   - the authenticated HTTP read route (GET /api/chat/thread/[threadId]):
  *     owner / team, and legacy ownerless rows are PUBLIC. It passes
  *     neither optional param, so its behavior is unchanged.
- *   - the MCP handler surface (packages/chat/src/mcp/handlers.ts get / pause /
- *     resume / send-continuation): additionally honors the tagged-assistant
- *     axis (mirroring chat_thread_list / chat_thread_update visibility) and
- *     denies legacy ownerless rows to non-admins (`legacyOwnerlessPolicy:
+ *   - the assistant's thread tools (src/lib/assistant-mcp.ts, list / get /
+ *     send): additionally honor the assistant a thread is held with as its
+ *     participant, and deny legacy ownerless rows to non-admins (`legacyOwnerlessPolicy:
  *     "deny-non-admin"`), so an unowned legacy thread's full content is not
  *     readable by an arbitrary caller.
  *

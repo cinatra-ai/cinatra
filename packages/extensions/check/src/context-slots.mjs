@@ -334,3 +334,307 @@ export function contextSlotProblemsInFlow(oas) {
   }
   return problems;
 }
+
+// ---------------------------------------------------------------------------
+// Parent-satisfied context slots (plan (C) item 0.29, cinatra#3032): a composite
+// agent declares which of its own slots satisfy which slots of the agents it
+// embeds, one line per child slot, in `metadata.cinatra.parentSatisfiedContextSlots`.
+//
+// A line removes the child's own pause: at run time the child no longer asks, it
+// receives. A line that promises the child something the parent's slot cannot
+// deliver — a kind of artifact the child accepts and the parent does not, more
+// references than the child's bounds admit, another resolution, or a writable
+// reference into a read-only slot — would show up only as a run that quietly
+// worked on the wrong material. So the installation refuses it
+// (src/lib/extension-install-pipeline.ts), and the check of a package says the
+// same (cinatra#7704), both with these functions.
+//
+// "The child receives the pinned revisions the parent's selection finalized" is
+// not judged: no manifest can get it wrong, as the loader hands the parent's
+// finalized selection down as it is.
+// ---------------------------------------------------------------------------
+
+/**
+ * @typedef {string | { artifact?: string, mimeTypes: string[] }} SlotEntry
+ * @typedef {{ slotId: string, acceptedArtifactExtensions: SlotEntry[], selectionMode: "interactive" | "autonomous", resolutionMode: "override" | "accumulate", minItems?: number, maxItems?: number, readableOnly?: boolean }} ContextSlot
+ * @typedef {{ parentSlotId: string, childPackage: string, childSlotId: string }} SlotLine
+ * @typedef {{ packageName: string | null, slots: ContextSlot[], lines?: SlotLine[] }} SlotCarrier
+ * @typedef {{ packageName: string | null, parentSlots: ContextSlot[], lines: SlotLine[], children: SlotCarrier[], carriers?: SlotCarrier[], malformed?: string[] }} SlotComposition
+ */
+
+/** An object that names only a package is that package's name. @param {any} entry @returns {SlotEntry} */
+function readEntry(entry) {
+  if (typeof entry === "string") return entry;
+  const { artifact, mimeTypes } = entry;
+  if (!mimeTypes) return artifact;
+  return { ...(artifact === undefined ? {} : { artifact }), mimeTypes: [...mimeTypes] };
+}
+
+/**
+ * The `contextSlots` an agent's flow declares; `[]` when it declares none. A list
+ * that is wrong is refused: this throws, and the message names the slot.
+ * @param {unknown} oas
+ * @returns {ContextSlot[]}
+ */
+export function readContextSlots(oas) {
+  const slots = /** @type {any} */ (oas)?.metadata?.cinatra?.contextSlots;
+  if (slots === undefined || slots === null) return [];
+  const problem = contextSlotsProblem(slots);
+  if (problem) throw new Error(problem);
+  return /** @type {any[]} */ (slots).map((s) => ({
+    slotId: s.slotId,
+    acceptedArtifactExtensions: s.acceptedArtifactExtensions.map(readEntry),
+    selectionMode: s.selectionMode,
+    resolutionMode: s.resolutionMode,
+    ...(typeof s.minItems === "number" ? { minItems: s.minItems } : {}),
+    ...(typeof s.maxItems === "number" ? { maxItems: s.maxItems } : {}),
+    ...(typeof s.readableOnly === "boolean" ? { readableOnly: s.readableOnly } : {}),
+  }));
+}
+
+const LINE_KEYS = ["parentSlotId", "childPackage", "childSlotId"];
+
+/** @param {any} line @returns {string | null} what is wrong with one line */
+function lineProblem(line) {
+  if (!isObject(line)) return "must be an object";
+  // A key "__proto__" is passed over: the schema this reading replaced did not count it either.
+  const unknown = Object.keys(line).filter((key) => !LINE_KEYS.includes(key) && key !== "__proto__");
+  if (unknown.length > 0) return `has the unknown key ${unknown.join(", ")}`;
+  const missing = LINE_KEYS.find((key) => !isFilledText(line[key]));
+  return missing ? `${missing} must be a text that is not empty` : null;
+}
+
+/**
+ * The lines a flow declares, read strictly: a declaration that is present and
+ * wrong is never "nothing to check".
+ * @param {unknown} oas
+ * @returns {{ ok: true, lines: SlotLine[] } | { ok: false, error: string }}
+ */
+export function readParentSlotLines(oas) {
+  const lines = /** @type {any} */ (oas)?.metadata?.cinatra?.parentSatisfiedContextSlots;
+  if (lines === undefined || lines === null) return { ok: true, lines: [] };
+  const wrong = (problem) => /** @type {const} */ ({ ok: false, error: `parentSatisfiedContextSlots is malformed: ${problem}` });
+  if (!Array.isArray(lines)) return wrong("it must be a list");
+  for (const [index, line] of lines.entries()) {
+    const problem = lineProblem(line);
+    if (problem) return wrong(`line number ${index + 1}: ${problem}`);
+  }
+  return { ok: true, lines: lines.map(({ parentSlotId, childPackage, childSlotId }) => ({ parentSlotId, childPackage, childSlotId })) };
+}
+
+/**
+ * Read a composed agent document into the shape the fit check reads. The composite
+ * agent is the root flow; the agents it embeds are the nested flows the document
+ * carries, each naming its own package — the traversal the loader makes when it
+ * decides where to inject.
+ * @param {unknown} oas
+ * @returns {SlotComposition}
+ */
+export function readContextSlotComposition(oas) {
+  if (!isObject(oas)) return { packageName: null, parentSlots: [], lines: [], children: [] };
+  const root = /** @type {any} */ (oas);
+  /** @type {SlotCarrier[]} */
+  const children = [];
+  /** @type {SlotCarrier[]} */
+  const carriers = [];
+  /** @type {string[]} */
+  const malformed = [];
+
+  // A slot list that is wrong is a conflict of its own, never "no slots".
+  const slotsOf = (flow, owner) => {
+    try {
+      return readContextSlots(flow);
+    } catch (err) {
+      malformed.push(`${owner}: ${err instanceof Error ? err.message : String(err)}`);
+      return [];
+    }
+  };
+
+  const index = flowIndex(root);
+  // A flow's slots are owned as the loader's injection resolves it: by its own name and the name of each component
+  // that holds it by name. Two different names are a conflict where a line has to name one.
+  /** @type {string[]} */
+  const ambiguous = [];
+  const packageNameOf = (component) => {
+    const value = component?.metadata?.cinatra?.packageName;
+    return typeof value === "string" && value.length > 0 ? value : null;
+  };
+  const ownerOf = (flow) => {
+    const own = packageNameOf(flow);
+    const names = new Set([own, ...(index.referrers.get(flow) ?? []).map(packageNameOf)].filter((n) => n !== null));
+    const name = own ?? (names.size === 1 ? [...names][0] : null);
+    const problem = names.size > 1 ? `ambiguous owner package for declared contextSlots: ${[...names].sort().join(", ")}` : null;
+    return { name, problem };
+  };
+
+  // The flows the loader reads, from the one reading the package check asks too.
+  for (const record of index.flows.slice(1)) {
+    const { name, problem } = ownerOf(record);
+    const slots = slotsOf(record, name ?? "an embedded agent");
+    const read = readParentSlotLines(record);
+    if (read.ok === false) malformed.push(`${name ?? "an embedded agent"}: ${read.error}`);
+    const lines = read.ok === true ? read.lines : [];
+    if (slots.length > 0 && problem) ambiguous.push(problem);
+    if (slots.length > 0) children.push({ packageName: name, slots, lines });
+    if (slots.length > 0 || lines.length > 0) carriers.push({ packageName: name, slots, lines });
+  }
+
+  const { name, problem } = ownerOf(root);
+  const rootSlots = slotsOf(root, name ?? "this agent");
+  const rootRead = readParentSlotLines(root);
+  if (rootRead.ok === false) malformed.push(`${name ?? "this agent"}: ${rootRead.error}`);
+  const rootLines = rootRead.ok === true ? rootRead.lines : [];
+  if (rootSlots.length > 0 && problem) ambiguous.push(problem);
+  if ([rootLines, ...carriers.map((c) => c.lines ?? [])].some((lines) => lines.length > 0)) malformed.push(...ambiguous);
+  return {
+    packageName: name,
+    parentSlots: rootSlots,
+    lines: rootLines,
+    children,
+    carriers: [{ packageName: name, slots: rootSlots, lines: rootLines }, ...carriers],
+    malformed,
+  };
+}
+
+/** @param {SlotLine} line */
+function describeLine(line) {
+  return `"${line.parentSlotId}" -> ${line.childPackage} "${line.childSlotId}"`;
+}
+
+/** The bounds a slot admits, with the schema's own defaults made explicit. @param {ContextSlot} slot */
+function bounds(slot) {
+  return {
+    min: typeof slot.minItems === "number" ? slot.minItems : 0,
+    max: typeof slot.maxItems === "number" ? slot.maxItems : Number.POSITIVE_INFINITY,
+  };
+}
+
+/**
+ * Check every declared line against the children's own slots. A composition with
+ * no lines fits by definition: a child with no line keeps its own pause, and a
+ * child with no slot receives nothing.
+ * @param {SlotComposition} composition
+ * @returns {{ compatible: true } | { compatible: false, conflicts: string[] }}
+ */
+export function checkParentSatisfiedContextSlots(composition) {
+  /** @type {string[]} */
+  const conflicts = [...(composition.malformed ?? [])];
+
+  // Every declaration carrier, not only the root (the loader reads the lines off every carrier and enforces them at
+  // mount). A composition handed in without a carrier list is read as the single root carrier it used to be.
+  const carriers = composition.carriers ?? [
+    { packageName: composition.packageName, slots: composition.parentSlots, lines: composition.lines },
+    ...composition.children,
+  ];
+  const declaring = carriers.filter((c) => (c.lines ?? []).length > 0);
+  if (declaring.length === 0 && conflicts.length === 0) return { compatible: true };
+
+  for (const carrier of declaring) checkOneCarrier(carrier, carriers, composition, conflicts);
+
+  return conflicts.length === 0 ? { compatible: true } : { compatible: false, conflicts };
+}
+
+/**
+ * One carrier's lines against the agents that carrier embeds.
+ * @param {SlotCarrier} carrier
+ * @param {SlotCarrier[]} carriers
+ * @param {SlotComposition} composition
+ * @param {string[]} conflicts
+ */
+function checkOneCarrier(carrier, carriers, composition, conflicts) {
+  const parentBySlot = new Map(carrier.slots.map((s) => [s.slotId, s]));
+  /** @type {Map<string, ContextSlot[]>} */
+  const childrenByPackage = new Map();
+  const embedded = composition.carriers === undefined ? composition.children : carriers.filter((c) => c !== carrier);
+  for (const child of embedded) {
+    if (child.packageName === null) continue;
+    const existing = childrenByPackage.get(child.packageName) ?? [];
+    childrenByPackage.set(child.packageName, [...existing, ...child.slots]);
+  }
+
+  // One line per child slot (item 0.29). Two lines for one child slot are two
+  // answers to "which pick does this child receive".
+  const seen = new Set();
+  for (const line of carrier.lines ?? []) {
+    const key = `${line.childPackage} ${line.childSlotId}`;
+    if (seen.has(key)) {
+      conflicts.push(`${describeLine(line)}: declared twice — one line per child slot, or the child ` + "receives two answers to one question");
+      continue;
+    }
+    seen.add(key);
+
+    const parent = parentBySlot.get(line.parentSlotId);
+    if (!parent) {
+      conflicts.push(`${describeLine(line)}: this agent declares no context slot "${line.parentSlotId}" ` + "— a slot cannot satisfy a child with a pick it never makes");
+      continue;
+    }
+    const childSlots = childrenByPackage.get(line.childPackage);
+    if (!childSlots) {
+      conflicts.push(`${describeLine(line)}: this agent embeds no agent "${line.childPackage}" that ` + "declares context slots");
+      continue;
+    }
+    // Two agents that fit: the line does not say which one gets the pick. The same sentence as the loader's.
+    const targets = embedded.filter((c) => c.packageName === line.childPackage && c.slots.some((s) => s.slotId === line.childSlotId)).length;
+    if (targets > 1) {
+      conflicts.push(
+        `${describeLine(line)}: ${targets} different embedded agents declare ${line.childPackage} slot ` +
+          `"${line.childSlotId}", so the line does not say which one receives the pick. Embed one of them.`,
+      );
+      continue;
+    }
+    const child = childSlots.find((s) => s.slotId === line.childSlotId);
+    if (!child) {
+      conflicts.push(`${describeLine(line)}: ${line.childPackage} declares no context slot ` + `"${line.childSlotId}"`);
+      continue;
+    }
+
+    // "the parent slot accepts every extension the child slot accepts"
+    const show = (entries) => entries.map((e) => (typeof e === "string" ? e : JSON.stringify(e))).join(", ");
+    const missingIn = (other, own) => {
+      const known = new Set(other.acceptedArtifactExtensions.map(contextSlotEntryKey));
+      return own.acceptedArtifactExtensions.filter((e) => !known.has(contextSlotEntryKey(e)));
+    };
+    const unaccepted = missingIn(parent, child);
+    // The parent's pick is handed down as it is, and with a file form it could be a file the child does not take. Which
+    // form covers which is not compared here: with one in either list, the two have to name the same entries.
+    const withForms = [parent, child].some((slot) => slot.acceptedArtifactExtensions.some((e) => typeof e !== "string"));
+    if (withForms && (unaccepted.length > 0 || missingIn(child, parent).length > 0)) {
+      conflicts.push(
+        `${describeLine(line)}: this agent's slot accepts [${show(parent.acceptedArtifactExtensions)}] and the child's ` +
+          `[${show(child.acceptedArtifactExtensions)}] — with a file form in one of them, both must name the same entries`,
+      );
+    } else if (unaccepted.length > 0) {
+      conflicts.push(
+        `${describeLine(line)}: the child accepts [${show(unaccepted)}], which this ` +
+          `agent's slot does not (it accepts [${show(parent.acceptedArtifactExtensions)}]) ` +
+          "— it could hand down nothing for those",
+      );
+    }
+
+    // "its cardinality fits the child's bounds"
+    const p = bounds(parent);
+    const c = bounds(child);
+    if (p.min < c.min || p.max > c.max) {
+      const count = (n) => (Number.isFinite(n) ? String(n) : "unbounded");
+      conflicts.push(
+        `${describeLine(line)}: this agent's slot selects ${count(p.min)}..${count(p.max)} ` +
+          `references and the child admits ${count(c.min)}..${count(c.max)} — a pick outside ` +
+          "the child's bounds could be handed down",
+      );
+    }
+
+    // "the resolution mode matches"
+    if (parent.resolutionMode !== child.resolutionMode) {
+      conflicts.push(
+        `${describeLine(line)}: this agent's slot resolves "${parent.resolutionMode}" and the ` +
+          `child expects "${child.resolutionMode}" — the child would read a differently ` +
+          "ordered set from the one it was written for",
+      );
+    }
+
+    // "a read-only child slot receives read-only references"
+    if (child.readableOnly === true && parent.readableOnly !== true) {
+      conflicts.push(`${describeLine(line)}: the child's slot is read-only and this agent's slot is not ` + "— a writable reference may not be handed into a read-only slot");
+    }
+  }
+}

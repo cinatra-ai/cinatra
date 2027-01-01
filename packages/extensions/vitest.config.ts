@@ -124,10 +124,22 @@ export default defineConfig({
         __dirname,
         "../../src/lib/marketplace-credentials.ts",
       ),
+      // @/lib/marketplace-answer-fields — the reading of the time and the page
+      // address in a marketplace answer, value-imported by the section model.
+      "@/lib/marketplace-answer-fields": path.join(
+        __dirname,
+        "../../src/lib/marketplace-answer-fields.ts",
+      ),
       "@/lib/marketplace-submit-failure": path.join(
         __dirname,
         "../../src/lib/marketplace-submit-failure.ts",
       ),
+      // The check of an archive that marketplace-submit.ts shares with an installation,
+      // and what its module imports.
+      "@/lib/extension-materialization-plan-executor": path.join(__dirname, "../../src/lib/extension-materialization-plan-executor.ts"),
+      "@/lib/extension-materialization-plan-core": path.join(__dirname, "../../src/lib/extension-materialization-plan-core.ts"),
+      "@/lib/extension-package-store-core": path.join(__dirname, "../../src/lib/extension-package-store-core.ts"),
+      "@/lib/fs-safety": path.join(__dirname, "../../src/lib/fs-safety.ts"),
       // @/lib/marketplace-submit-notices — the bounded notices of a submission
       // answer, value-imported by marketplace-submit.ts (cinatra#7122).
       "@/lib/marketplace-submit-notices": path.join(

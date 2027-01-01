@@ -25,6 +25,12 @@ const readSkillAutosaveUserPref = vi.fn((_userId?: string) => ({
   chatCaptureEnabled: null as boolean | null,
 }));
 
+/** Both values with one awaited read (cinatra#9008). */
+const readSkillAutosaveForUser = vi.fn(async (userId: string) => ({
+  config: readSkillAutosaveConfig(),
+  userPref: readSkillAutosaveUserPref(userId),
+}));
+
 vi.mock("@/lib/auth-session", () => ({
   getActorContext: () => getActorContext(),
 }));
@@ -32,6 +38,7 @@ vi.mock("@/lib/skill-autosave", () => ({
   readSkillAutosaveConfig: () => readSkillAutosaveConfig(),
   writeSkillAutosaveConfig: (...a: unknown[]) => writeSkillAutosaveConfig(...a),
   readSkillAutosaveUserPref: (...a: unknown[]) => readSkillAutosaveUserPref(...(a as [string])),
+  readSkillAutosaveForUser: (userId: string) => readSkillAutosaveForUser(userId),
   writeSkillAutosaveUserPref: (...a: unknown[]) => writeSkillAutosaveUserPref(...a),
 }));
 vi.mock("@/lib/authz/audit", async () => {
@@ -153,7 +160,7 @@ describe("assistants/autosave route handler (chat-capture config gate)", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as { userChatCaptureEnabled: boolean | null };
     expect(body.userChatCaptureEnabled).toBe(false);
-    expect(readSkillAutosaveUserPref).toHaveBeenCalledWith("user-2");
+    expect(readSkillAutosaveForUser.mock.calls).toEqual([["user-2"]]);
   });
 
   it("PATCH self arm 403 for a non-admin while userCanConfigure is off — pref never written", async () => {

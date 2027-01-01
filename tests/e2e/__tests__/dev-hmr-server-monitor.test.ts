@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { closeSync, mkdtempSync, openSync, readSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "vitest";
+import { expect, test } from "vitest";
 import { createPeak, recordPeak, parseProcStat, selectOwned, stopOwned, firstCompile, readingUnderLimit, withServerCleanup, sameRun, readRows, publicPeak, sample, cleanupIo, openStatReader } from "../dev-hmr-smoke/server-monitor.mjs";
 
 const row = (pid, ppid, group, start, rssBytes = 1024, hwmBytes = rssBytes) => ({ pid, ppid, group, start, rssBytes, hwmBytes, state: "S" });
@@ -518,5 +518,125 @@ test("oversized descriptor data and descriptor-close failures remain explicit in
     assert.equal(peak.readErrorReasons[0].code, mode === "overflow" ? "EOVERFLOW" : "EIO");
     recordPeak(peak, [row(11, 10, 10, 2, 1)], 1);
     assert.equal(readingUnderLimit(peak), null);
+  }
+});
+
+// A complete kernel record: 50 fields after the command name and a line break.
+const fullStat = (pid: number, state: string, ppid: number, group: number, start: number | string = 9, name = "gone") =>
+  `${pid} (${name}) ${state} ${ppid} ${group} ${Array(16).fill("0").join(" ")} ${start} ${Array(30).fill("0").join(" ")}\n`;
+const unreadableStat = (name: string) => fullStat(Number(name), "S", 1, -1);
+
+// Rounds of the real sampling loop. A fault answers for the first read of one
+// process record, or for its retry on the same descriptor, in one round (a text,
+// or it throws); undefined leaves the good answer.
+type Fault = (name: string, round: number) => string | undefined;
+const runLoop = (rounds: number, { first, retry, rssKb = 1000 }: { first?: Fault; retry?: Fault; rssKb?: number } = {}) => {
+  const state = { group: 10, known: ["10:1", "11:2"], peak: createPeak() };
+  const good = (name: string) => statText(statRows.find((p) => String(p.pid) === name)!);
+  for (let round = 0; round < rounds; round++) {
+    sample(state, new Set(state.known), {
+      list: () => statRows.map((p) => String(p.pid)),
+      openStat: (name: string) => {
+        let reads = 0;
+        return { read: () => (reads++ === 0 ? first : retry ?? first)?.(name, round) ?? good(name), close: () => {} };
+      },
+      stat: good, status: () => `VmRSS: ${rssKb} kB\nVmHWM: ${rssKb} kB\n`, meminfo: memoryRead, now: () => round * 100,
+    });
+  }
+  return state.peak;
+};
+/** The fault for one process in the first `count` rounds. */
+const inRounds = (count: number, pid: number, answer: (name: string) => string): Fault =>
+  (name, round) => Number(name) === pid && round < count ? answer(name) : undefined;
+const throwing = (code: string) => () => { throw Object.assign(new Error("private"), { code }); };
+
+test("unreadable first reads in at most one percent of the rounds keep the verdict and stay in the record", () => {
+  for (const [rounds, count, verdict] of [[100, 1, true], [99, 1, null], [200, 2, true], [200, 3, null], [200, 150, null]] as const) {
+    const peak = runLoop(rounds, { first: inRounds(count, 99, unreadableStat) });
+    const record = publicPeak(peak);
+    expect(record.rounds).toBe(rounds);
+    expect(record.affectedRounds).toBe(count);
+    expect(record.unreadableFirstReads).toBe(count);
+    expect(record.readErrors).toBe(count);
+    expect(readingUnderLimit(peak), `${count} of ${rounds}`).toBe(verdict);
+  }
+});
+
+test("several unreadable first reads in one round are one affected round", () => {
+  const peak = runLoop(100, { first: (name, round) => round === 0 && ["1", "99"].includes(name) ? unreadableStat(name) : undefined });
+  expect(peak.unreadableFirstReads).toBe(2);
+  expect(peak.affectedRounds).toBe(1);
+  expect(readingUnderLimit(peak)).toBe(true);
+});
+
+test("a round in which the only server process is unreadable is in both numbers of the share", () => {
+  for (const [rounds, verdict] of [[100, true], [99, null]] as const) {
+    const peak = runLoop(rounds, { first: inRounds(1, 11, unreadableStat) });
+    expect(peak.samples).toBe(rounds - 1);
+    expect(peak.rounds).toBe(rounds);
+    expect(peak.affectedRounds).toBe(1);
+    expect(readingUnderLimit(peak)).toBe(verdict);
+  }
+});
+
+test("a run without a surviving reading has no verdict, whatever its share", () => {
+  const unreadable = runLoop(100, { first: inRounds(100, 11, unreadableStat) });
+  expect(unreadable.samples).toBe(0);
+  expect(unreadable.affectedRounds).toBe(100);
+  expect(readingUnderLimit(unreadable)).toBe(null);
+  // Without any affected round only the missing readings withhold the verdict.
+  const gone = runLoop(100, { first: inRounds(100, 11, throwing("ENOENT")) });
+  expect(gone.rounds).toBe(100);
+  expect(gone.affectedRounds).toBe(0);
+  expect(readingUnderLimit(gone)).toBe(null);
+});
+
+test("a real read error on the first read or on its retry leaves the run without a verdict", () => {
+  for (const [name, faults] of [
+    ["first read", { first: inRounds(1, 99, throwing("EIO")) }],
+    ["retry of an unreadable first read", { first: inRounds(1, 99, unreadableStat), retry: inRounds(1, 99, throwing("EIO")) }],
+  ] as const) {
+    const peak = runLoop(1000, faults);
+    expect(peak.readErrorReasons, name).toStrictEqual([{ site: "stat-scan", code: "EIO", pid: 99, owned: null }]);
+    expect(peak.readErrors, name).toBe(1);
+    expect(peak.unreadableFirstReads, name).toBe(0);
+    expect(peak.affectedRounds, name).toBe(0);
+    expect(readingUnderLimit(peak), name).toBe(null);
+  }
+});
+
+test("an unreadable first read counts also when the process is gone on the retry", () => {
+  const peak = runLoop(100, { first: inRounds(1, 99, unreadableStat), retry: inRounds(1, 99, throwing("ESRCH")) });
+  expect(peak.readErrorReasons[0].code).toBe("parse-null");
+  expect(peak.affectedRounds).toBe(1);
+  expect(readingUnderLimit(peak)).toBe(true);
+});
+
+test("a peak at or above the limit fails also with one percent of the rounds affected", () => {
+  const limitKb = 22_040_518_656 / 1024;
+  for (const [rssKb, verdict] of [[limitKb, false], [limitKb + 1, false], [limitKb - 1, true]] as const) {
+    const peak = runLoop(100, { rssKb, first: inRounds(1, 99, unreadableStat) });
+    expect(peak.affectedRounds).toBe(1);
+    expect(readingUnderLimit(peak)).toBe(verdict);
+  }
+});
+
+test("an unreadable first read names the rejected field and never shows command text", () => {
+  for (const [entry, rejected] of [
+    [fullStat(99, "S", 1, -1), { field: "group", text: "-1" }],
+    [fullStat(99, "S", -1, 99), { field: "ppid", text: "-1" }],
+    [fullStat(99, "S", 1, 99, "private-name"), { field: "start", text: null }],
+    [fullStat(98, "S", 1, 98), { field: "pid", text: "98" }],
+    [fullStat(99, "S", 1, -1, 9, "a) b\n(c) 7"), { field: "group", text: "-1" }],
+    ["99 (tool) 4711", { field: "layout", text: null }],
+    ["99 (tool) private-name", { field: "layout", text: null }],
+    ["99 (worker) S -123", { field: "layout", text: null }],
+    [fullStat(99, "S", 1, -1).trimEnd(), { field: "layout", text: null }],
+    ["99 (private-name", { field: "layout", text: null }],
+    ["", { field: "layout", text: null }],
+  ] as const) {
+    const peak = runLoop(1, { first: inRounds(1, 99, () => entry) });
+    expect(peak.readErrorReasons, entry).toStrictEqual([{ site: "stat-scan", code: "parse-null", pid: 99, owned: null, rejected }]);
+    expect(JSON.stringify(publicPeak(peak)).includes("private-name")).toBe(false);
   }
 });

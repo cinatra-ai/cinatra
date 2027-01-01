@@ -24,7 +24,7 @@ import { randomUUID } from "node:crypto";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
-import { buildLegacyMirrorTurnId, isSameQuestion, mentionStateIs } from "@/lib/project-inheritance";
+import { buildLegacyMirrorTurnId, isSameQuestion, mentionStateIs, STILL_AS_CHECKED } from "@/lib/project-inheritance";
 // The PURE title-slug allocator core (cinatra#1878 W3, AC#2). Zero-dep leaf —
 // keeps this sync store sync (reaches no async-root import); the container-scoped
 // atomic mint below drives it against the `assistant_threads_container_slug_uniq`
@@ -312,7 +312,7 @@ export function schemaIdent(): string {
 
 /** Canonical UUID shape (the `id` column's Postgres type, and the shape a
  *  title-slug must never take — see the allocator note above). */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * The `uniqueTail` passed to `allocateByAttempt`'s GUARANTEED-unique last
@@ -545,70 +545,6 @@ export function getAssistantThread(threadId: string): AssistantThread | null {
   return row ? mapAssistantThreadRow(row) : null;
 }
 
-/**
- * Resolve a thread by its container-scoped title-slug (cinatra#1878 W3) — the
- * read the /chat route uses to turn `/chat/<vendor>/<slug>/[<instance>/]<slug>`
- * back into the durable thread id. The container is `(assistantPackage,
- * instanceId?)`; NULL package/instance collapse to '' exactly like the unique
- * index, so the lookup key matches the mint key. No authorization — the caller
- * applies the actor's audience/thread-access policy (the route guard + the
- * downstream authorized thread load). Returns the thread, or null when no thread
- * in that container carries the slug.
- */
-export function getAssistantThreadBySlug(
-  assistantPackage: string | null,
-  instanceId: string | null,
-  titleSlug: string,
-): AssistantThread | null {
-  ensurePostgresSchema();
-  const schema = schemaIdent();
-  const [res] = runPostgresQueriesSync({
-    connectionString: getPostgresConnectionString(),
-    queries: [
-      {
-        text: `SELECT id, assistant_user_id, owner_user_id, org_id, project_id, team_id, origin, title, context_id, assistant_package, instance_id, title_slug, created_at, updated_at
-               FROM "${schema}"."assistant_threads"
-               WHERE COALESCE(assistant_package, '') = COALESCE($1, '')
-                 AND COALESCE(instance_id, '') = COALESCE($2, '')
-                 AND title_slug = $3
-               LIMIT 1`,
-        values: [assistantPackage, instanceId, titleSlug],
-      },
-    ],
-  });
-  const row = res?.rows?.[0] as Record<string, unknown> | undefined;
-  return row ? mapAssistantThreadRow(row) : null;
-}
-
-/**
- * Resolve a thread by its durable id, scoped to the EXACT container
- * (assistantPackage, instanceId) — the /chat route guard's pre-slug fallback
- * (cinatra#2562): a thread is addressable by id before its title-slug mints,
- * so `pushChatUrl` builds `/chat/<vendor>/<slug>/[<instance>/]<id>` in that
- * window, and the guard tries this lookup FIRST (before the slug lookup —
- * see the allocator note above on why id-first is safe: no stored title_slug
- * is ever UUID-shaped, so this only ever matches a real id). Container-scoped
- * so an id belonging to a different assistant/instance never resolves as
- * though this route addressed it — mirrors {@link getAssistantThreadBySlug}'s
- * scoping. Returns null for a non-UUID-shaped value (checked before touching
- * the database — a non-UUID param would otherwise throw a Postgres "invalid
- * input syntax for type uuid" error), an absent thread, or a container
- * mismatch. No authorization beyond the container match — the caller applies
- * the actor's audience/thread-access policy exactly like the slug lookup.
- */
-export function getAssistantThreadByIdInContainer(
-  assistantPackage: string | null,
-  instanceId: string | null,
-  threadId: string,
-): AssistantThread | null {
-  if (!UUID_RE.test(threadId)) return null;
-  const thread = getAssistantThread(threadId);
-  if (!thread) return null;
-  if ((thread.assistantPackage ?? null) !== (assistantPackage ?? null)) return null;
-  if ((thread.instanceId ?? null) !== (instanceId ?? null)) return null;
-  return thread;
-}
-
 // ---------------------------------------------------------------------------
 // The IMPLICIT-DEFAULT container (cinatra#2642) — an UNBOUND thread's home.
 //
@@ -623,7 +559,8 @@ export function getAssistantThreadByIdInContainer(
 // was out-of-container for the very URL the client builds for it → 404
 // (cinatra#2642; the #2589 id-fallback inherits the same container scoping).
 //
-// These two lookups close that read-side gap WITHOUT widening the container
+// Two lookups (`getOwnedUnboundAssistantThreadById` and its title-slug twin, in
+// assistant-thread-snapshot.ts) close that read-side gap WITHOUT widening the container
 // rule: they resolve a thread ONLY in the one container the client already
 // puts an unbound thread in (the builtin default assistant, no instance), and
 // ONLY for the actor who OWNS the row. They take NO destination-package
@@ -640,7 +577,7 @@ export function getAssistantThreadByIdInContainer(
 
 /** The canonical DEFAULT assistant package — the IMPLICIT container an UNBOUND
  *  thread lives in. Held as a CONSTANT, never taken as a parameter: the repair
- *  below can only ever write this one package.
+ *  (`repairImplicitDefaultThreadBinding`) can only ever write this one package.
  *
  *  Kept LOCAL (not imported from `@cinatra-ai/chat/chat-path-codec`, which
  *  declares the same value) for the SAME reason that module keeps its own copy
@@ -670,7 +607,7 @@ export function isUnboundAssistantThread(thread: AssistantThread): boolean {
 /**
  * The PURE eligibility decision for the implicit-default alias (cinatra#2642)
  * — exhaustively unit-testable without a database, and re-asserted in SQL by
- * {@link repairImplicitDefaultThreadBinding} so the write can never outrun it.
+ * `repairImplicitDefaultThreadBinding` so the write can never outrun it.
  *
  * Eligible iff ALL hold:
  *   - the row is genuinely UNBOUND ({@link isUnboundAssistantThread}) — an
@@ -692,157 +629,6 @@ export function isImplicitDefaultThreadEligible(
   if (!thread.ownerUserId || thread.ownerUserId !== actor.userId) return false;
   if (thread.orgId && thread.orgId !== actor.orgId) return false;
   return true;
-}
-
-/**
- * Resolve an UNBOUND thread the ACTOR OWNS by its durable id, as though it sat
- * in the implicit-default container (cinatra#2642). READ-ONLY. Returns null for
- * a non-UUID-shaped value (checked before touching the database, exactly like
- * {@link getAssistantThreadByIdInContainer}), an absent row, or a row failing
- * {@link isImplicitDefaultThreadEligible}.
- */
-export function getOwnedUnboundAssistantThreadById(
-  threadId: string,
-  actor: UnboundThreadActor,
-): AssistantThread | null {
-  if (!UUID_RE.test(threadId)) return null;
-  const thread = getAssistantThread(threadId);
-  if (!thread) return null;
-  return isImplicitDefaultThreadEligible(thread, actor) ? thread : null;
-}
-
-/**
- * The title-slug twin of {@link getOwnedUnboundAssistantThreadById}: resolve an
- * UNBOUND thread the ACTOR OWNS by its `title_slug` (cinatra#2642). READ-ONLY.
- *
- * This class is real: `createAssistantThread` mints a slug at insert whenever a
- * title is supplied (the MCP `assistant_send` path does), while NOTHING on the
- * /chat path ever writes `assistant_package` — so a slugged-but-unbound row is
- * addressed by the client at its slug and was 404-hidden by the exact-container
- * slug lookup.
- *
- * The empty string is NOT a slug (it addresses nothing) and never matches.
- * Ordered LAST by the route guard, so an EXPLICITLY bound thread owning the
- * same slug in the default container always wins the segment.
- */
-export function getOwnedUnboundAssistantThreadBySlug(
-  titleSlug: string,
-  actor: UnboundThreadActor,
-): AssistantThread | null {
-  if (!titleSlug) return null;
-  ensurePostgresSchema();
-  const schema = schemaIdent();
-  const [res] = runPostgresQueriesSync({
-    connectionString: getPostgresConnectionString(),
-    queries: [
-      {
-        text: `SELECT id, assistant_user_id, owner_user_id, org_id, project_id, team_id, origin, title, context_id, assistant_package, instance_id, title_slug, created_at, updated_at
-               FROM "${schema}"."assistant_threads"
-               WHERE title_slug = $1
-                 AND COALESCE(assistant_package, '') = ''
-                 AND COALESCE(instance_id, '') = ''
-                 AND COALESCE(team_id, '') = ''
-                 AND owner_user_id = $2
-               ORDER BY updated_at DESC, id
-               LIMIT 1`,
-        values: [titleSlug, actor.userId],
-      },
-    ],
-  });
-  const row = res?.rows?.[0] as Record<string, unknown> | undefined;
-  if (!row) return null;
-  const thread = mapAssistantThreadRow(row);
-  // Re-apply the PURE decision on the mapped row — defense-in-depth against
-  // predicate drift between this SQL and the decision table (the same
-  // belt-and-braces the visible-thread list read uses).
-  return isImplicitDefaultThreadEligible(thread, actor) ? thread : null;
-}
-
-/**
- * Make an eligible unbound thread's IMPLICIT default binding EXPLICIT
- * (cinatra#2642) — the repair half of the alias above.
- *
- * BEST-EFFORT BY CONTRACT. Resolution never depends on it: the two lookups
- * above already address the row read-only, so a failed/raced/refused repair
- * strands nothing. That is what lets this run on a GET render at all — a
- * prefetched or retried render performs an IDEMPOTENT normalization of a row
- * into the container it already logically belongs to, and nothing else.
- *
- * - Takes NO destination package: it writes {@link IMPLICIT_DEFAULT_ASSISTANT_PACKAGE}
- *   and a NULL instance, or nothing.
- * - The full eligibility predicate is RE-ASSERTED in the UPDATE's WHERE clause,
- *   so the write can never outrun a concurrent ownership/binding change (no
- *   TOCTOU window between the read above and this write).
- * - Does NOT bump `updated_at`: a repair is not thread ACTIVITY, and
- *   `updated_at` orders the sidebar/list reads.
- * - EVERY predicate is the SQL twin of {@link isImplicitDefaultThreadEligible},
- *   including its empty-string-is-absent reading of `team_id`/`org_id`, so a row
- *   the pure decision accepts is exactly a row this statement can repair.
- *
- * WHAT THE REPAIR DELIBERATELY CHANGES (codex round-1, MEDIUM — accepted and
- * documented rather than papered over): once the binding is explicit, the row
- * leaves the owner-scoped alias and joins the ORDINARY, container-scoped
- * resolution namespace — where, exactly like every already-bound thread since
- * #1878 W3, route RESOLUTION is not owner-scoped. Another actor in the same
- * assistant audience who addresses that URL therefore gets a resolved route
- * (and, on a slug URL, sees the thread's durable id) instead of a 404, where
- * before the repair the row resolved for nobody at all. That is the platform's
- * established route contract, not a widening of it: the thread's CONTENT stays
- * sealed by the tenant-scoped thread reads (assistant-thread-http.ts), and the
- * repair only puts the row into the state every /chat thread was always meant
- * to be created in. `chat-unbound-thread-repair.integration.test.ts` pins this
- * end-to-end sequence explicitly.
- * - `title_slug = NULLIF(title_slug, '')` normalizes the empty-string slug seen
- *   on rows in the field. '' is not an addressable slug, yet it IS inside the
- *   `WHERE title_slug IS NOT NULL` container-unique index, so two ''-slug rows
- *   repaired into the same container would otherwise collide. A NON-empty slug
- *   is never touched (the slug is stable forever by contract).
- *
- * Returns true iff this call performed the repair.
- */
-export function repairImplicitDefaultThreadBinding(
-  threadId: string,
-  actor: UnboundThreadActor,
-): boolean {
-  if (!UUID_RE.test(threadId) || !actor.userId) return false;
-  try {
-    ensurePostgresSchema();
-    const schema = schemaIdent();
-    const [res] = runPostgresQueriesSync({
-      connectionString: getPostgresConnectionString(),
-      queries: [
-        {
-          text: `UPDATE "${schema}"."assistant_threads"
-                 SET assistant_package = $1,
-                     instance_id = NULL,
-                     title_slug = NULLIF(title_slug, '')
-                 WHERE id = $2
-                   AND COALESCE(assistant_package, '') = ''
-                   AND COALESCE(instance_id, '') = ''
-                   AND COALESCE(team_id, '') = ''
-                   AND owner_user_id = $3
-                   AND (COALESCE(org_id, '') = '' OR org_id = $4)`,
-          values: [IMPLICIT_DEFAULT_ASSISTANT_PACKAGE, threadId, actor.userId, actor.orgId],
-        },
-      ],
-    });
-    return (res?.rowCount ?? 0) > 0;
-  } catch (err) {
-    // A container-slug collision is the one EXPECTED refusal: an explicitly
-    // bound thread already owns this slug in the default container (the unique
-    // index keys `COALESCE(assistant_package,'')`, so an unbound row and a
-    // default-bound row may legally share a slug today). Staying unbound is the
-    // correct outcome — the read-only alias still addresses the row, and the
-    // bound thread keeps the slug. Anything else is unexpected: surface it in
-    // the log (no row data) rather than swallowing it silently.
-    if (!isContainerSlugUniqueViolation(err)) {
-      console.warn(
-        "[assistant-thread-store] implicit-default binding repair failed:",
-        err instanceof Error ? err.message : String(err),
-      );
-    }
-    return false;
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -979,6 +765,77 @@ export function classifyThreadContainerBind(
   return sameContainer(thread, container) ? "already-in-container" : "bound-elsewhere";
 }
 
+// WHICH ASSISTANT A CHAT BELONGS TO (cinatra#7877).
+//
+// A message that names no assistant is answered by the assistant of its chat. The
+// STORED chat says which one that is. What a request says about its place counts only
+// while nothing is stored: before the first save, or in a chat that takes that place
+// as its home with this request.
+//
+// Pure. The message routing (`packages/chat/src/actions.ts`) and the turn route
+// (`/api/assistants/chat`) both decide through it, so they cannot disagree. Both check
+// first that the person may use the chat. It stands here and not in a file of its own,
+// because the count of modules of /chat has a limit.
+
+/** What a turn request sends as `assistant` when Cinatra itself is to answer. A request
+ *  without a name goes to the assistant of the chat. */
+export const CINATRA_SELECTOR = "cinatra";
+
+/** The package of the assistant a chat belongs to, or null when that is Cinatra. Whether
+ *  the person may use that assistant is for the caller to look up. */
+export function ownAssistantPackageOfChat(input: {
+  /** The stored chat, or null when there is none yet. */
+  thread: AssistantThread | null;
+  /** The assistant whose chat the request says it is in. */
+  place: string | null;
+  actor: { userId: string; orgId: string | null };
+}): string | null {
+  const { thread, place, actor } = input;
+  if (thread?.assistantPackage) return unlessCinatra(thread.assistantPackage);
+  const named = unlessCinatra(place);
+  if (!named || !thread) return named;
+  // A chat that this request can not give a home, as the chat of a team, is Cinatra's.
+  const home = { assistantPackage: named, instanceId: null };
+  return classifyThreadContainerBind(thread, home, actor) === "bindable" ? named : null;
+}
+
+const unlessCinatra = (packageName: string | null): string | null =>
+  packageName && packageName.toLowerCase() !== IMPLICIT_DEFAULT_ASSISTANT_PACKAGE.toLowerCase() ? packageName : null;
+
+/** The conditional write of {@link bindThreadContainerIfUnbound}. */
+function threadContainerBindQuery(threadId: string, container: ThreadContainer, actor: UnboundThreadActor) {
+  return {
+    text: `UPDATE "${schemaIdent()}"."assistant_threads"
+                 SET assistant_package = $1,
+                     instance_id = $2,
+                     title_slug = NULLIF(title_slug, '')
+                 WHERE id = $3
+                   AND COALESCE(assistant_package, '') = ''
+                   AND COALESCE(instance_id, '') = ''
+                   AND COALESCE(team_id, '') = ''
+                   AND owner_user_id = $4
+                   AND (COALESCE(org_id, '') = '' OR org_id = $5)`,
+    values: [container.assistantPackage, container.instanceId, threadId, actor.userId, actor.orgId] as unknown[],
+  };
+}
+
+/**
+ * The same write for the save of a chat, which runs it in its own transaction: the messages
+ * and the assistant of a new chat are stored together or not at all (cinatra#7877). A title
+ * that is taken in the container leaves the chat as it is here too, and the save goes on.
+ */
+export function buildThreadHomeQuery(threadId: string, container: ThreadContainer, actor: UnboundThreadActor) {
+  if (!UUID_RE.test(threadId)) return null;
+  const { text, values } = threadContainerBindQuery(threadId, container, actor);
+  return {
+    text: `${text}
+                   AND NOT EXISTS (SELECT 1 FROM "${schemaIdent()}"."assistant_threads" AS there
+                     WHERE there.assistant_package = $1 AND COALESCE(there.instance_id, '') = COALESCE($2, '')
+                       AND there.title_slug = NULLIF(assistant_threads.title_slug, ''))`,
+    values,
+  };
+}
+
 /**
  * Bind an UNBOUND thread into `container` — the #2650 creation-seam write.
  *
@@ -1007,31 +864,10 @@ export function bindThreadContainerIfUnbound(
     return { kind: "refused-ineligible" };
   }
   ensurePostgresSchema();
-  const schema = schemaIdent();
   try {
     const [res] = runPostgresQueriesSync({
       connectionString: getPostgresConnectionString(),
-      queries: [
-        {
-          text: `UPDATE "${schema}"."assistant_threads"
-                 SET assistant_package = $1,
-                     instance_id = $2,
-                     title_slug = NULLIF(title_slug, '')
-                 WHERE id = $3
-                   AND COALESCE(assistant_package, '') = ''
-                   AND COALESCE(instance_id, '') = ''
-                   AND COALESCE(team_id, '') = ''
-                   AND owner_user_id = $4
-                   AND (COALESCE(org_id, '') = '' OR org_id = $5)`,
-          values: [
-            container.assistantPackage,
-            container.instanceId,
-            threadId,
-            actor.userId,
-            actor.orgId,
-          ],
-        },
-      ],
+      queries: [threadContainerBindQuery(threadId, container, actor)],
     });
     if ((res?.rowCount ?? 0) > 0) return { kind: "bound" };
   } catch (err) {
@@ -1149,37 +985,15 @@ export function freezeAssistantThreadAssignmentScopeIfAbsent(threadId: string): 
   }
 }
 
-/** List an org's threads, most-recently-updated first (uses the org index). */
-export function listAssistantThreadsForOrg(orgId: string, limit = 50): AssistantThread[] {
-  ensurePostgresSchema();
-  const schema = schemaIdent();
-  const [res] = runPostgresQueriesSync({
-    connectionString: getPostgresConnectionString(),
-    queries: [
-      {
-        text: `SELECT id, assistant_user_id, owner_user_id, org_id, project_id, team_id, origin, title, context_id, assistant_package, instance_id, title_slug, created_at, updated_at
-               FROM "${schema}"."assistant_threads"
-               WHERE org_id = $1
-               ORDER BY updated_at DESC, id
-               LIMIT $2`,
-        values: [orgId, limit],
-      },
-    ],
-  });
-  return (res?.rows ?? []).map((r) => mapAssistantThreadRow(r as Record<string, unknown>));
-}
-
-/** List the org threads VISIBLE TO one non-admin actor, most-recently-updated
- *  first: personally owned rows plus rows whose bound assistant principal IS
- *  the actor (the participant axis). The SQL predicate is the store-side twin
- *  of the non-admin branch of `evaluateAssistantThreadAccess`
- *  (src/lib/assistant-thread-access.ts) so a page of `limit` rows can never be
- *  crowded out by newer rows the actor may not see (cinatra#1037 P5.5; codex
- *  round-1 #1). Callers still re-apply the pure decision per row —
- *  defense-in-depth against predicate drift. */
+/** List the org threads VISIBLE TO one actor, most-recently-updated first: personally
+ *  owned rows, rows whose bound assistant principal IS the actor (the participant axis)
+ *  and, for a platform admin, rows without an owner: null or an empty string, as
+ *  `evaluateChatThreadAccess` reads it. The predicate stands in the query so
+ *  a page of `limit` rows is never crowded out by newer rows the actor may not see
+ *  (cinatra#1037 P5.5). The caller asks `evaluateChatThreadAccess` about each row. */
 export function listAssistantThreadsForOrgVisibleTo(
   orgId: string,
-  actorUserId: string,
+  actor: { userId: string; isPlatformAdmin: boolean },
   limit = 50,
 ): AssistantThread[] {
   ensurePostgresSchema();
@@ -1191,10 +1005,10 @@ export function listAssistantThreadsForOrgVisibleTo(
         text: `SELECT id, assistant_user_id, owner_user_id, org_id, project_id, team_id, origin, title, context_id, assistant_package, instance_id, title_slug, created_at, updated_at
                FROM "${schema}"."assistant_threads"
                WHERE org_id = $1
-                 AND (owner_user_id = $2 OR assistant_user_id = $2)
+                 AND (owner_user_id = $2 OR assistant_user_id = $2 OR ($3::boolean AND COALESCE(owner_user_id, '') = ''))
                ORDER BY updated_at DESC, id
-               LIMIT $3`,
-        values: [orgId, actorUserId, limit],
+               LIMIT $4`,
+        values: [orgId, actor.userId, actor.isPlatformAdmin, limit],
       },
     ],
   });
@@ -1707,10 +1521,6 @@ export function listPausedParticipants(threadId: string): string[] {
 /** Whose a thread is: what a caller read when it decided that a person may use it. */
 export type ThreadOwnership = Pick<AssistantThread, "ownerUserId" | "teamId">;
 
-/** The thread is still whose it was when the caller checked it (cinatra#7807); absent or
- *  changed, it is not found and nothing is written. $1 thread, $2 owner, $3 team. */
-const STILL_AS_CHECKED = `id = $1 AND owner_user_id IS NOT DISTINCT FROM $2::text AND team_id IS NOT DISTINCT FROM $3::text`;
-
 /** Give a thread another title. The title alone is written: not the messages, and not
  *  updated_at, so a rename never moves the thread in the sidebar (#283). */
 export function renameAssistantThread(threadId: string, title: string, checked: ThreadOwnership): void {
@@ -1839,69 +1649,21 @@ export type AssistantThreadSummary = {
   updatedAt: string;
 };
 
-/** List the durable-content thread SUMMARIES owned by one user within one org
- *  (cinatra#1037 P5.6 PR2 CUTOVER) — the structured replacement for the flat
- *  /chat list's `readChatThreadsFromDatabase()` scan on the #134 org+owner
- *  audience seam (handleListAssistantThreads / users/[userId] / fetchChatThreads).
- *  Scoped in BOTH axes via the structured mirror's `org_id` + `owner_user_id`
- *  anchors (chat_threads carries neither): only rows the caller OWNS AND anchored
- *  to the acting org. A person's own thread that names a team is listed with
- *  `forOwner` only (cinatra#7807): where its org anchor is the acting org, or,
- *  without an anchor, where the team's organization is. The person's chat
- *  lists ask for that; the profile box does not. Excludes
- *  PRE-CUTOVER threads — a thread is listable iff it
- *  has >=1 legacy-mirror content turn (the SAME durable-content predicate as
- *  listAssistantThreadIdsWithDurableContent, applied as a correlated EXISTS so the
- *  scope + content gate + ordering are one indexed scan). Team threads
- *  (owner_user_id NULL, team_id set) never enter an owner-scoped list. Ordered
- *  createdAt DESC to match the PINNED legacy sidebar ordering (#1037 PR2). */
-export function listAssistantThreadSummariesForOwnerInOrg(
-  orgId: string,
-  ownerUserId: string,
-  limit = 200,
-  { forOwner = false }: { forOwner?: boolean } = {},
-): AssistantThreadSummary[] {
-  ensurePostgresSchema();
-  const schema = schemaIdent();
-  const prefix = RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX;
-  const [res] = runPostgresQueriesSync({
-    connectionString: getPostgresConnectionString(),
-    queries: [
-      {
-        text: `SELECT at.id, at.owner_user_id, at.team_id, at.origin, at.title, at.assistant_package, at.instance_id, at.title_slug, at.created_at, at.updated_at
-               FROM "${schema}"."assistant_threads" at
-               WHERE at.owner_user_id = $2
-                 AND ((at.org_id = $1 AND ($4::boolean OR at.team_id IS NULL))
-                      OR ($4::boolean AND at.org_id IS NULL AND at.team_id IN
-                          (SELECT t.id FROM public."team" t WHERE t."organizationId" = $1)))
-                 AND EXISTS (
-                   SELECT 1 FROM "${schema}"."assistant_turns" tt
-                   WHERE tt.thread_id = at.id
-                     AND tt.content IS NOT NULL
-                     AND tt.run_id IS NULL
-                     AND tt.id LIKE '${prefix}%'
-                 )
-               ORDER BY at.created_at DESC, at.id
-               LIMIT $3`,
-        values: [orgId, ownerUserId, limit, forOwner],
-      },
-    ],
-  });
-  return (res?.rows ?? []).map((r) => {
-    const row = r as Record<string, unknown>;
-    return {
-      id: String(row.id),
-      title: toStringOrNull(row.title),
-      ownerUserId: toStringOrNull(row.owner_user_id),
-      teamId: toStringOrNull(row.team_id),
-      origin: toOriginOrNull(row.origin),
-      assistantPackage: toStringOrNull(row.assistant_package),
-      instanceId: toStringOrNull(row.instance_id),
-      titleSlug: toStringOrNull(row.title_slug),
-      createdAt: toIso(row.created_at),
-      updatedAt: toIso(row.updated_at),
-    };
-  });
+/** An `assistant_threads` row as the summary the lists show. The lists themselves are
+ *  awaited reads and live in `assistant-thread-snapshot.ts` (cinatra#9008). */
+export function mapAssistantThreadSummaryRow(row: Record<string, unknown>): AssistantThreadSummary {
+  return {
+    id: String(row.id),
+    title: toStringOrNull(row.title),
+    ownerUserId: toStringOrNull(row.owner_user_id),
+    teamId: toStringOrNull(row.team_id),
+    origin: toOriginOrNull(row.origin),
+    assistantPackage: toStringOrNull(row.assistant_package),
+    instanceId: toStringOrNull(row.instance_id),
+    titleSlug: toStringOrNull(row.title_slug),
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+  };
 }
 
 // ---------------------------------------------------------------------------

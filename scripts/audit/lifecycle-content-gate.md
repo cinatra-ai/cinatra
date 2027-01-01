@@ -49,6 +49,8 @@ that is not checked out fails the check.
 | a review or publish step that one run can reach more than once | flow files |
 | two review steps, or two publish steps, that one run can pass both | flow files |
 | a publish step with no `publishRows` row of kind `artifacts` | flow files, the root flow's own `$referenced_components` |
+| a `publishRows` row of kind `artifacts` that the flow does not fill; it cannot be recorded | flow files, the same steps |
+| a `publishRows` row of kind `artifacts` whose item the call of the step does not hand on | flow files, the same steps of the kind `ApiNode` |
 | a used name with two different definitions; it cannot be recorded | flow files |
 
 A review step is a node with a text in
@@ -89,6 +91,41 @@ whose value is an item with its revision; a `text` or a `list` row shows a value
 Only the root flow's own components are read, because core's compile accepts
 `publishes: true` on a node of the root flow only. A step that releases no item, such
 as one that deletes a page, is recorded with that reason.
+
+### The item on the card is the item that is sent
+
+Each row of kind `artifacts` of a publish step names an input of the step. Two things are read of it.
+
+**The flow fills the row.** The stop in front of a publish step takes the values of the card from
+the data edges into the step, and a value that no edge brings is not on the card. So one entry of the root flow's
+`data_flow_connections` has to name the step in `destination_node` and the input in
+`destination_input`. The row draws a list of items, so an input with a declared `type` has to be
+an `array`. A row that breaks this shows nothing, so it cannot be recorded.
+
+**The call of the step hands the item on.** The card and the call then have one value, because
+both take it from that input. Read is what the host takes from the `data` of the step:
+
+| Call | Read |
+| --- | --- |
+| the passthrough, `{{CINATRA_BASE_URL}}/api/agents/passthrough` | `data.input`, when it is an object, at any depth |
+| any other, which core's compile allows for the model only | `data.system`, `data.user` and `data.attachments`, at any depth |
+| a `data` that is one text | the whole text |
+
+What stands beside these fields is dropped by the host and does not count. In them, the name of
+the input has to stand in a placeholder `{{ }}` or a statement `{% %}`, such as
+`{{ posts | tojson }}` or `{% for p in posts %}`. These do not count, because they send nothing:
+
+| Form | Example |
+| --- | --- |
+| a comment, the form that only declares the input to the runtime | `{# {{ posts }} #}` |
+| a condition | `{% if posts %}`, `{% elif posts %}` |
+| the number of the items | `{{ posts \| length }}`, `{{ posts \| count }}` |
+| the name in the plain text of a prompt, in a quoted text or in a raw block | `posts: the approved posts` |
+| a field of another value with that name | `{{ page.posts }}` |
+
+A call that names the item in another way, such as a publication of a draft that is on the site
+already, is recorded with that reason. So is a step that sends the text of the item from an input of its own:
+the flow file does not say that this text is the one of the item.
 
 ### Forms of a flow
 
@@ -209,7 +246,7 @@ name is taken or what the element shows.
 ## In an agent's own repository
 
 The shared conformance check (`scripts/extensions/conformance-gate.mjs`, called by the
-workflow of the agent's repository) finds the same five things in a flow file, with
+workflow of the agent's repository) finds the same seven things in a flow file, with
 `flowStepFindings` of `packages/extensions/check/src/conformance-rules.mjs`:
 
 | Rule | Finds |
@@ -218,12 +255,14 @@ workflow of the agent's repository) finds the same five things in a flow file, w
 | `flow.step-reached-again` | a review or publish step that one run can reach more than once |
 | `flow.two-steps-of-one-kind` | two review steps, or two publish steps, that one run can pass both |
 | `flow.publish-step-without-item` | a publish step with no row of kind `artifacts` |
+| `flow.publish-item-not-filled` | a row of kind `artifacts` that the flow does not fill |
+| `flow.publish-item-not-sent` | a row of kind `artifacts` whose item the call of the step does not hand on |
 | `flow.name-defined-twice` | a used name with two different definitions |
 
 It reads every `cinatra/*.json` whose root is a Flow, in a package of any kind. Where the
 recorded list below stands beside the check, a finding is refused, less what is recorded for
 the package. Where the list is missing, the same findings are warnings, which say that core
-refuses them at the pin; only a name with two definitions is refused there too. Both checks read the list with one function, `readRecorded` of
+refuses them at the pin; only a name with two definitions and a row that nothing fills are refused there too. Both checks read the list with one function, `readRecorded` of
 `packages/extensions/check/src/agent-flow-recorded.mjs`, so a list that is there and is not
 well formed is an error of both. The workflow of an agent's repository takes the list along
 (`.github/workflows/extension-conformance-gate-reusable.yml`), so a new step of these kinds is
@@ -232,7 +271,7 @@ refused there too. A new exception is recorded in core first, with
 
 A recorded entry whose step is gone is no finding there, so an agent can be cured before
 core pins the cure. A flow file that is no JSON, or is a link, gives nothing there, while core's
-check fails on it. The import of a package in the product does not run these five rules.
+check fails on it. The import of a package in the product does not run these seven rules.
 
 ## The recorded list
 
@@ -261,9 +300,13 @@ The same rules hold as for `returns`. There are two today.
 
 Under `withoutItem` stand the publish steps that show no item. An entry names the
 `pack`, the `file`, the `step` by its name in `$referenced_components`, an `issue` and
-a `reason`. The same rules hold as for `returns`. There are four today.
+a `reason`. The same rules hold as for `returns`. The part is empty today.
 
-An entry of these three parts may have `"ahead": true`: core records the step before the pin
+Under `notSent` stand the item rows whose item the call of the step does not hand on. An entry names
+the `pack`, the `file`, the `step`, the `input` of the row, an `issue` and a `reason`. The same
+rules hold as for `returns`. There are two today.
+
+An entry of these four parts may have `"ahead": true`: core records the step before the pin
 that brings it. The order is:
 
 1. a pull request in core adds the entry with its reason and the mark;
@@ -309,8 +352,18 @@ Not read, and so not caught:
   which `artifact-review-gate-seam.ts` loads a content reader;
 - a value drawn as plain text without one of the elements above, as
   `orchestrator-stepper-panel.tsx` does with a stored answer that is no text (next stage);
-- whether a publish step sends the item that its card shows, whether the flow fills
-  the input of that row, and what other rows show beside it (next stage).
+- what a publish step of the kind `FlowNode`, `ParallelFlowNode` or `AgentNode` hands on: its calls
+  stand in a flow or an agent of its own. That its item row is filled is read. No pinned agent
+  publishes with such a step;
+- what a call sends beside the item, such as a text from another input, and what a host tool or
+  a model does with the item it is given;
+- whether the value on the edge into the row is a list of items with their revisions, and
+  whether it can be empty: the card says that the items could not be shown, and nobody can allow the step;
+- an input that a template takes in and does not write out: a condition inside a placeholder
+  (`{{ "yes" if posts else "no" }}`), a loop without content, a `{% set %}` that nothing uses, and
+  a count behind another filter (`{{ posts | default([]) | length }}`);
+- a text or list row that no edge fills, which the card leaves out, and what such rows show beside
+  the item.
 
 The views of an item (the artifact renderers and their fallback) are outside the
 rule: drawing content is their task.

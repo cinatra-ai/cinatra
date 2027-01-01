@@ -2,7 +2,7 @@
 // package, and what does not refuse there stands in one list. That each refusal is
 // the same as before is held by the tests beside this one.
 
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ts from "typescript";
@@ -35,24 +35,31 @@ describe("the rules that refuse no install", () => {
   });
 });
 
-/** All that the install gate may take from the check package. Of the rules it is `packageFindings` alone. */
+/** All that the install gate, with the reading it starts in a thread, may take from the check package. Of the rules it is `packageFindings` alone. */
 const TAKEN_FROM_THE_CHECK: Record<string, string> = {
+  HEAP_LIMIT_MB: "the limit for the memory of the thread",
+  OUT_OF_MEMORY: "the words by which the answer of the thread says that its memory was used up",
+  RUN_TIME_LIMIT_MS: "the time after which the thread is ended",
   FILE_LIST_RULES: "names of rules, for the list of settings",
   MORE_ROLE_RULES: "names of rules, for the list of settings",
+  OAS_RUNTIME_014_EXEMPTIONS: "the hidden inputs that known callers fill: an input of the entry",
   RULES_BY_PART: "names of rules, for the list of settings",
+  ScannerError: "the class of a failure to read a file; the thread hands its name over",
   agentFilesShippedFromTree: "which files of a repository the agent ships: an input of the entry",
   connectorConnectionProblems: "only asks whether the list of sign-in methods is well formed, before the application compares it with its own library; the entry reports what it finds, and nothing of it is reported here",
   builtInRules: "values that the rules compare with: an input of the entry",
+  forEachNestedObject: "the walk over a flow that the compiler makes: an input of the entry",
   formatFindings: "gives the findings of the entry one form and runs no rule",
   isAgentManifest: "which kind the manifest has: an input of the entry",
   isAgentPack: "which kind the package has: an input of the entry",
   loadTypeScriptParser: "hands the application's parser to the rules",
   packageFindings: "the one entry",
   packageTree: "the files of the package: an input of the entry",
+  superviseThread: "ends the thread and gives its one answer; it runs no rule",
 };
 
 /**
- * Every name that a source takes from the shared rules by a named import. A string that names
+ * Every name, once, that a source takes from the shared rules by a named import. A string that names
  * one of their files anywhere else (`require`, `import()`, a re-export, a namespace) counts as all of it.
  */
 function takenFromTheRules(source: string): string[] {
@@ -66,11 +73,16 @@ function takenFromTheRules(source: string): string[] {
     ts.forEachChild(node, visit);
   };
   visit(ts.createSourceFile("source.ts", source, ts.ScriptTarget.Latest, true));
-  return names.sort();
+  return [...new Set(names)].sort();
 }
 
 describe("the one entry", () => {
-  const gateSource = readFileSync(new URL("../extension-kind-role-install-gate.ts", import.meta.url), "utf8");
+  // The gate and the two files of its thread. Without the file of the reading, `formatFindings` is not found below.
+  const gateSource = ["extension-kind-role-install-gate.ts", "extension-install-check-worker.mjs", "extension-install-check-reading.mjs"]
+    .map((file) => new URL(`../${file}`, import.meta.url))
+    .filter((file) => existsSync(file))
+    .map((file) => readFileSync(file, "utf8"))
+    .join("\n");
 
   // red-first-expect: to deeply equal [ 'FILE_LIST_RULES'
   it("is the only one of the names that the install gate imports from the check package that runs its rules", () => {
@@ -151,10 +163,15 @@ describe("the one entry", () => {
 
   // red-first-expect: expected [Function] to throw an error
   it("does not run a part whose rules are all left out, so a file only that part reads cannot stop it", () => {
-    const tree = treeOf({ "package.json": JSON.stringify(connector), "src/a.ts": 'fetch("/api/chat"' });
-    expect(() => packageFindings(tree, connector)).toThrow("src/a.ts does not parse");
-    const without = packageFindings(tree, connector, { unusedRules: new Set(RULES_BY_PART.connectorWork) });
+    // Outside what `files` publishes, so that the connector model rule, of another part, does not read it.
+    const manifest = { ...connector, files: ["src"] };
+    const tree = treeOf({ "package.json": JSON.stringify(manifest), "tools/a.ts": 'fetch("/api/chat"' });
+    expect(() => packageFindings(tree, manifest)).toThrow("tools/a.ts does not parse");
+    const without = packageFindings(tree, manifest, { unusedRules: new Set(RULES_BY_PART.connectorWork) });
     expect(without.map((f) => f.rule)).toContain("manifest.connector-missing-access-config");
+    // Published code is read by the model rule too, so there the broken file still stops the run.
+    const published = treeOf({ "package.json": JSON.stringify(manifest), "src/a.ts": 'fetch("/api/chat"' });
+    expect(() => packageFindings(published, manifest, { unusedRules: new Set(RULES_BY_PART.connectorWork) })).toThrow("src/a.ts does not parse");
   });
 
   // red-first-expect: expected [] to deeply equal [ 'manifest.package-identity'

@@ -38,6 +38,8 @@ vi.mock("@/lib/auth-session", () => ({
   getAuthSession: mocks.getAuthSession,
   isPlatformAdmin: mocks.isPlatformAdmin,
   resolveOrgRoleForSession: mocks.resolveOrgRoleForSession,
+  // The agent is read with the reader's role in the active organization.
+  resolveOrgRoleForUser: async () => "member" as const,
   resolveActorGrantsForUserInOrg: async () => ({ projectGrants: [], teamIds: [], orgRole: "member" as const }),
   signInRedirectTarget: mocks.signInRedirectTarget,
 }));
@@ -414,8 +416,7 @@ describe("the instance position never shows the typed address", () => {
  * still resolved a name for its tab while its screen answered `notFound()`.
  * The screens of the run's own page, /trigger and /permissions all guard the
  * run the same way: `if (!template) notFound(); ... if (!run) notFound();`, with
- * a refusal carrying 404 folded into that answer and a refusal carrying 403
- * drawing the not-authorized panel instead - a page that IS there. Those three
+ * every refusal of the run folded into that answer (cinatra#3697). Those three
  * routes ask for the determination; the data route redirects and does not.
  */
 describe("the tab on a route whose screen guards the run", () => {
@@ -453,10 +454,11 @@ describe("the tab on a route whose screen guards the run", () => {
     });
   });
 
-  it("does NOT read Page not found for a refusal that left the page standing (403)", async () => {
+  it("reads Page not found for a refused run (403), as the screen answers it", async () => {
     readAgentRunById.mockRejectedValue(Object.assign(new Error("forbidden"), { statusCode: 403 }));
+    // red-first-expect: expected { title: 'Agent run' } to deeply equal { title: 'Page not found' }
     await expect(resolveAgentInstanceMetadata(GUARDED)).resolves.toEqual({
-      title: AGENT_INSTANCE_GENERIC_TAB_TITLE,
+      title: PAGE_NOT_FOUND_CRUMB_LABEL,
     });
   });
 

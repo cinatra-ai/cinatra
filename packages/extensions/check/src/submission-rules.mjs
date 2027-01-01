@@ -16,15 +16,20 @@
 //   that end in "PRIVATE KEY", or in "PRIVATE KEY BLOCK" as for PGP. Between the two stand 40
 //   or more signs of the base64 alphabet, letters and digits among them. Only lines that hold
 //   nothing but that alphabet and `=` count, and `=` itself does not; a line can stand in quotes
-//   of its own or behind one of the comment marks `#`, `//` and `*`. What stands beside the
-//   opening or the closing words counts as a line. Every other line between the two is skipped.
+//   of its own or behind one of the comment marks `#`, `//` and `*`. A written line end ends a
+//   line too, as in a JSON file: `\n` or `\r`, with one backslash, or with two as in a JSON text
+//   inside a JSON file. Blanks around a line do not count. What stands beside the opening or the
+//   closing words counts as a line, but not with a quote whose other one stands outside the
+//   words. Every other line between the two is skipped.
 //   A key is reported in a README and a test file as well, also when it is marked as an example;
 // - install scripts: `scripts.preinstall`, `install`, `postinstall` and
 //   `prepare` of every package.json, at any depth;
 // - machine code: `binding.gyp` and `*.node` by their names, and a compiled
 //   program by the first bytes of the file, whatever it is called.
-// Nothing beyond these forms is found. Known and not read: a key in one text with
-// written line ends (`\n`), a key without its closing words, a password in an
+// - the setup page of a connector: `cinatra.kind` and `cinatra.uiSurface` of the package.json
+//   at the top level. A "bundled-react" page is a warning on both roads.
+// Nothing beyond these forms is found. Known and not read: a key without its closing
+// words, a slash or a line end written in another way (`\/`, `\u000a`), a password in an
 // address (`scheme://user:password@host`), and native build files other than `binding.gyp`.
 //
 // A file is read in parts, so that no list of all its lines is held. A part ends at the
@@ -52,6 +57,7 @@ import { isUint8Array } from "node:util/types";
 import { lintSource } from "@secretlint/core";
 import { recommendedRules } from "@secretlint/core/builtin";
 import { CODE_FILE_RE, isTestFile, ScannerError, SUBMISSION_RULES } from "./conformance-rules.mjs";
+import { declaredUiSurface } from "./constants.mjs";
 import { isPlainPath } from "./list-limits.mjs";
 
 /** The search for tokens and keys failed: a fault of the check, not of the package. */
@@ -87,9 +93,11 @@ const LINE_END = /\r\n|[\r\n\u2028\u2029]/g;
 
 const KEY_OPENS = /-{5}BEGIN ((?:(?:(?!-{5}).)*? )?PRIVATE KEY(?: BLOCK)?)-{5}/g;
 const COMMENT_MARK = /^(?:#|\/\/|\*)\s*/;
-// The text in a pair of the same quotes, without the line ends written at its end. Behind the quotes stands at most one
-// sign that joins it to the next text: a comma, a plus, a semicolon, a point or a backslash.
-const QUOTED = /^(["'`])([A-Za-z0-9+/=]*)(?:\\[rn])*\1\s*[,+;.\\]?$/;
+// Behind the quotes of a line stands at most one sign that joins it to the next text: a comma, a plus, a semicolon, a point
+// or a backslash.
+const BEHIND_QUOTES = /^\s*[,+;.\\]?$/;
+// A line end written in a text: one or two backslashes, not the last ones of a longer row, and a small n or r.
+const WRITTEN_END = /(?<!\\)\\{1,2}[nr]/g;
 const KEY_TEXT = /^[A-Za-z0-9+/=]*$/;
 const SHORTEST_KEY = 40;
 
@@ -99,12 +107,23 @@ function behindLineEnd(text, from) {
   return LINE_END.exec(text) ? LINE_END.lastIndex : text.length;
 }
 
-/** The text of a key in one line: behind at most one comment mark, bare or in one pair of quotes, and nothing else. A line
- * that itself begins with two slashes loses them. */
-function keyText(line) {
-  const text = line.trim().replace(COMMENT_MARK, "");
-  const bare = QUOTED.exec(text)?.[2] ?? text;
-  return KEY_TEXT.test(bare) ? bare : "";
+/** The parts of a text between its written line ends, one at a time, so that no list of them is held. */
+function* writtenLines(text) {
+  let from = 0;
+  for (const { 0: end, index } of text.matchAll(WRITTEN_END)) {
+    yield text.slice(from, index).trim();
+    from = index + end.length;
+  }
+  yield text.slice(from).trim();
+}
+
+/** What one line of a file holds behind at most one comment mark, bare or in one pair of quotes, parted at its written line
+ * ends. A line that itself begins with two slashes loses them. */
+function lineTexts(line) {
+  let text = line.trim().replace(COMMENT_MARK, "");
+  const quote = /^["'`]/.test(text) ? text.lastIndexOf(text[0]) : 0;
+  if (quote > 0 && BEHIND_QUOTES.test(text.slice(quote + 1))) text = text.slice(1, quote);
+  return text.includes("\\") ? writtenLines(text) : [text.trim()];
 }
 
 /** Whether the text between the opening and the closing words is that of a key. */
@@ -112,12 +131,15 @@ function holdsKey(text) {
   let [signs, letter, digit] = [0, false, false];
   for (let at = 0, end; at < text.length; at = end) {
     end = behindLineEnd(text, at);
-    for (const sign of keyText(text.slice(at, end))) {
-      if (sign === "=") continue;
-      signs += 1;
-      if (/[A-Za-z]/.test(sign)) letter = true;
-      else if (/[0-9]/.test(sign)) digit = true;
-      if (signs >= SHORTEST_KEY && letter && digit) return true;
+    for (const part of lineTexts(text.slice(at, end))) {
+      if (!KEY_TEXT.test(part)) continue;
+      for (const sign of part) {
+        if (sign === "=") continue;
+        signs += 1;
+        if (/[A-Za-z]/.test(sign)) letter = true;
+        else if (/[0-9]/.test(sign)) digit = true;
+        if (signs >= SHORTEST_KEY && letter && digit) return true;
+      }
     }
   }
   return false;
@@ -190,8 +212,9 @@ function installScripts(name, bytes) {
 
 /**
  * The findings for a submitted package, in the order of its paths. On the road
- * `submission` each is an error; on the road `install`, which refuses nothing new,
- * each is a warning.
+ * `submission` each is an error, but for the setup page that only the image draws,
+ * which is a warning; on the road `install`, which refuses nothing new, each is a
+ * warning.
  */
 export async function checkSubmissionFiles(files, { road = "submission" } = {}) {
   if (road !== "submission" && road !== "install") throw new ScannerError("the road is neither submission nor install; the check fails closed.");
@@ -230,6 +253,12 @@ export async function checkSubmissionFiles(files, { road = "submission" } = {}) 
     if (name !== "package.json") continue;
     for (const script of installScripts(file, bytes)) {
       say(finding(SUBMISSION_RULES.installScript, `Remove scripts.${script}: a package runs nothing when it is installed.`));
+    }
+    if (path !== "package.json") continue;
+    // It parses: installScripts has read it.
+    const manifest = JSON.parse(decode(bytes));
+    if (manifest?.cinatra?.kind === "connector" && declaredUiSurface(manifest) === "bundled-react") {
+      say({ rule: SUBMISSION_RULES.imageOnlySetupPage, file, severity: "warning", detail: 'This connector can only come with the image of the application: an installation from the registry refuses it, because cinatra.uiSurface is "bundled-react".' });
     }
   }
   // By the path of the list, also where the number of the entry stands in its place.
