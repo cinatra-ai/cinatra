@@ -487,11 +487,6 @@
     ],
     [
       "exports",
-      "packages/agents/src/supplied-install-actions.ts",
-      "previewSuppliedArchiveAction"
-    ],
-    [
-      "exports",
       "packages/agents/src/supplied-install-refusal-copy.ts",
       "CONNECTOR_REFUSAL_MAX_LENGTH"
     ],
