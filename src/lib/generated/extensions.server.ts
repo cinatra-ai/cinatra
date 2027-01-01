@@ -254,7 +254,7 @@ export const GENERATED_EXTENSION_CONSUMES_DECLARATIONS: Record<string, { readonl
   "@cinatra-ai/web-research-skill": {},
   "@cinatra-ai/web-scrape-agent": {"consumes":[]},
   "@cinatra-ai/website-artifacts": {},
-  "@cinatra-ai/wordpress-agent": {"consumes":[{"primitive":"wordpress_site_tool_call","requirement":"required"},{"primitive":"wordpress_site_tool_write","requirement":"required"},{"primitive":"wordpress_site_tools_list","requirement":"optional"}]},
+  "@cinatra-ai/wordpress-agent": {"consumes":[{"primitive":"wordpress_site_tool_call","requirement":"required"},{"primitive":"wordpress_site_tool_write","requirement":"required"}]},
   "@cinatra-ai/wordpress-assistant-connector": {"consumes":[]},
   "@cinatra-ai/wordpress-mcp-connector": {"consumes":[]},
   "@cinatra-ai/wordpress-widget-chat-skill": {},
