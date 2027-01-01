@@ -115,15 +115,14 @@ async function storeEnd(end: Parameters<typeof endAnswer>[0]): Promise<boolean> 
  */
 function keepPlace(runId: string, closed: () => void): { leave: () => void; stop: () => void } {
   let left = false;
-  /** When the last renewal was sent; null after its reply. */
+  /** When the last renewal was sent; null after a reply. */
   let waitsSince: number | null = null;
   const renew = (): void => {
-    const sent = performance.now();
-    waitsSince = sent;
+    waitsSince = performance.now();
     renewAnswer(runId, { left })
       .then((runs) => { if (!runs) closed(); })
       .catch((err) => console.error(`[assistants/chat] run ${runId} was not renewed:`, err instanceof Error ? err.message : err))
-      .finally(() => { if (waitsSince === sent) waitsSince = null; });
+      .finally(() => { waitsSince = null; });
   };
   const timer = setInterval(() => {
     if (waitsSince === null || performance.now() - waitsSince >= RENEW_REPLY_MS) renew();
