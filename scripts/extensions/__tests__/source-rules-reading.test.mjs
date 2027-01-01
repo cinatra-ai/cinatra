@@ -238,6 +238,8 @@ describe("beside a timer, a text stays read unless the timer is called right the
     ["a text beside a look at the kind of a timer", 'export const live = typeof setTimeout === "function";\nexport const a = "process.env";'],
     ["a text beside a timer given a method of Number that writes a text", 'setTimeout(Number.toString(), 1);\nexport const a = "process.env";'],
     ["a text beside a timer given its arguments as a spread", 'setTimeout(...args);\nexport const a = "process.env";'],
+    ["a text beside a timer given a name behind a call and a comma", 'setTimeout((recordRetry(), retry), 100);\nexport const a = "process.env";'],
+    ["a text beside a timer given a function behind a comma", 'setTimeout((0, () => {}), 1);\nexport const a = "process.env";'],
     ["a text beside a timer called with nothing", 'setTimeout();\nexport const a = "process.env";'],
   ])("%s", (_, code) => {
     expect(found(code)).toEqual(ENV);

@@ -115,7 +115,8 @@ const isMember = (ts, node) => ts.isPropertyAccessExpression(node) || ts.isEleme
  * file, so shown text there is read as before.
  */
 function isFunctionOrName(ts, node) {
-  const at = unwrapped(ts, node);
+  let at = node;
+  while (isWrapper(ts, at)) at = at.expression;
   return ts.isArrowFunction(at) || ts.isFunctionExpression(at) || ts.isIdentifier(at);
 }
 
