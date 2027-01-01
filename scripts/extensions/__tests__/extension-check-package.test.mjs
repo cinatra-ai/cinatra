@@ -426,10 +426,15 @@ describe("a display module ships when the file list holds it", () => {
     expect(found("src/index.ts")).toEqual(["manifest.server-entry-unresolved"]);
   });
 
-  it("keeps the \"files\" answer for a package folder", () => {
-    const files = { "package.json": artifact("./ui/detail.tsx"), "ui/detail.tsx": display };
+  // cinatra#8725: npm publishes every file of a package without `files`, and none of `ui/` with `files: ["src"]`.
+  it("asks npm's list for a package folder", () => {
     const rules = builtInRules();
-    expect(checkManifest(onDisk(files), JSON.parse(files["package.json"]), rules).map((f) => f.rule).sort()).toEqual(OUT);
+    const found = (fields) => {
+      const files = { "package.json": artifact("./ui/detail.tsx", fields), "ui/detail.tsx": display };
+      return checkManifest(onDisk(files), JSON.parse(files["package.json"]), rules).map((f) => f.rule).sort();
+    };
+    expect(found({})).toEqual([]);
+    expect(found({ files: ["src"] })).toEqual(OUT);
   });
 });
 

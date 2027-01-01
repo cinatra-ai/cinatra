@@ -14,7 +14,7 @@ import { buildActorContext } from "@/lib/authz/enforce";
 // acting MEMBER's session (owner / org-admin, already checked above). A member
 // mint fail-closes if membership was revoked — acceptable per the design.
 import { verifySessionAuthority } from "@/lib/org-write/authority";
-import { agentStartRefusalSentence, resolveTemplateVisibilityActor } from "./auth-policy";
+import { agentStartRefusalSentence, agentStartUnreadableSentence, resolveTemplateVisibilityActor } from "./auth-policy";
 import { runReaderFromSession } from "./run-reader";
 import { enqueueDepsForTemplate } from "@/lib/agent-run-enqueue";
 import type { AgentTemplateRecord } from "./store";
@@ -236,9 +236,9 @@ export async function createPendingRunForZeroInputTemplate(
   return { ok: true, runId: launched.carrier.run.id };
 }
 
-/** A refused start (membership, scope or access setting) as this page's answer; null for any other error. */
+/** A refused start (membership, scope or access setting), or one whose access could not be read, as this page's answer; null for any other error. */
 function startRefusalAnswer(err: unknown): { ok: false; error: string; code?: string } | null {
-  const error = agentStartRefusalSentence(err);
+  const error = agentStartRefusalSentence(err) ?? agentStartUnreadableSentence(err);
   if (!error) return null;
   const { code } = err as { code?: unknown };
   return { ok: false, error, ...(typeof code === "string" ? { code } : {}) };

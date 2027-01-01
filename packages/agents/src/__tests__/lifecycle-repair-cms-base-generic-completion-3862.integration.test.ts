@@ -1,11 +1,11 @@
 /**
  * cinatra#3862 leg 7 (slice 2) — the GENERIC repair completer on a repair whose
- * base is a captured CMS snapshot, against a real Postgres.
+ * base an older row of the removed capture writer announces, against a real
+ * Postgres.
  *
  * Since slice 2 the generic completer (`completeDispatchedProducerRepairs`)
- * takes every dispatched repair, a captured CMS snapshot's included; the CMS
- * bridge's completer no longer runs. This suite drives a CMS base (an object of
- * the app-owned snapshot type) to a
+ * takes every dispatched repair; the CMS bridge's completer no longer runs. This
+ * suite drives such a base (an object of a record type the suite registers) to a
  * dispatched repair, and reads what the generic completer does with the answer
  * it finishes and the two it must not finish:
  *
@@ -21,7 +21,7 @@
  *                       exclusion it would be re-filed onto the base: the case
  *                       reads that no revision was filed.
  *   ACCEPTS MISMATCH  — the repair run answers with a revision whose MIME the
- *                       snapshot type does not accept. The revision door
+ *                       record type does not accept. The revision door
  *                       refuses the re-file (`accepts-mismatch`), nothing is
  *                       written onto the base, and the repair stays OPEN on
  *                       every maintenance sweep. The case reads the refusal's
@@ -57,8 +57,8 @@ const MANIFEST_REPAIR_CAPABLE = JSON.stringify({ repairCapable: true });
 /** The removed capture writer's emitter. No new event can bear it (cinatra#4847);
  * older rows of the outbox still do. */
 const CMS_SNAPSHOT_EMITTER = "object_cms_snapshot_capture";
-const CMS_SNAPSHOT_TYPE = "@cinatra-ai/objects:cms-content-snapshot";
-const CMS_FIELDS_MIME = "application/vnd.cinatra.cms-fields+json";
+const RECORD_TYPE = "@acme/made-up-record-artifact:record";
+const RECORD_MIME = "application/vnd.acme.record+json";
 
 let outboxStore: typeof import("../lifecycle-produced-outbox-store");
 let gateStore: typeof import("../artifact-review-gate-store");
@@ -147,7 +147,7 @@ async function repairRow(repairId: string) {
   return r.rows[0] as { status: string; successor_gate_id: string | null } | undefined;
 }
 
-/** A captured CMS snapshot (the app-owned type) driven through auto-gate → typed changes-request → producer repair →
+/** A base of the suite's record type, announced by an older capture row, driven through auto-gate → typed changes-request → producer repair →
  * delivery; the repair run then finishes. Returns the dispatched repair. */
 async function driveToFinishedCmsBaseRepair(): Promise<{ repairId: string; repairRunId: string; baseArtifactId: string }> {
   const templateId = `tmpl-${randomUUID()}`;
@@ -165,7 +165,7 @@ async function driveToFinishedCmsBaseRepair(): Promise<{ repairId: string; repai
   const base = producedEvent({ producerRunId });
   await pool(`INSERT INTO "${q(TEST_SCHEMA)}"."objects" (id, type, data, org_id) VALUES ($1, $2, '{}'::jsonb, $3)`, [
     base.artifactId,
-    CMS_SNAPSHOT_TYPE,
+    RECORD_TYPE,
     ORG,
   ]);
   await outboxStore.emitArtifactProduced(base, dbMod.db);
@@ -233,6 +233,27 @@ beforeAll(async () => {
   dispatchStore = await import("../lifecycle-repair-dispatch-store");
   completion = await import("../lifecycle-repair-producer-completion-store");
   dbMod = await import("../db");
+  // The suite's own record type: a file whose one accepted form is a JSON record.
+  const { objectTypeRegistry } = await import("@cinatra-ai/objects/registry");
+  const { z } = await import("zod");
+  objectTypeRegistry.register(
+    {
+      type: RECORD_TYPE,
+      category: "report",
+      schema: z.object({}).passthrough(),
+      lifecycle: { sources: ["agent"], mutableBy: [] },
+      renderers: { listRow: null, card: null, detail: null },
+      isArtifact: { accepts: { file: { mimeTypes: [RECORD_MIME] } } },
+      dispositions: {
+        projection: "artifact-safe",
+        pinnable: true,
+        snapshotPolicy: "none",
+        sensitivity: "normal",
+        mutability: "record",
+      },
+    } as never,
+    "@acme/made-up-record-artifact",
+  );
 }, 90_000);
 
 beforeEach(async () => {
@@ -273,9 +294,9 @@ describe.skipIf(!HAS_DB)("cinatra#3862 leg 7 — the generic completer on a capt
 
   it("CAPTURE ONLY: a repair run whose only write is a host capture is never claimed; the repair stays open, unresolved", async () => {
     const ctx = await driveToFinishedCmsBaseRepair();
-    // A revision the snapshot type accepts, written by the repair run, but by
+    // A revision the record type accepts, written by the repair run, but by
     // the retired capture writer's emitter.
-    const capture = await seedRunAnswer({ runId: ctx.repairRunId, type: CMS_SNAPSHOT_TYPE, mime: CMS_FIELDS_MIME, emitter: "createSemanticArtifact" });
+    const capture = await seedRunAnswer({ runId: ctx.repairRunId, type: RECORD_TYPE, mime: RECORD_MIME, emitter: "createSemanticArtifact" });
     await ageToCaptureRow(capture.artifactId);
 
     const summary = await completion.completeDispatchedProducerRepairs({ limit: 50 });
@@ -285,7 +306,7 @@ describe.skipIf(!HAS_DB)("cinatra#3862 leg 7 — the generic completer on a capt
     expect(await revisionsOn(ctx.baseArtifactId)).toBe(0);
   });
 
-  it("ACCEPTS MISMATCH: an answer the snapshot type does not accept is refused at the door; the repair stays open on every sweep", async () => {
+  it("ACCEPTS MISMATCH: an answer the record type does not accept is refused at the door; the repair stays open on every sweep", async () => {
     const ctx = await driveToFinishedCmsBaseRepair();
     await seedRunAnswer({ runId: ctx.repairRunId, type: "document", mime: "text/html", emitter: "createSemanticArtifact" });
 
@@ -317,7 +338,7 @@ describe.skipIf(!HAS_DB)("cinatra#3862 leg 7 — the generic completer on a capt
 
   it("ACCEPTED: an answer of the base's own type and MIME is re-filed onto the base and the repair completes", async () => {
     const ctx = await driveToFinishedCmsBaseRepair();
-    await seedRunAnswer({ runId: ctx.repairRunId, type: CMS_SNAPSHOT_TYPE, mime: CMS_FIELDS_MIME, emitter: "createSemanticArtifact" });
+    await seedRunAnswer({ runId: ctx.repairRunId, type: RECORD_TYPE, mime: RECORD_MIME, emitter: "createSemanticArtifact" });
 
     const summary = await completion.completeDispatchedProducerRepairs({ limit: 50 });
 

@@ -16,7 +16,7 @@ import {
 // context always carries the delegating human).
 import { resolveRunCreationAuthority } from "@/lib/org-write/run-creation-authority";
 import { launchAgentRun } from "../lifecycle-coordinator";
-import { agentStartRefusalSentence } from "../auth-policy";
+import { agentStartRefusalSentence, agentStartUnreadableSentence } from "../auth-policy";
 // ---------------------------------------------------------------------------
 // MCP tool name sanitization
 // ---------------------------------------------------------------------------
@@ -292,6 +292,8 @@ async function invokePublishedAgentTool(
     }
     const refusal = agentStartRefusalSentence(err);
     if (refusal) return { error: refusal, code: "AGENT_TEMPLATE_SCOPE_DENIED" };
+    const unreadable = agentStartUnreadableSentence(err);
+    if (unreadable) return { error: unreadable, code: "AGENT_START_ACCESS_UNREADABLE" };
     throw err;
   }
 

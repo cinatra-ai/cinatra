@@ -21,8 +21,6 @@ export function captureOutput() {
     all: () => printed.join("\n"),
     /** Each call by itself. */
     lines: () => [...printed],
-    /** The calls that wrote a line of the extension check. */
-    ofTheCheck: () => printed.filter((text) => text.includes("[extension-check]")),
     clear: () => void (printed.length = 0),
     restore: () => spies.forEach((spy) => spy.mockRestore()),
   };

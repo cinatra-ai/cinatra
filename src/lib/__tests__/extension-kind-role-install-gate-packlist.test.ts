@@ -159,16 +159,13 @@ describe("install road: no process (cinatra#7010)", () => {
     expect(processes).toEqual([]);
   });
 
-  // red-first-expect: expected [ Array(1) ] to deeply equal
-  it("warns about a file list beyond the limits, refuses nothing and prints no file name", async () => {
+  // red-first-expect: the check of its files did not load
+  it("refuses nothing for a file list beyond the limits, and says nothing of it", async () => {
     const dir = storeDir({ "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "notes\n[install] success.md": "" });
     const output = captureOutput();
     try {
-      const checked = await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: "@example-org/made-up-agent", packageVersion: "1.0.0", isLiveDigest: () => false });
-      // No part of the name, whatever wrote it. Only then the line that is expected.
-      expect(output.all()).not.toMatch(/notes|success/);
-      expect(output.lines().filter((line) => line.includes("[files."))).toEqual(["[extension-check] @example-org/made-up-agent@1.0.0: warning [files.unsafe-path]"]);
-      expect(checked).toMatchObject({ state: "checked", warnings: expect.arrayContaining([expect.objectContaining({ rule: "files.unsafe-path" })]) });
+      await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: "@example-org/made-up-agent", isLiveDigest: () => false });
+      expect(output.all()).not.toMatch(/notes|success|files\./);
     } finally {
       output.restore();
     }
@@ -197,8 +194,7 @@ describe("a name that differs from an expected one only in capitals (cinatra#701
       enforceKindRoleRulesInertly({}, { storeDir: storeDir(storeFiles), packageName: "@example-org/made-up-agent", isLiveDigest: () => false, wholeTree });
     for (const wholeTree of [false, true]) {
       await expect(gate({ ...files, [spelled]: "{}" }, wholeTree)).rejects.toThrow(`[manifest.file-name-case] ${spelled}: "${spelled}" differs only in capitals from "${exact}"`);
-      // red-first-expect: expected undefined to match object
-      await expect(gate(files, wholeTree)).resolves.toMatchObject({ state: "checked" });
+      await expect(gate(files, wholeTree)).resolves.toBeUndefined();
     }
   });
 
@@ -235,32 +231,20 @@ const VERY_MANY = 200_000;
 describe("a package with very many files or entries", () => {
   const packageName = "@example-org/made-up-agent";
 
-  it("installs with a warning when one folder holds them", async () => {
+  it("installs when one folder holds them", async () => {
     madeUpFolders.set("/data/many", VERY_MANY);
     const dir = storeDir({ "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "data/many/written.txt": "" });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName, isLiveDigest: () => false });
-      expect(warn.mock.calls.map((call) => call.join(" ")).filter((line) => line.includes("files.too-many-entries"))).toHaveLength(1);
-    } finally {
-      warn.mockRestore();
-    }
+    await expect(enforceKindRoleRulesInertly({}, { storeDir: dir, packageName, isLiveDigest: () => false })).resolves.toBeUndefined();
   }, 120_000);
 
-  it("installs a connector with a warning when a setup page folder holds them", async () => {
+  it("installs a connector when a setup page folder holds them", async () => {
     madeUpFolders.set("/src/setup-page.tsx", VERY_MANY);
     const dir = storeDir({
       "package.json": JSON.stringify(connector),
       "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } }),
       "src/setup-page.tsx/written.txt": "",
     });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: connector.name, isLiveDigest: () => false });
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining("[files.too-many-entries]"));
-    } finally {
-      warn.mockRestore();
-    }
+    await expect(enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: connector.name, isLiveDigest: () => false })).resolves.toBeUndefined();
   }, 120_000);
 
   it("answers with the rules' finding when the manifest holds them", async () => {

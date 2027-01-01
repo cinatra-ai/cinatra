@@ -48,7 +48,6 @@ import {
 } from "@cinatra-ai/sdk-extensions";
 import type { ExtensionActivateAnchor, ExtensionActivateResult } from "@cinatra-ai/extensions";
 import type { ResolvedAssistantDeclaration } from "@cinatra-ai/sdk-extensions/assistant-declaration";
-import { installCheckAnswer } from "@cinatra-ai/extensions/manifest-dependencies";
 import type { InstallPipelineDeps } from "@/lib/extension-install-pipeline";
 import { bumpActivationGeneration } from "@/lib/extension-activation-generation";
 import { isContainedRealpath } from "@/lib/fs-safety";
@@ -1361,7 +1360,6 @@ async function runSuppliedInstallAndActivate(
       finalized: result.installed === true,
       activated: result.activated,
       ...installedAssistant(row.kind, result),
-      checkWarnings: installCheckAnswer(packageName, result.checkWarnings, result.storeDir),
       ...(result.rolledBack ? { rolledBack: true, rollbackComplete: result.rollbackComplete === true } : {}),
       ...(result.reason ? { reason: result.reason } : {}),
     };
@@ -1507,7 +1505,6 @@ export async function runHostExtensionInstallAndActivate(
       finalized: result.installed === true,
       activated: result.activated,
       ...installedAssistant(row.kind, result),
-      checkWarnings: installCheckAnswer(packageName, result.checkWarnings, result.storeDir),
       // Surface the durable-rollback verdict so the extensions_update
       // handler reports the update did NOT take (previous version retained).
       // ALSO surface rollbackComplete so the dispatcher distinguishes a

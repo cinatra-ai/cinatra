@@ -172,7 +172,8 @@ this contract generalizes that shape to the assistant endpoint. Descriptor:
   "No events lost" is therefore scoped to the retention window, not claimed
   unconditionally.
 - **Terminal frames.** After a `RUN_FINISHED` or `RUN_ERROR` the server closes
-  the stream (`TERMINAL_EVENT_TYPES`).
+  the stream (`TERMINAL_EVENT_TYPES`). A terminal frame that a later
+  `RUN_STARTED` follows is not sent: the run went on, and the reader goes on with it.
 - **Transport errors are not run errors.** A dropped connection closes silently
   and is logged server-side; it does **not** synthesize a `RUN_ERROR` frame. The
   browser reconnects with its cached `Last-Event-ID`. `RUN_ERROR` means the run
