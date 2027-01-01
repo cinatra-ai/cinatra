@@ -443,7 +443,21 @@ function edgesInto(flow: Flow, to: Part): Edge[] {
       throw new Error(`the flow holds a data edge this test cannot read: ${JSON.stringify(entry)}`);
     }
   }
-  return read.filter(edge => edge.destination === to);
+  const into = read.filter(edge => edge.destination === to);
+  for (const { source, output } of into) {
+    if (!portOf(flow, source, output)) {
+      throw new Error(`${nameOf(source)}.${output}: an output the step does not declare, which this test cannot read`);
+    }
+  }
+  return into;
+}
+
+/** The declaration of one output of a step, as the product reads them: its own list, and for a step that holds a flow
+ * without one, that flow's; a start step without outputs hands its inputs on. */
+function portOf(flow: Flow, part: Part, output: string): Port | undefined {
+  const own = part.component_type === "FlowNode" && !Array.isArray(part.outputs)
+    ? partOf(flow, part.subflow).outputs : part.outputs;
+  return (part.component_type === "StartNode" && !own?.length ? part.inputs : own)?.find(p => p.title === output);
 }
 
 /** The `data` of a step, read as the compiler reads it. */
@@ -523,9 +537,10 @@ function made(flow: Flow, part: Part, output: string, words: string): unknown {
     // Where the route gives a step's input back, that settles every field but the one it writes the call's id over.
     if (echoes === true) {
       if (!GIVEN_BACK_AS_WRITTEN.has(call.tool)) throw unread("an input the route may shape before it gives it back");
-      // The route writes the id the call answers there: a save answers one, a read of an artifact none.
+      // The route writes what the call answers under that name there: a save answers its id, and a read of an artifact
+      // answers only `artifact`, so any other field is given nothing.
       if (output === writtenOver(saved)) {
-        if (call.tool === "artifacts_get") return null;
+        if (call.tool === "artifacts_get" && output !== "artifact") return null;
       } else {
         const echoed = call.tool === "objects_save" ? call.input?.rawData : call.input;
         if (echoed && typeof echoed === "object" && Object.hasOwn(echoed, output)) {
@@ -539,11 +554,7 @@ function made(flow: Flow, part: Part, output: string, words: string): unknown {
   }
   const sample = SAMPLE_READS[call?.tool ?? ""]?.(words);
   if (sample && output in sample) return sample[output];
-  // A step's outputs as the product reads them: its own list, and for a step that holds a flow without one, that flow's.
-  const holds = part.component_type === "FlowNode";
-  const own = holds && !Array.isArray(part.outputs) ? partOf(flow, part.subflow).outputs : part.outputs;
-  // A start step's inputs are what it hands on.
-  const port = (part.component_type === "StartNode" && !own?.length ? part.inputs : own)?.find(p => p.title === output);
+  const port = portOf(flow, part, output);
   // The start of a run takes what the flow itself writes as a default, an empty one too, as the compiler reads it; the
   // copy on the start step does not decide. The platform fills the run's own id, under either of its names.
   const written = part.component_type === "StartNode" && !PLATFORM_FILLED_INPUTS.includes(output)
@@ -790,8 +801,9 @@ function madeUpFlow(held: Record<string, Part>, edges: [string, string, string, 
 
 const passing = (tool: string, input: Record<string, unknown> = {}) =>
   ({ component_type: "ApiNode", url: "{{CINATRA_BASE_URL}}/api/agents/passthrough", data: { tool, input } });
-const template = (text: string, given?: string): Part =>
-  ({ component_type: "PluginTemplateNode", template: text, inputs: [{ title: "x", default: given }] });
+const template = (text: string, given?: string): Part => ({ component_type: "PluginTemplateNode", template: text,
+  inputs: [{ title: "x", default: given }], outputs: [{ title: "output" }] });
+const declaring = (...titles: string[]): Port[] => titles.map(title => ({ title }));
 
 /** What every made-up filing step names; the product refuses a call without these. */
 const NOTE_TYPE = "@made-up/note-artifacts:note";
@@ -802,7 +814,7 @@ const FILING = { extension: "@made-up/note-artifacts", objectTypeId: NOTE_TYPE, 
 function madeUpFiling(input: Record<string, string>, words = '{"title": {{ x | tojson | tojson }}}') {
   const flow = madeUpFlow({
     read: { ...passing("note_read"), outputs: [{ title: "binding", type: "object", json_schema: { properties: { id: {} } } }] },
-    form: { ...template(words, "a"), outputs: [{ title: "output" }] },
+    form: template(words, "a"),
     file: { ...passing("artifact_materialize", { ...FILING, ...input }),
       outputs: [{ title: "items", type: "array" }] },
     publish: passing("note_send"),
@@ -849,6 +861,7 @@ it("reads the filed item of every items row, each for itself", () => {
   expect(() => filed(made, "w")).toThrow("publish.more is fed by two outputs");
   // Two outputs of one step are two roads as well.
   const twice = madeUpFiling({ content: "{{ page | tojson }}" });
+  twice.flow.$referenced_components.file!.outputs = declaring("items", "other");
   twice.flow.data_flow_connections!.push(
     { source_node: ref("file"), source_output: "other", destination_node: ref("publish"), destination_input: "items" });
   expect(() => filed(twice, "w")).toThrow("publish.items is fed by two outputs");
@@ -857,7 +870,7 @@ it("reads the filed item of every items row, each for itself", () => {
 it("runs every program of a check step above a publishing step", () => {
   const flow = madeUpFlow({
     form: template('{"title": {{ x | tojson }}}', "a"),
-    check: { component_type: "PluginExtractNode", inputs: [{ title: "text" }],
+    check: { component_type: "PluginExtractNode", inputs: [{ title: "text" }], outputs: declaring("title", "other"),
       output_values: { title: ".title", other: ".title + 1" } },
     publish: passing("note_send"),
   }, [["form", "output", "check", "text"], ["check", "title", "publish", "words"]]);
@@ -884,9 +897,9 @@ it("files what the product's own reading of the call files: a list whole, one na
   const filedFrom = (input: Record<string, string>) => {
     const flow = madeUpFlow({
       form: template("{}"),
-      check: { component_type: "PluginExtractNode", inputs: [{ title: "text" }],
+      check: { component_type: "PluginExtractNode", inputs: [{ title: "text" }], outputs: declaring("list", "page", "none"),
         output_values: { list: '[{content: "first"}, {body: "second"}]', page: '{body: "Words"}', none: '""' } },
-      file: passing("artifact_materialize", { ...FILING, ...input }),
+      file: { ...passing("artifact_materialize", { ...FILING, ...input }), outputs: declaring("items") },
       publish: passing("note_send"),
     }, [["form", "output", "check", "text"], ["check", "list", "file", "list"], ["check", "page", "file", "page"],
       ["check", "none", "file", "none"], ["file", "items", "publish", "items"]]);
@@ -969,6 +982,8 @@ it("takes a field the route gives back from the step's own input, not from a sam
     saved: echo("objects_save", { rawData: { senderName: "{{ mode }}" } }, { result_id_field: "campaignId" },
       text("senderName", "campaignId")),
     named: echo("artifacts_get", { id: "{{ id }}" }, {}, text("id")),
+    whole: echo("artifacts_get", { id: "{{ id }}" }, { result_id_field: "artifact" },
+      [{ title: "artifact", type: "object", json_schema: { properties: { objectType: {} } } }]),
     shaped: echo("objects_update", { data: "{{ id }}" }, {}, text("data")),
     plain: { ...passing("note_read", { mode: "{{ mode }}" }), inputs: [{ title: "mode" }], outputs: text("mode") },
   }, [["form", "output", "gather", "mode"], ["form", "output", "saved", "mode"]]);
@@ -978,13 +993,29 @@ it("takes a field the route gives back from the step's own input, not from a sam
   expect(() => read("gather", "gone")).toThrow("an output the input given back does not contain");
   expect([read("saved", "senderName"), read("saved", "campaignId")]).toEqual(['"draft"', "42"]);
   expect([read("named", "id"), read("plain", "mode")]).toEqual([null, "42"]);
+  expect(read("whole", "artifact")).toEqual({ objectType: "w" });
   expect(() => read("shaped", "data")).toThrow("an input the route may shape before it gives it back");
+});
+
+it("fails on an edge that reads an output its step does not declare, whatever the step's kind", () => {
+  const road = (from: Part, output: string) => {
+    const flow = madeUpFlow({ from, publish: passing("note_send") }, [["from", output, "publish", "words"]]);
+    return () => handed(flow, flow.$referenced_components.publish!, "w");
+  };
+  expect(road(template("{{ x | tojson }}", "a"), "output")).not.toThrow();
+  const echoing = { ...passing("artifacts_get"), outputs: [],
+    data: { tool: "artifacts_get", input: { mode: "draft" }, result_input_passthrough: true } };
+  const checking = { component_type: "PluginExtractNode", inputs: [{ title: "text", default: "{}" }],
+    output_values: { mode: "." } };
+  for (const from of [template("{{ x | tojson }}", "a"), echoing, checking, passing("note_read")]) {
+    expect(road(from, "mode"), from.component_type).toThrow("an output the step does not declare");
+  }
 });
 
 it("keeps the ordinary item of an items row that no filing step fills, beside a filed one", () => {
   const made = madeUpFiling({ content: "{{ page | tojson }}" });
   made.flow.$referenced_components.check = { component_type: "PluginExtractNode", id: "check",
-    inputs: [{ title: "text" }], output_values: { none: "[]", words: '"checked"' } };
+    inputs: [{ title: "text" }], outputs: declaring("none", "words"), output_values: { none: "[]", words: '"checked"' } };
   const ref = (id: string) => ({ $component_ref: id });
   made.flow.data_flow_connections!.push(
     { source_node: ref("form"), source_output: "output", destination_node: ref("check"), destination_input: "text" },
@@ -1011,14 +1042,15 @@ it("follows a read back to the filing step only where the read gives that one it
   const read = (input: object, more: object = { result_input_passthrough: true },
     revision: [string, string] = ["file", "representationRevisionId"], id: [string, string] = ["file", "artifactId"],
     taken = "list") => {
-    const file = passing("artifact_materialize", { ...FILING, content: "{{ page | tojson }}" });
+    const file = { ...passing("artifact_materialize", { ...FILING, content: "{{ page | tojson }}" }),
+      outputs: declaring("items", "artifactId", "representationRevisionId") };
     const flow = madeUpFlow({
       form: template('{"title": {{ x | tojson }}}', "a"),
       file,
       other: file,
-      again: passing("artifacts_get"),
+      again: { ...passing("artifacts_get"), outputs: declaring("artifactId", "representationRevisionId") },
       gather: { component_type: "ApiNode", url: "{{CINATRA_BASE_URL}}/api/agents/passthrough",
-        data: { tool: "artifacts_get", input, ...more } },
+        outputs: declaring("list", "id"), data: { tool: "artifacts_get", input, ...more } },
       publish: passing("note_send"),
     }, [["form", "output", "file", "page"], [...id, "gather", "id"], [...revision, "gather", "rev"],
       ["gather", taken, "publish", "items"]]);
@@ -1094,8 +1126,8 @@ it("gives each row of a publishing step its own item and value", () => {
   const gate = { inputs: rows.publish!.map(row =>
     ({ title: row.input, type: ["count", "total"].includes(row.input) ? "integer" : undefined })) };
   const trial = { nodeId: "publish", gate, rows } as unknown as Trial;
-  const fed = madeUpFlow({ publish: passing("note_send") },
-    [["start", "one", "publish", "first"], ["start", "two", "publish", "second"]]);
+  const fed = madeUpFlow({ start: { component_type: "StartNode", inputs: declaring("one", "two") },
+    publish: passing("note_send") }, [["start", "one", "publish", "first"], ["start", "two", "publish", "second"]]);
   expect(filed({ ...trial, flow: fed }, "w")).toEqual([undefined, undefined]);
   fed.data_flow_connections!.pop();
   expect(() => filed({ ...trial, flow: fed }, "w")).toThrow("nothing feeds the items row second");
