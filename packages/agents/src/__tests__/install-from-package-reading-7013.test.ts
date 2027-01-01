@@ -1,5 +1,5 @@
-// cinatra#7013: the direct agent install returns and logs what the common check finds
-// beyond the refusals. The agent is one tarball that a registry in this process serves. The real
+// cinatra#7013: the direct agent install reads the package as every installation does, and says nothing
+// of what the common check finds beyond the refusals. The agent is one tarball that a registry in this process serves. The real
 // extractor downloads and unpacks it, and the real manifest contract, the real compiler and
 // the real check read its files. The database, the run folder and the reload are replaced.
 import { identityClaimMockFrom } from "./helpers/identity-claim-mock";
@@ -9,7 +9,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { buildNpmLayoutTarball } from "@/lib/supplied-package-tarball";
 
@@ -29,20 +29,19 @@ vi.mock("../materialize-agent-package", () => ({
 }));
 vi.mock("../wayflow-reload-client", () => ({ triggerWayflowReload: async () => ({ ok: true }) }));
 
-const limit = vi.hoisted(() => ({ ms: null as null | number, started: 0, answersNothing: false }));
+const limit = vi.hoisted(() => ({ ms: null as null | number, started: 0 }));
 vi.mock("../../../extensions/check/src/supervise.mjs", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../../extensions/check/src/supervise.mjs")>();
   return { ...real, superviseThread: ((prepare, options) => real.superviseThread(prepare, { ...options, timeoutMs: limit.ms ?? options.timeoutMs })) as typeof real.superviseThread };
 });
-// The real thread, or one that says that nothing refuses the package and then never ends.
+// The real thread, counted.
 vi.mock("node:worker_threads", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:worker_threads")>();
-  const code = 'import { parentPort } from "node:worker_threads";\nparentPort.postMessage({ part: { refusals: [], files: [] } });\nfor (;;);';
   function Worker(file: URL, options: never) {
     // The database access of the server has a thread of its own.
     if (!String(file).includes("extension-install-check")) return new real.Worker(file, options);
     limit.started += 1;
-    return new real.Worker(limit.answersNothing ? new URL(`data:text/javascript,${encodeURIComponent(code)}`) : file, options);
+    return new real.Worker(file, options);
   }
   return { ...real, Worker, default: { ...real, Worker } };
 });
@@ -85,33 +84,35 @@ afterAll(async () => {
 });
 beforeEach(() => {
   vi.clearAllMocks();
-  Object.assign(limit, { ms: null, started: 0, answersNothing: false });
+  Object.assign(limit, { ms: null, started: 0 });
 });
 
-/** Installs the served agent, shows that it is installed, and gives what the look for warnings answered. */
-async function install(asked = served.manifest.name) {
+/** Installs the served agent, shows that it is installed, and gives the result. */
+async function install() {
   const { name: packageName, version: packageVersion } = served.manifest;
-  const result = await installAgentFromPackage({ packageName: asked, packageVersion }, { registryUrl, packageScope: "@example-org", token: "made-up", uiUrl: null });
+  const result = await installAgentFromPackage({ packageName, packageVersion }, { registryUrl, packageScope: "@example-org", token: "made-up", uiUrl: null });
   expect(result).toMatchObject({ templateId: "tpl-fresh", packageName, packageVersion });
   expect(materialize).toHaveBeenCalledTimes(1);
   expect(createLocal).toHaveBeenCalledTimes(1);
-  return result.checkWarnings;
+  return result;
 }
 
 describe("the direct install of an agent from the registry (cinatra#7013)", () => {
-  // red-first-expect: expected undefined to match object
-  it("installs an agent without a license, and the warning is in the result", async () => {
-    serve({}, (manifest) => void delete manifest.license);
-    expect(await install()).toMatchObject({ state: "checked", warnings: [{ rule: "manifest.license-missing", severity: "warning", file: "package.json" }] });
+  // red-first-expect: to not have property "checkWarnings"
+  it.each([
+    ["without a license", {}, true],
+    ["with a README of more than 4 MiB", { "README.md": "a".repeat(4 * 1024 * 1024 + 1) }, false],
+  ])("installs an agent %s, and says nothing of it", async (_what, more, unlicensed) => {
+    serve(more, (manifest) => void (unlicensed && delete manifest.license));
+    const output = captureOutput();
+    try {
+      expect(await install()).not.toHaveProperty("checkWarnings");
+      expect(output.all()).not.toMatch(/extension-check|no clean result/);
+    } finally {
+      output.restore();
+    }
   });
 
-  // red-first-expect: expected undefined to deeply equal
-  it("installs an agent with a README that is too large to look at, and says that the look could not run", async () => {
-    serve({ "README.md": "a".repeat(4 * 1024 * 1024) });
-    expect(await install()).toEqual({ state: "could-not-run" });
-  });
-
-  // red-first-expect: expected 'it installed' to be
   it("installs no agent that was not read to the end, and removes its files", async () => {
     serve();
     limit.ms = 1;
@@ -125,75 +126,16 @@ describe("the direct install of an agent from the registry (cinatra#7013)", () =
     expect(folders().filter((name) => !before.includes(name))).toEqual([]);
   });
 
-  // red-first-pin: reads an agent in one thread
   it("reads an agent in one thread", async () => {
     serve();
     await install();
     expect(limit.started).toBe(1);
   });
 
-  describe("in the server log", () => {
-    let output: ReturnType<typeof captureOutput>;
-    beforeEach(() => {
-      output = captureOutput();
-    });
-    afterEach(() => output.restore());
-    const line = (text: string) => `[extension-check] ${served.manifest.name}@${served.manifest.version}: ${text}`;
-
-    // red-first-pin: has no line for an agent without warnings
-    it("has no line for an agent without warnings", async () => {
-      serve();
-      expect(await install()).toEqual({ state: "checked", warnings: [] });
-      expect(output.ofTheCheck()).toEqual([]);
-    });
-
-    // red-first-expect: expected [] to deeply equal
-    it("has the warning about an agent without a license, and returns it", async () => {
-      serve({}, (manifest) => void delete manifest.license);
-      expect(await install()).toMatchObject({ state: "checked", warnings: [{ rule: "manifest.license-missing", file: "package.json" }] });
-      expect(output.ofTheCheck()).toEqual([line("warning [manifest.license-missing] package.json")]);
-    });
-
-    // red-first-expect: expected [] to deeply equal
-    it("names the agent that is in the package, also where another name was asked for", async () => {
-      serve({}, (manifest) => void delete manifest.license);
-      await install("@example-org/another-agent");
-      expect(output.ofTheCheck()).toEqual([line("warning [manifest.license-missing] package.json")]);
-    });
-
-    // red-first-pin: has no warning about an agent that is refused
-    it("has no warning about an agent that is refused", async () => {
-      serve({ "tools/made-up.py": "" }, (manifest) => void delete manifest.license);
-      const { name: packageName, version: packageVersion } = served.manifest;
-      const error = await installAgentFromPackage({ packageName, packageVersion }, { registryUrl, packageScope: "@example-org", token: "made-up", uiUrl: null }).then(() => null, (thrown: unknown) => thrown);
-      expect(String(error)).toContain("[roles.program-file-in-agent]");
-      expect(createLocal).not.toHaveBeenCalled();
-      expect(output.ofTheCheck()).toEqual([]);
-    });
-
-    // red-first-expect: expected [] to deeply equal
-    it("says that the look could not run", async () => {
-      serve({ "README.md": "a".repeat(4 * 1024 * 1024) });
-      expect(await install()).toEqual({ state: "could-not-run" });
-      expect(output.ofTheCheck()).toEqual([line("could not run (failed) at README.md; this is no clean result")]);
-    });
-
-    // red-first-expect: to deeply equal { state: 'stopped-after-20-seconds' }
-    it("says that the look was stopped, and installs the agent", async () => {
-      serve({}, (manifest) => void delete manifest.license);
-      Object.assign(limit, { ms: 500, answersNothing: true });
-      expect(await install()).toEqual({ state: "stopped-after-20-seconds" });
-      expect(output.ofTheCheck()).toEqual([line("stopped after 20 seconds; this is no clean result")]);
-    });
-
-    // A line says what the check found. It is no word about the installation, which a later step can still refuse.
-    // red-first-expect: expected [] to deeply equal
-    it("keeps the line about an agent that a later step refuses", async () => {
-      serve({}, (manifest) => void delete manifest.license);
-      createLocal.mockRejectedValueOnce(new Error("made-up refusal"));
-      await expect(install()).rejects.toThrow("made-up refusal");
-      expect(output.ofTheCheck()).toEqual([line("warning [manifest.license-missing] package.json")]);
-      expect(output.all()).not.toMatch(/installed/i);
-    });
+  it("installs no agent that a rule refuses", async () => {
+    serve({ "tools/made-up.py": "" });
+    const { name: packageName, version: packageVersion } = served.manifest;
+    await expect(installAgentFromPackage({ packageName, packageVersion }, { registryUrl, packageScope: "@example-org", token: "made-up", uiUrl: null })).rejects.toThrow("[roles.program-file-in-agent]");
+    expect(createLocal).not.toHaveBeenCalled();
   });
 });
