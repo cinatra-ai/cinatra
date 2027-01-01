@@ -2495,8 +2495,12 @@ was empty when the check landed.
   commit; the `cinatra/oas.json` of each pack whose pinned `package.json` says
   `cinatra.kind` "agent"; in it, the tools each step names, through the step
   tools check's reader (`namedTools`: the tool list of each model step and the
-  `data.tool` of each passthrough step); for each step that names a tool of the
-  set, the run's own reader `findPublishingAncestor` (the top-level node that
+  `data.tool` of each passthrough step); a model step without a tool list gets
+  the whole toolbox, and it names a tool of the set when the tool's exact name
+  stands in a text of its `data.system` or `data.user`, with no letter, digit
+  or underscore directly before or after it, also in a sentence that tells the
+  model not to call it (such a step declares its tool list, cinatra#7458); for
+  each step that names a tool of the set, the run's own reader `findPublishingAncestor` (the top-level node that
   holds the step must declare `publishes: true` on a node of an action kind),
   and `metadata.cinatra.publishes` and `metadata.cinatra.riskClass` of the
   step's own ApiNodes. A step that names such a tool also fails when its own
@@ -2515,8 +2519,9 @@ was empty when the check landed.
   time; no pinned manifest carries it and the generated authorization
   inventory carries no outward mark, so the connectors' tools are judged by
   the connector stage below, not here. Not read: a
-  model step without a tool list (it gets the whole toolbox), the step's
-  toolbox, the inner name of `extension_tool`, a tool name that cannot be read
+  write that the prompt of a model step without a tool list asks for without
+  naming the tool, or whose tool name comes from an input at run time or from a
+  skill delivered to the step, the step's toolbox, the inner name of `extension_tool`, a tool name that cannot be read
   (the step tools check's finding), a connector's `passthroughStep`
   declaration (at run time such a step must be the publishing node itself),
   the flags of the nodes between a nested step and its top-level node (the key
