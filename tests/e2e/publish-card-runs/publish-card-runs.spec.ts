@@ -17,7 +17,12 @@
  * THROWAWAY INSTANCES ONLY. It opens registration, signs up an account of its own,
  * makes it a platform admin and an owner of the organization that holds the agent,
  * and closes registration again. It refuses an instance that is not on a loopback
- * address. It reads no account, password or key of the instance.
+ * address. It reads no account, password or key of the instance, and with the
+ * database given it reads no environment file of the instance.
+ *
+ * The WordPress agent changes a published post. The Drupal agent changes a draft
+ * node: it saves a published page only on a site with a Content Moderation
+ * workflow, which the test site does not have.
  */
 import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
@@ -96,16 +101,21 @@ for (const decision of DECISIONS) {
     const agentPackage = `@cinatra-ai/${site.agentSlug}`;
 
     await signInAsNewOwner(page, agentPackage);
-    // Until the model step of the setup is done, every product route leads to /setup.
-    await page.goto("/agents", { waitUntil: "domcontentloaded" });
-    const noProvider = new URL(page.url()).pathname.startsWith("/setup");
+    // The setup gate is complete only with a working model provider. The page redirects on it after it has loaded,
+    // so the gate is asked for its answer.
+    const gate = (await (await page.request.get("/api/app/route-guard-status", { timeout: 240_000 })).json()) as {
+      setupComplete: boolean;
+      setupGate?: string;
+    };
+    const noProvider = gate.setupGate === "incomplete";
     if (noProvider) console.log(`[publish-card-runs] skipped: ${NO_PROVIDER}`);
     test.skip(noProvider, NO_PROVIDER);
+    expect(gate.setupComplete, "the setup state of the instance could not be read").toBe(true);
 
     const marker = randomUUID().slice(0, 8);
-    const before = { title: `Card run ${marker}`, body: "A made-up entry about spring gardening.", published: true };
+    const before = { title: `Card run ${marker}`, body: "A made-up entry about spring gardening.", published: site.startsPublished };
     const after = `Card run ${marker} changed`;
-    const entryId = site.createPublished(before.title, before.body);
+    const entryId = site.create(before.title, before.body);
     const instanceId = site.instanceId();
     expect(instanceId, "the test site is not connected to the instance").not.toBe("");
 
@@ -151,13 +161,16 @@ for (const decision of DECISIONS) {
     if (decision.saved) {
       expect(status).toBe("completed");
       expect(entry.title).toBe(after);
-      // The post or node keeps its status: a published one stays published.
-      expect(entry.published).toBe(true);
+      // The post or node keeps its status: a published one stays published, a draft stays a draft.
+      expect(entry.published).toBe(before.published);
     } else {
+      // "Do not allow" stops the run.
+      expect(status).toBe("stopped");
       expect(entry).toEqual(before);
     }
+    // A visitor of the site sees a published entry and no draft.
     const shown = await page.request.get(new URL(site.publicPath(entryId), SITE_URL).toString());
-    expect(shown.ok()).toBe(true);
-    expect(await shown.text()).toContain(decision.saved ? after : before.title);
+    expect(shown.ok()).toBe(before.published);
+    if (before.published) expect(await shown.text()).toContain(decision.saved ? after : before.title);
   });
 }

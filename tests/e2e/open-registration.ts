@@ -77,7 +77,8 @@ export async function patchInstanceSettingsForFixtures(
   patch: Record<string, unknown>,
   options: OpenRegistrationOptions = {},
 ): Promise<void> {
-  const envLocal = readEnvLocal();
+  // A caller that names the database and the schema has the file of the instance left unread.
+  const envLocal = options.databaseUrl && options.schema ? {} : readEnvLocal();
   const databaseUrl =
     options.databaseUrl ??
     process.env.SUPABASE_DB_URL ??

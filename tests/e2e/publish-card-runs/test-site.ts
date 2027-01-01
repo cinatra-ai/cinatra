@@ -15,8 +15,11 @@ export type TestSite = {
   entryField: "postId" | "nodeId";
   /** The id under which the application knows this site. */
   instanceId(): string;
-  /** A published entry made up for one run; returns its id. */
-  createPublished(title: string, body: string): string;
+  /** Whether the entry a run changes is published (see the spec's header). */
+  startsPublished: boolean;
+  /** An entry made up for one run, published or a draft as `startsPublished` says; returns its id. */
+  create(title: string, body: string): string;
+  /** The newest saved state of the entry: for Drupal its latest revision. */
   read(id: string): SiteEntry;
   /** The public path of the entry on the site. */
   publicPath(id: string): string;
@@ -32,7 +35,8 @@ function wordpress(container: string): TestSite {
     agentSlug: "wordpress-agent",
     entryField: "postId",
     instanceId: () => wp(["option", "get", "cinatra_instance_id"]),
-    createPublished: (title, body) =>
+    startsPublished: true,
+    create: (title, body) =>
       wp(["post", "create", "--post_type=post", `--post_title=${title}`, `--post_content=${body}`, "--post_status=publish", "--porcelain"]),
     read: (id) => {
       const row = JSON.parse(wp(["post", "get", id, "--fields=post_title,post_content,post_status", "--format=json"])) as {
@@ -54,16 +58,18 @@ function drupal(container: string): TestSite {
     entryField: "nodeId",
     instanceId: () => drush(["config:get", "cinatra.settings", "instance_id", "--format=string"]),
     // The title and the body are made up by the spec and hold no quote mark.
-    createPublished: (title, body) =>
+    startsPublished: false,
+    create: (title, body) =>
       drush([
         "ev",
         `$n = ${storage}->create(['type' => 'article', 'title' => '${title}', ` +
-          `'body' => ['value' => '${body}', 'format' => 'basic_html'], 'status' => 1]); $n->save(); print $n->id();`,
+          `'body' => ['value' => '${body}', 'format' => 'basic_html'], 'status' => 0]); $n->save(); print $n->id();`,
       ]),
     read: (id) => {
       const out = drush([
         "ev",
-        `$n = ${storage}->loadUnchanged(${Number(id)}); print json_encode([$n->getTitle(), $n->get('body')->value, $n->isPublished()]);`,
+        `$s = ${storage}; $n = $s->loadRevision($s->getLatestRevisionId(${Number(id)})); ` +
+          `print json_encode([$n->getTitle(), $n->get('body')->value, $n->isPublished()]);`,
       ]);
       const [title, body, published] = JSON.parse(out) as [string, string, boolean];
       return { title, body, published };
