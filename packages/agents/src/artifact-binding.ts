@@ -76,40 +76,41 @@
 
 import { z } from "zod";
 
-import {
-  forEachNestedObject,
-  HOST_PASSTHROUGH_URL,
-  isHostPassthroughUrl,
-  NESTING_KEYS,
-  readFlowControlTopology,
-} from "../../extensions/check/src/agent-flow.mjs";
+import { isHostPassthroughUrl, NESTING_KEYS, walkPassthroughApiNodes } from "../../extensions/check/src/agent-flow.mjs";
 import { HOLDING_KEYS, isFlowDefinition, isFlowKind } from "../../extensions/check/src/context-slots.mjs";
-import { readArtifactMaterializeForm } from "./artifact-materialize-list-form";
+import {
+  ARTIFACT_BINDING_AUTHORABLE_MIMES,
+  ARTIFACT_MATERIALIZE_TOOL,
+  BINDING_OBJECT_TYPE_ID_RE,
+  isTemplated,
+  producesObjectTypeIdForExtension,
+} from "../../extensions/check/src/artifact-materialize.mjs";
 
-// The list form's grammar (cinatra#5276) reaches the host through this
-// module's own entry, so the runtime shaper and the list filing read the
-// same function the collector below calls.
+// The statics of the `artifact_materialize` step (cinatra#925, cinatra#5276),
+// of the `list_bind` step and of the many-save's list form (cinatra#5278) stand
+// in the check package, which the check of a package reads too (cinatra#7704).
+// The host reaches them through this module's own entry, so the host dispatch
+// and the shaper read the same functions.
 export {
+  ARTIFACT_BINDING_AUTHORABLE_MIMES,
+  ARTIFACT_MATERIALIZE_JSON_DOCUMENT_MIME_RE,
+  ARTIFACT_MATERIALIZE_TOOL,
+  BINDING_OBJECT_TYPE_ID_RE,
+  collectArtifactMaterializeNodesFromOasDocument,
+  isArtifactMaterializeAuthorableMime,
   MAX_MATERIALIZE_ECHO_FIELDS,
   MAX_MATERIALIZE_ECHO_STRING_LENGTH,
   MAX_MATERIALIZE_LIST_MEMBERS,
   materializeListMemberOutputId,
+  producesObjectTypeIdForExtension,
   readArtifactMaterializeForm,
   type ArtifactMaterializeForm,
-} from "./artifact-materialize-list-form";
-
-import {
-  isSaveManyListForm,
-  LIST_BIND_TOOL,
-  OBJECTS_SAVE_MANY_TOOL,
-  readListBindInput,
-  readSaveManyListInput,
-} from "./list-bind-grammar";
-
-// The grammars of the list_bind step and of the many-save's list form
-// (cinatra#5278) reach the host through this module's own entry, so the host
-// dispatch reads the same functions the collectors below call.
+  type CollectArtifactMaterializeNodesResult,
+  type CollectedArtifactMaterializeNode,
+} from "../../extensions/check/src/artifact-materialize.mjs";
 export {
+  collectListBindNodesFromOasDocument,
+  collectSaveManyListNodesFromOasDocument,
   isListBindFieldName,
   isSaveManyListForm,
   LIST_BIND_MAX_ENTRIES,
@@ -124,55 +125,7 @@ export {
   type ListSaveConstant,
   type ListSaveInputReading,
   type ListSaveSpec,
-} from "./list-bind-grammar";
-
-/**
- * Byte-mirror of `TEXT_AUTHORING_COMPATIBLE_MIMES` in
- * `src/lib/artifacts/artifact-authoring.ts` (which cannot be imported from
- * this package without inverting the packages→app dependency direction).
- * Set equality is pinned by
- * `src/lib/artifacts/__tests__/run-artifact-materializer.test.ts`.
- * Declarative bindings are v1-scoped to text-authorable MIMEs — binary
- * artifacts stay on the upload/template paths.
- */
-export const ARTIFACT_BINDING_AUTHORABLE_MIMES: ReadonlySet<string> = new Set([
-  "text/markdown",
-  "text/plain",
-  "text/html",
-  "application/json",
-  "application/xml",
-]);
-
-/**
- * The JSON document FORM an `artifact_materialize` node may also declare
- * (cinatra#6285): an `application/<x>+json` structured-suffix type (RFC 6839).
- * Byte-mirror of the rule of `isJsonDocumentMime` in
- * `src/lib/artifacts/artifact-content-channel.ts`; agreement with the write's
- * rule (`src/lib/artifacts/declared-json-authoring.ts`) is pinned by
- * `src/lib/artifacts/__tests__/declared-json-authoring-6285.test.ts`. This
- * grammar knows no installed type: the write admits such a mime only when the
- * resolved artifact type declares it, and only for content that parses as
- * JSON. EndNode bindings stay on the closed set above.
- */
-export const ARTIFACT_MATERIALIZE_JSON_DOCUMENT_MIME_RE =
-  /^application\/[a-z0-9][a-z0-9!#$&^_.+-]*\+json$/;
-
-/** Whether an `artifact_materialize` node may declare this mime. */
-export function isArtifactMaterializeAuthorableMime(mime: string): boolean {
-  return (
-    ARTIFACT_BINDING_AUTHORABLE_MIMES.has(mime) ||
-    ARTIFACT_MATERIALIZE_JSON_DOCUMENT_MIME_RE.test(mime)
-  );
-}
-
-/**
- * Namespaced object-type id shape (`@scope/package:local-id`) — byte-mirror of
- * `CLAIMED_OBJECT_TYPE_ID_RE` (`@cinatra-ai/objects/claims`) and the produces
- * reader's `semanticArtifactRefSchema.objectTypeId` regex
- * (`@cinatra-ai/extensions/agent-produces-reader`). Kept inline so this leaf
- * stays import-light; equivalence is pinned by the binding grammar test.
- */
-export const BINDING_OBJECT_TYPE_ID_RE = /^@[\w-]+\/[\w-]+:[\w-]+$/;
+} from "../../extensions/check/src/list-bind-grammar.mjs";
 
 /**
  * A fanned-out member takes the ledger identity `${output}[${index}]`
@@ -391,25 +344,6 @@ export type ArtifactOutputBinding = z.infer<typeof artifactOutputBindingSchema>;
  * must AGREE (a contradiction is fail-closed at compile/publish time).
  */
 export type SemanticArtifactProducesRef = { extension: string; objectTypeId?: string };
-
-/**
- * The `objectTypeId` a TYPED `produces` entry pins for `extension`, or null when
- * the produces set is unknown/absent OR every entry for that extension is coarse
- * (`{extension}` only). Returns the FIRST typed entry's objectTypeId — the
- * publish/install typed-production contract already rejects a manifest that
- * declares two conflicting typed entries for one extension, so first-typed is
- * deterministic here. A pure helper shared by both collectors + the resolver.
- */
-export function producesObjectTypeIdForExtension(
-  producesRefs: readonly SemanticArtifactProducesRef[] | null | undefined,
-  extension: string,
-): string | null {
-  if (producesRefs == null) return null;
-  for (const ref of producesRefs) {
-    if (ref.extension === extension && ref.objectTypeId !== undefined) return ref.objectTypeId;
-  }
-  return null;
-}
 
 export type CollectedArtifactBinding = {
   /** EndNode component id the annotated output lives on. */
@@ -753,31 +687,6 @@ export function resolveArtifactBindingObjectType(
       "(fail-closed — the materializer never guesses)",
   };
 }
-
-// ---------------------------------------------------------------------------
-// Deterministic `artifact_materialize` passthrough-tool nodes (cinatra#925).
-//
-// Mid-flow / conditional artifact emission: an ApiNode targets the
-// deterministic passthrough route with an object-shaped data block
-//
-//   "data": { "tool": "artifact_materialize", "agent_run_id": "{{ cinatra_run_id }}",
-//     "input": {
-//       "extension": "@cinatra-ai/blog-post-artifact",  // LITERAL, ∈ cinatra.produces
-//       "content": "{{ draft }}",                        // flow variable
-//       "title": "{{ title }}",                          // flow variable
-//       "declaredMime": "text/markdown",                 // LITERAL, text-authorable
-//       "node_id": "<this ApiNode's id>",                // LITERAL — ledger identity
-//       "contentJsonField": "body"                       // optional LITERAL: parse-then-project
-//     } }
-//
-// The host materializes through the SAME core + idempotency ledger as the
-// run-completion path (`path:'materialize_tool'`, ledger `output_id` = the
-// calling node id). This collector is the compile-time validator: statics
-// only (grammar + produces parity); registry checks (extension installed,
-// accepts) stay at run time, exactly like the EndNode bindings above.
-// ---------------------------------------------------------------------------
-
-export const ARTIFACT_MATERIALIZE_TOOL = "artifact_materialize";
 
 /** The host's image tool on the passthrough route (cinatra#3032): a prompt in, a
  *  picture filed under the extension the call names. */
@@ -1163,350 +1072,6 @@ export function readContextMarkers(document: unknown): ContextMarker[] {
   };
   walk(document);
   return out;
-}
-
-export type CollectedArtifactMaterializeNode = {
-  /** The calling ApiNode's component id — the ledger `output_id` identity. */
-  nodeId: string;
-  extension: string;
-  declaredMime: string;
-  /** OPTIONAL declared-type discriminator (cinatra#1454) — the exact
-   *  `@scope/pkg:local-id` the tool materializes into; resolved the same way as
-   *  an EndNode binding (single-artifact-safe-type fallback else fail-closed). */
-  objectTypeId?: string;
-};
-
-export type CollectArtifactMaterializeNodesResult = {
-  /** Fully valid materialize nodes only. */
-  nodes: CollectedArtifactMaterializeNode[];
-  /** Human-readable errors, one per invalid node/field. */
-  errors: string[];
-};
-
-/** A `{{ ... }}` placeholder makes a value runtime-templated — not a literal. */
-function isTemplated(value: string): boolean {
-  return value.includes("{{");
-}
-
-function walkPassthroughApiNodes(
-  doc: Record<string, unknown>,
-  visit: (node: Record<string, unknown>, refKey: string, path: string) => void,
-): void {
-  function go(value: unknown, refKey: string, path: string): void {
-    if (!isPlainObject(value)) return;
-    if (value.component_type === "ApiNode") {
-      const url = value.url;
-      if (isHostPassthroughUrl(url)) {
-        visit(value, refKey, path);
-      }
-    }
-    const refs = value.$referenced_components;
-    if (isPlainObject(refs)) {
-      for (const [k, v] of Object.entries(refs)) {
-        go(v, k, `${path}.$referenced_components.${k}`);
-      }
-    }
-    // Subflow on a FlowNode.
-    if (isPlainObject(value.subflow)) {
-      go(value.subflow, refKey, `${path}.subflow`);
-    }
-  }
-  go(doc, "$", "$");
-}
-
-/**
- * Collect + validate every `artifact_materialize` passthrough ApiNode of an
- * OAS document (top-level components AND FlowNode subflows — the tool fires
- * mid-flow, so unlike EndNode bindings there is no top-level-only scoping).
- *
- * Fail-closed statics (codex round 0 of the #925 lane):
- *   - `data.tool` on ANY passthrough-route ApiNode must be a LITERAL string —
- *     a templated/dynamic tool selection cannot be compile-validated and
- *     could resolve to `artifact_materialize` at run time unvalidated;
- *   - string-shaped `data` is accepted only when it parses to a JSON object
- *     (then validated identically); an unparseable string mentioning the
- *     tool is rejected;
- *   - `input.node_id` must be a LITERAL equal to the ApiNode's own component
- *     id — it is the idempotency-ledger `output_id`; a free-form literal
- *     would let two distinct materialize nodes share one ledger identity and
- *     silently collapse same-byte outputs into one artifact;
- *   - `input.extension` / `input.declaredMime` / `input.contentJsonField`
- *     must be LITERAL (extension additionally ∈ `produces` when the produces
- *     set is known — same fail-closed parity semantics as the EndNode
- *     bindings: an empty known set rejects; only null/unknown skips);
- *   - `input.content` / `input.title` must be present non-empty strings
- *     (flow-variable placeholders expected);
- *   - a list-form call (cinatra#5276, `memberContentField` +
- *     `memberTitleField`) follows `readArtifactMaterializeForm` and needs only
- *     `input.content` (the list).
- */
-export function collectArtifactMaterializeNodesFromOasDocument(
-  doc: Record<string, unknown>,
-  opts?: {
-    produces?: readonly string[] | null;
-    /** Full typed `produces` entries (cinatra#1454) — see the binding collector. */
-    producesRefs?: readonly SemanticArtifactProducesRef[] | null;
-  },
-): CollectArtifactMaterializeNodesResult {
-  const nodes: CollectedArtifactMaterializeNode[] = [];
-  const errors: string[] = [];
-  const producesNames: readonly string[] | null =
-    opts?.produces ??
-    (opts?.producesRefs != null ? opts.producesRefs.map((r) => r.extension) : null);
-
-  walkPassthroughApiNodes(doc, (node, refKey, path) => {
-    const nodeId =
-      typeof node.id === "string" && node.id.length > 0 ? node.id : refKey;
-    const where = `${path} (ApiNode "${nodeId}")`;
-
-    let data: unknown = node.data;
-    if (typeof data === "string") {
-      // The fleet authors object-shaped data blocks; a JSON string is
-      // statically equivalent when it parses.
-      try {
-        const parsed: unknown = JSON.parse(data);
-        if (isPlainObject(parsed)) data = parsed;
-      } catch {
-        // fall through — handled below
-      }
-      if (typeof data === "string") {
-        // FAIL CLOSED on ANY string data block that does not parse to an
-        // object (codex round 1): a fully-templated block (e.g.
-        // "{{ passthrough_payload }}") could resolve to an
-        // artifact_materialize call at run time with every static check
-        // skipped. The fleet authors object-shaped blocks, so nothing
-        // existing reddens.
-        errors.push(
-          `${where}.data: a passthrough data block must be object-shaped (or a ` +
-            "parseable JSON string) so the tool selection is statically validatable " +
-            `(got a non-JSON string)`,
-        );
-        return;
-      }
-    }
-    if (!isPlainObject(data)) return; // no data block — cannot select a tool
-
-    const tool = data.tool;
-    if (typeof tool !== "string" || tool.length === 0 || isTemplated(tool)) {
-      errors.push(
-        `${where}.data.tool: passthrough tool selection must be a literal string ` +
-          `(got ${JSON.stringify(tool)}) — a templated/dynamic tool cannot be compile-validated`,
-      );
-      return;
-    }
-    if (tool !== ARTIFACT_MATERIALIZE_TOOL) return;
-
-    const input = data.input;
-    if (!isPlainObject(input)) {
-      errors.push(
-        `${where}.data.input: required object with {extension, content, declaredMime, title, node_id}`,
-      );
-      return;
-    }
-
-    let valid = true;
-    const fieldError = (field: string, message: string): void => {
-      errors.push(`${where}.data.input.${field}: ${message}`);
-      valid = false;
-    };
-
-    const extension = input.extension;
-    if (typeof extension !== "string" || extension.length === 0 || isTemplated(extension)) {
-      fieldError(
-        "extension",
-        `must be a literal artifact-extension package name (got ${JSON.stringify(extension)})`,
-      );
-    } else if (producesNames != null && !producesNames.includes(extension)) {
-      fieldError(
-        "extension",
-        `"${extension}" is not declared in package.json cinatra.produces ` +
-          `([${producesNames.join(", ")}]) — declared production and materialization must agree`,
-      );
-    }
-
-    // OPTIONAL objectTypeId discriminator (cinatra#1454): literal, namespaced,
-    // and — when the manifest declares a TYPED produces entry for this
-    // extension — in AGREEMENT with it (may narrow a coarse entry, never
-    // contradict a typed one). Mirrors the EndNode-binding grammar.
-    const objectTypeId = input.objectTypeId;
-    if (objectTypeId !== undefined) {
-      if (
-        typeof objectTypeId !== "string" ||
-        objectTypeId.length === 0 ||
-        isTemplated(objectTypeId) ||
-        !BINDING_OBJECT_TYPE_ID_RE.test(objectTypeId)
-      ) {
-        fieldError(
-          "objectTypeId",
-          `when present, must be a literal namespaced object type id (@scope/package:local-id) (got ${JSON.stringify(objectTypeId)})`,
-        );
-      } else if (typeof extension === "string") {
-        const producesType = producesObjectTypeIdForExtension(opts?.producesRefs, extension);
-        if (producesType != null && producesType !== objectTypeId) {
-          fieldError(
-            "objectTypeId",
-            `"${objectTypeId}" contradicts the typed cinatra.produces entry for "${extension}" ` +
-              `(declares type "${producesType}") — narrowing a coarse entry is allowed, contradicting a typed one is not`,
-          );
-        }
-      }
-    }
-
-    const declaredMime = input.declaredMime;
-    if (
-      typeof declaredMime !== "string" ||
-      declaredMime.length === 0 ||
-      isTemplated(declaredMime)
-    ) {
-      fieldError(
-        "declaredMime",
-        `must be a literal MIME type (got ${JSON.stringify(declaredMime)})`,
-      );
-    } else if (!isArtifactMaterializeAuthorableMime(declaredMime)) {
-      fieldError(
-        "declaredMime",
-        `"${declaredMime}" is not text-authorable; allowed: ` +
-          `${[...ARTIFACT_BINDING_AUTHORABLE_MIMES].join(", ")}, or an application/<x>+json ` +
-          "type the target declares (binary artifacts use the upload/template paths)",
-      );
-    }
-
-    // THE SAME-ARTIFACT REVISION'S CALL GRAMMAR (cinatra#3030, item 0.30). A
-    // call that names an existing artifact AND the revision it read APPENDS the
-    // next revision instead of creating a second artifact. The pair is together
-    // or not at all — an append that does not name what it read cannot be
-    // checked, and a base without an artifact names nothing — and an append
-    // carries no title: the artifact already has the one its creator gave it.
-    // Without this the runtime accepts an append the compiler refuses, which
-    // makes the road unreachable from a published package.
-    //
-    // THE LIST FORM (cinatra#5276): one grammar, read by the same function the
-    // runtime shaper calls. A list-form call carries the list in `content` and
-    // no title, append pair or projection of its own.
-    const form = readArtifactMaterializeForm(input);
-    for (const formError of form.errors) fieldError(formError.field, formError.message);
-    const hasArtifactId = input.artifactId !== undefined;
-    const hasBase = input.baseRepresentationRevisionId !== undefined;
-    if (form.form === "single" && hasArtifactId !== hasBase) {
-      fieldError(
-        hasArtifactId ? "baseRepresentationRevisionId" : "artifactId",
-        "an append names the artifact it revises AND the revision it read — " +
-          "declare both (artifactId + baseRepresentationRevisionId) or neither",
-      );
-    }
-    const isAppend = hasArtifactId && hasBase;
-    const requiredStrings =
-      form.form === "list"
-        ? (["content"] as const)
-        : isAppend
-          ? (["content", "artifactId", "baseRepresentationRevisionId"] as const)
-          : (["content", "title"] as const);
-    for (const field of requiredStrings) {
-      const value = input[field];
-      if (typeof value !== "string" || value.length === 0) {
-        fieldError(
-          field,
-          `must be a non-empty string (a flow-variable placeholder such as "{{ ${field} }}")`,
-        );
-      }
-    }
-
-    const declaredNodeId = input.node_id;
-    if (
-      typeof declaredNodeId !== "string" ||
-      declaredNodeId.length === 0 ||
-      isTemplated(declaredNodeId)
-    ) {
-      fieldError(
-        "node_id",
-        `must be a literal string equal to this ApiNode's id ("${nodeId}") — ` +
-          `it is the idempotency-ledger output identity (got ${JSON.stringify(declaredNodeId)})`,
-      );
-    } else if (declaredNodeId !== nodeId) {
-      fieldError(
-        "node_id",
-        `"${declaredNodeId}" must equal this ApiNode's id ("${nodeId}") — two ` +
-          "materialize nodes sharing one ledger identity would silently collapse " +
-          "same-byte outputs into one artifact",
-      );
-    }
-
-    const contentJsonField = input.contentJsonField;
-    if (contentJsonField !== undefined) {
-      if (
-        typeof contentJsonField !== "string" ||
-        contentJsonField.length === 0 ||
-        isTemplated(contentJsonField)
-      ) {
-        fieldError(
-          "contentJsonField",
-          `when present, must be a literal field name (got ${JSON.stringify(contentJsonField)})`,
-        );
-      }
-    }
-
-    if (valid) {
-      nodes.push({
-        nodeId,
-        extension: extension as string,
-        declaredMime: declaredMime as string,
-        ...(typeof objectTypeId === "string" ? { objectTypeId } : {}),
-      });
-    }
-  });
-
-  return { nodes, errors };
-}
-
-/**
- * Validate every `list_bind` passthrough ApiNode of an OAS document
- * (cinatra#5278), top-level components and FlowNode subflows alike. The step's
- * input is read by `readListBindInput`, the same grammar the host's dispatch
- * reads, so an unknown option or a templated field name is refused here, at
- * compile time. A data block that is a non-JSON string is refused by the
- * materialize collector, which reads every passthrough node.
- */
-export function collectListBindNodesFromOasDocument(doc: Record<string, unknown>): { errors: string[] } {
-  return collectListStepErrors(doc, LIST_BIND_TOOL, readListBindInput);
-}
-
-/**
- * Validate every `objects_save_many` passthrough ApiNode of an OAS document
- * whose input uses the list form (cinatra#5278, step three), exactly as
- * `collectListBindNodesFromOasDocument` validates the binding step: by
- * `readSaveManyListInput`, the grammar the host's dispatch reads. An input of
- * ready-made records is not read here, as before.
- */
-export function collectSaveManyListNodesFromOasDocument(doc: Record<string, unknown>): { errors: string[] } {
-  return collectListStepErrors(doc, OBJECTS_SAVE_MANY_TOOL, (input) =>
-    isSaveManyListForm(input) ? readSaveManyListInput(input) : { ok: true },
-  );
-}
-
-function collectListStepErrors(
-  doc: Record<string, unknown>,
-  tool: string,
-  read: (input: unknown) => { ok: true } | { ok: false; errors: Array<{ field: string; message: string }> },
-): { errors: string[] } {
-  const errors: string[] = [];
-  walkPassthroughApiNodes(doc, (node, refKey, path) => {
-    const nodeId = typeof node.id === "string" && node.id.length > 0 ? node.id : refKey;
-    let data: unknown = node.data;
-    if (typeof data === "string") {
-      try {
-        data = JSON.parse(data);
-      } catch {
-        return;
-      }
-    }
-    if (!isPlainObject(data) || data.tool !== tool) return;
-    const reading = read(data.input);
-    if (reading.ok) return;
-    for (const e of reading.errors) {
-      errors.push(`${path} (ApiNode "${nodeId}").data.input.${e.field}: ${e.message}`);
-    }
-  });
-  return { errors };
 }
 
 export type CollectedArtifactImageNode = {

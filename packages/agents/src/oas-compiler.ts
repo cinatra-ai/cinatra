@@ -103,6 +103,7 @@ import {
   type PublishRowDeclaration,
   type PublishRowsMap,
 } from "./publish-decision-card";
+import { readProducesRefs } from "../../extensions/check/src/artifact-materialize.mjs";
 import { checkRegenerateDeclaration } from "./verdaccio/package-contract";
 import { checkOptionalSteps, readOptionalStepToolReadingsFor, type CompiledOptionalStep } from "./validate-oas-runtime-invariants";
 
@@ -842,39 +843,10 @@ async function readSiblingPackageJson(
     };
     // `cinatra.produces` — same tolerant PARSE as
     // readAgentProducesFromPackageManifest (never throws), but the result
-    // is FAIL-CLOSED for binding parity: absent or malformed ⇒ [] (a
+    // is FAIL-CLOSED for binding parity: absent or malformed gives [] (a
     // declared binding then errors — production must be declared), never
-    // a silent skip (codex round 0).
-    let produces: string[] = [];
-    let producesRefs: Array<{ extension: string; objectTypeId?: string }> = [];
-    // An ABSENT block is readable (it says "nothing"); a present block is
-    // readable only when the tolerant parse below keeps every entry.
-    let producesReadable = true;
-    const producesRaw = parsed.cinatra?.produces;
-    if (producesRaw !== undefined && producesRaw !== null && !Array.isArray(producesRaw)) {
-      producesReadable = false;
-    }
-    if (Array.isArray(producesRaw)) {
-      const collectedRefs = producesRaw
-        .map((r) => {
-          if (!r || typeof r !== "object") return null;
-          const ext = (r as { extension?: unknown }).extension;
-          if (typeof ext !== "string" || ext.length === 0) return null;
-          const otid = (r as { objectTypeId?: unknown }).objectTypeId;
-          return typeof otid === "string" && otid.length > 0
-            ? { extension: ext, objectTypeId: otid }
-            : { extension: ext };
-        })
-        .filter((e): e is { extension: string; objectTypeId?: string } => e !== null);
-      // All-or-nothing (fail-closed): a malformed entry drops the whole set so
-      // a declared binding then errors rather than passing an unvalidated set.
-      if (collectedRefs.length === producesRaw.length) {
-        producesRefs = collectedRefs;
-        produces = collectedRefs.map((r) => r.extension);
-      } else {
-        producesReadable = false;
-      }
-    }
+    // a silent skip. The check package reads it with the same function.
+    const { produces, producesRefs, producesReadable } = readProducesRefs(parsed.cinatra?.produces);
     return {
       packageName: typeof parsed.name === "string" ? parsed.name : null,
       packageVersion: typeof parsed.version === "string" ? parsed.version : null,

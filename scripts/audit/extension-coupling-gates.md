@@ -631,12 +631,15 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `flow.compile-refused` (cinatra#7704) names what the compile of an
      installation refuses about the shape and the steps of the flow: the shape of
      the document (`flowShapeErrors`), another form of the passthrough path, no end
-     step, a wait for a trigger and an `InputMessageNode` without outputs. The
+     step, a wait for a trigger and an `InputMessageNode` without outputs; and
+     what it refuses about the steps that file an artifact or save a list
+     (`artifactStepRefusals`: `artifact_materialize`, `list_bind`, the list form of
+     `objects_save_many`, and a passthrough `data.tool` that is no literal text). The
      compiler calls these functions (`compileOasAgentJson`,
      `packages/agents/src/oas-compiler.ts`); it asks them one after another, and the
      check lists every one once the shape passes. A submission and the check of a
-     repository refuse by this rule, by the five above and by every rule named below
-     (cinatra#7019). No installation refuses by them; it does not run them and refuses
+     repository refuse by this rule, by the five above and by the rules named below
+     (cinatra#7019), except where the text of a rule says that it warns. No installation refuses by them; it does not run them and refuses
      by itself. The other refusals of the compile are
      not read. The same
      reading compares `cinatra.llmRequirements` with the flow (cinatra#7022):
@@ -2585,7 +2588,11 @@ declares `metadata.cinatra.publishes: true` (the loader puts the gate
 `cinatra_publish_gate__<node>` there). A step that names a tool that acts
 outward (it sends a message or publishes) must therefore be a publishing step,
 or sit under one; `publishes: false` or the risk class `read_only` on such a
-step fails too. The check `scripts/audit/outward-tool-publishing-step-gate.mjs`
+step fails too. One step needs no card: a passthrough step that calls
+`agent_creation_request_propose` and declares `metadata.cinatra.filesAfterAnswer`
+(one field with its one value, read by the run's own reader `readFilingAnswer`,
+cinatra#6472). The host stored the digest of the draft when the run paused, and the step files only that draft,
+only after a person's answer, and once. The check `scripts/audit/outward-tool-publishing-step-gate.mjs`
 reads every pinned agent on every change. Findings at the pins when it landed
 are recorded in `scripts/audit/outward-tool-publishing-step-gate.recorded.json`
 (`findings`, each `{ item, issue }`, item
@@ -3006,7 +3013,10 @@ A person decides to publish or send on core's one publish card. An input step of
 a flow's own whose answer decides whether the next outward step runs is a second
 implementation of that decision, also when the outward step declares
 `metadata.cinatra.publishes: true` and the card follows (the person is then
-asked twice). The check
+asked twice). One case is allowed: the input step whose form offers the answer that a
+step filing a drafted agent's proposal declares in
+`metadata.cinatra.filesAfterAnswer` (cinatra#6472). No card follows there, and the
+host files only the draft whose digest it stored at the pause, after a person's answer, once. The check
 `scripts/audit/input-step-before-outward-step-gate.mjs` reads every pinned agent
 on every change. Findings at the pins are recorded in
 `scripts/audit/input-step-before-outward-step-gate.recorded.json` (`findings`,

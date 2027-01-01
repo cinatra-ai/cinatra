@@ -601,7 +601,7 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     // role, the typed draft, an agent, no skill) run before the release is used, so a refused draft leaves it unused.
     const authorProposal = tool === "agent_creation_request_propose";
     const draftNotSent = () => NextResponse.json(
-      { error: "A drafted agent is filed only after the person releases it on the run's publish card.", code: DRAFT_NOT_SENT },
+      { error: "A drafted agent is filed only after a person sends it on the paused step that asks about it, or releases it on the run's publish card.", code: DRAFT_NOT_SENT },
       { status: 403 },
     );
     const sentDraft = authorProposal && !publishCallClaim && verifiedExecutedSource

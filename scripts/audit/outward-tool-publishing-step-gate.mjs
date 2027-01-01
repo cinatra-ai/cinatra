@@ -16,6 +16,14 @@
  * "X acts outward" and "this step is a publishing step" over ALL pinned agents on
  * every change.
  *
+ * THE SECOND ROAD, for one case (cinatra#6472): a passthrough step that calls
+ * `agent_creation_request_propose` and declares `metadata.cinatra.filesAfterAnswer`, one
+ * field with its one value, needs no publish card. The host itself holds the person's
+ * decision there: when the run pauses it stores the digest of the draft, and the step files only that draft,
+ * only after a person gave the declared answer to that pause, and once. Filing puts a
+ * proposal in front of an administrator, who decides. A declaration of any other form,
+ * and the same declaration on a step that calls another tool, count for nothing.
+ *
  * WHAT IT READS (the stated scope of this stage). No word list and no
  * per-extension data in core: the outward names come from core's own set, the
  * steps from the pinned packages' own flows.
@@ -47,6 +55,10 @@
  *     subtree holds the step must declare `metadata.cinatra.publishes: true` (the
  *     JSON boolean) on a node of an action kind. A top-level step is its own
  *     ancestor.
+ *   - WHETHER IT FILES AFTER A PERSON'S ANSWER: the run's own reader `readFilingAnswer`
+ *     (the same file) on every ApiNode with the step's id. It takes the place of the
+ *     publishing ancestor only; the step's own word and the optional declaration are
+ *     judged as for any other step.
  *   - THE STEP'S OWN WORD: `metadata.cinatra.publishes` and
  *     `metadata.cinatra.riskClass` of every ApiNode with the step's id (the
  *     run's traversal `forEachRunStep`). `publishes: false` or the risk class
@@ -80,6 +92,9 @@
  *     step's toolbox is not read; a tool whose name
  *     cannot be read is the step tools check's finding, not this one; the inner
  *     name of `extension_tool` is not read.
+ *   - Of a step that files after an answer only the declaration is read. Whether the draft
+ *     comes from a model step through one written data edge, and whether the flow asks the
+ *     question the declaration names, is not read; the host refuses the filing otherwise.
  *   - A passthrough step on a connector's tool declared `passthroughStep` must
  *     be the publishing node itself at run time; that declaration is in code and
  *     is not read, so such a step is judged by the ancestor rule only.
@@ -152,6 +167,7 @@ export async function loadProduct() {
     isModelBridgeApiNode: invariants.isModelBridgeApiNode,
     findPublishingAncestor: invariants.findPublishingAncestor,
     findOptionalDeclarationOnPath: invariants.findOptionalDeclarationOnPath,
+    readFilingAnswer: invariants.readFilingAnswer,
   };
 }
 
@@ -218,16 +234,28 @@ function requiredNames(root) {
 
 const cinatraOf = (node) => (isPlainObject(node?.metadata) && isPlainObject(node.metadata.cinatra) ? node.metadata.cinatra : null);
 
+/** Whether every ApiNode with the step's id is a filing step that declares a valid `filesAfterAnswer` (the run's reader). */
+function filesAfterAnswer(product, flow, stepId) {
+  const nodes = [];
+  product.forEachRunStep(flow, ({ node, id }) => {
+    if (node.component_type === "ApiNode" && id === stepId) nodes.push(node);
+  });
+  return nodes.length > 0 && nodes.every((node) => product.readFilingAnswer(node) !== null);
+}
+
 /**
  * Judge one step that names an outward tool. Returns null when it is a
- * publishing step (or under one), declares neither `publishes: false` nor
+ * publishing step (or under one) or files after a person's answer
+ * (`filesAfterAnswer`), declares neither `publishes: false` nor
  * `riskClass: "read_only"`, and neither it nor a node that holds it declares
  * `optional`, else the reasons.
  */
 export function judgeStep(product, flow, stepId) {
   const reasons = [];
   const ancestor = product.findPublishingAncestor(flow, stepId);
-  if (ancestor.kind === "not_publishing") {
+  if (ancestor.kind === "not_publishing" && filesAfterAnswer(product, flow, stepId)) {
+    // The second road: nothing to add.
+  } else if (ancestor.kind === "not_publishing") {
     reasons.push(ancestor.nodeId === stepId
       ? "it is not a publishing step (it declares no metadata.cinatra.publishes: true)"
       : `it is not a publishing step and its top-level node ${JSON.stringify(ancestor.nodeId)} declares no metadata.cinatra.publishes: true`);

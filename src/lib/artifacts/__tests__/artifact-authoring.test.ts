@@ -47,6 +47,9 @@ vi.mock("@cinatra-ai/skills", () => ({
 vi.mock("@/lib/register-all-object-types", () => ({
   registerAllObjectTypes: registerAllObjectTypesMock,
 }));
+vi.mock("../run-artifact-materializer", () => ({
+  resolveRunScopeOwnership: async () => ({ ownerLevel: "team", ownerId: "team-1", visibility: "team", projectId: null }),
+}));
 vi.mock("../artifact-creation", () => ({
   createSemanticArtifact: createSemanticArtifactMock,
 }));
@@ -830,6 +833,17 @@ describe("authorArtifact — WARN-phase declarative dedupe (cinatra#923)", () =>
     const res = await authorArtifact(RUN_EMIT);
     expect(res.ok).toBe(true);
     expect(createSemanticArtifactMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives a result of a run the owner of the run, and one of a chat the organization", async () => {
+    listArtifactsMock.mockReturnValue([makeRfpDef()]);
+    await authorArtifact(RUN_EMIT);
+    await authorArtifact({ ...RUN_EMIT, runId: null });
+    const [[ofRun], [ofChat]] = createSemanticArtifactMock.mock.calls;
+    expect(ofRun).toMatchObject({ ownerLevel: "team", ownerId: "team-1", visibility: "team", runScopeProjectId: null });
+    expect(ofChat).toMatchObject({ ownerLevel: "organization", ownerId: "org-a" });
+    expect(ofChat).not.toHaveProperty("visibility");
+    expect(ofChat).not.toHaveProperty("runScopeProjectId");
   });
 
   it("records a best-effort llm_emit provenance row on a successful in-run emit", async () => {
