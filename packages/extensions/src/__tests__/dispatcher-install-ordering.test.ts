@@ -1135,8 +1135,6 @@ describe("dispatcher REQUIRED-PIN GATE (versioned cinatra.extensions)", () => {
 // cinatra#7137: a category has one category connector, also after a restore. The
 // packages and the category are made up. The test that passes without the rule too:
 // red-first-pin: beside a connector of another category it is restored
-// red-first-pin: another version is installed over it, and that version is judged
-// red-first-pin: an update of the archived record to another version is judged by that version
 describe("an archived category connector comes back only while its category is free", () => {
   const ARCHIVED = "@v/parcel-connector";
   const TAKEN = '@v/other-connector is already the category connector for Parcel (cinatra.category.is: "parcel")';
@@ -1183,32 +1181,19 @@ describe("an archived category connector comes back only while its category is f
     expect(await refusalOf(extensionRegistry.restore("connector", makeRef(ARCHIVED), orgActor))).toContain(TAKEN);
   });
 
-  it("another version is installed over it, and that version is judged", async () => {
-    seed(record(ARCHIVED, "archived", declares("parcel")), record("@v/other-connector", "active", declares("parcel")));
-    await extensionRegistry.install("connector", { ...makeRef(ARCHIVED), version: "2.0.0" }, orgActor);
-    expect(fireExtensionActivate).toHaveBeenCalledWith(ARCHIVED, "org-1", "2.0.0");
-  });
-
-  it("the record is archived again when that other version is refused", async () => {
-    const archived = record(ARCHIVED, "archived", declares("parcel"));
-    seed(archived, record("@v/other-connector", "active", declares("parcel")));
-    const steps: string[] = [];
-    transitionExtensionLifecycle.mockImplementation((async (_id: string, step: string) => {
-      steps.push(step);
-      archived.status = step === "activate" ? "active" : "archived";
-      return null;
-    }) as never);
-    fireExtensionActivate.mockResolvedValue({ finalized: false, reason: "refused" });
-    expect(await refusalOf(extensionRegistry.install("connector", { ...makeRef(ARCHIVED), version: "2.0.0" }, orgActor))).toContain("did not finalize");
-    expect(steps).toEqual(["activate", "archive"]);
-    transitionExtensionLifecycle.mockImplementation(async () => null);
-  });
-
-  it("an update of the archived record to another version is judged by that version", async () => {
-    seed(record(ARCHIVED, "archived", declares("parcel")), record("@v/other-connector", "active", declares("parcel")));
-    await extensionRegistry.update("connector", { ...makeRef(ARCHIVED), version: "2.0.0" }, orgActor);
-    expect(fireExtensionActivate).toHaveBeenCalledWith(ARCHIVED, "org-1", "2.0.0");
-  });
+  for (const [what, road, over] of [
+    ["another version is installed over it", "install", {}],
+    ["it is updated to another version", "update", {}],
+    ["a package is uploaded over it", "install", { provenance: { type: "local", path: "snapshots/new.tgz", contentDigest: "a".repeat(64) } }],
+  ] as const) {
+    it(`where ${what}, it is refused before the record changes`, async () => {
+      seed(record(ARCHIVED, "archived", declares("parcel")), record("@v/other-connector", "active", declares("parcel")));
+      const ref = { ...makeRef(ARCHIVED), version: "2.0.0", ...over } as unknown as ReturnType<typeof makeRef>;
+      expect(await refusalOf(extensionRegistry[road]("connector", ref, orgActor))).toContain(TAKEN);
+      expect(transitionExtensionLifecycle).not.toHaveBeenCalled();
+      expect(fireExtensionActivate).not.toHaveBeenCalled();
+    });
+  }
 
   it("an archived further version with a taken category stays archived", async () => {
     const kept = record(ARCHIVED, "archived", declares("night-mail"));

@@ -28,6 +28,7 @@ type Row = {
   version?: string;
   dependencies?: unknown[];
   isDefault?: boolean;
+  connectorConnectionDeclaration?: unknown;
 };
 let rows: Row[] = [];
 const replaceRow = (id: string, state: string | null, over: Partial<Row>) => {
@@ -72,6 +73,9 @@ vi.mock("../lifecycle-primitive", () => ({
   ),
   recordExtensionDependencies: vi.fn(async (id: string, dependencies: unknown[]) =>
     replaceRow(id, null, { dependencies }),
+  ),
+  recordExtensionConnectorConnectionDeclaration: vi.fn(async (id: string, connectorConnectionDeclaration: unknown) =>
+    replaceRow(id, null, { connectorConnectionDeclaration }),
   ),
   // Every install below finalizes, so the rollback path is never taken; the
   // stub exists so a regression that DID roll back would be visible as a
@@ -388,6 +392,21 @@ describe("an upload over an archived row of the same package", () => {
     );
 
     expect(rows).toEqual([archived()]);
+  });
+
+  it("gives the archived row its declared connector fields back when the new file is not registered", async () => {
+    const declared = { category: { is: "parcel", label: "Parcel", needsProvider: false } };
+    rows = [{ ...archived(), connectorConnectionDeclaration: declared }];
+    extensionRegistry.register(makeHandler("agent"));
+    fireExtensionActivate.mockImplementation(async () => {
+      // The pipeline writes the new package's fields before the registration fails.
+      rows = rows.map((r) => ({ ...r, connectorConnectionDeclaration: null }));
+      return { finalized: false, activated: false };
+    });
+
+    await expect(extensionRegistry.install("agent", corrected("0.1.1"), actor)).rejects.toThrow(/did not finalize/);
+
+    expect(rows[0]!.connectorConnectionDeclaration).toEqual(declared);
   });
 
   it("puts the archived row back as it was when the new file cannot be registered", async () => {

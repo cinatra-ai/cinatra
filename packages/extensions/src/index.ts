@@ -1024,22 +1024,15 @@ async function syncCanonicalManifestInstall(
         if (row.status === "archived") {
           // An upload replaces the default record only; a further version stays as it is.
           if (suppliedSource && row.isDefault === false) continue;
-          if (!suppliedSource) {
-            // cinatra#7137: the category of the record must be free for it to come back.
-            const { recordCategoryProblem } = await import("./connector-category");
-            const problem = await recordCategoryProblem(row, row.organizationId);
-            if (problem) {
-              // A further version of the package stays archived: the pipeline replaces the default record only.
-              if (row.isDefault === false) continue;
-              // An installation or update to another version brings that version's package, which the
-              // pipeline judges; the record is archived again if the pipeline refuses it.
-              const recorded = (row.source as { version?: string } | null)?.version;
-              if (!ref.version || ref.version === recorded) {
-                throw new Error(`Cannot restore ${row.packageName}: ${problem}`);
-              }
-              takeBack = () => putArchivedRowBack(row, actor);
-            }
-          } else {
+          // cinatra#7137: an archived record comes back only while its category is free, whatever
+          // is installed over it, because it is live before the new package is read.
+          const { recordCategoryProblem } = await import("./connector-category");
+          const problem = await recordCategoryProblem(row, row.organizationId);
+          if (problem) {
+            if (row.isDefault === false) continue;
+            throw new Error(`Cannot restore ${row.packageName}: ${problem}`);
+          }
+          if (suppliedSource) {
             const { sourceSwitchExtension } = await import("./lifecycle-primitive");
             await sourceSwitchExtension(row.id, suppliedSource, {
               actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
@@ -1282,10 +1275,10 @@ async function recordInstalledAssistant(
 }
 
 /** Undo a supplied install's take-over of an archived row: archived again, with
- *  the source, version and dependencies it held. */
+ *  the source, version, dependencies and declared connector fields it held. */
 async function putArchivedRowBack(row: InstalledExtension, actor: Actor): Promise<void> {
   const { readInstalledExtensionById } = await import("./canonical-store");
-  const { recordExtensionDependencies, sourceSwitchExtension, transitionExtensionLifecycle } =
+  const { recordExtensionConnectorConnectionDeclaration, recordExtensionDependencies, sourceSwitchExtension, transitionExtensionLifecycle } =
     await import("./lifecycle-primitive");
   const opts = {
     actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
@@ -1295,6 +1288,10 @@ async function putArchivedRowBack(row: InstalledExtension, actor: Actor): Promis
   if (now && now.status !== "archived") await transitionExtensionLifecycle(row.id, "archive", opts);
   await sourceSwitchExtension(row.id, row.source, { ...opts, version: row.version });
   await recordExtensionDependencies(row.id, row.dependencies, opts);
+  // cinatra#7137: the failed install may have written the new package's fields, its category among them.
+  if (row.connectorConnectionDeclaration !== undefined) {
+    await recordExtensionConnectorConnectionDeclaration(row.id, row.connectorConnectionDeclaration, opts);
+  }
 }
 
 /** The stable code a failed canonical-row compensation carries. */
