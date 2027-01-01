@@ -22,6 +22,9 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
+// cinatra#6310: the flow runtime names the calling task; here it is an ordinary run.
+vi.mock("@cinatra-ai/agents", () => ({ readAgentRunByContextId: async () => ({ id: "run-1" }) }));
+
 const undiciFetchMock = vi.fn();
 
 vi.mock("undici", () => ({
@@ -71,7 +74,7 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
       "http://localhost:3000/api/a2a/agents/example-packs/outreach-agent",
       {
         method: "POST",
-        headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ" },
+        headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ", "x-cinatra-a2a-context-id": "ctx-1" },
         body,
       },
     );
@@ -150,7 +153,7 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
       "http://localhost:3000/api/a2a/extensions/example/outreach-agent",
       {
         method: "POST",
-        headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ" },
+        headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ", "x-cinatra-a2a-context-id": "ctx-1" },
         body: "{}",
       },
     );
@@ -220,7 +223,7 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
       {
         method: "POST",
         headers: {
-          "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ",
+          "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ", "x-cinatra-a2a-context-id": "ctx-1",
           "content-length": "100",
         },
         body: "{}",
@@ -242,14 +245,14 @@ describe("/api/a2a/agents/[...slug] proxy (vendor/slug)", () => {
 
     const reqA = new Request("http://localhost:3000/api/a2a/agents/cinatra/foo", {
       method: "POST",
-      headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ" },
+      headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ", "x-cinatra-a2a-context-id": "ctx-1" },
       body: "{}",
     });
     await POST(reqA, { params: Promise.resolve({ slug: ["cinatra", "foo"] }) });
 
     const reqB = new Request("http://localhost:3000/api/a2a/agents/acme/foo", {
       method: "POST",
-      headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ" },
+      headers: { "x-cinatra-bridge-token": "test-token-32chars-XYZXYZXYZXYZ", "x-cinatra-a2a-context-id": "ctx-1" },
       body: "{}",
     });
     await POST(reqB, { params: Promise.resolve({ slug: ["acme", "foo"] }) });

@@ -269,7 +269,7 @@ describe("runAgentRunTriggerReleaseJob — pre-execution PM check (#319)", () =>
     expect(gate.markTriggerReleased).toHaveBeenCalledWith("run-source");
     expect(enqueue.enqueueAgentRun).toHaveBeenCalledWith(
       { runId: "run-source" },
-      { jobId: "agent-builder-run-source" },
+      { jobId: "agent-builder-run-source", overwriteIfStale: true },
     );
   });
 
