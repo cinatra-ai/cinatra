@@ -91,6 +91,15 @@ export async function missingRunSkillIds(skills: SkillKey[], orgId: string | nul
   return new Set(skills.filter(skill => entries.get(skill) === undefined).map(skill => skill.id));
 }
 
+/** The skills as they apply to an organization. One that is not installed for it is left out. */
+export async function skillsAsInstalled<T extends SkillKey>(skills: T[], orgId: string | null) {
+  const entries = await readEntries(skills, orgId);
+  return skills.flatMap(skill => {
+    const entry = entries.get(skill);
+    return entry === undefined ? [] : [entry ? overlayRunSkill(skill, entry) : skill];
+  });
+}
+
 // Null means the run uses the shared catalog.
 export async function runSkillEntry(skill: SkillKey, actorOrgId?: string | null) {
   const entry = (await readEntries([skill], runSkillOrganization(actorOrgId))).get(skill);

@@ -65,7 +65,7 @@ import type { TurnSkillDeliveryRow } from "./skill-delivery-record";
 // CONTRACT.md section 5.2 ("One source"): the turn's tool assembly, the one
 // function this turn calls and the later tool-manifest report is to call.
 import {
-  assembleAssistantTurnTools,
+  assembleAssistantTurnTools, turnSkillOrganization,
   type AssistantTurnToolAssembly,
   type AssistantTurnToolAssemblyResume,
   type TurnActorToken,
@@ -1399,7 +1399,7 @@ export async function runAssistantTurn(
       resume = { kind: "self_mcp_admitted", admission };
     }
   };
-  const skillOrgId = widgetPrincipal?.orgId ?? sessionOrgId ?? actorContext.organizationId ?? null;
+  const skillOrgId = turnSkillOrganization(actorContext, widgetPrincipal?.orgId, sessionOrgId);
   const assembly = await withRunSkillOrganization(skillOrgId, runAssembly);
   // The probe refused the turn and has already said so.
   if (assembly === null) return;

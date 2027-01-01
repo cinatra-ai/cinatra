@@ -811,6 +811,38 @@ describe("one snapshot", () => {
     expect(body.composer.manifestHash).not.toBe(body.window.manifestHash);
   });
 
+  it("each road delivers the skills as they are installed for the organization of its turn", async () => {
+    state.windowContextOrgId = "o2";
+    state.windowUser = { userId: "u1", orgId: "o2", platformRole: "member" };
+    const { runSkillOrganization } = await import("@cinatra-ai/skills/run-skill");
+    const asked: Array<string | null> = [];
+    const assigned: Array<string | null> = [];
+    reads.resolveAssistantAssignedSkillIds.mockImplementation(async () => {
+      assigned.push(runSkillOrganization());
+      return [];
+    });
+    reads.deliver.mockImplementation(async () => {
+      asked.push(runSkillOrganization());
+      return { ...state.delivery };
+    });
+    expect((await get()).status).toBe(200);
+    expect(asked).toEqual(["o1", "o2"]);
+    expect(assigned).toEqual(["o1", "o2"]);
+  });
+
+  it("a road without an organization in its session uses the one of its actor, as the turn does", async () => {
+    state.session = { user: { id: "u1", role: "user" }, session: { activeOrganizationId: null } };
+    reads.requireActorContext.mockImplementation(async () => ({ userId: "u1", organizationId: "o3" }));
+    const { runSkillOrganization } = await import("@cinatra-ai/skills/run-skill");
+    const asked: Array<string | null> = [];
+    reads.deliver.mockImplementation(async () => {
+      asked.push(runSkillOrganization());
+      return { ...state.delivery };
+    });
+    expect((await get()).status).toBe(200);
+    expect(asked).toEqual(["o3", "o1"]);
+  });
+
   it("a different organization on the window road reads the catalog state and the external tools once per distinct subject", async () => {
     state.windowContextOrgId = "o2";
     state.windowUser = { userId: "u1", orgId: "o2", platformRole: "member" };

@@ -220,6 +220,14 @@ function mintedToken(actorToken: TurnActorToken): string {
   return actorToken.token;
 }
 
+/** The organization whose installed skills a turn reads; the whole assembly runs inside it. */
+export function turnSkillOrganization(
+  actorContext: { organizationId?: string | null },
+  ...given: Array<string | null | undefined>
+): string | null {
+  return given.find((orgId) => orgId != null) ?? actorContext.organizationId ?? null;
+}
+
 /**
  * Drive it with `next()`: each yielded step is a write step of the caller,
  * and `next(resume)` continues after it. The return value is the outcome.
