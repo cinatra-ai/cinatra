@@ -23,8 +23,9 @@ import {
 // ---------------------------------------------------------------------------
 // Core-store key/value metadata primitives (extracted from database.ts, #303).
 //
-// These are the low-level synchronous readers/writers over the single-row
-// `metadata` table. They remain on the synchronous Postgres bridge
+// These are the low-level readers/writers over the single-row `metadata` table.
+// A request that must not stop the server reads with the awaited
+// `readMetadataValuesAsync` (cinatra#9008). The synchronous ones remain on the synchronous Postgres bridge
 // (`runPostgresQueriesSync`) deliberately: this is BOOT-TIME / settings state
 // (startup dataset, connector/agent config, LLM provider pins) read on cold
 // paths, NOT a per-request hot store — see the #303 sync-bridge inventory
@@ -54,6 +55,25 @@ export function readMetadataValueInternal<T>(key: string, fallback: T): T {
   }
 
   return safeParseJson(row.value, fallback);
+}
+
+/** The parsed values of several keys with one awaited query, for a request that must not
+ *  stop the server (cinatra#9008). A key without a row, or with a value that is not JSON,
+ *  is absent from the answer. */
+export async function readMetadataValuesAsync(keys: string[]): Promise<Map<string, unknown>> {
+  ensurePostgresSchema();
+  const { runPostgresQueriesAsync } = await import("@/lib/postgres-async");
+  const table = `"${postgresSchema.replaceAll('"', '""')}"."metadata"`;
+  const [result] = await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    queries: [{ text: `SELECT key, value FROM ${table} WHERE key = ANY($1::text[])`, values: [keys] }],
+  });
+  const values = new Map<string, unknown>();
+  for (const row of (result?.rows ?? []) as Array<{ key: string; value?: string }>) {
+    const value = row.value ? safeParseJson<unknown>(row.value, undefined) : undefined;
+    if (value !== undefined) values.set(row.key, value);
+  }
+  return values;
 }
 
 export function writeMetadataValueInternal(key: string, value: unknown) {

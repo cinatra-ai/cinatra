@@ -115,8 +115,13 @@ import type { ExtensionHostContext } from "./host-context";
  *   the connector's own read of it (cinatra#7169).
  * 2.28.0: added the optional second argument `host` of `generate` and `stream`
  *   of an LLM adapter. Its `finishToolAnswer` gives the finished parts of a
- *   tool's answer (cinatra#7758). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.28.0" as const;
+ *   tool's answer (cinatra#7758).
+ *
+ * 2.29.0: a tool registration (`HostMcpToolRegistration`) may state `records`,
+ * the field of its result that the host stores as records of an object type an
+ * artifact dependency owns. Additive optional field.
+ */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.29.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.

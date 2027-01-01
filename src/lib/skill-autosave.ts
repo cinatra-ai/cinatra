@@ -1,5 +1,6 @@
 import { updateConnectorConfigInDatabase } from "@/lib/connector-config-update";
 import { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
+import { readMetadataValuesAsync } from "@/lib/database-metadata";
 
 const SKILL_AUTOSAVE_CONFIG_KEY = "skill_autosave";
 
@@ -68,9 +69,26 @@ export function readSkillAutosaveUserPref(userId: string): SkillAutosaveUserPref
     userPrefKey(userId),
     {},
   );
+  return userPrefOf(stored);
+}
+
+function userPrefOf(stored: Partial<SkillAutosaveUserPref>): SkillAutosaveUserPref {
   return {
     chatCaptureEnabled:
       typeof stored.chatCaptureEnabled === "boolean" ? stored.chatCaptureEnabled : null,
+  };
+}
+
+/** The setting and one person's preference with one awaited query: the chat page asks for
+ *  both each time it opens (cinatra#9008). */
+export async function readSkillAutosaveForUser(
+  userId: string,
+): Promise<{ config: SkillAutosaveConfig; userPref: SkillAutosaveUserPref }> {
+  const [configRow, prefRow] = [SKILL_AUTOSAVE_CONFIG_KEY, userPrefKey(userId)].map((key) => `connector_config:${key}`);
+  const stored = await readMetadataValuesAsync([configRow, prefRow]);
+  return {
+    config: withDefaults((stored.get(configRow) ?? {}) as Partial<SkillAutosaveConfig>),
+    userPref: userPrefOf((stored.get(prefRow) ?? {}) as Partial<SkillAutosaveUserPref>),
   };
 }
 

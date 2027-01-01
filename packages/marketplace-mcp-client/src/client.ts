@@ -175,6 +175,10 @@ export type MarketplaceRefusal = {
     dep: string;
     reason: "malformed_identity" | "self_reference" | "not_published_or_submitted";
   }[];
+  /** Where a refused submission is listed. Text as sent; the reader checks it. */
+  state?: string;
+  since?: string;
+  url?: string;
 };
 
 export class MarketplaceMcpError extends Error {
