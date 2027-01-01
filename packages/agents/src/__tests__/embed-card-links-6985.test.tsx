@@ -281,8 +281,24 @@ describe("cards of the embedded conversation (cinatra#6985)", () => {
     await pass(1);
     expectDone(open, { opened: [tab] });
     pressStartNewRun();
+    // In the press itself, like the first one.
+    expectDone(open, { opened: [tab, tab] });
     await pass(60_000);
     expectDone(open, { opened: [tab, tab] });
+  });
+
+  it("asks for no tab later on behalf of the press it ignored", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    const tab = newTabOn(`/agents/${AGENT}/new`);
+    render(inEmbed(<StartNewRunButton agentId={AGENT} />));
+    expectDone(open, {});
+    pressStartNewRun();
+    expectDone(open, { opened: [tab] });
+    await pass(999);
+    pressStartNewRun();
+    await pass(60_000);
+    expectDone(open, { opened: [tab] });
   });
 
   it("/chat opens the new run in place", async () => {

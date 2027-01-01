@@ -143,14 +143,19 @@ async function passAMinute() {
 
 describe("the run card in the conversation column (cinatra#6985)", () => {
   it("the run card in the embedded conversation gives its result a new-tab target and asks for the launcher in a new tab", async () => {
+    // The clock is faked before the card mounts, so that what the card leaves
+    // for later at the mount runs in the minute below.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     const { link, button } = await runCard("widget");
     expect(link.getAttribute("target")).toBe("_blank");
     expect((link.getAttribute("rel") ?? "").split(" ").sort()).toEqual(["noopener", "noreferrer"]);
     const tab = ["/agents/example/draft-writer-agent/new", "_blank", "noopener,noreferrer"];
-    vi.useFakeTimers();
     await passAMinute();
     expect(open).not.toHaveBeenCalled();
+    expect(createRun).not.toHaveBeenCalled();
+    expect(nav.push).not.toHaveBeenCalled();
+    expect(nav.replace).not.toHaveBeenCalled();
     fireEvent.click(button);
     expect(open.mock.calls).toEqual([tab]);
     await passAMinute();
@@ -161,14 +166,16 @@ describe("the run card in the conversation column (cinatra#6985)", () => {
   });
 
   it("the run card on /chat has no new-tab target and starts its new run in place", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     const { link, button } = await runCard("chat");
     expect(link.getAttribute("target")).toBeNull();
     expect(link.getAttribute("rel")).toBeNull();
-    vi.useFakeTimers();
     await passAMinute();
+    expect(open).not.toHaveBeenCalled();
     expect(createRun).not.toHaveBeenCalled();
     expect(nav.push).not.toHaveBeenCalled();
+    expect(nav.replace).not.toHaveBeenCalled();
     fireEvent.click(button);
     await passAMinute();
     expect(createRun.mock.calls).toEqual([[{ templateSlug: "example/draft-writer-agent" }]]);
