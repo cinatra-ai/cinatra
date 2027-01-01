@@ -277,7 +277,7 @@ describe("cinatra#4150 W4 — four rows, the text kind and the list row", () => 
       expect(withInput(name, { ...ARTIFACTS, input: name })).toMatchObject({ ok: true });
       process.env.BETTER_AUTH_SECRET ??= "test-secret-for-lifecycle-refs";
       const { encodePublishDecisionIslandRef } = await import("@/lib/lifecycle/lifecycle-card-ref");
-      const ids = { runId: "0b8c6a2e-6f7d-4c1e-9a55-1d2e3f4a5b6c", decisionId: "7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f" };
+      const ids = { runId: "0b8c6a2e-6f7d-4c1e-9a55-1d2e3f4a5b6c", decisionId: "7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f", versions: "v".repeat(43) };
       expect(encodePublishDecisionIslandRef({ ...ids, input: name })).not.toBeNull();
     });
 

@@ -8,8 +8,7 @@
  * makes them: a changed value or a missing `annotations` object fails until the table is
  * changed with it.
  */
-// red-first-expect: to strictly equal
-// red-first-pin: a core tool's plan, and so its chat class, is the same with and without the markings
+// red-first-expect: expected undefined to be false
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 // Only the registrations are read, no handler is called: the sign-in modules and the
@@ -44,14 +43,9 @@ const writes = (title: string, ...hints: ("destructiveHint" | "idempotentHint" |
   values(title, false, hints.includes("destructiveHint"), hints.includes("idempotentHint"), hints.includes("openWorldHint"));
 
 const TEMPLATES = {
-  // Lists the tools of the saved outside MCP servers, then asks the model; it saves
-  // nothing but the records of the call itself.
-  agent_compile: values("Compile an agent definition", true, false, true, true),
-  agent_save: writes("Save an agent template"),
   agent_list: reads("List agent templates"),
   agent_get: reads("Read an agent template"),
   agent_delete: writes("Delete an agent template", "destructiveHint", "idempotentHint"),
-  agent_template_duplicate: writes("Duplicate an agent template"),
   agent_update: writes("Update an agent template", "destructiveHint"),
   agent_export: reads("Export an agent package"),
   agent_import: writes("Import an agent package", "destructiveHint"),
@@ -100,6 +94,12 @@ describe("the markings of core's agent definition, source and proposal tools", (
     expect(declared(TEMPLATES)).toStrictEqual(TEMPLATES);
   });
 
+  it("registers none of the tools that wrote an agent row without a package", () => {
+    // cinatra#6311
+    const removed = ["agent_compile", "agent_save", "agent_template_duplicate"];
+    expect(removed.filter((name) => seen.has(name))).toEqual([]);
+  });
+
   it("the source tools; a check of a package stores nothing", () => {
     expect(declared(SOURCES)).toStrictEqual(SOURCES);
   });
@@ -108,17 +108,19 @@ describe("the markings of core's agent definition, source and proposal tools", (
     expect(declared(PROPOSALS)).toStrictEqual(PROPOSALS);
   });
 
-  it("a core tool's plan, and so its chat class, is the same with and without the markings", () => {
+  it("a core tool's chat class and the rest of its plan, apart from onlyReads, are the same with and without the markings", () => {
     const names = Object.keys({ ...TEMPLATES, ...SOURCES, ...PROPOSALS });
-    expect(names).toHaveLength(32);
+    expect(names).toHaveLength(29);
     const host = { packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION };
     for (const name of names) {
       const config = seen.get(name);
       expect(config, name).toBeDefined();
       const { annotations: _markings, ...unmarked } = config as Config;
-      expect(planPrimitiveRegistration({ name, config: config as Config, order: 0, host }), name).toStrictEqual(
-        planPrimitiveRegistration({ name, config: unmarked, order: 0, host }),
-      );
+      // The marking's own answer (`onlyReads`, cinatra#6459) is no part of the chat class.
+      const { onlyReads: _reads, ...plan } = planPrimitiveRegistration({ name, config: config as Config, order: 0, host });
+      const { onlyReads, ...unmarkedPlan } = planPrimitiveRegistration({ name, config: unmarked, order: 0, host });
+      expect(onlyReads, name).toBe(false);
+      expect(plan, name).toStrictEqual(unmarkedPlan);
     }
   });
 });

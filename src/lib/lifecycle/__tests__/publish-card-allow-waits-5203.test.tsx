@@ -7,10 +7,14 @@
 // stands under the controls; while the panel loads, the same sentence is the button's description and is not drawn.
 // Do not allow is live in every one of these states.
 //
+// cinatra#7468: an Allow names the refs of the items rows the card showed; an answer "reread" reads the card again, and
+// a new ref is unread until its own frame reports.
+//
 // The tests that hold on the card before the change (a card with every item shown, and Do not allow) are declared for the
 // red-first check:
 // red-first-pin: Do not allow stays live in every state
 // red-first-pin: with every item shown Allow is live and no line is drawn
+// red-first-pin: a new ref is unread until its own frame reports
 
 import { act } from "react";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
@@ -33,8 +37,9 @@ import {
 
 const RUN_ID = "run-5203";
 const REF = "Abc_123-xyz";
+const NEXT_REF = "Def_456-uvw";
 const TEXT_ROW = { label: "Title", value: "Spring launch" };
-const ITEMS_ROW = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null };
+const ITEMS_ROW = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null, headers: null };
 const pending = (rows: unknown[]) => ({
   state: "pending",
   runId: RUN_ID,
@@ -85,8 +90,8 @@ async function mountCookie(rows: unknown[], decide: PublishDecisionDecide) {
   );
   const root = await waitFor(() => {
     const found = mounted.container.querySelector<HTMLElement>(ROOT);
-    if (!found) throw new Error("no card root");
-    return found;
+    expect(found, "no card root").not.toBeNull();
+    return found!;
   });
   await settle();
   return root;
@@ -101,8 +106,8 @@ async function mountWidget(rows: unknown[], decide: PublishDecisionDecide, assis
   );
   const root = await waitFor(() => {
     const found = mounted.container.querySelector<HTMLElement>(ROOT);
-    if (!found) throw new Error("no card root");
-    return found;
+    expect(found, "no card root").not.toBeNull();
+    return found!;
   });
   await settle();
   return root;
@@ -219,6 +224,61 @@ describe("the publish card's Allow waits until the items are shown", () => {
     expect(approve(root).disabled).toBe(false);
     expect(approve(root).hasAttribute("aria-describedby")).toBe(false);
     expect(root.textContent).not.toContain(LINE);
+  });
+
+  it("an Allow names the refs of the items rows the card showed", async () => {
+    const decide = okDoor();
+    const root = await mountCookie([TEXT_ROW, ITEMS_ROW], decide);
+    const frame = await frameOf(root);
+    await act(async () => {
+      frame.dispatchEvent(new Event("load"));
+    });
+    await settle();
+    await act(async () => {
+      fireEvent.click(approve(root));
+    });
+    await settle();
+    expect(decide).toHaveBeenCalledWith(expect.objectContaining({ answer: "approve", shown: [REF] }));
+  });
+
+  it("an answer that the items changed reads the card again, and Allow waits for the new ref's frame", async () => {
+    const decide: PublishDecisionDecide = vi.fn(async () => "reread" as const);
+    const root = await mountCookie([ITEMS_ROW], decide);
+    const first = await frameOf(root);
+    await act(async () => {
+      first.dispatchEvent(new Event("load"));
+    });
+    await settle();
+    stateMock.mockImplementation(async () => pending([{ ...ITEMS_ROW, ref: NEXT_REF }]));
+    await act(async () => {
+      fireEvent.click(approve(root));
+    });
+    await settle();
+    await waitFor(() => expect(root.querySelector("iframe")?.getAttribute("src")).toContain(NEXT_REF));
+    expect(approve(root).disabled).toBe(true);
+    const next = await frameOf(root);
+    await act(async () => {
+      next.dispatchEvent(new Event("load"));
+    });
+    await settle();
+    expect(approve(root).disabled).toBe(false);
+  });
+
+  it("a new ref is unread until its own frame reports", async () => {
+    const root = await mountCookie([ITEMS_ROW], okDoor());
+    const first = await frameOf(root);
+    await act(async () => {
+      first.dispatchEvent(new Event("load"));
+    });
+    await settle();
+    expect(approve(root).disabled).toBe(false);
+    stateMock.mockImplementation(async () => pending([{ ...ITEMS_ROW, ref: NEXT_REF }]));
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await settle();
+    await waitFor(() => expect(root.querySelector("iframe")?.getAttribute("src")).toContain(NEXT_REF));
+    expect(approve(root).disabled).toBe(true);
   });
 
   it("Do not allow stays live in every state and sends its answer", async () => {

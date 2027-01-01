@@ -243,7 +243,7 @@ export function ModalUpdatePlanFlow({
       {/* Confirm applies through the planner/batch path; the pending submit is
           the §II Applying state; a failure flips this panel to the Failed tile
           (category-mapped, batch compensated); success redirects to
-          /configuration/extensions where the install batch panel tracks the
+          /configuration/extensions/installations where the install batch panel tracks the
           members live. */}
       <form action={handleConfirm} className="mt-0.75 border-t border-line pt-2.75">
         <div className="flex items-center justify-end gap-2">

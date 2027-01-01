@@ -2,7 +2,7 @@ import "server-only";
 
 import { readConnectorConfigFromDatabase } from "@/lib/database";
 import { countOtherPlatformAdmins } from "@/lib/better-auth-db";
-import { listAgentCreationRequests } from "@/lib/agent-creation-requests-store";
+import { countPendingAgentCreationRequests } from "@/lib/agent-creation-requests-store";
 
 import { AGENT_SOURCE_ID } from "./source-ids";
 import type { ApprovalNavSource, ApprovalViewer, SourceCounts } from "./types";
@@ -61,18 +61,10 @@ export const agentCreationRequestsContract = {
 
   async counts(viewer: ApprovalViewer): Promise<SourceCounts> {
     // Ignores any history filter — always the actionable/in-flight count.
-    let inbox = 0;
-    if (viewer.isAdmin) {
-      // Own proposals are Your-requests-only — they never surface as Inbox work,
-      // so the Inbox count excludes them regardless of self-approval eligibility.
-      const proposed = listAgentCreationRequests({ orgId: viewer.orgId, status: "proposed" });
-      inbox = proposed.filter((r) => r.authorId !== viewer.userId).length;
-    }
-    const mine = listAgentCreationRequests({
-      orgId: viewer.orgId,
-      authorId: viewer.userId,
-      status: "proposed",
-    }).length;
+    const mine = countPendingAgentCreationRequests(viewer.orgId, { is: viewer.userId });
+    // Own proposals are Your-requests-only — they never surface as Inbox work,
+    // so the Inbox count excludes them regardless of self-approval eligibility.
+    const inbox = viewer.isAdmin ? countPendingAgentCreationRequests(viewer.orgId, { isNot: viewer.userId }) : 0;
     return { inbox, mine };
   },
 } satisfies ApprovalNavSource;

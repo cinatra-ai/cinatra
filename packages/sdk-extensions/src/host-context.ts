@@ -319,6 +319,35 @@ export type HostAuthSessionPort = {
 };
 
 /**
+ * States that a successful call of this tool gives records the host stores
+ * (ABI 2.29.0). `typeId` is an object type that an artifact package the
+ * registrant declares as a dependency owns, with a record identity, so a
+ * repeated call makes no second item. `resultField` is the field of the
+ * handler's result that holds one record or a list of them. The host stores
+ * each as the own, private record of the person who makes the call: a person in
+ * their own session or with their own token, or in a chat turn, who is a member of
+ * the organisation when the record is saved. A call of an agent run stores nothing
+ * yet, and so does any other call. A save that fails never fails the call. The
+ * type has to be defined by such a dependency and give the record an identity; where
+ * a record of that identity already has another owner or scope, nothing is stored.
+ *
+ * The host takes the result of such a tool once, as plain data: what its JSON holds.
+ * That copy is what is stored, returned and sent on. An error answer keeps its mark
+ * and its readable words.
+ *
+ * Nothing is stored by a side-by-side (non-default) version of a package. A
+ * declaration the host cannot use (unreadable, or on a tool marked `readOnlyHint`)
+ * is not refused at install or at start: the tool runs, stores nothing, and the host
+ * logs one warning when it is registered. A type that no artifact dependency of the
+ * registrant owns is not known at registration; it is refused when a record would be
+ * saved, the host logs the reason, and the call still succeeds.
+ */
+export type ExtensionToolRecordsDeclaration = {
+  readonly typeId: string;
+  readonly resultField: string;
+};
+
+/**
  * A tool an extension registers with the host MCP server via `ctx.mcp.registerTool`.
  * `handler` returns a PLAIN result (object/array/scalar); the host wraps it into
  * the MCP content/structuredContent envelope at replay time (arrays → `{ items }`,
@@ -351,6 +380,11 @@ export type HostMcpToolRegistration = {
    */
   outward?: ExtensionToolOutwardDeclaration;
   /**
+   * The records this tool's result states (ABI 2.29.0): see
+   * `ExtensionToolRecordsDeclaration`.
+   */
+  records?: ExtensionToolRecordsDeclaration;
+  /**
    * The five tool markings of the MCP standard (revision 2026-07-28):
    * `title`, `readOnlyHint`, `destructiveHint`, `idempotentHint` and
    * `openWorldHint` (ABI 2.14.0, cinatra#6423): the same type and meaning as
@@ -361,7 +395,53 @@ export type HostMcpToolRegistration = {
   annotations?: ExtensionToolAnnotations;
 };
 
-/** MCP tool registration + self-client + external-server registry. */
+/**
+ * What a tool asks `mcp.readStoredFile` for: one stored file by reference, the
+ * exact media types the tool takes and the most bytes it takes.
+ */
+export type HostStoredFileRequest = {
+  /** The item that holds the file. */
+  readonly artifactId: string;
+  /** The item's version; the latest one when absent. */
+  readonly representationRevisionId?: string;
+  /** Exact media types, for example `image/png`. No wildcard; at least one. */
+  readonly mimeTypes: readonly string[];
+  /** The most bytes the tool takes. The host's own maximum (25 MiB) applies on top. */
+  readonly maxBytes: number;
+};
+
+/** One whole stored file. The bytes are for the tool's own outside call; never answer them to the model. */
+export type HostStoredFile = {
+  readonly artifactId: string;
+  readonly representationRevisionId: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly bytes: Uint8Array;
+};
+
+/**
+ * Why `mcp.readStoredFile` was refused: the `code` of the error it rejects with,
+ * beside the readable sentence in `message`. An item that does not exist and an
+ * item this run may not read share `not-found`.
+ */
+export type HostStoredFileRefusalCode =
+  | "no-run"
+  | "run-ended"
+  | "no-scope"
+  | "not-member"
+  | "invalid-request"
+  | "not-found"
+  | "type-not-declared"
+  | "no-file"
+  | "not-binary"
+  | "type-not-accepted"
+  | "too-large"
+  | "damaged"
+  | "not-recorded"
+  | "not-registered"
+  | "read-failed";
+
+/** MCP tool registration + self-client + external-server registry + the files a tool is given by reference. */
 export type HostMcpPort = {
   registerTool(tool: HostMcpToolRegistration): void;
   callPrimitive(primitiveName: string, input: unknown): Promise<unknown>;
@@ -374,6 +454,21 @@ export type HostMcpPort = {
    * port, the connector only consumes `ctx.mcp.getPublicBaseUrl()`).
    */
   getPublicBaseUrl?(): Promise<{ publicBaseUrl: string | null }>;
+  /**
+   * The bytes of one stored BINARY file, for a tool that was called with a
+   * reference to it, so that the model never carries the bytes (cinatra#4893).
+   *
+   * Works only while the tool serves a call of an agent run, and only once the
+   * extension's `register(ctx)` has succeeded. The host judges the
+   * read by that run (its organisation, its person, its scope and the artifact
+   * types its agent declares as dependencies), never by the connector and never
+   * by an argument. It answers the whole file, or rejects with one readable
+   * sentence and a stable `code` ({@link HostStoredFileRefusalCode}).
+   *
+   * ADDITIVE, OPTIONAL port method (ABI 2.21.0): a host without it is an older
+   * host; a caller feature-detects it.
+   */
+  readStoredFile?(request: HostStoredFileRequest): Promise<HostStoredFile>;
 };
 
 /**

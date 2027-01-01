@@ -2,8 +2,9 @@
 // cinatra#6747: the default Card now has a 24px radius. Notices follow Alert,
 // other small boxes keep their 14px, and retro restores its own card corner.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fireEvent, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -13,9 +14,9 @@ import { WebhooksTable } from "@/app/configuration/webhooks/_components/webhooks
 import { MarketplaceDetailModalFixtures } from "@/app/design-fixtures/marketplace-detail-modal/modal-fixtures";
 import { SidebarFixture } from "@/app/design-fixtures/sidebar-fixture";
 import { SetupAnthropicProviderStep } from "@/app/setup/model/anthropic-provider-step";
-import { MarketplaceDetailHeader } from "@/components/marketplace-detail-header";
 import { Alert } from "@/components/ui/alert";
 import { AgenticRunPanel } from "../../../packages/agents/src/agentic-run-panel";
+import { ImportAgentForm } from "../../../packages/agents/src/import-form";
 import { LifecycleCardSurfaceProvider } from "../../../packages/agents/src/lifecycle-card-runtime";
 import { SubAgentNode } from "../../../packages/agents/src/orchestrator-sub-agent-node";
 import { PublishDecisionCard } from "../../../packages/agents/src/publish-decision-card-view";
@@ -31,6 +32,11 @@ vi.mock("@/lib/setup-readiness-saga", () => ({ isAnthropicUploadOptInStanding: (
 vi.mock("@cinatra-ai/extensions/screens/marketplace-detail-modal", () => ({
   MarketplaceDetailModal: () => null,
 }));
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...await importOriginal<typeof import("next/navigation")>(),
+  useRouter: () => ({ push: vi.fn() }),
+}));
+vi.mock("../../../packages/agents/src/supplied-install-actions", () => ({}));
 vi.mock("../../../packages/agents/src/run-actions", () => ({}));
 vi.mock("../../../packages/agents/src/run-window-actions", () => ({}));
 vi.mock("../../../packages/agents/src/server-actions", () => ({}));
@@ -102,6 +108,34 @@ const publishCard = (
 );
 
 describe("boxes keep their 14px and their retro mark", () => {
+  it("selected extension archive row", async () => {
+    const form = render(<ImportAgentForm installScope={{
+      installTargets: [],
+      ownerEntityNames: {},
+      activeOrgId: "org-1",
+      availability: { state: "ready", defaultValue: "workspace" },
+    }} />);
+    const file = new File([], "extension.zip", { type: "application/zip" });
+    // Keep the row pending so the test needs no archive or install preview.
+    file.arrayBuffer = () => new Promise<ArrayBuffer>(() => {});
+    try {
+      fireEvent.change(form.container.querySelector('input[type="file"]')!, {
+        target: { files: [file] },
+      });
+      const row = await form.findByRole("listitem", { name: "dropzone-file-list-item" });
+      expect(row.tagName).toBe("LI");
+      expect(corners(row.className)).toEqual(["rounded-none"]);
+      expect(row.querySelector(".rounded-card")).toBeNull();
+      expect(row.children).toHaveLength(1);
+      const box = row.children[0];
+      expect(box.tagName).toBe("DIV");
+      expectBox(box);
+      expect(box.textContent).toContain(file.name);
+    } finally {
+      form.unmount();
+    }
+  });
+
   it("final transcript row", () => {
     expectBox(drawn(
       <AgenticRunPanel
@@ -168,14 +202,11 @@ describe("boxes keep their 14px and their retro mark", () => {
     ));
   });
 
-  it("marketplace detail hero", () => {
-    expectBox(drawn(
-      <MarketplaceDetailHeader
-        packageName="@example/search" name="Search" kind="agent"
-        license={null} version={null} freshnessAt={null}
-      />,
-      '[data-slot="marketplace-detail-hero"]',
-    ));
+  // The detail hero left the list above with its header, which nothing drew.
+  // red-first-expect: the header of the retired detail page is still there
+  it("has no detail hero to mark: the header of the retired detail page is removed", () => {
+    const header = join(process.cwd(), "src/components/marketplace-detail-header.tsx");
+    expect(existsSync(header), "the header of the retired detail page is still there").toBe(false);
   });
 
   it("retro.css gives a marked box the retro card corner", () => {

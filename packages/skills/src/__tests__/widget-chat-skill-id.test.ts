@@ -93,9 +93,9 @@ beforeAll(() => {
   writeExtension(
     fixtureRoot,
     "cinatra-ai",
-    "drupal-widget-chat-skill",
+    "node-chat-skill",
     {
-      name: "@cinatra-ai/drupal-widget-chat-skill",
+      name: "@cinatra-ai/node-chat-skill",
       cinatra: {
         kind: "skill",
         capabilities: { "widget-chat.drupal-content-editor": "drupal-widget-chat" },
@@ -174,16 +174,16 @@ describe("isWidgetChatSkillId", () => {
 
   it("recognises a skill-package widget-chat skill", async () => {
     await expect(
-      isWidgetChatSkillId("@cinatra-ai/drupal-widget-chat-skill:drupal-widget-chat"),
+      isWidgetChatSkillId("@cinatra-ai/node-chat-skill:drupal-widget-chat"),
     ).resolves.toBe(true);
   });
 
   it("recognises a widget skill whose owning package is affirmatively active", async () => {
     lifecycleStatusMock.mockResolvedValue(
-      new Map([["@cinatra-ai/drupal-widget-chat-skill", "active"]]),
+      new Map([["@cinatra-ai/node-chat-skill", "active"]]),
     );
     await expect(
-      isWidgetChatSkillId("@cinatra-ai/drupal-widget-chat-skill:drupal-widget-chat"),
+      isWidgetChatSkillId("@cinatra-ai/node-chat-skill:drupal-widget-chat"),
     ).resolves.toBe(true);
   });
 
@@ -207,7 +207,7 @@ describe("isWidgetChatSkillId", () => {
   it("FAIL-CLOSED: denies a widget skill when the lifecycle-status read fails", async () => {
     lifecycleStatusMock.mockRejectedValue(new Error("status store down"));
     await expect(
-      isWidgetChatSkillId("@cinatra-ai/drupal-widget-chat-skill:drupal-widget-chat"),
+      isWidgetChatSkillId("@cinatra-ai/node-chat-skill:drupal-widget-chat"),
     ).resolves.toBe(false);
   });
 

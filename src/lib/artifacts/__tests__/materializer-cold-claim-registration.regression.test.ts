@@ -69,10 +69,10 @@ import { registerAllObjectTypes } from "@/lib/register-all-object-types";
 import { ensureArtifactTypesRegistered } from "../ensure-artifact-registry";
 import { readEffectiveArtifactSafeTypeIdsForExtension } from "../resolve-bound-artifact-type";
 
-const EMAIL_EXT = "@cinatra-ai/email-artifacts";
+const EMAIL_EXT = "@example/letter-artifacts";
 const EMAIL_BODY = "@cinatra-ai/email:body";
 
-// The email-artifacts pack's real winning claim over its artifact-safe body
+// The letter-artifacts pack's winning claim over its artifact-safe body
 // type, as the org-chain claim store returns it.
 function emailBodyClaim() {
   return [

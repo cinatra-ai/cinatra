@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * THE TOKENS THE MARKDOWN DISPLAY DRAWS FROM, READ IN BOTH THEMES.
  *
@@ -22,13 +23,15 @@
  * document present in the DOM. The editable Code view is a transparent textarea
  * over the highlighted text; the control-ground rule below is UNLAYERED, and an
  * unlayered rule beats the layered utility that made the textarea transparent,
- * so the control ground painted an opaque sheet over the document. It reads the
- * light theme's own class, which is why the same view drew correctly in dark.
+ * so the control ground painted an opaque sheet over the document. It holds
+ * in light mode only, which is why the same view drew correctly in dark.
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import { describe, expect, it } from "vitest";
+
+import { cssRules, holdsFor } from "../../__tests__/css-rules";
 
 /** The stylesheet as the app composes it: the one token source
  *  (the design package, cinatra#4726), the retro stylesheet, then the host's
@@ -118,22 +121,29 @@ describe("the tab strip's indigo is a token that is indigo in both themes", () =
 });
 
 describe("the control ground the Code view's editor has to answer", () => {
-  it("is written UNLAYERED and scoped to the light theme's own class", () => {
+  it("is written UNLAYERED and scoped to the light mode of the retro pack", () => {
     // If this rule is ever moved into a cascade layer, or stops being scoped to
-    // the theme class, the display's own override can be re-read rather than
+    // light mode, the display's own override can be re-read rather than
     // left as a rule nobody remembers the reason for.
     // Since cinatra#4728 the light-mode scope is written with `:is()` and
-    // `:where()`, at the specificity the `.cinatra` prefix had. Since
+    // `:where()`, at the specificity of one attribute. Since
     // cinatra#5927 the scope also names the retro pack: the default pack
     // shows the ground of the stock shadcn field. Since cinatra#5875 the rule
     // is a HOST rule of the retro stylesheet, still outside every layer.
-    const LIGHT_SCOPE = ':is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"])))';
-    expect(CSS).toContain(`${LIGHT_SCOPE} textarea:not([data-slot="input-group-control"])`);
-    const at = CSS.indexOf(`${LIGHT_SCOPE} textarea:not([data-slot="input-group-control"])`);
-    const before = CSS.slice(0, at);
-    const opened = (before.match(/@layer [a-z, ]+\{/g) ?? []).length;
-    const closed = (before.match(/\n\}/g) ?? []).length;
-    expect(opened, "the control ground moved into a cascade layer").toBeLessThanOrEqual(closed);
+    document.body.innerHTML = '<textarea></textarea><div data-mode="light"><textarea></textarea></div>';
+    const [editor, inLightFrame] = [...document.querySelectorAll("textarea")];
+    const groundsIn = (pack: string, mode: string, element = editor!) => {
+      document.documentElement.setAttribute("data-theme", pack);
+      document.documentElement.setAttribute("data-mode", mode);
+      return cssRules("packages/design/src/retro.css").filter((rule) => rule.declarations.has("background") && holdsFor(rule, element));
+    };
+    const [ground, ...others] = groundsIn("retro", "light");
+    expect(ground?.declarations.get("background")).toBe("var(--surface-strong)");
+    expect(ground!.within, "the control ground moved into a cascade layer").toEqual([]);
+    expect(others).toEqual([]);
+    expect(groundsIn("retro", "dark")).toEqual([]);
+    expect(groundsIn("retro", "dark", inLightFrame), "a light frame in a dark document").toEqual([ground]);
+    expect(groundsIn("neutral", "light")).toEqual([]);
   });
 
   it("gives that ground the strong surface, which is opaque white in the light theme", () => {

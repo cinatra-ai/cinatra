@@ -112,7 +112,7 @@ describe("buildExternalMcpServerTools — manifest capability-marker selection",
 
     const tools = await buildExternalMcpServerTools("openai");
 
-    expect(vi.mocked(buildSingleExternalMcpTool)).toHaveBeenCalledWith(fixtureSlug);
+    expect(vi.mocked(buildSingleExternalMcpTool)).toHaveBeenCalledWith(fixtureSlug, undefined, true);
     expect(tools).toEqual([registryTool]);
   });
 
@@ -299,9 +299,12 @@ describe("buildExternalMcpServerTools — build-context threading (cinatra#2019 
     h.fixtureRecord.providesExternalMcpToolbox = true;
     vi.mocked(buildSingleExternalMcpTool).mockResolvedValueOnce(registryTool);
 
-    await buildExternalMcpServerTools("openai", { context: { surface: "chat" } });
+    const connectionCall = { userId: "person-1", organizationId: "org-1" };
+    await buildExternalMcpServerTools("openai", { context: { surface: "chat" }, connectionCall });
 
-    expect(vi.mocked(buildSingleExternalMcpTool)).toHaveBeenCalledWith(fixtureSlug);
+    // It gets for whom the server is used and that it stands in a list for all, nothing else (cinatra#7169).
+    // red-first-expect: to be called with arguments
+    expect(vi.mocked(buildSingleExternalMcpTool)).toHaveBeenCalledWith(fixtureSlug, connectionCall, true);
   });
 });
 

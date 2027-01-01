@@ -75,10 +75,6 @@ const DISPATCH_SITES: Record<string, { role: "child-dispatch" | "top-level"; why
     role: "child-dispatch",
     why: "agent-as-tool: an agent run invokes another agent — threads ctx.oboCeiling from the ALS trust anchor.",
   },
-  "src/lib/host-content-editor-dispatch.ts": {
-    role: "top-level",
-    why: "host per-user content-editor widget dispatch — carries the USER's fresh OBO identity (anchor), not a parent run's ceiling.",
-  },
   "packages/agents/src/a2a-actions.ts": {
     role: "top-level",
     why: "external A2A entry from a peer — no parent run on this branch (documented at the call site).",

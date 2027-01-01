@@ -25,29 +25,10 @@
 
 import type { z } from "zod";
 
-import { A2UI_ENVELOPE_VERSION, A2UI_MESSAGE_TYPES } from "./a2ui-messages";
+import { A2UI_ENVELOPE_VERSION, A2UI_MESSAGE_TYPES, A2UI_SURFACE_BOUNDS } from "./a2ui-messages";
 import { A2UI_DEFAULT_CATALOG_ID } from "./a2ui-translator";
 
-/** The bounds of a surface; one past any of them cannot be shown. */
-export const A2UI_SURFACE_BOUNDS = {
-  frames: 64,
-  /** Distinct component ids of the surface, and components of one message. */
-  components: 256,
-  /** Children of one Column, options of one ChoicePicker, keys of one action context, picks of one selection. */
-  items: 200,
-  /** The deepest component (the root is at 0) and the deepest data value (the model is at 0). */
-  depth: 16,
-  /** Values (objects, arrays and leaves) of one data model. */
-  dataValues: 5000,
-  /** Characters of a drawn text and of a data model string. */
-  textLength: 2000,
-  /** Characters of an id, an option value, a pick, an action name or a context key. */
-  idLength: 128,
-  /** Characters of a binding path. */
-  pathLength: 256,
-  /** Checks of one input: each value is judged against at most this many. */
-  checks: 8,
-} as const;
+export { A2UI_SURFACE_BOUNDS };
 
 class Refusal extends Error {}
 function refuse(reason: string): never {

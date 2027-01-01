@@ -63,7 +63,7 @@ vi.mock("@/lib/artifact-image-tool", () => ({
 
 import { POST } from "../app/api/agents/passthrough/route";
 
-const EXT = "@cinatra-ai/blog-image-artifact";
+const EXT = "@example/cover-picture-artifact";
 
 const RUN = {
   id: "run-1",

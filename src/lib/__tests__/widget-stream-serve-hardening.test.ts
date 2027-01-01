@@ -26,7 +26,7 @@ import {
   type WidgetStreamServeAuditEvent,
 } from "@/lib/widget-stream-agents.server";
 
-const PKG = "@cinatra-ai/wordpress-mcp-connector";
+const PKG = "@example/site-connector";
 const WS_SERVE_RATE_MAX = 240; // mirrors the module constant
 
 function fakeResolved(

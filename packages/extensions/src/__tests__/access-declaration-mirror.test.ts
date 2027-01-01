@@ -31,7 +31,7 @@ describe("access-declaration mirror parity (canonical-types ↔ sdk access-confi
       for (const key of ["default", "only"] as const) {
         const resolved = parseConnectorAccessConfig(
           { formatVersion: CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION, access: { scope: { [key]: scope } } },
-          { packageName: "@cinatra-ai/github-connector" },
+          { packageName: "@example/code-host-connector" },
         );
         const roundTripped = JSON.parse(JSON.stringify(resolved));
         expect(mirrorGuard(roundTripped)).toBe(true);

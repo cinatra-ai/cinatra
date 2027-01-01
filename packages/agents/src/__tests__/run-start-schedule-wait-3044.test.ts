@@ -40,7 +40,7 @@ import {
 } from "../run-status";
 
 const RUN = {
-  packageName: "@cinatra-ai/blog-idea-generator-agent",
+  packageName: "@example/letter-idea-agent",
   runId: "2315b02a-cda3-488c-ad1f-a634dce702b6",
 };
 

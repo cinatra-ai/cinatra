@@ -183,8 +183,8 @@ export class AnthropicContainerSkillDelivery implements SkillDeliveryAdapter {
 
     // Capture each catalog id's FIRST-SEEN position in the ORIGINAL input
     // (pre-dedupe). `input.skillIds` arrives already tier-ranked by
-    // `getAssignedSkillIdsForAgent` (agent self-match → recommender-scored →
-    // system → custom; dedup keeps earliest position). This index IS the
+    // `getAssignedSkillIdsForAgent` (agent self-match → assigned → custom →
+    // recommender-scored → system; dedup keeps earliest position). This index IS the
     // deterministic rank. Captured BEFORE any Set so iteration order can never
     // influence it.
     const firstSeenIndex = new Map<string, number>();

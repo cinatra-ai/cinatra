@@ -38,6 +38,7 @@ import json
 import pytest
 
 import agent_loader  # type: ignore[import-not-found]
+import waiting_calls  # type: ignore[import-not-found]
 
 DECL = {"tolerates": ["could_not_run"], "defaults": {"cues": ""}}
 BRIDGE = "{{CINATRA_BASE_URL}}/api/llm-bridge"
@@ -331,17 +332,21 @@ def test_a_step_that_publishes_refuses():
     [
         _api("read_site", {"riskClass": "write", "optional": DECL}),
         _api("read_site", {"optional": DECL, "tools": []}),
-        _api("read_site", {"riskClass": "read_only", "optional": DECL}),  # a model step without a tool list
         _api("read_site", _read_only(optional=DECL), url="https://example.invalid/read", method="POST"),
         # S1: a url that merely ends with the bridge path is not a model step; it is a call that is not a GET.
         _api("read_site", _read_only(optional=DECL), url="https://example.invalid/api/llm-bridge", method="PUT"),
     ],
-    ids=["risk-class", "no-risk-class", "no-tool-list", "post-call", "lookalike-bridge-url"],
+    ids=["risk-class", "no-risk-class", "post-call", "lookalike-bridge-url"],
 )
 def test_a_step_that_cannot_be_proven_to_only_read_refuses(node):
     doc = _flow()
     doc["$referenced_components"]["read_site"] = node
     assert "OPTIONAL_NOT_READ_ONLY" in _refusal(doc)
+
+
+def test_optional_model_step_needs_no_tool_list():
+    doc = _flow({"riskClass": "read_only", "optional": DECL})
+    assert [r["node"] for r in _wrapped(doc)] == ["read_site"]
 
 
 def test_a_get_call_to_another_service_is_wrapped():
@@ -429,11 +434,14 @@ def test_the_text_names_node_ids_only():
 def test_the_wrapped_fixture_the_host_reads_is_the_loaders_own_output():
     """tests/__fixtures__/optional-step-wrapped-6415.json holds a made-up flow (a declared root
     model step, and a declared FlowNode around a child agent that declares its own model
-    step) and what this pass makes of it. The host reads the wrapped document
+    step) and what the loader makes of it: this pass, then the waiting step behind each AI
+    step (cinatra#6469). The host reads the wrapped document
     (packages/agents/src/__tests__/optional-step-stage2-6415.test.ts), so the two cannot drift."""
     from pathlib import Path
 
     fixture = json.loads((Path(__file__).parent / "__fixtures__" / "optional-step-wrapped-6415.json").read_text())
     doc = copy.deepcopy(fixture["authored"])
     _wrapped(doc)
+    steps = waiting_calls.insert_waiting_steps(doc, "made-up", agent_loader._signed_ai_steps(doc))
+    assert steps == ["read_site", "child_read"]
     assert doc == fixture["wrapped"]

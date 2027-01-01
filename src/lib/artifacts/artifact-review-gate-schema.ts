@@ -426,8 +426,12 @@ export function lifecycleInterceptionsSchemaQueries(schemaName: string): QueryIn
     // -----------------------------------------------------------------------
     { text: `ALTER TABLE "${q}"."artifact_review_gates" ADD COLUMN IF NOT EXISTS expires_at timestamptz` },
     { text: `ALTER TABLE "${q}"."artifact_review_gates" ADD COLUMN IF NOT EXISTS reopen_count integer NOT NULL DEFAULT 0` },
+    // cinatra#7947 (core__0167): the keys of the rows ticked in the reviewed version; nullable, no backfill.
+    { text: `ALTER TABLE "${q}"."artifact_review_audit" ADD COLUMN IF NOT EXISTS ticked_rows jsonb` },
     // cinatra#4762 (core__0135): the run's reset_generation at the gate's raise; nullable, no backfill.
     { text: `ALTER TABLE "${q}"."artifact_review_gates" ADD COLUMN IF NOT EXISTS run_generation integer` },
+    // cinatra#7513 (core__0171): the reviewer's note on the decision's audit entry; nullable, no backfill.
+    { text: `ALTER TABLE "${q}"."artifact_review_audit" ADD COLUMN IF NOT EXISTS note text` },
     // cinatra#4762 (core__0135): the producing attempt's reset_generation, stamped when the event is written.
     { text: `ALTER TABLE "${q}"."artifact_produced_outbox" ADD COLUMN IF NOT EXISTS producer_run_generation integer` },
     { text: `ALTER TABLE "${q}"."artifact_review_resume_outbox" ADD COLUMN IF NOT EXISTS max_attempts integer NOT NULL DEFAULT 20` },
@@ -906,8 +910,8 @@ export function lifecycleRepairSchemaQueries(schemaName: string): QueryInput[] {
 // never replace a newer one. A run that walks several gates keeps one row per
 // gate; the reader takes the newest, which is the gate the run is parked on.
 //
-// FK to agent_runs ON DELETE CASCADE (the agent_run_hitl_prompts /
-// agent_run_test_sends sibling precedent, NOT the FK-less artifact_review_gates
+// FK to agent_runs ON DELETE CASCADE (the agent_run_hitl_prompts
+// sibling precedent, NOT the FK-less artifact_review_gates
 // precedent): this row is meaningless without its run and needs no retention
 // machinery of its own — deleting the run reclaims it.
 //
@@ -1171,7 +1175,7 @@ export function outwardActionPolicySchemaQueries(schemaName: string): QueryInput
     gate_id text PRIMARY KEY, run_id text NOT NULL, org_id text NOT NULL,
     step_id text NOT NULL, tool_identity jsonb NOT NULL,
     executed_source_sha256 text NOT NULL, consumed_at timestamptz NOT NULL DEFAULT now()
-  )` }];
+  )` }, { text: `ALTER TABLE "${q}"."artifact_review_action_consumptions" ADD COLUMN IF NOT EXISTS outcome text` }];
 }
 
 // ---------------------------------------------------------------------------

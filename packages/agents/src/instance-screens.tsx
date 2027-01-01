@@ -1656,10 +1656,7 @@ export async function SetupScreen({
       session?.session?.activeOrganizationId ?? null,
     );
     if (!actorOrgId) notFound();
-    const template = await readAgentTemplateBySlug(agentId, {
-      actorUserId,
-      includeNonPublished: true,
-    });
+    const template = await readAgentTemplateBySlug(agentId, await resolveTemplateVisibilityActor(session));
     if (!template) notFound();
     // STAMPED FROM THE EXACT LAUNCH ROUTE (cinatra#2809): the vantage this
     // launcher is mounted under, minted through the one function that
@@ -1732,10 +1729,7 @@ export async function SetupScreen({
   // Better Auth stores role as "user,admin" for multi-role users; naive
   // === "admin" misses them.
   const isAdmin = isPlatformAdmin(session);
-  const template = await readAgentTemplateBySlug(agentId, {
-    actorUserId,
-    includeNonPublished: true,
-  });
+  const template = await readAgentTemplateBySlug(agentId, await resolveTemplateVisibilityActor(session));
   if (!template) notFound();
 
   // Pass actor + roles so readAgentRunById
@@ -2269,7 +2263,8 @@ export async function SetupScreen({
   const runReviewSlot = run ? await readRunReviewSlot(run.id) : null;
   const initialReviewGate = run
     ? {
-        ref: runReviewSlot?.reviewTaskId
+        // After "Allow" the end of the run is drawn, not the review decided before it (cinatra#7954).
+        ref: runReviewSlot?.reviewTaskId && !runReviewSlot.endedAfterAllow
           ? encodeLifecycleGateRef({
               runId: run.id,
               reviewTaskId: runReviewSlot.reviewTaskId,
@@ -2965,7 +2960,7 @@ export async function SetupScreen({
                     inputParams={(run.inputParams ?? undefined) as Record<string, unknown> | undefined}
                     stepperSteps={stepperSteps}
                     agentId={agentId}
-                    lgThreadId={run.lgThreadId}
+                    lgThreadId={run.a2aContextId}
                     templateId={template.id}
                     templateName={template.name}
                     submissionMap={submissionMap}
@@ -4013,15 +4008,11 @@ export async function TriggerScreen({
   scopeTitle,
 }: ScreenProps) {
   const session = await getAuthSession();
-  const actorUserId = session?.user?.id ?? null;
   // Admin override for cross-screen consistency.
   // Hoisted ahead of the ownership check for the releaseTriggerNow
   // defense-in-depth check.
   const isAdmin = isPlatformAdmin(session);
-  const template = await readAgentTemplateBySlug(agentId, {
-    actorUserId,
-    includeNonPublished: true,
-  });
+  const template = await readAgentTemplateBySlug(agentId, await resolveTemplateVisibilityActor(session));
   if (!template) notFound();
   const extensionHeaderLink = buildExtensionHeaderLink(
     template.packageName,

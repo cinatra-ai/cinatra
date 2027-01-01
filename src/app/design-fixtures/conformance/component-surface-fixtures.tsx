@@ -13,7 +13,8 @@
 import { useForm } from "react-hook-form";
 
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
+import { AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -264,10 +265,10 @@ export function ComponentSurfaceConformanceFixtures() {
       </div>
 
       <div data-surface-id="alert">
-        <Alert>
+        <StatusAlert>
           <AlertTitle>Heads up</AlertTitle>
           <AlertDescription>The alert body holds static text.</AlertDescription>
-        </Alert>
+        </StatusAlert>
       </div>
 
       <div data-surface-id="table">

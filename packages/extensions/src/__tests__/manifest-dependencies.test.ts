@@ -198,8 +198,8 @@ describe("parseManifestDependencyEdges — dual-read matrix", () => {
 
   it("carries the role through parseManifestDependencyEdges verbatim", () => {
     const deps = [
-      edge("@cinatra-ai/blog-idea-matcher-skill", { kind: "skill", role: "matcher" }),
-      edge("@cinatra-ai/blog-idea-authoring-skill", { kind: "skill", role: "authoring" }),
+      edge("@example/topic-idea-matcher-skill", { kind: "skill", role: "matcher" }),
+      edge("@example/topic-idea-authoring-skill", { kind: "skill", role: "authoring" }),
     ];
     const r = parseManifestDependencyEdges(manifest({ dependencies: deps }));
     expect(r.source).toBe("canonical");

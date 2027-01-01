@@ -76,7 +76,8 @@ vi.mock("@/lib/database", () => ({
       const mine = same && row.level === "personal" && (row.scope || owner) === owner
         && (policy?.runListVisibility ?? []).every((grant) => grant === "owner")
         && db.coOwners.every((c) => c.skill_id !== id || c.user_id === owner);
-      if (own?.values?.length === 1 ? !!row : !mine) throw new Error('unrecognized configuration parameter "cinatra.private_skill_changed"');
+      // The check of a stored skill has six values; a check for a skill that is not there yet has fewer.
+      if ((own?.values?.length ?? 0) < 6 ? !!row : !mine) throw new Error('unrecognized configuration parameter "cinatra.private_skill_changed"');
     }
     db.catalog = { skillPackages: next.skillPackages, skills: next.skills };
     db.generation += 1;
@@ -95,7 +96,11 @@ vi.mock("@/lib/database-metadata", async (orig) => ({
 vi.mock("@/lib/postgres-sync", () => ({
   runPostgresQueriesSync: ({ queries }: { queries: Array<{ text: string; values?: unknown[] }> }) =>
     queries.map((q) => ({
-      rows: q.text.includes("skill_co_owners") ? db.coOwners.filter((row) => row.skill_id === q.values?.[0]) : [],
+      rows: q.text.includes("skill_co_owners")
+        ? db.coOwners.filter((row) => row.skill_id === q.values?.[0] && row.user_id !== q.values?.[1])
+        : q.text.includes("skill_packages")
+          ? (db.catalog.skillPackages as { id: string }[]).map((p) => ({ id: p.id, payload: JSON.stringify(p) }))
+          : db.catalog.skills.filter((s) => s.id === q.values?.[0]).map((s) => ({ payload: JSON.stringify(s) })),
     })),
 }));
 vi.mock("@cinatra-ai/agents/agent-runtime-mount", () => ({

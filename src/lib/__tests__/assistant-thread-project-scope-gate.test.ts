@@ -26,12 +26,18 @@ const resolveActorGrantsForUserInOrg = vi.fn();
 const readProjectById = vi.fn();
 const upsertChatThreadInDatabase = vi.fn();
 const readChatThreadOwnershipById = vi.fn();
+const readAssistantRegistryForActor = vi.fn();
 
 vi.mock("@/lib/assistant-thread-store", () => ({
   getAssistantThread: () => null,
   reconstructThreadPayload: () => null,
   listAssistantThreadIdsWithDurableContent: () => [],
   listAssistantThreadSummariesForOwnerInOrg: () => [],
+}));
+vi.mock("@/lib/assistant-registry-reader", () => ({
+  readNamedAssistantsForActor: async (caller: unknown, named: ReadonlySet<unknown>) => ({
+    assistants: (await readAssistantRegistryForActor(caller)).filter((entry: { assistantUserId: unknown }) => named.has(entry.assistantUserId)), stands: { text: "true", values: [] },
+  }),
 }));
 vi.mock("@/lib/chat-thread-store", () => ({
   loadChatThreadForActorAccess: () => null,
@@ -65,6 +71,7 @@ beforeEach(() => {
   });
   isPlatformAdmin.mockReturnValue(false);
   readChatThreadOwnershipById.mockReturnValue(null);
+  readAssistantRegistryForActor.mockResolvedValue([{ assistantUserId: "id-seen" }, { assistantUserId: null }]);
   // The caller belongs to team-A of org-A and holds a read grant on proj-A.
   resolveActorGrantsForUserInOrg.mockResolvedValue({
     projectGrants: [{ projectId: "proj-A", role: "read", source: "org" }],
@@ -149,6 +156,21 @@ describe("a body project is checked before the conversation freezes it", () => {
     expect(upsertChatThreadInDatabase).toHaveBeenCalledTimes(1);
   });
 
+  it("reads the stored chat last, so nothing is waited for between that and the save", async () => {
+    // red-first-expect: to deeply equal
+    const { handleSaveAssistantThread } = await import("@/lib/assistant-thread-http");
+    const order: string[] = [];
+    resolveActorGrantsForUserInOrg.mockImplementation(async () => {
+      order.push("grants");
+      return { projectGrants: [{ projectId: "proj-A", role: "read", source: "org" }], teamIds: [] };
+    });
+    readProjectById.mockImplementation(async () => (order.push("project"), { id: "proj-A", organizationId: "org-A" }));
+    readAssistantRegistryForActor.mockImplementation(async () => (order.push("assistants"), []));
+    readChatThreadOwnershipById.mockImplementation(() => (order.push("stored chat"), null));
+    await handleSaveAssistantThread(post({ id: "th", projectId: "proj-A", messages: [], taggedAssistantUserIds: ["id-seen"] }));
+    expect([order.length, order.at(-1)]).toEqual([4, "stored chat"]);
+  });
+
   it("asks nothing about a project when the body names none", async () => {
     const { handleSaveAssistantThread } = await import("@/lib/assistant-thread-http");
     const res = await handleSaveAssistantThread(post({ id: "new-thread", messages: [] }));
@@ -185,5 +207,49 @@ describe("the save carries the creator's teams into the freeze", () => {
     expect(upsertChatThreadInDatabase.mock.calls[0][1]).toMatchObject({
       creatorTeamIds: [],
     });
+  });
+});
+
+// Who takes part can be told every later message (cinatra#7877).
+describe("a save adds only assistants that its sender may see", () => {
+  const save = async (over: Record<string, unknown>) => {
+    const { handleSaveAssistantThread } = await import("@/lib/assistant-thread-http");
+    return handleSaveAssistantThread(post({ id: "th-1", messages: [], ...over }));
+  };
+
+  const added = () => upsertChatThreadInDatabase.mock.calls.map(([thread]) => (thread as { taggedAssistantUserIds?: unknown }).taggedAssistantUserIds);
+
+  it.each([[["id-hidden"], []], [["id-hidden", "id-seen"], ["id-seen"]], [[null], []], [[{ id: "id-seen" }], []]])(
+    "stores the chat for %j with %j", async (taggedAssistantUserIds, kept) => {
+      // red-first-expect: to deeply equal
+      const messages = [{ id: "m1", role: "user", content: "hi" }];
+      expect((await save({ taggedAssistantUserIds, messages })).status).toBe(200);
+      expect(added()).toEqual([kept]);
+      expect(upsertChatThreadInDatabase.mock.calls[0][0]).toMatchObject({ messages });
+    });
+
+  it("adds nobody, and stores the chat, when it cannot be read whom that person may see", async () => {
+    // red-first-expect: to deeply equal
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    readAssistantRegistryForActor.mockRejectedValueOnce(new Error("no connection"));
+    expect((await save({ taggedAssistantUserIds: ["id-hidden", "id-seen"] })).status).toBe(200);
+    expect(added()).toEqual([[]]);
+    logged.mockRestore();
+  });
+
+  it("looks them up as that person in that organization", async () => {
+    // red-first-expect: to deeply equal
+    await save({ taggedAssistantUserIds: ["id-seen"] });
+    expect(readAssistantRegistryForActor.mock.calls).toEqual([[{ userId: "u1", activeOrgId: "org-A", isPlatformAdmin: false }]]);
+  });
+
+  // Those that are stored stay, in the upsert itself (outside-answer-audience.integration.test.ts).
+  it("passes on no participant that this person may not see, and asks nothing when the save names nobody", async () => {
+    // red-first-expect: to deeply equal
+    await save({ taggedAssistantUserIds: ["id-hidden", "id-seen"] });
+    expect(added()).toEqual([["id-seen"]]);
+    readAssistantRegistryForActor.mockClear();
+    for (const taggedAssistantUserIds of [[], undefined]) await save({ taggedAssistantUserIds });
+    expect(readAssistantRegistryForActor).not.toHaveBeenCalled();
   });
 });

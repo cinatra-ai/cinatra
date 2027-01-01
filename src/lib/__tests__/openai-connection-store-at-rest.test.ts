@@ -142,11 +142,11 @@ describe("openai-connection-store — key at rest", () => {
   });
 
   it("an unrelated toggle re-persists the key sealed and does not lose it", async () => {
-    const { updateOpenAIConnection, updateOpenAIPromptCaching, readOpenAIConnection } =
+    const { updateOpenAIConnection, readOpenAIConnection } =
       await store();
     await updateOpenAIConnection({ apiKey: FAKE_API_KEY });
 
-    await updateOpenAIPromptCaching(true);
+    await updateOpenAIConnection({ promptCachingEnabled: true });
 
     expect(isSealed(storedRow().apiKey)).toBe(true);
     expect(storedRaw()).not.toContain(FAKE_API_KEY);
@@ -182,7 +182,7 @@ describe("openai-connection-store — key at rest", () => {
 
 describe("openai-connection-store — a settings save cannot resurrect a key", () => {
   it("a prompt-caching toggle that RACES a disconnect does not bring the key back", async () => {
-    const { updateOpenAIConnection, updateOpenAIPromptCaching, clearOpenAIConnection } =
+    const { updateOpenAIConnection, clearOpenAIConnection } =
       await store();
     await updateOpenAIConnection({ apiKey: FAKE_API_KEY });
 
@@ -193,7 +193,7 @@ describe("openai-connection-store — a settings save cannot resurrect a key", (
     // …another request disconnects OpenAI…
     await clearOpenAIConnection();
     // …and only then does the toggle write.
-    await updateOpenAIPromptCaching(true);
+    await updateOpenAIConnection({ promptCachingEnabled: true });
 
     expect(storedRow().apiKey).toBeUndefined();
     expect(readOpenAIConnection()?.apiKey).toBeUndefined();
@@ -217,7 +217,7 @@ describe("openai-connection-store — a settings save cannot resurrect a key", (
   it("a disconnect landing INSIDE the write (after its read, before its persist) still wins", async () => {
     // The merge-and-swap must be atomic, not merely read-fresh: this injects the
     // competing write between the write path's own raw read and its persist.
-    const { updateOpenAIConnection, updateOpenAIPromptCaching, readOpenAIConnection } =
+    const { updateOpenAIConnection, readOpenAIConnection } =
       await store();
     await updateOpenAIConnection({ apiKey: FAKE_API_KEY });
 
@@ -228,7 +228,7 @@ describe("openai-connection-store — a settings save cannot resurrect a key", (
       kv.set("openai_connection", JSON.stringify(row));
     };
 
-    await updateOpenAIPromptCaching(true);
+    await updateOpenAIConnection({ promptCachingEnabled: true });
 
     expect(storedRow().apiKey).toBeUndefined();
     expect(readOpenAIConnection()?.apiKey).toBeUndefined();
@@ -239,7 +239,7 @@ describe("openai-connection-store — a settings save cannot resurrect a key", (
     // The whole read-modify-write must be atomic, not just the secret: an
     // unrelated toggle re-enabling body logging would silently undo an operator's
     // explicit "do not write my prompts to disk" choice.
-    const { updateOpenAILoggingEnabled, updateOpenAIPromptCaching, readOpenAIConnection } =
+    const { updateOpenAIConnection, updateOpenAILoggingEnabled, readOpenAIConnection } =
       await store();
     vi.spyOn(console, "warn").mockImplementation(() => {});
     await updateOpenAILoggingEnabled(true);
@@ -251,7 +251,7 @@ describe("openai-connection-store — a settings save cannot resurrect a key", (
       kv.set("openai_connection", JSON.stringify(row));
     };
 
-    await updateOpenAIPromptCaching(true);
+    await updateOpenAIConnection({ promptCachingEnabled: true });
 
     // Both survive: the opt-out is respected AND the caching toggle applied.
     expect(storedRow().loggingEnabled).toBe(false);
@@ -388,14 +388,14 @@ describe("openai-connection-store — request/response body logging", () => {
   });
 
   it("an EXPLICIT operator opt-in is persisted and survives unrelated saves", async () => {
-    const { updateOpenAILoggingEnabled, updateOpenAIPromptCaching, readOpenAIConnection } =
+    const { updateOpenAIConnection, updateOpenAILoggingEnabled, readOpenAIConnection } =
       await store();
     vi.spyOn(console, "warn").mockImplementation(() => {});
 
     await updateOpenAILoggingEnabled(true);
     expect(storedRow().loggingEnabled).toBe(true);
 
-    await updateOpenAIPromptCaching(true);
+    await updateOpenAIConnection({ promptCachingEnabled: true });
     expect(storedRow().loggingEnabled).toBe(true);
     expect(readOpenAIConnection()?.loggingEnabled).toBe(true);
   });
@@ -459,11 +459,11 @@ describe("openai-connection-store — default model", () => {
   });
 
   it("an explicitly chosen model is persisted and survives unrelated saves", async () => {
-    const { updateOpenAIConnection, updateOpenAIPromptCaching, clearOpenAIConnection, readOpenAIConnection } =
+    const { updateOpenAIConnection, clearOpenAIConnection, readOpenAIConnection } =
       await store();
 
     await updateOpenAIConnection({ apiKey: FAKE_API_KEY, defaultModel: "made-up-chosen-model" });
-    await updateOpenAIPromptCaching(true);
+    await updateOpenAIConnection({ promptCachingEnabled: true });
     await clearOpenAIConnection();
 
     expect(storedRow().defaultModel).toBe("made-up-chosen-model");

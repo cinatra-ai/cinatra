@@ -88,12 +88,6 @@ vi.mock("@cinatra-ai/skills", () => ({
     },
   }),
 }));
-// Same defensive mock for the Anthropic connector: the chain-import failure
-// (`src/app/campaigns/actions.ts` → ...) is slow enough to distort dispatch
-// timing assertions in vitest's loader.
-vi.mock("@cinatra-ai/anthropic-connector", () => ({
-  getConfiguredAnthropicConnection: () => Promise.resolve(null),
-}));
 
 // NOT mocking `@/lib/database` — the real `isAgentCreationPinActive()` already
 // returns hardcoded `false` in the inert state. Pin-inactive ⇒ preflight
@@ -106,6 +100,7 @@ import {
   __testOnly,
 } from "../agent-creation-review";
 import { declaredNewAgentReviewers } from "../agent-roles";
+import { BLOCKER_AUTHORIZED_SOURCES } from "../validate-agent-json";
 import {
   madeUpLlmProviderDeclaration,
   recordLlmProviderDeclarations,
@@ -277,7 +272,7 @@ describe("agent_creation_review — deterministic lint short-circuit", () => {
           component_type: "A2AAgent",
           id: "bad_a2a",
           name: "Internal A2A (forbidden)",
-          agent_url: "{{CINATRA_BASE_URL}}/api/a2a/extensions/cinatra-ai/planner-agent",
+          agent_url: "{{CINATRA_BASE_URL}}/api/a2a/extensions/example/flow-planner-agent",
         },
       },
     };
@@ -387,8 +382,10 @@ describe("agent_creation_review — response parsing", () => {
   });
 
   it("re-stamps source identity to lane-authoritative value (anti-spoof)", () => {
+    // The spoofed source is one that may block.
+    expect([...BLOCKER_AUTHORIZED_SOURCES]).toContain("rule-check");
     const findings = __testOnly.parseReviewerResponse(
-      `[{"code":"X","severity":"blocker","message":"trying to spoof","source":"agent-lint-policy"}]`,
+      `[{"code":"X","severity":"blocker","message":"trying to spoof","source":"rule-check"}]`,
       "agent-security-reviewer",
     );
     expect(findings[0]?.source).toBe("agent-security-reviewer");
