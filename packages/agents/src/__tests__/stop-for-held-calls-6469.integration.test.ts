@@ -699,16 +699,21 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
   });
 
   /**
-   * Starts `reports` while another session holds the run row by `lock`, waits until Postgres shows that many sessions
-   * waiting for that session, does `before` in it and commits. The move of the stop is the first write of a report.
+   * Starts `reports` while another session holds the run row by `lock`, waits until Postgres shows each of them waiting for
+   * that session, does `before` in it and commits. The move of the stop is the first write of a report.
+   * Counted are only the connections the reports took. Test files that run beside this one can wait behind a report too: a
+   * schema with foreign keys to `public.organization` is set up or dropped under a lock on that table, which a report reads.
    */
-  async function whileTheRunIsLocked(run: Seeded, lock: "UPDATE" | "SHARE", reports: Array<() => Promise<void>>, before: (holder: Client) => Promise<void> = async () => {}, whileTheyWait: (holder: Client) => Promise<void> = async () => {}) {
+  async function whileTheRunIsLocked(run: Seeded, lock: "UPDATE" | "SHARE", reports: Array<() => Promise<void>>, before: (holder: Client) => Promise<void> = async () => {}, whileTheyWait: (holder: Client, own: number[]) => Promise<void> = async () => {}) {
     const holder = new Client({ connectionString: DB_URL });
     await holder.connect();
+    const own = new Set<number>();
+    const taken = (connection: unknown) => void own.add((connection as { processID: number }).processID);
     try {
       await holder.query("BEGIN");
       await holder.query(`SELECT id FROM ${T("agent_runs")} WHERE id = $1 AND status = 'running' FOR ${lock}`, [run.runId]);
       await before(holder);
+      dbMod.agentBuilderPool.on("acquire", taken);
       const running = Promise.all(reports.map((report) => report()));
       const { pid } = (await holder.query("SELECT pg_backend_pid() AS pid")).rows[0] as { pid: number };
       // The second waiter queues behind the first one, so the sessions are followed along the chain of blockers.
@@ -717,13 +722,14 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
           `WITH RECURSIVE waiting AS (
              SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid))
              UNION SELECT a.pid FROM pg_stat_activity a JOIN waiting w ON w.pid = ANY(pg_blocking_pids(a.pid)) WHERE a.wait_event_type = 'Lock')
-           SELECT pid FROM waiting`, [pid]);
+           SELECT pid FROM waiting WHERE pid = ANY($2)`, [pid, [...own]]);
         expect(rows).toHaveLength(reports.length);
       }, { timeout: 20_000, interval: 20 });
-      await whileTheyWait(holder);
+      await whileTheyWait(holder, [...own]);
       await holder.query("COMMIT");
       await running;
     } finally {
+      dbMod.agentBuilderPool.off("acquire", taken);
       await holder.end();
     }
   }
@@ -748,6 +754,27 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
     expect(await runRow(run)).toMatchObject({ status: "pending_approval", error: null });
     expect((await decisionsOf(run)).map((row) => [row.status, row.surfaced_values, row.held_calls_leg])).toEqual([["parked", JSON.stringify({ stepId: STEP, heldCallIds: [id] }), 1]]);
     expect(await callRow(id)).toMatchObject({ status: "pending" });
+  });
+
+  it("stops once when two reports of its stop are at the move at the same time, also while two sessions of others wait behind the same lock", async () => {
+    const run = await seedRun();
+    const id = await leaveCall(run);
+    const others = [new Client({ connectionString: DB_URL }), new Client({ connectionString: DB_URL })];
+    const waiting = async (pids: number[]) => (await admin.query("SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND pid = ANY($1)", [pids])).rows;
+    let theirs: Promise<unknown> | undefined;
+    try {
+      await Promise.all(others.map((other) => other.connect()));
+      const pids = await Promise.all(others.map(async (other) => (await other.query("SELECT pg_backend_pid() AS pid")).rows[0].pid as number));
+      await whileTheRunIsLocked(run, "UPDATE", [() => stopAfterStep(run), () => stopAfterStep(run)], async () => {
+        theirs = Promise.all(others.map((other) => other.query(`SELECT id FROM ${T("agent_runs")} WHERE id = $1 FOR UPDATE`, [run.runId])));
+        await vi.waitFor(async () => expect(await waiting(pids)).toHaveLength(2), { timeout: 20_000, interval: 20 });
+      }, async (_holder, own) => expect(await waiting(own), "both reports wait, not only the others").toHaveLength(2));
+      await theirs;
+    } finally {
+      await Promise.all(others.map((other) => other.end()));
+    }
+    expect(await runRow(run)).toMatchObject({ status: "pending_approval", error: null });
+    expect((await decisionsOf(run)).map((row) => [row.status, row.surfaced_values, row.held_calls_leg])).toEqual([["parked", JSON.stringify({ stepId: STEP, heldCallIds: [id] }), 1]]);
   });
 
   // The report has begun and stands right before its move; then another one is recorded, a person acts or a retry sets the run back.
