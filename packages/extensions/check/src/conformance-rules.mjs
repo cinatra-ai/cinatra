@@ -1966,11 +1966,32 @@ export const AGENT_FLOW_RULES = Object.freeze({
 /** The input steps that the flow service does not load. The app shows them by the code of the review targets (OAS-RUNTIME-013). */
 export const INPUT_STEP_RULES = Object.freeze({ form: "flow.input-step-form" });
 
-/** So many faults of one kind in the build of a flow are listed, and so many characters of each text. */
+/** So many faults of one kind in a flow are listed, and so many characters of a place and of a text on its build. */
 const LISTED_FLOW_FAULTS = 100;
 const LISTED_FLOW_TEXT = 1_000;
+/** A sentence of the other rules says what to write instead, and a document can put long names into it. */
+const LISTED_FLOW_SENTENCE = 4_000;
 /** @param {string} text */
-const cutText = (text) => (text.length > LISTED_FLOW_TEXT ? `${text.slice(0, LISTED_FLOW_TEXT)}…` : text);
+const cutText = (text, most = LISTED_FLOW_TEXT) => (text.length > most ? `${text.slice(0, most)}…` : text);
+
+const cutPlace = (/** @type {string} */ place) => cutText(place);
+
+/**
+ * The first hundred findings of each code, and for the others of it one finding with their number.
+ * @param {any[]} findings
+ */
+function firstOfEach(findings) {
+  const counts = new Map();
+  const listed = findings.filter((f) => {
+    const count = (counts.get(f.code)?.count ?? 0) + 1;
+    counts.set(f.code, { count, one: f });
+    return count <= LISTED_FLOW_FAULTS;
+  }).map((f) => ({ ...f, message: cutText(f.message, LISTED_FLOW_SENTENCE), location: cutText(f.location) }));
+  for (const { count, one } of counts.values()) {
+    if (count > LISTED_FLOW_FAULTS) listed.push({ ...one, message: `${count - LISTED_FLOW_FAULTS} more of these faults are not listed`, location: "$" });
+  }
+  return listed;
+}
 
 /**
  * What the app refuses in the flow document of an agent package, as warnings: at an
@@ -1999,13 +2020,13 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
     if (document === null || typeof document !== "object" || Array.isArray(document)) return [];
     // The placeholders of the file's text and of the parsed document, as the compile reads both: a
     // repeated key leaves its first value in the text only, a JSON escape shows its name when parsed.
-    const atInstall = [
+    const atInstall = firstOfEach([
       ...visibleInputFindings(document, textOrEmpty(pkg.name)),
       ...reviewTargetFindings(document),
       ...modelStepPlaceFindings(document),
       ...environmentPlaceholderFindings([text, document], textOrEmpty(pkg.name)),
       ...authoredCatchFindings(document),
-    ];
+    ]);
     const flows = [...iterFlowComponents(document)];
     const filled = rules.hiddenInputsFilledByCallers ?? {};
     // The name that the document states, as where an agent is written.
@@ -2013,24 +2034,26 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
     const filledHere = Object.hasOwn(filled, name) ? filled[name] : [];
     const whereWritten = [
       ...flowStructureFindings(document, LISTED_FLOW_FAULTS, LISTED_FLOW_TEXT).map((f) => ({ ...f, message: cutText(f.message), location: cutText(f.location) })),
-      ...scanOasForUntrustedUrls(document),
-      ...scanOasForLlmBridgeWiring(document),
-      ...scanForJsTernaryPlaceholders(document),
-      ...scanForFloatPropertyIntegerDefault(document),
-      ...scanForCinatraLlmInSource(document),
-      ...scanForToolboxIdsInSource(document),
-      ...scanForStepToolDeclarations(document),
-      ...inputGateMountFindings(document).map((f) => ({ ...f, inputStep: true })),
-      // These three read one flow at a time: the root flow and each flow inside it.
-      ...flows.flatMap((flow) => [
-        ...scanApiNodePlaceholderInputsParity(flow),
-        ...scanAgentRunIdPropagation(flow),
-        ...scanEndNodeOutputSources(flow),
+      ...firstOfEach([
+        ...scanOasForUntrustedUrls(document),
+        ...scanOasForLlmBridgeWiring(document),
+        ...scanForJsTernaryPlaceholders(document),
+        ...scanForFloatPropertyIntegerDefault(document),
+        ...scanForCinatraLlmInSource(document),
+        ...scanForToolboxIdsInSource(document),
+        ...scanForStepToolDeclarations(document),
+        ...inputGateMountFindings(document).map((f) => ({ ...f, inputStep: true })),
+        // These three read one flow at a time: the root flow and each flow inside it.
+        ...flows.flatMap((flow) => [
+          ...scanApiNodePlaceholderInputsParity(flow),
+          ...scanAgentRunIdPropagation(flow),
+          ...scanEndNodeOutputSources(flow),
+        ]),
+        // A start message goes to the root flow only, which is the first of them.
+        ...(document.component_type === "Flow" ? flows.slice(0, 1) : []).flatMap((flow) =>
+          unsatisfiableHiddenInputFindings(flow, agentLabelOf(document), (title) => filledHere.includes(title)),
+        ),
       ]),
-      // A start message goes to the root flow only, which is the first of them.
-      ...(document.component_type === "Flow" ? flows.slice(0, 1) : []).flatMap((flow) =>
-        unsatisfiableHiddenInputFindings(flow, agentLabelOf(document), (title) => filledHere.includes(title)),
-      ),
     ];
     const refused = [
       ...atInstall.map((f) => ({ ...f, by: "An installation refuses this flow" })),
@@ -2039,7 +2062,8 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
       ...finding(f.inputStep ? INPUT_STEP_RULES.form : AGENT_FLOW_RULES[f.code], rel, `${f.by} (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location),
       severity: "advisory",
     }));
-    const unread = templateTextDataPlaces(document).map((place) => ({
+    const texts = templateTextDataPlaces(document);
+    const unread = texts.slice(0, LISTED_FLOW_FAULTS).map(cutPlace).map((place) => ({
       ...finding(
         LLM_NEED_RULES.dataAsText,
         rel,
@@ -2049,6 +2073,9 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
       ),
       severity: "advisory",
     }));
+    if (texts.length > LISTED_FLOW_FAULTS) {
+      unread.push({ ...finding(LLM_NEED_RULES.dataAsText, rel, `${texts.length - LISTED_FLOW_FAULTS} more places with data written as such a text are not listed`), severity: "advisory" });
+    }
     return [...refused, ...unread, ...needFindings(pkg.cinatra.llmRequirements, document, rules)];
   });
 }

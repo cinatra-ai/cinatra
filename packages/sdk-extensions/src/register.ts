@@ -120,6 +120,10 @@ import type { ExtensionHostContext } from "./host-context";
  * 2.29.0: a tool registration (`HostMcpToolRegistration`) may state `records`,
  * the field of its result that the host stores as records of an object type an
  * artifact dependency owns. Additive optional field.
+ *
+ * 2.30.0: added the optional `storeEnvironmentKey` on `LlmProviderSurface`: the
+ *   connector stores a key that the environment supplies, if none is stored yet.
+ *   The host does not call it yet (cinatra#5114).
  * 2.33.0: removed the host service `@cinatra-ai/host:blog-routing`, its type and
  *   the two blog project store types, and the blog connector registration slot
  *   (`setBlogConnectorProvider`, `registerBlogConnectorViaProvider` and their

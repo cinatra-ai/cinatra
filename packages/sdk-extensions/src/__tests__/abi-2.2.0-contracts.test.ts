@@ -354,6 +354,31 @@ describe("SDK ABI 2.2.0 foundation", () => {
     expect(servicesSource).toMatch(/\n {2}readPricing\?\(\): Array<\{/);
   });
 
+  it("declares storeEnvironmentKey as OPTIONAL on LlmProviderSurface (additive 2.30.0 minor)", async () => {
+    // cinatra#5114. A surface written against an older minor still type-checks.
+    const legacySurface: LlmProviderSurface = { providerId: "example" };
+    expect(legacySurface.storeEnvironmentKey).toBeUndefined();
+    let storedKey: string | null = null;
+    const surface: LlmProviderSurface = {
+      providerId: "example",
+      storeEnvironmentKey: async ({ apiKey, replace }) => {
+        if (storedKey !== null && !replace) return "kept";
+        const outcome = storedKey === null ? "stored" : "replaced";
+        storedKey = apiKey;
+        return outcome;
+      },
+    };
+    expect(await surface.storeEnvironmentKey?.({ apiKey: "made-up-1" })).toBe("stored");
+    expect(await surface.storeEnvironmentKey?.({ apiKey: "made-up-2" })).toBe("kept");
+    expect(await surface.storeEnvironmentKey?.({ apiKey: "made-up-3", replace: true })).toBe("replaced");
+    type Store = NonNullable<LlmProviderSurface["storeEnvironmentKey"]>;
+    const input: Expect<Equals<Parameters<Store>[0], {
+      apiKey: string; projectId?: string; organizationId?: string; replace?: boolean;
+    }>> = true;
+    const outcome: Expect<Equals<Awaited<ReturnType<Store>>, "stored" | "replaced" | "kept">> = true;
+    expect(input && outcome).toBe(true);
+  });
+
   it("adds the service usage event beside the two standing ones (additive 2.17.0 minor)", () => {
     // cinatra#5066. The event carries its own cost and names no provider: the
     // host takes that from the extension that emits it.

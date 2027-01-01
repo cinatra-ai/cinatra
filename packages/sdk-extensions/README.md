@@ -233,6 +233,10 @@ section below says "NOT part of the ABI".
   version of a package stores. The host takes such a tool's result once, as plain
   data, and that copy is what is stored and sent on. A type no artifact dependency owns is refused at the
   save, with a logged reason, and the call succeeds. Additive optional field.
+- **`2.30.0`** — added the optional `storeEnvironmentKey` on
+  `LlmProviderSurface`: the connector stores a key that the environment supplies,
+  if none is stored yet. A stored key stays, also one that cannot be read, unless
+  the host passes `replace`. The host does not call it yet (cinatra#5114).
 - **`2.33.0`** — removed the host service `@cinatra-ai/host:blog-routing`, its type
   and the two blog project store types, and the blog connector registration slot
   (`setBlogConnectorProvider`, `registerBlogConnectorViaProvider` and their type).

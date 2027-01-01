@@ -39,36 +39,20 @@ export async function renderAPIPluginPage(slug: string, props: APIPluginPageProp
   return <Page {...props} />;
 }
 
-export async function getAgentPluginScreens(agentId: string) {
-  // Dynamic fallback to agent-builder compiled templates, keyed by slug.
-  // Visibility is enforced inside readAgentTemplateBySlug: the caller passes the actor.
-  const { readAgentTemplateBySlug } = await import("@cinatra-ai/agents");
-  const { getAuthSession } = await import("@/lib/auth-session");
-  const session = await getAuthSession();
-  const template = await readAgentTemplateBySlug(agentId, {
-    actorUserId: session?.user?.id ?? null,
-    includeNonPublished: true,
-  });
-  if (!template) return null;
-  const screens = (await import("@cinatra-ai/agents/screens")).agentPluginScreens;
-  // Marker so consumers can detect dynamic-template screens without a hardcoded allowlist.
-  return Object.assign({}, screens, { __isDynamicBuilderScreens: true as const });
-}
-
 // Package-name-based screen lookup for /agents/{vendor}/{packageName}/... routes.
 // Accepts the full scoped package name (e.g. "@cinatra-ai/email-outreach-agent") and looks up
 // the installed agent template by package_name, then returns agentPluginScreens from agent-builder.
+// Visibility is enforced inside readAgentTemplateBySlug, for the reader the start actions read it
+// for: an administrator finds an unpublished agent here too (cinatra#9151).
 export async function getAgentPluginScreensByPackageName(packageName: string) {
   const { readAgentTemplateBySlug } = await import("@cinatra-ai/agents");
+  const { resolveTemplateVisibilityActor } = await import("@cinatra-ai/agents/auth-policy");
   const { getAuthSession } = await import("@/lib/auth-session");
   const session = await getAuthSession();
   // Strip leading '@' and pass vendor/name; readAgentTemplateBySlug detects '/'
   // and prepends '@' for the package_name DB lookup.
   const slugArg = packageName.startsWith("@") ? packageName.slice(1) : packageName;
-  const template = await readAgentTemplateBySlug(slugArg, {
-    actorUserId: session?.user?.id ?? null,
-    includeNonPublished: true,
-  });
+  const template = await readAgentTemplateBySlug(slugArg, await resolveTemplateVisibilityActor(session));
   if (!template) return null;
   const screens = (await import("@cinatra-ai/agents/screens")).agentPluginScreens;
   return Object.assign({}, screens, { __isDynamicBuilderScreens: true as const });
@@ -106,14 +90,6 @@ export async function resolveAgentScreensWithA2AFallback(agentId: string) {
   // first-dispatch time.
   if (!template.packageName) return null;
   return getAgentPluginScreensByPackageName(template.packageName);
-}
-
-export async function requireAgentPluginScreens(agentId: string) {
-  const screens = await getAgentPluginScreens(agentId);
-  if (!screens) {
-    notFound();
-  }
-  return screens;
 }
 
 export async function getSkillsPluginPages() {
